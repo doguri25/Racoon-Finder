@@ -821,12 +821,26 @@ mod tests {
         );
     }
 
-    /// The calls that change the language of the run, each with the one file of the app that
-    /// may make it: [`init`] as the app starts, [`switch`] for 보기 ▸ 테마's languages.
+    /// The calls that change the language of the run, each with the files of the app that may
+    /// make it (a path from the workspace, its folders and its file name, `*` for any one
+    /// folder): [`init`] in the app's `main` as it starts, [`switch`] for 보기 ▸ 테마's
+    /// languages.
     const CHANGE_THE_LANGUAGE: [(&str, &str); 2] = [
-        ("init", "apps/racoon-finder/src/main.rs"),
+        ("init", "apps/*/src/main.rs"),
         ("switch", "crates/rf-ui/src/controller/persist.rs"),
     ];
+
+    /// Whether the workspace path `name` is the one `pattern` names, `*` standing for any one
+    /// folder.
+    fn named(name: &str, pattern: &str) -> bool {
+        let (names, parts): (Vec<&str>, Vec<&str>) =
+            (name.split('/').collect(), pattern.split('/').collect());
+        names.len() == parts.len()
+            && names
+                .iter()
+                .zip(&parts)
+                .all(|(name, part)| *part == "*" || name == part)
+    }
 
     /// What chooses a language as the menu does, and so switches too: never in a test but the
     /// switch's own.
@@ -921,7 +935,7 @@ mod tests {
                 for (at, line) in calls_of(&text, call, false) {
                     if name == SWITCHING_TESTS {
                         switching += 1;
-                    } else if in_test(at) || name != file {
+                    } else if in_test(at) || !named(name, file) {
                         found.push(format!("{name}:{line}: {call}("));
                     }
                 }
@@ -943,7 +957,7 @@ mod tests {
         assert!(switching > 0, "{SWITCHING_TESTS} switches no language");
         let (_, main, _) = sources
             .iter()
-            .find(|(name, _, _)| name == CHANGE_THE_LANGUAGE[0].1)
+            .find(|(name, _, _)| named(name, CHANGE_THE_LANGUAGE[0].1))
             .expect("the app's main");
         let main: String = main.iter().collect();
         assert_eq!(calls_of(&main, "init", false).len(), 1);
