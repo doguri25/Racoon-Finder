@@ -1142,5 +1142,14 @@ mod tests {
         }
         assert_eq!(theme_of(4), None);
         assert_eq!(theme_of(-1), None);
+        // 보기 ▸ 테마's languages: the menu's numbers and the choices are one to one.
+        for choice in [
+            LanguageChoice::System,
+            LanguageChoice::Ko,
+            LanguageChoice::En,
+        ] {
+            assert_eq!(language_of(language_number(choice)), Some(choice));
+        }
+        assert_eq!(language_of(3), None);
     }
 }

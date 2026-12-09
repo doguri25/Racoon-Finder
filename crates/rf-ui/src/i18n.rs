@@ -2,10 +2,14 @@
 //! `crates/rf-ui/i18n/<language>/<area>.ftl`. The build embeds them: nothing is read from the
 //! disk at run time, and each language is parsed once, when it is first asked for.
 //!
-//! The language is chosen once, as the app starts ([`init`] with [`start_language`]): the
-//! settings' `language`, or the system's ([`pick`]). Changing it takes a restart (a change
-//! without one is I18N-01's P1 part). Before [`init`], and so in every test (no test calls it),
-//! the words are Korean; a test of the English words makes a [`Localizer`] of its own.
+//! The language is chosen as the app starts ([`init`] with [`start_language`]): the settings'
+//! `language`, or the system's ([`pick`]). 보기 ▸ 테마 changes it at once ([`switch`], I18N-01's
+//! P1 part): the words made from then on are in the new language, and each window takes all of
+//! its words again (`Controller::reword`). A text Rust keeps for later (a dialog's message, a
+//! list of failed items) is made in every language at once ([`Spoken`]) so that it can show in
+//! the new one too. Before [`init`], and so in every test but those of the switch, the words are
+//! Korean: only the test binary `tests/language_switch.rs` calls [`init`] or [`switch`] (a test
+//! checks that), and a test of the English words makes a [`Localizer`] of its own.
 //!
 //! How the messages are written, for the code that asks for them (`words.rs`, `format.rs`):
 //!
@@ -32,8 +36,10 @@
 //!   [`crate::ui_bridge::speak`] fills as each window is made. A screen's words with a name or a
 //!   key in them are made in Rust from `screen.ftl` and given to the window.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 
 use fluent_bundle::concurrent::FluentBundle;
@@ -62,6 +68,14 @@ impl Lang {
         match self {
             Lang::Ko => "ko",
             Lang::En => "en",
+        }
+    }
+
+    /// Where the language is in [`Lang::ALL`].
+    fn index(self) -> usize {
+        match self {
+            Lang::Ko => 0,
+            Lang::En => 1,
         }
     }
 
@@ -109,8 +123,8 @@ pub fn start_language() -> Lang {
 }
 
 /// The language a start with the setting `choice` speaks, the system's language as it is now
-/// ([`pick`]): for the start, and for 보기 ▸ 테마's choice, which takes effect at the next one.
-/// The system's locale is read from the process or the system, not from a file.
+/// ([`pick`]): for the start, and for 보기 ▸ 테마's choice, which takes effect at once
+/// ([`switch`]). The system's locale is read from the process or the system, not from a file.
 pub fn spoken_for(choice: LanguageChoice) -> Lang {
     pick(choice, sys_locale::get_locale().as_deref())
 }
@@ -313,18 +327,104 @@ fn note(what: fmt::Arguments<'_>) {
 #[cfg(not(debug_assertions))]
 fn note(_what: fmt::Arguments<'_>) {}
 
-/// The language [`init`] chose.
-static CHOSEN: OnceLock<Lang> = OnceLock::new();
+/// The language of the run: 0 until [`init`] or [`switch`] sets it (Korean meanwhile), then
+/// [`Lang::index`] + 1.
+static LANGUAGE: AtomicU8 = AtomicU8::new(0);
 
-/// Sets the language of the run. The first call counts; a later one is ignored, since the
-/// words already shown stay as they are (a change takes a restart).
-pub fn init(lang: Lang) {
-    let _ = CHOSEN.set(lang);
+/// How many times [`switch`] has changed the language of the run.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// The language the words of this thread are made in for a while ([`speaking`]), in place
+    /// of the language of the run.
+    static SPEAKING: Cell<Option<Lang>> = const { Cell::new(None) };
 }
 
-/// The language of the run: the one [`init`] set, Korean before it.
+/// The number [`LANGUAGE`] keeps for `lang`.
+fn stored(lang: Lang) -> u8 {
+    u8::try_from(lang.index() + 1).unwrap_or(1)
+}
+
+/// Sets the language of the run as the app starts. The first call counts, and only before any
+/// [`switch`]: a later one is ignored.
+pub fn init(lang: Lang) {
+    let _ = LANGUAGE.compare_exchange(0, stored(lang), Ordering::SeqCst, Ordering::SeqCst);
+}
+
+/// Changes the language of the run to `lang` (보기 ▸ 테마, I18N-01): [`t`] and [`t_static`] speak
+/// it from now on, and [`generation`] goes up when it is another than before. What was made in
+/// the language before stays as it was made: the windows take their words again
+/// (`Controller::reword`). Returns whether the language changed.
+pub fn switch(lang: Lang) -> bool {
+    let before = LANGUAGE.swap(stored(lang), Ordering::SeqCst);
+    let changed = before != stored(lang) && !(before == 0 && lang == Lang::default());
+    if changed {
+        GENERATION.fetch_add(1, Ordering::SeqCst);
+    }
+    changed
+}
+
+/// How many times the language of the run has changed ([`switch`]): what was made at another
+/// number may be in another language.
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::SeqCst)
+}
+
+/// The language of the run: the one [`init`] or the last [`switch`] set, Korean before them.
 pub fn lang() -> Lang {
-    CHOSEN.get().copied().unwrap_or_default()
+    match LANGUAGE.load(Ordering::SeqCst) {
+        2 => Lang::En,
+        _ => Lang::Ko,
+    }
+}
+
+/// The language the words of this thread are made in now: the one of [`speaking`] while it runs,
+/// else the language of the run.
+fn speaks() -> Lang {
+    SPEAKING.get().unwrap_or_else(lang)
+}
+
+/// What `make` returns with the words of this thread made in `lang` ([`t`], [`t_static`]) while
+/// it runs, whatever the language of the run, which stays as it is: for [`Spoken`].
+pub fn speaking<R>(lang: Lang, make: impl FnOnce() -> R) -> R {
+    /// Gives the thread back the language it spoke, also when `make` panics.
+    struct Back(Option<Lang>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            SPEAKING.set(self.0);
+        }
+    }
+    let _back = Back(SPEAKING.replace(Some(lang)));
+    make()
+}
+
+/// Words Rust made and keeps for later, in every language the app speaks, made at once: a
+/// window that shows them later (a dialog's message, its list of failed items) shows them in
+/// the language of then ([`Spoken::now`]), also after a [`switch`], with nothing kept of what
+/// they were made of. `make` makes them once in each language ([`speaking`]), so it must make the
+/// same words each time, but for their language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spoken<T> {
+    each: [T; Lang::ALL.len()],
+}
+
+impl<T> Spoken<T> {
+    /// What `make` makes in each language.
+    pub fn new(make: impl Fn() -> T) -> Spoken<T> {
+        Spoken {
+            each: Lang::ALL.map(|lang| speaking(lang, &make)),
+        }
+    }
+
+    /// The words in the language the thread speaks now ([`speaking`], else the run's).
+    pub fn now(&self) -> &T {
+        self.of(speaks())
+    }
+
+    /// The words in `lang`.
+    pub fn of(&self, lang: Lang) -> &T {
+        &self.each[lang.index()]
+    }
 }
 
 /// The messages of `lang`, parsed on the first call.
@@ -337,9 +437,10 @@ fn localizer(lang: Lang) -> &'static Localizer {
     }
 }
 
-/// The message `key` with `args`, in the language of the run ([`Localizer::text`]).
+/// The message `key` with `args`, in the language of the run ([`Localizer::text`]), or the one
+/// of [`speaking`] while it runs.
 pub fn t(key: &str, args: &[Arg<'_>]) -> String {
-    localizer(lang()).text(key, args)
+    localizer(speaks()).text(key, args)
 }
 
 /// The message `key` with `args` in `lang`, which need not be the language of the run (the
@@ -349,13 +450,14 @@ pub fn text_in(lang: Lang, key: &str, args: &[Arg<'_>]) -> String {
     localizer(lang).text(key, args)
 }
 
-/// The message `key`, which has no arguments, in the language of the run, for the functions of
-/// the words that return `&'static str`. Each message is made once a language and kept for the
-/// rest of the run: at most one copy of each message of each language.
+/// The message `key`, which has no arguments, in the language of the run (or the one of
+/// [`speaking`]), for the functions of the words that return `&'static str`. Each message is
+/// made once a language and kept for the rest of the run: at most one copy of each message of
+/// each language, and one made before a [`switch`] stays as it was.
 pub fn t_static(key: &'static str) -> &'static str {
     static MADE: LazyLock<Mutex<HashMap<(Lang, &'static str), &'static str>>> =
         LazyLock::new(Mutex::default);
-    let lang = lang();
+    let lang = speaks();
     let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
     made.entry((lang, key))
         .or_insert_with(|| Box::leak(localizer(lang).text(key, &[]).into_boxed_str()))
@@ -661,8 +763,10 @@ mod tests {
 
     #[test]
     fn the_run_speaks_korean_until_it_is_told_otherwise() {
-        // No test calls `init`: the words of every test are Korean.
+        // No test here calls `init` or `switch` (only `tests/language_switch.rs` does, in a
+        // process of its own): the words of every test are Korean.
         assert_eq!(lang(), Lang::Ko);
+        assert_eq!(generation(), 0);
         assert_eq!(t("place-trash", &[]), "휴지통");
         assert_eq!(t_static("place-trash"), "휴지통");
         // Made once, then the same text.
@@ -670,6 +774,186 @@ mod tests {
             t_static("place-trash"),
             t_static("place-trash")
         ));
+    }
+
+    /// A thread makes its words in another language for a while, and the run goes on in its
+    /// own: what [`Spoken`] is made with.
+    #[test]
+    fn a_thread_speaks_another_language_for_a_while() {
+        let english = Localizer::new(Lang::En);
+        let korean = Localizer::new(Lang::Ko);
+        let said = speaking(Lang::En, || {
+            assert_eq!(lang(), Lang::Ko, "the run's language stays");
+            (t("place-trash", &[]), t_static("common-ok"))
+        });
+        assert_eq!(said.0, english.text("place-trash", &[]));
+        assert_eq!(said.1, "OK");
+        assert_eq!(t("place-trash", &[]), "휴지통");
+        assert_eq!(t_static("common-ok"), korean.text("common-ok", &[]));
+        // Back to what it spoke, also inside another language, and after a panic.
+        speaking(Lang::En, || {
+            speaking(Lang::Ko, || assert_eq!(t_static("common-ok"), "확인"));
+            assert_eq!(t_static("common-ok"), "OK");
+        });
+        let panicked = std::panic::catch_unwind(|| {
+            speaking(Lang::En, || {
+                std::panic::resume_unwind(Box::new("on purpose"))
+            });
+        });
+        assert!(panicked.is_err());
+        assert_eq!(t_static("common-ok"), "확인");
+        assert_eq!(generation(), 0);
+    }
+
+    /// Words kept for later are made in each language at once, and show in the language of the
+    /// thread.
+    #[test]
+    fn spoken_words_are_made_in_every_language() {
+        let english = Localizer::new(Lang::En);
+        let made = Cell::new(0);
+        let spoken = Spoken::new(|| {
+            made.set(made.get() + 1);
+            format!("{}: {}", t_static("place-trash"), t("common-ok", &[]))
+        });
+        assert_eq!(made.get(), Lang::ALL.len());
+        assert_eq!(spoken.now(), "휴지통: 확인");
+        assert_eq!(spoken.of(Lang::Ko), "휴지통: 확인");
+        assert_eq!(
+            spoken.of(Lang::En),
+            &format!("{}: OK", english.text("place-trash", &[]))
+        );
+        assert_eq!(
+            speaking(Lang::En, || spoken.now().clone()),
+            *spoken.of(Lang::En)
+        );
+    }
+
+    /// The calls that change the language of the run, each with the one file of the app that
+    /// may make it: [`init`] as the app starts, [`switch`] for 보기 ▸ 테마's languages.
+    const CHANGE_THE_LANGUAGE: [(&str, &str); 2] = [
+        ("init", "apps/racoon-finder/src/main.rs"),
+        ("switch", "crates/rf-ui/src/controller/persist.rs"),
+    ];
+
+    /// What chooses a language as the menu does, and so switches too: never in a test but the
+    /// switch's own.
+    const CHOOSE_A_LANGUAGE: [&str; 2] = ["choose_language", "invoke_language_chosen"];
+
+    /// The one test binary whose tests change the language of their run: a process of its own.
+    const SWITCHING_TESTS: &str = "crates/rf-ui/tests/language_switch.rs";
+
+    /// The places in `masked` where a function `name` is called, by its name or a path that ends
+    /// with it (`i18n::switch(`), or as a method too with `methods`, but not where it is defined,
+    /// as `(from, line)`.
+    fn calls_of(masked: &str, name: &str, methods: bool) -> Vec<(usize, usize)> {
+        let wanted = format!("{name}(");
+        masked
+            .match_indices(&wanted)
+            .filter(|(at, _)| {
+                let before = masked[..*at].trim_end_matches(' ');
+                let joined = masked[..*at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+                !joined && (methods || !before.ends_with('.')) && !before.ends_with("fn")
+            })
+            .map(|(at, _)| (at, masked[..at].matches('\n').count() + 1))
+            .collect()
+    }
+
+    /// The language of a run changes only where the app means it to: [`init`] as it starts and
+    /// [`switch`] for 보기 ▸ 테마. No test changes it, by those calls or by choosing a language as
+    /// the menu does, but those of `tests/language_switch.rs`, a binary of their own: the tests
+    /// of every other binary run side by side in one process, and their words are Korean.
+    #[test]
+    fn only_the_language_switch_s_tests_change_the_language_of_their_run() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let workspace = manifest
+            .parent()
+            .and_then(std::path::Path::parent)
+            .expect("the workspace");
+        let mut files = Vec::new();
+        every_rust_file(&workspace.join("crates"), &mut files);
+        every_rust_file(&workspace.join("apps"), &mut files);
+        let relative = |path: &std::path::Path| {
+            path.strip_prefix(workspace)
+                .expect("in the workspace")
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/")
+        };
+        let mut sources = Vec::new();
+        // The files of test-only modules (`#[cfg(test)] mod tests;`), and their folders.
+        let mut test_files = Vec::new();
+        let mut test_dirs = Vec::new();
+        for path in &files {
+            let source = std::fs::read_to_string(path).expect("a Rust file");
+            let chars: Vec<char> = source.chars().collect();
+            let masked = scan(&chars).masked;
+            let (tests, modules) = test_items(&masked);
+            let stem = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned());
+            let dir = match stem.as_deref() {
+                Some("mod" | "lib" | "main") => path.parent().map(std::path::Path::to_path_buf),
+                Some(stem) => path.parent().map(|parent| parent.join(stem)),
+                None => None,
+            };
+            if let Some(dir) = dir {
+                for module in modules {
+                    test_files.push(relative(&dir.join(format!("{module}.rs"))));
+                    test_files.push(relative(&dir.join(&module).join("mod.rs")));
+                    test_dirs.push(format!("{}/", relative(&dir.join(&module))));
+                }
+            }
+            sources.push((relative(path), masked, tests));
+        }
+        let mut found = Vec::new();
+        let mut switching = 0;
+        for (name, masked, tests) in &sources {
+            // A crate's tests, benches and examples are tests whole, and so are the files of
+            // test-only modules.
+            let parts: Vec<&str> = name.split('/').collect();
+            let whole = parts
+                .get(2)
+                .is_some_and(|folder| matches!(*folder, "tests" | "benches" | "examples"))
+                || test_files.contains(name)
+                || test_dirs.iter().any(|dir| name.starts_with(dir.as_str()));
+            // Item ranges are in characters; the masked text keeps every character, so a byte
+            // place is turned into a character one.
+            let text: String = masked.iter().collect();
+            let in_test = |at: usize| {
+                let at = text[..at].chars().count();
+                whole || tests.iter().any(|&(from, to)| (from..to).contains(&at))
+            };
+            for (call, file) in CHANGE_THE_LANGUAGE {
+                for (at, line) in calls_of(&text, call, false) {
+                    if name == SWITCHING_TESTS {
+                        switching += 1;
+                    } else if in_test(at) || name != file {
+                        found.push(format!("{name}:{line}: {call}("));
+                    }
+                }
+            }
+            for call in CHOOSE_A_LANGUAGE {
+                for (at, line) in calls_of(&text, call, true) {
+                    if name != SWITCHING_TESTS && in_test(at) {
+                        found.push(format!("{name}:{line}: {call}("));
+                    }
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "the language of a run changed outside {SWITCHING_TESTS} and the app's own places \
+             ({CHANGE_THE_LANGUAGE:?}): {found:#?}"
+        );
+        // The check sees the calls it allows.
+        assert!(switching > 0, "{SWITCHING_TESTS} switches no language");
+        let (_, main, _) = sources
+            .iter()
+            .find(|(name, _, _)| name == CHANGE_THE_LANGUAGE[0].1)
+            .expect("the app's main");
+        let main: String = main.iter().collect();
+        assert_eq!(calls_of(&main, "init", false).len(), 1);
     }
 
     /// Test support that is compiled into the library (`rf_vfs::testkit`, which the tests of

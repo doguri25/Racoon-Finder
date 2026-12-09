@@ -4799,62 +4799,6 @@ mod tests {
         assert!(jobs.close_down(Duration::from_secs(10)));
     }
 
-    /// 보기 ▸ 테마's languages (I18N-01): the choice is kept in the settings for the next start
-    /// and marked in the menu; where the next start speaks another language than this run, a
-    /// notice says that it changes then, in the words of that language. The window keeps its own
-    /// words meanwhile.
-    #[test]
-    fn a_language_chosen_waits_for_the_next_start_and_says_so_in_its_words() {
-        use crate::i18n::{Lang, Localizer};
-        use crate::settings::LanguageChoice;
-
-        i_slint_backend_testing::init_no_event_loop();
-        let window = ui_bridge::new_main_window().expect("the window");
-        window.show().expect("it shows");
-        let dir = tempfile::tempdir().expect("a temporary folder");
-        let jobs = Jobs::start(&dir.path().join("journal"), |_| {}, |_| false).expect("the engine");
-        let saver = Saver::new(dir.path().join("config"), true);
-        let controller = Controller::new(&window, jobs.clone(), Settings::default(), saver);
-        let restart = Localizer::new(Lang::En).text("notice-language-restart", &[]);
-        assert_eq!(restart, "The language changes when you restart the app");
-        let notices = |text: &str| {
-            i_slint_backend_testing::ElementHandle::find_by_accessible_label(&window, text).count()
-        };
-        // The tests' run speaks Korean: English waits for the restart, and says so in English.
-        controller.choose_language(LanguageChoice::En);
-        slint::platform::update_timers_and_animations();
-        assert_eq!(controller.settings.borrow().language, LanguageChoice::En);
-        assert_eq!(window.get_language_choice(), 2);
-        assert!(notices(&restart) > 0, "the notice in English");
-        assert_eq!(notices("다시 시작하면 바뀝니다"), 0);
-        assert_eq!(
-            ui_bridge::spoken(&window)
-                .iter()
-                .find(|(key, _)| *key == "command-new-folder")
-                .map(|(_, text)| text.to_string())
-                .as_deref(),
-            Some("새 폴더"),
-            "the window keeps its words"
-        );
-        // Korean again: the next start speaks what this run does, and nothing is said.
-        controller.choose_language(LanguageChoice::Ko);
-        slint::platform::update_timers_and_animations();
-        assert_eq!(controller.settings.borrow().language, LanguageChoice::Ko);
-        assert_eq!(window.get_language_choice(), 1);
-        assert_eq!(notices("다시 시작하면 바뀝니다"), 0);
-        // The menu's numbers and the choices are one to one.
-        for choice in [
-            LanguageChoice::System,
-            LanguageChoice::Ko,
-            LanguageChoice::En,
-        ] {
-            assert_eq!(language_of(language_number(choice)), Some(choice));
-        }
-        assert_eq!(language_of(3), None);
-        drop(controller);
-        assert!(jobs.close_down(Duration::from_secs(10)));
-    }
-
     /// When the press that is armed began, by the press machine's own clock.
     fn pressed_at(c: &Controller) -> Instant {
         c.press.machine.borrow().since().expect("a press is armed")
