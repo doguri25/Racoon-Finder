@@ -113,11 +113,6 @@ impl Bench {
         }
     }
 
-    /// The controller, as the window's callbacks reach it.
-    pub fn controller(&self) -> &Controller {
-        &self.controller
-    }
-
     /// The settings as the controller keeps them, to be written.
     pub fn settings(&self) -> Settings {
         self.controller.settings.borrow().clone()
