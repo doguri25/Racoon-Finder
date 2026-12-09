@@ -44,11 +44,13 @@ fn the_jobs_on_the_trash_are_of_their_kinds_and_lanes() {
         paths: Vec::new(),
         method: DeleteMethod::Permanent,
         errors: ErrorPolicy::Continue,
+        retried: false,
     });
     let trash = JobSpec::Delete(DeleteSpec {
         paths: Vec::new(),
         method: DeleteMethod::Trash,
         errors: ErrorPolicy::Continue,
+        retried: false,
     });
     assert!(!permanent.undoable() && trash.undoable());
 }
@@ -679,6 +681,7 @@ mod in_a_trash_of_its_own {
                 paths: vec![v(path)],
                 method: DeleteMethod::Trash,
                 errors: ErrorPolicy::Continue,
+                retried: false,
             })
         };
         let sent = run_with(&trash(&first), &b.vfs, &NonInteractive);

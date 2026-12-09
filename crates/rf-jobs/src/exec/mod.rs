@@ -1049,6 +1049,7 @@ mod tests {
             mode: TransferMode::Copy,
             items: Vec::new(),
             options: TransferOptions::default(),
+            retried: false,
         })
     }
 

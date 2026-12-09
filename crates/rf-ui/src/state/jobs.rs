@@ -807,6 +807,7 @@ impl AppState {
                     paths,
                     method: DeleteMethod::Trash,
                     errors: ErrorPolicy::Continue,
+                    retried: false,
                 }),
                 None,
             )];

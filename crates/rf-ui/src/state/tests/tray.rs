@@ -24,6 +24,7 @@ fn trash(names: &[&str]) -> JobSpec {
             .collect(),
         method: DeleteMethod::Trash,
         errors: ErrorPolicy::Continue,
+        retried: false,
     })
 }
 

@@ -37,6 +37,7 @@ fn delete(paths: Vec<VPath>, method: DeleteMethod) -> JobSpec {
         paths,
         method,
         errors: ErrorPolicy::Continue,
+        retried: false,
     })
 }
 
@@ -2290,7 +2291,13 @@ fn a_failed_trash_is_retried_without_a_question_and_undone_by_itself() {
     state.toast_clicked(token);
     let failures = failures_shown(&state);
     assert_eq!(failures.lines.len(), 1);
-    let retry = delete(vec![in_a("b.txt")], DeleteMethod::Trash);
+    // A retry: it checks b.txt against the folder it is in before it goes.
+    let retry = JobSpec::Delete(DeleteSpec {
+        paths: vec![in_a("b.txt")],
+        method: DeleteMethod::Trash,
+        errors: ErrorPolicy::Continue,
+        retried: true,
+    });
     assert_eq!(failures.retry.map(|retry| retry.spec), Some(retry.clone()));
 
     // 다시 시도 sends b.txt alone to the trash, at once: a trash can be undone, so nothing asks.
@@ -2341,6 +2348,7 @@ fn a_retry_of_a_delete_for_good_asks_again_and_a_cancel_keeps_it() {
         paths: vec![in_a("d"), in_a("b.txt")],
         method: DeleteMethod::Permanent,
         errors: ErrorPolicy::Ask,
+        retried: false,
     });
     let mount = in_a("d").join("mnt").expect("a plain name");
     let effects = finish(&mut state, 1, &spec, JobWork::Delete, |report| {
@@ -2363,6 +2371,7 @@ fn a_retry_of_a_delete_for_good_asks_again_and_a_cancel_keeps_it() {
         paths: vec![in_a("b.txt")],
         method: DeleteMethod::Permanent,
         errors: ErrorPolicy::Ask,
+        retried: true,
     };
     assert_eq!(
         failures.retry.map(|retry| retry.spec),

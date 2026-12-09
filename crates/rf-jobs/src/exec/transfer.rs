@@ -40,6 +40,10 @@ use crate::undo::{CreatedItem, MovedItem, UndoRecord};
 /// the job did (`report.undo`): for a move what it moved, the folders it made and removed and
 /// how many files it replaced, for a copy what it made and how many files it replaced. `None`
 /// when it changed nothing.
+///
+/// A retried move ([`TransferSpec::retried`]) checks each item against the folder it is in
+/// (see [`folder_of`]), as a walk checks an item below an item of the job: a folder on another
+/// volume (a mount point) fails as `OtherVolume` and is not moved.
 pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
     let Some(plan) = scan_transfer(ctx, spec) else {
         return;
@@ -68,8 +72,18 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
             folder: Folder::Existing,
         };
         let stopped = if moving {
+            let folder = if spec.retried {
+                match folder_of(ctx, walk.errors, source, target) {
+                    Attempt::Done(folder) => folder,
+                    Attempt::Skipped => continue,
+                    Attempt::Stop => break,
+                }
+            } else {
+                None
+            };
+            let parent = folder.as_ref().map(|(path, entry)| Parent { path, entry });
             let entry = &planned.entry;
-            move_entry(ctx, &walk, source, entry, to, Level::TOP, None, &mut log).is_break()
+            move_entry(ctx, &walk, source, entry, to, Level::TOP, parent, &mut log).is_break()
         } else {
             let entry = planned.entry.clone();
             transfer_entry(ctx, &walk, source, entry, to, Level::TOP, &mut log).is_break()
@@ -79,6 +93,27 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
         }
     }
     ctx.report.undo = log.into_record(moving);
+}
+
+/// The folder `source`, an item of a retried move that goes to `target`, is in, and what `stat`
+/// finds for it, for the move to check the item against as it checks an item below an item of
+/// the job; `None` for an item without a folder (a volume root). A folder that cannot be
+/// examined fails the item as `Stage::Read` under `errors`, and the item stays: without that
+/// folder, nothing would tell a mount point from a folder of its own.
+fn folder_of(
+    ctx: &mut Ctx<'_>,
+    errors: ErrorPolicy,
+    source: &VPath,
+    target: &VPath,
+) -> Attempt<Option<(VPath, Entry)>> {
+    ctx.attempt(errors, Some(source), Some(target), |ctx| {
+        let Some(folder) = source.parent() else {
+            return Ok(None);
+        };
+        let src = ctx.provider(source).at(Stage::Read)?;
+        let entry = src.stat(&folder).at(Stage::Read)?;
+        Ok(Some((folder, entry)))
+    })
 }
 
 /// Whether the target of `planned` is its source itself, as [`is_same_item`] tells: the same
@@ -539,7 +574,8 @@ pub(crate) fn finish_dir(ctx: &mut Ctx<'_>, source: &VPath, entry: &Entry, to: &
 
 /// Moves `source`, which `entry` describes, to `to`; `level` says how far below an item of the
 /// job it is, and `parent` is the folder it is in, as the walk found it when it opened it
-/// (`None` for an item of the job). What the move does goes to `log`.
+/// (`None` for an item of the job, unless the job is a retry: see [`run_transfer`]). What the
+/// move does goes to `log`.
 ///
 /// A move never follows a link, whatever the link mode says: a link is moved as the link
 /// itself, by a rename or by a copy of the link, and only the link is ever deleted.

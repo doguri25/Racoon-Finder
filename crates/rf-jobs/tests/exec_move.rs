@@ -46,6 +46,7 @@ fn mv_to(source: &Path, target: &Path, options: TransferOptions) -> JobSpec {
             target: v(target),
         }],
         options,
+        retried: false,
     })
 }
 
@@ -1250,6 +1251,89 @@ fn a_folder_on_another_volume_is_never_retried() {
     assert_eq!((again.done.files, again.done.dirs), (0, 0));
     assert_eq!(read(&mnt.join("x.txt")), "X");
     assert!(!g.dst.join("dir").join("mnt").exists());
+}
+
+/// A mount point in a folder moved that cannot be examined (its volume dropped) fails before
+/// its volume is looked at, so it is in the retry, as an item by itself. The retry looks at
+/// the folder it is in first: a folder above it that cannot be examined fails it, and once the
+/// volume is back it fails as on another volume again. Nothing on that volume is moved either
+/// way.
+#[test]
+fn a_retried_move_never_moves_a_mount_point_whole() {
+    let f = fx();
+    write_tree(&f.src, &[("d/a.txt", "A"), ("d/mnt/x.txt", "X")]);
+    let mnt = f.src.join("d").join("mnt");
+    let failed = |rep: &rf_jobs::JobReport| -> Vec<_> {
+        rep.failures
+            .iter()
+            .map(|x| (x.stage, x.source.clone(), x.kind, x.reason.clone()))
+            .collect()
+    };
+    let dropped = FaultyProvider::local(vec![
+        Fault::CrossDevice,
+        Fault::FailStat { name: "mnt".into() },
+        Fault::OtherVolume { under: v(&mnt) },
+    ]);
+    // To a name of its own, so that only the folder the mount point is in is called "d".
+    let job = mv_to(
+        &f.src.join("d"),
+        &f.dst.join("e"),
+        TransferOptions::default(),
+    );
+    let rep = run_on(&job, &dropped.vfs(), &NonInteractive);
+    assert_eq!(
+        failed(&rep),
+        [(
+            Stage::Read,
+            Some(v(&mnt)),
+            ErrorKind::PermissionDenied,
+            None
+        )]
+    );
+    let retry = rep.retry_spec().expect("a failure a retry may get past");
+    let JobSpec::Transfer(asked) = &retry else {
+        panic!("a transfer: {retry:?}");
+    };
+    let sources: Vec<_> = asked.items.iter().map(|item| item.source.clone()).collect();
+    assert_eq!(sources, [v(&mnt)]);
+
+    // The folder it is in cannot be examined: it fails, and stays.
+    let blind = FaultyProvider::local(vec![
+        Fault::CrossDevice,
+        Fault::FailStat { name: "d".into() },
+    ]);
+    let again = run_on(&retry, &blind.vfs(), &NonInteractive);
+    assert_eq!(
+        failed(&again),
+        [(
+            Stage::Read,
+            Some(v(&mnt)),
+            ErrorKind::PermissionDenied,
+            None
+        )]
+    );
+    assert_eq!(read(&mnt.join("x.txt")), "X");
+    assert!(!f.dst.join("e").join("mnt").exists());
+
+    // The volume is back: on another volume than its folder, it is not moved, and that is no
+    // failure to retry.
+    let back = FaultyProvider::local(vec![
+        Fault::CrossDevice,
+        Fault::OtherVolume { under: v(&mnt) },
+    ]);
+    let again = run_on(&retry, &back.vfs(), &NonInteractive);
+    assert_eq!(
+        failed(&again),
+        [(
+            Stage::Read,
+            Some(v(&mnt)),
+            ErrorKind::Unsupported,
+            Some(FailureReason::OtherVolume)
+        )]
+    );
+    assert_eq!(read(&mnt.join("x.txt")), "X");
+    assert!(!f.dst.join("e").join("mnt").exists());
+    assert_eq!(again.retry_spec(), None);
 }
 
 /// The undo of a folder moved across volumes makes the source folders again with the times

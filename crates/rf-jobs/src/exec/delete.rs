@@ -50,6 +50,10 @@ use crate::undo::{TrashedItem, UndoRecord};
 /// inside another one of the job (or one given twice) goes with the first and then fails as
 /// `NotFound`, while one met first is deleted on its own. Nothing is deleted twice or outside
 /// what was given, so the report only shows an extra failure.
+///
+/// A retry ([`DeleteSpec::retried`]) checks each path against the folder it is in, as the plan
+/// found that folder, as a walk checks an item below a path: a folder on another volume (a
+/// mount point) fails as `OtherVolume` and is neither entered nor sent to the trash.
 pub(crate) fn run_delete(ctx: &mut Ctx<'_>, spec: &DeleteSpec) {
     let Some(items) = plan(ctx, spec) else {
         return;
@@ -57,18 +61,40 @@ pub(crate) fn run_delete(ctx: &mut Ctx<'_>, spec: &DeleteSpec) {
     match spec.method {
         DeleteMethod::Trash => trash(ctx, spec.errors, &items),
         DeleteMethod::Permanent => {
-            for (path, entry) in &items {
+            for item in &items {
                 let walk = Walk {
                     errors: spec.errors,
                     guard: None,
                     recheck: None,
                 };
-                let deleted = delete_entry(ctx, walk, path, entry, Level::TOP, None, None);
+                let (path, entry, parent) = (&item.path, &item.entry, item.parent());
+                let deleted = delete_entry(ctx, walk, path, entry, Level::TOP, parent, None);
                 if deleted.is_break() {
                     break;
                 }
             }
         }
+    }
+}
+
+/// A path of a delete as its plan found it.
+#[derive(Debug)]
+struct Planned {
+    path: VPath,
+    /// What `stat` found for it.
+    entry: Entry,
+    /// For a path of a retry ([`DeleteSpec::retried`]), the folder it is in and what `stat`
+    /// found for that folder; `None` for a path of any other delete, or one without a folder
+    /// (a volume root).
+    folder: Option<(VPath, Entry)>,
+}
+
+impl Planned {
+    /// The folder the path is in, for the steps on it to check, if the plan looked at one.
+    fn parent(&self) -> Option<Parent<'_>> {
+        self.folder
+            .as_ref()
+            .map(|(path, entry)| Parent { path, entry })
     }
 }
 
@@ -341,41 +367,63 @@ impl Guard {
 
 /// What the job will delete: each path of `spec` that `stat` finds (a link itself, not what it
 /// leads to), with that entry. A path `stat` cannot find fails as `Stage::Plan` under the
-/// job's error policy and is left out.
+/// job's error policy and is left out. For a retry ([`DeleteSpec::retried`]) the folder each
+/// path is in is `stat`ed too, and a path whose folder cannot be examined fails the same way:
+/// it is not deleted without that folder to check it against.
 ///
 /// The totals count items, never bytes, since a delete reads no file. A trash counts each path
 /// alone, as one file or one folder. A permanent delete counts everything it will meet (see
-/// [`count_tree`]). `None` when the job was cancelled or aborted.
-fn plan(ctx: &mut Ctx<'_>, spec: &DeleteSpec) -> Option<Vec<(VPath, Entry)>> {
+/// [`count_tree`]), and for a retry nothing on another volume than the folder a path is in.
+/// `None` when the job was cancelled or aborted.
+fn plan(ctx: &mut Ctx<'_>, spec: &DeleteSpec) -> Option<Vec<Planned>> {
     let mut found = Vec::with_capacity(spec.paths.len());
     for path in &spec.paths {
         let stat = ctx.attempt(spec.errors, Some(path), None, |ctx| {
             ctx.check().at(Stage::Plan)?;
             let provider = ctx.provider(path).at(Stage::Plan)?;
             let entry = provider.stat(path).at(Stage::Plan)?;
-            Ok((provider, entry))
+            let folder = match path.parent().filter(|_| spec.retried) {
+                Some(folder) => {
+                    let found = provider.stat(&folder).at(Stage::Plan)?;
+                    Some((folder, found))
+                }
+                None => None,
+            };
+            Ok((provider, entry, folder))
         });
         match stat {
-            Attempt::Done((provider, entry)) => found.push((path, provider, entry)),
+            Attempt::Done((provider, entry, folder)) => found.push((path, provider, entry, folder)),
             Attempt::Skipped => {}
             Attempt::Stop => return None,
         }
     }
     let mut totals = Totals::default();
     let mut items = Vec::with_capacity(found.len());
-    for (path, provider, entry) in found {
+    for (path, provider, entry, folder) in found {
         match spec.method {
             DeleteMethod::Trash => count_one(&entry, &mut totals),
             DeleteMethod::Permanent => {
-                let counted =
-                    count_tree(ctx, &*provider, path, &entry, Level::TOP, None, &mut totals);
+                let above = folder.as_ref().and_then(|(_, folder)| folder.volume_id);
+                let counted = count_tree(
+                    ctx,
+                    &*provider,
+                    path,
+                    &entry,
+                    Level::TOP,
+                    above,
+                    &mut totals,
+                );
                 if counted.is_err() {
                     ctx.stop(Stopped::Cancelled);
                     return None;
                 }
             }
         }
-        items.push((path.clone(), entry));
+        items.push(Planned {
+            path: path.clone(),
+            entry,
+            folder,
+        });
     }
     ctx.planned(totals);
     Some(items)
@@ -392,7 +440,8 @@ fn count_one(entry: &Entry, totals: &mut Totals) {
 
 /// Counts the item `path` of `provider`, which `entry` describes, and for a folder everything
 /// in it, as [`delete_entry`] will meet it; `level` says how far below a path of the job it is,
-/// and `above` is the volume of the folder it is in (`None` for a path of the job).
+/// and `above` is the volume of the folder it is in (`None` for a path of the job, unless the
+/// job is a retry that looked at that folder).
 ///
 /// Only a real folder (`EntryKind::Dir`, as `stat` and `list` see it, never following a link)
 /// is listed. An item deeper than [`MAX_DEPTH`] and a folder on another volume than `above`
@@ -485,12 +534,19 @@ pub(crate) fn deleted_not_trashed(path: &VPath) -> Failed {
 /// holds it when the system tells (`UndoRecord::Trashed`); `None` when none went. A provider
 /// that deletes an item for good when it is asked to trash it leaves a `Stage::Delete` warning
 /// (`DeletedNotTrashed`) and no undo record for that item.
-fn trash(ctx: &mut Ctx<'_>, errors: ErrorPolicy, items: &[(VPath, Entry)]) {
+///
+/// In a retry, a path is looked at again first and checked against the folder it is in (see
+/// [`on_the_volume_of`]): one on another volume stays, and fails as `OtherVolume`.
+fn trash(ctx: &mut Ctx<'_>, errors: ErrorPolicy, items: &[Planned]) {
     let mut trashed = Vec::new();
-    for (path, entry) in items {
+    for item in items {
+        let (path, entry) = (&item.path, &item.entry);
         let deleted = ctx.attempt(errors, Some(path), None, |ctx| {
             ctx.check().at(Stage::Delete)?;
             let provider = ctx.provider(path).at(Stage::Delete)?;
+            if let Some(parent) = item.parent() {
+                on_the_volume_of(&*provider, path, parent)?;
+            }
             ctx.working_on(path);
             let deleted = trash_one(&*provider, path)?;
             let stamp = sent_stamp(&*provider, &deleted);
@@ -520,6 +576,24 @@ fn trash(ctx: &mut Ctx<'_>, errors: ErrorPolicy, items: &[(VPath, Entry)]) {
     }
 }
 
+/// Checks that the item `path`, a path of a retried trash, is on the volume of the folder it is
+/// in, `parent`, as the plan found that folder: `stat` looks at the item now, and the folder must
+/// still be the folder the plan found (see [`restat`]). An item on another volume (a mount point;
+/// both volume IDs known) fails as `Stage::Delete` with `Unsupported` (`OtherVolume`), as a walk
+/// fails a folder below a path that it does not enter; one that `stat` cannot examine fails too.
+fn on_the_volume_of(
+    provider: &dyn Provider,
+    path: &VPath,
+    parent: Parent<'_>,
+) -> Result<(), Failed> {
+    let now = provider.stat(path).at(Stage::Delete)?;
+    restat(provider, parent.path, parent.entry)?;
+    if on_another_volume(parent.entry.volume_id, now.volume_id) {
+        return Err(other_volume(Stage::Delete, path));
+    }
+    Ok(())
+}
+
 /// Whether the job goes on after an item of a permanent delete, `Break` once it is cancelled or
 /// aborted, and whether the item is gone with everything in it (`Continue(true)`).
 type Flow = ControlFlow<(), bool>;
@@ -545,26 +619,35 @@ fn unless_gone<T>(step: Result<T, Failed>, child: bool) -> Result<Option<T>, Fai
     }
 }
 
-/// What a step on an item makes of `own`, its first look at the item, once it has checked the
-/// folder the item is in, `parent` (`None` for a path of the job): that folder is `stat`ed
-/// again and must still be what the walk listed (see [`restat`]). A swap of that folder, or of
-/// any folder above it, for a link makes its path lead to another folder, with another
-/// identity, so the step fails then, whatever `own` says, and on every system. Only once that
-/// check has passed does a `NotFound` of `own` mean that the item went by itself (see
+/// What a step on an item at `level` makes of `own`, its first look at the item, once it has
+/// checked the folder the item is in, `parent` (`None` for a path of the job, unless the job is
+/// a retry that looked at that folder): that folder is `stat`ed again and must still be what
+/// the walk listed, or the plan found (see [`restat`]). A swap of that folder, or of any folder
+/// above it, for a link makes its path lead to another folder, with another identity, so the
+/// step fails then, whatever `own` says, and on every system. Only once that check has passed
+/// does a `NotFound` of `own` mean that an item below a path of the job went by itself (see
 /// [`unless_gone`]).
 fn checked<T>(
     provider: &dyn Provider,
     parent: Option<Parent<'_>>,
+    level: Level<'_>,
     own: Result<T, Failed>,
 ) -> Result<Option<T>, Failed> {
     if let Some(parent) = parent {
         restat(provider, parent.path, parent.entry)?;
     }
-    unless_gone(own, parent.is_some())
+    unless_gone(own, below_a_path(level))
+}
+
+/// Whether an item at `level` lies below a path of the job, rather than being one: an item that
+/// is gone by the time its step comes then went by itself (see [`unless_gone`]).
+fn below_a_path(level: Level<'_>) -> bool {
+    level.depth() > 0
 }
 
 /// Deletes `path`, which `entry` describes, for good; `level` says how far below a path of the
-/// job it is, and `parent` is the folder it is in (`None` for a path of the job). Every step is
+/// job it is, and `parent` is the folder it is in (`None` for a path of the job, unless the job
+/// is a retry: see [`run_delete`]). Every step is
 /// an attempt under the walk's error policy that checks for a pause or a cancel first, so a
 /// failure, a retry and the progress go item by item. Each step looks at its item, then checks
 /// its folder (see [`checked`]), then holds the item to the walk's [`Guard`] if it has one, and
@@ -634,7 +717,7 @@ fn delete_leaf(
         let provider = ctx.provider(path).at(Stage::Delete)?;
         ctx.working_on(path);
         let own = restat(&*provider, path, entry);
-        let Some(now) = checked(&*provider, parent, own)? else {
+        let Some(now) = checked(&*provider, parent, level, own)? else {
             return Ok(None);
         };
         if let Some(guard) = walk.guard
@@ -650,7 +733,7 @@ fn delete_leaf(
             // The look at the original took a while: the item itself is the last one looked at
             // before it goes, with nothing to wait for between (see [`Recheck::allows`]).
             let own = restat(&*provider, path, &now);
-            let Some(now) = checked(&*provider, parent, own)? else {
+            let Some(now) = checked(&*provider, parent, level, own)? else {
                 return Ok(None);
             };
             if let Some(guard) = walk.guard
@@ -661,7 +744,7 @@ fn delete_leaf(
         }
         unless_gone(
             provider.delete_leaf(path).at(Stage::Delete),
-            parent.is_some(),
+            below_a_path(level),
         )
     });
     match deleted {
@@ -695,7 +778,7 @@ fn open_dir(
     guard: Option<Guard>,
 ) -> Result<Option<(Entry, Vec<Entry>)>, Failed> {
     let own = restat(provider, path, entry);
-    let Some(before) = checked(provider, parent, own)? else {
+    let Some(before) = checked(provider, parent, level, own)? else {
         return Ok(None);
     };
     let above = parent.and_then(|parent| parent.entry.volume_id);
@@ -708,7 +791,7 @@ fn open_dir(
         return Err(changed_copy(path));
     }
     ctx.working_on(path);
-    let child = parent.is_some();
+    let child = below_a_path(level);
     let listed = ctx.list(provider, path).at(Stage::Delete);
     let Some(children) = unless_gone(listed, child)? else {
         return Ok(None);
@@ -793,7 +876,7 @@ fn delete_dir(
         ctx.check().at(Stage::Delete)?;
         let provider = ctx.provider(path).at(Stage::Delete)?;
         let own = restat(&*provider, path, &before);
-        let Some(now) = checked(&*provider, parent, own)? else {
+        let Some(now) = checked(&*provider, parent, level, own)? else {
             return Ok(None);
         };
         // Emptied by now: its original must still be a folder, if the job paused since the look.
@@ -809,7 +892,7 @@ fn delete_dir(
             }
             removed => removed,
         };
-        unless_gone(removed.at(Stage::Delete), parent.is_some())
+        unless_gone(removed.at(Stage::Delete), below_a_path(level))
     });
     match removed {
         Attempt::Done(Some(())) => {
@@ -858,6 +941,7 @@ mod tests {
             paths: vec![VPath::local(root.join(selected)).unwrap()],
             method: DeleteMethod::Permanent,
             errors: ErrorPolicy::Continue,
+            retried: false,
         });
         let env = ExecEnv::new(&vfs, &NonInteractive).on_event(&on);
         let report = execute(JobId(1), &job, &env);

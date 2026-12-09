@@ -1364,6 +1364,7 @@ mod tests {
             mode: TransferMode::Copy,
             items: Vec::new(),
             options: TransferOptions::default(),
+            retried: false,
         });
         let control = Control::new();
         let job = RunningJob::new(id, Arc::new(spec), LaneId::MAIN, control);
@@ -1624,6 +1625,7 @@ mod tests {
             paths: vec![v(t.path())],
             method: DeleteMethod::Trash,
             errors: ErrorPolicy::Continue,
+            retried: false,
         });
         let at = SystemTime::now();
         let records = [

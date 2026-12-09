@@ -739,6 +739,7 @@ pub fn permanent_delete(paths: Vec<VPath>) -> JobSpec {
         paths,
         method: DeleteMethod::Permanent,
         errors: ErrorPolicy::Continue,
+        retried: false,
     })
 }
 
@@ -1157,6 +1158,7 @@ mod tests {
                 paths: vec![path("a.txt")],
                 method: DeleteMethod::Permanent,
                 errors: ErrorPolicy::Continue,
+                retried: false,
             }))
         );
         let refused = Confirm::delete_permanently(paths, DeleteWhy::TrashRefused);

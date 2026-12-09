@@ -373,6 +373,7 @@ fn default_lanes_keep_quick_jobs_off_the_main_lane() {
         paths: vec![],
         method: DeleteMethod::Trash,
         errors: ErrorPolicy::Continue,
+        retried: false,
     });
     assert_eq!(DefaultLanes.lane(&del), LaneId::MAIN);
 }

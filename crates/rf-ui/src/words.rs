@@ -3907,6 +3907,7 @@ mod tests {
                 mode,
                 items: Vec::new(),
                 options: TransferOptions::default(),
+                retried: false,
             })
         };
         let delete = |method| {
@@ -3914,6 +3915,7 @@ mod tests {
                 paths: Vec::new(),
                 method,
                 errors: ErrorPolicy::default(),
+                retried: false,
             })
         };
         assert_eq!(JobWork::of(&transfer(TransferMode::Copy)), JobWork::Copy);
@@ -4200,6 +4202,7 @@ mod tests {
             paths: vec![path("a"), path("b")],
             method: DeleteMethod::Trash,
             errors: ErrorPolicy::default(),
+            retried: false,
         });
         assert_eq!(job_detail(&delete), "항목 2개");
         let rename = JobSpec::Rename {

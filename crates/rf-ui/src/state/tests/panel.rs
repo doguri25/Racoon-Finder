@@ -15,6 +15,7 @@ pub(super) fn running(state: &mut AppState, id: u64, name: &str) {
         paths: vec![folder("a").join(name).expect("a name")],
         method: DeleteMethod::Trash,
         errors: ErrorPolicy::Continue,
+        retried: false,
     });
     state.track(Started {
         id: JobId(id),
@@ -39,6 +40,7 @@ fn end(state: &mut AppState, id: u64) {
         paths: Vec::new(),
         method: DeleteMethod::Trash,
         errors: ErrorPolicy::Continue,
+        retried: false,
     });
     state.job_event(JobEvent::Finished {
         id: JobId(id),
@@ -154,6 +156,7 @@ fn waiting(state: &mut AppState, id: u64, name: &str) {
         paths: vec![folder("a").join(name).expect("a name")],
         method: DeleteMethod::Trash,
         errors: ErrorPolicy::Continue,
+        retried: false,
     });
     state.track(Started {
         id: JobId(id),

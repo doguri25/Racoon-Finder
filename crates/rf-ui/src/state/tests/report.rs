@@ -39,6 +39,7 @@ fn trash(names: &[&str]) -> JobSpec {
         paths: names.iter().map(|name| in_a(name)).collect(),
         method: DeleteMethod::Trash,
         errors: ErrorPolicy::Continue,
+        retried: false,
     })
 }
 

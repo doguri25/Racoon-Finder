@@ -21,6 +21,7 @@ fn del(paths: &[PathBuf], method: DeleteMethod) -> JobSpec {
         paths: paths.iter().map(v).collect(),
         method,
         errors: ErrorPolicy::Continue,
+        retried: false,
     })
 }
 
@@ -616,6 +617,7 @@ mod walk {
             paths: vec![v(&dir)],
             method: DeleteMethod::Permanent,
             errors: ErrorPolicy::Ask,
+            retried: false,
         });
         let env = ExecEnv::new(&vfs, &resolver).on_event(&on);
         let rep = execute(JobId::generate(), &job, &env);
@@ -656,6 +658,135 @@ mod walk {
             [(Stage::Delete, ErrorKind::NotFound, Some(v(&inner)))]
         );
         assert_eq!(tree(&f.src).into_keys().collect::<Vec<_>>(), ["keep.txt"]);
+    }
+
+    /// The stage, source, kind and reason of each failure of `rep`.
+    fn failed(
+        rep: &rf_jobs::JobReport,
+    ) -> Vec<(
+        Stage,
+        Option<rf_core::VPath>,
+        ErrorKind,
+        Option<rf_jobs::FailureReason>,
+    )> {
+        rep.failures
+            .iter()
+            .map(|x| (x.stage, x.source.clone(), x.kind, x.reason.clone()))
+            .collect()
+    }
+
+    /// A mount point in a folder deleted for good that cannot be examined (its volume dropped)
+    /// fails before its volume is looked at, so it is in the retry, as a path by itself. The
+    /// retry looks at the folder it is in first: a folder above it that cannot be examined
+    /// fails it, and once the volume is back it fails as on another volume again. Nothing on
+    /// that volume is deleted either way.
+    #[test]
+    fn a_retried_delete_never_deletes_a_mount_point_whole() {
+        use rf_jobs::FailureReason;
+
+        let f = fx();
+        write_tree(&f.src, &[("d/a.txt", "A"), ("d/mnt/x.txt", "X")]);
+        let (d, mnt) = (f.src.join("d"), f.src.join("d").join("mnt"));
+        let dropped = FaultyProvider::local(vec![
+            Fault::FailStat { name: "mnt".into() },
+            Fault::OtherVolume { under: v(&mnt) },
+        ]);
+        let job = del(std::slice::from_ref(&d), DeleteMethod::Permanent);
+        let rep = run_on(&job, &dropped.vfs(), &NonInteractive);
+        assert_eq!(
+            failed(&rep),
+            [(
+                Stage::Delete,
+                Some(v(&mnt)),
+                ErrorKind::PermissionDenied,
+                None
+            )]
+        );
+        let retry = rep.retry_spec().expect("a failure a retry may get past");
+        let JobSpec::Delete(asked) = &retry else {
+            panic!("a delete: {retry:?}");
+        };
+        assert_eq!(asked.paths, [v(&mnt)]);
+
+        // The folder it is in cannot be examined: it fails, and stays.
+        let blind = FaultyProvider::local(vec![Fault::FailStat { name: "d".into() }]);
+        let again = run_on(&retry, &blind.vfs(), &NonInteractive);
+        assert_eq!(
+            failed(&again),
+            [(
+                Stage::Plan,
+                Some(v(&mnt)),
+                ErrorKind::PermissionDenied,
+                None
+            )]
+        );
+        assert_eq!(std::fs::read_to_string(mnt.join("x.txt")).unwrap(), "X");
+
+        // The volume is back: on another volume than its folder, it is neither entered nor
+        // removed, and that is no failure to retry.
+        let back = FaultyProvider::local(vec![Fault::OtherVolume { under: v(&mnt) }]);
+        let again = run_on(&retry, &back.vfs(), &NonInteractive);
+        assert_eq!(
+            failed(&again),
+            [(
+                Stage::Delete,
+                Some(v(&mnt)),
+                ErrorKind::Unsupported,
+                Some(FailureReason::OtherVolume)
+            )]
+        );
+        assert_eq!((again.planned, again.done), Default::default());
+        assert_eq!(std::fs::read_to_string(mnt.join("x.txt")).unwrap(), "X");
+        assert_eq!(again.retry_spec(), None);
+    }
+
+    /// A trash retries the paths it was given, one of which may be a mount point the user
+    /// chose. Its retry looks at the folder it is in first, too: the whole volume is never
+    /// sent to the trash.
+    #[cfg(unix)]
+    #[test]
+    fn a_retried_trash_never_sends_a_mount_point_whole() {
+        use rf_jobs::FailureReason;
+
+        let f = fx();
+        write_tree(&f.src, &[("d/mnt/x.txt", "X")]);
+        let mnt = f.src.join("d").join("mnt");
+        let root = f.root.join("Trash");
+        let refused = FaultyProvider::local(vec![
+            Fault::FailDelete { name: "mnt".into() },
+            Fault::OtherVolume { under: v(&mnt) },
+            Fault::TrashInto { root: root.clone() },
+        ]);
+        let job = del(std::slice::from_ref(&mnt), DeleteMethod::Trash);
+        let rep = run_on(&job, &refused.vfs(), &NonInteractive);
+        assert_eq!(
+            failed(&rep),
+            [(
+                Stage::Delete,
+                Some(v(&mnt)),
+                ErrorKind::PermissionDenied,
+                None
+            )]
+        );
+        let retry = rep.retry_spec().expect("a failure a retry may get past");
+
+        let back = FaultyProvider::local(vec![
+            Fault::OtherVolume { under: v(&mnt) },
+            Fault::TrashInto { root: root.clone() },
+        ]);
+        let again = run_on(&retry, &back.vfs(), &NonInteractive);
+        assert_eq!(
+            failed(&again),
+            [(
+                Stage::Delete,
+                Some(v(&mnt)),
+                ErrorKind::Unsupported,
+                Some(FailureReason::OtherVolume)
+            )]
+        );
+        assert_eq!(std::fs::read_to_string(mnt.join("x.txt")).unwrap(), "X");
+        assert_eq!(again.undo, None);
+        assert!(!root.join("files").join("mnt").exists());
     }
 }
 

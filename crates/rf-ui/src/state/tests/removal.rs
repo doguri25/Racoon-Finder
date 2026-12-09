@@ -40,6 +40,7 @@ fn running(state: &mut AppState, id: u64) {
         paths: vec![folder("a").join("x").expect("a name")],
         method: DeleteMethod::Trash,
         errors: ErrorPolicy::Continue,
+        retried: false,
     });
     state.track(Started {
         id: JobId(id),
@@ -190,6 +191,7 @@ fn jobs_that_ended_while_the_confirmation_showed_are_not_asked_about() {
             paths: vec![folder("a").join("x").expect("a name")],
             method: DeleteMethod::Trash,
             errors: ErrorPolicy::Continue,
+            retried: false,
         }),
         JobWork::Trash,
         |_| {},

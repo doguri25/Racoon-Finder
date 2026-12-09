@@ -712,6 +712,7 @@ fn a_case_only_spelling_of_the_source_is_the_source() {
         mode: TransferMode::Copy,
         items: vec![item("a.txt", "A.TXT"), item("dir", "DIR")],
         options: with(ConflictPolicy::Overwrite),
+        retried: false,
     });
     let rep = run_with(&job, &p.vfs(), Os::Windows);
     assert_eq!(rep.outcome, Outcome::Completed, "{:?}", rep.failures);

@@ -126,6 +126,7 @@ fn kinds_and_journaling() {
         paths: vec![at(&["x"])],
         method: DeleteMethod::Trash,
         errors: ErrorPolicy::Continue,
+        retried: false,
     });
     let ren = JobSpec::Rename {
         from: at(&["a"]),
@@ -140,6 +141,7 @@ fn kinds_and_journaling() {
         mode: TransferMode::Copy,
         items: vec![],
         options: TransferOptions::default(),
+        retried: false,
     });
     assert_eq!(
         [del.kind(), ren.kind(), mk.kind(), copy.kind()],
@@ -182,6 +184,7 @@ fn specs_roundtrip_through_json() {
             paths: vec![VPath::new(Scheme::Remote, "p", &["x"]).unwrap()],
             method: DeleteMethod::Permanent,
             errors: ErrorPolicy::Abort,
+            retried: false,
         }),
         JobSpec::Create {
             parent: root(),

@@ -693,6 +693,7 @@ mod tests {
             paths: vec![VPath::local(p).unwrap()],
             method: DeleteMethod::Trash,
             errors: ErrorPolicy::Continue,
+            retried: false,
         })
     }
 
@@ -1110,6 +1111,7 @@ mod tests {
                 errors: ErrorPolicy::Ask,
                 symlinks: SymlinkMode::Follow,
             },
+            retried: false,
         })
     }
 
@@ -1133,6 +1135,7 @@ mod tests {
             paths: vec![remote(&["a.txt"])],
             method: DeleteMethod::Permanent,
             errors: ErrorPolicy::Abort,
+            retried: false,
         });
         let rename = JobSpec::Rename {
             from: remote(&["a.txt"]),
@@ -1274,6 +1277,40 @@ mod tests {
             resumed: false,
         });
         assert_eq!(serde_json::from_str::<JobSpec>(older).unwrap(), without);
+    }
+
+    /// A delete and a transfer as 0.5.0 wrote them, before `retried` was kept, read as specs
+    /// that are no retries; and one that is no retry is still written that way, the flag only
+    /// when it is set.
+    #[test]
+    fn specs_from_before_retried_are_no_retries() {
+        let older =
+            r#"{"Delete":{"paths":["remote://p/a.txt"],"method":"Permanent","errors":"Abort"}}"#;
+        let delete = DeleteSpec {
+            paths: vec![remote(&["a.txt"])],
+            method: DeleteMethod::Permanent,
+            errors: ErrorPolicy::Abort,
+            retried: false,
+        };
+        pinned(&JobSpec::Delete(delete.clone()), older);
+        let retry = r#"{"Delete":{"paths":["remote://p/a.txt"],"method":"Permanent","errors":"Abort","retried":true}}"#;
+        let delete = DeleteSpec {
+            retried: true,
+            ..delete
+        };
+        pinned(&JobSpec::Delete(delete), retry);
+
+        let older = r#"{"Transfer":{"mode":"Move","items":[{"source":"remote://p/a.txt","target":"remote://p/d/a.txt"}],"options":{"conflict":"AutoRename","errors":"Ask","symlinks":"Follow"}}}"#;
+        pinned(&transfer_golden(), older);
+        let retry = r#"{"Transfer":{"mode":"Move","items":[{"source":"remote://p/a.txt","target":"remote://p/d/a.txt"}],"options":{"conflict":"AutoRename","errors":"Ask","symlinks":"Follow"},"retried":true}}"#;
+        let JobSpec::Transfer(transfer) = transfer_golden() else {
+            unreachable!("a transfer");
+        };
+        let transfer = TransferSpec {
+            retried: true,
+            ..transfer
+        };
+        pinned(&JobSpec::Transfer(transfer), retry);
     }
 
     /// `value` is written as `want`, and `want` reads back as `value`.

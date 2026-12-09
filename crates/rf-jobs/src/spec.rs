@@ -89,6 +89,29 @@ pub struct TransferSpec {
     pub mode: TransferMode,
     pub items: Vec<TransferItem>,
     pub options: TransferOptions,
+    /// Whether this transfer is the retry of the failures of another (`retry_spec` sets it). An
+    /// item of a retry may be one that lay below a source of that job: a folder there that is
+    /// the mount point of another volume may have failed before its volume was looked at (it
+    /// could not be examined, say, while its volume had dropped). Asked for by itself, nothing
+    /// would compare it with the folder it is in, and a move would take that whole volume to
+    /// the target. So a retried move first looks at the folder each source is in, and checks
+    /// the source against it as its walk checks an item below a source: a folder on another
+    /// volume fails as `OtherVolume` again and is not moved, and a source whose folder cannot
+    /// be examined fails and stays. A copy takes nothing away and copies as any other. `false`,
+    /// and not written, for every other transfer, so a spec written before this was kept reads
+    /// as one.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retried: bool,
+}
+
+/// Whether `value` is `false`: a flag that is not written then, so that a spec without it is
+/// written as before the flag was kept.
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde's `skip_serializing_if` calls"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl TransferSpec {
@@ -117,6 +140,7 @@ impl TransferSpec {
             mode,
             items,
             options,
+            retried: false,
         })
     }
 }
@@ -126,6 +150,18 @@ pub struct DeleteSpec {
     pub paths: Vec<VPath>,
     pub method: DeleteMethod,
     pub errors: ErrorPolicy,
+    /// Whether this delete is the retry of the failures of another (`retry_spec` sets it). A
+    /// path of a retry may be one that lay below a path of that job: a folder there that is the
+    /// mount point of another volume may have failed before its volume was looked at (it could
+    /// not be examined, say, while its volume had dropped). Asked for by itself, nothing would
+    /// compare it with the folder it is in, and a delete for good would empty that volume. So a
+    /// retried delete first looks at the folder each path is in, and checks the path against
+    /// it as its walk checks an item below a path: a folder on another volume fails as
+    /// `OtherVolume` again and is neither entered nor sent to the trash, and a path whose folder
+    /// cannot be examined fails and stays. `false`, and not written, for every other delete, so
+    /// a spec written before this was kept reads as one.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retried: bool,
 }
 
 /// One copy a [`DeleteCopiesSpec`] deletes: the item as its copy job left it (an item of the

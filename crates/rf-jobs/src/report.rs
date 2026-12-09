@@ -479,14 +479,18 @@ impl JobReport {
 ///   source folder it came from where it is. A failure no retry can help is left out too
 ///   ([`retry_helps`]): asked for by itself, such an item would either fail again as it did,
 ///   or not be refused any more and have done to it what the job refused to do (what the job
-///   copied copied once more below a link loop, a mounted volume emptied).
+///   copied copied once more below a link loop, a mounted volume emptied). The retry is
+///   [`TransferSpec::retried`]: a move checks each item against the folder it is in, so a
+///   mount point that failed before its volume was looked at is still not moved whole.
 /// - A delete retries the paths that failed, with the same method and error policy, but
 ///   not a failure no retry can help, nor an item too deep ([`retry_delete`]): a mount point
 ///   in a deleted folder (`OtherVolume`) stays out of the retry. A trash is never turned
 ///   into a permanent delete here. The UI may offer one, and only for a failure of kind
 ///   [`ErrorKind::Unsupported`] (the trash refused the item) and only after the user has
 ///   said yes: it then sets `DeleteSpec::method` itself on the spec this gives. A folder a
-///   permanent delete kept because of a failure below it is not in the retry.
+///   permanent delete kept because of a failure below it is not in the retry. The retry is
+///   [`DeleteSpec::retried`]: it checks each path against the folder it is in, so a mount
+///   point that failed before its volume was looked at is still neither deleted nor trashed.
 /// - A delete of copies retries each copy that failed, or that something below it failed
 ///   in, with what its copy job left: it is looked at again before it goes. The retry is
 ///   `DeleteCopiesSpec::resumed`, since this run may have deleted part of a copied folder.
@@ -623,10 +627,12 @@ fn retry_transfer(spec: &TransferSpec, failed: &[ItemFailure]) -> Option<JobSpec
             items.push(item);
         }
     }
+    // An item may have been below a source of this job: the move checks it against its folder.
     (!items.is_empty()).then_some(JobSpec::Transfer(TransferSpec {
         mode: spec.mode,
         items,
         options: spec.options,
+        retried: true,
     }))
 }
 
@@ -648,10 +654,12 @@ fn retry_delete(spec: &DeleteSpec, failed: &[ItemFailure]) -> Option<JobSpec> {
         .filter(|path| seen.insert(*path))
         .cloned()
         .collect();
+    // A path may have been below a path of this job: the delete checks it against its folder.
     (!paths.is_empty()).then_some(JobSpec::Delete(DeleteSpec {
         paths,
         method: spec.method,
         errors: spec.errors,
+        retried: true,
     }))
 }
 
@@ -835,6 +843,7 @@ mod tests {
             mode: TransferMode::Move,
             items: Vec::new(),
             options: transfer_options(),
+            retried: false,
         }))
     }
 
@@ -843,6 +852,7 @@ mod tests {
             paths: vec![path("p1"), path("p2"), path("p3")],
             method,
             errors,
+            retried: false,
         }))
     }
 
@@ -965,8 +975,8 @@ mod tests {
             panic!("{:?}", report.retry_spec())
         };
         assert_eq!(
-            (retry.mode, retry.options),
-            (TransferMode::Move, transfer_options())
+            (retry.mode, retry.options, retry.retried),
+            (TransferMode::Move, transfer_options(), true)
         );
         let pairs: Vec<(VPath, VPath)> = retry
             .items
@@ -1019,6 +1029,7 @@ mod tests {
                     paths: vec![path("p3"), path("p1")],
                     method,
                     errors,
+                    retried: true,
                 }))
             );
         }

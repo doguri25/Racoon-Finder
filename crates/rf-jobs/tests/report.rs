@@ -214,6 +214,7 @@ fn a_failed_trash_can_be_retried_as_a_permanent_delete() {
         paths: vec![v(f.src.join("a"))],
         method: DeleteMethod::Trash,
         errors: ErrorPolicy::Continue,
+        retried: false,
     }));
     let Some(JobSpec::Delete(mut retry)) = rep.retry_spec() else {
         panic!("{:?}", rep.retry_spec())
@@ -324,6 +325,7 @@ fn retrying_a_delete_never_enters_another_volume() {
             paths: vec![v(f.src.join("dir"))],
             method,
             errors: ErrorPolicy::Continue,
+            retried: false,
         });
         assert_eq!(
             deleted(retry_spec(&job, &failed)),
@@ -355,6 +357,7 @@ fn retrying_a_delete_redoes_only_what_failed() {
         paths: vec![v(f.src.join("ok")), v(f.src.join("gone"))],
         method: DeleteMethod::Permanent,
         errors: ErrorPolicy::Continue,
+        retried: false,
     });
     let rep = run(&job);
     assert!(!f.src.join("ok").exists());
@@ -381,6 +384,7 @@ fn retrying_a_delete_redoes_only_what_failed() {
             ],
             method,
             errors,
+            retried: false,
         });
         let failed = [
             delete_failure(&f.src.join("kept"), Stage::Delete, None),

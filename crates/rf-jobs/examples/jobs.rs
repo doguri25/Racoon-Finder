@@ -230,6 +230,7 @@ fn run(options: Options) -> bool {
                 paths,
                 method,
                 errors: ErrorPolicy::Continue,
+                retried: false,
             };
             finish(&engine, &events, JobSpec::Delete(spec))
         }
@@ -257,6 +258,7 @@ fn trash_undo(engine: &JobEngine, events: &Receiver<JobEvent>, path: VPath) -> b
         paths: vec![path],
         method: DeleteMethod::Trash,
         errors: ErrorPolicy::Continue,
+        retried: false,
     };
     if !finish(engine, events, JobSpec::Delete(spec)) {
         return false;

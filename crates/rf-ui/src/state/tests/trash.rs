@@ -780,6 +780,7 @@ fn the_trash_is_listed_again_after_its_jobs_and_when_the_window_comes_to_the_fro
         paths: vec![folder("b").join("x").expect("a name")],
         method: DeleteMethod::Trash,
         errors: ErrorPolicy::Continue,
+        retried: false,
     });
     let effects = finish(&mut state, 1, &trash_job, JobWork::Trash, |report| {
         report.outcome = Outcome::Completed;

@@ -413,6 +413,7 @@ fn undo_of_a_trash_puts_the_file_back() {
         paths: vec![v(f.src.join(&n))],
         method: rf_jobs::DeleteMethod::Trash,
         errors: rf_jobs::ErrorPolicy::Continue,
+        retried: false,
     };
     done(&e, &rx, JobSpec::Delete(del));
     assert!(!f.src.join(&n).exists());
@@ -598,6 +599,7 @@ mod beyond {
             paths: paths.iter().map(v).collect(),
             method: DeleteMethod::Trash,
             errors: ErrorPolicy::Continue,
+            retried: false,
         })
     }
 
@@ -897,6 +899,7 @@ mod beyond {
             paths: vec![v(f.src.join("c"))],
             method: DeleteMethod::Permanent,
             errors: ErrorPolicy::Continue,
+            retried: false,
         });
         let rep = done(&e, &rx, gone);
         assert_eq!((rep.outcome, rep.undo.clone()), (Outcome::Completed, None));

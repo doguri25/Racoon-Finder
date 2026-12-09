@@ -605,6 +605,7 @@ fn trash_refused_asks_before_permanent_delete() {
             paths: vec![local(&left.join("a.txt"))],
             method: DeleteMethod::Trash,
             errors: ErrorPolicy::Continue,
+            retried: false,
         });
         let effect = Effect::Job(JobEffect::Submit {
             spec: trash,

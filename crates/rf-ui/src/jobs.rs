@@ -1853,6 +1853,7 @@ mod tests {
                 paths: vec![path("a"), path("b")],
                 method: rf_jobs::DeleteMethod::Trash,
                 errors: rf_jobs::ErrorPolicy::Continue,
+                retried: false,
             }),
         );
         report.outcome = Outcome::CompletedWithErrors;

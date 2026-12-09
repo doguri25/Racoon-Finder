@@ -277,6 +277,7 @@ fn undo_move(
             })
             .collect(),
         options: MOVE_BACK,
+        retried: false,
     };
     transfer::run_transfer(ctx, &back);
     let (moved, mut made_back, mut removed, copied_back) = match ctx.report.undo.take() {
