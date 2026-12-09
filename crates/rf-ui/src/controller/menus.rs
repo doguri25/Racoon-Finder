@@ -218,7 +218,13 @@ impl Menus {
             open.title = title;
             open.model.set_items(items);
         }
-        // Every row has new words: the panels take their rows anew.
+        // Every row has new words: the panels take their rows anew. Why this is needed is not
+        // known. What was seen (Slint 1.18.1, the testing backend): with each changed row set in
+        // place (`set_row_data`), as `show` does, an open sub-menu went on showing the old words
+        // while its row model held the new ones, and the menu itself did not. Emptying the
+        // models first makes `show` fill them whole (`set_vec`), so every panel builds its rows
+        // again; nothing else is lost, since the open levels, the keyed items and the scrolls
+        // are the model's (`MenuModel::set_items` keeps them).
         for rows in &self.rows {
             rows.clear();
         }

@@ -2765,7 +2765,7 @@ impl Controller {
     /// of a drop's action chooses without a key: winit tells neither where the pointer was nor
     /// the keys held, nor whether the app they came from allows a move, so only a copy is
     /// allowed. The menu of 놓을 때 묻기 (the setting 매번 묻기) shows where the pointer was last.
-    /// Nothing while a dialog, quick look or a list of the window shows over the panes
+    /// Nothing while a dialog, quick look or a list or menu of the window shows over the panes
     /// (`drops-blocked`), as a drag of another app finds no place then.
     fn files_dropped(&self) {
         let paths = self.dropped_files.take();
