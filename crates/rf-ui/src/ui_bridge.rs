@@ -1688,7 +1688,8 @@ pub fn tr_keys() -> impl Iterator<Item = &'static str> {
 /// Gives `window` its words in the language of the run (I18N-01): every property of its `Tr`,
 /// from `ui.ftl`. A global is per window, so each window, the tray icon too, is given them right
 /// after it is made: [`new_main_window`], [`new_notice_window`], [`new_job_window`] and
-/// [`new_job_tray`] make them so, and nothing else makes them.
+/// [`new_job_tray`] make them so, and nothing else makes them. When the language changes, the
+/// controller gives each window that is there its words again (`Controller::reword`).
 pub fn speak<'a, W>(window: &'a W)
 where
     Tr<'a>: slint::Global<'a, W>,

@@ -187,7 +187,7 @@ export component MainWindow inherits Window {
     in property <int> density: 1;
     in property <int> font-scale: 100;
     // The language chosen in 보기 ▸ 테마 (0 시스템 설정 따르기, 1 한국어, 2 English; I18N-01), for
-    // its marks: the window speaks the one it started with until the next start.
+    // its marks: the window speaks it at once (Rust gives every window its words again).
     in property <int> language-choice;
     in-out property <bool> show-hidden;
     in-out property <bool> show-extensions: true;

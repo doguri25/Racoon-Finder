@@ -1,6 +1,6 @@
 // The 보기 menu of the toolbar: how the active pane shows its folder (its view mode, order and
 // columns, which its column heads change too), the theme with the density and the size of the
-// text (테마 ▸, THEME-07) and the language of the window (I18N-01, from the next start), the hidden
+// text (테마 ▸, THEME-07) and the language of the windows (I18N-01, at once), the hidden
 // items and the extensions of
 // the names, the toolbar itself (LAY-10), the folder tree (폴더 트리 ▸, LAY-03: one shared tree,
 // a tree for each pane, or none, and F6 to it) and the preview panel, the layout and the commands
@@ -35,8 +35,8 @@ export component ViewMenu inherits ContextMenuArea {
     // 130) chosen (THEME-07).
     in property <int> density: 1;
     in property <int> font-scale: 100;
-    // The language chosen (0 시스템 설정 따르기, 1 한국어, 2 English; I18N-01): the window keeps
-    // the one it started with until the next start.
+    // The language chosen (0 시스템 설정 따르기, 1 한국어, 2 English; I18N-01), which the
+    // windows speak at once.
     in property <int> language-choice;
     // The layout, the hidden items and the extensions, two-way with the window's. The folder
     // tree shows (`show-tree`) with a tree for each pane (`tree-per-pane`) or one shared tree.
@@ -263,7 +263,7 @@ export component ViewMenu inherits ContextMenuArea {
     }
 
     // The marks of 테마's languages, one at a time. An item marks itself, and Rust keeps the
-    // choice for the next start (and sets `language-choice` back).
+    // choice, has every window speak it at once, and sets `language-choice` back.
     private property <bool> system-language-mark: true;
     private property <bool> korean-mark;
     private property <bool> english-mark;
