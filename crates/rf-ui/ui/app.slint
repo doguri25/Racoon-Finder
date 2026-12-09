@@ -143,8 +143,13 @@ export component MainWindow inherits Window {
     // three rows, over its share.
     private property <length> panel-chrome: toolbar.height + 2 * Theme.gap-m + (root.dual-pane && root.stacked ? Theme.gap-m + (max(left.chrome, right.chrome) + 3 * Theme.row-height) / root.panel-share - 3 * Theme.row-height : max(left.chrome, right.chrome));
     // The smaller of the two shares the divider gives the panes one above the other, within
-    // the split's bounds (0.1 to 0.9 of the room).
-    private property <float> panel-share: min(clamp(root.split-share, 0.1, 0.9), 1 - clamp(root.split-share, 0.1, 0.9));
+    // the split's bounds (0.1 to 0.9 of the room): the divider's own while it is dragged.
+    private property <float> panel-share: min(clamp(split.share, 0.1, 0.9), 1 - clamp(split.share, 0.1, 0.9));
+    // The room the job panel under the panes has: the keys' line shows again as it changes.
+    private property <length> panel-room: panel-page.visible-height;
+    changed panel-room => {
+        jobs.reveal-keys();
+    }
     // The dialog that is open, and what each kind shows. Rust sets the view before the kind.
     in property <DialogKind> dialog: DialogKind.none;
     in property <NameView> name-view;
@@ -1078,8 +1083,10 @@ export component MainWindow inherits Window {
     // tall shows: the panel scrolls as little as it can to it, to its top when it is taller than
     // the panel's room (as the floating job window's `reveal`).
     function panel-reveal(top: length, height: length) {
-        let shown = -panel-page.content-y;
         let lowest = min(0px, panel-page.visible-height - panel-page.content-height);
+        // A panel whose lines went keeps no scroll past its end.
+        panel-page.content-y = clamp(panel-page.content-y, lowest, 0px);
+        let shown = -panel-page.content-y;
         if (top < shown || height > panel-page.visible-height) {
             panel-page.content-y = max(lowest, -top);
         } else if (top + height > shown + panel-page.visible-height) {

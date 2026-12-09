@@ -75,8 +75,10 @@ export component JobWindow inherits Window {
     // The part of the panel from `top` (from the panel's top) and `height` tall shows: the page
     // scrolls as little as it can to it, to its top when it is taller than the window.
     function reveal(top: length, height: length) {
-        let shown = -page.content-y;
         let lowest = min(0px, page.visible-height - page.content-height);
+        // A panel whose lines went keeps no scroll past its end.
+        page.content-y = clamp(page.content-y, lowest, 0px);
+        let shown = -page.content-y;
         if (top < shown || height > page.visible-height) {
             page.content-y = max(lowest, -top);
         } else if (top + height > shown + page.visible-height) {
@@ -88,6 +90,11 @@ export component JobWindow inherits Window {
     // which then holds two running jobs, a waiting one and both lists open, and one more for
     // each 150px beyond.
     private property <int> lines: clamp(floor((root.height - 460px) / 150px) + 1, 1, 8);
+    // The window's room for the panel: the keys' line shows again as it changes.
+    private property <length> room: page.visible-height;
+    changed room => {
+        panel.reveal-keys();
+    }
     private property <bool> nothing: root.job-rows.length == 0 && root.job-queue.length == 0 && root.recent-rows.length == 0 && root.history-title == "";
 
     title: root.window-title;

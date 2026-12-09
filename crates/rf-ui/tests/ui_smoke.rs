@@ -5987,9 +5987,9 @@ fn lies_in_a_row(frame: &ElementHandle, row: &[ElementHandle], pad: f32, what: &
 #[test]
 fn the_dialogs_hold_their_words_in_both_languages_at_the_largest_look() {
     let window = window();
+    ui_bridge::follow_theme(&window);
     window.window().set_size(LogicalSize::new(900.0, 560.0));
-    window.set_density(2);
-    window.set_font_scale(130);
+    show_look(&window, 2, 130);
     for lang in [Lang::Ko, Lang::En] {
         let words = Localizer::new(lang);
         ui_bridge::speak_in(&window, &words);
@@ -7082,9 +7082,15 @@ fn the_job_window_at_its_smallest_holds_the_panel_with_every_list_open() {
 fn the_job_window_scrolls_to_what_the_largest_look_does_not_hold() {
     i_slint_backend_testing::init_no_event_loop();
     let own = ui_bridge::new_job_window().expect("JobWindow builds");
+    ui_bridge::follow_theme(&own);
     own.window().set_size(LogicalSize::new(520.0, 460.0));
     own.set_density(2);
     own.set_font_scale(130);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(
+        ui_bridge::shown_theme(&own),
+        theme::scaled(tokens_of(0), Density::Roomy, FontScale::Largest)
+    );
     // Four jobs run, two wait, and both lists are open with three lines each.
     let running: Vec<JobRowView> = ["복사 중", "이동 중", "삭제 중", "이름 바꾸는 중"]
         .into_iter()
@@ -7136,6 +7142,14 @@ fn the_job_window_scrolls_to_what_the_largest_look_does_not_hold() {
     assert!(panel().size().height > height);
     assert!(first_shows());
     assert!(!last_shows());
+    // A waiting job's four buttons lie within the window's least width.
+    for down in labelled_in(&own, "작업 순서 아래로", AccessibleRole::Button) {
+        let end = down.absolute_position().x + down.size().width;
+        assert!(
+            end <= width,
+            "a waiting job's 아래로 ends at {end}px of {width}"
+        );
+    }
     // The keys on the last line of 되돌리기 기록 (after the four jobs, the two that wait, the head
     // of 최근 완료 and its three lines, and the head of 되돌리기 기록): the window scrolls to it.
     own.set_panel_line(4 + 2 + 1 + 3 + 1 + 2);
@@ -12391,4 +12405,145 @@ fn the_job_window_s_keys_show_their_line_among_many_running_jobs() {
         assert!(line_shows(n), "the keys' line {n} shows");
     }
     assert!(!line_shows(1), "the window scrolled to the last line");
+}
+
+/// The keys' line in the job panel is a place among its lines (Rust's index): when the lines
+/// above it change, the line the keys are on moves, or another takes its place, and the panel
+/// shows it again (LAY-09). 900×560, one pane above the other, 보통 + 100 %: the keys go down to
+/// the last record of 되돌리기 기록 and back up to its head, which then sits at the top of the
+/// panel; the running job ends, the waiting one starts and 최근 완료 gains a line, so the head
+/// moves up by the waiting row; then the ended job's record comes first in 되돌리기 기록. Each
+/// time the keys' line shows whole (measured).
+#[test]
+fn the_keys_line_stays_in_sight_as_the_job_panel_s_lines_change() {
+    let window = window();
+    ui_bridge::follow_theme(&window);
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    window.set_stacked(true);
+    panes_with_default_columns(&window);
+    fill_job_panel(&window);
+    show_look(&window, 1, 100);
+    let view = docked_panel_view(&window, 560.0);
+    window.set_panel_button(0);
+    window.invoke_focus_panel();
+    for line in [0, 1, 2, 3, 4, 5, 6, 7, 6, 5] {
+        window.set_panel_line(line);
+        slint::platform::update_timers_and_animations();
+    }
+    let head = (
+        "되돌리기 기록 2개".to_owned(),
+        "되돌리기 기록 2개".to_owned(),
+        "",
+    );
+    assert!(panel_line_shows(&window, &head, view));
+
+    // The running job ends; the one that waited runs; 최근 완료 lists the ended one first.
+    window.set_job_rows(ModelRc::from(Rc::new(slint::VecModel::from(vec![
+        JobRowView {
+            current: "b.bin".into(),
+            graphed: true,
+            ..job_row("이동 중")
+        },
+    ]))));
+    window.set_job_queue(ModelRc::from(Rc::new(
+        slint::VecModel::<JobRowView>::default(),
+    )));
+    window.set_recent_rows(ModelRc::from(Rc::new(slint::VecModel::from(vec![
+        RecentRowView {
+            stats: "복사 1개 · 걸린 시간 3초".into(),
+            ..recent_row("복사했습니다", false)
+        },
+        RecentRowView {
+            stats: "복사 12개 · 걸린 시간 1초".into(),
+            ..recent_row("복사했습니다", false)
+        },
+        RecentRowView {
+            stats: "이동 3개 · 걸린 시간 2초".into(),
+            ..recent_row("이동했습니다", false)
+        },
+    ]))));
+    window.set_recent_title(rf_ui::words::recent_head(3).into());
+    slint::platform::update_timers_and_animations();
+    // Line 5 is still the head of 되돌리기 기록 (the head of 최근 완료 is line 1, its lines 2 to
+    // 4), 44px higher than it was.
+    assert!(
+        panel_line_shows(&window, &head, view),
+        "the keys' line shows after the lines above it changed"
+    );
+
+    // The keys on the first record.
+    window.set_panel_line(6);
+    slint::platform::update_timers_and_animations();
+    let first_record = (
+        "이름 바꾸기: a.txt → b.txt".to_owned(),
+        "처음".to_owned(),
+        "되돌리기 기록",
+    );
+    assert!(panel_line_shows(&window, &first_record, view));
+    // The ended job's record comes first: line 6 is now that record.
+    window.set_history_title("되돌리기 기록 3개".into());
+    window.set_history_rows(ModelRc::from(Rc::new(slint::VecModel::from(vec![
+        history_head("되돌릴 수 있음 3개", 0),
+        history_row("복사: a.bin → 백업", "새것", 0, 0, 1),
+        history_row("이름 바꾸기: a.txt → b.txt", "처음", 1, 1, 1),
+        history_row("새 폴더: c", "마지막", 2, 2, 1),
+    ]))));
+    slint::platform::update_timers_and_animations();
+    let newest = (
+        "복사: a.bin → 백업".to_owned(),
+        "새것".to_owned(),
+        "되돌리기 기록",
+    );
+    assert!(
+        panel_line_shows(&window, &newest, view),
+        "the record that took the keys' line shows"
+    );
+}
+
+/// One pane above the other, the job panel's cap follows the divider while it is dragged, not
+/// only once it is let go (LAY-09): 1280×800, 보통 + 100 %, the panel wanting more than it gets,
+/// the divider dragged down from the middle; before the release, both panes' lists keep three
+/// rows (the lower one is the smaller).
+#[test]
+fn the_stacked_cap_follows_the_divider_as_it_is_dragged() {
+    let window = window();
+    ui_bridge::follow_theme(&window);
+    window.set_stacked(true);
+    panes_with_default_columns(&window);
+    fill_job_panel(&window);
+    show_look(&window, 1, 100);
+    let shares = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&shares);
+    window.on_split_changed(move |share| record.borrow_mut().push(share));
+    let (top_at, top) = shown_pane(&window, "왼쪽 패널");
+    let (bottom_at, bottom) = shown_pane(&window, "오른쪽 패널");
+    let gap = bottom_at.y - (top_at.y + top.height);
+    let grip = LogicalPosition::new(
+        top_at.x + top.width / 2.0,
+        top_at.y + top.height + gap / 2.0,
+    );
+    let room = top.height + bottom.height;
+    pointer(&window, "press", grip);
+    for step in 1..=4 {
+        let y = grip.y + room * 0.1 * f32::from(u8::try_from(step).expect("a step")) / 4.0;
+        pointer(&window, "move", LogicalPosition::new(grip.x, y));
+    }
+    slint::platform::update_timers_and_animations();
+    assert!(shares.borrow().is_empty(), "the divider is still held");
+    let (_, top) = shown_pane(&window, "왼쪽 패널");
+    let (_, bottom) = shown_pane(&window, "오른쪽 패널");
+    assert!(bottom.height < top.height, "the divider moved down");
+    let row = ui_bridge::shown_theme(&window).size.row_height;
+    for list in labelled(&window, "항목 목록", AccessibleRole::List) {
+        let height = list.size().height;
+        assert!(
+            height >= 3.0 * row - 0.01,
+            "a pane's list is {height}px mid-drag, rows of {row}px"
+        );
+    }
+    let view = docked_panel_view(&window, 800.0);
+    assert!(
+        !panel_line_shows(&window, &filled_job_panel_lines()[7], view),
+        "the panel is cut to its height"
+    );
 }

@@ -154,8 +154,9 @@ export component JobPanel inherits Rectangle {
     // (LAY-09, `Theme.job-panel-height`): a running job's row, reckoned from the tokens as the
     // rows below lay it out (12px above and below, the larger of its buttons, 44px, and its
     // title, bar and progress lines, 6px apart, then the line of its file). It is the tallest
-    // line the keys can be on, so the line they are on shows whole; with no job running it
-    // holds a head and the first line under it. At 보통 and 100 % 105px.
+    // line the keys can be on, so the line they are on shows whole. With no job running it
+    // holds the head of 최근 완료 and its first line, but not the two heads of 되돌리기 기록 and
+    // its first record (the record is cut until the keys come to it). At 보통 and 100 % 105px.
     out property <length> floor: 12px + max(44px, Theme.line(Theme.font-body) + 6px + 6px + 6px + Theme.line(Theme.font-small)) + 6px + Theme.line(Theme.font-small) + 12px;
 
     // The line of the head of 최근 완료: after the rows of the jobs, running and waiting.
@@ -177,40 +178,104 @@ export component JobPanel inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: Tr.job-panel-title;
 
-    // The keys came to another line: it shows ([`reveal`]), the one line, not its block (a
-    // list taller than the room the panel has under the panes would hide it). A job that waits,
-    // or a line of 최근 완료, that its list does not show: the list scrolls to it first. A job's
-    // row and a record of 되돌리기 기록 show themselves (`keyed`, `keys-here`). The lists keep
-    // their place in the panel while their lines scroll.
-    changed focus-line => {
-        let line = root.focus-line;
-        let waiting = line - root.rows.length;
-        let index = line - root.head-line - 1;
-        if (line < root.rows.length || line > root.history-head-line) {
-            return;
-        } else if (waiting < root.queue.length) {
-            let top = waiting * root.queue-height;
-            if (top < -queue-list.content-y) {
-                queue-list.content-y = -top;
-            } else if (top + root.queue-height > -queue-list.content-y + queue-list.visible-height) {
-                queue-list.content-y = queue-list.visible-height - top - root.queue-height;
-            }
-            root.reveal(queue-list.y + top + queue-list.content-y, root.queue-height);
+    // How many heads of 되돌리기 기록 come before its record `record` (numbered as the keys number
+    // them, from 0): the record is the row of `history` after them (one, or two in the list of
+    // what can be done again).
+    pure function heads-before(record: int) -> int {
+        let zero = root.history[record];
+        let one = root.history[record + 1];
+        return !zero.head && zero.line == record ? 0 : !one.head && one.line == record ? 1 : 2;
+    }
+
+    // Where line `line` of the keys lies in the panel, from its top, and how tall it is, with
+    // the list it is in showing its first lines: a job's row (its share of the rows' band: the
+    // rows are as tall as each other, unless a name takes a taller font; the row shows its own
+    // place as the keys come to it, `keyed`), a waiting job's line, a head, a line of 최근 완료 or
+    // a record of 되돌리기 기록.
+    pure function line-top(line: int) -> length {
+        if (line < root.rows.length) {
+            return line * queue-list.y / root.rows.length;
+        } else if (line < root.head-line) {
+            return queue-list.y + (line - root.rows.length) * root.queue-height;
         } else if (line == root.history-head-line) {
-            let recent-end = recent-list.y + recent-list.height;
-            root.reveal(recent-end, history-list.y - recent-end);
-        } else if (index < 0) {
-            let queue-end = queue-list.y + queue-list.height;
-            root.reveal(queue-end, recent-list.y - queue-end);
-        } else {
-            let top = index * root.recent-height;
-            if (top < -recent-list.content-y) {
-                recent-list.content-y = -top;
-            } else if (top + root.recent-height > -recent-list.content-y + recent-list.visible-height) {
-                recent-list.content-y = recent-list.visible-height - top - root.recent-height;
-            }
-            root.reveal(recent-list.y + top + recent-list.content-y, root.recent-height);
+            return recent-list.y + recent-list.height;
+        } else if (line == root.head-line) {
+            return queue-list.y + queue-list.height;
+        } else if (line < root.history-head-line) {
+            return recent-list.y + (line - root.head-line - 1) * root.recent-height;
         }
+        let record = line - root.history-head-line - 1;
+        return history-list.y + record * root.history-row-height + root.heads-before(record) * root.history-head-height;
+    }
+    pure function line-height(line: int) -> length {
+        if (line < root.rows.length) {
+            return queue-list.y / root.rows.length;
+        } else if (line < root.head-line) {
+            return root.queue-height;
+        } else if (line == root.history-head-line) {
+            return history-list.y - recent-list.y - recent-list.height;
+        } else if (line == root.head-line) {
+            return recent-list.y - queue-list.y - queue-list.height;
+        } else if (line < root.history-head-line) {
+            return root.recent-height;
+        }
+        return root.history-row-height;
+    }
+
+    // The keys' line shows ([`reveal`]): the one line, not its block (a list taller than the
+    // room the panel has under the panes would hide it). A line of a list that the list does not
+    // show: the list scrolls to it first. The window calls this again when the panel's room
+    // changes.
+    public function reveal-keys() {
+        let line = root.focus-line;
+        if (line < 0) {
+            return;
+        }
+        let top = root.line-top(line);
+        let height = root.line-height(line);
+        if (line >= root.rows.length && line < root.head-line) {
+            let at = top - queue-list.y;
+            if (at < -queue-list.content-y) {
+                queue-list.content-y = -at;
+            } else if (at + height > -queue-list.content-y + queue-list.visible-height) {
+                queue-list.content-y = queue-list.visible-height - at - height;
+            }
+            root.reveal(top + queue-list.content-y, height);
+        } else if (line > root.head-line && line < root.history-head-line) {
+            let at = top - recent-list.y;
+            if (at < -recent-list.content-y) {
+                recent-list.content-y = -at;
+            } else if (at + height > -recent-list.content-y + recent-list.visible-height) {
+                recent-list.content-y = recent-list.visible-height - at - height;
+            }
+            root.reveal(top + recent-list.content-y, height);
+        } else if (line > root.history-head-line) {
+            let at = top - history-list.y;
+            if (at < -history-list.content-y) {
+                history-list.content-y = -at;
+            } else if (at + height > -history-list.content-y + history-list.visible-height) {
+                history-list.content-y = history-list.visible-height - at - height;
+            }
+            root.reveal(top + history-list.content-y, height);
+        } else {
+            root.reveal(top, height);
+        }
+    }
+
+    // The keys' line, where it lies and how tall it is; -1px while the panel does not have the
+    // keys. They are a place among the lines (Rust's index), so when lines above come or go (a
+    // job ends or starts, a record comes), the line they are on moves, or another line takes its
+    // place: it shows again, as it does when the keys move.
+    private property <length> keyed-top: root.focus-line < 0 ? -1px : root.line-top(root.focus-line);
+    private property <length> keyed-height: root.focus-line < 0 ? -1px : root.line-height(root.focus-line);
+    changed keyed-top => {
+        root.reveal-keys();
+    }
+    changed keyed-height => {
+        root.reveal-keys();
+    }
+    changed focus-line => {
+        root.reveal-keys();
     }
 
     VerticalLayout {
@@ -642,25 +707,11 @@ export component JobPanel inherits Rectangle {
             accessible-role: list;
             accessible-label: Tr.job-panel-history;
 
+            // A record's place, as `line-top` reckons it when the keys come to it.
             for entry[i] in root.history: Rectangle {
-                // The keys are on this row: it scrolls into view.
-                private property <bool> keys-here: !entry.head && root.focus-line == root.history-head-line + 1 + entry.line;
-
                 y: (i - entry.heads-before) * root.history-row-height + entry.heads-before * root.history-head-height;
                 width: parent.width;
                 height: entry.head ? root.history-head-height : root.history-row-height;
-
-                changed keys-here => {
-                    if (self.keys-here) {
-                        if (self.y < -history-list.content-y) {
-                            history-list.content-y = -self.y;
-                        } else if (self.y + self.height > -history-list.content-y + history-list.visible-height) {
-                            history-list.content-y = history-list.visible-height - self.y - self.height;
-                        }
-                        // The row, where its list now shows it ([`reveal`]).
-                        root.reveal(history-list.y + self.y + history-list.content-y, self.height);
-                    }
-                }
 
                 if entry.head: Rectangle {
                     background: Theme.raised;
