@@ -5813,7 +5813,10 @@ mod tests {
     }
 
     /// A window system that makes the panel's window the main window's (Windows, macOS, X11).
-    #[expect(clippy::unnecessary_wraps, reason = "the shape of `WindowCalls::set_owner`")]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the shape of `WindowCalls::set_owner`"
+    )]
     fn owns(_: &JobWindow, _: &MainWindow) -> Result<(), WindowError> {
         OWNER_ASKED.with(|asked| asked.set(asked.get() + 1));
         Ok(())
