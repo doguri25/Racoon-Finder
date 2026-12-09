@@ -4089,8 +4089,6 @@ impl Controller {
         ui_bridge::speak(&window);
         ui_bridge::show_shortcuts(&window, Os::CURRENT);
         window.set_remove_app_title(words::remove_app_menu().into());
-        // A menu that shows says its items in the new words.
-        window.invoke_app_menu_reword();
         ui_bridge::show_item_links(&window, self.shown_links.get(), Os::CURRENT);
         if let Some(own) = self.panel.window.borrow().as_ref() {
             ui_bridge::speak(own);
@@ -4112,6 +4110,10 @@ impl Controller {
         // work still running stays, and the state has it say itself again.
         window.invoke_drop_notice();
         self.update(AppState::reword);
+        // A menu that shows says its items in the new words, last: some are the window's own
+        // (the names of the columns in 열 ▸ 열 순서), which it has in them only once the state
+        // has said itself again.
+        window.invoke_app_menu_reword();
     }
 
     /// The place in the list of the tree with the keys of the keyboard cursor, while it lies on
