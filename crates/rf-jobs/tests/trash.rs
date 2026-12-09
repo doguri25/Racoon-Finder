@@ -665,6 +665,66 @@ mod in_a_trash_of_its_own {
         assert!(b.kept_outside());
     }
 
+    /// A trash and the retry of what it could not send are two jobs of the engine, each with
+    /// an undo record of its own: the first undo puts back what the retry sent alone, the next
+    /// one what the trash itself sent.
+    #[test]
+    fn a_trash_and_its_retry_leave_two_undo_records() {
+        let b = bin();
+        let (a, locked) = (b.home.join("a.txt"), b.home.join("b.txt"));
+        std::fs::write(&a, "A").unwrap();
+        std::fs::write(&locked, "B").unwrap();
+        let root = b.trash.root().to_path_buf();
+        let mut vfs = Vfs::new();
+        // b.txt is held for a moment: its first trash fails, a later one goes.
+        vfs.register(FaultyProvider::local(vec![
+            Fault::TrashInto { root },
+            Fault::FailDeleteOnce {
+                name: "b.txt".into(),
+            },
+        ]));
+        let (e, rx) = engine(vfs);
+
+        let trash = JobSpec::Delete(DeleteSpec {
+            paths: vec![v(&a), v(&locked)],
+            method: DeleteMethod::Trash,
+            errors: ErrorPolicy::Continue,
+            retried: false,
+        });
+        let first = wait_finished(&rx, e.submit(trash), WAIT);
+        assert_eq!(first.outcome, Outcome::CompletedWithErrors);
+        assert!(!a.exists() && locked.exists());
+        let retry = first.retry_spec().expect("the item held is tried again");
+        assert_eq!(
+            retry,
+            JobSpec::Delete(DeleteSpec {
+                paths: vec![v(&locked)],
+                method: DeleteMethod::Trash,
+                errors: ErrorPolicy::Continue,
+                retried: true,
+            })
+        );
+        let second = wait_finished(&rx, e.submit(retry), WAIT);
+        assert_eq!(second.outcome, Outcome::Completed, "{:?}", second.failures);
+        assert!(!locked.exists());
+        let (first, second) = (first.undo.clone().unwrap(), second.undo.clone().unwrap());
+        assert_ne!(first, second);
+        assert_eq!(e.undo_history(), [first.clone(), second]);
+
+        // The first undo brings back b.txt alone; a.txt stays in the trash for the next one.
+        let undone = wait_finished(&rx, e.undo().expect("the retry can be undone"), WAIT);
+        assert_eq!(undone.outcome, Outcome::Completed, "{:?}", undone.failures);
+        assert_eq!(std::fs::read_to_string(&locked).unwrap(), "B");
+        assert!(!a.exists());
+        assert_eq!(e.undo_history(), [first]);
+        let undone = wait_finished(&rx, e.undo().expect("the trash can be undone"), WAIT);
+        assert_eq!(undone.outcome, Outcome::Completed, "{:?}", undone.failures);
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "A");
+        assert_eq!(b.records(), Vec::<String>::new());
+        assert!(b.kept_outside());
+        assert!(e.shutdown(WAIT));
+    }
+
     /// The undo of a trash puts back only the item that job sent: once that item is out and
     /// another of the same name took its place in the trash, the undo is refused and touches
     /// neither.

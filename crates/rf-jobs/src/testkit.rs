@@ -1,7 +1,7 @@
 //! Test doubles for code that uses this crate. The module is always compiled (no feature
 //! flag) so that the tests of the crates built on top of this one can use it too.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs::ReadDir;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -323,6 +323,10 @@ pub enum Fault {
     /// Deleting an item called `name` (`delete`, `delete_leaf`, or `delete_from_trash` of an
     /// item of the trash whose place has that name) fails with `PermissionDenied`.
     FailDelete { name: OsString },
+    /// Like [`Fault::FailDelete`], for the first delete of an item called `name` alone, as for a
+    /// file another program held open for a moment: every later one passes, so a retry gets past
+    /// it.
+    FailDeleteOnce { name: OsString },
     /// A `stat` or `delete_leaf` of `path` waits until [`FaultyProvider::release`], as a slow
     /// disk holds a job there; once released, every later call passes. It wakes
     /// [`FaultyProvider::wait_held`] before it waits.
@@ -432,6 +436,8 @@ struct Counters {
     renames: usize,
     created_dirs: usize,
     late_file_made: bool,
+    /// The names a [`Fault::FailDeleteOnce`] has refused a delete of.
+    refused_once: HashSet<OsString>,
     /// The `stat`s of each path so far.
     stats: HashMap<VPath, usize>,
 }
@@ -642,10 +648,16 @@ impl FaultyProvider {
         None
     }
 
-    /// Fails with `PermissionDenied` when a [`Fault::FailDelete`] names the item at `path`.
+    /// Fails with `PermissionDenied` when a [`Fault::FailDelete`] names the item at `path`, or a
+    /// [`Fault::FailDeleteOnce`] that has not refused one yet.
     fn refuse_delete(&self, path: &VPath) -> Result<()> {
-        let refused = self.faults.iter().any(|fault| {
-            matches!(fault, Fault::FailDelete { name } if path.file_name() == Some(name.as_os_str()))
+        let named = |name: &OsString| path.file_name() == Some(name.as_os_str());
+        let refused = self.faults.iter().any(|fault| match fault {
+            Fault::FailDelete { name } => named(name),
+            Fault::FailDeleteOnce { name } => {
+                named(name) && self.counters().refused_once.insert(name.clone())
+            }
+            _ => false,
         });
         if refused {
             let error = io::Error::from(io::ErrorKind::PermissionDenied);
