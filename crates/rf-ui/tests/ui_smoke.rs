@@ -11949,6 +11949,25 @@ fn sideways_bars_show(window: &MainWindow) -> bool {
         })
 }
 
+/// Shows `window` at the density and the size of text of the settings' numbers (`density`,
+/// `percent`), as the controller does (`ui_bridge::follow_theme`, which the window was given),
+/// and checks that it shows them.
+fn show_look(window: &MainWindow, density: i32, percent: i32) {
+    window.set_density(density);
+    window.set_font_scale(percent);
+    slint::platform::update_timers_and_animations();
+    let look = (
+        [Density::Compact, Density::Normal, Density::Roomy]
+            [usize::try_from(density).expect("0 to 2")],
+        FontScale::of_percent(i64::from(percent)).expect("a size of text"),
+    );
+    assert_eq!(
+        ui_bridge::shown_theme(window),
+        theme::scaled(tokens_of(0), look.0, look.1),
+        "{look:?}"
+    );
+}
+
 /// The job panel under the panes with more than a small window gives it: a job running, one
 /// waiting, 최근 완료 open with two lines, and 되돌리기 기록 open with two records.
 fn fill_job_panel(window: &MainWindow) {
@@ -12124,13 +12143,12 @@ fn wheel_reaches_the_panel_s_last_line(window: &MainWindow, view: (f32, f32), wh
 #[test]
 fn the_docked_job_panel_leaves_each_pane_three_rows_and_scrolls_the_rest() {
     let window = window();
+    ui_bridge::follow_theme(&window);
     window.window().set_size(LogicalSize::new(900.0, 560.0));
     panes_with_default_columns(&window);
     fill_job_panel(&window);
     for (density, percent) in [(1, 100), (2, 130)] {
-        window.set_density(density);
-        window.set_font_scale(percent);
-        slint::platform::update_timers_and_animations();
+        show_look(&window, density, percent);
         let what = format!("density {density}, {percent} %");
         assert!(
             sideways_bars_show(&window),
@@ -12169,15 +12187,14 @@ fn the_docked_job_panel_leaves_each_pane_three_rows_and_scrolls_the_rest() {
 #[test]
 fn the_stacked_job_panel_keeps_its_floor_and_shows_the_keys_line() {
     let window = window();
+    ui_bridge::follow_theme(&window);
     window.set_stacked(true);
     panes_with_default_columns(&window);
     fill_job_panel(&window);
     for height in [560.0, 900.0] {
         window.window().set_size(LogicalSize::new(900.0, height));
         for (density, percent) in [(1, 100), (2, 130)] {
-            window.set_density(density);
-            window.set_font_scale(percent);
-            slint::platform::update_timers_and_animations();
+            show_look(&window, density, percent);
             let what = format!("{height}px, density {density}, {percent} %");
             let view = docked_panel_view(&window, height);
             let panel = labelled(&window, "작업", AccessibleRole::Groupbox).remove(0);
@@ -12234,13 +12251,13 @@ fn the_stacked_job_panel_keeps_its_floor_and_shows_the_keys_line() {
 #[test]
 fn the_smaller_of_two_stacked_panes_keeps_its_three_rows() {
     let window = window();
+    ui_bridge::follow_theme(&window);
     window.set_stacked(true);
     panes_with_default_columns(&window);
     fill_job_panel(&window);
     for (density, percent, height) in [(1, 100, 800.0), (2, 130, 1000.0)] {
         window.window().set_size(LogicalSize::new(1280.0, height));
-        window.set_density(density);
-        window.set_font_scale(percent);
+        show_look(&window, density, percent);
         for share in [0.6, 0.4] {
             window.set_split_share(share);
             slint::platform::update_timers_and_animations();
@@ -12273,9 +12290,11 @@ fn the_smaller_of_two_stacked_panes_keeps_its_three_rows() {
 #[test]
 fn a_list_of_the_docked_panel_taller_than_its_room_shows_the_keys_line() {
     let window = window();
+    ui_bridge::follow_theme(&window);
     window.window().set_size(LogicalSize::new(900.0, 700.0));
     window.set_stacked(true);
     panes_with_default_columns(&window);
+    show_look(&window, 1, 100);
     window.set_history_title("되돌리기 기록 3개".into());
     window.set_history_open(true);
     window.set_history_heads(1);
@@ -12329,9 +12348,15 @@ fn a_list_of_the_docked_panel_taller_than_its_room_shows_the_keys_line() {
 fn the_job_window_s_keys_show_their_line_among_many_running_jobs() {
     i_slint_backend_testing::init_no_event_loop();
     let own = ui_bridge::new_job_window().expect("JobWindow builds");
+    ui_bridge::follow_theme(&own);
     own.window().set_size(LogicalSize::new(520.0, 460.0));
     own.set_density(2);
     own.set_font_scale(130);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(
+        ui_bridge::shown_theme(&own),
+        theme::scaled(tokens_of(0), Density::Roomy, FontScale::Largest)
+    );
     let running: Vec<JobRowView> = (1..=8)
         .map(|n| JobRowView {
             current: format!("f{n}.bin").into(),
