@@ -100,7 +100,13 @@ fn serve<C>(
 ) {
     let mut connection = None;
     for Request { child, owner, told } in requests {
-        told(answer(&mut connection, &mut connect, &mut write, child, owner));
+        told(answer(
+            &mut connection,
+            &mut connect,
+            &mut write,
+            child,
+            owner,
+        ));
     }
 }
 
@@ -201,7 +207,10 @@ mod tests {
                 },
                 &mut |made: &u32, _, _| {
                     self.on.borrow_mut().push(*made);
-                    self.writes.borrow_mut().pop_front().expect("a write planned")
+                    self.writes
+                        .borrow_mut()
+                        .pop_front()
+                        .expect("a write planned")
                 },
                 2,
                 1,
@@ -219,7 +228,14 @@ mod tests {
 
     #[test]
     fn the_worker_keeps_one_connection_and_makes_it_again_when_it_breaks() {
-        let server = Server::new([Ok(()), Ok(()), Err(broken()), Ok(()), Err(refused()), Ok(())]);
+        let server = Server::new([
+            Ok(()),
+            Ok(()),
+            Err(broken()),
+            Ok(()),
+            Err(refused()),
+            Ok(()),
+        ]);
         let mut connection = None;
         // Made at the first write, kept for the next.
         assert!(server.answer(&mut connection).is_ok());
@@ -350,7 +366,16 @@ mod tests {
         );
         // A window that is not there: the server says so, and the connection stays.
         let mut kept = Some(connect().expect("a connection"));
-        assert!(answer(&mut kept, &mut connect, &mut write, own.wrapping_add(1000), main).is_err());
+        assert!(
+            answer(
+                &mut kept,
+                &mut connect,
+                &mut write,
+                own.wrapping_add(1000),
+                main
+            )
+            .is_err()
+        );
         assert!(kept.is_some());
     }
 }

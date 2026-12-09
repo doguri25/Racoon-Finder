@@ -4426,7 +4426,9 @@ impl Controller {
         if (calls.has_keys)(&own) {
             (calls.focus)(&main);
         } else {
-            self.panel.hand_back.set(Instant::now().checked_add(HAND_BACK));
+            self.panel
+                .hand_back
+                .set(Instant::now().checked_add(HAND_BACK));
         }
     }
 
@@ -6058,8 +6060,16 @@ mod tests {
         let show = made(c);
         c.job_window_owned(show, true);
         assert!(c.panel.owned.get());
-        assert_eq!(asked(), (1, 0, 1), "the keys are not the panel's window's: left alone");
-        let until = c.panel.hand_back.get().expect("the keys go back if the system gives them");
+        assert_eq!(
+            asked(),
+            (1, 0, 1),
+            "the keys are not the panel's window's: left alone"
+        );
+        let until = c
+            .panel
+            .hand_back
+            .get()
+            .expect("the keys go back if the system gives them");
         // The window manager gives them: they go back to the main window, once.
         c.job_window_focused(until);
         assert_eq!(asked(), (1, 1, 1));
@@ -6070,7 +6080,11 @@ mod tests {
         d.window.invoke_command("toggle-jobs-window".into());
         let show = made(c);
         c.job_window_owned(show, true);
-        let until = c.panel.hand_back.get().expect("the keys go back if the system gives them");
+        let until = c
+            .panel
+            .hand_back
+            .get()
+            .expect("the keys go back if the system gives them");
         c.job_window_focused(until + Duration::from_millis(1));
         assert_eq!(asked(), (2, 1, 2));
         // F6 into the panel's window before the system gave it the keys: F6's, kept.
@@ -6078,7 +6092,11 @@ mod tests {
         d.window.invoke_command("toggle-jobs-window".into());
         let show = made(c);
         c.job_window_owned(show, true);
-        let until = c.panel.hand_back.get().expect("the keys go back if the system gives them");
+        let until = c
+            .panel
+            .hand_back
+            .get()
+            .expect("the keys go back if the system gives them");
         c.give_keys(&Effect::FocusPanel);
         c.job_window_focused(until);
         assert_eq!(asked(), (3, 1, 3));

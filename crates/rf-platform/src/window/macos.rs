@@ -45,10 +45,7 @@ pub(super) fn set_owner_then(child: WindowHandle<'_>, owner: WindowHandle<'_>, t
     told(set_owner(child, owner));
 }
 
-fn set_owner(
-    child: WindowHandle<'_>,
-    owner: WindowHandle<'_>,
-) -> Result<(), WindowError> {
+fn set_owner(child: WindowHandle<'_>, owner: WindowHandle<'_>) -> Result<(), WindowError> {
     let (Some(child), Some(owner)) = (view_of(child), view_of(owner)) else {
         return Err(WindowError::Unsupported);
     };
