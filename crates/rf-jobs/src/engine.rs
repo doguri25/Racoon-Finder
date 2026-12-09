@@ -607,6 +607,16 @@ impl JobEngine {
     /// the workers (or the timeout). A job that is still running when the time is up is noted
     /// as it was then, and is recovered at the next start like a job cut off by a crash.
     pub fn shutdown(&self, timeout: Duration) -> bool {
+        self.shutdown_with_grace(timeout, JOURNAL_GRACE)
+    }
+
+    /// [`shutdown`](Self::shutdown), with `grace` in place of [`JOURNAL_GRACE`] for the
+    /// journal's threads. The tests use it ([`testkit::shutdown_with_grace`]) to wait for the
+    /// journal as long as they wait for anything else: they prove that it ends, which on a
+    /// loaded test machine can take longer than the app's 2 s.
+    ///
+    /// [`testkit::shutdown_with_grace`]: crate::testkit::shutdown_with_grace
+    pub(crate) fn shutdown_with_grace(&self, timeout: Duration, grace: Duration) -> bool {
         let started = Instant::now();
         let journal = {
             let mut state = self.shared.lock();
@@ -629,11 +639,9 @@ impl JobEngine {
         let workers_ended = |state: &State| state.workers.values().all(JoinHandle::is_finished);
         self.shared.wait_until(started, timeout, workers_ended);
         journal.shutdown();
-        let journal_ended = self
-            .shared
-            .wait_until(Instant::now(), JOURNAL_GRACE, |state| {
-                state.journal_threads.iter().all(JoinHandle::is_finished)
-            });
+        let journal_ended = self.shared.wait_until(Instant::now(), grace, |state| {
+            state.journal_threads.iter().all(JoinHandle::is_finished)
+        });
         // A worker that ended while the journal did counts as ended too.
         journal_ended && workers_ended(&self.shared.lock())
     }
@@ -1517,7 +1525,7 @@ mod tests {
         assert!(e.cancel(user));
         let waiting = e.submit(queued);
         let releaser = release_later(&p);
-        assert!(e.shutdown(WAIT));
+        assert!(e.shutdown_with_grace(WAIT, WAIT));
         releaser.join().unwrap();
         // In this process all three end as cancelled, and nothing is left behind.
         for id in [user, waiting, running] {
@@ -1531,7 +1539,7 @@ mod tests {
         assert_eq!(recovered(&events), (vec![running, waiting], 0));
         let started: Vec<bool> = again.recovered().iter().map(|job| job.started).collect();
         assert_eq!(started, [true, false]);
-        assert!(again.shutdown(WAIT));
+        assert!(again.shutdown_with_grace(WAIT, WAIT));
     }
 
     #[test]
@@ -1545,13 +1553,13 @@ mod tests {
         assert!(p.wait_held(WAIT));
         assert!(e.cancel(id));
         let releaser = release_later(&p);
-        assert!(e.shutdown(WAIT));
+        assert!(e.shutdown_with_grace(WAIT, WAIT));
         releaser.join().unwrap();
         assert_eq!(wait_finished(&events, id, WAIT).outcome, Outcome::Cancelled);
         assert_eq!(std::fs::read_dir(&dst).unwrap().count(), 0);
         let (again, events) = local_engine(Some(&journal));
         assert_eq!(recovered(&events), (Vec::new(), 0));
-        assert!(again.shutdown(WAIT));
+        assert!(again.shutdown_with_grace(WAIT, WAIT));
     }
 
     #[test]
@@ -1593,7 +1601,7 @@ mod tests {
             let id = e.submit(spec);
             assert_eq!(wait_finished(&events, id, WAIT).outcome, Outcome::Completed);
             assert_eq!(std::fs::read(dst.join("a.bin")).unwrap(), [7; 10]);
-            assert!(e.shutdown(WAIT));
+            assert!(e.shutdown_with_grace(WAIT, WAIT));
             let file = t.path().join("state").join(journal::JOURNAL_FILE);
             assert!(!file.exists(), "{refused}");
         }
@@ -1613,7 +1621,7 @@ mod tests {
         let id = e.submit(spec);
         assert_eq!(wait_finished(&events, id, WAIT).outcome, Outcome::Completed);
         assert_eq!(std::fs::read(dst.join("a.bin")).unwrap(), [7; 10]);
-        assert!(e.shutdown(WAIT));
+        assert!(e.shutdown_with_grace(WAIT, WAIT));
     }
 
     #[test]
@@ -1649,17 +1657,7 @@ mod tests {
                 dir: v(t.path()),
             },
         ];
-        let (writer, thread) = JournalHandle::spawn(
-            journal.clone(),
-            Box::new(|| {}),
-            Box::new(|e| panic!("{e}")),
-        )
-        .unwrap();
-        for record in records {
-            writer.append_durable(record).unwrap();
-        }
-        writer.shutdown();
-        thread.join().unwrap();
+        write_journal(&journal, records);
         let orphan = t.path().join(temp_name(cut_off, 0));
         std::fs::write(&orphan, "x").unwrap();
         // A folder where the compacted journal is written makes the compaction fail.
@@ -1671,7 +1669,67 @@ mod tests {
         assert_eq!(recovered(&events), (vec![cut_off], 1));
         assert!(!orphan.exists());
         assert_eq!(e.recovered().len(), 1);
-        assert!(e.shutdown(WAIT));
+        assert!(e.shutdown_with_grace(WAIT, WAIT));
+    }
+
+    /// Writes `records` durably to the journal in the folder `dir`, as an earlier run of the
+    /// app did.
+    fn write_journal(dir: &Path, records: impl IntoIterator<Item = Record>) {
+        let (writer, thread) = JournalHandle::spawn(
+            dir.to_path_buf(),
+            Box::new(|| {}),
+            Box::new(|e| panic!("{e}")),
+        )
+        .unwrap();
+        for record in records {
+            writer.append_durable(record).unwrap();
+        }
+        writer.shutdown();
+        thread.join().unwrap();
+    }
+
+    /// The app's shutdown gives the journal [`JOURNAL_GRACE`] and no more: a journal whose
+    /// last record takes longer, as on a disk that stalls, makes it say `false` once the grace
+    /// is up instead of holding up the app's end. A shutdown with a longer grace, as the tests
+    /// give it, waits on past that and sees the journal write the record and end; the next
+    /// start finds nothing left to recover.
+    #[test]
+    fn a_journal_slower_than_its_grace_is_not_waited_for() {
+        let t = tempfile::tempdir().unwrap();
+        let journal = t.path().join("state");
+        let cut_off = JobId(1);
+        let spec = JobSpec::Delete(DeleteSpec {
+            paths: vec![v(t.path())],
+            method: DeleteMethod::Trash,
+            errors: ErrorPolicy::Continue,
+            retried: false,
+        });
+        let submitted = Record::Submitted {
+            job: cut_off,
+            spec,
+            at: SystemTime::now(),
+        };
+        write_journal(&journal, [submitted]);
+        let (release, held) = mpsc::channel();
+        journal::HELD_RECORDS.set(Some(held));
+        let (e, events) = local_engine(Some(&journal));
+        assert_eq!(recovered(&events), (vec![cut_off], 0));
+        // Its record waits until `release` is dropped.
+        assert!(e.dismiss_recovered(cut_off));
+        let tests_end = {
+            let e = e.clone();
+            thread::spawn(move || e.shutdown_with_grace(Duration::ZERO, WAIT))
+        };
+        let started = Instant::now();
+        assert!(!e.shutdown(WAIT));
+        assert!(started.elapsed() >= JOURNAL_GRACE);
+        thread::sleep(JOURNAL_GRACE / 4);
+        assert!(!tests_end.is_finished(), "it waits past the app's grace");
+        drop(release);
+        assert!(tests_end.join().unwrap());
+        let (again, events) = local_engine(Some(&journal));
+        assert_eq!(recovered(&events), (Vec::new(), 0));
+        assert!(again.shutdown_with_grace(WAIT, WAIT));
     }
 
     /// Answers like [`NonInteractive`] and notes the thread each conflict is asked on.

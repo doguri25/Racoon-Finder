@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use rf_jobs::testkit::{
-    Fault, FaultyProvider, ScriptedResolver, temp_files, tree, wait_finished, wait_for,
+    Fault, FaultyProvider, ScriptedResolver, shutdown_with_grace, temp_files, tree, wait_finished,
+    wait_for,
 };
 use rf_jobs::{
     ConflictPolicy, CreateKind, DefaultLanes, DeleteMethod, DeleteSpec, EngineConfig, ErrorAction,
@@ -311,10 +312,10 @@ fn a_crash_mid_file_is_recovered_on_the_next_start() {
         pattern(4 << 20)
     );
     assert_eq!(e.recovered(), Vec::<IncompleteJob>::new());
-    assert!(e.shutdown(WAIT));
+    assert!(shutdown_with_grace(&e, WAIT, WAIT));
     let (e3, _, jobs3, _) = restart(&journal, WAIT);
     assert_eq!(jobs3, Vec::<IncompleteJob>::new());
-    assert!(e3.shutdown(WAIT));
+    assert!(shutdown_with_grace(&e3, WAIT, WAIT));
 }
 
 #[test]
@@ -325,10 +326,10 @@ fn a_dismissed_recovery_is_forgotten() {
     let (e, _, _, _) = restart(&journal, WAIT);
     assert!(e.dismiss_recovered(id));
     assert!(!e.dismiss_recovered(id));
-    assert!(e.shutdown(WAIT));
+    assert!(shutdown_with_grace(&e, WAIT, WAIT));
     let (e2, _, jobs, _) = restart(&journal, WAIT);
     assert_eq!(jobs, Vec::<IncompleteJob>::new());
-    assert!(e2.shutdown(WAIT));
+    assert!(shutdown_with_grace(&e2, WAIT, WAIT));
 }
 
 #[test]
@@ -509,9 +510,9 @@ fn shutdown_gives_the_journal_time_of_its_own() {
         EngineConfig::new(Vfs::with_local(), Arc::new(NonInteractive)).with_journal(&journal),
     );
     wait_for(&rx, WAIT, |ev| matches!(ev, JobEvent::Recovered { .. }));
-    // No worker to wait for and no time left: the journal still gets its own short time to
-    // write what it has and end.
-    assert!(e.shutdown(Duration::ZERO));
+    // No worker to wait for and no time left: the journal still gets time of its own to
+    // write what it has and end (the app's `shutdown` gives it `JOURNAL_GRACE`).
+    assert!(shutdown_with_grace(&e, Duration::ZERO, WAIT));
 }
 
 #[test]

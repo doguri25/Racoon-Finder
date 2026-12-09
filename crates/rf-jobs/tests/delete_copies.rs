@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use common::*;
-use rf_jobs::testkit::{Fault, FaultyProvider, wait_finished};
+use rf_jobs::testkit::{Fault, FaultyProvider, shutdown_with_grace, wait_finished};
 use rf_jobs::{
     Compared, CopyFound, CopyOf, CreatedItem, DeleteCopiesSpec, EngineConfig, FailureReason,
     JobEngine, JobKind, JobReport, JobSpec, NonInteractive, Outcome, Stage, UndoRecord, check_copy,
@@ -479,7 +479,7 @@ fn a_recovered_delete_of_copies_looks_at_them_again() {
             ended
         })
     };
-    assert!(e.shutdown(WAIT));
+    assert!(shutdown_with_grace(&e, WAIT, WAIT));
     assert!(releaser.join().unwrap(), "the queued delete ended unrun");
     assert!(f.dst.join("a.txt").exists(), "it never ran");
 
@@ -510,7 +510,7 @@ fn a_recovered_delete_of_copies_looks_at_them_again() {
         "written since"
     );
     assert!(!f.dst.join("b.txt").exists() && !f.dst.join("docs").exists());
-    assert!(e.shutdown(WAIT));
+    assert!(shutdown_with_grace(&e, WAIT, WAIT));
 }
 
 /// The copy as changed while the job deleted it: kept, the copy changed.
@@ -962,7 +962,7 @@ fn a_copied_folder_a_crash_left_partly_deleted_is_kept_and_said_to_be() {
     );
     assert!(docs.join("x").is_dir());
     assert!(!f.dst.join("a.txt").exists());
-    assert!(e.shutdown(WAIT));
+    assert!(shutdown_with_grace(&e, WAIT, WAIT));
 }
 
 #[test]

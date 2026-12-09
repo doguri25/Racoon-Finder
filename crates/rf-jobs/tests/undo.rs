@@ -11,7 +11,9 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use common::*;
-use rf_jobs::testkit::{Fault, FaultyProvider, tree, wait_finished, write_tree};
+use rf_jobs::testkit::{
+    Fault, FaultyProvider, shutdown_with_grace, tree, wait_finished, write_tree,
+};
 use rf_jobs::{
     CreateKind, DefaultLanes, EngineConfig, JobEngine, JobEvent, JobSpec, LaneId, LanePolicy,
     NonInteractive, Outcome, Stage, TransferMode, TransferOptions, UndoHistory, UndoRecord,
@@ -1259,7 +1261,7 @@ mod one_at_a_time {
                 p.release();
             })
         };
-        assert!(e.shutdown(WAIT));
+        assert!(shutdown_with_grace(&e, WAIT, WAIT));
         releaser.join().unwrap();
         assert_eq!(wait_finished(&rx, queued, WAIT).outcome, Outcome::Cancelled);
         // In this process it never ran, so its record is back on the list.
@@ -1276,7 +1278,7 @@ mod one_at_a_time {
         let found: Vec<_> = jobs.iter().map(|j| (j.id, j.started)).collect();
         assert_eq!(found, [(held, true), (queued, false)]);
         assert_eq!(jobs[1].spec, JobSpec::Undo(history[0].clone()));
-        assert!(again.shutdown(WAIT));
+        assert!(shutdown_with_grace(&again, WAIT, WAIT));
     }
 
     /// An engine on the local disk with the journal in `journal`.

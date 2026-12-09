@@ -61,6 +61,15 @@ pub(crate) const COMPACTED_FILE: &str = "jobs.journal.tmp";
 /// The format number every line carries as `v`; see the module doc for when it changes.
 const FORMAT: u32 = 1;
 
+#[cfg(test)]
+thread_local! {
+    /// In tests, a hold for the journal thread that [`JournalHandle::spawn`] starts next on
+    /// this thread, as for a disk slow to answer: each record it is sent waits for a message
+    /// here, or for the sender to be dropped, before it is written.
+    pub(crate) static HELD_RECORDS: std::cell::Cell<Option<mpsc::Receiver<()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// A job the journal says was submitted and never finished: the app ended, or crashed, while
 /// the job was queued or running.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -421,12 +430,19 @@ impl JournalHandle {
         let file = dir.join(JOURNAL_FILE);
         let mut writer = Writer::new(dir);
         let (sender, messages) = mpsc::channel();
+        #[cfg(test)]
+        let held = HELD_RECORDS.take();
         let thread = spawn_thread("rf-jobs-journal".to_owned(), move || {
             on_start();
             for message in messages {
                 let Message::Write { record, done } = message else {
                     break;
                 };
+                #[cfg(test)]
+                if let Some(held) = &held {
+                    // A dropped sender lets this record and every later one go.
+                    let _ = held.recv();
+                }
                 let written = writer.write(record, done.is_some());
                 if let Err(error) = &written {
                     on_error(error);

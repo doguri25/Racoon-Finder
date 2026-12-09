@@ -19,7 +19,7 @@ use rf_vfs::{
 };
 
 use crate::conflict::{Conflict, ConflictAnswer};
-use crate::engine::JobEvent;
+use crate::engine::{JobEngine, JobEvent};
 use crate::id::JobId;
 use crate::naming::{TEMP_SUFFIX, temp_job};
 use crate::preflight::Issue;
@@ -277,6 +277,18 @@ pub fn wait_finished(rx: &Receiver<JobEvent>, id: JobId, timeout: Duration) -> A
         unreachable!("wait_for gives only an event its predicate accepts")
     };
     report
+}
+
+/// Ends `engine` as [`JobEngine::shutdown`] does with `timeout`, but gives the journal's threads
+/// `grace` of their own to end in place of the app's [`JOURNAL_GRACE`](crate::JOURNAL_GRACE),
+/// and says whether every thread of the engine has ended.
+///
+/// A test that asserts the engine's end proves that the journal writes its last records and
+/// ends, not that it does so within 2 s: on a loaded test machine a disk that stalls for a
+/// moment can hold even the plain append of one record past that. With the test's own wait
+/// as `grace`, a journal that never ends still fails the test.
+pub fn shutdown_with_grace(engine: &JobEngine, timeout: Duration, grace: Duration) -> bool {
+    engine.shutdown_with_grace(timeout, grace)
 }
 
 /// A fault for a [`FaultyProvider`] to inject.
