@@ -13,6 +13,8 @@
 // each sub-menu open below it) and tells it every key, move, click and turn of the wheel. The
 // heights are Rust's (`entry.height`, `level.height`), from the same tokens the rows here use:
 // the lists' row (`Theme.row-height`), a separator `2 × gap-xs + 1`, a padding of `gap-xs`.
+//
+// The menus that open at a right press take it through `AppMenuArea`, at the end.
 
 import { Theme, SelectedMark } from "theme.slint";
 import { Icon } from "icons.slint";
@@ -485,6 +487,24 @@ export component AppMenu {
             wheel(delta) => {
                 root.wheel(3, delta);
             }
+        }
+    }
+}
+
+// Where a right press opens a menu the app draws, in the place of Slint's `ContextMenuArea`: it
+// wraps what the menu is of, and a right press there that its children leave (a row takes its
+// own) tells `wanted` the point of the press, in the window's coordinates, for
+// `app-menu.open(x, y, 0px)` once Rust has the menu's items. The keys that open a menu (the
+// menu key, Shift+F10, macOS ⌃↩) are `keys.rs`'s, never this one's; a long press is Rust's
+// (`pointer.rs`). It takes every press it is under, as a `TouchArea` does: a left click comes
+// as `clicked`, for what a click there did before it was here, and `enabled: false` leaves the
+// presses to what is under it, as a `ContextMenuArea` that is off does.
+export component AppMenuArea inherits TouchArea {
+    callback wanted(x: length, y: length);
+
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+            root.wanted(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
         }
     }
 }

@@ -3231,6 +3231,33 @@ impl Controller {
         ui_bridge::set_rows(&self.visit_rows, rows);
     }
 
+    /// The lines of the menus of the apps and of the visit history, in the words of now: the same
+    /// apps and folders, in the same places.
+    fn retitle_menu_lines(&self) {
+        let lines: Vec<VisitEntry> = self
+            .visit_paths
+            .borrow()
+            .iter()
+            .map(|(way, index, path)| VisitEntry {
+                title: ui_bridge::visit_title(path).into(),
+                way: *way,
+                index: *index,
+            })
+            .collect();
+        ui_bridge::set_rows(&self.visit_rows, lines);
+        let apps = self
+            .state
+            .borrow()
+            .as_ref()
+            .map_or_else(Vec::new, AppState::app_titles);
+        if !apps.is_empty() {
+            ui_bridge::set_rows(
+                &self.open_with_apps,
+                apps.into_iter().map(SharedString::from).collect(),
+            );
+        }
+    }
+
     /// Line `index` of way `way` of the visit history's menu was chosen: the folder it named,
     /// which the state checks the history still has there.
     fn visit_chosen(&self, way: i32, index: i32) {
@@ -3888,13 +3915,9 @@ impl Controller {
                 .invoke_show_item_menu(side_number(side), i32::try_from(row).unwrap_or(i32::MAX)),
             MenuShown::Folder(side) => window.invoke_show_blank_menu(side_number(side)),
             MenuShown::Apps(titles) => {
-                // App names keep their `&` in the system's menu.
                 ui_bridge::set_rows(
                     &self.open_with_apps,
-                    titles
-                        .iter()
-                        .map(|title| ui_bridge::os_menu_title(title, Os::CURRENT).into())
-                        .collect(),
+                    titles.iter().map(SharedString::from).collect(),
                 );
                 window.invoke_show_open_with();
             }
@@ -4113,6 +4136,9 @@ impl Controller {
         // work still running stays, and the state has it say itself again.
         window.invoke_drop_notice();
         self.update(AppState::reword);
+        // The lines Rust gave the menus of the apps and of the visit history (내 PC, "(기본)"),
+        // in the new words, for the menu that may show them.
+        self.retitle_menu_lines();
         // A menu that shows says its items in the new words, last: some are the window's own
         // (the names of the columns in 열 ▸ 열 순서), which it has in them only once the state
         // has said itself again.

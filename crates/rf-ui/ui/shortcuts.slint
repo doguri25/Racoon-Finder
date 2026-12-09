@@ -3,8 +3,6 @@
 // them from its shortcut table (`keys.rs`, `ui_bridge::show_shortcuts`); a command without a
 // key there has an empty one.
 
-import { Tr } from "tr.slint";
-
 export global Shortcuts {
     in property <string> back;
     in property <string> forward;
@@ -56,7 +54,7 @@ export global Shortcuts {
     in property <string> quick-look;
     // The clipboard: cut (none on macOS, whose Finder cuts no files), copy, paste, Finder's
     // 여기로 이동 (⌥⌘V; none elsewhere), and 경로 복사, whose key copies the paths in the form
-    // numbered `copy-path-form` (`PathForms.titles`).
+    // numbered `copy-path-form` (`state::view_menu::PATH_FORMS`).
     in property <string> cut;
     in property <string> copy;
     in property <string> paste;
@@ -85,17 +83,6 @@ export global Shortcuts {
     // A tooltip's text: the name, and the key after it.
     public pure function tip(name: string, keys: string) -> string {
         return keys == "" ? name : "\{name} (\{keys})";
-    }
-}
-
-// The forms of 경로 복사 (OPS-07), in the order of their numbers (`PathForm::number`): a menu
-// item `i` runs the command `copy-path-i`.
-export global PathForms {
-    out property <[string]> titles: [Tr.path-form-full, Tr.path-form-name, Tr.path-form-quoted, Tr.path-form-unc, Tr.path-form-slashes, Tr.path-form-url];
-
-    // The title of form `i`, with the key after it for the form the key copies.
-    public pure function title(i: int) -> string {
-        return Shortcuts.titled(PathForms.titles[i], i == Shortcuts.copy-path-form ? Shortcuts.copy-path : "");
     }
 }
 

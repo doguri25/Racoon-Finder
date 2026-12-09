@@ -3833,18 +3833,22 @@ fn a_drop_that_asks_shows_its_menu_until_a_choice_or_esc() {
     let backup = centre_of(&window, "백업", AccessibleRole::ListItem);
     drag_to(&window, x_txt, backup);
     pointer(&window, "release", backup);
-    // As Rust shows it for a drop that asks, after the drop: where the drop was. Its items lie
-    // where the menu shows (the testing backend tells their places in the menu): a click at the
-    // drop's place moved by the first item's place in the menu chooses that item.
+    // As Rust shows it for a drop that asks, after the drop: where the drop was, the menu's
+    // panel from the drop's place (the menu the app draws lies where it shows, in the window),
+    // and a click on its first item chooses that item.
     window.invoke_show_drop_menu(true, true, true);
-    let first = ElementHandle::find_by_accessible_label(&window, "여기로 이동")
+    let panel = menu_panels(&window)
+        .into_iter()
         .next()
         .expect("the menu shows");
-    let (in_menu, size) = (first.absolute_position(), first.size());
-    let on_first = LogicalPosition::new(
-        backup.x + in_menu.x + size.width / 2.0,
-        backup.y + in_menu.y + size.height / 2.0,
+    let at = panel.absolute_position();
+    assert!(
+        (at.x - backup.x).abs() < 0.5 && (at.y - backup.y).abs() < 0.5,
+        "the menu shows at the drop: {at:?}, dropped at {backup:?}"
     );
+    let first = menu_item(&window, "여기로 이동").expect("the menu shows");
+    let (on, size) = (first.absolute_position(), first.size());
+    let on_first = LogicalPosition::new(on.x + size.width / 2.0, on.y + size.height / 2.0);
     pointer(&window, "move", on_first);
     pointer(&window, "press", on_first);
     pointer(&window, "release", on_first);
@@ -4710,14 +4714,36 @@ fn the_tab(window: &MainWindow, title: &str) -> ElementHandle {
     found.remove(0)
 }
 
-/// Clicks the item `title` of the menu that shows.
+/// Clicks the item `title` of the menu that shows ([`menu_item`]).
 fn choose_item(window: &MainWindow, title: &str) {
-    // The tree's lists are named as the 보기 menu's 폴더 트리 is, and so is a panel of the menu
-    // the app draws by the item it opened from.
-    ElementHandle::find_by_accessible_label(window, title)
-        .find(|element| element.accessible_role() != Some(AccessibleRole::List))
+    menu_item(window, title)
         .unwrap_or_else(|| panic!("the menu shows {title}"))
         .mock_single_click(slint::platform::PointerEventButton::Left);
+}
+
+/// The item `title` of the menu that shows, written as a menu of Slint titled its items: the
+/// words, then the key after two spaces in brackets, `잘라내기  (Ctrl+X)`, where the item has a
+/// key. In the menu the app draws, an item's words are its label and its key its description
+/// (the same texts, which the menu shows apart); a menu Slint draws (the tabs', the sidebar's,
+/// 선택) has an element labelled with the whole title.
+fn menu_item(window: &MainWindow, title: &str) -> Option<ElementHandle> {
+    menu_rows(window)
+        .into_iter()
+        .find(|row| {
+            let words = row.accessible_label().unwrap_or_default();
+            let key = row.accessible_description().unwrap_or_default();
+            if key.is_empty() {
+                words == title
+            } else {
+                format!("{words}  ({key})") == title
+            }
+        })
+        .or_else(|| {
+            // The tree's lists are named as the 보기 menu's 폴더 트리 is, and so is a panel of
+            // the menu the app draws by the item it opened from.
+            ElementHandle::find_by_accessible_label(window, title)
+                .find(|element| element.accessible_role() != Some(AccessibleRole::List))
+        })
 }
 
 /// The panels of the menu the app draws (THEME-07) that show: the menu, then each sub-menu open
@@ -8068,14 +8094,10 @@ fn the_menus_end_with_windows_own_on_windows_and_the_item_menu_shares_on_macos()
     let commands = Calls::default();
     let record = commands.clone();
     window.on_command(move |name| record.note(name.to_string()));
-    let shows = |title: &str| {
-        ElementHandle::find_by_accessible_label(&window, title)
-            .next()
-            .is_some()
-    };
+    // An item and its key, as a menu of Slint titled it (`menu_item`).
+    let shows = |title: &str| menu_item(&window, title).is_some();
     let top = |title: &str| {
-        ElementHandle::find_by_accessible_label(&window, title)
-            .next()
+        menu_item(&window, title)
             .unwrap_or_else(|| panic!("the menu shows {title}"))
             .absolute_position()
             .y

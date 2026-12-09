@@ -1,15 +1,21 @@
 //! The glue of the menu the app draws (`ui/menu.slint`, THEME-07): it makes a menu's items as it
-//! is about to show (`app-menu-wanted`: "view" for the 보기 menu, [`view_menu`]), hands its keys, the
-//! pointer's moves and clicks and the wheel to its [`MenuModel`], shows the levels that model
-//! has, and carries out what a chosen item asks with the window's own callbacks, once the menu
-//! has closed ([`carry_out`]). [`wire`] gives a main window all of it as it is made
-//! (`ui_bridge::new_main_window`), so the screens' tests have it too.
+//! is about to show (`app-menu-wanted`, whose name says what the menu is of: [`About`]), hands
+//! its keys, the pointer's moves and clicks and the wheel to its [`MenuModel`], shows the levels
+//! that model has, and carries out what a chosen item asks with the window's own callbacks, once
+//! the menu has closed ([`carry_out`]); a menu closed with nothing chosen tells it where that
+//! matters ([`closed_unchosen`]: a drop that asked is never made). [`wire`] gives a main window
+//! all of it as it is made (`ui_bridge::new_main_window`), so the screens' tests have it too.
+//!
+//! The menus: the 보기 menu ([`view_menu`]), and the menus of a pane's list and of what it does
+//! ([`crate::state::list_menus`]): the item menu, the folder's, the drop's, the apps' and the
+//! visit history's.
 //!
 //! A menu's words are the window's (`Tr`, `Shortcuts`) as it opens, and again after a switch of
-//! language while it shows (`app-menu-reword`, from `Controller::reword`). Its levels take the
-//! window's height again as it changes while the menu shows (`app-menu-room-changed`), and the
-//! window learns what its keys are on (`app-menu-keys`), which the menu's keys say to the screen
-//! readers.
+//! language while it shows (`app-menu-reword`, from `Controller::reword`); so are the lines Rust
+//! gave the window for it (the apps, the visits, the item menu's facts), read as they are then.
+//! Its levels take the window's height again as it changes while the menu shows
+//! (`app-menu-room-changed`), and the window learns what its keys are on (`app-menu-keys`),
+//! which the menu's keys say to the screen readers.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,20 +24,75 @@ use std::time::Duration;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::keys::{self, Mods};
+use crate::state::list_menus::{
+    DropMenuFacts, ListMenuFacts, VisitLine, blank_menu, drop_menu, open_with_menu, row_menu,
+    visits_menu,
+};
 use crate::state::menu::{
     MAX_DEPTH, MenuId, MenuItem, MenuMetrics, MenuModel, MenuOutcome, ShownLevel,
 };
 use crate::state::view_menu::{ViewMenuFacts, view_menu};
 use crate::ui_bridge;
-use crate::{MainWindow, MenuKeysView, MenuLevelView, MenuRowView, PaneView, Shortcuts, Theme};
+use crate::{
+    ItemMenu, MainWindow, MenuKeysView, MenuLevelView, MenuRowView, PaneView, Shortcuts, Theme,
+};
 
 /// How long the pointer rests on an item before its sub-menu opens (and another one closes).
 pub const SETTLE: Duration = Duration::from_millis(400);
 
+/// What a menu is of, as its name (`app-menu-wanted`) says: what makes its items, again after a
+/// switch of language, and what its choice acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum About {
+    /// `view`: the 보기 menu, of the active pane and the window.
+    View,
+    /// `row:SIDE`: the menu of the items chosen in pane `side`'s list (0 the left one, 1 the
+    /// right one).
+    Items { side: i32 },
+    /// `blank:SIDE`: the menu of the part of pane `side`'s list without items, its folder's.
+    Folder { side: i32 },
+    /// `drop:MCL`: the menu of the drop that asks and waits for it, with what the drag allows
+    /// (`1` or `0` each: a move, a copy, a link).
+    Drop(DropMenuFacts),
+    /// `open-with`: the apps that can open the file the item menu was of.
+    Apps,
+    /// `visits:WAY`: the visit history's menu of way `way` (0 behind, 1 ahead, −1 both, from its
+    /// key).
+    Visits { way: i32 },
+}
+
+impl About {
+    /// What the menu named `name` is of; `None` for no menu of the window's.
+    fn of(name: &str) -> Option<About> {
+        let (kind, arg) = name.split_once(':').unwrap_or((name, ""));
+        let side = || match arg {
+            "0" => Some(0),
+            "1" => Some(1),
+            _ => None,
+        };
+        match kind {
+            "view" => Some(About::View),
+            "row" => side().map(|side| About::Items { side }),
+            "blank" => side().map(|side| About::Folder { side }),
+            "drop" => match arg.as_bytes() {
+                &[moves, copies, links] => Some(About::Drop(DropMenuFacts {
+                    moves: moves == b'1',
+                    copies: copies == b'1',
+                    links: links == b'1',
+                })),
+                _ => None,
+            },
+            "open-with" => Some(About::Apps),
+            "visits" => arg.parse().ok().map(|way| About::Visits { way }),
+            _ => None,
+        }
+    }
+}
+
 /// The menu that shows.
 struct Open {
-    /// Its name (`app-menu-wanted`), which makes its items again.
-    name: String,
+    /// What it is of, which makes its items again.
+    about: About,
     /// Its name for the screen readers.
     title: String,
     model: MenuModel,
@@ -129,9 +190,14 @@ pub fn wire(window: &MainWindow) {
             each.after(&window, MenuOutcome::Dismissed);
         }
     });
-    let each = Rc::clone(&menus);
+    // Closed for whatever reason: a menu that still showed then closed with nothing chosen (the
+    // choices and the dismissals above have forgotten theirs already).
+    let (each, to) = (Rc::clone(&menus), weak.clone());
     window.on_app_menu_closed(move || {
-        each.forget();
+        let about = each.forget();
+        if let (Some(window), Some(about)) = (to.upgrade(), about) {
+            closed_unchosen(&window, about);
+        }
     });
     let (each, to) = (Rc::clone(&menus), weak.clone());
     window.on_app_menu_reword(move || {
@@ -150,18 +216,29 @@ pub fn wire(window: &MainWindow) {
 }
 
 impl Menus {
-    /// The menu `name` is about to show: its items, as the window has them now.
+    /// The menu `name` is about to show: its items, as the window has them now. One that showed
+    /// still (a menu Rust opens, the apps', in the place of another) closes with nothing chosen.
     fn want(&self, window: &MainWindow, name: &str) {
         self.settle.stop();
-        let Some((title, items)) = items_of(window, name) else {
+        let Some(about) = About::of(name) else {
             return;
         };
-        *self.open.borrow_mut() = Some(Open {
-            name: name.to_owned(),
+        let (title, items) = items_of(window, about);
+        let replaced = self.open.borrow_mut().replace(Open {
+            about,
             title,
             model: MenuModel::new(items, metrics(window)),
         });
+        if replaced.is_some() {
+            // The panels show another menu: they take their rows anew (see `reword`).
+            for rows in &self.rows {
+                rows.clear();
+            }
+        }
         self.show(window);
+        if let Some(replaced) = replaced {
+            closed_unchosen(window, replaced.about);
+        }
     }
 
     /// What `change` does to the model of the menu that shows (nothing without one).
@@ -180,40 +257,40 @@ impl Menus {
                 self.show(window);
             }
             MenuOutcome::Activated(id) => {
-                let name = self.open.borrow().as_ref().map(|open| open.name.clone());
-                self.forget();
+                let about = self.forget();
                 window.invoke_close_app_menu();
-                if let Some(name) = name {
-                    carry_out(window, &name, &id);
+                if let Some(about) = about {
+                    carry_out(window, about, &id);
                 }
             }
             MenuOutcome::Dismissed => {
-                self.forget();
+                let about = self.forget();
                 window.invoke_close_app_menu();
+                if let Some(about) = about {
+                    closed_unchosen(window, about);
+                }
             }
             MenuOutcome::Ignored => {}
         }
     }
 
-    /// The menu has closed: nothing shows.
-    fn forget(&self) {
+    /// The menu has closed: nothing shows. What the menu that showed was of.
+    fn forget(&self) -> Option<About> {
         self.settle.stop();
-        self.open.borrow_mut().take();
+        let open = self.open.borrow_mut().take();
         self.levels.clear();
         for rows in &self.rows {
             rows.clear();
         }
+        open.map(|open| open.about)
     }
 
     /// The menu that shows takes the window's words again.
     fn reword(&self, window: &MainWindow) {
-        let name = match self.open.borrow().as_ref() {
-            Some(open) => open.name.clone(),
-            None => return,
-        };
-        let Some((title, items)) = items_of(window, &name) else {
+        let Some(about) = self.open.borrow().as_ref().map(|open| open.about) else {
             return;
         };
+        let (title, items) = items_of(window, about);
         if let Some(open) = self.open.borrow_mut().as_mut() {
             open.title = title;
             open.model.set_items(items);
@@ -349,23 +426,51 @@ fn metrics(window: &MainWindow) -> MenuMetrics {
     MenuMetrics::from_tokens(theme.get_row_height(), theme.get_gap_xs(), room)
 }
 
-/// The name for the screen readers and the items of the menu `name`, in `window`'s words.
-fn items_of(window: &MainWindow, name: &str) -> Option<(String, Vec<MenuItem>)> {
+/// The name for the screen readers and the items of the menu of `about`, in `window`'s words and
+/// from what the window shows now.
+fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
     let word = |key: &str| ui_bridge::word(window, key);
-    match name {
-        "view" => {
-            let shortcuts = window.global::<Shortcuts<'_>>();
-            let key = |name: &str| shortcut(&shortcuts, name);
-            Some((
-                word("toolbar-view"),
-                view_menu(&view_facts(window), &word, &key),
-            ))
+    let shortcuts = window.global::<Shortcuts<'_>>();
+    let key = |name: &str| shortcut(&shortcuts, name);
+    match about {
+        About::View => (
+            word("toolbar-view"),
+            view_menu(&view_facts(window), &word, &key),
+        ),
+        About::Items { side } => (
+            word("item-menu-name"),
+            row_menu(&list_facts(window, side), &word, &key),
+        ),
+        About::Folder { side } => (
+            word("folder-menu-name"),
+            blank_menu(&list_facts(window, side), &word, &key),
+        ),
+        About::Drop(facts) => (word("drop-menu-name"), drop_menu(facts, &word)),
+        About::Apps => {
+            let apps: Vec<String> = window
+                .get_open_with_apps()
+                .iter()
+                .map(|app| app.to_string())
+                .collect();
+            (word("command-open-with"), open_with_menu(&apps))
         }
-        _ => None,
+        About::Visits { .. } => {
+            let lines: Vec<VisitLine> = window
+                .get_visit_entries()
+                .iter()
+                .map(|entry| VisitLine {
+                    title: entry.title.to_string(),
+                    way: entry.way,
+                    index: entry.index,
+                })
+                .collect();
+            (word("toolbar-visits"), visits_menu(&lines))
+        }
     }
 }
 
-/// The key the window shows for the `Shortcuts` property `name` (of those the 보기 menu shows).
+/// The key the window shows for the `Shortcuts` property `name` (of those the menus the app
+/// draws show).
 fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
     let key = match name {
         "view-large-icons" => shortcuts.get_view_large_icons(),
@@ -387,9 +492,60 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
         "move-tab-right" => shortcuts.get_move_tab_right(),
         "reopen-tab" => shortcuts.get_reopen_tab(),
         "copy-path" => shortcuts.get_copy_path(),
+        "move-to" => shortcuts.get_move_to(),
+        "copy-to" => shortcuts.get_copy_to(),
+        "cut" => shortcuts.get_cut(),
+        "copy" => shortcuts.get_copy(),
+        "paste" => shortcuts.get_paste(),
+        "paste-move" => shortcuts.get_paste_move(),
+        "open" => shortcuts.get_open(),
+        "quick-look" => shortcuts.get_quick_look(),
+        "open-terminal" => shortcuts.get_open_terminal(),
+        "rename" => shortcuts.get_rename(),
+        "trash" => shortcuts.get_trash(),
+        "delete-permanently" => shortcuts.get_delete_permanently(),
+        "properties" => shortcuts.get_properties(),
+        "system-menu" => shortcuts.get_system_menu(),
+        "new-folder" => shortcuts.get_new_folder(),
+        "undo" => shortcuts.get_undo(),
+        "redo" => shortcuts.get_redo(),
+        "refresh" => shortcuts.get_refresh(),
         _ => SharedString::new(),
     };
     key.into()
+}
+
+/// What the menus of pane `side`'s list offer, from the window as it is now: the place the pane
+/// shows, what the item menu offers (`ItemMenu`, which Rust sets as it draws the window), and
+/// whether the clipboard holds files, asked as each menu shows (another app may have changed it
+/// since; Rust answers with a look that reads nothing).
+fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
+    let place = if side == 1 {
+        window.get_right_pane().place
+    } else {
+        window.get_left_pane().place
+    };
+    let menu = window.global::<ItemMenu<'_>>();
+    ListMenuFacts {
+        place,
+        one_file: menu.get_one_file(),
+        runnable: menu.get_runnable(),
+        one_folder: menu.get_one_folder(),
+        one_dir: menu.get_one_dir(),
+        one_item: menu.get_one_item(),
+        can_restore: menu.get_can_restore(),
+        shares: menu.get_shares(),
+        links: menu
+            .get_links()
+            .iter()
+            .map(|link| (link.title.to_string(), link.enabled))
+            .collect(),
+        can_undo: menu.get_can_undo(),
+        can_redo: menu.get_can_redo(),
+        toolbar_shown: menu.get_toolbar_shown(),
+        can_paste: !menu.invoke_no_files_to_paste(),
+        copy_path_form: window.global::<Shortcuts<'_>>().get_copy_path_form(),
+    }
 }
 
 /// The pane that has the keys: 0 the left one, 1 the right one.
@@ -465,12 +621,50 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
     }
 }
 
-/// Does what the item `id` of the menu `name` asks, with the window's own callbacks (the
-/// names of [`crate::state::view_menu`]), as the 보기 menu's items did before the app drew it.
-fn carry_out(window: &MainWindow, name: &str, id: &MenuId) {
-    if name != "view" {
-        return;
+/// Does what the item `id` of the menu of `about` asks, with the window's own callbacks, as the
+/// menus' items did before the app drew them.
+fn carry_out(window: &MainWindow, about: About, id: &MenuId) {
+    match about {
+        About::View => carry_out_view(window, id),
+        // The pane the menu is of has the keys first, then the command acts on it; the keys are
+        // the panes' once the menu has closed.
+        About::Items { side } | About::Folder { side } => {
+            window.invoke_pane_menu_command(side, id.as_str().into());
+        }
+        About::Drop(_) => window.invoke_drop_menu_chosen(id.as_str().into()),
+        About::Apps => {
+            if let Some(index) = id
+                .as_str()
+                .strip_prefix("app:")
+                .and_then(|n| n.parse().ok())
+            {
+                window.invoke_open_with_chosen(index);
+            }
+        }
+        About::Visits { .. } => {
+            let line = id.as_str().strip_prefix("visit:").and_then(|line| {
+                let (way, index) = line.split_once(':')?;
+                Some((way.parse().ok()?, index.parse().ok()?))
+            });
+            if let Some((way, index)) = line {
+                window.invoke_visit_chosen(way, index);
+            }
+        }
     }
+}
+
+/// The menu of `about` closed with nothing chosen: Esc, a press beside it, the window's loss of
+/// the system's focus, another menu shown in its place. The drop that asked is never made (the
+/// window says 취소, as the menu's own 취소 does); the other menus have nothing to say.
+fn closed_unchosen(window: &MainWindow, about: About) {
+    if let About::Drop(_) = about {
+        window.invoke_drop_menu_chosen("cancel".into());
+    }
+}
+
+/// Does what the item `id` of the 보기 menu asks (the names of [`crate::state::view_menu`]), as
+/// its items did before the app drew it.
+fn carry_out_view(window: &MainWindow, id: &MenuId) {
     let (action, done) = match id.as_str().strip_suffix(";done") {
         Some(action) => (action, true),
         None => (id.as_str(), false),

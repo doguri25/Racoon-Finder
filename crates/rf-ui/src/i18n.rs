@@ -2094,8 +2094,10 @@ mod tests {
             }
         }
         // Each is shown: some screen says `Tr.<name>`, or a menu Rust makes of the window's words
-        // asks for it (the 보기 menu, `state::view_menu`).
-        let asked = crate::state::view_menu::view_menu_words();
+        // asks for it (the 보기 menu, `state::view_menu`; the menus of a list,
+        // `state::list_menus`).
+        let mut asked = crate::state::view_menu::view_menu_words();
+        asked.extend(crate::state::list_menus::list_menus_words());
         let screens: String = slint_files()
             .into_iter()
             .filter(|(name, _)| name != "tr.slint")
@@ -2238,9 +2240,11 @@ mod tests {
     /// with its key (`Shortcuts.titled(Tr.…, …)`), in any of the screens, and those of the menus
     /// Rust makes of the window's words.
     fn menu_title_keys() -> BTreeSet<String> {
-        // The 보기 menu's titles, which Rust makes of the window's words (`state::view_menu`).
+        // The titles of the menus Rust makes of the window's words: the 보기 menu's
+        // (`state::view_menu`) and the list's (`state::list_menus`).
         let mut keys: BTreeSet<String> = crate::state::view_menu::view_menu_words()
             .into_iter()
+            .chain(crate::state::list_menus::list_menus_words())
             .collect();
         for (name, text) in slint_files() {
             if name == "tr.slint" {

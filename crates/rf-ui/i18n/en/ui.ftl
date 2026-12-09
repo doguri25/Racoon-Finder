@@ -68,9 +68,15 @@ command-empty-trash = { $os ->
 command-refresh = Refresh
 # In the folder's menu while the toolbar is hidden.
 command-show-toolbar = Show Toolbar
+# The names screen readers hear for the menu of items and the menu of a list's part without
+# items (the folder's).
+item-menu-name = Item Menu
+folder-menu-name = Folder Menu
 
 ## The menu of a drop that asks
 
+# Its name for screen readers.
+drop-menu-name = Drop Menu
 drop-menu-move = Move Here
 drop-menu-copy = Copy Here
 drop-menu-link = Create Links Here

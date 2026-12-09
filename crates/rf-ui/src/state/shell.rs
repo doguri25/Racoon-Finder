@@ -611,6 +611,14 @@ impl AppState {
                 .is_some_and(|(path, _)| path == asked.file)
     }
 
+    /// The titles of the apps of the menu that shows them last ([`MenuShown::Apps`]), in the
+    /// words of now; none once one was chosen or before any.
+    pub fn app_titles(&self) -> Vec<String> {
+        self.shell.apps.as_ref().map_or_else(Vec::new, |(_, apps)| {
+            apps.iter().map(words::app_title).collect()
+        })
+    }
+
     /// Item `index` of the menu of apps: the file opens with that app.
     pub fn open_with_chosen(&mut self, index: usize) -> Vec<Effect> {
         let Some((file, apps)) = self.shell.apps.take() else {

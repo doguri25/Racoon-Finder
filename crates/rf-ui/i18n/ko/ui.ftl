@@ -54,9 +54,14 @@ command-empty-trash = 휴지통 비우기…
 command-refresh = 새로 고침
 # 도구 모음을 숨겼을 때 폴더의 메뉴에 나온다.
 command-show-toolbar = 툴바 보이기
+# 화면 낭독기가 듣는 메뉴의 이름: 항목의 메뉴와 목록의 빈 곳(폴더)의 메뉴.
+item-menu-name = 항목 메뉴
+folder-menu-name = 폴더 메뉴
 
 ## 놓을 때 묻는 메뉴
 
+# 화면 낭독기가 듣는 메뉴의 이름.
+drop-menu-name = 놓기 메뉴
 drop-menu-move = 여기로 이동
 drop-menu-copy = 여기로 복사
 drop-menu-link = 여기에 링크 만들기

@@ -53,8 +53,13 @@ export global Tr {
     in property <string> command-empty-trash;
     in property <string> command-refresh;
     in property <string> command-show-toolbar;
+    // The names of the menu of items and of the menu of a list's part without items (the
+    // folder's), for the screen readers.
+    in property <string> item-menu-name;
+    in property <string> folder-menu-name;
 
-    // The menu of a drop that asks.
+    // The menu of a drop that asks, and its name for the screen readers.
+    in property <string> drop-menu-name;
     in property <string> drop-menu-move;
     in property <string> drop-menu-copy;
     in property <string> drop-menu-link;

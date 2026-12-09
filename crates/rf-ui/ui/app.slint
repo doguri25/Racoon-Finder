@@ -44,7 +44,7 @@ import { AppMenu, MenuLevelView, MenuRowView, MenuKeysView, MenuPlace } from "me
 import { SelectMenu } from "select-menu.slint";
 import { PreviewPanel, QuickLook, PreviewView, PreviewKind } from "preview.slint";
 import { PropertiesDialog, PropertiesView, FactRow, HashRowView } from "properties.slint";
-import { ItemMenu, LinkEntry, OpenWithMenu, DropMenu, DragPointer, LongPressRing, DropPlace, DropAt, VisitsMenu, VisitEntry } from "list-parts.slint";
+import { ItemMenu, LinkEntry, DragPointer, LongPressRing, DropPlace, DropAt, VisitEntry } from "list-parts.slint";
 
 export {
     Theme, FileRow, ColumnView, PaneView, TabItem, TabDrop, Crumb, TreeRow, SectionHead, RowKind, JobRowView, RecentRowView, HistoryRowView, StatusFit, JobTray, NameView,
@@ -506,7 +506,10 @@ export component MainWindow inherits Window {
     callback visit-chosen(way: int, index: int);
     // The menu the app draws (THEME-07, `menu.slint`; one at a time): Rust fills its levels
     // (`app-menu-levels`) as the menu `name` is about to show (`app-menu-wanted`: "view" for the 보기
-    // menu), and as its keys, the pointer's moves and clicks and the wheel change them, and what
+    // menu, "row:SIDE" and "blank:SIDE" for the item menu and the folder's of pane SIDE, 0 or 1,
+    // "drop:MCL" for the menu of 놓을 때 묻기 with what the drag allows, `1` or `0` for a move, a
+    // copy and a link, "open-with" for the apps', "visits:WAY" for the visit history's), and as
+    // its keys, the pointer's moves and clicks and the wheel change them, and what
     // the keys are on (`app-menu-keys`, for the screen readers). A press beside its panels, or the
     // window's loss of the system's focus, dismisses it; it closed, for whatever reason
     // (`app-menu-closed`); its words are the window's again after a switch of language
@@ -605,14 +608,16 @@ export component MainWindow inherits Window {
     }
 
     // Whether a drag of another app is refused wherever it is: while a dialog, quick look or a
-    // list or menu the window knows of shows over the panes (the menu the app draws, the menu of
-    // 놓을 때 묻기, a folder's subfolders, the path's completions). `spot-at`, `press-at` and
+    // list or menu the window knows of shows over the panes (the menu the app draws: the 보기
+    // menu, the item menu and the folder's of a list, the menu of 놓을 때 묻기, the apps' and the
+    // visit history's; a folder's subfolders, the path's completions). `spot-at`, `press-at` and
     // `visits-button-at` find no place then, so the presses the winit hooks see before Slint (a
     // long press, Windows' own menu at a right press, Ctrl+wheel) do nothing there, and the files
     // winit tells were dropped (Linux) are not taken. The menus Slint opens itself (선택, the
-    // right-click menus) tell nothing of being open, so they are not among them.
+    // menus of a column's head, of a tab and of the sidebar's rows and its empty part) tell
+    // nothing of being open, so they are not among them.
     public pure function drops-blocked() -> bool {
-        return root.dialog != DialogKind.none || root.quick-look || root.drop-asking || root.subfolders.open || root.completing >= 0 || app-menu.is-open;
+        return root.dialog != DialogKind.none || root.quick-look || root.subfolders.open || root.completing >= 0 || app-menu.is-open;
     }
 
     // What the list of the place a drag of another app takes frames, as the frame shows it: a
@@ -813,11 +818,11 @@ export component MainWindow inherits Window {
             return;
         }
         if (!root.show-toolbar) {
-            visits-menu.show({ x: Theme.gap-m, y: Theme.gap-m });
+            root.open-app-menu("visits:\{way}", Theme.gap-m, Theme.gap-m, 0px);
             return;
         }
         let x = way == 1 ? forward-button.absolute-position.x : back-button.absolute-position.x;
-        visits-menu.show({ x: x, y: back-button.absolute-position.y + back-button.height + 4px });
+        root.open-app-menu("visits:\{way}", x, back-button.absolute-position.y + back-button.height + 4px, 0px);
     }
 
     // Which of 뒤로 (0) and 앞으로 (1) a long press at the point (`x`, `y`) of the window starts
@@ -851,7 +856,27 @@ export component MainWindow inherits Window {
 
     // The menu of the apps that can open a file (`open-with-apps`), where the item menu showed.
     public function show-open-with() {
-        open-with-menu.show({ x: ItemMenu.at-x, y: ItemMenu.at-y });
+        root.open-app-menu("open-with", ItemMenu.at-x, ItemMenu.at-y, 0px);
+    }
+
+    // The menu the app draws named `name` (`app-menu-wanted`), under the anchor from (`x`, `y`)
+    // of the window, `w` wide (0 at a point): Rust makes its items first; one without items
+    // does not show.
+    function open-app-menu(name: string, x: length, y: length, w: length) {
+        root.app-menu-wanted(name);
+        if (root.app-menu-levels.length > 0) {
+            app-menu.open(x, y, w);
+        }
+    }
+
+    // An item of a pane's own menu (its items', its empty part's) was chosen, once the menu has
+    // closed: the window's command it names runs on pane `side`, which becomes the active one.
+    public function pane-menu-command(side: int, name: string) {
+        root.pane-activated(side);
+        root.command(name);
+        root.give-quick-look-keys();
+        // The keys are the panes' once the menu has closed.
+        pane-menu-keys-later.running = true;
     }
 
     // The 보기 menu, under its button: from the button's left edge, or ending at its right edge
@@ -944,29 +969,13 @@ export component MainWindow inherits Window {
 
     // The menu of 놓을 때 묻기, where the drop was, with 여기로 이동 where the drag allows a move
     // (`moves`), 여기로 복사 where it allows a copy (`copies`) and 여기에 링크 만들기 where it
-    // allows a link (`links`).
+    // allows a link (`links`). The drop waits for it: closed with no choice (Esc, a press beside
+    // it), it says 취소 and the drop is never made (Rust, `app-menu-closed`). The keys go back to
+    // the panes' part of the window first, so that the menu gives them back there as it closes.
     public function show-drop-menu(moves: bool, copies: bool, links: bool) {
-        root.drop-moves = moves;
-        root.drop-copies = copies;
-        root.drop-links = links;
-        drop-keys.focus();
-        root.drop-asking = true;
-        drop-menu.show({ x: DragPointer.x, y: DragPointer.y });
-        // Slint's own menu has taken the keys from `drop-keys` by now. The system's own menu
-        // (Windows, macOS) takes none and gives none back, and has closed by now: the keys go
-        // back at once, and what it chose comes later.
-        if (drop-keys.has-focus) {
-            root.drop-asking = false;
-            root.give-keys-back();
-        }
+        root.give-keys-back();
+        root.open-app-menu("drop:\{moves ? 1 : 0}\{copies ? 1 : 0}\{links ? 1 : 0}", DragPointer.x, DragPointer.y, 0px);
     }
-
-    // The menu of 놓을 때 묻기 is open, and its drop waits for it (`drop-keys`).
-    private property <bool> drop-asking;
-    // What that menu offers: what the drag allows (`show-drop-menu`).
-    private property <bool> drop-moves: true;
-    private property <bool> drop-copies: true;
-    private property <bool> drop-links: true;
 
     private property <string> hint;
     private property <bool> hint-refused;
@@ -1800,12 +1809,8 @@ export component MainWindow inherits Window {
                             root.row-menu(0, index);
                             keys.focus();
                         }
-                        menu-command(name) => {
-                            root.pane-activated(0);
-                            root.command(name);
-                            root.give-quick-look-keys();
-                            // The keys are the panes' once the menu has closed.
-                            pane-menu-keys-later.running = true;
+                        menu-wanted(item, x, y) => {
+                            root.open-app-menu(item ? "row:0" : "blank:0", x, y, 0px);
                         }
                         retry => {
                             root.retry(0);
@@ -1964,12 +1969,8 @@ export component MainWindow inherits Window {
                             root.row-menu(1, index);
                             keys.focus();
                         }
-                        menu-command(name) => {
-                            root.pane-activated(1);
-                            root.command(name);
-                            root.give-quick-look-keys();
-                            // The keys are the panes' once the menu has closed.
-                            pane-menu-keys-later.running = true;
+                        menu-wanted(item, x, y) => {
+                            root.open-app-menu(item ? "row:1" : "blank:1", x, y, 0px);
                         }
                         retry => {
                             root.retry(1);
@@ -2316,14 +2317,15 @@ export component MainWindow inherits Window {
     // A choice in a pane's own menu (its items', its empty part's) is the panes' part of the
     // window: the menu gives the keys back, as it closes, to what had them (the tree or the job
     // panel, maybe), and once it has they go to the panes, now or as a window the choice opened
-    // closes. Quick look that the choice opened keeps them.
+    // closes. Quick look that the choice opened keeps them, and so does a menu that shows by then
+    // (the apps' of 연결 프로그램으로 열기…, or the next menu): it gives them back as it closes.
     pane-menu-keys-later := Timer {
         interval: 1ms;
         running: false;
         triggered => {
             self.running = false;
             root.keys-region = 0;
-            if (root.dialog == DialogKind.none && !root.quick-look && !left.editing && !right.editing && !filter-box.has-focus) {
+            if (root.dialog == DialogKind.none && !root.quick-look && !app-menu.is-open && !left.editing && !right.editing && !filter-box.has-focus) {
                 keys.focus();
             }
         }
@@ -2595,32 +2597,19 @@ export component MainWindow inherits Window {
         }
     }
 
-    // At the window's top left corner and without room, so that they show at the window's
-    // coordinates of the item menu that showed last, of the drop and of the 보기 menu's place,
-    // and take no click themselves.
+    // At the window's top left corner and without room, so that it shows at the window's
+    // coordinates, and takes no click itself.
     Rectangle {
         x: 0px;
         y: 0px;
         width: 0px;
         height: 0px;
 
-        open-with-menu := OpenWithMenu {
-            apps: root.open-with-apps;
-            chosen(index) => {
-                root.open-with-chosen(index);
-            }
-        }
-
-        visits-menu := VisitsMenu {
-            lines: root.visit-entries;
-            chosen(way, index) => {
-                root.visit-chosen(way, index);
-            }
-        }
-
-        // The menu the app draws (the 보기 menu, under its button in the toolbar or at the
-        // window's top while the toolbar is hidden, `open-view-menu`): over the whole window
-        // while it shows.
+        // The menu the app draws (`open-app-menu`: the 보기 menu under its button in the toolbar
+        // or at the window's top while the toolbar is hidden, the menus of a list where they
+        // were asked for, the menu of 놓을 때 묻기 where the drop was, the apps' where the item
+        // menu showed, the visit history's under 뒤로 or 앞으로): over the whole window while
+        // it shows.
         app-menu := AppMenu {
             levels: root.app-menu-levels;
             keys-on: root.app-menu-keys;
@@ -2646,41 +2635,6 @@ export component MainWindow inherits Window {
             }
             room-changed => {
                 root.app-menu-room-changed();
-            }
-        }
-
-        // The menu of 놓을 때 묻기 opens from here, which has the keys as it opens: Slint's own menu
-        // gives them back here as it closes, after its choice if there is one. A menu tells no
-        // close without a choice (Esc, a click beside it), so that is when the window says 취소,
-        // and the drop is never made; the keys then go back where they were. (The system's own
-        // menu of Windows and macOS tells neither: Rust forgets its drop at the next press of a
-        // row, and nothing can choose it meanwhile.)
-        drop-keys := FocusScope {
-            width: 0px;
-            height: 0px;
-            focus-on-click: false;
-            focus-on-tab-navigation: false;
-            focus-gained(reason) => {
-                if (reason != FocusReason.popup-activation) {
-                    return;
-                }
-                if (root.drop-asking) {
-                    root.drop-asking = false;
-                    root.drop-menu-chosen("cancel");
-                }
-                if (root.dialog == DialogKind.none) {
-                    root.give-keys-back();
-                }
-            }
-
-            drop-menu := DropMenu {
-                moves: root.drop-moves;
-                copies: root.drop-copies;
-                links: root.drop-links;
-                chosen(name) => {
-                    root.drop-asking = false;
-                    root.drop-menu-chosen(name);
-                }
             }
         }
     }

@@ -16,7 +16,8 @@
 // tells which items are on screen (`visible-changed`), for Rust to ask for theirs first.
 //
 // An item takes the same presses, drags, right clicks and double clicks as a row of 자세히 (the
-// same `RowMenu`), and tells Rust the same things by its position in the rows; the list is one
+// same item menu, which the app draws), and tells Rust the same things by its position in the
+// rows; the list is one
 // place to drop on, as in 자세히: an item of a folder takes the items into that folder, any other
 // place into the pane's folder. Held near an end of the list, a drag scrolls it (DND-08): the
 // icons up and down, 목록 sideways.
@@ -26,7 +27,8 @@ import { Theme, SelectedMark } from "theme.slint";
 import { Icon, StateBadge } from "icons.slint";
 import { FileRow, RowWords } from "file-list.slint";
 import { ScrollCue, EdgeScroll, SelectBox } from "widgets.slint";
-import { RowMenu, BlankMenu, KeyMenus, ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt } from "list-parts.slint";
+import { AppMenuArea } from "menu.slint";
+import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt } from "list-parts.slint";
 import { Tr } from "tr.slint";
 
 // What the pointer did to an item.
@@ -38,10 +40,8 @@ enum TileEvent {
     release,
     // A double click, or the screen reader's default action.
     activate,
-    // A right press, just before the item's menu opens.
+    // A right press, just before the item's menu opens (`Tile.menu-at`).
     menu,
-    // An item of the item's menu (its name).
-    command,
     // A drag of the items ended, dropped or not.
     drag-end,
     // A click on its checkbox (NAV-15).
@@ -66,8 +66,6 @@ component Tile inherits Rectangle {
     // Its position in the rows.
     in property <int> index;
     // 1 목록, 2 small icons, 3 medium, 4 large, 5 extra large, 6 thumbnails, 7 tiles.
-    // What the list shows (`FileGrid.place`), for the item menu.
-    in property <int> place;
     in property <int> mode;
     // The side of the thumbnails' square (mode 6).
     in property <length> thumb-size: 192px;
@@ -78,8 +76,11 @@ component Tile inherits Rectangle {
     // the others.
     in property <bool> checkboxes;
     in property <data-transfer> drag-data;
-    // What the pointer did, with the modifiers of a press and the command of a menu item.
+    // What the pointer did, with the modifiers of a press and whether it is on the name
+    // (`command` "name"). Then the item menu is wanted at the point (`x`, `y`) of the window,
+    // after its right press.
     callback event(what: TileEvent, ctrl: bool, shift: bool, command: string);
+    callback menu-at(x: length, y: length);
 
     // The name under the icon (the medium icons up, and the thumbnails), or beside it.
     private property <bool> big: root.mode >= 3 && root.mode <= 6;
@@ -127,31 +128,24 @@ component Tile inherits Rectangle {
             DragPointer.rows = self.dragging;
         }
 
-        item-menu := RowMenu {
-            place: root.place;
-            command(name) => {
-                root.event(TileEvent.command, false, false, name);
+        // It takes the right click itself, so the item is selected before its menu opens.
+        touch := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    root.event(TileEvent.press, event.modifiers.control, event.modifiers.shift, root.on-name(self.mouse-x, self.mouse-y) ? "name" : "");
+                }
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    root.event(TileEvent.menu, false, false, "");
+                    ItemMenu.showing(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    root.menu-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
             }
-
-            // It takes the right click itself, so the item is selected before its menu opens.
-            touch := TouchArea {
-                pointer-event(event) => {
-                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                        root.event(TileEvent.press, event.modifiers.control, event.modifiers.shift, root.on-name(self.mouse-x, self.mouse-y) ? "name" : "");
-                    }
-                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                        root.event(TileEvent.menu, false, false, "");
-                        ItemMenu.showing(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                        item-menu.show({ x: self.mouse-x, y: self.mouse-y });
-                    }
-                }
-                // Not after a drag: the drag takes the pointer from the item.
-                clicked => {
-                    root.event(TileEvent.release, false, false, "");
-                }
-                double-clicked => {
-                    root.event(TileEvent.activate, false, false, "");
-                }
+            // Not after a drag: the drag takes the pointer from the item.
+            clicked => {
+                root.event(TileEvent.release, false, false, "");
+            }
+            double-clicked => {
+                root.event(TileEvent.activate, false, false, "");
             }
         }
     }
@@ -284,9 +278,6 @@ component Tile inherits Rectangle {
 
 export component FileGrid inherits Rectangle {
     in property <[FileRow]> rows;
-    // What the list shows (`PaneView.place`): 0 a folder, 1 the trash, 2 the computer (its drives
-    // as tiles with the bar of how full each is); its menus offer what that place has (NAV-16).
-    in property <int> place;
     // 1 목록, 2 small icons, 3 medium, 4 large, 5 extra large, 6 thumbnails, 7 tiles.
     in property <int> mode: 3;
     // The side of the thumbnails' square (mode 6), 64 to 512 px.
@@ -314,7 +305,11 @@ export component FileGrid inherits Rectangle {
     callback row-menu(index: int);
     // A click on the checkbox of item `index`.
     callback row-checkbox(index: int);
-    callback menu-command(name: string);
+    // The item menu (`item`) or the folder's is wanted at the point (`x`, `y`) of the window
+    // (as in `FileList`). A left click on the part of the list without items (not in 목록, where
+    // it never reached the pane).
+    callback menu-wanted(item: bool, x: length, y: length);
+    callback blank-clicked();
     callback drop-check(data: data-transfer, index: int) -> DragAction;
     callback dropped(data: data-transfer, index: int) -> DragAction;
     callback drag-ended();
@@ -367,8 +362,6 @@ export component FileGrid inherits Rectangle {
             root.row-activated(index);
         } else if (what == TileEvent.menu) {
             root.row-menu(index);
-        } else if (what == TileEvent.command) {
-            root.menu-command(command);
         } else if (what == TileEvent.check) {
             root.row-checkbox(index);
         } else {
@@ -455,27 +448,27 @@ export component FileGrid inherits Rectangle {
     // The item menu by item `index`, from the keyboard (the menu key, Linux's Shift+F10, macOS
     // ⌃↩); Rust has scrolled the item into view. The menu shows over its lower part.
     public function show-item-menu(index: int) {
-        let at = root.item-menu-at(index);
-        ItemMenu.showing(root.absolute-position.x + at.x, root.absolute-position.y + at.y);
-        key-menus.item(at.x, at.y);
+        let at = root.item-menu-place(index);
+        ItemMenu.showing(at.x, at.y);
+        root.menu-wanted(true, at.x, at.y);
     }
 
     // The menu of the folder, by the top of the list, from the keyboard (nothing chosen).
     public function show-blank-menu() {
-        let at = root.blank-menu-at();
-        ItemMenu.showing(root.absolute-position.x + at.x, root.absolute-position.y + at.y);
-        key-menus.blank(at.x, at.y);
+        let at = root.blank-menu-place();
+        ItemMenu.showing(at.x, at.y);
+        root.menu-wanted(false, at.x, at.y);
     }
 
     // The item menu, or the folder's, at the point (`x`, `y`) of the window, for a long press
     // (as in `FileList`).
     public function show-item-menu-at(x: length, y: length) {
         ItemMenu.showing(x, y);
-        key-menus.item(x - root.absolute-position.x, y - root.absolute-position.y);
+        root.menu-wanted(true, x, y);
     }
     public function show-blank-menu-at(x: length, y: length) {
         ItemMenu.showing(x, y);
-        key-menus.blank(x - root.absolute-position.x, y - root.absolute-position.y);
+        root.menu-wanted(false, x, y);
     }
 
     // The place of the list a press at the point (`x`, `y`) of the window is on, for a long press:
@@ -489,8 +482,8 @@ export component FileGrid inherits Rectangle {
         return { found: at.found && !on-bar, place: at.place, side: at.side, index: at.index };
     }
 
-    // Where those two show, in the window: the system's own menu of the same items shows there
-    // from the keys (Windows' Shift+F10).
+    // Where those two show from the keys, in the window, and the system's own menu of the same
+    // items (Windows' Shift+F10).
     public pure function item-menu-place(index: int) -> Point {
         let at = root.item-menu-at(index);
         return { x: root.absolute-position.x + at.x, y: root.absolute-position.y + at.y };
@@ -530,13 +523,17 @@ export component FileGrid inherits Rectangle {
             return root.dropped(event.data, root.index-at(event.position.x, event.position.y));
         }
 
-        // The menu of the part of the list without items.
-        blank-menu := BlankMenu {
-            place: root.place;
+        // The menu of the part of the list without items, at a right press there (an item
+        // takes its own). A left click there goes on to the pane, as it went past the menu Slint
+        // had here.
+        AppMenuArea {
             width: parent.width;
             height: parent.height;
-            command(name) => {
-                root.menu-command(name);
+            wanted(x, y) => {
+                root.menu-wanted(false, x, y);
+            }
+            clicked => {
+                root.blank-clicked();
             }
 
             icons := ListView {
@@ -566,7 +563,6 @@ export component FileGrid inherits Rectangle {
                         visible: self.index < root.rows.length;
                         item: root.rows[self.index];
                         mode: root.mode;
-                        place: root.place;
                         thumb-size: root.thumb-size;
                         cursor-here: root.active && self.index == root.cursor;
                         drop-here: (drop.has-drag && self.index == drop.target) || self.index == root.outside-target;
@@ -575,13 +571,17 @@ export component FileGrid inherits Rectangle {
                         event(what, ctrl, shift, command) => {
                             root.tile-event(self.index, what, ctrl, shift, command);
                         }
+                        menu-at(x, y) => {
+                            root.menu-wanted(true, x, y);
+                        }
                     }
                 }
             }
 
             // 목록 scrolls sideways; the wheel's turn up and down scrolls it too. A right click
-            // where there is no item opens the list's menu, as on the empty part of 자세히.
-            wheel := TouchArea {
+            // where there is no item opens the list's menu, as on the empty part of 자세히; a
+            // left click there stops here, as it did before.
+            wheel := AppMenuArea {
                 visible: root.columnar;
                 scroll-event(event) => {
                     let most = max(0px, columns-view.content-width - columns-view.visible-width);
@@ -589,10 +589,8 @@ export component FileGrid inherits Rectangle {
                     columns-view.content-x = max(-most, min(0px, columns-view.content-x + delta));
                     return accept;
                 }
-                pointer-event(event) => {
-                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                        blank-menu.show({ x: self.mouse-x, y: self.mouse-y });
-                    }
+                wanted(x, y) => {
+                    root.menu-wanted(false, x, y);
                 }
 
                 columns-view := ScrollView {
@@ -620,7 +618,6 @@ export component FileGrid inherits Rectangle {
                             visible: self.index < root.rows.length;
                             item: root.rows[self.index];
                             mode: root.mode;
-                            place: root.place;
                             thumb-size: root.thumb-size;
                             cursor-here: root.active && self.index == root.cursor;
                             drop-here: (drop.has-drag && self.index == drop.target) || self.index == root.outside-target;
@@ -628,6 +625,9 @@ export component FileGrid inherits Rectangle {
                             checkboxes: root.checkboxes;
                             event(what, ctrl, shift, command) => {
                                 root.tile-event(self.index, what, ctrl, shift, command);
+                            }
+                            menu-at(x, y) => {
+                                root.menu-wanted(true, x, y);
                             }
                         }
                     }
@@ -653,12 +653,4 @@ export component FileGrid inherits Rectangle {
         way: root.scroll-way;
     }
 
-    key-menus := KeyMenus {
-        place: root.place;
-        x: 0px;
-        y: 0px;
-        command(name) => {
-            root.menu-command(name);
-        }
-    }
 }

@@ -867,12 +867,14 @@ export component Pane inherits Rectangle {
     // the list takes the keys again.
     callback size-left();
     callback row-activated(index: int);
-    // A right click on row `index`, before its menu opens; a command of the list's menus.
+    // A right click on row `index`, before its menu opens; the item menu (`item`) or the
+    // folder's is wanted at the point (`x`, `y`) of the window (a right press, a key, a long
+    // press), which the app draws.
     callback row-menu(index: int);
     // A click on the checkbox of row `index`, and on the head's (NAV-15).
     callback row-checkbox(index: int);
     callback all-checkbox();
-    callback menu-command(name: string);
+    callback menu-wanted(item: bool, x: length, y: length);
     callback retry();
     // A drag over row `index` of the list (-1 below the rows) or over tab `index`, and its
     // drop: what each does (`FileList.drop-check`).
@@ -943,7 +945,8 @@ export component Pane inherits Rectangle {
         }
     }
 
-    // Where those two show, in the window, for the system's own menu (Windows' Shift+F10).
+    // Where those two show from the keys, in the window, and the system's own menu (Windows'
+    // Shift+F10).
     public pure function item-menu-place(index: int) -> Point {
         return root.view.mode == 0 ? files.item-menu-place(index) : grid.item-menu-place(index);
     }
@@ -1512,15 +1515,17 @@ export component Pane inherits Rectangle {
                 row-menu(index) => {
                     root.row-menu(index);
                 }
-                menu-command(name) => {
-                    root.menu-command(name);
+                menu-wanted(item, x, y) => {
+                    root.menu-wanted(item, x, y);
+                }
+                blank-clicked => {
+                    root.activated();
                 }
             }
 
             grid := FileGrid {
                 visible: root.view.error == "" && root.view.mode != 0;
                 mode: root.view.mode;
-                place: root.view.place;
                 thumb-size: max(64, root.view.thumb-size) * 1px;
                 rows: root.view.mode != 0 ? root.view.rows : [];
                 cursor: root.view.cursor;
@@ -1556,8 +1561,11 @@ export component Pane inherits Rectangle {
                 row-menu(index) => {
                     root.row-menu(index);
                 }
-                menu-command(name) => {
-                    root.menu-command(name);
+                menu-wanted(item, x, y) => {
+                    root.menu-wanted(item, x, y);
+                }
+                blank-clicked => {
+                    root.activated();
                 }
             }
 
