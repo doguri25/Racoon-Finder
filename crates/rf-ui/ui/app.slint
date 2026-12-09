@@ -133,10 +133,18 @@ export component MainWindow inherits Window {
     // The window's height, for the job panel under the panes, which leaves each pane three rows
     // (`Theme.job-panel-height`). Set by the handlers of the height, as `recent-lines` is.
     private property <length> panel-window-height: 560px;
-    // The rest of the window above the job panel besides the panes' rows: the toolbar, the room
-    // around the panes, and a pane's tabs, path row, head and status bar; with the panes one
-    // above the other, both panes', the gap between them and the upper pane's three rows.
-    private property <length> panel-chrome: toolbar.height + 2 * Theme.gap-m + (root.dual-pane && root.stacked ? left.chrome + right.chrome + Theme.gap-m + 3 * Theme.row-height : left.chrome);
+    // The rest of the window above the job panel besides three rows of a pane's list
+    // (`Theme.job-panel-height`): the toolbar, the room around the panes, and a pane's fixed rows
+    // (`Pane.chrome`, the larger of the two). With the panes one above the other, the gap between
+    // them and the room both need for each to keep its rows, less the three rows the cap counts
+    // itself: the split gives the smaller pane at least its share of the room (`panel-share`, the
+    // smaller of the divider's two; the least room a pane keeps only moves the divider toward the
+    // middle) and the larger one at least half, so the room is the smaller pane's fixed rows and
+    // three rows, over its share.
+    private property <length> panel-chrome: toolbar.height + 2 * Theme.gap-m + (root.dual-pane && root.stacked ? Theme.gap-m + (max(left.chrome, right.chrome) + 3 * Theme.row-height) / root.panel-share - 3 * Theme.row-height : max(left.chrome, right.chrome));
+    // The smaller of the two shares the divider gives the panes one above the other, within
+    // the split's bounds (0.1 to 0.9 of the room).
+    private property <float> panel-share: min(clamp(root.split-share, 0.1, 0.9), 1 - clamp(root.split-share, 0.1, 0.9));
     // The dialog that is open, and what each kind shows. Rust sets the view before the kind.
     in property <DialogKind> dialog: DialogKind.none;
     in property <NameView> name-view;
@@ -1445,12 +1453,18 @@ export component MainWindow inherits Window {
                     // (140px) more.
                     property <length> least: max(self.room * 0.1, min(200px + (self.trees && !self.stacked ? 140px + self.gap : 0px), self.room / 2));
                     property <length> first: clamp(self.room * self.share, self.least, self.room - self.least);
+                    // The same three side by side, from the width alone: the panes' widths
+                    // never depend on the height, which the job panel under the panes takes
+                    // from what a pane's width shows (`Pane.chrome`, the sideways bar).
+                    property <length> room-across: self.width - self.gap;
+                    property <length> least-across: max(self.room-across * 0.1, min(200px + (self.trees ? 140px + self.gap : 0px), self.room-across / 2));
+                    property <length> first-across: clamp(self.room-across * self.share, self.least-across, self.room-across - self.least-across);
                     // The place of each pane with its own tree.
-                    property <length> left-width: !self.two || self.stacked ? self.width : self.first;
+                    property <length> left-width: !self.two || self.stacked ? self.width : self.first-across;
                     property <length> left-height: !self.two ? self.height : self.stacked ? self.first : self.height;
-                    property <length> right-x: !self.two || self.stacked ? 0px : self.first + self.gap;
+                    property <length> right-x: !self.two || self.stacked ? 0px : self.first-across + self.gap;
                     property <length> right-y: self.two && self.stacked ? self.first + self.gap : 0px;
-                    property <length> right-width: !self.two || self.stacked ? self.width : self.room - self.first;
+                    property <length> right-width: !self.two || self.stacked ? self.width : self.room-across - self.first-across;
                     property <length> right-height: self.two && self.stacked ? self.room - self.first : self.height;
                     // A pane's own tree: a third of its place or so, from 140px to 220px.
                     property <length> left-tree: self.trees ? clamp(self.left-width * 0.35, 140px, 220px) : 0px;
@@ -1894,11 +1908,12 @@ export component MainWindow inherits Window {
             // The job panel takes room only while a job runs, and none while it shows in a
             // window of its own. It takes the keys of its buttons
             // while it has them (F6 after the tree), and passes the others on to the window's.
-            // It is at most as tall as leaves each pane three rows of its list (LAY-09): the rest
-            // of it scrolls inside, by the wheel and by the keys, which bring their line into
-            // view (`panel-reveal`).
+            // It is at most as tall as leaves each pane three rows of its list (LAY-09), but
+            // never less than a running job's row (`JobPanel.floor`), which wins where the
+            // window cannot give both: the rest of it scrolls inside, by the wheel and by the
+            // keys, which bring their line into view (`panel-reveal`).
             panel-keys := FocusScope {
-                height: root.panel-shows ? Theme.job-panel-height(root.panel-window-height, jobs.preferred-height, Theme.row-height, root.panel-chrome) : 0px;
+                height: root.panel-shows ? Theme.job-panel-height(root.panel-window-height, jobs.preferred-height, Theme.row-height, root.panel-chrome, jobs.floor) : 0px;
                 visible: root.panel-shows;
                 focus-on-click: false;
                 focus-on-tab-navigation: false;

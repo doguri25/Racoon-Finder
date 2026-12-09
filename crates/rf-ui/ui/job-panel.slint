@@ -145,10 +145,18 @@ export component JobPanel inherits Rectangle {
     callback history-toggled();
     // The button of row `index` of the list of what can be undone (or, with `redo`, done again).
     callback history-run(redo: bool, index: int);
-    // The keys moved to another line: the part of the panel that line is in, from the panel's
-    // top (the jobs' rows together, a list of lines, or a head), for a window that scrolls the
-    // panel to show it (`job-window.slint`).
+    // The keys moved to another line: that line, from the panel's top and as tall as it is (a
+    // job's row, a head, or a line of a list where its list has scrolled to it), for a window
+    // that scrolls the panel to show it: the floating job window (`job-window.slint`) and the
+    // main window, under its panes (`panel-reveal`).
     callback reveal(top: length, height: length);
+    // The least of itself the panel shows under the panes, where the panes would want its room
+    // (LAY-09, `Theme.job-panel-height`): a running job's row, reckoned from the tokens as the
+    // rows below lay it out (12px above and below, the larger of its buttons, 44px, and its
+    // title, bar and progress lines, 6px apart, then the line of its file). It is the tallest
+    // line the keys can be on, so the line they are on shows whole; with no job running it
+    // holds a head and the first line under it. At 보통 and 100 % 105px.
+    out property <length> floor: 12px + max(44px, Theme.line(Theme.font-body) + 6px + 6px + 6px + Theme.line(Theme.font-small)) + 6px + Theme.line(Theme.font-small) + 12px;
 
     // The line of the head of 최근 완료: after the rows of the jobs, running and waiting.
     private property <int> head-line: root.rows.length + root.queue.length;
@@ -169,54 +177,39 @@ export component JobPanel inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: Tr.job-panel-title;
 
-    // The part of the panel the keys' line is in ([`reveal`]). The lists keep their place in the
-    // panel while their lines scroll, so it holds before and after a list scrolls to its line.
-    function reveal-keys() {
-        let line = root.focus-line;
-        let queue-end = queue-list.y + queue-list.height;
-        let recent-end = recent-list.y + recent-list.height;
-        if (line < 0) {
-            return;
-        } else if (line < root.rows.length) {
-            // A job's row shows itself, alone (`keyed`): their block can be taller than the
-            // window.
-            return;
-        } else if (line < root.head-line) {
-            root.reveal(queue-list.y, queue-list.height);
-        } else if (line == root.head-line && root.recent.length > 0) {
-            root.reveal(queue-end, recent-list.y - queue-end);
-        } else if (line < root.history-head-line) {
-            root.reveal(recent-list.y, recent-list.height);
-        } else if (line == root.history-head-line) {
-            root.reveal(recent-end, history-list.y - recent-end);
-        } else {
-            root.reveal(history-list.y, history-list.height);
-        }
-    }
-
-    // The keys on a job that waits, or on a line of 최근 완료, that does not show: its list
-    // scrolls to it.
+    // The keys came to another line: it shows ([`reveal`]), the one line, not its block (a
+    // list taller than the room the panel has under the panes would hide it). A job that waits,
+    // or a line of 최근 완료, that its list does not show: the list scrolls to it first. A job's
+    // row and a record of 되돌리기 기록 show themselves (`keyed`, `keys-here`). The lists keep
+    // their place in the panel while their lines scroll.
     changed focus-line => {
-        root.reveal-keys();
-        let waiting = root.focus-line - root.rows.length;
-        if (waiting >= 0 && waiting < root.queue.length) {
+        let line = root.focus-line;
+        let waiting = line - root.rows.length;
+        let index = line - root.head-line - 1;
+        if (line < root.rows.length || line > root.history-head-line) {
+            return;
+        } else if (waiting < root.queue.length) {
             let top = waiting * root.queue-height;
             if (top < -queue-list.content-y) {
                 queue-list.content-y = -top;
             } else if (top + root.queue-height > -queue-list.content-y + queue-list.visible-height) {
                 queue-list.content-y = queue-list.visible-height - top - root.queue-height;
             }
-            return;
-        }
-        let index = root.focus-line - root.head-line - 1;
-        if (index < 0 || index >= root.recent.length) {
-            return;
-        }
-        let top = index * root.recent-height;
-        if (top < -recent-list.content-y) {
-            recent-list.content-y = -top;
-        } else if (top + root.recent-height > -recent-list.content-y + recent-list.visible-height) {
-            recent-list.content-y = recent-list.visible-height - top - root.recent-height;
+            root.reveal(queue-list.y + top + queue-list.content-y, root.queue-height);
+        } else if (line == root.history-head-line) {
+            let recent-end = recent-list.y + recent-list.height;
+            root.reveal(recent-end, history-list.y - recent-end);
+        } else if (index < 0) {
+            let queue-end = queue-list.y + queue-list.height;
+            root.reveal(queue-end, recent-list.y - queue-end);
+        } else {
+            let top = index * root.recent-height;
+            if (top < -recent-list.content-y) {
+                recent-list.content-y = -top;
+            } else if (top + root.recent-height > -recent-list.content-y + recent-list.visible-height) {
+                recent-list.content-y = recent-list.visible-height - top - root.recent-height;
+            }
+            root.reveal(recent-list.y + top + recent-list.content-y, root.recent-height);
         }
     }
 
@@ -664,6 +657,8 @@ export component JobPanel inherits Rectangle {
                         } else if (self.y + self.height > -history-list.content-y + history-list.visible-height) {
                             history-list.content-y = history-list.visible-height - self.y - self.height;
                         }
+                        // The row, where its list now shows it ([`reveal`]).
+                        root.reveal(history-list.y + self.y + history-list.content-y, self.height);
                     }
                 }
 

@@ -105,10 +105,11 @@ export global Theme {
 
     // The height of the job panel under the panes (LAY-09): what it `wanted`, at most what leaves
     // each pane three rows of `row-height` in a window `window-height` tall above `chrome` (the
-    // rest of the window above the panel), and never below 0 (the same as Rust's
+    // rest of the window above the panel besides those rows), but never below `floor` (the least
+    // of itself it shows) where it wanted that much, and never below 0 (the same as Rust's
     // `theme::job_panel_height`, which a test holds to this).
-    public pure function job-panel-height(window-height: length, wanted: length, row-height: length, chrome: length) -> length {
-        return max(0px, min(wanted, window-height - chrome - 3 * row-height));
+    public pure function job-panel-height(window-height: length, wanted: length, row-height: length, chrome: length, floor: length) -> length {
+        return max(0px, min(wanted, max(floor, window-height - chrome - 3 * row-height)));
     }
 }
 

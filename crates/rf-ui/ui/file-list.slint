@@ -256,6 +256,9 @@ export component FileList inherits Rectangle {
 
     // How far the columns reach past the list's right edge; 0 while they fit.
     private property <length> overflow: max(0px, head.content-width - list.visible-width);
+    // The height of the sideways bar under the rows, which shows while the columns do not fit;
+    // 0 while they do. It depends on the widths alone (`Pane.chrome` counts it).
+    out property <length> under-rows: root.overflow > 0 ? 10px : 0px;
 
     // The room before a row's name: its icon.
     private property <length> icon-room: 26px;
@@ -553,7 +556,7 @@ export component FileList inherits Rectangle {
         // over the last of them as the list's own would lie. Dragged, it scrolls the list; a
         // press beside its thumb moves the thumb there.
         if root.overflow > 0: Rectangle {
-            height: 10px;
+            height: root.under-rows;
 
             bar := TouchArea {
                 // The list's scroll when the press came.

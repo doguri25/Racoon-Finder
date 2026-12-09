@@ -11891,63 +11891,251 @@ fn the_window_of_unfinished_jobs_stays_inside_the_window() {
 }
 
 /// The screens cap the job panel under the panes as Rust does (`Theme.job-panel-height`,
-/// `theme::job_panel_height`).
+/// `theme::job_panel_height`), with its floor.
 #[test]
 fn the_screens_cap_the_job_panel_as_rust_does() {
     let window = window();
     let shown = window.global::<Theme<'_>>();
-    for (height, wanted, row, chrome) in [
-        (560.0, 120.0, 32.0, 230.0),
-        (560.0, 900.0, 40.0, 260.0),
-        (560.0, 900.0, 32.0, 230.0),
-        (300.0, 400.0, 40.0, 280.0),
-        (800.0, 0.0, 32.0, 230.0),
+    for (height, wanted, row, chrome, floor) in [
+        (560.0, 120.0, 32.0, 230.0, 105.0),
+        (560.0, 900.0, 40.0, 260.0, 123.0),
+        (560.0, 900.0, 32.0, 230.0, 105.0),
+        (560.0, 900.0, 32.0, 470.0, 105.0),
+        (560.0, 80.0, 32.0, 470.0, 105.0),
+        (300.0, 400.0, 40.0, 280.0, 0.0),
+        (800.0, 0.0, 32.0, 230.0, 105.0),
     ] {
         assert_eq!(
-            shown.invoke_job_panel_height(height, wanted, row, chrome),
-            theme::job_panel_height(height, wanted, row, chrome),
-            "{height} {wanted} {row} {chrome}"
+            shown.invoke_job_panel_height(height, wanted, row, chrome, floor),
+            theme::job_panel_height(height, wanted, row, chrome, floor),
+            "{height} {wanted} {row} {chrome} {floor}"
         );
     }
 }
 
+/// Both panes at a folder of forty files, listed with the default columns (크기, 수정한 날짜,
+/// 종류) as the app lists a folder: two panes side by side at 900px are narrower than those
+/// columns, and show their sideways bar under the rows.
+fn panes_with_default_columns(window: &MainWindow) {
+    let pane = listed_pane(
+        (0..40)
+            .map(|n| entry(&format!("f{n}.txt"), EntryKind::File, 10))
+            .collect(),
+    );
+    let models = PaneModels::default();
+    window.set_left_pane(models.view(&pane, true));
+    window.set_right_pane(models.view(&pane, false));
+}
+
+/// The columns of both panes are wider than their lists: the sideways bars show. A head that
+/// reaches past its list's right edge (the heads are found while some of them shows: those
+/// wholly past the pane's edge are not).
+fn sideways_bars_show(window: &MainWindow) -> bool {
+    let heads: Vec<ElementHandle> = ["크기", "수정한 날짜", "종류"]
+        .iter()
+        .flat_map(|title| labelled(window, title, AccessibleRole::Button))
+        .collect();
+    let lists = labelled(window, "항목 목록", AccessibleRole::List);
+    lists.len() == 2
+        && lists.iter().all(|list| {
+            let (at, size) = (list.absolute_position(), list.size());
+            heads.iter().any(|head| {
+                let (head_at, head_size) = (head.absolute_position(), head.size());
+                (head_at.y + head_size.height - at.y).abs() < 1.0
+                    && head_at.x >= at.x
+                    && head_at.x < at.x + size.width
+                    && head_at.x + head_size.width > at.x + size.width
+            })
+        })
+}
+
+/// The job panel under the panes with more than a small window gives it: a job running, one
+/// waiting, 최근 완료 open with two lines, and 되돌리기 기록 open with two records.
+fn fill_job_panel(window: &MainWindow) {
+    window.set_job_rows(ModelRc::from(Rc::new(slint::VecModel::from(vec![
+        JobRowView {
+            current: "a.bin".into(),
+            graphed: true,
+            ..job_row("복사 중")
+        },
+    ]))));
+    window.set_job_queue(ModelRc::from(Rc::new(slint::VecModel::from(vec![
+        waiting_row("복사 · b → 백업", false, false),
+    ]))));
+    window.set_recent_rows(ModelRc::from(Rc::new(slint::VecModel::from(vec![
+        RecentRowView {
+            stats: "복사 12개 · 걸린 시간 1초".into(),
+            ..recent_row("복사했습니다", false)
+        },
+        RecentRowView {
+            stats: "이동 3개 · 걸린 시간 2초".into(),
+            ..recent_row("이동했습니다", false)
+        },
+    ]))));
+    window.set_recent_title(rf_ui::words::recent_head(2).into());
+    window.set_recent_open(true);
+    window.set_history_title("되돌리기 기록 2개".into());
+    window.set_history_open(true);
+    window.set_history_heads(1);
+    window.set_history_rows(ModelRc::from(Rc::new(slint::VecModel::from(vec![
+        history_head("되돌릴 수 있음 2개", 0),
+        history_row("이름 바꾸기: a.txt → b.txt", "처음", 0, 0, 1),
+        history_row("새 폴더: c", "마지막", 1, 1, 1),
+    ]))));
+}
+
+/// The lines of `fill_job_panel` in the order of the keys (`panel-line`): each by a text at its
+/// top and one at its foot, and the list of the panel it is in (empty for none).
+fn filled_job_panel_lines() -> Vec<(String, String, &'static str)> {
+    let recent = rf_ui::words::recent_head(2);
+    vec![
+        ("복사 중".into(), "a.bin".into(), ""),
+        (
+            "복사 · b → 백업".into(),
+            "복사 · b → 백업".into(),
+            "대기 중인 작업",
+        ),
+        (recent.clone(), recent, ""),
+        (
+            "복사했습니다".into(),
+            "복사 12개 · 걸린 시간 1초".into(),
+            "최근 완료",
+        ),
+        (
+            "이동했습니다".into(),
+            "이동 3개 · 걸린 시간 2초".into(),
+            "최근 완료",
+        ),
+        ("되돌리기 기록 2개".into(), "되돌리기 기록 2개".into(), ""),
+        (
+            "이름 바꾸기: a.txt → b.txt".into(),
+            "처음".into(),
+            "되돌리기 기록",
+        ),
+        ("새 폴더: c".into(), "마지막".into(), "되돌리기 기록"),
+    ]
+}
+
+/// The part of the main window the job panel under the panes shows in: from `gap-m` under the
+/// lowest pane to the foot of the window, `height` tall.
+fn docked_panel_view(window: &MainWindow, height: f32) -> (f32, f32) {
+    let gap = ui_bridge::shown_theme(window).size.gap_m;
+    let panes_end = ["왼쪽 패널", "오른쪽 패널"]
+        .iter()
+        .map(|label| {
+            let pane = labelled(window, label, AccessibleRole::Groupbox).remove(0);
+            pane.absolute_position().y + pane.size().height
+        })
+        .fold(0.0_f32, f32::max);
+    (panes_end + gap, height)
+}
+
+/// The texts `top` and `foot` of a line of the panel show whole between `from` and `to`, and
+/// within the view of the panel's list labelled `list` (none for an empty one). (The testing
+/// backend finds only what shows at least in part.)
+fn panel_line_shows(
+    window: &MainWindow,
+    (top, foot, list): &(String, String, &'static str),
+    (from, to): (f32, f32),
+) -> bool {
+    let (mut from, mut to) = (from, to);
+    if !list.is_empty() {
+        // A list the window does not show at all is not found.
+        let Some(list) = labelled(window, list, AccessibleRole::List).pop() else {
+            return false;
+        };
+        from = from.max(list.absolute_position().y);
+        to = to.min(list.absolute_position().y + list.size().height);
+    }
+    let whole = |element: &ElementHandle| {
+        let (at, size) = (element.absolute_position(), element.size());
+        size.height > 0.0 && at.y >= from && at.y + size.height <= to
+    };
+    [top, foot].iter().all(|text| {
+        labelled(window, text, AccessibleRole::Text)
+            .iter()
+            .any(whole)
+    })
+}
+
+/// The keys go into the job panel under the panes (F6) on line `line`: it shows whole, from the
+/// first line to the last and back.
+fn keys_show_each_panel_line(window: &MainWindow, view: (f32, f32), what: &str) {
+    let lines = filled_job_panel_lines();
+    let order: Vec<usize> = (0..lines.len()).chain((0..lines.len()).rev()).collect();
+    window.set_panel_button(0);
+    window.invoke_focus_panel();
+    for line in order {
+        window.set_panel_line(i32::try_from(line).expect("a line"));
+        slint::platform::update_timers_and_animations();
+        assert!(
+            panel_line_shows(window, &lines[line], view),
+            "{what}: the keys' line {line} shows"
+        );
+    }
+    window.invoke_focus_panes();
+    slint::platform::update_timers_and_animations();
+}
+
+/// The wheel over the job panel under the panes reaches its last line: the last record of
+/// 되돌리기 기록 and its 되돌리기, the lowest of the panel's two. A turn of the wheel (eight
+/// steps 50ms apart) at the panel's top scrolls the panel to its end; after a pause, a turn at
+/// its foot scrolls the list there to its end (Slint's lists leave the wheel to the one that
+/// scrolled last for a while).
+fn wheel_reaches_the_panel_s_last_line(window: &MainWindow, view: (f32, f32), what: &str) {
+    assert!(view.1 - view.0 > 8.0, "{what}");
+    for y in [view.0 + 4.0, view.1 - 4.0] {
+        for _ in 0..8 {
+            window
+                .window()
+                .dispatch_event(WindowEvent::PointerScrolled {
+                    position: LogicalPosition::new(300.0, y),
+                    delta_x: 0.0,
+                    delta_y: -120.0,
+                });
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+        }
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1000));
+    }
+    let last = filled_job_panel_lines().pop().expect("a last line");
+    let button = labelled(window, "되돌리기", AccessibleRole::Button)
+        .into_iter()
+        .max_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y))
+        .expect("the records' buttons");
+    let (at, size) = (button.absolute_position(), button.size());
+    assert!(
+        panel_line_shows(window, &last, view) && at.y >= view.0 && at.y + size.height <= view.1,
+        "{what}: the wheel reaches the panel's last line and button"
+    );
+    // Back to the top, as the keys' first line takes it.
+    window.set_panel_line(0);
+    window.invoke_focus_panel();
+    slint::platform::update_timers_and_animations();
+    window.invoke_focus_panes();
+    slint::platform::update_timers_and_animations();
+}
+
 /// The job panel under the panes leaves each pane three rows of its list (LAY-09): at 900×560,
-/// 보통 + 100 % and 넉넉하게 + 130 %, with a job running, one waiting, and 최근 완료 and 되돌리기
-/// 기록 open. What it does not hold scrolls inside it: the wheel reaches its last button. (The
-/// rows are measured against the shown theme's row height, not a fixed number.)
+/// side by side, in 자세히 with the default columns (wider than a pane there: its sideways bar
+/// shows under the rows and counts), at 보통 + 100 % and 넉넉하게 + 130 %, with a job running,
+/// one waiting, and 최근 완료 and 되돌리기 기록 open. What it does not hold scrolls inside it: the
+/// wheel reaches its last line, and the keys show each line they go to. (The rows are measured
+/// against the shown theme's row height, not a fixed number.)
 #[test]
 fn the_docked_job_panel_leaves_each_pane_three_rows_and_scrolls_the_rest() {
     let window = window();
     window.window().set_size(LogicalSize::new(900.0, 560.0));
+    panes_with_default_columns(&window);
+    fill_job_panel(&window);
     for (density, percent) in [(1, 100), (2, 130)] {
         window.set_density(density);
         window.set_font_scale(percent);
-        window.set_job_rows(ModelRc::from(Rc::new(slint::VecModel::from(vec![
-            JobRowView {
-                current: "a.bin".into(),
-                graphed: true,
-                ..job_row("복사 중")
-            },
-        ]))));
-        window.set_job_queue(ModelRc::from(Rc::new(slint::VecModel::from(vec![
-            waiting_row("복사 · b → 백업", false, false),
-        ]))));
-        window.set_recent_rows(ModelRc::from(Rc::new(slint::VecModel::from(vec![
-            recent_row("복사했습니다", false),
-            recent_row("이동했습니다", false),
-        ]))));
-        window.set_recent_title(rf_ui::words::recent_head(2).into());
-        window.set_recent_open(true);
-        window.set_history_title("되돌리기 기록 2개".into());
-        window.set_history_open(true);
-        window.set_history_heads(1);
-        window.set_history_rows(ModelRc::from(Rc::new(slint::VecModel::from(vec![
-            history_head("되돌릴 수 있음 2개", 0),
-            history_row("이름 바꾸기: a.txt → b.txt", "", 0, 0, 1),
-            history_row("새 폴더: c", "마지막", 1, 1, 1),
-        ]))));
         slint::platform::update_timers_and_animations();
         let what = format!("density {density}, {percent} %");
+        assert!(
+            sideways_bars_show(&window),
+            "{what}: the columns are wider than the panes"
+        );
         let row = ui_bridge::shown_theme(&window).size.row_height;
         let lists = labelled(&window, "항목 목록", AccessibleRole::List);
         assert_eq!(lists.len(), 2, "{what}");
@@ -11958,39 +12146,180 @@ fn the_docked_job_panel_leaves_each_pane_three_rows_and_scrolls_the_rest() {
                 "{what}: a pane's list is {height}px, rows of {row}px"
             );
         }
-        // The panel shows below the panes' lists, within the window.
-        let panes_end = lists
-            .iter()
-            .map(|list| list.absolute_position().y + list.size().height)
-            .fold(0.0_f32, f32::max);
-        let in_panel = |element: &ElementHandle| {
-            let (at, size) = (element.absolute_position(), element.size());
-            at.y >= panes_end && at.y + size.height <= 560.0 && size.height > 0.0
-        };
-        let last_shows = || {
-            labelled(&window, "되돌리기", AccessibleRole::Button)
-                .iter()
-                .any(in_panel)
-        };
+        let view = docked_panel_view(&window, 560.0);
         let panel = labelled(&window, "작업", AccessibleRole::Groupbox).remove(0);
-        let point = LogicalPosition::new(300.0, 556.0);
-        assert!(point.y > panes_end, "{what}");
-        for _ in 0..20 {
-            window
-                .window()
-                .dispatch_event(WindowEvent::PointerScrolled {
-                    position: point,
-                    delta_x: 0.0,
-                    delta_y: -120.0,
-                });
-            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
-        }
         assert!(
-            last_shows(),
-            "{what}: the wheel reaches the panel's last button (the panel is {}px)",
-            panel.size().height
+            (panel.absolute_position().y - view.0).abs() < 0.01,
+            "{what}"
         );
+        assert!(
+            !panel_line_shows(&window, &filled_job_panel_lines()[7], view),
+            "{what}: the panel is cut to its height"
+        );
+        wheel_reaches_the_panel_s_last_line(&window, view, &what);
+        keys_show_each_panel_line(&window, view, &what);
     }
+}
+
+/// One pane above the other, the job panel under them never shows less than a running job's
+/// row (LAY-09, its floor): at the least window, 900×560, where the panes cannot keep three
+/// rows each, the floor wins over them; at 900×900 both fit. At 보통 + 100 % and 넉넉하게 +
+/// 130 % alike, the panes and the panel do not overlap, the job's row shows whole, the wheel
+/// reaches the panel's last line, and the keys (F6) show each line they go to.
+#[test]
+fn the_stacked_job_panel_keeps_its_floor_and_shows_the_keys_line() {
+    let window = window();
+    window.set_stacked(true);
+    panes_with_default_columns(&window);
+    fill_job_panel(&window);
+    for height in [560.0, 900.0] {
+        window.window().set_size(LogicalSize::new(900.0, height));
+        for (density, percent) in [(1, 100), (2, 130)] {
+            window.set_density(density);
+            window.set_font_scale(percent);
+            slint::platform::update_timers_and_animations();
+            let what = format!("{height}px, density {density}, {percent} %");
+            let view = docked_panel_view(&window, height);
+            let panel = labelled(&window, "작업", AccessibleRole::Groupbox).remove(0);
+            assert!(
+                (panel.absolute_position().y - view.0).abs() < 0.01,
+                "{what}"
+            );
+            let (upper, lower) = (
+                labelled(&window, "왼쪽 패널", AccessibleRole::Groupbox).remove(0),
+                labelled(&window, "오른쪽 패널", AccessibleRole::Groupbox).remove(0),
+            );
+            assert!(
+                upper.absolute_position().y + upper.size().height <= lower.absolute_position().y,
+                "{what}: the panes overlap"
+            );
+            assert!(view.0 < view.1, "{what}");
+            // The floor: the running job's row, from its title to its file and its buttons.
+            assert!(
+                panel_line_shows(&window, &filled_job_panel_lines()[0], view),
+                "{what}: the running job's row shows whole"
+            );
+            let cancel = labelled(&window, "취소", AccessibleRole::Button)
+                .into_iter()
+                .min_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y))
+                .expect("a 취소");
+            assert!(
+                cancel.absolute_position().y + cancel.size().height <= view.1,
+                "{what}"
+            );
+            let row = ui_bridge::shown_theme(&window).size.row_height;
+            if height >= 900.0 {
+                for list in labelled(&window, "항목 목록", AccessibleRole::List) {
+                    let list_height = list.size().height;
+                    assert!(
+                        list_height >= 3.0 * row,
+                        "{what}: a pane's list is {list_height}px, rows of {row}px"
+                    );
+                }
+            }
+            assert!(
+                !panel_line_shows(&window, &filled_job_panel_lines()[7], view),
+                "{what}: the panel is cut to its height"
+            );
+            wheel_reaches_the_panel_s_last_line(&window, view, &what);
+            keys_show_each_panel_line(&window, view, &what);
+        }
+    }
+}
+
+/// One pane above the other with the divider off the middle, the smaller pane keeps its three
+/// rows above the job panel (LAY-09) where the window can give them: shares 0.6 and 0.4, at
+/// 1280×800 at 보통 + 100 % and 1280×1000 at 넉넉하게 + 130 %, the panel wanting more than it
+/// gets.
+#[test]
+fn the_smaller_of_two_stacked_panes_keeps_its_three_rows() {
+    let window = window();
+    window.set_stacked(true);
+    panes_with_default_columns(&window);
+    fill_job_panel(&window);
+    for (density, percent, height) in [(1, 100, 800.0), (2, 130, 1000.0)] {
+        window.window().set_size(LogicalSize::new(1280.0, height));
+        window.set_density(density);
+        window.set_font_scale(percent);
+        for share in [0.6, 0.4] {
+            window.set_split_share(share);
+            slint::platform::update_timers_and_animations();
+            let what = format!("density {density}, {percent} %, share {share}");
+            let row = ui_bridge::shown_theme(&window).size.row_height;
+            let lists = labelled(&window, "항목 목록", AccessibleRole::List);
+            assert_eq!(lists.len(), 2, "{what}");
+            // The smaller pane's list is three rows exactly there, within the rounding of the
+            // shares (0.6 is no exact float).
+            for list in &lists {
+                let list_height = list.size().height;
+                assert!(
+                    list_height >= 3.0 * row - 0.01,
+                    "{what}: a pane's list is {list_height}px, rows of {row}px"
+                );
+            }
+            let view = docked_panel_view(&window, height);
+            assert!(
+                !panel_line_shows(&window, &filled_job_panel_lines()[7], view),
+                "{what}: the panel is cut to its height"
+            );
+        }
+    }
+}
+
+/// A list of the job panel under the panes taller than the room the panel has shows the keys'
+/// line, not the list's top (LAY-09): 900×700, one pane above the other, 보통 + 100 %, 되돌리기
+/// 기록 open with three records (its list holds them all, as 최근 완료 is empty) in a panel cut
+/// below that list's height; the keys on the third record show it whole.
+#[test]
+fn a_list_of_the_docked_panel_taller_than_its_room_shows_the_keys_line() {
+    let window = window();
+    window.window().set_size(LogicalSize::new(900.0, 700.0));
+    window.set_stacked(true);
+    panes_with_default_columns(&window);
+    window.set_history_title("되돌리기 기록 3개".into());
+    window.set_history_open(true);
+    window.set_history_heads(1);
+    window.set_history_rows(ModelRc::from(Rc::new(slint::VecModel::from(vec![
+        history_head("되돌릴 수 있음 3개", 0),
+        history_row("이름 바꾸기: a.txt → b.txt", "처음", 0, 0, 1),
+        history_row("새 폴더: c", "둘째", 1, 1, 1),
+        history_row("새 폴더: d", "마지막", 2, 2, 1),
+    ]))));
+    slint::platform::update_timers_and_animations();
+    let view = docked_panel_view(&window, 700.0);
+    let list = labelled(&window, "되돌리기 기록", AccessibleRole::List).remove(0);
+    assert!(
+        list.size().height > view.1 - view.0,
+        "the list ({}px) is taller than the panel's room ({}px)",
+        list.size().height,
+        view.1 - view.0
+    );
+    let third = (
+        "새 폴더: d".to_owned(),
+        "마지막".to_owned(),
+        "되돌리기 기록",
+    );
+    assert!(!panel_line_shows(&window, &third, view));
+    // The keys: the head is line 0, the records 1 to 3.
+    window.set_panel_button(0);
+    window.set_panel_line(3);
+    window.invoke_focus_panel();
+    slint::platform::update_timers_and_animations();
+    assert!(
+        panel_line_shows(&window, &third, view),
+        "the keys' line shows"
+    );
+    let first = (
+        "이름 바꾸기: a.txt → b.txt".to_owned(),
+        "처음".to_owned(),
+        "되돌리기 기록",
+    );
+    window.set_panel_line(1);
+    slint::platform::update_timers_and_animations();
+    assert!(
+        panel_line_shows(&window, &first, view),
+        "the keys' line shows"
+    );
 }
 
 /// The keys of the floating job window show the one line they are on (LAY-09), not the block of

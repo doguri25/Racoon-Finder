@@ -578,14 +578,28 @@ pub const PANE_ROWS_KEPT: f32 = 3.0;
 
 /// The height of the job panel under the panes (LAY-09): what it `wanted` (its own height with
 /// every line it shows), at most what leaves each pane [`PANE_ROWS_KEPT`] rows of `row_height`
-/// in a window `window_height` tall, where `chrome` is the rest of the window above the panel
-/// besides those rows (the toolbar, the room around the panes, and each pane's tabs, path row,
-/// column head and status bar; with the panes one above the other, both panes' and the second
-/// pane's rows). Never below 0. A panel cut to it scrolls inside (`Theme.job-panel-height`, which
-/// a test holds to this).
-pub fn job_panel_height(window_height: f32, wanted: f32, row_height: f32, chrome: f32) -> f32 {
+/// in a window `window_height` tall, but never below `floor` where it wanted that much. Never
+/// below 0. A panel cut to it scrolls inside (`Theme.job-panel-height`, which a test holds to
+/// this).
+///
+/// - `chrome` is the rest of the window above the panel besides those rows, which the screen
+///   reckons from its layout (Rust does not know the toolbar or how the panes stand): the
+///   toolbar, the room around the panes and a pane's fixed rows (`Pane.chrome`: its tabs, path
+///   row, column head, the sideways bar while the columns are wider than the list, and status
+///   bar). With the panes one above the other, the room they need for the smaller one to keep its
+///   rows at its share of the split, less those rows (`panel-chrome` in app.slint).
+/// - `floor` is the least of itself the panel shows (`JobPanel.floor`: a running job's row,
+///   reckoned from the tokens). Where the window cannot give both the floor and the panes their
+///   rows, the floor wins and the panes' lists get less, and scroll.
+pub fn job_panel_height(
+    window_height: f32,
+    wanted: f32,
+    row_height: f32,
+    chrome: f32,
+    floor: f32,
+) -> f32 {
     wanted
-        .min(window_height - chrome - PANE_ROWS_KEPT * row_height)
+        .min((window_height - chrome - PANE_ROWS_KEPT * row_height).max(floor))
         .max(0.0)
 }
 
@@ -680,8 +694,14 @@ fn luminance(color: Rgba) -> f64 {
 mod tests {
     use super::*;
 
-    /// The job panel under the panes keeps each pane three rows of its list (LAY-09): at 900×560,
-    /// 보통 + 100 % and 넉넉하게 + 130 %, with a panel that wants more than the window.
+    /// The job panel under the panes keeps each pane three rows of its list (LAY-09), with the
+    /// screens' own numbers in a window of 900×560 (the smoke tests measure the screens): the
+    /// toolbar is 52px (10px around its 32px controls), the panes have `gap-m` above and below,
+    /// and a pane's fixed rows are its tabs (40px), path row (38px), column head (a row), the
+    /// sideways bar of wide columns (10px) and status bar (32px) (`Pane.chrome`). The floor is a
+    /// running job's row as `JobPanel.floor` reckons it. Side by side, at 보통 + 100 % and
+    /// 넉넉하게 + 130 %, the floor fits and the rule holds; one above the other, the window cannot
+    /// give both, and the floor wins.
     #[test]
     fn the_docked_job_panel_leaves_each_pane_three_rows() {
         let base = Builtin::Light.tokens();
@@ -690,20 +710,37 @@ mod tests {
             (Density::Roomy, FontScale::Largest),
         ] {
             let tokens = scaled(base.clone(), density, font_scale);
-            let row = tokens.size.row_height;
-            // The toolbar, the gaps around the panes, and a pane's tabs, path, head and status.
-            let chrome = 60.0 + 2.0 * tokens.size.gap_m + 40.0 + 38.0 + row + 32.0;
-            for wanted in [0.0, 100.0, 300.0, 2000.0] {
-                let panel = job_panel_height(560.0, wanted, row, chrome);
+            let (row, gap) = (tokens.size.row_height, tokens.size.gap_m);
+            let pane = 40.0 + 38.0 + row + 10.0 + 32.0;
+            let (body, small) = (line(tokens.font.body), line(tokens.font.small));
+            let floor = 12.0 + (body + 6.0 + 6.0 + 6.0 + small).max(44.0) + 6.0 + small + 12.0;
+            let side_by_side = 52.0 + 2.0 * gap + pane;
+            for wanted in [0.0, 50.0, 100.0, 300.0, 2000.0] {
+                let panel = job_panel_height(560.0, wanted, row, side_by_side, floor);
                 assert!(panel <= wanted, "{density:?} {wanted}");
-                assert!(560.0 - chrome - panel >= 3.0 * row, "{density:?} {wanted}");
-                assert!(panel >= 0.0);
+                assert!(panel >= wanted.min(floor), "{density:?} {wanted}");
+                assert!(
+                    560.0 - side_by_side - panel >= PANE_ROWS_KEPT * row,
+                    "{density:?} {wanted}"
+                );
             }
             // A panel that fits keeps its height.
-            assert_eq!(job_panel_height(560.0, 50.0, row, chrome), 50.0);
+            assert_eq!(
+                job_panel_height(560.0, 50.0, row, side_by_side, floor),
+                50.0
+            );
+            // One above the other, split evenly: both panes' fixed rows, the gap between them and
+            // the upper pane's rows. The rule cannot hold there: the floor wins.
+            let stacked = 52.0 + 3.0 * gap + 2.0 * (pane + PANE_ROWS_KEPT * row) - 3.0 * row;
+            assert!(
+                560.0 - stacked - PANE_ROWS_KEPT * row < floor,
+                "{density:?}"
+            );
+            assert_eq!(job_panel_height(560.0, 2000.0, row, stacked, floor), floor);
+            assert_eq!(job_panel_height(560.0, 50.0, row, stacked, floor), 50.0);
         }
-        // No room at all: no panel, not a negative height.
-        assert_eq!(job_panel_height(200.0, 300.0, 40.0, 180.0), 0.0);
+        // No room at all, and no floor: no panel, not a negative height.
+        assert_eq!(job_panel_height(200.0, 300.0, 40.0, 180.0, 0.0), 0.0);
     }
 
     #[test]
