@@ -18,7 +18,7 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSView, NSWindow, NSWindowOrderingMode};
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 
-use super::{Way, WindowError};
+use super::{Told, Way, WindowError};
 
 /// The way of this system.
 pub(super) const WAY: Way = Way::Child;
@@ -40,7 +40,12 @@ fn window_of(view: NonNull<c_void>, _mtm: MainThreadMarker) -> Option<Retained<N
     view.window()
 }
 
-pub(super) fn set_owner(
+/// The answer comes before this returns.
+pub(super) fn set_owner_then(child: WindowHandle<'_>, owner: WindowHandle<'_>, told: Told) {
+    told(set_owner(child, owner));
+}
+
+fn set_owner(
     child: WindowHandle<'_>,
     owner: WindowHandle<'_>,
 ) -> Result<(), WindowError> {

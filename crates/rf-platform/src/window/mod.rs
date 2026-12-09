@@ -5,26 +5,30 @@
 //!
 //! - **Windows:** an owned top-level window, `SetWindowLongPtrW(child, GWLP_HWNDPARENT, owner)`.
 //!   The change neither shows, hides nor activates the window, and its taskbar button stays (a
-//!   window with `WS_EX_APPWINDOW`, as winit makes them, keeps its own). A window owned by that
-//!   owner already is left alone.
+//!   window with `WS_EX_APPWINDOW`, as winit makes them, keeps its own: the app takes it off
+//!   by winit's own call). A window owned by that owner already is left alone; a child window
+//!   (`WS_CHILD`), which has a parent and no owner, is refused.
 //! - **macOS:** a child window, `[owner addChildWindow:child ordered:NSWindowAbove]`, the windows
 //!   being those of the `NSView`s the handles name. Only on the main thread, where the windows
 //!   live. A child window moves with its parent, and `AppKit` lets it go when it is ordered
 //!   out (hidden): the app calls this again at each show.
 //! - **X11:** `WM_TRANSIENT_FOR` on the child, naming the owner, which window managers read as
-//!   "keep it above that window, and minimize it with it". It is written on an X connection of
-//!   its own (x11rb's, in pure Rust), on a worker thread: making a connection reads the X
-//!   authority file, which the UI thread never does. The call waits for the worker's answer, a
-//!   quarter of a second at most, so the server has the property when it returns, and a failure
-//!   (no answer in time, too) is told.
+//!   "keep it above that window, and minimize it with it". The window is mapped already, so the
+//!   hint comes after its first map, which the major window managers (Mutter, `KWin`, xfwm4,
+//!   Openbox) take as it changes. It is written on an X connection of its own (x11rb's, in pure
+//!   Rust), by one worker thread that keeps that connection: making one reads the X authority
+//!   file, which the UI thread never does, and the server's answer comes when it comes. So the
+//!   answer is told later, on the worker ([`set_owner_then`]); once told, the server has the
+//!   property.
 //! - **Wayland**, a window of another kind (the web), or two windows of different kinds:
 //!   [`WindowError::Unsupported`], and nothing changes: the window stands on its own.
 //!
-//! Every call is the UI thread's (the windows' own), and waits for nothing but the window
-//! system (on X11, for the worker that talks to it, as above).
+//! The calls are the UI thread's (the windows' own). [`set_owner_then`] never waits: on Windows
+//! and macOS it tells its answer before it returns, on X11 the worker tells it.
 
 use std::fmt;
 use std::io;
+use std::sync::mpsc;
 
 use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle};
 
@@ -86,6 +90,10 @@ impl From<HandleError> for WindowError {
     }
 }
 
+/// Whom [`set_owner_then`] tells its answer: at once, on the calling thread, or later, on
+/// another (X11's worker).
+pub type Told = Box<dyn FnOnce(Result<(), WindowError>) + Send>;
+
 /// The way one window is made another's, by the kind of both windows' handles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Way {
@@ -115,27 +123,50 @@ fn way(child: RawWindowHandle, owner: RawWindowHandle) -> Option<Way> {
 
 /// Makes `child` a window of `owner`'s (LAY-09): on Windows an owned window, on macOS a child
 /// window, on X11 a transient one (the module's notes say how). It stays above `owner` and goes
-/// with it when `owner` is minimized; it is neither shown nor given the keyboard here.
+/// with it when `owner` is minimized; it is neither shown nor given the keyboard here. The answer
+/// goes to `told`: before this returns on Windows and macOS and for every refusal here, later and
+/// on X11's worker thread otherwise. Never waits.
 ///
 /// [`WindowError::Unsupported`] where the system has no way (Wayland) or the windows are of
 /// different kinds; [`WindowError::NoHandle`] for a window without a handle; a window asked to
 /// belong to itself fails. On the UI thread, while both windows live.
+pub fn set_owner_then(
+    child: &impl HasWindowHandle,
+    owner: &impl HasWindowHandle,
+    told: impl FnOnce(Result<(), WindowError>) + Send + 'static,
+) {
+    let handles = child
+        .window_handle()
+        .and_then(|child| Ok((child, owner.window_handle()?)));
+    let (child, owner) = match handles {
+        Ok(handles) => handles,
+        Err(error) => return told(Err(error.into())),
+    };
+    if way(child.as_raw(), owner.as_raw()) != Some(imp::WAY) {
+        return told(Err(WindowError::Unsupported));
+    }
+    if child.as_raw() == owner.as_raw() {
+        return told(Err(WindowError::Failed(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a window cannot belong to itself",
+        ))));
+    }
+    imp::set_owner_then(child, owner, Box::new(told));
+}
+
+/// [`set_owner_then`], waiting for its answer: at once on Windows and macOS, for X11's worker
+/// (and the X server) on X11. Not for the UI thread on X11.
 pub fn set_owner(
     child: &impl HasWindowHandle,
     owner: &impl HasWindowHandle,
 ) -> Result<(), WindowError> {
-    let child = child.window_handle()?;
-    let owner = owner.window_handle()?;
-    if way(child.as_raw(), owner.as_raw()) != Some(imp::WAY) {
-        return Err(WindowError::Unsupported);
-    }
-    if child.as_raw() == owner.as_raw() {
-        return Err(WindowError::Failed(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a window cannot belong to itself",
-        )));
-    }
-    imp::set_owner(child, owner)
+    let (tell, answer) = mpsc::channel();
+    set_owner_then(child, owner, move |told| {
+        let _ = tell.send(told);
+    });
+    answer
+        .recv()
+        .unwrap_or_else(|_| Err(WindowError::Failed(io::Error::other("no answer came"))))
 }
 
 #[cfg(test)]
@@ -230,6 +261,15 @@ mod tests {
             set_owner(&NotMade, &Unnamed),
             Err(WindowError::NoHandle)
         ));
+        // A refusal is told before the call returns, on the calling thread.
+        let (tell, answer) = mpsc::channel();
+        let here = std::thread::current().id();
+        set_owner_then(&Unnamed, &Unnamed, move |told| {
+            let _ = tell.send((told, std::thread::current().id()));
+        });
+        let (told, on) = answer.try_recv().expect("told already");
+        assert!(matches!(told, Err(WindowError::Unsupported)));
+        assert_eq!(on, here);
         // What each says.
         assert!(WindowError::Unsupported.to_string().contains("cannot"));
         let failed = WindowError::Failed(io::Error::other("no"));

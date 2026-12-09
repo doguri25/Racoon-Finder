@@ -83,7 +83,7 @@ use rf_platform::dnd::{
     self, DragMods, DropEffect, DropHint, DropRegistration, DroppedItems, Effects,
 };
 use rf_platform::shell::{Owner, WindowPoint};
-use rf_platform::window::WindowError;
+use rf_platform::window::{Told, WindowError};
 use slint::language::DragAction;
 use slint::winit_030::winit::event::{
     ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent as WinitEvent,
@@ -1503,10 +1503,17 @@ struct PanelPlace {
     dialog_opened: Cell<bool>,
     /// What is asked of the window system about the panel's own window.
     calls: Cell<WindowCalls>,
-    /// The panel's own window belongs to the main window, as the window system made it at its
-    /// last show ([`Controller::job_window_made`]): it stays above the main window and opened
+    /// Which show of the panel's own window it is: the window system's answer for an earlier
+    /// one is let go ([`Controller::job_window_owned`]).
+    show: Cell<u64>,
+    /// The panel's own window belongs to the main window, as the window system answered at its
+    /// last show ([`Controller::job_window_owned`]): it stays above the main window and opened
     /// without the keyboard.
     owned: Cell<bool>,
+    /// Until when the panel's own window, owned, gives the keys back to the main window when
+    /// the system gives them to it: once, for the system that gives a new window the keys after
+    /// the app's answer (X11's window managers, as they get to it).
+    hand_back: Cell<Option<Instant>>,
     /// The size and place of the panel's own window, as the window system told them at its
     /// moves and resizes (module `persist`): what the settings keep of them, and where the
     /// window opens again (LAY-09).
@@ -1526,14 +1533,25 @@ impl PanelPlace {
     }
 }
 
+/// How long after the window system's answer the panel's own window, owned, gives back the keys
+/// the system gives it ([`PanelPlace::hand_back`]): a window manager gives a new window the keys
+/// as it gets to it, well within this; a click or F6 later is the user's.
+const HAND_BACK: Duration = Duration::from_secs(1);
+
 /// What the controller asks the window system about the job panel's own window (LAY-09): the
 /// system's calls in the app; the tests, which have no window system, put stand-ins here.
 #[derive(Clone, Copy)]
 struct WindowCalls {
-    /// Makes the panel's window the main window's ([`rf_platform::window::set_owner`]).
-    set_owner: fn(&JobWindow, &MainWindow) -> Result<(), WindowError>,
+    /// Asks for the panel's window to be the main window's
+    /// ([`rf_platform::window::set_owner_then`]); the answer goes to the [`Told`], at once or
+    /// later, from another thread (X11's worker). Never waits.
+    set_owner: fn(&JobWindow, &MainWindow, Told),
     /// Brings the main window to the front, with the keyboard.
     focus: fn(&MainWindow),
+    /// Whether the panel's window has the keyboard.
+    has_keys: fn(&JobWindow) -> bool,
+    /// Takes the panel's window's own button off the taskbar (Windows; nothing elsewhere).
+    leave_taskbar: fn(&JobWindow),
 }
 
 impl Default for WindowCalls {
@@ -1541,21 +1559,58 @@ impl Default for WindowCalls {
         WindowCalls {
             set_owner: owned_by,
             focus: focus_main,
+            has_keys: job_has_keys,
+            leave_taskbar,
         }
     }
 }
 
-/// Makes the job panel's own window `own` the main window `main`'s, by the window system
-/// ([`rf_platform::window::set_owner`]); `Unsupported` for windows of another backend than
-/// winit's (the tests') and for windows the window system has not made yet.
-fn owned_by(own: &JobWindow, main: &MainWindow) -> Result<(), WindowError> {
-    own.window()
-        .with_winit_window(|child| {
-            main.window()
-                .with_winit_window(|owner| rf_platform::window::set_owner(child, owner))
+/// Asks for the job panel's own window `own` to be the main window `main`'s, by the window
+/// system ([`rf_platform::window::set_owner_then`]), the answer to `told`; `Unsupported` at once
+/// for windows of another backend than winit's (the tests') and for windows the window system
+/// has not made yet.
+fn owned_by(own: &JobWindow, main: &MainWindow, told: Told) {
+    let mut told = Some(told);
+    own.window().with_winit_window(|child| {
+        main.window().with_winit_window(|owner| {
+            if let Some(told) = told.take() {
+                rf_platform::window::set_owner_then(child, owner, told);
+            }
         })
-        .flatten()
-        .unwrap_or(Err(WindowError::Unsupported))
+    });
+    if let Some(told) = told {
+        told(Err(WindowError::Unsupported));
+    }
+}
+
+/// Whether the job panel's own window `own` has the keyboard; never for a window of another
+/// backend than winit's (the tests').
+fn job_has_keys(own: &JobWindow) -> bool {
+    own.window()
+        .with_winit_window(slint::winit_030::winit::window::Window::has_focus)
+        .unwrap_or(false)
+}
+
+/// Takes the job panel's own window `own`, owned, off the taskbar: winit gives every window
+/// `WS_EX_APPWINDOW`, which keeps an owned window's button, and its own call takes the button
+/// away (`ITaskbarList::DeleteTab`). At each show, as the shell may give the button back as the
+/// window shows again.
+#[cfg(windows)]
+fn leave_taskbar(own: &JobWindow) {
+    use slint::winit_030::winit::platform::windows::WindowExtWindows;
+    own.window()
+        .with_winit_window(|window| window.set_skip_taskbar(true));
+}
+
+/// Nothing to do: Dock and window lists show the panel's window as the system has it.
+#[cfg(not(windows))]
+fn leave_taskbar(_: &JobWindow) {}
+
+/// Whether `window`'s winit window is there, once winit has made it (it makes a window as its
+/// event loop turns, after the show); never for a window of another backend than winit's. The
+/// winit window is let go before this returns.
+async fn made(window: &slint::Window) -> bool {
+    window.winit_window().await.is_ok()
 }
 
 /// Brings the main window `main` to the front, with the keyboard; nothing for a window of
@@ -3664,6 +3719,8 @@ impl Controller {
             // The panel is under the panes, or in its own window, which comes to the front.
             Effect::FocusPanel => match self.shown_job_window() {
                 Some(own) => {
+                    // The keys are the panel's window's now, not the system's to give back.
+                    self.panel.hand_back.set(None);
                     own.invoke_take_keys();
                     own.window()
                         .with_winit_window(slint::winit_030::winit::window::Window::focus_window);
@@ -4239,11 +4296,8 @@ impl Controller {
     /// Whether the job panel's own window is the one in front, with the keyboard. Never so for
     /// a window of another backend than winit's (the tests').
     fn job_window_active(&self) -> bool {
-        self.shown_job_window().is_some_and(|own| {
-            own.window()
-                .with_winit_window(slint::winit_030::winit::window::Window::has_focus)
-                .unwrap_or(false)
-        })
+        let has_keys = self.panel.calls.get().has_keys;
+        self.shown_job_window().is_some_and(|own| has_keys(&own))
     }
 
     /// Puts the job panel where the layout says (LAY-09): its own window shows while the panel
@@ -4273,13 +4327,16 @@ impl Controller {
             if let Some(own) = own {
                 let _ = own.hide();
             }
+            self.panel.owned.set(false);
+            self.panel.hand_back.set(None);
             return;
         }
-        // The window that shows takes the keyboard, as the system gives it, until it is the
-        // main window's: then the main window comes forward again with the keys, and the
-        // panel's window stays above it. Where it cannot be the main window's, the main window
-        // is not brought forward: that would hide the panel's window behind it, all of it when
-        // the main window is maximized. A click or F6 gives the keys back then.
+        // The window that shows takes the keyboard, as the system gives it, until the window
+        // system answers that it is the main window's: then the main window comes forward
+        // again with the keys, and the panel's window stays above it. Until the answer, and
+        // where it cannot be the main window's, the main window is not brought forward: that
+        // would hide the panel's window behind it, all of it when the main window is
+        // maximized. A click or F6 gives the keys back then.
         let opened = match own {
             Some(own) => own.show(),
             None => self.open_job_window(),
@@ -4298,48 +4355,93 @@ impl Controller {
     }
 
     /// The job panel's own window `own` shows: once it and the main window are there in the
-    /// window system (winit makes a window as its event loop turns, after the show), the
-    /// panel's window becomes the main window's ([`Controller::job_window_made`]). At every
-    /// show, since macOS lets a child window go as it hides. Nothing comes of it for windows of
-    /// another backend than winit's (the tests', which call [`Controller::job_window_made`]
+    /// window system (winit makes a window as its event loop turns, after the show), it is
+    /// asked to be the main window's ([`Controller::job_window_made`]). At every show, since
+    /// macOS lets a child window go as it hides. Nothing comes of it for windows of another
+    /// backend than winit's (the tests', which call [`Controller::job_window_made`]
     /// themselves).
     fn adopt_job_window(&self, own: &JobWindow) {
+        let show = self.panel.show.get().wrapping_add(1);
+        self.panel.show.set(show);
         self.panel.owned.set(false);
+        self.panel.hand_back.set(None);
         let Some(main) = self.window.upgrade() else {
             return;
         };
         let (own, main) = (own.as_weak(), main.as_weak());
         let _ = slint::spawn_local(async move {
-            let (Some(own), Some(main)) = (own.upgrade(), main.upgrade()) else {
-                return;
+            // Each winit window is let go as soon as it is known to be there, before the next
+            // wait: a window held this way would stay on screen after a hide.
+            let own_made = match own.upgrade() {
+                Some(own) => made(own.window()).await,
+                None => false,
             };
-            // The winit windows are let go at once: a window held this way would stay on screen
-            // after a hide.
-            let made = own.window().winit_window().await.is_ok()
-                && main.window().winit_window().await.is_ok();
-            drop((own, main));
-            if made {
-                with(Controller::job_window_made);
+            let main_made = match main.upgrade() {
+                Some(main) => made(main.window()).await,
+                None => false,
+            };
+            if own_made && main_made {
+                with(|c| c.job_window_made(show));
             }
         });
     }
 
-    /// The job panel's own window and the main window are there in the window system
-    /// ([`Controller::adopt_job_window`]): the panel's window becomes the main window's
-    /// ([`rf_platform::window::set_owner`]). Where it does, it stays above the main window
-    /// (a maximized one too), and the keyboard, which the system gave the panel's window as
-    /// it showed, goes back to the main window while the app is in front: the window opens
-    /// without taking the keys, and F6 gives them to it. Where the system has no way
-    /// (Wayland), the window stands on its own and keeps the keys it took, as before.
-    fn job_window_made(&self) {
+    /// The job panel's own window and the main window are there in the window system, at the
+    /// show `show` ([`Controller::adopt_job_window`]): the panel's window is asked to be the
+    /// main window's ([`rf_platform::window::set_owner_then`]). The answer comes back to this
+    /// thread ([`Controller::job_window_owned`]); until it does, the window is as it showed.
+    /// Nothing for a show that is over.
+    fn job_window_made(&self, show: u64) {
+        if show != self.panel.show.get() {
+            return;
+        }
+        let (Some(own), Some(main)) = (self.shown_job_window(), self.window.upgrade()) else {
+            return;
+        };
+        let told: Told = Box::new(move |answer| {
+            let owned = answer.is_ok();
+            post(move |c| c.job_window_owned(show, owned));
+        });
+        (self.panel.calls.get().set_owner)(&own, &main, told);
+    }
+
+    /// The window system's answer for the show `show` of the job panel's own window
+    /// ([`Controller::job_window_made`]): `owned` or not. Owned, the window stays above the main window (a
+    /// maximized one too), leaves the taskbar, and the keyboard, which the system gave the
+    /// panel's window as it showed, goes back to the main window: the window opens without
+    /// taking the keys, and F6 gives them to it. Where the system gives a new window the keys
+    /// later (X11), they go back as it does ([`Controller::job_window_focused`]). Refused
+    /// (Wayland), or for a show that is over, nothing: the window stands on its own and keeps
+    /// the keys it took, as before.
+    fn job_window_owned(&self, show: u64, owned: bool) {
+        if show != self.panel.show.get() || !owned {
+            return;
+        }
         let (Some(own), Some(main)) = (self.shown_job_window(), self.window.upgrade()) else {
             return;
         };
         let calls = self.panel.calls.get();
-        let owned = (calls.set_owner)(&own, &main).is_ok();
-        self.panel.owned.set(owned);
-        if owned && self.window_active() {
+        self.panel.owned.set(true);
+        (calls.leave_taskbar)(&own);
+        if (calls.has_keys)(&own) {
             (calls.focus)(&main);
+        } else {
+            self.panel.hand_back.set(Instant::now().checked_add(HAND_BACK));
+        }
+    }
+
+    /// The job panel's own window came to the front with the keys at `now` (winit's
+    /// `Focused`): owned, and given them by the system as it showed, after the app's answer
+    /// ([`PanelPlace::hand_back`]), it gives them back to the main window, once.
+    fn job_window_focused(&self, now: Instant) {
+        let Some(until) = self.panel.hand_back.take() else {
+            return;
+        };
+        if now > until || !self.panel.owned.get() {
+            return;
+        }
+        if let Some(main) = self.window.upgrade() {
+            (self.panel.calls.get().focus)(&main);
         }
     }
 
@@ -4380,8 +4482,13 @@ impl Controller {
             match event {
                 // As the main window does: coming to the front, it looks at the system's high
                 // contrast setting again, for both windows.
+                // Given the keys as it showed, owned, it gives them back.
                 WinitEvent::Focused(true) => {
-                    with(Controller::look_at_system_theme);
+                    let now = Instant::now();
+                    with(|c| {
+                        c.job_window_focused(now);
+                        c.look_at_system_theme();
+                    });
                 }
                 // The settings keep its place and size, and it opens there again (LAY-09).
                 WinitEvent::Moved(at) => {
@@ -4424,7 +4531,7 @@ impl Controller {
     /// The main window comes to the front, with the keyboard: for the dialog that shows over
     /// it, from the job panel's own window, and when that window's panel is dimmed under a
     /// dialog and clicked. Where the panel's window is the main window's, it stays above it
-    /// still ([`Controller::job_window_made`]). Nothing for a window of another backend than
+    /// still ([`Controller::job_window_owned`]). Nothing for a window of another backend than
     /// winit's (the tests'), and nothing while the main window is hidden.
     fn show_main_window(&self) {
         if let Some(window) = self.window.upgrade() {
@@ -5807,69 +5914,110 @@ mod tests {
     }
 
     thread_local! {
-        /// How many times the stand-ins of [`WindowCalls`] were called on this thread.
+        /// What the stand-ins of [`WindowCalls`] were asked on this thread, and whether the
+        /// panel's window has the keys, as the window system would say.
         static OWNER_ASKED: Cell<usize> = const { Cell::new(0) };
         static FOCUSED: Cell<usize> = const { Cell::new(0) };
+        static OFF_TASKBAR: Cell<usize> = const { Cell::new(0) };
+        static JOB_HAS_KEYS: Cell<bool> = const { Cell::new(false) };
+        /// Whom the window system was to tell its last answer; the tests answer for it.
+        static TOLD: RefCell<Option<Told>> = const { RefCell::new(None) };
     }
 
-    /// A window system that makes the panel's window the main window's (Windows, macOS, X11).
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "the shape of `WindowCalls::set_owner`"
-    )]
-    fn owns(_: &JobWindow, _: &MainWindow) -> Result<(), WindowError> {
+    /// A window system that is asked and answers later, or never: the test answers for it
+    /// ([`Controller::job_window_owned`], as the answer it posts would: `true` for `Ok`).
+    fn asks(_: &JobWindow, _: &MainWindow, told: Told) {
         OWNER_ASKED.with(|asked| asked.set(asked.get() + 1));
-        Ok(())
-    }
-
-    /// A window system that has no way to (Wayland).
-    fn cannot_own(_: &JobWindow, _: &MainWindow) -> Result<(), WindowError> {
-        OWNER_ASKED.with(|asked| asked.set(asked.get() + 1));
-        Err(WindowError::Unsupported)
+        TOLD.with(|kept| *kept.borrow_mut() = Some(told));
     }
 
     fn focused(_: &MainWindow) {
         FOCUSED.with(|focused| focused.set(focused.get() + 1));
     }
 
+    fn job_has_keys(_: &JobWindow) -> bool {
+        JOB_HAS_KEYS.with(Cell::get)
+    }
+
+    fn off_taskbar(_: &JobWindow) {
+        OFF_TASKBAR.with(|off| off.set(off.get() + 1));
+    }
+
+    /// The stand-ins, the panel's window having the keys (`job_has_keys_now`) or not.
+    fn stand_ins(c: &Controller, job_has_keys_now: bool) {
+        JOB_HAS_KEYS.with(|keys| keys.set(job_has_keys_now));
+        c.panel.calls.set(WindowCalls {
+            set_owner: asks,
+            focus: focused,
+            has_keys: job_has_keys,
+            leave_taskbar: off_taskbar,
+        });
+    }
+
     /// How many times the window system was asked to make the panel's window the main
-    /// window's, and to bring the main window forward with the keys.
-    fn asked() -> (usize, usize) {
-        (OWNER_ASKED.with(Cell::get), FOCUSED.with(Cell::get))
+    /// window's, to bring the main window forward with the keys, and to take the panel's
+    /// window off the taskbar.
+    fn asked() -> (usize, usize, usize) {
+        (
+            OWNER_ASKED.with(Cell::get),
+            FOCUSED.with(Cell::get),
+            OFF_TASKBAR.with(Cell::get),
+        )
+    }
+
+    /// The panel's own window shows and the window system has made it: the controller asks.
+    fn made(c: &Controller) -> u64 {
+        let show = c.panel.show.get();
+        c.job_window_made(show);
+        assert!(
+            TOLD.with(|kept| kept.borrow().is_some()),
+            "asked, with whom to tell"
+        );
+        show
     }
 
     #[test]
     fn the_job_panel_s_own_window_belongs_to_the_main_window_and_leaves_it_the_keys() {
         let d = Dragging::new();
         let c = &d.controller;
-        c.panel.calls.set(WindowCalls {
-            set_owner: owns,
-            focus: focused,
-        });
+        // The system gives the keys to the window that shows, as it does on Windows and macOS.
+        stand_ins(c, true);
         d.window.invoke_command("toggle-jobs-window".into());
         assert_eq!(floating(c), (true, true));
         // Until the window system has made the window, it belongs to none.
         assert!(!c.panel.owned.get());
-        assert_eq!(asked(), (0, 0));
-        // Once made, it is the main window's, and the main window has the keys again: the
-        // panel's window opened above it without taking them.
-        c.job_window_made();
+        assert_eq!(asked(), (0, 0, 0));
+        // Made: asked, and until the answer comes the window is as it was (M1-09).
+        let first = made(c);
+        assert!(!c.panel.owned.get());
+        assert_eq!(asked(), (1, 0, 0));
+        // The answer, later: it is the main window's, off the taskbar, and the main window
+        // has the keys again: the panel's window opened above it without keeping them.
+        c.job_window_owned(first, true);
         assert!(c.panel.owned.get());
-        assert_eq!(asked(), (1, 1));
+        assert_eq!(asked(), (1, 1, 1));
         // Under the panes and out again: each show asks again (macOS lets a child go as it
-        // hides).
+        // hides, and the shell may give the window its button back).
         d.window.invoke_command("toggle-jobs-window".into());
         assert_eq!(floating(c), (false, false));
+        assert!(!c.panel.owned.get());
         d.window.invoke_command("toggle-jobs-window".into());
         assert_eq!(floating(c), (true, true));
+        let second = made(c);
+        assert_ne!(first, second);
+        // An answer for the show before is let go.
+        c.job_window_owned(first, true);
         assert!(!c.panel.owned.get());
-        c.job_window_made();
+        assert_eq!(asked(), (2, 1, 1));
+        c.job_window_owned(second, true);
         assert!(c.panel.owned.get());
-        assert_eq!(asked(), (2, 2));
-        // A window hidden before the system made it asks nothing.
+        assert_eq!(asked(), (2, 2, 2));
+        // A window hidden before the system made it asks nothing, and one hidden before the
+        // answer came takes none.
         d.window.invoke_command("toggle-jobs-window".into());
-        c.job_window_made();
-        assert_eq!(asked(), (2, 2));
+        c.job_window_made(c.panel.show.get());
+        c.job_window_owned(c.panel.show.get(), true);
+        assert_eq!(asked(), (2, 2, 2));
         d.end();
     }
 
@@ -5877,17 +6025,63 @@ mod tests {
     fn where_the_job_panel_s_own_window_cannot_belong_to_the_main_one_it_keeps_the_keys() {
         let d = Dragging::new();
         let c = &d.controller;
-        c.panel.calls.set(WindowCalls {
-            set_owner: cannot_own,
-            focus: focused,
-        });
+        stand_ins(c, true);
+        // Never answered (a hung X server): it stands on its own and shows, as in M1-09, and
+        // keeps the keys the system gave it.
         d.window.invoke_command("toggle-jobs-window".into());
-        c.job_window_made();
-        // It stands on its own and shows, as before: the main window is not brought forward,
-        // which would hide it.
+        made(c);
+        c.job_window_focused(Instant::now());
         assert_eq!(floating(c), (true, true));
         assert!(!c.panel.owned.get());
-        assert_eq!(asked(), (1, 0));
+        assert_eq!(asked(), (1, 0, 0));
+        // Refused (Wayland): the same. The main window is not brought forward, which would
+        // hide the panel's window behind it.
+        d.window.invoke_command("toggle-jobs-window".into());
+        d.window.invoke_command("toggle-jobs-window".into());
+        let show = made(c);
+        c.job_window_owned(show, false);
+        c.job_window_focused(Instant::now());
+        assert_eq!(floating(c), (true, true));
+        assert!(!c.panel.owned.get());
+        assert_eq!(c.panel.hand_back.get(), None);
+        assert_eq!(asked(), (2, 0, 0));
+        d.end();
+    }
+
+    #[test]
+    fn an_owned_job_window_the_system_gives_the_keys_late_gives_them_back_once() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        // X11: the answer comes before the window manager has given the new window the keys.
+        stand_ins(c, false);
+        d.window.invoke_command("toggle-jobs-window".into());
+        let show = made(c);
+        c.job_window_owned(show, true);
+        assert!(c.panel.owned.get());
+        assert_eq!(asked(), (1, 0, 1), "the keys are not the panel's window's: left alone");
+        let until = c.panel.hand_back.get().expect("the keys go back if the system gives them");
+        // The window manager gives them: they go back to the main window, once.
+        c.job_window_focused(until);
+        assert_eq!(asked(), (1, 1, 1));
+        c.job_window_focused(until);
+        assert_eq!(asked(), (1, 1, 1), "the next time is the user's");
+        // Given later than the system gives a new window the keys: the user's, kept.
+        d.window.invoke_command("toggle-jobs-window".into());
+        d.window.invoke_command("toggle-jobs-window".into());
+        let show = made(c);
+        c.job_window_owned(show, true);
+        let until = c.panel.hand_back.get().expect("the keys go back if the system gives them");
+        c.job_window_focused(until + Duration::from_millis(1));
+        assert_eq!(asked(), (2, 1, 2));
+        // F6 into the panel's window before the system gave it the keys: F6's, kept.
+        d.window.invoke_command("toggle-jobs-window".into());
+        d.window.invoke_command("toggle-jobs-window".into());
+        let show = made(c);
+        c.job_window_owned(show, true);
+        let until = c.panel.hand_back.get().expect("the keys go back if the system gives them");
+        c.give_keys(&Effect::FocusPanel);
+        c.job_window_focused(until);
+        assert_eq!(asked(), (3, 1, 3));
         d.end();
     }
 
@@ -5969,6 +6163,34 @@ mod tests {
             settings.contains("[job_window]\nwidth = 900\nheight = 712\n"),
             "{settings}"
         );
+        drop(own);
+        d.end();
+    }
+
+    #[test]
+    fn a_job_window_opened_after_the_loop_started_goes_on_the_screens_the_loop_told_of() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        // The loop starts before the layout opens the window (the start's folders are looked
+        // at first), and the main window is not made yet: the screens are the loop's.
+        let screen = Screen {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 800,
+            scale: 1.0,
+        };
+        c.place_window(&[screen]);
+        let saved = Settings {
+            job_window: Some(settings::WindowPlace::new(Some((5000, 150)), (900, 900))),
+            ..Settings::default()
+        };
+        *c.panel.kept.borrow_mut() = WindowKept::job(&saved);
+        d.window.invoke_command("toggle-jobs-window".into());
+        assert_eq!(c.panel.kept.borrow().position(), None);
+        let own = job_window(c);
+        let size = own.window().size().to_logical(own.window().scale_factor());
+        assert_eq!((size.width, size.height), (900.0, 712.0));
         drop(own);
         d.end();
     }

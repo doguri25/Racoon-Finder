@@ -16,10 +16,10 @@ use std::num::NonZeroIsize;
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 use windows::Win32::Foundation::{GetLastError, HWND, SetLastError, WIN32_ERROR};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_OWNER, GWLP_HWNDPARENT, GetWindow, SetWindowLongPtrW,
+    GW_OWNER, GWL_STYLE, GWLP_HWNDPARENT, GetWindow, GetWindowLongW, SetWindowLongPtrW, WS_CHILD,
 };
 
-use super::{Way, WindowError};
+use super::{Told, Way, WindowError};
 
 /// The way of this system.
 pub(super) const WAY: Way = Way::Owned;
@@ -39,6 +39,11 @@ fn hwnd_of(handle: WindowHandle<'_>) -> Option<NonZeroIsize> {
     }
 }
 
+/// The answer comes before this returns.
+pub(super) fn set_owner_then(child: WindowHandle<'_>, owner: WindowHandle<'_>, told: Told) {
+    told(set_owner(child, owner));
+}
+
 pub(super) fn set_owner(
     child: WindowHandle<'_>,
     owner: WindowHandle<'_>,
@@ -48,15 +53,25 @@ pub(super) fn set_owner(
     };
     let (child, owner) = (window(child), window(owner_number));
     // SAFETY: both handles name live windows (the caller borrowed them from the windows, which
-    // outlive the call); asking for a window's owner reads nothing but the window's record. A
+    // outlive the call); reading a window's style reads nothing but the window's record.
+    let style = unsafe { GetWindowLongW(child, GWL_STYLE) }.cast_unsigned();
+    if style & WS_CHILD.0 != 0 {
+        // A child window's `GWLP_HWNDPARENT` is its parent, which the change would replace.
+        return Err(WindowError::Failed(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a child window has a parent, not an owner",
+        )));
+    }
+    // SAFETY: as above; asking for a window's owner reads nothing but the window's record. A
     // window without an owner answers an error, which is no owner here.
     let current = unsafe { GetWindow(child, GW_OWNER) }.ok();
     if current == Some(owner) {
         return Ok(());
     }
-    // SAFETY: as above. `GWLP_HWNDPARENT` of a top-level window is its owner, which a live
-    // window may be; `SetWindowLongPtrW` answers the owner before, 0 for none, and the last
-    // error, cleared first, tells a failure from no owner before.
+    // SAFETY: as above. `child` is a top-level window (not `WS_CHILD`, checked above), whose
+    // `GWLP_HWNDPARENT` is its owner, which a live window may be; `SetWindowLongPtrW` answers
+    // the owner before, 0 for none, and the last error, cleared first, tells a failure from no
+    // owner before.
     let error = unsafe {
         SetLastError(WIN32_ERROR(0));
         let before = SetWindowLongPtrW(child, GWLP_HWNDPARENT, owner_number.get());
@@ -69,7 +84,8 @@ pub(super) fn set_owner(
 mod tests {
     use raw_window_handle::{HandleError, HasWindowHandle, Win32WindowHandle};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, IsWindowVisible, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+        CreateWindowExW, DestroyWindow, GetParent, IsWindowVisible, WINDOW_EX_STYLE,
+        WS_OVERLAPPEDWINDOW,
     };
     use windows::core::w;
 
@@ -100,6 +116,30 @@ mod tests {
                 )
             }
             .expect("a hidden window");
+            Made(hwnd)
+        }
+
+        /// A child window (`WS_CHILD`) of `parent`, hidden.
+        fn child_of(parent: &Made) -> Made {
+            // SAFETY: as in `new`, with a live parent of this thread; the child is destroyed
+            // with its parent or when dropped, whichever comes first.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    w!("STATIC"),
+                    w!("rf-platform test child window"),
+                    WS_CHILD,
+                    0,
+                    0,
+                    20,
+                    10,
+                    Some(parent.0),
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .expect("a hidden child window");
             Made(hwnd)
         }
 
@@ -149,5 +189,20 @@ mod tests {
             Err(WindowError::Failed(_))
         ));
         assert_eq!(main.owner(), None);
+        // A child window has a parent, which stays: refused.
+        let inner = Made::child_of(&own);
+        assert!(matches!(
+            super::super::set_owner(&inner, &main),
+            Err(WindowError::Failed(_))
+        ));
+        // SAFETY: both windows live until the end of the test.
+        assert_eq!(unsafe { GetParent(inner.0) }.ok(), Some(own.0));
+        // The answer comes before `set_owner_then` returns.
+        let (tell, answer) = std::sync::mpsc::channel();
+        super::super::set_owner_then(&own, &main, move |told| {
+            let _ = tell.send(told);
+        });
+        assert!(matches!(answer.try_recv(), Ok(Ok(()))));
+        assert_eq!(own.owner(), Some(main.0));
     }
 }
