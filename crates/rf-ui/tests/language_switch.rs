@@ -369,6 +369,102 @@ fn switching_the_language_rewords_an_open_dialog() {
     bench.finish();
 }
 
+/// The labels of the items of the menu the app draws (THEME-07) that show, panel by panel.
+fn menu_items(window: &MainWindow) -> Vec<String> {
+    ElementHandle::find_by_element_type_name(window, "MenuFrame")
+        .filter(|panel| panel.size().height > 0.0)
+        .flat_map(|panel| {
+            panel
+                .query_descendants()
+                .match_accessible_role(AccessibleRole::ListItem)
+                .find_all()
+        })
+        .filter_map(|item| item.accessible_label())
+        .map(|label| label.to_string())
+        .collect()
+}
+
+/// Clicks item `label` of the menu the app draws.
+fn choose(window: &MainWindow, label: &str) {
+    ElementHandle::find_by_accessible_label(window, label)
+        .find(|element| element.accessible_role() == Some(AccessibleRole::ListItem))
+        .unwrap_or_else(|| panic!("the menu shows {label}"))
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+}
+
+/// The 보기 menu, which the app draws (THEME-07), speaks the language chosen at once: one that
+/// shows as the language changes (another window chose it) says its items in the new words where
+/// it is, its sub-menu still open, and so does one opened again. A choice from its own 테마
+/// sub-menu closes it, and opened again it speaks the language chosen there.
+#[test]
+fn switching_the_language_rewords_the_view_menu() {
+    let _turn = turn();
+    let (bench, _dir) = bench();
+    let window = &bench.window;
+    let (korean, english) = (Localizer::new(Lang::Ko), Localizer::new(Lang::En));
+    let open = |words: &Localizer| {
+        let view = said(words, "toolbar-view", &[]);
+        ElementHandle::find_by_accessible_label(window, &view)
+            .find(|element| element.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap_or_else(|| panic!("the {view} button"))
+            .invoke_accessible_default_action();
+    };
+    let has = |words: &Localizer, keys: &[&str]| {
+        let items = menu_items(window);
+        for key in keys {
+            let word = said(words, key, &[]);
+            assert!(items.contains(&word), "{word} among {items:#?}");
+        }
+    };
+    let theme = ["view-theme", "view-show-hidden", "view-theme-light", "view-language-en"];
+    open(&korean);
+    choose(window, &said(&korean, "view-theme", &[]));
+    has(&korean, &theme);
+    let (count, before) = (menu_items(window).len(), texts(window));
+
+    window.invoke_language_chosen(ENGLISH);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(i18n::lang(), Lang::En);
+    assert_eq!(menu_items(window).len(), count, "the same items, the sub-menu open");
+    has(&english, &theme);
+    no_korean(window, "the window with the 보기 menu");
+    // Opened again, the same.
+    for _ in 0..2 {
+        press(window, Key::Escape);
+    }
+    assert!(menu_items(window).is_empty());
+    open(&english);
+    choose(window, &said(&english, "view-theme", &[]));
+    assert_eq!(menu_items(window).len(), count);
+    has(&english, &theme);
+    no_korean(window, "the window with the 보기 menu opened again");
+
+    // Korean, from the menu itself.
+    choose(window, &said(&english, "view-language-ko", &[]));
+    slint::platform::update_timers_and_animations();
+    assert_eq!(i18n::lang(), Lang::Ko);
+    assert!(menu_items(window).is_empty(), "the choice closed the menu");
+    open(&korean);
+    choose(window, &said(&korean, "view-theme", &[]));
+    has(&korean, &theme);
+    no_english(window, &before, "the window with the 보기 menu");
+    for _ in 0..2 {
+        press(window, Key::Escape);
+    }
+    bench.finish();
+}
+
+/// Presses and releases `key`.
+fn press(window: &MainWindow, key: Key) {
+    let text: SharedString = key.into();
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
 /// The system's drive as a worker finds it for the sidebar, named as the app names it in the
 /// language of the moment: `/`, or `C:\` on Windows. Nothing looks at it.
 fn system_drive() -> Place {

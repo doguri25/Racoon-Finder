@@ -203,6 +203,10 @@ impl Menus {
             open.title = title;
             open.model.set_items(items);
         }
+        // Every row has new words: the panels take their rows anew.
+        for rows in &self.rows {
+            rows.clear();
+        }
         self.show(window);
     }
 
