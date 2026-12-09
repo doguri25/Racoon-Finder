@@ -788,6 +788,52 @@ mod walk {
         assert_eq!(again.undo, None);
         assert!(!root.join("files").join("mnt").exists());
     }
+
+    /// A folder the user opened through a link to a folder on another volume keeps the link's
+    /// path, so an item picked there has the link as its folder. A walk never enters a link, so
+    /// such an item was never found below a path: its retry is not checked against the link, and
+    /// goes to the trash or is deleted for good as the job itself would have.
+    #[cfg(unix)]
+    #[test]
+    fn a_retry_under_a_link_to_a_folder_is_not_on_another_volume() {
+        for method in [DeleteMethod::Trash, DeleteMethod::Permanent] {
+            let f = fx();
+            write_tree(&f.src, &[("real/x/a.txt", "A"), ("d/keep.txt", "K")]);
+            let lnk = f.src.join("d").join("lnk");
+            std::os::unix::fs::symlink(f.src.join("real"), &lnk).unwrap();
+            let x = lnk.join("x");
+            let trash = Fault::TrashInto {
+                root: f.root.join("Trash"),
+            };
+            // x cannot be examined the first time.
+            let refused =
+                FaultyProvider::local(vec![Fault::FailStat { name: "x".into() }, trash.clone()]);
+            let job = del(std::slice::from_ref(&x), method);
+            let rep = run_on(&job, &refused.vfs(), &NonInteractive);
+            assert_eq!(
+                failed(&rep),
+                [(Stage::Plan, Some(v(&x)), ErrorKind::PermissionDenied, None)]
+            );
+            let retry = rep.retry_spec().expect("a failure a retry may get past");
+
+            // The link leads to another volume than the one it is on.
+            let other = FaultyProvider::local(vec![Fault::OtherVolume { under: v(&x) }, trash]);
+            let again = run_on(&retry, &other.vfs(), &NonInteractive);
+            assert_eq!(
+                again.outcome,
+                Outcome::Completed,
+                "{method:?}: {:?}",
+                again.failures
+            );
+            assert!(!f.src.join("real").join("x").exists(), "{method:?}");
+            assert_eq!(again.undo.is_some(), method == DeleteMethod::Trash);
+            assert!(lnk.is_symlink());
+            assert_eq!(
+                std::fs::read_to_string(f.src.join("d").join("keep.txt")).unwrap(),
+                "K"
+            );
+        }
+    }
 }
 
 /// A provider that deletes an item for good when it is asked to trash it breaks its promise:

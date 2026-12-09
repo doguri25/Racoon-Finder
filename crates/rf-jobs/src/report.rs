@@ -483,16 +483,17 @@ impl JobReport {
 ///   copied copied once more below a link loop, a mounted volume emptied). The retry is
 ///   [`TransferSpec::retried`]: a move checks each item against the folder it is in, so a
 ///   mount point that failed before its volume was looked at is still not moved whole.
-/// - A delete retries the paths that failed, with the same method and error policy, but
-///   not a failure no retry can help, nor an item too deep, nor one that was not there
+/// - A delete retries the paths that failed, with the same method and error policy, but not
+///   a failure no retry can help, nor an item too deep, nor one that was not there
 ///   ([`retry_delete`]): a mount point in a deleted folder (`OtherVolume`) stays out of the
-///   retry, and so does whatever was made since at the name of a path that was gone. A trash is never turned
-///   into a permanent delete here. The UI may offer one, and only for a failure of kind
-///   [`ErrorKind::Unsupported`] (the trash refused the item) and only after the user has
-///   said yes: it then sets `DeleteSpec::method` itself on the spec this gives. A folder a
-///   permanent delete kept because of a failure below it is not in the retry. The retry is
-///   [`DeleteSpec::retried`]: it checks each path against the folder it is in, so a mount
-///   point that failed before its volume was looked at is still neither deleted nor trashed.
+///   retry, and so does whatever was made since at the name of a path that was gone. A
+///   trash is never turned into a permanent delete here. The UI may offer one, and only for
+///   a failure of kind [`ErrorKind::Unsupported`] (the trash refused the item) and only
+///   after the user has said yes: it then sets `DeleteSpec::method` itself on the spec this
+///   gives. A folder a permanent delete kept because of a failure below it is not in the
+///   retry. The retry is [`DeleteSpec::retried`]: it checks each path against the folder it
+///   is in, so a mount point that failed before its volume was looked at is still neither
+///   deleted nor trashed.
 /// - A delete of copies retries each copy that failed, or that something below it failed
 ///   in, with what its copy job left: it is looked at again before it goes. The retry is
 ///   `DeleteCopiesSpec::resumed`, since this run may have deleted part of a copied folder.

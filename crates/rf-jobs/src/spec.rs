@@ -97,9 +97,11 @@ pub struct TransferSpec {
     /// the target. So a retried move first looks at the folder each source is in, and checks
     /// the source against it as its walk checks an item below a source: a folder on another
     /// volume fails as `OtherVolume` again and is not moved, and a source whose folder cannot
-    /// be examined fails and stays. A copy takes nothing away and copies as any other. `false`,
-    /// and not written, for every other transfer, so a spec written before this was kept reads
-    /// as one.
+    /// be examined fails and stays. A source whose folder is a link to a folder (a folder opened
+    /// through a link or a junction) is checked against nothing, as in any other move: a walk
+    /// never enters a link, so the user picked that source. A copy takes nothing away and copies
+    /// as any other. `false`, and not written, for every other transfer, so a spec written before
+    /// this was kept reads as one.
     #[serde(default, skip_serializing_if = "is_false")]
     pub retried: bool,
 }
@@ -158,8 +160,10 @@ pub struct DeleteSpec {
     /// retried delete first looks at the folder each path is in, and checks the path against
     /// it as its walk checks an item below a path: a folder on another volume fails as
     /// `OtherVolume` again and is neither entered nor sent to the trash, and a path whose folder
-    /// cannot be examined fails and stays. `false`, and not written, for every other delete, so
-    /// a spec written before this was kept reads as one.
+    /// cannot be examined fails and stays. A path whose folder is a link to a folder (a folder
+    /// opened through a link or a junction) is checked against nothing, as in any other delete:
+    /// a walk never enters a link, so the user picked that path. `false`, and not written, for
+    /// every other delete, so a spec written before this was kept reads as one.
     #[serde(default, skip_serializing_if = "is_false")]
     pub retried: bool,
 }

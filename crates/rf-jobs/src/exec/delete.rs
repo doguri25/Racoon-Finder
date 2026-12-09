@@ -34,8 +34,8 @@ use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath, VolumeId};
 use rf_vfs::{DeleteMode, Deleted, Provider, TrashStamp};
 
 use super::{
-    At, Attempt, Ctx, Failed, Level, MAX_DEPTH, Parent, Stopped, Walking, on_another_volume,
-    other_volume, too_deep, volume_of,
+    At, Attempt, Ctx, Failed, Level, MAX_DEPTH, Parent, Stopped, Walking, folder_to_check,
+    on_another_volume, other_volume, too_deep, volume_of,
 };
 use crate::copies::{self, Compared, CopyFound};
 use crate::report::{FailureReason, Stage, Totals};
@@ -84,8 +84,8 @@ struct Planned {
     /// What `stat` found for it.
     entry: Entry,
     /// For a path of a retry ([`DeleteSpec::retried`]), the folder it is in and what `stat`
-    /// found for that folder; `None` for a path of any other delete, or one without a folder
-    /// (a volume root).
+    /// found for that folder; `None` for a path of any other delete, or one without a folder (a
+    /// volume root) or in a link to a folder (see [`folder_to_check`]).
     folder: Option<(VPath, Entry)>,
 }
 
@@ -369,7 +369,8 @@ impl Guard {
 /// leads to), with that entry. A path `stat` cannot find fails as `Stage::Plan` under the
 /// job's error policy and is left out. For a retry ([`DeleteSpec::retried`]) the folder each
 /// path is in is `stat`ed too, and a path whose folder cannot be examined fails the same way:
-/// it is not deleted without that folder to check it against.
+/// it is not deleted without that folder to check it against. A path whose folder is a link to
+/// one is checked against nothing, as in any other delete (see [`folder_to_check`]).
 ///
 /// The totals count items, never bytes, since a delete reads no file. A trash counts each path
 /// alone, as one file or one folder. A permanent delete counts everything it will meet (see
@@ -382,12 +383,10 @@ fn plan(ctx: &mut Ctx<'_>, spec: &DeleteSpec) -> Option<Vec<Planned>> {
             ctx.check().at(Stage::Plan)?;
             let provider = ctx.provider(path).at(Stage::Plan)?;
             let entry = provider.stat(path).at(Stage::Plan)?;
-            let folder = match path.parent().filter(|_| spec.retried) {
-                Some(folder) => {
-                    let found = provider.stat(&folder).at(Stage::Plan)?;
-                    Some((folder, found))
-                }
-                None => None,
+            let folder = if spec.retried {
+                folder_to_check(&*provider, path, Stage::Plan)?
+            } else {
+                None
             };
             Ok((provider, entry, folder))
         });
@@ -647,13 +646,12 @@ fn below_a_path(level: Level<'_>) -> bool {
 
 /// Deletes `path`, which `entry` describes, for good; `level` says how far below a path of the
 /// job it is, and `parent` is the folder it is in (`None` for a path of the job, unless the job
-/// is a retry: see [`run_delete`]). Every step is
-/// an attempt under the walk's error policy that checks for a pause or a cancel first, so a
-/// failure, a retry and the progress go item by item. Each step looks at its item, then checks
-/// its folder (see [`checked`]), then holds the item to the walk's [`Guard`] if it has one, and
-/// only then acts. An item below a path of the job that is gone by the time a
-/// step reaches it counts as gone, with no failure, and is not counted as done. No undo record
-/// is kept.
+/// is a retry: see [`run_delete`]). Every step is an attempt under the walk's error policy that
+/// checks for a pause or a cancel first, so a failure, a retry and the progress go item by item.
+/// Each step looks at its item, then checks its folder (see [`checked`]), then holds the item to
+/// the walk's [`Guard`] if it has one, and only then acts. An item below a path of the job that
+/// is gone by the time a step reaches it counts as gone, with no failure, and is not counted as
+/// done. No undo record is kept.
 ///
 /// - Deeper than [`MAX_DEPTH`]: fails as `Stage::Plan` with the nesting message and stays (see
 ///   [`too_deep`]).

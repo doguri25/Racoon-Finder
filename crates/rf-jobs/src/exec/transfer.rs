@@ -15,7 +15,7 @@ use super::file::{Source, copy_file};
 use super::scan::{Planned, follow_link, follows_links, scan_transfer};
 use super::{
     At, Attempt, Ctx, Failed, Identity, Level, Parent, TempGuard, Walking, check_parent, fold_path,
-    folder_identity, link_loop, on_another_volume, other_volume, restat, too_deep,
+    folder_identity, folder_to_check, link_loop, on_another_volume, other_volume, restat, too_deep,
 };
 use crate::conflict::{Conflict, ConflictAction, Decision, decide};
 use crate::naming::{MAX_NUMBERED, numbered_name};
@@ -97,9 +97,10 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
 
 /// The folder `source`, an item of a retried move that goes to `target`, is in, and what `stat`
 /// finds for it, for the move to check the item against as it checks an item below an item of
-/// the job; `None` for an item without a folder (a volume root). A folder that cannot be
-/// examined fails the item as `Stage::Read` under `errors`, and the item stays: without that
-/// folder, nothing would tell a mount point from a folder of its own.
+/// the job; `None` for an item without a folder (a volume root) or in a link to a folder (see
+/// [`folder_to_check`]). A folder that cannot be examined fails the item as `Stage::Read` under
+/// `errors`, and the item stays: without that folder, nothing would tell a mount point from a
+/// folder of its own.
 fn folder_of(
     ctx: &mut Ctx<'_>,
     errors: ErrorPolicy,
@@ -107,12 +108,8 @@ fn folder_of(
     target: &VPath,
 ) -> Attempt<Option<(VPath, Entry)>> {
     ctx.attempt(errors, Some(source), Some(target), |ctx| {
-        let Some(folder) = source.parent() else {
-            return Ok(None);
-        };
         let src = ctx.provider(source).at(Stage::Read)?;
-        let entry = src.stat(&folder).at(Stage::Read)?;
-        Ok(Some((folder, entry)))
+        folder_to_check(&*src, source, Stage::Read)
     })
 }
 

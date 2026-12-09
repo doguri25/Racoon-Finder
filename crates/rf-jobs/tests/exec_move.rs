@@ -1336,6 +1336,49 @@ fn a_retried_move_never_moves_a_mount_point_whole() {
     assert_eq!(again.retry_spec(), None);
 }
 
+/// A folder the user opened through a link to a folder on another volume keeps the link's path,
+/// so an item picked there has the link as its folder. A move never enters a link, so such an
+/// item was never found below a source: its retry is not checked against the link, and moves
+/// the item as the job itself would have.
+#[cfg(unix)]
+#[test]
+fn a_retried_move_under_a_link_to_a_folder_is_not_on_another_volume() {
+    let f = fx();
+    write_tree(&f.src, &[("real/x/a.txt", "A"), ("d/keep.txt", "K")]);
+    let lnk = f.src.join("d").join("lnk");
+    std::os::unix::fs::symlink(f.src.join("real"), &lnk).unwrap();
+    let x = lnk.join("x");
+    // x cannot be examined the first time.
+    let refused = FaultyProvider::local(vec![Fault::FailStat { name: "x".into() }]);
+    let rep = run_on(
+        &mv(std::slice::from_ref(&x), &f.dst),
+        &refused.vfs(),
+        &NonInteractive,
+    );
+    let failed: Vec<_> = rep
+        .failures
+        .iter()
+        .map(|x| (x.stage, x.source.clone(), x.kind))
+        .collect();
+    assert_eq!(
+        failed,
+        [(Stage::Plan, Some(v(&x)), ErrorKind::PermissionDenied)]
+    );
+    let retry = rep.retry_spec().expect("a failure a retry may get past");
+
+    // The link leads to another volume than the one it is on.
+    let other = FaultyProvider::local(vec![
+        Fault::CrossDevice,
+        Fault::OtherVolume { under: v(&x) },
+    ]);
+    let again = run_on(&retry, &other.vfs(), &NonInteractive);
+    assert_eq!(again.outcome, Outcome::Completed, "{:?}", again.failures);
+    assert_eq!(read(&f.dst.join("x").join("a.txt")), "A");
+    assert!(!f.src.join("real").join("x").exists());
+    assert!(lnk.is_symlink());
+    assert_eq!(read(&f.src.join("d").join("keep.txt")), "K");
+}
+
 /// The undo of a folder moved across volumes makes the source folders again with the times
 /// they had: the folders made at the target kept them, and give them back before they go.
 #[test]

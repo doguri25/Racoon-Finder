@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use rf_core::{Entry, Error, ErrorKind, FileId, Os, PathError, VPath, VolumeId};
+use rf_core::{Entry, EntryKind, Error, ErrorKind, FileId, Os, PathError, VPath, VolumeId};
 use rf_vfs::{Provider, Vfs};
 
 use crate::conflict::{Conflict, ConflictAction};
@@ -527,6 +527,28 @@ pub(crate) fn volume_of(provider: &dyn Provider, path: &VPath, entry: &Entry) ->
 /// only when both are known and differ.
 pub(crate) fn on_another_volume(above: Option<VolumeId>, volume: Option<VolumeId>) -> bool {
     matches!((above, volume), (Some(a), Some(b)) if a != b)
+}
+
+/// The folder the item `path` of a retry is in, and what `stat` finds for it, for the retry to
+/// check the item against as a walk checks an item below an item of its job (see
+/// `DeleteSpec::retried`). A folder that cannot be examined fails at `stage`.
+///
+/// `None` for an item without a folder (a volume root), and for one whose folder is no real
+/// folder but a link to one (a symbolic link, a Windows junction): a folder the user opened
+/// through a link keeps the link's path. A walk never enters a link, so such an item was never
+/// found below an item of a job, but picked by the user, and the job itself checked it against
+/// nothing. Nor can the link tell: `stat` does not follow it and gives its own volume, not that
+/// of the folder it leads to, where the item is.
+pub(crate) fn folder_to_check(
+    provider: &dyn Provider,
+    path: &VPath,
+    stage: Stage,
+) -> Result<Option<(VPath, Entry)>, Failed> {
+    let Some(folder) = path.parent() else {
+        return Ok(None);
+    };
+    let entry = provider.stat(&folder).at(stage)?;
+    Ok((entry.kind == EntryKind::Dir).then_some((folder, entry)))
 }
 
 /// The failure, at `stage`, of the folder `path`, which is on another volume than the folder it
