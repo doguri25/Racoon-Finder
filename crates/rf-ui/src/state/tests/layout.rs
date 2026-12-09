@@ -97,7 +97,7 @@ fn in_one_pane_the_picker_offers_the_hidden_pane() {
         panic!("the picker shows: {:?}", state.modal());
     };
     let opposite = &picker.groups[0];
-    assert_eq!(opposite.title, words::pick_opposite());
+    assert_eq!(opposite.head, crate::pick::TargetHead::Opposite);
     assert_eq!(opposite.items[0].path, folder("b"));
     assert_eq!(picker.target, Some(folder("b")));
 }

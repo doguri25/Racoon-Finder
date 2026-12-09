@@ -9,9 +9,11 @@ use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, ElementRoot};
-use rf_core::{Entry, EntryKind};
+use rf_core::{Entry, EntryKind, VPath};
+use rf_platform::RootKind;
 use rf_ui::controller::testkit::Bench;
 use rf_ui::i18n::{self, Arg, Lang, Localizer};
+use rf_ui::places::{self, Place, PlaceKind};
 use rf_ui::settings::LanguageChoice;
 use rf_ui::ui_bridge::{self, tr_keys};
 use rf_ui::{MainWindow, Tr};
@@ -364,5 +366,163 @@ fn switching_the_language_rewords_an_open_dialog() {
     assert_eq!(field(&title).accessible_value().as_deref(), Some("abq.txt"));
     assert!(buttons(&korean).iter().all(|&count| count > 0));
     no_english(window, &before, "the window with the dialog");
+    bench.finish();
+}
+
+/// The system's drive as a worker finds it for the sidebar, named as the app names it in the
+/// language of the moment: `/`, or `C:\` on Windows. Nothing looks at it.
+fn system_drive() -> Place {
+    let (path, kind) = if cfg!(windows) {
+        (r"C:\", RootKind::Letter('C'))
+    } else {
+        ("/", RootKind::System)
+    };
+    Place {
+        label: places::drive_label(&kind),
+        path: VPath::local(path).expect("a local root"),
+        kind: PlaceKind::Drive,
+        space: None,
+    }
+}
+
+/// The name of the system's drive in `words`.
+fn disk_name(words: &Localizer) -> String {
+    if cfg!(windows) {
+        said(words, "place-local-disk", &[("letter", "C".into())])
+    } else {
+        said(words, "place-system-disk", &[])
+    }
+}
+
+/// The names of the rows of pane `side` (0 the left one), as Rust gave them.
+fn row_names(window: &MainWindow, side: usize) -> Vec<String> {
+    let pane = if side == 0 {
+        window.get_left_pane()
+    } else {
+        window.get_right_pane()
+    };
+    pane.rows.iter().map(|row| row.name.to_string()).collect()
+}
+
+/// How many items of the window's lists (the panes' and the sidebar's) are the system's drive
+/// named in `words`, and how many checkboxes are named for it.
+fn drive_rows(window: &MainWindow, words: &Localizer) -> (usize, usize) {
+    let name = disk_name(words);
+    let select = said(words, "row-select", &[("name", name.as_str().into())]);
+    (
+        labelled(window, &name, AccessibleRole::ListItem),
+        labelled(window, &select, AccessibleRole::Checkbox),
+    )
+}
+
+/// 내 PC names its drives as the sidebar does, in the language of the moment: a pane that shows
+/// it, and a tab on it behind another one, take their rows' names again at a switch (a row keeps
+/// the name of its place, `Entry::label`), and their checkboxes' names with them. No Korean is
+/// left in English (in the rows, the checkboxes, the tabs' titles), nor English once Korean is
+/// chosen back.
+#[test]
+fn switching_the_language_renames_the_drives_of_this_pc() {
+    let _turn = turn();
+    let (bench, _dir) = bench();
+    let window = &bench.window;
+    let (korean, english) = (Localizer::new(Lang::Ko), Localizer::new(Lang::En));
+    let [computer, trash] = places::shell_places();
+    bench.set_places(&[computer, system_drive(), trash]);
+    window.invoke_command("toggle-checkboxes".into());
+    // 내 PC in the right pane, and in a second tab of the left one, behind its first.
+    window.invoke_path_entered(1, "shell://computer".into());
+    window.invoke_tab_added(0);
+    window.invoke_path_entered(0, "shell://computer".into());
+    bench.list_computer();
+    window.invoke_tab_selected(0, 0);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(row_names(window, 1), [disk_name(&korean)]);
+    assert_eq!(row_names(window, 0), ["x.txt"]);
+    let rows_before = drive_rows(window, &korean);
+    assert_eq!(rows_before.1, 1, "the checkbox of the right pane's row");
+    assert_eq!(drive_rows(window, &english), (0, 0));
+    let before = texts(window);
+
+    window.invoke_language_chosen(ENGLISH);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(row_names(window, 1), [disk_name(&english)]);
+    assert_eq!(drive_rows(window, &english), rows_before);
+    assert_eq!(drive_rows(window, &korean), (0, 0));
+    no_korean(window, "the window with 내 PC");
+    // The tab behind took its words too.
+    window.invoke_tab_selected(0, 1);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(row_names(window, 0), [disk_name(&english)]);
+    assert_eq!(drive_rows(window, &korean), (0, 0));
+    no_korean(window, "the window with two tabs on 내 PC");
+
+    window.invoke_language_chosen(KOREAN);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(row_names(window, 0), [disk_name(&korean)]);
+    assert_eq!(row_names(window, 1), [disk_name(&korean)]);
+    assert_eq!(drive_rows(window, &english), (0, 0));
+    no_english(window, &before, "the window with two tabs on 내 PC");
+    bench.finish();
+}
+
+/// The places a worker found before a switch, which come after it, take their names in the
+/// new language as they come: the sidebar's, and the rows of 내 PC.
+#[test]
+fn places_found_before_a_switch_come_in_its_language() {
+    let _turn = turn();
+    let (bench, _dir) = bench();
+    let window = &bench.window;
+    let english = Localizer::new(Lang::En);
+    window.invoke_path_entered(1, "shell://computer".into());
+    bench.list_computer();
+    let found = {
+        let [computer, trash] = places::shell_places();
+        [computer, system_drive(), trash]
+    };
+
+    window.invoke_language_chosen(ENGLISH);
+    slint::platform::update_timers_and_animations();
+    bench.set_places(&found);
+    bench.list_computer();
+    let computer = said(&english, "place-computer", &[]);
+    assert!(
+        texts(window).contains(&computer),
+        "{computer} in the sidebar"
+    );
+    assert!(
+        texts(window).contains(&disk_name(&english)),
+        "the drive in the sidebar"
+    );
+    assert_eq!(
+        row_names(window, 1),
+        [disk_name(&english)],
+        "the drive in 내 PC"
+    );
+    no_korean(window, "the window");
+    bench.finish();
+}
+
+/// A note of work still running (a worker checks the originals of copies an undo could not
+/// send to the trash) does not go at a switch, as a notice of what happened does: it says
+/// itself again in the new language, and again in the first one once that is chosen back.
+#[test]
+fn a_note_of_work_still_running_stays_in_the_new_language() {
+    let _turn = turn();
+    let (bench, _dir) = bench();
+    let window = &bench.window;
+    let (korean, english) = (Localizer::new(Lang::Ko), Localizer::new(Lang::En));
+    bench.copies_check_runs("x.txt");
+    let checking = |words: &Localizer| shown(window, &said(words, "copies-checking", &[]));
+    assert!(checking(&korean) > 0, "the note shows");
+
+    window.invoke_language_chosen(ENGLISH);
+    slint::platform::update_timers_and_animations();
+    assert!(checking(&english) > 0, "the note shows in English");
+    assert_eq!(checking(&korean), 0);
+
+    window.invoke_language_chosen(KOREAN);
+    slint::platform::update_timers_and_animations();
+    assert!(checking(&korean) > 0, "the note shows in Korean");
+    assert_eq!(checking(&english), 0);
     bench.finish();
 }

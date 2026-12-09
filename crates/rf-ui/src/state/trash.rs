@@ -128,6 +128,19 @@ impl AppState {
         })
     }
 
+    /// Every tab that shows 내 PC, hidden or not, lists it again at once from the places, which
+    /// it names its rows by ([`computer_entries`]): they took their names in a new language
+    /// (I18N-01). What is selected there stays.
+    pub(super) fn list_computer_again(&mut self) -> Vec<Effect> {
+        self.relist_shell(ShellPlace::Computer)
+            .into_iter()
+            .flat_map(|effect| match effect {
+                Effect::Load(request) => self.list_computer(request.generation),
+                other => vec![other],
+            })
+            .collect()
+    }
+
     /// Every tab that shows `place` lists it again, keeping its rows meanwhile; what waits for
     /// one of their listings waits for the new one ([`AppState::relisted`]).
     pub(super) fn relist_shell(&mut self, place: ShellPlace) -> Vec<Effect> {

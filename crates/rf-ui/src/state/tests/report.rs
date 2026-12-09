@@ -179,9 +179,9 @@ fn a_log_is_saved_where_the_picker_chooses_and_the_notice_says_where() {
     let (title, detail) = words.now();
     assert_eq!((title.as_str(), detail.as_str()), ("복사했습니다", "x → b"));
     // The app's folder for logs first and chosen, then the open tabs.
-    assert_eq!(picker.groups[0].title, "로그 폴더");
+    assert_eq!(picker.groups[0].head.title(), "로그 폴더");
     assert_eq!(picker.groups[0].items[0].path, logs);
-    assert_eq!(picker.groups[1].title, "열린 탭");
+    assert_eq!(picker.groups[1].head.title(), "열린 탭");
     assert_eq!(picker.target, Some(logs.clone()));
     assert!(effects.contains(&Effect::InspectTarget {
         generation: picker.looking,

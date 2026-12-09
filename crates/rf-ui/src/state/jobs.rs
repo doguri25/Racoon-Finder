@@ -735,7 +735,8 @@ impl AppState {
         }
     }
 
-    /// The toast `token` closed (its close button, or its time ran out).
+    /// The toast or notice `token` closed (its close button, its time ran out, or another took
+    /// its place).
     pub fn toast_closed(&mut self, token: u64) {
         if self
             .toast
@@ -744,6 +745,7 @@ impl AppState {
         {
             self.toast = None;
         }
+        self.copies_note_closed(token);
     }
 
     /// The window's close button: with jobs under way, a confirmation first (over any window

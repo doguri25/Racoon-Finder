@@ -132,7 +132,7 @@ fn f5_and_f6_open_the_picker_at_the_other_pane() {
     // The other pane's folder is chosen (PICK-05), and a worker looks at it.
     assert_eq!(shown.target, Some(folder("b")));
     assert_eq!(the_look(&effects).1, folder("b"));
-    assert_eq!(shown.groups[0].title, "반대편 패널");
+    assert_eq!(shown.groups[0].head.title(), "반대편 패널");
     // The items' own folder, a tab of the left pane, cannot take a move.
     assert_eq!(shown.groups[1].items[0].path, folder("a"));
     assert_eq!(shown.groups[1].items[0].validity, Validity::SameFolder);
@@ -205,7 +205,7 @@ fn confirming_submits_the_transfer_and_remembers_the_target() {
     let recent = picker(&state)
         .groups
         .iter()
-        .find(|group| group.title == "최근 위치")
+        .find(|group| group.head == crate::pick::TargetHead::Recent)
         .expect("the recent targets");
     // `b` shows once, as the other pane's folder.
     assert_eq!(recent.items.len(), 1);
@@ -598,7 +598,7 @@ fn with_items_and_their_folder() -> (AppState, LoadRequest) {
     let mut state = with_items();
     state.set_recent_targets(vec![folder("c")]);
     state.set_places(&[Place {
-        label: "작업".to_owned(),
+        label: "문서".to_owned(),
         path: folder("a"),
         kind: PlaceKind::Favorite(rf_platform::KnownFolder::Documents),
         space: None,
@@ -643,7 +643,7 @@ fn the_tree_shows_but_does_not_take_a_folder_that_cannot_take_the_items() {
     let (mut state, _) = with_items_and_their_folder();
     let rows = state.pick_tree().rows();
     let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
-    assert_eq!(labels, ["작업", "docs", "docs 보관", "사진"]);
+    assert_eq!(labels, ["문서", "docs", "docs 보관", "사진"]);
     let target = picker(&state).target.clone();
     // The items' own folder (a move there does nothing) and an item: no click takes them.
     assert_eq!(state.pick_tree_clicked(0), []);

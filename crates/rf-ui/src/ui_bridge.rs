@@ -2610,7 +2610,7 @@ pub fn pick_targets(picker: &Picker) -> Vec<PickTarget> {
                 };
                 PickTarget {
                     head: if i == 0 {
-                        group.title.as_str().into()
+                        group.head.title().into()
                     } else {
                         SharedString::new()
                     },

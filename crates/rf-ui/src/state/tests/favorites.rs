@@ -17,12 +17,13 @@ use crate::places::Place;
 use crate::settings::{Favorite, Settings};
 use crate::state::{RecentAt, Unkept};
 
-/// A well-known folder of the system as the sidebar lists it under 즐겨찾기.
-fn known(label: &str, name: &str) -> Place {
+/// The well-known folder `which` of the system, at `name`, as the sidebar lists it under
+/// 즐겨찾기: by the name the app gives it.
+fn known(which: KnownFolder, name: &str) -> Place {
     Place {
-        label: label.to_owned(),
+        label: words::favorite(which).to_owned(),
         path: folder(name),
-        kind: PlaceKind::Favorite(KnownFolder::Documents),
+        kind: PlaceKind::Favorite(which),
         space: None,
     }
 }
@@ -31,8 +32,8 @@ fn known(label: &str, name: &str) -> Place {
 fn with_places() -> AppState {
     let mut state = two_panes();
     state.set_places(&[
-        known("문서", "docs-known"),
-        known("사진", "pics-known"),
+        known(KnownFolder::Documents, "docs-known"),
+        known(KnownFolder::Pictures, "pics-known"),
         drive("디스크", &temp()),
     ]);
     state
@@ -126,7 +127,10 @@ fn favorites_are_removed_renamed_and_moved_and_the_list_is_the_users() {
     // A new favorite is not touched when the list of the known folders is found again.
     state.favorite_add(&folder("a1"));
     state.favorite_add(&folder("b1"));
-    state.set_places(&[known("문서", "docs-known"), drive("디스크", &temp())]);
+    state.set_places(&[
+        known(KnownFolder::Documents, "docs-known"),
+        drive("디스크", &temp()),
+    ]);
     assert_eq!(names(&state), ["사진", "a1", "b1"]);
     assert_eq!(place_labels(&state), ["사진", "a1", "b1", "디스크"]);
 

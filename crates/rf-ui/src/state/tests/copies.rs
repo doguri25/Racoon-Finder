@@ -317,6 +317,37 @@ fn an_undo_the_trash_refused_offers_the_copies_once_their_originals_are_found() 
     assert_eq!(confirm.job(), Some(JobSpec::DeleteCopies(spec)));
 }
 
+/// A change of the language while a worker checks the originals (I18N-01): the note that says
+/// so, which the window keeps when it drops the other notices, says itself again in the new
+/// language under its token, so that the end of the check still takes it away; once another
+/// notice has taken its place, it does not come back.
+#[test]
+fn the_note_of_a_check_under_way_shows_again_in_a_new_language() {
+    use crate::i18n::{Lang, Localizer, speaking};
+    let mut state = ready(vec![file("a.txt")], vec![]);
+    let (spec, record) = copy_of(&["a.txt"]);
+    finish(&mut state, 1, &spec, JobWork::Copy, |report| {
+        report.undo = Some(record.clone());
+    });
+    let effects = undo_refused(&mut state, 2, &record, &[in_b("a.txt")]);
+    let (token, _, note) = the_check(&effects);
+    let english = Localizer::new(Lang::En).text("copies-checking", &[]);
+    assert_eq!(
+        speaking(Lang::En, || state.reword()),
+        [Effect::Busy {
+            token: note,
+            text: english
+        }]
+    );
+    // A notice took its place: it does not come back.
+    state.toast_closed(note);
+    assert_eq!(speaking(Lang::En, || state.reword()), []);
+    assert_eq!(
+        state.copies_checked(token, &[CopyFound::SAME]),
+        [Effect::NotBusy(note)]
+    );
+}
+
 /// The state at the offer of the copies of `names` in `b`, after the undo of their copy from
 /// `a` could not trash them and their originals were found as they were; and the copy's record.
 fn offered(names: &[&str]) -> (AppState, UndoRecord) {

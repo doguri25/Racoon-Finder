@@ -43,8 +43,10 @@ pub(super) struct CopyOrigins {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CopiesCheck {
     token: u64,
-    /// The token of the notice that shows while the worker looks.
+    /// The token of the notice that shows while the worker looks, and whether it still shows:
+    /// a toast or a notice that takes its place takes it away.
     note: u64,
+    note_shows: bool,
     /// The record of the copy the undo was to undo.
     record: UndoRecord,
     /// The copies, in the order the worker's answers come.
@@ -77,6 +79,33 @@ pub(super) struct Copies {
 }
 
 impl AppState {
+    /// The notice `token` went: a toast or a notice took its place, or the user closed it. The
+    /// note of the check under way, when it is that one, does not show again.
+    pub(super) fn copies_note_closed(&mut self, token: u64) {
+        if let Some(check) = self
+            .copies
+            .checking
+            .as_mut()
+            .filter(|check| check.note == token)
+        {
+            check.note_shows = false;
+        }
+    }
+
+    /// The note of the check under way, while it shows, in the language of the moment, under
+    /// its token (I18N-01): at a change of the language the window drops every notice but this
+    /// one, of work still running, which says itself again.
+    pub(super) fn checking_note(&self) -> Option<Effect> {
+        self.copies
+            .checking
+            .as_ref()
+            .filter(|check| check.note_shows)
+            .map(|check| Effect::Busy {
+                token: check.note,
+                text: words::checking_originals().to_owned(),
+            })
+    }
+
     /// Whether a worker looks at copies an undo could not trash, a look that may end in a
     /// question to the user.
     pub(super) fn checking_copies(&self) -> bool {
@@ -140,6 +169,7 @@ impl AppState {
         let check = CopiesCheck {
             token: 0,
             note: 0,
+            note_shows: false,
             record: record.clone(),
             copies: refused,
             originals: originals.unwrap_or_default(),
@@ -185,7 +215,7 @@ impl AppState {
         self.copies.token += 1;
         check.token = self.copies.token;
         let (note, busy) = self.busy(words::checking_originals());
-        check.note = note;
+        (check.note, check.note_shows) = (note, true);
         let token = check.token;
         let copies = made.iter().cloned().zip(check.originals.clone()).collect();
         (check.made, check.at) = (made, at);

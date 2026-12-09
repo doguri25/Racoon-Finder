@@ -161,8 +161,36 @@ pub struct Target {
 /// The folders under one head of the picker's quick targets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TargetGroup {
-    pub title: String,
+    pub head: TargetHead,
     pub items: Vec<Target>,
+}
+
+/// What a group of the picker's quick targets holds, which its head says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetHead {
+    /// The folder of the opposite pane (반대편 패널), first.
+    Opposite,
+    /// The app's folder for logs, first in the picker of a log's folder (PICK-09).
+    LogFolder,
+    /// The folders of the open tabs.
+    Tabs,
+    /// The recent targets.
+    Recent,
+    /// The favorites.
+    Favorites,
+}
+
+impl TargetHead {
+    /// The head's words, in the language of the moment (made as the picker is drawn, I18N-01).
+    pub fn title(self) -> &'static str {
+        match self {
+            TargetHead::Opposite => words::pick_opposite(),
+            TargetHead::LogFolder => words::pick_log_folder(),
+            TargetHead::Tabs => words::pick_tabs(),
+            TargetHead::Recent => words::pick_recent(),
+            TargetHead::Favorites => words::pick_favorites(),
+        }
+    }
 }
 
 /// The picker's line under its title: `항목 3개 · 1.2 GB`, or with folders, whose size is
@@ -227,7 +255,7 @@ pub fn quick_targets(
 ) -> Vec<TargetGroup> {
     grouped(
         req,
-        (words::pick_opposite(), opposite),
+        (TargetHead::Opposite, opposite),
         open_tabs,
         recent,
         places,
@@ -247,7 +275,7 @@ pub fn log_targets(
 ) -> Vec<TargetGroup> {
     grouped(
         req,
-        (words::pick_log_folder(), log_dir),
+        (TargetHead::LogFolder, log_dir),
         open_tabs,
         recent,
         places,
@@ -272,21 +300,21 @@ pub fn log_request(log_dir: VPath) -> PickRequest {
 /// recent targets and the favorites.
 fn grouped(
     req: &PickRequest,
-    first: (&str, &VPath),
+    first: (TargetHead, &VPath),
     open_tabs: &[VPath],
     recent: &[VPath],
     places: &[Place],
 ) -> Vec<TargetGroup> {
     let named = |path: &VPath| (folder_label(path), path.clone());
-    let heads: [(&str, Vec<(String, VPath)>); 4] = [
+    let heads: [(TargetHead, Vec<(String, VPath)>); 4] = [
         (first.0, vec![named(first.1)]),
-        (words::pick_tabs(), open_tabs.iter().map(named).collect()),
+        (TargetHead::Tabs, open_tabs.iter().map(named).collect()),
         (
-            words::pick_recent(),
+            TargetHead::Recent,
             recent.iter().take(RECENT_TARGETS).map(named).collect(),
         ),
         (
-            words::pick_favorites(),
+            TargetHead::Favorites,
             places
                 .iter()
                 .filter(|place| place.kind.is_favorite())
@@ -297,7 +325,7 @@ fn grouped(
     let mut seen: HashSet<VPath> = HashSet::new();
     heads
         .into_iter()
-        .filter_map(|(title, folders)| {
+        .filter_map(|(head, folders)| {
             let items: Vec<Target> = folders
                 .into_iter()
                 .filter(|(_, path)| seen.insert(path.clone()))
@@ -308,10 +336,7 @@ fn grouped(
                     path,
                 })
                 .collect();
-            (!items.is_empty()).then(|| TargetGroup {
-                title: title.to_owned(),
-                items,
-            })
+            (!items.is_empty()).then_some(TargetGroup { head, items })
         })
         .collect()
 }
@@ -475,13 +500,11 @@ impl Picker {
             .unwrap_or_default()
     }
 
-    /// The heads of the quick targets and the names of their folders in the language of the
-    /// moment (I18N-01), as `fresh`, the same quick targets made again, has them: each head at
-    /// its place, each folder by its path. What a worker found of them stays.
+    /// The names of the quick targets' folders in the language of the moment (I18N-01), as
+    /// `fresh`, the same quick targets made again, has them: each folder by its path, under
+    /// whichever head. What a worker found of them stays. (The heads say what they hold as they
+    /// are drawn, [`TargetHead::title`].)
     pub fn relabel(&mut self, fresh: &[TargetGroup]) {
-        for (group, again) in self.groups.iter_mut().zip(fresh) {
-            again.title.clone_into(&mut group.title);
-        }
         let labels: Vec<(&VPath, &str)> = fresh
             .iter()
             .flat_map(|group| &group.items)
@@ -754,7 +777,7 @@ mod tests {
                         format!("{mark}{}", item.label)
                     })
                     .collect();
-                (group.title.clone(), labels)
+                (group.head.title().to_owned(), labels)
             })
             .collect()
     }
@@ -766,9 +789,10 @@ mod tests {
         )
     }
 
-    /// The picker's heads and folder names follow a change of the language (I18N-01), from the
-    /// same quick targets made in it: each head at its place, each folder by its path; what a
-    /// worker found of them, and the target, stay.
+    /// The picker's heads and folder names follow a change of the language (I18N-01): the heads
+    /// say what they hold as they are drawn, and the folders take their names from the same
+    /// quick targets made in it, each by its path; what a worker found of them, and the target,
+    /// stay.
     #[test]
     fn the_picker_takes_its_heads_and_names_again() {
         use crate::i18n::{Lang, Localizer, speaking};
@@ -799,11 +823,54 @@ mod tests {
             english.text("pick-favorites", &[]),
         ];
         assert_eq!(
-            shown(&picker.groups),
+            speaking(Lang::En, || shown(&picker.groups)),
             [group(&heads[0], &["b"]), group(&heads[1], &["Home"])]
         );
         assert_eq!(picker.groups[0].items[0].validity, Validity::NotWritable);
         assert_eq!(picker.target, target);
+    }
+
+    /// Each head of the picker says what its group holds, whichever groups have folders: when
+    /// the quick targets made again in another language have a group the picker lacks (or lack
+    /// one it has), no head moves onto another group, and each folder takes its name by its path.
+    #[test]
+    fn each_head_says_what_its_group_holds_in_a_new_language() {
+        use crate::i18n::{Lang, Localizer, speaking};
+
+        let english = Localizer::new(Lang::En);
+        let heads =
+            ["pick-opposite", "pick-tabs", "pick-favorites"].map(|key| english.text(key, &[]));
+        let req = request(TransferMode::Copy);
+        let (b, c, home) = (folder("b"), folder("c"), folder("home"));
+        let groups = |tabs: &[VPath], label: &str| {
+            quick_targets(&req, &b, tabs, &[], &[favorite(label, &home)])
+        };
+        // The open tabs show the opposite pane's folder alone: no group of theirs.
+        let mut picker = Picker::new(req.clone(), 0, groups(std::slice::from_ref(&b), "홈"));
+        assert_eq!(
+            shown(&picker.groups),
+            [group("반대편 패널", &["b"]), group("즐겨찾기", &["홈"])]
+        );
+        let fresh = speaking(Lang::En, || groups(&[b.clone(), c.clone()], "Home"));
+        assert_eq!(fresh.len(), 3);
+        picker.relabel(&fresh);
+        assert_eq!(
+            speaking(Lang::En, || shown(&picker.groups)),
+            [group(&heads[0], &["b"]), group(&heads[2], &["Home"])]
+        );
+        // And the other way round.
+        let mut picker = Picker::new(req.clone(), 0, groups(std::slice::from_ref(&c), "홈"));
+        let fresh = speaking(Lang::En, || groups(&[], "Home"));
+        assert_eq!(fresh.len(), 2);
+        picker.relabel(&fresh);
+        assert_eq!(
+            speaking(Lang::En, || shown(&picker.groups)),
+            [
+                group(&heads[0], &["b"]),
+                group(&heads[1], &["c"]),
+                group(&heads[2], &["Home"])
+            ]
+        );
     }
 
     #[test]

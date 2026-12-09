@@ -14,20 +14,23 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rf_core::{Entry, Os, VPath};
+use rf_core::{Entry, ErrorKind, Os, VPath};
 use rf_jobs::{
-    JobEvent, JobId, JobSpec, JobState, Progress, Totals, TransferMode, TransferOptions,
-    TransferSpec,
+    CreatedItem, FailureReason, ItemFailure, JobEvent, JobId, JobReport, JobSpec, JobState,
+    Outcome, Progress, Stage, Totals, TransferMode, TransferOptions, TransferSpec, UndoRecord,
 };
+use rf_vfs::ShellPlace;
 use slint::ComponentHandle;
 
 use super::{CONTROLLER, Controller, connect};
+use crate::format::shell_place_at;
 use crate::jobs::{self, Jobs};
 use crate::loader::LoadEvent;
 use crate::notify::{Tray, TrayHost, TrayView};
-use crate::places;
+use crate::places::{self, Place};
 use crate::settings::{Saver, Settings};
 use crate::state::{AppState, Effect, LEFT, TrayCommand};
+use crate::words::JobWork;
 use crate::{JobWindow, MainWindow, ui_bridge, words};
 
 /// A shown main window with its controller, reachable as the app's is ([`super::with`]), over
@@ -135,7 +138,7 @@ impl Bench {
         self.controller.update(|state| {
             state.track(jobs::Started {
                 id,
-                work: words::JobWork::of(&spec),
+                work: JobWork::of(&spec),
                 spec: Some(Arc::new(spec.clone())),
                 origin: Some(LEFT),
                 via_history: false,
@@ -172,6 +175,98 @@ impl Bench {
         ] {
             self.controller.job_event(event);
         }
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// The places of the sidebar are `found`, as a worker that looked for them would hand them
+    /// over (they may have been made before a change of the language).
+    pub fn set_places(&self, found: &[Place]) {
+        self.controller.set_places(found);
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// The tabs that show 내 PC are given its listing, the drives of the sidebar, as the
+    /// controller's answer to their request would (it comes through the event loop).
+    pub fn list_computer(&self) {
+        self.controller.update(|state| {
+            let waiting: Vec<u64> = state
+                .panes()
+                .iter()
+                .flat_map(crate::pane::Pane::tabs)
+                .filter(|tab| shell_place_at(tab.location()) == Some(ShellPlace::Computer))
+                .map(crate::pane::Tab::generation)
+                .collect();
+            waiting
+                .into_iter()
+                .flat_map(|generation| state.list_computer(generation))
+                .collect()
+        });
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// The copy of `name` from the left pane's folder to the right one's has ended, and its undo
+    /// could not send the copy to the trash: a worker looks at the copy's original before the
+    /// copy is offered for a delete for good, under a note that stays while it does. Its answer
+    /// comes through the event loop: the check stays under way.
+    pub fn copies_check_runs(&self, name: &str) {
+        let (source, copy) = (
+            self.left.join(name).expect("a name"),
+            self.right.join(name).expect("a name"),
+        );
+        let copied = JobSpec::Transfer(
+            TransferSpec::into_dir(
+                TransferMode::Copy,
+                std::slice::from_ref(&source),
+                &self.right,
+                TransferOptions::default(),
+            )
+            .expect("a transfer"),
+        );
+        let record = UndoRecord::Copied {
+            created: vec![CreatedItem {
+                path: copy.clone(),
+                is_dir: false,
+                size: 4,
+                modified: None,
+                identity: None,
+            }],
+            overwritten: 0,
+            at: None,
+        };
+        let mut report = JobReport::new(JobId(11), &copied);
+        report.undo = Some(record.clone());
+        self.ended(copied, JobWork::Copy, report);
+        let undo = JobSpec::Undo(record);
+        let mut report = JobReport::new(JobId(12), &undo);
+        report.outcome = Outcome::CompletedWithErrors;
+        report.failures = vec![ItemFailure {
+            source: Some(copy),
+            target: None,
+            stage: Stage::Delete,
+            kind: ErrorKind::Unsupported,
+            message: String::new(),
+            reason: Some(FailureReason::TrashRefused),
+        }];
+        self.ended(undo, JobWork::Undo, report);
+    }
+
+    /// The job of `spec`, doing `work`, has ended with `report`, as the engine would tell of it.
+    fn ended(&self, spec: JobSpec, work: JobWork, report: JobReport) {
+        let id = report.id;
+        self.controller.update(|state| {
+            state.track(jobs::Started {
+                id,
+                work,
+                spec: Some(Arc::new(spec)),
+                origin: Some(LEFT),
+                via_history: work == JobWork::Undo,
+            });
+            Vec::new()
+        });
+        self.controller.job_event(JobEvent::Finished {
+            id,
+            report: Arc::new(report),
+        });
         slint::platform::update_timers_and_animations();
     }
 

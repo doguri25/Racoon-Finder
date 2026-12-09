@@ -863,6 +863,106 @@ fn the_computer_lists_the_sidebar_s_drives_and_opens_one_at_its_top() {
     );
 }
 
+/// The system's drive as the sidebar has it, named as the app names it in the language of the
+/// moment: `/` (시스템 디스크), or `C:\` (로컬 디스크 (C:)) on Windows. Nothing looks at it.
+fn system_drive() -> Place {
+    let (path, kind) = if cfg!(windows) {
+        (r"C:\", rf_platform::RootKind::Letter('C'))
+    } else {
+        ("/", rf_platform::RootKind::System)
+    };
+    Place {
+        label: crate::places::drive_label(&kind),
+        path: VPath::local(path).expect("a local root"),
+        kind: PlaceKind::Drive,
+        space: None,
+    }
+}
+
+/// The names of the rows of each tab of pane `side`, the tabs in their order.
+fn names_by_tab(state: &AppState, side: usize) -> Vec<Vec<String>> {
+    state.panes()[side]
+        .tabs()
+        .iter()
+        .map(|tab| {
+            tab.all()
+                .iter()
+                .map(|entry| entry.shown_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .collect()
+}
+
+/// A change of the language (I18N-01) names 내 PC's drives again where it is listed, in a tab
+/// that shows it and in one that does not: the rows keep the sidebar's names
+/// ([`computer_entries`]), so 내 PC is listed again at once from the places, which have their
+/// new names, and what is selected there stays.
+#[test]
+fn a_change_of_the_language_names_this_pc_s_drives_again() {
+    use crate::i18n::{Lang, speaking};
+    let mut state = ready(vec![], vec![]);
+    let [my_pc, bin] = shell_places();
+    let disk = system_drive();
+    let korean = disk.label.clone();
+    let english = speaking(Lang::En, system_drive).label;
+    state.set_places(&[my_pc, disk, bin]);
+    // 내 PC in the right pane, and in a second tab of the left one, behind its first.
+    state.activate(RIGHT);
+    let request = go(&mut state, computer());
+    state.list_computer(request.generation);
+    state.click_row(RIGHT, 0, false, false);
+    assert_eq!(loads(&state.add_tab(LEFT)).len(), 1);
+    let request = go(&mut state, computer());
+    state.list_computer(request.generation);
+    state.select_tab(LEFT, 0);
+    assert_eq!(names_by_tab(&state, RIGHT), [vec![korean.clone()]]);
+    assert_eq!(names_by_tab(&state, LEFT)[1], [korean]);
+
+    let effects = speaking(Lang::En, || state.reword());
+    assert!(loads(&effects).is_empty(), "nothing waits for a worker");
+    assert_eq!(names_by_tab(&state, RIGHT), [vec![english.clone()]]);
+    assert_eq!(names_by_tab(&state, LEFT), [vec![], vec![english]]);
+    let right = state.panes()[RIGHT].active_tab();
+    assert_eq!(right.status(), LoadStatus::Ready);
+    assert!(right.selection().is_selected(&right.all()[0].name));
+    assert_eq!(state.panes()[LEFT].active(), 0);
+}
+
+/// Places a worker found before a change of the language, which come after it, take their
+/// names in the new one as they come (I18N-01): the sidebar's, and 내 PC's rows.
+#[test]
+fn places_found_before_a_change_of_the_language_come_in_the_new_one() {
+    use crate::i18n::{Lang, speaking};
+    let mut state = ready(vec![], vec![]);
+    let request = go(&mut state, computer());
+    state.list_computer(request.generation);
+    let found = || {
+        let [my_pc, bin] = shell_places();
+        [my_pc, system_drive(), bin]
+    };
+    let english = speaking(Lang::En, found).map(|place| place.label);
+    let korean = found();
+    assert_ne!(korean[1].label, english[1]);
+    let effects = speaking(Lang::En, || state.set_places(&korean));
+    let labels: Vec<&str> = state
+        .places()
+        .iter()
+        .map(|place| place.label.as_str())
+        .collect();
+    assert_eq!(labels, english);
+    let rows: Vec<String> = state
+        .tree()
+        .rows()
+        .into_iter()
+        .map(|row| row.label)
+        .collect();
+    assert_eq!(rows, english);
+    let request = the_load(&effects);
+    assert_eq!(request.path, computer());
+    state.list_computer(request.generation);
+    assert_eq!(names_by_tab(&state, LEFT), [vec![english[1].clone()]]);
+}
+
 #[test]
 fn the_sidebar_has_the_places_and_a_drop_on_the_trash_sends_the_items_there() {
     let mut state = ready(vec![file("a.txt")], vec![]);

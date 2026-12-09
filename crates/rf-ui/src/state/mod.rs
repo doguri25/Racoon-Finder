@@ -1042,8 +1042,17 @@ impl AppState {
     /// items), when a picker is open. The well-known folders are the favorites the sidebar lists
     /// until the user edits the list; after that the user's own come in their place. The same
     /// places found again keep the trees as they are, with their new spaces. A tab that shows
-    /// 내 PC lists the drives again.
+    /// 내 PC lists the drives again. The places take their names in the language of the moment
+    /// as they come: a worker may have found them before it changed (I18N-01).
     pub fn set_places(&mut self, places: &[Place]) -> Vec<Effect> {
+        let places: Vec<Place> = places
+            .iter()
+            .cloned()
+            .map(|mut place| {
+                place.relabel();
+                place
+            })
+            .collect();
         self.kept.known = places
             .iter()
             .filter(|place| place.kind.is_favorite())
@@ -1072,10 +1081,12 @@ impl AppState {
     /// The language changed (I18N-01, `i18n::switch`): the words the state keeps for later are
     /// in the new one from now on. The places the app names itself (the well-known folders, 내
     /// PC, 휴지통, the drives) take their names in it, in the sidebar's trees and the picker's,
-    /// which stay as they were opened; the windows that show and wait take their words in it
-    /// ([`Modal::reword`]), and so do the picker's heads and folders. What the user typed and
-    /// chose stays. Everything else the window shows is made as it is drawn.
-    pub fn reword(&mut self) {
+    /// which stay as they were opened, and in the rows of 내 PC, which is listed again at once
+    /// wherever it is; the windows that show and wait take their words in it
+    /// ([`Modal::reword`]), and so do the picker's folders. The note of work still running that
+    /// shows says itself again in it (the window drops the other notices). What the user typed
+    /// and chose stays. Everything else the window shows is made as it is drawn.
+    pub fn reword(&mut self) -> Vec<Effect> {
         for place in self.places.iter_mut().chain(&mut self.kept.known) {
             place.relabel();
         }
@@ -1092,6 +1103,9 @@ impl AppState {
                 picker.relabel(fresh);
             }
         }
+        let mut effects = self.list_computer_again();
+        effects.extend(self.checking_note());
+        effects
     }
 
     /// The free space of the drive at `path`, as a worker read it again

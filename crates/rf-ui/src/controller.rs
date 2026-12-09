@@ -3948,15 +3948,16 @@ impl Controller {
     /// panes' rows (the name each checkbox says), tabs, path rows (the words of each `›`),
     /// columns and status lines, the sidebar's places and recent folders, the job panel's lines
     /// and heads and the tray icon's tooltip (a redraw), the dialog that shows and those that
-    /// wait ([`AppState::reword`]: a confirmation, a list of failed items, the picker's heads),
+    /// wait ([`AppState::reword`]: a confirmation, a list of failed items, the picker's
+    /// folders), the rows of 내 PC, listed again from the places in every tab that shows it,
     /// and what is set once (the job panel's window title, the removal item of 보기 ▸ 설정, quick
     /// look's hint, the items of 링크 만들기). What the user typed and chose stays: a dialog's
     /// field keeps its text and its selection (its view keeps its number,
     /// `NameView.serial`), the lists their rows, selection and scroll. The notice or toast that
-    /// shows goes, as its time would end: it told of a moment in the other language, and
-    /// what it told is kept where it is kept (최근 완료, 되돌리기 기록). The notice window shows
-    /// only before or instead of the main window, never beside it: one made later speaks the
-    /// new language.
+    /// shows goes, as its time would end, and is not made again (the rule, `docs/i18n.md` says
+    /// what goes with it); a note of work still running stays and says itself again. The notice
+    /// window shows only before or instead of the main window, never beside it: one made later
+    /// speaks the new language.
     ///
     /// A text Rust adds to what a window shows must be made again here: made as the window is
     /// drawn, from what it shows (most are); kept by the state in every language
@@ -3985,12 +3986,10 @@ impl Controller {
         for place in self.places.borrow_mut().iter_mut() {
             place.relabel();
         }
-        if let Some(state) = self.state.borrow_mut().as_mut() {
-            state.reword();
-        }
-        // With no borrow of the state held: the notice's end comes back to the state.
+        // With no borrow of the state held: the notice's end comes back to the state. A note of
+        // work still running stays, and the state has it say itself again.
         window.invoke_drop_notice();
-        self.redraw();
+        self.update(AppState::reword);
     }
 
     /// The place in the list of the tree with the keys of the keyboard cursor, while it lies on
