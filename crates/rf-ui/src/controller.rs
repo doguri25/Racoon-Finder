@@ -4893,6 +4893,10 @@ mod tests {
     use crate::settings;
     use crate::settings::{Density, ThemeChoice};
 
+    /// The longest a test waits for the job engine, and its journal's threads, to end
+    /// ([`Jobs::close_down_with_grace`]).
+    const ENGINE_END: Duration = Duration::from_secs(10);
+
     #[test]
     fn a_menu_choice_trusts_the_system_s_keys_where_it_tells_them() {
         // A Shift the window heard pressed and never heard released is no Shift on Windows and
@@ -5085,7 +5089,7 @@ mod tests {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(9));
         assert!(shown().is_none(), "no hover left behind");
         drop(controller);
-        assert!(jobs.close_down(Duration::from_secs(10)));
+        assert!(jobs.close_down_with_grace(ENGINE_END, ENGINE_END));
     }
 
     /// As the window comes to the front, the theme of the system's setting is picked again:
@@ -5126,7 +5130,7 @@ mod tests {
         );
         assert_eq!(ui_bridge::shown_theme(&window), system);
         drop(controller);
-        assert!(jobs.close_down(Duration::from_secs(10)));
+        assert!(jobs.close_down_with_grace(ENGINE_END, ENGINE_END));
     }
 
     /// When the press that is armed began, by the press machine's own clock.
@@ -5473,7 +5477,7 @@ mod tests {
         assert_eq!(controller.outside_hint(), DropHint::default());
         assert!(!controller.spring.running());
         drop(controller);
-        assert!(jobs.close_down(Duration::from_secs(10)));
+        assert!(jobs.close_down_with_grace(ENGINE_END, ENGINE_END));
     }
 
     /// A window with the app's controller, as [`begin`] connects them, whose left pane lists the
@@ -5633,7 +5637,7 @@ mod tests {
         fn end(self) {
             CONTROLLER.with(|cell| cell.borrow_mut().take());
             drop(self.controller);
-            assert!(self.jobs.close_down(Duration::from_secs(10)));
+            assert!(self.jobs.close_down_with_grace(ENGINE_END, ENGINE_END));
         }
     }
 

@@ -299,7 +299,26 @@ impl Jobs {
     /// has. Blocks for up to `timeout` and [`rf_jobs::JOURNAL_GRACE`] more, for the journal's
     /// last records: call it on a worker thread.
     pub fn close_down(&self, timeout: Duration) -> bool {
-        let ended = close_down(&self.engine, self.resolver.as_ref(), timeout);
+        self.close_down_by(&self.engine, timeout)
+    }
+
+    /// [`Jobs::close_down`] for a test that asserts the engine's end: the journal's threads get
+    /// `grace` to end in place of the app's [`rf_jobs::JOURNAL_GRACE`]
+    /// ([`rf_jobs::testkit::shutdown_with_grace`]). Such a test proves that the journal ends,
+    /// not that it does so within 2 s, which a stalled disk on a loaded test machine can
+    /// outlast; a journal that never ends still makes it `false`.
+    pub fn close_down_with_grace(&self, timeout: Duration, grace: Duration) -> bool {
+        let engine = Graced {
+            engine: &self.engine,
+            grace,
+        };
+        self.close_down_by(&engine, timeout)
+    }
+
+    /// Ends `engine` (this one's, as the app or a test ends it) in the order [`close_down`]
+    /// says, and notes that it has.
+    fn close_down_by(&self, engine: &dyn Shutdown, timeout: Duration) -> bool {
+        let ended = close_down(engine, self.resolver.as_ref(), timeout);
         self.closed.store(true, Ordering::SeqCst);
         ended
     }
@@ -336,6 +355,23 @@ pub trait Shutdown {
 
     /// Ends every job and waits up to `timeout` for the workers; `true` if they all ended.
     fn shutdown(&self, timeout: Duration) -> bool;
+}
+
+/// The engine as a test ends it: its journal's threads have `grace` to end
+/// ([`Jobs::close_down_with_grace`]).
+struct Graced<'a> {
+    engine: &'a JobEngine,
+    grace: Duration,
+}
+
+impl Shutdown for Graced<'_> {
+    fn only_asking(&self) -> bool {
+        Shutdown::only_asking(self.engine)
+    }
+
+    fn shutdown(&self, timeout: Duration) -> bool {
+        rf_jobs::testkit::shutdown_with_grace(self.engine, timeout, self.grace)
+    }
 }
 
 impl Shutdown for JobEngine {

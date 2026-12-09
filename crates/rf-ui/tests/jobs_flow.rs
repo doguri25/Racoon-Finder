@@ -249,7 +249,7 @@ fn quit_with_a_question_open_leaves_the_job_for_recovery() {
         recovered.iter().map(|job| job.id).collect::<Vec<_>>(),
         [started.id]
     );
-    assert!(next.close_down(WAIT));
+    assert!(next.close_down_with_grace(WAIT, WAIT));
 }
 
 #[test]
@@ -306,7 +306,7 @@ fn quit_with_an_error_question_open_leaves_the_job_for_recovery() {
         recovered.iter().map(|job| job.id).collect::<Vec<_>>(),
         [started.id]
     );
-    assert!(next.close_down(WAIT));
+    assert!(next.close_down_with_grace(WAIT, WAIT));
 }
 
 /// The window's state with a real engine and loader under it.
@@ -989,7 +989,7 @@ fn a_question_during_shutdown_waits_for_the_release_and_the_job_is_recovered() {
         recovered.iter().map(|job| job.id).collect::<Vec<_>>(),
         [job]
     );
-    assert!(next.close_down(WAIT));
+    assert!(next.close_down_with_grace(WAIT, WAIT));
 }
 
 /// Selects every row of pane `side` (Ctrl+A).

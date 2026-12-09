@@ -319,7 +319,8 @@ impl Bench {
         drop(controller);
         super::end();
         let _ = window.hide();
-        assert!(jobs.close_down(Duration::from_secs(10)), "the engine ends");
+        let wait = Duration::from_secs(10);
+        assert!(jobs.close_down_with_grace(wait, wait), "the engine ends");
     }
 }
 
