@@ -158,7 +158,11 @@ fn a_letter_goes_to_the_next_item_starting_with_it_around_the_end() {
         item("Settings").enabled_if(false),
     ]);
     for (typed, want) in [('s', 0), ('s', 1), ('S', 3), ('s', 0), ('t', 2), ('T', 2)] {
-        assert_eq!(menu.key(MenuKey::Char(typed)), MenuOutcome::Moved, "{typed}");
+        assert_eq!(
+            menu.key(MenuKey::Char(typed)),
+            MenuOutcome::Moved,
+            "{typed}"
+        );
         assert_eq!(menu.current(0), Some(want), "{typed}");
     }
     assert_eq!(menu.key(MenuKey::Char('x')), MenuOutcome::Ignored);
@@ -172,8 +176,19 @@ fn a_letter_goes_to_the_next_item_starting_with_it_around_the_end() {
         item("열"),
         item("짝"),
     ]);
-    for (typed, want) in [('ㅈ', 0), ('ㅈ', 2), ('ㅈ', 0), ('정', 0), ('ㅂ', 1), ('열', 3)] {
-        assert_eq!(menu.key(MenuKey::Char(typed)), MenuOutcome::Moved, "{typed}");
+    for (typed, want) in [
+        ('ㅈ', 0),
+        ('ㅈ', 2),
+        ('ㅈ', 0),
+        ('정', 0),
+        ('ㅂ', 1),
+        ('열', 3),
+    ] {
+        assert_eq!(
+            menu.key(MenuKey::Char(typed)),
+            MenuOutcome::Moved,
+            "{typed}"
+        );
         assert_eq!(menu.current(0), Some(want), "{typed}");
     }
     // ㅇ starts 열; ㅉ is a consonant of its own; a syllable is only itself.
@@ -286,9 +301,7 @@ fn roomy_english_view_menu() -> MenuModel {
     let word = |key: &str| english.text(key, &[]);
     let key = |_: &str| String::new();
     let facts = ViewMenuFacts {
-        columns: ["Size", "Date modified", "Type"]
-            .map(String::from)
-            .to_vec(),
+        columns: ["Size", "Date modified", "Type"].map(String::from).to_vec(),
         system_menu_offered: true,
         removal_offer: 2,
         tabs: 3,
@@ -311,7 +324,11 @@ fn walk(menu: &mut MenuModel, path: &mut Vec<String>) -> usize {
         .count();
     menu.key(MenuKey::Home);
     for _ in 0..selectable {
-        assert!(menu.keyed_in_view(level), "{path:?} {:?}", menu.current(level));
+        assert!(
+            menu.keyed_in_view(level),
+            "{path:?} {:?}",
+            menu.current(level)
+        );
         let at = menu.current(level).expect("an item is keyed");
         let item = &menu.items_at(level)[at];
         if item.children().is_some() {
@@ -391,7 +408,10 @@ fn new_words_keep_the_open_levels_and_the_keyed_items() {
     assert_eq!(menu.items()[1].title, "정렬");
     menu.set_items(items(&en));
     assert_eq!(menu.items()[1].title, "Sort By");
-    assert_eq!((menu.depth(), menu.current(0), menu.current(1)), (1, Some(1), Some(0)));
+    assert_eq!(
+        (menu.depth(), menu.current(0), menu.current(1)),
+        (1, Some(1), Some(0))
+    );
     assert_eq!(menu.items_at(1)[0].title, "Name");
     // A sub-menu that cannot be opened any more closes.
     let off = ViewMenuFacts {
@@ -429,7 +449,7 @@ fn sub<'a>(items: &'a [MenuItem], title: &str) -> &'a [MenuItem] {
         .unwrap_or_else(|| panic!("a sub-menu {title}"))
 }
 
-fn checked<'a>(items: &'a [MenuItem]) -> Vec<&'a str> {
+fn checked(items: &[MenuItem]) -> Vec<&str> {
     items
         .iter()
         .filter(|item| item.checked == Some(true))
@@ -557,7 +577,16 @@ fn the_view_menu_follows_the_place_the_pane_shows() {
     );
     assert_eq!(
         titles(sub(&trash, "열")),
-        ["원래 위치", "삭제한 날짜", "크기", "종류", "확장자", "-", "열 순서", "모든 열 너비 맞추기"]
+        [
+            "원래 위치",
+            "삭제한 날짜",
+            "크기",
+            "종류",
+            "확장자",
+            "-",
+            "열 순서",
+            "모든 열 너비 맞추기"
+        ]
     );
     let pc = korean(&ViewMenuFacts {
         place: 2,
@@ -574,9 +603,17 @@ fn the_view_menu_follows_the_place_the_pane_shows() {
         ..ViewMenuFacts::default()
     });
     let settings = sub(&settings, "설정");
-    assert_eq!(settings.last().map(|item| item.title.as_str()), Some("앱 완전 삭제…"));
+    assert_eq!(
+        settings.last().map(|item| item.title.as_str()),
+        Some("앱 완전 삭제…")
+    );
     assert!(settings[settings.len() - 2].is_separator());
-    assert!(settings.iter().filter(|item| item.title.starts_with("길게 누르기 시간")).all(|item| !item.enabled));
+    assert!(
+        settings
+            .iter()
+            .filter(|item| item.title.starts_with("길게 누르기 시간"))
+            .all(|item| !item.enabled)
+    );
 }
 
 /// Every word the 보기 menu asks for is one the window has.
@@ -588,7 +625,13 @@ fn the_view_menu_s_words_are_the_window_s() {
     for word in &words {
         assert!(window.contains(&word.as_str()), "{word}");
     }
-    for key in ["view-sort", "column-modified", "column-original", "path-form-full", "view-language-en"] {
+    for key in [
+        "view-sort",
+        "column-modified",
+        "column-original",
+        "path-form-full",
+        "view-language-en",
+    ] {
         assert!(words.iter().any(|word| word == key), "{key}");
     }
 }

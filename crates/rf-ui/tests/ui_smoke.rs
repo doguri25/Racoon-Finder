@@ -4793,9 +4793,10 @@ fn menu_item_end(window: &MainWindow, title: &str) -> f32 {
             row.absolute_position().y + row.size().height,
         );
         let at = panel.absolute_position().y;
-        let size = window.window().size();
+        let shown = window.window();
+        let height = shown.size().to_logical(shown.scale_factor()).height;
         assert!(
-            top >= at && end <= at + panel.size().height && end <= size.height as f32,
+            top >= at && end <= at + panel.size().height && end <= height,
             "{title} shows whole: {top}..{end} in a panel at {at}, {} tall",
             panel.size().height
         );
@@ -5994,34 +5995,8 @@ fn the_view_menu_fits_the_smallest_window_in_both_languages() {
         window.set_density(2);
         window.set_font_scale(130);
         slint::platform::update_timers_and_animations();
-        let fits = |shown: &str, count: usize| {
-            let panels = menu_panels(&window);
-            let sizes: Vec<LogicalSize> = panels.iter().map(ElementHandle::size).collect();
-            assert_eq!(sizes.len(), count, "{lang:?} {shown}: the menus that show");
-            // The app draws them where they show: each inside the window.
-            for panel in &panels {
-                let (at, size) = (panel.absolute_position(), panel.size());
-                assert!(
-                    at.x >= 0.0
-                        && at.y >= 0.0
-                        && at.x + size.width <= 900.0
-                        && at.y + size.height <= 560.0,
-                    "{lang:?} {shown}: a menu at {at:?}, {size:?}"
-                );
-            }
-            let wide: f32 = sizes.iter().map(|size| size.width).sum();
-            assert!(
-                wide <= 900.0,
-                "{lang:?} {shown}: the menus side by side are {wide}px wide: {sizes:?}"
-            );
-            for size in &sizes {
-                assert!(
-                    size.height <= 560.0,
-                    "{lang:?} {shown}: a menu {}px tall",
-                    size.height
-                );
-            }
-        };
+        let fits =
+            |shown: &str, count: usize| menus_fit(&window, &format!("{lang:?} {shown}"), count);
         // At this look the menu scrolls in this window: the keys reach the sub-menus.
         let open = |subs: &[&str]| {
             button.invoke_accessible_default_action();
@@ -6061,6 +6036,34 @@ fn the_view_menu_fits_the_smallest_window_in_both_languages() {
                 press(&window, Key::Escape);
             }
         }
+    }
+}
+
+/// `count` panels of the menu the app draws show (`shown` says which) in the 900x560 window:
+/// each inside it, all of them narrower than it together and each shorter than it.
+fn menus_fit(window: &MainWindow, shown: &str, count: usize) {
+    let panels = menu_panels(window);
+    let sizes: Vec<LogicalSize> = panels.iter().map(ElementHandle::size).collect();
+    assert_eq!(sizes.len(), count, "{shown}: the menus that show");
+    // The app draws them where they show: each inside the window.
+    for panel in &panels {
+        let (at, size) = (panel.absolute_position(), panel.size());
+        assert!(
+            at.x >= 0.0 && at.y >= 0.0 && at.x + size.width <= 900.0 && at.y + size.height <= 560.0,
+            "{shown}: a menu at {at:?}, {size:?}"
+        );
+    }
+    let wide: f32 = sizes.iter().map(|size| size.width).sum();
+    assert!(
+        wide <= 900.0,
+        "{shown}: the menus side by side are {wide}px wide: {sizes:?}"
+    );
+    for size in &sizes {
+        assert!(
+            size.height <= 560.0,
+            "{shown}: a menu {}px tall",
+            size.height
+        );
     }
 }
 
@@ -7529,7 +7532,9 @@ fn marked(window: &MainWindow, title: &str) -> bool {
         .filter(|row| row.accessible_label().as_deref() == Some(title))
         .collect();
     if !rows.is_empty() {
-        return rows.iter().any(|row| row.accessible_checked() == Some(true));
+        return rows
+            .iter()
+            .any(|row| row.accessible_checked() == Some(true));
     }
     let texts: Vec<SharedString> = i_slint_backend_testing::ElementQuery::from_root(window)
         .match_accessible_role(AccessibleRole::Text)
@@ -12984,15 +12989,20 @@ fn the_menu_the_app_draws_stays_inside_the_window() {
     button.invoke_accessible_default_action();
     let panel = menu_panels(&window).remove(0);
     let (at, size) = (panel.absolute_position(), panel.size());
-    assert!(at.y >= 0.0 && at.y + size.height <= 560.0, "{at:?} {size:?}");
+    assert!(
+        at.y >= 0.0 && at.y + size.height <= 560.0,
+        "{at:?} {size:?}"
+    );
     let first = menu_rows(&window).remove(0);
     let top = first.absolute_position().y;
     // The wheel turned toward the user brings the items below into view.
-    window.window().dispatch_event(WindowEvent::PointerScrolled {
-        position: LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0),
-        delta_x: 0.0,
-        delta_y: -60.0,
-    });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0),
+            delta_x: 0.0,
+            delta_y: -60.0,
+        });
     assert!(first.absolute_position().y < top, "the menu scrolls");
     // Home keys the first item, and it shows again where it was; End the last, which shows whole.
     press(&window, Key::Home);

@@ -1161,7 +1161,14 @@ mod tests {
         ] {
             assert_eq!(menu_key(text, mods), None, "{text:?} {mods:?}");
         }
-        for k in [Key::Tab, Key::Backtab, Key::F10, Key::Menu, Key::Shift, Key::Control] {
+        for k in [
+            Key::Tab,
+            Key::Backtab,
+            Key::F10,
+            Key::Menu,
+            Key::Shift,
+            Key::Control,
+        ] {
             assert_eq!(menu_key(&key(k), NONE), None, "{k:?}");
         }
     }

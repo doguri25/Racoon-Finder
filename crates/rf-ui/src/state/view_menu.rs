@@ -12,7 +12,7 @@
 //! [`view_menu`] makes its items from what the window shows ([`ViewMenuFacts`]), in the
 //! window's words (`word`, a key of `ui/tr.slint`) and with the keys the window shows (`key`, a
 //! property of the `Shortcuts` global). Each item's [`MenuId`](super::menu::MenuId) says what
-//! it does, which the glue (`ui_bridge::menus`) carries out with the window's own callbacks:
+//! it does, which the glue (`controller::menus`) carries out with the window's own callbacks:
 //!
 //! - `command:NAME`, `view:NAME` and `tab:NAME`: the window's `command`, `view-command` and
 //!   `tab-command` for the active pane;
@@ -163,323 +163,19 @@ pub fn view_menu(
     word: &dyn Fn(&str) -> String,
     key: &dyn Fn(&str) -> String,
 ) -> Vec<MenuItem> {
+    let m = Maker {
+        f: facts,
+        word,
+        key,
+    };
     let f = facts;
-    // An item of a sub-menu: the keys go to the panes once the menu has closed.
-    let done = |id: &str, title: &str| MenuItem::item(format!("{id};done"), word(title));
-    let shows = |n: usize| f.shows.get(n).copied().unwrap_or(false);
-    let folder = f.place == 0;
-    let trash = f.place == 1;
-
-    // 보기 방식: the thumbnails at a size of their own (NAV-06), the icons, 목록, 자세히 and
-    // 타일, each checked when it is the view's.
-    let modes: [(&str, i32, &str); 8] = [
-        ("view-thumbnails", 6, ""),
-        ("view-extra-large-icons", 5, ""),
-        ("view-large-icons", 4, "view-large-icons"),
-        ("view-medium-icons", 3, "view-medium-icons"),
-        ("view-small-icons", 2, "view-small-icons"),
-        ("view-list", 1, "view-list"),
-        ("view-details", 0, "view-details"),
-        ("view-tiles", 7, ""),
-    ];
-    let mut view_mode: Vec<MenuItem> = modes
-        .iter()
-        .map(|&(name, mode, shortcut)| {
-            done(&format!("command:{name}"), name)
-                .with_shortcut(key_of(key, shortcut))
-                .checked_if(f.mode == mode)
-        })
-        .collect();
-    view_mode.extend([
-        MenuItem::separator(),
-        // The keys to the thumbnails' size slider, once the menus have closed.
-        MenuItem::item("view:focus-size", word("view-thumb-size")).enabled_if(f.mode == 6),
-        done("view:apply-below", "view-apply-to-subfolders"),
-        done("view:reset-view", "view-reset-to-default").enabled_if(f.own_view),
-    ]);
-
-    // The keys of the order, as a click on a head (the folder's dates, the trash's original
-    // place and time of deletion).
-    let sort_columns: Vec<(&str, i32)> = [
-        Some(("column-name", 0)),
-        Some(("column-size", 1)),
-        folder.then_some(("column-modified", 2)),
-        folder.then_some(("column-created", 4)),
-        folder.then_some(("column-accessed", 7)),
-        Some(("column-kind", 3)),
-        Some(("column-extension", 5)),
-        trash.then_some(("column-original", 9)),
-        trash.then_some(("column-deleted", 10)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let mut then_sort = vec![done("then:-1", "view-then-none").checked_if(f.then_key < 0)];
-    then_sort.extend(sort_columns.iter().map(|&(title, n)| {
-        done(&format!("then:{n}"), title)
-            .checked_if(f.then_key == n)
-            .enabled_if(f.sort_key != n)
-    }));
-    then_sort.extend([
-        MenuItem::separator(),
-        done("then-ascending", "view-ascending")
-            .checked_if(f.then_key >= 0 && f.then_ascending)
-            .enabled_if(f.then_key >= 0),
-        done("then-descending", "view-descending")
-            .checked_if(f.then_key >= 0 && !f.then_ascending)
-            .enabled_if(f.then_key >= 0),
-    ]);
-    let mut sort: Vec<MenuItem> = sort_columns
-        .iter()
-        .map(|&(title, n)| done(&format!("sort:{n}"), title).checked_if(f.sort_key == n))
-        .collect();
-    sort.extend([
-        MenuItem::separator(),
-        done("ascending", "view-ascending").checked_if(f.sort_ascending),
-        done("descending", "view-descending").checked_if(!f.sort_ascending),
-        MenuItem::separator(),
-        MenuItem::submenu(word("view-then-sort"), then_sort),
-        done("view:folders-first", "view-folders-first").checked_if(f.folders_first),
-    ]);
-
-    // The columns of 자세히 after the name (as the menu of its heads), and their order.
-    let column_items: Vec<(&str, usize)> = [
-        trash.then_some(("column-original", 9)),
-        trash.then_some(("column-deleted", 10)),
-        Some(("column-size", 1)),
-        folder.then_some(("column-modified", 2)),
-        folder.then_some(("column-created", 4)),
-        folder.then_some(("column-accessed", 7)),
-        Some(("column-kind", 3)),
-        Some(("column-extension", 5)),
-        folder.then_some(("column-attributes", 6)),
-        folder.then_some(("column-path", 8)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let count = f.columns.len();
-    let order: Vec<MenuItem> = f
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(i, title)| {
-            MenuItem::submenu(
-                title.clone(),
-                vec![
-                    done(&format!("move-column:{i}:{}", i.saturating_sub(1)), "view-column-left")
-                        .enabled_if(i > 0),
-                    done(&format!("move-column:{i}:{}", i + 2), "view-column-right")
-                        .enabled_if(i + 1 < count),
-                ],
-            )
-        })
-        .collect();
-    let mut columns: Vec<MenuItem> = column_items
-        .iter()
-        .map(|&(title, n)| done(&format!("column:{n}"), title).checked_if(shows(n)))
-        .collect();
-    columns.extend([
-        MenuItem::separator(),
-        MenuItem::submenu(word("view-column-order"), order).enabled_if(count > 1),
-        done("command:fit-columns", "view-fit-columns")
-            .with_shortcut(key("fit-columns"))
-            .enabled_if(count > 0),
-    ]);
-
-    // The theme, the density and the size of text (THEME-07), and the language (I18N-01).
-    let choices = |items: &[(&str, &str, i32)], chosen: i32| -> Vec<MenuItem> {
-        items
-            .iter()
-            .map(|&(action, title, n)| done(&format!("{action}:{n}"), title).checked_if(chosen == n))
-            .collect()
-    };
-    let mut theme = choices(
-        &[
-            ("theme", "view-theme-light", 1),
-            ("theme", "view-theme-dark", 2),
-            ("theme", "view-theme-high-contrast", 3),
-            ("theme", "view-theme-system", 0),
-        ],
-        f.theme_choice,
-    );
-    theme.push(MenuItem::separator());
-    theme.extend(choices(
-        &[
-            ("density", "view-density-compact", 0),
-            ("density", "view-density-normal", 1),
-            ("density", "view-density-roomy", 2),
-        ],
-        f.density,
-    ));
-    theme.push(MenuItem::separator());
-    theme.extend(choices(
-        &[
-            ("scale", "view-text-size-90", 90),
-            ("scale", "view-text-size-100", 100),
-            ("scale", "view-text-size-115", 115),
-            ("scale", "view-text-size-130", 130),
-        ],
-        f.font_scale,
-    ));
-    theme.push(MenuItem::separator());
-    theme.extend(choices(
-        &[
-            ("language", "view-language-system", 0),
-            ("language", "view-language-ko", 1),
-            ("language", "view-language-en", 2),
-        ],
-        f.language_choice,
-    ));
-
-    // The folder tree (LAY-03): one shared tree, a tree for each pane, or none, and F6 to it.
-    let tree_mode = match (f.show_tree, f.tree_per_pane) {
-        (false, _) => 2,
-        (true, true) => 1,
-        (true, false) => 0,
-    };
-    let tree = vec![
-        done("command:tree-shared", "view-tree-shared").checked_if(tree_mode == 0),
-        done("command:tree-per-pane", "view-tree-per-pane").checked_if(tree_mode == 1),
-        done("command:tree-hidden", "view-tree-hidden")
-            .with_shortcut(key("toggle-tree"))
-            .checked_if(tree_mode == 2),
-        MenuItem::separator(),
-        MenuItem::item("command:focus-tree", word("view-focus-tree"))
-            .with_shortcut(key("focus-tree"))
-            .enabled_if(f.show_tree),
-    ];
-
-    // The panes: one or two, beside or above each other, the divider, and the commands
-    // between them.
-    let layout = vec![
-        done("command:toggle-dual", "view-dual-pane")
-            .with_shortcut(key("toggle-dual-pane"))
-            .checked_if(f.dual_pane),
-        done("command:toggle-split", "view-split")
-            .with_shortcut(key("toggle-split"))
-            .checked_if(f.stacked),
-        MenuItem::separator(),
-        done("even-split", "view-even-split").enabled_if(f.dual_pane),
-        done(
-            "divider:-0.1",
-            if f.stacked { "view-divider-up" } else { "view-divider-left" },
-        )
-        .enabled_if(f.dual_pane),
-        done(
-            "divider:0.1",
-            if f.stacked { "view-divider-down" } else { "view-divider-right" },
-        )
-        .enabled_if(f.dual_pane),
-        MenuItem::separator(),
-        done("command:swap-panes", "view-swap-panes").with_shortcut(key("swap-panes")),
-        done("command:same-folder", "view-same-folder")
-            .with_shortcut(key("same-folder"))
-            .enabled_if(f.dual_pane),
-        done("command:toggle-sync", "view-sync")
-            .with_shortcut(key("sync-navigation"))
-            .checked_if(f.sync_navigation)
-            .enabled_if(f.dual_pane),
-    ];
-
-    // The tab the active pane shows.
-    let tab = vec![
-        done("tab:duplicate", "view-tab-duplicate"),
-        done(
-            "tab:pin",
-            if f.tab_pinned { "view-tab-unpin" } else { "view-tab-pin" },
-        ),
-        done("tab:move-other", "view-tab-move-other").enabled_if(f.tabs > 1),
-        done("tab:move-left", "view-tab-move-left")
-            .with_shortcut(key("move-tab-left"))
-            .enabled_if(f.active_tab > 0),
-        done("tab:move-right", "view-tab-move-right")
-            .with_shortcut(key("move-tab-right"))
-            .enabled_if(f.active_tab + 1 < f.tabs),
-        MenuItem::separator(),
-        done("tab:reopen", "tab-reopen")
-            .with_shortcut(key("reopen-tab"))
-            .enabled_if(f.can_reopen),
-        done("tab:close-others", "tab-close-others").enabled_if(f.can_close_others),
-        done("tab:close-right", "tab-close-right").enabled_if(f.can_close_right),
-    ];
-
-    // 경로 복사 of the active pane's items, the key beside the form it copies.
-    let copy_path: Vec<MenuItem> = PATH_FORMS
-        .iter()
-        .enumerate()
-        .map(|(i, &title)| {
-            let keyed = i32::try_from(i).is_ok_and(|i| i == f.copy_path_form);
-            done(&format!("command:copy-path-{i}"), title)
-                .with_shortcut(if keyed { key("copy-path") } else { String::new() })
-        })
-        .collect();
-
-    // 설정: what a drop does, the thumbnails, the checkboxes, the long press and its time, the
-    // undo of a dragged move, the failed items, the picker's start, Windows' own menu first,
-    // and the way out of the app.
-    let mut settings = choices(
-        &[
-            ("drop", "view-drop-move", 0),
-            ("drop", "view-drop-copy", 1),
-            ("drop", "view-drop-system", 2),
-            ("drop", "view-drop-ask", 3),
-        ],
-        f.drag_default,
-    );
-    settings.extend([
-        MenuItem::separator(),
-        done("command:toggle-thumbnails", "view-show-thumbnails").checked_if(f.show_thumbnails),
-        done("command:toggle-checkboxes", "select-checkboxes").checked_if(f.checkbox_select),
-        MenuItem::separator(),
-        done("command:toggle-long-press", "view-long-press").checked_if(f.long_press),
-    ]);
-    settings.extend(
-        choices(
-            &[
-                ("press", "view-long-press-300", 300),
-                ("press", "view-long-press-500", 500),
-                ("press", "view-long-press-800", 800),
-                ("press", "view-long-press-1200", 1200),
-            ],
-            f.long_press_ms,
-        )
-        .into_iter()
-        .map(|item| item.enabled_if(f.long_press)),
-    );
-    settings.extend([
-        MenuItem::separator(),
-        done("command:toggle-move-undo-toast", "view-move-undo-toast")
-            .checked_if(f.move_undo_toast),
-        done("command:toggle-ask-on-error", "view-ask-on-error").checked_if(f.ask_on_error),
-        done("command:toggle-pick-start", "view-pick-from-last").checked_if(f.pick_from_last),
-    ]);
-    if f.system_menu_offered {
-        settings.push(
-            done("command:toggle-system-menu-first", "view-system-menu-first")
-                .checked_if(f.system_menu_first),
-        );
-    }
-    if f.removal_offer != 0 {
-        settings.push(MenuItem::separator());
-    }
-    if f.removal_offer == 1 {
-        settings.push(MenuItem::item(
-            "command:remove-app;done",
-            f.remove_app_title.clone(),
-        ));
-    }
-    if f.removal_offer == 2 {
-        settings.push(done("command:open-uninstaller", "view-open-uninstaller"));
-    }
-
     vec![
         // 내 PC shows its drives as tiles, in their order, and nothing else (NAV-16).
-        MenuItem::submenu(word("view-mode"), view_mode).enabled_if(f.place != 2),
-        MenuItem::submenu(word("view-sort"), sort).enabled_if(f.place != 2),
-        MenuItem::submenu(word("view-columns"), columns).enabled_if(f.mode == 0),
+        MenuItem::submenu(word("view-mode"), m.view_mode()).enabled_if(f.place != 2),
+        MenuItem::submenu(word("view-sort"), m.sort()).enabled_if(f.place != 2),
+        MenuItem::submenu(word("view-columns"), m.columns()).enabled_if(f.mode == 0),
         MenuItem::separator(),
-        MenuItem::submenu(word("view-theme"), theme),
+        MenuItem::submenu(word("view-theme"), m.theme()),
         MenuItem::separator(),
         MenuItem::item("command:toggle-hidden", word("view-show-hidden"))
             .with_shortcut(key("toggle-hidden"))
@@ -487,21 +183,432 @@ pub fn view_menu(
         MenuItem::item("command:toggle-extensions", word("view-show-extensions"))
             .checked_if(f.show_extensions),
         MenuItem::item("command:toggle-toolbar", word("view-toolbar")).checked_if(f.show_toolbar),
-        MenuItem::submenu(word("tree-title"), tree),
+        MenuItem::submenu(word("tree-title"), m.tree()),
         MenuItem::item("command:toggle-preview", word("view-preview"))
             .with_shortcut(key("toggle-preview"))
             .checked_if(f.show_preview),
         MenuItem::submenu(
             word("view-job-panel"),
-            vec![done("command:toggle-jobs-window", "view-jobs-window").checked_if(f.jobs_window)],
+            vec![
+                m.done("command:toggle-jobs-window", "view-jobs-window")
+                    .checked_if(f.jobs_window),
+            ],
         ),
         MenuItem::separator(),
-        MenuItem::submenu(word("view-layout"), layout),
+        MenuItem::submenu(word("view-layout"), m.layout()),
         MenuItem::separator(),
-        MenuItem::submenu(word("view-tab"), tab),
-        MenuItem::submenu(word("command-copy-path"), copy_path),
-        MenuItem::submenu(word("view-settings"), settings),
+        MenuItem::submenu(word("view-tab"), m.tab()),
+        MenuItem::submenu(word("command-copy-path"), m.copy_path()),
+        MenuItem::submenu(word("view-settings"), m.settings()),
     ]
+}
+
+/// What makes the items of the 보기 menu: the facts, the words and the keys.
+struct Maker<'a> {
+    f: &'a ViewMenuFacts,
+    word: &'a dyn Fn(&str) -> String,
+    key: &'a dyn Fn(&str) -> String,
+}
+
+impl Maker<'_> {
+    /// An item of a sub-menu: the keys go to the panes once the menu has closed.
+    fn done(&self, id: &str, title: &str) -> MenuItem {
+        MenuItem::item(format!("{id};done"), (self.word)(title))
+    }
+
+    /// Items `action:N` titled by their keys, the one numbered `chosen` checked.
+    fn choices(&self, items: &[(&str, &str, i32)], chosen: i32) -> Vec<MenuItem> {
+        items
+            .iter()
+            .map(|&(action, title, n)| {
+                self.done(&format!("{action}:{n}"), title)
+                    .checked_if(chosen == n)
+            })
+            .collect()
+    }
+
+    /// 보기 방식: the thumbnails at a size of their own (NAV-06), the icons, 목록, 자세히 and
+    /// 타일, each checked when it is the view's.
+    fn view_mode(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let modes: [(&str, i32, &str); 8] = [
+            ("view-thumbnails", 6, ""),
+            ("view-extra-large-icons", 5, ""),
+            ("view-large-icons", 4, "view-large-icons"),
+            ("view-medium-icons", 3, "view-medium-icons"),
+            ("view-small-icons", 2, "view-small-icons"),
+            ("view-list", 1, "view-list"),
+            ("view-details", 0, "view-details"),
+            ("view-tiles", 7, ""),
+        ];
+        let mut view_mode: Vec<MenuItem> = modes
+            .iter()
+            .map(|&(name, mode, shortcut)| {
+                self.done(&format!("command:{name}"), name)
+                    .with_shortcut(key_of(self.key, shortcut))
+                    .checked_if(f.mode == mode)
+            })
+            .collect();
+        view_mode.extend([
+            MenuItem::separator(),
+            // The keys to the thumbnails' size slider, once the menus have closed.
+            MenuItem::item("view:focus-size", (self.word)("view-thumb-size"))
+                .enabled_if(f.mode == 6),
+            self.done("view:apply-below", "view-apply-to-subfolders"),
+            self.done("view:reset-view", "view-reset-to-default")
+                .enabled_if(f.own_view),
+        ]);
+        view_mode
+    }
+
+    /// The keys of the order, as a click on a head (the folder's dates, the trash's original
+    /// place and time of deletion).
+    fn sort_columns(&self) -> Vec<(&'static str, i32)> {
+        let (folder, trash) = (self.f.place == 0, self.f.place == 1);
+        [
+            Some(("column-name", 0)),
+            Some(("column-size", 1)),
+            folder.then_some(("column-modified", 2)),
+            folder.then_some(("column-created", 4)),
+            folder.then_some(("column-accessed", 7)),
+            Some(("column-kind", 3)),
+            Some(("column-extension", 5)),
+            trash.then_some(("column-original", 9)),
+            trash.then_some(("column-deleted", 10)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// 정렬: the key and its direction, the second key (2차 정렬 ▸) and the folders first.
+    fn sort(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let sort_columns = self.sort_columns();
+        let mut then_sort = vec![
+            self.done("then:-1", "view-then-none")
+                .checked_if(f.then_key < 0),
+        ];
+        then_sort.extend(sort_columns.iter().map(|&(title, n)| {
+            self.done(&format!("then:{n}"), title)
+                .checked_if(f.then_key == n)
+                .enabled_if(f.sort_key != n)
+        }));
+        then_sort.extend([
+            MenuItem::separator(),
+            self.done("then-ascending", "view-ascending")
+                .checked_if(f.then_key >= 0 && f.then_ascending)
+                .enabled_if(f.then_key >= 0),
+            self.done("then-descending", "view-descending")
+                .checked_if(f.then_key >= 0 && !f.then_ascending)
+                .enabled_if(f.then_key >= 0),
+        ]);
+        let mut sort: Vec<MenuItem> = sort_columns
+            .iter()
+            .map(|&(title, n)| {
+                self.done(&format!("sort:{n}"), title)
+                    .checked_if(f.sort_key == n)
+            })
+            .collect();
+        sort.extend([
+            MenuItem::separator(),
+            self.done("ascending", "view-ascending")
+                .checked_if(f.sort_ascending),
+            self.done("descending", "view-descending")
+                .checked_if(!f.sort_ascending),
+            MenuItem::separator(),
+            MenuItem::submenu((self.word)("view-then-sort"), then_sort),
+            self.done("view:folders-first", "view-folders-first")
+                .checked_if(f.folders_first),
+        ]);
+        sort
+    }
+
+    /// The columns of 자세히 after the name (as the menu of its heads), and their order.
+    fn columns(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let (folder, trash) = (f.place == 0, f.place == 1);
+        let shows = |n: usize| f.shows.get(n).copied().unwrap_or(false);
+        let column_items: Vec<(&str, usize)> = [
+            trash.then_some(("column-original", 9)),
+            trash.then_some(("column-deleted", 10)),
+            Some(("column-size", 1)),
+            folder.then_some(("column-modified", 2)),
+            folder.then_some(("column-created", 4)),
+            folder.then_some(("column-accessed", 7)),
+            Some(("column-kind", 3)),
+            Some(("column-extension", 5)),
+            folder.then_some(("column-attributes", 6)),
+            folder.then_some(("column-path", 8)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let count = f.columns.len();
+        let order: Vec<MenuItem> = f
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(i, title)| {
+                MenuItem::submenu(
+                    title.clone(),
+                    vec![
+                        self.done(
+                            &format!("move-column:{i}:{}", i.saturating_sub(1)),
+                            "view-column-left",
+                        )
+                        .enabled_if(i > 0),
+                        self.done(&format!("move-column:{i}:{}", i + 2), "view-column-right")
+                            .enabled_if(i + 1 < count),
+                    ],
+                )
+            })
+            .collect();
+        let mut columns: Vec<MenuItem> = column_items
+            .iter()
+            .map(|&(title, n)| {
+                self.done(&format!("column:{n}"), title)
+                    .checked_if(shows(n))
+            })
+            .collect();
+        columns.extend([
+            MenuItem::separator(),
+            MenuItem::submenu((self.word)("view-column-order"), order).enabled_if(count > 1),
+            self.done("command:fit-columns", "view-fit-columns")
+                .with_shortcut((self.key)("fit-columns"))
+                .enabled_if(count > 0),
+        ]);
+        columns
+    }
+
+    /// The theme, the density and the size of text (THEME-07), and the language (I18N-01).
+    fn theme(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let mut theme = self.choices(
+            &[
+                ("theme", "view-theme-light", 1),
+                ("theme", "view-theme-dark", 2),
+                ("theme", "view-theme-high-contrast", 3),
+                ("theme", "view-theme-system", 0),
+            ],
+            f.theme_choice,
+        );
+        theme.push(MenuItem::separator());
+        theme.extend(self.choices(
+            &[
+                ("density", "view-density-compact", 0),
+                ("density", "view-density-normal", 1),
+                ("density", "view-density-roomy", 2),
+            ],
+            f.density,
+        ));
+        theme.push(MenuItem::separator());
+        theme.extend(self.choices(
+            &[
+                ("scale", "view-text-size-90", 90),
+                ("scale", "view-text-size-100", 100),
+                ("scale", "view-text-size-115", 115),
+                ("scale", "view-text-size-130", 130),
+            ],
+            f.font_scale,
+        ));
+        theme.push(MenuItem::separator());
+        theme.extend(self.choices(
+            &[
+                ("language", "view-language-system", 0),
+                ("language", "view-language-ko", 1),
+                ("language", "view-language-en", 2),
+            ],
+            f.language_choice,
+        ));
+        theme
+    }
+
+    /// The folder tree (LAY-03): one shared tree, a tree for each pane, or none, and F6 to it.
+    fn tree(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let tree_mode = match (f.show_tree, f.tree_per_pane) {
+            (false, _) => 2,
+            (true, true) => 1,
+            (true, false) => 0,
+        };
+        vec![
+            self.done("command:tree-shared", "view-tree-shared")
+                .checked_if(tree_mode == 0),
+            self.done("command:tree-per-pane", "view-tree-per-pane")
+                .checked_if(tree_mode == 1),
+            self.done("command:tree-hidden", "view-tree-hidden")
+                .with_shortcut((self.key)("toggle-tree"))
+                .checked_if(tree_mode == 2),
+            MenuItem::separator(),
+            MenuItem::item("command:focus-tree", (self.word)("view-focus-tree"))
+                .with_shortcut((self.key)("focus-tree"))
+                .enabled_if(f.show_tree),
+        ]
+    }
+
+    /// The panes: one or two, beside or above each other, the divider, and the commands
+    /// between them.
+    fn layout(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let key = self.key;
+        vec![
+            self.done("command:toggle-dual", "view-dual-pane")
+                .with_shortcut(key("toggle-dual-pane"))
+                .checked_if(f.dual_pane),
+            self.done("command:toggle-split", "view-split")
+                .with_shortcut(key("toggle-split"))
+                .checked_if(f.stacked),
+            MenuItem::separator(),
+            self.done("even-split", "view-even-split")
+                .enabled_if(f.dual_pane),
+            self.done(
+                "divider:-0.1",
+                if f.stacked {
+                    "view-divider-up"
+                } else {
+                    "view-divider-left"
+                },
+            )
+            .enabled_if(f.dual_pane),
+            self.done(
+                "divider:0.1",
+                if f.stacked {
+                    "view-divider-down"
+                } else {
+                    "view-divider-right"
+                },
+            )
+            .enabled_if(f.dual_pane),
+            MenuItem::separator(),
+            self.done("command:swap-panes", "view-swap-panes")
+                .with_shortcut(key("swap-panes")),
+            self.done("command:same-folder", "view-same-folder")
+                .with_shortcut(key("same-folder"))
+                .enabled_if(f.dual_pane),
+            self.done("command:toggle-sync", "view-sync")
+                .with_shortcut(key("sync-navigation"))
+                .checked_if(f.sync_navigation)
+                .enabled_if(f.dual_pane),
+        ]
+    }
+
+    /// The tab the active pane shows.
+    fn tab(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let key = self.key;
+        vec![
+            self.done("tab:duplicate", "view-tab-duplicate"),
+            self.done(
+                "tab:pin",
+                if f.tab_pinned {
+                    "view-tab-unpin"
+                } else {
+                    "view-tab-pin"
+                },
+            ),
+            self.done("tab:move-other", "view-tab-move-other")
+                .enabled_if(f.tabs > 1),
+            self.done("tab:move-left", "view-tab-move-left")
+                .with_shortcut(key("move-tab-left"))
+                .enabled_if(f.active_tab > 0),
+            self.done("tab:move-right", "view-tab-move-right")
+                .with_shortcut(key("move-tab-right"))
+                .enabled_if(f.active_tab + 1 < f.tabs),
+            MenuItem::separator(),
+            self.done("tab:reopen", "tab-reopen")
+                .with_shortcut(key("reopen-tab"))
+                .enabled_if(f.can_reopen),
+            self.done("tab:close-others", "tab-close-others")
+                .enabled_if(f.can_close_others),
+            self.done("tab:close-right", "tab-close-right")
+                .enabled_if(f.can_close_right),
+        ]
+    }
+
+    /// 경로 복사 of the active pane's items, the key beside the form it copies.
+    fn copy_path(&self) -> Vec<MenuItem> {
+        PATH_FORMS
+            .iter()
+            .enumerate()
+            .map(|(i, &title)| {
+                let keyed = i32::try_from(i).is_ok_and(|i| i == self.f.copy_path_form);
+                self.done(&format!("command:copy-path-{i}"), title)
+                    .with_shortcut(if keyed {
+                        (self.key)("copy-path")
+                    } else {
+                        String::new()
+                    })
+            })
+            .collect()
+    }
+
+    /// 설정: what a drop does, the thumbnails, the checkboxes, the long press and its time, the
+    /// undo of a dragged move, the failed items, the picker's start, Windows' own menu first,
+    /// and the way out of the app.
+    fn settings(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let mut settings = self.choices(
+            &[
+                ("drop", "view-drop-move", 0),
+                ("drop", "view-drop-copy", 1),
+                ("drop", "view-drop-system", 2),
+                ("drop", "view-drop-ask", 3),
+            ],
+            f.drag_default,
+        );
+        settings.extend([
+            MenuItem::separator(),
+            self.done("command:toggle-thumbnails", "view-show-thumbnails")
+                .checked_if(f.show_thumbnails),
+            self.done("command:toggle-checkboxes", "select-checkboxes")
+                .checked_if(f.checkbox_select),
+            MenuItem::separator(),
+            self.done("command:toggle-long-press", "view-long-press")
+                .checked_if(f.long_press),
+        ]);
+        settings.extend(
+            self.choices(
+                &[
+                    ("press", "view-long-press-300", 300),
+                    ("press", "view-long-press-500", 500),
+                    ("press", "view-long-press-800", 800),
+                    ("press", "view-long-press-1200", 1200),
+                ],
+                f.long_press_ms,
+            )
+            .into_iter()
+            .map(|item| item.enabled_if(f.long_press)),
+        );
+        settings.extend([
+            MenuItem::separator(),
+            self.done("command:toggle-move-undo-toast", "view-move-undo-toast")
+                .checked_if(f.move_undo_toast),
+            self.done("command:toggle-ask-on-error", "view-ask-on-error")
+                .checked_if(f.ask_on_error),
+            self.done("command:toggle-pick-start", "view-pick-from-last")
+                .checked_if(f.pick_from_last),
+        ]);
+        if f.system_menu_offered {
+            settings.push(
+                self.done("command:toggle-system-menu-first", "view-system-menu-first")
+                    .checked_if(f.system_menu_first),
+            );
+        }
+        if f.removal_offer != 0 {
+            settings.push(MenuItem::separator());
+        }
+        if f.removal_offer == 1 {
+            settings.push(MenuItem::item(
+                "command:remove-app;done",
+                f.remove_app_title.clone(),
+            ));
+        }
+        if f.removal_offer == 2 {
+            settings.push(self.done("command:open-uninstaller", "view-open-uninstaller"));
+        }
+        settings
+    }
 }
 
 /// The key of the `Shortcuts` property `name`, none for an empty name.

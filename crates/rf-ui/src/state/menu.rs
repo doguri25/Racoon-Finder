@@ -442,11 +442,17 @@ impl MenuModel {
             MenuKey::Down => self.step(level, true),
             MenuKey::Up => self.step(level, false),
             MenuKey::Home => {
-                let first = self.items_at(level).iter().position(MenuItem::is_selectable);
+                let first = self
+                    .items_at(level)
+                    .iter()
+                    .position(MenuItem::is_selectable);
                 self.go_to(level, first)
             }
             MenuKey::End => {
-                let last = self.items_at(level).iter().rposition(MenuItem::is_selectable);
+                let last = self
+                    .items_at(level)
+                    .iter()
+                    .rposition(MenuItem::is_selectable);
                 self.go_to(level, last)
             }
             MenuKey::Right => match self.keyed() {
@@ -459,9 +465,8 @@ impl MenuModel {
                 Some(item) => MenuOutcome::Activated(item.id.clone()),
                 None => MenuOutcome::Ignored,
             },
-            MenuKey::Left if level > 0 => self.close_deepest(),
+            MenuKey::Left | MenuKey::Esc if level > 0 => self.close_deepest(),
             MenuKey::Left => MenuOutcome::Ignored,
-            MenuKey::Esc if level > 0 => self.close_deepest(),
             MenuKey::Esc => MenuOutcome::Dismissed,
             MenuKey::Char(typed) => {
                 let items = self.items_at(level);
@@ -528,7 +533,11 @@ impl MenuModel {
             return MenuOutcome::Activated(item.id.clone());
         }
         self.levels[level].current = Some(row);
-        if self.levels.get(level + 1).is_some_and(|open| open.from == row) {
+        if self
+            .levels
+            .get(level + 1)
+            .is_some_and(|open| open.from == row)
+        {
             self.levels.truncate(level + 2);
             return MenuOutcome::Ignored;
         }

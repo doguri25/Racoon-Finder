@@ -45,7 +45,9 @@ pub fn wire(window: &MainWindow) {
     let menus = Rc::new(Menus {
         open: RefCell::new(None),
         levels: Rc::new(VecModel::default()),
-        rows: (0..MAX_DEPTH).map(|_| Rc::new(VecModel::default())).collect(),
+        rows: (0..MAX_DEPTH)
+            .map(|_| Rc::new(VecModel::default()))
+            .collect(),
         settle: slint::Timer::default(),
     });
     window.set_app_menu_levels(ModelRc::from(menus.levels.clone()));

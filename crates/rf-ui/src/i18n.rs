@@ -2108,10 +2108,7 @@ mod tests {
                     !screens[at + found.len()..]
                         .starts_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_')
                 });
-            assert!(
-                used || asked.contains(name),
-                "Tr.{name} is shown nowhere"
-            );
+            assert!(used || asked.contains(name), "Tr.{name} is shown nowhere");
         }
     }
 

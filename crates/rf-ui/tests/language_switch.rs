@@ -416,7 +416,12 @@ fn switching_the_language_rewords_the_view_menu() {
             assert!(items.contains(&word), "{word} among {items:#?}");
         }
     };
-    let theme = ["view-theme", "view-show-hidden", "view-theme-light", "view-language-en"];
+    let theme = [
+        "view-theme",
+        "view-show-hidden",
+        "view-theme-light",
+        "view-language-en",
+    ];
     open(&korean);
     choose(window, &said(&korean, "view-theme", &[]));
     has(&korean, &theme);
@@ -425,14 +430,18 @@ fn switching_the_language_rewords_the_view_menu() {
     window.invoke_language_chosen(ENGLISH);
     slint::platform::update_timers_and_animations();
     assert_eq!(i18n::lang(), Lang::En);
-    assert_eq!(menu_items(window).len(), count, "the same items, the sub-menu open");
+    assert_eq!(
+        menu_items(window).len(),
+        count,
+        "the same items, the sub-menu open"
+    );
     has(&english, &theme);
     no_korean(window, "the window with the 보기 menu");
     // Opened again, the same.
     for _ in 0..2 {
         press(window, Key::Escape);
     }
-    assert!(menu_items(window).is_empty());
+    assert_eq!(menu_items(window), Vec::<String>::new());
     open(&english);
     choose(window, &said(&english, "view-theme", &[]));
     assert_eq!(menu_items(window).len(), count);
@@ -443,7 +452,11 @@ fn switching_the_language_rewords_the_view_menu() {
     choose(window, &said(&english, "view-language-ko", &[]));
     slint::platform::update_timers_and_animations();
     assert_eq!(i18n::lang(), Lang::Ko);
-    assert!(menu_items(window).is_empty(), "the choice closed the menu");
+    assert_eq!(
+        menu_items(window),
+        Vec::<String>::new(),
+        "the choice closed the menu"
+    );
     open(&korean);
     choose(window, &said(&korean, "view-theme", &[]));
     has(&korean, &theme);
