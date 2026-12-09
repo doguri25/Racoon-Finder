@@ -40,7 +40,7 @@ import {
 } from "dialogs.slint";
 import { ConflictDialog, ConflictView } from "conflict-dialog.slint";
 import { PickDialog, PickView, PickTarget } from "pick-dialog.slint";
-import { AppMenu, MenuLevelView, MenuRowView, MenuPlace } from "menu.slint";
+import { AppMenu, MenuLevelView, MenuRowView, MenuKeysView, MenuPlace } from "menu.slint";
 import { SelectMenu } from "select-menu.slint";
 import { PreviewPanel, QuickLook, PreviewView, PreviewKind } from "preview.slint";
 import { PropertiesDialog, PropertiesView, FactRow, HashRowView } from "properties.slint";
@@ -51,7 +51,7 @@ export {
     ConfirmView, MessageView, RecoveryView, PreflightView, ConflictView, ErrorView, PickView, PickTarget,
     NoticeWindow, JobWindow, JobGraph, Shortcuts, Tr, FolderMenuView, FolderMenuRow, PatternView, PreviewView, PreviewKind,
     PropertiesView, FactRow, HashRowView, ItemMenu, LinkEntry, DragPointer, LongPressRing, DropPlace, DropAt,
-    VisitEntry, IconLines, MenuLevelView, MenuRowView, MenuPlace
+    VisitEntry, IconLines, MenuLevelView, MenuRowView, MenuKeysView, MenuPlace
 }
 
 // Which dialog is open over the main window.
@@ -506,11 +506,14 @@ export component MainWindow inherits Window {
     callback visit-chosen(way: int, index: int);
     // The menu the app draws (THEME-07, `menu.slint`; one at a time): Rust fills its levels
     // (`app-menu-levels`) as the menu `name` is about to show (`app-menu-wanted`: "view" for the 보기
-    // menu), and as its keys, the pointer's moves and clicks and the wheel change them. A press
-    // beside its panels dismisses it; it closed, for whatever reason (`app-menu-closed`); its words
-    // are the window's again after a switch of language (`app-menu-reword`, which the controller
-    // calls).
+    // menu), and as its keys, the pointer's moves and clicks and the wheel change them, and what
+    // the keys are on (`app-menu-keys`, for the screen readers). A press beside its panels, or the
+    // window's loss of the system's focus, dismisses it; it closed, for whatever reason
+    // (`app-menu-closed`); its words are the window's again after a switch of language
+    // (`app-menu-reword`, which the controller calls); the window's height changed while it shows
+    // (`app-menu-room-changed`).
     in property <[MenuLevelView]> app-menu-levels;
+    in property <MenuKeysView> app-menu-keys: { index: -1 };
     callback app-menu-wanted(name: string);
     callback app-menu-key(text: string, ctrl: bool, alt: bool, shift: bool, meta: bool);
     callback app-menu-hovered(level: int, row: int);
@@ -519,6 +522,7 @@ export component MainWindow inherits Window {
     callback app-menu-dismissed();
     callback app-menu-closed();
     callback app-menu-reword();
+    callback app-menu-room-changed();
     // The menu the app draws shows: it is over the whole window, and the window takes nothing of
     // the pointer meanwhile (`drops-blocked`); the press beside its panels closes it and does
     // nothing else, the press of the mouse's fourth and fifth buttons too, which Slint never sees
@@ -2619,6 +2623,7 @@ export component MainWindow inherits Window {
         // while it shows.
         app-menu := AppMenu {
             levels: root.app-menu-levels;
+            keys-on: root.app-menu-keys;
             room-width: root.width;
             room-height: root.height;
             key(text, ctrl, alt, shift, meta) => {
@@ -2638,6 +2643,9 @@ export component MainWindow inherits Window {
             }
             closed => {
                 root.app-menu-closed();
+            }
+            room-changed => {
+                root.app-menu-room-changed();
             }
         }
 

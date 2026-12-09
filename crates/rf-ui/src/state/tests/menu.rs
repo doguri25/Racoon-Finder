@@ -290,6 +290,26 @@ fn the_wheel_scrolls_a_panel_within_its_rows() {
     assert_eq!(menu.wheel(3, 10.0), MenuOutcome::Ignored);
 }
 
+/// A window that changes its height while a menu shows keeps the keyed item in view: a smaller
+/// one scrolls it into view. The same window again (each key and move lays the menu out anew)
+/// leaves the wheel's scroll as it is.
+#[test]
+fn a_smaller_window_keeps_the_keyed_item_in_view() {
+    let items: Vec<MenuItem> = (0..30).map(|i| item(&format!("Item {i}"))).collect();
+    let mut menu = MenuModel::new(items, normal(1200.0));
+    menu.key(MenuKey::End);
+    assert!(!menu.height(0).1);
+    menu.set_metrics(normal(320.0));
+    assert!(menu.height(0).1);
+    assert!(menu.keyed_in_view(0));
+    assert!(menu.scroll(0) > 0.0);
+    menu.wheel(0, -10_000.0);
+    assert_eq!(menu.scroll(0), 0.0);
+    assert!(!menu.keyed_in_view(0));
+    menu.set_metrics(normal(320.0));
+    assert_eq!(menu.scroll(0), 0.0);
+}
+
 /// The English 보기 menu at 넉넉하게 and 130 % in the smallest window, 900 × 560.
 fn roomy_english_view_menu() -> MenuModel {
     let tokens = theme::scaled(

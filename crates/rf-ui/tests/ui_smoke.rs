@@ -13017,6 +13017,152 @@ fn a_menu_s_panels_go_where_they_fit() {
     assert_eq!(place.invoke_level_with(300.0, 560.0, room, pad), 0.0);
 }
 
+/// The menu the app draws closes as the window loses the system's focus (another window comes to
+/// the front), as the systems' menus do, and the keys go back where they were. Shown as the
+/// window changes its size, it stays inside it at once: its panels move, their heights follow,
+/// and the keyed item stays in view.
+#[test]
+fn the_menu_the_app_draws_closes_with_the_window_s_focus_and_follows_its_size() {
+    let window = window();
+    let button = labelled(&window, "보기", AccessibleRole::Button).remove(0);
+    button.invoke_accessible_default_action();
+    assert!(window.get_app_menu_shows());
+    window
+        .window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    slint::platform::update_timers_and_animations();
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
+    slint::platform::update_timers_and_animations();
+    assert!(
+        !window.get_app_menu_shows(),
+        "closed with the window's focus"
+    );
+    assert!(menu_panels(&window).is_empty());
+    window
+        .window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    slint::platform::update_timers_and_animations();
+
+    // 설정 open, its last item keyed: taller than the smaller windows below.
+    window.set_removal_offer(2);
+    let last = "제거 프로그램 열기";
+    button.invoke_accessible_default_action();
+    key_to_item(&window, "설정");
+    press(&window, Key::RightArrow);
+    press(&window, Key::End);
+    key_to_item(&window, last);
+    for (width, height) in [(900.0, 400.0), (1000.0, 300.0), (1280.0, 800.0)] {
+        window.window().set_size(LogicalSize::new(width, height));
+        slint::platform::update_timers_and_animations();
+        assert!(window.get_app_menu_shows(), "open at {width}×{height}");
+        let panels = menu_panels(&window);
+        assert_eq!(panels.len(), 2);
+        for panel in panels {
+            let (at, size) = (panel.absolute_position(), panel.size());
+            assert!(
+                at.x >= 0.0
+                    && at.x + size.width <= width
+                    && at.y >= 0.0
+                    && at.y + size.height <= height,
+                "{at:?} {size:?} in {width}×{height}"
+            );
+        }
+        let end = menu_item_end(&window, last);
+        assert!(end <= height, "{last} ends at {end} of {height}");
+    }
+    for _ in 0..2 {
+        press(&window, Key::Escape);
+    }
+    assert!(menu_panels(&window).is_empty());
+}
+
+/// The screen readers hear the item the keys are on: the keys of the menu the app draws, which
+/// have the focus while it shows, say it (its name, its key, its mark and its sub-menu, its place
+/// among the items of its panel), and with none, the name of the panel the keys are in.
+#[test]
+fn the_keys_of_the_menu_the_app_draws_say_the_keyed_item() {
+    let window = window();
+    ui_bridge::show_shortcuts(&window, Os::CURRENT);
+    let keys = || {
+        ElementHandle::find_by_element_id(&window, "AppMenu::keys")
+            .next()
+            .expect("the menu's keys")
+    };
+    let button = labelled(&window, "보기", AccessibleRole::Button).remove(0);
+    button.invoke_accessible_default_action();
+    let items = |panel: usize| {
+        menu_panels(&window)[panel]
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::ListItem)
+            .find_all()
+            .into_iter()
+            .filter(|row| {
+                row.accessible_label()
+                    .is_some_and(|label| !label.is_empty())
+            })
+            .collect::<Vec<_>>()
+    };
+    let count = items(0).len();
+    let said = |label: &str, index: Option<usize>, count: usize| {
+        let keys = keys();
+        assert_eq!(keys.accessible_role(), Some(AccessibleRole::ListItem));
+        assert_eq!(keys.accessible_label().as_deref(), Some(label));
+        assert_eq!(keys.accessible_item_selected(), Some(index.is_some()));
+        assert_eq!(keys.accessible_item_index(), index);
+        assert_eq!(keys.accessible_item_count(), Some(count));
+    };
+    let title = menu_panels(&window)[0]
+        .accessible_label()
+        .expect("the menu's name")
+        .to_string();
+    said(&title, None, count);
+    press(&window, Key::DownArrow);
+    let first = items(0).remove(0);
+    let first_title = first.accessible_label().expect("a name").to_string();
+    said(&first_title, Some(0), count);
+    assert_eq!(keys().accessible_expandable(), Some(true));
+    assert_eq!(keys().accessible_expanded(), Some(false));
+    press(&window, Key::DownArrow);
+    let second = items(0).remove(1);
+    said(&second.accessible_label().expect("a name"), Some(1), count);
+    // A checked item with its key, in the menu itself.
+    key_to_item(&window, "숨김 파일 보기");
+    let hidden = items(0)
+        .into_iter()
+        .position(|row| row.accessible_label().as_deref() == Some("숨김 파일 보기"))
+        .expect("숨김 파일 보기");
+    said("숨김 파일 보기", Some(hidden), count);
+    let row = &items(0)[hidden];
+    assert_eq!(keys().accessible_checkable(), Some(true));
+    assert_eq!(keys().accessible_checked(), row.accessible_checked());
+    assert_eq!(
+        keys().accessible_description(),
+        row.accessible_description()
+    );
+    assert!(
+        !keys()
+            .accessible_description()
+            .unwrap_or_default()
+            .is_empty()
+    );
+    // In a sub-menu that opened with nothing keyed: its name; then its first item.
+    key_to_item(&window, "테마");
+    press(&window, Key::RightArrow);
+    let count = items(1).len();
+    said("테마", None, count);
+    assert_eq!(
+        menu_panels(&window)[1].accessible_label().as_deref(),
+        Some("테마")
+    );
+    press(&window, Key::DownArrow);
+    let first = items(1).remove(0);
+    said(&first.accessible_label().expect("a name"), Some(0), count);
+    assert_eq!(keys().accessible_checked(), first.accessible_checked());
+    for _ in 0..2 {
+        press(&window, Key::Escape);
+    }
+}
+
 /// The menu the app draws (THEME-07) stays inside the window: under its button where `MenuPlace`
 /// puts a menu that wide; taller than the window, a menu scrolls, with the wheel turned over it
 /// and with the keys, which keep the keyed item in view; a sub-menu with no room at its menu's

@@ -397,12 +397,18 @@ impl MenuModel {
             .collect()
     }
 
-    /// The menu lays its panels out with `metrics` now (the window or the theme changed): the
-    /// scrolls stay within their panels.
+    /// The menu lays its panels out with `metrics` now: the scrolls stay within their panels.
+    /// Where they changed (the window's height, or the theme's), the keyed items come into view
+    /// again too; the same metrics again (each key and move lays the menu out) leave the wheel's
+    /// scroll as it is.
     pub fn set_metrics(&mut self, metrics: MenuMetrics) {
+        let changed = metrics != self.metrics;
         self.metrics = metrics;
         for level in 0..self.levels.len() {
-            self.clamp_scroll(level);
+            match self.levels[level].current {
+                Some(at) if changed => self.reveal(level, at),
+                _ => self.clamp_scroll(level),
+            }
         }
     }
 

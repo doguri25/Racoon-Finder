@@ -6,7 +6,10 @@
 //! (`ui_bridge::new_main_window`), so the screens' tests have it too.
 //!
 //! A menu's words are the window's (`Tr`, `Shortcuts`) as it opens, and again after a switch of
-//! language while it shows (`app-menu-reword`, from `Controller::reword`).
+//! language while it shows (`app-menu-reword`, from `Controller::reword`). Its levels take the
+//! window's height again as it changes while the menu shows (`app-menu-room-changed`), and the
+//! window learns what its keys are on (`app-menu-keys`), which the menu's keys say to the screen
+//! readers.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -15,10 +18,12 @@ use std::time::Duration;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::keys::{self, Mods};
-use crate::state::menu::{MAX_DEPTH, MenuId, MenuItem, MenuMetrics, MenuModel, MenuOutcome};
+use crate::state::menu::{
+    MAX_DEPTH, MenuId, MenuItem, MenuMetrics, MenuModel, MenuOutcome, ShownLevel,
+};
 use crate::state::view_menu::{ViewMenuFacts, view_menu};
 use crate::ui_bridge;
-use crate::{MainWindow, MenuLevelView, MenuRowView, PaneView, Shortcuts, Theme};
+use crate::{MainWindow, MenuKeysView, MenuLevelView, MenuRowView, PaneView, Shortcuts, Theme};
 
 /// How long the pointer rests on an item before its sub-menu opens (and another one closes).
 pub const SETTLE: Duration = Duration::from_millis(400);
@@ -128,10 +133,18 @@ pub fn wire(window: &MainWindow) {
     window.on_app_menu_closed(move || {
         each.forget();
     });
-    let (each, to) = (menus, weak);
+    let (each, to) = (Rc::clone(&menus), weak.clone());
     window.on_app_menu_reword(move || {
         if let Some(window) = to.upgrade() {
             each.reword(&window);
+        }
+    });
+    // The window's height changed while the menu shows: its levels take the new room, and the
+    // keyed items stay in view.
+    let (each, to) = (menus, weak);
+    window.on_app_menu_room_changed(move || {
+        if let Some(window) = to.upgrade() {
+            each.show(&window);
         }
     });
 }
@@ -212,7 +225,7 @@ impl Menus {
         self.show(window);
     }
 
-    /// Gives the window the levels of the menu that shows.
+    /// Gives the window the levels of the menu that shows, and what its keys are on.
     fn show(&self, window: &MainWindow) {
         let mut open = self.open.borrow_mut();
         let Some(open) = open.as_mut() else {
@@ -221,6 +234,8 @@ impl Menus {
         open.model.set_metrics(metrics(window));
         let metrics = open.model.metrics();
         let shown = open.model.shown();
+        let deepest = shown.len().min(MAX_DEPTH).saturating_sub(1);
+        let mut keys = MenuKeysView::default();
         for (at, level) in shown.iter().enumerate().take(MAX_DEPTH) {
             let rows: Vec<MenuRowView> = level
                 .items
@@ -239,6 +254,9 @@ impl Menus {
                     height: metrics.height_of(item),
                 })
                 .collect();
+            if at == deepest {
+                keys = keys_on(level, &rows);
+            }
             sync(&self.rows[at], rows);
             let (title, anchor) = match (at.checked_sub(1), level.from) {
                 (Some(above), Some(from)) => (
@@ -250,6 +268,9 @@ impl Menus {
                 ),
                 _ => (open.title.as_str().into(), 0.0),
             };
+            if at == deepest {
+                keys.level.clone_from(&title);
+            }
             let view = MenuLevelView {
                 title,
                 rows: ModelRc::from(Rc::clone(&self.rows[at])),
@@ -273,6 +294,29 @@ impl Menus {
         for rows in self.rows.iter().skip(count) {
             rows.clear();
         }
+        if window.get_app_menu_keys() != keys {
+            window.set_app_menu_keys(keys);
+        }
+    }
+}
+
+/// What the keys are on in `level`, whose rows are `rows`: its keyed row and that row's place
+/// among its items, and how many items it has, separators left out (the screen readers count
+/// none); -1 for no keyed row. Its name is the caller's.
+fn keys_on(level: &ShownLevel<'_>, rows: &[MenuRowView]) -> MenuKeysView {
+    let items = |end: usize| {
+        let count = level.items[..end.min(level.items.len())]
+            .iter()
+            .filter(|item| !item.is_separator())
+            .count();
+        i32::try_from(count).unwrap_or(i32::MAX)
+    };
+    let current = level.current.filter(|&at| at < rows.len());
+    MenuKeysView {
+        level: SharedString::new(),
+        row: current.map(|at| rows[at].clone()).unwrap_or_default(),
+        index: current.map_or(-1, items),
+        count: items(level.items.len()),
     }
 }
 

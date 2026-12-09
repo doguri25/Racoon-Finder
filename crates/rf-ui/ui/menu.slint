@@ -3,8 +3,10 @@
 // items, the items that cannot be chosen now dimmed and dotted, each item's key at its right,
 // and the panels flipped up or to the left at the window's edges and scrolled where they are
 // taller than the window. One menu shows at a time, over the whole window: a press beside its
-// panels closes it and goes no further (as the menus of Slint and of the systems did), and it
-// has the keys while it shows, which go back where they were as it closes.
+// panels closes it and goes no further (as the menus of Slint and of the systems did), as does
+// the window's loss of the system's focus; it stays inside the window as the window changes its
+// size; and it has the keys while it shows, which say the keyed item to the screen readers and go
+// back where they were as it closes.
 //
 // Rust makes the items and holds what the keys and the pointer do (`state::menu`, the glue in
 // `controller::menus`): this draws the levels it gives (`levels`, the menu itself first, then
@@ -44,6 +46,16 @@ export struct MenuLevelView {
     scrolls: bool,
     // Where the row it opened from starts in the level above, from that level's first row.
     anchor: length,
+}
+
+// What the keys of a menu are on, for the screen readers, whose focus is on the menu's keys and
+// not on a row: the name of the deepest open level, its keyed row and that row's place among its
+// items (separators left out; -1 for none), and how many items it has.
+export struct MenuKeysView {
+    level: string,
+    row: MenuRowView,
+    index: int,
+    count: int,
 }
 
 component MenuRow {
@@ -288,6 +300,8 @@ export global MenuPlace {
 // corner, without room of its own.
 export component AppMenu {
     in property <[MenuLevelView]> levels;
+    // What the keys are on (Rust's), which the menu's keys say to the screen readers.
+    in property <MenuKeysView> keys-on;
     // The window's size.
     in property <length> room-width;
     in property <length> room-height;
@@ -299,10 +313,13 @@ export component AppMenu {
     callback hovered(level: int, row: int);
     callback clicked(level: int, row: int);
     callback wheel(level: int, delta: length);
-    // A press beside its panels.
+    // A press beside its panels, or the window lost the system's focus: it closes with no choice.
     callback dismissed();
     // It closed, for whatever reason.
     callback closed();
+    // The window's height changed while it shows: Rust lays its levels out again (the panels
+    // move with the window's size themselves).
+    callback room-changed();
 
     private property <length> at-x;
     private property <length> at-y;
@@ -330,6 +347,24 @@ export component AppMenu {
         }
     }
 
+    changed room-height => {
+        if (self.is-open) {
+            root.room-changed();
+        }
+    }
+
+    // The window lost the system's focus while the menu showed (`keys`): it closes now.
+    away := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.is-open) {
+                root.dismissed();
+            }
+        }
+    }
+
     popup := PopupWindow {
         x: 0px;
         y: 0px;
@@ -348,17 +383,39 @@ export component AppMenu {
             }
         }
 
+        // The menu's keys, which have the focus while it shows: they say the keyed item to the
+        // screen readers (with none, the name of the level the keys are in), as the rows say
+        // themselves.
         keys := FocusScope {
             x: 0px;
             y: 0px;
             width: 0px;
             height: 0px;
+            accessible-role: list-item;
+            accessible-label: root.keys-on.index >= 0 ? root.keys-on.row.title : root.keys-on.level;
+            accessible-description: root.keys-on.index >= 0 ? root.keys-on.row.shortcut : "";
+            accessible-checkable: root.keys-on.index >= 0 && root.keys-on.row.checkable;
+            accessible-checked: root.keys-on.index >= 0 && root.keys-on.row.checked;
+            accessible-expandable: root.keys-on.index >= 0 && root.keys-on.row.submenu;
+            accessible-expanded: root.keys-on.index >= 0 && root.keys-on.row.open;
+            accessible-enabled: root.keys-on.index < 0 || root.keys-on.row.enabled;
+            accessible-item-selectable: true;
+            accessible-item-selected: root.keys-on.index >= 0;
+            accessible-item-index: root.keys-on.index;
+            accessible-item-count: root.keys-on.count;
             init => {
                 self.focus();
             }
             key-pressed(event) => {
                 root.key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
                 accept
+            }
+            // Another window came to the front: the menu closes, as the systems' menus do (on
+            // the next turn: closing it changes the focus, which this change still holds).
+            focus-lost(reason) => {
+                if (reason == FocusReason.window-activation) {
+                    away.running = true;
+                }
             }
         }
 
