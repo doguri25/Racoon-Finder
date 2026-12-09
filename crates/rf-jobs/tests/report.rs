@@ -350,6 +350,7 @@ fn deleted(
 
 #[test]
 fn retrying_a_delete_never_enters_another_volume() {
+    use rf_jobs::testkit::{Fault, FaultyProvider, write_tree};
     use rf_jobs::{DeleteMethod, DeleteSpec, ErrorPolicy};
     let f = fx();
     let below = |name: &str| f.src.join("dir").join(name);
@@ -400,6 +401,49 @@ fn retrying_a_delete_never_enters_another_volume() {
             assert_eq!(retry_spec(&job, &only), None, "{method:?}");
         }
     }
+
+    // A real one: a delete for good of a folder that holds a mount point and a file that could
+    // not go. The retry holds the file alone, and the volume is left as it was.
+    write_tree(&f.src, &[("dir/locked", "L"), ("dir/mnt/x.txt", "X")]);
+    let p = FaultyProvider::local(vec![
+        Fault::OtherVolume {
+            under: v(below("mnt")),
+        },
+        Fault::FailDelete {
+            name: "locked".into(),
+        },
+    ]);
+    let job = JobSpec::Delete(DeleteSpec {
+        paths: vec![v(f.src.join("dir"))],
+        method: DeleteMethod::Permanent,
+        errors: ErrorPolicy::Continue,
+        retried: false,
+    });
+    let rep = run_on(&job, &p.vfs(), &rf_jobs::NonInteractive);
+    let reasons: Vec<_> = rep
+        .failures
+        .iter()
+        .map(|x| (x.source.clone(), x.reason.clone()))
+        .collect();
+    assert_eq!(reasons.len(), 2, "{reasons:?}");
+    for failed in [
+        (Some(v(below("locked"))), None),
+        (Some(v(below("mnt"))), Some(FailureReason::OtherVolume)),
+    ] {
+        assert!(reasons.contains(&failed), "{reasons:?}");
+    }
+    assert_eq!(
+        deleted(rep.retry_spec()),
+        (
+            vec![v(below("locked"))],
+            DeleteMethod::Permanent,
+            ErrorPolicy::Continue
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(below("mnt").join("x.txt")).unwrap(),
+        "X"
+    );
 }
 
 #[test]
@@ -409,7 +453,9 @@ fn retrying_a_delete_redoes_only_what_failed() {
     for name in ["ok", "kept"] {
         std::fs::write(f.src.join(name), name).unwrap();
     }
-    // A real delete for good: "ok" goes, "gone" is not there.
+    // A real delete for good: "ok" goes, "gone" is not there. A path that was not there is not
+    // tried again: whatever is made at that name since is not what the user chose, and a
+    // retry would delete it.
     let job = JobSpec::Delete(DeleteSpec {
         paths: vec![v(f.src.join("ok")), v(f.src.join("gone"))],
         method: DeleteMethod::Permanent,
@@ -418,16 +464,11 @@ fn retrying_a_delete_redoes_only_what_failed() {
     });
     let rep = run(&job);
     assert!(!f.src.join("ok").exists());
-    assert_eq!(
-        deleted(rep.retry_spec()),
-        (
-            vec![v(f.src.join("gone"))],
-            DeleteMethod::Permanent,
-            ErrorPolicy::Continue
-        )
-    );
-    // Each method and policy is kept, a path is asked for once however often it failed, and
-    // a warning is no failure.
+    let failed: Vec<_> = rep.failures.iter().map(|x| (x.stage, x.kind)).collect();
+    assert_eq!(failed, [(Stage::Plan, rf_core::ErrorKind::NotFound)]);
+    assert_eq!(rep.retry_spec(), None);
+    // Each method and policy is kept, a path is asked for once however often it failed, a
+    // path that was not there is left out, and a warning is no failure.
     for (method, errors) in [
         (DeleteMethod::Trash, ErrorPolicy::Continue),
         (DeleteMethod::Trash, ErrorPolicy::Ask),
@@ -447,6 +488,10 @@ fn retrying_a_delete_redoes_only_what_failed() {
             delete_failure(&f.src.join("kept"), Stage::Delete, None),
             delete_failure(&f.src.join("b"), Stage::Plan, None),
             delete_failure(&f.src.join("kept"), Stage::Delete, None),
+            ItemFailure {
+                kind: rf_core::ErrorKind::NotFound,
+                ..delete_failure(&f.src.join("ok"), Stage::Delete, None)
+            },
         ];
         assert_eq!(
             deleted(retry_spec(&job, &failed)),

@@ -484,8 +484,9 @@ impl JobReport {
 ///   [`TransferSpec::retried`]: a move checks each item against the folder it is in, so a
 ///   mount point that failed before its volume was looked at is still not moved whole.
 /// - A delete retries the paths that failed, with the same method and error policy, but
-///   not a failure no retry can help, nor an item too deep ([`retry_delete`]): a mount point
-///   in a deleted folder (`OtherVolume`) stays out of the retry. A trash is never turned
+///   not a failure no retry can help, nor an item too deep, nor one that was not there
+///   ([`retry_delete`]): a mount point in a deleted folder (`OtherVolume`) stays out of the
+///   retry, and so does whatever was made since at the name of a path that was gone. A trash is never turned
 ///   into a permanent delete here. The UI may offer one, and only for a failure of kind
 ///   [`ErrorKind::Unsupported`] (the trash refused the item) and only after the user has
 ///   said yes: it then sets `DeleteSpec::method` itself on the spec this gives. A folder a
@@ -648,12 +649,16 @@ fn retry_transfer(spec: &TransferSpec, failed: &[ItemFailure]) -> Option<JobSpec
 /// ([`retry_helps`]): a folder on another volume (`OtherVolume`), above all, is never asked
 /// for, since by itself it would have no folder above it to be on another volume than, and the
 /// retry would empty the volume mounted there; nor is a folder too deep (`TooDeep`), which is
-/// refused before its volume is looked at, so it may be such a mount point.
+/// refused before its volume is looked at, so it may be such a mount point. Nor is a path that
+/// was not there (`NotFound`): an item made at that name since is not one the user chose, and
+/// the retry would delete it.
 fn retry_delete(spec: &DeleteSpec, failed: &[ItemFailure]) -> Option<JobSpec> {
     let mut seen = HashSet::new();
     let paths: Vec<VPath> = failed
         .iter()
-        .filter(|failure| retry_helps(failure, SymlinkMode::CopyLink, true))
+        .filter(|failure| {
+            failure.kind != ErrorKind::NotFound && retry_helps(failure, SymlinkMode::CopyLink, true)
+        })
         .filter_map(|failure| failure.source.as_ref())
         .filter(|path| seen.insert(*path))
         .cloned()
