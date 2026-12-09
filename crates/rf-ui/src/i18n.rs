@@ -1984,7 +1984,7 @@ mod tests {
         for reached in [
             "tr.slint",
             "app.slint",
-            "view-menu.slint",
+            "menu.slint",
             "dialogs.slint",
             "pick-dialog.slint",
             "conflict-dialog.slint",
@@ -2093,7 +2093,9 @@ mod tests {
                 );
             }
         }
-        // Each is shown: some screen says `Tr.<name>`.
+        // Each is shown: some screen says `Tr.<name>`, or a menu Rust makes of the window's words
+        // asks for it (the 보기 menu, `state::view_menu`).
+        let asked = crate::state::view_menu::view_menu_words();
         let screens: String = slint_files()
             .into_iter()
             .filter(|(name, _)| name != "tr.slint")
@@ -2106,7 +2108,10 @@ mod tests {
                     !screens[at + found.len()..]
                         .starts_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_')
                 });
-            assert!(used, "Tr.{name} is shown nowhere");
+            assert!(
+                used || asked.contains(name),
+                "Tr.{name} is shown nowhere"
+            );
         }
     }
 
@@ -2233,9 +2238,13 @@ mod tests {
 
     /// The keys of `ui.ftl` whose words are the titles of menus and their items: those the
     /// screens give a menu or an item as its `title` (or a list of them as `titles`), alone or
-    /// with its key (`Shortcuts.titled(Tr.…, …)`), in any of the screens.
+    /// with its key (`Shortcuts.titled(Tr.…, …)`), in any of the screens, and those of the menus
+    /// Rust makes of the window's words.
     fn menu_title_keys() -> BTreeSet<String> {
-        let mut keys = BTreeSet::new();
+        // The 보기 menu's titles, which Rust makes of the window's words (`state::view_menu`).
+        let mut keys: BTreeSet<String> = crate::state::view_menu::view_menu_words()
+            .into_iter()
+            .collect();
         for (name, text) in slint_files() {
             if name == "tr.slint" {
                 continue;

@@ -1717,6 +1717,21 @@ where
     }
 }
 
+/// The word of `key` (a property of `ui/tr.slint`) that `window` shows now ([`speak`]): for the
+/// items Rust makes of a menu the app draws (`controller::menus`). Empty for a key that is not
+/// there.
+pub fn word<'a, W>(window: &'a W, key: &str) -> String
+where
+    Tr<'a>: slint::Global<'a, W>,
+{
+    let tr = <Tr<'a> as slint::Global<'a, W>>::get(window);
+    TR_PROPERTIES
+        .iter()
+        .find(|(name, _, _)| *name == key)
+        .map(|(_, _, get)| get(&tr).to_string())
+        .unwrap_or_default()
+}
+
 /// The words `window` shows ([`speak`]), each with its key, in the order of `ui/tr.slint`: for
 /// the tests.
 pub fn spoken<'a, W>(window: &'a W) -> Vec<(&'static str, SharedString)>
@@ -1734,6 +1749,7 @@ where
 pub fn new_main_window() -> Result<MainWindow, slint::PlatformError> {
     let window = MainWindow::new()?;
     speak(&window);
+    controller::menus::wire(&window);
     Ok(window)
 }
 

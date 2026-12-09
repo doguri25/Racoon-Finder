@@ -40,7 +40,7 @@ import {
 } from "dialogs.slint";
 import { ConflictDialog, ConflictView } from "conflict-dialog.slint";
 import { PickDialog, PickView, PickTarget } from "pick-dialog.slint";
-import { ViewMenu } from "view-menu.slint";
+import { AppMenu, MenuLevelView, MenuRowView } from "menu.slint";
 import { SelectMenu } from "select-menu.slint";
 import { PreviewPanel, QuickLook, PreviewView, PreviewKind } from "preview.slint";
 import { PropertiesDialog, PropertiesView, FactRow, HashRowView } from "properties.slint";
@@ -51,7 +51,7 @@ export {
     ConfirmView, MessageView, RecoveryView, PreflightView, ConflictView, ErrorView, PickView, PickTarget,
     NoticeWindow, JobWindow, JobGraph, Shortcuts, Tr, FolderMenuView, FolderMenuRow, PatternView, PreviewView, PreviewKind,
     PropertiesView, FactRow, HashRowView, ItemMenu, LinkEntry, DragPointer, LongPressRing, DropPlace, DropAt,
-    VisitEntry, IconLines
+    VisitEntry, IconLines, MenuLevelView, MenuRowView
 }
 
 // Which dialog is open over the main window.
@@ -504,6 +504,21 @@ export component MainWindow inherits Window {
     // its key): Rust fills `visit-entries`. Then line `index` of way `way` was chosen.
     callback visits-asked(way: int);
     callback visit-chosen(way: int, index: int);
+    // The menu the app draws (THEME-07, `menu.slint`; one at a time): Rust fills its levels
+    // (`app-menu-levels`) as the menu `name` is about to show (`app-menu-wanted`: "view" for the 보기
+    // menu), and as its keys, the pointer's moves and clicks and the wheel change them. A press
+    // beside its panels dismisses it; it closed, for whatever reason (`app-menu-closed`); its words
+    // are the window's again after a switch of language (`app-menu-reword`, which the controller
+    // calls).
+    in property <[MenuLevelView]> app-menu-levels;
+    callback app-menu-wanted(name: string);
+    callback app-menu-key(text: string, ctrl: bool, alt: bool, shift: bool, meta: bool);
+    callback app-menu-hovered(level: int, row: int);
+    callback app-menu-clicked(level: int, row: int);
+    callback app-menu-wheel(level: int, delta: length);
+    callback app-menu-dismissed();
+    callback app-menu-closed();
+    callback app-menu-reword();
     // The confirmation's third answer (트레이에서 계속).
     callback confirm-alternative();
     // The button of the toast `token`, and its end (closed, or its time ran out).
@@ -680,6 +695,30 @@ export component MainWindow inherits Window {
         root.open-view-menu();
     }
 
+    // Closes the menu the app draws (`menu.slint`), whose choice Rust then carries out.
+    public function close-app-menu() {
+        app-menu.close();
+    }
+
+    // What an item of the 보기 menu does in the window alone, once the menu has closed: the keys
+    // go to the first tree that shows (`"tree"`, after 폴더 트리로 가기), to the active pane's
+    // size slider (`"size"`, after 썸네일 크기 조절), or back where they were as the menu opened
+    // (`"back"`, after an item of a sub-menu).
+    public function app-menu-keys-later(to: string) {
+        if (to == "tree") {
+            tree-focus-later.running = true;
+        } else if (to == "size") {
+            size-focus-later.running = true;
+        } else {
+            panes-focus-later.running = true;
+        }
+    }
+
+    // The 보기 menu's 분할선을 왼쪽으로/오른쪽으로 (위로/아래로) (`move-divider`).
+    public function app-menu-move-divider(step: float) {
+        root.move-divider(step);
+    }
+
     // The item menu of pane `side` by row `row` (the menu key, Linux's Shift+F10, macOS ⌃↩).
     public function show-item-menu(side: int, row: int) {
         if (side == 0) {
@@ -806,12 +845,14 @@ export component MainWindow inherits Window {
 
     // A sub-menu's choice gives the keys back where they were as the menu opened
     // (`give-keys-back`). Without the toolbar (its key, F10, opens it then), at the top of the
-    // window, near where its button was (the menus are about 260px wide).
+    // window, near where its button was (the menus are about 260px wide). Rust makes its items
+    // first (`app-menu-wanted`).
     function open-view-menu() {
+        root.app-menu-wanted("view");
         if (root.show-toolbar) {
-            view-menu.open(view-button.absolute-position.x, view-button.absolute-position.y + view-button.height + 4px);
+            app-menu.open(view-button.absolute-position.x, view-button.absolute-position.y + view-button.height + 4px);
         } else {
-            view-menu.open(root.width - 260px - Theme.gap-l, Theme.gap-m);
+            app-menu.open(root.width - 260px - Theme.gap-l, Theme.gap-m);
         }
     }
 
@@ -1354,7 +1395,8 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // The 보기 menu's button; the menu (`view-menu.slint`) shows under it.
+                    // The 보기 menu's button; the menu (`menu.slint`, its items Rust's
+                    // `state::view_menu`) shows under it.
                     Rectangle {
                         view-button := TextButton {
                             compact: root.compact;
@@ -2564,89 +2606,30 @@ export component MainWindow inherits Window {
             }
         }
 
-        // The 보기 menu, under its button in the toolbar, or at the window's top while the
-        // toolbar is hidden (`open-view-menu`): from here it opens either way.
-        view-menu := ViewMenu {
-            view: root.active-view;
-            theme-choice: root.theme-choice;
-            density: root.density;
-            font-scale: root.font-scale;
-            language-choice: root.language-choice;
-            show-hidden <=> root.show-hidden;
-            show-extensions <=> root.show-extensions;
-            show-tree <=> root.show-tree;
-            tree-per-pane: root.tree-per-pane;
-            show-toolbar <=> root.show-toolbar;
-            show-preview <=> root.show-preview;
-            dual-pane <=> root.dual-pane;
-            stacked <=> root.stacked;
-            sync-navigation <=> root.sync-navigation;
-            drag-default: root.drag-default;
-            move-undo-toast <=> root.move-undo-toast;
-            ask-on-error <=> root.ask-on-error;
-            pick-from-last <=> root.pick-from-last;
-            show-thumbnails <=> root.show-thumbnails;
-            system-menu-first <=> root.system-menu-first;
-            system-menu-offered: root.system-menu-offered;
-            removal-offer: root.removal-offer;
-            remove-app-title: root.remove-app-title;
-            long-press <=> root.long-press;
-            long-press-ms: root.long-press-ms;
-            checkbox-select <=> root.checkbox-select;
-            jobs-window <=> root.jobs-window;
-            long-press-ms-chosen(ms) => {
-                root.long-press-ms-chosen(ms);
+        // The menu the app draws (the 보기 menu, under its button in the toolbar or at the
+        // window's top while the toolbar is hidden, `open-view-menu`): over the whole window
+        // while it shows.
+        app-menu := AppMenu {
+            levels: root.app-menu-levels;
+            room-width: root.width;
+            room-height: root.height;
+            key(text, ctrl, alt, shift, meta) => {
+                root.app-menu-key(text, ctrl, alt, shift, meta);
             }
-            command(name) => {
-                root.command(name);
-                if (name == "focus-tree") {
-                    tree-focus-later.running = true;
-                }
+            hovered(level, row) => {
+                root.app-menu-hovered(level, row);
             }
-            theme-chosen(choice) => {
-                root.theme-chosen(choice);
+            clicked(level, row) => {
+                root.app-menu-clicked(level, row);
             }
-            density-chosen(density) => {
-                root.density-chosen(density);
+            wheel(level, delta) => {
+                root.app-menu-wheel(level, delta);
             }
-            font-scale-chosen(percent) => {
-                root.font-scale-chosen(percent);
+            dismissed => {
+                root.app-menu-dismissed();
             }
-            language-chosen(choice) => {
-                root.language-chosen(choice);
-            }
-            drag-default-chosen(choice) => {
-                root.drag-default-chosen(choice);
-            }
-            even-split => {
-                root.split-changed(0.5);
-            }
-            divider-moved(step) => {
-                root.move-divider(step);
-            }
-            sort(column, then) => {
-                root.sort(root.active-side, column, then);
-            }
-            sort-then(column) => {
-                root.sort-then(root.active-side, column);
-            }
-            column-toggled(column) => {
-                root.column-toggled(root.active-side, column);
-            }
-            column-moved(from, slot) => {
-                root.column-moved(root.active-side, from, slot);
-            }
-            view-command(name) => {
-                root.view-command(root.active-side, name);
-                if (name == "focus-size") {
-                    size-focus-later.running = true;
-                }
-            }
-            tab-command(name) => {
-                root.tab-command(root.active-side, root.active-view.active-tab, name);
-            }
-            sub-menu-done => {
-                panes-focus-later.running = true;
+            closed => {
+                root.app-menu-closed();
             }
         }
 

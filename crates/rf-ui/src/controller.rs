@@ -128,6 +128,7 @@ use crate::{
 pub mod clipboard;
 mod drops;
 mod matcher;
+pub mod menus;
 mod newest;
 mod persist;
 mod pointer;
@@ -4072,6 +4073,8 @@ impl Controller {
         ui_bridge::speak(&window);
         ui_bridge::show_shortcuts(&window, Os::CURRENT);
         window.set_remove_app_title(words::remove_app_menu().into());
+        // A menu that shows says its items in the new words.
+        window.invoke_app_menu_reword();
         ui_bridge::show_item_links(&window, self.shown_links.get(), Os::CURRENT);
         if let Some(own) = self.panel.window.borrow().as_ref() {
             ui_bridge::speak(own);

@@ -1,0 +1,479 @@
+//! The glue of the menu the app draws (`ui/menu.slint`, THEME-07): it makes a menu's items as it
+//! is about to show (`app-menu-wanted`: "view" for the 보기 menu, [`view_menu`]), hands its keys, the
+//! pointer's moves and clicks and the wheel to its [`MenuModel`], shows the levels that model
+//! has, and carries out what a chosen item asks with the window's own callbacks, once the menu
+//! has closed ([`carry_out`]). [`wire`] gives a main window all of it as it is made
+//! (`ui_bridge::new_main_window`), so the screens' tests have it too.
+//!
+//! A menu's words are the window's (`Tr`, `Shortcuts`) as it opens, and again after a switch of
+//! language while it shows (`app-menu-reword`, from `Controller::reword`).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+
+use crate::keys::{self, Mods};
+use crate::state::menu::{MAX_DEPTH, MenuId, MenuItem, MenuMetrics, MenuModel, MenuOutcome};
+use crate::state::view_menu::{ViewMenuFacts, view_menu};
+use crate::ui_bridge;
+use crate::{MainWindow, MenuLevelView, MenuRowView, PaneView, Shortcuts, Theme};
+
+/// How long the pointer rests on an item before its sub-menu opens (and another one closes).
+pub const SETTLE: Duration = Duration::from_millis(400);
+
+/// The menu that shows.
+struct Open {
+    /// Its name (`app-menu-wanted`), which makes its items again.
+    name: String,
+    /// Its name for the screen readers.
+    title: String,
+    model: MenuModel,
+}
+
+/// A main window's menu: the one that shows, and the models its levels show through.
+struct Menus {
+    open: RefCell<Option<Open>>,
+    levels: Rc<VecModel<MenuLevelView>>,
+    rows: Vec<Rc<VecModel<MenuRowView>>>,
+    settle: slint::Timer,
+}
+
+/// Gives `window` its menus.
+pub fn wire(window: &MainWindow) {
+    let menus = Rc::new(Menus {
+        open: RefCell::new(None),
+        levels: Rc::new(VecModel::default()),
+        rows: (0..MAX_DEPTH).map(|_| Rc::new(VecModel::default())).collect(),
+        settle: slint::Timer::default(),
+    });
+    window.set_app_menu_levels(ModelRc::from(menus.levels.clone()));
+    let weak = window.as_weak();
+
+    let (each, to) = (Rc::clone(&menus), weak.clone());
+    window.on_app_menu_wanted(move |name| {
+        if let Some(window) = to.upgrade() {
+            each.want(&window, &name);
+        }
+    });
+    let (each, to) = (Rc::clone(&menus), weak.clone());
+    window.on_app_menu_key(move |text, ctrl, alt, shift, meta| {
+        let Some(window) = to.upgrade() else {
+            return;
+        };
+        // A key the menu does not take (a lone Alt, Tab, Ctrl+…) does nothing while it shows.
+        if let Some(key) = keys::menu_key(
+            &text,
+            Mods {
+                ctrl,
+                shift,
+                alt,
+                meta,
+            },
+        ) {
+            each.settle.stop();
+            let outcome = each.act(|model| model.key(key));
+            each.after(&window, outcome);
+        }
+    });
+    let (each, to) = (Rc::clone(&menus), weak.clone());
+    window.on_app_menu_hovered(move |level, row| {
+        let (Some(window), Ok(level), Ok(row)) =
+            (to.upgrade(), usize::try_from(level), usize::try_from(row))
+        else {
+            return;
+        };
+        let outcome = each.act(|model| model.hover(level, row));
+        if outcome == MenuOutcome::Moved {
+            let (again, to) = (Rc::downgrade(&each), to.clone());
+            each.settle
+                .start(slint::TimerMode::SingleShot, SETTLE, move || {
+                    if let (Some(window), Some(again)) = (to.upgrade(), again.upgrade()) {
+                        let outcome = again.act(MenuModel::settle);
+                        again.after(&window, outcome);
+                    }
+                });
+        }
+        each.after(&window, outcome);
+    });
+    let (each, to) = (Rc::clone(&menus), weak.clone());
+    window.on_app_menu_clicked(move |level, row| {
+        let (Some(window), Ok(level), Ok(row)) =
+            (to.upgrade(), usize::try_from(level), usize::try_from(row))
+        else {
+            return;
+        };
+        each.settle.stop();
+        let outcome = each.act(|model| model.click(level, row));
+        each.after(&window, outcome);
+    });
+    let (each, to) = (Rc::clone(&menus), weak.clone());
+    window.on_app_menu_wheel(move |level, delta| {
+        let (Some(window), Ok(level)) = (to.upgrade(), usize::try_from(level)) else {
+            return;
+        };
+        let outcome = each.act(|model| model.wheel(level, delta));
+        each.after(&window, outcome);
+    });
+    let (each, to) = (Rc::clone(&menus), weak.clone());
+    window.on_app_menu_dismissed(move || {
+        if let Some(window) = to.upgrade() {
+            each.after(&window, MenuOutcome::Dismissed);
+        }
+    });
+    let each = Rc::clone(&menus);
+    window.on_app_menu_closed(move || {
+        each.forget();
+    });
+    let (each, to) = (menus, weak);
+    window.on_app_menu_reword(move || {
+        if let Some(window) = to.upgrade() {
+            each.reword(&window);
+        }
+    });
+}
+
+impl Menus {
+    /// The menu `name` is about to show: its items, as the window has them now.
+    fn want(&self, window: &MainWindow, name: &str) {
+        self.settle.stop();
+        let Some((title, items)) = items_of(window, name) else {
+            return;
+        };
+        *self.open.borrow_mut() = Some(Open {
+            name: name.to_owned(),
+            title,
+            model: MenuModel::new(items, metrics(window)),
+        });
+        self.show(window);
+    }
+
+    /// What `change` does to the model of the menu that shows (nothing without one).
+    fn act(&self, change: impl FnOnce(&mut MenuModel) -> MenuOutcome) -> MenuOutcome {
+        self.open
+            .borrow_mut()
+            .as_mut()
+            .map_or(MenuOutcome::Ignored, |open| change(&mut open.model))
+    }
+
+    /// Shows what `outcome` changed, or closes the menu and carries out its choice, with no
+    /// borrow held: the window's callbacks may come back here.
+    fn after(&self, window: &MainWindow, outcome: MenuOutcome) {
+        match outcome {
+            MenuOutcome::Moved | MenuOutcome::Opened(_) | MenuOutcome::Closed(_) => {
+                self.show(window);
+            }
+            MenuOutcome::Activated(id) => {
+                let name = self.open.borrow().as_ref().map(|open| open.name.clone());
+                self.forget();
+                window.invoke_close_app_menu();
+                if let Some(name) = name {
+                    carry_out(window, &name, &id);
+                }
+            }
+            MenuOutcome::Dismissed => {
+                self.forget();
+                window.invoke_close_app_menu();
+            }
+            MenuOutcome::Ignored => {}
+        }
+    }
+
+    /// The menu has closed: nothing shows.
+    fn forget(&self) {
+        self.settle.stop();
+        self.open.borrow_mut().take();
+        self.levels.clear();
+        for rows in &self.rows {
+            rows.clear();
+        }
+    }
+
+    /// The menu that shows takes the window's words again.
+    fn reword(&self, window: &MainWindow) {
+        let name = match self.open.borrow().as_ref() {
+            Some(open) => open.name.clone(),
+            None => return,
+        };
+        let Some((title, items)) = items_of(window, &name) else {
+            return;
+        };
+        if let Some(open) = self.open.borrow_mut().as_mut() {
+            open.title = title;
+            open.model.set_items(items);
+        }
+        self.show(window);
+    }
+
+    /// Gives the window the levels of the menu that shows.
+    fn show(&self, window: &MainWindow) {
+        let mut open = self.open.borrow_mut();
+        let Some(open) = open.as_mut() else {
+            return;
+        };
+        open.model.set_metrics(metrics(window));
+        let metrics = open.model.metrics();
+        let shown = open.model.shown();
+        for (at, level) in shown.iter().enumerate().take(MAX_DEPTH) {
+            let rows: Vec<MenuRowView> = level
+                .items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| MenuRowView {
+                    title: item.title.as_str().into(),
+                    shortcut: item.shortcut.as_str().into(),
+                    checkable: item.checked.is_some(),
+                    checked: item.checked == Some(true),
+                    enabled: item.enabled,
+                    separator: item.is_separator(),
+                    submenu: item.children().is_some(),
+                    open: level.open == Some(i),
+                    keyed: level.current == Some(i),
+                    height: metrics.height_of(item),
+                })
+                .collect();
+            sync(&self.rows[at], rows);
+            let (title, anchor) = match (at.checked_sub(1), level.from) {
+                (Some(above), Some(from)) => (
+                    shown[above]
+                        .items
+                        .get(from)
+                        .map_or_else(SharedString::new, |item| item.title.as_str().into()),
+                    shown[above].tops.get(from).copied().unwrap_or(0.0),
+                ),
+                _ => (open.title.as_str().into(), 0.0),
+            };
+            let view = MenuLevelView {
+                title,
+                rows: ModelRc::from(Rc::clone(&self.rows[at])),
+                scroll: level.scroll,
+                height: level.height,
+                scrolls: level.scrolls,
+                anchor,
+            };
+            if at < self.levels.row_count() {
+                if self.levels.row_data(at).as_ref() != Some(&view) {
+                    self.levels.set_row_data(at, view);
+                }
+            } else {
+                self.levels.push(view);
+            }
+        }
+        let count = shown.len().min(MAX_DEPTH);
+        while self.levels.row_count() > count {
+            self.levels.remove(self.levels.row_count() - 1);
+        }
+        for rows in self.rows.iter().skip(count) {
+            rows.clear();
+        }
+    }
+}
+
+/// `model` shows `rows` now, changing only the rows that changed.
+fn sync(model: &VecModel<MenuRowView>, rows: Vec<MenuRowView>) {
+    if model.row_count() != rows.len() {
+        model.set_vec(rows);
+        return;
+    }
+    for (at, row) in rows.into_iter().enumerate() {
+        if model.row_data(at).as_ref() != Some(&row) {
+            model.set_row_data(at, row);
+        }
+    }
+}
+
+/// The heights of `window`'s theme and its height.
+fn metrics(window: &MainWindow) -> MenuMetrics {
+    let theme = window.global::<Theme<'_>>();
+    let shown = window.window();
+    let height = shown.size().to_logical(shown.scale_factor()).height;
+    // A window not laid out yet has no height: nothing scrolls then.
+    let room = if height > 0.0 { height } else { f32::MAX };
+    MenuMetrics::from_tokens(theme.get_row_height(), theme.get_gap_xs(), room)
+}
+
+/// The name for the screen readers and the items of the menu `name`, in `window`'s words.
+fn items_of(window: &MainWindow, name: &str) -> Option<(String, Vec<MenuItem>)> {
+    let word = |key: &str| ui_bridge::word(window, key);
+    match name {
+        "view" => {
+            let shortcuts = window.global::<Shortcuts<'_>>();
+            let key = |name: &str| shortcut(&shortcuts, name);
+            Some((
+                word("toolbar-view"),
+                view_menu(&view_facts(window), &word, &key),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The key the window shows for the `Shortcuts` property `name` (of those the 보기 menu shows).
+fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
+    let key = match name {
+        "view-large-icons" => shortcuts.get_view_large_icons(),
+        "view-medium-icons" => shortcuts.get_view_medium_icons(),
+        "view-small-icons" => shortcuts.get_view_small_icons(),
+        "view-list" => shortcuts.get_view_list(),
+        "view-details" => shortcuts.get_view_details(),
+        "fit-columns" => shortcuts.get_fit_columns(),
+        "toggle-hidden" => shortcuts.get_toggle_hidden(),
+        "toggle-tree" => shortcuts.get_toggle_tree(),
+        "focus-tree" => shortcuts.get_focus_tree(),
+        "toggle-preview" => shortcuts.get_toggle_preview(),
+        "toggle-dual-pane" => shortcuts.get_toggle_dual_pane(),
+        "toggle-split" => shortcuts.get_toggle_split(),
+        "swap-panes" => shortcuts.get_swap_panes(),
+        "same-folder" => shortcuts.get_same_folder(),
+        "sync-navigation" => shortcuts.get_sync_navigation(),
+        "move-tab-left" => shortcuts.get_move_tab_left(),
+        "move-tab-right" => shortcuts.get_move_tab_right(),
+        "reopen-tab" => shortcuts.get_reopen_tab(),
+        "copy-path" => shortcuts.get_copy_path(),
+        _ => SharedString::new(),
+    };
+    key.into()
+}
+
+/// The pane that has the keys: 0 the left one, 1 the right one.
+fn active_side(window: &MainWindow) -> i32 {
+    i32::from(window.get_right_pane().active)
+}
+
+/// What the active pane shows.
+fn active_view(window: &MainWindow) -> PaneView {
+    if window.get_right_pane().active {
+        window.get_right_pane()
+    } else {
+        window.get_left_pane()
+    }
+}
+
+/// What the 보기 menu shows, from the window as it is now.
+fn view_facts(window: &MainWindow) -> ViewMenuFacts {
+    let view = active_view(window);
+    let tabs = view.tabs.row_count();
+    let tab = usize::try_from(view.active_tab)
+        .ok()
+        .and_then(|at| view.tabs.row_data(at))
+        .unwrap_or_default();
+    ViewMenuFacts {
+        place: view.place,
+        mode: view.mode,
+        own_view: view.own_view,
+        sort_key: view.sort_key,
+        sort_ascending: view.sort_ascending,
+        then_key: view.then_key,
+        then_ascending: view.then_ascending,
+        folders_first: view.folders_first,
+        shows: view.shows.iter().collect(),
+        columns: view
+            .columns
+            .iter()
+            .map(|column| column.title.to_string())
+            .collect(),
+        tabs,
+        active_tab: usize::try_from(view.active_tab).unwrap_or(0),
+        tab_pinned: tab.pinned,
+        can_reopen: view.can_reopen,
+        can_close_others: tab.can_close_others,
+        can_close_right: tab.can_close_right,
+        theme_choice: window.get_theme_choice(),
+        density: window.get_density(),
+        font_scale: window.get_font_scale(),
+        language_choice: window.get_language_choice(),
+        show_hidden: window.get_show_hidden(),
+        show_extensions: window.get_show_extensions(),
+        show_toolbar: window.get_show_toolbar(),
+        show_tree: window.get_show_tree(),
+        tree_per_pane: window.get_tree_per_pane(),
+        show_preview: window.get_show_preview(),
+        jobs_window: window.get_jobs_window(),
+        dual_pane: window.get_dual_pane(),
+        stacked: window.get_stacked(),
+        sync_navigation: window.get_sync_navigation(),
+        drag_default: window.get_drag_default(),
+        show_thumbnails: window.get_show_thumbnails(),
+        checkbox_select: window.get_checkbox_select(),
+        long_press: window.get_long_press(),
+        long_press_ms: window.get_long_press_ms(),
+        move_undo_toast: window.get_move_undo_toast(),
+        ask_on_error: window.get_ask_on_error(),
+        pick_from_last: window.get_pick_from_last(),
+        system_menu_offered: window.get_system_menu_offered(),
+        system_menu_first: window.get_system_menu_first(),
+        removal_offer: window.get_removal_offer(),
+        remove_app_title: window.get_remove_app_title().to_string(),
+        copy_path_form: window.global::<Shortcuts<'_>>().get_copy_path_form(),
+    }
+}
+
+/// Does what the item `id` of the menu `name` asks, with the window's own callbacks (the
+/// names of [`crate::state::view_menu`]), as the 보기 menu's items did before the app drew it.
+fn carry_out(window: &MainWindow, name: &str, id: &MenuId) {
+    if name != "view" {
+        return;
+    }
+    let (action, done) = match id.as_str().strip_suffix(";done") {
+        Some(action) => (action, true),
+        None => (id.as_str(), false),
+    };
+    let (verb, arg) = action.split_once(':').unwrap_or((action, ""));
+    let number = || arg.parse::<i32>().unwrap_or_default();
+    let side = active_side(window);
+    match verb {
+        "command" => {
+            window.invoke_command(arg.into());
+            if arg == "focus-tree" {
+                window.invoke_app_menu_keys_later("tree".into());
+            }
+        }
+        "view" => {
+            window.invoke_view_command(side, arg.into());
+            if arg == "focus-size" {
+                window.invoke_app_menu_keys_later("size".into());
+            }
+        }
+        "tab" => {
+            let tab = active_view(window).active_tab;
+            window.invoke_tab_command(side, tab, arg.into());
+        }
+        "theme" => window.invoke_theme_chosen(number()),
+        "density" => window.invoke_density_chosen(number()),
+        "scale" => window.invoke_font_scale_chosen(number()),
+        "language" => window.invoke_language_chosen(number()),
+        "drop" => window.invoke_drag_default_chosen(number()),
+        "press" => window.invoke_long_press_ms_chosen(number()),
+        "sort" => window.invoke_sort(side, number(), false),
+        "then" => window.invoke_sort_then(side, number()),
+        // A direction that is the order's already changes nothing.
+        "ascending" | "descending" => {
+            let view = active_view(window);
+            if view.sort_ascending != (verb == "ascending") {
+                window.invoke_sort(side, view.sort_key, false);
+            }
+        }
+        "then-ascending" | "then-descending" => {
+            let view = active_view(window);
+            if view.then_ascending != (verb == "then-ascending") {
+                window.invoke_sort(side, view.then_key, true);
+            }
+        }
+        "column" => window.invoke_column_toggled(side, number()),
+        "move-column" => {
+            let (from, slot) = arg.split_once(':').unwrap_or((arg, ""));
+            window.invoke_column_moved(
+                side,
+                from.parse().unwrap_or_default(),
+                slot.parse().unwrap_or_default(),
+            );
+        }
+        "even-split" => window.invoke_split_changed(0.5),
+        "divider" => window.invoke_app_menu_move_divider(arg.parse().unwrap_or_default()),
+        _ => {}
+    }
+    if done {
+        window.invoke_app_menu_keys_later("back".into());
+    }
+}

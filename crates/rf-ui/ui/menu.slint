@@ -1,0 +1,420 @@
+// The menus the app draws itself (THEME-07): in the theme's colors, at its density and its size of
+// text, with a bar and a frame around the keyed item in high contrast, the marks of the checked
+// items, the items that cannot be chosen now dimmed and dotted, each item's key at its right,
+// and the panels flipped up or to the left at the window's edges and scrolled where they are
+// taller than the window. One menu shows at a time, over the whole window: a press beside its
+// panels closes it and goes no further (as the menus of Slint and of the systems did), and it
+// has the keys while it shows, which go back where they were as it closes.
+//
+// Rust makes the items and holds what the keys and the pointer do (`state::menu`, the glue in
+// `controller::menus`): this draws the levels it gives (`levels`, the menu itself first, then
+// each sub-menu open below it) and tells it every key, move, click and turn of the wheel. The
+// heights are Rust's (`entry.height`, `level.height`), from the same tokens the rows here use:
+// the lists' row (`Theme.row-height`), a separator `2 × gap-xs + 1`, a padding of `gap-xs`.
+
+import { Theme, SelectedMark } from "theme.slint";
+import { Icon } from "icons.slint";
+
+// A row of a menu.
+export struct MenuRowView {
+    // The words, shown as they are (an `&` too).
+    title: string,
+    // The key that does the same outside the menu, at the right; empty for none.
+    shortcut: string,
+    checkable: bool,
+    checked: bool,
+    enabled: bool,
+    separator: bool,
+    // It opens a sub-menu, which shows (`open`).
+    submenu: bool,
+    open: bool,
+    // The keys are on it, or the pointer.
+    keyed: bool,
+    height: length,
+}
+
+// A level of a menu: the menu itself, or a sub-menu.
+export struct MenuLevelView {
+    // Its name for the screen readers: the menu's, or the item's it opened from.
+    title: string,
+    rows: [MenuRowView],
+    // How far its rows have scrolled up, the height they show at, and whether they scroll.
+    scroll: length,
+    height: length,
+    scrolls: bool,
+    // Where the row it opened from starts in the level above, from that level's first row.
+    anchor: length,
+}
+
+component MenuRow {
+    in property <MenuRowView> entry;
+    callback hovered();
+    callback clicked();
+
+    private property <length> check-width: Theme.font-body + Theme.gap-xs;
+    private property <length> chevron-width: Theme.font-body;
+    private property <brush> ink: root.entry.enabled ? Theme.text : Theme.disabled;
+    // The row's own width: the mark's column, the title, the key after a gap, the sub-menu's
+    // arrow.
+    private property <length> wanted: Theme.gap-s + root.check-width + Theme.gap-s + title.preferred-width + (root.entry.shortcut == "" ? 0px : 2 * Theme.gap-l + keys.preferred-width) + Theme.gap-s + root.chevron-width + Theme.gap-s;
+
+    min-width: root.wanted;
+    preferred-width: root.wanted;
+    height: root.entry.height;
+
+    // A separator: a line across the middle of its row.
+    if root.entry.separator: Rectangle {
+        x: Theme.gap-s;
+        y: (parent.height - 1px) / 2;
+        width: parent.width - 2 * Theme.gap-s;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    item := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        visible: !root.entry.separator;
+        accessible-role: list-item;
+        accessible-label: root.entry.title;
+        accessible-description: root.entry.shortcut;
+        accessible-checkable: root.entry.checkable;
+        accessible-checked: root.entry.checked;
+        accessible-expandable: root.entry.submenu;
+        accessible-expanded: root.entry.open;
+        accessible-enabled: root.entry.enabled;
+        accessible-item-selected: root.entry.keyed;
+        accessible-action-default => {
+            root.clicked();
+        }
+        border-radius: Theme.radius;
+        background: !root.entry.keyed ? transparent : (touch.pressed && root.entry.enabled) ? Theme.pressed : Theme.selection;
+        border-width: Theme.marks && root.entry.keyed ? 1px : 0px;
+        border-color: Theme.accent;
+
+        if Theme.marks && root.entry.keyed: SelectedMark { }
+
+        if root.entry.checked: Icon {
+            x: Theme.gap-s + (root.check-width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: Theme.font-body;
+            height: Theme.font-body;
+            name: "check";
+            color: root.ink;
+        }
+
+        title := Text {
+            accessible-role: none;
+            x: Theme.gap-s + root.check-width + Theme.gap-s;
+            width: max(0px, parent.width - self.x - (root.entry.shortcut == "" ? 0px : keys.preferred-width + 2 * Theme.gap-l) - root.chevron-width - 2 * Theme.gap-s);
+            height: parent.height;
+            text: root.entry.title;
+            color: root.ink;
+            font-family: Theme.font-ui;
+            font-size: Theme.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // What cannot be chosen now is told by a dotted line under its title too, not by its
+        // dimmer color alone.
+        if !root.entry.enabled: dots := Rectangle {
+            x: title.x;
+            y: parent.height / 2 + Theme.font-body * 0.6 + 1px;
+            width: min(title.preferred-width, title.width);
+            height: 1px;
+
+            for i in max(1, floor(dots.width / 4px)): Rectangle {
+                x: i * 4px;
+                width: 2px;
+                height: 1px;
+                background: Theme.disabled;
+            }
+        }
+
+        keys := Text {
+            accessible-role: none;
+            x: parent.width - self.width - root.chevron-width - 2 * Theme.gap-s;
+            width: self.preferred-width;
+            height: parent.height;
+            text: root.entry.shortcut;
+            color: root.entry.enabled ? Theme.muted : Theme.disabled;
+            font-family: Theme.font-ui;
+            font-size: Theme.font-body;
+            vertical-alignment: center;
+        }
+
+        if root.entry.submenu: Icon {
+            x: parent.width - Theme.gap-s - root.chevron-width + (root.chevron-width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: Theme.font-body;
+            height: Theme.font-body;
+            name: "chevron-right";
+            color: root.ink;
+        }
+
+        touch := TouchArea {
+            width: parent.width;
+            height: parent.height;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.move || event.kind == PointerEventKind.down) {
+                    root.hovered();
+                }
+            }
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// A panel of a menu: one level's rows.
+export component MenuFrame inherits Rectangle {
+    in property <MenuLevelView> level;
+    // Its level is open: it shows, and has room of its own only then.
+    in property <bool> shown: true;
+    // The room between the panel's edge and its rows (`gap-xs`).
+    in property <length> pad: Theme.gap-xs;
+    // The most it may be wide: the window's width but a gap at each side.
+    in property <length> most-width;
+    callback hovered(row: int);
+    callback clicked(row: int);
+    callback wheel(delta: length);
+
+    visible: root.shown;
+    width: root.shown ? min(root.most-width, max(10 * Theme.font-body, rows.preferred-width)) : 0px;
+    height: root.shown ? root.level.height + 2 * root.pad : 0px;
+    background: Theme.panel;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.marks ? Theme.text : Theme.border;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: Theme.shadow;
+    accessible-role: list;
+    accessible-label: root.level.title;
+
+    // The panel's own room takes the clicks beside its rows (they close nothing), and the wheel.
+    TouchArea {
+        scroll-event(event) => {
+            root.wheel(-event.delta-y);
+            accept
+        }
+    }
+
+    Rectangle {
+        y: root.pad;
+        width: parent.width;
+        height: root.level.height;
+        clip: true;
+
+        rows := VerticalLayout {
+            y: -root.level.scroll;
+            width: parent.width;
+            height: self.preferred-height;
+            padding-left: root.pad;
+            padding-right: root.pad;
+
+            for row[i] in root.level.rows: MenuRow {
+                entry: row;
+                hovered => {
+                    root.hovered(i);
+                }
+                clicked => {
+                    root.clicked(i);
+                }
+            }
+        }
+    }
+
+    // How far the rows have scrolled, where they do: a thin bar at the right.
+    if root.level.scrolls && rows.preferred-height > 0: Rectangle {
+        x: parent.width - 4px;
+        y: root.pad + root.level.scroll * root.level.height / rows.preferred-height;
+        width: 2px;
+        height: max(Theme.gap-m, root.level.height * root.level.height / rows.preferred-height);
+        border-radius: 1px;
+        background: Theme.muted;
+    }
+}
+
+// The menu: over the whole window while it shows, from `open(x, y)` (a point of the window's) to
+// `close()`. It is put at the window's top left corner, without room of its own.
+export component AppMenu {
+    in property <[MenuLevelView]> levels;
+    // The window's size.
+    in property <length> room-width;
+    in property <length> room-height;
+    out property <bool> is-open: popup.is-open;
+    // A key pressed while it shows (all of them stop here, Tab and a lone Alt too).
+    callback key(text: string, ctrl: bool, alt: bool, shift: bool, meta: bool);
+    // The pointer moved onto row `row` of level `level`, or clicked it; the wheel turned over a
+    // level.
+    callback hovered(level: int, row: int);
+    callback clicked(level: int, row: int);
+    callback wheel(level: int, delta: length);
+    // A press beside its panels.
+    callback dismissed();
+    // It closed, for whatever reason.
+    callback closed();
+
+    private property <length> at-x;
+    private property <length> at-y;
+    private property <length> pad: Theme.gap-xs;
+
+    width: 0px;
+    height: 0px;
+
+    public function open(x: length, y: length) {
+        root.at-x = x;
+        root.at-y = y;
+        popup.show();
+    }
+
+    public function close() {
+        popup.close();
+    }
+
+    changed is-open => {
+        if (!self.is-open) {
+            root.closed();
+        }
+    }
+
+    // Where a panel `w` wide starts beside point `x`: to its right, or to its left where the
+    // window ends, and inside the window where `x` itself is not (a button the window has cut).
+    pure function from-x(x: length, w: length) -> length {
+        return max(root.pad, min(x + w <= root.room-width - root.pad ? x : x - w, root.room-width - root.pad - w));
+    }
+
+    // Where a panel `h` tall starts at point `y`: below it, above it where the window ends,
+    // and as low as it fits where neither does.
+    pure function from-y(y: length, h: length) -> length {
+        if (y + h <= root.room-height - root.pad) {
+            return y;
+        }
+        if (y - h >= root.pad) {
+            return y - h;
+        }
+        return max(root.pad, root.room-height - root.pad - h);
+    }
+
+    // Where a sub-menu `w` wide starts beside its panel (`left`, `width`): at its right, or at
+    // its left where the window ends, or as far right as it fits where neither does.
+    pure function beside(left: length, width: length, w: length) -> length {
+        if (left + width - 2px + w <= root.room-width - root.pad) {
+            return left + width - 2px;
+        }
+        if (left - w + 2px >= root.pad) {
+            return left - w + 2px;
+        }
+        return max(root.pad, root.room-width - root.pad - w);
+    }
+
+    // Where a sub-menu `h` tall starts: its first row level with the row it opened from (at
+    // `row`), raised as far as it needs to end inside the window.
+    pure function level-with(row: length, h: length) -> length {
+        return max(root.pad, min(row - root.pad, root.room-height - root.pad - h));
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: 0px;
+        width: root.room-width;
+        height: root.room-height;
+        close-policy: no-auto-close;
+
+        TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    root.dismissed();
+                }
+            }
+            scroll-event(event) => {
+                accept
+            }
+        }
+
+        keys := FocusScope {
+            x: 0px;
+            y: 0px;
+            width: 0px;
+            height: 0px;
+            init => {
+                self.focus();
+            }
+            key-pressed(event) => {
+                root.key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+                accept
+            }
+        }
+
+        first := MenuFrame {
+            shown: root.levels.length > 0;
+            level: root.levels[0];
+            most-width: root.room-width - 2 * root.pad;
+            x: root.from-x(root.at-x, self.width);
+            y: root.from-y(root.at-y, self.height);
+            hovered(row) => {
+                root.hovered(0, row);
+            }
+            clicked(row) => {
+                root.clicked(0, row);
+            }
+            wheel(delta) => {
+                root.wheel(0, delta);
+            }
+        }
+
+        second := MenuFrame {
+            shown: root.levels.length > 1;
+            level: root.levels[1];
+            most-width: root.room-width - 2 * root.pad;
+            x: root.beside(first.x, first.width, self.width);
+            y: root.level-with(first.y + root.pad + self.level.anchor - first.level.scroll, self.height);
+            hovered(row) => {
+                root.hovered(1, row);
+            }
+            clicked(row) => {
+                root.clicked(1, row);
+            }
+            wheel(delta) => {
+                root.wheel(1, delta);
+            }
+        }
+
+        third := MenuFrame {
+            shown: root.levels.length > 2;
+            level: root.levels[2];
+            most-width: root.room-width - 2 * root.pad;
+            x: root.beside(second.x, second.width, self.width);
+            y: root.level-with(second.y + root.pad + self.level.anchor - second.level.scroll, self.height);
+            hovered(row) => {
+                root.hovered(2, row);
+            }
+            clicked(row) => {
+                root.clicked(2, row);
+            }
+            wheel(delta) => {
+                root.wheel(2, delta);
+            }
+        }
+
+        fourth := MenuFrame {
+            shown: root.levels.length > 3;
+            level: root.levels[3];
+            most-width: root.room-width - 2 * root.pad;
+            x: root.beside(third.x, third.width, self.width);
+            y: root.level-with(third.y + root.pad + self.level.anchor - third.level.scroll, self.height);
+            hovered(row) => {
+                root.hovered(3, row);
+            }
+            clicked(row) => {
+                root.clicked(3, row);
+            }
+            wheel(delta) => {
+                root.wheel(3, delta);
+            }
+        }
+    }
+}

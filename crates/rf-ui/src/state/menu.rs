@@ -666,10 +666,9 @@ const PER_LEAD: u32 = 21 * 28;
 
 /// The leading consonants in the order of the syllables, as the compatibility jamo a keyboard
 /// types: ㄱ ㄲ ㄴ ㄷ ㄸ ㄹ ㅁ ㅂ ㅃ ㅅ ㅆ ㅇ ㅈ ㅉ ㅊ ㅋ ㅌ ㅍ ㅎ.
-const LEADS: [char; 19] = [
-    '\u{3131}', '\u{3132}', '\u{3134}', '\u{3137}', '\u{3138}', '\u{3139}', '\u{3141}', '\u{3142}',
-    '\u{3143}', '\u{3145}', '\u{3146}', '\u{3147}', '\u{3148}', '\u{3149}', '\u{314A}', '\u{314B}',
-    '\u{314C}', '\u{314D}', '\u{314E}',
+const LEADS: [u32; 19] = [
+    0x3131, 0x3132, 0x3134, 0x3137, 0x3138, 0x3139, 0x3141, 0x3142, 0x3143, 0x3145, 0x3146, 0x3147,
+    0x3148, 0x3149, 0x314A, 0x314B, 0x314C, 0x314D, 0x314E,
 ];
 
 /// The number of the leading consonant of Hangul syllable `c` (0 for ㄱ).
@@ -682,9 +681,9 @@ fn leading_consonant(c: char) -> Option<u32> {
 
 /// The number of leading consonant `c`, typed as a compatibility jamo (ㄱ) or a conjoining one.
 fn consonant_index(c: char) -> Option<u32> {
-    if let Some(at) = LEADS.iter().position(|&lead| lead == c) {
+    let code = u32::from(c);
+    if let Some(at) = LEADS.iter().position(|&lead| lead == code) {
         return u32::try_from(at).ok();
     }
-    let code = u32::from(c);
     (0x1100..=0x1112).contains(&code).then(|| code - 0x1100)
 }

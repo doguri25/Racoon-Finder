@@ -1703,8 +1703,12 @@ fn the_columns_order_and_widths_come_from_the_menus_and_the_keys() {
     window.on_command(move |name| record.borrow_mut().push(format!("command {name}")));
     let button = labelled(&window, "보기", AccessibleRole::Button).remove(0);
     button.invoke_accessible_default_action();
+    // (Its items are the items of a list each, the menu's panels its lists.)
     for item in ["열", "열 순서", "수정한 날짜", "오른쪽으로"] {
-        choose_last(item);
+        labelled(&window, item, AccessibleRole::ListItem)
+            .pop()
+            .unwrap_or_else(|| panic!("the menu shows {item}"))
+            .mock_single_click(PointerEventButton::Left);
     }
     assert_eq!(taken(), ["move 0 1 3"]);
     button.invoke_accessible_default_action();
@@ -3254,7 +3258,7 @@ fn the_theme_follows_the_view_menu() {
     let open_themes = || {
         button[0].invoke_accessible_default_action();
         click("테마");
-        ElementHandle::find_by_accessible_label(&window, "✓").count()
+        menu_marks(&window)
     };
     // The theme's mark, the toolbar's, and 테마's density, size of text (보통, 100%) and
     // language (시스템 설정 따르기, I18N-01).
@@ -3299,18 +3303,12 @@ fn the_view_menu_chooses_the_density_and_the_size_of_the_text() {
         }
     });
     let button = labelled(&window, "보기", AccessibleRole::Button).remove(0);
-    let middle_y =
-        |element: &ElementHandle| element.absolute_position().y + element.size().height / 2.0;
     let item = |label: &str| {
         ElementHandle::find_by_accessible_label(&window, label)
             .next()
             .unwrap_or_else(|| panic!("the menu shows {label}"))
     };
-    let marked = |label: &str| {
-        let item = item(label);
-        ElementHandle::find_by_accessible_label(&window, "✓")
-            .any(|mark| (middle_y(&mark) - middle_y(&item)).abs() < 4.0)
-    };
+    let marked = |label: &str| menu_marked(&window, label);
     let densities = [
         "표시 밀도: 촘촘하게",
         "표시 밀도: 보통",
@@ -3366,18 +3364,23 @@ fn the_view_menu_chooses_the_density_and_the_size_of_the_text() {
     window.set_font_scale(130);
     window.window().set_size(LogicalSize::new(900.0, 560.0));
     slint::platform::update_timers_and_animations();
-    open();
-    let last = item(scales[3]);
-    let end = last.absolute_position().y + last.size().height;
+    // (Taller than the window, a panel scrolls: the keys bring an item into view, 테마 among
+    // the menu's items as well.)
+    button.invoke_accessible_default_action();
+    key_to_item(&window, "테마");
+    press(&window, Key::RightArrow);
+    key_to_item(&window, scales[3]);
+    let end = menu_item_end(&window, scales[3]);
     assert!(end <= 560.0, "테마 ends at {end}px of 560");
+    let last = item(scales[3]);
     let at = last.absolute_position();
     assert!(at.x + last.size().width <= 900.0, "{at:?}");
     for _ in 0..2 {
         press(&window, Key::Escape);
     }
     button.invoke_accessible_default_action();
-    let last = item("설정");
-    let end = last.absolute_position().y + last.size().height;
+    press(&window, Key::End);
+    let end = menu_item_end(&window, "설정");
     assert!(end <= 560.0, "the 보기 menu ends at {end}px of 560");
 }
 
@@ -4709,11 +4712,113 @@ fn the_tab(window: &MainWindow, title: &str) -> ElementHandle {
 
 /// Clicks the item `title` of the menu that shows.
 fn choose_item(window: &MainWindow, title: &str) {
-    // The tree's lists are named as the 보기 menu's 폴더 트리 is.
+    // The tree's lists are named as the 보기 menu's 폴더 트리 is, and so is a panel of the menu
+    // the app draws by the item it opened from.
     ElementHandle::find_by_accessible_label(window, title)
         .find(|element| element.accessible_role() != Some(AccessibleRole::List))
         .unwrap_or_else(|| panic!("the menu shows {title}"))
         .mock_single_click(slint::platform::PointerEventButton::Left);
+}
+
+/// The panels of the menu the app draws (THEME-07) that show: the menu, then each sub-menu open
+/// below it.
+fn menu_panels(window: &MainWindow) -> Vec<ElementHandle> {
+    ElementHandle::find_by_element_type_name(window, "MenuFrame")
+        .filter(|panel| panel.size().height > 0.0)
+        .collect()
+}
+
+/// The items of the menu the app draws that show, panel by panel. An item's mark is its state
+/// (`accessible-checked`) and its key its description, not texts of their own.
+fn menu_rows(window: &MainWindow) -> Vec<ElementHandle> {
+    menu_panels(window)
+        .iter()
+        .flat_map(|panel| {
+            panel
+                .query_descendants()
+                .match_accessible_role(AccessibleRole::ListItem)
+                .find_all()
+        })
+        .collect()
+}
+
+/// How many items of the menu the app draws show their marks.
+fn menu_marks(window: &MainWindow) -> usize {
+    menu_rows(window)
+        .iter()
+        .filter(|row| row.accessible_checked() == Some(true))
+        .count()
+}
+
+/// Whether the item `title` of the menu the app draws shows its mark.
+fn menu_marked(window: &MainWindow, title: &str) -> bool {
+    let row = menu_rows(window)
+        .into_iter()
+        .find(|row| row.accessible_label().as_deref() == Some(title))
+        .unwrap_or_else(|| panic!("the menu shows {title}"));
+    row.accessible_checked() == Some(true)
+}
+
+/// Keys the item `title` of the deepest panel of the menu the app draws with ↓, as a user
+/// would, which scrolls it into view where the panel scrolls.
+fn key_to_item(window: &MainWindow, title: &str) {
+    for _ in 0..40 {
+        let keyed = menu_rows(window).into_iter().any(|row| {
+            row.accessible_label().as_deref() == Some(title)
+                && row.accessible_item_selected() == Some(true)
+        });
+        if keyed {
+            return;
+        }
+        press(window, Key::DownArrow);
+    }
+    panic!("the keys reach {title}");
+}
+
+/// Where the item `title` of the menu the app draws ends in the window, checking that it shows
+/// whole inside its panel (which clips what it has scrolled out of view) and the window.
+fn menu_item_end(window: &MainWindow, title: &str) -> f32 {
+    for panel in menu_panels(window) {
+        let found = panel
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::ListItem)
+            .find_all()
+            .into_iter()
+            .find(|row| row.accessible_label().as_deref() == Some(title));
+        let Some(row) = found else {
+            continue;
+        };
+        let (top, end) = (
+            row.absolute_position().y,
+            row.absolute_position().y + row.size().height,
+        );
+        let at = panel.absolute_position().y;
+        let size = window.window().size();
+        assert!(
+            top >= at && end <= at + panel.size().height && end <= size.height as f32,
+            "{title} shows whole: {top}..{end} in a panel at {at}, {} tall",
+            panel.size().height
+        );
+        return end;
+    }
+    panic!("the menu shows {title}");
+}
+
+/// How far the item `title` of the menu the app draws ends below the top of its panel.
+fn menu_item_depth(window: &MainWindow, title: &str) -> f32 {
+    let end = menu_item_end(window, title);
+    let panel = menu_panels(window)
+        .into_iter()
+        .find(|panel| {
+            panel
+                .query_descendants()
+                .match_accessible_role(AccessibleRole::ListItem)
+                .find_all()
+                .iter()
+                .any(|row| row.accessible_label().as_deref() == Some(title))
+        })
+        .expect("the panel of the item");
+    end - panel.absolute_position().y
 }
 
 #[test]
@@ -5847,11 +5952,9 @@ fn the_tree_and_the_preview_panel_come_and_go() {
 /// The 보기 menu and each of its sub-menus fit a 900x560 window in Korean and in English, whose
 /// words are longer (I18N-01): with every item there is, every column and the largest look, each
 /// menu is shorter than the window, and the menus that show side by side (a sub-menu beside its
-/// menu) are narrower than it together. At the default size the menu's last item ends well
-/// before 500px in both. (The testing backend tells the size of a menu and the places of its
-/// items in it, not where it is in the window.) These are the menus Slint draws itself, which
-/// Linux shows: on Windows and macOS the same menus are the system's (muda), which the system
-/// places and sizes, and which this cannot measure.
+/// menu) are narrower than it together, each inside it. At the default size the menu's last item
+/// ends well before 500px below the menu's top in both. The app draws these menus on every
+/// system (THEME-07), so this is where each system shows them.
 #[test]
 fn the_view_menu_fits_the_smallest_window_in_both_languages() {
     let window = window();
@@ -5880,10 +5983,7 @@ fn the_view_menu_fits_the_smallest_window_in_both_languages() {
             }
         };
         open(&[]);
-        let last = ElementHandle::find_by_accessible_label(&window, &say("view-settings"))
-            .find(|item| item.accessible_role() == Some(AccessibleRole::Text))
-            .expect("the menu shows 설정");
-        let end = last.absolute_position().y + last.size().height;
+        let end = menu_item_depth(&window, &say("view-settings"));
         assert!(
             end < 490.0,
             "{lang:?}: the menu is {end}px tall to its last item"
@@ -5895,11 +5995,20 @@ fn the_view_menu_fits_the_smallest_window_in_both_languages() {
         window.set_font_scale(130);
         slint::platform::update_timers_and_animations();
         let fits = |shown: &str, count: usize| {
-            let sizes: Vec<LogicalSize> =
-                ElementHandle::find_by_element_type_name(&window, "MenuFrame")
-                    .map(|frame| frame.size())
-                    .collect();
+            let panels = menu_panels(&window);
+            let sizes: Vec<LogicalSize> = panels.iter().map(ElementHandle::size).collect();
             assert_eq!(sizes.len(), count, "{lang:?} {shown}: the menus that show");
+            // The app draws them where they show: each inside the window.
+            for panel in &panels {
+                let (at, size) = (panel.absolute_position(), panel.size());
+                assert!(
+                    at.x >= 0.0
+                        && at.y >= 0.0
+                        && at.x + size.width <= 900.0
+                        && at.y + size.height <= 560.0,
+                    "{lang:?} {shown}: a menu at {at:?}, {size:?}"
+                );
+            }
             let wide: f32 = sizes.iter().map(|size| size.width).sum();
             assert!(
                 wide <= 900.0,
@@ -5911,6 +6020,14 @@ fn the_view_menu_fits_the_smallest_window_in_both_languages() {
                     "{lang:?} {shown}: a menu {}px tall",
                     size.height
                 );
+            }
+        };
+        // At this look the menu scrolls in this window: the keys reach the sub-menus.
+        let open = |subs: &[&str]| {
+            button.invoke_accessible_default_action();
+            for sub in subs {
+                key_to_item(&window, &say(sub));
+                press(&window, Key::RightArrow);
             }
         };
         open(&[]);
@@ -6136,10 +6253,7 @@ fn the_view_menu_switches_the_layout() {
     // its last item ends well before 500px of the menu (the testing backend tells the places of
     // a menu's items in the menu).
     open("");
-    let last = ElementHandle::find_by_accessible_label(&window, "설정")
-        .next()
-        .expect("the menu shows 설정");
-    let end = last.absolute_position().y + last.size().height;
+    let end = menu_item_depth(&window, "설정");
     assert!(
         end < 490.0,
         "the 보기 menu is {end}px tall to its last item"
@@ -6182,7 +6296,7 @@ fn the_view_menu_switches_the_layout() {
     window.set_show_extensions(false);
     let marks = || {
         open("배치");
-        ElementHandle::find_by_accessible_label(&window, "✓").count()
+        menu_marks(&window)
     };
     for (tree, preview, dual, stacked, sync, count) in [
         (true, false, true, false, false, 2),
@@ -6213,15 +6327,7 @@ fn the_view_menu_s_folder_tree_menu_marks_the_mode_the_window_has() {
     };
     // 폴더 트리 ▸ marks the one mode the window has: shared, each pane's own, or hidden; and
     // only a tree that shows can be gone to.
-    let middle_y =
-        |element: &ElementHandle| element.absolute_position().y + element.size().height / 2.0;
-    let marked = |item: &str| {
-        let shown = ElementHandle::find_by_accessible_label(&window, item)
-            .next()
-            .unwrap_or_else(|| panic!("the menu shows {item}"));
-        ElementHandle::find_by_accessible_label(&window, "✓")
-            .any(|mark| (middle_y(&mark) - middle_y(&shown)).abs() < 4.0)
-    };
+    let marked = |item: &str| menu_marked(&window, item);
     for (shown, per_pane, mode) in [
         (true, false, "공유 트리"),
         (true, true, "패널별 트리"),
@@ -6247,14 +6353,13 @@ fn the_view_menu_s_folder_tree_menu_marks_the_mode_the_window_has() {
         press(&window, Key::Escape);
         calls.take();
     }
-    // The tree's own menu shows the key of 트리 숨김 (KEY-03).
+    // The tree's own menu shows the key of 트리 숨김 (KEY-03), at the item's right.
     ui_bridge::show_shortcuts(&window, Os::Windows);
     open("폴더 트리");
-    assert!(
-        ElementHandle::find_by_accessible_label(&window, "트리 숨김  (Ctrl+B)")
-            .next()
-            .is_some()
-    );
+    assert!(menu_rows(&window).iter().any(|row| {
+        row.accessible_label().as_deref() == Some("트리 숨김")
+            && row.accessible_description().as_deref() == Some("Ctrl+B")
+    }));
     press(&window, Key::Escape);
     press(&window, Key::Escape);
 }
@@ -6279,11 +6384,7 @@ fn the_view_menu_puts_the_job_panel_in_a_window_of_its_own() {
     for (in_window, marks) in [(false, 2), (true, 3)] {
         window.set_jobs_window(in_window);
         open();
-        assert_eq!(
-            ElementHandle::find_by_accessible_label(&window, "✓").count(),
-            marks,
-            "별도 창 {in_window}"
-        );
+        assert_eq!(menu_marks(&window), marks, "별도 창 {in_window}");
         press(&window, Key::Escape);
         press(&window, Key::Escape);
     }
@@ -6337,19 +6438,11 @@ fn the_view_menu_s_settings_choose_what_a_drop_does() {
     window.set_show_thumbnails(false);
     window.set_long_press(false);
     window.set_long_press_ms(0);
-    let middle_y =
-        |element: &ElementHandle| element.absolute_position().y + element.size().height / 2.0;
-    let marked_by = |item: &str| {
-        let marked = ElementHandle::find_by_accessible_label(&window, item)
-            .next()
-            .unwrap_or_else(|| panic!("the menu shows {item}"));
-        ElementHandle::find_by_accessible_label(&window, "✓")
-            .any(|mark| (middle_y(&mark) - middle_y(&marked)).abs() < 4.0)
-    };
+    let marked_by = |item: &str| menu_marked(&window, item);
     for (choice, item) in items {
         window.set_drag_default(choice);
         open(&["설정"]);
-        let marks = ElementHandle::find_by_accessible_label(&window, "✓").count();
+        let marks = menu_marks(&window);
         assert_eq!(marks, 2, "{item}");
         assert!(marked_by(item), "the mark is by {item}");
         for _ in 0..2 {
@@ -6359,10 +6452,7 @@ fn the_view_menu_s_settings_choose_what_a_drop_does() {
     // The switch of the undo toast has its mark while it is on.
     window.set_move_undo_toast(true);
     open(&["설정"]);
-    assert_eq!(
-        ElementHandle::find_by_accessible_label(&window, "✓").count(),
-        3
-    );
+    assert_eq!(menu_marks(&window), 3);
     assert!(marked_by("끌어서 옮긴 뒤 되돌리기 알림"));
     for _ in 0..2 {
         press(&window, Key::Escape);
@@ -6401,12 +6491,11 @@ fn the_view_menu_s_settings_choose_what_a_drop_does() {
     window.set_system_menu_offered(true);
     // With every item there is (the Windows one too), the sub-menu still ends inside a 900x560
     // window.
+    // (Taller than the window, a panel scrolls: the keys bring an item into view.)
     window.window().set_size(LogicalSize::new(900.0, 560.0));
     open(&["설정"]);
-    let last = ElementHandle::find_by_accessible_label(&window, windows_menu)
-        .next()
-        .expect("the menu shows the Windows item");
-    let end = last.absolute_position().y + last.size().height;
+    press(&window, Key::End);
+    let end = menu_item_end(&window, windows_menu);
     assert!(end <= 560.0, "설정 ends at {end}px of 560");
     choose_item(&window, windows_menu);
     assert_eq!(calls.take(), ["toggle-system-menu-first"]);
@@ -6429,15 +6518,7 @@ fn the_view_menu_s_settings_choose_whether_a_transfer_asks_about_each_failure() 
         }
     };
     let ask = "복사·이동 오류는 파일마다 묻기";
-    let middle_y =
-        |element: &ElementHandle| element.absolute_position().y + element.size().height / 2.0;
-    let marked = || {
-        let item = ElementHandle::find_by_accessible_label(&window, ask)
-            .next()
-            .unwrap_or_else(|| panic!("the menu shows {ask}"));
-        ElementHandle::find_by_accessible_label(&window, "✓")
-            .any(|mark| (middle_y(&mark) - middle_y(&item)).abs() < 4.0)
-    };
+    let marked = || menu_marked(&window, ask);
     // Off at first (XFER-09: a transfer carries on and lists its failures at the end): the item
     // has no mark, below the switch of the undo toast, and says its command.
     open();
@@ -6461,20 +6542,17 @@ fn the_view_menu_s_settings_choose_whether_a_transfer_asks_about_each_failure() 
     assert!(!marked());
     close();
     // The keys reach it (KEY-02): F10 opens the menu, as its test shows; here the item is in
-    // the sub-menu the keys walk, inside the smallest window with every other item there is.
+    // the sub-menu the keys walk, inside the smallest window with every other item there is
+    // (taller than the window, the panel scrolls each item the keys reach into view).
     window.window().set_size(LogicalSize::new(900.0, 560.0));
     window.set_system_menu_offered(true);
     window.set_removal_offer(2);
     open();
-    let item = ElementHandle::find_by_accessible_label(&window, ask)
-        .next()
-        .expect("the item");
-    let end = item.absolute_position().y + item.size().height;
+    key_to_item(&window, ask);
+    let end = menu_item_end(&window, ask);
     assert!(end <= 560.0, "the item ends at {end}px of 560");
-    let last = ElementHandle::find_by_accessible_label(&window, "제거 프로그램 열기")
-        .next()
-        .expect("the last item");
-    let end = last.absolute_position().y + last.size().height;
+    press(&window, Key::End);
+    let end = menu_item_end(&window, "제거 프로그램 열기");
     assert!(end <= 560.0, "설정 ends at {end}px of 560");
 }
 
@@ -7442,9 +7520,17 @@ fn the_view_menu_s_order_items_show_the_key_and_the_direction() {
     assert_eq!(calls.take(), ["sort 0 0 true"]);
 }
 
-/// Whether the item `title` of a menu that shows has its check mark: a menu item's `✓` comes
-/// just before its title among the texts.
+/// Whether an item `title` of a menu that shows has its check mark: the item's own state in the
+/// menu the app draws (THEME-07), and in a menu Slint draws its `✓`, which comes just before its
+/// title among the texts.
 fn marked(window: &MainWindow, title: &str) -> bool {
+    let rows: Vec<ElementHandle> = menu_rows(window)
+        .into_iter()
+        .filter(|row| row.accessible_label().as_deref() == Some(title))
+        .collect();
+    if !rows.is_empty() {
+        return rows.iter().any(|row| row.accessible_checked() == Some(true));
+    }
     let texts: Vec<SharedString> = i_slint_backend_testing::ElementQuery::from_root(window)
         .match_accessible_role(AccessibleRole::Text)
         .find_all()
@@ -8212,10 +8298,11 @@ fn the_view_menu_shows_and_hides_the_extensions() {
     window.set_show_extensions(false);
     button.invoke_accessible_default_action();
     assert!(!marked(&window, "파일 확장자 보기"));
-    assert_eq!(
-        labelled(&window, "파일 확장자 보기", AccessibleRole::Text).len(),
-        1
-    );
+    let shown = menu_rows(&window)
+        .into_iter()
+        .filter(|row| row.accessible_label().as_deref() == Some("파일 확장자 보기"))
+        .count();
+    assert_eq!(shown, 1);
     press(&window, Key::Escape);
 }
 
@@ -12831,4 +12918,112 @@ fn the_job_window_shows_the_keys_line_again_as_it_shrinks() {
     own.window().set_size(LogicalSize::new(520.0, 460.0));
     slint::platform::update_timers_and_animations();
     assert!(line_shows(8, 460.0), "the keys' line shows again");
+}
+
+/// A press beside the menu the app draws (THEME-07) closes it and goes no further, as the
+/// menus Slint and the systems drew did: the button pressed does nothing, with either mouse
+/// button, and once the menu has closed a press does what it does; a press on the 보기 button
+/// closes the menu without opening it again. While it shows, the menu has every key: a lone Alt
+/// (which winit sends on Windows as an owned job window opens), F10 and a letter no item starts
+/// with neither close it nor reach the window; Esc closes it, and the keys are the window's again.
+#[test]
+fn a_press_beside_the_menu_closes_it_and_goes_no_further() {
+    use slint::platform::PointerEventButton;
+    let window = window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_command(move |name| record.note(name.to_string()));
+    let record = calls.clone();
+    window.on_key(move |text, _, _, _, _, _| {
+        record.note(format!("key {text}"));
+        true
+    });
+    let button = labelled(&window, "보기", AccessibleRole::Button).remove(0);
+    let shows = || !menu_panels(&window).is_empty();
+    let new_folder = labelled(&window, "새 폴더", AccessibleRole::Button).remove(0);
+    for pressed in [PointerEventButton::Left, PointerEventButton::Right] {
+        button.invoke_accessible_default_action();
+        assert!(shows());
+        new_folder.mock_single_click(pressed);
+        assert!(!shows(), "{pressed:?}");
+        assert_eq!(calls.take(), Vec::<String>::new(), "{pressed:?}");
+    }
+    new_folder.mock_single_click(PointerEventButton::Left);
+    assert_eq!(calls.take(), ["new-folder"]);
+    button.invoke_accessible_default_action();
+    button.mock_single_click(PointerEventButton::Left);
+    assert!(!shows());
+    assert_eq!(calls.take(), Vec::<String>::new());
+
+    button.invoke_accessible_default_action();
+    press(&window, Key::Alt);
+    press(&window, Key::F10);
+    chord(&window, &["q"]);
+    press(&window, Key::Tab);
+    assert!(shows());
+    assert_eq!(calls.take(), Vec::<String>::new());
+    press(&window, Key::Escape);
+    assert!(!shows());
+    chord(&window, &["a"]);
+    assert_eq!(calls.take(), ["key a"]);
+}
+
+/// The menu the app draws (THEME-07) stays inside the window: taller than it, a menu scrolls, with
+/// the wheel turned over it and with the keys, which keep the keyed item in view; a sub-menu with
+/// no room at its menu's right opens at its left, and ends inside the window.
+#[test]
+fn the_menu_the_app_draws_stays_inside_the_window() {
+    let window = window();
+    ui_bridge::follow_theme(&window);
+    window.invoke_show_theme();
+    window.set_density(2);
+    window.set_font_scale(130);
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    slint::platform::update_timers_and_animations();
+    let button = labelled(&window, "보기", AccessibleRole::Button).remove(0);
+    button.invoke_accessible_default_action();
+    let panel = menu_panels(&window).remove(0);
+    let (at, size) = (panel.absolute_position(), panel.size());
+    assert!(at.y >= 0.0 && at.y + size.height <= 560.0, "{at:?} {size:?}");
+    let first = menu_rows(&window).remove(0);
+    let top = first.absolute_position().y;
+    // The wheel turned toward the user brings the items below into view.
+    window.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0),
+        delta_x: 0.0,
+        delta_y: -60.0,
+    });
+    assert!(first.absolute_position().y < top, "the menu scrolls");
+    // Home keys the first item, and it shows again where it was; End the last, which shows whole.
+    press(&window, Key::Home);
+    assert_eq!(first.accessible_item_selected(), Some(true));
+    assert_eq!(first.absolute_position().y, top);
+    press(&window, Key::End);
+    let last = menu_rows(&window)
+        .pop()
+        .and_then(|row| row.accessible_label())
+        .expect("the menu has items");
+    menu_item_end(&window, &last);
+
+    key_to_item(&window, "테마");
+    press(&window, Key::RightArrow);
+    let panels = menu_panels(&window);
+    assert_eq!(panels.len(), 2);
+    let (menu, sub) = (&panels[0], &panels[1]);
+    let (m, s) = (menu.absolute_position(), sub.absolute_position());
+    assert!(
+        m.x + menu.size().width + sub.size().width > 900.0,
+        "no room at its right: {m:?} {:?} {:?}",
+        menu.size(),
+        sub.size()
+    );
+    assert!(
+        s.x >= 0.0 && s.x + sub.size().width <= m.x + 2.0,
+        "the sub-menu at {s:?} opens left of its menu at {m:?}"
+    );
+    assert!(s.y >= 0.0 && s.y + sub.size().height <= 560.0, "{s:?}");
+    for _ in 0..2 {
+        press(&window, Key::Escape);
+    }
+    assert!(menu_panels(&window).is_empty());
 }
