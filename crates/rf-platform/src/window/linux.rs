@@ -5,10 +5,14 @@
 //! already. A window's id names it on the X server for every client.
 //!
 //! Making a connection reads the X authority file, which the UI thread never does: the write is
-//! a worker thread's, and a failure there is not told (the window then stands on its own, as
-//! where there is no way). Wayland has no such way here: [`WindowError::Unsupported`].
+//! a worker thread's, whose answer the caller waits for, [`ANSWER_WAIT`] at most. So the server
+//! has the property before the caller goes on (and, say, brings the owner forward: the window
+//! manager then knows to keep the child above it), and a failure is told. Wayland has no such
+//! way here: [`WindowError::Unsupported`].
 
 use std::io;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 use x11rb::connection::Connection;
@@ -19,6 +23,11 @@ use super::{Way, WindowError};
 
 /// The way of this system.
 pub(super) const WAY: Way = Way::Transient;
+
+/// How long the caller waits for the worker's answer. A local X server answers in a few
+/// milliseconds; past this the window is told to stand on its own (the property may still be
+/// written later, which only keeps it above its owner).
+const ANSWER_WAIT: Duration = Duration::from_millis(250);
 
 /// The X11 id of `handle`'s window; `None` for a handle of another kind (Wayland's) or an id
 /// that is none.
@@ -37,13 +46,24 @@ pub(super) fn set_owner(
     let (Some(child), Some(owner)) = (window_of(child), window_of(owner)) else {
         return Err(WindowError::Unsupported);
     };
+    transient_in_time(child, owner)
+}
+
+/// [`transient_for`] on a worker thread, whose answer this waits for, [`ANSWER_WAIT`] at most.
+fn transient_in_time(child: u32, owner: u32) -> Result<(), WindowError> {
+    let (tell, answer) = mpsc::channel();
     std::thread::Builder::new()
         .name("rf-platform-owner".to_owned())
         .spawn(move || {
-            let _ = transient_for(child, owner);
+            let _ = tell.send(transient_for(child, owner));
         })
-        .map(drop)
-        .map_err(WindowError::Failed)
+        .map_err(WindowError::Failed)?;
+    answer.recv_timeout(ANSWER_WAIT).unwrap_or_else(|_| {
+        Err(WindowError::Failed(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the X server did not answer in time",
+        )))
+    })
 }
 
 /// Writes `WM_TRANSIENT_FOR` = `owner` on the X11 window `child`, on a connection of its own to
@@ -77,6 +97,16 @@ mod tests {
     fn a_window_that_is_none_belongs_to_no_other() {
         // With a display or without (no X server to reach): window 0 is no window.
         assert!(matches!(transient_for(0, 0), Err(WindowError::Failed(_))));
+    }
+
+    #[test]
+    fn a_window_the_server_does_not_have_belongs_to_no_other_and_the_caller_hears_so() {
+        // Without a display the worker cannot connect; with one, the server has no such
+        // windows. Either way the answer comes back, within the wait.
+        let started = std::time::Instant::now();
+        let told = transient_in_time(0x7fff_fff0, 0x7fff_fff1);
+        assert!(matches!(told, Err(WindowError::Failed(_))), "{told:?}");
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

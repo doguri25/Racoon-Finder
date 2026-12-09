@@ -5,8 +5,8 @@
 
 //! A child window on macOS: `[owner addChildWindow:child ordered:NSWindowAbove]`, the windows
 //! being those of the views of their content that the handles name (winit's). A child window
-//! stays above its parent, moves with it, and goes with it into the Dock when the parent is
-//! minimized. `AppKit` lets a child go from its parent when the child is ordered out (hidden), so
+//! stays above its parent, moves with it, and is hidden with it while the parent is minimized.
+//! `AppKit` lets a child go from its parent when the child is ordered out (hidden), so
 //! the app makes it a child again at each show; a window that is a child of that parent already
 //! is left alone. Only on the main thread, where the windows live.
 

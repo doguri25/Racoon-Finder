@@ -1,12 +1,12 @@
 //! One window that belongs to another (LAY-09): the job panel's own window is the main
-//! window's, so that it stays above the main window, goes with it when it is minimized, and has
-//! no button of its own on the taskbar ([`set_owner`]). The app hands over both windows as winit
-//! gives them (raw-window-handle 0.6, borrowed from the live windows).
+//! window's, so that it stays above the main window and goes with it when it is minimized
+//! ([`set_owner`]). The app hands over both windows as winit gives them (raw-window-handle 0.6,
+//! borrowed from the live windows).
 //!
 //! - **Windows:** an owned top-level window, `SetWindowLongPtrW(child, GWLP_HWNDPARENT, owner)`.
-//!   The shell gives a window its taskbar button, or takes it away, only as the window shows, so
-//!   a window that shows already is hidden first and shown again after the change, without
-//!   being activated (`SW_SHOWNA`). A window owned by that owner already is left alone.
+//!   The change neither shows, hides nor activates the window, and its taskbar button stays (a
+//!   window with `WS_EX_APPWINDOW`, as winit makes them, keeps its own). A window owned by that
+//!   owner already is left alone.
 //! - **macOS:** a child window, `[owner addChildWindow:child ordered:NSWindowAbove]`, the windows
 //!   being those of the `NSView`s the handles name. Only on the main thread, where the windows
 //!   live. A child window moves with its parent, and `AppKit` lets it go when it is ordered
@@ -14,13 +14,14 @@
 //! - **X11:** `WM_TRANSIENT_FOR` on the child, naming the owner, which window managers read as
 //!   "keep it above that window, and minimize it with it". It is written on an X connection of
 //!   its own (x11rb's, in pure Rust), on a worker thread: making a connection reads the X
-//!   authority file, which the UI thread never does. So a failure there is not told; the window
-//!   then stands on its own, as where there is no way.
+//!   authority file, which the UI thread never does. The call waits for the worker's answer, a
+//!   quarter of a second at most, so the server has the property when it returns, and a failure
+//!   (no answer in time, too) is told.
 //! - **Wayland**, a window of another kind (the web), or two windows of different kinds:
 //!   [`WindowError::Unsupported`], and nothing changes: the window stands on its own.
 //!
-//! Every call is the UI thread's (the windows' own), and does not wait for anything but the
-//! window system.
+//! Every call is the UI thread's (the windows' own), and waits for nothing but the window
+//! system (on X11, for the worker that talks to it, as above).
 
 use std::fmt;
 use std::io;
@@ -113,9 +114,8 @@ fn way(child: RawWindowHandle, owner: RawWindowHandle) -> Option<Way> {
 }
 
 /// Makes `child` a window of `owner`'s (LAY-09): on Windows an owned window, on macOS a child
-/// window, on X11 a transient one (the module's notes say how). It stays above `owner`, goes
-/// with it when `owner` is minimized, and shows no taskbar button of its own; it does not take
-/// the keyboard here.
+/// window, on X11 a transient one (the module's notes say how). It stays above `owner` and goes
+/// with it when `owner` is minimized; it is neither shown nor given the keyboard here.
 ///
 /// [`WindowError::Unsupported`] where the system has no way (Wayland) or the windows are of
 /// different kinds; [`WindowError::NoHandle`] for a window without a handle; a window asked to

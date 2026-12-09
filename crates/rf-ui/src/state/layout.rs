@@ -575,6 +575,10 @@ pub struct Placement {
 /// `start-width` and `start-height`).
 pub const DEFAULT_WINDOW: (u32, u32) = (1280, 800);
 
+/// The size the job panel's own window opens at without a saved one, in logical pixels
+/// (`JobWindow`'s `preferred-width` and `preferred-height`).
+pub const DEFAULT_JOB_WINDOW: (u32, u32) = (720, 620);
+
 /// How much of the window, in logical pixels across and down, has to be on a screen for the
 /// window to count as on it: enough of its title bar to take hold of and drag.
 pub const ON_SCREEN: (u32, u32) = (64, 32);
@@ -606,6 +610,30 @@ pub const BOTTOM_EDGE: u32 = 48;
 /// Without a screen the system tells of, the place is as saved: nothing to check it against.
 /// Pure: it asks the system nothing.
 pub fn placement(saved: SavedPlace, screens: &[Screen]) -> Placement {
+    place(saved, screens, DEFAULT_WINDOW, crate::settings::MIN_WINDOW)
+}
+
+/// Where the job panel's own window opens (LAY-09), from where it was (`saved`), by the rules
+/// of [`placement`] at that window's sizes: [`DEFAULT_JOB_WINDOW`] without a saved size, and
+/// never smaller than `settings::MIN_JOB_WINDOW`. Off every screen (or nowhere known), it opens
+/// where the window system puts a new window.
+pub fn job_placement(saved: SavedPlace, screens: &[Screen]) -> Placement {
+    place(
+        saved,
+        screens,
+        DEFAULT_JOB_WINDOW,
+        crate::settings::MIN_JOB_WINDOW,
+    )
+}
+
+/// [`placement`] for a window that opens at `default` without a saved size and is never
+/// smaller than `least`.
+fn place(
+    saved: SavedPlace,
+    screens: &[Screen],
+    default: (u32, u32),
+    least: (u32, u32),
+) -> Placement {
     let Some(main) = screens.first() else {
         return Placement {
             position: saved.position,
@@ -613,7 +641,7 @@ pub fn placement(saved: SavedPlace, screens: &[Screen]) -> Placement {
             maximized: saved.maximized,
         };
     };
-    let wanted = saved.size.unwrap_or(DEFAULT_WINDOW);
+    let wanted = saved.size.unwrap_or(default);
     let on = saved.position.and_then(|corner| {
         screens
             .iter()
@@ -629,14 +657,14 @@ pub fn placement(saved: SavedPlace, screens: &[Screen]) -> Placement {
     let (position, size) = match (saved.position, on) {
         (Some(corner), Some(screen)) if whole_on(corner, wanted, screen) => (corner, wanted),
         (Some(corner), Some(screen)) => {
-            let size = fit(wanted, screen);
+            let size = fit(wanted, screen, least);
             (inside(corner, outer(size, screen.scale), screen), size)
         }
         _ => {
             let size = if whole_on((main.x, main.y), wanted, main) {
                 wanted
             } else {
-                fit(wanted, main)
+                fit(wanted, main, least)
             };
             return Placement {
                 position: None,
@@ -671,9 +699,8 @@ fn outer(size: (u32, u32), scale: f64) -> (u32, u32) {
 }
 
 /// `size` (logical) made no larger than `screen` less [`FRAME`] and [`BOTTOM_EDGE`], and no
-/// smaller than the window's least.
-fn fit(size: (u32, u32), screen: &Screen) -> (u32, u32) {
-    let least = crate::settings::MIN_WINDOW;
+/// smaller than the window's `least`.
+fn fit(size: (u32, u32), screen: &Screen, least: (u32, u32)) -> (u32, u32) {
     let room = logical((screen.width, screen.height), screen.scale);
     let room = (
         room.0.saturating_sub(FRAME.0),

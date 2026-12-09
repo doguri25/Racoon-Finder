@@ -1,7 +1,8 @@
 //! How the [`Controller`] keeps the [`Settings`] while the app runs: the look at the folders of
 //! the last run's tabs at the start, the theme of the 보기 menu, the window's size, place and
-//! maximized state (LAY-07: put back at the start with [`placement`]), and the saves after a
-//! change and as the app ends ([`SaveLedger`] decides when).
+//! maximized state (LAY-07: put back at the start with [`placement`]), the place and size of the
+//! job panel's own window (LAY-09: put back as it is made, with [`job_placement`]), and the
+//! saves after a change and as the app ends ([`SaveLedger`] decides when).
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
@@ -12,15 +13,19 @@ use std::time::{Duration, Instant};
 
 use rf_core::VPath;
 use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::winit::monitor::MonitorHandle;
 use slint::{ComponentHandle, TimerMode};
 
 use super::{Controller, with};
 use crate::i18n;
 use crate::pane::ancestors;
-use crate::settings::{Density, FontScale, Found, LanguageChoice, Look, Settings, ThemeChoice};
-use crate::state::{Placement, Screen, placement};
+use crate::settings::{
+    Density, FontScale, Found, LanguageChoice, Look, Settings, ThemeChoice, WindowPlace,
+};
+use crate::state::{Placement, Screen, job_placement, placement};
 use crate::ui_bridge::post;
 use crate::words;
+use crate::{JobWindow, MainWindow};
 
 /// How long after a change of what the settings keep they are written: the changes in that
 /// time are written together.
@@ -302,6 +307,57 @@ impl WindowWord {
     fn own(self) -> bool {
         self.visible && !self.maximized && !self.minimized && !self.fullscreen
     }
+
+    /// What `window` is now, by Slint's word and the window system's own: asked at a move or a
+    /// resize of the window, not at every change of the state.
+    fn of(window: &slint::Window) -> WindowWord {
+        let (maximized, minimized, fullscreen) = window
+            .with_winit_window(|winit| {
+                (
+                    winit.is_maximized(),
+                    winit.is_minimized() == Some(true),
+                    winit.fullscreen().is_some(),
+                )
+            })
+            .unwrap_or_default();
+        WindowWord {
+            visible: window.is_visible(),
+            maximized: maximized || window.is_maximized(),
+            minimized: minimized || window.is_minimized(),
+            fullscreen: fullscreen || window.is_fullscreen(),
+        }
+    }
+}
+
+/// The screens of the desktop as the window system tells them, the system's main one (`main`)
+/// first, then the others of `all` ([`placement`], [`job_placement`]).
+pub(super) fn screens(
+    main: Option<&MonitorHandle>,
+    all: impl Iterator<Item = MonitorHandle>,
+) -> Vec<Screen> {
+    main.into_iter()
+        .cloned()
+        .chain(all.filter(|monitor| Some(monitor) != main))
+        .map(|monitor| {
+            let at = monitor.position();
+            let size = monitor.size();
+            Screen {
+                x: at.x,
+                y: at.y,
+                width: size.width,
+                height: size.height,
+                scale: monitor.scale_factor(),
+            }
+        })
+        .collect()
+}
+
+/// The screens of the desktop, as the window system tells them to `window` ([`screens`]);
+/// `None` for a window of another backend than winit's (the tests') or one not made yet.
+fn screens_of(window: &MainWindow) -> Option<Vec<Screen>> {
+    window.window().with_winit_window(|winit| {
+        screens(winit.primary_monitor().as_ref(), winit.available_monitors())
+    })
 }
 
 /// What the settings keep of the window (LAY-07), from what the window system tells as the
@@ -311,7 +367,7 @@ impl WindowWord {
 /// (-32000, -32000). A maximize the start asked for is kept until the window has shown
 /// maximized: the words before it (the window made at its normal size, then maximized) do not
 /// undo it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct WindowKept {
     size: Option<(u32, u32)>,
     position: Option<(i32, i32)>,
@@ -329,6 +385,24 @@ impl WindowKept {
             maximized: settings.maximized,
             maximizing: settings.maximized,
         }
+    }
+
+    /// What the settings say of the job panel's own window at the start (LAY-09): its size and
+    /// place, never maximized.
+    pub(super) fn job(settings: &Settings) -> WindowKept {
+        let saved = settings.job_window_place();
+        WindowKept {
+            size: saved.size,
+            position: saved.position,
+            maximized: false,
+            maximizing: false,
+        }
+    }
+
+    /// The place the settings keep of the job panel's own window (`job_window`): its last size
+    /// and corner of its own; `None` before it had a size.
+    fn job_place(&self) -> Option<WindowPlace> {
+        self.size.map(|size| WindowPlace::new(self.position, size))
     }
 
     /// The start puts the window at `placed` ([`placement`]).
@@ -489,7 +563,8 @@ impl Controller {
     /// The settings with what the window shows now, and their text: the tabs, the active pane,
     /// the hidden items, the recent targets, the choices of 보기 ▸ 설정, the theme, the
     /// window's size and place (both kept as they were while the window is maximized, full
-    /// screen or minimized) and whether it is maximized. `None` before the panes show.
+    /// screen or minimized), whether it is maximized, and the job panel's own window's place
+    /// and size (the same way). `None` before the panes show.
     fn snapshot(&self) -> Option<(Settings, String)> {
         let mut settings = self.settings.borrow().clone();
         {
@@ -516,6 +591,7 @@ impl Controller {
         }
         settings.window_at = kept.position();
         settings.maximized = kept.maximized();
+        settings.job_window = self.panel.kept.borrow().job_place();
         let text = settings.to_text().ok()?;
         Some((settings, text))
     }
@@ -531,10 +607,23 @@ impl Controller {
     /// the preferred size, the first show asks for that size, and on Windows and macOS a window
     /// asked for a size is maximized no more (winit's `request_inner_size`). The window is made
     /// at this size, which is the size a maximized window goes back to.
+    ///
+    /// The job panel's own window, which a start opens before the loop when the layout has it,
+    /// goes on the same screens ([`Controller::place_job_window`]).
     pub(super) fn place_window(&self, screens: &[Screen]) {
         let Some(saved) = self.saved_place.take() else {
             return;
         };
+        *self.panel.screens.borrow_mut() = Some(screens.to_vec());
+        let own = self
+            .panel
+            .window
+            .borrow()
+            .as_ref()
+            .map(ComponentHandle::clone_strong);
+        if let Some(own) = own {
+            self.place_job_window_on(&own, Some(screens));
+        }
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -592,28 +681,91 @@ impl Controller {
         self.window_kept.borrow_mut().resized(size, word);
     }
 
-    /// What the window is now, by Slint's word and the window system's own: asked at a move or
-    /// a resize of the window, not at every change of the state.
+    /// What the window is now ([`WindowWord::of`]).
     fn window_word(&self) -> WindowWord {
-        let Some(window) = self.window.upgrade() else {
-            return WindowWord::default();
-        };
-        let shown = window.window();
-        let (maximized, minimized, fullscreen) = shown
-            .with_winit_window(|winit| {
-                (
-                    winit.is_maximized(),
-                    winit.is_minimized() == Some(true),
-                    winit.fullscreen().is_some(),
-                )
+        self.window
+            .upgrade()
+            .map_or_else(WindowWord::default, |window| {
+                WindowWord::of(window.window())
             })
-            .unwrap_or_default();
-        WindowWord {
-            visible: shown.is_visible(),
-            maximized: maximized || shown.is_maximized(),
-            minimized: minimized || shown.is_minimized(),
-            fullscreen: fullscreen || shown.is_fullscreen(),
+    }
+
+    /// Puts the job panel's own window `own`, which is about to show for the first time, where
+    /// it was when it last had a place of its own (LAY-09), checked against the screens the
+    /// main window is told of ([`job_placement`]: off every screen, where the system puts a new
+    /// window; partly off, moved onto the screen; larger than it, made to fit). Without a
+    /// saved place it opens at its own size, where the system puts it. Before the window
+    /// system makes it.
+    ///
+    /// Until the window system has made the main window, the screens are those the event loop
+    /// told of as it started; a window opened before that gets its size now and its place as
+    /// the loop starts ([`Controller::place_window`]), as the main window does.
+    pub(super) fn place_job_window(&self, own: &JobWindow) {
+        let screens = self
+            .window
+            .upgrade()
+            .and_then(|main| screens_of(&main))
+            .or_else(|| self.panel.screens.borrow().clone());
+        self.place_job_window_on(own, screens.as_deref());
+    }
+
+    /// Puts the job panel's own window `own` where it was ([`Controller::place_job_window`]),
+    /// on `screens`; `None` while they are not known yet: its size alone then.
+    fn place_job_window_on(&self, own: &JobWindow, screens: Option<&[Screen]>) {
+        let saved = {
+            let kept = self.panel.kept.borrow();
+            crate::state::SavedPlace {
+                position: kept.position(),
+                size: kept.size(),
+                maximized: false,
+            }
+        };
+        if saved.size.is_none() {
+            return;
         }
+        let placed = job_placement(saved, screens.unwrap_or_default());
+        if let Some((width, height)) = placed.size {
+            own.window()
+                .set_size(slint::LogicalSize::new(logical(width), logical(height)));
+        }
+        if screens.is_none() {
+            return;
+        }
+        if let Some((x, y)) = placed.position {
+            own.window()
+                .set_position(slint::PhysicalPosition::new(x, y));
+        }
+        self.panel.kept.borrow_mut().placed(placed);
+    }
+
+    /// The job panel's own window moved to `corner` (outer, physical, as winit's `Moved`
+    /// tells): the settings keep it while that window has a place of its own.
+    pub(super) fn job_window_moved(&self, corner: (i32, i32)) {
+        let Some(word) = self.job_window_word() else {
+            return;
+        };
+        self.panel.kept.borrow_mut().moved(corner, word);
+        self.plan_save();
+    }
+
+    /// The job panel's own window has `size` now (logical, as winit's `Resized` tells it at
+    /// the window's scale): the settings keep it while that window has a size of its own.
+    pub(super) fn job_window_resized(&self, size: slint::LogicalSize) {
+        let Some(word) = self.job_window_word() else {
+            return;
+        };
+        let size = whole_pixels(size.width).zip(whole_pixels(size.height));
+        self.panel.kept.borrow_mut().resized(size, word);
+        self.plan_save();
+    }
+
+    /// What the job panel's own window is now ([`WindowWord::of`]); `None` while there is none.
+    fn job_window_word(&self) -> Option<WindowWord> {
+        self.panel
+            .window
+            .borrow()
+            .as_ref()
+            .map(|own| WindowWord::of(own.window()))
     }
 
     /// After a change (the window moved, too): a save [`SAVE_DELAY`] from now, when the

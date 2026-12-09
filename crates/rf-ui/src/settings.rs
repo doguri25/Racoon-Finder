@@ -1,7 +1,8 @@
 //! The settings kept between runs, in `settings.toml` in the app's config folder
 //! (`AppPaths::config_dir`): the theme, whether hidden items show and whether the names show
 //! their extensions (`hide_extensions`, NAV-11), the window's size, place and maximized state
-//! (`window`, `window_at`, `maximized`, LAY-07) and layout (`[layout]`, with the folder tree's
+//! (`window`, `window_at`, `maximized`, LAY-07), the place and size of the job panel's own window
+//! (`job_window`, LAY-09) and layout (`[layout]`, with the folder tree's
 //! mode, `tree`, LAY-03, the job panel's place, `jobs_window`, LAY-09, and the toolbar,
 //! `hide_toolbar`, LAY-10), the tabs of both panes (in their order, pinned or not) and which one
 //! has the
@@ -101,6 +102,9 @@ pub const MIN_WINDOW: (u32, u32) = (900, 560);
 /// The largest window size taken from the file, in logical pixels: a hand-edited size beyond it
 /// would ask the window system for a window it cannot make.
 pub const MAX_WINDOW: (u32, u32) = (16_384, 16_384);
+/// The smallest size of the job panel's own window, in logical pixels (`JobWindow`'s
+/// `min-width`/`min-height`).
+pub const MIN_JOB_WINDOW: (u32, u32) = (520, 460);
 
 /// The theme the windows show (`theme::builtin` gives its tokens): `theme = "system"`,
 /// `"light"`, `"dark"` or `"high-contrast"`. A build before 고대비 reads `"high-contrast"` as
@@ -462,6 +466,15 @@ pub struct Settings {
     /// are where it goes back to. Not written while it is not.
     #[serde(skip_serializing_if = "is_false", deserialize_with = "or_default")]
     pub maximized: bool,
+    /// Where the job panel's own window was, and its size (LAY-09), when it last had a place
+    /// of its own; `None` until it first moves or is resized. A file without the key (0.5.0
+    /// and before), or with a value this version cannot read, opens that window where the
+    /// system puts a new one, at its own size. A key added beside the others: the version stays.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub job_window: Option<WindowPlace>,
     /// The pane with the keyboard: 0 left, 1 right.
     #[serde(deserialize_with = "or_default")]
     pub active_pane: usize,
@@ -557,6 +570,7 @@ impl Default for Settings {
             window: None,
             window_at: None,
             maximized: false,
+            job_window: None,
             active_pane: 0,
             recent_targets: Vec::new(),
             drag_default: DragDefault::default(),
@@ -577,6 +591,59 @@ impl Default for Settings {
             folder_views: Vec::new(),
             extra: toml::Table::new(),
         }
+    }
+}
+
+/// Where a window other than the main one was, as `settings.toml` keeps it (`job_window`,
+/// LAY-09): its outer top left corner on the desktop in physical pixels (`x`, `y`: none where
+/// the window system does not tell it, as on Wayland) and its size in logical pixels (`width`,
+/// `height`). A key the table lacks, or whose value this version cannot read, is none (a size
+/// of 0); a corner needs both of its keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowPlace {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub x: Option<i32>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub y: Option<i32>,
+    #[serde(deserialize_with = "or_default")]
+    pub width: u32,
+    #[serde(deserialize_with = "or_default")]
+    pub height: u32,
+}
+
+impl WindowPlace {
+    /// The place of a window of `size` (logical) whose outer corner is at `corner` (physical,
+    /// `None` where it is not known).
+    pub fn new(corner: Option<(i32, i32)>, size: (u32, u32)) -> WindowPlace {
+        WindowPlace {
+            x: corner.map(|(x, _)| x),
+            y: corner.map(|(_, y)| y),
+            width: size.0,
+            height: size.1,
+        }
+    }
+
+    /// The window's outer corner, when both of its keys are there.
+    pub fn corner(&self) -> Option<(i32, i32)> {
+        self.x.zip(self.y)
+    }
+
+    /// The window's size, kept between `least` and [`MAX_WINDOW`]; `None` without one (a
+    /// width or a height of 0).
+    pub fn size(&self, least: (u32, u32)) -> Option<(u32, u32)> {
+        (self.width > 0 && self.height > 0).then(|| {
+            (
+                self.width.clamp(least.0, MAX_WINDOW.0),
+                self.height.clamp(least.1, MAX_WINDOW.1),
+            )
+        })
     }
 }
 
@@ -1303,6 +1370,21 @@ impl Settings {
         })
     }
 
+    /// Where the job panel's own window was when it last had a place of its own (LAY-09;
+    /// [`crate::state::job_placement`] puts it on the screens there are now): its corner, and
+    /// its size kept between [`MIN_JOB_WINDOW`] and [`MAX_WINDOW`]. Never maximized: that window
+    /// opens at a size of its own.
+    pub fn job_window_place(&self) -> SavedPlace {
+        let place = self.job_window.unwrap_or_default();
+        let size = place.size(MIN_JOB_WINDOW);
+        SavedPlace {
+            // A corner without a size is no place: the window has a size wherever it is.
+            position: size.and(place.corner()),
+            size,
+            maximized: false,
+        }
+    }
+
     /// The text of `settings.toml` for these settings. Two settings are the same to save when
     /// their texts are: a newer version's `nan` is never equal to itself as a value.
     ///
@@ -1321,6 +1403,7 @@ impl Settings {
             window: self.window,
             window_at: self.window_at,
             maximized: self.maximized,
+            job_window: self.job_window,
             active_pane: self.active_pane,
             recent_targets: self.recent_targets.clone(),
             drag_default: self.drag_default,
@@ -3533,6 +3616,145 @@ mod tests {
         assert_eq!(sized((300, 200)).window_size(), Some(MIN_WINDOW));
         assert_eq!(sized((1000, 100)).window_size(), Some((1000, 560)));
         assert_eq!(sized((u32::MAX, u32::MAX)).window_size(), Some(MAX_WINDOW));
+    }
+
+    /// A settings file as 0.5.0 wrote it: version 2, the main window's place and the job
+    /// panel in a window of its own (`jobs_window`), with no place for that window.
+    fn file_of_0_5_0(a: &str) -> String {
+        format!(
+            "version = 2\ntheme = \"dark\"\nshow_hidden = false\nwindow = [1400, 860]\n\
+             window_at = [120, 80]\nactive_pane = 0\nrecent_targets = []\n\
+             drag_default = \"move\"\nmove_undo_toast = true\nsystem_menu_first = false\n\
+             show_thumbnails = true\nlong_press = true\nlong_press_ms = 500\n\
+             checkbox_select = false\non_error = \"continue\"\npick_start = \"opposite\"\n\
+             recent_folders = []\n\n[layout]\nsingle_pane = false\nstacked = false\n\
+             split = 0.5\ntree = \"shared\"\npreview = false\njobs_window = true\n\n\
+             [[panes]]\ntabs = [{a}]\nactive = 0\n"
+        )
+    }
+
+    #[test]
+    fn a_0_5_0_file_opens_the_job_window_where_the_system_puts_it() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(FILE_NAME);
+        let a = toml_string(&folder(dir.path(), "a").to_uri());
+        let text = file_of_0_5_0(&a);
+        std::fs::write(&file, &text).expect("written");
+
+        let loaded = load_at(dir.path());
+
+        // Read as it is, not backed up, and still version 2: the key is one added beside the
+        // others.
+        assert!(loaded.writable && loaded.backup.is_none());
+        assert_eq!(backups(dir.path()), Vec::<String>::new());
+        let settings = loaded.settings;
+        assert_eq!(settings.version, SETTINGS_VERSION);
+        assert_eq!(SETTINGS_VERSION, 2);
+        assert!(settings.session().layout.jobs_window);
+        assert_eq!(settings.job_window, None);
+        assert_eq!(settings.job_window_place(), SavedPlace::default());
+        assert!(settings.extra.is_empty(), "{:?}", settings.extra);
+        // The main window's place is as it was.
+        assert_eq!(settings.saved_place().position, Some((120, 80)));
+        // Written back without the key while there is no place to keep.
+        settings.save(dir.path()).expect("saved");
+        let written = std::fs::read_to_string(&file).expect("saved");
+        assert!(written.starts_with("version = 2\n"), "{written}");
+        assert!(!written.contains("job_window"), "{written}");
+        assert_eq!(load(dir.path()), writable(settings));
+    }
+
+    #[test]
+    fn the_job_window_s_place_and_size_round_trip() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(FILE_NAME);
+        // On a screen left of the main one, as the window system tells its outer corner.
+        let settings = Settings {
+            job_window: Some(WindowPlace::new(Some((-1500, 220)), (640, 480))),
+            ..Settings::default()
+        };
+        settings.save(dir.path()).expect("saved");
+        let written = std::fs::read_to_string(&file).expect("saved");
+        assert!(written.starts_with("version = 2\n"), "{written}");
+        for part in ["x = -1500", "y = 220", "width = 640", "height = 480"] {
+            assert!(written.contains(part), "{part} in {written}");
+        }
+        let loaded = load(dir.path());
+        assert_eq!(loaded, writable(settings.clone()));
+        assert_eq!(
+            loaded.settings.job_window_place(),
+            SavedPlace {
+                position: Some((-1500, 220)),
+                size: Some((640, 480)),
+                maximized: false,
+            }
+        );
+        // Where the window system tells no corner (Wayland): the size alone.
+        let unplaced = Settings {
+            job_window: Some(WindowPlace::new(None, (700, 600))),
+            ..Settings::default()
+        };
+        unplaced.save(dir.path()).expect("saved");
+        let written = std::fs::read_to_string(&file).expect("saved");
+        assert!(!written.contains("x ="), "{written}");
+        assert_eq!(
+            load(dir.path()).settings.job_window_place(),
+            SavedPlace {
+                position: None,
+                size: Some((700, 600)),
+                maximized: false,
+            }
+        );
+        // An inline table, as a hand may write it, reads the same.
+        std::fs::write(
+            &file,
+            "version = 2\njob_window = { x = 10, y = 20, width = 600, height = 500 }\n",
+        )
+        .expect("written");
+        let place = load(dir.path()).settings.job_window_place();
+        assert_eq!(place.position, Some((10, 20)));
+        assert_eq!(place.size, Some((600, 500)));
+    }
+
+    #[test]
+    fn a_job_window_place_this_version_cannot_read_is_none() {
+        let read = |text: &str| {
+            let dir = tempfile::tempdir().expect("a temp dir");
+            std::fs::write(dir.path().join(FILE_NAME), text).expect("written");
+            let loaded = load_at(dir.path());
+            assert!(loaded.backup.is_none(), "{text}");
+            loaded.settings.job_window_place()
+        };
+        let place = |position, size| SavedPlace {
+            position,
+            size,
+            maximized: false,
+        };
+        // No table: no place.
+        assert_eq!(read("version = 2\njob_window = 5\n"), SavedPlace::default());
+        // A size below the window's least, or past what a window can be, kept in bounds.
+        assert_eq!(
+            read("version = 2\n[job_window]\nx = 1\ny = 2\nwidth = 100\nheight = 50\n"),
+            place(Some((1, 2)), Some(MIN_JOB_WINDOW))
+        );
+        assert_eq!(
+            read("version = 2\n[job_window]\nwidth = 99999999\nheight = 700\n"),
+            place(None, Some((MAX_WINDOW.0, 700)))
+        );
+        // A corner needs both of its keys; a key that is no number is none.
+        assert_eq!(
+            read("version = 2\n[job_window]\nx = 5\nwidth = 600\nheight = 500\n"),
+            place(None, Some((600, 500)))
+        );
+        assert_eq!(
+            read("version = 2\n[job_window]\nx = \"left\"\ny = 3\nwidth = 600\nheight = 500\n"),
+            place(None, Some((600, 500)))
+        );
+        // Without a size, a corner is no place: the window opens at its own size.
+        assert_eq!(
+            read("version = 2\n[job_window]\nx = 5\ny = 6\nwidth = \"wide\"\nheight = 500\n"),
+            SavedPlace::default()
+        );
     }
 
     /// 고대비 is saved as `"high-contrast"` and read back; a build before it (0.4.0 had only

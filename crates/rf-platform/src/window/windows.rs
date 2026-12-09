@@ -1,15 +1,13 @@
 #![allow(
     unsafe_code,
-    reason = "Win32 calls on the windows' handles: their owner, their visibility"
+    reason = "Win32 calls on the windows' handles: their owner"
 )]
 
 //! An owned window on Windows: `SetWindowLongPtrW(child, GWLP_HWNDPARENT, owner)`, which for a
 //! top-level window sets its owner (not its parent: it stays a window of its own, with its own
-//! title bar). An owned window stays above its owner, is hidden while its owner is minimized,
-//! and has no taskbar button of its own. The shell decides about the button only as a window
-//! shows, so a window that shows already is hidden first and shown again after the change,
-//! without being activated (`SW_SHOWNA`): the keyboard stays where it was, or goes to the owner
-//! (a window that is hidden hands its activation on to its owner).
+//! title bar). An owned window stays above its owner and is hidden while its owner is
+//! minimized. The change neither shows, hides nor activates the window, and leaves its taskbar
+//! button as it was (a window with `WS_EX_APPWINDOW`, as winit makes them, keeps its own).
 
 use std::ffi::c_void;
 use std::io;
@@ -18,8 +16,7 @@ use std::num::NonZeroIsize;
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 use windows::Win32::Foundation::{GetLastError, HWND, SetLastError, WIN32_ERROR};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_OWNER, GWLP_HWNDPARENT, GetWindow, IsWindowVisible, SW_HIDE, SW_SHOWNA, SetWindowLongPtrW,
-    ShowWindow,
+    GW_OWNER, GWLP_HWNDPARENT, GetWindow, SetWindowLongPtrW,
 };
 
 use super::{Way, WindowError};
@@ -57,13 +54,6 @@ pub(super) fn set_owner(
     if current == Some(owner) {
         return Ok(());
     }
-    // SAFETY: as above; this only reads whether the window shows.
-    let shown = unsafe { IsWindowVisible(child) }.as_bool();
-    if shown {
-        // SAFETY: as above. The window hides, to show again below: the shell takes its taskbar
-        // button away as it hides, and gives none back to an owned window.
-        let _ = unsafe { ShowWindow(child, SW_HIDE) };
-    }
     // SAFETY: as above. `GWLP_HWNDPARENT` of a top-level window is its owner, which a live
     // window may be; `SetWindowLongPtrW` answers the owner before, 0 for none, and the last
     // error, cleared first, tells a failure from no owner before.
@@ -72,10 +62,6 @@ pub(super) fn set_owner(
         let before = SetWindowLongPtrW(child, GWLP_HWNDPARENT, owner_number.get());
         (before == 0 && GetLastError() != WIN32_ERROR(0)).then(io::Error::last_os_error)
     };
-    if shown {
-        // SAFETY: as above; the window shows again where it was, not activated.
-        let _ = unsafe { ShowWindow(child, SW_SHOWNA) };
-    }
     error.map_or(Ok(()), |error| Err(WindowError::Failed(error)))
 }
 
@@ -83,7 +69,7 @@ pub(super) fn set_owner(
 mod tests {
     use raw_window_handle::{HandleError, HasWindowHandle, Win32WindowHandle};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+        CreateWindowExW, DestroyWindow, IsWindowVisible, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
     };
     use windows::core::w;
 

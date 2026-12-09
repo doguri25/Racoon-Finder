@@ -83,6 +83,7 @@ use rf_platform::dnd::{
     self, DragMods, DropEffect, DropHint, DropRegistration, DroppedItems, Effects,
 };
 use rf_platform::shell::{Owner, WindowPoint};
+use rf_platform::window::WindowError;
 use slint::language::DragAction;
 use slint::winit_030::winit::event::{
     ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent as WinitEvent,
@@ -209,27 +210,10 @@ pub fn quit_requested() {
 /// system's main one first ([`crate::state::placement`], LAY-07). Once; nothing before the
 /// controller is there.
 pub fn place_window(event_loop: &slint::winit_030::winit::event_loop::ActiveEventLoop) {
-    let main = event_loop.primary_monitor();
-    let screens: Vec<Screen> = main
-        .iter()
-        .cloned()
-        .chain(
-            event_loop
-                .available_monitors()
-                .filter(|monitor| Some(monitor) != main.as_ref()),
-        )
-        .map(|monitor| {
-            let at = monitor.position();
-            let size = monitor.size();
-            Screen {
-                x: at.x,
-                y: at.y,
-                width: size.width,
-                height: size.height,
-                scale: monitor.scale_factor(),
-            }
-        })
-        .collect();
+    let screens = persist::screens(
+        event_loop.primary_monitor().as_ref(),
+        event_loop.available_monitors(),
+    );
     with(|c| c.place_window(&screens));
 }
 
@@ -1517,6 +1501,68 @@ struct PanelPlace {
     /// A window opened over the main window at the last redraw
     /// ([`Controller::bring_dialog_forward`]).
     dialog_opened: Cell<bool>,
+    /// What is asked of the window system about the panel's own window.
+    calls: Cell<WindowCalls>,
+    /// The panel's own window belongs to the main window, as the window system made it at its
+    /// last show ([`Controller::job_window_made`]): it stays above the main window and opened
+    /// without the keyboard.
+    owned: Cell<bool>,
+    /// The size and place of the panel's own window, as the window system told them at its
+    /// moves and resizes (module `persist`): what the settings keep of them, and where the
+    /// window opens again (LAY-09).
+    kept: RefCell<WindowKept>,
+    /// The screens the event loop told of as it started ([`Controller::place_window`]), for
+    /// the panel's own window to open on while the main window is not made yet; `None` before.
+    screens: RefCell<Option<Vec<Screen>>>,
+}
+
+impl PanelPlace {
+    /// The panel's places, its own window to open where `settings` say it was.
+    fn new(settings: &Settings) -> PanelPlace {
+        PanelPlace {
+            kept: RefCell::new(WindowKept::job(settings)),
+            ..PanelPlace::default()
+        }
+    }
+}
+
+/// What the controller asks the window system about the job panel's own window (LAY-09): the
+/// system's calls in the app; the tests, which have no window system, put stand-ins here.
+#[derive(Clone, Copy)]
+struct WindowCalls {
+    /// Makes the panel's window the main window's ([`rf_platform::window::set_owner`]).
+    set_owner: fn(&JobWindow, &MainWindow) -> Result<(), WindowError>,
+    /// Brings the main window to the front, with the keyboard.
+    focus: fn(&MainWindow),
+}
+
+impl Default for WindowCalls {
+    fn default() -> WindowCalls {
+        WindowCalls {
+            set_owner: owned_by,
+            focus: focus_main,
+        }
+    }
+}
+
+/// Makes the job panel's own window `own` the main window `main`'s, by the window system
+/// ([`rf_platform::window::set_owner`]); `Unsupported` for windows of another backend than
+/// winit's (the tests') and for windows the window system has not made yet.
+fn owned_by(own: &JobWindow, main: &MainWindow) -> Result<(), WindowError> {
+    own.window()
+        .with_winit_window(|child| {
+            main.window()
+                .with_winit_window(|owner| rf_platform::window::set_owner(child, owner))
+        })
+        .flatten()
+        .unwrap_or(Err(WindowError::Unsupported))
+}
+
+/// Brings the main window `main` to the front, with the keyboard; nothing for a window of
+/// another backend than winit's (the tests').
+fn focus_main(main: &MainWindow) {
+    main.window()
+        .with_winit_window(slint::winit_030::winit::window::Window::focus_window);
 }
 
 /// What the job panel shows besides the rows of its models, in either of its places.
@@ -1912,7 +1958,7 @@ enum Early {
 impl Controller {
     fn new(window: &MainWindow, jobs: Jobs, settings: Settings, saver: Saver) -> Controller {
         let tree_rows = tree_models(window);
-        let panel = PanelPlace::default();
+        let panel = PanelPlace::new(&settings);
         window.take_models(&panel);
         let open_with_apps = Rc::new(VecModel::default());
         window.set_open_with_apps(ModelRc::from(Rc::clone(&open_with_apps)));
@@ -4204,8 +4250,11 @@ impl Controller {
     /// is not under the panes, and hides when it is, while the main window is hidden behind
     /// the tray icon, and as the app ends. Called after a redraw with no borrow of the state
     /// held: the window is made, shown and hidden here, and may call back as it is. The window
-    /// that shows keeps the front and the keyboard, as the system gives them: bringing the
-    /// main window forward instead would hide it behind a maximized main window.
+    /// that shows becomes the main window's once the window system has made both
+    /// ([`Controller::adopt_job_window`]): it then stays above the main window and gives the
+    /// keyboard back to it. Where it cannot (Wayland), it keeps the front and the keyboard, as
+    /// the system gives them: bringing the main window forward then would hide it behind a
+    /// maximized main window.
     fn place_job_panel(&self) {
         let wanted = self.state.borrow().as_ref().is_some_and(|state| {
             state.layout().jobs_window && !state.background() && !state.quitting()
@@ -4226,10 +4275,11 @@ impl Controller {
             }
             return;
         }
-        // The window that shows takes the keyboard, as the system gives it. The main window is
-        // not brought forward to keep it: with no window of the main one's own (an owned
-        // window needs code for each window system), that would hide the panel's window behind
-        // it, all of it when the main window is maximized. A click or F6 gives the keys back.
+        // The window that shows takes the keyboard, as the system gives it, until it is the
+        // main window's: then the main window comes forward again with the keys, and the
+        // panel's window stays above it. Where it cannot be the main window's, the main window
+        // is not brought forward: that would hide the panel's window behind it, all of it when
+        // the main window is maximized. A click or F6 gives the keys back then.
         let opened = match own {
             Some(own) => own.show(),
             None => self.open_job_window(),
@@ -4240,13 +4290,63 @@ impl Controller {
                 state.set_jobs_window(false);
                 vec![Effect::Notice(words::job_window_failed().to_owned())]
             });
+            return;
+        }
+        if let Some(own) = self.shown_job_window() {
+            self.adopt_job_window(&own);
+        }
+    }
+
+    /// The job panel's own window `own` shows: once it and the main window are there in the
+    /// window system (winit makes a window as its event loop turns, after the show), the
+    /// panel's window becomes the main window's ([`Controller::job_window_made`]). At every
+    /// show, since macOS lets a child window go as it hides. Nothing comes of it for windows of
+    /// another backend than winit's (the tests', which call [`Controller::job_window_made`]
+    /// themselves).
+    fn adopt_job_window(&self, own: &JobWindow) {
+        self.panel.owned.set(false);
+        let Some(main) = self.window.upgrade() else {
+            return;
+        };
+        let (own, main) = (own.as_weak(), main.as_weak());
+        let _ = slint::spawn_local(async move {
+            let (Some(own), Some(main)) = (own.upgrade(), main.upgrade()) else {
+                return;
+            };
+            // The winit windows are let go at once: a window held this way would stay on screen
+            // after a hide.
+            let made = own.window().winit_window().await.is_ok()
+                && main.window().winit_window().await.is_ok();
+            drop((own, main));
+            if made {
+                with(Controller::job_window_made);
+            }
+        });
+    }
+
+    /// The job panel's own window and the main window are there in the window system
+    /// ([`Controller::adopt_job_window`]): the panel's window becomes the main window's
+    /// ([`rf_platform::window::set_owner`]). Where it does, it stays above the main window
+    /// (a maximized one too), and the keyboard, which the system gave the panel's window as
+    /// it showed, goes back to the main window while the app is in front: the window opens
+    /// without taking the keys, and F6 gives them to it. Where the system has no way
+    /// (Wayland), the window stands on its own and keeps the keys it took, as before.
+    fn job_window_made(&self) {
+        let (Some(own), Some(main)) = (self.shown_job_window(), self.window.upgrade()) else {
+            return;
+        };
+        let calls = self.panel.calls.get();
+        let owned = (calls.set_owner)(&own, &main).is_ok();
+        self.panel.owned.set(owned);
+        if owned && self.window_active() {
+            (calls.focus)(&main);
         }
     }
 
     /// Makes the job panel's own window and shows it: with the models the panel under the
     /// panes has, what else it showed last, the theme, the density and the size of text of the
-    /// main window, and the same
-    /// handlers. Its close button puts the panel back under the panes
+    /// main window, and the same handlers, where it was when it last had a place of its own
+    /// ([`Controller::place_job_window`]). Its close button puts the panel back under the panes
     /// ([`Controller::dock_jobs`]).
     fn open_job_window(&self) -> Result<(), slint::PlatformError> {
         let own = ui_bridge::new_job_window()?;
@@ -4276,15 +4376,30 @@ impl Controller {
             with(Controller::dock_jobs);
             CloseRequestResponse::HideWindow
         });
-        // As the main window does: coming to the front, it looks at the system's high contrast
-        // setting again, for both windows.
-        own.window().on_winit_window_event(|_, event| {
-            if matches!(event, WinitEvent::Focused(true)) {
-                with(Controller::look_at_system_theme);
+        own.window().on_winit_window_event(|window, event| {
+            match event {
+                // As the main window does: coming to the front, it looks at the system's high
+                // contrast setting again, for both windows.
+                WinitEvent::Focused(true) => {
+                    with(Controller::look_at_system_theme);
+                }
+                // The settings keep its place and size, and it opens there again (LAY-09).
+                WinitEvent::Moved(at) => {
+                    let corner = (at.x, at.y);
+                    with(|c| c.job_window_moved(corner));
+                }
+                WinitEvent::Resized(size) => {
+                    let size = size.to_logical::<f32>(f64::from(window.scale_factor()));
+                    let size = slint::LogicalSize::new(size.width, size.height);
+                    with(|c| c.job_window_resized(size));
+                }
+                _ => {}
             }
             EventResult::Propagate
         });
         *self.panel.window.borrow_mut() = Some(own.clone_strong());
+        // Where it was last, before the window system makes it.
+        self.place_job_window(&own);
         own.show()
     }
 
@@ -4308,14 +4423,12 @@ impl Controller {
 
     /// The main window comes to the front, with the keyboard: for the dialog that shows over
     /// it, from the job panel's own window, and when that window's panel is dimmed under a
-    /// dialog and clicked. Not as that window shows ([`Controller::place_job_panel`]). Nothing
-    /// for a window of another backend than winit's (the tests'), and nothing while the main
-    /// window is hidden.
+    /// dialog and clicked. Where the panel's window is the main window's, it stays above it
+    /// still ([`Controller::job_window_made`]). Nothing for a window of another backend than
+    /// winit's (the tests'), and nothing while the main window is hidden.
     fn show_main_window(&self) {
         if let Some(window) = self.window.upgrade() {
-            window
-                .window()
-                .with_winit_window(slint::winit_030::winit::window::Window::focus_window);
+            (self.panel.calls.get().focus)(&window);
         }
     }
 
@@ -5690,6 +5803,182 @@ mod tests {
             Vec::new()
         });
         assert_eq!(floating(c), (true, false));
+        d.end();
+    }
+
+    thread_local! {
+        /// How many times the stand-ins of [`WindowCalls`] were called on this thread.
+        static OWNER_ASKED: Cell<usize> = const { Cell::new(0) };
+        static FOCUSED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A window system that makes the panel's window the main window's (Windows, macOS, X11).
+    #[expect(clippy::unnecessary_wraps, reason = "the shape of `WindowCalls::set_owner`")]
+    fn owns(_: &JobWindow, _: &MainWindow) -> Result<(), WindowError> {
+        OWNER_ASKED.with(|asked| asked.set(asked.get() + 1));
+        Ok(())
+    }
+
+    /// A window system that has no way to (Wayland).
+    fn cannot_own(_: &JobWindow, _: &MainWindow) -> Result<(), WindowError> {
+        OWNER_ASKED.with(|asked| asked.set(asked.get() + 1));
+        Err(WindowError::Unsupported)
+    }
+
+    fn focused(_: &MainWindow) {
+        FOCUSED.with(|focused| focused.set(focused.get() + 1));
+    }
+
+    /// How many times the window system was asked to make the panel's window the main
+    /// window's, and to bring the main window forward with the keys.
+    fn asked() -> (usize, usize) {
+        (OWNER_ASKED.with(Cell::get), FOCUSED.with(Cell::get))
+    }
+
+    #[test]
+    fn the_job_panel_s_own_window_belongs_to_the_main_window_and_leaves_it_the_keys() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        c.panel.calls.set(WindowCalls {
+            set_owner: owns,
+            focus: focused,
+        });
+        d.window.invoke_command("toggle-jobs-window".into());
+        assert_eq!(floating(c), (true, true));
+        // Until the window system has made the window, it belongs to none.
+        assert!(!c.panel.owned.get());
+        assert_eq!(asked(), (0, 0));
+        // Once made, it is the main window's, and the main window has the keys again: the
+        // panel's window opened above it without taking them.
+        c.job_window_made();
+        assert!(c.panel.owned.get());
+        assert_eq!(asked(), (1, 1));
+        // Under the panes and out again: each show asks again (macOS lets a child go as it
+        // hides).
+        d.window.invoke_command("toggle-jobs-window".into());
+        assert_eq!(floating(c), (false, false));
+        d.window.invoke_command("toggle-jobs-window".into());
+        assert_eq!(floating(c), (true, true));
+        assert!(!c.panel.owned.get());
+        c.job_window_made();
+        assert!(c.panel.owned.get());
+        assert_eq!(asked(), (2, 2));
+        // A window hidden before the system made it asks nothing.
+        d.window.invoke_command("toggle-jobs-window".into());
+        c.job_window_made();
+        assert_eq!(asked(), (2, 2));
+        d.end();
+    }
+
+    #[test]
+    fn where_the_job_panel_s_own_window_cannot_belong_to_the_main_one_it_keeps_the_keys() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        c.panel.calls.set(WindowCalls {
+            set_owner: cannot_own,
+            focus: focused,
+        });
+        d.window.invoke_command("toggle-jobs-window".into());
+        c.job_window_made();
+        // It stands on its own and shows, as before: the main window is not brought forward,
+        // which would hide it.
+        assert_eq!(floating(c), (true, true));
+        assert!(!c.panel.owned.get());
+        assert_eq!(asked(), (1, 0));
+        d.end();
+    }
+
+    #[test]
+    fn the_job_panel_s_own_window_opens_where_it_was_and_the_settings_keep_its_place() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        // As at a start whose settings kept the window's place and size: the layout opens it
+        // before the event loop, at its size; as the loop starts, it goes to its place, on the
+        // screens the loop tells of (none known here: as saved).
+        let saved = Settings {
+            job_window: Some(settings::WindowPlace::new(Some((-1500, 220)), (640, 480))),
+            ..Settings::default()
+        };
+        *c.panel.kept.borrow_mut() = WindowKept::job(&saved);
+        d.window.invoke_command("toggle-jobs-window".into());
+        assert_eq!(floating(c), (true, true));
+        let own = job_window(c);
+        let size = own.window().size().to_logical(own.window().scale_factor());
+        assert_eq!((size.width, size.height), (640.0, 480.0));
+        c.place_window(&[]);
+        assert_eq!(c.panel.kept.borrow().position(), Some((-1500, 220)));
+        let settings = c.settings_text().expect("the settings");
+        assert!(
+            settings.contains("[job_window]\nx = -1500\ny = 220\n"),
+            "{settings}"
+        );
+        // Moved and resized, the settings keep the new place and size.
+        c.job_window_moved((100, 200));
+        c.job_window_resized(slint::LogicalSize::new(700.0, 500.0));
+        let settings = c.settings_text().expect("the settings");
+        assert!(
+            settings.contains("[job_window]\nx = 100\ny = 200\nwidth = 700\nheight = 500\n"),
+            "{settings}"
+        );
+        // Closed, they keep them still; hidden, it tells nothing.
+        own.window()
+            .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        assert_eq!(floating(c), (false, false));
+        c.job_window_moved((-32000, -32000));
+        let settings = c.settings_text().expect("the settings");
+        assert!(settings.contains("x = 100\ny = 200\n"), "{settings}");
+        drop(own);
+        d.end();
+    }
+
+    #[test]
+    fn the_job_panel_s_own_window_kept_off_every_screen_opens_where_the_system_puts_it() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        // Kept on a screen that is gone: the start opens it before the loop at its size, and
+        // the loop, which knows the screens, puts it nowhere (the system's place), at a size
+        // that fits the screen there is.
+        let saved = Settings {
+            job_window: Some(settings::WindowPlace::new(Some((5000, 150)), (900, 900))),
+            ..Settings::default()
+        };
+        *c.panel.kept.borrow_mut() = WindowKept::job(&saved);
+        d.window.invoke_command("toggle-jobs-window".into());
+        assert_eq!(
+            c.panel.kept.borrow().position(),
+            Some((5000, 150)),
+            "not placed yet"
+        );
+        let screen = Screen {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 800,
+            scale: 1.0,
+        };
+        c.place_window(&[screen]);
+        assert_eq!(c.panel.kept.borrow().position(), None);
+        let own = job_window(c);
+        let size = own.window().size().to_logical(own.window().scale_factor());
+        assert_eq!((size.width, size.height), (900.0, 712.0));
+        let settings = c.settings_text().expect("the settings");
+        assert!(
+            settings.contains("[job_window]\nwidth = 900\nheight = 712\n"),
+            "{settings}"
+        );
+        drop(own);
+        d.end();
+    }
+
+    #[test]
+    fn without_a_saved_place_the_job_panel_s_own_window_opens_at_its_own_size() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        d.window.invoke_command("toggle-jobs-window".into());
+        assert_eq!(floating(c), (true, true));
+        assert_eq!(*c.panel.kept.borrow(), WindowKept::default());
+        let settings = c.settings_text().expect("the settings");
+        assert!(!settings.contains("job_window"), "{settings}");
         d.end();
     }
 

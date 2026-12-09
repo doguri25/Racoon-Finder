@@ -1004,6 +1004,54 @@ fn a_window_larger_than_its_screen_is_made_as_large_as_the_screen() {
 }
 
 #[test]
+fn the_job_window_opens_where_it_was_or_where_the_system_puts_it_off_every_screen() {
+    let job = |position, size| SavedPlace {
+        position,
+        size,
+        maximized: false,
+    };
+    // On a screen: where it was, at its size.
+    let place = job_placement(job(Some((1300, 400)), Some((600, 500))), &[MAIN]);
+    assert_eq!(
+        place,
+        Placement {
+            position: Some((1300, 400)),
+            size: Some((600, 500)),
+            maximized: false,
+        }
+    );
+    // Partly off: moved onto the screen as the main window is.
+    let place = job_placement(job(Some((1700, 900)), Some((600, 500))), &[MAIN]);
+    assert_eq!(place.position, Some((1304, 492)));
+    // Off every screen (its screen was taken away): where the system puts a new window, at
+    // its size.
+    let place = job_placement(job(Some((2400, 200)), Some((600, 500))), &[MAIN]);
+    assert_eq!(
+        place,
+        Placement {
+            position: None,
+            size: Some((600, 500)),
+            maximized: false,
+        }
+    );
+    // Larger than a small screen: made to fit, but never below its own least, which is less
+    // than the main window's.
+    let small = screen(0, 0, 800, 600, 1.0);
+    let place = job_placement(job(Some((0, 0)), Some((1000, 900))), &[small]);
+    assert_eq!(place.size, Some((784, 512)));
+    let tiny = screen(0, 0, 400, 300, 1.0);
+    let place = job_placement(job(Some((0, 0)), Some((1000, 900))), &[tiny]);
+    assert_eq!(place.size, Some(crate::settings::MIN_JOB_WINDOW));
+    // Nothing saved: its own default size, where the system puts it.
+    let place = job_placement(SavedPlace::default(), &[MAIN]);
+    assert_eq!(place.position, None);
+    assert_eq!(place.size, Some(DEFAULT_JOB_WINDOW));
+    // No screen known (the tests' backend): as saved.
+    let place = job_placement(job(Some((-9000, 40)), Some((600, 500))), &[]);
+    assert_eq!(place.position, Some((-9000, 40)));
+}
+
+#[test]
 fn a_maximized_window_opens_maximized_on_the_screen_it_was_on() {
     let right = screen(1920, 0, 2560, 1440, 1.0);
     let place = placement(saved(Some((2000, 60)), (1200, 800), true), &[MAIN, right]);
