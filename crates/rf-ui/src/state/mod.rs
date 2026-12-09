@@ -66,6 +66,7 @@ mod jobs;
 mod layout;
 mod links;
 pub mod long_press;
+pub mod menu;
 mod outside;
 mod panel;
 mod pick;
@@ -82,6 +83,7 @@ mod trash;
 mod tray;
 mod undo_list;
 mod view;
+pub mod view_menu;
 
 pub use address::{
     Completion, Environment, FileUrl, MAX_NAMES, Names, Subfolders, Typed, expand_user_path,

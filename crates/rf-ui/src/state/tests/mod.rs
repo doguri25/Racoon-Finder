@@ -27,6 +27,7 @@ mod jobs;
 mod layout;
 mod links;
 mod long_press;
+mod menu;
 mod nav;
 mod outside;
 mod panel;

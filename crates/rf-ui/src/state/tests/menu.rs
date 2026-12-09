@@ -1,0 +1,594 @@
+//! The menu the app draws (THEME-07, [`crate::state::menu`]): what its keys, the pointer and the
+//! wheel do, how tall its panels are, and the 보기 menu's items ([`crate::state::view_menu`]).
+
+use crate::i18n::{Lang, Localizer};
+use crate::settings::{Density, FontScale, ThemeChoice};
+use crate::state::menu::{
+    MAX_DEPTH, MenuId, MenuItem, MenuKey, MenuMetrics, MenuModel, MenuOutcome, depth_of,
+    menu_height, starts_with,
+};
+use crate::state::view_menu::{PATH_FORMS, ViewMenuFacts, view_menu, view_menu_words};
+use crate::theme;
+
+/// The heights of the built-in light theme at 보통 and 100 %, in a window `room` tall.
+fn normal(room: f32) -> MenuMetrics {
+    let tokens = theme::builtin(ThemeChoice::Light, false, false);
+    MenuMetrics::from_tokens(tokens.size.row_height, tokens.size.gap_xs, room)
+}
+
+fn item(title: &str) -> MenuItem {
+    MenuItem::item(format!("id:{title}"), title)
+}
+
+fn id(title: &str) -> MenuOutcome {
+    MenuOutcome::Activated(MenuId::new(format!("id:{title}")))
+}
+
+fn open(items: Vec<MenuItem>) -> MenuModel {
+    MenuModel::new(items, normal(800.0))
+}
+
+/// A, —, B (off), C, —, D.
+fn with_gaps() -> MenuModel {
+    open(vec![
+        item("A"),
+        MenuItem::separator(),
+        item("B").enabled_if(false),
+        item("C"),
+        MenuItem::separator(),
+        item("D"),
+    ])
+}
+
+#[test]
+fn a_menu_opens_with_nothing_keyed_and_the_keys_pass_separators_and_disabled_items() {
+    let mut menu = with_gaps();
+    assert_eq!(menu.current(0), None);
+    // Enter with nothing keyed chooses nothing.
+    assert_eq!(menu.key(MenuKey::Enter), MenuOutcome::Ignored);
+    for want in [0, 3, 5, 0] {
+        assert_eq!(menu.key(MenuKey::Down), MenuOutcome::Moved);
+        assert_eq!(menu.current(0), Some(want));
+    }
+    for want in [5, 3, 0, 5] {
+        assert_eq!(menu.key(MenuKey::Up), MenuOutcome::Moved);
+        assert_eq!(menu.current(0), Some(want));
+    }
+    // ↑ first goes to the last item.
+    let mut menu = with_gaps();
+    menu.key(MenuKey::Up);
+    assert_eq!(menu.current(0), Some(5));
+    // A menu where nothing can be chosen keys nothing.
+    let mut menu = open(vec![item("A").enabled_if(false), MenuItem::separator()]);
+    assert_eq!(menu.key(MenuKey::Down), MenuOutcome::Ignored);
+    assert_eq!(menu.key(MenuKey::End), MenuOutcome::Ignored);
+    assert_eq!(menu.current(0), None);
+}
+
+#[test]
+fn home_and_end_go_to_the_first_and_the_last_item() {
+    let mut menu = open(vec![
+        item("off").enabled_if(false),
+        item("A"),
+        item("B"),
+        item("C"),
+        MenuItem::separator(),
+    ]);
+    assert_eq!(menu.key(MenuKey::End), MenuOutcome::Moved);
+    assert_eq!(menu.current(0), Some(3));
+    assert_eq!(menu.key(MenuKey::Home), MenuOutcome::Moved);
+    assert_eq!(menu.current(0), Some(1));
+    menu.key(MenuKey::Down);
+    assert_eq!(menu.key(MenuKey::Enter), id("B"));
+}
+
+/// 보기 ▸ 정렬 ▸ 2차 정렬, as letters.
+fn nested() -> MenuModel {
+    open(vec![
+        item("Hidden"),
+        MenuItem::submenu(
+            "Sort",
+            vec![
+                item("Name"),
+                MenuItem::submenu("Then", vec![item("None"), item("Size")]),
+                item("Folders first"),
+            ],
+        ),
+        MenuItem::submenu("Off", vec![item("X")]).enabled_if(false),
+    ])
+}
+
+#[test]
+fn right_opens_a_sub_menu_and_left_and_esc_close_one_level_only() {
+    let mut menu = nested();
+    menu.key(MenuKey::Down);
+    // → on an item without a sub-menu does nothing.
+    assert_eq!(menu.key(MenuKey::Right), MenuOutcome::Ignored);
+    menu.key(MenuKey::Down);
+    assert_eq!(menu.keyed().map(|item| item.title.as_str()), Some("Sort"));
+    assert_eq!(menu.key(MenuKey::Right), MenuOutcome::Opened(1));
+    assert_eq!(menu.depth(), 1);
+    // A sub-menu opens with nothing keyed; the keys go on in it.
+    assert_eq!(menu.current(1), None);
+    menu.key(MenuKey::Down);
+    menu.key(MenuKey::Down);
+    // Enter opens a sub-menu too.
+    assert_eq!(menu.key(MenuKey::Enter), MenuOutcome::Opened(2));
+    assert_eq!(menu.items_at(2).len(), 2);
+    menu.key(MenuKey::End);
+    assert_eq!(menu.current(2), Some(1));
+    // Esc closes the deepest level alone, and its item stays keyed above.
+    assert_eq!(menu.key(MenuKey::Esc), MenuOutcome::Closed(2));
+    assert_eq!((menu.depth(), menu.current(1)), (1, Some(1)));
+    // So does ←.
+    assert_eq!(menu.key(MenuKey::Left), MenuOutcome::Closed(1));
+    assert_eq!((menu.depth(), menu.current(0)), (0, Some(1)));
+    // ← in the menu itself does nothing; Esc there closes it.
+    assert_eq!(menu.key(MenuKey::Left), MenuOutcome::Ignored);
+    assert_eq!(menu.depth(), 0);
+    assert_eq!(menu.key(MenuKey::Esc), MenuOutcome::Dismissed);
+    // The sub-menu that cannot be chosen now is passed by, and opens neither way.
+    let mut menu = nested();
+    menu.key(MenuKey::End);
+    assert_eq!(menu.current(0), Some(1));
+    assert_eq!(menu.click(0, 2), MenuOutcome::Ignored);
+    assert_eq!(menu.depth(), 0);
+    // A choice deep down says its item.
+    let mut menu = nested();
+    for key in [
+        MenuKey::End,
+        MenuKey::Right,
+        MenuKey::End,
+        MenuKey::Up,
+        MenuKey::Right,
+        MenuKey::End,
+    ] {
+        menu.key(key);
+    }
+    assert_eq!(menu.key(MenuKey::Enter), id("Size"));
+}
+
+#[test]
+fn a_letter_goes_to_the_next_item_starting_with_it_around_the_end() {
+    let mut menu = open(vec![
+        item("Sort"),
+        item("show hidden"),
+        item("Tabs"),
+        item("Size"),
+        item("Settings").enabled_if(false),
+    ]);
+    for (typed, want) in [('s', 0), ('s', 1), ('S', 3), ('s', 0), ('t', 2), ('T', 2)] {
+        assert_eq!(menu.key(MenuKey::Char(typed)), MenuOutcome::Moved, "{typed}");
+        assert_eq!(menu.current(0), Some(want), "{typed}");
+    }
+    assert_eq!(menu.key(MenuKey::Char('x')), MenuOutcome::Ignored);
+    assert_eq!(menu.current(0), Some(2));
+
+    // Hangul: the syllable itself, or its leading consonant as a keyboard types it.
+    let mut menu = open(vec![
+        item("정렬"),
+        item("보기 방식"),
+        item("작업 패널"),
+        item("열"),
+        item("짝"),
+    ]);
+    for (typed, want) in [('ㅈ', 0), ('ㅈ', 2), ('ㅈ', 0), ('정', 0), ('ㅂ', 1), ('열', 3)] {
+        assert_eq!(menu.key(MenuKey::Char(typed)), MenuOutcome::Moved, "{typed}");
+        assert_eq!(menu.current(0), Some(want), "{typed}");
+    }
+    // ㅇ starts 열; ㅉ is a consonant of its own; a syllable is only itself.
+    menu.key(MenuKey::Home);
+    menu.key(MenuKey::Char('ㅇ'));
+    assert_eq!(menu.current(0), Some(3));
+    menu.key(MenuKey::Char('ㅉ'));
+    assert_eq!(menu.current(0), Some(4));
+    assert_eq!(menu.key(MenuKey::Char('저')), MenuOutcome::Ignored);
+    // As far as the first character goes, and the conjoining jamo too.
+    assert!(starts_with("정렬", '\u{110C}'));
+    assert!(!starts_with("정렬", 'ㄹ'));
+    assert!(starts_with("Éclair", 'é'));
+    assert!(!starts_with("", 'a'));
+}
+
+#[test]
+fn the_pointer_keys_an_item_and_resting_opens_its_sub_menu() {
+    let mut menu = nested();
+    // A separator or an item that cannot be chosen keys nothing.
+    assert_eq!(menu.hover(0, 2), MenuOutcome::Ignored);
+    assert_eq!(menu.current(0), None);
+    assert_eq!(menu.hover(0, 1), MenuOutcome::Moved);
+    // The same row again changes nothing.
+    assert_eq!(menu.hover(0, 1), MenuOutcome::Ignored);
+    assert_eq!(menu.depth(), 0);
+    assert_eq!(menu.settle(), MenuOutcome::Opened(1));
+    assert_eq!(menu.current(1), None);
+    // Into the sub-menu, and back over another item of the menu: the sub-menu stays until
+    // the pointer rests there.
+    menu.hover(1, 1);
+    assert_eq!(menu.settle(), MenuOutcome::Opened(2));
+    menu.hover(0, 0);
+    assert_eq!(menu.depth(), 2);
+    assert_eq!(menu.settle(), MenuOutcome::Closed(1));
+    assert_eq!(menu.depth(), 0);
+    // A click on a sub-menu opens it at once; on an item it chooses it; on what cannot be
+    // chosen it does nothing.
+    assert_eq!(menu.click(0, 1), MenuOutcome::Opened(1));
+    assert_eq!(menu.click(0, 1), MenuOutcome::Ignored);
+    assert_eq!(menu.depth(), 1);
+    assert_eq!(menu.click(1, 2), id("Folders first"));
+    assert_eq!(menu.click(0, 2), MenuOutcome::Ignored);
+    assert_eq!(menu.click(5, 0), MenuOutcome::Ignored);
+    assert_eq!(menu.hover(5, 0), MenuOutcome::Ignored);
+}
+
+#[test]
+fn menu_height_is_its_rows_or_the_most_that_fits() {
+    let items = vec![item("A"), MenuItem::separator(), item("B")];
+    assert_eq!(menu_height(&items, 32.0, 9.0, 100.0), (73.0, false));
+    assert_eq!(menu_height(&items, 32.0, 9.0, 73.0), (73.0, false));
+    assert_eq!(menu_height(&items, 32.0, 9.0, 60.0), (60.0, true));
+    assert_eq!(menu_height(&[], 32.0, 9.0, 60.0), (0.0, false));
+}
+
+/// The heights are the theme's: the lists' row, a separator of two `gap-xs` and a line, a
+/// padding of `gap-xs`, at every density and size of text.
+#[test]
+fn the_heights_come_from_the_tokens() {
+    for density in [Density::Compact, Density::Normal, Density::Roomy] {
+        for scale in FontScale::ALL {
+            let tokens = theme::scaled(
+                theme::builtin(ThemeChoice::Light, false, false),
+                density,
+                scale,
+            );
+            let size = &tokens.size;
+            let metrics = MenuMetrics::from_tokens(size.row_height, size.gap_xs, 560.0);
+            assert_eq!(metrics.row, size.row_height);
+            assert_eq!(metrics.separator, 2.0 * size.gap_xs + 1.0);
+            assert_eq!(metrics.pad, size.gap_xs);
+            // A row holds its text: the lists' rule.
+            assert!(metrics.row >= theme::line(tokens.font.body) + theme::ROW_PADDING);
+            assert_eq!(metrics.max_rows(), 560.0 - 4.0 * size.gap_xs);
+        }
+    }
+}
+
+#[test]
+fn the_wheel_scrolls_a_panel_within_its_rows() {
+    let items: Vec<MenuItem> = (0..30).map(|i| item(&format!("Item {i}"))).collect();
+    let metrics = normal(320.0);
+    let mut menu = MenuModel::new(items.clone(), metrics);
+    let (height, scrolls) = menu.height(0);
+    assert!(scrolls);
+    assert_eq!(height, metrics.max_rows());
+    let most = 30.0 * metrics.row - height;
+    assert_eq!(menu.wheel(0, -10.0), MenuOutcome::Ignored);
+    assert_eq!(menu.wheel(0, 50.0), MenuOutcome::Moved);
+    assert_eq!(menu.scroll(0), 50.0);
+    menu.wheel(0, 10_000.0);
+    assert_eq!(menu.scroll(0), most);
+    assert_eq!(menu.wheel(0, 1.0), MenuOutcome::Ignored);
+    // A taller window scrolls less, and a level that is not open not at all.
+    menu.set_metrics(normal(800.0));
+    assert_eq!(menu.scroll(0), 30.0 * metrics.row - menu.height(0).0);
+    assert_eq!(menu.wheel(3, 10.0), MenuOutcome::Ignored);
+}
+
+/// The English 보기 menu at 넉넉하게 and 130 % in the smallest window, 900 × 560.
+fn roomy_english_view_menu() -> MenuModel {
+    let tokens = theme::scaled(
+        theme::builtin(ThemeChoice::Light, false, false),
+        Density::Roomy,
+        FontScale::Largest,
+    );
+    let metrics = MenuMetrics::from_tokens(tokens.size.row_height, tokens.size.gap_xs, 560.0);
+    let english = Localizer::new(Lang::En);
+    let word = |key: &str| english.text(key, &[]);
+    let key = |_: &str| String::new();
+    let facts = ViewMenuFacts {
+        columns: ["Size", "Date modified", "Type"]
+            .map(String::from)
+            .to_vec(),
+        system_menu_offered: true,
+        removal_offer: 2,
+        tabs: 3,
+        active_tab: 1,
+        ..ViewMenuFacts::default()
+    };
+    MenuModel::new(view_menu(&facts, &word, &key), metrics)
+}
+
+/// Goes down every item of the deepest level, and into each sub-menu: each item the keys reach
+/// shows whole in its panel. Returns how many of the levels scrolled.
+fn walk(menu: &mut MenuModel, path: &mut Vec<String>) -> usize {
+    let level = menu.depth();
+    let mut scrolled = usize::from(menu.height(level).1);
+    let count = menu.items_at(level).len();
+    let selectable = menu
+        .items_at(level)
+        .iter()
+        .filter(|item| item.is_selectable())
+        .count();
+    menu.key(MenuKey::Home);
+    for _ in 0..selectable {
+        assert!(menu.keyed_in_view(level), "{path:?} {:?}", menu.current(level));
+        let at = menu.current(level).expect("an item is keyed");
+        let item = &menu.items_at(level)[at];
+        if item.children().is_some() {
+            path.push(item.title.clone());
+            assert_eq!(menu.key(MenuKey::Right), MenuOutcome::Opened(level + 1));
+            scrolled += walk(menu, path);
+            assert_eq!(menu.key(MenuKey::Left), MenuOutcome::Closed(level + 1));
+            assert_eq!(menu.current(level), Some(at));
+            path.pop();
+        }
+        menu.key(MenuKey::Down);
+    }
+    // End, and the last item shows; Home, and the first.
+    menu.key(MenuKey::End);
+    assert!(menu.keyed_in_view(level), "{path:?} the last of {count}");
+    menu.key(MenuKey::Home);
+    assert!(menu.keyed_in_view(level), "{path:?} the first");
+    assert_eq!(menu.scroll(level), 0.0, "{path:?}");
+    scrolled
+}
+
+#[test]
+fn a_menu_taller_than_the_window_scrolls_to_every_item() {
+    let mut menu = roomy_english_view_menu();
+    let metrics = menu.metrics();
+    // 설정 has more rows than fit: it scrolls, and shows the most that fits.
+    let settings = menu
+        .items()
+        .iter()
+        .position(|item| item.title == "Settings")
+        .expect("the 보기 menu has 설정");
+    let rows = menu.items()[settings]
+        .children()
+        .expect("a sub-menu")
+        .to_vec();
+    let (height, scrolls) = menu_height(&rows, metrics.row, metrics.separator, metrics.max_rows());
+    assert!(scrolls, "설정 scrolls at 넉넉하게 and 130 %");
+    assert_eq!(height, metrics.max_rows());
+    // Its panel, padding and all, stays inside the window.
+    assert!(height + 2.0 * metrics.pad <= 560.0 - 2.0 * metrics.pad);
+    // The keys reach every item of every level, each in view.
+    let scrolled = walk(&mut menu, &mut Vec::new());
+    assert!(scrolled >= 1);
+    // ↑ from the first goes round to the last of 설정, which scrolls into view.
+    let mut menu = roomy_english_view_menu();
+    menu.key(MenuKey::Home);
+    while menu.current(0) != Some(settings) {
+        menu.key(MenuKey::Down);
+    }
+    menu.key(MenuKey::Right);
+    menu.key(MenuKey::Up);
+    let last = rows.iter().rposition(MenuItem::is_selectable);
+    assert_eq!(menu.current(1), last);
+    assert!(menu.scroll(1) > 0.0);
+    assert!(menu.keyed_in_view(1));
+}
+
+#[test]
+fn no_menu_goes_deeper_than_its_panels() {
+    let menu = roomy_english_view_menu();
+    // 보기 ▸ 열 ▸ 열 순서 ▸ a column: the deepest.
+    assert_eq!(depth_of(menu.items()) + 1, MAX_DEPTH);
+}
+
+#[test]
+fn new_words_keep_the_open_levels_and_the_keyed_items() {
+    let ko = Localizer::new(Lang::Ko);
+    let en = Localizer::new(Lang::En);
+    let none = |_: &str| String::new();
+    let facts = ViewMenuFacts::default();
+    let items = |words: &Localizer| view_menu(&facts, &|key: &str| words.text(key, &[]), &none);
+    let mut menu = MenuModel::new(items(&ko), normal(800.0));
+    menu.key(MenuKey::Down);
+    menu.key(MenuKey::Down);
+    menu.key(MenuKey::Right);
+    menu.key(MenuKey::Down);
+    assert_eq!(menu.items()[1].title, "정렬");
+    menu.set_items(items(&en));
+    assert_eq!(menu.items()[1].title, "Sort By");
+    assert_eq!((menu.depth(), menu.current(0), menu.current(1)), (1, Some(1), Some(0)));
+    assert_eq!(menu.items_at(1)[0].title, "Name");
+    // A sub-menu that cannot be opened any more closes.
+    let off = ViewMenuFacts {
+        place: 2,
+        ..ViewMenuFacts::default()
+    };
+    menu.set_items(view_menu(&off, &|key: &str| en.text(key, &[]), &none));
+    assert_eq!(menu.depth(), 0);
+}
+
+fn titles(items: &[MenuItem]) -> Vec<&str> {
+    items
+        .iter()
+        .map(|item| {
+            if item.is_separator() {
+                "-"
+            } else {
+                item.title.as_str()
+            }
+        })
+        .collect()
+}
+
+fn korean(facts: &ViewMenuFacts) -> Vec<MenuItem> {
+    let ko = Localizer::new(Lang::Ko);
+    let keys = |name: &str| format!("<{name}>");
+    view_menu(facts, &|key: &str| ko.text(key, &[]), &keys)
+}
+
+fn sub<'a>(items: &'a [MenuItem], title: &str) -> &'a [MenuItem] {
+    items
+        .iter()
+        .find(|item| item.title == title)
+        .and_then(MenuItem::children)
+        .unwrap_or_else(|| panic!("a sub-menu {title}"))
+}
+
+fn checked<'a>(items: &'a [MenuItem]) -> Vec<&'a str> {
+    items
+        .iter()
+        .filter(|item| item.checked == Some(true))
+        .map(|item| item.title.as_str())
+        .collect()
+}
+
+/// The 보기 menu's items, their order, their marks and what they do, as the menu Slint drew had
+/// them.
+#[test]
+fn the_view_menu_has_its_items_in_their_order() {
+    let facts = ViewMenuFacts {
+        mode: 3,
+        sort_key: 2,
+        then_key: 1,
+        then_ascending: false,
+        columns: vec!["크기".into(), "수정한 날짜".into()],
+        ..ViewMenuFacts::default()
+    };
+    let items = korean(&facts);
+    assert_eq!(
+        titles(&items),
+        [
+            "보기 방식",
+            "정렬",
+            "열",
+            "-",
+            "테마",
+            "-",
+            "숨김 파일 보기",
+            "파일 확장자 보기",
+            "툴바",
+            "폴더 트리",
+            "미리 보기 패널",
+            "작업 패널",
+            "-",
+            "배치",
+            "-",
+            "탭",
+            "경로 복사",
+            "설정",
+        ]
+    );
+    // The keys at the right, the marks of the switches on.
+    let hidden = &items[6];
+    assert_eq!(hidden.shortcut, "<toggle-hidden>");
+    assert_eq!(hidden.checked, Some(false));
+    assert_eq!(hidden.id.as_str(), "command:toggle-hidden");
+    assert_eq!(checked(&items), ["파일 확장자 보기", "툴바"]);
+
+    let modes = sub(&items, "보기 방식");
+    assert_eq!(checked(modes), ["보통 아이콘"]);
+    assert_eq!(modes[3].shortcut, "<view-medium-icons>");
+    assert_eq!(modes[3].id.as_str(), "command:view-medium-icons;done");
+    assert_eq!(modes.len(), 12);
+    // 썸네일 크기 조절 only in 썸네일, and without giving the keys back to the panes.
+    assert!(!modes[9].enabled);
+    assert_eq!(modes[9].id.as_str(), "view:focus-size");
+
+    let sort = sub(&items, "정렬");
+    assert_eq!(
+        titles(sort),
+        [
+            "이름",
+            "크기",
+            "수정한 날짜",
+            "만든 날짜",
+            "접근한 날짜",
+            "종류",
+            "확장자",
+            "-",
+            "오름차순",
+            "내림차순",
+            "-",
+            "2차 정렬",
+            "폴더 먼저",
+        ]
+    );
+    assert_eq!(checked(sort), ["수정한 날짜", "오름차순", "폴더 먼저"]);
+    assert_eq!(sort[2].id.as_str(), "sort:2;done");
+    let then = sub(sort, "2차 정렬");
+    assert_eq!(checked(then), ["크기", "내림차순"]);
+    // The first key is not a second one.
+    assert!(!then[3].enabled);
+    assert_eq!(then[2].id.as_str(), "then:1;done");
+
+    let columns = sub(&items, "열");
+    assert_eq!(checked(columns).len(), 8);
+    let order = sub(columns, "열 순서");
+    assert_eq!(titles(order), ["크기", "수정한 날짜"]);
+    assert_eq!(order[0].children().map(<[MenuItem]>::len), Some(2));
+    assert!(!order[0].children().expect("moves")[0].enabled);
+    assert_eq!(
+        order[1].children().expect("moves")[0].id.as_str(),
+        "move-column:1:0;done"
+    );
+
+    let themes = sub(&items, "테마");
+    assert_eq!(themes.len(), 17);
+    assert_eq!(checked(themes).len(), 4);
+
+    let paths = sub(&items, "경로 복사");
+    assert_eq!(paths.len(), PATH_FORMS.len());
+    assert!(paths.iter().all(|item| item.shortcut.is_empty()));
+    let keyed = korean(&ViewMenuFacts {
+        copy_path_form: 2,
+        ..ViewMenuFacts::default()
+    });
+    let paths = sub(&keyed, "경로 복사");
+    assert_eq!(paths[2].shortcut, "<copy-path>");
+    assert_eq!(paths[2].id.as_str(), "command:copy-path-2;done");
+}
+
+/// The trash sorts and shows its own columns; 내 PC has no view mode or order to choose.
+#[test]
+fn the_view_menu_follows_the_place_the_pane_shows() {
+    let trash = korean(&ViewMenuFacts {
+        place: 1,
+        sort_key: 10,
+        ..ViewMenuFacts::default()
+    });
+    assert_eq!(
+        titles(sub(&trash, "정렬"))[..6],
+        ["이름", "크기", "종류", "확장자", "원래 위치", "삭제한 날짜"]
+    );
+    assert_eq!(
+        titles(sub(&trash, "열")),
+        ["원래 위치", "삭제한 날짜", "크기", "종류", "확장자", "-", "열 순서", "모든 열 너비 맞추기"]
+    );
+    let pc = korean(&ViewMenuFacts {
+        place: 2,
+        mode: 7,
+        ..ViewMenuFacts::default()
+    });
+    assert!(!pc[0].enabled && !pc[1].enabled && !pc[2].enabled);
+    // 설정's switches as the window has them, and the way out of the app.
+    let settings = korean(&ViewMenuFacts {
+        system_menu_offered: true,
+        removal_offer: 1,
+        remove_app_title: "앱 완전 삭제…".into(),
+        long_press: false,
+        ..ViewMenuFacts::default()
+    });
+    let settings = sub(&settings, "설정");
+    assert_eq!(settings.last().map(|item| item.title.as_str()), Some("앱 완전 삭제…"));
+    assert!(settings[settings.len() - 2].is_separator());
+    assert!(settings.iter().filter(|item| item.title.starts_with("길게 누르기 시간")).all(|item| !item.enabled));
+}
+
+/// Every word the 보기 menu asks for is one the window has.
+#[test]
+fn the_view_menu_s_words_are_the_window_s() {
+    let words = view_menu_words();
+    assert!(words.len() > 80, "{}", words.len());
+    let window: Vec<&str> = crate::ui_bridge::tr_keys().collect();
+    for word in &words {
+        assert!(window.contains(&word.as_str()), "{word}");
+    }
+    for key in ["view-sort", "column-modified", "column-original", "path-form-full", "view-language-en"] {
+        assert!(words.iter().any(|word| word == key), "{key}");
+    }
+}

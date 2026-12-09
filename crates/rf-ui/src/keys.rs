@@ -19,6 +19,8 @@
 use rf_core::Os;
 use slint::platform::Key;
 
+use crate::state::menu::MenuKey;
+
 /// The modifier keys held with a key. On macOS `ctrl` is Command, `alt` Option and `meta`
 /// Control; elsewhere `meta` is the Windows or Super key.
 #[allow(
@@ -476,6 +478,37 @@ pub fn list_key(text: &str, mods: Mods, os: Os) -> Option<ListKey> {
         Command::Open => Some(ListKey::Choose),
         _ => None,
     }
+}
+
+/// What `text`, held with `mods`, does in a menu the app draws (`state::menu`, the same on every
+/// system; `docs/ux/keyboard.md`, 메뉴의 키): ↑ ↓ ← → Home End Enter and Esc alone, and a typed
+/// character (a letter of either case, a Hangul jamo, a digit, a mark) without Ctrl, Alt or the
+/// system's key, which goes to the next item that starts with it. `None` for every other key:
+/// the menu takes it and does nothing with it, Tab and a modifier key alone among them. A lone
+/// Alt (which winit sends on Windows as an owned job window opens, `force_window_active`)
+/// neither opens nor closes a menu.
+pub fn menu_key(text: &str, mods: Mods) -> Option<MenuKey> {
+    let mut chars = text.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    if mods.ctrl || mods.alt || mods.meta {
+        return None;
+    }
+    let plain = [
+        (Key::UpArrow, MenuKey::Up),
+        (Key::DownArrow, MenuKey::Down),
+        (Key::LeftArrow, MenuKey::Left),
+        (Key::RightArrow, MenuKey::Right),
+        (Key::Home, MenuKey::Home),
+        (Key::End, MenuKey::End),
+        (Key::Return, MenuKey::Enter),
+        (Key::Escape, MenuKey::Esc),
+    ];
+    if let Some((_, key)) = plain.into_iter().find(|&(key, _)| char::from(key) == c) {
+        return (!mods.shift).then_some(key);
+    }
+    (!c.is_control() && !is_private_use(c) && !c.is_whitespace()).then_some(MenuKey::Char(c))
 }
 
 /// The key of a shortcut: a special key, or a character as typed without Shift (a lowercase
@@ -1075,6 +1108,62 @@ mod tests {
 
     fn key(k: Key) -> String {
         char::from(k).to_string()
+    }
+
+    /// A lone Alt is no shortcut in any table, of the window, the tree, the panel or a list,
+    /// and no key of a menu: the synthetic Alt press winit sends on Windows as an owned job
+    /// window opens (`force_window_active`) does nothing anywhere. Its press as a modifier comes
+    /// with `alt` held, its release without.
+    #[test]
+    fn a_lone_alt_does_nothing() {
+        let alt = key(Key::Alt);
+        for os in [Os::Windows, Os::MacOs, Os::Other] {
+            for mods in [NONE, ALT] {
+                assert_eq!(command_for(&alt, mods, os), None, "{os:?} {mods:?}");
+                assert_eq!(pane_command(&alt, mods, os, false), None, "{os:?}");
+                assert_eq!(tree_key(&alt, mods, os), None, "{os:?}");
+                assert_eq!(panel_key(&alt, mods, os), None, "{os:?}");
+                assert_eq!(list_key(&alt, mods, os), None, "{os:?}");
+                assert_eq!(menu_key(&alt, mods), None, "{os:?}");
+            }
+        }
+    }
+
+    /// A menu takes the arrows, Home, End, Enter and Esc alone, and a character typed without
+    /// Ctrl, Alt or the system's key (with Shift, as it comes); nothing else.
+    #[test]
+    fn a_menu_takes_its_keys_alone() {
+        for (k, menu) in [
+            (Key::UpArrow, MenuKey::Up),
+            (Key::DownArrow, MenuKey::Down),
+            (Key::LeftArrow, MenuKey::Left),
+            (Key::RightArrow, MenuKey::Right),
+            (Key::Home, MenuKey::Home),
+            (Key::End, MenuKey::End),
+            (Key::Return, MenuKey::Enter),
+            (Key::Escape, MenuKey::Esc),
+        ] {
+            assert_eq!(menu_key(&key(k), NONE), Some(menu), "{k:?}");
+            for mods in [SHIFT, CTRL, ALT, META] {
+                assert_eq!(menu_key(&key(k), mods), None, "{k:?} {mods:?}");
+            }
+        }
+        assert_eq!(menu_key("s", NONE), Some(MenuKey::Char('s')));
+        assert_eq!(menu_key("S", SHIFT), Some(MenuKey::Char('S')));
+        assert_eq!(menu_key("\u{3148}", NONE), Some(MenuKey::Char('\u{3148}')));
+        for (text, mods) in [
+            ("s", CTRL),
+            ("s", ALT),
+            ("s", META),
+            (" ", NONE),
+            ("ab", NONE),
+            ("", NONE),
+        ] {
+            assert_eq!(menu_key(text, mods), None, "{text:?} {mods:?}");
+        }
+        for k in [Key::Tab, Key::Backtab, Key::F10, Key::Menu, Key::Shift, Key::Control] {
+            assert_eq!(menu_key(&key(k), NONE), None, "{k:?}");
+        }
     }
 
     fn text(t: &str) -> String {
