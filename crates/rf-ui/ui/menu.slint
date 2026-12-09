@@ -238,8 +238,54 @@ export component MenuFrame inherits Rectangle {
     }
 }
 
-// The menu: over the whole window while it shows, from `open(x, y)` (a point of the window's) to
-// `close()`. It is put at the window's top left corner, without room of its own.
+// Where the panels of a menu go in a window `room` wide or tall, which keeps a gap `pad` at its
+// edges where it has room for one. Pure, so that a test tries them with numbers (`ui_smoke`'s
+// `a_menu_s_panels_go_where_they_fit`).
+export global MenuPlace {
+    // Where a menu `w` wide starts under an anchor from `x`, `aw` wide (the 보기 button): at the
+    // anchor's left edge, or, where the window ends first, flipped to end at its right edge; and
+    // inside the window where neither fits (an anchor the window has cut).
+    public pure function from-x(x: length, aw: length, w: length, room: length, pad: length) -> length {
+        return max(pad, min(x + w <= room - pad ? x : x + aw - w, room - pad - w));
+    }
+
+    // Where a panel `h` tall starts at point `y`: below it, above it where the window ends,
+    // and as low as it fits where neither does. A panel taller than the window but its gaps
+    // (its rows are the window's height but its padding at most, `MenuMetrics::max_rows`) takes
+    // them, evenly above and below.
+    public pure function from-y(y: length, h: length, room: length, pad: length) -> length {
+        if (y + h <= room - pad) {
+            return y;
+        }
+        if (y - h >= pad) {
+            return y - h;
+        }
+        return max(max(0px, min(pad, (room - h) / 2)), room - pad - h);
+    }
+
+    // Where a sub-menu `w` wide starts beside its panel (`left`, `width`): at its right, or at
+    // its left where the window ends, or as far right as it fits where neither does.
+    public pure function beside(left: length, width: length, w: length, room: length, pad: length) -> length {
+        if (left + width - 2px + w <= room - pad) {
+            return left + width - 2px;
+        }
+        if (left - w + 2px >= pad) {
+            return left - w + 2px;
+        }
+        return max(pad, room - pad - w);
+    }
+
+    // Where a sub-menu `h` tall starts: its first row level with the row it opened from (at
+    // `row`), raised as far as it needs to end inside the window; one taller than the window but
+    // its gaps takes them, as at `from-y`.
+    public pure function level-with(row: length, h: length, room: length, pad: length) -> length {
+        return max(max(0px, min(pad, (room - h) / 2)), min(row - pad, room - pad - h));
+    }
+}
+
+// The menu: over the whole window while it shows, from `open(x, y, w)` (a point of the window's
+// and the width of what it opens from there) to `close()`. It is put at the window's top left
+// corner, without room of its own.
 export component AppMenu {
     in property <[MenuLevelView]> levels;
     // The window's size.
@@ -260,14 +306,17 @@ export component AppMenu {
 
     private property <length> at-x;
     private property <length> at-y;
+    private property <length> at-width;
     private property <length> pad: Theme.gap-xs;
 
     width: 0px;
     height: 0px;
 
-    public function open(x: length, y: length) {
+    // Opens the menu under the anchor from (`x`, `y`), `w` wide (the button it opens from).
+    public function open(x: length, y: length, w: length) {
         root.at-x = x;
         root.at-y = y;
+        root.at-width = w;
         popup.show();
     }
 
@@ -279,42 +328,6 @@ export component AppMenu {
         if (!self.is-open) {
             root.closed();
         }
-    }
-
-    // Where a panel `w` wide starts beside point `x`: to its right, or to its left where the
-    // window ends, and inside the window where `x` itself is not (a button the window has cut).
-    pure function from-x(x: length, w: length) -> length {
-        return max(root.pad, min(x + w <= root.room-width - root.pad ? x : x - w, root.room-width - root.pad - w));
-    }
-
-    // Where a panel `h` tall starts at point `y`: below it, above it where the window ends,
-    // and as low as it fits where neither does.
-    pure function from-y(y: length, h: length) -> length {
-        if (y + h <= root.room-height - root.pad) {
-            return y;
-        }
-        if (y - h >= root.pad) {
-            return y - h;
-        }
-        return max(root.pad, root.room-height - root.pad - h);
-    }
-
-    // Where a sub-menu `w` wide starts beside its panel (`left`, `width`): at its right, or at
-    // its left where the window ends, or as far right as it fits where neither does.
-    pure function beside(left: length, width: length, w: length) -> length {
-        if (left + width - 2px + w <= root.room-width - root.pad) {
-            return left + width - 2px;
-        }
-        if (left - w + 2px >= root.pad) {
-            return left - w + 2px;
-        }
-        return max(root.pad, root.room-width - root.pad - w);
-    }
-
-    // Where a sub-menu `h` tall starts: its first row level with the row it opened from (at
-    // `row`), raised as far as it needs to end inside the window.
-    pure function level-with(row: length, h: length) -> length {
-        return max(root.pad, min(row - root.pad, root.room-height - root.pad - h));
     }
 
     popup := PopupWindow {
@@ -353,8 +366,8 @@ export component AppMenu {
             shown: root.levels.length > 0;
             level: root.levels[0];
             most-width: root.room-width - 2 * root.pad;
-            x: root.from-x(root.at-x, self.width);
-            y: root.from-y(root.at-y, self.height);
+            x: MenuPlace.from-x(root.at-x, root.at-width, self.width, root.room-width, root.pad);
+            y: MenuPlace.from-y(root.at-y, self.height, root.room-height, root.pad);
             hovered(row) => {
                 root.hovered(0, row);
             }
@@ -370,8 +383,8 @@ export component AppMenu {
             shown: root.levels.length > 1;
             level: root.levels[1];
             most-width: root.room-width - 2 * root.pad;
-            x: root.beside(first.x, first.width, self.width);
-            y: root.level-with(first.y + root.pad + self.level.anchor - first.level.scroll, self.height);
+            x: MenuPlace.beside(first.x, first.width, self.width, root.room-width, root.pad);
+            y: MenuPlace.level-with(first.y + root.pad + self.level.anchor - first.level.scroll, self.height, root.room-height, root.pad);
             hovered(row) => {
                 root.hovered(1, row);
             }
@@ -387,8 +400,8 @@ export component AppMenu {
             shown: root.levels.length > 2;
             level: root.levels[2];
             most-width: root.room-width - 2 * root.pad;
-            x: root.beside(second.x, second.width, self.width);
-            y: root.level-with(second.y + root.pad + self.level.anchor - second.level.scroll, self.height);
+            x: MenuPlace.beside(second.x, second.width, self.width, root.room-width, root.pad);
+            y: MenuPlace.level-with(second.y + root.pad + self.level.anchor - second.level.scroll, self.height, root.room-height, root.pad);
             hovered(row) => {
                 root.hovered(2, row);
             }
@@ -404,8 +417,8 @@ export component AppMenu {
             shown: root.levels.length > 3;
             level: root.levels[3];
             most-width: root.room-width - 2 * root.pad;
-            x: root.beside(third.x, third.width, self.width);
-            y: root.level-with(third.y + root.pad + self.level.anchor - third.level.scroll, self.height);
+            x: MenuPlace.beside(third.x, third.width, self.width, root.room-width, root.pad);
+            y: MenuPlace.level-with(third.y + root.pad + self.level.anchor - third.level.scroll, self.height, root.room-height, root.pad);
             hovered(row) => {
                 root.hovered(3, row);
             }

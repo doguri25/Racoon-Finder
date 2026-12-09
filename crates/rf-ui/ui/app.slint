@@ -40,7 +40,7 @@ import {
 } from "dialogs.slint";
 import { ConflictDialog, ConflictView } from "conflict-dialog.slint";
 import { PickDialog, PickView, PickTarget } from "pick-dialog.slint";
-import { AppMenu, MenuLevelView, MenuRowView } from "menu.slint";
+import { AppMenu, MenuLevelView, MenuRowView, MenuPlace } from "menu.slint";
 import { SelectMenu } from "select-menu.slint";
 import { PreviewPanel, QuickLook, PreviewView, PreviewKind } from "preview.slint";
 import { PropertiesDialog, PropertiesView, FactRow, HashRowView } from "properties.slint";
@@ -51,7 +51,7 @@ export {
     ConfirmView, MessageView, RecoveryView, PreflightView, ConflictView, ErrorView, PickView, PickTarget,
     NoticeWindow, JobWindow, JobGraph, Shortcuts, Tr, FolderMenuView, FolderMenuRow, PatternView, PreviewView, PreviewKind,
     PropertiesView, FactRow, HashRowView, ItemMenu, LinkEntry, DragPointer, LongPressRing, DropPlace, DropAt,
-    VisitEntry, IconLines, MenuLevelView, MenuRowView
+    VisitEntry, IconLines, MenuLevelView, MenuRowView, MenuPlace
 }
 
 // Which dialog is open over the main window.
@@ -850,16 +850,17 @@ export component MainWindow inherits Window {
         open-with-menu.show({ x: ItemMenu.at-x, y: ItemMenu.at-y });
     }
 
-    // A sub-menu's choice gives the keys back where they were as the menu opened
-    // (`give-keys-back`). Without the toolbar (its key, F10, opens it then), at the top of the
-    // window, near where its button was (the menus are about 260px wide). Rust makes its items
-    // first (`app-menu-wanted`).
+    // The 보기 menu, under its button: from the button's left edge, or ending at its right edge
+    // where the window ends first. Without the toolbar (its key, F10, opens it then), at the top
+    // of the window, near where its button was, as if under a button 260px wide (about the
+    // menu's width) ending a `gap-l` from the window's right edge. Rust makes its items first
+    // (`app-menu-wanted`).
     function open-view-menu() {
         root.app-menu-wanted("view");
         if (root.show-toolbar) {
-            app-menu.open(view-button.absolute-position.x, view-button.absolute-position.y + view-button.height + 4px);
+            app-menu.open(view-button.absolute-position.x, view-button.absolute-position.y + view-button.height + 4px, view-button.width);
         } else {
-            app-menu.open(root.width - 260px - Theme.gap-l, Theme.gap-m);
+            app-menu.open(root.width - 260px - Theme.gap-l, Theme.gap-m, 260px);
         }
     }
 

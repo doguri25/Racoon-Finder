@@ -26,8 +26,8 @@ use rf_ui::ui_bridge::{self, FileRows, PaneModels, RecentBlock, RecentFolder, Ro
 use rf_ui::{
     ConfirmView, ConflictView, DialogKind, DragPointer, DropPlace, ErrorView, FactRow, FileRow,
     FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph,
-    JobRowView, MainWindow, MessageView, NameView, PaneView, PatternView, PickTarget, PickView,
-    PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView,
+    JobRowView, MainWindow, MenuPlace, MessageView, NameView, PaneView, PatternView, PickTarget,
+    PickView, PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView,
     StatusFit, Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
@@ -6545,8 +6545,10 @@ fn the_view_menu_s_settings_choose_whether_a_transfer_asks_about_each_failure() 
     assert!(!marked());
     close();
     // The keys reach it (KEY-02): F10 opens the menu, as its test shows; here the item is in
-    // the sub-menu the keys walk, inside the smallest window with every other item there is
-    // (taller than the window, the panel scrolls each item the keys reach into view).
+    // the sub-menu the keys walk, inside the smallest window with every other item there is.
+    // At 보통 and 100 % 설정 shows whole there (the tokens alone tell:
+    // `state::tests::menu::settings_shows_whole_in_the_smallest_window_at_normal_density`);
+    // taller than the window, the panel would scroll each item the keys reach into view.
     window.window().set_size(LogicalSize::new(900.0, 560.0));
     window.set_system_menu_offered(true);
     window.set_removal_offer(2);
@@ -12973,9 +12975,55 @@ fn a_press_beside_the_menu_closes_it_and_goes_no_further() {
     assert_eq!(calls.take(), ["key a"]);
 }
 
-/// The menu the app draws (THEME-07) stays inside the window: taller than it, a menu scrolls, with
-/// the wheel turned over it and with the keys, which keep the keyed item in view; a sub-menu with
-/// no room at its menu's right opens at its left, and ends inside the window.
+/// Where the panels of the menu the app draws go (`MenuPlace`), with numbers: a menu under a button
+/// starts at the button's left edge, or, with no room at its right, ends at the button's right
+/// edge (not wholly left of it), and lies inside the window where neither fits. A sub-menu goes at
+/// its menu's right, else at its left, else as far right as it fits. A panel starts at its point,
+/// or ends there, or lies as low as it fits; one taller than the window but its gaps takes them,
+/// evenly above and below.
+#[test]
+fn a_menu_s_panels_go_where_they_fit() {
+    let window = window();
+    let place = window.global::<MenuPlace<'_>>();
+    let (room, pad) = (900.0, 4.0);
+    // Under a button 80 wide at 100: room at its right.
+    assert_eq!(place.invoke_from_x(100.0, 80.0, 300.0, room, pad), 100.0);
+    // At 700 the window ends first: the menu ends where the button does, at 780.
+    assert_eq!(place.invoke_from_x(700.0, 80.0, 300.0, room, pad), 480.0);
+    // A button the window has cut: the menu inside the window.
+    assert_eq!(place.invoke_from_x(1000.0, 80.0, 300.0, room, pad), 596.0);
+    // Neither way fits: from the window's gap.
+    assert_eq!(place.invoke_from_x(100.0, 80.0, 300.0, 350.0, pad), 4.0);
+    // A sub-menu 200 wide beside a menu 300 wide: at its right, at its left, as far right as fits.
+    assert_eq!(place.invoke_beside(100.0, 300.0, 200.0, room, pad), 398.0);
+    assert_eq!(place.invoke_beside(500.0, 300.0, 200.0, room, pad), 302.0);
+    assert_eq!(place.invoke_beside(100.0, 700.0, 200.0, room, pad), 696.0);
+
+    let room = 560.0;
+    // A panel 200 tall from a point: below it, above it, as low as it fits.
+    assert_eq!(place.invoke_from_y(100.0, 200.0, room, pad), 100.0);
+    assert_eq!(place.invoke_from_y(500.0, 200.0, room, pad), 300.0);
+    assert_eq!(place.invoke_from_y(300.0, 400.0, room, pad), 156.0);
+    // Taller than the window but its gaps: into them, evenly, up to the window's height.
+    assert_eq!(place.invoke_from_y(40.0, 552.0, room, pad), 4.0);
+    assert_eq!(place.invoke_from_y(40.0, 556.0, room, pad), 2.0);
+    assert_eq!(place.invoke_from_y(40.0, 560.0, room, pad), 0.0);
+    // A sub-menu's first row level with its row (a `pad` below the panel's top), raised to end
+    // inside the window, and taking the gaps the same way.
+    assert_eq!(place.invoke_level_with(104.0, 200.0, room, pad), 100.0);
+    assert_eq!(place.invoke_level_with(504.0, 200.0, room, pad), 356.0);
+    assert_eq!(place.invoke_level_with(0.0, 200.0, room, pad), 4.0);
+    assert_eq!(place.invoke_level_with(300.0, 556.0, room, pad), 2.0);
+    assert_eq!(place.invoke_level_with(300.0, 560.0, room, pad), 0.0);
+}
+
+/// The menu the app draws (THEME-07) stays inside the window: under its button where `MenuPlace`
+/// puts a menu that wide; taller than the window, a menu scrolls, with the wheel turned over it
+/// and with the keys, which keep the keyed item in view; a sub-menu with no room at its menu's
+/// right opens at its left, and ends inside the window. That one is the 테마 of the menu F10
+/// opens with the toolbar hidden, under a place 260px wide ending a `gap-l` from the window's
+/// right edge: a menu and a sub-menu are each at least `10 × font-body` wide, more together than
+/// that place and its gap, so the sub-menu has no room at the right whatever the font.
 #[test]
 fn the_menu_the_app_draws_stays_inside_the_window() {
     let window = window();
@@ -12985,10 +13033,20 @@ fn the_menu_the_app_draws_stays_inside_the_window() {
     window.set_font_scale(130);
     window.window().set_size(LogicalSize::new(900.0, 560.0));
     slint::platform::update_timers_and_animations();
+    let theme = window.global::<Theme<'_>>();
+    let (font, gap_l, pad) = (theme.get_font_body(), theme.get_gap_l(), theme.get_gap_xs());
     let button = labelled(&window, "보기", AccessibleRole::Button).remove(0);
     button.invoke_accessible_default_action();
     let panel = menu_panels(&window).remove(0);
     let (at, size) = (panel.absolute_position(), panel.size());
+    let (b, bw) = (button.absolute_position(), button.size().width);
+    assert_eq!(
+        at.x,
+        window
+            .global::<MenuPlace<'_>>()
+            .invoke_from_x(b.x, bw, size.width, 900.0, pad),
+        "the menu under its button at {b:?}, {bw} wide"
+    );
     assert!(
         at.y >= 0.0 && at.y + size.height <= 560.0,
         "{at:?} {size:?}"
@@ -13014,23 +13072,35 @@ fn the_menu_the_app_draws_stays_inside_the_window() {
         .and_then(|row| row.accessible_label())
         .expect("the menu has items");
     menu_item_end(&window, &last);
+    press(&window, Key::Escape);
+    assert!(menu_panels(&window).is_empty());
 
+    window.set_show_toolbar(false);
+    slint::platform::update_timers_and_animations();
+    window.invoke_show_view_menu();
     key_to_item(&window, "테마");
     press(&window, Key::RightArrow);
     let panels = menu_panels(&window);
     assert_eq!(panels.len(), 2);
     let (menu, sub) = (&panels[0], &panels[1]);
     let (m, s) = (menu.absolute_position(), sub.absolute_position());
+    let (mw, sw) = (menu.size().width, sub.size().width);
+    // From the tokens: the two together are wider than the place and its gap, and a sub-menu
+    // wider than the gap alone, so neither where the menu starts nor where it ends leaves room.
+    assert!(20.0 * font > 260.0 + gap_l + 2.0 - pad, "{font} {gap_l}");
+    assert!(mw >= 10.0 * font && sw >= 10.0 * font, "{mw} {sw} {font}");
     assert!(
-        m.x + menu.size().width + sub.size().width > 900.0,
-        "no room at its right: {m:?} {:?} {:?}",
-        menu.size(),
-        sub.size()
+        m.x + mw - 2.0 + sw > 900.0 - pad,
+        "no room at its right: {m:?} {mw} {sw}"
     );
-    assert!(
-        s.x >= 0.0 && s.x + sub.size().width <= m.x + 2.0,
-        "the sub-menu at {s:?} opens left of its menu at {m:?}"
-    );
+    if m.x - sw + 2.0 >= pad {
+        assert_eq!(
+            s.x,
+            m.x - sw + 2.0,
+            "the sub-menu opens left of its menu at {m:?}"
+        );
+    }
+    assert!(s.x >= 0.0 && s.x + sw <= 900.0, "{s:?}");
     assert!(s.y >= 0.0 && s.y + sub.size().height <= 560.0, "{s:?}");
     for _ in 0..2 {
         press(&window, Key::Escape);

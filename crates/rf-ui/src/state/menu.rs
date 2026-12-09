@@ -1,7 +1,7 @@
 //! A menu the app draws itself (THEME-07: its theme, its density and its size of text): its items
 //! ([`MenuItem`]), what the keys, the pointer and the wheel do in it ([`MenuModel`]), and how tall
 //! each of its panels is ([`menu_height`]). `ui/menu.slint` draws what [`MenuModel::shown`] gives;
-//! the glue (`ui_bridge::menus`) hands it the keys and the pointer and carries out what an item
+//! the glue (`controller::menus`) hands it the keys and the pointer and carries out what an item
 //! chosen asks ([`MenuOutcome::Activated`]).
 //!
 //! The rules, the same in every menu and on every system (`docs/ux/keyboard.md`, 메뉴의 키):
@@ -189,7 +189,7 @@ pub struct MenuMetrics {
     /// A separator's row.
     pub separator: f32,
     /// The room above the first row and below the last in a panel, and between a panel and the
-    /// window's edges.
+    /// window's edges where the window has room for it.
     pub pad: f32,
     /// The window's height.
     pub room: f32,
@@ -207,10 +207,11 @@ impl MenuMetrics {
         }
     }
 
-    /// The most of its rows a panel shows: the window's height but the panel's padding and a gap
-    /// from the window's edges, and at least one row.
+    /// The most of its rows a panel shows: the window's height but the panel's padding, and at
+    /// least one row. A panel that tall reaches the window's edges, its own padding the only gap
+    /// (`menu.slint` puts it there).
     pub fn max_rows(&self) -> f32 {
-        (self.room - 4.0 * self.pad).max(self.row)
+        (self.room - 2.0 * self.pad).max(self.row)
     }
 
     /// The height of `item`'s row.

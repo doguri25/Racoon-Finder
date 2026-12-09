@@ -23,7 +23,7 @@
 //!   `move-column:FROM:SLOT`: the active pane's order and columns;
 //! - `even-split` and `divider:STEP`: the divider between the panes;
 //! - and `;done` after any of them: the keys go to the panes once the menu has closed (an item
-//!   of a sub-menu), as the window's `view-menu-done` does.
+//!   of a sub-menu), with the window's `app-menu-keys-later("back")`.
 
 use super::menu::MenuItem;
 

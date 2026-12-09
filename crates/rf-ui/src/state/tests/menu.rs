@@ -263,7 +263,8 @@ fn the_heights_come_from_the_tokens() {
             assert_eq!(metrics.pad, size.gap_xs);
             // A row holds its text: the lists' rule.
             assert!(metrics.row >= theme::line(tokens.font.body) + theme::ROW_PADDING);
-            assert_eq!(metrics.max_rows(), 560.0 - 4.0 * size.gap_xs);
+            // The panel may reach the window's edges: its own padding is the gap.
+            assert_eq!(metrics.max_rows(), 560.0 - 2.0 * size.gap_xs);
         }
     }
 }
@@ -368,7 +369,7 @@ fn a_menu_taller_than_the_window_scrolls_to_every_item() {
     assert!(scrolls, "설정 scrolls at 넉넉하게 and 130 %");
     assert_eq!(height, metrics.max_rows());
     // Its panel, padding and all, stays inside the window.
-    assert!(height + 2.0 * metrics.pad <= 560.0 - 2.0 * metrics.pad);
+    assert!(height + 2.0 * metrics.pad <= 560.0);
     // The keys reach every item of every level, each in view.
     let scrolled = walk(&mut menu, &mut Vec::new());
     assert!(scrolled >= 1);
@@ -384,6 +385,40 @@ fn a_menu_taller_than_the_window_scrolls_to_every_item() {
     assert_eq!(menu.current(1), last);
     assert!(menu.scroll(1) > 0.0);
     assert!(menu.keyed_in_view(1));
+}
+
+/// 설정 of an installed Windows build (Windows' own menu offered, the app removed by the system's
+/// 앱 설치 제거) at 보통 and 100 % shows whole in the smallest window, 900 × 560: its rows and
+/// separators are the tokens' (16 rows of `row-height`, 4 separators of `2 × gap-xs + 1`, 548
+/// in all), and its panel may reach the window's edges, its own padding the only gap. No text
+/// is measured.
+#[test]
+fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
+    let metrics = normal(560.0);
+    let facts = ViewMenuFacts {
+        system_menu_offered: true,
+        removal_offer: 2,
+        ..ViewMenuFacts::default()
+    };
+    let ko = Localizer::new(Lang::Ko);
+    let items = korean(&facts);
+    let rows = sub(&items, &ko.text("view-settings", &[]));
+    let separators = rows.iter().filter(|item| item.is_separator()).count();
+    assert_eq!((rows.len() - separators, separators), (16, 4));
+    let (height, scrolls) = menu_height(rows, metrics.row, metrics.separator, metrics.max_rows());
+    assert_eq!(
+        height,
+        16.0 * metrics.row + 4.0 * metrics.separator,
+        "{metrics:?}"
+    );
+    assert!(!scrolls, "{height} in {}", metrics.max_rows());
+    assert!(height + 2.0 * metrics.pad <= 560.0);
+    let mut menu = MenuModel::new(items.clone(), metrics);
+    while menu.keyed().map(|item| item.title.as_str()) != Some(&ko.text("view-settings", &[])) {
+        menu.key(MenuKey::Down);
+    }
+    menu.key(MenuKey::Right);
+    assert_eq!(menu.height(1), (height, false));
 }
 
 #[test]
