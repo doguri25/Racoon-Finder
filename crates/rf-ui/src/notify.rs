@@ -157,6 +157,24 @@ pub trait TrayHost {
 
     /// Takes the icon away.
     fn hide(&self);
+
+    /// The language changed (I18N-01): the icon's menu takes its words in the new one.
+    fn reword(&self) {}
+}
+
+/// A host the window shares with its tests.
+impl<T: TrayHost + ?Sized> TrayHost for Rc<T> {
+    fn show(&self, view: &TrayView) -> bool {
+        (**self).show(view)
+    }
+
+    fn hide(&self) {
+        (**self).hide();
+    }
+
+    fn reword(&self) {
+        (**self).reword();
+    }
 }
 
 /// Keeps the tray icon as the state wants it ([`Tray::follow`]), telling its host only of what
@@ -206,6 +224,13 @@ impl Tray {
     pub fn showing(&self) -> bool {
         self.shown.borrow().is_some()
     }
+
+    /// The language changed (I18N-01): the icon's menu, while it shows, takes its words in the
+    /// new one. Its view, made in it at the next [`Tray::follow`], is another (its tooltip
+    /// names the jobs' work), and is given then.
+    pub fn reword(&self) {
+        self.host.reword();
+    }
 }
 
 /// The tray icon of the window's own component ([`JobTray`]): made as the window hides, and
@@ -215,6 +240,9 @@ impl Tray {
 pub struct SlintTray {
     tray: RefCell<Option<JobTray>>,
     on_command: Rc<dyn Fn(TrayCommand)>,
+    /// The icon goes to the system's tray: the component has its picture and shows. Without,
+    /// the component is made and given its words and its view, and the system is told nothing.
+    system: bool,
 }
 
 impl fmt::Debug for SlintTray {
@@ -228,13 +256,28 @@ impl SlintTray {
         SlintTray {
             tray: RefCell::new(None),
             on_command: Rc::new(on_command),
+            system: true,
+        }
+    }
+
+    /// [`SlintTray::new`] that tells the system nothing: the component is made, without its
+    /// picture, and never shown. For the tests, which must not let Slint's change handlers run
+    /// while it is there: they would make the system's icon, which only the main thread may
+    /// make on macOS.
+    #[cfg(test)]
+    fn without_system(on_command: impl Fn(TrayCommand) + 'static) -> SlintTray {
+        SlintTray {
+            system: false,
+            ..SlintTray::new(on_command)
         }
     }
 
     /// The component, made with its picture and its menu's callbacks.
     fn make(&self) -> Result<JobTray, slint::PlatformError> {
         let tray = ui_bridge::new_job_tray()?;
-        tray.set_picture(tray_icon());
+        if self.system {
+            tray.set_picture(tray_icon());
+        }
         let later = |command: TrayCommand| {
             let on_command = Rc::clone(&self.on_command);
             move || {
@@ -268,7 +311,8 @@ impl TrayHost for SlintTray {
         shown.set_status(view.status.as_str().into());
         shown.set_label(view.label.as_str().into());
         shown.set_all_paused(view.all_paused);
-        if let Err(error) = shown.show() {
+        let shown_there = if self.system { shown.show() } else { Ok(()) };
+        if let Err(error) = shown_there {
             log_failure(&io::Error::other(error.to_string()));
             // Made again at the next try.
             *tray = None;
@@ -279,8 +323,16 @@ impl TrayHost for SlintTray {
 
     fn hide(&self) {
         // Dropping it takes the icon away.
-        if let Some(tray) = self.tray.borrow_mut().take() {
+        if let Some(tray) = self.tray.borrow_mut().take()
+            && self.system
+        {
             let _ = tray.hide();
+        }
+    }
+
+    fn reword(&self) {
+        if let Some(tray) = self.tray.borrow().as_ref() {
+            ui_bridge::speak(tray);
         }
     }
 }
@@ -384,6 +436,43 @@ mod tests {
         fn hide(&self) {
             self.0.borrow_mut().push("hide".to_owned());
         }
+    }
+
+    /// The icon that shows takes its words again as the language changes: its menu's words
+    /// (`Tr`) in the language of the moment, and its view at the next follow, made anew.
+    #[test]
+    fn the_tray_icon_takes_its_words_again() {
+        use crate::i18n::{Lang, Localizer, speaking};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let host = Rc::new(SlintTray::without_system(|_| {}));
+        let tray = Tray::new(Box::new(Rc::clone(&host)));
+        let view = TrayView {
+            status: "앱\n복사 중 25%".to_owned(),
+            label: "25%".to_owned(),
+            all_paused: false,
+        };
+        assert!(tray.follow(Some(view)));
+        let words = |key: &str| {
+            let made = host.tray.borrow();
+            let shown = ui_bridge::spoken(made.as_ref().expect("the icon's component"));
+            shown
+                .into_iter()
+                .find(|(shown, _)| *shown == key)
+                .map(|(_, text)| text.to_string())
+        };
+        let english = Localizer::new(Lang::En);
+        assert_eq!(words("tray-open-window").as_deref(), Some("창 열기"));
+        speaking(Lang::En, || tray.reword());
+        for key in ui_bridge::tr_keys() {
+            assert_eq!(words(key), Some(english.text(key, &[])), "{key}");
+        }
+        assert!(tray.showing());
+        tray.reword();
+        assert_eq!(words("tray-open-window").as_deref(), Some("창 열기"));
+        // Gone without a turn of Slint's change handlers: see `without_system`.
+        tray.follow(None);
+        assert!(host.tray.borrow().is_none());
     }
 
     #[test]

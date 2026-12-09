@@ -95,7 +95,7 @@ impl AppState {
         }
         match plan {
             Ok(lines) => {
-                self.open(Modal::Confirm(Confirm::remove_app(lines)));
+                self.open(Modal::Confirm(Confirm::remove_app(&lines)));
                 self.follow_background()
             }
             Err(reason) => vec![Effect::Notice(words::removal_plan_failed(&reason))],
@@ -171,13 +171,14 @@ impl AppState {
                 }
                 vec![Effect::Notice(text)]
             }
-            RemovalStop::Partway(mut lines) => {
-                lines.insert(0, words::removal_stopped_note().to_owned());
-                self.open(Modal::Failures(Failures {
-                    title: words::removal_stopped_title().to_owned(),
-                    lines,
-                    retry: None,
-                }));
+            // The lines the worker made stay in the language of then.
+            RemovalStop::Partway(lines) => {
+                let failures = Failures::said(None, || {
+                    let note = words::removal_stopped_note().to_owned();
+                    let lines = std::iter::once(note).chain(lines.clone()).collect();
+                    (words::removal_stopped_title().to_owned(), lines)
+                });
+                self.open(Modal::Failures(failures));
                 Vec::new()
             }
         }

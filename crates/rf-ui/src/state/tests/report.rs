@@ -173,9 +173,10 @@ fn a_log_is_saved_where_the_picker_chooses_and_the_notice_says_where() {
     let Some(Modal::Pick(picker)) = state.modal() else {
         panic!("the destination picker");
     };
-    let PickPurpose::SaveLog { title, detail, .. } = &picker.purpose else {
+    let PickPurpose::SaveLog { words, .. } = &picker.purpose else {
         panic!("a picker for a log");
     };
+    let (title, detail) = words.now();
     assert_eq!((title.as_str(), detail.as_str()), ("복사했습니다", "x → b"));
     // The app's folder for logs first and chosen, then the open tabs.
     assert_eq!(picker.groups[0].title, "로그 폴더");

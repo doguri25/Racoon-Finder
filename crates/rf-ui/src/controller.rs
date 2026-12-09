@@ -96,6 +96,7 @@ use crate::dialogs::Modal;
 use crate::format::folder_label;
 use crate::hashing::{self, HASH_CHUNK, HashNews, PROGRESS_GAP};
 use crate::history::Way;
+use crate::i18n;
 use crate::instance::RequestStop;
 use crate::jobs::{self, Jobs, QUIT_TIMEOUT};
 use crate::keys::{self, Command, Mods};
@@ -135,6 +136,8 @@ mod removal;
 mod sorter;
 mod spring;
 mod system_menu;
+#[doc(hidden)]
+pub mod testkit;
 mod thumber;
 
 use clipboard::{Clipper, Done, OsClipboard};
@@ -1764,9 +1767,11 @@ pub struct Controller {
     tz: RefCell<TimeZone>,
     /// What the job panel shows, and where ([`PanelPlace`]).
     panel: PanelPlace,
-    /// The dialog the screen shows, as it was last handed over: a view is set again only when
-    /// it changed, so a list in it keeps its scroll position while the jobs report progress.
-    shown_modal: RefCell<Option<(DialogKind, Option<Modal>)>>,
+    /// The dialog the screen shows, as it was last handed over, and the language's
+    /// [`i18n::generation`] then: a view is set again only when it changed, so a list in it
+    /// keeps its scroll position while the jobs report progress, or when the language did, so
+    /// that its words are made in the new one.
+    shown_modal: RefCell<Option<(DialogKind, Option<Modal>, u64)>>,
     /// The number of the item the name window names, a new one for each item, which starts the
     /// window again (`NameView.serial`: a Tab of a rename names the next item in it).
     name_serial: Cell<i32>,
@@ -3936,6 +3941,58 @@ impl Controller {
         self.schedule_thumbs();
     }
 
+    /// The language of the run changed (I18N-01, [`i18n::switch`]): every window of this
+    /// controller takes all its words again, in the new language. Each window's words of the
+    /// screens (`Tr`, [`ui_bridge::speak`]): the main window's, the job panel's own window's and
+    /// the tray icon's. Then every text Rust made for them, made again from what they show: the
+    /// panes' rows (the name each checkbox says), tabs, path rows (the words of each `›`),
+    /// columns and status lines, the sidebar's places and recent folders, the job panel's lines
+    /// and heads and the tray icon's tooltip (a redraw), the dialog that shows and those that
+    /// wait ([`AppState::reword`]: a confirmation, a list of failed items, the picker's heads),
+    /// and what is set once (the job panel's window title, the removal item of 보기 ▸ 설정, quick
+    /// look's hint, the items of 링크 만들기). What the user typed and chose stays: a dialog's
+    /// field keeps its text and its selection (its view keeps its number,
+    /// `NameView.serial`), the lists their rows, selection and scroll. The notice or toast that
+    /// shows goes, as its time would end: it told of a moment in the other language, and
+    /// what it told is kept where it is kept (최근 완료, 되돌리기 기록). The notice window shows
+    /// only before or instead of the main window, never beside it: one made later speaks the
+    /// new language.
+    ///
+    /// A text Rust adds to what a window shows must be made again here: made as the window is
+    /// drawn, from what it shows (most are); kept by the state in every language
+    /// ([`i18n::Spoken`]); or, when it is set once, set again above.
+    pub fn reword(&self) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        ui_bridge::speak(&window);
+        ui_bridge::show_shortcuts(&window, Os::CURRENT);
+        window.set_remove_app_title(words::remove_app_menu().into());
+        ui_bridge::show_item_links(&window, self.shown_links.get(), Os::CURRENT);
+        if let Some(own) = self.panel.window.borrow().as_ref() {
+            ui_bridge::speak(own);
+            own.set_window_title(words::job_window_title().into());
+        }
+        self.tray.reword();
+        for pane in &self.panes {
+            pane.reword();
+        }
+        for rows in &self.tree_rows {
+            rows.invalidate();
+        }
+        self.pick.reword();
+        self.properties.reword();
+        for place in self.places.borrow_mut().iter_mut() {
+            place.relabel();
+        }
+        if let Some(state) = self.state.borrow_mut().as_mut() {
+            state.reword();
+        }
+        // With no borrow of the state held: the notice's end comes back to the state.
+        window.invoke_drop_notice();
+        self.redraw();
+    }
+
     /// The place in the list of the tree with the keys of the keyboard cursor, while it lies on
     /// a row of that tree or in the group of recent folders; -1 for none. Only the tree that
     /// has the keys shows it.
@@ -4210,7 +4267,7 @@ impl Controller {
             .shown_modal
             .borrow()
             .as_ref()
-            .is_some_and(|(kind, _)| *kind != DialogKind::None);
+            .is_some_and(|(kind, _, _)| *kind != DialogKind::None);
         own.set_blocked(blocked);
         own.connect_panel();
         own.on_blocked_clicked(|| {
@@ -4420,7 +4477,7 @@ impl Controller {
         if behind {
             window.set_pick_behind(true);
         }
-        let now = (kind, state.modal().cloned());
+        let now = (kind, state.modal().cloned(), i18n::generation());
         if self.shown_modal.borrow().as_ref() == Some(&now) {
             if !behind {
                 window.set_pick_behind(false);
@@ -4441,7 +4498,7 @@ impl Controller {
                 // Another item than the one shown: the window starts again with its name.
                 let same = matches!(
                     self.shown_modal.borrow().as_ref(),
-                    Some((_, Some(Modal::Name(shown)))) if shown.purpose == dialog.purpose
+                    Some((_, Some(Modal::Name(shown)), _)) if shown.purpose == dialog.purpose
                 );
                 if !same {
                     self.name_serial.set(self.name_serial.get().wrapping_add(1));

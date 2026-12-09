@@ -2486,6 +2486,7 @@ fn the_failures_window_shows_whole_paths_wrapped() {
         title: "처리하지 못한 항목".to_owned(),
         lines: vec![long.clone(), short.clone()],
         retry: None,
+        spoken: None,
     };
     window.set_message_view(ui_bridge::message_view(&failures));
     window.set_dialog(DialogKind::Message);

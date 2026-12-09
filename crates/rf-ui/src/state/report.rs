@@ -19,6 +19,7 @@ use rf_jobs::JobReport;
 use super::jobs::{retry_of, stopped_note, top_level_count};
 use super::{AppState, Effect};
 use crate::dialogs::{Failures, Modal};
+use crate::i18n::Spoken;
 use crate::jobs::{Ended, RecentRow, report_lines};
 use crate::notify::{NOTIFY_AFTER, Notice};
 use crate::pick::{PickPurpose, Picker, log_request, log_targets};
@@ -66,24 +67,24 @@ impl AppState {
             return Vec::new();
         };
         let report = &finished.report.0;
-        let mut lines = report_lines(report);
-        if lines.is_empty() || self.quitting {
+        if report_lines(report).is_empty() || self.quitting {
             return Vec::new();
-        }
-        // A job that was stopped says so before its items.
-        if let Some(note) = stopped_note(finished.work, report) {
-            lines.insert(0, note);
         }
         let retry = if self.retried_jobs.contains(&report.id) {
             None
         } else {
             retry_of(report)
         };
-        self.open(Modal::Failures(Failures {
-            title: words::failures_title().to_owned(),
-            lines,
-            retry,
-        }));
+        let work = finished.work;
+        let failures = Failures::said(retry, || {
+            // A job that was stopped says so before its items.
+            let lines = stopped_note(work, report)
+                .into_iter()
+                .chain(report_lines(report))
+                .collect();
+            (words::failures_title().to_owned(), lines)
+        });
+        self.open(Modal::Failures(failures));
         Vec::new()
     }
 
@@ -98,11 +99,13 @@ impl AppState {
         if self.quitting {
             return Vec::new();
         }
-        let row = &self.recent_jobs.rows()[index];
+        let words = Spoken::new(|| {
+            let row = &self.recent_jobs.rows()[index];
+            (row.title.clone(), row.detail.clone())
+        });
         let purpose = PickPurpose::SaveLog {
             report: finished.report,
-            title: row.title.clone(),
-            detail: row.detail.clone(),
+            words,
         };
         let request = log_request(log_dir.clone());
         let groups = log_targets(

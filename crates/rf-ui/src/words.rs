@@ -25,7 +25,7 @@ use rf_vfs::ShellPlace;
 
 use crate::format::{Rounding, format_size, format_size_rounded, short_path};
 use crate::hashing::HashFailure;
-use crate::i18n::{Arg, Lang, OS_ARG, count, number, os_arg, t, t_static, text_in};
+use crate::i18n::{Arg, OS_ARG, count, number, os_arg, t, t_static};
 use crate::jobs::JobRow;
 use crate::pattern::{MAX_PATTERN_CHARS, PatternError};
 use crate::pick::Validity;
@@ -218,13 +218,6 @@ pub fn quick_look_hint(key: &str) -> String {
 /// (`MainWindow.recent-title`, `JobWindow.recent-title`).
 pub fn recent_head(n: usize) -> String {
     t("job-panel-recent-head", &[("count", count(n))])
-}
-
-/// The notice after an item 언어: … at the end of 보기 ▸ 테마 chose a language other than the one
-/// the window speaks, in `next`, the language of the next start: the window keeps its words until
-/// then (I18N-01; a change without a restart is P1).
-pub fn language_restart(next: Lang) -> String {
-    text_in(next, "notice-language-restart", &[])
 }
 
 /// The notice of a drop the window did not make: the rows changed under the pointer (a
@@ -3230,7 +3223,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::i18n::Localizer;
+    use crate::i18n::{Lang, Localizer};
 
     /// Whether `text` reads as Korean: it holds at least one Hangul syllable.
     fn is_korean(text: &str) -> bool {
@@ -4396,20 +4389,6 @@ mod tests {
         };
         assert_eq!(said(1), "Link created for 1 item");
         assert_eq!(said(3), "Links created for 3 items");
-    }
-
-    #[test]
-    fn the_restart_notice_is_in_the_language_chosen() {
-        assert_eq!(
-            language_restart(Lang::En),
-            "The language changes when you restart the app"
-        );
-        assert_eq!(language_restart(Lang::Ko), "다시 시작하면 바뀝니다");
-        // From the messages the run keeps, not a new parse at each choice.
-        assert_eq!(
-            text_in(Lang::En, "notice-language-restart", &[]),
-            language_restart(Lang::En)
-        );
     }
 
     #[test]

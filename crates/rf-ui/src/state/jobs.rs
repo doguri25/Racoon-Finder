@@ -325,7 +325,7 @@ impl AppState {
             return false;
         }
         if let Some(Modal::Name(dialog)) = &mut self.modal {
-            dialog.refuse(words::error_kind(ErrorKind::AlreadyExists).to_owned());
+            dialog.refuse(ErrorKind::AlreadyExists);
         }
         true
     }
@@ -470,8 +470,8 @@ impl AppState {
             .map(|row| Effect::ScrollTo { side, row })
             .into_iter()
             .collect();
-        let warning = words::error_kind(ErrorKind::AlreadyExists).to_owned();
-        if let Some(dialog) = NameDialog::rename_again(item.clone(), is_dir, side, typed, warning) {
+        let why = ErrorKind::AlreadyExists;
+        if let Some(dialog) = NameDialog::rename_again(item.clone(), is_dir, side, typed, why) {
             self.open(Modal::Name(dialog));
         }
         effects
@@ -990,14 +990,13 @@ impl AppState {
         }
         let gone: Vec<&ItemFailure> = deleted_for_good(report).collect();
         let listed = failures.iter().chain(&gone);
-        let shown = Failures {
-            title: words::failures_title().to_owned(),
-            lines: stopped_note(work, report)
+        let shown = Failures::said(retry_of(report), || {
+            let lines = stopped_note(work, report)
                 .into_iter()
-                .chain(listed.map(|failure| words::failure_line(failure)))
-                .collect(),
-            retry: retry_of(report),
-        };
+                .chain(listed.clone().map(|failure| words::failure_line(failure)))
+                .collect();
+            (words::failures_title().to_owned(), lines)
+        });
         let text = if report.outcome == Outcome::Aborted {
             words::job_stopped(work, failures.len(), not_reached(report))
         } else {

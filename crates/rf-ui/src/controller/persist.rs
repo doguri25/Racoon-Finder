@@ -678,23 +678,19 @@ impl Controller {
         self.plan_save();
     }
 
-    /// The language chosen in 보기 ▸ 테마 (I18N-01): the settings keep it, and the next start
-    /// speaks it; the windows keep their words until then (a change without a restart is P1).
-    /// Where the next start would speak another language than this run, a notice says that it
-    /// changes at the restart, in the words of that language: whoever chose it reads it, and
-    /// the words of this run may be the ones the system picked for them.
+    /// The language chosen in 보기 ▸ 테마 (I18N-01): the settings keep it, and the run speaks
+    /// it at once (시스템 설정 따르기: the system's language as it is now, [`i18n::spoken_for`]),
+    /// when it spoke another: every window takes all its words again ([`Controller::reword`]).
     pub(super) fn choose_language(&self, choice: LanguageChoice) {
         let before = std::mem::replace(&mut self.settings.borrow_mut().language, choice);
         if let Some(window) = self.window.upgrade() {
             window.set_language_choice(language_number(choice));
         }
-        if choice == before {
-            return;
+        if choice != before {
+            self.plan_save();
         }
-        self.plan_save();
-        let next = i18n::spoken_for(choice);
-        if next != i18n::lang() {
-            self.notice(&words::language_restart(next));
+        if i18n::switch(i18n::spoken_for(choice)) {
+            self.reword();
         }
     }
 

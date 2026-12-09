@@ -199,8 +199,9 @@ impl<'de> Deserialize<'de> for FontScale {
 }
 
 /// The language the app speaks (I18N-01): `language = "system"`, `"ko"` or `"en"`. The app reads
-/// it as it starts (`i18n::start_language`), so a change shows at the next start. A value this
-/// version does not know reads as `"system"`, and is no reason to set the file aside.
+/// it as it starts (`i18n::start_language`), and 보기 ▸ 테마 changes it at once (`i18n::switch`).
+/// A value this version does not know reads as `"system"`, and is no reason to set the file
+/// aside.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LanguageChoice {

@@ -181,6 +181,24 @@ impl Tree {
         requests
     }
 
+    /// Gives the roots, which `roots` names in their order, the labels it has for them: the
+    /// same places under their names in the language of the moment (I18N-01). The tree stays
+    /// as it is, its folders open or not; a root `roots` does not have at its place keeps its
+    /// label.
+    pub fn relabel_roots(&mut self, roots: &[(String, VPath)]) {
+        let mut changed = false;
+        for (&root, (label, path)) in self.roots.iter().zip(roots) {
+            let node = &mut self.nodes[root];
+            if node.path == *path && node.label != *label {
+                label.clone_into(&mut node.label);
+                changed = true;
+            }
+        }
+        if changed {
+            self.refresh();
+        }
+    }
+
     /// Node `id`; `None` for one past the end.
     pub fn node(&self, id: NodeId) -> Option<&TreeNode> {
         self.nodes.get(id)
@@ -845,6 +863,28 @@ mod tests {
 
     fn row(tree: &Tree, index: usize) -> TreeRowData {
         tree.rows().into_iter().nth(index).expect("the row shows")
+    }
+
+    /// The roots take other labels (a change of the language) and the tree stays as it was
+    /// opened, with a new revision; a root not at its place keeps its label.
+    #[test]
+    fn roots_take_new_labels_and_stay_open() {
+        let (home, trash) = (folder("home"), folder("trash"));
+        let mut tree = Tree::new(VisibilityFilter::default());
+        tree.set_roots(roots(&[("홈", &home), ("휴지통", &trash)]));
+        let request = tree.toggle(0).expect("the first opening lists the folder");
+        tree.apply_children(request.generation, vec![dir("b")]);
+        let before = tree.revision();
+        tree.relabel_roots(&roots(&[("Home", &home), ("Trash", &trash)]));
+        assert_eq!(shown(&tree), rows(&[(0, "Home"), (1, "b"), (0, "Trash")]));
+        assert_ne!(tree.revision(), before);
+        // The same labels again change nothing; another folder at a root's place is no label
+        // of it.
+        let same = tree.revision();
+        tree.relabel_roots(&roots(&[("Home", &home), ("Trash", &trash)]));
+        assert_eq!(tree.revision(), same);
+        tree.relabel_roots(&roots(&[("Other", &trash)]));
+        assert_eq!(shown(&tree), rows(&[(0, "Home"), (1, "b"), (0, "Trash")]));
     }
 
     #[test]

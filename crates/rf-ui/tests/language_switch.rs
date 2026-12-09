@@ -5,9 +5,19 @@
 //! checks that no other test switches). The language is the process's, so the tests here take
 //! turns ([`turn`]), and each starts in Korean.
 
+use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use rf_ui::i18n::{self, Lang, Localizer};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, ElementRoot};
+use rf_core::{Entry, EntryKind};
+use rf_ui::controller::testkit::Bench;
+use rf_ui::i18n::{self, Arg, Lang, Localizer};
+use rf_ui::settings::LanguageChoice;
+use rf_ui::ui_bridge::{self, tr_keys};
+use rf_ui::{MainWindow, Tr};
+use slint::platform::{Key, WindowEvent};
+use slint::{ComponentHandle, Model, SharedString};
+use tempfile::TempDir;
 
 /// Each test holds this while it runs: the language of the run is the process's, and the
 /// harness runs the tests side by side.
@@ -52,4 +62,307 @@ fn the_words_follow_the_language_of_the_run() {
     assert_eq!(i18n::generation(), start + 2);
     assert_eq!(i18n::t("place-trash", &[]), "휴지통");
     assert!(std::ptr::eq(i18n::t_static("common-ok"), ok));
+}
+
+/// The numbers of 보기 ▸ 테마's languages (`MainWindow.language-chosen`).
+const KOREAN: i32 = 1;
+const ENGLISH: i32 = 2;
+
+/// A temporary folder with `left`, which holds `x.txt`, and an empty `right`, and the bench's
+/// window over them (1280 by 800), in Korean.
+fn bench() -> (Bench, TempDir) {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (left, right) = (dir.path().join("left"), dir.path().join("right"));
+    std::fs::create_dir(&left).expect("a folder");
+    std::fs::create_dir(&right).expect("a folder");
+    std::fs::write(left.join("x.txt"), b"xxxx").expect("a file");
+    let mut file = Entry::new("x.txt", EntryKind::File);
+    file.size = 4;
+    let bench = Bench::new(dir.path(), &left, &right, &[file], (1280.0, 800.0));
+    (bench, dir)
+}
+
+/// Every word of `window`'s `Tr` is the one `words` has for its key.
+fn all_said<'a, W>(window: &'a W, words: &Localizer, of: &str)
+where
+    Tr<'a>: slint::Global<'a, W>,
+{
+    let shown = ui_bridge::spoken(window);
+    assert_eq!(shown.len(), tr_keys().count(), "{of}");
+    for (key, text) in shown {
+        assert_eq!(text.as_str(), words.text(key, &[]), "{of}: {key}");
+    }
+}
+
+/// `key` with `args` in `words`.
+fn said(words: &Localizer, key: &str, args: &[Arg<'_>]) -> String {
+    words.text(key, args)
+}
+
+/// What the elements of `root` say: their labels, values, descriptions and placeholders.
+fn texts(root: &impl ElementRoot) -> Vec<String> {
+    ElementQuery::from_root(root)
+        .match_descendants()
+        .find_all()
+        .iter()
+        .flat_map(|element| {
+            [
+                element.accessible_label(),
+                element.accessible_value(),
+                element.accessible_description(),
+                element.accessible_placeholder_text(),
+            ]
+        })
+        .flatten()
+        .map(|text| text.to_string())
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
+/// Whether `c` is Hangul: a syllable or a jamo.
+fn is_hangul(c: char) -> bool {
+    matches!(c,
+        '\u{1100}'..='\u{11FF}'
+        | '\u{3130}'..='\u{318F}'
+        | '\u{A960}'..='\u{A97F}'
+        | '\u{AC00}'..='\u{D7A3}'
+        | '\u{D7B0}'..='\u{D7FF}')
+}
+
+/// No text of `root` holds Hangul, but the name of the Korean language, which every language
+/// writes in Korean (보기 ▸ 테마's "Language: 한국어").
+fn no_korean(root: &impl ElementRoot, of: &str) {
+    let korean = Localizer::new(Lang::Ko).text("view-language-ko", &[]);
+    let name = korean.rsplit(' ').next().unwrap_or_default().to_owned();
+    let found: Vec<String> = texts(root)
+        .into_iter()
+        .filter(|text| text.replace(&name, "").chars().any(is_hangul))
+        .collect();
+    assert!(found.is_empty(), "{of}: Korean in English: {found:#?}");
+}
+
+/// No text of `root` is a word of the windows that only English has (one Korean says
+/// otherwise) and that `root` did not show in Korean before (`before`: the name of a key, such
+/// as Delete, is the same in both): no English is left among the Korean words.
+fn no_english(root: &impl ElementRoot, before: &[String], of: &str) {
+    let (english, korean) = (Localizer::new(Lang::En), Localizer::new(Lang::Ko));
+    let only_english: HashSet<String> = tr_keys()
+        .map(|key| (english.text(key, &[]), korean.text(key, &[])))
+        .filter(|(english, korean)| english != korean)
+        .map(|(english, _)| english)
+        .collect();
+    let found: Vec<String> = texts(root)
+        .into_iter()
+        .filter(|text| only_english.contains(text) && !before.contains(text))
+        .collect();
+    assert!(found.is_empty(), "{of}: English in Korean: {found:#?}");
+}
+
+/// How many elements of `root` are labelled `label` with `role`.
+fn labelled(root: &impl ElementRoot, label: &str, role: AccessibleRole) -> usize {
+    ElementHandle::find_by_accessible_label(root, label)
+        .filter(|element| element.accessible_role() == Some(role))
+        .count()
+}
+
+/// How many texts of `root` read `text`.
+fn shown(root: &impl ElementRoot, text: &str) -> usize {
+    labelled(root, text, AccessibleRole::Text)
+}
+
+/// The left pane's status line, as Rust gave it.
+fn status(window: &MainWindow) -> String {
+    window.get_left_pane().status.to_string()
+}
+
+/// The words of the `›` after the left pane's own folder in its path row.
+fn subfolders(window: &MainWindow) -> SharedString {
+    let crumbs = window.get_left_pane().crumbs;
+    crumbs
+        .row_data(crumbs.row_count() - 1)
+        .expect("the last piece")
+        .subfolders
+}
+
+/// The rows, the path row and the status line say what they show in `words`.
+fn the_rust_words_are_in(window: &MainWindow, words: &Localizer) {
+    let select = said(words, "row-select", &[("name", "x.txt".into())]);
+    assert_eq!(
+        labelled(window, &select, AccessibleRole::Checkbox),
+        1,
+        "{select}"
+    );
+    let folders = said(words, "crumb-subfolders", &[("name", "left".into())]);
+    assert_eq!(subfolders(window).as_str(), folders);
+    assert!(
+        labelled(window, &folders, AccessibleRole::Button) > 0,
+        "{folders}"
+    );
+    let items = said(words, "status-items", &[("count", i18n::count(1))]);
+    assert!(status(window).contains(&items), "{}", status(window));
+}
+
+/// Types `text` into the field with the keys.
+fn type_in(window: &MainWindow, text: &str) {
+    for c in text.chars() {
+        let key: SharedString = c.to_string().into();
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key });
+    }
+}
+
+/// Shift+← in the field.
+fn shift_left(window: &MainWindow) {
+    let keys: [SharedString; 2] = [Key::Shift.into(), Key::LeftArrow.into()];
+    for key in &keys {
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+    }
+    for key in keys.iter().rev() {
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.clone() });
+    }
+}
+
+/// 보기 ▸ 테마 changes the language at once, in every window: the main window and the job
+/// panel's own window take every word of theirs (`Tr`) in the new language, and so do the
+/// texts Rust made for them: the name of a row's checkbox, the words of the path row's `›`,
+/// the status line, a running job's line, the sidebar's places. No Korean is left in English,
+/// nor English in Korean once it is chosen back. The tray icon is asked to take its words again
+/// (`notify`'s own test sees its component do it) and is given a tooltip in the new language;
+/// one made now has every word in it, and so does a notice window (which shows only before or
+/// instead of the main window). The settings keep the choice.
+#[test]
+fn switching_the_language_rewords_every_window() {
+    let _turn = turn();
+    let (bench, _dir) = bench();
+    let (korean, english) = (Localizer::new(Lang::Ko), Localizer::new(Lang::En));
+    let window = &bench.window;
+    window.invoke_command("toggle-checkboxes".into());
+    bench.copy_runs("x.txt");
+    window.invoke_command("toggle-jobs-window".into());
+    slint::platform::update_timers_and_animations();
+    let own = bench.job_window().expect("the job panel's own window");
+    assert!(own.window().is_visible());
+    all_said(window, &korean, "main window");
+    all_said(&own, &korean, "job window");
+    the_rust_words_are_in(window, &korean);
+    let (main_before, own_before) = (texts(window), texts(&own));
+    let copying = said(&korean, "job-doing", &[("work", "copy".into())]);
+    assert!(shown(&own, &copying) > 0, "{copying} in the job window");
+    let trash = said(&korean, "place-trash", &[]);
+    assert!(texts(window).contains(&trash), "{trash} in the sidebar");
+    // A notice that shows, in Korean.
+    window.invoke_show_notice("알림".into());
+    assert!(shown(window, "알림") > 0);
+
+    // The jobs go on behind the tray icon, in Korean.
+    bench.to_tray();
+    let tray = bench.tray().expect("the tray icon");
+    assert!(tray.status.contains(&copying), "{}", tray.status);
+    assert_eq!(bench.tray_rewords(), 0);
+
+    // English, from 보기 ▸ 테마 (with more windows, another window could choose it meanwhile).
+    window.invoke_language_chosen(ENGLISH);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(i18n::lang(), Lang::En);
+    assert_eq!(bench.settings().language, LanguageChoice::En);
+    assert_eq!(window.get_language_choice(), ENGLISH);
+    assert_eq!(bench.tray_rewords(), 1);
+    let tray = bench.tray().expect("the tray icon");
+    let copying = said(&english, "job-doing", &[("work", "copy".into())]);
+    assert!(tray.status.contains(&copying), "{}", tray.status);
+    assert!(!tray.status.chars().any(is_hangul), "{}", tray.status);
+    // A tray icon made now speaks English; it goes before Slint runs its change handlers,
+    // which would make the system's icon (on macOS only the main thread may).
+    let made = ui_bridge::new_job_tray().expect("a tray icon");
+    all_said(&made, &english, "a tray icon made now");
+    drop(made);
+    bench.from_tray();
+    let own = bench.job_window().expect("the job panel's own window");
+    assert!(window.window().is_visible() && own.window().is_visible());
+    all_said(window, &english, "main window in English");
+    all_said(&own, &english, "job window in English");
+    the_rust_words_are_in(window, &english);
+    assert!(shown(&own, &copying) > 0, "{copying} in the job window");
+    let trash = said(&english, "place-trash", &[]);
+    assert!(texts(window).contains(&trash), "{trash} in the sidebar");
+    assert_eq!(shown(window, "알림"), 0, "the Korean notice went");
+    no_korean(window, "main window");
+    no_korean(&own, "job window");
+    let notice = ui_bridge::new_notice_window().expect("a notice window");
+    all_said(&notice, &english, "a notice window made now");
+
+    // Korean again: the first words, and no English left.
+    window.invoke_language_chosen(KOREAN);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(i18n::lang(), Lang::Ko);
+    assert_eq!(bench.settings().language, LanguageChoice::Ko);
+    all_said(window, &korean, "main window in Korean again");
+    all_said(&own, &korean, "job window in Korean again");
+    the_rust_words_are_in(window, &korean);
+    no_english(window, &main_before, "main window");
+    no_english(&own, &own_before, "job window");
+    bench.finish();
+}
+
+/// A dialog that shows as the language changes says its title and its buttons in the new
+/// language, and its field keeps the name typed and the part of it selected.
+#[test]
+fn switching_the_language_rewords_an_open_dialog() {
+    let _turn = turn();
+    let (bench, _dir) = bench();
+    let window = &bench.window;
+    let (korean, english) = (Localizer::new(Lang::Ko), Localizer::new(Lang::En));
+    window.invoke_row_clicked(0, 0, false, false, false);
+    window.invoke_row_released(0, 0);
+    window.invoke_command("rename".into());
+    slint::platform::update_timers_and_animations();
+    let title = said(&korean, "name-rename-title", &[]);
+    let field = |title: &str| {
+        ElementHandle::find_by_accessible_label(window, title)
+            .find(|element| element.accessible_role() == Some(AccessibleRole::TextInput))
+            .unwrap_or_else(|| panic!("the field of {title}"))
+    };
+    assert_eq!(field(&title).accessible_value().as_deref(), Some("x.txt"));
+    // A new name for the part selected (the name before its extension), then its last letter
+    // selected.
+    type_in(window, "abc");
+    shift_left(window);
+    assert_eq!(field(&title).accessible_value().as_deref(), Some("abc.txt"));
+    let buttons = |words: &Localizer| {
+        ["common-cancel", "common-ok"]
+            .map(|key| labelled(window, &said(words, key, &[]), AccessibleRole::Button))
+    };
+    assert!(buttons(&korean).iter().all(|&count| count > 0));
+    let before = texts(window);
+
+    window.invoke_language_chosen(ENGLISH);
+    slint::platform::update_timers_and_animations();
+    let title = said(&english, "name-rename-title", &[]);
+    assert!(shown(window, &title) > 0, "the title {title}");
+    assert_eq!(shown(window, &said(&korean, "name-rename-title", &[])), 0);
+    assert!(buttons(&english).iter().all(|&count| count > 0));
+    assert_eq!(buttons(&korean), [0, 0]);
+    assert_eq!(field(&title).accessible_value().as_deref(), Some("abc.txt"));
+    no_korean(window, "the window with the dialog");
+    // The selection stayed: what is typed replaces it.
+    type_in(window, "q");
+    assert_eq!(field(&title).accessible_value().as_deref(), Some("abq.txt"));
+
+    window.invoke_language_chosen(KOREAN);
+    slint::platform::update_timers_and_animations();
+    let title = said(&korean, "name-rename-title", &[]);
+    assert!(shown(window, &title) > 0, "the title {title}");
+    assert_eq!(field(&title).accessible_value().as_deref(), Some("abq.txt"));
+    assert!(buttons(&korean).iter().all(|&count| count > 0));
+    no_english(window, &before, "the window with the dialog");
+    bench.finish();
 }

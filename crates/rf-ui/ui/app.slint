@@ -985,6 +985,17 @@ export component MainWindow inherits Window {
         }
     }
 
+    // The notice that shows goes, as its time would end (a busy one too): the language changed,
+    // and what it said is in the other one (I18N-01).
+    public function drop-notice() {
+        if (root.notice != "") {
+            root.notice = "";
+            root.notice-lasting = false;
+            notice-timer.stop();
+            root.notice-closed(root.notice-token);
+        }
+    }
+
     private property <string> notice;
     // How long the notice shows, its time running.
     private property <duration> notice-time: 8s;

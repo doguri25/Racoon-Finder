@@ -20,8 +20,8 @@ use crate::keys::Command;
 use crate::loader::LoadRequest;
 use crate::pane::{Pane, Tab};
 use crate::pick::{
-    Looked, PickPurpose, PickRequest, Picker, RECENT_TARGETS, TargetFacts, overwrites,
-    quick_targets, validate,
+    Looked, PickPurpose, PickRequest, Picker, RECENT_TARGETS, TargetFacts, TargetGroup,
+    log_targets, overwrites, quick_targets, validate,
 };
 use crate::places::Place;
 use crate::settings::PickStart;
@@ -93,6 +93,25 @@ impl AppState {
         let tabs = self.open_tab_folders();
         let groups = quick_targets(&request, &opposite, &tabs, &self.recent, &self.places);
         self.show_picker(Picker::new(request, side, groups))
+    }
+
+    /// The quick targets of `picker` as the window has them now: those it opened with, but for
+    /// what changed since (a folder of the other pane, a tab), in the language of the moment.
+    pub(super) fn pick_groups(&self, picker: &Picker) -> Vec<TargetGroup> {
+        let tabs = self.open_tab_folders();
+        let request = &picker.request;
+        if picker.for_a_log() {
+            // A log's request is of the app's folder for logs (`log_request`).
+            return log_targets(
+                request,
+                &request.from_dir,
+                &tabs,
+                &self.recent,
+                &self.places,
+            );
+        }
+        let opposite = self.tab(RIGHT - picker.origin).location();
+        quick_targets(request, opposite, &tabs, &self.recent, &self.places)
     }
 
     /// The folders of the tabs of both panes, in their order.
@@ -360,12 +379,12 @@ impl AppState {
             return Vec::new();
         }
         let Ok(path) = VPath::parse(text) else {
-            picker.path_error = words::pick_path_error(ErrorKind::InvalidPath);
+            picker.path_error = Some(ErrorKind::InvalidPath);
             return Vec::new();
         };
         if picker.target.as_ref() == Some(&path) && picker.typed.is_none() {
             // The field says the target, perhaps spelled another way: it shows it as it is.
-            picker.path_error.clear();
+            picker.path_error = None;
             picker.path_edited = false;
             return self.confirm_by_enter();
         }

@@ -25,6 +25,7 @@ use rf_jobs::{
 use super::jobs::{deleted_for_good, submit};
 use super::{AppState, Effect, ToastAction};
 use crate::dialogs::{Confirm, Failures, Modal};
+use crate::i18n::Spoken;
 use crate::jobs::JobEffect;
 use crate::pane::ancestors;
 use crate::words::{self, CopyKept};
@@ -55,8 +56,8 @@ pub(super) struct CopiesCheck {
     made: Vec<CreatedItem>,
     at: Option<SystemTime>,
     /// The lines of the undo's other failures, and of what it deleted for good instead of
-    /// trashing it, for the toast's list.
-    other_lines: Vec<String>,
+    /// trashing it, for the toast's list, in every language.
+    other_lines: Spoken<Vec<String>>,
     /// How many of the undo's failures those are, and how many items it deleted for good.
     other_failed: usize,
     gone: usize,
@@ -114,11 +115,13 @@ impl AppState {
         report: &JobReport,
     ) -> Vec<Effect> {
         let gone: Vec<&ItemFailure> = deleted_for_good(report).collect();
-        let other_lines: Vec<String> = others
-            .iter()
-            .chain(&gone)
-            .map(|failure| words::failure_line(failure))
-            .collect();
+        let other_lines = Spoken::new(|| {
+            others
+                .iter()
+                .chain(&gone)
+                .map(|failure| words::failure_line(failure))
+                .collect()
+        });
         let origins = self
             .copies
             .origins
@@ -208,13 +211,12 @@ impl AppState {
             effects.push(self.copies_kept(&check, found));
             return effects;
         }
-        if !check.other_lines.is_empty() {
-            let shown = Failures {
-                title: words::failures_title().to_owned(),
-                lines: check.other_lines.clone(),
-                // An undo is not tried again from here: the history offers it.
-                retry: None,
-            };
+        if !check.other_lines.now().is_empty() {
+            // An undo is not tried again from here: the history offers it.
+            let shown = Failures::said(None, || {
+                let title = words::failures_title().to_owned();
+                (title, check.other_lines.now().clone())
+            });
             let text = words::and_gone(words::items_failed(check.other_failed), check.gone);
             effects.push(self.toast(text, Some(ToastAction::Details(shown))));
         }
@@ -273,25 +275,23 @@ impl AppState {
     /// original are (none for a copy whose original is not known): each copy with why, after
     /// the undo's other failures.
     fn copies_kept(&mut self, check: &CopiesCheck, found: &[CopyFound]) -> Effect {
-        let refused = words::failure_reason(&FailureReason::TrashRefused);
-        let mut lines = check.other_lines.clone();
-        for (i, copy) in check.copies.iter().enumerate() {
-            // `None` for a copy as it was: another copy, or its original, stands in the way.
-            let why = found
-                .get(i)
-                .map_or(Some(CopyKept::OriginalUnknown), |&found| {
-                    CopyKept::of(found)
+        let shown = Failures::said(None, || {
+            let refused = words::failure_reason(&FailureReason::TrashRefused);
+            let mut lines = check.other_lines.now().clone();
+            for (i, copy) in check.copies.iter().enumerate() {
+                // `None` for a copy as it was: another copy, or its original, stands in the way.
+                let why = found
+                    .get(i)
+                    .map_or(Some(CopyKept::OriginalUnknown), |&found| {
+                        CopyKept::of(found)
+                    });
+                lines.push(match why {
+                    Some(why) => format!("{copy}: {refused}. {}", words::copy_kept(why)),
+                    None => format!("{copy}: {refused}"),
                 });
-            lines.push(match why {
-                Some(why) => format!("{copy}: {refused}. {}", words::copy_kept(why)),
-                None => format!("{copy}: {refused}"),
-            });
-        }
-        let shown = Failures {
-            title: words::failures_title().to_owned(),
-            lines,
-            retry: None,
-        };
+            }
+            (words::failures_title().to_owned(), lines)
+        });
         let failed = check.other_failed + check.copies.len();
         let text = words::and_gone(words::items_failed(failed), check.gone);
         self.toast(text, Some(ToastAction::Details(shown)))

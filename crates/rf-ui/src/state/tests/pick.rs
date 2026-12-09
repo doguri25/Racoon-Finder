@@ -257,9 +257,12 @@ fn a_target_that_cannot_take_the_items_is_never_confirmed() {
     };
     assert_eq!(state.target_inspected(look, &file_path, not_a_folder), []);
     assert_eq!(picker(&state).target, Some(inside));
-    assert_eq!(picker(&state).path_error, "폴더가 아닙니다");
+    assert_eq!(picker(&state).path_problem(), "폴더가 아닙니다");
     assert_eq!(state.pick_path_entered("relative/path"), []);
-    assert_eq!(picker(&state).path_error, "쓸 수 없는 이름이나 경로입니다");
+    assert_eq!(
+        picker(&state).path_problem(),
+        "쓸 수 없는 이름이나 경로입니다"
+    );
 
     // Too little room only warns: the button still works.
     press(&mut state, &special(Key::Escape), NONE);
@@ -564,12 +567,12 @@ fn the_button_waits_while_the_path_field_says_otherwise() {
         ..folder_facts()
     };
     state.target_inspected(typed, &c, gone);
-    assert_eq!(picker(&state).path_error, "찾을 수 없습니다");
+    assert_eq!(picker(&state).path_problem(), "찾을 수 없습니다");
     assert_eq!(picker(&state).target, Some(b.clone()));
     assert_eq!(state.pick_confirmed(), []);
     // Typed again and found: the field shows the target, and the button goes there.
     state.pick_path_edited(&c.to_string());
-    assert_eq!(picker(&state).path_error, "");
+    assert_eq!(picker(&state).path_problem(), "");
     let (typed, _) = the_look(&state.pick_path_entered(&c.to_string()));
     state.target_inspected(typed, &c, folder_facts());
     let (JobSpec::Transfer(transfer), _) = the_submit(&state.pick_confirmed()) else {

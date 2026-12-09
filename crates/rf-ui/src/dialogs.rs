@@ -12,7 +12,7 @@
 
 use std::ffi::OsString;
 
-use rf_core::{EntryKind, Os, VPath};
+use rf_core::{EntryKind, ErrorKind, Os, VPath};
 use rf_jobs::{
     Conflict, ConflictAction, ConflictAnswer, ConflictPolicy, CreateKind, Decision,
     DeleteCopiesSpec, DeleteMethod, DeleteSpec, ErrorAction, ErrorAnswer, ErrorPolicy,
@@ -21,6 +21,7 @@ use rf_jobs::{
 };
 use rf_vfs::TrashItem;
 
+use crate::i18n::Spoken;
 use crate::pattern::{NamePattern, PatternError, PatternSyntax};
 use crate::pick::Picker;
 use crate::resolver::QuestionId;
@@ -49,6 +50,23 @@ pub enum Modal {
 }
 
 impl Modal {
+    /// The language changed (I18N-01): the words the window keeps (a confirmation's, a list of
+    /// failed items') show in the new one. The other windows make their words as they show.
+    pub fn reword(&mut self) {
+        match self {
+            Modal::Confirm(confirm) => confirm.reword(),
+            Modal::Failures(failures) => failures.reword(),
+            Modal::Name(_)
+            | Modal::Recovery(_)
+            | Modal::Conflict(_)
+            | Modal::Error(_)
+            | Modal::Preflight(_)
+            | Modal::Pick(_)
+            | Modal::Pattern(_)
+            | Modal::Properties => {}
+        }
+    }
+
     /// The job question this window asks, if it asks one.
     pub fn question(&self) -> Option<QuestionId> {
         match self {
@@ -98,9 +116,10 @@ pub struct NameDialog {
     /// What the field holds now; it starts with `initial`, or with a name refused before
     /// ([`NameDialog::rename_again`]).
     pub text: String,
-    /// A name the window refused (it is taken), with why: the warning shows, and the name is
-    /// not asked for, while the field holds it ([`NameDialog::refuse`]).
-    pub refused: Option<(String, String)>,
+    /// A name the window refused (it is taken), with why: the warning shows, in the language
+    /// of the moment, and the name is not asked for, while the field holds it
+    /// ([`NameDialog::refuse`]).
+    pub refused: Option<(String, ErrorKind)>,
 }
 
 /// What [`NameDialog::check`] makes of the field.
@@ -181,26 +200,26 @@ impl NameDialog {
     }
 
     /// The window for a new name of `from` that starts with `text`, a name refused before for
-    /// `warning` (it is taken), with the part of it before the extension selected: the rename
-    /// of a name another item has is asked again, the name typed kept.
+    /// `why` (it is taken), with the part of it before the extension selected: the rename of a
+    /// name another item has is asked again, the name typed kept.
     pub fn rename_again(
         from: VPath,
         is_dir: bool,
         origin: usize,
         text: &str,
-        warning: String,
+        why: ErrorKind,
     ) -> Option<NameDialog> {
         let mut dialog = NameDialog::rename(from, is_dir, origin)?;
         text.clone_into(&mut dialog.text);
         dialog.select_end = stem_end(text, is_dir);
-        dialog.refuse(warning);
+        dialog.refuse(why);
         Some(dialog)
     }
 
-    /// The name the field holds cannot be had, for `warning`: the window says so and asks for
-    /// nothing until the name changes.
-    pub fn refuse(&mut self, warning: String) {
-        self.refused = Some((self.text.clone(), warning));
+    /// The name the field holds cannot be had, for `why`: the window says so
+    /// ([`words::error_kind`]) and asks for nothing until the name changes.
+    pub fn refuse(&mut self, why: ErrorKind) {
+        self.refused = Some((self.text.clone(), why));
     }
 
     pub fn title(&self) -> &'static str {
@@ -232,10 +251,10 @@ impl NameDialog {
         if !is_label && let Some(problem) = name_problem(&self.text, Os::CURRENT) {
             return NameCheck::Invalid(problem);
         }
-        if let Some((text, warning)) = &self.refused
+        if let Some((text, why)) = &self.refused
             && *text == self.text
         {
-            return NameCheck::Invalid(warning.clone());
+            return NameCheck::Invalid(words::error_kind(*why).to_owned());
         }
         if matches!(
             self.purpose,
@@ -288,7 +307,7 @@ impl NameDialog {
                 let to = from
                     .parent()
                     .and_then(|parent| parent.join(&name).ok())
-                    .ok_or_else(|| words::error_kind(rf_core::ErrorKind::InvalidPath).to_owned())?;
+                    .ok_or_else(|| words::error_kind(ErrorKind::InvalidPath).to_owned())?;
                 Ok(Some((
                     JobSpec::Rename {
                         from: from.clone(),
@@ -491,40 +510,102 @@ pub struct Confirm {
     pub check: String,
     /// Whether the checkbox is on.
     pub checked: bool,
+    /// The words above in every language, which [`Confirm::reword`] shows in the language of
+    /// the moment.
+    words: Box<Spoken<ConfirmWords>>,
+}
+
+/// The words of a [`Confirm`]: its fields of the same names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ConfirmWords {
+    title: String,
+    message: String,
+    detail: String,
+    lines: Vec<String>,
+    question: String,
+    ok: String,
+    alt: String,
+    check: String,
 }
 
 impl Confirm {
-    /// The question before `paths` are deleted for good.
-    pub fn delete_permanently(paths: Vec<VPath>, why: DeleteWhy) -> Confirm {
-        let count = paths.len();
-        let message = match why {
-            DeleteWhy::Asked => words::delete_permanently(count),
-            DeleteWhy::NoTrash => words::trash_unavailable(count),
-            DeleteWhy::TrashRefused => words::trash_refused(count),
-        };
-        Confirm {
-            title: words::delete_permanently_title().to_owned(),
-            message,
-            detail: words::names_line(&paths),
+    /// The question for `purpose`, with the words `words` makes (in each language) and a
+    /// checkbox that is off.
+    fn said(purpose: ConfirmPurpose, danger: bool, words: impl Fn() -> ConfirmWords) -> Confirm {
+        Confirm::spoken(purpose, danger, Spoken::new(words))
+    }
+
+    /// [`Confirm::said`] with the words made already: for a purpose that takes what they are
+    /// made of.
+    fn spoken(purpose: ConfirmPurpose, danger: bool, words: Spoken<ConfirmWords>) -> Confirm {
+        let mut confirm = Confirm {
+            purpose,
+            title: String::new(),
+            message: String::new(),
+            detail: String::new(),
             lines: Vec::new(),
             question: String::new(),
-            ok: words::delete_permanently_button().to_owned(),
-            danger: true,
+            ok: String::new(),
+            danger,
             alt: String::new(),
             check: String::new(),
             checked: false,
-            purpose: ConfirmPurpose::DeletePermanently(paths),
-        }
+            words: Box::new(words),
+        };
+        confirm.reword();
+        confirm
+    }
+
+    /// Its words in the language of the moment: after a change of the language (I18N-01) the
+    /// window says the same in the new one. The checkbox stays as it is.
+    pub fn reword(&mut self) {
+        let ConfirmWords {
+            title,
+            message,
+            detail,
+            lines,
+            question,
+            ok,
+            alt,
+            check,
+        } = self.words.now().clone();
+        self.title = title;
+        self.message = message;
+        self.detail = detail;
+        self.lines = lines;
+        self.question = question;
+        self.ok = ok;
+        self.alt = alt;
+        self.check = check;
+    }
+
+    /// The question before `paths` are deleted for good.
+    pub fn delete_permanently(paths: Vec<VPath>, why: DeleteWhy) -> Confirm {
+        let words = || {
+            let count = paths.len();
+            ConfirmWords {
+                title: words::delete_permanently_title().to_owned(),
+                message: match why {
+                    DeleteWhy::Asked => words::delete_permanently(count),
+                    DeleteWhy::NoTrash => words::trash_unavailable(count),
+                    DeleteWhy::TrashRefused => words::trash_refused(count),
+                },
+                detail: words::names_line(&paths),
+                ok: words::delete_permanently_button().to_owned(),
+                ..ConfirmWords::default()
+            }
+        };
+        let words = Spoken::new(words);
+        Confirm::spoken(ConfirmPurpose::DeletePermanently(paths), true, words)
     }
 
     /// The question before the copies of `spec` are deleted for good: the copies an undo of
     /// the copy `record` could not send to the trash, which are as they were, with their
     /// originals. It lists every copy by its whole path.
     pub fn delete_copies(spec: DeleteCopiesSpec, record: UndoRecord) -> Confirm {
-        Confirm {
+        let words = Spoken::new(|| ConfirmWords {
             title: words::delete_permanently_title().to_owned(),
             message: words::copies_refused().to_owned(),
-            detail: String::new(),
             lines: spec
                 .copies
                 .iter()
@@ -532,91 +613,69 @@ impl Confirm {
                 .collect(),
             question: words::delete_copies(spec.copies.len()),
             ok: words::delete_permanently_button().to_owned(),
-            danger: true,
-            alt: String::new(),
-            check: String::new(),
-            checked: false,
-            purpose: ConfirmPurpose::DeleteCopies {
-                spec,
-                record: Box::new(record),
-            },
-        }
+            ..ConfirmWords::default()
+        });
+        let purpose = ConfirmPurpose::DeleteCopies {
+            spec,
+            record: Box::new(record),
+        };
+        Confirm::spoken(purpose, true, words)
     }
 
     /// The question before the app ends while `running` jobs run. With `tray`, the system the
     /// app runs on where the jobs can go on behind the tray icon (XFER-15), it offers that too,
     /// as its main answer.
     pub fn quit(running: usize, tray: Option<Os>) -> Confirm {
-        Confirm {
-            purpose: ConfirmPurpose::Quit,
+        Confirm::said(ConfirmPurpose::Quit, false, || ConfirmWords {
             title: words::quit_title().to_owned(),
             message: words::quit_with_jobs(running),
-            detail: String::new(),
-            lines: Vec::new(),
             question: tray.map(words::quit_or_tray).unwrap_or_default().to_owned(),
             ok: words::quit_button().to_owned(),
-            danger: false,
             alt: tray
                 .map(words::continue_in_tray)
                 .unwrap_or_default()
                 .to_owned(),
-            check: String::new(),
-            checked: false,
-        }
+            ..ConfirmWords::default()
+        })
     }
 
     /// The question before 하위 폴더에 적용 gives `view` to `folder`, called `name`, and the
     /// folders below it, of which `below` have views of their own that they would forget.
     pub fn apply_view_below(folder: VPath, view: FolderView, name: &str, below: usize) -> Confirm {
-        Confirm {
-            purpose: ConfirmPurpose::ApplyViewBelow { folder, view },
+        let purpose = ConfirmPurpose::ApplyViewBelow { folder, view };
+        Confirm::said(purpose, false, || ConfirmWords {
             title: words::view_apply_title().to_owned(),
             message: words::view_apply_below(name, below),
-            detail: String::new(),
-            lines: Vec::new(),
-            question: String::new(),
             ok: words::view_apply_button().to_owned(),
-            danger: false,
-            alt: String::new(),
-            check: String::new(),
-            checked: false,
-        }
+            ..ConfirmWords::default()
+        })
     }
 
     /// The question before 완전 삭제…: `lines` list what goes, one step a line, and the checkbox
-    /// asks whether the settings are copied to the documents folder first (off at first).
-    pub fn remove_app(lines: Vec<String>) -> Confirm {
-        Confirm {
-            purpose: ConfirmPurpose::RemoveApp,
+    /// asks whether the settings are copied to the documents folder first (off at first). The
+    /// lines are made by the worker that found what goes, in the language of then.
+    pub fn remove_app(lines: &[String]) -> Confirm {
+        Confirm::said(ConfirmPurpose::RemoveApp, true, || ConfirmWords {
             title: words::removal_title(),
             message: words::removal_message(),
             detail: words::removal_backup_note(),
-            lines,
-            question: String::new(),
+            lines: lines.to_vec(),
             ok: words::removal_button().to_owned(),
-            danger: true,
-            alt: String::new(),
             check: words::removal_backup_label().to_owned(),
-            checked: false,
-        }
+            ..ConfirmWords::default()
+        })
     }
 
     /// The question when `running` jobs run as 완전 삭제… is confirmed, with `backup` as the
     /// checkbox was: 취소 waits, the button stops them and goes on.
     pub fn remove_with_jobs(running: usize, backup: bool) -> Confirm {
-        Confirm {
-            purpose: ConfirmPurpose::RemoveAppWithJobs { backup },
+        let purpose = ConfirmPurpose::RemoveAppWithJobs { backup };
+        Confirm::said(purpose, true, || ConfirmWords {
             title: words::removal_jobs_title().to_owned(),
             message: words::removal_with_jobs(running),
-            detail: String::new(),
-            lines: Vec::new(),
-            question: String::new(),
             ok: words::removal_jobs_button().to_owned(),
-            danger: true,
-            alt: String::new(),
-            check: String::new(),
-            checked: false,
-        }
+            ..ConfirmWords::default()
+        })
     }
 
     /// The question before `items` of the trash are deleted for good (휴지통 ▸ 영구 삭제…,
@@ -641,19 +700,18 @@ impl Confirm {
     /// its button deletes them, never Enter alone (`danger`), and it uses the retry up only
     /// when it is accepted ([`ConfirmPurpose::RetryDeleteForGood`]).
     pub fn retry_delete_for_good(job: JobId, spec: DeleteSpec) -> Confirm {
-        Confirm {
+        let words = Spoken::new(|| ConfirmWords {
             title: words::delete_permanently_title().to_owned(),
             message: words::retry_delete_for_good(spec.paths.len()),
             detail: words::names_line(&spec.paths),
-            lines: Vec::new(),
-            question: String::new(),
             ok: words::delete_permanently_button().to_owned(),
-            danger: true,
-            alt: String::new(),
-            check: String::new(),
-            checked: false,
-            purpose: ConfirmPurpose::RetryDeleteForGood { job, spec },
-        }
+            ..ConfirmWords::default()
+        });
+        Confirm::spoken(
+            ConfirmPurpose::RetryDeleteForGood { job, spec },
+            true,
+            words,
+        )
     }
 
     /// The question before `items` of the trash are deleted for good, for `purpose`.
@@ -665,19 +723,14 @@ impl Confirm {
             .iter()
             .map(|item| item.name.to_string_lossy().into_owned())
             .collect();
-        Confirm {
+        let words = Spoken::new(|| ConfirmWords {
             title: words::delete_permanently_title().to_owned(),
             message: words::delete_from_trash(items.len(), total_size(&items)),
             detail: words::shown_names_line(&names),
-            lines: Vec::new(),
-            question: String::new(),
             ok: words::delete_permanently_button().to_owned(),
-            danger: true,
-            alt: String::new(),
-            check: String::new(),
-            checked: false,
-            purpose: purpose(items),
-        }
+            ..ConfirmWords::default()
+        });
+        Confirm::spoken(purpose(items), true, words)
     }
 
     /// The question before the trash is emptied (휴지통 비우기…, NAV-16): how many items it holds
@@ -685,19 +738,13 @@ impl Confirm {
     /// each, and that it cannot be undone. Only its button empties the trash, never Enter alone
     /// (`danger`), and it empties `items` alone ([`ConfirmPurpose::EmptyTrash`]).
     pub fn empty_trash(items: Vec<TrashItem>) -> Confirm {
-        Confirm {
+        let words = Spoken::new(|| ConfirmWords {
             title: words::empty_trash_title().to_owned(),
             message: words::empty_trash(items.len(), total_size(&items)),
-            detail: String::new(),
-            lines: Vec::new(),
-            question: String::new(),
             ok: words::empty_trash_title().to_owned(),
-            danger: true,
-            alt: String::new(),
-            check: String::new(),
-            checked: false,
-            purpose: ConfirmPurpose::EmptyTrash(items),
-        }
+            ..ConfirmWords::default()
+        });
+        Confirm::spoken(ConfirmPurpose::EmptyTrash(items), true, words)
     }
 
     /// The job the confirmation asks for, if it asks for one. For the copies an undo could not
@@ -751,6 +798,30 @@ pub struct Failures {
     /// What the window's 다시 시도 submits; `None` for a window without the button (nothing of
     /// it can be tried again, or it was tried again already).
     pub retry: Option<Retry>,
+    /// The title and the lines in every language, which [`Failures::reword`] shows in the
+    /// language of the moment; `None` for words made in one language only, which stay.
+    pub spoken: Option<Spoken<(String, Vec<String>)>>,
+}
+
+impl Failures {
+    /// The window with the title and the lines `words` makes, in each language, and `retry`.
+    pub fn said(retry: Option<Retry>, words: impl Fn() -> (String, Vec<String>)) -> Failures {
+        let spoken = Spoken::new(words);
+        let (title, lines) = spoken.now().clone();
+        Failures {
+            title,
+            lines,
+            retry,
+            spoken: Some(spoken),
+        }
+    }
+
+    /// Its words in the language of the moment (I18N-01).
+    pub fn reword(&mut self) {
+        if let Some(spoken) = &self.spoken {
+            (self.title, self.lines) = spoken.now().clone();
+        }
+    }
 }
 
 /// What 다시 시도 of the window of failed items submits (XFER-09): the job that tries again the
@@ -1087,11 +1158,59 @@ mod tests {
         assert_eq!(rename.renames(), Some((&path("a.txt"), 0)));
     }
 
+    /// A confirmation and a list of failed items keep their words in every language: after a
+    /// change of the language they say the same in the new one, and what was chosen stays.
+    #[test]
+    fn a_confirmation_and_a_list_of_failures_say_their_words_again() {
+        use crate::i18n::{Lang, Localizer, speaking};
+
+        let english = Localizer::new(Lang::En);
+        let mut confirm = Confirm::quit(2, Some(Os::Windows));
+        confirm.checked = true;
+        let korean = confirm.clone();
+        assert_eq!(confirm.title, words::quit_title());
+        speaking(Lang::En, || confirm.reword());
+        assert_eq!(confirm.title, english.text("quit-title", &[]));
+        assert_eq!(confirm.ok, english.text("quit-button", &[]));
+        assert!(!confirm.alt.is_empty() && confirm.alt != korean.alt);
+        assert!(confirm.message.contains('2') && confirm.message != korean.message);
+        assert!(confirm.checked, "the checkbox stays");
+        assert_eq!(confirm.purpose, korean.purpose);
+        confirm.reword();
+        assert_eq!(confirm, korean);
+        // The items of a delete are named as each language quotes a name.
+        let mut delete = Confirm::delete_permanently(vec![path("a.txt")], DeleteWhy::Asked);
+        let detail = delete.detail.clone();
+        speaking(Lang::En, || delete.reword());
+        assert!(delete.detail.contains("a.txt") && delete.detail != detail);
+        assert_eq!(delete.ok, english.text("delete-permanently-button", &[]));
+
+        let mut failures = Failures::said(None, || {
+            let title = words::failures_title().to_owned();
+            let line = format!("a.txt: {}", words::error_kind(ErrorKind::NotFound));
+            (title, vec![line])
+        });
+        assert_eq!(failures.title, words::failures_title());
+        speaking(Lang::En, || failures.reword());
+        assert_eq!(failures.title, english.text("job-failures-title", &[]));
+        assert_eq!(
+            failures.lines,
+            [format!("a.txt: {}", english.text("error-not-found", &[]))]
+        );
+        // Words made in one language only stay as they are.
+        let mut plain = Failures {
+            spoken: None,
+            ..failures.clone()
+        };
+        plain.reword();
+        assert_eq!(plain.lines, failures.lines);
+    }
+
     #[test]
     fn a_refused_name_warns_until_it_changes() {
         let mut dialog = NameDialog::rename(path("a.txt"), false, 0).expect("a name");
         dialog.text = "b.txt".to_owned();
-        dialog.refuse("같은 이름의 항목이 이미 있습니다".to_owned());
+        dialog.refuse(ErrorKind::AlreadyExists);
         let taken = NameCheck::Invalid("같은 이름의 항목이 이미 있습니다".to_owned());
         assert_eq!(dialog.check(), taken);
         assert_eq!(
@@ -1110,7 +1229,7 @@ mod tests {
             false,
             0,
             "설계안.pdf",
-            "같은 이름의 항목이 이미 있습니다".to_owned(),
+            ErrorKind::AlreadyExists,
         )
         .expect("a name");
         assert_eq!(again.initial, "a.txt");

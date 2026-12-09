@@ -1069,6 +1069,31 @@ impl AppState {
         effects
     }
 
+    /// The language changed (I18N-01, `i18n::switch`): the words the state keeps for later are
+    /// in the new one from now on. The places the app names itself (the well-known folders, 내
+    /// PC, 휴지통, the drives) take their names in it, in the sidebar's trees and the picker's,
+    /// which stay as they were opened; the windows that show and wait take their words in it
+    /// ([`Modal::reword`]), and so do the picker's heads and folders. What the user typed and
+    /// chose stays. Everything else the window shows is made as it is drawn.
+    pub fn reword(&mut self) {
+        for place in self.places.iter_mut().chain(&mut self.kept.known) {
+            place.relabel();
+        }
+        let roots = pick::tree_roots(&self.places);
+        for tree in &mut self.trees {
+            tree.relabel_roots(&roots);
+        }
+        self.pick_tree
+            .relabel_roots(&pick::pick_roots(&self.places));
+        let fresh = self.shown_picker().map(|picker| self.pick_groups(picker));
+        for modal in self.modal.iter_mut().chain(&mut self.later) {
+            modal.reword();
+            if let (Modal::Pick(picker), Some(fresh)) = (modal, &fresh) {
+                picker.relabel(fresh);
+            }
+        }
+    }
+
     /// The free space of the drive at `path`, as a worker read it again
     /// ([`Effect::ReadSpace`]): the sidebar shows it from now on. Nothing for a drive that is no
     /// longer among the places.

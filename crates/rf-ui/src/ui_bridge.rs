@@ -157,6 +157,12 @@ impl PaneModels {
         self.rows.clear_thumbs();
     }
 
+    /// The language changed (I18N-01): the rows are made again, with their words in the new
+    /// one ([`FileRows::reword`]). The other models are made at each [`PaneModels::view`].
+    pub fn reword(&self) {
+        self.rows.reword();
+    }
+
     /// Shows the rows named `names` dimmed from the next [`PaneModels::view`] on: the items cut
     /// to the clipboard ([`FileRows::set_cut`]).
     pub fn set_cut(&self, names: HashSet<OsString>) {
@@ -684,6 +690,13 @@ impl FileRows {
             .borrow()
             .get(path)
             .is_some_and(|(shown, _, _)| *shown == stamp)
+    }
+
+    /// The list makes every row again, as it shows it ([`file_row`]): its words (the name the
+    /// checkbox of the row says, a drive's space) in the language of the moment (I18N-01).
+    /// What the rows are, which are selected and their thumbnails stay.
+    pub fn reword(&self) {
+        self.notify.reset();
     }
 
     /// Forgets every thumbnail: each row shows its kind's icon.
@@ -2278,6 +2291,12 @@ impl fmt::Debug for PropertiesModels {
 }
 
 impl PropertiesModels {
+    /// The next [`PropertiesModels::view`] is made whatever it shows: its words are in another
+    /// language now (I18N-01).
+    pub fn reword(&self) {
+        self.shown.set(None);
+    }
+
     /// The view of `properties`, with its times in `tz`, when it is another window or another
     /// revision of it than the one shown last; `None` when the screen shows it already.
     pub fn view(&self, properties: &Properties, tz: &TimeZone) -> Option<PropertiesView> {
@@ -2383,6 +2402,12 @@ impl fmt::Debug for PickModels {
 }
 
 impl PickModels {
+    /// The next [`PickModels::view`] makes the tree's rows again, whatever they are made of:
+    /// their words are in another language now (I18N-01).
+    pub fn reword(&self) {
+        *self.tree_made_of.borrow_mut() = None;
+    }
+
     /// What `picker` shows, with its folder tree `tree` (whose roots are `places`), or the
     /// folders `found` there while its filter has found some. The models are brought up to
     /// date and handed over as they are. The tree's rows, which look at every folder shown
@@ -2455,7 +2480,7 @@ impl PickModels {
                 .map(ToString::to_string)
                 .unwrap_or_default()
                 .into(),
-            path_error: picker.path_error.as_str().into(),
+            path_error: picker.path_problem().into(),
             path_edited: picker.path_edited,
             can_make_folder: picker.target.is_some() && folder_ok && !field_pending,
             filter: picker.filter.as_str().into(),
@@ -2504,9 +2529,9 @@ fn pick_words(picker: &Picker) -> (String, String, String) {
             crate::pick::summary(request),
             words::pick_confirm(request.mode).to_owned(),
         ),
-        PickPurpose::SaveLog { title, detail, .. } => (
+        PickPurpose::SaveLog { words: said, .. } => (
             words::pick_log_title().to_owned(),
-            words::pick_log_summary(title, detail),
+            words::pick_log_summary(&said.now().0, &said.now().1),
             words::pick_log_confirm().to_owned(),
         ),
         PickPurpose::Link { kind } => (
@@ -3635,6 +3660,7 @@ mod tests {
                 .map(|i| format!("/a/{i}.txt: 권한이 없습니다"))
                 .collect(),
             retry: None,
+            spoken: None,
         };
         let shown = |model: &ModelRc<SharedString>| -> Vec<String> {
             model.iter().map(|line| line.to_string()).collect()

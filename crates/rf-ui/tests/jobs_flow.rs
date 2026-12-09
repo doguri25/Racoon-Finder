@@ -7,14 +7,14 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
-use rf_core::{Entry, EntryKind, Os, VPath};
+use rf_core::{Entry, EntryKind, ErrorKind, Os, VPath};
 use rf_jobs::{
     Conflict, ConflictAction, ConflictAnswer, ConflictPolicy, DeleteMethod, DeleteSpec,
     EngineConfig, ErrorPolicy, JobEngine, JobEvent, JobId, JobSpec, Outcome, Resolver,
     TransferMode, TransferOptions, TransferSpec, UndoRecord,
 };
 use rf_platform::dnd::{DragMods, DropEffect, DroppedItems, Effects};
-use rf_ui::dialogs::{ConfirmPurpose, ConflictChoice, ErrorChoice, Modal};
+use rf_ui::dialogs::{ConfirmPurpose, ConflictChoice, ErrorChoice, Modal, NameCheck};
 use rf_ui::jobs::{JobEffect, Jobs};
 use rf_ui::loader::{LoadEvent, LoadTicket, Loader};
 use rf_ui::pane::LoadStatus;
@@ -533,8 +533,12 @@ fn rename_onto_existing_name_reports_and_keeps_both() {
         Some(Modal::Name(dialog)) => {
             assert_eq!(dialog.text, typed);
             assert_eq!(
-                dialog.refused.as_ref().map(|(_, why)| why.as_str()),
-                Some("같은 이름의 항목이 이미 있습니다")
+                dialog.refused.as_ref().map(|(_, why)| *why),
+                Some(ErrorKind::AlreadyExists)
+            );
+            assert_eq!(
+                dialog.check(),
+                NameCheck::Invalid("같은 이름의 항목이 이미 있습니다".to_owned())
             );
         }
         other => panic!("the rename window: {other:?}"),

@@ -74,6 +74,39 @@ pub struct Place {
     pub space: Option<DiskSpace>,
 }
 
+impl Place {
+    /// The place's name in the language of the moment (I18N-01): the name the app gives a
+    /// well-known folder, a place of the shell or a drive is given again. A name of the user's
+    /// (a favorite they keep) or of the system's (a volume's own) stays.
+    pub fn relabel(&mut self) {
+        match self.kind {
+            PlaceKind::Favorite(folder) => words::favorite(folder).clone_into(&mut self.label),
+            PlaceKind::Shell(place) => words::shell_place(place).clone_into(&mut self.label),
+            PlaceKind::Drive => {
+                if let Some(kind) = named_root(&self.path) {
+                    self.label = drive_label(&kind);
+                }
+            }
+            PlaceKind::Kept => {}
+        }
+    }
+}
+
+/// What the app calls the drive at `path`, when it names it itself ([`drive_label`]): `/` on
+/// macOS and Linux, a drive's letter on Windows, as [`rf_platform::mounted_roots`] finds them.
+/// `None` for a volume, which shows the name of the folder it is mounted on.
+fn named_root(path: &VPath) -> Option<RootKind> {
+    let local = path.as_local()?;
+    if cfg!(windows) {
+        let text = local.to_str()?;
+        let mut chars = text.chars();
+        let letter = chars.next().filter(char::is_ascii_alphabetic)?;
+        (chars.as_str() == ":\\").then(|| RootKind::Letter(letter.to_ascii_uppercase()))
+    } else {
+        (local == std::path::Path::new("/")).then_some(RootKind::System)
+    }
+}
+
 /// The user's well-known folders that the system defines, in the order of
 /// [`KnownFolder::ALL`], under their [`words::favorite`] names. Blocks; call it on a worker
 /// thread.
@@ -148,6 +181,65 @@ mod tests {
         assert_eq!(favorites(), expected);
         // Every test machine has a home folder, and it comes first.
         assert_eq!(expected[0].kind, PlaceKind::Favorite(KnownFolder::Home));
+    }
+
+    /// A place the app names itself takes its name in the language of the moment; a name of
+    /// the user's or of a volume's stays.
+    #[test]
+    fn places_the_app_names_take_their_names_again() {
+        use crate::i18n::{Lang, Localizer, speaking};
+
+        let english = Localizer::new(Lang::En);
+        let [mut computer, mut trash] = shell_places();
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut system = Place {
+            label: drive_label(&RootKind::System),
+            path: VPath::local(root).expect("a local path"),
+            kind: PlaceKind::Drive,
+            space: None,
+        };
+        let usb = std::env::temp_dir().join("USB");
+        let mut volume = Place {
+            label: "USB".to_owned(),
+            path: VPath::local(&usb).expect("a local path"),
+            kind: PlaceKind::Drive,
+            space: None,
+        };
+        let mut kept = Place {
+            label: "내 문서".to_owned(),
+            kind: PlaceKind::Kept,
+            ..volume.clone()
+        };
+        let mut documents = Place {
+            label: words::favorite(KnownFolder::Documents).to_owned(),
+            kind: PlaceKind::Favorite(KnownFolder::Documents),
+            ..volume.clone()
+        };
+        speaking(Lang::En, || {
+            for place in [
+                &mut computer,
+                &mut trash,
+                &mut system,
+                &mut volume,
+                &mut kept,
+                &mut documents,
+            ] {
+                place.relabel();
+            }
+        });
+        assert_eq!(computer.label, english.text("place-computer", &[]));
+        assert_eq!(trash.label, english.text("place-trash", &[]));
+        let system_name = if cfg!(windows) {
+            english.text("place-local-disk", &[("letter", "C".into())])
+        } else {
+            english.text("place-system-disk", &[])
+        };
+        assert_eq!(system.label, system_name);
+        assert_eq!(volume.label, "USB");
+        assert_eq!(kept.label, "내 문서");
+        assert_eq!(documents.label, english.text("place-documents", &[]));
+        trash.relabel();
+        assert_eq!(trash.label, "휴지통");
     }
 
     #[test]

@@ -24,6 +24,7 @@ use rf_core::{ErrorKind, VPath};
 use rf_jobs::{ConflictPolicy, LinkKind, SymlinkMode, TransferMode, TransferOptions, TransferSpec};
 
 use crate::format::{folder_label, short_path};
+use crate::i18n::Spoken;
 use crate::jobs::SharedReport;
 use crate::pane::next_generation;
 use crate::places::Place;
@@ -325,9 +326,9 @@ pub enum PickPurpose {
     /// policy: a log never goes over a file ([`crate::jobs::save_log`]).
     SaveLog {
         report: SharedReport,
-        /// How the job ended and what it worked on, for the picker's summary.
-        title: String,
-        detail: String,
+        /// How the job ended and what it worked on, for the picker's summary, in every
+        /// language.
+        words: Spoken<(String, String)>,
     },
     /// Links of `kind` to the items of its request are made there (PICK-09; OPS-08). Nothing is
     /// copied, so the picker has no move/copy toggle and no conflict policy: a link never goes
@@ -365,8 +366,9 @@ pub struct Picker {
     /// The generation of the look at `typed`, apart from the target's: a refused path leaves
     /// the target's look to come.
     pub typing: u64,
-    /// Why the path typed cannot be the target; empty when nothing is wrong with it.
-    pub path_error: String,
+    /// Why the path typed cannot be the target ([`Picker::path_problem`] says it); `None` when
+    /// nothing is wrong with it.
+    pub path_error: Option<ErrorKind>,
     /// The path field holds text typed into it that is not the target's path: nothing is
     /// confirmed until it is entered and found to be a folder, or another target is chosen.
     pub path_edited: bool,
@@ -403,7 +405,7 @@ pub enum Looked {
     Facts,
     /// The typed path is a folder, and the target now.
     Chosen,
-    /// The typed path cannot be the target; [`Picker::path_error`] says why.
+    /// The typed path cannot be the target; [`Picker::path_problem`] says why.
     Refused,
 }
 
@@ -427,7 +429,7 @@ impl Picker {
             looking: 0,
             typed: None,
             typing: 0,
-            path_error: String::new(),
+            path_error: None,
             path_edited: false,
             path_blank: false,
             filter: String::new(),
@@ -462,6 +464,33 @@ impl Picker {
         Picker {
             purpose,
             ..Picker::new(request, origin, groups)
+        }
+    }
+
+    /// Why the path typed cannot be the target, in words ([`words::pick_path_error`]); empty when
+    /// nothing is wrong with it.
+    pub fn path_problem(&self) -> String {
+        self.path_error
+            .map(words::pick_path_error)
+            .unwrap_or_default()
+    }
+
+    /// The heads of the quick targets and the names of their folders in the language of the
+    /// moment (I18N-01), as `fresh`, the same quick targets made again, has them: each head at
+    /// its place, each folder by its path. What a worker found of them stays.
+    pub fn relabel(&mut self, fresh: &[TargetGroup]) {
+        for (group, again) in self.groups.iter_mut().zip(fresh) {
+            again.title.clone_into(&mut group.title);
+        }
+        let labels: Vec<(&VPath, &str)> = fresh
+            .iter()
+            .flat_map(|group| &group.items)
+            .map(|item| (&item.path, item.label.as_str()))
+            .collect();
+        for item in self.groups.iter_mut().flat_map(|group| &mut group.items) {
+            if let Some((_, label)) = labels.iter().find(|(path, _)| **path == item.path) {
+                (*label).clone_into(&mut item.label);
+            }
         }
     }
 
@@ -576,7 +605,7 @@ impl Picker {
         self.target = Some(path);
         self.facts = None;
         self.typed = None;
-        self.path_error.clear();
+        self.path_error = None;
         self.path_edited = false;
         self.filter_fresh = false;
         self.looking = next_generation();
@@ -588,7 +617,7 @@ impl Picker {
     pub fn type_path(&mut self, path: VPath) -> u64 {
         self.from_last = false;
         self.typed = Some(path);
-        self.path_error.clear();
+        self.path_error = None;
         self.typing = next_generation();
         self.typing
     }
@@ -604,7 +633,7 @@ impl Picker {
             .is_none_or(|target| target.to_string() != text);
         self.path_blank = text.trim().is_empty();
         self.typed = None;
-        self.path_error.clear();
+        self.path_error = None;
     }
 
     /// The filter of the tree now holds `text`.
@@ -631,7 +660,7 @@ impl Picker {
                     Looked::Chosen
                 }
                 Err(kind) => {
-                    self.path_error = words::pick_path_error(kind);
+                    self.path_error = Some(kind);
                     Looked::Refused
                 }
             };
@@ -735,6 +764,46 @@ mod tests {
             title.to_owned(),
             labels.iter().map(|&label| label.to_owned()).collect(),
         )
+    }
+
+    /// The picker's heads and folder names follow a change of the language (I18N-01), from the
+    /// same quick targets made in it: each head at its place, each folder by its path; what a
+    /// worker found of them, and the target, stay.
+    #[test]
+    fn the_picker_takes_its_heads_and_names_again() {
+        use crate::i18n::{Lang, Localizer, speaking};
+
+        let english = Localizer::new(Lang::En);
+        let req = request(TransferMode::Copy);
+        let (b, home) = (folder("b"), folder("home"));
+        let groups = |label: &str| {
+            quick_targets(
+                &req,
+                &b,
+                std::slice::from_ref(&b),
+                &[],
+                &[favorite(label, &home)],
+            )
+        };
+        let mut picker = Picker::new(req.clone(), 0, groups("홈"));
+        picker.groups[0].items[0].validity = Validity::NotWritable;
+        let target = picker.target.clone();
+        assert_eq!(
+            shown(&picker.groups),
+            [group("반대편 패널", &["b"]), group("즐겨찾기", &["홈"])]
+        );
+        let fresh = speaking(Lang::En, || groups("Home"));
+        picker.relabel(&fresh);
+        let heads = [
+            english.text("pick-opposite", &[]),
+            english.text("pick-favorites", &[]),
+        ];
+        assert_eq!(
+            shown(&picker.groups),
+            [group(&heads[0], &["b"]), group(&heads[1], &["Home"])]
+        );
+        assert_eq!(picker.groups[0].items[0].validity, Validity::NotWritable);
+        assert_eq!(picker.target, target);
     }
 
     #[test]
@@ -1041,11 +1110,11 @@ mod tests {
         };
         assert_eq!(picker.looked(look, &file, not_a_folder), Looked::Refused);
         assert_eq!(picker.target, Some(c.clone()));
-        assert_eq!(picker.path_error, "폴더가 아닙니다");
+        assert_eq!(picker.path_problem(), "폴더가 아닙니다");
         // One that is a folder becomes the target, with what was found there.
         let d = folder("d");
         let look = picker.type_path(d.clone());
-        assert_eq!(picker.path_error, "");
+        assert_eq!(picker.path_problem(), "");
         assert_eq!(
             picker.looked(look, &d, facts(Some(GB), false)),
             Looked::Chosen
