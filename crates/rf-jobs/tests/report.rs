@@ -104,6 +104,63 @@ fn a_retry_leaves_out_the_failures_no_retry_can_help() {
     assert_eq!(retry_spec(&job(SymlinkMode::Follow), &too_deep), None);
 }
 
+/// A move never retries an item too deep, in either links mode: the depth is checked before the
+/// volume, so the folder may be a mount point, which a move asked for it by itself would take
+/// to the target whole. A copy, which takes nothing away, keeps its rule.
+#[test]
+fn a_move_never_retries_an_item_too_deep() {
+    let f = fx();
+    let failure = |name: &str, reason: Option<FailureReason>| ItemFailure {
+        source: Some(v(f.src.join(name))),
+        target: Some(v(f.dst.join(name))),
+        stage: Stage::Plan,
+        kind: rf_core::ErrorKind::Unsupported,
+        message: String::new(),
+        reason,
+    };
+    let failed = [
+        failure("deep", Some(FailureReason::TooDeep)),
+        failure("gone", None),
+    ];
+    let job = |mode: TransferMode, symlinks: SymlinkMode| {
+        let options = TransferOptions {
+            symlinks,
+            ..TransferOptions::default()
+        };
+        spec(mode, &[f.src.join("dir")], &f.dst, options)
+    };
+    let sources = |retry: Option<JobSpec>| match retry {
+        Some(JobSpec::Transfer(retry)) => retry
+            .items
+            .into_iter()
+            .map(|TransferItem { source, .. }| source)
+            .collect::<Vec<_>>(),
+        other => panic!("a transfer: {other:?}"),
+    };
+    for symlinks in [SymlinkMode::CopyLink, SymlinkMode::Follow] {
+        let moved = job(TransferMode::Move, symlinks);
+        assert_eq!(
+            sources(retry_spec(&moved, &failed)),
+            [v(f.src.join("gone"))]
+        );
+        assert_eq!(retry_spec(&moved, &failed[..1]), None, "{symlinks:?}");
+    }
+    assert_eq!(
+        sources(retry_spec(
+            &job(TransferMode::Copy, SymlinkMode::CopyLink),
+            &failed
+        )),
+        [v(f.src.join("deep")), v(f.src.join("gone"))]
+    );
+    assert_eq!(
+        sources(retry_spec(
+            &job(TransferMode::Copy, SymlinkMode::Follow),
+            &failed
+        )),
+        [v(f.src.join("gone"))]
+    );
+}
+
 /// The case the rule is for, with real files: a folder copied with its links followed holds a
 /// link back to itself. Symbolic links need no rights on Unix.
 #[cfg(unix)]

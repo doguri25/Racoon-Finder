@@ -13,7 +13,8 @@ use crate::copies::CopyFound;
 use crate::id::JobId;
 use crate::preflight::{Issue, IssueKind};
 use crate::spec::{
-    DeleteCopiesSpec, DeleteSpec, JobKind, JobSpec, SymlinkMode, TransferItem, TransferSpec,
+    DeleteCopiesSpec, DeleteSpec, JobKind, JobSpec, SymlinkMode, TransferItem, TransferMode,
+    TransferSpec,
 };
 use crate::undo::UndoRecord;
 
@@ -567,27 +568,32 @@ fn retry_links(links: &[(VPath, VPath, LinkKind)], failed: &[ItemFailure]) -> Op
     (!links.is_empty()).then_some(JobSpec::MakeLink { links })
 }
 
-/// Whether trying the item of `failure` again, by itself, can come to anything in a transfer
-/// that treats links as `symlinks` says (and, with more, in a delete: [`retry_delete`]). It cannot for an item the job refused because of
-/// where it lies among the others, which a retry no longer sees, so that the retry would do
-/// what the job refused to:
+/// Whether trying the item of `failure` again, by itself, can come to anything in a job that
+/// treats links as `symlinks` says and that takes away what it walks (`takes_away`: a move or a
+/// delete) or does not (a copy). It cannot for an item the job refused because of where it lies
+/// among the others, which a retry no longer sees, so that the retry would do what the job
+/// refused to:
 ///
 /// - `LinkLoop`: a link that leads back to a folder above it. Asked for as an item of its own
 ///   it has no folder above it, so it would be followed, and everything the job copied from
 ///   that folder would be copied again below the link's name, down to the next turn of the
 ///   loop.
 /// - `TooDeep` while links are followed: without file identities a loop of links ends as an
-///   item too deep, and the same holds. (Not followed, an item too deep is a real folder,
-///   which a retry reaches from its own depth.)
+///   item too deep, and the same holds.
+/// - `TooDeep` in a move or a delete: the depth is checked before the volume, so the folder may
+///   be a mount point, which a move asked for it by itself would take to the target whole, and
+///   a delete would empty. Only a copy that copies links as links retries it: there an item too
+///   deep is a real folder, which a retry copies from its own depth, taking nothing away.
 /// - `OtherVolume`: a folder on another volume than the folder it is in (a mount point), which
-///   a move never enters. Asked for as an item of its own it has no folder above it to differ
-///   from, so the move would copy everything on that volume to the target and delete it there.
+///   a move and a delete never enter. Asked for as an item of its own it has no folder above it
+///   to differ from, so the move would copy everything on that volume to the target and delete
+///   it there, and the delete would empty it.
 ///
 /// Nor can it for an item that fails the same way whenever it is asked:
 ///
 /// - `IntoItself`: a folder that goes into itself.
 /// - `NotARegularFile`: a pipe, a socket or a device, which is never opened for its data.
-fn retry_helps(failure: &ItemFailure, symlinks: SymlinkMode) -> bool {
+fn retry_helps(failure: &ItemFailure, symlinks: SymlinkMode, takes_away: bool) -> bool {
     match failure.reason {
         Some(
             FailureReason::LinkLoop
@@ -595,7 +601,7 @@ fn retry_helps(failure: &ItemFailure, symlinks: SymlinkMode) -> bool {
             | FailureReason::IntoItself
             | FailureReason::NotARegularFile,
         ) => false,
-        Some(FailureReason::TooDeep) => symlinks != SymlinkMode::Follow,
+        Some(FailureReason::TooDeep) => !takes_away && symlinks != SymlinkMode::Follow,
         _ => true,
     }
 }
@@ -613,7 +619,8 @@ fn retry_transfer(spec: &TransferSpec, failed: &[ItemFailure]) -> Option<JobSpec
                 | Stage::Write
                 | Stage::Commit
         );
-        if !before_the_copy_was_in_place || !retry_helps(failure, spec.options.symlinks) {
+        let moving = spec.mode == TransferMode::Move;
+        if !before_the_copy_was_in_place || !retry_helps(failure, spec.options.symlinks, moving) {
             continue;
         }
         let (Some(source), Some(target)) = (&failure.source, &failure.target) else {
@@ -637,19 +644,16 @@ fn retry_transfer(spec: &TransferSpec, failed: &[ItemFailure]) -> Option<JobSpec
 }
 
 /// The delete of the paths of `failed` that a retry can help, each once. A delete never
-/// follows a link, so the rule is that of a transfer that copies links as links
+/// follows a link and takes away what it walks, so the rule is that of a move
 /// ([`retry_helps`]): a folder on another volume (`OtherVolume`), above all, is never asked
 /// for, since by itself it would have no folder above it to be on another volume than, and the
-/// retry would empty the volume mounted there. For one reason more, too: `TooDeep`. A folder
-/// that deep is refused before its volume is looked at, so it may be such a mount point.
+/// retry would empty the volume mounted there; nor is a folder too deep (`TooDeep`), which is
+/// refused before its volume is looked at, so it may be such a mount point.
 fn retry_delete(spec: &DeleteSpec, failed: &[ItemFailure]) -> Option<JobSpec> {
     let mut seen = HashSet::new();
     let paths: Vec<VPath> = failed
         .iter()
-        .filter(|failure| {
-            retry_helps(failure, SymlinkMode::CopyLink)
-                && failure.reason != Some(FailureReason::TooDeep)
-        })
+        .filter(|failure| retry_helps(failure, SymlinkMode::CopyLink, true))
         .filter_map(|failure| failure.source.as_ref())
         .filter(|path| seen.insert(*path))
         .cloned()
