@@ -26,9 +26,9 @@ use rf_ui::ui_bridge::{self, FileRows, PaneModels, RecentBlock, RecentFolder, Ro
 use rf_ui::{
     ConfirmView, ConflictView, DialogKind, DragPointer, DropPlace, ErrorView, FactRow, FileRow,
     FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph,
-    JobRowView, MainWindow, MenuPlace, MessageView, NameView, PaneView, PatternView, PickTarget,
-    PickView, PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView,
-    StatusFit, Theme, VisitEntry,
+    JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PaneView, PatternView,
+    PickTarget, PickView, PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView,
+    RecoveryView, StatusFit, Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -8888,6 +8888,341 @@ fn a_right_click_on_the_other_pane_s_empty_part_makes_it_active_before_its_menu_
     assert!(!noted.contains(&"activate 0".to_owned()), "{noted:?}");
 }
 
+/// A point of `element` that no panel of the menu the app draws covers: across its middle (or,
+/// for a list, lower down, below a few rows), for a press beside the menu on it.
+fn beside_menu(window: &MainWindow, element: &ElementHandle, down: f32) -> LogicalPosition {
+    let panels: Vec<(LogicalPosition, LogicalSize)> = menu_panels(window)
+        .iter()
+        .map(|panel| (panel.absolute_position(), panel.size()))
+        .collect();
+    let covered = |x: f32, y: f32| {
+        panels.iter().any(|(at, size)| {
+            x >= at.x && x <= at.x + size.width && y >= at.y && y <= at.y + size.height
+        })
+    };
+    let (at, size) = (element.absolute_position(), element.size());
+    let y = at.y + size.height * down;
+    (1..20)
+        .map(|i| at.x + size.width * f32::from(u8::try_from(i).unwrap_or(1)) / 20.0)
+        .find(|&x| !covered(x, y))
+        .map(|x| LogicalPosition::new(x, y))
+        .expect("a place beside the menu")
+}
+
+/// A press and a release of `button` at `position` of the window.
+fn button_at(
+    window: &MainWindow,
+    position: LogicalPosition,
+    button: slint::platform::PointerEventButton,
+) {
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerPressed { position, button });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+}
+
+/// A press beside a menu of a list only closes it (`docs/ux/keyboard.md`, 메뉴 밖을 누르기): a
+/// right press on another row or on the part of a list without rows opens nothing and selects
+/// nothing, a left press on a row presses nothing; the next right press opens the menu of what it
+/// is on, as the menus Slint drew there did.
+#[test]
+fn a_press_beside_a_list_s_menu_only_closes_it_and_the_next_one_opens_a_menu() {
+    use slint::platform::PointerEventButton;
+    let (window, calls, _models, _tree) = drag_window();
+    ui_bridge::show_shortcuts(&window, Os::Windows);
+    let noted = Calls::default();
+    let record = noted.clone();
+    window.on_row_menu(move |side, i| record.note(format!("row menu {side} {i}")));
+    let record = noted.clone();
+    window.on_pane_activated(move |side| record.note(format!("activate {side}")));
+    let record = noted.clone();
+    window.on_command(move |name| record.note(format!("command {name}")));
+    // The menu that shows, by its name for the screen readers.
+    let shown = || {
+        menu_panels(&window)
+            .first()
+            .and_then(ElementHandle::accessible_label)
+            .map(|name| name.to_string())
+    };
+    let row = |name: &str| labelled(&window, name, AccessibleRole::ListItem).remove(0);
+    let right_list = || {
+        labelled(&window, "오른쪽 패널", AccessibleRole::Groupbox)
+            .remove(0)
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::List)
+            .match_predicate(|list| list.accessible_label().as_deref() == Some("항목 목록"))
+            .find_first()
+            .expect("the right pane's list")
+    };
+
+    row("x.txt").mock_single_click(PointerEventButton::Right);
+    assert_eq!(shown().as_deref(), Some("항목 메뉴"));
+    assert_eq!(noted.take(), ["row menu 0 1"]);
+    // A right press on a row of the other pane: the menu closes, and that is all.
+    button_at(
+        &window,
+        beside_menu(&window, &row("백업"), 0.5),
+        PointerEventButton::Right,
+    );
+    assert_eq!(shown(), None);
+    assert!(!window.get_app_menu_shows());
+    assert_eq!(noted.take(), Vec::<String>::new());
+    // The next one opens its menu.
+    row("백업").mock_single_click(PointerEventButton::Right);
+    assert_eq!(shown().as_deref(), Some("항목 메뉴"));
+    assert_eq!(noted.take(), ["row menu 1 0"]);
+    // A right press on the part of a list without rows: the same.
+    button_at(
+        &window,
+        beside_menu(&window, &right_list(), 0.75),
+        PointerEventButton::Right,
+    );
+    assert_eq!(shown(), None);
+    assert_eq!(noted.take(), Vec::<String>::new());
+    button_at(
+        &window,
+        beside_menu(&window, &right_list(), 0.75),
+        PointerEventButton::Right,
+    );
+    assert_eq!(shown().as_deref(), Some("폴더 메뉴"));
+    // A left press on a row: the menu closes, and the row is not pressed.
+    button_at(
+        &window,
+        beside_menu(&window, &row("x.txt"), 0.5),
+        PointerEventButton::Left,
+    );
+    assert_eq!(shown(), None);
+    assert_eq!(noted.take(), Vec::<String>::new());
+    assert_eq!(
+        calls.rows.borrow_mut().drain(..).collect::<Vec<_>>(),
+        Vec::<(&str, i32, i32)>::new()
+    );
+    // Its next press is the row's.
+    button_at(
+        &window,
+        beside_menu(&window, &row("x.txt"), 0.5),
+        PointerEventButton::Left,
+    );
+    assert_eq!(
+        calls.rows.borrow_mut().drain(..).collect::<Vec<_>>(),
+        [("press", 0, 1), ("release", 0, 1)]
+    );
+}
+
+/// A left click on the part of a list without items makes its pane the active one in 자세히 and
+/// the icon views, as it did past the menu Slint had there; in 목록, which takes the press for
+/// its sideways scroll, it did not and does not.
+#[test]
+fn a_left_click_on_a_list_s_empty_part_makes_its_pane_active_as_before() {
+    use slint::platform::PointerEventButton;
+    let (window, _calls, models, _tree) = drag_window();
+    let noted = Calls::default();
+    let record = noted.clone();
+    window.on_pane_activated(move |side| record.note(format!("activate {side}")));
+    for (mode, activates) in [
+        (ViewMode::Details, true),
+        (ViewMode::MediumIcons, true),
+        (ViewMode::Tiles, true),
+        (ViewMode::List, false),
+    ] {
+        left_in(&window, &models, mode);
+        let item = labelled(&window, "x.txt", AccessibleRole::ListItem).remove(0);
+        let at = item.absolute_position();
+        button_at(
+            &window,
+            LogicalPosition::new(at.x + 4.0, at.y + 300.0),
+            PointerEventButton::Left,
+        );
+        let want: Vec<String> = if activates {
+            vec!["activate 0".to_owned()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(noted.take(), want, "{mode:?}");
+        assert!(!window.get_app_menu_shows(), "{mode:?}");
+    }
+}
+
+/// [`drag_window`] at 900x560 at the largest look (넉넉하게, 130 %), with Windows' keys (whose
+/// menus of a list end with 더 많은 옵션 표시).
+fn largest_list_menus() -> (MainWindow, [PaneModels; 2]) {
+    let (window, _calls, models, _tree) = drag_window();
+    ui_bridge::show_shortcuts(&window, Os::Windows);
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    window.set_density(2);
+    window.set_font_scale(130);
+    slint::platform::update_timers_and_animations();
+    (window, models)
+}
+
+/// `window` speaks `lang`, and its item menu and folder's menu offer everything they can: every
+/// item they can have shows.
+fn offer_everything_in(window: &MainWindow, lang: Lang) -> Localizer {
+    let words = Localizer::new(lang);
+    ui_bridge::speak_in(window, &words);
+    ui_bridge::show_item_menu(
+        window,
+        MenuFacts {
+            one_file: true,
+            runnable: true,
+            one_folder: true,
+            one_dir: true,
+            one_item: true,
+            can_restore: true,
+        },
+    );
+    let menu = window.global::<ItemMenu<'_>>();
+    menu.set_shares(true);
+    menu.set_can_undo(true);
+    menu.set_can_redo(true);
+    menu.set_toolbar_shown(false);
+    let say = |key: &str| words.text(key, &[]);
+    let symlink = say("link-kind-symlink");
+    let off = words.text("link-entry-off", &[("name", symlink.as_str().into())]);
+    menu.set_links(ModelRc::new(slint::VecModel::from(vec![
+        LinkEntry {
+            title: say("link-kind-shortcut").into(),
+            enabled: true,
+        },
+        LinkEntry {
+            title: off.into(),
+            enabled: false,
+        },
+        LinkEntry {
+            title: say("link-kind-junction").into(),
+            enabled: true,
+        },
+    ])));
+    slint::platform::update_timers_and_animations();
+    words
+}
+
+/// Whether the menu the app draws shows an item of the words `title`.
+fn menu_shows(window: &MainWindow, title: &str) -> bool {
+    menu_rows(window)
+        .iter()
+        .any(|row| row.accessible_label().as_deref() == Some(title))
+}
+
+/// The item menu and its sub-menus fit a 900x560 window at the largest look in Korean and in
+/// English, whose words are longer (I18N-01), with every item it can have (`menus_fit`): each
+/// inside the window, side by side narrower than it. The app draws it on every system
+/// (THEME-07), so this is where each system shows it; at this look it scrolls, and the keys reach
+/// its sub-menus.
+#[test]
+fn the_item_menu_fits_the_smallest_window_in_both_languages() {
+    use slint::platform::PointerEventButton;
+    let (window, _models) = largest_list_menus();
+    for lang in [Lang::Ko, Lang::En] {
+        let words = offer_everything_in(&window, lang);
+        let say = |key: &str| words.text(key, &[]);
+        let open = |subs: &[&str]| {
+            labelled(&window, "x.txt", AccessibleRole::ListItem)
+                .remove(0)
+                .mock_single_click(PointerEventButton::Right);
+            for sub in subs {
+                key_to_item(&window, &say(sub));
+                press(&window, Key::RightArrow);
+            }
+        };
+        open(&[]);
+        // Its last item is there (the keys scroll to it).
+        key_to_item(&window, &say("command-more-options"));
+        menus_fit(&window, &format!("{lang:?} the item menu"), 1);
+        press(&window, Key::Escape);
+        for sub in [
+            "command-copy-path",
+            "command-create-link",
+            "command-new-file",
+        ] {
+            open(&[sub]);
+            menus_fit(&window, &format!("{lang:?} {sub}"), 2);
+            for _ in 0..2 {
+                press(&window, Key::Escape);
+            }
+        }
+    }
+}
+
+/// The folder's menu and its sub-menu fit the 900x560 window at the largest look in both
+/// languages, with every item it can have (툴바 보이기 at the end), as the item menu does.
+#[test]
+fn the_folder_s_menu_fits_the_smallest_window_in_both_languages() {
+    let (window, _models) = largest_list_menus();
+    for lang in [Lang::Ko, Lang::En] {
+        let words = offer_everything_in(&window, lang);
+        let say = |key: &str| words.text(key, &[]);
+        let open = |subs: &[&str]| {
+            labelled(&window, &say("list-items"), AccessibleRole::List)
+                .remove(0)
+                .mock_single_click(slint::platform::PointerEventButton::Right);
+            for sub in subs {
+                key_to_item(&window, &say(sub));
+                press(&window, Key::RightArrow);
+            }
+        };
+        open(&[]);
+        key_to_item(&window, &say("command-show-toolbar"));
+        menus_fit(&window, &format!("{lang:?} the folder's menu"), 1);
+        press(&window, Key::Escape);
+        open(&["command-new-file"]);
+        menus_fit(&window, &format!("{lang:?} command-new-file"), 2);
+        for _ in 0..2 {
+            press(&window, Key::Escape);
+        }
+    }
+}
+
+/// The menu of 놓을 때 묻기 fits the 900x560 window at the largest look in both languages, from a
+/// drop in the window's lower right corner too, where it goes up and to the left.
+#[test]
+fn the_drop_s_menu_fits_the_smallest_window_in_both_languages() {
+    let (window, _models) = largest_list_menus();
+    for lang in [Lang::Ko, Lang::En] {
+        let words = offer_everything_in(&window, lang);
+        let pointer = window.global::<DragPointer<'_>>();
+        for (x, y) in [(300.0, 200.0), (890.0, 550.0)] {
+            pointer.set_x(x);
+            pointer.set_y(y);
+            window.invoke_show_drop_menu(true, true, true);
+            assert!(menu_shows(&window, &words.text("drop-menu-link", &[])));
+            menus_fit(&window, &format!("{lang:?} the drop's menu at {x}, {y}"), 1);
+            press(&window, Key::Escape);
+        }
+    }
+}
+
+/// The menu of the apps that can open a file fits the 900x560 window at the largest look in both
+/// languages, with long names, where the item menu showed.
+#[test]
+fn the_apps_menu_fits_the_smallest_window_in_both_languages() {
+    let (window, _models) = largest_list_menus();
+    for lang in [Lang::Ko, Lang::En] {
+        let words = offer_everything_in(&window, lang);
+        let default = words.text(
+            "shell-app-default",
+            &[("name", "Visual Studio Code - Insiders".into())],
+        );
+        let apps: Vec<SharedString> = [default.as_str(), "LibreOffice Writer", "텍스트 편집기"]
+            .into_iter()
+            .map(SharedString::from)
+            .collect();
+        window.set_open_with_apps(ModelRc::new(slint::VecModel::from(apps)));
+        let menu = window.global::<ItemMenu<'_>>();
+        menu.set_at_x(860.0);
+        menu.set_at_y(500.0);
+        window.invoke_show_open_with();
+        assert!(menu_shows(&window, &default));
+        menus_fit(&window, &format!("{lang:?} the apps' menu"), 1);
+        press(&window, Key::Escape);
+    }
+}
+
 #[test]
 fn a_cut_item_tells_screen_readers_in_every_view() {
     let (window, _calls, models, _tree) = drag_window();
@@ -10303,11 +10638,11 @@ fn the_picker_s_path_field_completes_with_tab_and_the_window_s_key_makes_a_folde
 }
 
 /// The visit history's menus (NAV-04), of one way and of the key, with as many lines as Rust gives,
-/// end inside a 900x560 window. They are the menus Slint draws itself, which Linux shows: on
-/// Windows and macOS the same menus are the system's (muda), which the system places, and which
-/// this cannot measure.
+/// end inside a 900x560 window: at 보통 and 100 % whole, first line to last; at the largest look
+/// (넉넉하게, 130 %), where they scroll, inside it (`menus_fit`), in Korean and in English. The app
+/// draws them on every system (THEME-07), so this is where each system shows them.
 #[test]
-fn the_visit_history_s_menus_fit_the_smallest_window() {
+fn the_visit_history_s_menus_fit_the_smallest_window_in_both_languages() {
     let window = window();
     window.window().set_size(LogicalSize::new(900.0, 560.0));
     let rows = Rc::new(slint::VecModel::<VisitEntry>::default());
@@ -10338,14 +10673,9 @@ fn the_visit_history_s_menus_fit_the_smallest_window() {
     window.set_can_forward(true);
     assert_eq!(rf_ui::history::HISTORY_MENU, 15);
     assert_eq!(2 * rf_ui::history::HISTORY_KEY_MENU + 1, 15);
-    let line = |title: &str| {
-        ElementHandle::find_by_accessible_label(&window, title)
-            .next()
-            .unwrap_or_else(|| panic!("the menu shows {title}"))
-    };
-    // The menu shows whole: its first line and its last inside the window. A menu the window
-    // draws itself (Linux) neither scrolls nor goes past its edges: Slint moves one that would
-    // end below the window up, over the buttons, and cuts one taller than the window.
+    let line =
+        |title: &str| menu_item(&window, title).unwrap_or_else(|| panic!("the menu shows {title}"));
+    // The menu shows whole: its first line and its last inside the window.
     let whole = |first: &str, last: &str| {
         let top = line(first).absolute_position().y;
         let shown = line(last);
@@ -10353,10 +10683,9 @@ fn the_visit_history_s_menus_fit_the_smallest_window() {
         assert!(top >= 0.0, "{first} starts at {top}px, above the window");
         assert!(end <= 560.0, "{last} ends at {end}px of 560");
     };
-    for (way, button) in [(0, "뒤로"), (1, "앞으로")] {
-        labelled(&window, button, AccessibleRole::Button)
-            .remove(0)
-            .mock_single_click(slint::platform::PointerEventButton::Right);
+    let button = |name: &str| labelled(&window, name, AccessibleRole::Button).remove(0);
+    for (way, name) in [(0, "뒤로"), (1, "앞으로")] {
+        button(name).mock_single_click(slint::platform::PointerEventButton::Right);
         whole(
             &format!("폴더 {way}-00 — /home/me"),
             &format!("폴더 {way}-14 — /home/me"),
@@ -10365,6 +10694,29 @@ fn the_visit_history_s_menus_fit_the_smallest_window() {
     }
     window.invoke_show_visits_menu(-1);
     whole("앞 6 — /home/me", "뒤 6 — /home/me");
+    press(&window, Key::Escape);
+
+    window.set_density(2);
+    window.set_font_scale(130);
+    for lang in [Lang::Ko, Lang::En] {
+        ui_bridge::speak_in(&window, &Localizer::new(lang));
+        slint::platform::update_timers_and_animations();
+        for way in [0, 1, -1] {
+            window.invoke_show_visits_menu(way);
+            menus_fit(&window, &format!("{lang:?} the visits' menu {way}"), 1);
+            press(&window, Key::Escape);
+        }
+        // Without the toolbar, at the window's top left corner.
+        window.set_show_toolbar(false);
+        window.invoke_show_visits_menu(-1);
+        menus_fit(
+            &window,
+            &format!("{lang:?} the visits' menu without the toolbar"),
+            1,
+        );
+        press(&window, Key::Escape);
+        window.set_show_toolbar(true);
+    }
 }
 
 /// A window state whose panes show `a` and `b` of the temporary folder, the place 임시 (that

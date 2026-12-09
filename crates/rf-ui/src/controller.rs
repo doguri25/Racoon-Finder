@@ -5271,6 +5271,11 @@ mod tests {
         assert!(!c.left_down.get());
         let menu = d.window.global::<ItemMenu<'_>>();
         assert_eq!((menu.get_at_x(), menu.get_at_y()), (x, y));
+        // It is the item menu, in the menu the app draws.
+        assert_eq!(
+            shown_menu(&d),
+            Some(ui_bridge::word(&d.window, "item-menu-name"))
+        );
         // The pressed row is the item the menu is of.
         let selected = c
             .state
@@ -5349,6 +5354,10 @@ mod tests {
         let menu = d.window.global::<ItemMenu<'_>>();
         assert_eq!((menu.get_at_x(), menu.get_at_y()), (x, y));
         assert!(!c.left_down.get());
+        assert_eq!(
+            shown_menu(&d),
+            Some(ui_bridge::word(&d.window, "folder-menu-name"))
+        );
         // Nothing was selected by a press on no row.
         let selected = c
             .state
@@ -5356,6 +5365,168 @@ mod tests {
             .as_ref()
             .map(|state| state.panes()[LEFT].active_tab().selection().len());
         assert_eq!(selected, Some(0));
+    }
+
+    /// The name, for the screen readers, of the menu the app draws that shows (its first panel's);
+    /// `None` while none does.
+    fn shown_menu(d: &Dragging) -> Option<String> {
+        slint::platform::update_timers_and_animations();
+        if !d.window.get_app_menu_shows() {
+            return None;
+        }
+        slint::Model::row_data(&d.window.get_app_menu_levels(), 0)
+            .map(|level| level.title.to_string())
+    }
+
+    /// The text and the modifiers of the chords that open the menu of the items here
+    /// (`Command::ContextMenu`): the menu key on Windows and Linux, Linux's Shift+F10, macOS ⌃↩.
+    fn context_menu_keys() -> Vec<(String, Mods)> {
+        keys::bindings(Os::CURRENT)
+            .filter(|(_, command)| **command == Command::ContextMenu)
+            .map(|(chord, _)| {
+                let text = match chord.press {
+                    keys::Press::Key(key) => char::from(key).to_string(),
+                    keys::Press::Char(c) => c.to_string(),
+                };
+                (text, chord.mods)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_item_menu_opens_in_the_menu_the_app_draws_at_a_right_press_and_from_its_keys() {
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+        let d = Dragging::new();
+        let c = &d.controller;
+        let item_menu = ui_bridge::word(&d.window, "item-menu-name");
+        let close = || {
+            d.window.invoke_app_menu_dismissed();
+            assert_eq!(shown_menu(&d), None);
+        };
+        // A right press on the row of x.txt, as Slint sees it (no menu of Windows' own first):
+        // the row is chosen, then its menu shows where the press was.
+        let button = PointerEventButton::Right;
+        d.move_to(d.row);
+        d.window
+            .window()
+            .dispatch_event(WindowEvent::PointerPressed {
+                position: d.row,
+                button,
+            });
+        d.window
+            .window()
+            .dispatch_event(WindowEvent::PointerReleased {
+                position: d.row,
+                button,
+            });
+        assert_eq!(shown_menu(&d), Some(item_menu.clone()));
+        assert_eq!(left_selected(c), Some(1), "the row is chosen first");
+        let menu = d.window.global::<ItemMenu<'_>>();
+        assert_eq!((menu.get_at_x(), menu.get_at_y()), (d.row.x, d.row.y));
+        close();
+        // Each key of the menu here opens it by the chosen row, where the keys open it.
+        let keys = context_menu_keys();
+        let menu_key = char::from(Key::Menu).to_string();
+        let shift_f10 = (
+            char::from(Key::F10).to_string(),
+            Mods {
+                shift: true,
+                ..Mods::NONE
+            },
+        );
+        match Os::CURRENT {
+            Os::Windows => assert_eq!(keys, [(menu_key, Mods::NONE)]),
+            Os::Other => {
+                assert!(keys.contains(&(menu_key, Mods::NONE)), "{keys:?}");
+                assert!(keys.contains(&shift_f10), "{keys:?}");
+            }
+            Os::MacOs => assert_eq!(
+                keys,
+                [(
+                    char::from(Key::Return).to_string(),
+                    Mods {
+                        ctrl: true,
+                        ..Mods::NONE
+                    }
+                )]
+            ),
+        }
+        let place = d.window.invoke_item_menu_place(0, 0);
+        for (text, mods) in keys {
+            assert!(c.key(&text, mods, false), "{text:?} {mods:?}");
+            assert_eq!(shown_menu(&d), Some(item_menu.clone()), "{text:?} {mods:?}");
+            assert_eq!((menu.get_at_x(), menu.get_at_y()), (place.x, place.y));
+            close();
+        }
+        d.end();
+    }
+
+    #[test]
+    fn a_drop_whose_menu_closes_with_no_choice_leaves_the_files_where_they_were() {
+        use slint::platform::WindowEvent;
+
+        let d = Dragging::new();
+        let c = &d.controller;
+        // The drop asks with a menu (매번 묻기).
+        if let Some(state) = c.state.borrow_mut().as_mut() {
+            state.set_drag_default(settings::DragDefault::Ask);
+        }
+        let outside = tempfile::tempdir().expect("a temporary folder");
+        let file = outside.path().join("dropped.txt");
+        std::fs::write(&file, b"d").expect("a file");
+        let into = d.dir.path().join("left").join("dropped.txt");
+        let drop_menu = ui_bridge::word(&d.window, "drop-menu-name");
+        // A turn takes the files of the drop, the next one does what the drop asks.
+        let turns = || {
+            for _ in 0..2 {
+                slint::platform::update_timers_and_animations();
+            }
+        };
+        let escape: SharedString = char::from(slint::platform::Key::Escape).to_string().into();
+        for close in ["Esc", "a press beside it"] {
+            c.file_dropped(file.clone());
+            turns();
+            assert_eq!(shown_menu(&d), Some(drop_menu.clone()), "{close}");
+            if close == "Esc" {
+                d.window.window().dispatch_event(WindowEvent::KeyPressed {
+                    text: escape.clone(),
+                });
+                d.window.window().dispatch_event(WindowEvent::KeyReleased {
+                    text: escape.clone(),
+                });
+            } else {
+                // Beside its panel, on the right pane's list.
+                let beside = i_slint_backend_testing::ElementHandle::find_by_element_type_name(
+                    &d.window,
+                    "MenuFrame",
+                )
+                .filter(|panel| panel.size().height > 0.0)
+                .all(|panel| {
+                    let (at, size) = (panel.absolute_position(), panel.size());
+                    d.there.x < at.x
+                        || d.there.x > at.x + size.width
+                        || d.there.y < at.y
+                        || d.there.y > at.y + size.height
+                });
+                assert!(beside, "the press is beside the menu");
+                d.left(true, d.there);
+                d.left(false, d.there);
+            }
+            turns();
+            assert_eq!(shown_menu(&d), None, "{close}");
+            // The drop was answered as 취소: a choice now makes nothing.
+            let later = c
+                .state
+                .borrow_mut()
+                .as_mut()
+                .map(|state| state.drop_menu_chosen(Some(TransferMode::Copy)).len());
+            assert_eq!(later, Some(0), "{close}");
+            turns();
+            assert!(file.exists(), "{close}");
+            assert!(!into.exists(), "{close}");
+        }
+        d.end();
     }
 
     /// Opens the 보기 menu, which the app draws over the whole window (THEME-07), as its key
@@ -5746,7 +5917,8 @@ mod tests {
         /// The middle of the row of `x.txt`, and a place of the right pane's list.
         row: slint::LogicalPosition,
         there: slint::LogicalPosition,
-        _dir: tempfile::TempDir,
+        /// The temporary folder that holds `left` and `right`.
+        dir: tempfile::TempDir,
     }
 
     impl Dragging {
@@ -5820,7 +5992,7 @@ mod tests {
                 drops,
                 row,
                 there,
-                _dir: dir,
+                dir,
             }
         }
 

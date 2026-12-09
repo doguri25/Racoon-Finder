@@ -538,6 +538,101 @@ fn switching_the_language_rewords_the_view_menu() {
     bench.finish();
 }
 
+/// The item menu, which the app draws since THEME-07, speaks the language chosen where it shows
+/// (another window chose it): its name, its commands with their keys, the same items for the
+/// same row; and so does one opened again.
+#[test]
+fn switching_the_language_rewords_an_open_item_menu() {
+    let _turn = turn();
+    let (bench, _dir) = bench();
+    let window = &bench.window;
+    let (korean, english) = (Localizer::new(Lang::Ko), Localizer::new(Lang::En));
+    let open = || {
+        ElementHandle::find_by_accessible_label(window, "x.txt")
+            .find(|element| element.accessible_role() == Some(AccessibleRole::ListItem))
+            .expect("the row of x.txt")
+            .mock_single_click(slint::platform::PointerEventButton::Right);
+    };
+    let commands = [
+        "command-move-to",
+        "command-copy-to",
+        "command-rename",
+        "command-properties",
+    ];
+    let has = |words: &Localizer| {
+        let panels = menu_panels(window);
+        let [(name, items)] = panels.as_slice() else {
+            panic!("the item menu alone: {panels:#?}");
+        };
+        assert_eq!(name, &said(words, "item-menu-name", &[]));
+        for key in commands {
+            let word = said(words, key, &[]);
+            assert!(items.contains(&word), "{word} among {items:#?}");
+        }
+        items.len()
+    };
+    open();
+    let count = has(&korean);
+
+    window.invoke_language_chosen(ENGLISH);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(i18n::lang(), Lang::En);
+    assert_eq!(has(&english), count, "the same items, still open");
+    no_korean(window, "the window with the item menu");
+    press(window, Key::Escape);
+    assert_eq!(menu_items(window), Vec::<String>::new());
+    open();
+    assert_eq!(has(&english), count, "opened again");
+    press(window, Key::Escape);
+    bench.finish();
+}
+
+/// The visit history's menu, which the app draws since THEME-07, speaks the language chosen
+/// where it shows: its name, and the line of 내 PC, which is a word of the app's, checked as the
+/// folder shown; a folder's own name stays as it is.
+#[test]
+fn switching_the_language_rewords_an_open_visits_menu() {
+    let _turn = turn();
+    let (bench, _dir) = bench();
+    let window = &bench.window;
+    let (korean, english) = (Localizer::new(Lang::Ko), Localizer::new(Lang::En));
+    window.invoke_path_entered(0, "shell://computer".into());
+    bench.list_computer();
+    slint::platform::update_timers_and_animations();
+    // Both ways, from its key.
+    window.invoke_show_visits_menu(-1);
+    let lines = |words: &Localizer| {
+        let panels = menu_panels(window);
+        let [(name, items)] = panels.as_slice() else {
+            panic!("the visits menu alone: {panels:#?}");
+        };
+        assert_eq!(name, &said(words, "toolbar-visits", &[]));
+        items.clone()
+    };
+    let before = lines(&korean);
+    let computer = |words: &Localizer| said(words, "place-computer", &[]);
+    assert!(before.contains(&computer(&korean)), "{before:#?}");
+    assert!(
+        before.iter().any(|line| line.starts_with("left — ")),
+        "{before:#?}"
+    );
+
+    window.invoke_language_chosen(ENGLISH);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(i18n::lang(), Lang::En);
+    let after = lines(&english);
+    assert_eq!(after.len(), before.len(), "the same lines, still open");
+    assert!(after.contains(&computer(&english)), "{after:#?}");
+    assert!(
+        after.iter().any(|line| line.starts_with("left — ")),
+        "{after:#?}"
+    );
+    no_korean(window, "the window with the visits menu");
+    press(window, Key::Escape);
+    assert_eq!(menu_items(window), Vec::<String>::new());
+    bench.finish();
+}
+
 /// Presses and releases `key`.
 fn press(window: &MainWindow, key: Key) {
     let text: SharedString = key.into();
