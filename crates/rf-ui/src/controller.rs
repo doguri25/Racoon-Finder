@@ -1515,6 +1515,10 @@ struct PanelPlace {
     /// the system gives them to it: once, for the system that gives a new window the keys after
     /// the app's answer (X11's window managers, as they get to it).
     hand_back: Cell<Option<Instant>>,
+    /// The user pressed a mouse button or a key in the panel's own window since its last show
+    /// ([`Controller::job_window_touched`]): the keys are where the user put them, and the
+    /// window system's answer, however late, leaves them there.
+    touched: Cell<bool>,
     /// The size and place of the panel's own window, as the window system told them at its
     /// moves and resizes (module `persist`): what the settings keep of them, and where the
     /// window opens again (LAY-09).
@@ -1553,7 +1557,13 @@ struct WindowCalls {
     has_keys: fn(&JobWindow) -> bool,
     /// Takes the panel's window's own button off the taskbar (Windows; nothing elsewhere).
     leave_taskbar: fn(&JobWindow),
+    /// Hands work to the UI thread, to run on the controller there ([`post`]): the way the
+    /// answer of `set_owner` comes back from the thread that tells it.
+    post: fn(Posted),
 }
+
+/// Work for the controller that another thread hands to the UI thread ([`WindowCalls::post`]).
+type Posted = Box<dyn FnOnce(&Controller) + Send>;
 
 impl Default for WindowCalls {
     fn default() -> WindowCalls {
@@ -1562,8 +1572,14 @@ impl Default for WindowCalls {
             focus: focus_main,
             has_keys: job_has_keys,
             leave_taskbar,
+            post: post_to_ui,
         }
     }
+}
+
+/// Hands `work` to the UI thread ([`post`]).
+fn post_to_ui(work: Posted) {
+    post(work);
 }
 
 /// Asks for the job panel's own window `own` to be the main window `main`'s, by the window
@@ -4368,6 +4384,7 @@ impl Controller {
         self.panel.show.set(show);
         self.panel.owned.set(false);
         self.panel.hand_back.set(None);
+        self.panel.touched.set(false);
         let Some(main) = self.window.upgrade() else {
             return;
         };
@@ -4401,11 +4418,13 @@ impl Controller {
         let (Some(own), Some(main)) = (self.shown_job_window(), self.window.upgrade()) else {
             return;
         };
+        let calls = self.panel.calls.get();
+        let back = calls.post;
         let told: Told = Box::new(move |answer| {
             let owned = answer.is_ok();
-            post(move |c| c.job_window_owned(show, owned));
+            back(Box::new(move |c| c.job_window_owned(show, owned)));
         });
-        (self.panel.calls.get().set_owner)(&own, &main, told);
+        (calls.set_owner)(&own, &main, told);
     }
 
     /// The window system's answer for the show `show` of the job panel's own window
@@ -4413,9 +4432,11 @@ impl Controller {
     /// maximized one too), leaves the taskbar, and the keyboard, which the system gave the
     /// panel's window as it showed, goes back to the main window: the window opens without
     /// taking the keys, and F6 gives them to it. Where the system gives a new window the keys
-    /// later (X11), they go back as it does ([`Controller::job_window_focused`]). Refused
-    /// (Wayland), or for a show that is over, nothing: the window stands on its own and keeps
-    /// the keys it took, as before.
+    /// later (X11), they go back as it does ([`Controller::job_window_focused`]). Not when the
+    /// user has pressed a mouse button or a key in the panel's window since it showed
+    /// ([`Controller::job_window_touched`]), as before an answer that comes late (a slow X
+    /// server): the keys stay where the user put them. Refused (Wayland), or for a show that
+    /// is over, nothing: the window stands on its own and keeps the keys it took, as before.
     fn job_window_owned(&self, show: u64, owned: bool) {
         if show != self.panel.show.get() || !owned {
             return;
@@ -4426,6 +4447,10 @@ impl Controller {
         let calls = self.panel.calls.get();
         self.panel.owned.set(true);
         (calls.leave_taskbar)(&own);
+        if self.panel.touched.get() {
+            // The user has pressed in the window since it showed: the keys are theirs.
+            return;
+        }
         if (calls.has_keys)(&own) {
             (calls.focus)(&main);
         } else {
@@ -4448,6 +4473,15 @@ impl Controller {
         if let Some(main) = self.window.upgrade() {
             (self.panel.calls.get().focus)(&main);
         }
+    }
+
+    /// The user pressed a mouse button or a key in the job panel's own window: the keys are
+    /// where the user put them until its next show. The window system's answer, however late
+    /// it comes (a slow X server), and the system's focus after it leave them there
+    /// ([`Controller::job_window_owned`]).
+    fn job_window_touched(&self) {
+        self.panel.touched.set(true);
+        self.panel.hand_back.set(None);
     }
 
     /// Makes the job panel's own window and shows it: with the models the panel under the
@@ -4494,6 +4528,21 @@ impl Controller {
                         c.job_window_focused(now);
                         c.look_at_system_theme();
                     });
+                }
+                // The user's press or key: the keys stay where the user put them. Not the
+                // presses winit makes up for the keys held as the window takes the keys.
+                WinitEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    ..
+                } => {
+                    with(Controller::job_window_touched);
+                }
+                WinitEvent::KeyboardInput {
+                    event,
+                    is_synthetic: false,
+                    ..
+                } if event.state.is_pressed() => {
+                    with(Controller::job_window_touched);
                 }
                 // The settings keep its place and size, and it opens there again (LAY-09).
                 WinitEvent::Moved(at) => {
@@ -5925,12 +5974,15 @@ mod tests {
         static FOCUSED: Cell<usize> = const { Cell::new(0) };
         static OFF_TASKBAR: Cell<usize> = const { Cell::new(0) };
         static JOB_HAS_KEYS: Cell<bool> = const { Cell::new(false) };
-        /// Whom the window system was to tell its last answer; the tests answer for it.
+        /// Whom the window system was to tell its last answer; the tests answer for it
+        /// ([`answer`]).
         static TOLD: RefCell<Option<Told>> = const { RefCell::new(None) };
+        /// What was handed to the UI thread, on the thread that handed it ([`answer`]).
+        static POSTED: RefCell<Vec<Posted>> = const { RefCell::new(Vec::new()) };
     }
 
     /// A window system that is asked and answers later, or never: the test answers for it
-    /// ([`Controller::job_window_owned`], as the answer it posts would: `true` for `Ok`).
+    /// ([`answer`]).
     fn asks(_: &JobWindow, _: &MainWindow, told: Told) {
         OWNER_ASKED.with(|asked| asked.set(asked.get() + 1));
         TOLD.with(|kept| *kept.borrow_mut() = Some(told));
@@ -5948,6 +6000,11 @@ mod tests {
         OFF_TASKBAR.with(|off| off.set(off.get() + 1));
     }
 
+    /// The UI thread's queue, kept on the thread that hands it work; [`answer`] runs it.
+    fn posts(work: Posted) {
+        POSTED.with_borrow_mut(|posted| posted.push(work));
+    }
+
     /// The stand-ins, the panel's window having the keys (`job_has_keys_now`) or not.
     fn stand_ins(c: &Controller, job_has_keys_now: bool) {
         JOB_HAS_KEYS.with(|keys| keys.set(job_has_keys_now));
@@ -5956,6 +6013,7 @@ mod tests {
             focus: focused,
             has_keys: job_has_keys,
             leave_taskbar: off_taskbar,
+            post: posts,
         });
     }
 
@@ -5970,15 +6028,26 @@ mod tests {
         )
     }
 
-    /// The panel's own window shows and the window system has made it: the controller asks.
-    fn made(c: &Controller) -> u64 {
-        let show = c.panel.show.get();
-        c.job_window_made(show);
-        assert!(
-            TOLD.with(|kept| kept.borrow().is_some()),
-            "asked, with whom to tell"
-        );
-        show
+    /// The panel's own window shows and the window system has made it: the controller asks,
+    /// and this gives whom the window system is to tell its answer.
+    fn made(c: &Controller) -> Told {
+        c.job_window_made(c.panel.show.get());
+        TOLD.take().expect("asked, with whom to tell")
+    }
+
+    /// The window system tells `told` its answer as X11's worker does, from a thread of its
+    /// own; what that hands to the UI thread then runs on `c`, as the event loop runs it.
+    fn answer(c: &Controller, told: Told, answer: Result<(), WindowError>) {
+        let posted = std::thread::spawn(move || {
+            told(answer);
+            POSTED.take()
+        })
+        .join()
+        .expect("the worker tells");
+        assert_eq!(posted.len(), 1, "the answer goes to the UI thread");
+        for work in posted {
+            work(c);
+        }
     }
 
     #[test]
@@ -5996,9 +6065,10 @@ mod tests {
         let first = made(c);
         assert!(!c.panel.owned.get());
         assert_eq!(asked(), (1, 0, 0));
-        // The answer, later: it is the main window's, off the taskbar, and the main window
-        // has the keys again: the panel's window opened above it without keeping them.
-        c.job_window_owned(first, true);
+        // The answer, later, from the window system's thread: it is the main window's, off the
+        // taskbar, and the main window has the keys again: the panel's window opened above it
+        // without keeping them.
+        answer(c, first, Ok(()));
         assert!(c.panel.owned.get());
         assert_eq!(asked(), (1, 1, 1));
         // Under the panes and out again: each show asks again (macOS lets a child go as it
@@ -6008,21 +6078,29 @@ mod tests {
         assert!(!c.panel.owned.get());
         d.window.invoke_command("toggle-jobs-window".into());
         assert_eq!(floating(c), (true, true));
-        let second = made(c);
-        assert_ne!(first, second);
-        // An answer for the show before is let go.
-        c.job_window_owned(first, true);
-        assert!(!c.panel.owned.get());
-        assert_eq!(asked(), (2, 1, 1));
-        c.job_window_owned(second, true);
-        assert!(c.panel.owned.get());
-        assert_eq!(asked(), (2, 2, 2));
-        // A window hidden before the system made it asks nothing, and one hidden before the
-        // answer came takes none.
+        let before = made(c);
+        // Out and in again before that answer came: the answer for the show before is let go.
         d.window.invoke_command("toggle-jobs-window".into());
+        d.window.invoke_command("toggle-jobs-window".into());
+        let second = made(c);
+        assert_eq!(asked(), (3, 1, 1));
+        answer(c, before, Ok(()));
+        assert!(!c.panel.owned.get());
+        assert_eq!(asked(), (3, 1, 1));
+        answer(c, second, Ok(()));
+        assert!(c.panel.owned.get());
+        assert_eq!(asked(), (3, 2, 2));
+        // One hidden before the answer came takes none, and one hidden before the system made
+        // it asks nothing.
+        d.window.invoke_command("toggle-jobs-window".into());
+        d.window.invoke_command("toggle-jobs-window".into());
+        let hidden = made(c);
+        d.window.invoke_command("toggle-jobs-window".into());
+        answer(c, hidden, Ok(()));
+        assert!(!c.panel.owned.get());
         c.job_window_made(c.panel.show.get());
-        c.job_window_owned(c.panel.show.get(), true);
-        assert_eq!(asked(), (2, 2, 2));
+        assert!(TOLD.take().is_none());
+        assert_eq!(asked(), (4, 2, 2));
         d.end();
     }
 
@@ -6034,7 +6112,7 @@ mod tests {
         // Never answered (a hung X server): it stands on its own and shows, as in M1-09, and
         // keeps the keys the system gave it.
         d.window.invoke_command("toggle-jobs-window".into());
-        made(c);
+        let _never = made(c);
         c.job_window_focused(Instant::now());
         assert_eq!(floating(c), (true, true));
         assert!(!c.panel.owned.get());
@@ -6043,8 +6121,8 @@ mod tests {
         // hide the panel's window behind it.
         d.window.invoke_command("toggle-jobs-window".into());
         d.window.invoke_command("toggle-jobs-window".into());
-        let show = made(c);
-        c.job_window_owned(show, false);
+        let refused = made(c);
+        answer(c, refused, Err(WindowError::Unsupported));
         c.job_window_focused(Instant::now());
         assert_eq!(floating(c), (true, true));
         assert!(!c.panel.owned.get());
@@ -6060,8 +6138,8 @@ mod tests {
         // X11: the answer comes before the window manager has given the new window the keys.
         stand_ins(c, false);
         d.window.invoke_command("toggle-jobs-window".into());
-        let show = made(c);
-        c.job_window_owned(show, true);
+        let told = made(c);
+        answer(c, told, Ok(()));
         assert!(c.panel.owned.get());
         assert_eq!(
             asked(),
@@ -6081,8 +6159,8 @@ mod tests {
         // Given later than the system gives a new window the keys: the user's, kept.
         d.window.invoke_command("toggle-jobs-window".into());
         d.window.invoke_command("toggle-jobs-window".into());
-        let show = made(c);
-        c.job_window_owned(show, true);
+        let told = made(c);
+        answer(c, told, Ok(()));
         let until = c
             .panel
             .hand_back
@@ -6093,8 +6171,8 @@ mod tests {
         // F6 into the panel's window before the system gave it the keys: F6's, kept.
         d.window.invoke_command("toggle-jobs-window".into());
         d.window.invoke_command("toggle-jobs-window".into());
-        let show = made(c);
-        c.job_window_owned(show, true);
+        let told = made(c);
+        answer(c, told, Ok(()));
         let until = c
             .panel
             .hand_back
@@ -6103,6 +6181,55 @@ mod tests {
         c.give_keys(&Effect::FocusPanel);
         c.job_window_focused(until);
         assert_eq!(asked(), (3, 1, 3));
+        d.end();
+    }
+
+    #[test]
+    fn a_late_answer_leaves_the_keys_where_the_user_put_them() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        // A slow X server (ssh -X): the panel's window shows with the keys, and the user clicks
+        // or types in it before the answer comes. The answer makes it the main window's, off
+        // the taskbar, and leaves the keys where the user put them.
+        stand_ins(c, true);
+        d.window.invoke_command("toggle-jobs-window".into());
+        let told = made(c);
+        c.job_window_touched();
+        answer(c, told, Ok(()));
+        assert!(c.panel.owned.get());
+        assert_eq!(asked(), (1, 0, 1));
+        assert_eq!(c.panel.hand_back.get(), None);
+        // The window manager gives the keys late (X11): the user's press there, before or
+        // after the answer, keeps them there too.
+        JOB_HAS_KEYS.set(false);
+        d.window.invoke_command("toggle-jobs-window".into());
+        d.window.invoke_command("toggle-jobs-window".into());
+        let told = made(c);
+        c.job_window_touched();
+        answer(c, told, Ok(()));
+        assert_eq!(c.panel.hand_back.get(), None);
+        c.job_window_focused(Instant::now());
+        assert_eq!(asked(), (2, 0, 2));
+        d.window.invoke_command("toggle-jobs-window".into());
+        d.window.invoke_command("toggle-jobs-window".into());
+        let told = made(c);
+        answer(c, told, Ok(()));
+        let until = c
+            .panel
+            .hand_back
+            .get()
+            .expect("the keys go back if the system gives them");
+        c.job_window_touched();
+        c.job_window_focused(until);
+        assert_eq!(asked(), (3, 0, 3));
+        // What the user did at a show before is not the next show's: an answer before any
+        // press there gives the keys back to the main window.
+        JOB_HAS_KEYS.set(true);
+        d.window.invoke_command("toggle-jobs-window".into());
+        d.window.invoke_command("toggle-jobs-window".into());
+        let told = made(c);
+        answer(c, told, Ok(()));
+        assert_eq!(asked(), (4, 1, 4));
         d.end();
     }
 
