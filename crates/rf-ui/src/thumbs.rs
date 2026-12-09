@@ -1238,10 +1238,22 @@ mod tests {
             assert!(Instant::now() < deadline, "the stuck calls return");
             std::thread::sleep(Duration::from_millis(10));
         }
-        pool.want(2, vec![want(dir.path(), "f.dat", 0)]);
+        let f = want(dir.path(), "f.dat", 0);
+        pool.want(2, vec![f.clone()]);
         let again = collect(&pool, 1);
-        // Made, not shed.
-        assert_eq!(again, [("f.dat".to_owned(), 2, Some((8, 8)))]);
+        // A worker took it, not the shedding, which fails a file without a call: the provider
+        // was asked for it. Its picture comes unless the call, with the write to the disk cache,
+        // took longer than the watchdog's 100 ms, which a loaded machine may: then it timed out,
+        // which only a call that ran can (not after a time a loaded machine may overrun).
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "{again:?}");
+        match again.as_slice() {
+            [(name, 2, Some((8, 8)))] if name == "f.dat" => {}
+            [(name, 2, None)] if name == "f.dat" => {
+                let key = cache_key(&f.path, f.len, f.mtime, f.size);
+                assert!(pool.inner.lock().timed_out.contains_key(&key), "shed");
+            }
+            other => panic!("f.dat made or timed out: {other:?}"),
+        }
     }
 
     #[test]
