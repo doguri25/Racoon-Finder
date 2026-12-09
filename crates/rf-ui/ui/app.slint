@@ -519,6 +519,11 @@ export component MainWindow inherits Window {
     callback app-menu-dismissed();
     callback app-menu-closed();
     callback app-menu-reword();
+    // The menu the app draws shows: it is over the whole window, and the window takes nothing of
+    // the pointer meanwhile (`drops-blocked`); the press beside its panels closes it and does
+    // nothing else, the press of the mouse's fourth and fifth buttons too, which Slint never sees
+    // (Rust closes it then).
+    out property <bool> app-menu-shows: app-menu.is-open;
     // The confirmation's third answer (트레이에서 계속).
     callback confirm-alternative();
     // The button of the toast `token`, and its end (closed, or its time ran out).
@@ -559,8 +564,8 @@ export component MainWindow inherits Window {
     // a row of a pane's list (-1 below the rows), a tab, a row of the tree, each found by the
     // reckoning of its own drop area. Not `found` where nothing takes drops (the toolbar, the
     // path row, the column heads, between the panes), on the pane that one-pane layout hides or
-    // the tree put away, and while a dialog, quick look or a list of the window shows over it
-    // (`drops-blocked`). The tree's rows tell which of them the pointer is over themselves
+    // the tree put away, and while a dialog, quick look or a list or menu of the window shows over
+    // it (`drops-blocked`). The tree's rows tell which of them the pointer is over themselves
     // (`Sidebar.pointed-row`).
     public pure function spot-at(x: length, y: length) -> DropAt {
         if (root.drops-blocked()) {
@@ -596,12 +601,14 @@ export component MainWindow inherits Window {
     }
 
     // Whether a drag of another app is refused wherever it is: while a dialog, quick look or a
-    // list the window knows of shows over the panes (the menu of 놓을 때 묻기, a folder's
-    // subfolders, the path's completions). `spot-at` finds no place then, and the files winit
-    // tells were dropped (Linux) are not taken. The menus Slint opens itself (보기, 선택, the
+    // list or menu the window knows of shows over the panes (the menu the app draws, the menu of
+    // 놓을 때 묻기, a folder's subfolders, the path's completions). `spot-at`, `press-at` and
+    // `visits-button-at` find no place then, so the presses the winit hooks see before Slint (a
+    // long press, Windows' own menu at a right press, Ctrl+wheel) do nothing there, and the files
+    // winit tells were dropped (Linux) are not taken. The menus Slint opens itself (선택, the
     // right-click menus) tell nothing of being open, so they are not among them.
     public pure function drops-blocked() -> bool {
-        return root.dialog != DialogKind.none || root.quick-look || root.drop-asking || root.subfolders.open || root.completing >= 0;
+        return root.dialog != DialogKind.none || root.quick-look || root.drop-asking || root.subfolders.open || root.completing >= 0 || app-menu.is-open;
     }
 
     // What the list of the place a drag of another app takes frames, as the frame shows it: a
@@ -757,7 +764,7 @@ export component MainWindow inherits Window {
     // The row of a pane's list, or the part below its rows, that a long press at the point
     // (`x`, `y`) of the window starts on (`Pane.press-at`); not `found` anywhere else: the
     // sidebar's rows (favorites too), the tabs, the heads, the bars, and while a dialog, quick
-    // look or a list of the window shows over the panes (`drops-blocked`).
+    // look or a list or menu of the window shows over the panes (`drops-blocked`).
     public pure function press-at(x: length, y: length) -> DropAt {
         if (root.drops-blocked()) {
             return { found: false, place: DropPlace.list, side: 0, index: -1 };
@@ -811,7 +818,7 @@ export component MainWindow inherits Window {
 
     // Which of 뒤로 (0) and 앞으로 (1) a long press at the point (`x`, `y`) of the window starts
     // on, while it has a folder to list (NAV-04); -1 elsewhere, and while a dialog, quick look or
-    // a list of the window shows over the panes.
+    // a list or menu of the window shows over the panes (`drops-blocked`).
     public pure function visits-button-at(x: length, y: length) -> int {
         if (root.drops-blocked() || !root.show-toolbar) {
             return -1;

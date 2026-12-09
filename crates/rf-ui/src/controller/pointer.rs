@@ -106,8 +106,13 @@ impl PressWork {
 }
 
 impl Controller {
-    /// The mouse's fourth (`back`) or fifth button went down.
+    /// The mouse's fourth (`back`) or fifth button went down. Over the menu the app draws, which
+    /// shows over the whole window, the press closes it and goes no further, as any other press
+    /// beside its panels does: Slint never sees this one, so the menu is closed here.
     pub(super) fn mouse_nav(&self, back: bool) {
+        if self.press_closes_app_menu() {
+            return;
+        }
         self.pointer_context();
         self.update(|state| {
             if back {
@@ -119,7 +124,7 @@ impl Controller {
     }
 
     /// A swipe of a trackpad moved `dx` logical pixels sideways (`started`: a new gesture;
-    /// `ended`: its last).
+    /// `ended`: its last). Not over the menu the app draws.
     pub(super) fn swipe(&self, dx: f32, started: bool, ended: bool) {
         if started {
             self.update(|state| {
@@ -127,7 +132,7 @@ impl Controller {
                 Vec::new()
             });
         }
-        if dx != 0.0 {
+        if dx != 0.0 && !self.app_menu_shows() {
             self.pointer_context();
             self.update(|state| state.swipe(dx));
         }
@@ -137,6 +142,29 @@ impl Controller {
                 Vec::new()
             });
         }
+    }
+
+    /// Whether the menu the app draws shows (`app-menu-shows`): over the whole window, it keeps
+    /// the window still meanwhile, as a dialog does. The places the presses and the wheel find
+    /// (`spot-at`, `press-at`, `visits-button-at`) are none then (`drops-blocked`); what finds no
+    /// place asks here.
+    pub(super) fn app_menu_shows(&self) -> bool {
+        self.window
+            .upgrade()
+            .is_some_and(|window| window.get_app_menu_shows())
+    }
+
+    /// Closes the menu the app draws, as a press beside its panels does, for a press Slint never
+    /// sees; `true` when it showed.
+    fn press_closes_app_menu(&self) -> bool {
+        let Some(window) = self.window.upgrade() else {
+            return false;
+        };
+        if !window.get_app_menu_shows() {
+            return false;
+        }
+        window.invoke_app_menu_dismissed();
+        true
     }
 
     /// Tells the state what the window knows before a button or a gesture of the pointer acts.

@@ -277,7 +277,8 @@ impl Controller {
 
     /// The wheel turned by `lines` notches, or a trackpad scrolled `pixels` logical pixels (up
     /// positive). With Ctrl (macOS ⌘) held over a pane's list, the icons of that pane step a size
-    /// up or down, and the list does not scroll: `true`.
+    /// up or down, and the list does not scroll: `true`. Over the menu the app draws no list is
+    /// under the pointer ([`Controller::app_menu_shows`]).
     /// In the thumbnail view the size changes by [`THUMB_NOTCH`] a notch (by the wheel's own
     /// delta: a high-resolution wheel's fractions of a notch move it a fraction), or by the
     /// pixels a trackpad scrolled ([`thumb_wheel_change`]).
@@ -307,8 +308,11 @@ impl Controller {
 
     /// A pinch (a trackpad's, macOS) scaled by `delta` more (`started`: a new pinch): the icons
     /// of the pane under the pointer, or the active one, step a size every [`PINCH_STEP`].
-    /// In the thumbnail view the size scales with the pinch.
+    /// In the thumbnail view the size scales with the pinch. Nothing over the menu the app draws.
     pub(super) fn zoom_pinch(&self, delta: f64, started: bool) {
+        if self.app_menu_shows() {
+            return;
+        }
         let side = self.pane_under_pointer().or_else(|| {
             self.state
                 .borrow()

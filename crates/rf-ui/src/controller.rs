@@ -1245,7 +1245,8 @@ fn winit_mouse_button(state: ElementState, button: MouseButton) -> bool {
             with(Controller::press_cancel);
             with(Controller::right_button_pressed).unwrap_or(false)
         }
-        // The mouse's fourth and fifth buttons: the active pane's Back and Forward.
+        // The mouse's fourth and fifth buttons: the active pane's Back and Forward, or the close
+        // of the menu the app draws when it shows.
         (ElementState::Pressed, MouseButton::Back | MouseButton::Forward) => {
             with(|c| {
                 c.press_cancel();
@@ -1295,7 +1296,9 @@ fn winit_mouse_button(state: ElementState, button: MouseButton) -> bool {
 /// shows Windows' own menu in the place of the app's (OPS-05,
 /// [`Controller::right_button_pressed`]); and the wheel with Ctrl (macOS ⌘) and a trackpad's
 /// pinch, which step the icon size of the pane under the pointer (COMP-04): the wheel then does
-/// not scroll the list.
+/// not scroll the list. While the menu the app draws shows over the window, none of them acts
+/// on it, as while a dialog shows (`drops-blocked`, [`Controller::app_menu_shows`]): the press
+/// that closes the menu does nothing else.
 fn watch_winit_events(window: &MainWindow) {
     window.window().on_winit_window_event(|window, event| {
         match event {
@@ -5327,6 +5330,229 @@ mod tests {
             .as_ref()
             .map(|state| state.panes()[LEFT].active_tab().selection().len());
         assert_eq!(selected, Some(0));
+    }
+
+    /// Opens the 보기 menu, which the app draws over the whole window (THEME-07), as its key
+    /// does: the places the winit hooks look for under the pointer are none while it shows.
+    fn view_menu_opens(d: &Dragging) {
+        d.window.invoke_show_view_menu();
+        slint::platform::update_timers_and_animations();
+        assert!(d.window.get_app_menu_shows());
+        assert!(d.window.invoke_drops_blocked());
+        assert!(!d.window.invoke_spot_at(d.row.x, d.row.y).found);
+        assert!(!d.window.invoke_press_at(d.row.x, d.row.y).found);
+    }
+
+    /// The rows selected in the left pane.
+    fn left_selected(c: &Controller) -> Option<usize> {
+        c.state
+            .borrow()
+            .as_ref()
+            .map(|state| state.panes()[LEFT].active_tab().selection().len())
+    }
+
+    #[test]
+    fn a_press_beside_the_menu_the_app_draws_arms_no_long_press_and_only_closes_it() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        let (x, y) = (d.row.x, d.row.y);
+        view_menu_opens(&d);
+        // The press on the row of x.txt as the hook sees it, then as Slint does: no long press is
+        // armed, and the press closes the menu and goes no further.
+        c.pointer.set(Some(WindowPoint { x, y }));
+        assert!(!winit_mouse_button(
+            ElementState::Pressed,
+            MouseButton::Left
+        ));
+        assert!(!c.press.machine.borrow().is_armed());
+        assert!(!c.press.timer.running());
+        d.left(true, d.row);
+        assert!(!d.window.get_app_menu_shows(), "the press closed the menu");
+        assert!(!c.press_released());
+        d.left(false, d.row);
+        assert_eq!(left_selected(c), Some(0), "the press selected nothing");
+        c.press_tick_at(Instant::now() + Duration::from_secs(2));
+        let menu = d.window.global::<ItemMenu<'_>>();
+        assert_ne!((menu.get_at_x(), menu.get_at_y()), (x, y), "no menu opened");
+
+        // Closed, the same press arms a long press, as it always did.
+        assert!(!winit_mouse_button(
+            ElementState::Pressed,
+            MouseButton::Left
+        ));
+        assert!(c.press.machine.borrow().is_armed());
+        c.press_cancel();
+        c.left_down.set(false);
+        d.end();
+    }
+
+    #[test]
+    fn a_right_press_beside_the_menu_the_app_draws_shows_no_menu_of_windows_and_only_closes_it() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        let (x, y) = (d.row.x, d.row.y);
+        // Windows' own menu shows in the place of the app's at a right press (OPS-05).
+        if let Some(state) = c.state.borrow_mut().as_mut() {
+            state.offer_system_menu(true);
+            state.set_system_menu_first(true);
+        }
+        view_menu_opens(&d);
+        c.pointer.set(Some(WindowPoint { x, y }));
+        // The hook finds no row under the menu (`right_pressed` asks `spot-at`), so neither
+        // Windows' menu shows nor is the press kept from Slint, which closes the menu with it.
+        assert!(!winit_mouse_button(
+            ElementState::Pressed,
+            MouseButton::Right
+        ));
+        let menu = d.window.global::<ItemMenu<'_>>();
+        assert_ne!(
+            (menu.get_at_x(), menu.get_at_y()),
+            (x, y),
+            "no menu's place"
+        );
+        assert!(d.window.get_app_menu_shows());
+        let button = slint::platform::PointerEventButton::Right;
+        for event in [
+            slint::platform::WindowEvent::PointerPressed {
+                position: d.row,
+                button,
+            },
+            slint::platform::WindowEvent::PointerReleased {
+                position: d.row,
+                button,
+            },
+        ] {
+            d.window.window().dispatch_event(event);
+        }
+        slint::platform::update_timers_and_animations();
+        assert!(!d.window.get_app_menu_shows(), "the press closed the menu");
+        assert_eq!(left_selected(c), Some(0), "the press selected nothing");
+        assert!(!d.window.invoke_drops_blocked(), "no menu of the row shows");
+
+        // Closed, the right press finds the row again, where Windows' own menu shows as it always
+        // did (not here: the system's menu waits for a person).
+        let found = d.window.invoke_spot_at(x, y);
+        assert!(found.found && found.place == DropPlace::List && found.side == 0);
+        assert_eq!(found.index, 0);
+        d.end();
+    }
+
+    #[test]
+    fn the_mouse_s_back_closes_the_menu_the_app_draws_and_goes_nowhere() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+
+        let d = Dragging::new();
+        let c = &d.controller;
+        let location = |side: usize| {
+            c.state
+                .borrow()
+                .as_ref()
+                .map(|state| state.panes()[side].active_tab().location().clone())
+                .expect("the state")
+        };
+        let (first, second) = (location(LEFT), location(RIGHT));
+        c.update(|state| state.go_to(second.clone()));
+        assert_eq!(location(LEFT), second);
+        // The middle of 뒤로, whose long press lists the folders behind (NAV-04).
+        let back = d.window.global::<crate::Tr<'_>>().get_toolbar_back();
+        let back = ElementHandle::find_by_accessible_label(&d.window, &back)
+            .find(|found| found.accessible_role() == Some(AccessibleRole::Button))
+            .expect("the button 뒤로");
+        let (at, size) = (back.absolute_position(), back.size());
+        let (bx, by) = (at.x + size.width / 2.0, at.y + size.height / 2.0);
+        assert_eq!(d.window.invoke_visits_button_at(bx, by), 0);
+
+        view_menu_opens(&d);
+        assert_eq!(
+            d.window.invoke_visits_button_at(bx, by),
+            -1,
+            "no long press of 뒤로"
+        );
+        // Slint never sees the fourth button: the hook closes the menu, and the pane stays.
+        assert!(winit_mouse_button(ElementState::Pressed, MouseButton::Back));
+        assert!(winit_mouse_button(
+            ElementState::Released,
+            MouseButton::Back
+        ));
+        slint::platform::update_timers_and_animations();
+        assert!(!d.window.get_app_menu_shows(), "the press closed the menu");
+        assert_eq!(location(LEFT), second, "and went nowhere");
+
+        // Closed, the fourth button goes back, as it always did, and 뒤로 has its long press.
+        assert_eq!(d.window.invoke_visits_button_at(bx, by), 0);
+        assert!(winit_mouse_button(ElementState::Pressed, MouseButton::Back));
+        assert_eq!(location(LEFT), first);
+        d.end();
+    }
+
+    #[test]
+    fn ctrl_and_the_wheel_or_a_pinch_over_the_menu_the_app_draws_size_no_icons() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        let mode = || {
+            c.state
+                .borrow()
+                .as_ref()
+                .map(|state| state.panes()[LEFT].active_tab().view().mode)
+        };
+        let before = mode();
+        c.pointer.set(Some(WindowPoint {
+            x: d.row.x,
+            y: d.row.y,
+        }));
+        c.zoom_key(true);
+        view_menu_opens(&d);
+        // The hook finds no list under the pointer: the wheel goes on to Slint, where the menu
+        // takes it; nor does a pinch size the active pane's icons behind the menu.
+        assert!(!c.zoom_wheel(Some(1.0), 0.0));
+        c.zoom_pinch(1.0, true);
+        assert_eq!(mode(), before);
+        assert!(d.window.get_app_menu_shows(), "the wheel is no press");
+
+        // Closed, Ctrl and the wheel size the icons, as they always did.
+        d.window.invoke_app_menu_dismissed();
+        slint::platform::update_timers_and_animations();
+        assert!(!d.window.get_app_menu_shows());
+        assert!(c.zoom_wheel(Some(1.0), 0.0));
+        assert_ne!(mode(), before);
+        c.zoom_key(false);
+        d.end();
+    }
+
+    #[test]
+    fn files_dropped_while_the_menu_the_app_draws_shows_are_not_taken() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        // The drop asks with a menu (매번 묻기): that menu is the sign of a drop taken.
+        if let Some(state) = c.state.borrow_mut().as_mut() {
+            state.set_drag_default(settings::DragDefault::Ask);
+        }
+        let outside = tempfile::tempdir().expect("a temporary folder");
+        let file = outside.path().join("dropped.txt");
+        std::fs::write(&file, b"d").expect("a file");
+        // A turn takes the files of the drop, the next one does what the drop asks.
+        let turns = || {
+            for _ in 0..2 {
+                slint::platform::update_timers_and_animations();
+            }
+        };
+        view_menu_opens(&d);
+        c.file_dropped(file.clone());
+        turns();
+        assert!(d.window.get_app_menu_shows(), "a drop is no press");
+        d.window.invoke_app_menu_dismissed();
+        slint::platform::update_timers_and_animations();
+        assert!(!d.window.invoke_drops_blocked(), "the drop asked nothing");
+        assert!(c.dropped_files.borrow().is_empty());
+
+        // Closed, the drop asks, as it always did.
+        c.file_dropped(file);
+        turns();
+        assert!(
+            d.window.invoke_drops_blocked(),
+            "the menu of 놓을 때 묻기 shows"
+        );
+        d.end();
     }
 
     #[test]
