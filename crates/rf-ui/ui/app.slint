@@ -136,15 +136,33 @@ export component MainWindow inherits Window {
     // The rest of the window above the job panel besides three rows of a pane's list
     // (`Theme.job-panel-height`): the toolbar, the room around the panes, and a pane's fixed rows
     // (`Pane.chrome`, the larger of the two). With the panes one above the other, the gap between
-    // them and the room both need for each to keep its rows, less the three rows the cap counts
-    // itself: the split gives the smaller pane at least its share of the room (`panel-share`, the
-    // smaller of the divider's two; the least room a pane keeps only moves the divider toward the
-    // middle) and the larger one at least half, so the room is the smaller pane's fixed rows and
-    // three rows, over its share.
-    private property <length> panel-chrome: toolbar.height + 2 * Theme.gap-m + (root.dual-pane && root.stacked ? Theme.gap-m + (max(left.chrome, right.chrome) + 3 * Theme.row-height) / root.panel-share - 3 * Theme.row-height : max(left.chrome, right.chrome));
-    // The smaller of the two shares the divider gives the panes one above the other, within
-    // the split's bounds (0.1 to 0.9 of the room): the divider's own while it is dragged.
-    private property <float> panel-share: min(clamp(split.share, 0.1, 0.9), 1 - clamp(split.share, 0.1, 0.9));
+    // them and the room both need for each to keep its rows (`panes-need`), less the three rows
+    // the cap counts itself.
+    private property <length> panel-chrome: toolbar.height + 2 * Theme.gap-m + (root.dual-pane && root.stacked ? Theme.gap-m + root.panes-need - 3 * Theme.row-height : max(left.chrome, right.chrome));
+    // A pane's fixed rows and three rows of its list: what each of the panes one above the other
+    // keeps of the room (more than the least room the split gives a pane, 200px, at every look
+    // of the built-in themes, 214px at the least: the drag's place below is exact while it is).
+    private property <length> panes-kept: max(left.chrome, right.chrome) + 3 * Theme.row-height;
+    // The room the panes one above the other need for each to keep its rows. At rest, the split
+    // gives the smaller pane its share of the room (`panel-share`, the smaller of the divider's
+    // two; the least room a pane keeps only moves the divider toward the middle) and the larger
+    // one at least half, so the room is the smaller pane's rows over its share. While the divider
+    // is dragged, from the place it is dragged to, not its share (the share depends on the room,
+    // and the room on this, so a share here would move the divider away from the pointer): the
+    // upper pane ends there and the lower one keeps its rows below it; or, with the place above
+    // the upper pane's own rows, the window's height, which leaves the panel its floor, unless
+    // the drag is held at those rows (`divider-kept`). Let go, the share of that place needs the
+    // same room again.
+    private property <length> panes-need: !divider.dragging ? root.panes-kept / root.panel-share : max(divider.target, root.divider-kept) >= root.panes-kept ? max(divider.target, root.divider-kept) + root.panes-kept : root.panel-window-height;
+    // The smaller of the two shares the divider gives the panes one above the other, within the
+    // split's bounds (0.1 to 0.9 of the room).
+    private property <float> panel-share: min(clamp(root.split-share, 0.1, 0.9), 1 - clamp(root.split-share, 0.1, 0.9));
+    // Where a drag of the divider between the panes one above the other stops going up: at the
+    // upper pane's rows, while the job panel shows and has more of the window there than its
+    // floor (or what it wants, if less), which it would give up above them; and only for a drag
+    // that began there or below, so that a divider already above them (the panel at its floor)
+    // does not jump to them. 0 for none.
+    private property <length> divider-kept: root.dual-pane && root.stacked && root.panel-shows && divider.start >= root.panes-kept - 1px && Theme.job-panel-height(root.panel-window-height, jobs.preferred-height, Theme.row-height, toolbar.height + 3 * Theme.gap-m + 2 * root.panes-kept - 3 * Theme.row-height, jobs.floor) > min(jobs.preferred-height, jobs.floor) ? root.panes-kept : 0px;
     // The room the job panel under the panes has: the keys' line shows again as it changes.
     private property <length> panel-room: panel-page.visible-height;
     changed panel-room => {
@@ -1465,18 +1483,25 @@ export component MainWindow inherits Window {
                     property <bool> trees: root.show-tree && root.tree-per-pane;
                     property <length> gap: Theme.gap-m;
                     property <length> room: (self.stacked ? self.height : self.width) - self.gap;
-                    property <float> share: divider.dragging ? divider.live-share : root.split-share;
+                    // The first pane's share: Rust's, or while the divider is dragged, where the
+                    // pointer takes the first pane's end (not past `least`, nor above
+                    // `divider-kept`) over the room as it is then. The room can change with that
+                    // place (the job panel's cap with the panes one above the other follows it,
+                    // `panes-need`), so the share is worked out from the place again as the room
+                    // changes, and the divider stays under the pointer.
+                    property <float> share: divider.dragging && self.room > 0 ? clamp(max(divider.target, root.divider-kept), self.least, self.room - self.least) / self.room : root.split-share;
                     // The least room either pane keeps: a tenth of it, and 200px while there is
                     // room for two of those; beside each other, the pane's own tree's least
                     // (140px) more.
                     property <length> least: max(self.room * 0.1, min(200px + (self.trees && !self.stacked ? 140px + self.gap : 0px), self.room / 2));
                     property <length> first: clamp(self.room * self.share, self.least, self.room - self.least);
-                    // The same three side by side, from the width alone: the panes' widths
+                    // The same four side by side, from the width alone: the panes' widths
                     // never depend on the height, which the job panel under the panes takes
                     // from what a pane's width shows (`Pane.chrome`, the sideways bar).
                     property <length> room-across: self.width - self.gap;
                     property <length> least-across: max(self.room-across * 0.1, min(200px + (self.trees ? 140px + self.gap : 0px), self.room-across / 2));
-                    property <length> first-across: clamp(self.room-across * self.share, self.least-across, self.room-across - self.least-across);
+                    property <float> share-across: divider.dragging && self.room-across > 0 ? clamp(divider.target, self.least-across, self.room-across - self.least-across) / self.room-across : root.split-share;
+                    property <length> first-across: clamp(self.room-across * self.share-across, self.least-across, self.room-across - self.least-across);
                     // The place of each pane with its own tree.
                     property <length> left-width: !self.two || self.stacked ? self.width : self.first-across;
                     property <length> left-height: !self.two ? self.height : self.stacked ? self.first : self.height;
@@ -1754,8 +1779,7 @@ export component MainWindow inherits Window {
                         visible: split.two;
                         upright: !split.stacked;
                         room: split.room;
-                        least: split.least;
-                        share: root.split-share;
+                        live-share: split.share;
                         changed(share) => {
                             root.split-changed(share);
                         }

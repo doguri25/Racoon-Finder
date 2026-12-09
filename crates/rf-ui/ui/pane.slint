@@ -561,21 +561,23 @@ component CrumbButton inherits Rectangle {
     }
 }
 
-// The bar between the two panes (LAY-02). Dragged, it shares the room between them, each pane
-// keeping `least` of it at least; double-clicked, it shares the room evenly. While it is
-// dragged it moves on its own (`dragging`, `live-share`), and tells the share once, as it is let
-// go.
+// The bar between the two panes (LAY-02). Dragged, it tells where the pointer takes the first
+// pane's end (`dragging`, `target`), from which the panes work out their share of the room
+// (`live-share`), and tells that share once, as it is let go; double-clicked, it shares the room
+// evenly.
 export component PaneDivider inherits Rectangle {
     // Upright between panes side by side, lying between panes one above the other.
     in property <bool> upright: true;
-    // The room the two panes share along the drag (the divider left out), and the first pane's
-    // share of it, as Rust last set it.
+    // The room the two panes share along the drag (the divider left out).
     in property <length> room;
-    in property <float> share;
-    // The least room either pane keeps.
-    in property <length> least;
+    // The first pane's share of the room while the divider is dragged, as the panes work it out
+    // from `target`.
+    in property <float> live-share;
     out property <bool> dragging;
-    out property <float> live-share;
+    // Where the first pane ended as the divider was pressed, and where the pointer takes its end
+    // while it is dragged: the pointer, less where the divider was pressed.
+    out property <length> start;
+    out property <length> target;
     // The divider was let go at `share`, or double-clicked (0.5).
     callback changed(share: float);
 
@@ -586,7 +588,8 @@ export component PaneDivider inherits Rectangle {
                 return;
             }
             if (event.kind == PointerEventKind.down) {
-                root.live-share = root.share;
+                root.start = root.upright ? root.x : root.y;
+                root.target = root.start;
             } else if (event.kind == PointerEventKind.up && root.dragging) {
                 root.changed(root.live-share);
                 root.dragging = false;
@@ -594,13 +597,11 @@ export component PaneDivider inherits Rectangle {
                 root.dragging = false;
             }
         }
-        // The first pane ends where the pointer is, less where the divider was pressed.
         moved => {
             if (root.room <= 0) {
                 return;
             }
-            let first = root.upright ? root.x + self.mouse-x - self.pressed-x : root.y + self.mouse-y - self.pressed-y;
-            root.live-share = clamp(first, root.least, root.room - root.least) / root.room;
+            root.target = root.upright ? root.x + self.mouse-x - self.pressed-x : root.y + self.mouse-y - self.pressed-y;
             root.dragging = true;
         }
         double-clicked => {

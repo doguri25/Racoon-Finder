@@ -17,8 +17,8 @@ use rf_ui::places::{Place, PlaceKind};
 use rf_ui::selection::Selection;
 use rf_ui::settings::{Density, FontScale, ThemeChoice};
 use rf_ui::state::{
-    AppState, Column, DEFAULT_THUMB_SIZE, DropSpot, Effect, FolderView, Hover, MAX_THUMB_SIZE,
-    MIN_THUMB_SIZE, MenuFacts, ShownColumn, TreeMode, ViewMode, grid_shape,
+    AppState, Column, DEFAULT_THUMB_SIZE, DropSpot, Effect, FolderView, Hover, Layout,
+    MAX_THUMB_SIZE, MIN_THUMB_SIZE, MenuFacts, ShownColumn, TreeMode, ViewMode, grid_shape,
 };
 use rf_ui::theme;
 use rf_ui::tree::Tree;
@@ -5981,10 +5981,12 @@ fn lies_in_a_row(frame: &ElementHandle, row: &[ElementHandle], pad: f32, what: &
 /// window at the largest look (THEME-07): the choices of the pattern window, the foot
 /// of the conflict window with the items left, the picker's conflict policy and the buttons of
 /// the properties window lie inside their dialogs, side by side; in Korean too. The rule is
-/// checked, no width. The testing backend's text is narrower than a real font's (Inter's 130 %
-/// under Xvfb ran "Regular Expression" past the pattern window, which this did not see): it
-/// catches a row that grows past its dialog by far; screenshots under Xvfb look at the rest
-/// (docs/i18n.md).
+/// checked, no width. The testing backend shapes the words with the fonts of the machine it runs
+/// on (Slint 1.18.1, as no test font is set): here Inter, and `WenQuanYi Zen Hei` for Hangul, a
+/// full em a syllable; another machine's fonts measure otherwise. So it catches a row that grows
+/// past its dialog by far, not one a few pixels over (Inter's 130 % under Xvfb once ran "Regular
+/// Expression" past the pattern window, which this did not see); screenshots under Xvfb look at
+/// the rest (docs/i18n.md).
 #[test]
 fn the_dialogs_hold_their_words_in_both_languages_at_the_largest_look() {
     let window = window();
@@ -7076,9 +7078,12 @@ fn the_job_window_at_its_smallest_holds_the_panel_with_every_list_open() {
 
 /// The rule of the floating job window (LAY-09, THEME-07): what its panel does not hold at the
 /// largest look is reached by scrolling, by the wheel and by the keys, which bring their line into
-/// view. (A coarse guard of the rule, not of a size: the testing backend's text is not a real
-/// font's, so the panel is made taller than the window by its rows, whose buttons and padding
-/// have fixed heights.)
+/// view. (A guard of the rule more than of a size: the testing backend shapes the text with the
+/// fonts of the machine it runs on, which differ between machines, so the panel is made taller
+/// than the window by its rows, whose buttons and padding have fixed heights. The waiting job's
+/// row, measured with this machine's fonts, Inter and `WenQuanYi Zen Hei`: it wants 533px, so at
+/// the least width, 520px, its four buttons give up 3.25px of their padding each, their words
+/// still inside; the check of their ends against 520px below fails only under 455px.)
 #[test]
 fn the_job_window_scrolls_to_what_the_largest_look_does_not_hold() {
     i_slint_backend_testing::init_no_event_loop();
@@ -12547,4 +12552,283 @@ fn the_stacked_cap_follows_the_divider_as_it_is_dragged() {
         !panel_line_shows(&window, &filled_job_panel_lines()[7], view),
         "the panel is cut to its height"
     );
+}
+
+/// The job panel's content of `case` in `the_stacked_divider_stays_under_the_pointer…`: one that
+/// wants more than its cap all the way ("capped", `fill_job_panel`), a job running and one
+/// waiting, which the cap holds only some way down ("partly"), or none.
+fn job_panel_of(window: &MainWindow, case: &str) {
+    let jobs = |rows: Vec<JobRowView>| ModelRc::from(Rc::new(slint::VecModel::from(rows)));
+    window.set_recent_rows(ModelRc::from(Rc::new(
+        slint::VecModel::<RecentRowView>::default(),
+    )));
+    window.set_recent_open(false);
+    window.set_history_title("".into());
+    window.set_history_open(false);
+    window.set_history_rows(ModelRc::from(Rc::new(
+        slint::VecModel::<HistoryRowView>::default(),
+    )));
+    match case {
+        "capped" => fill_job_panel(window),
+        "partly" => {
+            window.set_job_rows(jobs(vec![JobRowView {
+                current: "a.bin".into(),
+                graphed: true,
+                ..job_row("복사 중")
+            }]));
+            window.set_job_queue(jobs(vec![waiting_row("복사 · b → 백업", false, false)]));
+        }
+        _ => {
+            window.set_job_rows(jobs(Vec::new()));
+            window.set_job_queue(jobs(Vec::new()));
+        }
+    }
+}
+
+/// One move of `the_stacked_divider_stays_under_the_pointer…`, `d` px from the middle on the way
+/// `down` or up, with the job panel of `case`. From the upper pane's height and the panel's at
+/// the press (`start`), the panel's before the move (`last`), and what the move shows (`now`: the
+/// upper pane's height, its list's, the lower list's and the panel's): the divider is within 1px
+/// of where the pointer takes it, or stopped above it at the upper pane's three rows of `row`;
+/// the panel moved the drag's way or not at all; with the capped panel both lists keep three
+/// rows. Whether the drag stopped there.
+fn divider_move_holds(
+    case: &str,
+    (d, down): (i8, bool),
+    start: (f32, f32),
+    last: f32,
+    now: (f32, f32, f32, f32),
+    row: f32,
+) -> bool {
+    let what = format!("{case}, {d}px from the middle");
+    let (upper, upper_list, lower_list, panel) = now;
+    let wanted = start.0 + f32::from(d);
+    let at_three_rows = (upper_list - 3.0 * row).abs() < 0.5;
+    assert!(
+        (upper - wanted).abs() <= 1.0 || (wanted < upper && at_three_rows),
+        "{what}: the upper pane is {upper}px for {wanted}px"
+    );
+    let stopped = wanted < upper - 1.0;
+    assert!(
+        !stopped || case != "none",
+        "{what}: no panel stops the divider"
+    );
+    if down {
+        assert!(
+            panel <= last + 0.01,
+            "{what}: the panel grew, {last} to {panel}"
+        );
+    } else {
+        assert!(
+            panel >= last - 0.01,
+            "{what}: the panel shrank, {last} to {panel}"
+        );
+    }
+    if case == "capped" {
+        assert!(
+            upper_list >= 3.0 * row - 0.01 && lower_list >= 3.0 * row - 0.01,
+            "{what}: the lists are {upper_list}px and {lower_list}px, rows of {row}px"
+        );
+    }
+    // What the case is: the capped panel gives up room from the first pixel down, the other only
+    // some way down.
+    if d == 1 {
+        assert_eq!(panel < start.1 - 0.5, case == "capped", "{what}");
+    } else if d == 100 && down {
+        assert_eq!(panel < start.1 - 0.5, case != "none", "{what}");
+    }
+    stopped
+}
+
+/// One pane above the other, the divider stays under the pointer as it is dragged, and nothing
+/// moves as it is let go (LAY-02, LAY-09): 1280×800, 보통 + 100 %, the divider dragged from the
+/// middle 1px a move, 100px down and then 200px up, with a job panel that wants more than its cap
+/// all the way, one that the cap holds only some way down, and none. After each move the divider
+/// is within 1px of where the pointer takes it, or above that at the line that leaves the upper
+/// pane three rows, where the drag stops while the panel is above its floor (and not without a
+/// panel); the panel's height moves one way only down, and one way only up; with the capped
+/// panel both lists keep three rows all along; and at the release nothing moves by more than
+/// 1px (Rust keeps the share in thousandths, as the controller here).
+#[test]
+fn the_stacked_divider_stays_under_the_pointer_and_still_as_it_is_let_go() {
+    let window = window();
+    ui_bridge::follow_theme(&window);
+    window.window().set_size(LogicalSize::new(1280.0, 800.0));
+    window.set_stacked(true);
+    panes_with_default_columns(&window);
+    show_look(&window, 1, 100);
+    let shares = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&shares);
+    let weak = window.as_weak();
+    window.on_split_changed(move |share| {
+        record.borrow_mut().push(share);
+        let mut layout = Layout::default();
+        layout.set_share(f64::from(share));
+        weak.unwrap().set_split_share(layout.share());
+    });
+    let size = ui_bridge::shown_theme(&window).size;
+    let row = size.row_height;
+    let find = |label: &str, role| labelled(&window, label, role);
+    let panes = [
+        find("왼쪽 패널", AccessibleRole::Groupbox).remove(0),
+        find("오른쪽 패널", AccessibleRole::Groupbox).remove(0),
+    ];
+    let mut lists = find("항목 목록", AccessibleRole::List);
+    lists.sort_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y));
+    assert_eq!(lists.len(), 2);
+    // The upper pane's height, its list's height, the lower list's, and the job panel's: from
+    // `gap-m` under the lower pane to the window's foot (`docked_panel_view`).
+    let measure = || {
+        let end = panes[1].absolute_position().y + panes[1].size().height;
+        (
+            panes[0].size().height,
+            lists[0].size().height,
+            lists[1].size().height,
+            800.0 - (end + size.gap_m),
+        )
+    };
+    for case in ["capped", "partly", "none"] {
+        job_panel_of(&window, case);
+        window.set_split_share(0.5);
+        slint::platform::update_timers_and_animations();
+        shares.borrow_mut().clear();
+        let (top_at, top) = shown_pane(&window, "왼쪽 패널");
+        let (bottom_at, _) = shown_pane(&window, "오른쪽 패널");
+        let gap = bottom_at.y - (top_at.y + top.height);
+        let grip = LogicalPosition::new(
+            top_at.x + top.width / 2.0,
+            top_at.y + top.height + gap / 2.0,
+        );
+        let (start, _, _, start_panel) = measure();
+        pointer(&window, "press", grip);
+        let mut last_panel = start_panel;
+        let mut stopped = false;
+        let downs = (1..=100_i8).map(|d| (d, true));
+        let ups = (-100..100_i8).rev().map(|d| (d, false));
+        for (d, down) in downs.chain(ups) {
+            pointer(
+                &window,
+                "move",
+                LogicalPosition::new(grip.x, grip.y + f32::from(d)),
+            );
+            slint::platform::update_timers_and_animations();
+            let now = measure();
+            stopped |=
+                divider_move_holds(case, (d, down), (start, start_panel), last_panel, now, row);
+            last_panel = now.3;
+        }
+        assert_eq!(
+            stopped,
+            case != "none",
+            "{case}: the drag stopped above the middle"
+        );
+        assert!(
+            shares.borrow().is_empty(),
+            "{case}: the divider is still held"
+        );
+        let held = measure();
+        pointer(
+            &window,
+            "release",
+            LogicalPosition::new(grip.x, grip.y - 100.0),
+        );
+        slint::platform::update_timers_and_animations();
+        assert_eq!(
+            shares.borrow().len(),
+            1,
+            "{case}: Rust is told at the release"
+        );
+        let let_go = measure();
+        assert!(
+            (let_go.0 - held.0).abs() <= 1.0 && (let_go.3 - held.3).abs() <= 1.0,
+            "{case}: at the release the divider went from {} to {}px, the panel from {} to {}px",
+            held.0,
+            let_go.0,
+            held.3,
+            let_go.3
+        );
+    }
+}
+
+/// The job panel under the panes shows the keys' line again as its room shrinks (LAY-09):
+/// 1280×800, one pane above the other, 보통 + 100 %, the panel wanting more than its cap; the
+/// keys go down to the last record of 되돌리기 기록, at the panel's foot, and the window then
+/// shrinks to 1280×760 and the panel with it: the line shows whole again (measured).
+#[test]
+fn the_docked_job_panel_shows_the_keys_line_again_as_its_room_shrinks() {
+    let window = window();
+    ui_bridge::follow_theme(&window);
+    window.window().set_size(LogicalSize::new(1280.0, 800.0));
+    window.set_stacked(true);
+    panes_with_default_columns(&window);
+    fill_job_panel(&window);
+    show_look(&window, 1, 100);
+    let lines = filled_job_panel_lines();
+    window.set_panel_button(0);
+    window.invoke_focus_panel();
+    let view = docked_panel_view(&window, 800.0);
+    for (line, shown) in lines.iter().enumerate() {
+        window.set_panel_line(i32::try_from(line).expect("a line"));
+        slint::platform::update_timers_and_animations();
+        assert!(
+            panel_line_shows(&window, shown, view),
+            "the keys' line {line} shows"
+        );
+    }
+    window.window().set_size(LogicalSize::new(1280.0, 760.0));
+    slint::platform::update_timers_and_animations();
+    let smaller = docked_panel_view(&window, 760.0);
+    assert!(
+        smaller.1 - smaller.0 < view.1 - view.0 - 30.0,
+        "the panel's room shrank from {}px to {}px",
+        view.1 - view.0,
+        smaller.1 - smaller.0
+    );
+    assert!(
+        panel_line_shows(&window, &lines[7], smaller),
+        "the keys' line shows again"
+    );
+}
+
+/// The floating job window shows the keys' line again as it shrinks (LAY-09): eight jobs running
+/// in a window of 520×600 at 보통 + 100 %, the keys gone down to the last one, at the window's
+/// foot; at 520×460 that line shows whole again (measured).
+#[test]
+fn the_job_window_shows_the_keys_line_again_as_it_shrinks() {
+    i_slint_backend_testing::init_no_event_loop();
+    let own = ui_bridge::new_job_window().expect("JobWindow builds");
+    ui_bridge::follow_theme(&own);
+    own.window().set_size(LogicalSize::new(520.0, 600.0));
+    let running: Vec<JobRowView> = (1..=8)
+        .map(|n| JobRowView {
+            current: format!("f{n}.bin").into(),
+            ..job_row(&format!("복사 중 {n}"))
+        })
+        .collect();
+    own.set_job_rows(ModelRc::from(Rc::new(slint::VecModel::from(running))));
+    own.show().expect("the window shows");
+    slint::platform::update_timers_and_animations();
+    // The line of job `n` shows whole in a window `height` tall: its name and its file.
+    let line_shows = |n: i32, height: f32| {
+        let in_view = |element: &ElementHandle| {
+            let (at, size) = (element.absolute_position(), element.size());
+            at.y >= 0.0 && at.y + size.height <= height
+        };
+        labelled_in(&own, &format!("복사 중 {n}"), AccessibleRole::Text)
+            .iter()
+            .any(in_view)
+            && labelled_in(&own, &format!("f{n}.bin"), AccessibleRole::Text)
+                .iter()
+                .any(in_view)
+    };
+    assert!(!line_shows(8, 600.0));
+    for line in 0..8 {
+        own.set_panel_line(line);
+        own.set_panel_button(0);
+        slint::platform::update_timers_and_animations();
+        assert!(line_shows(line + 1, 600.0), "the keys' line {line} shows");
+    }
+    own.window().set_size(LogicalSize::new(520.0, 460.0));
+    slint::platform::update_timers_and_animations();
+    assert!(line_shows(8, 460.0), "the keys' line shows again");
 }

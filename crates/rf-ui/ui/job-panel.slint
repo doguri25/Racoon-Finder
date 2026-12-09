@@ -188,8 +188,11 @@ export component JobPanel inherits Rectangle {
     }
 
     // Where line `line` of the keys lies in the panel, from its top, and how tall it is, with
-    // the list it is in showing its first lines: a job's row (its share of the rows' band: the
-    // rows are as tall as each other, unless a name takes a taller font; the row shows its own
+    // the list it is in showing its first lines: a job's row (its share of the rows' band, which
+    // holds as every running row is as tall as the others: each has the same texts and buttons,
+    // its graph is lower than its buttons and its file line keeps its room when empty, which
+    // `a_running_job_shows_the_file_it_works_on_and_the_graph_of_its_speed` checks, and in Slint
+    // 1.18.1 a font that stands in for a missing glyph makes no line taller; the row shows its own
     // place as the keys come to it, `keyed`), a waiting job's line, a head, a line of 최근 완료 or
     // a record of 되돌리기 기록.
     pure function line-top(line: int) -> length {
