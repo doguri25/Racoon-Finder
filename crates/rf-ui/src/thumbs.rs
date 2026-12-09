@@ -1186,6 +1186,17 @@ mod tests {
         (provider, release, calls)
     }
 
+    /// Waits until the provider has counted `count` calls, for [`WAIT`] at most. The watchdog's
+    /// clock starts when a worker takes a file, before its call: a worker a loaded machine holds
+    /// up there may time out first and make its call later.
+    fn wait_for_calls(calls: &AtomicUsize, count: usize) {
+        let deadline = Instant::now() + WAIT;
+        while calls.load(Ordering::SeqCst) < count {
+            assert!(Instant::now() < deadline, "{count} calls of the provider");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn a_file_that_timed_out_is_not_asked_for_again_in_the_next_listing() {
         let dir = tempfile::tempdir().unwrap();
@@ -1199,8 +1210,14 @@ mod tests {
         );
         pool.want(1, vec![want(dir.path(), "slow.dat", 0)]);
         assert_eq!(collect(&pool, 1), [("slow.dat".to_owned(), 1, None)]);
-        // A refresh is a new listing, but the file timed out a moment ago.
+        wait_for_calls(&calls, 1);
+        // A refresh is a new listing, but the file timed out a moment ago: nothing waits for a
+        // worker, and no worker has it.
         pool.want(2, vec![want(dir.path(), "slow.dat", 0)]);
+        {
+            let state = pool.inner.lock();
+            assert!(state.queue.is_empty() && state.running.is_empty());
+        }
         nothing_more(&pool);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
@@ -1229,6 +1246,7 @@ mod tests {
         let got = collect(&pool, names.len());
         assert_eq!(got.len(), names.len(), "{got:?}");
         assert!(got.iter().all(|(_, _, size)| size.is_none()), "{got:?}");
+        wait_for_calls(&calls, 2);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         // When the stuck calls return, work goes on: once both are back (not after a time that
         // a loaded machine may overrun).
@@ -1241,11 +1259,11 @@ mod tests {
         let f = want(dir.path(), "f.dat", 0);
         pool.want(2, vec![f.clone()]);
         let again = collect(&pool, 1);
-        // A worker took it, not the shedding, which fails a file without a call: the provider
-        // was asked for it. Its picture comes unless the call, with the write to the disk cache,
-        // took longer than the watchdog's 100 ms, which a loaded machine may: then it timed out,
-        // which only a call that ran can (not after a time a loaded machine may overrun).
-        assert_eq!(calls.load(Ordering::SeqCst), 3, "{again:?}");
+        // A worker took it, not the shedding, which fails a file no worker took. Its picture
+        // comes unless a loaded machine kept the worker, at any point from taking it to the
+        // write to the disk cache, longer than the watchdog's 100 ms: then it timed out, and the
+        // watchdog marks only a file a worker took (not after a time a loaded machine may
+        // overrun).
         match again.as_slice() {
             [(name, 2, Some((8, 8)))] if name == "f.dat" => {}
             [(name, 2, None)] if name == "f.dat" => {
@@ -1254,6 +1272,10 @@ mod tests {
             }
             other => panic!("f.dat made or timed out: {other:?}"),
         }
+        // Either way the worker asks the provider for it, once: a worker the watchdog gave up on
+        // still makes its call, maybe after the file failed.
+        wait_for_calls(&calls, 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "{again:?}");
     }
 
     #[test]
