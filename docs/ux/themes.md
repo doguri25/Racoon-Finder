@@ -21,7 +21,7 @@ Rust(`crates/rf-ui/src/theme.rs`)가 고른 테마의 토큰을 창마다 그 �
   창은 시작할 때, `theme-choice`가 바뀔 때, OS의 밝게·어둡게가 바뀔 때 `Theme.pick`으로 토큰을 청하고, Rust가 그
   자리에서 넣는다. 시스템 설정 따르기에서는 주 창이나 작업 패널의 별도 창이 앞으로 올 때도 두 창 모두 다시 청한다:
   Windows·macOS는 고대비만 켜고 끌 때 창에 알리지 않을 때가 있다. 같은 토큰을 다시 넣으면 화면은 다시 그리지 않는다.
-- `"high-contrast"`는 더한 값이다: 설정 파일의 버전은 그대로(2)이고, 고대비 이전의 판(0.4.0)은 모르는 값이라 이 키를
+- `"high-contrast"`는 더한 값이다: 설정 파일의 버전을 올리지 않았고(그때 2), 고대비 이전의 판(0.4.0)은 모르는 값이라 이 키를
   `"system"`으로 읽는다(테스트 `the_high_contrast_theme_round_trips_and_an_older_build_reads_it_as_system`).
 
 **OS의 고대비 읽기**(`rf_platform::desktop::high_contrast`): Windows는 대비 테마(`SystemParametersInfoW`의
@@ -243,7 +243,7 @@ Slint 전역 `Theme`의 이름은 색과 `[size]`는 키 그대로, `[font]`는 
 | `density` | `"compact"`, `"normal"`, `"roomy"` | `"normal"` |
 | `font_scale` | `90`, `100`, `115`, `130` | `100` |
 
-- 더한 키다: 설정 파일의 버전은 그대로(2)이고, 기본값이면 쓰지 않는다(0.4.0이 쓴 파일과 글자 하나 다르지 않다). 키가 없는
+- 더한 키다: 설정 파일의 버전을 올리지 않았고(그때 2), 기본값이면 쓰지 않는다(0.4.0이 쓴 파일과 글자 하나 다르지 않다). 키가 없는
   파일은 보통·100%다. 모르는 값(`"cosy"`, `120`, `"large"`, `90.0`)은 그 키만 기본값으로 읽고, 파일을 백업하지 않는다.
   이전 판은 두 키를 모르는 키로 두었다가 그대로 다시 쓴다.
 - **배율**(`theme::scaled(tokens, density, font_scale)`): 밀도는 `row-height`와 `gap-xs`~`gap-l`에 4/5(촘촘하게), 1(보통),
