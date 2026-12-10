@@ -134,17 +134,20 @@ fn an_outside_request_opens_where_the_setting_says() {
     assert_eq!((tabs.len(), shown, &tabs[2], &tabs[3]), (4, 3, &d, &c));
     listed(&mut state, &effects, &[]);
 
-    // 새 창: the controller opens a window beside this one, at the folder, with the items to
-    // select; this window is left as it is.
+    // 새 창: this window comes to the front, then the controller opens a window beside it, at
+    // the folder, with the items to select; this window's tabs are left as they are.
     state.set_open_in(OpenIn::Window);
     let select = vec![local(&c).join("y.txt")];
     let effects = open_path(&mut state, &c, select.clone(), Looked::Folder);
     assert_eq!(
         effects,
-        [Effect::OpenWindow {
-            folder: c.clone(),
-            select
-        }]
+        [
+            Effect::FromTray,
+            Effect::OpenWindow {
+                folder: c.clone(),
+                select
+            }
+        ]
     );
     assert_eq!(left_tabs(&state).0.len(), 4);
 

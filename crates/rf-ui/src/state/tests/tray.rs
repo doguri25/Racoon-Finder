@@ -10,7 +10,9 @@ use crate::dialogs::{ConfirmPurpose, Modal};
 use crate::jobs::Started;
 use crate::notify::Notice;
 use crate::resolver::{Asked, Question};
+use crate::settings::{OpenIn, WinEOpens};
 use crate::words::{self, JobWork};
+use rf_ipc::{OpenRequest, OpenTarget, Source};
 use rf_jobs::{
     DeleteMethod, DeleteSpec, ErrorPolicy, FailureReason, ItemFailure, JobEvent, JobSpec, JobState,
     Stage,
@@ -330,6 +332,37 @@ fn a_second_start_shows_the_window() {
     assert_eq!(state.show_asked(), [Effect::FromTray]);
     assert!(!state.background());
     assert_eq!(state.tray_view("앱"), None);
+}
+
+/// 밖에서 연 폴더 = 새 창 while the window is behind the tray icon (WINX-05): the window comes
+/// back before the new one opens, so the end of the last job, which the user now sees, does not
+/// end the app under the new window.
+#[test]
+fn a_request_for_a_new_window_from_behind_the_tray_keeps_the_app_after_the_last_job() {
+    let mut state = with_jobs(&[1]);
+    to_tray(&mut state);
+    state.set_open_in(OpenIn::Window);
+    let request = OpenRequest {
+        target: OpenTarget::Home,
+        select: Vec::new(),
+        source: Source::Start,
+    };
+    assert_eq!(
+        state.open_asked(request, WinEOpens::Home),
+        [
+            Effect::FromTray,
+            Effect::OpenWindow {
+                folder: folder("home"),
+                select: Vec::new(),
+            }
+        ]
+    );
+    assert!(!state.background());
+    assert_eq!(state.tray_view("앱"), None);
+
+    let effects = finish(&mut state, 1, &trash(&["x1"]), JobWork::Trash, |_| {});
+    assert!(!effects.contains(&Effect::Quit), "{effects:?}");
+    assert!(!state.quitting());
 }
 
 #[test]

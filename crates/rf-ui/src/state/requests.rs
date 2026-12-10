@@ -119,16 +119,21 @@ impl AppState {
 
     /// Opens `folder` where `open_in` says, selects the items of `select` that are in it once
     /// they show, and brings the window to the front. A new window is the controller's to open
-    /// ([`Effect::OpenWindow`]). The active pane's tab goes to `folder` only while no window is
-    /// over this one: a dialog stays as it is, so the folder opens in a new tab under it.
+    /// ([`Effect::OpenWindow`]), after this one has come back: a window hidden behind the tray
+    /// icon would otherwise still count as hidden, and the app's end after its last job
+    /// (`after_job`) would close the new window under the user. The active pane's tab goes to
+    /// `folder` only while no window is over this one: a dialog stays as it is, so the folder
+    /// opens in a new tab under it.
     fn open_found(&mut self, folder: VPath, select: &[PathBuf], open_in: OpenIn) -> Vec<Effect> {
         let side = self.active;
         let request = match open_in {
             OpenIn::Window => {
-                return vec![Effect::OpenWindow {
+                let mut effects = self.come_back();
+                effects.push(Effect::OpenWindow {
                     folder,
                     select: select.to_vec(),
-                }];
+                });
+                return effects;
             }
             OpenIn::Pane if self.modal.is_none() => self.navigate_shown(side, folder),
             OpenIn::Tab | OpenIn::Pane => Some(self.panes[side].add_tab(folder)),
