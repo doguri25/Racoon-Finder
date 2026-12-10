@@ -6,7 +6,7 @@
 //! a second start's request, the end of the loop) goes to every window, or to the one that was
 //! active last ([`with_active`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::MainWindow;
@@ -24,6 +24,9 @@ thread_local! {
 struct Windows {
     list: RefCell<WindowList>,
     open: RefCell<Vec<Open>>,
+    /// The window the start puts in front of the others ([`set_start_front`]), and whether it
+    /// has come to the front since.
+    front: Cell<Option<(WindowId, bool)>>,
 }
 
 /// One window of the list.
@@ -151,6 +154,44 @@ pub fn activate(id: WindowId) {
     });
 }
 
+/// The start opened several windows and puts `id`, the one that was active at the last end, in
+/// front of them with the keys. Until the user changes the front, a window that comes to the
+/// front by itself (the job panel's own window, which a window opens as it finds its folders,
+/// after `id` came forward) leaves the keys to `id`, and its own main window does not become
+/// the active one ([`start_front`]).
+pub fn set_start_front(id: WindowId) {
+    WINDOWS.with(|windows| windows.front.set(Some((id, false))));
+}
+
+/// The window the start puts in front ([`set_start_front`]), while it is open and the user has
+/// not changed the front since: pressed a key or a mouse button in a window ([`user_pressed`]),
+/// or brought another main window forward after this one came there ([`came_forward`]).
+pub fn start_front() -> Option<WindowId> {
+    let (id, _) = WINDOWS.with(|windows| windows.front.get())?;
+    let open = WINDOWS.with(|windows| windows.open.borrow().iter().any(|open| open.id == id));
+    open.then_some(id)
+}
+
+/// The user pressed a key or a mouse button in a window: the front is theirs from now on.
+pub fn user_pressed() {
+    WINDOWS.with(|windows| windows.front.set(None));
+}
+
+/// The main window `id` came to the front with the keys (winit's `Focused`). The window the
+/// start puts in front does as the start asks; another, after it, does as the user asks (a
+/// click on its title bar, the system's keys that switch windows): the front is the user's from
+/// now on. Before it, another is the system's, as the windows show one after another.
+pub fn came_forward(id: WindowId) {
+    WINDOWS.with(|windows| {
+        let front = match windows.front.get() {
+            Some((front, _)) if front == id => Some((front, true)),
+            Some((_, true)) => None,
+            before => before,
+        };
+        windows.front.set(front);
+    });
+}
+
 /// The window `id` closes: it leaves the list, and its controller and window go once nothing
 /// else holds them. Says whether others remain, and which of them was active last.
 pub fn close(id: WindowId) -> CloseOutcome {
@@ -181,6 +222,7 @@ pub fn clear() {
         for id in ids {
             list.close(id);
         }
+        windows.front.set(None);
         windows.open.take()
     });
     drop(gone);

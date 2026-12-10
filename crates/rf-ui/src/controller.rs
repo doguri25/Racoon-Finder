@@ -401,6 +401,10 @@ fn open_windows(
     }
     let id = active_id.expect("the window active last is always opened");
     windows::activate(id);
+    if several {
+        // What comes to the front by itself as the others find their folders leaves it there.
+        windows::set_start_front(id);
+    }
     (id, opened)
 }
 
@@ -1500,6 +1504,9 @@ fn winit_mouse_button(state: ElementState, button: MouseButton, id: WindowId) ->
 /// that closes the menu does nothing else.
 fn watch_winit_events(window: &MainWindow, id: WindowId) {
     window.window().on_winit_window_event(move |window, event| {
+        if pressed_by_user(event) {
+            windows::user_pressed();
+        }
         match event {
             WinitEvent::HoveredFileCancelled => {
                 with(id, Controller::outside_leave);
@@ -1598,6 +1605,21 @@ fn watch_winit_events(window: &MainWindow, id: WindowId) {
         }
         EventResult::Propagate
     });
+}
+
+/// Whether `event` is the user's own press in a window: a mouse button, a finger, or a key that
+/// winit did not make up for the keys held as the window took the keyboard.
+fn pressed_by_user(event: &WinitEvent) -> bool {
+    match event {
+        WinitEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+        WinitEvent::KeyboardInput {
+            event,
+            is_synthetic,
+            ..
+        } => !is_synthetic && event.state.is_pressed(),
+        WinitEvent::Touch(touch) => touch.phase == TouchPhase::Started,
+        _ => false,
+    }
 }
 
 /// The callbacks of the destination picker.
@@ -4829,8 +4851,9 @@ impl Controller {
     /// The window system's answer for the show `show` of the job panel's own window
     /// ([`Controller::job_window_made`]): `owned` or not. Owned, the window stays above the main window (a
     /// maximized one too), leaves the taskbar, and the keyboard, which the system gave the
-    /// panel's window as it showed, goes back to the main window: the window opens without
-    /// taking the keys, and F6 gives them to it. Where the system gives a new window the keys
+    /// panel's window as it showed, goes back to the main window, or to the window the start
+    /// puts in front ([`Controller::keys_home`]): the window opens without taking the keys, and
+    /// F6 gives them to it. Where the system gives a new window the keys
     /// later (X11), they go back as it does ([`Controller::job_window_focused`]). Not when the
     /// user has pressed a mouse button or a key in the panel's window since it showed
     /// ([`Controller::job_window_touched`]), as before an answer that comes late (a slow X
@@ -4840,7 +4863,7 @@ impl Controller {
         if show != self.panel.show.get() || !owned {
             return;
         }
-        let (Some(own), Some(main)) = (self.shown_job_window(), self.window.upgrade()) else {
+        let Some(own) = self.shown_job_window() else {
             return;
         };
         let calls = self.panel.calls.get();
@@ -4851,7 +4874,9 @@ impl Controller {
             return;
         }
         if (calls.has_keys)(&own) {
-            (calls.focus)(&main);
+            if let Some(home) = self.keys_home() {
+                (calls.focus)(&home);
+            }
         } else {
             self.panel
                 .hand_back
@@ -4867,6 +4892,11 @@ impl Controller {
     /// it pressed in the window ([`Controller::job_window_hand_back`]).
     fn job_window_focused(&self, now: Instant) {
         let id = self.id;
+        // Its main window is the active one then, as by its own focus (LAY-07); not while the
+        // start puts another window in front, to which the keys go back.
+        if windows::start_front().is_none_or(|front| front == id) {
+            windows::activate(id);
+        }
         let Some(until) = self.panel.hand_back.take() else {
             return;
         };
@@ -4888,8 +4918,17 @@ impl Controller {
         if show != self.panel.show.get() || !self.panel.owned.get() || self.panel.touched.get() {
             return;
         }
-        if let Some(main) = self.window.upgrade() {
-            (self.panel.calls.get().focus)(&main);
+        if let Some(home) = self.keys_home() {
+            (self.panel.calls.get().focus)(&home);
+        }
+    }
+
+    /// The main window the job panel's own window gives the keys back to: its own, but while
+    /// the start puts another window in front ([`windows::start_front`]), that one.
+    fn keys_home(&self) -> Option<MainWindow> {
+        match windows::start_front() {
+            Some(front) if front != self.id => with(front, |c| c.window.upgrade()).flatten(),
+            _ => self.window.upgrade(),
         }
     }
 
@@ -4900,6 +4939,7 @@ impl Controller {
     fn job_window_touched(&self) {
         self.panel.touched.set(true);
         self.panel.hand_back.set(None);
+        windows::user_pressed();
     }
 
     /// Makes the job panel's own window and shows it: with the models the panel under the
@@ -4945,7 +4985,6 @@ impl Controller {
                 // Its main window is the active one then, as by its own focus (LAY-07).
                 WinitEvent::Focused(true) => {
                     let now = Instant::now();
-                    windows::activate(id);
                     with(id, |c| {
                         c.job_window_focused(now);
                         c.look_at_system_theme();
@@ -5286,6 +5325,7 @@ fn same_question(shown: Option<&Modal>, now: Option<&Modal>) -> bool {
 /// the system's setting is looked at again (the system does not always tell the window that
 /// high contrast turned on or off).
 fn window_focused(id: WindowId) {
+    windows::came_forward(id);
     windows::activate(id);
     with(id, |c| {
         c.update(AppState::window_focused);
@@ -5623,6 +5663,7 @@ mod tests {
             let focus = with(*id, |c| c.focus_after_show.get());
             assert_eq!(focus, Some(*id == active), "{name}");
         }
+        assert_eq!(windows::start_front(), Some(active));
         // As the event loop starts, each goes where it was, on the screens there are now.
         let screen = Screen {
             x: 0,
@@ -5655,6 +5696,7 @@ mod tests {
         let (active, opened) = open_windows(&lone, &Settings::default(), &shared, None);
         assert_eq!(opened.len(), 1);
         assert_eq!(with(active, |c| c.focus_after_show.get()), Some(false));
+        assert_eq!(windows::start_front(), None);
         windows::clear();
         drop((window, lone));
         assert!(jobs.close_down_with_grace(ENGINE_END, ENGINE_END));
@@ -7131,6 +7173,8 @@ mod tests {
         /// panel's window has the keys, as the window system would say.
         static OWNER_ASKED: Cell<usize> = const { Cell::new(0) };
         static FOCUSED: Cell<usize> = const { Cell::new(0) };
+        /// The titles of the main windows brought forward with the keys, in turn.
+        static FOCUSED_ON: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
         static OFF_TASKBAR: Cell<usize> = const { Cell::new(0) };
         static JOB_HAS_KEYS: Cell<bool> = const { Cell::new(false) };
         /// Whom the window system was to tell its last answer; the tests answer for it
@@ -7147,8 +7191,9 @@ mod tests {
         TOLD.with(|kept| *kept.borrow_mut() = Some(told));
     }
 
-    fn focused(_: &MainWindow) {
+    fn focused(main: &MainWindow) {
         FOCUSED.with(|focused| focused.set(focused.get() + 1));
+        FOCUSED_ON.with_borrow_mut(|on| on.push(main.get_app_title().into()));
     }
 
     fn job_has_keys(_: &JobWindow) -> bool {
@@ -7396,6 +7441,76 @@ mod tests {
         let told = made(c);
         answer(c, told, Ok(()));
         assert_eq!(asked(), (4, 1, 4));
+        d.end();
+    }
+
+    #[test]
+    fn a_job_window_that_opens_after_the_start_s_front_leaves_it_the_keys() {
+        // The start opened A, whose layout has the panel in its own window, and B, the window
+        // active at the last end, in front of A with the keys (LAY-07).
+        let d = Dragging::new();
+        let c = &d.controller;
+        let a = c.id();
+        let (b, _) = c.show_beside().expect("the new window");
+        let b_window = with(b, |c| c.window.upgrade())
+            .flatten()
+            .expect("B's window");
+        d.window.set_app_title("A".into());
+        b_window.set_app_title("B".into());
+        windows::set_start_front(b);
+        window_focused(a);
+        assert_eq!(windows::start_front(), Some(b), "A showed first");
+        window_focused(b);
+        assert_eq!(windows::active(), Some(b));
+        // A finds its folders: its panel's window opens, and the system gives it the keys. Its
+        // main window does not become the active one, and the keys go back to B, not to A.
+        stand_ins(c, true);
+        c.update(|state| {
+            state.set_jobs_window(true);
+            Vec::new()
+        });
+        assert_eq!(floating(c), (true, true));
+        focused_at(c, Instant::now());
+        assert_eq!(windows::active(), Some(b));
+        let told = made(c);
+        answer(c, told, Ok(()));
+        assert!(c.panel.owned.get());
+        assert_eq!(FOCUSED_ON.take(), ["B"]);
+        // The same where the system gives the keys late (X11).
+        JOB_HAS_KEYS.set(false);
+        d.window.invoke_command("toggle-jobs-window".into());
+        d.window.invoke_command("toggle-jobs-window".into());
+        let told = made(c);
+        answer(c, told, Ok(()));
+        let until = c
+            .panel
+            .hand_back
+            .get()
+            .expect("the keys go back if the system gives them");
+        focused_at(c, until);
+        assert_eq!(windows::active(), Some(b));
+        assert_eq!(FOCUSED_ON.take(), ["B"]);
+        // Once the user has pressed a key or a mouse button, the front is theirs: the panel's
+        // window gives the keys to its own main window, which becomes the active one.
+        windows::user_pressed();
+        JOB_HAS_KEYS.set(true);
+        d.window.invoke_command("toggle-jobs-window".into());
+        d.window.invoke_command("toggle-jobs-window".into());
+        focused_at(c, Instant::now());
+        assert_eq!(windows::active(), Some(a));
+        let told = made(c);
+        answer(c, told, Ok(()));
+        assert_eq!(FOCUSED_ON.take(), ["A"]);
+        // Another main window that the user brings forward after the start's front came there
+        // ends it too, as does that window's close.
+        windows::set_start_front(b);
+        window_focused(b);
+        window_focused(a);
+        assert_eq!(windows::start_front(), None);
+        windows::set_start_front(b);
+        let _ = windows::close(b);
+        assert_eq!(windows::start_front(), None);
+        drop(b_window);
         d.end();
     }
 
