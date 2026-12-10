@@ -183,6 +183,22 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
         }
         Err(error) => return Err(RunError::Lock(error)),
     };
+    // A second start of the app shows this one's window, and a second start or another program
+    // hands it a place to open (WINX-05), from the moment it holds the lock and for as long as
+    // it does; from the start of its end it answers that it is ending. They are taken before
+    // the window is made: what they ask waits in the event loop's queue, which runs it once the
+    // window is there, and a window whose folders are not shown yet keeps it until they are
+    // (`Controller::open_request`). Without the look (no thread), a second start says that the
+    // app runs, as before. The app's end stops both as it begins.
+    let requests = lock
+        .watch_requests(controller::show_requested, controller::quit_requested)
+        .ok();
+    let stop = requests
+        .as_ref()
+        .map_or_else(instance::RequestStop::new, instance::RequestWatch::stopper);
+    let server = endpoint
+        .as_ref()
+        .and_then(|endpoint| controller::serve_requests(endpoint, stop.clone()));
     // Read here, on the main thread, before the window shows: it is one small local file, read
     // once, and the window needs its size and theme before its first frame.
     let loaded = settings::load(paths.config_dir());
@@ -210,20 +226,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
         paths: paths.clone(),
     };
     let id = controller::begin(&window, startup, jobs.clone());
-    // A second start of the app shows this one's window. Without the look (no thread), a second
-    // start says that the app runs, as before. The app's end stops the look as it begins.
-    let requests = lock
-        .watch_requests(controller::show_requested, controller::quit_requested)
-        .ok();
-    let stop = requests
-        .as_ref()
-        .map_or_else(instance::RequestStop::new, instance::RequestWatch::stopper);
     controller::stop_requests_at_quit(stop.clone());
-    // A second start, or another program, hands this one a place to open (WINX-05), for as long
-    // as it holds the lock; from the start of its end it answers that it is ending.
-    let server = endpoint
-        .as_ref()
-        .and_then(|endpoint| controller::serve_requests(endpoint, stop.clone()));
     // The other windows of the last run first, in their order (LAY-07); the one that was
     // active last shows last, in front.
     controller::show_other_windows(id);

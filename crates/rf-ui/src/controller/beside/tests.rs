@@ -814,6 +814,39 @@ fn a_request_to_a_window_that_closes_before_its_folders_show_goes_to_the_window_
 }
 
 #[test]
+fn a_look_at_a_requested_path_whose_window_closed_goes_to_the_window_left() {
+    let local = |path: &Path| VPath::local(path).expect("a local path");
+    let mut p = Pair::new();
+    let session = p.show_b();
+    let b_id = p.b_id();
+    p.b_finds_its_folders(session);
+    // B asked for a path, and closes while the worker looks at it (a slow drive).
+    p.b()
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(windows::count(), 1);
+    // What the worker found goes to A, the window left, which opens it in a new tab.
+    let right = local(&p.right);
+    windows::post_or_active(b_id, move |c| {
+        c.update(|s| s.asked_looked(right, Vec::new(), Looked::Folder));
+    });
+    windows::run_posted();
+    assert_eq!(left_tabs(p.a_id), [local(&p.left), local(&p.right)]);
+    // Still open, the window that asked takes it.
+    let left = local(&p.left);
+    windows::post_or_active(p.a_id, move |c| {
+        c.update(|s| s.asked_looked(left, Vec::new(), Looked::Folder));
+    });
+    windows::run_posted();
+    assert_eq!(
+        left_tabs(p.a_id),
+        [local(&p.left), local(&p.right), local(&p.left)]
+    );
+    p.end();
+}
+
+#[test]
 fn a_request_to_a_starting_or_ending_app_is_never_lost() {
     let p = Pair::new();
     let local = |path: &Path| VPath::local(path).expect("a local path");

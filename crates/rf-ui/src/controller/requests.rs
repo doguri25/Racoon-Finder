@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use rf_core::VPath;
 use rf_ipc::{Endpoint, OpenRequest, Request, Server};
 
-use super::{Controller, Early, find_folders, find_places, post, spawn_worker, with};
+use super::{Controller, Early, find_folders, find_places, spawn_worker, with};
 use crate::instance::{self, RequestStop};
 use crate::state::Effect;
 use crate::windows;
@@ -73,13 +73,15 @@ impl Controller {
 
     /// Looks at `path`, a place another program asked the app to open, on a worker thread, and
     /// hands what is there to
-    /// [`AppState::asked_looked`](crate::state::AppState::asked_looked) with `select`.
+    /// [`AppState::asked_looked`](crate::state::AppState::asked_looked) with `select`: in this
+    /// window, or, when it has closed meanwhile (a slow drive), in the window active then, as a
+    /// request from outside goes to it ([`take_request`]).
     pub(super) fn look_at_asked(&self, path: VPath, select: Vec<PathBuf>) {
         let id = self.id;
         let loader = self.loader.clone();
         spawn_worker(id, "rf-ui-asked", move || {
             let looked = loader.look_at_asked(&path);
-            post(id, move |c| {
+            windows::post_or_active(id, move |c| {
                 c.update(|state| state.asked_looked(path, select, looked));
             });
         });

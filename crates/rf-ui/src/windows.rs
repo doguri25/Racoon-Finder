@@ -273,6 +273,18 @@ pub fn post_active(f: impl FnOnce(&Controller) + Send + 'static) {
     });
 }
 
+/// Posts `f` to the event loop, for the window `id`, or, once that one has closed, for the
+/// window active then: the answer of a worker to a request from outside, which any window may
+/// take. Nothing when the loop has ended or no window is open (the app ends).
+pub fn post_or_active(id: WindowId, f: impl FnOnce(&Controller) + Send + 'static) {
+    post_to_loop(move || {
+        let open = Some(id).filter(|id| controller(*id).is_some());
+        if let Some(id) = open.or_else(active) {
+            with(id, f);
+        }
+    });
+}
+
 /// Posts `f` to the event loop, for every window open then.
 pub fn post_all(f: impl Fn(&Controller) + Send + 'static) {
     post_to_loop(move || for_each(|controller| f(controller)));
