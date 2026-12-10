@@ -464,7 +464,7 @@ fn shift_held() -> DragMods {
 
 /// The system's menu of the items `names` of the left pane's folder (none: the folder's own),
 /// with no token: compare it with [`untokened`] effects.
-fn system_menu(names: &[&str], place: MenuPlace, extended: bool) -> Effect {
+fn system_menu(names: &[&str], place: SystemMenuPlace, extended: bool) -> Effect {
     Effect::SystemMenu(SystemMenuAsk {
         token: 0,
         folder: folder("a"),
@@ -500,7 +500,7 @@ fn shift_f10_shows_windows_own_menu_of_the_items_or_of_the_folder() {
     // Nothing chosen: the folder's own menu, by the top of the list, with Shift's commands.
     assert_eq!(
         untokened(press(&mut state, &special(Key::F10), SHIFT).expect("a key of the window")),
-        [system_menu(&[], MenuPlace::Folder(LEFT), true)]
+        [system_menu(&[], SystemMenuPlace::Folder(LEFT), true)]
     );
     // The selection, by the row the item menu opens by, scrolled to.
     choose(&mut state, &[1, 2]);
@@ -510,7 +510,7 @@ fn shift_f10_shows_windows_own_menu_of_the_items_or_of_the_folder() {
             Effect::ScrollTo { side: LEFT, row: 2 },
             system_menu(
                 &["a.txt", "b.txt"],
-                MenuPlace::Row { side: LEFT, row: 2 },
+                SystemMenuPlace::Row { side: LEFT, row: 2 },
                 true
             ),
         ]
@@ -531,7 +531,7 @@ fn shift_f10_shows_windows_own_menu_of_the_items_or_of_the_folder() {
             token: 0,
             folder: folder("b"),
             names: Vec::new(),
-            place: MenuPlace::Folder(RIGHT),
+            place: SystemMenuPlace::Folder(RIGHT),
             extended: false,
         })]
     );
@@ -572,7 +572,7 @@ fn a_right_click_with_shift_or_the_setting_shows_windows_own_menu() {
         state.right_click(LEFT, Some(2)).map(untokened),
         Some(vec![
             Effect::FocusPanes,
-            system_menu(&["b.txt"], MenuPlace::Shown, true),
+            system_menu(&["b.txt"], SystemMenuPlace::Shown, true),
         ])
     );
     assert_eq!(selected(&state, LEFT), [2]);
@@ -585,7 +585,7 @@ fn a_right_click_with_shift_or_the_setting_shows_windows_own_menu() {
                 token: 0,
                 folder: folder("b"),
                 names: Vec::new(),
-                place: MenuPlace::Shown,
+                place: SystemMenuPlace::Shown,
                 extended: true,
             }),
         ])
@@ -599,14 +599,18 @@ fn a_right_click_with_shift_or_the_setting_shows_windows_own_menu() {
         state.right_click(LEFT, Some(0)).map(untokened),
         Some(vec![
             Effect::FocusPanes,
-            system_menu(&["docs"], MenuPlace::Shown, false),
+            system_menu(&["docs"], SystemMenuPlace::Shown, false),
         ])
     );
     assert_eq!(
         untokened(run(&mut state, Command::ContextMenu)),
         [
             Effect::ScrollTo { side: LEFT, row: 0 },
-            system_menu(&["docs"], MenuPlace::Row { side: LEFT, row: 0 }, false),
+            system_menu(
+                &["docs"],
+                SystemMenuPlace::Row { side: LEFT, row: 0 },
+                false
+            ),
         ]
     );
     // While a window or quick look shows over the main one, the click is left alone.
@@ -634,12 +638,12 @@ fn more_options_shows_windows_own_menu_of_what_the_app_s_menu_was_for() {
     state.row_menu(LEFT, 1);
     assert_eq!(
         untokened(state.more_options(false)),
-        [system_menu(&["a.txt"], MenuPlace::Shown, false)]
+        [system_menu(&["a.txt"], SystemMenuPlace::Shown, false)]
     );
     // The part of the list without items: the folder's own.
     assert_eq!(
         untokened(state.more_options(true)),
-        [system_menu(&[], MenuPlace::Shown, false)]
+        [system_menu(&[], SystemMenuPlace::Shown, false)]
     );
     // Nothing where the system has no menu of its own, or while a window shows.
     let mut linux = listed();
@@ -729,14 +733,14 @@ fn what_windows_own_menu_chose_the_app_does_with_its_own_commands() {
     let asked = state.more_options(false);
     assert_eq!(
         untokened(asked.clone()),
-        [system_menu(&["docs"], MenuPlace::Shown, false)]
+        [system_menu(&["docs"], SystemMenuPlace::Shown, false)]
     );
     let effects = chosen(&mut state, token_of(&asked), AppVerb::Paste);
     assert_eq!(pasted_to(&mut state, &effects), in_a("docs"));
     let asked = state.more_options(true);
     assert_eq!(
         untokened(asked.clone()),
-        [system_menu(&[], MenuPlace::Shown, false)]
+        [system_menu(&[], SystemMenuPlace::Shown, false)]
     );
     let effects = chosen(&mut state, token_of(&asked), AppVerb::Paste);
     assert_eq!(pasted_to(&mut state, &effects), folder("a"));

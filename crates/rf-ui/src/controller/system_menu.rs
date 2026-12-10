@@ -39,7 +39,7 @@ use rf_platform::shell::{self, SystemMenuChoice, WindowPoint};
 use slint::ComponentHandle;
 
 use super::{Controller, side, side_number, with};
-use crate::state::{MenuPlace, SystemMenuAsk};
+use crate::state::{SystemMenuAsk, SystemMenuPlace};
 use crate::words::{self, ShellAction};
 use crate::{DropPlace, ItemMenu};
 
@@ -86,10 +86,10 @@ impl Controller {
             return;
         };
         let at = match ask.place {
-            MenuPlace::Row { side, row } => window
+            SystemMenuPlace::Row { side, row } => window
                 .invoke_item_menu_place(side_number(side), i32::try_from(row).unwrap_or(i32::MAX)),
-            MenuPlace::Folder(side) => window.invoke_blank_menu_place(side_number(side)),
-            MenuPlace::Shown => {
+            SystemMenuPlace::Folder(side) => window.invoke_blank_menu_place(side_number(side)),
+            SystemMenuPlace::Shown => {
                 let menu = window.global::<ItemMenu<'_>>();
                 slint::LogicalPosition::new(menu.get_at_x(), menu.get_at_y())
             }

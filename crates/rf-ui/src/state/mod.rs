@@ -114,7 +114,7 @@ pub use preview::{
 };
 pub use removal::{RemovalStop, RemovalWork};
 pub use select::{MATCH_STRETCH, MatchRequest, Matched, SelectState};
-pub use shell::{MenuFacts, MenuPlace, MenuShown, ShellWork, SystemMenuAsk, menu_facts};
+pub use shell::{MenuFacts, MenuShown, ShellWork, SystemMenuAsk, SystemMenuPlace, menu_facts};
 pub use trash::{TRASH_COMMANDS, changes_trash, computer_entries, place_capabilities};
 pub use tray::TrayCommand;
 pub use undo_list::{HistoryLine, HistoryView};

@@ -110,9 +110,10 @@ pub enum MenuShown {
     History,
 }
 
-/// Where the system's own menu of items shows ([`SystemMenuAsk`]).
+/// Where the system's own menu of items shows ([`SystemMenuAsk`]). Not the Slint global
+/// `MenuPlace` (`menu.slint`), which places the panels of the menus the app draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MenuPlace {
+pub enum SystemMenuPlace {
     /// By row `row` of pane `side`, where the item menu shows from the keys (Shift+F10).
     Row { side: usize, row: usize },
     /// By the top of pane `side`'s list, where the folder's menu shows from the keys.
@@ -135,7 +136,7 @@ pub struct SystemMenuAsk {
     /// The names of the items in it; none for the folder's own menu (the part of a list without
     /// items).
     pub names: Vec<OsString>,
-    pub place: MenuPlace,
+    pub place: SystemMenuPlace,
     /// With the commands the system keeps for Shift (a right click or Shift+F10 with it).
     pub extended: bool,
 }
@@ -274,10 +275,14 @@ impl AppState {
         match self.menu_row(side) {
             Some(row) => {
                 let mut effects = vec![Effect::ScrollTo { side, row }];
-                effects.extend(self.ask_system_menu(side, MenuPlace::Row { side, row }, extended));
+                effects.extend(self.ask_system_menu(
+                    side,
+                    SystemMenuPlace::Row { side, row },
+                    extended,
+                ));
                 effects
             }
-            None => self.ask_folder_menu(side, MenuPlace::Folder(side), extended),
+            None => self.ask_folder_menu(side, SystemMenuPlace::Folder(side), extended),
         }
     }
 
@@ -309,10 +314,10 @@ impl AppState {
         let mut effects = vec![Effect::FocusPanes];
         if let Some(row) = row {
             self.row_menu(side, row);
-            effects.extend(self.ask_system_menu(side, MenuPlace::Shown, shift));
+            effects.extend(self.ask_system_menu(side, SystemMenuPlace::Shown, shift));
         } else {
             self.activate(side);
-            effects.extend(self.ask_folder_menu(side, MenuPlace::Shown, shift));
+            effects.extend(self.ask_folder_menu(side, SystemMenuPlace::Shown, shift));
         }
         Some(effects)
     }
@@ -329,9 +334,9 @@ impl AppState {
         }
         let side = self.active;
         if blank {
-            self.ask_folder_menu(side, MenuPlace::Shown, false)
+            self.ask_folder_menu(side, SystemMenuPlace::Shown, false)
         } else {
-            self.ask_system_menu(side, MenuPlace::Shown, false)
+            self.ask_system_menu(side, SystemMenuPlace::Shown, false)
         }
     }
 
@@ -339,7 +344,12 @@ impl AppState {
     /// Shift's commands or not (`extended`): what it is of, copied out for the controller, which
     /// shows it; what is chosen there comes back to [`AppState::system_menu_chosen`] with its
     /// token. With no such item, the folder's own menu.
-    fn ask_system_menu(&mut self, side: usize, place: MenuPlace, extended: bool) -> Vec<Effect> {
+    fn ask_system_menu(
+        &mut self,
+        side: usize,
+        place: SystemMenuPlace,
+        extended: bool,
+    ) -> Vec<Effect> {
         let names = self.target_names(side);
         if names.is_empty() {
             return self.ask_folder_menu(side, place, extended);
@@ -350,7 +360,12 @@ impl AppState {
     /// The system's own menu of the folder pane `side` shows, at `place` ([`ask_system_menu`]).
     ///
     /// [`ask_system_menu`]: AppState::ask_system_menu
-    fn ask_folder_menu(&mut self, side: usize, place: MenuPlace, extended: bool) -> Vec<Effect> {
+    fn ask_folder_menu(
+        &mut self,
+        side: usize,
+        place: SystemMenuPlace,
+        extended: bool,
+    ) -> Vec<Effect> {
         self.system_menu_of(side, Vec::new(), place, extended)
     }
 
@@ -360,7 +375,7 @@ impl AppState {
         &mut self,
         side: usize,
         names: Vec<OsString>,
-        place: MenuPlace,
+        place: SystemMenuPlace,
         extended: bool,
     ) -> Vec<Effect> {
         self.shell.token += 1;
