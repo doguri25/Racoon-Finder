@@ -1097,6 +1097,12 @@ fn a_drag_of_rows_onto_another_window_moves_and_that_window_undoes_it() {
     assert_eq!(texts(&p.a, "항목 1개를 옮겼습니다"), 0, "no toast in A");
     assert_eq!(Pair::state_of(p.a_id, |s| s.modal().cloned()), None);
     assert_eq!(Pair::state_of(p.a_id, AppState::active_jobs), 0);
+    // A took the end of B's job as another window's: it shows in A's 최근 완료. A's list drops
+    // the moved file through its watch, which this bench has not (tests/loader_fs.rs,
+    // `watch_reports_new_and_removed_files`).
+    let recent = Pair::state_of(p.a_id, AppState::recent_rows);
+    assert_eq!(recent.len(), 1);
+    assert!(recent[0].ok);
 
     // One undo in B brings it back.
     assert!(Pair::state_of(b_id, AppState::can_undo));
