@@ -722,9 +722,11 @@ mod tests {
         use super::*;
 
         /// Puts back what the test's ledger recorded when the test ends, pass or fail, and
-        /// with it the test's key, which the ledger created. Armed only after the test has seen
-        /// that the key did not exist.
+        /// with it the test's key, which the ledger created; then removes the key tree itself,
+        /// whatever a failure of the ledger left (as rf-ledger's Windows tests do). Armed only
+        /// after the test has seen that the key did not exist.
         struct Cleanup {
+            root: String,
             paths: AppPaths,
             _dir: tempfile::TempDir,
         }
@@ -740,6 +742,7 @@ mod tests {
                 );
                 let dir = tempfile::tempdir().expect("a temp dir");
                 Cleanup {
+                    root: root.to_owned(),
                     paths: installed(dir.path()),
                     _dir: dir,
                 }
@@ -756,10 +759,16 @@ mod tests {
         }
 
         impl Drop for Cleanup {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a test deletes the key tree it created, whatever state a failure left it in"
+            )]
             fn drop(&mut self) {
                 if let Ok((mut ledger, _)) = Ledger::open(&self.paths, os_backend()) {
                     let _ = ledger.revert_all();
                 }
+                // An error here means the revert already removed the key.
+                let _ = windows_registry::CURRENT_USER.remove_tree(&self.root);
             }
         }
 
