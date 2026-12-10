@@ -591,16 +591,24 @@ fn a_second_start_shows_the_window_active_last() {
     let b_id = p.b_id();
     p.controller.hide_window();
     with(b_id, Controller::hide_window);
-    // A came to the front last: a second start's request shows A, and B stays hidden.
+    // A came to the front last: a second start's request, as the thread that looks for such
+    // requests posts it, shows A, and B stays hidden.
     window_focused(b_id);
     window_focused(p.a_id);
-    windows::with_active(Controller::show_asked);
+    super::super::show_requested();
+    assert!(
+        !p.a.window().is_visible(),
+        "nothing before the event loop turns"
+    );
+    windows::run_posted();
     slint::platform::update_timers_and_animations();
     assert!(p.a.window().is_visible());
     assert!(!p.b().window().is_visible());
-    // Then B.
+    // The window active as the loop takes the request shows, not the one active as it came: B
+    // comes to the front in between.
+    super::super::show_requested();
     window_focused(b_id);
-    windows::with_active(Controller::show_asked);
+    windows::run_posted();
     assert!(p.b().window().is_visible());
     p.end();
 }

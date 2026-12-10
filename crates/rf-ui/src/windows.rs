@@ -189,13 +189,41 @@ pub fn clear() {
 /// Posts `f` to the event loop, for the window that is active then; nothing when the loop has
 /// ended or no window is open.
 pub fn post_active(f: impl FnOnce(&Controller) + Send + 'static) {
-    // An error means the event loop has ended; there is no window left to update.
-    let _ = slint::invoke_from_event_loop(move || {
+    post_to_loop(move || {
         with_active(f);
     });
 }
 
 /// Posts `f` to the event loop, for every window open then.
 pub fn post_all(f: impl Fn(&Controller) + Send + 'static) {
-    let _ = slint::invoke_from_event_loop(move || for_each(|controller| f(controller)));
+    post_to_loop(move || for_each(|controller| f(controller)));
+}
+
+/// Runs `f` on the thread of the event loop as it turns; nothing when the loop has ended.
+#[cfg(not(test))]
+fn post_to_loop(f: impl FnOnce() + Send + 'static) {
+    // An error means the event loop has ended; there is no window left to update.
+    let _ = slint::invoke_from_event_loop(f);
+}
+
+/// The tests have no event loop: what is posted waits on the thread that posted it until
+/// [`run_posted`].
+#[cfg(test)]
+fn post_to_loop(f: impl FnOnce() + Send + 'static) {
+    POSTED.with(|posted| posted.borrow_mut().push(Box::new(f)));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What [`post_active`] and [`post_all`] posted on this thread, in order.
+    static POSTED: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs what [`post_active`] and [`post_all`] posted on this thread, in order, as the event
+/// loop's next turn would.
+#[cfg(test)]
+pub fn run_posted() {
+    for f in POSTED.take() {
+        f();
+    }
 }
