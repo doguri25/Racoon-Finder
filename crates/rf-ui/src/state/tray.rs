@@ -194,7 +194,7 @@ impl AppState {
     }
 
     /// The window shows again, from behind the tray icon or to the front.
-    fn come_back(&mut self) -> Vec<Effect> {
+    pub(super) fn come_back(&mut self) -> Vec<Effect> {
         self.background = false;
         self.background_failed = false;
         vec![Effect::FromTray]

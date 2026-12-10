@@ -399,12 +399,15 @@ pub fn tab_moved_to_hidden() -> &'static str {
 /// The notice when the folder the app was asked to open at its start is gone: the tabs of
 /// the last run show instead. A long path loses its middle ([`short_path`]).
 pub fn start_folder_gone(folder: &VPath) -> String {
+    asked_place_gone(&folder.to_string())
+}
+
+/// [`start_folder_gone`], for a place another program asked the app to open (WINX-05), as
+/// `shown` writes it.
+pub fn asked_place_gone(shown: &str) -> String {
     t(
         "notice-start-folder-gone",
-        &[(
-            "path",
-            short_path(&folder.to_string(), NOTICE_PLACE_CHARS).into(),
-        )],
+        &[("path", short_path(shown, NOTICE_PLACE_CHARS).into())],
     )
 }
 

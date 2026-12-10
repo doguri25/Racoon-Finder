@@ -5,6 +5,7 @@
 
 use std::rc::Rc;
 
+use rf_core::VPath;
 use slint::ComponentHandle;
 
 use super::persist::{self, logical, shared_text};
@@ -15,9 +16,9 @@ use super::{
 use crate::dialogs::Modal;
 use crate::jobs::Started;
 use crate::resolver::Question;
-use crate::settings::{Look, Session, Settings, WindowSession};
+use crate::settings::{Look, Session, SessionPane, Settings, WindowSession};
 use crate::state::windows::cascade;
-use crate::state::{AppState, SavedPlace};
+use crate::state::{AppState, LEFT, SavedPlace};
 use crate::windows::{self, CloseOutcome, WindowId};
 use crate::{ui_bridge, words};
 
@@ -80,14 +81,28 @@ impl Controller {
     /// the session its panes are to show once their folders have been looked at (a worker does
     /// that, and the state comes then).
     pub(super) fn show_beside(&self) -> Option<(WindowId, Session)> {
+        self.show_beside_at(None)
+    }
+
+    /// [`Controller::show_beside`], with the new window's left pane at `left` when it is given
+    /// (a place another program asked the app to open), in place of this window's active
+    /// pane's folder.
+    pub(super) fn show_beside_at(&self, left: Option<VPath>) -> Option<(WindowId, Session)> {
         let (Some((settings, _)), Some(main)) = (self.snapshot(), self.window.upgrade()) else {
             return None;
         };
-        let (session, seed) = {
+        let (mut session, seed) = {
             let state = self.state.borrow();
             let state = state.as_ref()?;
             (state.window_session(), state.job_seed())
         };
+        if let Some(folder) = left {
+            session.panes[LEFT] = SessionPane {
+                tabs: vec![folder],
+                active: 0,
+                pinned: Vec::new(),
+            };
+        }
         // The new window's state starts from what this one shows now, not from the last save.
         *self.settings.borrow_mut() = settings.clone();
         self.shared_sent.replace(shared_text(&settings));
@@ -206,11 +221,15 @@ impl Controller {
     /// end.
     fn close_beside(&self) {
         let mut inheritance = Inheritance::default();
+        // The places other programs asked this window to open before it showed its folders:
+        // the heir opens them.
+        let mut asked = Vec::new();
         for early in self.early.take() {
             match early {
                 Early::Question(question) => inheritance.early.push(question),
                 Early::Inherit(earlier) => inheritance.take(*earlier),
-                Early::Event(_) | Early::Seed(_) | Early::Started(_) => {}
+                Early::Asked(request) => asked.push(request),
+                Early::Event(_) | Early::Seed(_) | Early::Started(_) | Early::Select(_) => {}
             }
         }
         if let Some(state) = self.state.borrow_mut().as_mut() {
@@ -227,6 +246,9 @@ impl Controller {
         let ready = ready_window();
         with(ready.unwrap_or(next), |heir| {
             heir.inherit(inheritance);
+            for request in asked {
+                heir.open_request(request);
+            }
         });
         if ready.is_none() {
             // No window left shows its folders to make that change: the heir plans the save

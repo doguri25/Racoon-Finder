@@ -4476,6 +4476,7 @@ dependencies = [
  "opener",
  "regex",
  "rf-core",
+ "rf-ipc",
  "rf-jobs",
  "rf-ledger",
  "rf-platform",

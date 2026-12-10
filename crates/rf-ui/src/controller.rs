@@ -143,6 +143,7 @@ mod pointer;
 mod previewer;
 mod properties;
 mod removal;
+mod requests;
 mod sorter;
 mod spring;
 mod system_menu;
@@ -2340,6 +2341,12 @@ enum Early {
     /// A window closed and left this one its jobs and their questions
     /// ([`beside::Inheritance`]).
     Inherit(Box<beside::Inheritance>),
+    /// Another program asked the app to open a place in this window
+    /// ([`Controller::open_request`]): it opens once the window shows its folders.
+    Asked(rf_ipc::OpenRequest),
+    /// The items to select in the folder this window opened at, a place another program asked
+    /// the app to open in a new window ([`AppState::select_asked`]).
+    Select(Vec<PathBuf>),
 }
 
 impl Controller {
@@ -2548,6 +2555,7 @@ impl Controller {
         if ending {
             state.app_ends();
         }
+        let mut asked = Vec::new();
         for early in self.early.take() {
             effects.extend(match early {
                 Early::Event(event) => state.job_event(event),
@@ -2561,11 +2569,20 @@ impl Controller {
                     Vec::new()
                 }
                 Early::Inherit(inheritance) => inheritance.hand_to(&mut state),
+                Early::Asked(request) => {
+                    asked.push(request);
+                    Vec::new()
+                }
+                Early::Select(select) => state.select_asked(&select),
             });
         }
         *self.state.borrow_mut() = Some(state);
         self.apply(effects);
         self.fit_preview();
+        // In the order they came, now that the window shows its folders.
+        for request in asked {
+            self.open_request(request);
+        }
     }
 
     /// An event of the job engine. Progress only redraws the job panel; an end, the journal's
@@ -3936,7 +3953,7 @@ impl Controller {
                         }
                     }
                 }
-                Effect::NewWindow => self.open_beside(),
+                Effect::NewWindow | Effect::OpenWindow { .. } => self.open_window(effect),
                 Effect::CloseWindow => self.close_later(),
                 Effect::AskQuit => self.quit_later(),
                 Effect::CheckTrash { .. }
@@ -3946,6 +3963,7 @@ impl Controller {
                 | Effect::FindExisting { .. }
                 | Effect::InspectTarget { .. }
                 | Effect::FindPlaces
+                | Effect::LookAtAsked { .. }
                 | Effect::ReadSpace { .. } => self.on_worker(effect),
                 Effect::SaveLog { report, folder } => self.save_log(report, folder),
                 Effect::Quit => self.quit(),
@@ -4121,6 +4139,7 @@ impl Controller {
             }
             Effect::ReadSpace { tabs, drives } => self.read_space(tabs, drives),
             Effect::FindPlaces => find_places(id),
+            Effect::LookAtAsked { path, select } => self.look_at_asked(path, select),
             Effect::CheckFolders(folders) => check_folders(folders, id),
             Effect::KeepDropped {
                 generation,
@@ -4198,6 +4217,7 @@ impl Controller {
             | Effect::ToTray
             | Effect::FromTray
             | Effect::NewWindow
+            | Effect::OpenWindow { .. }
             | Effect::CloseWindow
             | Effect::AskQuit => {}
         }
@@ -4339,6 +4359,8 @@ impl Controller {
             | Effect::FindPlaces
             | Effect::FromTray
             | Effect::NewWindow
+            | Effect::OpenWindow { .. }
+            | Effect::LookAtAsked { .. }
             | Effect::CloseWindow
             | Effect::AskQuit => {}
         }

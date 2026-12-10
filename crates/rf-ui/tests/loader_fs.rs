@@ -968,7 +968,7 @@ fn inspect_target_tells_folder_room_and_volume() {
 
 #[test]
 fn a_folder_of_the_last_run_is_there_gone_or_offline() {
-    use rf_ui::loader::holds_volumes;
+    use rf_ui::loader::{Looked, holds_volumes};
     use rf_ui::settings::Found;
 
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -997,6 +997,18 @@ fn a_folder_of_the_last_run_is_there_gone_or_offline() {
             Found::Folder
         );
     }
+
+    // A request from outside (WINX-05) opens a folder, or the folder of another item, which it
+    // selects there; nothing at all is gone.
+    assert_eq!(loader.look_at_asked(&local(&here)), Looked::Folder);
+    assert_eq!(
+        loader.look_at_asked(&local(&dir.path().join("file"))),
+        Looked::Item
+    );
+    assert_eq!(
+        loader.look_at_asked(&local(&here.join("gone"))),
+        Looked::Gone
+    );
 
     // Right below where the system mounts volumes, a missing folder is a volume not there.
     for mounts in ["/Volumes", "/media", "/media/kim", "/run/media/kim", "/mnt"] {

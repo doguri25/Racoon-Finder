@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use jiff::tz::TimeZone;
 use rf_core::{Entry, EntryKind, VPath};
+use rf_ipc::{OpenRequest, OpenTarget, Source};
 use rf_jobs::{JobEvent, JobReport, JobSpec, TransferMode, TransferOptions, TransferSpec};
 use rf_platform::dnd::{DragMods, DropEffect, DropHandler, DroppedItems, Effects};
 use rf_platform::shell::{Owner, WindowPoint};
@@ -23,9 +24,9 @@ use super::super::{Controller, Early, connect, testkit, window_focused};
 use crate::dialogs::{ConfirmPurpose, ConflictChoice, Modal};
 use crate::jobs::{JobEffect, Jobs};
 use crate::keys::{Command, Mods};
-use crate::loader::LoadEvent;
+use crate::loader::{LoadEvent, Looked};
 use crate::resolver::Question;
-use crate::settings::{Density, DragDefault, Saver, Session, Settings, ThemeChoice};
+use crate::settings::{Density, DragDefault, OpenIn, Saver, Session, Settings, ThemeChoice};
 use crate::state::{AppState, Column, DropSource, Effect, LEFT, Paging};
 use crate::ui_bridge;
 use crate::windows::{self, WindowId, with};
@@ -709,6 +710,105 @@ fn a_second_start_shows_the_window_active_last() {
     window_focused(b_id);
     windows::run_posted();
     assert!(p.b().window().is_visible());
+    p.end();
+}
+
+/// A request from outside, as a second start of the app sends it, for the folder the active
+/// pane shows ([`OpenTarget::Last`]): the one place a window opens at once, with no worker.
+fn asked_last() -> OpenRequest {
+    OpenRequest {
+        target: OpenTarget::Last,
+        select: Vec::new(),
+        source: Source::Start,
+    }
+}
+
+/// The folders of the tabs of the window `id`'s left pane.
+fn left_tabs(id: WindowId) -> Vec<VPath> {
+    Pair::state_of(id, |s| {
+        s.panes()[LEFT]
+            .tabs()
+            .iter()
+            .map(|tab| tab.location().clone())
+            .collect()
+    })
+}
+
+#[test]
+fn an_outside_request_for_a_new_window_opens_one_at_the_folder_with_its_items_selected() {
+    let mut p = Pair::new();
+    let local = |path: &Path| VPath::local(path).expect("a local path");
+    // 밖에서 연 폴더 says 새 창, and the worker found a folder where the request said.
+    p.controller.update(|s| {
+        s.set_open_in(OpenIn::Window);
+        s.asked_looked(local(&p.right), vec![p.right.join("y.txt")], Looked::Folder)
+    });
+    // A window opens beside A, as 새 창 opens one, with its left pane at the folder; A is left
+    // as it is.
+    let others = windows::others(p.a_id);
+    assert_eq!(others.len(), 1, "a new window");
+    let b_id = others[0];
+    let b = with(b_id, |c| c.window.upgrade())
+        .flatten()
+        .expect("B's window");
+    testkit::leave_the_clipboard(&b);
+    assert!(b.window().is_visible());
+    p.b = Some((b, b_id));
+    assert_eq!(left_tabs(p.a_id), [local(&p.left)]);
+    let session = with(b_id, |c| c.own_part.borrow().session()).expect("B is in the list");
+    assert_eq!(session.panes[LEFT].tabs, [local(&p.right)]);
+
+    // Its folders come, as the worker that looks at them hands them over, then the listing:
+    // the item asked for is selected.
+    p.b_finds_its_folders(session);
+    assert_eq!(left_tabs(b_id), [local(&p.right)]);
+    let generation = Pair::state_of(b_id, |s| s.panes()[LEFT].active_tab().generation());
+    with(b_id, |c| {
+        c.loaded(LoadEvent::Listed {
+            generation,
+            entries: ["x.txt", "y.txt"]
+                .map(|name| Entry::new(name, EntryKind::File))
+                .to_vec(),
+        });
+    });
+    let selected = Pair::state_of(b_id, |s| {
+        let tab = s.panes()[LEFT].active_tab();
+        tab.selection().indices(tab.visible())
+    });
+    assert_eq!(selected, [1]);
+    p.end();
+}
+
+#[test]
+fn a_request_before_a_window_shows_its_folders_waits_for_them() {
+    // 새 창: B opens, its folders still being looked at, and a request comes to it: it waits.
+    let mut p = Pair::new();
+    let session = p.show_b();
+    let b_id = p.b_id();
+    with(b_id, |c| c.open_request(asked_last()));
+    assert_eq!(with(b_id, |c| c.state.borrow().is_none()), Some(true));
+    // Its folders come: a new tab of its left pane, the active one, shows the folder that pane
+    // shows.
+    p.b_finds_its_folders(session);
+    let shown = Pair::state_of(b_id, |s| s.panes()[LEFT].active_tab().location().clone());
+    assert_eq!(left_tabs(b_id), [shown.clone(), shown]);
+    p.end();
+}
+
+#[test]
+fn a_request_to_a_window_that_closes_before_its_folders_show_goes_to_the_window_left() {
+    let local = |path: &Path| VPath::local(path).expect("a local path");
+    let mut p = Pair::new();
+    p.show_b();
+    let b_id = p.b_id();
+    with(b_id, |c| c.open_request(asked_last()));
+    // B closes before its folders come: A, the window left, opens the request.
+    p.b()
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(windows::count(), 1);
+    assert_eq!(left_tabs(p.a_id), [local(&p.left), local(&p.left)]);
     p.end();
 }
 

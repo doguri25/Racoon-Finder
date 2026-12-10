@@ -386,6 +386,22 @@ impl Loader {
         Found::Offline
     }
 
+    /// What is at `path`, a place a request from outside names (WINX-05): a folder, which a
+    /// pane then opens (a drive or share that is not there now counts, and the pane tells of
+    /// it), another item, whose folder opens with the item selected, or nothing at all.
+    ///
+    /// Blocks (a slow or sleeping drive, a network folder); call it on a worker thread.
+    pub fn look_at_asked(&self, path: &VPath) -> Looked {
+        match self.look_at(path) {
+            Found::Folder | Found::Offline => Looked::Folder,
+            // The folders above it are there, so the look at the item itself is quick.
+            Found::Gone => match self.vfs.provider(path) {
+                Ok(provider) if provider.stat(path).is_ok() => Looked::Item,
+                _ => Looked::Gone,
+            },
+        }
+    }
+
     /// What is at `target`, a folder the destination picker may copy or move items to that
     /// are in the folder `from_dir`: whether it is a folder (following links), whether its
     /// location takes changes, the room free there, and whether it is on the volume of
@@ -503,6 +519,17 @@ fn leads_to_folder(provider: &dyn Provider, folder: &VPath, name: &OsStr) -> boo
         .ok()
         .and_then(|link| provider.stat_target(&link).ok())
         .is_some_and(|target| target.kind == EntryKind::Dir)
+}
+
+/// What [`Loader::look_at_asked`] found at a place a request from outside names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Looked {
+    /// A folder (or a link to one), or a place whose drive or share is not there now.
+    Folder,
+    /// An item that is no folder: a file, or a link that leads nowhere.
+    Item,
+    /// Nothing is there, though the folders above it are.
+    Gone,
 }
 
 /// Whether `path` is a folder, or a link to one.

@@ -1,11 +1,30 @@
-//! A folder another program asks the app to open (WINX-05): a second start of the app with a
+//! A place another program asks the app to open (WINX-05): a second start of the app with a
 //! folder, or the launcher. A child of [`state`](super), so these methods see the fields of
 //! [`AppState`].
 //!
-//! Where it goes is the setting 보기 ▸ 설정 ▸ 밖에서 연 폴더 ([`OpenIn`]).
+//! Where it opens is the setting 보기 ▸ 설정 ▸ 밖에서 연 폴더 ([`OpenIn`]): a new tab in the
+//! active pane (the default), a new window, or the active pane's tab that shows. The window
+//! comes to the front, from behind the tray icon too, and a window over it (a dialog) stays as
+//! it is: with one open, the place opens in a new tab rather than in the tab under it. The
+//! items the request names are selected once the folder's listing is in.
+//!
+//! A path is looked at on a worker ([`Effect::LookAtAsked`], [`Loader::look_at_asked`]): a
+//! folder opens, another item opens its folder with the item selected, and nothing at all is
+//! told in a notice.
+//!
+//! [`Loader::look_at_asked`]: crate::loader::Loader::look_at_asked
 
-use super::AppState;
-use crate::settings::OpenIn;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use rf_core::VPath;
+use rf_ipc::{OpenRequest, OpenTarget, Source};
+use rf_vfs::ShellPlace;
+
+use super::{AppState, Effect, load};
+use crate::loader::Looked;
+use crate::settings::{OpenIn, WinEOpens};
+use crate::words;
 
 impl AppState {
     /// Where a folder another program asks the app to open goes (보기 ▸ 설정, WINX-05).
@@ -16,4 +35,158 @@ impl AppState {
     pub fn set_open_in(&mut self, open_in: OpenIn) {
         self.open_in = open_in;
     }
+
+    /// Another program asks the window to open `request` (WINX-05), where
+    /// [`AppState::open_in`] says. The Win+E key's request ([`Source::WinE`]) opens the place
+    /// `win_e` says instead of its own. A path is looked at on a worker first
+    /// ([`Effect::LookAtAsked`], then [`AppState::asked_looked`]); 내 PC, 휴지통 and home open
+    /// at once, and so does [`OpenTarget::Last`], the folder the active pane shows. Nothing
+    /// while the app ends.
+    pub fn open_asked(&mut self, request: OpenRequest, win_e: WinEOpens) -> Vec<Effect> {
+        if self.quitting {
+            return Vec::new();
+        }
+        let OpenRequest {
+            target,
+            select,
+            source,
+        } = request;
+        let target = if source == Source::WinE {
+            win_e_target(win_e)
+        } else {
+            target
+        };
+        if let OpenTarget::Path(path) = &target {
+            return match VPath::local(path) {
+                Ok(path) => vec![Effect::LookAtAsked { path, select }],
+                // Not a whole path: the second start made it whole, so nothing is there.
+                Err(_) => self.asked_gone(&path.to_string_lossy()),
+            };
+        }
+        let last = self.last_folder().clone();
+        match place_of(&target, self.home.as_ref(), Some(&last)) {
+            Some(folder) => self.open_found(folder, &select, self.open_in),
+            None => self.come_back(),
+        }
+    }
+
+    /// What the worker found at `path`, which a request from outside named
+    /// ([`AppState::open_asked`]): a folder opens where [`AppState::open_in`] says, and
+    /// another item's folder opens with the item selected besides the items of `select`;
+    /// nothing at all is told in a notice, and the window comes to the front all the same.
+    pub fn asked_looked(
+        &mut self,
+        path: VPath,
+        mut select: Vec<PathBuf>,
+        looked: Looked,
+    ) -> Vec<Effect> {
+        if self.quitting {
+            return Vec::new();
+        }
+        match (looked, path.parent(), path.as_local()) {
+            (Looked::Folder, ..) => self.open_found(path, &select, self.open_in),
+            (Looked::Item, Some(folder), Some(item)) => {
+                select.push(item.to_path_buf());
+                self.open_found(folder, &select, self.open_in)
+            }
+            (Looked::Item | Looked::Gone, ..) => self.asked_gone(&path.to_string()),
+        }
+    }
+
+    /// The place a request from outside asked for opens in a new tab of the active pane, with
+    /// the items of `select` selected there: the new window [`OpenIn::Window`] asked for could
+    /// not open.
+    pub fn open_asked_in_tab(&mut self, folder: VPath, select: &[PathBuf]) -> Vec<Effect> {
+        if self.quitting {
+            return Vec::new();
+        }
+        self.open_found(folder, select, OpenIn::Tab)
+    }
+
+    /// Selects the items of `select` that are in the folder of the active pane's tab, as soon
+    /// as they show: those of a request from outside, once a new window shows its folder.
+    pub fn select_asked(&mut self, select: &[PathBuf]) -> Vec<Effect> {
+        let side = self.active;
+        let names = names_in(self.tab(side).location(), select);
+        if names.is_empty() {
+            return Vec::new();
+        }
+        self.tab_mut(side)
+            .select_names(&names)
+            .map(|row| Effect::ScrollTo { side, row })
+            .into_iter()
+            .collect()
+    }
+
+    /// The folder the active pane shows, or the one its tab stands in for (it shows home until
+    /// that folder's drive comes back).
+    fn last_folder(&self) -> &VPath {
+        let tab = self.tab(self.active);
+        tab.stands_in_for().unwrap_or(tab.location())
+    }
+
+    /// Opens `folder` where `open_in` says, selects the items of `select` that are in it once
+    /// they show, and brings the window to the front. A new window is the controller's to open
+    /// ([`Effect::OpenWindow`]). The active pane's tab goes to `folder` only while no window is
+    /// over this one: a dialog stays as it is, so the folder opens in a new tab under it.
+    fn open_found(&mut self, folder: VPath, select: &[PathBuf], open_in: OpenIn) -> Vec<Effect> {
+        let side = self.active;
+        let request = match open_in {
+            OpenIn::Window => {
+                return vec![Effect::OpenWindow {
+                    folder,
+                    select: select.to_vec(),
+                }];
+            }
+            OpenIn::Pane if self.modal.is_none() => self.navigate_shown(side, folder),
+            OpenIn::Tab | OpenIn::Pane => Some(self.panes[side].add_tab(folder)),
+        };
+        let mut effects = load(request);
+        effects.extend(self.select_asked(select));
+        effects.extend(self.come_back());
+        effects
+    }
+
+    /// The place `shown` that a request from outside named is not there: a notice says so, in
+    /// the window, which comes to the front.
+    fn asked_gone(&mut self, shown: &str) -> Vec<Effect> {
+        let mut effects = self.come_back();
+        effects.push(Effect::Notice(words::asked_place_gone(shown)));
+        effects
+    }
+}
+
+/// The folder `target` names: a path as it is (whole, or none), the home folder `home`, 내 PC,
+/// 휴지통, or `last`, the folder the active pane shows. `None` when there is none to name.
+pub fn place_of(target: &OpenTarget, home: Option<&VPath>, last: Option<&VPath>) -> Option<VPath> {
+    match target {
+        OpenTarget::Path(path) => VPath::local(path).ok(),
+        OpenTarget::Home => home.cloned(),
+        OpenTarget::ThisPc => Some(ShellPlace::Computer.path()),
+        OpenTarget::Trash => Some(ShellPlace::Trash.path()),
+        OpenTarget::Last => last.cloned(),
+    }
+}
+
+/// The place the Win+E key opens, as the setting `win_e_opens` says.
+pub fn win_e_target(opens: WinEOpens) -> OpenTarget {
+    match opens {
+        WinEOpens::Home => OpenTarget::Home,
+        WinEOpens::ThisPc => OpenTarget::ThisPc,
+        WinEOpens::Last => OpenTarget::Last,
+    }
+}
+
+/// The names of the items of `select` that are right in `folder`, in their order; the others
+/// are left out.
+pub fn names_in(folder: &VPath, select: &[PathBuf]) -> Vec<OsString> {
+    select
+        .iter()
+        .filter(|path| {
+            path.parent()
+                .and_then(|parent| VPath::local(parent).ok())
+                .is_some_and(|parent| parent == *folder)
+        })
+        .filter_map(|path| path.file_name().map(ToOwned::to_owned))
+        .collect()
 }

@@ -33,7 +33,7 @@
 //! the app's own, written on a worker thread and never over a file that is there.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use rf_core::{ErrorKind, Os, VPath};
@@ -328,6 +328,15 @@ pub enum Effect {
     /// 새 창: open another main window beside this one, at the active pane's folder, with this
     /// window's layout (LAY-07).
     NewWindow,
+    /// Open another main window beside this one, as 새 창 does, with its left pane at `folder`,
+    /// where the items `select` names are selected once they show
+    /// ([`AppState::select_asked`]): a place another program asked the app to open, as
+    /// 밖에서 연 폴더 says (WINX-05).
+    OpenWindow { folder: VPath, select: Vec<PathBuf> },
+    /// Find out on a worker thread what is at `path`, a place another program asked the app to
+    /// open ([`Loader::look_at_asked`](crate::loader::Loader::look_at_asked)), then call
+    /// [`AppState::asked_looked`] with `select` (WINX-05).
+    LookAtAsked { path: VPath, select: Vec<PathBuf> },
     /// 창 닫기: close this window, as its close button does.
     CloseWindow,
     /// 끝내기: end the app with every window ([`AppState::quit_asked`], LAY-07).
