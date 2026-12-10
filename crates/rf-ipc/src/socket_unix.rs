@@ -1,21 +1,26 @@
 //! The transport on Unix: a Unix domain socket.
 //!
-//! The server binds the socket file, makes it the user's alone (0600) and accepts on one thread,
-//! one connection at a time; a file left by an app that ended without removing it is removed
-//! first, unless a server still answers on it. Every read of a connection has the time that is
-//! left of the connection's timeout, so a client that is silent, or sends its line slowly, is
-//! dropped once the timeout has passed.
+//! The server binds the socket in a new folder beside its path that only the user may enter
+//! (0700), makes it the user's alone there (0600), and only then renames it into its place: no
+//! other user can reach it at any moment, whatever the umask and whoever may enter the data
+//! folder. A file left by an app that ended without removing it is removed first, unless a
+//! server still answers on it. The server accepts on one thread, one connection at a time. Every
+//! read of a connection has the time that is left of the connection's timeout, so a client that
+//! is silent, or sends its line slowly, is dropped once the timeout has passed.
 //!
 //! The thread waits in `accept`, which nothing but a connection ends: dropping the [`Server`]
 //! shuts the connection it serves down, then connects once to wake the thread, which sees that
 //! it is stopped and ends. Then the socket file goes, if it is still the one the server made.
 
-use std::fs::{self, Permissions};
+use std::collections::hash_map::RandomState;
+use std::fs::{self, DirBuilder, Permissions};
+use std::hash::BuildHasher;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -77,18 +82,7 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 
 pub(crate) fn serve(path: &Path, handler: Handler, timeout: Duration) -> io::Result<Server> {
     remove_stale(path)?;
-    let listener = UnixListener::bind(path)?;
-    let made = fs::symlink_metadata(path).and_then(|meta| {
-        fs::set_permissions(path, Permissions::from_mode(0o600))?;
-        Ok((meta.dev(), meta.ino()))
-    });
-    let file = match made {
-        Ok(file) => file,
-        Err(error) => {
-            let _ = fs::remove_file(path);
-            return Err(error);
-        }
-    };
+    let (listener, file) = bind_private(path)?;
     let state = Arc::new(Mutex::new(State::default()));
     let thread = std::thread::Builder::new()
         .name("rf-ipc-server".to_owned())
@@ -110,8 +104,81 @@ pub(crate) fn serve(path: &Path, handler: Handler, timeout: Duration) -> io::Res
     }
 }
 
-/// Removes a socket file that no server answers on. A file that is not a socket is left to
-/// `bind`, which refuses it.
+/// Binds a socket at `path` that no other user can reach, not even for a moment. Binding at
+/// `path` and then changing the mode would leave the socket, in between, with the mode the umask
+/// gives, which may let others connect; and a connection made then outlives the change. So the
+/// socket is bound in a new folder beside `path` that only the user may enter, made 0600 there,
+/// and renamed into place. Returns the listener and the device and inode of the socket file.
+fn bind_private(path: &Path) -> io::Result<(UnixListener, (u64, u64))> {
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "a socket path needs a folder")
+    })?;
+    let folder = private_folder(parent)?;
+    let inner = folder.join("s");
+    let bound = bind_and_move(&inner, path);
+    // The socket file is gone from the folder already when it was renamed.
+    let _ = fs::remove_file(&inner);
+    let _ = fs::remove_dir(&folder);
+    bound
+}
+
+/// Binds the socket at `inner`, in a folder only the user may enter, makes it the user's alone
+/// and renames it to `path`.
+fn bind_and_move(inner: &Path, path: &Path) -> io::Result<(UnixListener, (u64, u64))> {
+    let listener = UnixListener::bind(inner)?;
+    #[cfg(test)]
+    ON_BIND.with_borrow_mut(|hook| {
+        if let Some(hook) = hook {
+            hook(inner);
+        }
+    });
+    fs::set_permissions(inner, Permissions::from_mode(0o600))?;
+    let meta = fs::symlink_metadata(inner)?;
+    // `bind` refused a path where any file is; `rename` would replace the file.
+    if fs::symlink_metadata(path).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "a file is where the socket goes",
+        ));
+    }
+    fs::rename(inner, path)?;
+    Ok((listener, (meta.dev(), meta.ino())))
+}
+
+/// A new, empty folder in `parent` that only the user may enter (0700, less what the umask
+/// takes). Its name, `.` and six hex digits, keeps the socket's path in it, `<folder>/s`, as
+/// long as [`SOCKET_FILE`]'s: it fits in `sun_path` whenever the app's socket path does.
+fn private_folder(parent: &Path) -> io::Result<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut tries = 0;
+    loop {
+        // A name no other server, in this process or another, is likely to pick at the same
+        // time; making the folder fails if one did, and another name is tried.
+        let name = RandomState::new().hash_one(NEXT.fetch_add(1, Ordering::Relaxed)) & 0xFF_FFFF;
+        let folder = parent.join(format!(".{name:06x}"));
+        match DirBuilder::new().mode(0o700).create(&folder) {
+            Ok(()) => return Ok(folder),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && tries < 16 => {
+                tries += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// What the tests see of a socket just bound: called with the path it is bound at, before its
+/// mode is changed or it is renamed.
+#[cfg(test)]
+pub(crate) type BindHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ON_BIND: std::cell::RefCell<Option<BindHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Removes a socket file that no server answers on. A file that is not a socket is left in
+/// place, and [`bind_private`] refuses it.
 fn remove_stale(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_socket() => {

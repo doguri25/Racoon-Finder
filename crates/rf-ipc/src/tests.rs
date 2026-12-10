@@ -356,6 +356,57 @@ fn the_socket_is_the_users_alone_and_goes_with_its_server() {
 
 #[cfg(unix)]
 #[test]
+fn the_socket_is_made_where_no_other_user_can_reach_it() {
+    use std::cell::RefCell;
+    use std::os::unix::fs::PermissionsExt;
+    use std::rc::Rc;
+
+    let endpoint = unique("made");
+    // What another user could reach at the moment the socket is bound: where it is, whether its
+    // folder lets anyone else in, and whether anything is at the socket's path yet.
+    let seen = Rc::new(RefCell::new(None));
+    imp::ON_BIND.set(Some(Box::new({
+        let seen = Rc::clone(&seen);
+        let path = endpoint.0.clone();
+        move |bound: &Path| {
+            let folder = std::fs::metadata(bound.parent().unwrap()).unwrap();
+            *seen.borrow_mut() = Some((
+                bound.to_path_buf(),
+                folder.permissions().mode(),
+                path.exists(),
+            ));
+        }
+    })));
+    let server = serve(&endpoint, |_| Reply::Ok);
+    imp::ON_BIND.set(None);
+    let server = server.unwrap();
+    let (bound, folder_mode, there) = seen.take().unwrap();
+    assert_ne!(bound, endpoint.0);
+    assert_eq!(folder_mode & 0o077, 0, "{folder_mode:o}");
+    assert!(!there);
+    // The path it is bound at is no longer than the app's socket path in the same folder would
+    // be, so it fits in `sun_path` whenever that does.
+    let folder = bound.parent().unwrap();
+    let inner = folder.file_name().unwrap().len() + 1 + bound.file_name().unwrap().len();
+    assert!(inner <= SOCKET_FILE.len(), "{bound:?}");
+
+    // Then it is in its place, the user's alone, and answers there; its folder is gone.
+    let mode = std::fs::metadata(&endpoint.0).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    assert!(!folder.exists());
+    assert_eq!(send(&endpoint, &Request::Show, WAIT).unwrap(), Reply::Ok);
+    drop(server);
+    assert!(!endpoint.0.exists());
+
+    // A file that is not a socket, where the socket goes, is left as it is, and nothing serves.
+    std::fs::write(&endpoint.0, b"keep").unwrap();
+    assert!(serve(&endpoint, |_| Reply::Ok).is_err());
+    assert_eq!(std::fs::read(&endpoint.0).unwrap(), b"keep");
+    std::fs::remove_file(&endpoint.0).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn the_app_socket_is_in_the_data_folder_unless_its_path_is_too_long() {
     let paths = |home: &str| {
         let base = BaseDirs {
