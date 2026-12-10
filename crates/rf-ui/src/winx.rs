@@ -78,7 +78,8 @@ pub enum WinxError {
     #[error("a portable copy never changes the system")]
     Portable,
     /// The launcher's path cannot be written into a command line: it is not Unicode, or has a
-    /// quote in it.
+    /// quote or a `%` in it (the shell would read `%1`, `%L` and the like in it as the folder's
+    /// path).
     #[error("the launcher's path cannot be registered: {}", .0.display())]
     LauncherPath(PathBuf),
     /// The ledger refused a change or the registry failed. What this call had changed was put
@@ -279,7 +280,7 @@ fn enable_under(ledger: &mut Ledger, base: &str, options: &Options) -> Result<()
     if options
         .launcher
         .to_str()
-        .is_none_or(|launcher| launcher.contains('"'))
+        .is_none_or(|launcher| launcher.contains(['"', '%']))
     {
         return Err(WinxError::LauncherPath(options.launcher.clone()));
     }
@@ -600,7 +601,15 @@ mod tests {
         };
         let error = enable(&mut ledger, &quoted).expect_err("refused");
         assert!(matches!(error, WinxError::LauncherPath(_)), "{error:?}");
+        // A `%` would have the shell put the folder's path into the launcher's.
+        let percent = Options {
+            launcher: PathBuf::from(r"D:\Tools%1\rf-open.exe"),
+            ..options(false)
+        };
+        let error = enable(&mut ledger, &percent).expect_err("refused");
+        assert!(matches!(error, WinxError::LauncherPath(_)), "{error:?}");
         assert_eq!(fake.calls(), []);
+        assert_eq!(ledger.entries(), []);
     }
 
     #[test]
