@@ -12,7 +12,9 @@
 //! - **macOS:** `open -a Finder <place>`.
 //! - **Linux:** `xdg-open <place>`.
 //!
-//! On macOS and Linux, with no place, the home folder opens. The launcher waits for none of them.
+//! On macOS and Linux, with no place, the home folder opens, and so it does for a name only the
+//! Windows shell knows (This PC, the Recycle Bin, `::{…}`, `shell:…`), which is no path there.
+//! The launcher waits for none of them.
 //!
 //! The file manager starts in a folder of the system's: the Windows folder (`%SystemRoot%`), or
 //! the home folder on macOS and Linux, never the launcher's. The shell may start the launcher in
@@ -106,7 +108,11 @@ pub(crate) fn open(place: Option<&OsStr>, again: bool) -> io::Result<()> {
     {
         let _ = again;
         let home = std::env::home_dir().unwrap_or_else(|| "/".into());
-        let place = place.unwrap_or(home.as_os_str());
+        // A name only the Windows shell knows (This PC, the Recycle Bin, `shell:…`) is no path
+        // here: the home folder opens in its place.
+        let place = place
+            .filter(|place| !crate::args::is_virtual(place))
+            .unwrap_or(home.as_os_str());
         #[cfg(target_os = "macos")]
         let (program, options): (&str, &[&str]) = ("open", &["-a", "Finder"]);
         #[cfg(not(target_os = "macos"))]

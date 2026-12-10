@@ -235,6 +235,8 @@ fn every_failure_ends_in_one_fallback() {
     a_launcher_on_a_test_pipe_opens_no_file_manager();
     #[cfg(unix)]
     a_real_fallback_runs_in_the_home_folder();
+    #[cfg(unix)]
+    a_real_fallback_opens_home_for_a_name_of_the_windows_shell();
 }
 
 /// (a) A server takes each request: no fallback.
@@ -431,4 +433,29 @@ fn a_real_fallback_runs_in_the_home_folder() {
         Path::new(place).canonicalize().unwrap(),
         folder.canonicalize().unwrap()
     );
+}
+
+/// On macOS and Linux, a place only the Windows shell knows (This PC, the Recycle Bin, any
+/// `::{…}` or `shell:…`) is no path: the real fallback opens the home folder, not the name.
+#[cfg(unix)]
+fn a_real_fallback_opens_home_for_a_name_of_the_windows_shell() {
+    let case = Case::new();
+    let home = case.home();
+    for line in [
+        vec!["--place".into(), "trash".into()],
+        vec!["--place".into(), "this-pc".into()],
+        vec!["::{20D04FE0-3AEA-1069-A2D8-08002B30309D}".into()],
+        vec!["::{21EC2020-3AEA-1069-A2DD-08002B30309D}".into()],
+        vec!["shell:Downloads".into()],
+    ] {
+        let status = case.launch_real(&line, |command| {
+            command.env("RF_OPEN_FALLBACK", "1");
+        });
+        assert!(status.success(), "{line:?}: {status}");
+        let opened = case.opened(STUCK).expect("the opener ran");
+        let mut wanted = vec![home.canonicalize().unwrap().display().to_string()];
+        wanted.extend(OPENER_OPTIONS.iter().map(|option| (*option).to_owned()));
+        wanted.push(home.display().to_string());
+        assert_eq!(opened, wanted, "{line:?}");
+    }
 }
