@@ -240,6 +240,56 @@ fn the_keys_and_the_setting_choose_a_drop_from_another_window_as_between_panes()
         (transfer.mode, transfer.items[0].source.clone()),
         (TransferMode::Move, in_a("x.txt"))
     );
+
+    a_drive_of_the_sidebar_goes_by_the_drive_of_its_folder(a_id);
+}
+
+/// 시스템 방식, with a dragged folder that is itself a drive of the sidebar (`docs`, mounted in
+/// `a`), from `a`, on the drive that holds both panes' folders, dragged from the window `a_id`:
+/// the drive is judged by the items' folder, as between panes, so a move. Another app's drag of
+/// the same folder is judged by the folder's own drive, another one: a copy.
+fn a_drive_of_the_sidebar_goes_by_the_drive_of_its_folder(a_id: WindowId) {
+    let root = VPath::local(std::env::temp_dir()).expect("a local path");
+    let drives = [
+        nav::drive("디스크", &root),
+        nav::drive("docs", &in_a("docs")),
+    ];
+    let mut one = two_panes();
+    let _ = one.set_places(&drives);
+    one.set_drag_default(DragDefault::System);
+    one.press_row(LEFT, 0, false, false);
+    let id = one.drag_id();
+    let between_panes = one.drop_items(id, RIGHT_LIST);
+    assert_eq!(submitted_mode(&between_panes), TransferMode::Move);
+
+    let mut a = two_panes();
+    let mut b = two_panes();
+    let _ = b.set_places(&drives);
+    b.set_drag_default(DragDefault::System);
+    let (flight, carried) = take_off(&mut a, a_id, 0);
+    assert_eq!(flight.request.sources, [in_a("docs")]);
+    b.drag_in_flight(Some(&flight));
+    let (done, between_windows) = b.outside_drop(
+        Some(RIGHT_LIST),
+        carried.clone(),
+        DragMods::default(),
+        Effects::ALL,
+        false,
+    );
+    assert_eq!(done, Some(DropEffect::Move));
+    assert_eq!(
+        without_origin(between_panes),
+        without_origin(between_windows)
+    );
+    b.drag_in_flight(None);
+    let (_, from_another_app) = b.outside_drop(
+        Some(RIGHT_LIST),
+        carried,
+        DragMods::default(),
+        Effects::ALL,
+        false,
+    );
+    assert_eq!(submitted_mode(&from_another_app), TransferMode::Copy);
 }
 
 #[test]
