@@ -2616,21 +2616,13 @@ impl Controller {
     /// window that cancelled one. From now on no second start's request to show a window is
     /// taken (the windows are about to go, and that start then tries the lock again,
     /// `instance::take_or_ask`), and every window's looks at copies stop (the state takes no
-    /// answer while the app ends).
+    /// answer while the app ends): each window does its own part ([`Controller::end_own`]).
     fn end_parts(&self) -> End {
         if let Some(stop) = self.request_stop.borrow().as_ref() {
             stop.stop();
         }
         let mut cleared = Vec::new();
-        self.each_window(|c| {
-            c.checks.borrow_mut().stop();
-            let left = c
-                .state
-                .try_borrow()
-                .ok()
-                .and_then(|state| state.as_ref().and_then(AppState::cut_left_on_clipboard));
-            cleared.extend(left.and_then(|change| c.clipper.clear_now(change)));
-        });
+        self.each_window(|c| cleared.extend(c.end_own()));
         let ready = beside::ready_window().filter(|id| *id != self.id);
         let last = match ready {
             Some(id) => with(id, Controller::final_settings).flatten(),
@@ -2643,6 +2635,19 @@ impl Controller {
             last,
             cleared,
         }
+    }
+
+    /// This window's own part of the app's end ([`Controller::end_parts`]): its checks of the
+    /// folders it shows stop, and a cut it cancelled that may still be on the clipboard is
+    /// emptied from it. Gives the clipboard worker's answer to wait for, when it empties one.
+    fn end_own(&self) -> Option<Receiver<Result<bool, ClipboardFailure>>> {
+        self.checks.borrow_mut().stop();
+        let left = self
+            .state
+            .try_borrow()
+            .ok()
+            .and_then(|state| state.as_ref().and_then(AppState::cut_left_on_clipboard));
+        left.and_then(|change| self.clipper.clear_now(change))
     }
 
     /// Calls `f` with every open window's controller, the one active last first; with this
