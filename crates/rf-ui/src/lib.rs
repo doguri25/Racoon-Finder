@@ -33,6 +33,7 @@ pub mod thumbs;
 pub mod tree;
 pub mod ui_bridge;
 pub mod windows;
+pub mod winx;
 pub mod words;
 
 #[cfg(test)]

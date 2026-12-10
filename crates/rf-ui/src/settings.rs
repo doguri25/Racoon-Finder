@@ -17,8 +17,10 @@
 //! (`long_press`, with its delay `long_press_ms`, PICK-02), whether the rows show checkboxes
 //! (`checkbox_select`, NAV-15), what a copy or a move does about an item that fails
 //! (`on_error`, XFER-09), where the destination picker starts (`pick_start`, PICK-05) and where
-//! a folder another program asks the app to open goes (`open_in`, WINX-05), and what Win+E
-//! opens (`win_e_opens`, WINX-07); the
+//! a folder another program asks the app to open goes (`open_in`, WINX-05), and on Windows
+//! whether the app stands in for File Explorer (`replace_explorer`, WINX-01), Win+E too
+//! (`win_e`, WINX-07), with the key that escapes to File Explorer (`escape_key`, WINX-08), and
+//! what Win+E opens (`win_e_opens`, WINX-07); the
 //! language the app speaks (`language`, I18N-01), which takes effect at the next start; and
 //! the sidebar's favorites the user
 //! keeps (`[[favorites]]`, NAV-05: none until the user first edits the list, then the whole list),
@@ -297,6 +299,32 @@ pub enum OpenIn {
     Pane,
 }
 
+/// The modifier key that, held while a folder opens, sends that folder to File Explorer this
+/// once (WINX-08), as the launcher reads it from the registered command line (`--escape`):
+/// `escape_key = "shift"`, `"ctrl"`, `"alt"` or `"none"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EscapeKey {
+    #[default]
+    Shift,
+    Ctrl,
+    Alt,
+    /// No key: every folder opens in the app.
+    None,
+}
+
+impl EscapeKey {
+    /// The word of the launcher's `--escape` for this key, which is also its name in the file.
+    pub fn arg(self) -> &'static str {
+        match self {
+            Self::Shift => "shift",
+            Self::Ctrl => "ctrl",
+            Self::Alt => "alt",
+            Self::None => "none",
+        }
+    }
+}
+
 /// What Win+E opens once the app stands in for File Explorer (WINX-07; its setting shows on
 /// Windows only, with Task 4): `win_e_opens = "home"`, `"this-pc"` or `"last"`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -547,6 +575,20 @@ pub struct Settings {
     /// it does.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub win_e_opens: WinEOpens,
+    /// The app opens folders in File Explorer's place (WINX-01, Windows only): off unless the
+    /// file says `true`. The registry holds it (`crate::winx`, through the ledger); this says
+    /// that it should, and is saved only once the ledger has it. Not written while off.
+    #[serde(skip_serializing_if = "is_false", deserialize_with = "or_default")]
+    pub replace_explorer: bool,
+    /// Win+E opens the app too, while it stands in for File Explorer (WINX-07): off unless the
+    /// file says `true`. Not written while off.
+    #[serde(skip_serializing_if = "is_false", deserialize_with = "or_default")]
+    pub win_e: bool,
+    /// The key that, held, sends a folder to File Explorer this once (WINX-08): Shift unless
+    /// the file says `"ctrl"`, `"alt"` or `"none"`. A value this version cannot read is Shift.
+    /// Not written while it is Shift.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub escape_key: EscapeKey,
     /// The favorites the user keeps under "즐겨찾기" in the sidebar, in order (NAV-05). None until
     /// the user first edits the list (add, remove, rename, reorder): the sidebar then shows the
     /// system's well-known folders, and the first edit makes that list the user's own and keeps
@@ -612,6 +654,9 @@ impl Default for Settings {
             pick_start: PickStart::default(),
             open_in: OpenIn::default(),
             win_e_opens: WinEOpens::default(),
+            replace_explorer: false,
+            win_e: false,
+            escape_key: EscapeKey::default(),
             favorites: Vec::new(),
             favorites_emptied: false,
             recent_folders: Vec::new(),
@@ -1556,6 +1601,9 @@ impl Settings {
             pick_start: self.pick_start,
             open_in: self.open_in,
             win_e_opens: self.win_e_opens,
+            replace_explorer: self.replace_explorer,
+            win_e: self.win_e,
+            escape_key: self.escape_key,
             favorites: self.favorites.clone(),
             favorites_emptied: self.favorites_emptied,
             recent_folders: self.recent_folders.clone(),
@@ -2392,6 +2440,75 @@ mod tests {
         assert_eq!(
             (loaded.open_in, loaded.win_e_opens),
             (OpenIn::Tab, WinEOpens::Home)
+        );
+        assert_eq!(loaded.theme, ThemeChoice::Dark);
+    }
+
+    #[test]
+    fn the_explorer_replacement_round_trips_and_an_older_file_has_it_off() {
+        // Off, Win+E off and Shift, unless the file says otherwise (WINX-01, WINX-07, WINX-08).
+        let defaults = Settings::default();
+        assert_eq!(
+            (
+                defaults.replace_explorer,
+                defaults.win_e,
+                defaults.escape_key
+            ),
+            (false, false, EscapeKey::Shift)
+        );
+        // Not written while they are the defaults: a 0.6.0 file saves as it did.
+        let text = defaults.to_text().expect("the text");
+        for key in ["replace_explorer", "win_e =", "escape_key"] {
+            assert!(!text.contains(key), "{key}: {text}");
+        }
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(FILE_NAME);
+        for (escape_key, name) in [
+            (EscapeKey::Ctrl, "ctrl"),
+            (EscapeKey::Alt, "alt"),
+            (EscapeKey::None, "none"),
+        ] {
+            let settings = Settings {
+                replace_explorer: true,
+                win_e: true,
+                escape_key,
+                ..Settings::default()
+            };
+            settings.save(dir.path()).expect("saved");
+            let text = std::fs::read_to_string(&file).expect("read");
+            for line in [
+                "replace_explorer = true".to_owned(),
+                "win_e = true".to_owned(),
+                format!("escape_key = \"{name}\""),
+                format!("version = {SETTINGS_VERSION}"),
+            ] {
+                assert!(text.contains(&line), "{line}: {text}");
+            }
+            assert_eq!(escape_key.arg(), name);
+            assert_eq!(load(dir.path()), writable(settings));
+        }
+        // A 0.6.0 file has no such keys: off, and it loads as it is.
+        std::fs::write(&file, "version = 3\ntheme = \"dark\"\n").expect("written");
+        let loaded = load(dir.path());
+        assert!(loaded.backup.is_none() && loaded.writable);
+        assert_eq!(
+            (
+                loaded.settings.replace_explorer,
+                loaded.settings.win_e,
+                loaded.settings.escape_key
+            ),
+            (false, false, EscapeKey::Shift)
+        );
+        // A value this version cannot read takes the default, and costs no other key.
+        std::fs::write(
+            &file,
+            "replace_explorer = \"yes\"\nwin_e = 1\nescape_key = \"win\"\ntheme = \"dark\"\n",
+        )
+        .expect("written");
+        let loaded = load(dir.path()).settings;
+        assert_eq!(
+            (loaded.replace_explorer, loaded.win_e, loaded.escape_key),
+            (false, false, EscapeKey::Shift)
         );
         assert_eq!(loaded.theme, ThemeChoice::Dark);
     }
