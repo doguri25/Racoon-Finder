@@ -82,6 +82,9 @@ fn a_request_reaches_the_server_and_its_reply_comes_back() {
             .unwrap_or(Reply::Ok)
     })
     .unwrap();
+    // Bound after `server`, so dropped before it when an assert fails: the handler's wait then
+    // ends at once, and so does the server's drop, which waits for the handler.
+    let give = give;
 
     // The handler gets the request as it was sent, and its reply comes back as it gave it.
     for (request, reply) in [
