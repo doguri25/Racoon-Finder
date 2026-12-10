@@ -101,7 +101,7 @@ impl Controller {
                     .spawn();
                 if let Err(error) = started {
                     post(id, move |c| {
-                        c.notice(&words::uninstaller_failed(&error.to_string()))
+                        c.notice(&words::uninstaller_failed(&error.to_string()));
                     });
                 }
             });
@@ -135,7 +135,7 @@ impl Controller {
                 {
                     let text = words::removal_blocked(block).to_owned();
                     return post(id, move |c| {
-                        c.removal_stopped(RemovalStop::BackupFailed(text))
+                        c.removal_stopped(RemovalStop::BackupFailed(text));
                     });
                 }
                 let documents = documents_folder();
@@ -143,7 +143,7 @@ impl Controller {
                 match back_up_first(&context.paths, backup, documents.as_deref(), saved) {
                     Ok(copy) => post(id, move |c| c.removal_continue(copy)),
                     Err(text) => post(id, move |c| {
-                        c.removal_stopped(RemovalStop::BackupFailed(text))
+                        c.removal_stopped(RemovalStop::BackupFailed(text));
                     }),
                 }
             });

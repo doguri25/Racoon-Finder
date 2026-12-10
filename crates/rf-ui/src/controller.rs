@@ -393,7 +393,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> Rc<Controller
             left_out = (!shown).then(|| left.clone());
         }
         post(id, move |c| {
-            c.open(left, right, session, &waiting, home, &tz)
+            c.open(left, right, session, &waiting, home, &tz);
         });
         if let Some(folder) = left_out {
             post(id, move |c| c.notice(&words::start_folder_gone(&folder)));
@@ -401,7 +401,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> Rc<Controller
         // The folders not known in time, as they come.
         for (path, what) in checks {
             post(id, move |c| {
-                c.update(|state| state.restored_folder(&path, what))
+                c.update(|state| state.restored_folder(&path, what));
             });
         }
     });
@@ -687,7 +687,7 @@ fn connect(window: &MainWindow, id: WindowId) {
     });
     window.on_crumb_clicked(move |s, i| {
         with(id, |c| {
-            c.update_at(i, |state, i| state.open_crumb(side(s), i))
+            c.update_at(i, |state, i| state.open_crumb(side(s), i));
         });
     });
     window.on_path_entered(move |s, text| {
@@ -736,6 +736,7 @@ fn connect(window: &MainWindow, id: WindowId) {
     connect_drops(window, id);
     connect_tabs(window, id);
     connect_jobs(window, id);
+    connect_pattern(window, id);
     connect_report(window, id);
     connect_pick(window, id);
     connect_properties(window, id);
@@ -750,7 +751,7 @@ fn connect_checkboxes(window: &MainWindow, id: WindowId) {
             return;
         }
         with(id, |c| {
-            c.update_at(i, |state, i| state.click_checkbox(side(s), i))
+            c.update_at(i, |state, i| state.click_checkbox(side(s), i));
         });
     });
     window.on_all_checkbox(move |s| {
@@ -862,6 +863,31 @@ fn connect_drops(window: &MainWindow, id: WindowId) {
     });
 }
 
+/// The callbacks of the pattern window (선택 패턴): its text, its syntax, its case, whether it
+/// adds to the selection, and its 확인.
+fn connect_pattern(window: &MainWindow, id: WindowId) {
+    window.on_pattern_edited(move |text| {
+        with(id, |c| c.update(|state| state.pattern_edited(&text)));
+    });
+    window.on_pattern_syntax(move |regex| {
+        with(id, |c| c.update(|state| state.pattern_syntax(regex)));
+    });
+    window.on_pattern_case(move |ignore| {
+        with(id, |c| c.update(|state| state.pattern_case(ignore)));
+    });
+    window.on_pattern_mode(move |add| {
+        with(id, |c| {
+            c.update(|state| {
+                state.pattern_mode(add);
+                Vec::new()
+            });
+        });
+    });
+    window.on_pattern_accepted(move |text| {
+        with(id, |c| c.update(|state| state.pattern_confirmed(&text)));
+    });
+}
+
 /// The callbacks of the properties window: an algorithm chosen, the 중지 of the count and of
 /// the checksums, 복사 of a row's checksum, the field 비교 and OS 속성 창 열기; and the menu of
 /// the apps that can open a file.
@@ -933,14 +959,14 @@ fn connect_view(window: &MainWindow, id: WindowId) {
     window.on_column_toggled(move |s, column| {
         if let Some(column) = Column::from_number(column) {
             with(id, |c| {
-                c.update(|state| state.toggle_column(side(s), column))
+                c.update(|state| state.toggle_column(side(s), column));
             });
         }
     });
     window.on_column_moved(move |s, from, slot| {
         if let (Some(from), Some(slot)) = (index(from), index(slot)) {
             with(id, |c| {
-                c.update(|state| state.move_column(side(s), from, slot))
+                c.update(|state| state.move_column(side(s), from, slot));
             });
         }
     });
@@ -948,7 +974,7 @@ fn connect_view(window: &MainWindow, id: WindowId) {
         let width = whole_width(width);
         if let Some(column) = Column::from_number(column) {
             with(id, |c| {
-                c.update(|state| state.set_column_width(side(s), column, width))
+                c.update(|state| state.set_column_width(side(s), column, width));
             });
         }
     });
@@ -1008,7 +1034,7 @@ fn whole_width(width: f32) -> u32 {
 fn connect_address(window: &MainWindow, id: WindowId) {
     window.on_subfolders_clicked(move |s, i| {
         with(id, |c| {
-            c.update_at(i, |state, i| state.open_subfolders(side(s), i))
+            c.update_at(i, |state, i| state.open_subfolders(side(s), i));
         });
     });
     window.on_subfolder_chosen(move |i| {
@@ -1023,7 +1049,7 @@ fn connect_address(window: &MainWindow, id: WindowId) {
     window.on_completion_step(move |s, delta| {
         let delta = if delta < 0 { -1 } else { 1 };
         with(id, |c| {
-            c.update(|state| state.completion_step(side(s), delta))
+            c.update(|state| state.completion_step(side(s), delta));
         });
     });
     window.on_path_completed(move |s, text| {
@@ -1033,7 +1059,7 @@ fn connect_address(window: &MainWindow, id: WindowId) {
     });
     window.on_completion_chosen(move |s, i| {
         with(id, |c| {
-            c.update_at(i, |state, i| state.choose_completion(side(s), i))
+            c.update_at(i, |state, i| state.choose_completion(side(s), i));
         });
     });
     window.on_completion_dismissed(move |s| {
@@ -1054,7 +1080,7 @@ fn connect_tabs(window: &MainWindow, id: WindowId) {
     });
     window.on_tab_closed(move |s, i| {
         with(id, |c| {
-            c.update_at(i, |state, i| state.close_tab(side(s), i))
+            c.update_at(i, |state, i| state.close_tab(side(s), i));
         });
     });
     window.on_tab_added(move |s| {
@@ -1062,7 +1088,7 @@ fn connect_tabs(window: &MainWindow, id: WindowId) {
     });
     window.on_tab_command(move |s, i, name| {
         with(id, |c| {
-            c.update_at(i, |state, i| tab_command(state, side(s), i, &name))
+            c.update_at(i, |state, i| tab_command(state, side(s), i, &name));
         });
     });
     window.on_tab_move_check(move |data, s, slot| {
@@ -1088,6 +1114,17 @@ fn tab_command(state: &mut AppState, side: usize, index: usize, name: &str) -> V
         "reopen" => state.reopen_tab(side),
         _ => Vec::new(),
     }
+}
+
+/// Asks on a worker thread whether the volume of `folder` has a trash, for the delete of
+/// `paths`, then tells the state of the window `id` ([`AppState::trash_checked`]).
+fn check_trash(id: WindowId, folder: VPath, paths: Vec<VPath>) {
+    spawn_worker(id, "rf-ui-trash", move || {
+        let supported = rf_platform::trash_supported(&folder);
+        post(id, move |c| {
+            c.update(|state| state.trash_checked(paths, supported));
+        });
+    });
 }
 
 /// Looks on a worker thread at which of the `folders` (recent ones and favorites) are folders
@@ -1818,7 +1855,7 @@ fn connect_report(window: &MainWindow, id: WindowId) {
 fn connect_jobs(window: &MainWindow, id: WindowId) {
     window.on_row_menu(move |s, i| {
         with(id, |c| {
-            c.update_at(i, |state, i| state.row_menu(side(s), i))
+            c.update_at(i, |state, i| state.row_menu(side(s), i));
         });
     });
     // Each menu asks as it shows, on the UI thread: the look reads nothing and does not wait
@@ -1857,13 +1894,13 @@ fn connect_jobs(window: &MainWindow, id: WindowId) {
     window.on_conflict_answered(move |choice, apply_all| {
         let choice = ui_bridge::conflict_choice(choice);
         with(id, |c| {
-            c.update(|state| state.conflict_answered(choice, apply_all))
+            c.update(|state| state.conflict_answered(choice, apply_all));
         });
     });
     window.on_error_answered(move |choice, apply_all| {
         let choice = ui_bridge::error_choice(choice);
         with(id, |c| {
-            c.update(|state| state.error_answered(choice, apply_all))
+            c.update(|state| state.error_answered(choice, apply_all));
         });
     });
     window.on_message_retried(move || {
@@ -1874,28 +1911,8 @@ fn connect_jobs(window: &MainWindow, id: WindowId) {
     });
     window.on_recovery_chosen(move |i, run_again| {
         with(id, |c| {
-            c.update_at(i, |state, i| state.recovery_chosen(i, run_again))
+            c.update_at(i, |state, i| state.recovery_chosen(i, run_again));
         });
-    });
-    window.on_pattern_edited(move |text| {
-        with(id, |c| c.update(|state| state.pattern_edited(&text)));
-    });
-    window.on_pattern_syntax(move |regex| {
-        with(id, |c| c.update(|state| state.pattern_syntax(regex)));
-    });
-    window.on_pattern_case(move |ignore| {
-        with(id, |c| c.update(|state| state.pattern_case(ignore)));
-    });
-    window.on_pattern_mode(move |add| {
-        with(id, |c| {
-            c.update(|state| {
-                state.pattern_mode(add);
-                Vec::new()
-            });
-        });
-    });
-    window.on_pattern_accepted(move |text| {
-        with(id, |c| c.update(|state| state.pattern_confirmed(&text)));
     });
     window.on_notice_action(move |token| {
         if let Ok(token) = u64::try_from(token) {
@@ -2231,7 +2248,7 @@ impl Controller {
                     PREVIEW_DELAY,
                     move |request, cancel| preview::make_preview(request, &vfs, cancel),
                     move |previewed| {
-                        post(id, move |c| c.update(|state| state.previewed(previewed)))
+                        post(id, move |c| c.update(|state| state.previewed(previewed)));
                     },
                 )
             },
@@ -3667,7 +3684,7 @@ impl Controller {
                     after,
                 } => slint::Timer::single_shot(after, move || {
                     with(id, |c| {
-                        c.update(|state| state.reload_due(generation, &path, Instant::now()))
+                        c.update(|state| state.reload_due(generation, &path, Instant::now()));
                     });
                 }),
                 Effect::Notice(_)
@@ -3792,14 +3809,7 @@ impl Controller {
     fn on_worker(&self, effect: Effect) {
         let id = self.id;
         match effect {
-            Effect::CheckTrash { folder, paths } => {
-                spawn_worker(id, "rf-ui-trash", move || {
-                    let supported = rf_platform::trash_supported(&folder);
-                    post(id, move |c| {
-                        c.update(|state| state.trash_checked(paths, supported))
-                    });
-                });
-            }
+            Effect::CheckTrash { folder, paths } => check_trash(id, folder, paths),
             Effect::CheckCopies { token, copies, at } => {
                 let loader = self.loader.clone();
                 let cancel = self.checks.borrow_mut().start();
@@ -3809,7 +3819,7 @@ impl Controller {
                         .map(|(made, original)| loader.check_copy(made, at, original, &cancel))
                         .collect();
                     post(id, move |c| {
-                        c.update(|state| state.copies_checked(token, &found))
+                        c.update(|state| state.copies_checked(token, &found));
                     });
                 });
             }
@@ -4899,7 +4909,7 @@ impl Controller {
             {
                 let generation = request.generation;
                 post(id, move |c| {
-                    c.update(|state| state.list_computer(generation))
+                    c.update(|state| state.list_computer(generation));
                 });
                 return;
             }
