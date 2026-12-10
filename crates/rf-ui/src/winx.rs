@@ -89,6 +89,9 @@ pub enum WinxError {
     /// was then not made.
     #[error("the earlier registration could not all be put back: {0}")]
     Revert(String),
+    /// The launcher is not there any more: the registration of it is not made ([`settle`]).
+    #[error("the launcher is not there: {}", .0.display())]
+    NoLauncher(PathBuf),
 }
 
 impl From<LedgerError> for WinxError {
@@ -145,18 +148,50 @@ fn offer(mode: InstallMode, launcher: Option<PathBuf>) -> Offer {
     }
 }
 
+/// What a worker's [`settle`] came to.
+#[derive(Debug)]
+pub struct Settled {
+    /// How the change went.
+    pub result: Result<(), WinxError>,
+    /// The ledger's group changed: the shell should hear of it ([`associations_changed`]),
+    /// even when the result is an error.
+    pub changed: bool,
+    /// The group still has entries afterwards: some of a registration is in place. True, too,
+    /// when the ledger could not be opened to tell.
+    pub held: bool,
+}
+
 /// [`turn`] on the ledger of `paths` with `backend`, for a worker thread of the app: one at a
-/// time in the process, so that two never write the ledger file at once.
+/// time in the process, so that two never write the ledger file at once. A launcher that is
+/// not there any more (deleted since the start) is not registered: [`WinxError::NoLauncher`],
+/// and nothing changes.
 pub fn settle(
     paths: &AppPaths,
     backend: Box<dyn SystemBackend>,
     options: Option<&Options>,
-) -> (Result<(), WinxError>, bool) {
+) -> Settled {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-    match Ledger::open(paths, backend) {
-        Ok((mut ledger, _)) => turn(&mut ledger, options),
-        Err(error) => (Err(error.into()), false),
+    let mut ledger = match Ledger::open(paths, backend) {
+        Ok((ledger, _)) => ledger,
+        Err(error) => {
+            return Settled {
+                result: Err(error.into()),
+                changed: false,
+                held: true,
+            };
+        }
+    };
+    let (result, changed) = match options {
+        Some(options) if !options.launcher.is_file() => {
+            (Err(WinxError::NoLauncher(options.launcher.clone())), false)
+        }
+        _ => turn(&mut ledger, options),
+    };
+    Settled {
+        result,
+        changed,
+        held: !group_ids(&ledger).is_empty(),
     }
 }
 
@@ -630,16 +665,33 @@ mod tests {
         );
 
         let fake = FakeBackend::new();
-        let (result, changed) = settle(&paths, Box::new(fake.clone()), Some(&options(true)));
-        assert!(result.is_ok() && changed);
+        let here = Options::new(launcher_beside(&exe), true, EscapeKey::Shift);
+        let settled = settle(&paths, Box::new(fake.clone()), Some(&here));
+        assert!(settled.result.is_ok() && settled.changed && settled.held);
         // The ledger file has it: the next worker finds it in place.
-        let (result, changed) = settle(&paths, Box::new(fake.clone()), Some(&options(true)));
-        assert!(result.is_ok() && !changed);
-        let (result, changed) = settle(&paths, Box::new(fake.clone()), None);
-        assert!(result.is_ok() && changed);
-        for change in changes(&options(true)) {
+        let settled = settle(&paths, Box::new(fake.clone()), Some(&here));
+        assert!(settled.result.is_ok() && !settled.changed && settled.held);
+        // A launcher gone since the start is not registered, and what is in place stays.
+        let gone = Options {
+            win_e: false,
+            ..options(true)
+        };
+        let calls = fake.calls().len();
+        let settled = settle(&paths, Box::new(fake.clone()), Some(&gone));
+        assert!(
+            matches!(settled.result, Err(WinxError::NoLauncher(_))),
+            "{settled:?}"
+        );
+        assert!(!settled.changed && settled.held);
+        assert_eq!(fake.calls().len(), calls);
+        let settled = settle(&paths, Box::new(fake.clone()), None);
+        assert!(settled.result.is_ok() && settled.changed && !settled.held);
+        for change in changes(&here) {
             assert_eq!(fake.get(&change.target), None, "{change:?}");
         }
+        // Off needs no launcher, and with nothing in place nothing changes.
+        let settled = settle(&paths, Box::new(fake.clone()), None);
+        assert!(settled.result.is_ok() && !settled.changed && !settled.held);
     }
 
     #[test]

@@ -1,38 +1,49 @@
 //! How the [`Controller`] puts the app in File Explorer's place and takes it out (WINX-01,
 //! Windows only): the group 탐색기 대체 (실험적) of 보기 ▸ 설정, and the check at the start.
 //!
-//! The registration is the app's, not a window's: what the start found ([`set_offer`]: the
-//! launcher beside the app, or why there is none) and whether a change is under way live on
-//! the UI thread, for every window. The settings say what the registration should be; they are
-//! the windows' shared ones ([`Controller::settings`](super::Controller)).
+//! The registration is the app's, not a window's: what the start found ([`set_run`]: the
+//! launcher beside the app, or why there is none), whether a change is under way, and the
+//! windows' settings with their saver live on the UI thread, for every window. The settings say
+//! what the registration should be; they are the windows' shared ones
+//! ([`Controller::settings`](super::Controller)).
 //!
 //! A change runs on a worker thread ([`winx::settle`]): it opens the ledger, makes or puts back
-//! the registration, and tells the shell when the ledger's group changed. Its answer comes back
-//! by [`post`]: the setting is saved only when the change succeeded, and a notice says how it
-//! went. A failed turn-on leaves the setting off; a failed turn-off leaves it on, to try again.
-//! At the start, a setting that is on has the registration made again when it is not the one in
-//! place (the app moved, or the options differ), and only a failure is told.
+//! the registration, and tells the shell when the ledger's group changed. Its answer goes to the
+//! app, not to the window that asked ([`windows::post_app`]): the change is no longer under way,
+//! the setting is saved only when the change succeeded, and a notice in the window active then
+//! says how it went; with no window left, the setting is still saved. A failed turn-on leaves
+//! the setting off; a failed turn-off leaves it on, to try again; a failed change of the options
+//! leaves it off only when nothing of a registration is left in place. Turning off needs no
+//! launcher.
+//!
+//! At the start ([`at_start`]): a setting that is on has the registration made again when it is
+//! not the one in place (the app moved, or the options differ), and only a failure is told; a
+//! setting that is on with no launcher beside the app has the registration put back and the
+//! setting turned off, and says why; a setting that is off has whatever the ledger still holds
+//! of a registration put back, quietly (a change cut short by a crash or by the app's end).
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use super::Controller;
-use crate::settings::{EscapeKey, WinEOpens};
+use crate::settings::{EscapeKey, Saver, Settings, WinEOpens};
 use crate::state::view_menu::WinxFacts;
-use crate::ui_bridge::post;
 use crate::winx::{self, Offer, Options, WinxError};
-use crate::words;
+use crate::{windows, words};
 
 thread_local! {
     /// The app's registration as the windows of this (the UI) thread see it.
     static RUN: RefCell<Run> = RefCell::new(Run::default());
 }
 
-/// What the start found, and whether a change is under way.
+/// What the start found, whether a change is under way, and where its answer saves the setting.
 #[derive(Debug, Default)]
 struct Run {
     /// `None` where the system does not offer the replacement.
     offer: Option<Offer>,
     busy: bool,
+    /// The windows' settings and their saver: an answer that finds no window still saves.
+    keep: Option<(Rc<RefCell<Settings>>, Saver)>,
 }
 
 /// The registration as asked for: on or off, with its options.
@@ -43,13 +54,126 @@ struct Want {
     escape: EscapeKey,
 }
 
-/// What the start found of the replacement ([`winx::detect`]), for every window.
-pub(super) fn set_offer(offer: Option<Offer>) {
-    RUN.with(|run| run.borrow_mut().offer = offer);
+/// Why the registration changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// An item of the group was chosen.
+    Asked,
+    /// The start makes the registration of a setting that is on again: only a failure is told.
+    Remake,
+    /// The start puts back what the ledger holds of a registration the setting does not ask
+    /// for: nothing is told.
+    Tidy,
+    /// The start puts back the registration of a setting that is on, whose launcher is gone:
+    /// the setting turns off, and the notice says why.
+    NoLauncher,
+}
+
+/// What the start does about the registration, from whether the setting is `on` and what the
+/// start found ([`winx::detect`]): whether the registration is to be on, and why; `None` for
+/// nothing (the system does not offer it, or a portable copy, which never changes the system).
+fn at_start(on: bool, offer: Option<&Offer>) -> Option<(bool, Why)> {
+    match (offer?, on) {
+        (Offer::Portable, _) => None,
+        (Offer::Ready(_), true) => Some((true, Why::Remake)),
+        (Offer::NoLauncher, true) => Some((false, Why::NoLauncher)),
+        (Offer::Ready(_) | Offer::NoLauncher, false) => Some((false, Why::Tidy)),
+    }
+}
+
+/// What the answer of a change from `now` to `want` does: the settings it keeps, if any, and
+/// the notice it gives, if any. `result` is the change's, with its words; `held` says that the
+/// ledger's group still has entries afterwards.
+fn answer(
+    now: Want,
+    want: Want,
+    why: Why,
+    result: Result<(), String>,
+    held: bool,
+) -> (Option<Want>, Option<String>) {
+    match (result, why) {
+        (Ok(()), Why::Asked) => {
+            let text = if !want.on {
+                words::winx_off()
+            } else if now.on {
+                words::winx_updated()
+            } else {
+                words::winx_on()
+            };
+            (Some(want), Some(text.to_owned()))
+        }
+        (Ok(()), Why::NoLauncher) => (Some(want), Some(words::winx_no_launcher_off().to_owned())),
+        (Ok(()), Why::Remake | Why::Tidy) | (Err(_), Why::Tidy) => (None, None),
+        // A turn-on, or a change of the options, that failed and left nothing in place: the
+        // setting is off. Otherwise it stays, to try again.
+        (Err(text), Why::Asked) => (
+            (want.on && !held).then_some(Want { on: false, ..want }),
+            Some(text),
+        ),
+        // At the start the setting stays, to try again at the next.
+        (Err(text), Why::Remake | Why::NoLauncher) => (None, Some(text)),
+    }
+}
+
+/// What the start found of the replacement ([`winx::detect`]), and the windows' `settings` with
+/// their `saver`, for every window.
+pub(super) fn set_run(offer: Option<Offer>, settings: Rc<RefCell<Settings>>, saver: Saver) {
+    RUN.with(|run| {
+        let mut run = run.borrow_mut();
+        run.offer = offer;
+        run.keep = Some((settings, saver));
+    });
 }
 
 fn set_busy(busy: bool) {
     RUN.with(|run| run.borrow_mut().busy = busy);
+}
+
+/// Puts `want` in `settings`.
+fn put(settings: &RefCell<Settings>, want: Want) {
+    let mut settings = settings.borrow_mut();
+    settings.replace_explorer = want.on;
+    settings.win_e = want.win_e;
+    settings.escape_key = want.escape;
+}
+
+/// Writes `settings` at once, on a worker: no window plans the save any more (the app ends).
+fn write_now(settings: &RefCell<Settings>, saver: &Saver) {
+    if let Ok(text) = settings.borrow().to_text() {
+        let _ = saver.save_in_background(text, |_| {});
+    }
+}
+
+/// Posts the answer of a change from `now` to `want` to the app ([`answered`]), from the worker.
+fn post_answer(now: Want, want: Want, why: Why, result: Result<(), String>, held: bool) {
+    windows::post_app(move || answered(now, want, why, result, held));
+}
+
+/// The worker changed the registration from `now` to `want`, or failed with the words of
+/// `result`, on the UI thread: whatever window asked may have closed since. The change is no
+/// longer under way, the setting is kept as [`answer`] says, through the window active now or,
+/// with none left, at once, and the notice goes to that window.
+fn answered(now: Want, want: Want, why: Why, result: Result<(), String>, held: bool) {
+    set_busy(false);
+    let (keep, notice) = answer(now, want, why, result, held);
+    let told = windows::with_active(|c| {
+        if let Some(keep) = keep {
+            c.keep_winx(keep);
+        }
+        if let Some(text) = &notice {
+            c.notice(text);
+        }
+    });
+    if told.is_none()
+        && let Some(keep) = keep
+    {
+        RUN.with(|run| {
+            if let Some((settings, saver)) = &run.borrow().keep {
+                put(settings, keep);
+                write_now(settings, saver);
+            }
+        });
+    }
 }
 
 /// The number of the item of 탈출 키 ▸ that `key` is: 0 Shift, 1 Ctrl, 2 Alt, 3 none.
@@ -140,15 +264,17 @@ impl Controller {
             self.keep_winx(want);
             return;
         }
-        self.turn_winx(now, want, false);
+        self.turn_winx(now, want, Why::Asked);
     }
 
-    /// At the start: a setting that is on has the registration made again on a worker when it
-    /// is not the one in place. Only a failure is told.
+    /// At the start ([`at_start`]): the registration the setting asks for is made again on a
+    /// worker when it is not the one in place, or put back when the setting is off or the
+    /// launcher is gone.
     pub(super) fn check_winx_at_start(&self) {
         let now = self.winx_want();
-        if now.on {
-            self.turn_winx(now, now, true);
+        let offer = RUN.with(|run| run.borrow().offer.clone());
+        if let Some((on, why)) = at_start(now.on, offer.as_ref()) {
+            self.turn_winx(now, Want { on, ..now }, why);
         }
     }
 
@@ -161,23 +287,25 @@ impl Controller {
         }
     }
 
-    /// Saves `want` as the settings.
+    /// Saves `want` as the settings: with the windows' next save, or at once once they plan
+    /// none any more (the app ends).
     fn keep_winx(&self, want: Want) {
-        {
-            let mut settings = self.settings.borrow_mut();
-            settings.replace_explorer = want.on;
-            settings.win_e = want.win_e;
-            settings.escape_key = want.escape;
+        put(&self.settings, want);
+        if self.ledger.borrow().closed() {
+            write_now(&self.settings, &self.saver);
+        } else {
+            self.plan_save();
         }
-        self.plan_save();
     }
 
-    /// Changes the registration from `now` to `want` on a worker.
-    fn turn_winx(&self, now: Want, want: Want, at_start: bool) {
+    /// Changes the registration from `now` to `want` on a worker. Turning on needs the launcher
+    /// beside the app; turning off does not.
+    fn turn_winx(&self, now: Want, want: Want, why: Why) {
         let offer = RUN.with(|run| run.borrow().offer.clone());
         let launcher = match offer {
-            Some(Offer::Ready(launcher)) => launcher,
-            // The menu offers nothing then; at the start, a copy without its launcher says so.
+            Some(Offer::Ready(launcher)) => Some(launcher),
+            Some(Offer::NoLauncher) if !want.on => None,
+            // The menu does not offer it then.
             Some(Offer::NoLauncher) => return self.notice(words::winx_no_launcher()),
             Some(Offer::Portable) | None => return,
         };
@@ -189,63 +317,153 @@ impl Controller {
         let Some(paths) = paths else {
             return;
         };
-        let id = self.id;
-        let options = want
-            .on
-            .then(|| Options::new(launcher, want.win_e, want.escape));
+        let options = launcher
+            .filter(|_| want.on)
+            .map(|launcher| Options::new(launcher, want.win_e, want.escape));
         set_busy(true);
+        // The worker is not waited for. Should the app end while it runs, the process may end
+        // with the registration part-way: the ledger records each entry before it writes it,
+        // and the next start puts back, or makes again, what the setting does not say
+        // ([`at_start`]).
         let started = std::thread::Builder::new()
             .name("rf-ui-winx".to_owned())
             .spawn(move || {
-                let (result, changed) =
-                    winx::settle(&paths, rf_ledger::os_backend(), options.as_ref());
-                if changed {
+                let settled = winx::settle(&paths, rf_ledger::os_backend(), options.as_ref());
+                if settled.changed {
                     winx::associations_changed();
                 }
-                let result = result.map_err(|error| match error {
+                let result = settled.result.map_err(|error| match error {
                     WinxError::Portable => words::winx_portable().to_owned(),
+                    WinxError::NoLauncher(_) => words::winx_no_launcher().to_owned(),
                     other => words::winx_failed(&other.to_string()),
                 });
-                post(id, move |c| c.winx_done(now, want, at_start, result));
+                post_answer(now, want, why, result, settled.held);
             });
         if started.is_err() {
             set_busy(false);
             self.notice(words::background_failed());
         }
     }
-
-    /// The worker changed the registration from `now` to `want`, or failed with the words of
-    /// `result`.
-    fn winx_done(&self, now: Want, want: Want, at_start: bool, result: Result<(), String>) {
-        set_busy(false);
-        match result {
-            Ok(()) => {
-                self.keep_winx(want);
-                if !at_start {
-                    self.notice(if !want.on {
-                        words::winx_off()
-                    } else if now.on {
-                        words::winx_updated()
-                    } else {
-                        words::winx_on()
-                    });
-                }
-            }
-            Err(text) => {
-                // A turn-on that failed put back what it made: the setting is off. At the start
-                // the setting stays, to try again at the next.
-                if want.on && !at_start {
-                    self.keep_winx(Want { on: false, ..want });
-                }
-                self.notice(&text);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
     use super::*;
+    use crate::settings;
+
+    const OFF: Want = Want {
+        on: false,
+        win_e: false,
+        escape: EscapeKey::Shift,
+    };
+    const ON: Want = Want { on: true, ..OFF };
+
+    #[test]
+    fn the_start_puts_back_what_the_setting_does_not_ask_for() {
+        let ready = Offer::Ready(PathBuf::from("rf-open.exe"));
+        assert_eq!(at_start(true, Some(&ready)), Some((true, Why::Remake)));
+        // On with the launcher gone: put back, and the setting turns off.
+        assert_eq!(
+            at_start(true, Some(&Offer::NoLauncher)),
+            Some((false, Why::NoLauncher))
+        );
+        // Off: whatever the ledger still holds goes back, quietly, launcher or not.
+        assert_eq!(at_start(false, Some(&ready)), Some((false, Why::Tidy)));
+        assert_eq!(
+            at_start(false, Some(&Offer::NoLauncher)),
+            Some((false, Why::Tidy))
+        );
+        assert_eq!(at_start(true, Some(&Offer::Portable)), None);
+        assert_eq!(at_start(true, None), None);
+    }
+
+    #[test]
+    fn an_answer_keeps_the_setting_only_where_the_registration_is() {
+        let failed = || Err("failed".to_owned());
+        let some = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            answer(OFF, ON, Why::Asked, Ok(()), true),
+            (Some(ON), some(words::winx_on()))
+        );
+        assert_eq!(
+            answer(ON, OFF, Why::Asked, Ok(()), false),
+            (Some(OFF), some(words::winx_off()))
+        );
+        let win_e = Want { win_e: true, ..ON };
+        assert_eq!(
+            answer(ON, win_e, Why::Asked, Ok(()), true),
+            (Some(win_e), some(words::winx_updated()))
+        );
+        // A failed turn-on, or change of the options, leaves the setting off only when nothing
+        // of a registration is left in place.
+        assert_eq!(
+            answer(OFF, ON, Why::Asked, failed(), false),
+            (Some(OFF), some("failed"))
+        );
+        assert_eq!(
+            answer(ON, win_e, Why::Asked, failed(), false),
+            (Some(Want { on: false, ..win_e }), some("failed"))
+        );
+        assert_eq!(
+            answer(ON, win_e, Why::Asked, failed(), true),
+            (None, some("failed"))
+        );
+        // A failed turn-off leaves it on, to try again.
+        assert_eq!(
+            answer(ON, OFF, Why::Asked, failed(), true),
+            (None, some("failed"))
+        );
+        // The start tells only a failure, and a launcher that is gone.
+        assert_eq!(answer(ON, ON, Why::Remake, Ok(()), true), (None, None));
+        assert_eq!(
+            answer(ON, ON, Why::Remake, failed(), true),
+            (None, some("failed"))
+        );
+        assert_eq!(
+            answer(ON, OFF, Why::NoLauncher, Ok(()), false),
+            (Some(OFF), some(words::winx_no_launcher_off()))
+        );
+        assert_eq!(
+            answer(ON, OFF, Why::NoLauncher, failed(), true),
+            (None, some("failed"))
+        );
+        assert_eq!(answer(OFF, OFF, Why::Tidy, Ok(()), false), (None, None));
+        assert_eq!(answer(OFF, OFF, Why::Tidy, failed(), true), (None, None));
+    }
+
+    /// The window that asked has closed, and no other is open, when the worker's answer runs:
+    /// the change is no longer under way, and the setting is saved all the same. (The worker
+    /// itself, with the system's registry, is not run here: [`winx::settle`] has its tests.)
+    #[test]
+    fn an_answer_whose_window_has_closed_still_ends_the_change_and_saves() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let settings = Rc::new(RefCell::new(Settings::default()));
+        let saver = Saver::new(dir.path().to_owned(), true);
+        set_run(Some(Offer::NoLauncher), Rc::clone(&settings), saver);
+        assert!(windows::active().is_none());
+        set_busy(true);
+
+        post_answer(OFF, ON, Why::Asked, Ok(()), true);
+        assert!(RUN.with(|run| run.borrow().busy), "not run yet");
+        windows::run_posted();
+        assert!(!RUN.with(|run| run.borrow().busy));
+        assert!(settings.borrow().replace_explorer);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !settings::load(dir.path()).settings.replace_explorer {
+            if Instant::now() > deadline {
+                std::panic::resume_unwind(Box::new("the setting was not written"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        set_run(
+            None,
+            Rc::new(RefCell::new(Settings::default())),
+            Saver::new(PathBuf::new(), false),
+        );
+    }
 
     #[test]
     fn the_items_numbers_name_the_keys_and_the_places() {

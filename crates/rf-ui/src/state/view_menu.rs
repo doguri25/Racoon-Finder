@@ -620,9 +620,11 @@ impl Maker<'_> {
 
 impl Maker<'_> {
     /// 탐색기 대체 (실험적): 켜기, Win+E도, 탈출 키 ▸ and Win+E로 열 곳 ▸, all off while a change
-    /// is under way, and with the reason under them where it cannot be turned on.
+    /// is under way, and with the reason under them where it cannot be turned on. Turning it
+    /// off needs no launcher: 켜기 stays free while it is on without one.
     fn winx(&self, w: &WinxFacts) -> Vec<MenuItem> {
         let free = w.blocked == 0 && !w.busy;
+        let off_free = w.on && w.blocked == 2 && !w.busy;
         let choices = |items: &[(&str, &str, i32)], chosen| {
             self.choices(items, chosen)
                 .into_iter()
@@ -632,7 +634,7 @@ impl Maker<'_> {
         let mut items = vec![
             self.done("winx:toggle", "view-winx-on")
                 .checked_if(w.on)
-                .enabled_if(free),
+                .enabled_if(free || off_free),
             self.done("winx:win-e", "view-winx-win-e")
                 .checked_if(w.win_e)
                 .enabled_if(free),

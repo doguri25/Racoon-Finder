@@ -76,6 +76,7 @@ winx-updated = 탐색기 대체를 새 설정으로 다시 등록했습니다
 winx-failed = 탐색기 대체를 바꾸지 못했습니다: { $reason }
 winx-portable = 포터블 실행에서는 탐색기를 대체할 수 없습니다
 winx-no-launcher = 앱 옆에 rf-open.exe가 없어 탐색기를 대체할 수 없습니다
+winx-no-launcher-off = 앱 옆에 rf-open.exe가 없어 탐색기 대체를 껐습니다. 폴더는 다시 탐색기에서 열립니다
 winx-not-here = 탐색기 대체는 Windows에서만 쓸 수 있습니다
 winx-app-running = 앱이 실행 중이라 아무것도 바꾸지 않았습니다. 앱을 끝낸 뒤 다시 하세요
 winx-settings-unreadable = 설정 파일을 읽을 수 없어 아무것도 바꾸지 않았습니다

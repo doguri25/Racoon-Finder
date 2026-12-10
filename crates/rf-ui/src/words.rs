@@ -1067,6 +1067,12 @@ pub fn winx_no_launcher() -> &'static str {
     t_static("winx-no-launcher")
 }
 
+/// The start put back the registration of a setting that was on, because the launcher is not
+/// beside the app: the setting is off now.
+pub fn winx_no_launcher_off() -> &'static str {
+    t_static("winx-no-launcher-off")
+}
+
 /// What `--winx` says on a system other than Windows (exit code 2).
 pub fn winx_not_here() -> &'static str {
     t_static("winx-not-here")

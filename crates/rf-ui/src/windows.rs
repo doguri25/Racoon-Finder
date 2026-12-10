@@ -285,6 +285,12 @@ pub fn post_or_active(id: WindowId, f: impl FnOnce(&Controller) + Send + 'static
     });
 }
 
+/// Posts `f` to the event loop, whatever windows are open then, none included: the answer of a
+/// worker that the app asked for, not a window. Nothing when the loop has ended.
+pub fn post_app(f: impl FnOnce() + Send + 'static) {
+    post_to_loop(f);
+}
+
 /// Posts `f` to the event loop, for every window open then.
 pub fn post_all(f: impl Fn(&Controller) + Send + 'static) {
     post_to_loop(move || for_each(|controller| f(controller)));

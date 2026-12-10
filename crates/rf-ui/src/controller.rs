@@ -349,8 +349,12 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         removal_offer,
         winx: winx_offer,
     } = startup;
-    winx::set_offer(winx_offer);
     let mut shared = Shared::new(jobs, settings.clone(), saver);
+    winx::set_run(
+        winx_offer,
+        Rc::clone(&shared.settings),
+        shared.saver.clone(),
+    );
     shared.notifier = OsNotifier::system(notification_app_id);
     *shared.removal.borrow_mut() = Some(removal::Context {
         paths,
@@ -375,8 +379,9 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         post(id, move |c| c.notice(&words::settings_backed_up(&backup)));
     }
     // The File Explorer replacement the settings ask for is made again where it is not the one
-    // in place (WINX-01), on a worker.
-    post(id, Controller::check_winx_at_start);
+    // in place, or put back where they do not ask for it (WINX-01), on a worker, from whatever
+    // window is active then.
+    windows::post_active(Controller::check_winx_at_start);
     find_places_for(ids);
     id
 }

@@ -509,6 +509,11 @@ impl SaveLedger {
         }
     }
 
+    /// Whether saves have ended: the app ends, or the settings may not be written.
+    pub(super) fn closed(&self) -> bool {
+        self.closed
+    }
+
     /// Whether a change can lead to a save: none is planned yet, and saves go on.
     pub(super) fn takes_changes(&self) -> bool {
         !self.planned && !self.closed

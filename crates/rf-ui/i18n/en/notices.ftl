@@ -86,6 +86,7 @@ winx-updated = File Explorer replacement was registered again with the new setti
 winx-failed = Couldn't change the File Explorer replacement: { $reason }
 winx-portable = A portable copy can't replace File Explorer
 winx-no-launcher = File Explorer can't be replaced: rf-open.exe isn't beside the app
+winx-no-launcher-off = rf-open.exe isn't beside the app, so File Explorer replacement was turned off. Folders open in File Explorer again
 winx-not-here = Replacing File Explorer is only available on Windows
 winx-app-running = The app is running, so nothing was changed. Quit it and try again
 winx-settings-unreadable = The settings file can't be read, so nothing was changed

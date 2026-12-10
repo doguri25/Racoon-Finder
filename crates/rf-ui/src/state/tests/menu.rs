@@ -830,3 +830,58 @@ fn the_explorer_replacement_is_offered_where_it_can_be() {
     assert_eq!(busy.len(), 4);
     assert!(busy.iter().all(|item| !item.enabled));
 }
+
+/// A replacement that is on stays free to turn off without its launcher (rf-open.exe gone):
+/// turning off needs none. Only 켜기 is free then; a portable copy, or a change under way, has
+/// every item wait.
+#[test]
+fn the_explorer_replacement_turns_off_without_its_launcher() {
+    let ko = Localizer::new(Lang::Ko);
+    let word = |key: &str| ko.text(key, &[]);
+    let settings_title = word("view-settings");
+    let group = word("view-winx");
+    let shown = |winx: WinxFacts| {
+        let facts = ViewMenuFacts {
+            winx: Some(winx),
+            ..ViewMenuFacts::default()
+        };
+        sub(sub(&korean(&facts), &settings_title), &group).to_vec()
+    };
+    // On with no launcher: only 켜기 is free, to turn it off.
+    let stranded = shown(WinxFacts {
+        blocked: 2,
+        on: true,
+        ..WinxFacts::default()
+    });
+    assert_eq!(
+        stranded
+            .iter()
+            .filter(|item| !item.is_separator())
+            .map(|item| item.enabled)
+            .collect::<Vec<_>>(),
+        [true, false, false, false, false]
+    );
+    assert_eq!(stranded[0].checked, Some(true));
+    let portable_on = shown(WinxFacts {
+        blocked: 1,
+        on: true,
+        ..WinxFacts::default()
+    });
+    assert!(
+        portable_on
+            .iter()
+            .filter(|item| !item.is_separator())
+            .all(|item| !item.enabled)
+    );
+    let busy = shown(WinxFacts {
+        busy: true,
+        on: true,
+        blocked: 2,
+        ..WinxFacts::default()
+    });
+    assert!(
+        busy.iter()
+            .filter(|item| !item.is_separator())
+            .all(|item| !item.enabled)
+    );
+}
