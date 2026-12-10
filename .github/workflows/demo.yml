@@ -46,7 +46,16 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Linux UI libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0
+        run: |
+          # Some runner images come with only Microsoft's package source, and then apt finds none
+          # of these: add Ubuntu's own archive when no source names it.
+          if ! grep -rqsE 'ubuntu\.com/ubuntu' /etc/apt/sources.list /etc/apt/sources.list.d/; then
+            codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+            printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: %s %s-updates %s-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+              "$codename" "$codename" "$codename" | sudo tee /etc/apt/sources.list.d/ubuntu-archive.sources > /dev/null
+          fi
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
