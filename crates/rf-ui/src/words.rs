@@ -1037,6 +1037,57 @@ pub fn cleanup_usage() -> &'static str {
     t_static("cleanup-usage")
 }
 
+/// The registration that puts the app in File Explorer's place was made (WINX-01).
+pub fn winx_on() -> &'static str {
+    t_static("winx-on")
+}
+
+/// The registration was put back: folders open in File Explorer again.
+pub fn winx_off() -> &'static str {
+    t_static("winx-off")
+}
+
+/// The registration was made again with other options (Win+E도, the escape key).
+pub fn winx_updated() -> &'static str {
+    t_static("winx-updated")
+}
+
+/// The registration could not be changed, for `reason` (an error's line, in English).
+pub fn winx_failed(reason: &str) -> String {
+    t("winx-failed", &[("reason", reason.into())])
+}
+
+/// Why a portable copy does not offer the replacement (INST-06), and what `--winx` says there.
+pub fn winx_portable() -> &'static str {
+    t_static("winx-portable")
+}
+
+/// Why the replacement is not offered without the launcher beside the app.
+pub fn winx_no_launcher() -> &'static str {
+    t_static("winx-no-launcher")
+}
+
+/// What `--winx` says on a system other than Windows (exit code 2).
+pub fn winx_not_here() -> &'static str {
+    t_static("winx-not-here")
+}
+
+/// What `--winx` says while the app runs (exit code 3).
+pub fn winx_app_running() -> &'static str {
+    t_static("winx-app-running")
+}
+
+/// What `--winx` says when the settings file cannot be read (exit code 1).
+pub fn winx_settings_unreadable() -> &'static str {
+    t_static("winx-settings-unreadable")
+}
+
+/// What is said of `--winx` with arguments other than `on` or `off` (exit code 2), with its exit
+/// codes.
+pub fn winx_usage() -> &'static str {
+    t_static("winx-usage")
+}
+
 /// What is said of arguments the app does not understand as it starts (exit code 2): its command
 /// line, `[--select <path>]… [--place home|this-pc|trash|last] [<path>] | --wine` (WINX-05).
 pub fn start_usage() -> &'static str {

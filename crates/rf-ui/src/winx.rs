@@ -16,12 +16,17 @@
 
 use std::path::{Path, PathBuf};
 
-use rf_ledger::{Change, EntryState, Ledger, LedgerError, RevertReport, Value};
+use rf_ledger::{Change, EntryId, EntryState, Ledger, LedgerError, RevertReport, Value};
+pub use rf_platform::shell::associations_changed;
 
 use crate::settings::EscapeKey;
 
 /// The ledger's change group of the registration.
 pub const GROUP: &str = "winx";
+
+/// Whether this system offers the replacement at all: Windows alone. Elsewhere the settings do
+/// not show it, and `--winx` ends with nothing to do.
+pub const OFFERED: bool = rf_platform::desktop::REPLACE_EXPLORER;
 
 /// How long the launcher waits for the app, in milliseconds: `--wait-ms` of the registered
 /// command. There is no setting for it.
@@ -207,6 +212,36 @@ fn enable_under(ledger: &mut Ledger, base: &str, options: &Options) -> Result<()
 /// ledger. A portable copy has nothing to put back.
 pub fn disable(ledger: &mut Ledger) -> RevertReport {
     ledger.revert_group(GROUP)
+}
+
+/// Makes the registration of `options` the one in place ([`enable`]), or puts it back for
+/// `None` ([`disable`], where an entry that could not be put back is [`WinxError::Revert`]).
+/// Also says whether the ledger's group changed: then the shell should hear of it
+/// ([`associations_changed`]), even when the result is an error.
+pub fn turn(ledger: &mut Ledger, options: Option<&Options>) -> (Result<(), WinxError>, bool) {
+    let before = group_ids(ledger);
+    let result = if let Some(options) = options {
+        enable(ledger, options)
+    } else {
+        disable(ledger).failed.first().map_or(Ok(()), |failure| {
+            Err(WinxError::Revert(format!(
+                "{}: {}",
+                failure.change, failure.error
+            )))
+        })
+    };
+    let changed = group_ids(ledger) != before;
+    (result, changed)
+}
+
+/// The ids of the group's entries: a change of the group makes or drops one.
+fn group_ids(ledger: &Ledger) -> Vec<EntryId> {
+    ledger
+        .entries()
+        .iter()
+        .filter(|entry| entry.group == GROUP)
+        .map(|entry| entry.id)
+        .collect()
 }
 
 /// Whether the ledger holds the registration of `options` and nothing else in its group: each
@@ -467,6 +502,36 @@ mod tests {
         let error = enable(&mut ledger, &quoted).expect_err("refused");
         assert!(matches!(error, WinxError::LauncherPath(_)), "{error:?}");
         assert_eq!(fake.calls(), []);
+    }
+
+    #[test]
+    fn a_turn_says_whether_the_registration_changed() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let fake = FakeBackend::new();
+        let mut ledger = open(&installed(dir.path()), &fake);
+        let on = options(true);
+        let (result, changed) = turn(&mut ledger, Some(&on));
+        assert!(result.is_ok() && changed);
+        let (result, changed) = turn(&mut ledger, Some(&on));
+        assert!(result.is_ok() && !changed);
+        let (result, changed) = turn(&mut ledger, Some(&options(false)));
+        assert!(result.is_ok() && changed);
+        let (result, changed) = turn(&mut ledger, None);
+        assert!(result.is_ok() && changed);
+        assert_eq!(ledger.entries(), []);
+        let (result, changed) = turn(&mut ledger, None);
+        assert!(result.is_ok() && !changed);
+        // A put-back that fails says so, and leaves the entry for the next try.
+        let (result, _) = turn(&mut ledger, Some(&on));
+        assert!(result.is_ok());
+        fake.fail_next(FakeOp::Restore, &changes(&on)[13].target);
+        let (result, changed) = turn(&mut ledger, None);
+        assert!(matches!(result, Err(WinxError::Revert(_))), "{result:?}");
+        assert!(changed);
+        assert_eq!(ledger.entries().len(), 1);
+        let (result, _) = turn(&mut ledger, None);
+        assert!(result.is_ok());
+        assert_eq!(ledger.entries(), []);
     }
 
     #[test]

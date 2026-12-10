@@ -2,10 +2,13 @@
 //! The demo app's executable. Its command line names a place to open (WINX-05, [`start`]):
 //! `[--select <path>]… [--place home|this-pc|trash|last] [<path>]`, which a second start hands
 //! to the app that runs. `--cleanup` and `--cleanup-plan` come first: they run the clean
-//! removal without a window ([`cleanup`]).
+//! removal without a window ([`cleanup`]). So does `--winx on|off`, which puts the app in File
+//! Explorer's place for folders or takes it out, for the installer ([`winx`], exit codes 0 done,
+//! 1 failed, 2 not here, 3 the app runs).
 
 mod cleanup;
 mod start;
+mod winx;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -32,6 +35,19 @@ fn main() -> ExitCode {
         Err(cleanup::Usage) => {
             eprintln!("{}", rf_ui::words::cleanup_usage());
             return ExitCode::from(cleanup::Exit::Usage.code());
+        }
+    }
+    // No window either, and before the app's lock: it takes the lock itself, to change nothing
+    // while the app runs.
+    match winx::parse(&args) {
+        Ok(Some(switch)) => {
+            let exit = winx::run(switch, &mut std::io::stderr().lock());
+            return ExitCode::from(exit.code());
+        }
+        Ok(None) => {}
+        Err(winx::Usage) => {
+            eprintln!("{}", rf_ui::words::winx_usage());
+            return ExitCode::from(winx::Exit::NotHere.code());
         }
     }
     // Made whole here: the app that runs, which a second start hands the place to, runs in

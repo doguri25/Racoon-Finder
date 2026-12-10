@@ -489,6 +489,15 @@ pub fn open_terminal(folder: &Path, owner: Owner) -> io::Result<()> {
     imp::start_terminal(&launches, owner)
 }
 
+/// Tells the system that the classes that open folders changed (WINX-01): on Windows
+/// `SHChangeNotify(SHCNE_ASSOCCHANGED)`, after every change of the registration that puts the app
+/// in File Explorer's place, so that the shell reads it again. Nothing elsewhere. It only posts
+/// a notice and returns at once.
+pub fn associations_changed() {
+    #[cfg(windows)]
+    imp::associations_changed();
+}
+
 /// Shows the system's properties window of the item at `path` (OPS-06): File Explorer's on
 /// Windows (in front of `owner`), Finder's 정보 가져오기 on macOS. It returns once the window is
 /// asked for; the window stays until the user closes it. `Unsupported` elsewhere.

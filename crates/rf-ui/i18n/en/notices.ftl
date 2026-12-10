@@ -76,3 +76,18 @@ settings-not-saved = Couldn't save the settings. The tabs and view settings may 
 settings-unreadable = Couldn't read the settings file, so the app started with the defaults. Changes made now won't be saved
 # $path: where the settings file was moved to.
 settings-backed-up = The settings file couldn't be read, so it was set aside and the app started with the defaults: { $path }
+
+## Replacing File Explorer (Windows): turned on and off in the settings and by --winx on|off
+
+winx-on = Folders now open in this app instead of File Explorer. Hold the escape key while opening one to use File Explorer this once
+winx-off = File Explorer replacement is off. Folders open in File Explorer again
+winx-updated = File Explorer replacement was registered again with the new settings
+# $reason: one line of an error, in English.
+winx-failed = Couldn't change the File Explorer replacement: { $reason }
+winx-portable = A portable copy can't replace File Explorer
+winx-no-launcher = File Explorer can't be replaced: rf-open.exe isn't beside the app
+winx-not-here = Replacing File Explorer is only available on Windows
+winx-app-running = The app is running, so nothing was changed. Quit it and try again
+winx-settings-unreadable = The settings file can't be read, so nothing was changed
+# Arguments not understood. The argument names and exit code numbers are not translated.
+winx-usage = Usage: --winx on|off (exit codes: 0 done, 1 failed, 2 portable, not Windows or bad arguments, 3 app running)

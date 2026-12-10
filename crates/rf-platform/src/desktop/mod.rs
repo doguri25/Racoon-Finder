@@ -54,6 +54,11 @@ mod xdg_or_toast;
 /// Windows (the notification area) and macOS (the menu bar), not Linux (see the module).
 pub const TRAY: bool = imp::TRAY;
 
+/// Whether the app offers to stand in for the system's file manager for folders, Win+E with it
+/// (WINX-01, WINX-07): Windows alone, whose shell takes the classes of folders from the current
+/// user's registry. Elsewhere the settings do not show it.
+pub const REPLACE_EXPLORER: bool = cfg!(windows);
+
 /// How long [`notify()`] waits on macOS for the user's answer to whether the app may notify, the
 /// first time it asks, and then for the system to take the notification. Past it nothing shows.
 pub const ASK_WAIT: Duration = Duration::from_secs(60);

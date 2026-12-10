@@ -73,8 +73,9 @@ use windows::Win32::UI::Shell::{
     CMF_CANRENAME, CMF_EXTENDEDVERBS, CMF_NORMAL, CMIC_MASK_CONTROL_DOWN, CMIC_MASK_PTINVOKE,
     CMIC_MASK_SHIFT_DOWN, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, GCS_VERBW, IContextMenu,
     IContextMenu2, IContextMenu3, ILFree, IShellFolder, OAIF_EXEC, OPENASINFO, SEE_MASK_FLAG_NO_UI,
-    SEE_MASK_NO_CONSOLE, SEE_MASK_NOASYNC, SHBindToObject, SHELLEXECUTEINFOW, SHOP_FILEPATH,
-    SHObjectProperties, SHOpenWithDialog, SHParseDisplayName, ShellExecuteExW,
+    SEE_MASK_NO_CONSOLE, SEE_MASK_NOASYNC, SHBindToObject, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
+    SHChangeNotify, SHELLEXECUTEINFOW, SHOP_FILEPATH, SHObjectProperties, SHOpenWithDialog,
+    SHParseDisplayName, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, HMENU,
@@ -273,6 +274,14 @@ pub fn open_with_dialog(path: &Path, owner: Owner) -> io::Result<()> {
             Err(error) => Err(to_io(&error)),
         }
     })
+}
+
+/// Tells the shell that the registration of a class changed (`SHChangeNotify` with
+/// `SHCNE_ASSOCCHANGED`), so that it reads the classes of folders again.
+pub fn associations_changed() {
+    // SAFETY: `SHCNE_ASSOCCHANGED` names no item: with `SHCNF_IDLIST` both items are null, as
+    // the documentation asks. The call only posts the notice.
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
 }
 
 pub fn show_properties(path: &Path, owner: Owner) -> io::Result<()> {

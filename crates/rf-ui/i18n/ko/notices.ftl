@@ -66,3 +66,18 @@ settings-not-saved = 설정을 저장하지 못했습니다. 다음 실행 때 �
 settings-unreadable = 설정 파일을 읽지 못해 기본 설정으로 시작했습니다. 이번에 바꾼 설정은 저장하지 않습니다
 # $path: 설정 파일을 옮겨 둔 곳.
 settings-backed-up = 설정 파일을 읽을 수 없어 백업하고 기본값으로 시작했습니다: { $path }
+
+## 탐색기 대체 (Windows): 설정에서 켜고 끌 때와 --winx on|off
+
+winx-on = 이제 폴더를 탐색기 대신 이 앱에서 엽니다. 탈출 키를 누른 채 열면 이번만 탐색기로 엽니다
+winx-off = 탐색기 대체를 껐습니다. 폴더는 다시 탐색기에서 열립니다
+winx-updated = 탐색기 대체를 새 설정으로 다시 등록했습니다
+# $reason: 영어로 된 오류 한 줄.
+winx-failed = 탐색기 대체를 바꾸지 못했습니다: { $reason }
+winx-portable = 포터블 실행에서는 탐색기를 대체할 수 없습니다
+winx-no-launcher = 앱 옆에 rf-open.exe가 없어 탐색기를 대체할 수 없습니다
+winx-not-here = 탐색기 대체는 Windows에서만 쓸 수 있습니다
+winx-app-running = 앱이 실행 중이라 아무것도 바꾸지 않았습니다. 앱을 끝낸 뒤 다시 하세요
+winx-settings-unreadable = 설정 파일을 읽을 수 없어 아무것도 바꾸지 않았습니다
+# 알 수 없는 인자. 인자 이름과 종료 코드의 숫자는 옮기지 않는다.
+winx-usage = 사용법: --winx on|off (종료 코드: 0 완료, 1 실패, 2 포터블·Windows 아님·인자 오류, 3 앱 실행 중)
