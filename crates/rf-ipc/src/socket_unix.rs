@@ -4,19 +4,24 @@
 //! (0700), makes it the user's alone there (0600), and only then links it into its place with a
 //! hard link, which fails when anything is there and never replaces it: no other user can reach
 //! it at any moment, whatever the umask and whoever may enter the data folder. A file left by an
-//! app that ended without removing it is removed first, unless a server still answers on it. The server accepts on one thread, one connection at a time. Before
-//! every read of a connection it waits with `poll` for something to read, for the time that is
-//! left of the connection's timeout, so a client that is silent, or sends its line slowly, is
-//! dropped once the timeout has passed. A timed read alone would not do: on macOS its time
-//! starts again whenever the socket wakes it, and a client that writes nothing over and over
-//! wakes it without end.
+//! app that ended without removing it is removed first, unless a server still answers on it.
+//!
+//! The server accepts on one thread, one connection at a time. A connection does not block:
+//! before every read and every write it waits with `poll` for the time that is left of the
+//! connection's timeout, so a client that is silent, sends its line slowly or takes its reply a
+//! byte at a time is dropped once the timeout has passed. A timed read or write alone would not
+//! do: on macOS its time starts again whenever the socket wakes it, so a client that writes
+//! nothing over and over, or reads a byte at a time, would hold it without end. And no timeout
+//! is set on the socket at all: macOS refuses to set one (`EINVAL`) once the other end has
+//! closed, which a server does as soon as it has written its reply.
 //!
 //! The thread waits in `accept`, which nothing but a connection ends: dropping the [`Server`]
 //! shuts the connection it serves down, then connects once to wake the thread, which sees that
 //! it is stopped and ends. Then the socket file goes, if it is still the one the server made.
 //!
-//! The client waits for the reply the same way, with `poll` before every read, so a server that
-//! writes nothing over and over cannot hold it past its wait.
+//! The client sends its line and waits for the reply the same way, with `poll` before every write
+//! and read, so a server that writes nothing over and over, or reads a byte at a time, cannot
+//! hold it past its wait.
 //!
 //! A known limit: the client does not ask who listens on the socket. Whoever may write the data
 //! folder may replace `open.sock` with a socket of their own. Only the user may write it as the
@@ -234,21 +239,22 @@ fn run(listener: &UnixListener, state: &Mutex<State>, mut handler: Handler, time
 /// closes at once.
 fn exchange(mut stream: &UnixStream, handler: &mut Handler, timeout: Duration) {
     let mut deadline = Instant::now() + timeout;
+    // Before the first byte, as the client cannot have closed yet unless it is gone already: a
+    // connection that cannot be made so is dropped.
+    if stream.set_nonblocking(true).is_err() {
+        return;
+    }
     let mut reader = LineReader::default();
     let mut chunk = [0_u8; 4096];
     let reply = loop {
         let Some(left) = left(deadline) else {
             return;
         };
-        match readable(stream, left) {
+        match wait_for(stream, PollFlags::IN, left) {
             Ok(true) => {}
             // The time is up, or a signal cut the wait short: the top of the loop tells which.
             Ok(false) => continue,
             Err(_) => return,
-        }
-        // Only a backstop now: the read has something to read.
-        if stream.set_read_timeout(Some(left)).is_err() {
-            return;
         }
         match stream.read(&mut chunk) {
             Ok(0) => return,
@@ -257,34 +263,65 @@ fn exchange(mut stream: &UnixStream, handler: &mut Handler, timeout: Duration) {
                 Line::Whole(line) => break answer(&line, handler, &mut deadline),
                 Line::TooLong => break Reply::Refused(DecodeError::TooLong.to_string()),
             },
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            // Timed out, shut down by the drop, or gone.
+            // A wakeup with nothing to read after all, or a signal: wait again.
+            Err(error) if again(&error) => {}
+            // Shut down by the drop, or gone.
             Err(_) => return,
         }
     };
     // The write has what is left of the connection's time.
-    if let Some(left) = left(deadline)
-        && stream.set_write_timeout(Some(left)).is_ok()
-    {
-        let _ = stream.write_all(reply.line().as_bytes());
+    let line = reply.line();
+    let mut rest = line.as_bytes();
+    while !rest.is_empty() {
+        let Some(left) = left(deadline) else {
+            return;
+        };
+        match wait_for(stream, PollFlags::OUT, left) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(_) => return,
+        }
+        match stream.write(rest) {
+            Ok(0) => return,
+            Ok(written) => rest = &rest[written..],
+            Err(error) if again(&error) => {}
+            Err(_) => return,
+        }
     }
 }
 
-/// Waits up to `left` for `stream` to have something to read: data, its end (the client closed,
-/// or the drop shut it down) or an error. `true` once it has; `false` when the wait ended without
-/// (the time is up, or a signal cut it short). The wait is `left` rounded up to a whole
-/// millisecond, so it never ends before the time is up; `poll`'s own clock goes on through any
-/// wakeup that brings nothing, where a timed read's starts again (macOS).
-fn readable(stream: &UnixStream, left: Duration) -> io::Result<bool> {
+/// The longest one `poll` waits, a day: macOS refuses a wait of more than `i32::MAX`
+/// milliseconds (`EINVAL`). The callers wait again for whatever time is left.
+const LONGEST_POLL: Duration = Duration::from_hours(24);
+
+/// Waits up to `left` (a day at most, [`LONGEST_POLL`]) for `stream` to be ready for `flags`:
+/// [`PollFlags::IN`], something to read (data, its end: the other side closed, or the drop shut
+/// it down), or [`PollFlags::OUT`], room to write; or for an error. `true` once it is; `false`
+/// when the wait ended without (the time is up, or a signal cut it short). The wait is `left`
+/// rounded up to a whole millisecond, so it never ends before the time is up; `poll`'s own clock
+/// goes on through any wakeup that brings nothing, where a timed read's or write's starts again
+/// (macOS).
+fn wait_for(stream: &UnixStream, flags: PollFlags, left: Duration) -> io::Result<bool> {
+    let left = left.min(LONGEST_POLL);
     let millis = u64::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX);
     let wait = Timespec::try_from(Duration::from_millis(millis))
         .map_err(|_| io::ErrorKind::InvalidInput)?;
-    let mut fds = [PollFd::new(stream, PollFlags::IN)];
+    let mut fds = [PollFd::new(stream, flags)];
     match poll(&mut fds, Some(&wait)) {
         Ok(ready) => Ok(ready > 0),
         Err(Errno::INTR) => Ok(false),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Whether a read or write of a connection that does not block failed only for now: there was
+/// nothing to read or no room to write after all, or a signal cut it short. The caller waits
+/// with [`wait_for`] again, for the time that is left.
+fn again(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
 }
 
 impl Drop for Server {
@@ -340,9 +377,16 @@ pub(crate) fn send(path: &Path, line: &[u8], wait: Duration) -> Result<Reply, Se
         }
         Err(error) => return Err(SendError::Io(error)),
     };
+    // Before the first byte, as in `exchange`: the server has not answered, so it has not closed.
+    stream.set_nonblocking(true)?;
     let mut rest = line;
     while !rest.is_empty() {
-        stream.set_write_timeout(Some(left(deadline).ok_or(SendError::TimedOut)?))?;
+        let left = left(deadline).ok_or(SendError::TimedOut)?;
+        // As in `exchange`: a write alone could outlast the wait on macOS.
+        if !wait_for(&stream, PollFlags::OUT, left)? {
+            // The time is up, or a signal cut the wait short: the top of the loop tells which.
+            continue;
+        }
         match stream.write(rest) {
             Ok(0) => return Err(closed()),
             Ok(written) => rest = &rest[written..],
@@ -354,12 +398,9 @@ pub(crate) fn send(path: &Path, line: &[u8], wait: Duration) -> Result<Reply, Se
     loop {
         let left = left(deadline).ok_or(SendError::TimedOut)?;
         // As in `exchange`: a read alone could outlast the wait on macOS.
-        if !readable(&stream, left)? {
-            // The time is up, or a signal cut the wait short: the top of the loop tells which.
+        if !wait_for(&stream, PollFlags::IN, left)? {
             continue;
         }
-        // Only a backstop now: the read has something to read.
-        stream.set_read_timeout(Some(left))?;
         match stream.read(&mut chunk) {
             Ok(0) => return Err(closed()),
             Ok(read) => match reader.push(&chunk[..read]) {
@@ -372,12 +413,12 @@ pub(crate) fn send(path: &Path, line: &[u8], wait: Duration) -> Result<Reply, Se
     }
 }
 
-/// What a failed read or write of [`send`] means: nothing (try again) when a signal cut it
-/// short, [`SendError::TimedOut`] when its time ran out.
+/// What a failed read or write of [`send`] means: nothing (wait and try again) when it failed
+/// only for now ([`again`]), [`SendError::Io`] otherwise.
 fn failed(error: io::Error) -> Result<(), SendError> {
-    match error.kind() {
-        io::ErrorKind::Interrupted => Ok(()),
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => Err(SendError::TimedOut),
-        _ => Err(SendError::Io(error)),
+    if again(&error) {
+        Ok(())
+    } else {
+        Err(SendError::Io(error))
     }
 }

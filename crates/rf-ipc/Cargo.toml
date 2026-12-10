@@ -18,8 +18,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2.0.21"
 
-# `poll`, which waits for a connection's line with a deadline of its own: a timed read on macOS
-# starts its time again at every wakeup, so a client that writes nothing over and over held it.
+# `poll`, with which the server and the client wait before every read and write of a connection
+# that does not block, with a deadline of its own: a timed read or write on macOS starts its time
+# again at every wakeup, and macOS refuses a socket's timeout once the other end has closed.
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["event"] }
 

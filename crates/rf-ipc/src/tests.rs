@@ -260,6 +260,47 @@ fn a_server_that_keeps_sending_nothing_does_not_hold_the_client() {
     assert!(took < WAIT, "the client was held for {took:?}");
 }
 
+/// And a server that takes the line a byte at a time does not keep the client past its wait
+/// either, however long the line: the socket's buffer is small on macOS (8 KiB), so most of the
+/// line waits for room there. The reads stop by themselves after [`WAIT`].
+#[cfg(unix)]
+#[test]
+fn a_server_that_reads_a_byte_at_a_time_does_not_hold_the_client() {
+    let endpoint = unique("slow");
+    let listener = std::os::unix::net::UnixListener::bind(&endpoint.0).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = std::thread::spawn({
+        let stop = Arc::clone(&stop);
+        move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let until = Instant::now() + WAIT;
+            let mut byte = [0_u8; 1];
+            while !stop.load(Ordering::SeqCst)
+                && Instant::now() < until
+                && stream.read(&mut byte).is_ok_and(|read| read == 1)
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    });
+    // A line of about 60 KiB, under the longest one.
+    let long = Request::Open(OpenRequest {
+        target: OpenTarget::Path(PathBuf::from(format!("/{}", "a".repeat(60 * 1024)))),
+        select: Vec::new(),
+        source: Source::Launcher,
+    });
+    let started = Instant::now();
+    let result = send(&endpoint, &long, Duration::from_millis(300));
+    let took = started.elapsed();
+    stop.store(true, Ordering::SeqCst);
+    // Wakes the server should the client not have connected, so that the test fails, not hangs.
+    drop(std::os::unix::net::UnixStream::connect(&endpoint.0));
+    server.join().unwrap();
+    std::fs::remove_file(&endpoint.0).unwrap();
+    assert!(matches!(result, Err(SendError::TimedOut)), "{result:?}");
+    assert!(took < WAIT, "the client was held for {took:?}");
+}
+
 #[test]
 fn a_handler_that_panics_answers_no_and_the_server_goes_on() {
     let endpoint = unique("panic");
