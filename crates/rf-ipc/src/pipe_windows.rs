@@ -299,43 +299,63 @@ impl Calls<'_> {
     /// Waits for a client to connect to the server end `self.pipe`.
     fn connect(&self) -> Ended {
         let mut overlapped = self.overlapped();
+        // From here on `overlapped` is reached only through `call`: the kernel may write it until
+        // the call has ended, so no reference to it is made.
+        let call = &raw mut overlapped;
         // SAFETY: `self.pipe` is the server end of a pipe made for overlapped calls, open while
-        // `self` lives. `overlapped` is a writable `OVERLAPPED` whose event is open; it stays in
+        // `self` lives. `call` points to a writable `OVERLAPPED` whose event is open; it stays in
         // place until `finish` has seen the call end.
-        let started = unsafe { ConnectNamedPipe(self.pipe, Some(&raw mut overlapped)) };
+        let started = unsafe { ConnectNamedPipe(self.pipe, Some(call)) };
         match started {
             // A client came between the pipe's making (or its last disconnect) and this call: it
             // is connected, and nothing is pending.
             Err(error) if is(&error, ERROR_PIPE_CONNECTED) => Ended::Moved(0),
-            started => self.finish(&overlapped, started, None),
+            // SAFETY: `call` is the `OVERLAPPED` of the call that `started` tells of; it stays in
+            // place, a local of this function, and nothing but the kernel touches it until
+            // `finish` returns.
+            started => unsafe { self.finish(call, started, None) },
         }
     }
 
     /// Reads what has come, up to `buffer.len()` bytes.
     fn read(&self, buffer: &mut [u8], deadline: Instant) -> Ended {
         let mut overlapped = self.overlapped();
+        // As in `connect`: `overlapped` is reached only through `call` from here on.
+        let call = &raw mut overlapped;
         // SAFETY: `self.pipe` is an end of a pipe opened for overlapped calls, open while `self`
-        // lives. `buffer` is writable for its whole length and `overlapped` is a writable
+        // lives. `buffer` is writable for its whole length and `call` points to a writable
         // `OVERLAPPED` whose event is open; both stay in place until `finish` has seen the call
-        // end. No byte count is asked for, as an overlapped call should.
-        let started = unsafe { ReadFile(self.pipe, Some(buffer), None, Some(&raw mut overlapped)) };
-        self.finish(&overlapped, started, Some(deadline))
+        // end (`buffer` is borrowed for all of this function). No byte count is asked for, as an
+        // overlapped call should.
+        let started = unsafe { ReadFile(self.pipe, Some(buffer), None, Some(call)) };
+        // SAFETY: as in `connect`.
+        unsafe { self.finish(call, started, Some(deadline)) }
     }
 
     /// Writes some of `bytes`.
     fn write(&self, bytes: &[u8], deadline: Instant) -> Ended {
         let mut overlapped = self.overlapped();
+        // As in `connect`: `overlapped` is reached only through `call` from here on.
+        let call = &raw mut overlapped;
         // SAFETY: as in `read`; `bytes` is readable for its whole length and stays in place
         // until `finish` has seen the call end.
-        let started = unsafe { WriteFile(self.pipe, Some(bytes), None, Some(&raw mut overlapped)) };
-        self.finish(&overlapped, started, Some(deadline))
+        let started = unsafe { WriteFile(self.pipe, Some(bytes), None, Some(call)) };
+        // SAFETY: as in `connect`.
+        unsafe { self.finish(call, started, Some(deadline)) }
     }
 
-    /// Waits for the call with `overlapped`, which `started` tells how it began, to end, and
-    /// returns only once it has: the kernel is then done with its `OVERLAPPED` and buffer.
-    fn finish(
+    /// Waits for the call with the `OVERLAPPED` at `call`, which `started` tells how it began,
+    /// to end, and returns only once it has: the kernel is then done with the `OVERLAPPED` and
+    /// the call's buffer.
+    ///
+    /// # Safety
+    ///
+    /// `call` points to the `OVERLAPPED` of the call that `started` tells of. It stays in place
+    /// until this returns, and nothing but the kernel reads or writes it meanwhile: no reference
+    /// to it lives, since the kernel may write it while the call runs.
+    unsafe fn finish(
         &self,
-        overlapped: &OVERLAPPED,
+        call: *mut OVERLAPPED,
         started: windows::core::Result<()>,
         deadline: Option<Instant>,
     ) -> Ended {
@@ -343,8 +363,9 @@ impl Calls<'_> {
         match started {
             Ok(()) => {
                 // It completed at once, as it may; the `OVERLAPPED` holds its result.
-                // SAFETY: `overlapped` is the call's, which has completed; `moved` is writable.
-                match unsafe { GetOverlappedResult(self.pipe, overlapped, &raw mut moved, false) } {
+                // SAFETY: `call` is the call's (see `# Safety`), which has completed; `moved` is
+                // writable.
+                match unsafe { GetOverlappedResult(self.pipe, call, &raw mut moved, false) } {
                     Ok(()) => return Ended::Moved(moved),
                     Err(error) if is(&error, ERROR_IO_INCOMPLETE) => {}
                     Err(error) => return Ended::Failed(error),
@@ -368,21 +389,19 @@ impl Calls<'_> {
             break woke;
         };
         if woke == WAIT_OBJECT_0 {
-            // SAFETY: `overlapped` is the call's, whose event is set: it has completed.
-            return match unsafe {
-                GetOverlappedResult(self.pipe, overlapped, &raw mut moved, false)
-            } {
+            // SAFETY: `call` is the call's (see `# Safety`), whose event is set: it has completed.
+            return match unsafe { GetOverlappedResult(self.pipe, call, &raw mut moved, false) } {
                 Ok(()) => Ended::Moved(moved),
                 Err(error) => Ended::Failed(error),
             };
         }
         // The deadline passed, the server stopped, or the wait failed: cancel the call.
-        // SAFETY: cancels only the call with `overlapped`, which is in place; when that call has
-        // already ended it fails, which is fine.
-        let _ = unsafe { CancelIoEx(self.pipe, Some(overlapped)) };
+        // SAFETY: cancels only the call with `call`, which is in place (see `# Safety`); when that
+        // call has already ended it fails, which is fine.
+        let _ = unsafe { CancelIoEx(self.pipe, Some(call)) };
         // SAFETY: as above; with `bwait` it returns only once the call has ended, cancelled or
-        // completed.
-        let ended = unsafe { GetOverlappedResult(self.pipe, overlapped, &raw mut moved, true) };
+        // completed, so the kernel writes `call` no more after it.
+        let ended = unsafe { GetOverlappedResult(self.pipe, call, &raw mut moved, true) };
         if woke == WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
             return Ended::Stopped;
         }
