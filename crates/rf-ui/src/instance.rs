@@ -133,16 +133,19 @@ impl InstanceLock {
             .spawn(move || {
                 loop {
                     std::thread::sleep(SHOW_POLL);
-                    // Held while a request is taken: once `RequestStop::stop` has returned, none
-                    // is.
-                    let flag = stopped.lock();
-                    if *flag {
-                        return;
+                    // Held while a request is taken: once `RequestStop::stop` (or `hold`) has
+                    // returned, none is. A request left while the stop is held is not taken: the
+                    // start that made it finds out by itself.
+                    let taking = stopped.lock();
+                    match *taking {
+                        Taking::Stopped => return,
+                        Taking::Held => continue,
+                        Taking::Yes => {}
                     }
                     // Only the one that takes the file away answers it.
                     let shown = std::fs::remove_file(&show).is_ok();
                     let ended = std::fs::remove_file(&quit).is_ok();
-                    drop(flag);
+                    drop(taking);
                     if shown {
                         on_show();
                     }
@@ -185,9 +188,22 @@ impl Drop for RequestWatch {
 /// Stops a [`RequestWatch`] from taking requests, and the app's server of requests from taking
 /// any more ([`answer`]). The app's end stops it as it begins: an app that is ending cannot show
 /// its window to a second start, which then finds out by itself ([`take_or_ask`]), or is told
-/// so ([`take_or_hand_over`]). Cloning is cheap.
+/// so ([`take_or_hand_over`]). The removal of the app holds it while it may still stop (the
+/// backup), and lets it go if it does: the app then goes on, and takes requests again. Cloning
+/// is cheap.
 #[derive(Clone, Debug, Default)]
-pub struct RequestStop(Arc<Mutex<bool>>);
+pub struct RequestStop(Arc<Mutex<Taking>>);
+
+/// Whether requests are taken ([`RequestStop`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Taking {
+    #[default]
+    Yes,
+    /// Not for now: the app may be ending (its removal works).
+    Held,
+    /// Never again: the app ends.
+    Stopped,
+}
 
 impl RequestStop {
     /// One not stopped yet, of its own: for the server of requests when there is no look.
@@ -197,35 +213,55 @@ impl RequestStop {
 
     /// No request is taken from now on. Waits only while one is being taken.
     pub fn stop(&self) {
-        *self.lock() = true;
+        *self.lock() = Taking::Stopped;
+    }
+
+    /// No request is taken until [`RequestStop::release`], as after [`RequestStop::stop`]: the
+    /// app may be ending. Waits only while one is being taken.
+    pub fn hold(&self) {
+        let mut taking = self.lock();
+        if *taking == Taking::Yes {
+            *taking = Taking::Held;
+        }
+    }
+
+    /// Requests are taken again after [`RequestStop::hold`]: the app goes on. Nothing once
+    /// [`RequestStop::stop`] has run.
+    pub fn release(&self) {
+        let mut taking = self.lock();
+        if *taking == Taking::Held {
+            *taking = Taking::Yes;
+        }
     }
 
     /// Whether [`RequestStop::stop`] has run.
     pub fn is_stopped(&self) -> bool {
-        *self.lock()
+        *self.lock() == Taking::Stopped
     }
 
-    /// Runs `f`, which takes a request, unless the stop has come: `None` then. The stop waits
-    /// for `f`, so once [`RequestStop::stop`] has returned no request is taken any more.
+    /// Runs `f`, which takes a request, unless the stop has come or is held: `None` then. The
+    /// stop waits for `f`, so once [`RequestStop::stop`] (or [`RequestStop::hold`]) has returned
+    /// no request is taken any more.
     pub fn unless_stopped<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
-        let stopped = self.lock();
-        if *stopped {
+        let taking = self.lock();
+        if *taking != Taking::Yes {
             return None;
         }
         let taken = f();
-        drop(stopped);
+        drop(taking);
         Some(taken)
     }
 
-    fn lock(&self) -> MutexGuard<'_, bool> {
+    fn lock(&self) -> MutexGuard<'_, Taking> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 /// What the app's server of requests answers a request (WINX-05), on the server's thread:
 /// [`Reply::Ok`] once `post` has handed it to the event loop (`true`), which opens it there;
-/// [`Reply::Ending`] once the app's end has begun (`stop`), or when the event loop has ended
-/// and takes nothing (`false`). It only posts and answers: a slow answer would hold up the
+/// [`Reply::Ending`] once the app's end has begun (`stop`), while it may be ending (the stop is
+/// held: the app's removal works), or when the event loop has ended and takes nothing
+/// (`false`). It only posts and answers: a slow answer would hold up the
 /// next client.
 pub fn answer(stop: &RequestStop, post: impl FnOnce() -> bool) -> Reply {
     match stop.unless_stopped(post) {
@@ -733,6 +769,22 @@ mod tests {
             answer(&stop, || panic!("nothing is posted once the end has begun")),
             Reply::Ending
         );
+        // The removal of the app holds the stop while it may still stop, and lets it go when
+        // it does: the app goes on and takes requests again. An end that came meanwhile stays.
+        let held = RequestStop::new();
+        held.hold();
+        assert!(!held.is_stopped());
+        assert_eq!(
+            answer(&held, || panic!("nothing is posted while it may be ending")),
+            Reply::Ending
+        );
+        held.release();
+        assert_eq!(answer(&held, || true), Reply::Ok);
+        held.hold();
+        held.stop();
+        held.release();
+        assert!(held.is_stopped());
+        assert_eq!(answer(&held, || true), Reply::Ending);
         // The look for `show.request` and the server stop as one.
         let dir = tempfile::tempdir().expect("a temporary folder");
         let running = InstanceLock::acquire(dir.path()).expect("the lock");

@@ -111,8 +111,14 @@ impl Controller {
     }
 
     /// 완전 삭제… was confirmed ([`AppState::begin_removal`](crate::state::AppState)): the
-    /// first part, the backup, on a worker.
+    /// first part, the backup, on a worker. From now on, as the state takes no request from
+    /// outside any more (it is quitting), the server of requests answers that the app is ending,
+    /// and a second start waits for the lock or says that the app runs; if the removal stops
+    /// before anything was touched, the app takes requests again (`removal_stopped`).
     pub(super) fn remove_app(&self, backup: bool) {
+        if let Some(stop) = self.request_stop.borrow().as_ref() {
+            stop.hold();
+        }
         let id = self.id;
         let Some(context) = self.removal.borrow().clone() else {
             return self.removal_stopped(RemovalStop::BackupFailed(
@@ -208,9 +214,13 @@ impl Controller {
         }
     }
 
-    /// The removal stopped: the window says so.
+    /// The removal stopped: the window says so, and the app takes requests from outside again
+    /// as it goes on (after the engine ended, the end has stopped them for good).
     fn removal_stopped(&self, stop: RemovalStop) {
         self.update(|state| state.removal_stopped(stop));
+        if let Some(stop) = self.request_stop.borrow().as_ref() {
+            stop.release();
+        }
     }
 }
 
