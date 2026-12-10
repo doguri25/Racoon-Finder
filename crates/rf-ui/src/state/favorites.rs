@@ -183,7 +183,8 @@ impl AppState {
     /// this one takes only what differs, so that its trees, its cursor and an open picker stay
     /// as they are. A change of the favorites starts the trees again from the new roots, as it
     /// does in the window that made it; the recent folders change in place, the folders found
-    /// missing that stay listed keep their marks, and only the new ones are looked at.
+    /// missing that stay listed keep their marks, but for the one the other window put first,
+    /// which it has just visited (as a visit here does), and only the new ones are looked at.
     pub(super) fn take_shared_sidebar(&mut self, settings: &Settings) -> Vec<Effect> {
         let favorites: Vec<Favorite> = settings
             .favorites
@@ -218,9 +219,16 @@ impl AppState {
             .filter(|folder| !self.kept.recent.contains(folder))
             .cloned()
             .collect();
+        // The folder the other window put first is there: it has just been visited.
+        let visited = recent
+            .first()
+            .filter(|first| self.kept.recent.first() != Some(*first))
+            .cloned();
         self.kept.recent = recent;
         let asked = self.folders_to_check();
-        self.kept.missing.retain(|gone| asked.contains(gone));
+        self.kept
+            .missing
+            .retain(|gone| asked.contains(gone) && Some(gone) != visited.as_ref());
         if let Some(RecentAt::Item(at)) = self.kept.cursor {
             self.kept.cursor = Some(match self.kept.recent.len().checked_sub(1) {
                 Some(last) => RecentAt::Item(at.min(last)),

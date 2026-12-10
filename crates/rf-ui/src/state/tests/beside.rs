@@ -78,6 +78,31 @@ fn another_window_s_new_recent_folder_leaves_this_one_s_tree_and_marks_as_they_a
     assert_eq!(effects, [Effect::CheckFolders(vec![folder("c")])]);
 }
 
+#[test]
+fn a_folder_another_window_just_visited_loses_its_missing_mark_here_too() {
+    let mut b = window_with_a_sidebar();
+    // Window A, with the same sidebar, goes to `gone`, which is there for A: it comes first.
+    let mut a = ready(vec![], vec![]);
+    let _ = a.set_recent_folders(vec![folder("gone")]);
+    a.note_visits();
+    let _ = a.go_to(folder("gone"));
+    a.note_visits();
+    let mut settings = Settings::default();
+    a.save_sidebar(&mut settings);
+
+    let effects = b.take_shared(&settings);
+    assert_eq!(
+        b.recent_folders(),
+        [folder("gone"), folder("a"), folder("b")]
+    );
+    // B marks it no more, as A's own visit unmarked it there; B's tree stays open where it was,
+    // its cursor too, and nothing new is looked at.
+    assert!(!b.is_missing(&folder("gone")));
+    assert_eq!(tree_labels(&b), ["임시", "a", "b", "b1", "c"]);
+    assert_eq!(b.tree_cursor_row(), Some(2));
+    assert!(effects.is_empty(), "{effects:?}");
+}
+
 /// A question of the job `job` before it writes anything: the pre-flight check found problems.
 fn preflight(id: u64, job: u64) -> Question {
     Question {
