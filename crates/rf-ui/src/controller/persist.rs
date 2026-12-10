@@ -927,9 +927,10 @@ impl Controller {
         self.plan_save();
     }
 
-    /// The language chosen in 보기 ▸ 테마 (I18N-01): the settings keep it, and the run speaks
-    /// it at once (시스템 설정 따르기: the system's language as it is now, [`i18n::spoken_for`]),
-    /// when it spoke another: every window takes all its words again ([`Controller::reword`]).
+    /// The language chosen in 보기 ▸ 테마 (I18N-01): the settings keep it, every window's menu
+    /// shows it as chosen, and the run speaks it at once (시스템 설정 따르기: the system's
+    /// language as it is now, [`i18n::spoken_for`]), when it spoke another: every window takes
+    /// all its words again ([`Controller::reword`]).
     pub(super) fn choose_language(&self, choice: LanguageChoice) {
         let before = std::mem::replace(&mut self.settings.borrow_mut().language, choice);
         if let Some(window) = self.window.upgrade() {

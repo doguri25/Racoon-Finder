@@ -293,13 +293,11 @@ impl Controller {
 
     /// Another window changed what the windows share of the settings, to `settings` (`text`):
     /// this window shows it at once, its look and its choices, and keeps its own tabs, layout
-    /// and place.
+    /// and place. Its language is not among them: the window that chose it gives it to every
+    /// window itself, words and all ([`Controller::choose_language`]).
     fn take_shared(&self, settings: &Settings, text: &str) {
         self.shared_sent.replace(Some(text.to_owned()));
         self.show_look(settings.look());
-        if let Some(window) = self.window.upgrade() {
-            window.set_language_choice(persist::language_number(settings.language));
-        }
         if self.state.borrow().is_some() {
             self.update(|state| state.take_shared(settings));
         }
