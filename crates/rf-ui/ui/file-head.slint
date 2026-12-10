@@ -4,8 +4,9 @@
 // The name, always first, takes the room the others leave, and never less than its least; the
 // others follow in the order Rust gives (`columns`), as wide as Rust says. When they leave the
 // name less than its least, the header and the rows are wider than the list, which scrolls
-// sideways (`scroll-x`, the list's `content-x`): every column chosen shows. A head's right click,
-// or one between the heads, opens the menu that shows or hides the columns; a head dragged
+// sideways (`scroll-x`, the list's `content-x`): every column chosen shows. A head's right press,
+// or one between the heads, asks for the menu that shows or hides the columns (`menu-wanted`,
+// the menu the app draws: Rust's `state::pane_menus`, `menu.slint`); a head dragged
 // sideways moves its column among the others (a drag of the pointer, not a drag of items: it
 // carries no payload and nothing drops it). The border before a column belongs to that column:
 // dragged, it makes the column wider or narrower and the columns after it stay where they are,
@@ -16,8 +17,8 @@
 
 import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
-import { Shortcuts } from "shortcuts.slint";
 import { ScrollCue, EdgeScroll, SelectBox } from "widgets.slint";
+import { AppMenuArea } from "menu.slint";
 import { Tr } from "tr.slint";
 
 // A column after the name, as Rust says: its number (1 size, 2 modified, 3 kind, 4 created,
@@ -45,8 +46,8 @@ component SecondKeyMark inherits Text {
 // A column head: its name, an arrow on the column the rows are sorted by first (a fainter one
 // on the column of the second key, with a "2" in a theme with marks). A left click is `clicked`, with Shift or not; a left press
 // moved sideways is a drag of the head along the header (`movable`), told where the pointer is
-// (`dragging`, relative to the head) and where it was let go (`dropped`); a right click asks
-// for the header's menu at a point of the head.
+// (`dragging`, relative to the head) and where it was let go (`dropped`); a right press asks
+// for the header's menu at its point (`menu`, in the window's coordinates).
 component HeadCell inherits Rectangle {
     in property <string> text;
     // 0 the rows are not sorted by this column, 1 they are first, 2 second.
@@ -60,6 +61,9 @@ component HeadCell inherits Rectangle {
     callback menu(x: length, y: length);
 
     private property <bool> moving;
+    // The left button went down on this head: a release is a click only after a press of its
+    // own (one that a menu took as it closed is none).
+    private property <bool> own-press;
 
     accessible-role: button;
     accessible-label: root.text;
@@ -93,7 +97,7 @@ component HeadCell inherits Rectangle {
     touch := TouchArea {
         pointer-event(event) => {
             if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
-                root.menu(self.mouse-x, self.mouse-y);
+                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 return;
             }
             if (event.button != PointerEventButton.left) {
@@ -101,16 +105,21 @@ component HeadCell inherits Rectangle {
             }
             if (event.kind == PointerEventKind.down) {
                 root.moving = false;
+                root.own-press = true;
             } else if (event.kind == PointerEventKind.up) {
                 if (root.moving) {
                     root.moving = false;
                     root.dropped(self.mouse-x);
-                } else if (self.has-hover) {
+                } else if (self.has-hover && root.own-press) {
                     root.clicked(event.modifiers.shift);
                 }
-            } else if (event.kind == PointerEventKind.cancel && root.moving) {
-                root.moving = false;
-                root.dropped(-1000000px);
+                root.own-press = false;
+            } else if (event.kind == PointerEventKind.cancel) {
+                root.own-press = false;
+                if (root.moving) {
+                    root.moving = false;
+                    root.dropped(-1000000px);
+                }
             }
         }
         moved => {
@@ -152,8 +161,9 @@ export component FileHead inherits Rectangle {
 
     // A click on the head of column `column` (with Shift: `then`).
     callback sort(column: int, then: bool);
-    // The head's menu showed or hid the column numbered `column`.
-    callback column-toggled(column: int);
+    // A right press on a head or between them, at (`x`, `y`) of the window: the header's menu
+    // (which shows or hides the columns, and moves and fits them) is wanted there.
+    callback menu-wanted(x: length, y: length);
     // The column at `from` among those after the name was dragged to `slot` (0 before the
     // first of them, their number after the last).
     callback column-moved(from: int, slot: int);
@@ -336,169 +346,17 @@ export component FileHead inherits Rectangle {
         font-weight: 500;
     }
 
-    // The check marks of the head's menu, set from `shows` as it opens (a checkable item flips
-    // its own mark as it is chosen).
-    private property <bool> mark-size;
-    private property <bool> mark-modified;
-    private property <bool> mark-created;
-    private property <bool> mark-kind;
-    private property <bool> mark-extension;
-    private property <bool> mark-attributes;
-    private property <bool> mark-accessed;
-    private property <bool> mark-path;
-    private property <bool> mark-original;
-    private property <bool> mark-deleted;
-    function show-head-menu(x: length, y: length) {
-        root.mark-original = root.shows[9];
-        root.mark-deleted = root.shows[10];
-        root.mark-size = root.shows[1];
-        root.mark-modified = root.shows[2];
-        root.mark-kind = root.shows[3];
-        root.mark-created = root.shows[4];
-        root.mark-extension = root.shows[5];
-        root.mark-attributes = root.shows[6];
-        root.mark-accessed = root.shows[7];
-        root.mark-path = root.shows[8];
-        head-menu.show({ x: x, y: y });
-    }
-
-
     // The heads, as wide as the rows, scrolled as the list is.
     heads := Rectangle {
         x: root.scroll-x;
         width: root.content-width;
         height: parent.height;
 
-        // The menu of the header: a right click on a head, or between them, opens it (with its
-        // marks set first, `show-head-menu`), not a press the menu would take itself.
-        head-menu := ContextMenuArea {
-            enabled: false;
-
-            Menu {
-                // The trash's (NAV-16): where an item was, and when it was trashed.
-                if root.place == 1: MenuItem {
-                    title: Tr.column-original;
-                    checkable: true;
-                    checked <=> root.mark-original;
-                    activated => {
-                        root.column-toggled(9);
-                    }
-                }
-                if root.place == 1: MenuItem {
-                    title: Tr.column-deleted;
-                    checkable: true;
-                    checked <=> root.mark-deleted;
-                    activated => {
-                        root.column-toggled(10);
-                    }
-                }
-                MenuItem {
-                    title: Tr.column-size;
-                    checkable: true;
-                    checked <=> root.mark-size;
-                    activated => {
-                        root.column-toggled(1);
-                    }
-                }
-                if root.place == 0: MenuItem {
-                    title: Tr.column-modified;
-                    checkable: true;
-                    checked <=> root.mark-modified;
-                    activated => {
-                        root.column-toggled(2);
-                    }
-                }
-                if root.place == 0: MenuItem {
-                    title: Tr.column-created;
-                    checkable: true;
-                    checked <=> root.mark-created;
-                    activated => {
-                        root.column-toggled(4);
-                    }
-                }
-                if root.place == 0: MenuItem {
-                    title: Tr.column-accessed;
-                    checkable: true;
-                    checked <=> root.mark-accessed;
-                    activated => {
-                        root.column-toggled(7);
-                    }
-                }
-                MenuItem {
-                    title: Tr.column-kind;
-                    checkable: true;
-                    checked <=> root.mark-kind;
-                    activated => {
-                        root.column-toggled(3);
-                    }
-                }
-                MenuItem {
-                    title: Tr.column-extension;
-                    checkable: true;
-                    checked <=> root.mark-extension;
-                    activated => {
-                        root.column-toggled(5);
-                    }
-                }
-                if root.place == 0: MenuItem {
-                    title: Tr.column-attributes;
-                    checkable: true;
-                    checked <=> root.mark-attributes;
-                    activated => {
-                        root.column-toggled(6);
-                    }
-                }
-                // The folder of each item: one folder's on every row here, many once a view
-                // lists the items of many (search, a flat view).
-                if root.place == 0: MenuItem {
-                    title: Tr.column-path;
-                    checkable: true;
-                    checked <=> root.mark-path;
-                    activated => {
-                        root.column-toggled(8);
-                    }
-                }
-                MenuSeparator { }
-                // The order and the widths from the keys, as a head or a border dragged.
-                Menu {
-                    title: Tr.view-column-order;
-                    enabled: root.columns.length > 1;
-
-                    for column[i] in root.columns: Menu {
-                        title: column.title;
-
-                        MenuItem {
-                            title: Tr.view-column-left;
-                            enabled: i > 0;
-                            activated => {
-                                root.column-moved(i, i - 1);
-                            }
-                        }
-                        MenuItem {
-                            title: Tr.view-column-right;
-                            enabled: i < root.columns.length - 1;
-                            activated => {
-                                root.column-moved(i, i + 2);
-                            }
-                        }
-                    }
-                }
-                MenuItem {
-                    title: Shortcuts.titled(Tr.view-fit-columns, Shortcuts.fit-columns);
-                    enabled: root.columns.length > 0;
-                    activated => {
-                        root.fit-all();
-                    }
-                }
-            }
-
-            // A right click between the heads, or beside them.
-            TouchArea {
-                pointer-event(event) => {
-                    if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
-                        root.show-head-menu(self.mouse-x, self.mouse-y);
-                    }
-                }
+        // A right press between the heads, or beside them, asks for the header's menu, as one
+        // on a head does; it takes the other presses there too, which do nothing.
+        AppMenuArea {
+            wanted(x, y) => {
+                root.menu-wanted(x, y);
             }
         }
 
@@ -523,7 +381,7 @@ export component FileHead inherits Rectangle {
                 root.sort(0, shift);
             }
             menu(x, y) => {
-                root.show-head-menu(self.x + x, y);
+                root.menu-wanted(x, y);
             }
         }
         for column[i] in root.columns: HeadCell {
@@ -541,7 +399,7 @@ export component FileHead inherits Rectangle {
                 }
             }
             menu(x, y) => {
-                root.show-head-menu(self.x + x, y);
+                root.menu-wanted(x, y);
             }
             dragging(at) => {
                 root.head-drag = i;

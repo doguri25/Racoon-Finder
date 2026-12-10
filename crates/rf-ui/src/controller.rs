@@ -798,6 +798,21 @@ fn connect_visits(window: &MainWindow) {
     });
 }
 
+/// What the menu of 놓을 때 묻기 chose (`drop-menu-chosen`): `move`, `copy`, `link`, or `cancel`
+/// (and anything else), which makes no drop.
+fn drop_menu_chosen(name: &str) {
+    if name == "link" {
+        with(|c| c.update(AppState::drop_menu_link));
+        return;
+    }
+    let mode = match name {
+        "move" => Some(TransferMode::Move),
+        "copy" => Some(TransferMode::Copy),
+        _ => None,
+    };
+    with(|c| c.update(|state| state.drop_menu_chosen(mode)));
+}
+
 /// The callbacks of a drag of rows: a hover over a place and a drop there, the choice of the
 /// menu of 놓을 때 묻기, and 보기 ▸ 설정 ▸ 끌어 놓기: ….
 fn connect_drops(window: &MainWindow) {
@@ -807,18 +822,7 @@ fn connect_drops(window: &MainWindow) {
     window.on_drop_items(|data, place, s, i| {
         with(|c| c.drop_items(&data, place, s, i)).unwrap_or(DragAction::None)
     });
-    window.on_drop_menu_chosen(|name| {
-        if name == "link" {
-            with(|c| c.update(AppState::drop_menu_link));
-            return;
-        }
-        let mode = match name.as_str() {
-            "move" => Some(TransferMode::Move),
-            "copy" => Some(TransferMode::Copy),
-            _ => None,
-        };
-        with(|c| c.update(|state| state.drop_menu_chosen(mode)));
-    });
+    window.on_drop_menu_chosen(|name| drop_menu_chosen(&name));
     window.on_drag_default_chosen(|choice| {
         if let Some(default) = ui_bridge::drag_default_of(choice) {
             with(|c| {
@@ -3916,6 +3920,11 @@ impl Controller {
             MenuShown::Item { side, row } => window
                 .invoke_show_item_menu(side_number(side), i32::try_from(row).unwrap_or(i32::MAX)),
             MenuShown::Folder(side) => window.invoke_show_blank_menu(side_number(side)),
+            // The apps come from a worker, a while after 연결 프로그램으로 열기… closed the item
+            // menu (and only for the request that is current, `AppState::apps_found`): another
+            // menu that shows by then (the next one opened, a drop's that waits) stays, and the
+            // apps' never shows.
+            MenuShown::Apps(_) if window.get_app_menu_shows() => {}
             MenuShown::Apps(titles) => {
                 ui_bridge::set_rows(
                     &self.open_with_apps,
@@ -5507,7 +5516,19 @@ mod tests {
             }
         };
         let escape: SharedString = char::from(slint::platform::Key::Escape).to_string().into();
-        for close in ["Esc", "a press beside it"] {
+        // What the menu tells the window it chose, which goes on to Rust as the controller has it.
+        let said = Rc::new(RefCell::new(Vec::<String>::new()));
+        let record = Rc::clone(&said);
+        d.window.on_drop_menu_chosen(move |name| {
+            record.borrow_mut().push(name.to_string());
+            drop_menu_chosen(&name);
+        });
+        for close in [
+            "Esc",
+            "a press beside it",
+            "the window's loss of focus",
+            "another menu in its place",
+        ] {
             c.file_dropped(file.clone());
             turns();
             assert_eq!(shown_menu(&d), Some(drop_menu.clone()), "{close}");
@@ -5518,6 +5539,26 @@ mod tests {
                 d.window.window().dispatch_event(WindowEvent::KeyReleased {
                     text: escape.clone(),
                 });
+            } else if close == "the window's loss of focus" {
+                d.window
+                    .window()
+                    .dispatch_event(WindowEvent::WindowActiveChanged(false));
+                turns();
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+                turns();
+                d.window
+                    .window()
+                    .dispatch_event(WindowEvent::WindowActiveChanged(true));
+            } else if close == "another menu in its place" {
+                // The 보기 menu, from its key: the drop's menu goes, and the 보기 menu shows.
+                d.window.invoke_show_view_menu();
+                turns();
+                assert_eq!(
+                    shown_menu(&d),
+                    Some(ui_bridge::word(&d.window, "toolbar-view")),
+                    "{close}"
+                );
+                d.window.invoke_close_app_menu();
             } else {
                 // Beside its panel, on the right pane's list.
                 let beside = i_slint_backend_testing::ElementHandle::find_by_element_type_name(
@@ -5538,6 +5579,12 @@ mod tests {
             }
             turns();
             assert_eq!(shown_menu(&d), None, "{close}");
+            // The menu said 취소 once, as it closed.
+            assert_eq!(
+                said.borrow_mut().drain(..).collect::<Vec<_>>(),
+                ["cancel"],
+                "{close}"
+            );
             // The drop was answered as 취소: a choice now makes nothing.
             let later = c
                 .state
@@ -5548,6 +5595,46 @@ mod tests {
             turns();
             assert!(file.exists(), "{close}");
             assert!(!into.exists(), "{close}");
+        }
+        d.end();
+    }
+
+    /// The apps that can open a file come a while after the item menu closed: a menu that shows
+    /// by then stays, and the apps' never shows; with none showing, theirs does.
+    #[test]
+    fn the_apps_that_come_late_leave_the_menu_that_shows() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        let view = ui_bridge::word(&d.window, "toolbar-view");
+        d.window.invoke_show_view_menu();
+        assert_eq!(shown_menu(&d), Some(view.clone()));
+        c.show_menu(MenuShown::Apps(vec!["Writer".to_owned()]));
+        assert_eq!(shown_menu(&d), Some(view));
+        d.window.invoke_close_app_menu();
+        assert_eq!(shown_menu(&d), None);
+        c.show_menu(MenuShown::Apps(vec!["Writer".to_owned()]));
+        assert_eq!(
+            shown_menu(&d),
+            Some(ui_bridge::word(&d.window, "command-open-with"))
+        );
+        d.window.invoke_close_app_menu();
+        d.end();
+    }
+
+    /// The keys open the menus of the sidebar the app draws: a favorite's and the empty part's,
+    /// in the tree that has the keys, by their names for the screen readers.
+    #[test]
+    fn the_keys_open_the_sidebar_s_menus() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        for (menu, name) in [
+            (MenuShown::Favorite { index: 0 }, "favorite-menu-name"),
+            (MenuShown::FavoritesBlank, "sidebar-menu-name"),
+        ] {
+            c.show_menu(menu);
+            assert_eq!(shown_menu(&d), Some(ui_bridge::word(&d.window, name)));
+            d.window.invoke_close_app_menu();
+            assert_eq!(shown_menu(&d), None);
         }
         d.end();
     }

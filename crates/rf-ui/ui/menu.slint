@@ -491,14 +491,14 @@ export component AppMenu {
     }
 }
 
-// Where a right press opens a menu the app draws, in the place of Slint's `ContextMenuArea`: it
-// wraps what the menu is of, and a right press there that its children leave (a row takes its
-// own) tells `wanted` the point of the press, in the window's coordinates, for
-// `app-menu.open(x, y, 0px)` once Rust has the menu's items. The keys that open a menu (the
-// menu key, Shift+F10, macOS ⌃↩) are `keys.rs`'s, never this one's; a long press is Rust's
-// (`pointer.rs`). It takes every press it is under, as a `TouchArea` does: a left click comes
-// as `clicked`, for what a click there did before it was here, and `enabled: false` leaves the
-// presses to what is under it, as a `ContextMenuArea` that is off does.
+// Where a right press opens a menu the app draws (every menu of the window is one: none is
+// Slint's own `ContextMenuArea` any more): it wraps what the menu is of, and a right press there
+// that its children leave (a row takes its own) tells `wanted` the point of the press, in the
+// window's coordinates, for `app-menu.open(x, y, 0px)` once Rust has the menu's items. The keys
+// that open a menu (the menu key, Shift+F10, macOS ⌃↩) are `keys.rs`'s, never this one's; a
+// long press is Rust's (`pointer.rs`). It takes every press it is under, as a `TouchArea` does:
+// a left click comes as `clicked`, for what a click there did before it was here, and
+// `enabled: false` leaves the presses to its children and to what is under it.
 export component AppMenuArea inherits TouchArea {
     callback wanted(x: length, y: length);
 

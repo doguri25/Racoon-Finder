@@ -6,13 +6,20 @@
 //! matters ([`closed_unchosen`]: a drop that asked is never made). [`wire`] gives a main window
 //! all of it as it is made (`ui_bridge::new_main_window`), so the screens' tests have it too.
 //!
-//! The menus: the 보기 menu ([`view_menu`]), and the menus of a pane's list and of what it does
+//! The menus: the 보기 menu ([`view_menu`]); the menus of a pane's list and of what it does
 //! ([`crate::state::list_menus`]): the item menu, the folder's, the drop's, the apps' and the
-//! visit history's.
+//! visit history's; the menus of a pane's column heads and of a tab, and the 선택 menu
+//! ([`crate::state::pane_menus`]); and the menus of the sidebar's tree: a favorite's, its empty
+//! part's and a folder row's ([`crate::state::sidebar_menus`]). Every menu of the window is
+//! one of these: Slint opens none of its own.
 //!
 //! A menu's words are the window's (`Tr`, `Shortcuts`) as it opens, and again after a switch of
 //! language while it shows (`app-menu-reword`, from `Controller::reword`); so are the lines Rust
-//! gave the window for it (the apps, the visits, the item menu's facts), read as they are then.
+//! gave the window for it (the apps, the visits, the item menu's facts, the tabs, the columns'
+//! heads, the favorites), read as they are then.
+//!
+//! The menu is the window's own: each main window has one (`wire`), which shows one menu at a
+//! time, and what it shows lives here, not in the state.
 //! Its levels take the window's height again as it changes while the menu shows
 //! (`app-menu-room-changed`), and the window learns what its keys are on (`app-menu-keys`),
 //! which the menu's keys say to the screen readers.
@@ -30,6 +37,10 @@ use crate::state::list_menus::{
 };
 use crate::state::menu::{
     MAX_DEPTH, MenuId, MenuItem, MenuMetrics, MenuModel, MenuOutcome, ShownLevel,
+};
+use crate::state::pane_menus::{HeadMenuFacts, TabMenuFacts, head_menu, select_menu, tab_menu};
+use crate::state::sidebar_menus::{
+    FavoriteMenuFacts, favorite_menu, favorites_blank_menu, row_add_menu,
 };
 use crate::state::view_menu::{ViewMenuFacts, view_menu};
 use crate::ui_bridge;
@@ -59,16 +70,36 @@ enum About {
     /// `visits:WAY`: the visit history's menu of way `way` (0 behind, 1 ahead, −1 both, from its
     /// key).
     Visits { way: i32 },
+    /// `head:SIDE`: the menu of pane `side`'s column heads.
+    Heads { side: i32 },
+    /// `tab:SIDE:INDEX`: the menu of tab `index` of pane `side`.
+    Tab { side: i32, index: i32 },
+    /// `select`: the 선택 menu of the toolbar, of the active pane.
+    Select,
+    /// `favorite:TREE:INDEX`: the menu of favorite `index` in tree `tree`'s sidebar (0 the shared
+    /// tree or the left pane's, 1 the right pane's).
+    Favorite { tree: i32, index: i32 },
+    /// `favorites:TREE`: the menu of the empty part of tree `tree`'s sidebar.
+    FavoritesBlank { tree: i32 },
+    /// `add-folder:TREE:ROW`: the menu of row `row` of tree `tree`'s list (its place in the list),
+    /// a folder that is no favorite.
+    AddFolder { tree: i32, row: i32 },
 }
 
 impl About {
     /// What the menu named `name` is of; `None` for no menu of the window's.
     fn of(name: &str) -> Option<About> {
         let (kind, arg) = name.split_once(':').unwrap_or((name, ""));
-        let side = || match arg {
+        let side_of = |arg: &str| match arg {
             "0" => Some(0),
             "1" => Some(1),
             _ => None,
+        };
+        let side = || side_of(arg);
+        // `SIDE:N`, a side and a number of at least 0.
+        let side_and = || {
+            let (side, n) = arg.split_once(':')?;
+            Some((side_of(side)?, n.parse::<i32>().ok().filter(|n| *n >= 0)?))
         };
         match kind {
             "view" => Some(About::View),
@@ -84,6 +115,12 @@ impl About {
             },
             "open-with" => Some(About::Apps),
             "visits" => arg.parse().ok().map(|way| About::Visits { way }),
+            "head" => side().map(|side| About::Heads { side }),
+            "tab" => side_and().map(|(side, index)| About::Tab { side, index }),
+            "select" => Some(About::Select),
+            "favorite" => side_and().map(|(tree, index)| About::Favorite { tree, index }),
+            "favorites" => side().map(|tree| About::FavoritesBlank { tree }),
+            "add-folder" => side_and().map(|(tree, row)| About::AddFolder { tree, row }),
             _ => None,
         }
     }
@@ -121,9 +158,7 @@ pub fn wire(window: &MainWindow) {
 
     let (each, to) = (Rc::clone(&menus), weak.clone());
     window.on_app_menu_wanted(move |name| {
-        if let Some(window) = to.upgrade() {
-            each.want(&window, &name);
-        }
+        to.upgrade().is_some_and(|window| each.want(&window, &name))
     });
     let (each, to) = (Rc::clone(&menus), weak.clone());
     window.on_app_menu_key(move |text, ctrl, alt, shift, meta| {
@@ -216,14 +251,19 @@ pub fn wire(window: &MainWindow) {
 }
 
 impl Menus {
-    /// The menu `name` is about to show: its items, as the window has them now. One that showed
-    /// still (a menu Rust opens, the apps', in the place of another) closes with nothing chosen.
-    fn want(&self, window: &MainWindow, name: &str) {
-        self.settle.stop();
+    /// The menu `name` is about to show: its items, as the window has them now; `false` for a
+    /// menu with no items (a list of no place the window knows) or of nothing the window has,
+    /// which does not show, and leaves a menu that shows as it is. One that showed still (a menu
+    /// Rust opens in the place of another) closes with nothing chosen.
+    fn want(&self, window: &MainWindow, name: &str) -> bool {
         let Some(about) = About::of(name) else {
-            return;
+            return false;
         };
         let (title, items) = items_of(window, about);
+        if items.is_empty() {
+            return false;
+        }
+        self.settle.stop();
         let replaced = self.open.borrow_mut().replace(Open {
             about,
             title,
@@ -239,6 +279,7 @@ impl Menus {
         if let Some(replaced) = replaced {
             closed_unchosen(window, replaced.about);
         }
+        true
     }
 
     /// What `change` does to the model of the menu that shows (nothing without one).
@@ -466,7 +507,72 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
                 .collect();
             (word("toolbar-visits"), visits_menu(&lines))
         }
+        About::Heads { side } => {
+            let view = pane_view(window, side);
+            let facts = HeadMenuFacts {
+                place: view.place,
+                shows: view.shows.iter().collect(),
+                columns: view
+                    .columns
+                    .iter()
+                    .map(|column| column.title.to_string())
+                    .collect(),
+            };
+            (word("head-menu-name"), head_menu(&facts, &word, &key))
+        }
+        About::Tab { side, index } => {
+            let view = pane_view(window, side);
+            let tab = usize::try_from(index)
+                .ok()
+                .and_then(|at| view.tabs.row_data(at));
+            let items = tab.map_or_else(Vec::new, |tab| {
+                let facts = TabMenuFacts {
+                    closable: view.tabs.row_count() > 1,
+                    can_close_others: tab.can_close_others,
+                    can_close_right: tab.can_close_right,
+                    pinned: tab.pinned,
+                    can_reopen: view.can_reopen,
+                };
+                tab_menu(facts, &word, &key)
+            });
+            (word("tab-menu-name"), items)
+        }
+        About::Select => (
+            word("select-menu-name"),
+            select_menu(window.get_checkbox_select(), &word, &key),
+        ),
+        About::Favorite { tree, index } => (
+            word("favorite-menu-name"),
+            favorite_menu(favorite_facts(window, tree, index), &word, &key),
+        ),
+        About::FavoritesBlank { .. } => (word("sidebar-menu-name"), favorites_blank_menu(&word)),
+        About::AddFolder { .. } => (word("sidebar-folder-menu-name"), row_add_menu(&word)),
     }
+}
+
+/// What pane `side` shows: 0 the left one, 1 the right one.
+fn pane_view(window: &MainWindow, side: i32) -> PaneView {
+    if side == 1 {
+        window.get_right_pane()
+    } else {
+        window.get_left_pane()
+    }
+}
+
+/// What the menu of favorite `index` offers, from the rows tree `tree` shows now: whether it moves
+/// up and down. Neither where the tree shows no such favorite.
+fn favorite_facts(window: &MainWindow, tree: i32, index: i32) -> FavoriteMenuFacts {
+    let rows = if tree == 1 {
+        window.get_right_tree()
+    } else {
+        window.get_tree()
+    };
+    rows.iter()
+        .find(|row| row.is_favorite && row.favorite == index)
+        .map_or_else(FavoriteMenuFacts::default, |row| FavoriteMenuFacts {
+            can_up: row.can_up,
+            can_down: row.can_down,
+        })
 }
 
 /// The key the window shows for the `Shortcuts` property `name` (of those the menus the app
@@ -479,6 +585,12 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
         "view-list" => shortcuts.get_view_list(),
         "view-details" => shortcuts.get_view_details(),
         "fit-columns" => shortcuts.get_fit_columns(),
+        "select-all" => shortcuts.get_select_all(),
+        "clear-selection" => shortcuts.get_clear_selection(),
+        "invert-selection" => shortcuts.get_invert_selection(),
+        "select-pattern" => shortcuts.get_select_pattern(),
+        "select-same-extension" => shortcuts.get_select_same_extension(),
+        "close-tab" => shortcuts.get_close_tab(),
         "toggle-hidden" => shortcuts.get_toggle_hidden(),
         "toggle-tree" => shortcuts.get_toggle_tree(),
         "focus-tree" => shortcuts.get_focus_tree(),
@@ -520,11 +632,7 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
 /// whether the clipboard holds files, asked as each menu shows (another app may have changed it
 /// since; Rust answers with a look that reads nothing).
 fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
-    let place = if side == 1 {
-        window.get_right_pane().place
-    } else {
-        window.get_left_pane().place
-    };
+    let place = pane_view(window, side).place;
     let menu = window.global::<ItemMenu<'_>>();
     ListMenuFacts {
         place,
@@ -650,6 +758,47 @@ fn carry_out(window: &MainWindow, about: About, id: &MenuId) {
                 window.invoke_visit_chosen(way, index);
             }
         }
+        About::Heads { side } => carry_out_heads(window, side, id),
+        // The tab's command, then the keys are the panes' (the menu has given them back to what
+        // had them as it opened).
+        About::Tab { side, index } => {
+            window.invoke_tab_command(side, index, id.as_str().into());
+            window.invoke_focus_panes();
+        }
+        About::Select => window.invoke_command(id.as_str().into()),
+        About::Favorite { tree, index } => {
+            window.invoke_favorite_command(tree, index, id.as_str().into());
+        }
+        About::FavoritesBlank { tree } => {
+            window.invoke_favorites_blank_command(tree, id.as_str().into());
+        }
+        About::AddFolder { tree, row } => {
+            window.invoke_row_command(tree, row, id.as_str().into());
+        }
+    }
+}
+
+/// Does what the item `id` of the menu of pane `side`'s column heads asks (the names of
+/// [`crate::state::pane_menus`]): a column shown or hidden, or moved, and the keys are the
+/// panes' then; or every column fitted to its texts on screen.
+fn carry_out_heads(window: &MainWindow, side: i32, id: &MenuId) {
+    let (verb, arg) = id.as_str().split_once(':').unwrap_or((id.as_str(), ""));
+    match verb {
+        "column" => {
+            window.invoke_column_toggled(side, arg.parse().unwrap_or_default());
+            window.invoke_focus_panes();
+        }
+        "move-column" => {
+            let (from, slot) = arg.split_once(':').unwrap_or((arg, ""));
+            window.invoke_column_moved(
+                side,
+                from.parse().unwrap_or_default(),
+                slot.parse().unwrap_or_default(),
+            );
+            window.invoke_focus_panes();
+        }
+        "command" if arg == "fit-columns" => window.invoke_fit_columns(side),
+        _ => {}
     }
 }
 

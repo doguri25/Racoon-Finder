@@ -307,25 +307,27 @@ component StripButton inherits Rectangle {
 
 // One tab of the strip. A left press shows it, and readies a drag of it (`drag-data`, which Rust
 // sets to the tab's as the press shows it); a middle click closes it, but for a pinned one; a
-// right click opens its menu, whose items come back as `command` (close, close-others,
-// close-right, duplicate, pin, move-other, reopen).
+// right press asks for its menu at the press (`menu-wanted`, in the window's coordinates: the
+// menu the app draws, Rust's `state::pane_menus`).
 component TabButton inherits Rectangle {
     in property <TabItem> tab;
     // The pane has other tabs: this one can close and go to the other pane.
     in property <bool> closable;
-    in property <bool> can-reopen;
     in property <data-transfer> drag-data;
     // A drag of another app over the tab, which it takes into the tab's folder.
     in property <bool> outside-here;
     callback selected();
     callback closed();
-    callback command(name: string);
+    callback menu-wanted(x: length, y: length);
     // A drag with the payload `data` over the tab: what a drop into the tab's folder does
     // (Rust chooses it), or `none`. Then the drop itself, the same way, at `x` in the tab: a drop
     // lands on the place under the pointer, so a dragged tab let go over this one comes here
     // too, though the strip took its hover.
     callback drop-check(data: data-transfer) -> DragAction;
     callback dropped(data: data-transfer, x: length) -> DragAction;
+
+    // The middle button went down on the tab (`touch`).
+    private property <bool> middle-pressed;
 
     height: 34px;
     min-width: 72px;
@@ -351,70 +353,27 @@ component TabButton inherits Rectangle {
             DragPointer.gone();
         }
 
-        menu := ContextMenuArea {
-            Menu {
-                MenuItem {
-                    title: Shortcuts.titled(Tr.common-close, Shortcuts.close-tab);
-                    enabled: root.closable;
-                    activated => {
-                        root.command("close");
-                    }
+        touch := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    root.selected();
                 }
-                MenuItem {
-                    title: Tr.tab-close-others;
-                    enabled: root.tab.can-close-others;
-                    activated => {
-                        root.command("close-others");
-                    }
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    root.menu-wanted(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 }
-                MenuItem {
-                    title: Tr.tab-close-right;
-                    enabled: root.tab.can-close-right;
-                    activated => {
-                        root.command("close-right");
-                    }
+                // A middle click closes the tab: a release after a press of its own (one that a
+                // menu took as it closed is none).
+                if (event.button == PointerEventButton.middle && event.kind == PointerEventKind.down) {
+                    root.middle-pressed = true;
                 }
-                MenuSeparator { }
-                MenuItem {
-                    title: Tr.tab-duplicate;
-                    activated => {
-                        root.command("duplicate");
-                    }
-                }
-                MenuItem {
-                    title: root.tab.pinned ? Tr.tab-unpin : Tr.tab-pin;
-                    activated => {
-                        root.command("pin");
-                    }
-                }
-                MenuItem {
-                    title: Tr.tab-move-other;
-                    enabled: root.closable;
-                    activated => {
-                        root.command("move-other");
-                    }
-                }
-                MenuSeparator { }
-                MenuItem {
-                    title: Shortcuts.titled(Tr.tab-reopen, Shortcuts.reopen-tab);
-                    enabled: root.can-reopen;
-                    activated => {
-                        root.command("reopen");
-                    }
-                }
-            }
-
-            touch := TouchArea {
-                pointer-event(event) => {
-                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                        root.selected();
-                    }
-                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                        menu.show({ x: self.mouse-x, y: self.mouse-y });
-                    }
-                    if (event.kind == PointerEventKind.up && event.button == PointerEventButton.middle && !root.tab.pinned) {
+                if (event.kind == PointerEventKind.up && event.button == PointerEventButton.middle) {
+                    if (root.middle-pressed && !root.tab.pinned) {
                         root.closed();
                     }
+                    root.middle-pressed = false;
+                }
+                if (event.kind == PointerEventKind.cancel) {
+                    root.middle-pressed = false;
                 }
             }
         }
@@ -818,8 +777,9 @@ export component Pane inherits Rectangle {
     callback tab-selected(index: int);
     callback tab-closed(index: int);
     callback tab-added();
-    // An item of tab `index`'s menu (`TabButton.command`).
-    callback tab-command(index: int, name: string);
+    // Tab `index`'s menu is wanted at (`x`, `y`) of the window (a right press on it), which the
+    // app draws.
+    callback tab-menu-wanted(index: int, x: length, y: length);
     // A drag with the payload `data` over the strip would put a tab at `slot` (0 before the
     // first tab, the number of tabs after the last): what Rust makes of it. Then the drop
     // itself, which says whether the tab moved.
@@ -845,10 +805,11 @@ export component Pane inherits Rectangle {
     // Esc closed the path field. (A field that loses focus closes silently: the focus stays
     // where the click put it.)
     callback edit-ended();
-    // The column heads of 자세히 (`FileList`): a click (with Shift: `then`), the head's menu, a
-    // head dragged, a border dragged or double-clicked.
+    // The column heads of 자세히 (`FileList`): a click (with Shift: `then`), the heads' menu
+    // wanted at (`x`, `y`) of the window (a right press, the menu the app draws), a head
+    // dragged, a border dragged or double-clicked.
     callback sort(column: int, then: bool);
-    callback column-toggled(column: int);
+    callback head-menu-wanted(x: length, y: length);
     callback column-moved(from: int, slot: int);
     callback column-resized(column: int, width: length);
     callback column-texts(column: int, first: int, count: int) -> string;
@@ -1152,7 +1113,6 @@ export component Pane inherits Rectangle {
                     width: root.tab-width;
                     tab: tab;
                     closable: root.view.tabs.length > 1;
-                    can-reopen: root.view.can-reopen;
                     drag-data: root.tab-drag-data;
                     outside-here: i == root.outside-tab;
                     selected => {
@@ -1161,8 +1121,8 @@ export component Pane inherits Rectangle {
                     closed => {
                         root.tab-closed(i);
                     }
-                    command(name) => {
-                        root.tab-command(i, name);
+                    menu-wanted(x, y) => {
+                        root.tab-menu-wanted(i, x, y);
                     }
                     drop-check(data) => {
                         return root.tab-drop-check(data, i);
@@ -1485,8 +1445,8 @@ export component Pane inherits Rectangle {
                 sort(column, then) => {
                     root.sort(column, then);
                 }
-                column-toggled(column) => {
-                    root.column-toggled(column);
+                head-menu-wanted(x, y) => {
+                    root.head-menu-wanted(x, y);
                 }
                 column-moved(from, slot) => {
                     root.column-moved(from, slot);

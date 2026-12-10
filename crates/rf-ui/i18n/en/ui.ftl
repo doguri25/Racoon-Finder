@@ -133,6 +133,8 @@ view-column-order = Column Order
 view-column-left = Move Left
 view-column-right = Move Right
 view-fit-columns = Size All Columns to Fit
+# The name screen readers hear for the menu of the column heads.
+head-menu-name = Column Header Menu
 view-theme = Theme
 view-theme-light = Light
 view-theme-dark = Dark
@@ -201,6 +203,8 @@ select-pattern = Select by Pattern…
 select-same-extension = Select Same Extension
 # Also in View ▸ Settings.
 select-checkboxes = Select with Check Boxes
+# Its name for screen readers.
+select-menu-name = Select Menu
 
 ## The panes
 
@@ -243,6 +247,8 @@ tab-close-button = Close Tab
 tab-new = New Tab
 # A tab's menu, and Quick Look's button.
 common-close = Close
+# The name screen readers hear for a tab's menu.
+tab-menu-name = Tab Menu
 
 ## The sidebar
 
@@ -253,6 +259,11 @@ sidebar-move-up = Move Up
 sidebar-move-down = Move Down
 sidebar-add-current = Add Current Folder to Favorites
 sidebar-add-this = Add This Folder to Favorites
+# The names screen readers hear for the menus of a favorite, of the sidebar's empty part and
+# of a folder row that is no favorite.
+favorite-menu-name = Favorite Menu
+sidebar-menu-name = Sidebar Menu
+sidebar-folder-menu-name = Sidebar Folder Menu
 sidebar-favorites = Favorites
 # The head over This PC (or Computer) and the drives: not the name of its first row.
 sidebar-drives = Drives

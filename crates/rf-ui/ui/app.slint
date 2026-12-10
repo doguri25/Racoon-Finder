@@ -41,7 +41,6 @@ import {
 import { ConflictDialog, ConflictView } from "conflict-dialog.slint";
 import { PickDialog, PickView, PickTarget } from "pick-dialog.slint";
 import { AppMenu, MenuLevelView, MenuRowView, MenuKeysView, MenuPlace } from "menu.slint";
-import { SelectMenu } from "select-menu.slint";
 import { PreviewPanel, QuickLook, PreviewView, PreviewKind } from "preview.slint";
 import { PropertiesDialog, PropertiesView, FactRow, HashRowView } from "properties.slint";
 import { ItemMenu, LinkEntry, DragPointer, LongPressRing, DropPlace, DropAt, VisitEntry } from "list-parts.slint";
@@ -504,20 +503,24 @@ export component MainWindow inherits Window {
     // its key): Rust fills `visit-entries`. Then line `index` of way `way` was chosen.
     callback visits-asked(way: int);
     callback visit-chosen(way: int, index: int);
-    // The menu the app draws (THEME-07, `menu.slint`; one at a time): Rust fills its levels
-    // (`app-menu-levels`) as the menu `name` is about to show (`app-menu-wanted`: "view" for the 보기
-    // menu, "row:SIDE" and "blank:SIDE" for the item menu and the folder's of pane SIDE, 0 or 1,
-    // "drop:MCL" for the menu of 놓을 때 묻기 with what the drag allows, `1` or `0` for a move, a
-    // copy and a link, "open-with" for the apps', "visits:WAY" for the visit history's), and as
-    // its keys, the pointer's moves and clicks and the wheel change them, and what
-    // the keys are on (`app-menu-keys`, for the screen readers). A press beside its panels, or the
+    // The menu the app draws (THEME-07, `menu.slint`; one at a time, and every menu of the
+    // window): Rust fills its levels (`app-menu-levels`) as the menu `name` is about to show
+    // (`app-menu-wanted`, `false` for a menu that has no items, which does not show: "view" for
+    // the 보기 menu, "row:SIDE" and "blank:SIDE" for the item menu and the folder's of pane SIDE,
+    // 0 or 1, "drop:MCL" for the menu of 놓을 때 묻기 with what the drag allows, `1` or `0` for a
+    // move, a copy and a link, "open-with" for the apps', "visits:WAY" for the visit history's,
+    // "head:SIDE" for pane SIDE's column heads, "tab:SIDE:N" for its tab N, "select" for the 선택
+    // menu, "favorite:TREE:N" for favorite N in tree TREE's sidebar, 0 or 1, "favorites:TREE" for
+    // its empty part, "add-folder:TREE:N" for row N of its list, a folder that is no favorite),
+    // and as its keys, the pointer's moves and clicks and the wheel change them, and what the
+    // keys are on (`app-menu-keys`, for the screen readers). A press beside its panels, or the
     // window's loss of the system's focus, dismisses it; it closed, for whatever reason
     // (`app-menu-closed`); its words are the window's again after a switch of language
     // (`app-menu-reword`, which the controller calls); the window's height changed while it shows
     // (`app-menu-room-changed`).
     in property <[MenuLevelView]> app-menu-levels;
     in property <MenuKeysView> app-menu-keys: { index: -1 };
-    callback app-menu-wanted(name: string);
+    callback app-menu-wanted(name: string) -> bool;
     callback app-menu-key(text: string, ctrl: bool, alt: bool, shift: bool, meta: bool);
     callback app-menu-hovered(level: int, row: int);
     callback app-menu-clicked(level: int, row: int);
@@ -608,14 +611,14 @@ export component MainWindow inherits Window {
     }
 
     // Whether a drag of another app is refused wherever it is: while a dialog, quick look or a
-    // list or menu the window knows of shows over the panes (the menu the app draws: the 보기
-    // menu, the item menu and the folder's of a list, the menu of 놓을 때 묻기, the apps' and the
-    // visit history's; a folder's subfolders, the path's completions). `spot-at`, `press-at` and
-    // `visits-button-at` find no place then, so the presses the winit hooks see before Slint (a
-    // long press, Windows' own menu at a right press, Ctrl+wheel) do nothing there, and the files
-    // winit tells were dropped (Linux) are not taken. The menus Slint opens itself (선택, the
-    // menus of a column's head, of a tab and of the sidebar's rows and its empty part) tell
-    // nothing of being open, so they are not among them.
+    // list or menu the window knows of shows over the panes (the menu the app draws, which is
+    // every menu of the window: the 보기 menu; the item menu and the folder's of a list; the menu
+    // of 놓을 때 묻기; the apps' and the visit history's; the menus of the column heads and of a
+    // tab; the 선택 menu; and the menus of a favorite, of the sidebar's empty part and of its
+    // other folder rows; besides, a folder's subfolders and the path's completions). `spot-at`,
+    // `press-at` and `visits-button-at` find no place then, so the presses the winit hooks see
+    // before Slint (a long press, Windows' own menu at a right press, Ctrl+wheel) do nothing
+    // there, and the files winit tells were dropped (Linux) are not taken.
     public pure function drops-blocked() -> bool {
         return root.dialog != DialogKind.none || root.quick-look || root.subfolders.open || root.completing >= 0 || app-menu.is-open;
     }
@@ -863,8 +866,7 @@ export component MainWindow inherits Window {
     // of the window, `w` wide (0 at a point): Rust makes its items first; one without items
     // does not show.
     function open-app-menu(name: string, x: length, y: length, w: length) {
-        root.app-menu-wanted(name);
-        if (root.app-menu-levels.length > 0) {
+        if (root.app-menu-wanted(name)) {
             app-menu.open(x, y, w);
         }
     }
@@ -885,7 +887,9 @@ export component MainWindow inherits Window {
     // menu's width) ending a `gap-l` from the window's right edge. Rust makes its items first
     // (`app-menu-wanted`).
     function open-view-menu() {
-        root.app-menu-wanted("view");
+        if (!root.app-menu-wanted("view")) {
+            return;
+        }
         if (root.show-toolbar) {
             app-menu.open(view-button.absolute-position.x, view-button.absolute-position.y + view-button.height + 4px, view-button.width);
         } else {
@@ -1397,21 +1401,15 @@ export component MainWindow inherits Window {
                         horizontal-stretch: 1;
                     }
 
-                    // The 선택 menu (`select-menu.slint`), under its button.
+                    // The 선택 menu's button; the menu (`menu.slint`, its items Rust's
+                    // `state::pane_menus`) shows under it, as the 보기 menu does under its own.
                     Rectangle {
-                        select-menu := SelectMenu {
-                            checkbox-select <=> root.checkbox-select;
-                            command(name) => {
-                                root.command(name);
-                            }
-                        }
-
                         select-button := TextButton {
                             compact: root.compact;
                             icon: "select";
                             text: Tr.toolbar-select;
                             clicked => {
-                                select-menu.open(0, select-button.height + 4px);
+                                root.open-app-menu("select", select-button.absolute-position.x, select-button.absolute-position.y + select-button.height + 4px, select-button.width);
                             }
                         }
                     }
@@ -1521,14 +1519,14 @@ export component MainWindow inherits Window {
                     favorite-pressed(index) => {
                         root.favorite-pressed(index);
                     }
-                    favorite-command(index, name) => {
-                        root.favorite-command(0, index, name);
+                    favorite-menu-wanted(index, x, y) => {
+                        root.open-app-menu("favorite:0:\{index}", x, y, 0px);
                     }
-                    blank-command(name) => {
-                        root.favorites-blank-command(0, name);
+                    blank-menu-wanted(x, y) => {
+                        root.open-app-menu("favorites:0", x, y, 0px);
                     }
-                    row-command(index, name) => {
-                        root.row-command(0, index, name);
+                    folder-menu-wanted(index, x, y) => {
+                        root.open-app-menu("add-folder:0:\{index}", x, y, 0px);
                     }
                 }
 
@@ -1623,14 +1621,14 @@ export component MainWindow inherits Window {
                         favorite-pressed(index) => {
                             root.favorite-pressed(index);
                         }
-                        favorite-command(index, name) => {
-                            root.favorite-command(0, index, name);
+                        favorite-menu-wanted(index, x, y) => {
+                            root.open-app-menu("favorite:0:\{index}", x, y, 0px);
                         }
-                        blank-command(name) => {
-                            root.favorites-blank-command(0, name);
+                        blank-menu-wanted(x, y) => {
+                            root.open-app-menu("favorites:0", x, y, 0px);
                         }
-                        row-command(index, name) => {
-                            root.row-command(0, index, name);
+                        folder-menu-wanted(index, x, y) => {
+                            root.open-app-menu("add-folder:0:\{index}", x, y, 0px);
                         }
                     }
                     pane-tree-right := TreeBox {
@@ -1673,14 +1671,14 @@ export component MainWindow inherits Window {
                         favorite-pressed(index) => {
                             root.favorite-pressed(index);
                         }
-                        favorite-command(index, name) => {
-                            root.favorite-command(1, index, name);
+                        favorite-menu-wanted(index, x, y) => {
+                            root.open-app-menu("favorite:1:\{index}", x, y, 0px);
                         }
-                        blank-command(name) => {
-                            root.favorites-blank-command(1, name);
+                        blank-menu-wanted(x, y) => {
+                            root.open-app-menu("favorites:1", x, y, 0px);
                         }
-                        row-command(index, name) => {
-                            root.row-command(1, index, name);
+                        folder-menu-wanted(index, x, y) => {
+                            root.open-app-menu("add-folder:1:\{index}", x, y, 0px);
                         }
                     }
 
@@ -1726,9 +1724,8 @@ export component MainWindow inherits Window {
                             root.tab-added(0);
                             keys.focus();
                         }
-                        tab-command(index, name) => {
-                            root.tab-command(0, index, name);
-                            keys.focus();
+                        tab-menu-wanted(index, x, y) => {
+                            root.open-app-menu("tab:0:\{index}", x, y, 0px);
                         }
                         tab-move-check(data, slot) => {
                             return root.tab-move-check(data, 0, slot);
@@ -1768,9 +1765,8 @@ export component MainWindow inherits Window {
                             root.sort(0, column, then);
                             keys.focus();
                         }
-                        column-toggled(column) => {
-                            root.column-toggled(0, column);
-                            keys.focus();
+                        head-menu-wanted(x, y) => {
+                            root.open-app-menu("head:0", x, y, 0px);
                         }
                         column-moved(from, slot) => {
                             root.column-moved(0, from, slot);
@@ -1886,9 +1882,8 @@ export component MainWindow inherits Window {
                             root.tab-added(1);
                             keys.focus();
                         }
-                        tab-command(index, name) => {
-                            root.tab-command(1, index, name);
-                            keys.focus();
+                        tab-menu-wanted(index, x, y) => {
+                            root.open-app-menu("tab:1:\{index}", x, y, 0px);
                         }
                         tab-move-check(data, slot) => {
                             return root.tab-move-check(data, 1, slot);
@@ -1928,9 +1923,8 @@ export component MainWindow inherits Window {
                             root.sort(1, column, then);
                             keys.focus();
                         }
-                        column-toggled(column) => {
-                            root.column-toggled(1, column);
-                            keys.focus();
+                        head-menu-wanted(x, y) => {
+                            root.open-app-menu("head:1", x, y, 0px);
                         }
                         column-moved(from, slot) => {
                             root.column-moved(1, from, slot);
@@ -2318,7 +2312,10 @@ export component MainWindow inherits Window {
     // window: the menu gives the keys back, as it closes, to what had them (the tree or the job
     // panel, maybe), and once it has they go to the panes, now or as a window the choice opened
     // closes. Quick look that the choice opened keeps them, and so does a menu that shows by then
-    // (the apps' of 연결 프로그램으로 열기…, or the next menu): it gives them back as it closes.
+    // (the next menu): as it closes, that menu gives them back to what had them when it opened,
+    // and does not send them to the panes. They end on the panes all the same: the keys that
+    // open the item menu and the folder's put them there before the menu opens, and the apps'
+    // menu of 연결 프로그램으로 열기… comes from a worker after this has run.
     pane-menu-keys-later := Timer {
         interval: 1ms;
         running: false;

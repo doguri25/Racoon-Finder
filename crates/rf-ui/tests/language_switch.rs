@@ -633,6 +633,77 @@ fn switching_the_language_rewords_an_open_visits_menu() {
     bench.finish();
 }
 
+/// The menus of a tab and of a favorite, which the app draws since THEME-07 as the menus of a
+/// list are, speak the language chosen where they show, their names for the screen readers too,
+/// each still open with the same items; a tab's title and a favorite's name are the folders' own.
+#[test]
+fn switching_the_language_rewords_an_open_tab_menu_and_favorite_menu() {
+    let _turn = turn();
+    let (bench, dir) = bench();
+    let window = &bench.window;
+    let (korean, english) = (Localizer::new(Lang::Ko), Localizer::new(Lang::En));
+    let kept = Place {
+        label: "keepsake".to_owned(),
+        path: VPath::local(dir.path().join("left")).expect("a local path"),
+        kind: PlaceKind::Kept,
+        space: None,
+    };
+    bench.set_places(&[kept, system_drive()]);
+    slint::platform::update_timers_and_animations();
+    let menus: [(&str, AccessibleRole, &str, &[&str]); 2] = [
+        (
+            "left",
+            AccessibleRole::Tab,
+            "tab-menu-name",
+            &["common-close", "tab-duplicate", "tab-pin", "tab-reopen"],
+        ),
+        (
+            "keepsake",
+            AccessibleRole::ListItem,
+            "favorite-menu-name",
+            &[
+                "command-open",
+                "sidebar-open-other",
+                "sidebar-remove-favorite",
+                "sidebar-move-down",
+            ],
+        ),
+    ];
+    for (label, role, name, keys) in menus {
+        let open = || {
+            ElementHandle::find_by_accessible_label(window, label)
+                .find(|element| element.accessible_role() == Some(role))
+                .unwrap_or_else(|| panic!("{label} shows"))
+                .mock_single_click(slint::platform::PointerEventButton::Right);
+        };
+        let has = |words: &Localizer| {
+            let panels = menu_panels(window);
+            let [(title, items)] = panels.as_slice() else {
+                panic!("the menu of {label} alone: {panels:#?}");
+            };
+            assert_eq!(title, &said(words, name, &[]), "{label}");
+            for key in keys {
+                let word = said(words, key, &[]);
+                assert!(items.contains(&word), "{word} among {items:#?}");
+            }
+            items.len()
+        };
+        open();
+        let count = has(&korean);
+        window.invoke_language_chosen(ENGLISH);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(i18n::lang(), Lang::En);
+        assert_eq!(has(&english), count, "{label}: the same items, still open");
+        no_korean(window, &format!("the window with the menu of {label}"));
+        press(window, Key::Escape);
+        assert_eq!(menu_items(window), Vec::<String>::new());
+        window.invoke_language_chosen(KOREAN);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(i18n::lang(), Lang::Ko);
+    }
+    bench.finish();
+}
+
 /// Presses and releases `key`.
 fn press(window: &MainWindow, key: Key) {
     let text: SharedString = key.into();

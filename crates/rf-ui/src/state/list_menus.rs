@@ -280,7 +280,9 @@ pub fn row_menu(
         ],
         // A drive of 내 PC opens at its top folder; nothing else is done to it here.
         2 => vec![m.command("open", "command-open", "open")],
-        _ => m.folder_items(),
+        0 => m.folder_items(),
+        // A list of no place the window knows has no menu (none shows).
+        _ => Vec::new(),
     }
 }
 

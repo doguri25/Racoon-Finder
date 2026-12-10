@@ -115,6 +115,8 @@ view-column-order = 열 순서
 view-column-left = 왼쪽으로
 view-column-right = 오른쪽으로
 view-fit-columns = 모든 열 너비 맞추기
+# 화면 낭독기가 듣는 열 머리 메뉴의 이름.
+head-menu-name = 열 머리 메뉴
 view-theme = 테마
 view-theme-light = 밝게
 view-theme-dark = 어둡게
@@ -183,6 +185,8 @@ select-pattern = 패턴으로 선택…
 select-same-extension = 같은 확장자 선택
 # 보기 ▸ 설정에도 있다.
 select-checkboxes = 체크박스로 선택
+# 화면 낭독기가 듣는 메뉴의 이름.
+select-menu-name = 선택 메뉴
 
 ## 패널
 
@@ -221,6 +225,8 @@ tab-close-button = 탭 닫기
 tab-new = 새 탭
 # 탭의 메뉴와 빠른 보기의 닫기.
 common-close = 닫기
+# 화면 낭독기가 듣는 탭 메뉴의 이름.
+tab-menu-name = 탭 메뉴
 
 ## 사이드바
 
@@ -231,6 +237,10 @@ sidebar-move-up = 위로
 sidebar-move-down = 아래로
 sidebar-add-current = 현재 폴더를 즐겨찾기에 추가
 sidebar-add-this = 이 폴더를 즐겨찾기에 추가
+# 화면 낭독기가 듣는 메뉴의 이름: 즐겨찾기 줄, 사이드바의 빈 곳, 즐겨찾기가 아닌 폴더 줄의 메뉴.
+favorite-menu-name = 즐겨찾기 메뉴
+sidebar-menu-name = 사이드바 메뉴
+sidebar-folder-menu-name = 사이드바 폴더 메뉴
 sidebar-favorites = 즐겨찾기
 # 내 PC와 드라이브 위의 머리 (내 PC 줄과 같은 말이 되지 않게).
 sidebar-drives = 드라이브

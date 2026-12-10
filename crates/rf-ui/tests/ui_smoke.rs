@@ -1646,9 +1646,10 @@ fn the_columns_order_and_widths_come_from_the_menus_and_the_keys() {
     let (window, _models, calls) = header_window();
     let taken = || calls.borrow_mut().drain(..).collect::<Vec<_>>();
     // The sub-menus open after the menu they are in: of two items of one title (a column's,
-    // to show or hide it and to move it), the last is the sub-menu's (the heads are buttons).
+    // to show or hide it and to move it), the last is the sub-menu's (the heads are buttons;
+    // the menu's items are the items of a list each, its panels the lists).
     let choose_last = |title: &str| {
-        labelled(&window, title, AccessibleRole::Text)
+        labelled(&window, title, AccessibleRole::ListItem)
             .pop()
             .unwrap_or_else(|| panic!("the menu shows {title}"))
             .mock_single_click(PointerEventButton::Left);
@@ -1779,11 +1780,12 @@ fn a_right_click_beside_the_heads_opens_their_menu_with_its_marks() {
             position: beside,
             button: PointerEventButton::Right,
         });
-    // The marks of the columns that show: 크기, 수정한 날짜, 종류.
-    assert_eq!(
-        ElementHandle::find_by_accessible_label(&window, "✓").count(),
-        3
-    );
+    // The heads' menu, with the marks of the columns that show: 크기, 수정한 날짜, 종류.
+    assert_eq!(shown_menu(&window).as_deref(), Some("열 머리 메뉴"));
+    assert_eq!(menu_marks(&window), 3);
+    for column in ["크기", "수정한 날짜", "종류"] {
+        assert!(menu_marked(&window, column), "{column}");
+    }
 }
 
 #[test]
@@ -4721,29 +4723,20 @@ fn choose_item(window: &MainWindow, title: &str) {
         .mock_single_click(slint::platform::PointerEventButton::Left);
 }
 
-/// The item `title` of the menu that shows, written as a menu of Slint titled its items: the
-/// words, then the key after two spaces in brackets, `잘라내기  (Ctrl+X)`, where the item has a
-/// key. In the menu the app draws, an item's words are its label and its key its description
-/// (the same texts, which the menu shows apart); a menu Slint draws (the tabs', the sidebar's,
-/// 선택) has an element labelled with the whole title.
+/// The item `title` of the menu that shows (the menu the app draws, every menu of the window):
+/// its words, then the key after two spaces in brackets, `잘라내기  (Ctrl+X)`, where the item has
+/// a key. An item's words are its label and its key its description (the same texts, which the
+/// menu shows apart).
 fn menu_item(window: &MainWindow, title: &str) -> Option<ElementHandle> {
-    menu_rows(window)
-        .into_iter()
-        .find(|row| {
-            let words = row.accessible_label().unwrap_or_default();
-            let key = row.accessible_description().unwrap_or_default();
-            if key.is_empty() {
-                words == title
-            } else {
-                format!("{words}  ({key})") == title
-            }
-        })
-        .or_else(|| {
-            // The tree's lists are named as the 보기 menu's 폴더 트리 is, and so is a panel of
-            // the menu the app draws by the item it opened from.
-            ElementHandle::find_by_accessible_label(window, title)
-                .find(|element| element.accessible_role() != Some(AccessibleRole::List))
-        })
+    menu_rows(window).into_iter().find(|row| {
+        let words = row.accessible_label().unwrap_or_default();
+        let key = row.accessible_description().unwrap_or_default();
+        if key.is_empty() {
+            words == title
+        } else {
+            format!("{words}  ({key})") == title
+        }
+    })
 }
 
 /// The panels of the menu the app draws (THEME-07) that show: the menu, then each sub-menu open
@@ -4752,6 +4745,15 @@ fn menu_panels(window: &MainWindow) -> Vec<ElementHandle> {
     ElementHandle::find_by_element_type_name(window, "MenuFrame")
         .filter(|panel| panel.size().height > 0.0)
         .collect()
+}
+
+/// The menu the app draws that shows, by its name for the screen readers (its first panel's);
+/// `None` while none does.
+fn shown_menu(window: &MainWindow) -> Option<String> {
+    menu_panels(window)
+        .first()
+        .and_then(ElementHandle::accessible_label)
+        .map(|name| name.to_string())
 }
 
 /// The items of the menu the app draws that show, panel by panel. An item's mark is its state
@@ -7551,28 +7553,16 @@ fn the_view_menu_s_order_items_show_the_key_and_the_direction() {
     assert_eq!(calls.take(), ["sort 0 0 true"]);
 }
 
-/// Whether an item `title` of a menu that shows has its check mark: the item's own state in the
-/// menu the app draws (THEME-07), and in a menu Slint draws its `✓`, which comes just before its
-/// title among the texts.
+/// Whether an item `title` of the menu that shows has its check mark: the item's own state
+/// (THEME-07), in any panel that shows an item so titled.
 fn marked(window: &MainWindow, title: &str) -> bool {
     let rows: Vec<ElementHandle> = menu_rows(window)
         .into_iter()
         .filter(|row| row.accessible_label().as_deref() == Some(title))
         .collect();
-    if !rows.is_empty() {
-        return rows
-            .iter()
-            .any(|row| row.accessible_checked() == Some(true));
-    }
-    let texts: Vec<SharedString> = i_slint_backend_testing::ElementQuery::from_root(window)
-        .match_accessible_role(AccessibleRole::Text)
-        .find_all()
-        .iter()
-        .map(|text| text.accessible_label().unwrap_or_default())
-        .collect();
-    texts
-        .windows(2)
-        .any(|pair| pair[0] == "✓" && pair[1] == title)
+    assert!(!rows.is_empty(), "the menu shows {title}");
+    rows.iter()
+        .any(|row| row.accessible_checked() == Some(true))
 }
 
 /// The pattern window as Rust shows it: the last pattern, `*.jpg`, as wildcards ignoring case,
@@ -8425,13 +8415,18 @@ fn the_menu_of_a_list_s_empty_part_lists_the_folder_again_in_every_view() {
     window.on_pane_activated(move |side| record.note(format!("pane {side}")));
     let mut pane = listed_pane(vec![entry("a.txt", EntryKind::File, 1)]);
     let models = PaneModels::default();
-    for mode in [ViewMode::Details, ViewMode::MediumIcons, ViewMode::List] {
+    for mode in [
+        ViewMode::Details,
+        ViewMode::MediumIcons,
+        ViewMode::Tiles,
+        ViewMode::List,
+    ] {
         pane.active_tab_mut().set_view(FolderView {
             mode,
             ..FolderView::default()
         });
         window.set_left_pane(models.view(&pane, true));
-        // A right press well below the one item.
+        // A right press well below the one item: the folder's menu, in every view.
         let item = labelled(&window, "a.txt", AccessibleRole::ListItem).remove(0);
         let at = item.absolute_position();
         let position = LogicalPosition::new(at.x + 4.0, at.y + 300.0);
@@ -8442,6 +8437,11 @@ fn the_menu_of_a_list_s_empty_part_lists_the_folder_again_in_every_view() {
         window
             .window()
             .dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert_eq!(
+            shown_menu(&window).as_deref(),
+            Some("폴더 메뉴"),
+            "{mode:?}"
+        );
         choose_item(&window, "새로 고침  (F5)");
         assert_eq!(calls.take(), ["pane 0", "command refresh"], "{mode:?}");
     }
@@ -9219,6 +9219,563 @@ fn the_apps_menu_fits_the_smallest_window_in_both_languages() {
         window.invoke_show_open_with();
         assert!(menu_shows(&window, &default));
         menus_fit(&window, &format!("{lang:?} the apps' menu"), 1);
+        press(&window, Key::Escape);
+    }
+}
+
+/// Where the first panel of the menu the app draws starts.
+fn menu_at(window: &MainWindow) -> LogicalPosition {
+    menu_panels(window)
+        .first()
+        .map(ElementHandle::absolute_position)
+        .expect("a menu shows")
+}
+
+/// Whether the menu the app draws starts at `at`, the point it was asked for.
+fn menu_starts_at(window: &MainWindow, at: LogicalPosition) -> bool {
+    let start = menu_at(window);
+    (start.x - at.x).abs() < 0.5 && (start.y - at.y).abs() < 0.5
+}
+
+/// The tab menu opens at a right press on a tab, where the press was, as the menu Slint drew there
+/// did, and does not show the tab; a left press shows the tab and a middle click closes it, with
+/// no menu.
+#[test]
+fn the_tab_s_menu_shows_where_the_right_press_was() {
+    use slint::platform::PointerEventButton;
+    let (window, calls) = tab_window();
+    let at = centre(&the_tab(&window, "디자인"));
+    button_at(&window, at, PointerEventButton::Right);
+    assert_eq!(shown_menu(&window).as_deref(), Some("탭 메뉴"));
+    assert!(menu_starts_at(&window, at), "{:?} {at:?}", menu_at(&window));
+    assert_eq!(calls.take(), Vec::<String>::new());
+    press(&window, Key::Escape);
+    assert_eq!(shown_menu(&window), None);
+    for (button, call) in [
+        (PointerEventButton::Left, "select 0 1"),
+        (PointerEventButton::Middle, "close 0 1"),
+    ] {
+        button_at(&window, at, button);
+        assert_eq!(shown_menu(&window), None, "{button:?}");
+        assert_eq!(calls.take(), [call], "{button:?}");
+    }
+}
+
+/// The heads' menu opens at a right press on a head or beside the heads, where the press was, and
+/// the press sorts nothing.
+#[test]
+fn the_heads_menu_shows_where_the_right_press_was() {
+    use slint::platform::PointerEventButton;
+    let (window, _models, calls) = header_window();
+    let (size_at, size) = head_box(&window, "크기");
+    let on_head = LogicalPosition::new(size_at.x + size.width / 2.0, size_at.y + size.height / 2.0);
+    let (name_at, name_size) = head_box(&window, "이름");
+    let beside = LogicalPosition::new(name_at.x - 6.0, name_at.y + name_size.height / 2.0);
+    for at in [on_head, beside] {
+        button_at(&window, at, PointerEventButton::Right);
+        assert_eq!(shown_menu(&window).as_deref(), Some("열 머리 메뉴"));
+        assert!(menu_starts_at(&window, at), "{:?} {at:?}", menu_at(&window));
+        press(&window, Key::Escape);
+    }
+    // A right press on a head sorts nothing.
+    assert_eq!(
+        calls.borrow_mut().drain(..).collect::<Vec<_>>(),
+        Vec::<String>::new()
+    );
+}
+
+/// The heads' menu does what the one Slint drew did: 열 순서 ▸ moves a column, 모든 열 너비
+/// 맞추기 says its key and fits the columns, and after a column chosen or moved the panes have
+/// the keys; a fit leaves them where they were (`docs/ux/keyboard.md`, 메뉴의 키).
+#[test]
+fn the_heads_menu_moves_a_column_and_fits_them_all() {
+    use slint::platform::PointerEventButton;
+    let (window, _models, calls) = header_window();
+    ui_bridge::show_shortcuts(&window, Os::Windows);
+    let typing = Calls::default();
+    let record = typing.clone();
+    window.on_key(move |text, _, _, _, _, _| {
+        record.note(format!("key {text}"));
+        true
+    });
+    let open = || {
+        labelled(&window, "크기", AccessibleRole::Button)[0]
+            .mock_single_click(PointerEventButton::Right);
+    };
+    // 크기, 수정한 날짜, 종류 show: 수정한 날짜 moves left of 크기 and right of 종류.
+    open();
+    key_to_item(&window, "열 순서");
+    press(&window, Key::RightArrow);
+    key_to_item(&window, "수정한 날짜");
+    press(&window, Key::RightArrow);
+    choose_item(&window, "왼쪽으로");
+    open();
+    key_to_item(&window, "열 순서");
+    press(&window, Key::RightArrow);
+    key_to_item(&window, "수정한 날짜");
+    press(&window, Key::RightArrow);
+    choose_item(&window, "오른쪽으로");
+    assert_eq!(
+        calls.borrow_mut().drain(..).collect::<Vec<_>>(),
+        ["move 0 1 0", "move 0 1 3"]
+    );
+    // The first column does not move left, the last one not right.
+    open();
+    key_to_item(&window, "열 순서");
+    press(&window, Key::RightArrow);
+    key_to_item(&window, "크기");
+    press(&window, Key::RightArrow);
+    choose_item(&window, "왼쪽으로");
+    assert!(window.get_app_menu_shows());
+    for _ in 0..3 {
+        press(&window, Key::Escape);
+    }
+    assert_eq!(
+        calls.borrow_mut().drain(..).collect::<Vec<_>>(),
+        Vec::<String>::new()
+    );
+    // A column chosen: the panes have the keys, which the window's keys reach.
+    open();
+    choose_item(&window, "만든 날짜");
+    assert_eq!(
+        calls.borrow_mut().drain(..).collect::<Vec<_>>(),
+        ["toggle 0 4"]
+    );
+    chord(&window, &["a"]);
+    assert_eq!(typing.take(), ["key a"]);
+    // 모든 열 너비 맞추기: each column that shows measures the texts of its rows on screen and
+    // takes their width (which the fonts decide).
+    open();
+    let fit = window.global::<rf_ui::Shortcuts<'_>>().get_fit_columns();
+    assert!(!fit.is_empty());
+    choose_item(&window, &format!("모든 열 너비 맞추기  ({fit})"));
+    let noted: Vec<String> = calls.borrow_mut().drain(..).collect();
+    let asked: Vec<String> = noted
+        .iter()
+        .map(|call| call.split(' ').take(3).collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "texts 0 1",
+            "width 0 1",
+            "texts 0 2",
+            "width 0 2",
+            "texts 0 3",
+            "width 0 3"
+        ],
+        "{noted:?}"
+    );
+}
+
+/// A press beside the tab menu only closes it, as one beside a list's menu does
+/// (`docs/ux/keyboard.md`, 메뉴 밖을 누르기): a right press on another tab opens nothing, a left
+/// press on a tab shows no tab, a middle one closes none; the next press is the tab's: a right one
+/// opens its menu.
+#[test]
+fn a_press_beside_the_tab_s_menu_only_closes_it_and_the_next_one_opens_one() {
+    use slint::platform::PointerEventButton;
+    let (window, calls) = tab_window();
+    let tab = |title: &str| the_tab(&window, title);
+    for (button, next) in [
+        (PointerEventButton::Right, None),
+        (PointerEventButton::Left, Some("select 0 0")),
+        (PointerEventButton::Middle, Some("close 0 0")),
+    ] {
+        tab("디자인").mock_single_click(PointerEventButton::Right);
+        assert_eq!(shown_menu(&window).as_deref(), Some("탭 메뉴"));
+        // On another tab: the menu closes, and that is all.
+        let other = beside_menu(&window, &tab("기획"), 0.5);
+        button_at(&window, other, button);
+        assert_eq!(shown_menu(&window), None, "{button:?}");
+        assert_eq!(calls.take(), Vec::<String>::new(), "{button:?}");
+        // The next press is the tab's.
+        button_at(&window, other, button);
+        match next {
+            None => {
+                assert_eq!(shown_menu(&window).as_deref(), Some("탭 메뉴"));
+                press(&window, Key::Escape);
+            }
+            Some(call) => assert_eq!(calls.take(), [call], "{button:?}"),
+        }
+    }
+}
+
+/// A press beside the heads' menu only closes it, as one beside a list's menu does: a right press
+/// on another head or on a row opens nothing, a left press on a head sorts nothing; the next
+/// right press on a head opens the heads' menu, and a left one sorts.
+#[test]
+fn a_press_beside_the_heads_menu_only_closes_it_and_the_next_one_opens_one() {
+    use slint::platform::PointerEventButton;
+    let (window, _models, calls) = header_window();
+    let noted = || calls.borrow_mut().drain(..).collect::<Vec<_>>();
+    let head = |title: &str| labelled(&window, title, AccessibleRole::Button).remove(0);
+    head("크기").mock_single_click(PointerEventButton::Right);
+    assert_eq!(shown_menu(&window).as_deref(), Some("열 머리 메뉴"));
+    let name = beside_menu(&window, &head("이름"), 0.5);
+    button_at(&window, name, PointerEventButton::Right);
+    assert_eq!(shown_menu(&window), None);
+    assert_eq!(noted(), Vec::<String>::new());
+    button_at(&window, name, PointerEventButton::Right);
+    assert_eq!(shown_menu(&window).as_deref(), Some("열 머리 메뉴"));
+    // A right press on a row: the same, and no row's menu.
+    let row = beside_menu(
+        &window,
+        &labelled(&window, "a.txt", AccessibleRole::ListItem).remove(0),
+        0.5,
+    );
+    button_at(&window, row, PointerEventButton::Right);
+    assert_eq!(shown_menu(&window), None);
+    // A left press on a head: the menu closes, and nothing sorts; the next one sorts.
+    head("크기").mock_single_click(PointerEventButton::Right);
+    let name = beside_menu(&window, &head("이름"), 0.5);
+    button_at(&window, name, PointerEventButton::Left);
+    assert_eq!(shown_menu(&window), None);
+    assert_eq!(noted(), Vec::<String>::new());
+    button_at(&window, name, PointerEventButton::Left);
+    assert_eq!(noted(), ["sort 0 0 false"]);
+}
+
+/// The 선택 menu shows under its button, from its left edge; a press on the button while it shows
+/// only closes it, and so does a right press on a pane (`docs/ux/keyboard.md`, 메뉴 밖을 누르기).
+/// 체크박스로 선택 shows its mark from the window's switch.
+#[test]
+fn the_select_menu_shows_under_its_button_and_a_press_beside_it_only_closes_it() {
+    use slint::platform::PointerEventButton;
+    let (window, _calls, _models, _tree) = drag_window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_command(move |name| record.note(name.to_string()));
+    let record = calls.clone();
+    window.on_row_menu(move |side, i| record.note(format!("row menu {side} {i}")));
+    let button = select_button(&window);
+    let (at, size) = (button.absolute_position(), button.size());
+    button.mock_single_click(PointerEventButton::Left);
+    assert_eq!(shown_menu(&window).as_deref(), Some("선택 메뉴"));
+    assert!(
+        menu_starts_at(
+            &window,
+            LogicalPosition::new(at.x, at.y + size.height + 4.0)
+        ),
+        "{:?} under {at:?} {size:?}",
+        menu_at(&window)
+    );
+    assert!(!menu_marked(&window, "체크박스로 선택"));
+    // A press on the button: the menu closes and does not open again.
+    button.mock_single_click(PointerEventButton::Left);
+    assert_eq!(shown_menu(&window), None);
+    assert_eq!(calls.take(), Vec::<String>::new());
+    // A right press on a row: the menu closes, and that is all.
+    button.mock_single_click(PointerEventButton::Left);
+    let row = labelled(&window, "x.txt", AccessibleRole::ListItem).remove(0);
+    button_at(
+        &window,
+        beside_menu(&window, &row, 0.5),
+        PointerEventButton::Right,
+    );
+    assert_eq!(shown_menu(&window), None);
+    assert_eq!(calls.take(), Vec::<String>::new());
+    window.set_checkbox_select(true);
+    button.mock_single_click(PointerEventButton::Left);
+    assert!(menu_marked(&window, "체크박스로 선택"));
+    choose_item(&window, "체크박스로 선택");
+    assert_eq!(calls.take(), ["toggle-checkboxes"]);
+}
+
+/// [`drop_window`] with Windows' keys, whose tree lists 홈 and 문서 (favorites 0 and 1), the
+/// recent folders' head, the recent folder `r1`, and the drives 디스크 and USB; the choices of
+/// its menus are noted: `favorite TREE INDEX NAME`, `row TREE ROW NAME` and `blank TREE NAME`.
+fn sidebar_window() -> (MainWindow, Calls) {
+    let (window, _calls, tree_rows) = drop_window();
+    ui_bridge::show_shortcuts(&window, Os::Windows);
+    let (state, _places) = favorites_state();
+    tree_rows.set_recent(RecentBlock {
+        folded: false,
+        folders: vec![RecentFolder {
+            label: "r1".to_owned(),
+            place: "/tmp".to_owned(),
+            missing: false,
+            selected: false,
+        }],
+        missing_favorites: std::collections::HashSet::new(),
+    });
+    tree_rows.sync(state.tree(), state.places());
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_favorite_command(move |tree, i, name| {
+        record.note(format!("favorite {tree} {i} {name}"));
+    });
+    let record = calls.clone();
+    window.on_row_command(move |tree, i, name| record.note(format!("row {tree} {i} {name}")));
+    let record = calls.clone();
+    window
+        .on_favorites_blank_command(move |tree, name| record.note(format!("blank {tree} {name}")));
+    (window, calls)
+}
+
+/// The sidebar's menus, which the app draws: a right press on a favorite opens its menu, on a
+/// folder that is no favorite (a drive, a recent folder) the menu that makes it one, on the part
+/// of the list without rows the menu of the empty part, each where the press was; the head of
+/// the recent folders has none. Their choices reach Rust with the tree and the row (or the
+/// favorite), and the first favorite does not move up nor the last one down.
+#[test]
+fn the_sidebar_s_menus_show_where_the_right_press_was_and_say_what_was_chosen() {
+    use slint::platform::PointerEventButton;
+    let (window, calls) = sidebar_window();
+    let right_on = |label: &str| {
+        let at = centre_of(&window, label, AccessibleRole::ListItem);
+        button_at(&window, at, PointerEventButton::Right);
+        at
+    };
+    let keys = window.global::<rf_ui::Shortcuts<'_>>();
+
+    // A favorite's menu, where the press was. The rows: 홈 0, 문서 1, 최근 폴더 2, r1 3, 디스크 4.
+    let at = right_on("문서");
+    assert_eq!(shown_menu(&window).as_deref(), Some("즐겨찾기 메뉴"));
+    assert!(menu_starts_at(&window, at), "{:?} {at:?}", menu_at(&window));
+    press(&window, Key::Escape);
+    for (item, call) in [
+        (format!("열기  ({})", keys.get_open()), "favorite 0 1 open"),
+        ("반대 패널에 열기".to_owned(), "favorite 0 1 open-other"),
+        (
+            format!("이름 바꾸기  ({})", keys.get_rename()),
+            "favorite 0 1 rename",
+        ),
+        (
+            format!("즐겨찾기에서 제거  ({})", keys.get_trash()),
+            "favorite 0 1 remove",
+        ),
+        ("위로".to_owned(), "favorite 0 1 up"),
+    ] {
+        right_on("문서");
+        choose_item(&window, &item);
+        assert_eq!(calls.take(), [call], "{item}");
+    }
+    for (label, item) in [("문서", "아래로"), ("홈", "위로")] {
+        right_on(label);
+        choose_item(&window, item);
+        assert!(window.get_app_menu_shows(), "{label} {item}");
+        assert_eq!(calls.take(), Vec::<String>::new(), "{label} {item}");
+        press(&window, Key::Escape);
+    }
+    right_on("홈");
+    choose_item(&window, "아래로");
+    assert_eq!(calls.take(), ["favorite 0 0 down"]);
+
+    // A folder that is no favorite, and a recent folder: the menu that adds it.
+    for (label, call) in [("디스크", "row 0 4 add-this"), ("r1", "row 0 3 add-this")] {
+        let at = right_on(label);
+        assert_eq!(
+            shown_menu(&window).as_deref(),
+            Some("사이드바 폴더 메뉴"),
+            "{label}"
+        );
+        assert!(
+            menu_starts_at(&window, at),
+            "{label}: {:?} {at:?}",
+            menu_at(&window)
+        );
+        choose_item(&window, "이 폴더를 즐겨찾기에 추가");
+        assert_eq!(calls.take(), [call], "{label}");
+    }
+    // The group's head has no menu.
+    right_on("최근 폴더");
+    assert_eq!(shown_menu(&window), None);
+    // The empty part of the list, below its rows.
+    let usb = centre_of(&window, "USB", AccessibleRole::ListItem);
+    let below = LogicalPosition::new(usb.x, usb.y + 150.0);
+    button_at(&window, below, PointerEventButton::Right);
+    assert_eq!(shown_menu(&window).as_deref(), Some("사이드바 메뉴"));
+    assert!(
+        menu_starts_at(&window, below),
+        "{:?} {below:?}",
+        menu_at(&window)
+    );
+    choose_item(&window, "현재 폴더를 즐겨찾기에 추가");
+    assert_eq!(calls.take(), ["blank 0 add-current"]);
+}
+
+/// The keys open a favorite's menu by its row, at the left of the list, and the menu of the
+/// sidebar's empty part at its top left, as the menus Slint drew from the keys did.
+#[test]
+fn the_keys_open_a_favorite_s_menu_by_its_row_and_the_empty_part_s_at_the_top() {
+    let (window, calls) = sidebar_window();
+    let list = labelled(&window, "폴더 트리", AccessibleRole::List)
+        .into_iter()
+        .find(|list| list.size().width > 0.0)
+        .expect("the tree's list");
+    let left = list.absolute_position().x - 1.0 + 24.0;
+    window.invoke_show_favorite_menu(0, 1, 1);
+    assert_eq!(shown_menu(&window).as_deref(), Some("즐겨찾기 메뉴"));
+    // By the row as far as the list tells (by the rows' average height), inside the list.
+    let (top, bottom) = (
+        list.absolute_position().y,
+        list.absolute_position().y + list.size().height,
+    );
+    let at = menu_at(&window);
+    assert!((at.x - left).abs() < 0.5, "{at:?}");
+    assert!(at.y >= top && at.y <= bottom, "{at:?} in {top}..{bottom}");
+    choose_item(&window, "위로");
+    assert_eq!(calls.take(), ["favorite 0 1 up"]);
+    window.invoke_show_favorites_blank_menu(0);
+    assert_eq!(shown_menu(&window).as_deref(), Some("사이드바 메뉴"));
+    let at = menu_at(&window);
+    assert!((at.x - left).abs() < 0.5, "{at:?}");
+    assert!((at.y - (top - 8.0 + 24.0)).abs() < 0.5, "{at:?}");
+    press(&window, Key::Escape);
+}
+
+/// A press beside a menu of the sidebar only closes it (`docs/ux/keyboard.md`, 메뉴 밖을
+/// 누르기): a right press on another favorite or on a pane's row opens nothing, a left press on
+/// a row of the tree shows no folder.
+#[test]
+fn a_press_beside_a_sidebar_menu_only_closes_it() {
+    use slint::platform::PointerEventButton;
+    let (window, drags, _tree) = drop_window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_tree_clicked(move |tree, i| record.note(format!("clicked {tree} {i}")));
+    let record = calls.clone();
+    window.on_row_menu(move |side, i| record.note(format!("row menu {side} {i}")));
+    let row = |label: &str| labelled(&window, label, AccessibleRole::ListItem).remove(0);
+    row("홈").mock_single_click(PointerEventButton::Right);
+    assert_eq!(shown_menu(&window).as_deref(), Some("즐겨찾기 메뉴"));
+    for (label, button) in [
+        ("문서", PointerEventButton::Right),
+        ("x.txt", PointerEventButton::Right),
+        ("디스크", PointerEventButton::Left),
+    ] {
+        button_at(&window, beside_menu(&window, &row(label), 0.5), button);
+        assert_eq!(shown_menu(&window), None, "{label}");
+        assert_eq!(calls.take(), Vec::<String>::new(), "{label}");
+        assert_eq!(
+            drags.rows.borrow_mut().drain(..).collect::<Vec<_>>(),
+            Vec::<(&str, i32, i32)>::new(),
+            "{label}"
+        );
+        row("홈").mock_single_click(PointerEventButton::Right);
+    }
+    press(&window, Key::Escape);
+}
+
+/// The left pane's column heads in `words`' language, as Rust would give them (the tests keep
+/// Rust's own words Korean).
+fn heads_in(window: &MainWindow, words: &Localizer) {
+    let key_of = |id: i32| match id {
+        1 => "column-size",
+        2 => "column-modified",
+        3 => "column-kind",
+        4 => "column-created",
+        5 => "column-extension",
+        6 => "column-attributes",
+        7 => "column-accessed",
+        8 => "column-path",
+        9 => "column-original",
+        10 => "column-deleted",
+        _ => "column-name",
+    };
+    let mut view = window.get_left_pane();
+    let columns: Vec<rf_ui::ColumnView> = view
+        .columns
+        .iter()
+        .map(|mut column| {
+            column.title = words.text(key_of(column.id), &[]).into();
+            column
+        })
+        .collect();
+    view.columns = ModelRc::new(slint::VecModel::from(columns));
+    window.set_left_pane(view);
+}
+
+/// The menus of a tab, of the heads, of 선택 and of the sidebar fit the 900x560 window at the
+/// largest look (넉넉하게, 130 %) in Korean and in English, whose words are longer (I18N-01), as the
+/// menus of a list do (`menus_fit`), with every column shown: each inside the window, side by
+/// side narrower than it; the heads' menu with its 열 순서 ▸ and a column's moves open.
+#[test]
+fn the_menus_of_the_panes_and_the_sidebar_fit_the_smallest_window_in_both_languages() {
+    use slint::platform::PointerEventButton;
+    let (window, _calls, tree_rows) = drop_window();
+    let (state, _places) = favorites_state();
+    tree_rows.set_recent(RecentBlock {
+        folded: false,
+        folders: vec![RecentFolder {
+            label: "r1".to_owned(),
+            place: "/tmp".to_owned(),
+            missing: false,
+            selected: false,
+        }],
+        missing_favorites: std::collections::HashSet::new(),
+    });
+    tree_rows.sync(state.tree(), state.places());
+    let mut pane = listed_pane(vec![
+        entry("docs", EntryKind::Dir, 0),
+        entry("x.txt", EntryKind::File, 10),
+    ]);
+    pane.active_tab_mut().set_view(FolderView {
+        columns: Column::OPTIONAL.into_iter().map(ShownColumn::new).collect(),
+        ..FolderView::default()
+    });
+    let models = PaneModels::default();
+    window.set_left_pane(models.view(&pane, true));
+    ui_bridge::show_shortcuts(&window, Os::Windows);
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    window.set_density(2);
+    window.set_font_scale(130);
+    slint::platform::update_timers_and_animations();
+    for lang in [Lang::Ko, Lang::En] {
+        let words = Localizer::new(lang);
+        ui_bridge::speak_in(&window, &words);
+        heads_in(&window, &words);
+        slint::platform::update_timers_and_animations();
+        let say = |key: &str| words.text(key, &[]);
+        let right_on = |element: &ElementHandle| {
+            button_at(&window, centre(element), PointerEventButton::Right);
+        };
+        let fits = |menu: &str, name: &str, count: usize| {
+            assert_eq!(shown_menu(&window), Some(say(name)), "{lang:?} {menu}");
+            menus_fit(&window, &format!("{lang:?} {menu}"), count);
+        };
+        // The heads' menu, and its 열 순서 ▸ and the last column's moves.
+        right_on(&labelled(&window, &say("column-name"), AccessibleRole::Button)[0]);
+        key_to_item(&window, &say("view-fit-columns"));
+        fits("the heads' menu", "head-menu-name", 1);
+        key_to_item(&window, &say("view-column-order"));
+        press(&window, Key::RightArrow);
+        fits("열 순서", "head-menu-name", 2);
+        key_to_item(&window, &say("column-accessed"));
+        press(&window, Key::RightArrow);
+        fits("a column's moves", "head-menu-name", 3);
+        for _ in 0..3 {
+            press(&window, Key::Escape);
+        }
+        // A tab's menu.
+        right_on(&labelled(&window, "listed", AccessibleRole::Tab).remove(0));
+        fits("the tab menu", "tab-menu-name", 1);
+        press(&window, Key::Escape);
+        // The 선택 menu.
+        labelled(&window, &say("toolbar-select"), AccessibleRole::Button)
+            .pop()
+            .expect("선택")
+            .mock_single_click(PointerEventButton::Left);
+        key_to_item(&window, &say("select-checkboxes"));
+        fits("the 선택 menu", "select-menu-name", 1);
+        press(&window, Key::Escape);
+        // The sidebar's: a favorite's, a folder's, the empty part's.
+        for (label, name) in [
+            ("문서", "favorite-menu-name"),
+            ("USB", "sidebar-folder-menu-name"),
+        ] {
+            right_on(&labelled(&window, label, AccessibleRole::ListItem).remove(0));
+            fits(label, name, 1);
+            press(&window, Key::Escape);
+        }
+        let usb = centre_of(&window, "USB", AccessibleRole::ListItem);
+        button_at(
+            &window,
+            LogicalPosition::new(usb.x, usb.y + 100.0),
+            PointerEventButton::Right,
+        );
+        fits("the sidebar's empty part", "sidebar-menu-name", 1);
         press(&window, Key::Escape);
     }
 }

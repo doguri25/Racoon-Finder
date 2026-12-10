@@ -11,17 +11,19 @@
 // The favorites are the user's to keep (NAV-05, DND-01): a folder dropped between two favorites,
 // or on the empty part of the list, is added there, shown by a line between the rows (or the
 // list's frame for the empty part); a favorite dragged by its row moves in the list; and a
-// favorite has a menu of its own, which a right click, the menu key and Shift+F10 open. Under the
-// favorites lies the group "최근 폴더", which folds: its head and its folders are rows of the same
-// list that are no folders of the tree (`RowKind`), so Rust numbers the tree's rows apart
-// (`TreeRow.row`).
+// favorite has a menu of its own, which a right press and the tree's menu keys open (the keys:
+// Rust's, `keys.rs`), as the empty part of the list and the other folder rows have theirs (the
+// menus the app draws: Rust's `state::sidebar_menus`, `menu.slint`; the rows and the empty part
+// ask for them, `*-menu-wanted`, in the window's coordinates). Under the favorites lies the
+// group "최근 폴더", which folds: its head and its folders are rows of the same list that are no
+// folders of the tree (`RowKind`), so Rust numbers the tree's rows apart (`TreeRow.row`).
 
 import { ListView } from "std-widgets.slint";
 import { Theme, SelectedMark } from "theme.slint";
 import { Icon, StateBadge } from "icons.slint";
-import { Shortcuts } from "shortcuts.slint";
 import { DragPointer, DragSeen, DropPlace, DropAt } from "list-parts.slint";
 import { ScrollCue, EdgeScroll } from "widgets.slint";
+import { AppMenuArea } from "menu.slint";
 import { Tr } from "tr.slint";
 
 // The head above a row: the first favorite starts "즐겨찾기", the first of 내 PC and the drives
@@ -81,95 +83,6 @@ export struct TreeRow {
     recent: int,
 }
 
-// The menu of a favorite (NAV-05): its folder opens here or in the other pane, it gets another
-// name, leaves the list, or moves in it, each with the key the tree has for it (KEY-03). Its
-// items come back as `command` (open, open-other, rename, remove, up, down).
-component FavoriteMenu inherits ContextMenuArea {
-    in property <bool> can-up: true;
-    in property <bool> can-down: true;
-    callback command(name: string);
-
-    // What the menu is of (before the menu: see `RowMenu`).
-    @children
-
-    Menu {
-        MenuItem {
-            title: Shortcuts.titled(Tr.command-open, Shortcuts.open);
-            activated => {
-                root.command("open");
-            }
-        }
-        MenuItem {
-            title: Tr.sidebar-open-other;
-            activated => {
-                root.command("open-other");
-            }
-        }
-        MenuSeparator { }
-        MenuItem {
-            title: Shortcuts.titled(Tr.command-rename, Shortcuts.rename);
-            activated => {
-                root.command("rename");
-            }
-        }
-        MenuItem {
-            title: Shortcuts.titled(Tr.sidebar-remove-favorite, Shortcuts.trash);
-            activated => {
-                root.command("remove");
-            }
-        }
-        MenuSeparator { }
-        MenuItem {
-            title: Tr.sidebar-move-up;
-            enabled: root.can-up;
-            activated => {
-                root.command("up");
-            }
-        }
-        MenuItem {
-            title: Tr.sidebar-move-down;
-            enabled: root.can-down;
-            activated => {
-                root.command("down");
-            }
-        }
-    }
-}
-
-// The menu of the sidebar's empty part: the folder of the active pane joins the favorites. Its
-// item comes back as `command` (add-current).
-component FavoritesBlankMenu inherits ContextMenuArea {
-    callback command(name: string);
-
-    // What the menu is of (before the menu: see `RowMenu`).
-    @children
-
-    Menu {
-        MenuItem {
-            title: Tr.sidebar-add-current;
-            activated => {
-                root.command("add-current");
-            }
-        }
-    }
-}
-
-// The menu of a row of the sidebar that is no favorite but a folder (a drive, a folder of the
-// tree, a recent folder): its folder joins the favorites. Its item comes back as `command`
-// (add-this).
-component RowAddMenu inherits ContextMenuArea {
-    callback command(name: string);
-
-    Menu {
-        MenuItem {
-            title: Tr.sidebar-add-this;
-            activated => {
-                root.command("add-this");
-            }
-        }
-    }
-}
-
 component TreeItem inherits Rectangle {
     in property <TreeRow> item;
     // The row's place in the list, recent folders among the rows (the tree's own number is
@@ -209,8 +122,9 @@ component TreeItem inherits Rectangle {
     callback favorite-pressed();
     // Dragging this favorite began or ended.
     callback reorder-changed(dragging: bool);
-    // An item of the row's menu: the favorite's, or add-this for another folder row.
-    callback menu-command(name: string);
+    // A right press on the row, which has a menu (a favorite's, or the one that adds the folder
+    // of another folder row), at (`x`, `y`) of the window.
+    callback menu-wanted(x: length, y: length);
 
     // The head of a section, and of the group of recent folders: a line of small text with 6px
     // around it at the top of the list (24px at the 12px small text), and 12px more above the
@@ -403,57 +317,36 @@ component TreeItem inherits Rectangle {
                 root.reorder-changed(self.dragging);
             }
 
-            // The folder rows that are no favorites: shown by a right click, as the favorite's.
-            add-menu := RowAddMenu {
-                enabled: false;
-                command(name) => {
-                    root.menu-command(name);
+            touch := TouchArea {
+                clicked => {
+                    if (root.clickable) {
+                        root.clicked();
+                    }
                 }
-            }
-
-            menu := FavoriteMenu {
-                enabled: root.item.is-favorite && root.accepts-drops;
-                can-up: root.item.can-up;
-                can-down: root.item.can-down;
-                command(name) => {
-                    root.menu-command(name);
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.move) {
+                        root.pointed(root.item.is-favorite ? (root.zone-at(self.mouse-y) == 0 ? -2 : root.gap-of(root.zone-at(self.mouse-y))) : -2);
+                    }
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left && root.item.is-favorite) {
+                        root.favorite-pressed();
+                    }
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right && root.has-menu) {
+                        root.menu-wanted(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
                 }
 
-                touch := TouchArea {
+                // The chevron takes its own clicks: it only opens or closes the row. Inside the
+                // row's area, so that the row keeps its hover.
+                TouchArea {
+                    x: root.indent;
+                    width: 24px;
+                    enabled: root.item.expandable;
                     clicked => {
-                        if (root.clickable) {
-                            root.clicked();
-                        }
+                        root.toggled();
                     }
                     pointer-event(event) => {
                         if (event.kind == PointerEventKind.move) {
-                            root.pointed(root.item.is-favorite ? (root.zone-at(self.mouse-y) == 0 ? -2 : root.gap-of(root.zone-at(self.mouse-y))) : -2);
-                        }
-                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left && root.item.is-favorite) {
-                            root.favorite-pressed();
-                        }
-                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right && root.has-menu) {
-                            if (root.item.is-favorite) {
-                                menu.show({ x: self.mouse-x, y: self.mouse-y });
-                            } else {
-                                add-menu.show({ x: self.mouse-x, y: self.mouse-y });
-                            }
-                        }
-                    }
-
-                    // The chevron takes its own clicks: it only opens or closes the row. Inside
-                    // the row's area, so that the row keeps its hover.
-                    TouchArea {
-                        x: root.indent;
-                        width: 24px;
-                        enabled: root.item.expandable;
-                        clicked => {
-                            root.toggled();
-                        }
-                        pointer-event(event) => {
-                            if (event.kind == PointerEventKind.move) {
-                                root.pointed(-2);
-                            }
+                            root.pointed(-2);
                         }
                     }
                 }
@@ -631,11 +524,13 @@ export component Sidebar inherits Rectangle {
     callback favorites-dropped(data: data-transfer, gap: int) -> DragAction;
     // The left button went down on favorite `index`.
     callback favorite-pressed(index: int);
-    // An item of the menu of favorite `index`, or of the menu of the empty part.
-    callback favorite-command(index: int, name: string);
-    callback blank-command(name: string);
-    // An item of the menu of row `index` of the list, which is no favorite (add-this).
-    callback row-command(index: int, name: string);
+    // The menu of favorite `index`, of the empty part of the list, or of row `index` of the
+    // list (its place in it), a folder that is no favorite, is wanted at (`x`, `y`) of the
+    // window (a right press there; for the first two, the tree's menu keys), which the app
+    // draws.
+    callback favorite-menu-wanted(index: int, x: length, y: length);
+    callback blank-menu-wanted(x: length, y: length);
+    callback folder-menu-wanted(index: int, x: length, y: length);
 
     // The place of the tree under the point (`x`, `y`) of the window: in its list, the row the
     // pointer moved over last (`pointed-row`), the gap of the list of favorites at its edge, or
@@ -676,13 +571,12 @@ export component Sidebar inherits Rectangle {
 
     // The menu of favorite `index`, from the keyboard, by row `row` (its place in the list).
     public function show-favorite-menu(index: int, row: int) {
-        root.menu-favorite = index;
-        favorite-key-menu.show({ x: 24px, y: root.row-y(row) });
+        root.favorite-menu-wanted(index, root.absolute-position.x + 24px, root.absolute-position.y + root.row-y(row));
     }
 
     // The menu of the empty part, from the keyboard.
     public function show-blank-menu() {
-        blank-key-menu.show({ x: 24px, y: 24px });
+        root.blank-menu-wanted(root.absolute-position.x + 24px, root.absolute-position.y + 24px);
     }
 
     // Where row `row` lies in the sidebar, as far as the list tells (by the rows' average
@@ -694,8 +588,6 @@ export component Sidebar inherits Rectangle {
 
     // The row `scroll-to` brings into view while the list settles; -1 for none.
     private property <int> scroll-target: -1;
-    // The favorite whose menu shows from the keyboard.
-    private property <int> menu-favorite: -1;
     // Where the list lies in the sidebar.
     private property <length> list-x: 1px;
     private property <length> list-y: 8px;
@@ -771,31 +663,16 @@ export component Sidebar inherits Rectangle {
         }
     }
 
-    // The menu of the empty part of the list, from the keyboard: it takes no click.
-    blank-key-menu := FavoritesBlankMenu {
-        enabled: false;
-        command(name) => {
-            root.blank-command(name);
-        }
-    }
-
-    // The menu of a favorite from the keyboard: it takes no click either.
-    favorite-key-menu := FavoriteMenu {
-        enabled: false;
-        command(name) => {
-            root.favorite-command(root.menu-favorite, name);
-        }
-    }
-
-    // A right click on the part of the list that is no row opens the menu of the empty part.
-    FavoritesBlankMenu {
+    // A right press on the part of the list that is no row asks for the menu of the empty part
+    // (a row takes its own presses); the other presses there do nothing.
+    AppMenuArea {
         x: root.list-x;
         y: root.list-y;
         width: parent.width - 2px;
         height: parent.height - 16px;
         enabled: root.accepts-drops;
-        command(name) => {
-            root.blank-command(name);
+        wanted(x, y) => {
+            root.blank-menu-wanted(x, y);
         }
 
         list := ListView {
@@ -853,11 +730,11 @@ export component Sidebar inherits Rectangle {
                 reorder-changed(dragging) => {
                     root.reordering = dragging;
                 }
-                menu-command(name) => {
+                menu-wanted(x, y) => {
                     if (row.is-favorite) {
-                        root.favorite-command(row.favorite, name);
+                        root.favorite-menu-wanted(row.favorite, x, y);
                     } else {
-                        root.row-command(i, name);
+                        root.folder-menu-wanted(i, x, y);
                     }
                 }
             }
@@ -915,9 +792,9 @@ export component TreeBox inherits FocusScope {
     callback drop-check(data: data-transfer, place: DropPlace, index: int) -> DragAction;
     callback dropped(data: data-transfer, place: DropPlace, index: int) -> DragAction;
     callback favorite-pressed(index: int);
-    callback favorite-command(index: int, name: string);
-    callback blank-command(name: string);
-    callback row-command(index: int, name: string);
+    callback favorite-menu-wanted(index: int, x: length, y: length);
+    callback blank-menu-wanted(x: length, y: length);
+    callback folder-menu-wanted(index: int, x: length, y: length);
 
     public function scroll-to(index: int) {
         sidebar.scroll-to(index);
@@ -998,14 +875,14 @@ export component TreeBox inherits FocusScope {
         favorite-pressed(index) => {
             root.favorite-pressed(index);
         }
-        favorite-command(index, name) => {
-            root.favorite-command(index, name);
+        favorite-menu-wanted(index, x, y) => {
+            root.favorite-menu-wanted(index, x, y);
         }
-        blank-command(name) => {
-            root.blank-command(name);
+        blank-menu-wanted(x, y) => {
+            root.blank-menu-wanted(x, y);
         }
-        row-command(index, name) => {
-            root.row-command(index, name);
+        folder-menu-wanted(index, x, y) => {
+            root.folder-menu-wanted(index, x, y);
         }
     }
 }

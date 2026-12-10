@@ -1,0 +1,239 @@
+//! The menus of a pane's parts and of the toolbar's 선택 button, drawn by the app (THEME-07,
+//! [`super::menu`]) as the menus of a list are ([`super::list_menus`]):
+//!
+//! - [`head_menu`], the menu of 자세히's column heads (a right press on a head or between them,
+//!   NAV-07, NAV-08): each column after the name the place offers, shown or hidden (the
+//!   trash's 원래 위치 and 삭제한 날짜, NAV-16; 내 PC's size, kind and extension alone), then
+//!   열 순서 ▸ with each column's moves, and 모든 열 너비 맞추기 with its key. The 보기 menu's
+//!   열 ▸ has the same items ([`column_items`]);
+//! - [`tab_menu`], the menu of a tab (a right press on it): close it, the others, those to its
+//!   right; a copy of it, pin or unpin it, send it to the other pane; reopen the last closed tab;
+//! - [`select_menu`], the 선택 menu under its button (NAV-15): select every row of the active
+//!   pane, none, the others, the rows whose names match a pattern, or those with the extension
+//!   of the cursor's row, then the checkboxes. Each tool chooses among the rows on screen,
+//!   whatever the view mode, and each item says its key (KEY-03): the keys do the same from the
+//!   panes, so the menu needs no key of its own (KEY-02). 선택 해제 says Esc, which also cancels
+//!   a cut when nothing is selected, as File Explorer's does (the item itself only clears the
+//!   selection). 체크박스로 선택 is a switch, saved with the settings: the rows of 자세히, 목록
+//!   and the icons then start with a checkbox. It has no key: it is turned on and off rarely,
+//!   and a key would have to be free in the tables of every system, so the menu is its way.
+//!
+//! Each makes its items from what the window shows as the menu opens, in the window's words
+//! (`word`, a key of `ui/tr.slint`) and with the keys the window shows (`key`, a property of the
+//! `Shortcuts` global). Each item's [`MenuId`](super::menu::MenuId) says what it does, which the
+//! glue (`controller::menus`) carries out with the window's own callbacks, as the menus Slint
+//! drew did:
+//!
+//! - the heads': `column:N` (`column-toggled`), `move-column:FROM:SLOT` (`column-moved`), and
+//!   `command:fit-columns` (`fit-columns`), each for the pane the menu is of; the keys go to the
+//!   panes then;
+//! - the tab's: the name of the tab's command for the tab the menu is of (`tab-command`):
+//!   `close`, `close-others`, `close-right`, `duplicate`, `pin`, `move-other`, `reopen`; the
+//!   keys go to the panes then;
+//! - the 선택 menu's: the name of the window's command (`command`): `select-all`,
+//!   `clear-selection`, `invert-selection`, `select-pattern`, `select-same-extension`,
+//!   `toggle-checkboxes`.
+
+use super::menu::MenuItem;
+
+/// What the menu of a pane's column heads shows, as the pane has it as the menu opens.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeadMenuFacts {
+    /// What the list shows (`PaneView.place`): 0 a folder, 1 the trash, 2 내 PC.
+    pub place: i32,
+    /// Which columns show, by their numbers (`PaneView.shows`).
+    pub shows: Vec<bool>,
+    /// The heads of the columns after the name, in their order (`PaneView.columns`).
+    pub columns: Vec<String>,
+}
+
+/// What the menu of a tab offers, as the pane has it as the menu opens.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "what the tab and its pane can do, each yes or no"
+)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TabMenuFacts {
+    /// The pane has other tabs: this one can close and go to the other pane.
+    pub closable: bool,
+    /// Other tabs than this one can close (pinned ones do not).
+    pub can_close_others: bool,
+    /// Tabs to this one's right can close.
+    pub can_close_right: bool,
+    pub pinned: bool,
+    /// The pane has a closed tab to open again.
+    pub can_reopen: bool,
+}
+
+/// The columns after the name that a list of `place` offers (`(title, number)`), shown or hidden
+/// by `column:N`, in the order of the heads' menu: the trash's own first, then the size, the
+/// dates of a folder, the kind, the extension, and a folder's attributes and path.
+fn offered_columns(place: i32) -> Vec<(&'static str, usize)> {
+    let (folder, trash) = (place == 0, place == 1);
+    [
+        // The trash's (NAV-16): where an item was, and when it was trashed.
+        trash.then_some(("column-original", 9)),
+        trash.then_some(("column-deleted", 10)),
+        Some(("column-size", 1)),
+        folder.then_some(("column-modified", 2)),
+        folder.then_some(("column-created", 4)),
+        folder.then_some(("column-accessed", 7)),
+        Some(("column-kind", 3)),
+        Some(("column-extension", 5)),
+        folder.then_some(("column-attributes", 6)),
+        // The folder of each item: one folder's on every row here, many once a view lists the
+        // items of many (search, a flat view).
+        folder.then_some(("column-path", 8)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The items of the columns of `facts` (the heads' menu, and the 보기 menu's 열 ▸): each column
+/// the place offers, checked while it shows; 열 순서 ▸ with a sub-menu per column to move it
+/// left or right (as a head or a border dragged); 모든 열 너비 맞추기. `id` makes each item's id
+/// of its action (`column:N`, `move-column:FROM:SLOT`, `command:fit-columns`).
+pub fn column_items(
+    facts: &HeadMenuFacts,
+    word: &dyn Fn(&str) -> String,
+    key: &dyn Fn(&str) -> String,
+    id: &dyn Fn(&str) -> String,
+) -> Vec<MenuItem> {
+    let shows = |n: usize| facts.shows.get(n).copied().unwrap_or(false);
+    let count = facts.columns.len();
+    let order: Vec<MenuItem> = facts
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(i, title)| {
+            MenuItem::submenu(
+                title.clone(),
+                vec![
+                    MenuItem::item(
+                        id(&format!("move-column:{i}:{}", i.saturating_sub(1))),
+                        word("view-column-left"),
+                    )
+                    .enabled_if(i > 0),
+                    MenuItem::item(
+                        id(&format!("move-column:{i}:{}", i + 2)),
+                        word("view-column-right"),
+                    )
+                    .enabled_if(i + 1 < count),
+                ],
+            )
+        })
+        .collect();
+    let mut items: Vec<MenuItem> = offered_columns(facts.place)
+        .into_iter()
+        .map(|(title, n)| {
+            MenuItem::item(id(&format!("column:{n}")), word(title)).checked_if(shows(n))
+        })
+        .collect();
+    items.extend([
+        MenuItem::separator(),
+        MenuItem::submenu(word("view-column-order"), order).enabled_if(count > 1),
+        MenuItem::item(id("command:fit-columns"), word("view-fit-columns"))
+            .with_shortcut(key("fit-columns"))
+            .enabled_if(count > 0),
+    ]);
+    items
+}
+
+/// The menu of a pane's column heads, in the words of `word` and with the keys of `key`.
+pub fn head_menu(
+    facts: &HeadMenuFacts,
+    word: &dyn Fn(&str) -> String,
+    key: &dyn Fn(&str) -> String,
+) -> Vec<MenuItem> {
+    column_items(facts, word, key, &str::to_owned)
+}
+
+/// The menu of a tab, in the words of `word` and with the keys of `key`.
+pub fn tab_menu(
+    facts: TabMenuFacts,
+    word: &dyn Fn(&str) -> String,
+    key: &dyn Fn(&str) -> String,
+) -> Vec<MenuItem> {
+    vec![
+        MenuItem::item("close", word("common-close"))
+            .with_shortcut(key("close-tab"))
+            .enabled_if(facts.closable),
+        MenuItem::item("close-others", word("tab-close-others")).enabled_if(facts.can_close_others),
+        MenuItem::item("close-right", word("tab-close-right")).enabled_if(facts.can_close_right),
+        MenuItem::separator(),
+        MenuItem::item("duplicate", word("tab-duplicate")),
+        MenuItem::item(
+            "pin",
+            word(if facts.pinned { "tab-unpin" } else { "tab-pin" }),
+        ),
+        MenuItem::item("move-other", word("tab-move-other")).enabled_if(facts.closable),
+        MenuItem::separator(),
+        MenuItem::item("reopen", word("tab-reopen"))
+            .with_shortcut(key("reopen-tab"))
+            .enabled_if(facts.can_reopen),
+    ]
+}
+
+/// The 선택 menu, `checkboxes` checked while the rows show their checkboxes, in the words of
+/// `word` and with the keys of `key`.
+pub fn select_menu(
+    checkboxes: bool,
+    word: &dyn Fn(&str) -> String,
+    key: &dyn Fn(&str) -> String,
+) -> Vec<MenuItem> {
+    // Each command's key is the `Shortcuts` property of its name.
+    let command = |id: &str, title: &str| MenuItem::item(id, word(title)).with_shortcut(key(id));
+    vec![
+        command("select-all", "select-all"),
+        command("clear-selection", "select-none"),
+        command("invert-selection", "select-invert"),
+        MenuItem::separator(),
+        command("select-pattern", "select-pattern"),
+        command("select-same-extension", "select-same-extension"),
+        MenuItem::separator(),
+        // From the menu only: a mode of the window, as the thumbnails' switch, with no key of
+        // its own.
+        MenuItem::item("toggle-checkboxes", word("select-checkboxes")).checked_if(checkboxes),
+    ]
+}
+
+/// The keys of `ui/tr.slint` the menus here name themselves with, for the screen readers: the
+/// heads', a tab's and the 선택 menu's.
+pub const PANE_MENU_NAMES: [&str; 3] = ["head-menu-name", "tab-menu-name", "select-menu-name"];
+
+/// The keys of `ui/tr.slint` that the menus here show ([`head_menu`], [`tab_menu`],
+/// [`select_menu`] and their names, [`PANE_MENU_NAMES`]), each once, in the order they are first
+/// asked for, with every fact on and off (for the tests of the words: each is a word some screen
+/// shows, and the menus' words are in title case in English).
+pub fn pane_menus_words() -> Vec<String> {
+    let asked = std::cell::RefCell::new(Vec::<String>::new());
+    let word = |key: &str| {
+        let mut asked = asked.borrow_mut();
+        if !asked.iter().any(|seen| seen == key) {
+            asked.push(key.to_owned());
+        }
+        key.to_owned()
+    };
+    let key = |name: &str| name.to_owned();
+    for place in 0..3 {
+        let facts = HeadMenuFacts {
+            place,
+            shows: vec![true; 11],
+            columns: vec!["a".to_owned(), "b".to_owned()],
+        };
+        let _ = head_menu(&facts, &word, &key);
+    }
+    for pinned in [false, true] {
+        let facts = TabMenuFacts {
+            pinned,
+            ..TabMenuFacts::default()
+        };
+        let _ = tab_menu(facts, &word, &key);
+    }
+    let _ = select_menu(true, &word, &key);
+    for name in PANE_MENU_NAMES {
+        let _ = word(name);
+    }
+    asked.into_inner()
+}

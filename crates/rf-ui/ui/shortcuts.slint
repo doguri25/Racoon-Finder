@@ -74,12 +74,6 @@ export global Shortcuts {
     in property <string> move-job-up;
     in property <string> move-job-down;
 
-    // A menu item's title with its key after it, or the title alone for a command without
-    // one. A menu of a window (not of the menu bar) has no column for keys.
-    public pure function titled(title: string, keys: string) -> string {
-        return keys == "" ? title : "\{title}  (\{keys})";
-    }
-
     // A tooltip's text: the name, and the key after it.
     public pure function tip(name: string, keys: string) -> string {
         return keys == "" ? name : "\{name} (\{keys})";

@@ -111,6 +111,8 @@ export global Tr {
     in property <string> view-column-left;
     in property <string> view-column-right;
     in property <string> view-fit-columns;
+    // The name of the menu of the column heads, for the screen readers.
+    in property <string> head-menu-name;
     in property <string> view-theme;
     in property <string> view-theme-light;
     in property <string> view-theme-dark;
@@ -175,6 +177,8 @@ export global Tr {
     in property <string> select-pattern;
     in property <string> select-same-extension;
     in property <string> select-checkboxes;
+    // Its name for the screen readers.
+    in property <string> select-menu-name;
 
     // The panes.
     in property <string> pane-left;
@@ -204,6 +208,8 @@ export global Tr {
     in property <string> tab-close-button;
     in property <string> tab-new;
     in property <string> common-close;
+    // The name of a tab's menu, for the screen readers.
+    in property <string> tab-menu-name;
 
     // The sidebar.
     in property <string> tree-title;
@@ -213,6 +219,11 @@ export global Tr {
     in property <string> sidebar-move-down;
     in property <string> sidebar-add-current;
     in property <string> sidebar-add-this;
+    // The names of the menus of a favorite, of the sidebar's empty part and of a folder row that
+    // is no favorite, for the screen readers.
+    in property <string> favorite-menu-name;
+    in property <string> sidebar-menu-name;
+    in property <string> sidebar-folder-menu-name;
     in property <string> sidebar-favorites;
     in property <string> sidebar-drives;
     in property <string> sidebar-insert-here;

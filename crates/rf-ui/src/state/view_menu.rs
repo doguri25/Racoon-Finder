@@ -26,6 +26,7 @@
 //!   of a sub-menu), with the window's `app-menu-keys-later("back")`.
 
 use super::menu::MenuItem;
+use super::pane_menus::{HeadMenuFacts, column_items};
 
 /// What the 보기 menu's items show and offer: the active pane's view and the window's
 /// switches, as the window has them as the menu opens.
@@ -324,61 +325,16 @@ impl Maker<'_> {
         sort
     }
 
-    /// The columns of 자세히 after the name (as the menu of its heads), and their order.
+    /// The columns of 자세히 after the name, and their order: the items of the menu of its heads
+    /// ([`column_items`]), whose keys go to the panes once the menu has closed.
     fn columns(&self) -> Vec<MenuItem> {
         let f = self.f;
-        let (folder, trash) = (f.place == 0, f.place == 1);
-        let shows = |n: usize| f.shows.get(n).copied().unwrap_or(false);
-        let column_items: Vec<(&str, usize)> = [
-            trash.then_some(("column-original", 9)),
-            trash.then_some(("column-deleted", 10)),
-            Some(("column-size", 1)),
-            folder.then_some(("column-modified", 2)),
-            folder.then_some(("column-created", 4)),
-            folder.then_some(("column-accessed", 7)),
-            Some(("column-kind", 3)),
-            Some(("column-extension", 5)),
-            folder.then_some(("column-attributes", 6)),
-            folder.then_some(("column-path", 8)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        let count = f.columns.len();
-        let order: Vec<MenuItem> = f
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(i, title)| {
-                MenuItem::submenu(
-                    title.clone(),
-                    vec![
-                        self.done(
-                            &format!("move-column:{i}:{}", i.saturating_sub(1)),
-                            "view-column-left",
-                        )
-                        .enabled_if(i > 0),
-                        self.done(&format!("move-column:{i}:{}", i + 2), "view-column-right")
-                            .enabled_if(i + 1 < count),
-                    ],
-                )
-            })
-            .collect();
-        let mut columns: Vec<MenuItem> = column_items
-            .iter()
-            .map(|&(title, n)| {
-                self.done(&format!("column:{n}"), title)
-                    .checked_if(shows(n))
-            })
-            .collect();
-        columns.extend([
-            MenuItem::separator(),
-            MenuItem::submenu((self.word)("view-column-order"), order).enabled_if(count > 1),
-            self.done("command:fit-columns", "view-fit-columns")
-                .with_shortcut((self.key)("fit-columns"))
-                .enabled_if(count > 0),
-        ]);
-        columns
+        let facts = HeadMenuFacts {
+            place: f.place,
+            shows: f.shows.clone(),
+            columns: f.columns.clone(),
+        };
+        column_items(&facts, self.word, self.key, &|id| format!("{id};done"))
     }
 
     /// The theme, the density and the size of text (THEME-07), and the language (I18N-01).

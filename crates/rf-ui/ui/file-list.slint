@@ -141,8 +141,9 @@ export component FileList inherits Rectangle {
 
     // A click on the head of column `column` (with Shift: `then`).
     callback sort(column: int, then: bool);
-    // The head's menu showed or hid the column numbered `column`.
-    callback column-toggled(column: int);
+    // The heads' menu is wanted at (`x`, `y`) of the window (a right press on a head or
+    // between them), which the app draws.
+    callback head-menu-wanted(x: length, y: length);
     // The column at `from` among those after the name was dragged to `slot` (0 before the
     // first of them, their number after the last).
     callback column-moved(from: int, slot: int);
@@ -336,8 +337,8 @@ export component FileList inherits Rectangle {
             sort(column, then) => {
                 root.sort(column, then);
             }
-            column-toggled(column) => {
-                root.column-toggled(column);
+            menu-wanted(x, y) => {
+                root.head-menu-wanted(x, y);
             }
             column-moved(from, slot) => {
                 root.column-moved(from, slot);

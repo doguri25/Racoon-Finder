@@ -290,6 +290,22 @@ fn the_trash_and_this_pc_have_their_own_item_menus() {
     assert_eq!(pc[0].shortcut, "<open>");
 }
 
+/// A list of a place the window does not know has no item menu, as the menu Slint drew had
+/// none: the glue then shows nothing.
+#[test]
+fn a_list_of_no_known_place_has_no_item_menu() {
+    for place in [-1, 3] {
+        let items = row(
+            &ListMenuFacts {
+                place,
+                ..everything()
+            },
+            WINDOWS,
+        );
+        assert!(items.is_empty(), "place {place}: {:?}", titles(&items));
+    }
+}
+
 #[test]
 fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
     let items = blank(&everything(), WINDOWS);

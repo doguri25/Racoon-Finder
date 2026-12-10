@@ -2095,9 +2095,12 @@ mod tests {
         }
         // Each is shown: some screen says `Tr.<name>`, or a menu Rust makes of the window's words
         // asks for it (the 보기 menu, `state::view_menu`; the menus of a list,
-        // `state::list_menus`).
+        // `state::list_menus`; of a pane's column heads and tabs and the 선택 menu,
+        // `state::pane_menus`; of the sidebar, `state::sidebar_menus`).
         let mut asked = crate::state::view_menu::view_menu_words();
         asked.extend(crate::state::list_menus::list_menus_words());
+        asked.extend(crate::state::pane_menus::pane_menus_words());
+        asked.extend(crate::state::sidebar_menus::sidebar_menus_words());
         let screens: String = slint_files()
             .into_iter()
             .filter(|(name, _)| name != "tr.slint")
@@ -2236,15 +2239,18 @@ mod tests {
     const NAMES_THE_SYSTEM_S: [&str; 1] = ["shell-finder-not-allowed"];
 
     /// The keys of `ui.ftl` whose words are the titles of menus and their items: those the
-    /// screens give a menu or an item as its `title` (or a list of them as `titles`), alone or
-    /// with its key (`Shortcuts.titled(Tr.…, …)`), in any of the screens, and those of the menus
-    /// Rust makes of the window's words.
+    /// screens give an element as its `title` (the items of the tray's menu, which the system
+    /// draws), or a list of them as `titles`, and those of the menus Rust makes of the window's
+    /// words, which are all the window's menus.
     fn menu_title_keys() -> BTreeSet<String> {
         // The titles of the menus Rust makes of the window's words: the 보기 menu's
-        // (`state::view_menu`) and the list's (`state::list_menus`).
+        // (`state::view_menu`), the list's (`state::list_menus`), the pane's parts' and the 선택
+        // menu's (`state::pane_menus`) and the sidebar's (`state::sidebar_menus`).
         let mut keys: BTreeSet<String> = crate::state::view_menu::view_menu_words()
             .into_iter()
             .chain(crate::state::list_menus::list_menus_words())
+            .chain(crate::state::pane_menus::pane_menus_words())
+            .chain(crate::state::sidebar_menus::sidebar_menus_words())
             .collect();
         for (name, text) in slint_files() {
             if name == "tr.slint" {
