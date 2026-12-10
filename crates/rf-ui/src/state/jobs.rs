@@ -791,6 +791,18 @@ impl AppState {
         vec![Effect::Quit]
     }
 
+    /// Another window ends the app ([`Effect::Quit`]): this one closes for the end as well, as
+    /// the window that asked did ([`AppState::begin_quit`]): it shows the closing note, and
+    /// nothing opens or asks here any more, 끝내기 included. Says whether it was not closed for
+    /// the end yet.
+    pub fn app_ends(&mut self) -> bool {
+        if self.quitting {
+            return false;
+        }
+        self.close_for_end();
+        true
+    }
+
     /// Every window closes and nothing opens or asks any more: the app ends, or the removal of
     /// the app works ([`AppState::begin_removal`]).
     pub(super) fn close_for_end(&mut self) {

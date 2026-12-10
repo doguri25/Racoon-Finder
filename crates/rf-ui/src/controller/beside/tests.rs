@@ -29,7 +29,7 @@ use crate::settings::{Density, DragDefault, Saver, Session, Settings, ThemeChoic
 use crate::state::{AppState, Column, DropSource, Effect, LEFT, Paging};
 use crate::ui_bridge;
 use crate::windows::{self, WindowId, with};
-use crate::{DragPointer, DropPlace, MainWindow};
+use crate::{DialogKind, DragPointer, DropPlace, MainWindow, words};
 
 /// The longest a test waits for the engine.
 const WAIT: Duration = Duration::from_secs(20);
@@ -849,6 +849,42 @@ fn the_app_s_end_keeps_every_window_open() {
     let places: Vec<_> = settings.windows.iter().map(|w| w.window_at).collect();
     assert_eq!(places, [Some((100, 80)), Some((400, 300))], "{text}");
     assert_eq!(settings.active_window, 1, "{text}");
+    p.end();
+}
+
+/// 끝내기 from another window while the app ends: nothing starts again (no second end, no second
+/// worker), and every window shows the closing note, not only the one that asked.
+#[test]
+fn a_second_quit_from_another_window_while_the_app_ends_does_nothing() {
+    let mut p = Pair::new();
+    p.open_b();
+    let b_id = p.b_id();
+    p.a.invoke_command("quit".into());
+    slint::platform::update_timers_and_animations();
+    let worker = || {
+        p.controller
+            .quitting
+            .borrow()
+            .as_ref()
+            .map(|end| end.thread().id())
+    };
+    let first = worker().expect("the end under way");
+    for (id, window) in [(p.a_id, &p.a), (b_id, p.b())] {
+        assert!(Pair::state_of(id, AppState::quitting), "{id:?} ends");
+        assert_eq!(window.get_dialog(), DialogKind::Closing, "{id:?}");
+        assert_eq!(window.get_closing_text(), words::closing(), "{id:?}");
+    }
+    // 끝내기 in B: the end under way is the only one.
+    p.b().invoke_command("quit".into());
+    slint::platform::update_timers_and_animations();
+    assert_eq!(worker(), Some(first), "one end");
+    let end = p
+        .controller
+        .quitting
+        .borrow_mut()
+        .take()
+        .expect("the end's worker");
+    end.join().expect("the end's work");
     p.end();
 }
 

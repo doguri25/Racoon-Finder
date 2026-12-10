@@ -2598,10 +2598,16 @@ impl Controller {
     /// Ends the app on a worker thread: the settings are written a last time (waiting
     /// [`FINAL_SAVE_WAIT`] at most), then the engine shuts down and the questions are released
     /// ([`Jobs::close_down`]), and then the event loop ends. The window shows the closing note
-    /// meanwhile. A worker that cannot start leaves the settings and the shutdown to
-    /// [`crate::run`], after the event loop. From the start, no second start's request to show
-    /// the window is taken ([`stop_requests_at_quit`]).
+    /// meanwhile, and so does every other window, which takes no more work either
+    /// ([`AppState::app_ends`]). One end at a time: once one is under way, an end asked again,
+    /// from any window, does nothing. A worker that cannot start leaves the settings and the
+    /// shutdown to [`crate::run`], after the event loop. From the start, no second start's
+    /// request to show the window is taken ([`stop_requests_at_quit`]).
     fn quit(&self) {
+        if self.quitting.borrow().is_some() {
+            return;
+        }
+        self.each_window(Controller::close_for_end);
         let end = self.end_parts();
         let taken = end.last.is_some();
         let started = std::thread::Builder::new()
@@ -2661,6 +2667,19 @@ impl Controller {
             .ok()
             .and_then(|state| state.as_ref().and_then(AppState::cut_left_on_clipboard));
         left.and_then(|change| self.clipper.clear_now(change))
+    }
+
+    /// The app ends, whichever window asked: this window closes for the end too, and shows the
+    /// closing note at once ([`AppState::app_ends`]).
+    fn close_for_end(&self) {
+        let closed = self
+            .state
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut state| state.as_mut().map(AppState::app_ends));
+        if closed == Some(true) {
+            self.redraw();
+        }
     }
 
     /// Calls `f` with every open window's controller, the one active last first; with this
