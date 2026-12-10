@@ -35,8 +35,8 @@ struct Windows {
     /// has come to the front since.
     front: Cell<Option<(WindowId, bool)>>,
     /// The drag of rows a window carries out as the system's drag, until the system tells its
-    /// end ([`take_off`], [`landed`]).
-    flight: RefCell<Option<Flight>>,
+    /// end ([`take_off`], [`landed`]). Shared, not copied, with the windows it passes over.
+    flight: RefCell<Option<Rc<Flight>>>,
 }
 
 /// One window of the list.
@@ -243,7 +243,7 @@ pub fn clear() {
 /// windows find what it carries in `flight` while it is in flight ([`flight`]). It takes the
 /// place of any earlier one, whose end the system no longer tells.
 pub fn take_off(flight: Flight) {
-    WINDOWS.with(|windows| *windows.flight.borrow_mut() = Some(flight));
+    WINDOWS.with(|windows| *windows.flight.borrow_mut() = Some(Rc::new(flight)));
 }
 
 /// The system's drag that carries the drag of rows `id` is over, dropped or not: the record of
@@ -258,8 +258,9 @@ pub fn landed(id: u64) {
 }
 
 /// The drag of rows that a window of the app carries out as the system's drag, while it is in
-/// flight ([`take_off`]); `None` when none is.
-pub fn flight() -> Option<Flight> {
+/// flight ([`take_off`]); `None` when none is. The record itself, not a copy of its items: the
+/// system asks every few tens of milliseconds while a drag moves.
+pub fn flight() -> Option<Rc<Flight>> {
     WINDOWS.with(|windows| windows.flight.borrow().clone())
 }
 
@@ -302,5 +303,45 @@ thread_local! {
 pub fn run_posted() {
     for f in POSTED.take() {
         f();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use rf_core::VPath;
+    use rf_jobs::TransferMode;
+
+    use super::{clear, flight, landed, take_off};
+    use crate::pick::PickRequest;
+    use crate::state::Flight;
+    use crate::state::windows::WindowList;
+
+    /// The window a drag passes over reads the record of the drag in flight at each step the
+    /// system tells (every few tens of milliseconds): it reads the record itself, not a copy of
+    /// all its items.
+    #[test]
+    fn the_record_of_the_drag_in_flight_is_read_without_a_copy_of_its_items() {
+        clear();
+        let folder = VPath::local(std::env::temp_dir()).expect("a local path");
+        take_off(Flight {
+            window: WindowList::default().open(),
+            id: 7,
+            request: PickRequest {
+                mode: TransferMode::Move,
+                sources: vec![folder.join("x.txt").expect("a plain name")],
+                file_bytes: 1,
+                folder_count: 0,
+                other_count: 0,
+                from_dir: folder,
+            },
+        });
+        let (once, again) = (flight().expect("in flight"), flight().expect("in flight"));
+        assert!(Rc::ptr_eq(&once, &again));
+        landed(8);
+        assert!(flight().is_some(), "the end of another drag leaves it");
+        landed(7);
+        assert!(flight().is_none());
     }
 }

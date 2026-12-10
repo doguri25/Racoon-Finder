@@ -95,7 +95,7 @@ fn a_drop_from_another_window_of_the_app_moves() {
     assert_eq!(flight.request.from_dir, folder("a"));
     // Until B is told of the record, the system's drag is another app's to it.
     assert_eq!(b.drop_source(Some(id)), DropSource::Other);
-    b.drag_in_flight(Some(flight.clone()));
+    b.drag_in_flight(Some(&flight));
     assert_eq!(
         b.drop_source(Some(id)),
         DropSource::ThisApp { window: a_id }
@@ -183,7 +183,7 @@ fn the_keys_and_the_setting_choose_a_drop_from_another_window_as_between_panes()
             let mut b = two_panes();
             b.set_drag_default(default);
             let (flight, carried) = take_off(&mut a, a_id, 2);
-            b.drag_in_flight(Some(flight));
+            b.drag_in_flight(Some(&flight));
             let (done, between_windows) =
                 b.outside_drop(Some(RIGHT_LIST), carried, mods, Effects::ALL, false);
 
@@ -207,7 +207,7 @@ fn the_keys_and_the_setting_choose_a_drop_from_another_window_as_between_panes()
     let mut b = two_panes();
     b.set_drag_default(DragDefault::Copy);
     let (flight, carried) = take_off(&mut a, a_id, 2);
-    b.drag_in_flight(Some(flight));
+    b.drag_in_flight(Some(&flight));
     let (_, effects) = b.outside_drop(
         Some(RIGHT_LIST),
         carried,
@@ -220,7 +220,7 @@ fn the_keys_and_the_setting_choose_a_drop_from_another_window_as_between_panes()
     let mut a = two_panes();
     b.set_drag_default(DragDefault::Ask);
     let (flight, carried) = take_off(&mut a, a_id, 2);
-    b.drag_in_flight(Some(flight));
+    b.drag_in_flight(Some(&flight));
     assert_eq!(
         b.outside_drop(
             Some(RIGHT_LIST),
@@ -250,7 +250,7 @@ fn a_drag_from_another_window_goes_by_the_rules_of_rows_not_of_another_app() {
     let mut a = two_panes();
     let mut b = two_panes();
     let (flight, carried) = take_off(&mut a, a_id, 2);
-    b.drag_in_flight(Some(flight));
+    b.drag_in_flight(Some(&flight));
     assert_eq!(
         b.outside_over(Some(LEFT_LIST), &carried, DragMods::default(), Effects::ALL),
         None
@@ -270,7 +270,7 @@ fn a_drag_from_another_window_goes_by_the_rules_of_rows_not_of_another_app() {
     let mut a = two_panes();
     let (flight, mut carried) = take_off(&mut a, a_id, 2);
     carried.paths = vec![path_of(&folder("c").join("z.txt").expect("a plain name"))];
-    b.drag_in_flight(Some(flight));
+    b.drag_in_flight(Some(&flight));
     let (_, effects) = b.outside_drop(
         Some(RIGHT_LIST),
         carried.clone(),
@@ -311,7 +311,7 @@ fn the_trash_and_the_favorites_of_another_window_take_its_rows_as_their_own_wind
     let _ = b.set_places(&[my_pc, nav::drive("디스크", &folder("root")), bin]);
     let mut a = two_panes();
     let (flight, carried) = take_off(&mut a, a_id, 2);
-    b.drag_in_flight(Some(flight));
+    b.drag_in_flight(Some(&flight));
     assert_eq!(
         b.outside_drop(
             Some(trash_row),
@@ -339,7 +339,7 @@ fn the_trash_and_the_favorites_of_another_window_take_its_rows_as_their_own_wind
     // worker looks at the paths.
     let mut a = two_panes();
     let (flight, carried) = take_off(&mut a, a_id, 0);
-    b.drag_in_flight(Some(flight));
+    b.drag_in_flight(Some(&flight));
     let (done, effects) = b.outside_drop(
         Some(DropSpot::Favorites { index: None }),
         carried,
@@ -389,7 +389,7 @@ fn a_drag_back_over_its_own_window_and_one_that_left_stay_as_they_were() {
     let mut b = two_panes();
     let (flight, carried) = take_off(&mut a, a_id, 2);
     let id = carried.ours.expect("the tag of A's drag");
-    b.drag_in_flight(Some(flight.clone()));
+    b.drag_in_flight(Some(&flight));
     let _ = b.outside_over(
         Some(RIGHT_LIST),
         &carried,
@@ -398,7 +398,7 @@ fn a_drag_back_over_its_own_window_and_one_that_left_stay_as_they_were() {
     );
     b.outside_leave();
     assert_eq!(b.drop_source(Some(id)), DropSource::Other);
-    b.drag_in_flight(Some(flight.clone()));
+    b.drag_in_flight(Some(&flight));
     assert_eq!(
         b.drop_source(Some(id)),
         DropSource::ThisApp { window: a_id }
@@ -407,12 +407,12 @@ fn a_drag_back_over_its_own_window_and_one_that_left_stay_as_they_were() {
     b.press_row(RIGHT, 1, false, false);
     assert_eq!(b.drop_source(Some(id)), DropSource::Other);
     // Told of a later drag (an id no drag of this test has), B takes that one instead.
-    b.drag_in_flight(Some(flight.clone()));
+    b.drag_in_flight(Some(&flight));
     let later = Flight {
         id: u64::MAX,
         ..flight
     };
-    b.drag_in_flight(Some(later));
+    b.drag_in_flight(Some(&later));
     assert_eq!(b.drop_source(Some(id)), DropSource::Other);
     assert_eq!(
         b.drop_source(Some(u64::MAX)),

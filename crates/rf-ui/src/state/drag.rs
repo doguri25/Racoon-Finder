@@ -442,30 +442,26 @@ impl AppState {
     /// it is not). From then on the drag of the system that carries its id is a drag of rows from
     /// that window ([`DropSource::ThisApp`]): it hovers and drops by the rule between panes, with
     /// the items of its press ([`AppState::outside_hover`], [`AppState::outside_drop`]). Told again
-    /// at each step of the drag: the same drag keeps what the folders hovered so far make of it.
-    pub fn drag_in_flight(&mut self, flight: Option<Flight>) {
-        let Some(Flight {
-            window,
-            id,
-            request,
-        }) = flight
-        else {
+    /// at each step of the drag: the same drag keeps what the folders hovered so far make of it,
+    /// and its items are copied only once, when it is new to the window.
+    pub fn drag_in_flight(&mut self, flight: Option<&Flight>) {
+        let Some(flight) = flight else {
             self.beside_drag = None;
             return;
         };
         if self
             .beside_drag
             .as_ref()
-            .is_some_and(|beside| beside.window == window && beside.drag.id == id)
+            .is_some_and(|beside| beside.window == flight.window && beside.drag.id == flight.id)
         {
             return;
         }
         self.beside_drag = Some(BesideDrag {
-            window,
+            window: flight.window,
             drag: Drag {
-                id,
+                id: flight.id,
                 side: self.active,
-                request,
+                request: flight.request.clone(),
                 takes: HashMap::new(),
                 shown: None,
                 out: true,

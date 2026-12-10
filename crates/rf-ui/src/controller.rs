@@ -3014,7 +3014,7 @@ impl Controller {
         let flight = self.flight_of(items);
         let hover = match self.state.try_borrow_mut().ok()?.as_mut() {
             Some(state) => {
-                state.drag_in_flight(flight);
+                state.drag_in_flight(flight.as_deref());
                 state.outside_hover(spot, items, mods, allowed)
             }
             None => Hover::Nothing,
@@ -3123,7 +3123,7 @@ impl Controller {
     /// that carries `items` is that drag from another window of the app: the id it carries is
     /// the record's. The record is the app's own copy, so nothing of the window the rows came from
     /// is called or borrowed: that window may be inside the system's loop of the drag (Windows).
-    fn flight_of(&self, items: &DroppedItems) -> Option<Flight> {
+    fn flight_of(&self, items: &DroppedItems) -> Option<Rc<Flight>> {
         windows::flight().filter(|flight| flight.window != self.id && items.ours == Some(flight.id))
     }
 
@@ -3141,7 +3141,7 @@ impl Controller {
         let (done, effects) = {
             let mut state = self.state.try_borrow_mut().ok()?;
             let state = state.as_mut()?;
-            state.drag_in_flight(flight);
+            state.drag_in_flight(flight.as_deref());
             state.outside_drop(spot, items, mods, allowed, right_button)
         };
         slint::Timer::single_shot(Duration::ZERO, move || {
