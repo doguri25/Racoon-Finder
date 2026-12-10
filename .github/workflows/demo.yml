@@ -54,6 +54,22 @@ jobs:
         env:
           # Windows: link the C runtime into the .exe so it runs without the Visual C++ redistributable.
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+      # The launcher the Explorer replacement registers (apps/rf-open, PRD WINX-03): built with its
+      # own small profile, and under 1 MB or the job fails.
+      - name: Build the launcher (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --profile launcher --locked -p rf-open
+          if ($LASTEXITCODE -ne 0) { throw "cargo build of rf-open failed (exit $LASTEXITCODE)" }
+          $size = (Get-Item target/launcher/rf-open.exe).Length
+          Write-Host "rf-open.exe: $size bytes (it must stay under 1048576)"
+          if ($size -ge 1048576) {
+            Write-Host "::error::rf-open.exe is $size bytes: the launcher must stay under 1048576 bytes (PRD WINX-03)"
+            exit 1
+          }
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -62,6 +78,8 @@ jobs:
           $dir = Join-Path dist $env:PACKAGE
           New-Item -ItemType Directory -Path $dir | Out-Null
           Copy-Item target/release/racoon-finder.exe $dir
+          # The launcher sits beside the app it starts.
+          Copy-Item target/launcher/rf-open.exe $dir
           # Empty marker: the app keeps all its data in the `data` folder next to the .exe,
           # so deleting the folder removes everything (PRD INST-06, identity::PORTABLE_MARKER).
           New-Item -ItemType File -Path (Join-Path $dir portable) | Out-Null

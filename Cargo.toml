@@ -41,3 +41,14 @@ print_stderr = "warn"
 todo = "warn"
 unimplemented = "warn"
 undocumented_unsafe_blocks = "warn"
+
+# The launcher (apps/rf-open, PRD WINX-03), which the shell starts for every folder it opens: small
+# and quick to load. `cargo build --profile launcher -p rf-open`; the demo workflow fails a Windows
+# build of 1,048,576 bytes or more. A panic ends it at once (there is nothing to unwind to).
+[profile.launcher]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
