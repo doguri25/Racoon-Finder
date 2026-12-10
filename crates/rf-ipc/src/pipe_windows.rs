@@ -7,13 +7,15 @@
 //! instance (so no other can be added beside it), `PIPE_REJECT_REMOTE_CLIENTS`, the user who
 //! runs the server as its owner and a protected DACL that allows that user and nobody else
 //! (`O:<user SID>D:P(A;;GA;;;<user SID>)`): no other user of the machine can open the pipe, so
-//! none can hold its one instance or send it a request. Its thread then serves one client after another on that same instance: it waits for
-//! a client (`ConnectNamedPipe`), reads one line, calls the handler, writes the reply, waits for
-//! the client to close its end, and disconnects (`DisconnectNamedPipe`) to wait for the next. The
-//! instance lives as long as the server, so its name never goes away between two clients: a
-//! client that comes while another is served gets `ERROR_PIPE_BUSY` and waits, where it would
-//! get `ERROR_FILE_NOT_FOUND`, "no app", if each client had an instance made for it. The wait for
-//! the client to close matters: disconnecting throws away what the client has not read yet.
+//! none can hold its one instance or send it a request.
+//!
+//! Its thread then serves one client after another on that same instance: it waits for a client
+//! (`ConnectNamedPipe`), reads one line, calls the handler, writes the reply, waits for the client
+//! to close its end, and disconnects (`DisconnectNamedPipe`) to wait for the next. The instance
+//! lives as long as the server, so its name never goes away between two clients: a client that
+//! comes while another is served gets `ERROR_PIPE_BUSY` and waits, where it would get
+//! `ERROR_FILE_NOT_FOUND`, "no app", if each client had an instance made for it. The wait for the
+//! client to close matters: disconnecting throws away what the client has not read yet.
 //!
 //! Every call on the pipe is overlapped and waited for with `WaitForMultipleObjects`, together
 //! with a stop event on the server: a read that the client keeps waiting ends at its timeout,
@@ -38,8 +40,10 @@
 //!
 //! A pipe of the name that shuts the user out (`CreateFileW` fails with `ERROR_ACCESS_DENIED`:
 //! another user's, or an elevated app's that carries a high label) is no server of ours either:
-//! [`SendError::NoServer`] too. Its write and read are overlapped too, each waited for with the
-//! time that is left of the whole wait, and cancelled when it runs out.
+//! [`SendError::NoServer`] too.
+//!
+//! The client's write and read are overlapped too, each waited for with the time that is left of
+//! the whole wait, and cancelled when it runs out.
 
 use std::ffi::c_void;
 use std::io;

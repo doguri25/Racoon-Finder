@@ -24,9 +24,9 @@
 //! hold it past its wait.
 //!
 //! A known limit: the client does not ask who listens on the socket. Whoever may write the data
-//! folder may replace `open.sock` with a socket of their own. Only the user may write it as the
-//! app makes it, but under a umask of 002 the folder is the user's group's too, and a member of
-//! that group could then take the requests.
+//! folder, or a folder above it, may replace `open.sock` (or the folder) with a socket of their
+//! own. Only the user may write them as the app makes them, but under a umask of 002 they are the
+//! user's group's too, and a member of that group could then take the requests.
 
 use std::collections::hash_map::RandomState;
 use std::fs::{self, DirBuilder, Permissions};

@@ -9,7 +9,9 @@
 //!   user alone, and a client sends nothing unless the pipe's owner is its user and the process
 //!   that serves it runs as its user;
 //! - elsewhere, the Unix domain socket `open.sock` in the app's data folder, which only the user
-//!   may use.
+//!   may use. A known limit there: the client does not ask who listens on the socket, so whoever
+//!   may write the data folder, or a folder above it, could put a socket of their own in its
+//!   place and take the requests (a member of the user's group, under a umask of 002).
 //!
 //! An elevated app (run as administrator) is out of reach of a launcher or a second start that is
 //! not elevated: the client cannot open the elevated process's token, or the pipe at all, and
