@@ -49,10 +49,10 @@ pub(crate) enum Outcome {
 /// - It is ending, refuses, does not answer within the wait (it hangs), the connection breaks,
 ///   or the request cannot be sent: [`Outcome::Fallback`]. The app is not started again.
 /// - No app serves: with time left, the run starts the app with the place on its command line,
-///   then asks it to [`Request::Show`] until it answers; with none, it falls back at once. `OK` is [`Outcome::Started`] (an app that has ended
-///   but answers handed the place on to the app that does). The run falls back when the app
-///   cannot start, answers anything else, has ended with no server answering, or the wait is
-///   over.
+///   then asks it to [`Request::Show`] until it answers; with none, it falls back at once. `OK`
+///   is [`Outcome::Started`] (an app that has ended but answers handed the place on to the app
+///   that does). The run falls back when the app cannot start, answers anything else, has ended
+///   with no server answering, or the wait is over.
 ///
 /// A fallback does not mean the app never got the request (a known limit). An app that hangs
 /// past the wait has the request in its pipe or socket: once it resumes it reads it late, and

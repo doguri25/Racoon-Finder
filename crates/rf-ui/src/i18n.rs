@@ -972,6 +972,15 @@ mod tests {
             1,
             "{inits:?}"
         );
+        // And that one is the app's own: its package is its display name, in lower case with
+        // `-` for the space.
+        let app = format!(
+            "apps/{}/src/main.rs",
+            rf_core::identity::DISPLAY_NAME
+                .to_lowercase()
+                .replace(' ', "-")
+        );
+        assert!(inits.contains(&(app.as_str(), 1)), "{app}: {inits:?}");
     }
 
     /// Test support that is compiled into the library (`rf_vfs::testkit`, which the tests of

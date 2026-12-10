@@ -121,18 +121,27 @@ pub(crate) fn open_folder(place: &OsStr) -> io::Result<()> {
     }
     let class = FolderClass(key);
     let file: Vec<u16> = place.encode_wide().chain([0]).collect();
+    // The folder the shell starts File Explorer in, if it starts a process: the Windows folder,
+    // as for `explorer.exe` itself (`fallback`), never the launcher's, which may be the place.
+    let directory: Option<Vec<u16>> = windows_folder()
+        .filter(|folder| folder.is_dir())
+        .map(|folder| folder.as_os_str().encode_wide().chain([0]).collect());
     let mut info = SHELLEXECUTEINFOW {
         cbSize: u32::try_from(size_of::<SHELLEXECUTEINFOW>()).unwrap_or(u32::MAX),
         fMask: SEE_MASK_CLASSKEY | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpVerb: w!("open"),
         lpFile: PCWSTR(file.as_ptr()),
+        lpDirectory: directory
+            .as_ref()
+            .map_or(PCWSTR::null(), |directory| PCWSTR(directory.as_ptr())),
         nShow: SW_SHOWNORMAL.0,
         hkeyClass: class.0,
         ..Default::default()
     };
     // SAFETY: `info` is a whole `SHELLEXECUTEINFOW` with its size set; its strings are
-    // NUL-terminated and outlive the call (`file`, two literals), and its class key stays open
-    // until `class` drops after the call; no item ID list is passed and no process handle asked.
+    // NUL-terminated and outlive the call (`file`, `directory`, two literals), and its class key
+    // stays open until `class` drops after the call; no item ID list is passed and no process
+    // handle asked.
     let done = unsafe { ShellExecuteExW(&raw mut info) };
     drop(class);
     done.map_err(io::Error::other)

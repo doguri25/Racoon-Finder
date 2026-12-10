@@ -407,7 +407,8 @@ fn a_launcher_on_a_test_pipe_opens_no_file_manager() {
         });
         assert!(!status.success(), "{fallback_env}: {status}");
     }
-    assert_eq!(case.opened(Duration::ZERO), None);
+    // A short wait: an opener spawned just before the launcher ended would have written by then.
+    assert_eq!(case.opened(Duration::from_millis(500)), None);
 }
 
 /// A real fallback (here that of a launcher started by a fallback, which goes straight to it)
@@ -417,7 +418,9 @@ fn a_launcher_on_a_test_pipe_opens_no_file_manager() {
 fn a_real_fallback_runs_in_the_home_folder() {
     let case = Case::new();
     let folder = case.folder("새 폴더 r");
-    let status = case.launch_real(&["새 폴더 r".into()], |command| {
+    // A missing app: should the mark be missed, the launcher starts no real app.
+    let no_app = arg(&case.dir.path().join("no-app"));
+    let status = case.launch_real(&["--app".into(), no_app, "새 폴더 r".into()], |command| {
         command
             .current_dir(case.dir.path())
             .env("RF_OPEN_FALLBACK", "1");
@@ -441,6 +444,7 @@ fn a_real_fallback_runs_in_the_home_folder() {
 fn a_real_fallback_opens_home_for_a_name_of_the_windows_shell() {
     let case = Case::new();
     let home = case.home();
+    let no_app = arg(&case.dir.path().join("no-app"));
     for line in [
         vec!["--place".into(), "trash".into()],
         vec!["--place".into(), "this-pc".into()],
@@ -448,6 +452,8 @@ fn a_real_fallback_opens_home_for_a_name_of_the_windows_shell() {
         vec!["::{21EC2020-3AEA-1069-A2DD-08002B30309D}".into()],
         vec!["shell:Downloads".into()],
     ] {
+        // A missing app, as above.
+        let line = [vec!["--app".into(), no_app.clone()], line].concat();
         let status = case.launch_real(&line, |command| {
             command.env("RF_OPEN_FALLBACK", "1");
         });

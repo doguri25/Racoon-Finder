@@ -1,10 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! The demo app's executable. Its command line names a place to open (WINX-05, [`start`]):
-//! `[--select <path>]… [--place home|this-pc|trash|last] [<path>]`, which a second start hands
-//! to the app that runs. `--cleanup` and `--cleanup-plan` come first: they run the clean
-//! removal without a window ([`cleanup`]). So does `--winx on|off`, which puts the app in File
-//! Explorer's place for folders or takes it out, for the installer ([`winx`], exit codes 0 done,
-//! 1 failed, 2 not here, 3 the app runs).
+//! `[--select <path>]… [--place home|this-pc|trash|last] [<path>]`, or `--wine`, the request of
+//! the Win+E key (WINX-07), which a second start hands to the app that runs. `--cleanup` and
+//! `--cleanup-plan` come first: they run the clean removal without a window ([`cleanup`]). So
+//! does `--winx on|off`, which puts the app in File Explorer's place for folders or takes it out,
+//! for the installer ([`winx`], exit codes 0 done, 1 failed, 2 not here, 3 the app runs).
 
 mod cleanup;
 mod start;
