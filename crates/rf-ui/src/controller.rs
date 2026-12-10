@@ -4999,11 +4999,14 @@ impl Controller {
     /// The user pressed a mouse button or a key in the job panel's own window: the keys are
     /// where the user put them until its next show. The window system's answer, however late
     /// it comes (a slow X server), and the system's focus after it leave them there
-    /// ([`Controller::job_window_owned`]).
+    /// ([`Controller::job_window_owned`]). The front is the user's from now on, and the panel's
+    /// own main window is the active one (LAY-07), even where its focus, which came first, left
+    /// that to the window the start put in front ([`Controller::job_window_focused`]).
     fn job_window_touched(&self) {
         self.panel.touched.set(true);
         self.panel.hand_back.set(None);
         windows::user_pressed();
+        windows::activate(self.id);
     }
 
     /// Makes the job panel's own window and shows it: with the models the panel under the
@@ -7554,6 +7557,16 @@ mod tests {
         focused_at(c, until);
         assert_eq!(windows::active(), Some(b));
         assert_eq!(FOCUSED_ON.take(), ["B"]);
+        // A click into the panel's window while the start's front stands: its focus comes
+        // first and leaves B the active one; its press makes the front the user's, and A, the
+        // panel's own main window, the active one (keyboard.md, LAY-07).
+        assert_eq!(windows::start_front(), Some(b));
+        focused_at(c, Instant::now());
+        assert_eq!(windows::active(), Some(b));
+        c.job_window_touched();
+        assert_eq!(windows::start_front(), None);
+        assert_eq!(windows::active(), Some(a));
+        assert_eq!(FOCUSED_ON.take(), Vec::<&str>::new());
         // Once the user has pressed a key or a mouse button, the front is theirs: the panel's
         // window gives the keys to its own main window, which becomes the active one.
         windows::user_pressed();
