@@ -2984,14 +2984,13 @@ impl Controller {
     /// A drag of another app (or of this app's rows, through the system's drag: this window's, or
     /// another window's whose record of the drag in flight names it, [`Controller::flight_of`])
     /// carrying `items`, with the keys `mods` held and allowing `allowed`, is over the point `at`
-    /// of the window: what
-    /// a drop there would do, for the system's pointer, or `None`. The window shows it as it shows
-    /// a drag of rows: what a drop does or why not beside the pointer, the frame of the place
-    /// that takes it, the time of a rest there; and the list or the tree under it scrolls when
-    /// it is held near their ends (DND-08: `outside-over`, a step at each of their timer's turns
-    /// while the system tells the same point, which it does every few tens of milliseconds).
-    /// `None` too, at once, while the state is borrowed (the system calls this from a loop of its
-    /// own inside the app's code).
+    /// of the window: what a drop there would do, for the system's pointer, or `None`. The window
+    /// shows it as it shows a drag of rows: what a drop does or why not beside the pointer, the
+    /// frame of the place that takes it, the time of a rest there; and the list or the tree under
+    /// it scrolls when it is held near their ends (DND-08: `outside-over`, a step at each of
+    /// their timer's turns while the system tells the same point, which it does every few tens
+    /// of milliseconds). `None` too, at once, while the state is borrowed (the system calls this
+    /// from a loop of its own inside the app's code).
     pub fn outside_over(
         &self,
         at: WindowPoint,

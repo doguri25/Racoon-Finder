@@ -235,9 +235,9 @@ pub const DRAGS_OUT: bool = imp::DRAGS_OUT;
 ///
 /// - **Windows:** the drag runs inside this call, in the system's own loop (`SHDoDragDrop`,
 ///   with the shell's drag image), which calls the drop targets of the app's windows as the
-///   drag passes over them; `done` is called before it returns. The item ids of the paths go (as File
-///   Explorer's own drag carries them), with the tag in the format [`ours_format`]; a path that
-///   names no item (any more) is left out.
+///   drag passes over them; `done` is called before it returns. The item ids of the paths go
+///   (as File Explorer's own drag carries them), with the tag in the format [`ours_format`]; a
+///   path that names no item (any more) is left out.
 /// - **macOS:** the drag begins (`beginDraggingSessionWithItems:event:source:` on the window's
 ///   view, a file URL for each path, byte for byte, with its icon) and runs on in the app's event
 ///   loop; `done` is called as it ends.
