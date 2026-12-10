@@ -491,8 +491,11 @@ pub fn open_terminal(folder: &Path, owner: Owner) -> io::Result<()> {
 
 /// Tells the system that the classes that open folders changed (WINX-01): on Windows
 /// `SHChangeNotify(SHCNE_ASSOCCHANGED)`, after every change of the registration that puts the app
-/// in File Explorer's place, so that the shell reads it again. Nothing elsewhere. It only posts
-/// a notice and returns at once.
+/// in File Explorer's place, so that the shell reads it again. Nothing elsewhere.
+///
+/// It waits until the shell has taken the notice (`SHCNF_FLUSH`), so that a process that ends
+/// right after (`--winx`) does not end before: call it only off the UI thread, from a worker or a
+/// process without windows, never from the thread of the event loop.
 pub fn associations_changed() {
     #[cfg(windows)]
     imp::associations_changed();
