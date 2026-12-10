@@ -387,13 +387,15 @@ impl Loader {
     }
 
     /// What is at `path`, a place a request from outside names (WINX-05): a folder, which a
-    /// pane then opens (a drive or share that is not there now counts, and the pane tells of
-    /// it), another item, whose folder opens with the item selected, or nothing at all.
+    /// pane then opens; a drive or share that is not there now, which opens as a folder too
+    /// and the pane tells of it; another item, whose folder opens with the item selected; or
+    /// nothing at all.
     ///
     /// Blocks (a slow or sleeping drive, a network folder); call it on a worker thread.
     pub fn look_at_asked(&self, path: &VPath) -> Looked {
         match self.look_at(path) {
-            Found::Folder | Found::Offline => Looked::Folder,
+            Found::Folder => Looked::Folder,
+            Found::Offline => Looked::Offline,
             // The folders above it are there, so the look at the item itself is quick.
             Found::Gone => match self.vfs.provider(path) {
                 Ok(provider) if provider.stat(path).is_ok() => Looked::Item,
@@ -524,12 +526,37 @@ fn leads_to_folder(provider: &dyn Provider, folder: &VPath, name: &OsStr) -> boo
 /// What [`Loader::look_at_asked`] found at a place a request from outside names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Looked {
-    /// A folder (or a link to one), or a place whose drive or share is not there now.
+    /// A folder (or a link to one).
     Folder,
     /// An item that is no folder: a file, or a link that leads nowhere.
     Item,
     /// Nothing is there, though the folders above it are.
     Gone,
+    /// Its drive, share or volume is not there now: it opens as a folder, and the pane tells.
+    Offline,
+}
+
+impl Looked {
+    /// What it means for a folder a tab is to show: an item is no folder, so the folder is
+    /// gone.
+    pub fn found(self) -> Found {
+        match self {
+            Looked::Folder => Found::Folder,
+            Looked::Item | Looked::Gone => Found::Gone,
+            Looked::Offline => Found::Offline,
+        }
+    }
+}
+
+/// What [`Loader::look_at`] found, for a look that tells no item apart from nothing.
+impl From<Found> for Looked {
+    fn from(found: Found) -> Looked {
+        match found {
+            Found::Folder => Looked::Folder,
+            Found::Gone => Looked::Gone,
+            Found::Offline => Looked::Offline,
+        }
+    }
 }
 
 /// Whether `path` is a folder, or a link to one.

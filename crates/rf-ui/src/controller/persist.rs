@@ -49,12 +49,14 @@ pub const FINAL_SAVE_WAIT: Duration = Duration::from_secs(2);
 /// receiver as they are found. A worker takes the folders of one volume ([`volume_of`]) in
 /// turn, and the volumes of the system's own disks go first: a volume that hangs holds one
 /// worker, and neither the others nor the folders of other volumes behind it. When no worker
-/// can start, every folder counts as there: its tab's listing tells.
-pub(super) fn look_for(
+/// can start, every folder counts as there: its tab's listing tells. An answer is a [`Found`],
+/// or more, such as what the start's look at the path of its command line found
+/// ([`crate::loader::Looked`]).
+pub(super) fn look_for<T: From<Found> + Send + 'static>(
     folders: Vec<VPath>,
     workers: usize,
-    look: impl Fn(&VPath) -> Found + Send + Sync + 'static,
-) -> Receiver<(VPath, Found)> {
+    look: impl Fn(&VPath) -> T + Send + Sync + 'static,
+) -> Receiver<(VPath, T)> {
     let (sent, answers) = mpsc::channel();
     let volumes = by_volume(folders);
     let count = workers.min(volumes.len());
@@ -87,7 +89,7 @@ pub(super) fn look_for(
     if started == 0 {
         let left = std::mem::take(&mut *queue.lock().unwrap_or_else(PoisonError::into_inner));
         for folder in left.into_iter().flatten() {
-            let _ = sent.send((folder, Found::Folder));
+            let _ = sent.send((folder, T::from(Found::Folder)));
         }
     }
     answers
@@ -188,11 +190,11 @@ fn prefix_volume(prefix: Prefix<'_>, system_drive: Option<&str>) -> (bool, Strin
 }
 
 /// The answers of `checks` that come within `wait`, until there are `count`.
-pub(super) fn wait_for(
-    checks: &Receiver<(VPath, Found)>,
+pub(super) fn wait_for<T>(
+    checks: &Receiver<(VPath, T)>,
     count: usize,
     wait: Duration,
-) -> HashMap<VPath, Found> {
+) -> HashMap<VPath, T> {
     let deadline = Instant::now() + wait;
     let mut found = HashMap::new();
     while found.len() < count {

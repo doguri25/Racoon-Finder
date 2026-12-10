@@ -106,7 +106,7 @@ use crate::i18n;
 use crate::instance::RequestStop;
 use crate::jobs::{self, Jobs, QUIT_TIMEOUT, Started};
 use crate::keys::{self, Command, Mods};
-use crate::loader::{CopyChecks, LoadEvent, LoadTicket, Loader};
+use crate::loader::{CopyChecks, LoadEvent, LoadTicket, Loader, Looked};
 use crate::notify::{NOTICE_WAIT, Notifier, OsNotifier, SlintTray, Tray};
 use crate::open::ShellNews;
 use crate::pick::POLICIES;
@@ -115,7 +115,7 @@ use crate::preview::{self, PREVIEW_DELAY};
 use crate::properties::{MeasureNews, Tally};
 use crate::resolver::Question;
 use crate::settings::{
-    FontScale, Found, Look, OnError, PickStart, Saver, Session, Settings, Waiting, WindowSession,
+    FontScale, Look, OnError, PickStart, Saver, Session, Settings, Waiting, WindowSession,
 };
 use crate::state::long_press::Spot;
 use crate::state::{
@@ -515,39 +515,42 @@ fn find_folders(id: WindowId, loader: Loader, session: Session, start: Option<Op
         let (Some((mut left, right)), Some(fallback)) = (folders, home.clone().or(root)) else {
             return;
         };
-        // `left` is the path asked for, made whole, if one was.
-        let started = target.as_ref().and_then(|target| {
-            start_place(target, &left, home.as_ref(), |path| {
-                loader.look_at_asked(path)
-            })
-        });
-        let started_at = started.is_some();
-        let mut looked_at = false;
-        if let Some(started) = started {
-            left = started.folder;
-            looked_at = started.looked_at;
-            select.extend(started.item);
-        }
+        // `left` is the path asked for, made whole, if one was: it is looked at once, with the
+        // tabs' folders and within the same wait, so a slow or sleeping drive keeps the window
+        // waiting no longer than for them; whether it is a file is told there too.
+        let asked = matches!(target, Some(OpenTarget::Path(_))).then(|| left.clone());
         let mut folders = session.folders();
-        // `left` is the folder asked for: a gone one adds no tab (`Session::with_start`).
-        if looked_at && !folders.contains(&left) {
-            folders.push(left.clone());
+        if let Some(asked) = asked.as_ref().filter(|asked| !folders.contains(asked)) {
+            folders.push(asked.clone());
         }
         let count = folders.len();
-        let checks = look_for(folders, RESTORE_WORKERS, move |path| loader.look_at(path));
-        let found = wait_for(&checks, count, RESTORE_WAIT);
-        let (mut session, mut waiting) =
-            session.resolve(&fallback, |path| found.get(path).copied());
-        let mut left_out = None;
-        if started_at {
-            let shown;
-            let found = if looked_at {
-                found.get(&left).copied()
+        let checks = look_for(folders, RESTORE_WORKERS, move |path| {
+            if asked.as_ref() == Some(path) {
+                loader.look_at_asked(path)
             } else {
-                Some(Found::Folder)
-            };
-            (session, shown) = session.with_start(left.clone(), found, &mut waiting);
-            left_out = (!shown).then(|| left.clone());
+                Looked::from(loader.look_at(path))
+            }
+        });
+        let found = wait_for(&checks, count, RESTORE_WAIT);
+        let (mut session, mut waiting) = session.resolve(&fallback, |path| {
+            found.get(path).map(|looked| looked.found())
+        });
+        let mut left_out = None;
+        // Not known in time: a folder, which lists or tells why not.
+        let looked = found.get(&left).copied();
+        let started = target.as_ref().and_then(|target| {
+            start_place(target, &left, home.as_ref(), |_| {
+                looked.unwrap_or(Looked::Folder)
+            })
+        });
+        if let Some(started) = started {
+            // A gone folder adds no tab (`Session::with_start`).
+            let shown;
+            let found = started.found(looked);
+            (session, shown) = session.with_start(started.folder.clone(), found, &mut waiting);
+            left_out = (!shown).then(|| started.folder.clone());
+            left = started.folder;
+            select.extend(started.item);
         }
         post(id, move |c| {
             if !select.is_empty() {
@@ -561,7 +564,7 @@ fn find_folders(id: WindowId, loader: Loader, session: Session, start: Option<Op
         // The folders not known in time, as they come.
         for (path, what) in checks {
             post(id, move |c| {
-                c.update(|state| state.restored_folder(&path, what));
+                c.update(|state| state.restored_folder(&path, what.found()));
             });
         }
     });

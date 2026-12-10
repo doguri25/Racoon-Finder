@@ -23,7 +23,7 @@ use rf_vfs::ShellPlace;
 
 use super::{AppState, Effect, load};
 use crate::loader::Looked;
-use crate::settings::{OpenIn, WinEOpens};
+use crate::settings::{Found, OpenIn, WinEOpens};
 use crate::words;
 
 impl AppState {
@@ -76,7 +76,7 @@ impl AppState {
             return Vec::new();
         }
         match (looked, path.parent(), path.as_local()) {
-            (Looked::Folder, ..) => self.open_found(path, &select, self.open_in),
+            (Looked::Folder | Looked::Offline, ..) => self.open_found(path, &select, self.open_in),
             (Looked::Item, Some(folder), Some(item)) => {
                 select.push(item.to_path_buf());
                 self.open_found(folder, &select, self.open_in)
@@ -167,10 +167,12 @@ pub fn place_of(target: &OpenTarget, home: Option<&VPath>, last: Option<&VPath>)
 
 /// Where a start of the app opens the place its command line names (WINX-05): the folder the
 /// left pane of the window active last shows in a new tab ([`StartPlace`]). `path` is the
-/// target's path made whole ([`start_folders`](super::start_folders)), which `look` looks at,
-/// on a worker: a file's folder opens, with the file selected. 내 PC, 휴지통 and home are always
-/// there, and not looked at. `None` for the active pane's last folder, which the session shows
-/// as it is, and for a home folder there is none of.
+/// target's path made whole ([`start_folders`](super::start_folders)); `look` tells what the
+/// start's look at it found, on a worker, with the tabs' folders and within the same wait (a
+/// path that did not answer in time is taken for a folder, as before): a file's folder opens,
+/// with the file selected. 내 PC, 휴지통 and home are always there, and not looked at. `None`
+/// for the active pane's last folder, which the session shows as it is, and for a home folder
+/// there is none of.
 pub fn start_place(
     target: &OpenTarget,
     path: &VPath,
@@ -212,6 +214,19 @@ pub struct StartPlace {
     /// Whether the folder is the one a path names, which the start looks for with the tabs'
     /// folders; a place is always there.
     pub looked_at: bool,
+}
+
+impl StartPlace {
+    /// What is known of [`StartPlace::folder`] for the left pane
+    /// ([`Session::with_start`](crate::settings::Session::with_start)), from `looked`, what the
+    /// start's look at the path found, if it answered in time: a place is there, and so is the
+    /// folder of a file; `None` for a path not known in time, which opens all the same.
+    pub fn found(&self, looked: Option<Looked>) -> Option<Found> {
+        if !self.looked_at || self.item.is_some() {
+            return Some(Found::Folder);
+        }
+        looked.map(Looked::found)
+    }
 }
 
 /// The place `request` names: the Win+E key's ([`Source::WinE`]) opens the place `win_e` says,

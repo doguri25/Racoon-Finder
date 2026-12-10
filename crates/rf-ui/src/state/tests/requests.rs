@@ -10,7 +10,7 @@ use rf_vfs::ShellPlace;
 use super::*;
 use crate::dialogs::Modal;
 use crate::loader::Looked;
-use crate::settings::{OpenIn, WinEOpens};
+use crate::settings::{Found, OpenIn, WinEOpens};
 use crate::state::{StartPlace, asked_target, start_place};
 
 fn local(path: &VPath) -> PathBuf {
@@ -307,4 +307,55 @@ fn a_first_start_opens_the_place_of_its_command_line_in_a_new_tab() {
         None
     );
     assert_eq!(start_place(&OpenTarget::Home, &home, None, never), None);
+}
+
+/// The start looks at the path of its command line once, with the tabs' folders and within
+/// their wait: what it found then tells where the left pane opens, and a path that did not
+/// answer in time (a sleeping drive, a share that is off) opens as a folder all the same, as
+/// before, rather than keep the window waiting.
+#[test]
+fn a_first_start_s_path_not_looked_at_in_time_opens_as_a_folder() {
+    let c = folder("c");
+    let home = folder("home");
+    let file = c.join("a.txt").expect("a name");
+    let at = |path: &VPath, looked: Option<Looked>| {
+        let start = start_place(&OpenTarget::Path(local(path)), path, Some(&home), |_| {
+            looked.unwrap_or(Looked::Folder)
+        })
+        .expect("a path opens");
+        let found = start.found(looked);
+        (start.folder, start.item, found)
+    };
+    // Not known in time: the folder, which the left pane shows (a tab is added for it).
+    assert_eq!(at(&c, None), (c.clone(), None, None));
+    // Known in time: a folder; one gone, which adds no tab and tells so; one whose drive is
+    // not there, which the pane tells of.
+    assert_eq!(
+        at(&c, Some(Looked::Folder)),
+        (c.clone(), None, Some(Found::Folder))
+    );
+    assert_eq!(
+        at(&c, Some(Looked::Gone)),
+        (c.clone(), None, Some(Found::Gone))
+    );
+    assert_eq!(
+        at(&c, Some(Looked::Offline)),
+        (c.clone(), None, Some(Found::Offline))
+    );
+    // A file: its folder, which is there, with the file to select.
+    assert_eq!(
+        at(&file, Some(Looked::Item)),
+        (c.clone(), Some(local(&file)), Some(Found::Folder))
+    );
+    // A place is always there.
+    let place = start_place(&OpenTarget::ThisPc, &home, Some(&home), |_| {
+        panic!("a place is not looked at")
+    })
+    .expect("a place");
+    assert_eq!(place.found(None), Some(Found::Folder));
+    // What a look that tells no item apart means for a tab's folder.
+    for found in [Found::Folder, Found::Gone, Found::Offline] {
+        assert_eq!(Looked::from(found).found(), found);
+    }
+    assert_eq!(Looked::Item.found(), Found::Gone);
 }
