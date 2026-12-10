@@ -22,7 +22,7 @@ use crate::keys::{Command, Mods};
 use crate::loader::LoadEvent;
 use crate::resolver::Question;
 use crate::settings::{Density, DragDefault, Saver, Session, Settings, ThemeChoice};
-use crate::state::{AppState, Effect, LEFT, Paging};
+use crate::state::{AppState, Column, Effect, LEFT, Paging};
 use crate::ui_bridge;
 use crate::windows::{self, WindowId, with};
 
@@ -470,6 +470,71 @@ fn what_the_windows_share_shows_at_once_in_the_other_and_no_save_undoes_it() {
         .flatten()
         .expect("the last save");
     assert_eq!(saved, b_text);
+    p.end();
+}
+
+/// How many heads of `window`'s lists read `label`.
+fn heads(window: &MainWindow, label: &str) -> usize {
+    ElementHandle::find_by_accessible_label(window, label)
+        .filter(|found| found.accessible_role() == Some(AccessibleRole::Button))
+        .count()
+}
+
+/// The names of the rows of the left pane of the window `id`, in order.
+fn left_rows(id: WindowId) -> Vec<String> {
+    Pair::state_of(id, |s| {
+        s.panes()[LEFT]
+            .active_tab()
+            .visible()
+            .iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect()
+    })
+}
+
+#[test]
+fn a_folder_s_view_changed_in_one_window_shows_at_once_in_the_other_on_that_folder() {
+    let mut p = Pair::new();
+    p.open_b();
+    let b_id = p.b_id();
+    // B's left pane shows A's left folder, listed.
+    let generation = Pair::state_of(b_id, |s| s.panes()[LEFT].active_tab().generation());
+    with(b_id, |c| {
+        c.loaded(LoadEvent::Listed {
+            generation,
+            entries: ["a.txt", "b.txt", "c.txt"]
+                .map(|name| Entry::new(name, EntryKind::File))
+                .to_vec(),
+        });
+    });
+    slint::platform::update_timers_and_animations();
+    assert_eq!(left_rows(b_id), ["a.txt", "b.txt", "c.txt"]);
+    // 크기 is a head of each of B's panes.
+    assert_eq!(heads(p.b(), "크기"), 2);
+
+    // A hides 크기 and sorts its rows by name the other way round.
+    p.controller.update(|s| {
+        let mut effects = s.toggle_column(LEFT, Column::Size);
+        effects.extend(s.sort_by(LEFT, rf_vfs::SortKey::Name, false));
+        effects
+    });
+    slint::platform::update_timers_and_animations();
+
+    // B shows the same at once, without leaving the folder.
+    let view = |id| Pair::state_of(id, |s| s.panes()[LEFT].active_tab().view().clone());
+    assert_eq!(view(b_id), view(p.a_id));
+    assert!(
+        !view(b_id)
+            .columns
+            .iter()
+            .any(|shown| shown.column == Column::Size)
+    );
+    assert_eq!(left_rows(b_id), ["c.txt", "b.txt", "a.txt"]);
+    assert_eq!(
+        heads(p.b(), "크기"),
+        1,
+        "the left pane's header has no 크기"
+    );
     p.end();
 }
 

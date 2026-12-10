@@ -16,6 +16,17 @@ pub const MAX_FOLDER_VIEWS: usize = 1000;
 /// A folder whose `VPath::to_uri` is longer than this many bytes has no view remembered: a
 /// thousand of them would make a settings file too large to read back.
 pub const MAX_FOLDER_URI: usize = 2048;
+/// Where the view of a folder comes from ([`ViewStore::view_for`]).
+enum Source {
+    /// The entry at this place: the folder's own, or that of the nearest folder above that
+    /// applies its view to its subfolders.
+    Entry(usize),
+    /// None: the default view.
+    Default,
+    /// The computer, which has its one view.
+    Computer,
+}
+
 /// The folder views remembered (NAV-10), the one used longest ago first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewStore {
@@ -133,24 +144,41 @@ impl ViewStore {
     /// The view of `folder`, as its own, or the one it takes from above, or the default one
     /// (see the module's documentation). The entry it comes from counts as used.
     pub fn view_for(&mut self, folder: &VPath) -> FolderView {
-        // The computer has its one view.
+        match self.source(folder) {
+            Source::Entry(at) => self.touch(at).view.clone(),
+            Source::Default => FolderView::default_for(folder),
+            Source::Computer => FolderView::computer(),
+        }
+    }
+
+    /// [`ViewStore::view_for`], with no entry counted as used: what `folder` would show.
+    pub fn view_seen(&self, folder: &VPath) -> FolderView {
+        match self.source(folder) {
+            Source::Entry(at) => self.entries[at].1.view.clone(),
+            Source::Default => FolderView::default_for(folder),
+            Source::Computer => FolderView::computer(),
+        }
+    }
+
+    /// Where the view of `folder` comes from.
+    fn source(&self, folder: &VPath) -> Source {
         if rf_vfs::ShellPlace::of(folder) == Some(rf_vfs::ShellPlace::Computer) {
-            return FolderView::computer();
+            return Source::Computer;
         }
         if let Some(at) = self.position(&self.key(folder)) {
-            return self.touch(at).view.clone();
+            return Source::Entry(at);
         }
         // The nearest folder above that applies its view to its subfolders.
         let mut above = ancestors(folder);
         above.pop();
-        let found = above.iter().rev().find_map(|parent| {
-            let at = self.position(&self.key(parent))?;
-            self.entries[at].1.subfolders.then_some(at)
-        });
-        match found {
-            Some(at) => self.touch(at).view.clone(),
-            None => FolderView::default_for(folder),
-        }
+        above
+            .iter()
+            .rev()
+            .find_map(|parent| {
+                let at = self.position(&self.key(parent))?;
+                self.entries[at].1.subfolders.then_some(at)
+            })
+            .map_or(Source::Default, Source::Entry)
     }
 
     /// The size of the thumbnail view of the folder that shows it and was used last; `None`

@@ -6,9 +6,10 @@ use std::collections::VecDeque;
 
 use rf_jobs::{JobId, JobReport};
 
-use super::{AppState, Effect, LEFT, RIGHT};
+use super::{AppState, Effect, LEFT, RIGHT, ViewStore};
 use crate::dialogs::Modal;
 use crate::jobs::{JobRows, RecentJobs, Started};
+use crate::pane::Pane;
 use crate::settings::{Session, SessionPane, Settings};
 
 /// What a new window's job panel starts with: the jobs that have not ended, all of them another
@@ -53,7 +54,7 @@ impl AppState {
     pub fn take_shared(&mut self, settings: &Settings) -> Vec<Effect> {
         self.set_recent_targets(settings.recent());
         let effects = self.take_shared_sidebar(settings);
-        self.set_views(settings.views());
+        self.take_views(settings.views());
         self.set_drag_default(settings.drag_default);
         self.set_move_undo_toast(settings.move_undo_toast);
         self.set_on_error(settings.on_error);
@@ -64,6 +65,18 @@ impl AppState {
         self.set_long_press_ms(settings.long_press_ms);
         self.set_checkbox_select(settings.checkbox_select);
         effects
+    }
+
+    /// The views remembered per folder as another window left them, `views`: a tab whose
+    /// folder's view changed there shows it at once, as the tabs of that window at the folder
+    /// do; [`AppState::settle_views`], after the change, gives it the view.
+    fn take_views(&mut self, views: ViewStore) {
+        for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
+            if self.views.view_seen(tab.location()) != views.view_seen(tab.location()) {
+                tab.unsettle_view();
+            }
+        }
+        self.set_views(views);
     }
 
     /// The job panel of a new window: the jobs under way and 최근 완료 as this window has them.
