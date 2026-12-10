@@ -81,6 +81,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use jiff::tz::TimeZone;
 use rf_core::{AppPaths, Os, VPath};
+use rf_ipc::{OpenRequest, OpenTarget};
 use rf_jobs::{JobEvent, TransferMode};
 use rf_platform::KnownFolder;
 use rf_platform::dnd::{
@@ -114,13 +115,14 @@ use crate::preview::{self, PREVIEW_DELAY};
 use crate::properties::{MeasureNews, Tally};
 use crate::resolver::Question;
 use crate::settings::{
-    FontScale, Look, OnError, PickStart, Saver, Session, Settings, Waiting, WindowSession,
+    FontScale, Found, Look, OnError, PickStart, Saver, Session, Settings, Waiting, WindowSession,
 };
 use crate::state::long_press::Spot;
 use crate::state::{
     AppState, ClipboardFailure, Column, DropSpot, Effect, Flight, Hover, JobSeed, LEFT, Layout,
     LinkFacts, MenuShown, Paging, PathForm, RIGHT, SavedPlace, Screen, ShellWork, Subfolders,
-    TRASH_COMMANDS, TreeMode, Unkept, dropped_effect, preview_width, start_folders,
+    TRASH_COMMANDS, TreeMode, Unkept, asked_target, dropped_effect, preview_width, start_folders,
+    start_place,
 };
 use crate::ui_bridge::{
     self, PaneModels, PickModels, PreviewModels, PropertiesModels, RecentBlock, RecentFolder,
@@ -162,6 +164,7 @@ pub(crate) use persist::{
 };
 pub use previewer::Previewer;
 use properties::{Hasher, Measurer};
+pub use requests::serve_requests;
 use sorter::Sorter;
 use spring::Spring;
 use thumber::Thumber;
@@ -290,10 +293,13 @@ fn ask_system(id: WindowId, work: ShellWork, owner: Owner) {
 /// What the window starts with, besides the job engine.
 #[derive(Debug)]
 pub struct Startup {
-    /// The folder the app's first argument names: the left pane of the window that was active
-    /// last shows it, in a new tab after the tabs of the last run (or the one of them that
-    /// shows it), and has the keyboard.
-    pub start: Option<PathBuf>,
+    /// What the command line asks the app to open (WINX-05, [`crate::StartRequest`]): the left
+    /// pane of the window that was active last shows the folder, in a new tab after the tabs of
+    /// the last run (or the one of them that shows it), and has the keyboard; a file's folder
+    /// opens with the file selected, and so are the items the request names there. Home, 내 PC
+    /// and 휴지통 open the same way; the active pane's last folder is the one it shows. The
+    /// Win+E key's request (`--wine`) opens the place `win_e_opens` says.
+    pub start: Option<OpenRequest>,
     /// The settings of the last run ([`crate::settings::load`]).
     pub settings: Settings,
     /// Writes them back (or, when the file there could not be read, writes nothing).
@@ -347,6 +353,10 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     });
     shared.cache_dir = Some(cache_dir);
     shared.log_dir = log_dir;
+    // The Win+E key's request opens what the setting says, as it does in an app that runs.
+    if let Some(start) = start.as_mut() {
+        start.target = asked_target(start, settings.win_e_opens);
+    }
     let (id, opened) = open_windows(window, &settings, &shared, removal_offer);
     let mut ids = Vec::with_capacity(opened.len());
     for (opened, loader, session) in opened {
@@ -465,10 +475,10 @@ fn dress_window(
 }
 
 /// Finds the folders the window `id` opens at, on a worker thread with `loader`: those of the
-/// tabs of `session`, and `start`, the folder the app's first argument names, in a new tab
-/// after them; the window's panes show them once they are known ([`Controller::open`]).
-fn find_folders(id: WindowId, loader: Loader, session: Session, start: Option<PathBuf>) {
-    let started_at = start.is_some();
+/// tabs of `session`, and the place `start` names, the command line's ([`Startup::start`]), in
+/// a new tab after them; the window's panes show them once they are known
+/// ([`Controller::open`]), with the items `start` names selected.
+fn find_folders(id: WindowId, loader: Loader, session: Session, start: Option<OpenRequest>) {
     spawn_worker(id, "rf-ui-start", move || {
         // The first read of the rights of a symbolic link is made here, not by the first menu.
         let _ = rf_platform::symlink_needs_privilege_cached();
@@ -479,19 +489,39 @@ fn find_folders(id: WindowId, loader: Loader, session: Session, start: Option<Pa
             .and_then(|path| VPath::local(path).ok());
         let current_dir = std::env::current_dir().ok();
         let tz = TimeZone::try_system().unwrap_or(TimeZone::UTC);
+        let (target, mut select) = start.map_or((None, Vec::new()), |start| {
+            (Some(start.target), start.select)
+        });
+        let path = match &target {
+            Some(OpenTarget::Path(path)) => Some(path.as_path()),
+            _ => None,
+        };
         let folders = start_folders(
-            start.as_deref(),
+            path,
             current_dir.as_deref(),
             home.as_ref(),
             documents.as_ref(),
             root.as_ref(),
         );
-        let (Some((left, right)), Some(fallback)) = (folders, home.clone().or(root)) else {
+        let (Some((mut left, right)), Some(fallback)) = (folders, home.clone().or(root)) else {
             return;
         };
+        // `left` is the path asked for, made whole, if one was.
+        let started = target.as_ref().and_then(|target| {
+            start_place(target, &left, home.as_ref(), |path| {
+                loader.look_at_asked(path)
+            })
+        });
+        let started_at = started.is_some();
+        let mut looked_at = false;
+        if let Some(started) = started {
+            left = started.folder;
+            looked_at = started.looked_at;
+            select.extend(started.item);
+        }
         let mut folders = session.folders();
         // `left` is the folder asked for: a gone one adds no tab (`Session::with_start`).
-        if started_at && !folders.contains(&left) {
+        if looked_at && !folders.contains(&left) {
             folders.push(left.clone());
         }
         let count = folders.len();
@@ -502,11 +532,18 @@ fn find_folders(id: WindowId, loader: Loader, session: Session, start: Option<Pa
         let mut left_out = None;
         if started_at {
             let shown;
-            (session, shown) =
-                session.with_start(left.clone(), found.get(&left).copied(), &mut waiting);
+            let found = if looked_at {
+                found.get(&left).copied()
+            } else {
+                Some(Found::Folder)
+            };
+            (session, shown) = session.with_start(left.clone(), found, &mut waiting);
             left_out = (!shown).then(|| left.clone());
         }
         post(id, move |c| {
+            if !select.is_empty() {
+                c.early.borrow_mut().push(Early::Select(select));
+            }
             c.open(left, right, session, &waiting, home, &tz);
         });
         if let Some(folder) = left_out {
@@ -2343,9 +2380,9 @@ enum Early {
     Inherit(Box<beside::Inheritance>),
     /// Another program asked the app to open a place in this window
     /// ([`Controller::open_request`]): it opens once the window shows its folders.
-    Asked(rf_ipc::OpenRequest),
-    /// The items to select in the folder this window opened at, a place another program asked
-    /// the app to open in a new window ([`AppState::select_asked`]).
+    Asked(OpenRequest),
+    /// The items to select in the folder this window opened at ([`AppState::select_asked`]): a
+    /// place another program asked the app to open in a new window, or the command line's.
     Select(Vec<PathBuf>),
 }
 

@@ -49,6 +49,41 @@ mod generated {
 }
 
 pub use generated::*;
+pub use rf_ipc::{OpenRequest, OpenTarget, Source};
+
+/// What the command line asks the app to open (WINX-05): the arguments
+/// `[--select <path>]… [--place home|this-pc|trash|last] [<path>]`, or `--wine`, read by the
+/// app's executable.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartRequest {
+    /// The place to open: a folder or a file (whose folder opens with it selected), or a place
+    /// of `--place`. `None`: the app only starts, or shows the window of the one that runs.
+    pub target: Option<OpenTarget>,
+    /// The items to select in the folder that opens (`--select`), whole paths all.
+    pub select: Vec<PathBuf>,
+    /// Whether the app starts without a window, behind its tray icon (a later task); `false`.
+    pub resident: bool,
+    /// `--wine`: the Win+E key's request, which the launcher starts the app with when it does
+    /// not run. Its place is the one 보기 ▸ 설정's `win_e_opens` says, as for the same request
+    /// handed to an app that runs ([`Source::WinE`]).
+    pub win_e: bool,
+}
+
+impl StartRequest {
+    /// The request to open the place the command line names, as a second start hands it to the
+    /// app that runs; `None` when it names none (the items to select alone open nothing).
+    pub fn into_request(self) -> Option<OpenRequest> {
+        Some(OpenRequest {
+            target: self.target?,
+            select: self.select,
+            source: if self.win_e {
+                Source::WinE
+            } else {
+                Source::Start
+            },
+        })
+    }
+}
 
 /// How long a second start of the app whose request to show the window nobody took goes on
 /// trying the lock ([`instance::take_or_ask`]): an app that is ending takes no request, and lets
@@ -82,10 +117,11 @@ pub enum RunError {
 /// Every window open at the last run's end opens again as it was left ([`settings`], LAY-07),
 /// in the order they opened, the one active last in front of the others with the keyboard:
 /// each with its size and place, the tabs of both panes and the pane with the keyboard, the
-/// hidden items shown or not, and its layout; the theme is every window's. `start` (the app's
-/// first argument) is a folder that the left pane of the window active last shows too, in a new
-/// tab, with the keyboard. On the first run one window opens: its left pane shows `start` or
-/// the home folder, the right one the documents folder, or home.
+/// hidden items shown or not, and its layout; the theme is every window's. The place `start`
+/// names (the command line's, [`StartRequest`]) is a folder that the left pane of the window
+/// active last shows too, in a new tab, with the keyboard, and the items it names selected (a
+/// file's folder, with the file). On the first run one window opens: its left pane shows that
+/// folder or the home folder, the right one the documents folder, or home.
 ///
 /// One instance of the app runs at a time: it takes the lock in the folder of the job
 /// journal ([`instance`]) before anything else. A second one has the running one show the
@@ -93,6 +129,13 @@ pub enum RunError {
 /// running one does not answer, and still holds the lock (it may have been ending), does it say
 /// that the app runs, in a small window, and end with [`RunError::AlreadyRunning`]
 /// ([`instance::take_or_ask`]). The job engine keeps its journal in that folder.
+///
+/// A second start with a place to open hands it to the one that runs instead (WINX-05,
+/// [`instance::take_or_hand_over`]): the running app serves requests (`rf_ipc`) once it has the
+/// lock, for as long as it holds it, and opens each where 밖에서 연 폴더 says
+/// ([`controller::Controller::open_request`]). A place it did not take is not dropped without a
+/// word: the second start says that the app runs, as above, or opens the place itself once an
+/// app that was ending has let the lock go.
 ///
 /// When the last window closes, or 끝내기 ends the app with every window open, the settings are
 /// written with the windows open then (waiting [`controller::FINAL_SAVE_WAIT`] at most), and
@@ -102,7 +145,7 @@ pub enum RunError {
 /// the process; [`controller::end_at_exit`]). Where the system has a tray, the last window may
 /// instead hide while its jobs go on behind the tray icon; the app ends the same way once they
 /// have ended ([`notify`]).
-pub fn run(start: Option<PathBuf>) -> Result<(), RunError> {
+pub fn run(start: StartRequest) -> Result<(), RunError> {
     // The app's own end runs also when the system ends the event loop under the app (macOS ⌘Q,
     // the Dock's 종료), from the loop's `exiting`. A backend that cannot start this way is left
     // to the window, which then tells why it cannot open.
@@ -115,7 +158,19 @@ pub fn run(start: Option<PathBuf>) -> Result<(), RunError> {
     // when it does not answer, and has not ended a while later (one that is ending lets the lock
     // go only at the end of its end), does this one say that it runs.
     let ask = |dir: &std::path::Path| instance::ask_to_show(dir, instance::SHOW_WAIT);
-    let lock = match instance::take_or_ask(paths.data_dir(), ask, QUIT_WAIT) {
+    let asked = start.into_request();
+    let endpoint = rf_ipc::Endpoint::for_app(&paths);
+    let started = match (&asked, &endpoint) {
+        // The place goes to the instance that runs, which opens it.
+        (Some(asked), Some(endpoint)) => {
+            let request = rf_ipc::Request::Open(asked.clone());
+            let hand_over = |wait| rf_ipc::send(endpoint, &request, wait);
+            instance::take_or_hand_over(paths.data_dir(), hand_over, ask, QUIT_WAIT)
+        }
+        // No place, or no endpoint (a socket's path too long): it only shows.
+        _ => instance::take_or_ask(paths.data_dir(), ask, QUIT_WAIT),
+    };
+    let lock = match started {
         Ok(instance::Start::Lock(lock)) => lock,
         // What the user asked for is done: the app shows. Nothing to tell.
         Ok(instance::Start::Shown) => return Ok(()),
@@ -141,7 +196,7 @@ pub fn run(start: Option<PathBuf>) -> Result<(), RunError> {
     .map_err(RunError::Thread)?;
     let exe = std::env::current_exe().ok();
     let startup = controller::Startup {
-        start,
+        start: asked,
         settings: loaded.settings,
         saver: saver.clone(),
         log_dir: rf_core::VPath::local(paths.log_dir()).ok(),
@@ -158,9 +213,15 @@ pub fn run(start: Option<PathBuf>) -> Result<(), RunError> {
     let requests = lock
         .watch_requests(controller::show_requested, controller::quit_requested)
         .ok();
-    if let Some(requests) = &requests {
-        controller::stop_requests_at_quit(requests.stopper());
-    }
+    let stop = requests
+        .as_ref()
+        .map_or_else(instance::RequestStop::new, instance::RequestWatch::stopper);
+    controller::stop_requests_at_quit(stop.clone());
+    // A second start, or another program, hands this one a place to open (WINX-05), for as long
+    // as it holds the lock; from the start of its end it answers that it is ending.
+    let server = endpoint
+        .as_ref()
+        .and_then(|endpoint| controller::serve_requests(endpoint, stop.clone()));
     // The other windows of the last run first, in their order (LAY-07); the one that was
     // active last shows last, in front.
     controller::show_other_windows(id);
@@ -175,6 +236,8 @@ pub fn run(start: Option<PathBuf>) -> Result<(), RunError> {
     // The loop runs until the controller ends it (the app's end, `controller::quit`): the
     // window hides while its jobs go on behind the tray icon, which must not end it.
     let result = shown.and_then(|()| slint::run_event_loop_until_quit());
+    // However the loop ended, nothing more is taken: the requests' answer is that it ends.
+    stop.stop();
     windows::for_each(controller::Controller::hide_window);
     // `None` when the end through the close button has taken them already: every window's
     // place and tabs, from the window active last of those that show their folders.
@@ -196,6 +259,9 @@ pub fn run(start: Option<PathBuf>) -> Result<(), RunError> {
             Err(_) => finish(&jobs, &saver, last),
         }
     }
+    // The server lives as long as the lock: until then a second start is told that the app
+    // ends, and waits for the lock.
+    drop(server);
     drop(lock);
     result?;
     Ok(())

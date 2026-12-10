@@ -120,6 +120,7 @@ pub use preview::{
     preview_width,
 };
 pub use removal::{RemovalStop, RemovalWork};
+pub use requests::{StartPlace, asked_target, place_of, start_place};
 pub use select::{MATCH_STRETCH, MatchRequest, Matched, SelectState};
 pub use shell::{MenuFacts, MenuShown, ShellWork, SystemMenuAsk, SystemMenuPlace, menu_facts};
 pub use trash::{TRASH_COMMANDS, changes_trash, computer_entries, place_capabilities};

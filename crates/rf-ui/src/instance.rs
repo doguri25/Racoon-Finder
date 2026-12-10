@@ -16,6 +16,14 @@
 //! then does it say that the app runs, as it did before ([`take_or_ask`]). A request left over
 //! from an earlier run goes when the lock is taken.
 //!
+//! A second start with a place to open (WINX-05) hands it over instead
+//! ([`take_or_hand_over`]): it sends the request to the app's server of requests (`rf_ipc`),
+//! which the running app starts once it has the lock, and ends once the app has taken it. A
+//! server not up yet (the app is starting) is tried again for [`SHOW_WAIT`]; an app that is
+//! ending answers so ([`answer`]), and the second start waits for its lock, to open the place
+//! itself. A request that cannot be handed over is never dropped without a word: the app that
+//! runs shows its window and the second start says that it runs.
+//!
 //! The clean removal (`--cleanup`, INST-04) asks the same way for the app to end:
 //! it puts [`QUIT_REQUEST`] beside the lock ([`ask_to_quit`]), the running app takes it and ends
 //! as its close button would (with its question when jobs run), and the removal waits for the
@@ -23,9 +31,11 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use rf_ipc::{Reply, SendError};
 
 /// The name of the lock file in the journal's folder.
 pub const LOCK_FILE: &str = "instance.lock";
@@ -116,7 +126,7 @@ impl InstanceLock {
             .map(Path::to_path_buf)
             .unwrap_or_default();
         let (show, quit) = (dir.join(SHOW_REQUEST), dir.join(QUIT_REQUEST));
-        let stop = RequestStop(Arc::new(Mutex::new(false)));
+        let stop = RequestStop::new();
         let stopped = stop.clone();
         let thread = std::thread::Builder::new()
             .name("rf-ui-instance".to_owned())
@@ -125,7 +135,7 @@ impl InstanceLock {
                     std::thread::sleep(SHOW_POLL);
                     // Held while a request is taken: once `RequestStop::stop` has returned, none
                     // is.
-                    let flag = stopped.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    let flag = stopped.lock();
                     if *flag {
                         return;
                     }
@@ -172,16 +182,55 @@ impl Drop for RequestWatch {
     }
 }
 
-/// Stops a [`RequestWatch`] from taking requests. The app's end stops it as it begins: an app
-/// that is ending cannot show its window to a second start, which then finds out by itself
-/// ([`take_or_ask`]). Cloning is cheap.
-#[derive(Clone, Debug)]
+/// Stops a [`RequestWatch`] from taking requests, and the app's server of requests from taking
+/// any more ([`answer`]). The app's end stops it as it begins: an app that is ending cannot show
+/// its window to a second start, which then finds out by itself ([`take_or_ask`]), or is told
+/// so ([`take_or_hand_over`]). Cloning is cheap.
+#[derive(Clone, Debug, Default)]
 pub struct RequestStop(Arc<Mutex<bool>>);
 
 impl RequestStop {
-    /// No request is taken from now on. Waits only while the look takes one away.
+    /// One not stopped yet, of its own: for the server of requests when there is no look.
+    pub fn new() -> RequestStop {
+        RequestStop::default()
+    }
+
+    /// No request is taken from now on. Waits only while one is being taken.
     pub fn stop(&self) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        *self.lock() = true;
+    }
+
+    /// Whether [`RequestStop::stop`] has run.
+    pub fn is_stopped(&self) -> bool {
+        *self.lock()
+    }
+
+    /// Runs `f`, which takes a request, unless the stop has come: `None` then. The stop waits
+    /// for `f`, so once [`RequestStop::stop`] has returned no request is taken any more.
+    pub fn unless_stopped<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        let stopped = self.lock();
+        if *stopped {
+            return None;
+        }
+        let taken = f();
+        drop(stopped);
+        Some(taken)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What the app's server of requests answers a request (WINX-05), on the server's thread:
+/// [`Reply::Ok`] once `post` has handed it to the event loop (`true`), which opens it there;
+/// [`Reply::Ending`] once the app's end has begun (`stop`), or when the event loop has ended
+/// and takes nothing (`false`). It only posts and answers: a slow answer would hold up the
+/// next client.
+pub fn answer(stop: &RequestStop, post: impl FnOnce() -> bool) -> Reply {
+    match stop.unless_stopped(post) {
+        Some(true) => Reply::Ok,
+        Some(false) | None => Reply::Ending,
     }
 }
 
@@ -190,9 +239,11 @@ impl RequestStop {
 pub enum Start {
     /// This process has the lock: the app starts.
     Lock(InstanceLock),
-    /// The app that runs took the request to show its window.
+    /// The app that runs took the request: to show its window, or to open a place
+    /// ([`take_or_hand_over`]).
     Shown,
-    /// The app that runs neither took the request nor ended meanwhile.
+    /// The app that runs neither took the request nor ended meanwhile; or it showed its window
+    /// but did not take the place to open.
     Running,
 }
 
@@ -214,6 +265,75 @@ pub fn take_or_ask(
     if ask(dir) {
         return Ok(Start::Shown);
     }
+    wait_for_lock(dir, wait)
+}
+
+/// Takes the lock in `dir`, or, while another process holds it, hands that one the place to
+/// open with `hand_over` (the app's sends an `rf_ipc` request, waiting the time it is given)
+/// and ends once it took it: [`Start::Shown`]. A server not up yet (the app that holds the lock
+/// is starting) is tried again every [`SHOW_POLL`] for [`SHOW_WAIT`], and the lock with it: an
+/// app that ended meanwhile leaves this one the lock, to open the place itself. An app that
+/// answers that it is ending lets the lock go at the end of its end: the lock is tried for
+/// `wait` (the app's is [`crate::QUIT_WAIT`]). A place that cannot be put in a request (a path
+/// that is not Unicode) is left out: the app is only asked to show, as by [`take_or_ask`].
+///
+/// A place nobody took is never dropped without a word: the app that runs is asked to show its
+/// window with `ask`, and, once it has, it is said to run ([`Start::Running`]); one that takes
+/// no request at all may be ending, and the lock is tried for `wait` as above.
+pub fn take_or_hand_over(
+    dir: &Path,
+    hand_over: impl FnMut(Duration) -> Result<Reply, SendError>,
+    ask: impl FnOnce(&Path) -> bool,
+    wait: Duration,
+) -> Result<Start, InstanceError> {
+    hand_over_for(dir, hand_over, ask, SHOW_WAIT, wait)
+}
+
+/// [`take_or_hand_over`], trying the server for `tries_for` in place of [`SHOW_WAIT`].
+fn hand_over_for(
+    dir: &Path,
+    mut hand_over: impl FnMut(Duration) -> Result<Reply, SendError>,
+    ask: impl FnOnce(&Path) -> bool,
+    tries_for: Duration,
+    wait: Duration,
+) -> Result<Start, InstanceError> {
+    match InstanceLock::acquire(dir) {
+        Ok(lock) => return Ok(Start::Lock(lock)),
+        Err(InstanceError::AlreadyRunning(_)) => {}
+        Err(error) => return Err(error),
+    }
+    let deadline = Instant::now() + tries_for;
+    loop {
+        // Each try waits what is left, a poll's time at least.
+        let left = deadline.saturating_duration_since(Instant::now());
+        match hand_over(left.max(SHOW_POLL)) {
+            Ok(Reply::Ok) => return Ok(Start::Shown),
+            Ok(Reply::Ending) => return wait_for_lock(dir, wait),
+            // The app will not take it (it could not read it): no use trying again.
+            Ok(Reply::Refused(_)) => break,
+            Err(SendError::Encode(_)) => return take_or_ask(dir, ask, wait),
+            // Not handed over: no server yet, or none that answers in time.
+            Err(SendError::NoServer | SendError::TimedOut | SendError::Io(_)) => {}
+        }
+        match InstanceLock::acquire(dir) {
+            Ok(lock) => return Ok(Start::Lock(lock)),
+            Err(InstanceError::AlreadyRunning(_)) => {}
+            Err(error) => return Err(error),
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(SHOW_POLL);
+    }
+    if ask(dir) {
+        return Ok(Start::Running);
+    }
+    wait_for_lock(dir, wait)
+}
+
+/// Tries the lock in `dir` every [`SHOW_POLL`] for `wait`: [`Start::Lock`] once it is free, or
+/// [`Start::Running`] when another process still holds it then.
+fn wait_for_lock(dir: &Path, wait: Duration) -> Result<Start, InstanceError> {
     let deadline = Instant::now() + wait;
     loop {
         match InstanceLock::acquire(dir) {
@@ -450,6 +570,177 @@ mod tests {
         );
         quit.join().expect("the ending app");
         assert!(matches!(start, Ok(Start::Lock(_))), "{start:?}");
+    }
+
+    #[test]
+    fn a_second_start_hands_its_place_to_the_app_that_runs_and_tries_again_while_it_starts() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let journal = dir.path().join("data");
+        // Nobody runs: the lock, and nothing is sent.
+        let first = match take_or_hand_over(
+            &journal,
+            |_| panic!("nobody to send to"),
+            |_| panic!("nobody to ask"),
+            WAIT,
+        ) {
+            Ok(Start::Lock(lock)) => lock,
+            other => panic!("the lock, not {other:?}"),
+        };
+        // It runs and takes the place: done, and it is not asked to show.
+        assert!(matches!(
+            take_or_hand_over(&journal, |_| Ok(Reply::Ok), |_| panic!("not asked"), WAIT),
+            Ok(Start::Shown)
+        ));
+        // Its server is not up yet, or does not answer in time (it is starting): the place is
+        // sent again until it is taken, each try with a poll's time at least.
+        let mut answers = vec![
+            Err(SendError::NoServer),
+            Err(SendError::TimedOut),
+            Err(SendError::Io(std::io::Error::other("cut short"))),
+            Ok(Reply::Ok),
+        ]
+        .into_iter();
+        let start = take_or_hand_over(
+            &journal,
+            |wait| {
+                assert!(wait >= SHOW_POLL, "{wait:?}");
+                answers.next().expect("one try too many")
+            },
+            |_| panic!("not asked"),
+            WAIT,
+        );
+        assert!(matches!(start, Ok(Start::Shown)), "{start:?}");
+        assert_eq!(answers.len(), 0);
+        // It ended while the place was being sent: this one takes the lock, and opens it.
+        let mut held = Some(first);
+        let start = take_or_hand_over(
+            &journal,
+            |_| {
+                drop(held.take());
+                Err(SendError::NoServer)
+            },
+            |_| panic!("not asked"),
+            WAIT,
+        );
+        assert!(matches!(start, Ok(Start::Lock(_))), "{start:?}");
+    }
+
+    #[test]
+    fn a_place_nobody_takes_is_not_dropped_without_a_word() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let journal = dir.path().join("data");
+        let running = InstanceLock::acquire(&journal).expect("the running app's lock");
+        let tries = Duration::from_millis(300);
+        // No server answers within the tries (one that runs without, or an older app), and the
+        // app shows its window: it is said to run, so the user knows the place did not open.
+        let mut asked = false;
+        let start = hand_over_for(
+            &journal,
+            |_| Err(SendError::NoServer),
+            |_| {
+                asked = true;
+                true
+            },
+            tries,
+            WAIT,
+        );
+        assert!(matches!(start, Ok(Start::Running)), "{start:?}");
+        assert!(asked);
+        // It refuses the place (it cannot read it): no use trying again; the same.
+        let mut sent = 0;
+        let start = hand_over_for(
+            &journal,
+            |_| {
+                sent += 1;
+                Ok(Reply::Refused("internal".to_owned()))
+            },
+            |_| true,
+            WAIT,
+            WAIT,
+        );
+        assert!(matches!(start, Ok(Start::Running)), "{start:?}");
+        assert_eq!(sent, 1);
+        // A place that cannot be put in a request: it only shows, as a start without one.
+        let start = hand_over_for(
+            &journal,
+            |_| Err(SendError::Encode(rf_ipc::EncodeError::TooLong(1))),
+            |_| true,
+            tries,
+            WAIT,
+        );
+        assert!(matches!(start, Ok(Start::Shown)), "{start:?}");
+        // Nothing takes the request to show either: the app may be ending, and the lock is
+        // tried for the wait; it still runs after it.
+        let start = hand_over_for(
+            &journal,
+            |_| Err(SendError::NoServer),
+            |_| false,
+            tries,
+            Duration::ZERO,
+        );
+        assert!(matches!(start, Ok(Start::Running)), "{start:?}");
+        // It ended meanwhile: the lock, to open the place here.
+        let mut held = Some(running);
+        let start = hand_over_for(
+            &journal,
+            |_| Err(SendError::NoServer),
+            |_| {
+                drop(held.take());
+                false
+            },
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        assert!(matches!(start, Ok(Start::Lock(_))), "{start:?}");
+    }
+
+    #[test]
+    fn a_second_start_waits_for_the_lock_of_an_app_that_says_it_is_ending() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let journal = dir.path().join("data");
+        let first = InstanceLock::acquire(&journal).expect("the lock");
+        let (ending, told) = std::sync::mpsc::channel::<()>();
+        // The app lets the lock go a moment after it said that it is ending.
+        let quit = std::thread::spawn(move || {
+            told.recv().expect("the ending app answered");
+            std::thread::sleep(Duration::from_millis(300));
+            drop(first);
+        });
+        let start = take_or_hand_over(
+            &journal,
+            |_| {
+                let _ = ending.send(());
+                Ok(Reply::Ending)
+            },
+            |_| panic!("an app that is ending is not asked to show"),
+            WAIT,
+        );
+        quit.join().expect("the ending app");
+        assert!(matches!(start, Ok(Start::Lock(_))), "{start:?}");
+    }
+
+    #[test]
+    fn the_server_of_requests_answers_ending_once_the_app_s_end_has_begun() {
+        let stop = RequestStop::new();
+        assert!(!stop.is_stopped());
+        assert_eq!(answer(&stop, || true), Reply::Ok);
+        // The event loop has ended and takes nothing.
+        assert_eq!(answer(&stop, || false), Reply::Ending);
+        // The end begins: nothing is posted any more.
+        stop.stop();
+        assert!(stop.is_stopped());
+        assert_eq!(
+            answer(&stop, || panic!("nothing is posted once the end has begun")),
+            Reply::Ending
+        );
+        // The look for `show.request` and the server stop as one.
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let running = InstanceLock::acquire(dir.path()).expect("the lock");
+        let watch = running.watch_requests(|| {}, || {}).expect("the look");
+        let stop = watch.stopper();
+        assert_eq!(answer(&stop, || true), Reply::Ok);
+        watch.stopper().stop();
+        assert_eq!(answer(&stop, || true), Reply::Ending);
     }
 
     #[test]

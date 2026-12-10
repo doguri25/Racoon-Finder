@@ -46,16 +46,8 @@ impl AppState {
         if self.quitting {
             return Vec::new();
         }
-        let OpenRequest {
-            target,
-            select,
-            source,
-        } = request;
-        let target = if source == Source::WinE {
-            win_e_target(win_e)
-        } else {
-            target
-        };
+        let target = asked_target(&request, win_e);
+        let select = request.select;
         if let OpenTarget::Path(path) = &target {
             return match VPath::local(path) {
                 Ok(path) => vec![Effect::LookAtAsked { path, select }],
@@ -165,6 +157,65 @@ pub fn place_of(target: &OpenTarget, home: Option<&VPath>, last: Option<&VPath>)
         OpenTarget::ThisPc => Some(ShellPlace::Computer.path()),
         OpenTarget::Trash => Some(ShellPlace::Trash.path()),
         OpenTarget::Last => last.cloned(),
+    }
+}
+
+/// Where a start of the app opens the place its command line names (WINX-05): the folder the
+/// left pane of the window active last shows in a new tab ([`StartPlace`]). `path` is the
+/// target's path made whole ([`start_folders`](super::start_folders)), which `look` looks at,
+/// on a worker: a file's folder opens, with the file selected. 내 PC, 휴지통 and home are always
+/// there, and not looked at. `None` for the active pane's last folder, which the session shows
+/// as it is, and for a home folder there is none of.
+pub fn start_place(
+    target: &OpenTarget,
+    path: &VPath,
+    home: Option<&VPath>,
+    look: impl FnOnce(&VPath) -> Looked,
+) -> Option<StartPlace> {
+    if !matches!(target, OpenTarget::Path(_)) {
+        return place_of(target, home, None).map(|folder| StartPlace {
+            folder,
+            item: None,
+            looked_at: false,
+        });
+    }
+    let item = match (look(path), path.parent(), path.as_local()) {
+        (Looked::Item, Some(folder), Some(item)) => Some((folder, item.to_path_buf())),
+        _ => None,
+    };
+    Some(match item {
+        Some((folder, item)) => StartPlace {
+            folder,
+            item: Some(item),
+            looked_at: true,
+        },
+        None => StartPlace {
+            folder: path.clone(),
+            item: None,
+            looked_at: true,
+        },
+    })
+}
+
+/// The folder a start of the app opens at ([`start_place`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartPlace {
+    /// The folder the left pane shows.
+    pub folder: VPath,
+    /// The file the command line named, to select there.
+    pub item: Option<PathBuf>,
+    /// Whether the folder is the one a path names, which the start looks for with the tabs'
+    /// folders; a place is always there.
+    pub looked_at: bool,
+}
+
+/// The place `request` names: the Win+E key's ([`Source::WinE`]) opens the place `win_e` says,
+/// whether it comes to an app that runs or starts the app (`--wine`).
+pub fn asked_target(request: &OpenRequest, win_e: WinEOpens) -> OpenTarget {
+    if request.source == Source::WinE {
+        win_e_target(win_e)
+    } else {
+        request.target.clone()
     }
 }
 

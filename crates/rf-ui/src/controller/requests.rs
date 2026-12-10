@@ -1,5 +1,6 @@
-//! A place another program asks the app to open (WINX-05), on the thread of the event loop: the
-//! window that was active last takes it ([`Controller::open_request`]) and opens it where
+//! A place another program asks the app to open (WINX-05). The app's server of requests
+//! ([`serve_requests`]) takes it on a thread of its own and posts it to the event loop, where
+//! the window that was active last takes it ([`Controller::open_request`]) and opens it where
 //! 보기 ▸ 설정 ▸ 밖에서 연 폴더 says ([`AppState::open_asked`]). A path is looked at on a worker
 //! ([`Controller::look_at_asked`]), and a new window opens as 새 창 opens one
 //! ([`Controller::open_asked_window`]).
@@ -9,10 +10,52 @@
 use std::path::PathBuf;
 
 use rf_core::VPath;
-use rf_ipc::OpenRequest;
+use rf_ipc::{Endpoint, OpenRequest, Request, Server};
 
 use super::{Controller, Early, find_folders, find_places, post, spawn_worker, with};
+use crate::instance::{self, RequestStop};
 use crate::state::Effect;
+use crate::windows;
+
+/// Serves `endpoint` (the app's, `rf_ipc::Endpoint::for_app`) on a thread of its own, for as
+/// long as the [`Server`] lives: each request is posted to the event loop and answered at once
+/// ([`instance::answer`]), and `stop`, the app's end, makes the answer `ENDING`. A server that
+/// cannot start (on Windows, another user's app or another copy of this one, installed or
+/// portable, holds the pipe's name in this session) is no server: the app goes on without one,
+/// and its second starts say that it runs.
+pub fn serve_requests(endpoint: &Endpoint, stop: RequestStop) -> Option<Server> {
+    let served = rf_ipc::serve(endpoint, move |request| {
+        instance::answer(&stop, || post_request(request))
+    });
+    served
+        .inspect_err(|error| log_no_server(endpoint, error))
+        .ok()
+}
+
+/// Tells why the app runs without a server of requests, where a developer or a report of a user
+/// sees it.
+#[expect(
+    clippy::print_stderr,
+    reason = "the app has no log of its own yet; Slint's own messages go to the same place"
+)]
+fn log_no_server(endpoint: &Endpoint, error: &std::io::Error) {
+    eprintln!("no requests from other programs: {endpoint}: {error}");
+}
+
+/// Hands `request` to the event loop ([`take_request`]): `false` once the loop has ended.
+fn post_request(request: Request) -> bool {
+    slint::invoke_from_event_loop(move || take_request(request)).is_ok()
+}
+
+/// A request another program sent, on the thread of the event loop: the window that was active
+/// last opens the place ([`Controller::open_request`]), or shows, as for a second start's
+/// request to show (`show.request`). Nothing when no window is open: the app is ending.
+fn take_request(request: Request) {
+    match request {
+        Request::Open(request) => windows::with_active(|c| c.open_request(request)),
+        Request::Show => windows::with_active(Controller::show_asked),
+    };
+}
 
 impl Controller {
     /// Another program asks the app to open `request` in this window (WINX-05): it opens where

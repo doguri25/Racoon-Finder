@@ -11,6 +11,7 @@ use super::*;
 use crate::dialogs::Modal;
 use crate::loader::Looked;
 use crate::settings::{OpenIn, WinEOpens};
+use crate::state::{StartPlace, asked_target, start_place};
 
 fn local(path: &VPath) -> PathBuf {
     path.as_local().expect("a local path").to_path_buf()
@@ -230,11 +231,77 @@ fn the_items_to_select_are_those_right_in_the_folder() {
         [OsString::from("y.txt"), OsString::from("x y.txt")]
     );
     assert_eq!(
-        crate::state::requests::place_of(&OpenTarget::Path(PathBuf::from("relative")), None, None),
+        place_of(&OpenTarget::Path(PathBuf::from("relative")), None, None),
         None
     );
     assert_eq!(
         crate::state::requests::win_e_target(WinEOpens::Last),
         OpenTarget::Last
     );
+    // The Win+E key's request, to an app that runs or as it starts (`--wine`), opens what the
+    // setting says; any other opens its own place.
+    let key = OpenRequest {
+        target: OpenTarget::Home,
+        select: Vec::new(),
+        source: Source::WinE,
+    };
+    assert_eq!(asked_target(&key, WinEOpens::ThisPc), OpenTarget::ThisPc);
+    assert_eq!(asked_target(&key, WinEOpens::Last), OpenTarget::Last);
+    let start = asked(OpenTarget::Trash, Vec::new());
+    assert_eq!(asked_target(&start, WinEOpens::ThisPc), OpenTarget::Trash);
+}
+
+#[test]
+fn a_first_start_opens_the_place_of_its_command_line_in_a_new_tab() {
+    let c = folder("c");
+    let home = folder("home");
+    let target = OpenTarget::Path(local(&c));
+    let never = |_: &VPath| -> Looked { panic!("a place is not looked at") };
+    // A folder, looked at with the tabs' folders.
+    assert_eq!(
+        start_place(&target, &c, Some(&home), |_| Looked::Folder),
+        Some(StartPlace {
+            folder: c.clone(),
+            item: None,
+            looked_at: true,
+        })
+    );
+    // A file: its folder, with the file to select.
+    let file = c.join("a.txt").expect("a name");
+    assert_eq!(
+        start_place(&OpenTarget::Path(local(&file)), &file, Some(&home), |_| {
+            Looked::Item
+        }),
+        Some(StartPlace {
+            folder: c.clone(),
+            item: Some(local(&file)),
+            looked_at: true,
+        })
+    );
+    // Nothing there: the path, which the look with the tabs' folders finds gone (a notice).
+    assert_eq!(
+        start_place(&target, &c, Some(&home), |_| Looked::Gone).map(|start| start.folder),
+        Some(c.clone())
+    );
+    // Places: always there, not looked at.
+    for (target, folder) in [
+        (OpenTarget::Home, home.clone()),
+        (OpenTarget::ThisPc, ShellPlace::Computer.path()),
+        (OpenTarget::Trash, ShellPlace::Trash.path()),
+    ] {
+        assert_eq!(
+            start_place(&target, &home, Some(&home), never),
+            Some(StartPlace {
+                folder,
+                item: None,
+                looked_at: false,
+            })
+        );
+    }
+    // The active pane's last folder is the one the session shows; no home, no place.
+    assert_eq!(
+        start_place(&OpenTarget::Last, &home, Some(&home), never),
+        None
+    );
+    assert_eq!(start_place(&OpenTarget::Home, &home, None, never), None);
 }

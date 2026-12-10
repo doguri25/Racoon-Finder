@@ -1037,6 +1037,12 @@ pub fn cleanup_usage() -> &'static str {
     t_static("cleanup-usage")
 }
 
+/// What is said of arguments the app does not understand as it starts (exit code 2): its command
+/// line, `[--select <path>]… [--place home|this-pc|trash|last] [<path>] | --wine` (WINX-05).
+pub fn start_usage() -> &'static str {
+    t_static("startup-usage")
+}
+
 /// The title of the window that says the app could not start.
 pub fn startup_failed() -> &'static str {
     t_static("startup-failed")

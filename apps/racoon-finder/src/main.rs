@@ -1,13 +1,16 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-//! The demo app's executable. Its first argument is the folder the left pane starts in, except
-//! for `--cleanup` and `--cleanup-plan`, which run the clean removal without a window
-//! ([`cleanup`]).
+//! The demo app's executable. Its command line names a place to open (WINX-05, [`start`]):
+//! `[--select <path>]… [--place home|this-pc|trash|last] [<path>]`, which a second start hands
+//! to the app that runs. `--cleanup` and `--cleanup-plan` come first: they run the clean
+//! removal without a window ([`cleanup`]).
 
 mod cleanup;
+mod start;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 use std::process::ExitCode;
+
+use rf_core::Os;
 
 #[expect(
     clippy::print_stderr,
@@ -31,7 +34,13 @@ fn main() -> ExitCode {
             return ExitCode::from(cleanup::Exit::Usage.code());
         }
     }
-    let start = args.into_iter().next().map(PathBuf::from);
+    // Made whole here: the app that runs, which a second start hands the place to, runs in
+    // another folder.
+    let current_dir = std::env::current_dir().ok();
+    let Ok(start) = start::parse(&args, current_dir.as_deref(), Os::CURRENT) else {
+        eprintln!("{}", rf_ui::words::start_usage());
+        return ExitCode::from(cleanup::Exit::Usage.code());
+    };
     match rf_ui::run(start) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

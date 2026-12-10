@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use jiff::tz::TimeZone;
 use rf_core::{Entry, EntryKind, VPath};
-use rf_ipc::{OpenRequest, OpenTarget, Source};
+use rf_ipc::{Endpoint, OpenRequest, OpenTarget, Reply, Request, Source, serve};
 use rf_jobs::{JobEvent, JobReport, JobSpec, TransferMode, TransferOptions, TransferSpec};
 use rf_platform::dnd::{DragMods, DropEffect, DropHandler, DroppedItems, Effects};
 use rf_platform::shell::{Owner, WindowPoint};
@@ -22,6 +22,7 @@ use slint::ComponentHandle;
 use super::super::drops::WindowDrops;
 use super::super::{Controller, Early, connect, testkit, window_focused};
 use crate::dialogs::{ConfirmPurpose, ConflictChoice, Modal};
+use crate::instance::{self, InstanceLock, RequestStop};
 use crate::jobs::{JobEffect, Jobs};
 use crate::keys::{Command, Mods};
 use crate::loader::{LoadEvent, Looked};
@@ -809,6 +810,89 @@ fn a_request_to_a_window_that_closes_before_its_folders_show_goes_to_the_window_
     slint::platform::update_timers_and_animations();
     assert_eq!(windows::count(), 1);
     assert_eq!(left_tabs(p.a_id), [local(&p.left), local(&p.left)]);
+    p.end();
+}
+
+#[test]
+fn a_request_to_a_starting_or_ending_app_is_never_lost() {
+    let p = Pair::new();
+    let local = |path: &Path| VPath::local(path).expect("a local path");
+    // A dialog is open in A, and 밖에서 연 폴더 says 활성 패널.
+    p.controller.update(|s| {
+        s.set_open_in(OpenIn::Pane);
+        s.key(
+            Command::NewFolder,
+            Mods::default(),
+            Paging::rows(1),
+            Instant::now(),
+        )
+        .unwrap_or_default()
+    });
+    let dialog = |s: &AppState| matches!(s.modal(), Some(Modal::Name(_)));
+    assert!(Pair::state_of(p.a_id, dialog));
+    // The app holds its lock, and its server of requests is not up yet: it is starting. The
+    // server is the app's, but the event loop it posts to is this test's thread.
+    let dir = p.dir.path().join("instance");
+    let lock = InstanceLock::acquire(&dir).expect("the app's lock");
+    let endpoint = Endpoint::named(&format!("t{}-never-lost", std::process::id()));
+    let stop = RequestStop::new();
+    let (posted, taken) = mpsc::channel::<Request>();
+    let (answered, answers) = mpsc::channel::<Reply>();
+    let late = std::thread::spawn({
+        let (endpoint, stop) = (endpoint.clone(), stop.clone());
+        move || {
+            std::thread::sleep(Duration::from_millis(400));
+            serve(&endpoint, move |request| {
+                let posted = &posted;
+                let reply = instance::answer(&stop, move || posted.send(request).is_ok());
+                let _ = answered.send(reply.clone());
+                reply
+            })
+            .expect("the server")
+        }
+    });
+
+    // A second start with a place: it tries again until the server is up, and hands it over.
+    let request = Request::Open(OpenRequest {
+        target: OpenTarget::Last,
+        select: Vec::new(),
+        source: Source::Start,
+    });
+    let start = instance::take_or_hand_over(
+        &dir,
+        |wait| rf_ipc::send(&endpoint, &request, wait),
+        |_| panic!("the place was handed over"),
+        WAIT,
+    );
+    assert!(matches!(start, Ok(instance::Start::Shown)), "{start:?}");
+    let server = late.join().expect("the server's thread");
+    assert_eq!(answers.recv_timeout(WAIT), Ok(Reply::Ok));
+    // The event loop takes it: the window active last, A, opens the place. The dialog stays,
+    // and the place opens in a new tab, not in the tab under the dialog.
+    let Ok(Request::Open(asked)) = taken.recv_timeout(WAIT) else {
+        panic!("the request was posted");
+    };
+    windows::with_active(|c| c.open_request(asked));
+    assert_eq!(left_tabs(p.a_id), [local(&p.left), local(&p.left)]);
+    assert!(Pair::state_of(p.a_id, dialog));
+
+    // The app's end begins: the server says so, and a second start waits for the app's lock,
+    // which it lets go at the end of its end, to open the place itself.
+    stop.stop();
+    let quit = std::thread::spawn(move || {
+        assert_eq!(answers.recv_timeout(WAIT), Ok(Reply::Ending));
+        drop(lock);
+    });
+    let start = instance::take_or_hand_over(
+        &dir,
+        |wait| rf_ipc::send(&endpoint, &request, wait),
+        |_| panic!("an app that is ending is not asked to show"),
+        WAIT,
+    );
+    quit.join().expect("the app's end");
+    assert!(matches!(start, Ok(instance::Start::Lock(_))), "{start:?}");
+    assert!(taken.try_recv().is_err(), "nothing more was posted");
+    drop(server);
     p.end();
 }
 
