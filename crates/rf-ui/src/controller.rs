@@ -1516,7 +1516,8 @@ struct PanelPlace {
     owned: Cell<bool>,
     /// Until when the panel's own window, owned, gives the keys back to the main window when
     /// the system gives them to it: once, for the system that gives a new window the keys after
-    /// the app's answer (X11's window managers, as they get to it).
+    /// the app's answer (X11's window managers, as they get to it). Not when the focus is a
+    /// click's ([`Controller::job_window_hand_back`]).
     hand_back: Cell<Option<Instant>>,
     /// The user pressed a mouse button or a key in the panel's own window since its last show
     /// ([`Controller::job_window_touched`]): the keys are where the user put them, and the
@@ -1543,7 +1544,8 @@ impl PanelPlace {
 
 /// How long after the window system's answer the panel's own window, owned, gives back the keys
 /// the system gives it ([`PanelPlace::hand_back`]): a window manager gives a new window the keys
-/// as it gets to it, well within this; a click or F6 later is the user's.
+/// as it gets to it, well within this. A click into the window (its press comes with its focus)
+/// or F6, within it or later, is the user's.
 const HAND_BACK: Duration = Duration::from_secs(1);
 
 /// What the controller asks the window system about the job panel's own window (LAY-09): the
@@ -4493,12 +4495,30 @@ impl Controller {
 
     /// The job panel's own window came to the front with the keys at `now` (winit's
     /// `Focused`): owned, and given them by the system as it showed, after the app's answer
-    /// ([`PanelPlace::hand_back`]), it gives them back to the main window, once.
+    /// ([`PanelPlace::hand_back`]), it gives them back to the main window, once. Not at once:
+    /// the focus a click into the window brings comes before the click's press, in the same
+    /// batch of events, so the keys go back as that batch is done, and only where nothing in
+    /// it pressed in the window ([`Controller::job_window_hand_back`]).
     fn job_window_focused(&self, now: Instant) {
         let Some(until) = self.panel.hand_back.take() else {
             return;
         };
         if now > until || !self.panel.owned.get() {
+            return;
+        }
+        let show = self.panel.show.get();
+        // The event loop runs timers as it starts its next turn, after this batch of events.
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            with(|c| c.job_window_hand_back(show));
+        });
+    }
+
+    /// The batch of events in which the job panel's own window, at its show `show`, came to the
+    /// front is done ([`Controller::job_window_focused`]): the keys go back to the main window
+    /// unless the user pressed a mouse button or a key in the panel's window (a click, whose
+    /// focus came first), or it was hidden or shown again.
+    fn job_window_hand_back(&self, show: u64) {
+        if show != self.panel.show.get() || !self.panel.owned.get() || self.panel.touched.get() {
             return;
         }
         if let Some(main) = self.window.upgrade() {
@@ -4552,7 +4572,8 @@ impl Controller {
             match event {
                 // As the main window does: coming to the front, it looks at the system's high
                 // contrast setting again, for both windows.
-                // Given the keys as it showed, owned, it gives them back.
+                // Given the keys as it showed, owned, it gives them back, unless the focus is a
+                // click's (its press comes next, in the same batch of events).
                 WinitEvent::Focused(true) => {
                     let now = Instant::now();
                     with(|c| {
@@ -6482,6 +6503,13 @@ mod tests {
         }
     }
 
+    /// The panel's own window comes to the front with the keys at `at`, in a batch of events
+    /// with no press in it (the window manager's focus), and the batch is done.
+    fn focused_at(c: &Controller, at: Instant) {
+        c.job_window_focused(at);
+        slint::platform::update_timers_and_animations();
+    }
+
     #[test]
     fn the_job_panel_s_own_window_belongs_to_the_main_window_and_leaves_it_the_keys() {
         let d = Dragging::new();
@@ -6545,7 +6573,7 @@ mod tests {
         // keeps the keys the system gave it.
         d.window.invoke_command("toggle-jobs-window".into());
         let _never = made(c);
-        c.job_window_focused(Instant::now());
+        focused_at(c, Instant::now());
         assert_eq!(floating(c), (true, true));
         assert!(!c.panel.owned.get());
         assert_eq!(asked(), (1, 0, 0));
@@ -6555,7 +6583,7 @@ mod tests {
         d.window.invoke_command("toggle-jobs-window".into());
         let refused = made(c);
         answer(c, refused, Err(WindowError::Unsupported));
-        c.job_window_focused(Instant::now());
+        focused_at(c, Instant::now());
         assert_eq!(floating(c), (true, true));
         assert!(!c.panel.owned.get());
         assert_eq!(c.panel.hand_back.get(), None);
@@ -6584,9 +6612,9 @@ mod tests {
             .get()
             .expect("the keys go back if the system gives them");
         // The window manager gives them: they go back to the main window, once.
-        c.job_window_focused(until);
+        focused_at(c, until);
         assert_eq!(asked(), (1, 1, 1));
-        c.job_window_focused(until);
+        focused_at(c, until);
         assert_eq!(asked(), (1, 1, 1), "the next time is the user's");
         // Given later than the system gives a new window the keys: the user's, kept.
         d.window.invoke_command("toggle-jobs-window".into());
@@ -6598,7 +6626,7 @@ mod tests {
             .hand_back
             .get()
             .expect("the keys go back if the system gives them");
-        c.job_window_focused(until + Duration::from_millis(1));
+        focused_at(c, until + Duration::from_millis(1));
         assert_eq!(asked(), (2, 1, 2));
         // F6 into the panel's window before the system gave it the keys: F6's, kept.
         d.window.invoke_command("toggle-jobs-window".into());
@@ -6611,7 +6639,7 @@ mod tests {
             .get()
             .expect("the keys go back if the system gives them");
         c.give_keys(&Effect::FocusPanel);
-        c.job_window_focused(until);
+        focused_at(c, until);
         assert_eq!(asked(), (3, 1, 3));
         d.end();
     }
@@ -6640,7 +6668,7 @@ mod tests {
         c.job_window_touched();
         answer(c, told, Ok(()));
         assert_eq!(c.panel.hand_back.get(), None);
-        c.job_window_focused(Instant::now());
+        focused_at(c, Instant::now());
         assert_eq!(asked(), (2, 0, 2));
         d.window.invoke_command("toggle-jobs-window".into());
         d.window.invoke_command("toggle-jobs-window".into());
@@ -6652,7 +6680,7 @@ mod tests {
             .get()
             .expect("the keys go back if the system gives them");
         c.job_window_touched();
-        c.job_window_focused(until);
+        focused_at(c, until);
         assert_eq!(asked(), (3, 0, 3));
         // What the user did at a show before is not the next show's: an answer before any
         // press there gives the keys back to the main window.
@@ -6662,6 +6690,62 @@ mod tests {
         let told = made(c);
         answer(c, told, Ok(()));
         assert_eq!(asked(), (4, 1, 4));
+        d.end();
+    }
+
+    #[test]
+    fn the_click_that_gives_an_owned_job_window_the_keys_keeps_them_there() {
+        let d = Dragging::new();
+        let c = &d.controller;
+        // The answer finds the panel's window without the keys (an X11 window manager that
+        // gives them late, an app started behind another).
+        stand_ins(c, false);
+        d.window.invoke_command("toggle-jobs-window".into());
+        let told = made(c);
+        answer(c, told, Ok(()));
+        let until = c
+            .panel
+            .hand_back
+            .get()
+            .expect("the keys go back if the system gives them");
+        // The user's click into it within the second: its focus comes first and its press in
+        // the same batch of events. The keys stay where the click put them, and the next focus
+        // is the user's too.
+        c.job_window_focused(until);
+        c.job_window_touched();
+        slint::platform::update_timers_and_animations();
+        assert_eq!(asked(), (1, 0, 1));
+        focused_at(c, until);
+        assert_eq!(asked(), (1, 0, 1));
+        // A focus with no press, the window manager's: the keys go back to the main window
+        // once that batch is done, not before.
+        d.window.invoke_command("toggle-jobs-window".into());
+        d.window.invoke_command("toggle-jobs-window".into());
+        let told = made(c);
+        answer(c, told, Ok(()));
+        let until = c
+            .panel
+            .hand_back
+            .get()
+            .expect("the keys go back if the system gives them");
+        c.job_window_focused(until);
+        assert_eq!(asked(), (2, 0, 2), "not before the batch is done");
+        slint::platform::update_timers_and_animations();
+        assert_eq!(asked(), (2, 1, 2));
+        // Hidden in that batch: nothing goes back.
+        d.window.invoke_command("toggle-jobs-window".into());
+        d.window.invoke_command("toggle-jobs-window".into());
+        let told = made(c);
+        answer(c, told, Ok(()));
+        let until = c
+            .panel
+            .hand_back
+            .get()
+            .expect("the keys go back if the system gives them");
+        c.job_window_focused(until);
+        d.window.invoke_command("toggle-jobs-window".into());
+        slint::platform::update_timers_and_animations();
+        assert_eq!(asked(), (3, 1, 3));
         d.end();
     }
 
