@@ -554,11 +554,17 @@ impl SaveLedger {
 
 impl Controller {
     /// The text of the settings to write as the app ends: what the window shows now. No save is
-    /// planned after this. `None` before the window shows the panes, once taken, or when the
-    /// settings may not be written.
+    /// planned after this. Before the window shows the panes, the save planned and not yet due,
+    /// if any, as [`Controller::save_due`] would have made it (a window closed while the others
+    /// still looked at their folders, [`Controller::plan_save_unshown`]); else `None`, as once
+    /// taken, or when the settings may not be written: with no change planned, nothing is
+    /// written.
     pub fn final_settings(&self) -> Option<String> {
         self.save_timer.stop();
-        let snapshot = self.snapshot();
+        let planned = self.ledger.borrow().planned;
+        let snapshot = self
+            .snapshot()
+            .or_else(|| planned.then(|| self.snapshot_unshown()).flatten());
         let text = self
             .ledger
             .borrow_mut()

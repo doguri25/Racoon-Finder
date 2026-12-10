@@ -398,6 +398,37 @@ fn a_window_that_closes_before_the_others_have_their_folders_is_left_out_of_the_
     p.end();
 }
 
+/// The same close, and the app ends before the save it planned is due: the end writes the
+/// settings without the closed window all the same, as the save would have.
+#[test]
+fn an_end_before_the_save_is_due_still_leaves_the_closed_window_out_of_the_settings() {
+    let mut p = Pair::new();
+    let file = p.dir.path().join("config").join("settings.toml");
+    let _session = p.show_b();
+    let b_id = p.b_id();
+    with(b_id, |c| c.window_moved((400, 300)));
+    p.controller.update(|state| {
+        state.set_drag_default(DragDefault::Copy);
+        Vec::new()
+    });
+    p.a.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(windows::count(), 1);
+    // 끝내기 in B, still looking at its folders, within the save's delay.
+    with(b_id, Controller::quit);
+    let end = with(b_id, |c| c.quitting.borrow_mut().take())
+        .flatten()
+        .expect("the end's worker");
+    end.join().expect("the end's work");
+    let text = std::fs::read_to_string(&file).expect("the settings written at the end");
+    let settings = read(&text);
+    let places: Vec<_> = settings.windows.iter().map(|w| w.window_at).collect();
+    assert_eq!(places, [Some((400, 300))], "{text}");
+    assert_eq!(settings.drag_default, DragDefault::Copy, "{text}");
+    p.end();
+}
+
 #[test]
 fn a_window_that_closes_leaves_its_question_to_a_window_that_shows_its_folders() {
     let mut p = Pair::new();
