@@ -109,7 +109,9 @@ use crate::places::{self, Place};
 use crate::preview::{self, PREVIEW_DELAY};
 use crate::properties::{MeasureNews, Tally};
 use crate::resolver::Question;
-use crate::settings::{FontScale, Look, OnError, PickStart, Saver, Session, Settings, Waiting};
+use crate::settings::{
+    FontScale, Look, OnError, PickStart, Saver, Session, Settings, Waiting, WindowSession,
+};
 use crate::state::long_press::Spot;
 use crate::state::{
     AppState, ClipboardFailure, Column, DropSpot, Effect, Hover, JobSeed, LEFT, Layout, LinkFacts,
@@ -318,9 +320,11 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         exe,
         removal_offer,
     } = startup;
-    dress_window(window, &settings, removal_offer);
-    let session = settings.session();
-    let mut shared = Shared::new(jobs, settings.clone(), saver);
+    let (mut parts, active) = settings.window_list();
+    let part = parts.swap_remove(active);
+    dress_window(window, &settings, &part, removal_offer);
+    let session = part.session();
+    let mut shared = Shared::new(jobs, settings, saver);
     shared.notifier = OsNotifier::system(notification_app_id);
     *shared.removal.borrow_mut() = Some(removal::Context {
         paths,
@@ -330,7 +334,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     shared.cache_dir = Some(cache_dir);
     shared.log_dir = log_dir;
     let id = windows::reserve();
-    let controller = Rc::new(Controller::with_shared(window, id, &settings, shared));
+    let controller = Rc::new(Controller::with_shared(window, id, &part, shared));
     let loader = controller.loader.clone();
     windows::insert(id, Some(window), controller);
     connect(window, id);
@@ -345,15 +349,16 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     id
 }
 
-/// Gives `window` what it shows before its first frame, from `settings`: its size, its theme,
-/// density, size of text and language, its layout, the keys of its menus, and what the system
-/// and `removal_offer` let it offer.
+/// Gives `window` what it shows before its first frame, from `settings` and from its own part of
+/// them, `part`: its size, its theme, density, size of text and language, its layout, the keys
+/// of its menus, and what the system and `removal_offer` let it offer.
 fn dress_window(
     window: &MainWindow,
     settings: &Settings,
+    part: &WindowSession,
     removal_offer: Option<crate::removal::Offer>,
 ) {
-    if let Some((width, height)) = settings.window_size() {
+    if let Some((width, height)) = part.window_size() {
         window.set_start_width(logical(width));
         window.set_start_height(logical(height));
     }
@@ -366,7 +371,7 @@ fn dress_window(
     window.set_language_choice(language_number(settings.language));
     window.invoke_show_theme();
     // The layout of the last run from the start, before the panes' folders are known.
-    show_layout(window, settings.session().layout, false);
+    show_layout(window, part.layout.layout(), false);
     ui_bridge::show_shortcuts(window, Os::CURRENT);
     window.set_system_menu_offered(rf_platform::shell::SYSTEM_MENU);
     window.set_removal_offer(crate::removal::Offer::number(removal_offer));
@@ -468,6 +473,15 @@ pub fn end_at_exit() {
     }
 }
 
+/// The text of the settings to write as the app ends, with every open window's own part, from
+/// the window active last of those that show their folders ([`Controller::final_settings`]);
+/// `None` when no window shows its folders, when an end took it before, or when the settings
+/// may not be written.
+pub fn final_settings() -> Option<String> {
+    let id = beside::ready_window().or_else(windows::active)?;
+    with(id, Controller::final_settings).flatten()
+}
+
 /// How long the app's end waits for the clipboard to be emptied of a cut cancelled with Esc
 /// that it may still hold ([`AppState::cut_left_on_clipboard`]).
 pub const CLEAR_AT_END: Duration = Duration::from_millis(500);
@@ -482,9 +496,9 @@ pub const END_WAIT: Duration = CLEAR_AT_END
     .saturating_add(rf_jobs::JOURNAL_GRACE)
     .saturating_add(NOTICE_WAIT);
 
-/// What the app's end does on a worker, after the window's part ([`End`]): the cancelled cut
-/// the clipboard may still hold is emptied (waiting [`CLEAR_AT_END`] at most; one that stays is
-/// noted in the log), `last`, the text of the settings, is written (waiting
+/// What the app's end does on a worker, after the windows' part ([`End`]): the cancelled cuts
+/// the clipboard may still hold are emptied (waiting [`CLEAR_AT_END`] at most for them all; one
+/// that stays is noted in the log), `last`, the text of the settings, is written (waiting
 /// [`FINAL_SAVE_WAIT`] at most), then the engine shuts down and the jobs' questions are released
 /// ([`Jobs::close_down`]), and the last notification, of the jobs that ended behind the tray
 /// icon, is waited for ([`NOTICE_WAIT`] at most). Blocks: a worker's.
@@ -496,8 +510,10 @@ fn end_work(end: End) {
         last,
         cleared,
     } = end;
-    if let Some(cleared) = cleared {
-        match cleared.recv_timeout(CLEAR_AT_END) {
+    // One wait for all the windows' cuts: the clipboard is one.
+    let until = Instant::now() + CLEAR_AT_END;
+    for cleared in cleared {
+        match cleared.recv_timeout(until.saturating_duration_since(Instant::now())) {
             Ok(Ok(_)) => {}
             Ok(Err(failure)) => log_cut_left(&format!("{failure:?}")),
             Err(_) => log_cut_left("the clipboard did not answer in time"),
@@ -555,8 +571,9 @@ struct End {
     notifier: OsNotifier,
     /// The last text of the settings, unless an end took it before.
     last: Option<String>,
-    /// The answer of the clipboard's worker to the emptying of a cancelled cut, if one was due.
-    cleared: Option<Receiver<Result<bool, ClipboardFailure>>>,
+    /// The answers of the clipboard's workers to the emptying of the cancelled cuts, one for
+    /// each window that had one due.
+    cleared: Vec<Receiver<Result<bool, ClipboardFailure>>>,
 }
 
 /// Notes that a cut cancelled with Esc may still be on the clipboard as the app ends, and why:
@@ -2057,6 +2074,9 @@ pub struct Controller {
     /// The window's size, place and whether it is maximized, as the window system told them
     /// at its moves and resizes (module `persist`): what the settings keep of them.
     window_kept: RefCell<WindowKept>,
+    /// What the settings keep of this window alone (LAY-07), as last seen
+    /// ([`Controller::own_window`]): at first its part of the file, or what 새 창 gave it.
+    own_part: RefCell<WindowSession>,
     /// The start asked for a maximized window: it is maximized once more as it shows
     /// ([`Controller::maximize_as_placed`]).
     maximize_after_show: Cell<bool>,
@@ -2193,17 +2213,18 @@ impl Controller {
     /// and `settings`, written back by `saver`. It is the active window of the list from now
     /// on; it joins it with [`windows::insert`].
     fn new(window: &MainWindow, jobs: Jobs, settings: Settings, saver: Saver) -> Controller {
+        let (mut parts, active) = settings.window_list();
+        let part = parts.swap_remove(active);
         let shared = Shared::new(jobs, settings, saver);
-        let settings = shared.settings.borrow().clone();
-        Controller::with_shared(window, windows::reserve(), &settings, shared)
+        Controller::with_shared(window, windows::reserve(), &part, shared)
     }
 
     /// The controller of `window`, the window `id` of the list, which shares `shared` with the
-    /// others; `settings` say where it is and what its panes and job panel show.
+    /// others; `part`, its own part of the settings, says where it is and what its panes show.
     fn with_shared(
         window: &MainWindow,
         id: WindowId,
-        settings: &Settings,
+        part: &WindowSession,
         shared: Shared,
     ) -> Controller {
         let tree_rows = tree_models(window);
@@ -2216,6 +2237,7 @@ impl Controller {
         set_first_drag_payloads(window);
         let thumber = Thumber::new();
         thumber.cache_dir.borrow_mut().clone_from(&shared.cache_dir);
+        let look = shared.settings.borrow().look();
         Controller {
             id,
             window: window.as_weak(),
@@ -2237,9 +2259,10 @@ impl Controller {
             subfolder_rows: Rc::new(VecModel::default()),
             panes: [PaneModels::default(), PaneModels::default()],
             shown: RefCell::new([None, None]),
-            look: Cell::new(settings.look()),
-            saved_place: Cell::new(Some(settings.saved_place())),
-            window_kept: RefCell::new(WindowKept::new(settings)),
+            look: Cell::new(look),
+            saved_place: Cell::new(Some(part.saved_place())),
+            window_kept: RefCell::new(WindowKept::new(part)),
+            own_part: RefCell::new(part.clone()),
             maximize_after_show: Cell::new(false),
             ledger: shared.ledger,
             settings: shared.settings,
@@ -2474,27 +2497,48 @@ impl Controller {
     }
 
     /// What the work of an end takes along ([`end_work`]): the engine, the saver, the notifier,
-    /// the last text of the settings ([`Controller::final_settings`]), and the emptying of a
-    /// cancelled cut the clipboard may still hold, asked of the clipboard's worker now. From now
-    /// on no second start's request to show the window is taken (the window is about to go, and
-    /// that start then tries the lock again, `instance::take_or_ask`), and the looks at copies
-    /// stop (the state takes no answer while the app ends).
+    /// the last text of the settings with every window's part, from the window active last of
+    /// those that show their folders ([`Controller::final_settings`]), and the emptying of the
+    /// cancelled cut the clipboard may still hold, asked now of the clipboard's worker of each
+    /// window that cancelled one. From now on no second start's request to show a window is
+    /// taken (the windows are about to go, and that start then tries the lock again,
+    /// `instance::take_or_ask`), and every window's looks at copies stop (the state takes no
+    /// answer while the app ends).
     fn end_parts(&self) -> End {
         if let Some(stop) = self.request_stop.borrow().as_ref() {
             stop.stop();
         }
-        self.checks.borrow_mut().stop();
-        let left = self
-            .state
-            .borrow()
-            .as_ref()
-            .and_then(AppState::cut_left_on_clipboard);
+        let mut cleared = Vec::new();
+        self.each_window(|c| {
+            c.checks.borrow_mut().stop();
+            let left = c
+                .state
+                .try_borrow()
+                .ok()
+                .and_then(|state| state.as_ref().and_then(AppState::cut_left_on_clipboard));
+            cleared.extend(left.and_then(|change| c.clipper.clear_now(change)));
+        });
+        let ready = beside::ready_window().filter(|id| *id != self.id);
+        let last = match ready {
+            Some(id) => with(id, Controller::final_settings).flatten(),
+            None => self.final_settings(),
+        };
         End {
             jobs: self.jobs.clone(),
             saver: self.saver.clone(),
             notifier: self.notifier.clone(),
-            last: self.final_settings(),
-            cleared: left.and_then(|change| self.clipper.clear_now(change)),
+            last,
+            cleared,
+        }
+    }
+
+    /// Calls `f` with every open window's controller, the one active last first; with this
+    /// one alone when it is not in the list (the tests' benches).
+    fn each_window(&self, mut f: impl FnMut(&Controller)) {
+        if with(self.id, |_| ()).is_some() {
+            windows::for_each(f);
+        } else {
+            f(self);
         }
     }
 
@@ -5324,7 +5368,7 @@ mod tests {
             saver: saver.clone(),
             notifier: notifier.clone(),
             last: Some("theme = \"dark\"\n".to_owned()),
-            cleared: Some(cleared),
+            cleared: vec![cleared],
         });
         answering.join().expect("the answer");
         assert!(jobs.is_closed());
@@ -5338,15 +5382,16 @@ mod tests {
             "theme = \"dark\"\n"
         );
         // Without a text to write (taken by an end before), and with a clipboard that never
-        // answers, it waits a moment for the clipboard and ends the engine.
+        // answers two windows' cuts, it waits a moment for the clipboard and ends the engine.
         let (_never, unanswered) = std::sync::mpsc::channel();
+        let (_nor, unanswered_too) = std::sync::mpsc::channel();
         let started = Instant::now();
         end_work(End {
             jobs: jobs.clone(),
             saver,
             notifier,
             last: None,
-            cleared: Some(unanswered),
+            cleared: vec![unanswered, unanswered_too],
         });
         assert!(started.elapsed() >= CLEAR_AT_END);
         assert!(jobs.is_closed());

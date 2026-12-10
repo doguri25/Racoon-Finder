@@ -634,3 +634,96 @@ fn a_new_window_opens_a_step_down_and_right_of_its_opener_with_its_folders_and_l
     assert_eq!(b_at, Some((132, 112)));
     p.end();
 }
+
+/// What the window `id`'s state does for `command`, as its key would ask.
+fn press(id: WindowId, command: Command) {
+    with(id, |c| {
+        c.update(|state| {
+            state
+                .key(command, Mods::default(), Paging::rows(1), Instant::now())
+                .unwrap_or_default()
+        });
+    });
+    slint::platform::update_timers_and_animations();
+}
+
+/// The settings `text` says.
+fn read(text: &str) -> Settings {
+    toml::from_str(text).expect("the settings")
+}
+
+#[test]
+fn the_settings_keep_every_open_window_and_which_was_active_last() {
+    let mut p = Pair::new();
+    p.controller.window_moved((100, 80));
+    press(p.a_id, Command::ToggleHidden);
+    let session = p.show_b();
+    let b_id = p.b_id();
+    // Before B's folders are known, the settings keep what it opened with; B opened last.
+    let settings = read(&p.controller.settings_text().expect("the settings"));
+    assert_eq!(settings.windows.len(), 2);
+    assert_eq!(settings.active_window, 1);
+    assert_eq!(settings.windows[0].window_at, Some((100, 80)));
+    assert_eq!(settings.windows[1].window_at, Some((132, 112)));
+    assert_eq!(settings.windows[1].session().panes, session.panes);
+    p.b_finds_its_folders(session);
+    // B has one pane, and moves; A comes to the front again.
+    press(b_id, Command::ToggleDualPane);
+    with(b_id, |c| c.window_moved((400, 300)));
+    window_focused(p.a_id);
+    // Each window as it is, in the order they opened, A the active one (not written).
+    for text in [
+        p.controller.settings_text(),
+        with(b_id, Controller::settings_text).flatten(),
+    ] {
+        let text = text.expect("the settings");
+        assert!(!text.contains("active_window"), "{text}");
+        let settings = read(&text);
+        let [a, b] = settings.windows.as_slice() else {
+            panic!("two windows: {text}");
+        };
+        assert_eq!(settings.active_window, 0);
+        assert_eq!(
+            (a.window_at, b.window_at),
+            (Some((100, 80)), Some((400, 300)))
+        );
+        assert!(
+            a.show_hidden && b.show_hidden,
+            "B opened with A's hidden items"
+        );
+        assert!(a.session().layout.dual && !b.session().layout.dual);
+    }
+    // B closes: the settings keep A alone, as the app's end writes them.
+    p.b().invoke_command("close-window".into());
+    slint::platform::update_timers_and_animations();
+    assert_eq!(windows::count(), 1);
+    let last = super::super::final_settings().expect("the last save");
+    let settings = read(&last);
+    assert_eq!(settings.windows.len(), 1, "{last}");
+    assert_eq!(settings.windows[0].window_at, Some((100, 80)));
+    p.end();
+}
+
+#[test]
+fn a_tab_change_in_one_window_sends_nothing_to_the_other() {
+    let mut p = Pair::new();
+    p.open_b();
+    let b_id = p.b_id();
+    let sent_to_b = || with(b_id, |c| c.shared_sent.borrow().clone()).flatten();
+    let tabs = |id| Pair::state_of(id, |s| s.session().panes.map(|pane| pane.tabs.len()));
+    let (before, b_tabs) = (sent_to_b(), tabs(b_id));
+    // A opens a tab, hides its hidden items and moves: all of it A's own.
+    let a_tabs = tabs(p.a_id);
+    press(p.a_id, Command::NewTab);
+    press(p.a_id, Command::ToggleHidden);
+    p.controller.window_moved((40, 30));
+    slint::platform::update_timers_and_animations();
+    assert_eq!(tabs(p.a_id)[LEFT], a_tabs[LEFT] + 1);
+    assert_eq!(sent_to_b(), before, "nothing went to B");
+    assert_eq!(tabs(b_id), b_tabs);
+    assert!(!Pair::state_of(b_id, AppState::show_hidden));
+    // A shared change goes, as ever.
+    p.controller.choose_theme(ThemeChoice::Dark);
+    assert_ne!(sent_to_b(), before);
+    p.end();
+}

@@ -21,9 +21,11 @@ use crate::i18n;
 use crate::pane::ancestors;
 use crate::settings::{
     Density, FontScale, Found, LanguageChoice, Look, Settings, ThemeChoice, WindowPlace,
+    WindowSession,
 };
 use crate::state::{Placement, Screen, job_placement, placement};
 use crate::ui_bridge::post;
+use crate::windows;
 use crate::words;
 use crate::{JobWindow, MainWindow};
 
@@ -377,13 +379,13 @@ pub(super) struct WindowKept {
 }
 
 impl WindowKept {
-    /// What the settings say of the window at the start.
-    pub(super) fn new(settings: &Settings) -> WindowKept {
+    /// What the settings say of the window at the start: its own part of them, `part`.
+    pub(super) fn new(part: &WindowSession) -> WindowKept {
         WindowKept {
-            size: settings.window,
-            position: settings.window_at,
-            maximized: settings.maximized,
-            maximizing: settings.maximized,
+            size: part.window,
+            position: part.window_at,
+            maximized: part.maximized,
+            maximizing: part.maximized,
         }
     }
 
@@ -469,16 +471,14 @@ pub(super) fn outer_position(window: &MainWindow) -> Option<(i32, i32)> {
         .flatten()
 }
 
-/// The text of what every window shares of `settings` (LAY-07): all but each window's own place,
-/// tabs, active pane, hidden items, extensions and layout. Two windows compare it to tell a
-/// change that the others must take ([`Controller::share_settings`]); `None` when it cannot be written.
+/// The text of what every window shares of `settings` (LAY-07): all but the list of the windows,
+/// each with its own place, tabs, active pane, hidden items, extensions and layout, and which of
+/// them was active last. Two windows compare it to tell a change that the others must take
+/// ([`Controller::share_settings`]); `None` when it cannot be written.
 pub(super) fn shared_text(settings: &Settings) -> Option<String> {
     let mut shared = settings.clone();
-    shared.set_session(&Settings::default().session());
-    shared.panes = Vec::new();
-    shared.window = None;
-    shared.window_at = None;
-    shared.maximized = false;
+    shared.windows = Vec::new();
+    shared.active_window = 0;
     shared.to_text().ok()
 }
 
@@ -583,17 +583,17 @@ impl Controller {
         self.ledger.borrow_mut().reopen();
     }
 
-    /// The settings with what the window shows now, and their text: the tabs, the active pane,
-    /// the hidden items, the recent targets, the choices of 보기 ▸ 설정, the theme, the
-    /// window's size and place (both kept as they were while the window is maximized, full
-    /// screen or minimized), whether it is maximized, and the job panel's own window's place
-    /// and size (the same way). `None` before the panes show.
+    /// The settings with what the windows show now, and their text: what they share as this
+    /// window shows it (the recent targets, the sidebar, the choices of 보기 ▸ 설정, the theme,
+    /// the job panel's own window's place and size), and every open window's own part, in the
+    /// order they opened, with the one active last marked ([`Controller::window_parts`]).
+    /// `None` before this window's panes show, and for a window that has closed while others
+    /// stay.
     pub(super) fn snapshot(&self) -> Option<(Settings, String)> {
         let mut settings = self.settings.borrow().clone();
         {
             let state = self.state.borrow();
             let state = state.as_ref()?;
-            settings.set_session(&state.session());
             settings.set_recent(state.recent_targets());
             state.save_sidebar(&mut settings);
             settings.set_views(state.views());
@@ -608,15 +608,64 @@ impl Controller {
             settings.checkbox_select = state.checkbox_select();
         }
         settings.set_look(self.look.get());
-        let kept = *self.window_kept.borrow();
-        if let Some(size) = kept.size() {
-            settings.window = Some(size);
-        }
-        settings.window_at = kept.position();
-        settings.maximized = kept.maximized();
         settings.job_window = self.panel.kept.borrow().job_place();
+        (settings.windows, settings.active_window) = self.window_parts()?;
         let text = settings.to_text().ok()?;
         Some((settings, text))
+    }
+
+    /// Every open window's own part of the settings (LAY-07), in the order the windows opened
+    /// ([`windows::in_order`]), and the place in that list of the one that was active last. A
+    /// window that has closed is in it no more; `None` when this one has. A controller outside
+    /// the list (the tests' benches) keeps its own part alone.
+    fn window_parts(&self) -> Option<(Vec<WindowSession>, usize)> {
+        let mut order = windows::in_order();
+        if !order.contains(&self.id) {
+            if !order.is_empty() {
+                return None;
+            }
+            order.push(self.id);
+        }
+        let active = windows::active().unwrap_or(self.id);
+        let mut parts = Vec::with_capacity(order.len());
+        let mut at = 0;
+        for id in order {
+            let part = if id == self.id {
+                Some(self.own_window())
+            } else {
+                with(id, Controller::own_window)
+            };
+            if let Some(part) = part {
+                if id == active {
+                    at = parts.len();
+                }
+                parts.push(part);
+            }
+        }
+        Some((parts, at))
+    }
+
+    /// What the settings keep of this window alone (LAY-07): the tabs and which are pinned, the
+    /// active pane, the hidden items, the extensions and the layout, as the window shows them
+    /// now (before its state has come, and while its state is being changed, as they were last
+    /// seen), its size and place (both kept as they were while the window is maximized, full
+    /// screen or minimized), whether it is maximized, and the keys of a newer version that its
+    /// part of the file had.
+    pub(super) fn own_window(&self) -> WindowSession {
+        let mut part = self.own_part.borrow().clone();
+        if let Ok(state) = self.state.try_borrow()
+            && let Some(state) = state.as_ref()
+        {
+            part.set_session(&state.session());
+        }
+        let kept = *self.window_kept.borrow();
+        if let Some(size) = kept.size() {
+            part.window = Some(size);
+        }
+        part.window_at = kept.position();
+        part.maximized = kept.maximized();
+        self.own_part.replace(part.clone());
+        part
     }
 
     /// Puts the window where the settings say it was (LAY-07), checked against `screens`
@@ -795,8 +844,9 @@ impl Controller {
     /// settings differ from those last written and none is planned yet.
     ///
     /// With more than one window, what they share of the settings goes to the others first
-    /// ([`Controller::share_settings`]); the save is the window's that was active last, whose place and
-    /// tabs the settings keep (LAY-07).
+    /// ([`Controller::share_settings`]); the save keeps every window's own part (LAY-07), and
+    /// is made by the window active last of those that show their folders
+    /// ([`super::beside::ready_window`]).
     pub(super) fn plan_save(&self) {
         let Some((settings, now)) = self.snapshot() else {
             return;
@@ -808,7 +858,10 @@ impl Controller {
         if self.ledger.borrow_mut().plan(&now) {
             self.save_timer
                 .start(TimerMode::SingleShot, SAVE_DELAY, move || {
-                    crate::windows::with_active(Controller::save_due);
+                    let ready = super::beside::ready_window().or_else(windows::active);
+                    if let Some(id) = ready {
+                        with(id, Controller::save_due);
+                    }
                 });
         }
     }
@@ -870,7 +923,7 @@ impl Controller {
         if choice != before {
             self.plan_save();
         }
-        let others = crate::windows::others(self.id);
+        let others = windows::others(self.id);
         for other in &others {
             with(*other, |c| {
                 if let Some(window) = c.window.upgrade() {
@@ -1223,11 +1276,11 @@ mod tests {
 
     #[test]
     fn a_maximize_the_start_asks_for_holds_until_the_window_shows_it() {
-        let saved = Settings {
+        let saved = WindowSession {
             window: Some((1400, 900)),
             window_at: Some((100, 80)),
             maximized: true,
-            ..Settings::default()
+            ..WindowSession::default()
         };
         let mut kept = WindowKept::new(&saved);
         kept.placed(Placement {
@@ -1253,7 +1306,7 @@ mod tests {
         kept.moved((300, 200), shown(false));
         assert_eq!(kept.position(), Some((300, 200)));
         // Without a maximize asked for, the first word is the window's.
-        let mut normal = WindowKept::new(&Settings::default());
+        let mut normal = WindowKept::new(&WindowSession::default());
         normal.resized(Some((1280, 800)), shown(false));
         assert!(!normal.maximized());
         normal.resized(Some((1920, 1040)), shown(true));
@@ -1263,10 +1316,10 @@ mod tests {
 
     #[test]
     fn a_minimized_hidden_or_full_screen_window_tells_nothing_of_its_place() {
-        let mut kept = WindowKept::new(&Settings {
+        let mut kept = WindowKept::new(&WindowSession {
             window: Some((1200, 800)),
             window_at: Some((40, 30)),
-            ..Settings::default()
+            ..WindowSession::default()
         });
         // Windows moves a minimized window to (-32000, -32000) before it tells its new size.
         for word in [

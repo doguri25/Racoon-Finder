@@ -123,6 +123,11 @@ pub fn by_activity() -> Vec<WindowId> {
     })
 }
 
+/// The ids of the open windows in the order they opened: the order the settings keep them in.
+pub fn in_order() -> Vec<WindowId> {
+    WINDOWS.with(|windows| windows.open.borrow().iter().map(|open| open.id).collect())
+}
+
 /// The ids of the open windows other than `id`, the one active last first.
 pub fn others(id: WindowId) -> Vec<WindowId> {
     WINDOWS.with(|windows| {

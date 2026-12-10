@@ -15,7 +15,7 @@ use super::{
 use crate::dialogs::Modal;
 use crate::jobs::Started;
 use crate::resolver::Question;
-use crate::settings::{Look, Session, Settings};
+use crate::settings::{Look, Session, Settings, WindowSession};
 use crate::state::windows::cascade;
 use crate::state::{AppState, SavedPlace};
 use crate::windows::{self, CloseOutcome, WindowId};
@@ -80,7 +80,7 @@ impl Controller {
     /// the session its panes are to show once their folders have been looked at (a worker does
     /// that, and the state comes then).
     pub(super) fn show_beside(&self) -> Option<(WindowId, Session)> {
-        let (Some((mut settings, _)), Some(main)) = (self.snapshot(), self.window.upgrade()) else {
+        let (Some((settings, _)), Some(main)) = (self.snapshot(), self.window.upgrade()) else {
             return None;
         };
         let (session, seed) = {
@@ -104,10 +104,12 @@ impl Controller {
             },
             &screens,
         );
-        settings.window = placed.size.or(settings.window);
-        settings.window_at = placed.position;
-        settings.maximized = false;
-        settings.set_session(&session);
+        let mut part = WindowSession {
+            window: placed.size.or(self.own_part.borrow().window),
+            window_at: placed.position,
+            ..WindowSession::default()
+        };
+        part.set_session(&session);
         let Ok(window) = ui_bridge::new_main_window() else {
             self.notice(words::background_failed());
             return None;
@@ -118,14 +120,9 @@ impl Controller {
             .borrow()
             .as_ref()
             .and_then(|context| context.offer);
-        dress_window(&window, &settings, offer);
+        dress_window(&window, &settings, &part, offer);
         let id = windows::reserve();
-        let controller = Rc::new(Controller::with_shared(
-            &window,
-            id,
-            &settings,
-            self.shared(),
-        ));
+        let controller = Rc::new(Controller::with_shared(&window, id, &part, self.shared()));
         controller
             .early
             .borrow_mut()
@@ -180,11 +177,12 @@ impl Controller {
     }
 
     /// This window closes while others stay (LAY-07). Its jobs go on: the window that was
-    /// active last of the others that show their folders takes them, tells of their ends and
-    /// asks their questions, with undo there as here; the job panel's own window, if this
-    /// window showed it, opens there where it was, if that window's layout has it. No question
-    /// about the running jobs: the app goes on. What this window showed (its tabs, layout and
-    /// place) goes with it; the settings keep the place and tabs of the window that closes last.
+    /// active last of the others that show their folders takes them ([`ready_window`]), tells
+    /// of their ends and asks their questions, with undo there as here; the job panel's own
+    /// window, if this window showed it, opens there where it was, if that window's layout has
+    /// it. No question about the running jobs: the app goes on. What this window showed (its
+    /// tabs, layout and place) goes with it: the settings keep the windows open at the app's
+    /// end.
     fn close_beside(&self) {
         let mut inheritance = Inheritance::default();
         for early in self.early.take() {
@@ -198,18 +196,16 @@ impl Controller {
             inheritance.jobs.extend(state.own_jobs());
             inheritance.questions.extend(state.take_questions());
         }
-        // A window still looking at its folders can show no question yet: one that shows its
-        // folders asks at once, and a job waits for no worker that may be slow to answer.
-        let ready = windows::others(self.id)
-            .into_iter()
-            .find(|other| with(*other, Controller::has_state).unwrap_or(false));
         let had_job_window = self.shows_job_window();
         self.hide_job_window();
         self.hide_window();
         let CloseOutcome::Others { next } = windows::close(self.id) else {
             return;
         };
-        with(ready.unwrap_or(next), |heir| heir.inherit(inheritance));
+        // The heir's change saves the settings without this window.
+        with(ready_window().unwrap_or(next), |heir| {
+            heir.inherit(inheritance);
+        });
         if had_job_window {
             pass_job_window();
         }
@@ -342,6 +338,17 @@ thread_local! {
     /// A window's change of the shared settings is being taken by the others
     /// ([`Controller::share_settings`]): they do not tell it on.
     static SHARING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The window that was active last of those that show their folders (their state has come);
+/// `None` while none does. A window still looking at its folders can show no question yet: one
+/// that shows its folders asks at once, and a job waits for no worker that may be slow to
+/// answer. A closing window's jobs and questions go to it ([`Controller::close_requested`]),
+/// and it makes the saves of the settings, whose shared part it shows.
+pub(super) fn ready_window() -> Option<WindowId> {
+    windows::by_activity()
+        .into_iter()
+        .find(|id| with(*id, Controller::has_state).unwrap_or(false))
 }
 
 /// Whether a window other than `id` shows the job panel's own window: the app has one.

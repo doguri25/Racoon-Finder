@@ -170,9 +170,9 @@ pub fn run(start: Option<PathBuf>) -> Result<(), RunError> {
     // window hides while its jobs go on behind the tray icon, which must not end it.
     let result = shown.and_then(|()| slint::run_event_loop_until_quit());
     windows::for_each(controller::Controller::hide_window);
-    // `None` when the end through the close button has taken them already: from the window
-    // that was active last, whose place and tabs the settings keep.
-    let last = windows::with_active(controller::Controller::final_settings).flatten();
+    // `None` when the end through the close button has taken them already: every window's
+    // place and tabs, from the window active last of those that show their folders.
+    let last = controller::final_settings();
     // Stops the listings and the watches before the windows go.
     drop(requests);
     controller::end();

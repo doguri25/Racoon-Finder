@@ -1,12 +1,14 @@
 //! The settings kept between runs, in `settings.toml` in the app's config folder
-//! (`AppPaths::config_dir`): the theme, whether hidden items show and whether the names show
-//! their extensions (`hide_extensions`, NAV-11), the window's size, place and maximized state
-//! (`window`, `window_at`, `maximized`, LAY-07), the place and size of the job panel's own window
-//! (`job_window`, LAY-09) and layout (`[layout]`, with the folder tree's
-//! mode, `tree`, LAY-03, the job panel's place, `jobs_window`, LAY-09, and the toolbar,
-//! `hide_toolbar`, LAY-10), the tabs of both panes (in their order, pinned or not) and which one
-//! has the
-//! keyboard, the destination picker's recent targets, the views remembered per folder
+//! (`AppPaths::config_dir`): every main window open as the app last ended (`[[windows]]`,
+//! LAY-07, [`WindowSession`], in the order they opened, and which one was active,
+//! `active_window`), each with its size, place and maximized state (`window`, `window_at`,
+//! `maximized`), whether hidden items show and whether the names show their extensions
+//! (`hide_extensions`, NAV-11), its layout (`[windows.layout]`, with the folder tree's mode,
+//! `tree`, LAY-03, the job panel's place, `jobs_window`, LAY-09, and the toolbar,
+//! `hide_toolbar`, LAY-10) and the tabs of both panes (in their order, pinned or not) and which
+//! one has the keyboard; then what every window shares: the theme, the place and size of the job
+//! panel's own window (`job_window`, LAY-09), the destination picker's recent targets, the views
+//! remembered per folder
 //! (`[[folder_views]]`, NAV-10: at most `state::MAX_FOLDER_VIEWS`, the one used longest ago
 //! first), and the choices of 보기 ▸ 설정: what a drop does without a modifier key
 //! (`drag_default`, DND-02), whether a dragged move offers its undo (`move_undo_toast`, DND-07),
@@ -82,8 +84,17 @@ pub const FILE_NAME: &str = "settings.toml";
 pub const BACKUP_PREFIX: &str = "settings.toml.bak-";
 /// The version of the settings file this build writes (INST-08). Version 0 is a file without the
 /// key; 1 added the key; 2 replaced `[layout] hide_tree` (a flag) with `tree`, the folder tree's
-/// mode (LAY-03).
-pub const SETTINGS_VERSION: u32 = 2;
+/// mode (LAY-03); 3 moved what was the one window's (its place and size, its tabs, its layout,
+/// its hidden items and extensions) into a list of windows, `[[windows]]` (LAY-07).
+///
+/// The builds of version 2 (0.5.0) read a file of version 3 as a newer one, as far as they
+/// can: not backed up, the keys that every window shares as they are, and the one window they
+/// open at its defaults (the system's place and size, the default layout, the home and documents
+/// folders), as they know no `[[windows]]`. They keep the list as a key they do not know, and
+/// write it back, with the version, beside their own window's keys: the next start of a build of
+/// version 3 opens the windows of that list, and keeps the keys of the version 2 build's window
+/// as keys it does not know. No build goes back from version 3 to version 2.
+pub const SETTINGS_VERSION: u32 = 3;
 /// The file a save writes before it takes the place of the settings file.
 pub const TEMP_FILE_NAME: &str = "settings.toml.tmp";
 /// A settings file larger than this is no file this app wrote; it is treated as broken. The
@@ -441,31 +452,11 @@ pub struct Settings {
     /// written while it does.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub language: LanguageChoice,
-    #[serde(deserialize_with = "or_default")]
-    pub show_hidden: bool,
-    /// The names of files show no extensions (NAV-11); a file without the key shows them.
-    #[serde(skip_serializing_if = "is_false", deserialize_with = "or_default")]
-    pub hide_extensions: bool,
-    /// The window's last size in logical pixels (width, height), when it was neither maximized
-    /// nor full screen; `None` until the first save.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "or_default"
-    )]
-    pub window: Option<(u32, u32)>,
-    /// The window's last place (LAY-07): its outer top left corner on the desktop in physical
-    /// pixels, when it was neither maximized, full screen nor minimized; `None` until the first
-    /// save, and where the window system does not tell it (Wayland), which then keeps the one
-    /// before. A file without the key (0.4.0 and before) opens where the system puts a window.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "or_default"
-    )]
-    pub window_at: Option<(i32, i32)>,
-    /// The window was maximized when the app last ended (LAY-07); `window` and `window_at`
-    /// are where it goes back to. Not written while it is not.
-    #[serde(skip_serializing_if = "is_false", deserialize_with = "or_default")]
-    pub maximized: bool,
+    /// The window of [`Settings::windows`] that was active last (LAY-07), by its place in the
+    /// list: the one that shows in front at the next start, which a folder the app is asked to
+    /// open shows in. Not written while it is the first.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub active_window: usize,
     /// Where the job panel's own window was, and its size (LAY-09), when it last had a place
     /// of its own; `None` until it first moves or is resized. A file without the key (0.5.0
     /// and before), or with a value this version cannot read, opens that window where the
@@ -475,9 +466,6 @@ pub struct Settings {
         deserialize_with = "or_default"
     )]
     pub job_window: Option<WindowPlace>,
-    /// The pane with the keyboard: 0 left, 1 right.
-    #[serde(deserialize_with = "or_default")]
-    pub active_pane: usize,
     /// The destination picker's recent targets, the last one chosen first, as `VPath::to_uri`.
     #[serde(deserialize_with = "or_default")]
     pub recent_targets: Vec<String>,
@@ -538,13 +526,16 @@ pub struct Settings {
     /// The group "최근 폴더" is folded; a file without the key shows it open.
     #[serde(skip_serializing_if = "is_false", deserialize_with = "or_default")]
     pub recent_folded: bool,
-    /// How the window lays out its panes and side panels.
-    #[serde(deserialize_with = "or_default")]
-    pub layout: LayoutSettings,
-    /// The left pane, then the right one. Read as a list: a missing pane is an empty one, and
-    /// a pane past the second (a newer version's) is kept as it is.
-    #[serde(deserialize_with = "panes_or_default")]
-    pub panes: Vec<PaneSettings>,
+    /// The main windows open as the app last ended (LAY-07), in the order they opened: each
+    /// one's own place, tabs and layout. None until the first save, and in a file of version 2
+    /// or older until [`migrate`] makes its one window the first: the app then opens one window
+    /// at the defaults ([`Settings::window_list`]). Read as a list: an entry that is no table is
+    /// left out. Not written when there is none.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "windows_or_default"
+    )]
+    pub windows: Vec<WindowSession>,
     /// The views remembered per folder, the one used longest ago first ([`Settings::views`]).
     /// Read as a list: an entry that is no table is left out. Not written when there is none.
     #[serde(
@@ -565,13 +556,8 @@ impl Default for Settings {
             density: Density::default(),
             font_scale: FontScale::default(),
             language: LanguageChoice::default(),
-            show_hidden: false,
-            hide_extensions: false,
-            window: None,
-            window_at: None,
-            maximized: false,
+            active_window: 0,
             job_window: None,
-            active_pane: 0,
             recent_targets: Vec::new(),
             drag_default: DragDefault::default(),
             move_undo_toast: true,
@@ -586,12 +572,57 @@ impl Default for Settings {
             favorites_emptied: false,
             recent_folders: Vec::new(),
             recent_folded: false,
-            layout: LayoutSettings::default(),
-            panes: Vec::new(),
+            windows: Vec::new(),
             folder_views: Vec::new(),
             extra: toml::Table::new(),
         }
     }
+}
+
+/// One main window as `settings.toml` keeps it (`[[windows]]`, LAY-07): what is its own and not
+/// the other windows'. A key the entry lacks, or whose value this version cannot read, takes its
+/// default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowSession {
+    /// The window's last size in logical pixels (width, height), when it was neither maximized
+    /// nor full screen; `None` until the first save.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub window: Option<(u32, u32)>,
+    /// The window's last place: its outer top left corner on the desktop in physical pixels,
+    /// when it was neither maximized, full screen nor minimized; `None` until the first save,
+    /// and where the window system does not tell it (Wayland), which then keeps the one before.
+    /// A file without the key (0.4.0 and before) opens where the system puts a window.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub window_at: Option<(i32, i32)>,
+    /// The window was maximized when the app last ended; `window` and `window_at` are where it
+    /// goes back to. Not written while it is not.
+    #[serde(skip_serializing_if = "is_false", deserialize_with = "or_default")]
+    pub maximized: bool,
+    /// The pane with the keyboard: 0 left, 1 right.
+    #[serde(deserialize_with = "or_default")]
+    pub active_pane: usize,
+    #[serde(deserialize_with = "or_default")]
+    pub show_hidden: bool,
+    /// The names of files show no extensions (NAV-11); a file without the key shows them.
+    #[serde(skip_serializing_if = "is_false", deserialize_with = "or_default")]
+    pub hide_extensions: bool,
+    /// How the window lays out its panes and side panels.
+    #[serde(deserialize_with = "or_default")]
+    pub layout: LayoutSettings,
+    /// The left pane, then the right one. Read as a list: a missing pane is an empty one, and
+    /// a pane past the second (a newer version's) is kept as it is.
+    #[serde(deserialize_with = "panes_or_default")]
+    pub panes: Vec<PaneSettings>,
+    /// The keys of a newer version.
+    #[serde(flatten)]
+    pub extra: toml::Table,
 }
 
 /// Where a window other than the main one was, as `settings.toml` keeps it (`job_window`,
@@ -971,6 +1002,13 @@ pub enum MigrateError {
 ///   `"hidden"`, and `false`, any other value or no key at all the shared tree, `"shared"`
 ///   (the same screen as before). The flag goes; a `tree` the table has already (a newer
 ///   version wrote it, and an older one kept it) stays. The file gets `version = 2`.
+/// - 2 → 3: the keys of the one window ([`WINDOW_KEYS`]: its place, size and maximized state,
+///   its active pane, hidden items and extensions, `[layout]` and `[[panes]]`) leave the top of
+///   the file for a table of their own, the first of `[[windows]]` (LAY-07): the file opens as
+///   its one window. Their values go as they are, and every other key stays where it is. A file
+///   with none of those keys gets no window (the app opens one at the defaults); a list of
+///   windows the file has already, which no version 2 wrote, keeps its windows after that one.
+///   The file gets `version = 3`.
 ///
 /// A file already at the current version comes back as it is; a newer one is
 /// [`MigrateError::Newer`].
@@ -980,8 +1018,10 @@ pub fn migrate(mut doc: toml::Table, from: u32) -> Result<toml::Table, MigrateEr
     }
     let mut at = from;
     while at < SETTINGS_VERSION {
-        if at == 1 {
-            tree_flag_to_mode(&mut doc);
+        match at {
+            1 => tree_flag_to_mode(&mut doc),
+            2 => one_window_to_list(&mut doc),
+            _ => {}
         }
         at += 1;
         doc.insert("version".to_owned(), toml::Value::Integer(i64::from(at)));
@@ -999,6 +1039,35 @@ fn tree_flag_to_mode(doc: &mut toml::Table) {
         let mode = if hidden { "hidden" } else { "shared" };
         layout.insert("tree".to_owned(), toml::Value::String(mode.to_owned()));
     }
+}
+
+/// The keys of the one window of a file of version 2 or older, which version 3 keeps for each
+/// window in `[[windows]]` ([`WindowSession`]).
+pub const WINDOW_KEYS: [&str; 8] = [
+    "window",
+    "window_at",
+    "maximized",
+    "active_pane",
+    "show_hidden",
+    "hide_extensions",
+    "layout",
+    "panes",
+];
+
+/// The step 2 → 3 of [`migrate`]: the keys of the one window become the first of `[[windows]]`.
+fn one_window_to_list(doc: &mut toml::Table) {
+    let window: toml::Table = WINDOW_KEYS
+        .iter()
+        .filter_map(|key| doc.remove(*key).map(|value| ((*key).to_owned(), value)))
+        .collect();
+    if window.is_empty() {
+        return;
+    }
+    let mut windows = vec![toml::Value::Table(window)];
+    if let Some(toml::Value::Array(more)) = doc.remove("windows") {
+        windows.extend(more);
+    }
+    doc.insert("windows".to_owned(), toml::Value::Array(windows));
 }
 
 /// How long a long press is held by default, in milliseconds.
@@ -1049,6 +1118,21 @@ where
         .filter(toml::Value::is_table)
         .filter_map(|favorite| favorite.try_into::<Favorite>().ok())
         .filter(|favorite| !favorite.path.is_empty())
+        .collect())
+}
+
+/// The windows as a list, without the entries that are no table; no list at all is none.
+fn windows_or_default<'de, D>(deserializer: D) -> Result<Vec<WindowSession>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let toml::Value::Array(windows) = toml::Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    Ok(windows
+        .into_iter()
+        .filter(toml::Value::is_table)
+        .map(|window| window.try_into().unwrap_or_default())
         .collect())
 }
 
@@ -1202,39 +1286,10 @@ impl Session {
     }
 }
 
-/// What [`load`] found.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Loaded {
-    pub settings: Settings,
-    /// Whether the settings may be written back. `false` when a settings file is there that
-    /// could not be read (an I/O error) or could not be moved to its backup: a save would
-    /// replace it unread, so the run keeps what it changes to itself.
-    pub writable: bool,
-    /// Where the settings file that could not be used was moved to ([`BACKUP_PREFIX`]): the
-    /// window tells of it once it is open ([`crate::words::settings_backed_up`]).
-    pub backup: Option<PathBuf>,
-}
-
-impl Settings {
-    /// The theme, the density and the size of text.
-    pub fn look(&self) -> Look {
-        Look {
-            theme: self.theme,
-            density: self.density,
-            font_scale: self.font_scale,
-        }
-    }
-
-    /// Takes in the theme, the density and the size of text of `look`.
-    pub fn set_look(&mut self, look: Look) {
-        self.theme = look.theme;
-        self.density = look.density;
-        self.font_scale = look.font_scale;
-    }
-
+impl WindowSession {
     /// The tabs and which are pinned, the active pane, the hidden items and the layout. A tab
     /// whose folder does not read back as a path is left out (it stays in the file, with its
-    /// pin, [`Settings::set_session`]); the tab that shows stays the same one when it is kept,
+    /// pin, [`WindowSession::set_session`]); the tab that shows stays the same one when it is kept,
     /// and is the first otherwise.
     pub fn session(&self) -> Session {
         let pane = |side: usize| {
@@ -1306,6 +1361,73 @@ impl Settings {
         self.layout.set(session.layout);
     }
 
+    /// Where the window was when the app last ended ([`crate::state::placement`] puts it on
+    /// the screens there are now): its size as [`WindowSession::window_size`] gives it, its place
+    /// and whether it was maximized.
+    pub fn saved_place(&self) -> SavedPlace {
+        SavedPlace {
+            position: self.window_at,
+            size: self.window_size(),
+            maximized: self.maximized,
+        }
+    }
+
+    /// The size the window opens at, in logical pixels: the stored one, kept between
+    /// [`MIN_WINDOW`] and [`MAX_WINDOW`]; `None` without one.
+    pub fn window_size(&self) -> Option<(u32, u32)> {
+        self.window.map(|(width, height)| {
+            (
+                width.clamp(MIN_WINDOW.0, MAX_WINDOW.0),
+                height.clamp(MIN_WINDOW.1, MAX_WINDOW.1),
+            )
+        })
+    }
+}
+
+/// What [`load`] found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Loaded {
+    pub settings: Settings,
+    /// Whether the settings may be written back. `false` when a settings file is there that
+    /// could not be read (an I/O error) or could not be moved to its backup: a save would
+    /// replace it unread, so the run keeps what it changes to itself.
+    pub writable: bool,
+    /// Where the settings file that could not be used was moved to ([`BACKUP_PREFIX`]): the
+    /// window tells of it once it is open ([`crate::words::settings_backed_up`]).
+    pub backup: Option<PathBuf>,
+}
+
+impl Settings {
+    /// The theme, the density and the size of text.
+    pub fn look(&self) -> Look {
+        Look {
+            theme: self.theme,
+            density: self.density,
+            font_scale: self.font_scale,
+        }
+    }
+
+    /// Takes in the theme, the density and the size of text of `look`.
+    pub fn set_look(&mut self, look: Look) {
+        self.theme = look.theme;
+        self.density = look.density;
+        self.font_scale = look.font_scale;
+    }
+
+    /// The windows to open (LAY-07), in the order they opened, and the place in that list of
+    /// the one that was active last: those of the file, or one at the defaults when it has none
+    /// (a first run, a file of version 2 or older that had no window's keys). A place past the
+    /// list is the last window.
+    pub fn window_list(&self) -> (Vec<WindowSession>, usize) {
+        let windows = if self.windows.is_empty() {
+            vec![WindowSession::default()]
+        } else {
+            self.windows.clone()
+        };
+        let active = self.active_window.min(windows.len() - 1);
+        (windows, active)
+    }
+
     /// The recent targets that read back as paths, in their order.
     pub fn recent(&self) -> Vec<VPath> {
         self.recent_targets
@@ -1348,28 +1470,6 @@ impl Settings {
         self.folder_views = store.entries().map(FolderViewSettings::of).collect();
     }
 
-    /// Where the window was when the app last ended ([`crate::state::placement`] puts it on
-    /// the screens there are now): its size as [`Settings::window_size`] gives it, its place
-    /// and whether it was maximized.
-    pub fn saved_place(&self) -> SavedPlace {
-        SavedPlace {
-            position: self.window_at,
-            size: self.window_size(),
-            maximized: self.maximized,
-        }
-    }
-
-    /// The size the window opens at, in logical pixels: the stored one, kept between
-    /// [`MIN_WINDOW`] and [`MAX_WINDOW`]; `None` without one.
-    pub fn window_size(&self) -> Option<(u32, u32)> {
-        self.window.map(|(width, height)| {
-            (
-                width.clamp(MIN_WINDOW.0, MAX_WINDOW.0),
-                height.clamp(MIN_WINDOW.1, MAX_WINDOW.1),
-            )
-        })
-    }
-
     /// Where the job panel's own window was when it last had a place of its own (LAY-09;
     /// [`crate::state::job_placement`] puts it on the screens there are now): its corner, and
     /// its size kept between [`MIN_JOB_WINDOW`] and [`MAX_WINDOW`]. Never maximized: that window
@@ -1398,13 +1498,8 @@ impl Settings {
             density: self.density,
             font_scale: self.font_scale,
             language: self.language,
-            show_hidden: self.show_hidden,
-            hide_extensions: self.hide_extensions,
-            window: self.window,
-            window_at: self.window_at,
-            maximized: self.maximized,
+            active_window: self.active_window,
             job_window: self.job_window,
-            active_pane: self.active_pane,
             recent_targets: self.recent_targets.clone(),
             drag_default: self.drag_default,
             move_undo_toast: self.move_undo_toast,
@@ -1419,8 +1514,7 @@ impl Settings {
             favorites_emptied: self.favorites_emptied,
             recent_folders: self.recent_folders.clone(),
             recent_folded: self.recent_folded,
-            layout: self.layout.clone(),
-            panes: self.panes.clone(),
+            windows: self.windows.clone(),
             folder_views: Vec::new(),
             extra: self.extra.clone(),
         };
@@ -1779,14 +1873,42 @@ mod tests {
         VPath::local(dir.join(name)).expect("a local path")
     }
 
+    /// Settings at their defaults but for the one window they keep, `part`.
+    fn one_window(part: WindowSession) -> Settings {
+        Settings {
+            windows: vec![part],
+            ..Settings::default()
+        }
+    }
+
+    /// The part of `settings` of the window that was active last (one at the defaults when
+    /// they keep none).
+    fn first(settings: &Settings) -> WindowSession {
+        let (mut windows, active) = settings.window_list();
+        windows.swap_remove(active)
+    }
+
+    /// The part of `settings` of the window that was active last, made at the defaults when
+    /// they keep none.
+    fn first_mut(settings: &mut Settings) -> &mut WindowSession {
+        if settings.windows.is_empty() {
+            settings.windows.push(WindowSession::default());
+        }
+        let active = settings.active_window.min(settings.windows.len() - 1);
+        &mut settings.windows[active]
+    }
+
     /// Settings with something in every field, keys of a newer version among them.
     fn full(dir: &Path) -> Settings {
         let mut settings = Settings {
             theme: ThemeChoice::Dark,
-            show_hidden: true,
-            window: Some((1500, 900)),
-            window_at: Some((-1200, 40)),
-            maximized: true,
+            windows: vec![WindowSession {
+                show_hidden: true,
+                window: Some((1500, 900)),
+                window_at: Some((-1200, 40)),
+                maximized: true,
+                ..WindowSession::default()
+            }],
             drag_default: DragDefault::Ask,
             move_undo_toast: false,
             system_menu_first: true,
@@ -1797,7 +1919,7 @@ mod tests {
             pick_start: PickStart::Last,
             ..Settings::default()
         };
-        settings.set_session(&Session {
+        first_mut(&mut settings).set_session(&Session {
             panes: [
                 SessionPane {
                     tabs: vec![folder(dir, "a"), folder(dir, "설계 문서")],
@@ -1834,7 +1956,7 @@ mod tests {
         settings
             .extra
             .insert("future_table".to_owned(), toml::Value::Table(table));
-        settings.panes[1]
+        first_mut(&mut settings).panes[1]
             .extra
             .insert("split".to_owned(), toml::Value::Float(0.5));
         settings.set_views(&odd_views(dir));
@@ -1925,9 +2047,12 @@ mod tests {
         let loaded = load(dir.path());
 
         assert_eq!(loaded, writable(settings.clone()));
-        assert_eq!(loaded.settings.session(), settings.session());
-        assert_eq!(loaded.settings.session().layout, odd_layout());
-        assert!(loaded.settings.session().hide_extensions);
+        assert_eq!(
+            first(&loaded.settings).session(),
+            first(&settings).session()
+        );
+        assert_eq!(first(&loaded.settings).session().layout, odd_layout());
+        assert!(first(&loaded.settings).session().hide_extensions);
         let text = std::fs::read_to_string(dir.path().join(FILE_NAME)).expect("read");
         assert!(text.contains("hide_extensions = true"), "{text}");
         assert_eq!(
@@ -1951,7 +2076,7 @@ mod tests {
         let odd = VPath::local(dir.path().join(OsStr::from_bytes(b"caf\xE9 \xFF")))
             .expect("a local path");
         let mut settings = Settings::default();
-        settings.set_session(&Session {
+        first_mut(&mut settings).set_session(&Session {
             panes: [
                 SessionPane {
                     tabs: vec![odd.clone()],
@@ -1964,7 +2089,10 @@ mod tests {
         });
         settings.save(dir.path()).expect("saved");
 
-        assert_eq!(load(dir.path()).settings.session().panes[0].tabs, [odd]);
+        assert_eq!(
+            first(&load(dir.path()).settings).session().panes[0].tabs,
+            [odd]
+        );
     }
 
     #[test]
@@ -1973,7 +2101,7 @@ mod tests {
         assert_eq!(load(dir.path()), writable(Settings::default()));
         assert_eq!(backups(dir.path()), Vec::<String>::new());
         assert_eq!(Settings::default().theme, ThemeChoice::System);
-        assert_eq!(Settings::default().window_size(), None);
+        assert_eq!(first(&Settings::default()).window_size(), None);
     }
 
     #[test]
@@ -1996,16 +2124,16 @@ mod tests {
     fn the_extensions_are_written_only_when_hidden() {
         let shown = Settings::default().to_text().expect("text");
         assert!(!shown.contains("hide_extensions"), "{shown}");
-        let hidden = Settings {
+        let hidden = one_window(WindowSession {
             hide_extensions: true,
-            ..Settings::default()
-        };
+            ..WindowSession::default()
+        });
         let text = hidden.to_text().expect("text");
         assert!(text.contains("hide_extensions = true"), "{text}");
         // A value this version cannot read shows them.
         let dir = tempfile::tempdir().expect("a temp dir");
         std::fs::write(dir.path().join(FILE_NAME), "hide_extensions = \"yes\"\n").expect("written");
-        assert!(!load(dir.path()).settings.hide_extensions);
+        assert!(!first(&load(dir.path()).settings).hide_extensions);
     }
 
     #[test]
@@ -2088,9 +2216,9 @@ mod tests {
             );
             assert_eq!(load(dir.path()), writable(settings));
         }
-        assert_eq!(SETTINGS_VERSION, 2);
+        assert_eq!(SETTINGS_VERSION, 3);
         // A 0.4.0 file, which has its version and no such key, loads as it is (brought to
-        // version 2) and carries on.
+        // version 3) and carries on.
         std::fs::write(
             &file,
             "version = 1\ntheme = \"dark\"\ndrag_default = \"copy\"\nmove_undo_toast = false\n\
@@ -2100,11 +2228,11 @@ mod tests {
         let loaded = load(dir.path());
         assert!(loaded.backup.is_none() && loaded.writable);
         assert_eq!(loaded.settings.on_error, OnError::Continue);
-        assert_eq!(loaded.settings.version, 2);
+        assert_eq!(loaded.settings.version, 3);
         assert_eq!(loaded.settings.theme, ThemeChoice::Dark);
         assert_eq!(loaded.settings.drag_default, DragDefault::Copy);
         assert!(!loaded.settings.move_undo_toast);
-        assert_eq!(loaded.settings.layout.tree, TreeSetting::Hidden);
+        assert_eq!(first(&loaded.settings).layout.tree, TreeSetting::Hidden);
         // A value this version cannot read carries on too, and costs no other key.
         std::fs::write(&file, "on_error = \"panic\"\ntheme = \"dark\"\n").expect("written");
         let loaded = load(dir.path()).settings;
@@ -2143,7 +2271,7 @@ mod tests {
         assert!(loaded.backup.is_none() && loaded.writable);
         assert_eq!(loaded.settings.pick_start, PickStart::Opposite);
         assert_eq!(loaded.settings.on_error, OnError::Ask);
-        assert_eq!(loaded.settings.layout.tree, TreeSetting::Hidden);
+        assert_eq!(first(&loaded.settings).layout.tree, TreeSetting::Hidden);
         // A value this version cannot read starts there too, and costs no other key.
         std::fs::write(&file, "pick_start = 3\ntheme = \"dark\"\n").expect("written");
         let loaded = load(dir.path()).settings;
@@ -2155,8 +2283,8 @@ mod tests {
     fn the_job_panel_s_place_round_trips_and_an_older_file_keeps_it_under_the_panes() {
         // Under the panes unless the file says otherwise, as the demos before had it.
         let defaults = Settings::default();
-        assert!(!defaults.layout.jobs_window);
-        assert!(!defaults.session().layout.jobs_window);
+        assert!(!first(&defaults).layout.jobs_window);
+        assert!(!first(&defaults).session().layout.jobs_window);
         let dir = tempfile::tempdir().expect("a temp dir");
         let file = dir.path().join(FILE_NAME);
         // While it is there the key is not written: the file reads as 0.4.0 wrote it.
@@ -2165,27 +2293,27 @@ mod tests {
         assert!(!text.contains("jobs_window"), "{text}");
 
         // In a window of its own: the layout keeps it, and a start gives it back.
-        let mut session = defaults.session();
+        let mut session = first(&defaults).session();
         session.layout.jobs_window = true;
         let mut settings = defaults.clone();
-        settings.set_session(&session);
+        first_mut(&mut settings).set_session(&session);
         settings.save(dir.path()).expect("saved");
         let text = std::fs::read_to_string(&file).expect("read");
-        assert!(text.contains("[layout]"), "{text}");
+        assert!(text.contains("[windows.layout]"), "{text}");
         assert!(text.contains("jobs_window = true"), "{text}");
         // The key adds no version: the file is still the version it was.
         assert!(
             text.contains(&format!("version = {SETTINGS_VERSION}")),
             "{text}"
         );
-        assert_eq!(SETTINGS_VERSION, 2);
+        assert_eq!(SETTINGS_VERSION, 3);
         let loaded = load(dir.path());
         assert_eq!(loaded, writable(settings));
-        assert!(loaded.settings.session().layout.jobs_window);
+        assert!(first(&loaded.settings).session().layout.jobs_window);
         // Back under the panes, the key goes again.
         let mut docked = loaded.settings;
         session.layout.jobs_window = false;
-        docked.set_session(&session);
+        first_mut(&mut docked).set_session(&session);
         assert!(!docked.to_text().expect("text").contains("jobs_window"));
 
         // A 0.4.0 file, which has its version and no such key, loads as it is.
@@ -2196,15 +2324,15 @@ mod tests {
         .expect("written");
         let loaded = load(dir.path());
         assert!(loaded.backup.is_none() && loaded.writable);
-        assert_eq!(loaded.settings.version, 2);
-        let layout = loaded.settings.session().layout;
+        assert_eq!(loaded.settings.version, 3);
+        let layout = first(&loaded.settings).session().layout;
         assert!(!layout.jobs_window && layout.preview);
         assert_eq!(layout.tree, TreeMode::Hidden);
         // A value this version cannot read is the panel under the panes, and costs no other
         // key of the layout.
         std::fs::write(&file, "[layout]\njobs_window = \"left\"\nstacked = true\n")
             .expect("written");
-        let layout = load(dir.path()).settings.session().layout;
+        let layout = first(&load(dir.path()).settings).session().layout;
         assert!(!layout.jobs_window && layout.stacked);
     }
 
@@ -2358,8 +2486,8 @@ mod tests {
         let loaded = load(dir.path());
         assert!(loaded.writable);
         assert_eq!(loaded.settings.theme, ThemeChoice::Light);
-        assert!(!loaded.settings.show_hidden);
-        assert_eq!(loaded.settings.session(), Session::default());
+        assert!(!first(&loaded.settings).show_hidden);
+        assert_eq!(first(&loaded.settings).session(), Session::default());
     }
 
     #[test]
@@ -2533,10 +2661,10 @@ mod tests {
         assert!(loaded.writable);
         let settings = loaded.settings;
         assert_eq!(settings.theme, ThemeChoice::Dark);
-        assert_eq!(settings.window_size(), Some((1500, 900)));
+        assert_eq!(first(&settings).window_size(), Some((1500, 900)));
         assert_eq!(settings.recent(), std::slice::from_ref(&c));
         assert!(settings.extra.is_empty());
-        let session = settings.session();
+        let session = first(&settings).session();
         // The tabs in their order, none of them pinned.
         assert_eq!(session.panes[0].tabs, [a.clone(), c.clone()]);
         assert_eq!(session.panes[0].active, 1);
@@ -2553,10 +2681,10 @@ mod tests {
         let mut changed = session.clone();
         changed.layout = odd_layout();
         let mut saved = settings.clone();
-        saved.set_session(&changed);
+        first_mut(&mut saved).set_session(&changed);
         saved.save(dir.path()).expect("saved");
         let again = load(dir.path()).settings;
-        assert_eq!(again.session(), changed);
+        assert_eq!(first(&again).session(), changed);
         assert_eq!(again.theme, ThemeChoice::Dark);
         assert_eq!(again.recent(), [c]);
     }
@@ -2574,7 +2702,7 @@ mod tests {
 
         let settings = load(dir.path()).settings;
 
-        let layout = settings.session().layout;
+        let layout = first(&settings).session().layout;
         assert!(layout.dual, "a value it cannot read keeps two panes");
         assert!(layout.stacked);
         assert!((layout.share() - 0.9).abs() < 1e-6, "{}", layout.share());
@@ -2586,13 +2714,13 @@ mod tests {
 
         // A share that is no number is an even one; a layout that is no table, the default.
         std::fs::write(&file, "[layout]\nsplit = nan\nstacked = true\n").expect("written");
-        let layout = load(dir.path()).settings.session().layout;
+        let layout = first(&load(dir.path()).settings).session().layout;
         assert!(layout.stacked);
         assert!((layout.share() - 0.5).abs() < 1e-6);
         std::fs::write(&file, "layout = 5\ntheme = \"light\"\n").expect("written");
         let settings = load(dir.path()).settings;
         assert_eq!(settings.theme, ThemeChoice::Light);
-        assert_eq!(settings.session().layout, Layout::default());
+        assert_eq!(first(&settings).session().layout, Layout::default());
     }
 
     #[test]
@@ -2613,23 +2741,23 @@ mod tests {
         };
         // The folder of each pinned tab.
         let mut settings = Settings::default();
-        settings.set_session(&session(&[&a, &b], vec![false, true]));
+        first_mut(&mut settings).set_session(&session(&[&a, &b], vec![false, true]));
         let text = settings.to_text().expect("text");
         assert!(text.contains(&format!("pinned = [{qb}]")), "{text}");
         settings.save(dir.path()).expect("saved");
         assert_eq!(
-            load(dir.path()).settings.session(),
+            first(&load(dir.path()).settings).session(),
             session(&[&a, &b], vec![false, true])
         );
         // Nothing pinned, nothing written: the file reads as the first demo's did.
-        settings.set_session(&session(&[&a, &b], Vec::new()));
+        first_mut(&mut settings).set_session(&session(&[&a, &b], Vec::new()));
         assert!(!settings.to_text().expect("text").contains("pinned"));
 
         // The first demo, run in between, kept the pins as they were and wrote the tabs in
         // another order: the pins stay on their folders' tabs.
         let read = |text: String| {
             std::fs::write(dir.path().join(FILE_NAME), text).expect("written");
-            load(dir.path()).settings.session().panes[0].clone()
+            first(&load(dir.path()).settings).session().panes[0].clone()
         };
         let pane = read(format!("[[panes]]\ntabs = [{qb}, {qa}]\npinned = [{qb}]\n"));
         assert_eq!(pane.tabs, [b.clone(), a.clone()]);
@@ -2656,24 +2784,24 @@ mod tests {
         assert_eq!(pane.pinned, Vec::<bool>::new());
 
         // A tab this version cannot read keeps its pin, after the others.
-        let mut stored = Settings {
+        let mut stored = one_window(WindowSession {
             panes: vec![PaneSettings {
                 tabs: vec!["cloud+new://x".to_owned(), a.to_uri(), b.to_uri()],
                 pinned: vec!["cloud+new://x".to_owned(), b.to_uri()],
                 ..PaneSettings::default()
             }],
-            ..Settings::default()
-        };
-        let read = stored.session();
+            ..WindowSession::default()
+        });
+        let read = first(&stored).session();
         assert_eq!(read.panes[0].tabs, [a.clone(), b.clone()]);
         assert_eq!(read.panes[0].pinned, [false, true]);
-        stored.set_session(&read);
+        first_mut(&mut stored).set_session(&read);
         assert_eq!(
-            stored.panes[0].tabs,
+            first(&stored).panes[0].tabs,
             [a.to_uri(), b.to_uri(), "cloud+new://x".to_owned()]
         );
         assert_eq!(
-            stored.panes[0].pinned,
+            first(&stored).panes[0].pinned,
             [b.to_uri(), "cloud+new://x".to_owned()]
         );
     }
@@ -2719,16 +2847,16 @@ mod tests {
         assert_eq!(backups(dir.path()), Vec::<String>::new());
         let settings = loaded.settings;
         assert_eq!(settings.theme, ThemeChoice::System);
-        assert!(!settings.show_hidden);
-        assert_eq!(settings.window, None);
-        assert_eq!(settings.active_pane, 1);
+        assert!(!first(&settings).show_hidden);
+        assert_eq!(first(&settings).window, None);
+        assert_eq!(first(&settings).active_pane, 1);
         assert_eq!(settings.recent_targets, std::slice::from_ref(&a));
-        assert_eq!(settings.panes.len(), 3, "a third pane is kept");
-        assert_eq!(settings.panes[0].tabs, std::slice::from_ref(&a));
-        assert_eq!(settings.panes[0].active, 0);
-        assert_eq!(settings.panes[1], PaneSettings::default());
+        assert_eq!(first(&settings).panes.len(), 3, "a third pane is kept");
+        assert_eq!(first(&settings).panes[0].tabs, std::slice::from_ref(&a));
+        assert_eq!(first(&settings).panes[0].active, 0);
+        assert_eq!(first(&settings).panes[1], PaneSettings::default());
         assert_eq!(
-            settings.panes[2].extra.get("layout"),
+            first(&settings).panes[2].extra.get("layout"),
             Some(&toml::Value::String("grid".to_owned()))
         );
         // A file with one pane, or none, opens the other with its default.
@@ -2737,7 +2865,7 @@ mod tests {
             format!("[[panes]]\ntabs = [{quoted}]\n"),
         )
         .expect("written");
-        let session = load(dir.path()).settings.session();
+        let session = first(&load(dir.path()).settings).session();
         assert_eq!(session.panes[0].tabs.len(), 1);
         assert_eq!(session.panes[1], SessionPane::default());
     }
@@ -2747,7 +2875,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let a = folder(dir.path(), "a");
         let b = folder(dir.path(), "b");
-        let mut settings = Settings {
+        let mut settings = one_window(WindowSession {
             panes: vec![
                 PaneSettings {
                     tabs: vec![a.to_uri(), "cloud+new://x/y".to_owned(), b.to_uri()],
@@ -2761,10 +2889,10 @@ mod tests {
                 },
             ],
             active_pane: 5,
-            ..Settings::default()
-        };
+            ..WindowSession::default()
+        });
 
-        let session = settings.session();
+        let session = first(&settings).session();
 
         assert_eq!(session.panes[0].tabs, [a.clone(), b.clone()]);
         assert_eq!(session.panes[0].active, 1, "the same tab still shows");
@@ -2773,14 +2901,17 @@ mod tests {
         assert_eq!(session.active_pane, 1);
 
         // Saving the session back keeps them, after the tabs that open; twice too.
-        settings.set_session(&session);
-        settings.set_session(&session);
+        first_mut(&mut settings).set_session(&session);
+        first_mut(&mut settings).set_session(&session);
         assert_eq!(
-            settings.panes[0].tabs,
+            first(&settings).panes[0].tabs,
             [a.to_uri(), b.to_uri(), "cloud+new://x/y".to_owned()]
         );
-        assert_eq!(settings.panes[0].active, 1);
-        assert_eq!(settings.panes[1].tabs, [a.to_uri(), "nonsense".to_owned()]);
+        assert_eq!(first(&settings).panes[0].active, 1);
+        assert_eq!(
+            first(&settings).panes[1].tabs,
+            [a.to_uri(), "nonsense".to_owned()]
+        );
     }
 
     #[test]
@@ -2797,12 +2928,12 @@ mod tests {
         assert_eq!(loaded.backup, None);
         assert_eq!(loaded.settings.version, SETTINGS_VERSION);
         assert_eq!(loaded.settings.theme, ThemeChoice::Dark);
-        assert!(loaded.settings.show_hidden);
+        assert!(first(&loaded.settings).show_hidden);
         assert_eq!(std::fs::read_to_string(&file).expect("kept"), old);
         // The next save writes the version, first, and nothing else is lost.
         loaded.settings.save(dir.path()).expect("saved");
         let text = std::fs::read_to_string(&file).expect("saved");
-        assert!(text.starts_with("version = 2\n"), "{text}");
+        assert!(text.starts_with("version = 3\n"), "{text}");
         assert_eq!(load(dir.path()), writable(loaded.settings));
         assert_eq!(backups(dir.path()), Vec::<String>::new());
         // A fresh start writes it too.
@@ -2810,7 +2941,7 @@ mod tests {
             Settings::default()
                 .to_text()
                 .expect("text")
-                .starts_with("version = 2\n")
+                .starts_with("version = 3\n")
         );
     }
 
@@ -2827,28 +2958,39 @@ mod tests {
             doc.insert("version".to_owned(), toml::Value::Integer(version));
             doc
         };
-        let two = with_version(2);
+        let three = with_version(3);
 
-        assert_eq!(migrate(zero.clone(), 0), Ok(two.clone()));
-        assert_eq!(migrate(with_version(1), 1), Ok(two.clone()));
+        assert_eq!(migrate(zero.clone(), 0), Ok(three.clone()));
+        assert_eq!(migrate(with_version(1), 1), Ok(three.clone()));
+        assert_eq!(migrate(with_version(2), 2), Ok(three.clone()));
         // A file at the current version stays as it is; a newer one is not migrated.
-        assert_eq!(migrate(two.clone(), 2), Ok(two.clone()));
+        assert_eq!(migrate(three.clone(), 3), Ok(three.clone()));
         assert_eq!(
-            migrate(with_version(3), 3),
-            Err(MigrateError::Newer { found: 3 })
+            migrate(with_version(4), 4),
+            Err(MigrateError::Newer { found: 4 })
         );
         // A version that says nothing readable counts as 0.
         for odd in ["version = \"one\"\n", "version = -3\n", "version = 1.5\n"] {
             let doc: toml::Table = toml::from_str(odd).expect("a table");
             let from = version_of_value(doc.get("version"));
             assert_eq!(from, 0, "{odd}");
-            assert_eq!(parse(odd).expect("read").version, 2, "{odd}");
+            assert_eq!(parse(odd).expect("read").version, 3, "{odd}");
         }
     }
 
-    /// The `[layout]` table of `doc`.
+    /// The first window's table of `doc` (`[[windows]]`, version 3).
+    fn window_of(doc: &toml::Table) -> &toml::Table {
+        doc.get("windows")
+            .and_then(toml::Value::as_array)
+            .and_then(|windows| windows.first())
+            .and_then(toml::Value::as_table)
+            .expect("a window's table")
+    }
+
+    /// The `[layout]` table of the first window of `doc`.
     fn layout_of(doc: &toml::Table) -> &toml::Table {
-        doc.get("layout")
+        window_of(doc)
+            .get("layout")
             .and_then(toml::Value::as_table)
             .expect("a layout table")
     }
@@ -2875,7 +3017,7 @@ mod tests {
                 layout_of(&migrated).get("stacked"),
                 Some(&toml::Value::Boolean(true))
             );
-            assert_eq!(migrated.get("version"), Some(&toml::Value::Integer(2)));
+            assert_eq!(migrated.get("version"), Some(&toml::Value::Integer(3)));
         }
         // A version 0 file (the first demos) goes the same way, through 1.
         let migrated = migrate(doc("[layout]\nhide_tree = true\n"), 0).expect("migrated");
@@ -2889,12 +3031,15 @@ mod tests {
         .expect("migrated");
         assert_eq!(tree(&migrated), mode("per-pane"));
         assert!(!layout_of(&migrated).contains_key("hide_tree"));
-        // A file without a layout table gets none.
+        // A file without a layout table gets none, nor a window.
         let migrated = migrate(doc("version = 1\ntheme = \"dark\"\n"), 1).expect("migrated");
-        assert!(!migrated.contains_key("layout"));
+        assert!(!migrated.contains_key("layout") && !migrated.contains_key("windows"));
         // A layout that is no table is left as it is (the read takes its default).
         let migrated = migrate(doc("version = 1\nlayout = 5\n"), 1).expect("migrated");
-        assert_eq!(migrated.get("layout"), Some(&toml::Value::Integer(5)));
+        assert_eq!(
+            window_of(&migrated).get("layout"),
+            Some(&toml::Value::Integer(5))
+        );
     }
 
     /// A settings file as 0.4.0 wrote it: version 1, the layout with `hide_tree`, and the keys
@@ -2932,7 +3077,7 @@ mod tests {
     }
 
     #[test]
-    fn a_0_4_0_file_opens_with_the_tree_it_showed_and_is_written_back_as_version_2() {
+    fn a_0_4_0_file_opens_with_the_tree_it_showed_and_is_written_back_as_version_3() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let file = dir.path().join(FILE_NAME);
         let a = toml_string(&folder(dir.path(), "a").to_uri());
@@ -2952,8 +3097,9 @@ mod tests {
             assert_eq!(backups(dir.path()), Vec::<String>::new(), "{layout:?}");
             assert_eq!(std::fs::read_to_string(&file).expect("kept"), text);
             let settings = loaded.settings;
-            assert_eq!(settings.version, 2, "{layout:?}");
-            let session = settings.session();
+            assert_eq!(settings.version, 3, "{layout:?}");
+            assert_eq!(settings.windows.len(), 1, "its one window");
+            let session = first(&settings).session();
             // The same screen as 0.4.0 showed: the tree as it was, the rest of the layout too.
             assert_eq!(session.layout.tree, wanted, "{layout:?}");
             assert!(session.layout.dual && !session.layout.stacked && !session.layout.preview);
@@ -2962,15 +3108,18 @@ mod tests {
             assert!(session.show_hidden);
             assert_eq!(settings.theme, ThemeChoice::Dark);
             assert_eq!(settings.drag_default, DragDefault::Copy);
-            assert_eq!(settings.window_size(), Some((1500, 900)));
+            assert_eq!(first(&settings).window_size(), Some((1500, 900)));
             // Where it was is not known: the system places it.
-            assert_eq!(settings.saved_place().position, None);
-            assert!(!settings.saved_place().maximized);
-            assert!(settings.layout.extra.is_empty(), "no flag left behind");
-            // The next save writes version 2, with the mode in place of the flag.
+            assert_eq!(first(&settings).saved_place().position, None);
+            assert!(!first(&settings).saved_place().maximized);
+            assert!(
+                first(&settings).layout.extra.is_empty(),
+                "no flag left behind"
+            );
+            // The next save writes version 3, with the mode in place of the flag.
             settings.save(dir.path()).expect("saved");
             let written = std::fs::read_to_string(&file).expect("saved");
-            assert!(written.starts_with("version = 2\n"), "{written}");
+            assert!(written.starts_with("version = 3\n"), "{written}");
             assert!(!written.contains("hide_tree"), "{written}");
             let name = match wanted {
                 TreeMode::Hidden => "hidden",
@@ -3145,8 +3294,8 @@ mod tests {
             assert!(loaded.writable && loaded.backup.is_none(), "{hide_tree:?}");
             assert_eq!(backups(dir.path()), Vec::<String>::new());
             let settings = loaded.settings;
-            assert_eq!(settings.version, 2);
-            let layout = settings.session().layout;
+            assert_eq!(settings.version, 3);
+            let layout = first(&settings).session().layout;
             assert_eq!(layout.tree, wanted, "{hide_tree:?}");
             // The keys of those builds stay as they were.
             assert!(layout.stacked && layout.preview && layout.jobs_window && layout.toolbar);
@@ -3156,7 +3305,7 @@ mod tests {
             assert_eq!(settings.long_press_ms, 800);
             assert_eq!(settings.theme, ThemeChoice::Light);
             assert_eq!(settings.recent_visits(), [folder(dir.path(), "a")]);
-            assert!(settings.layout.extra.is_empty());
+            assert!(first(&settings).layout.extra.is_empty());
         }
     }
 
@@ -3173,12 +3322,12 @@ mod tests {
 
         assert!(loaded.writable && loaded.backup.is_none());
         let settings = loaded.settings;
-        assert_eq!(settings.version, 2);
-        let layout = settings.session().layout;
+        assert_eq!(settings.version, 3);
+        let layout = first(&settings).session().layout;
         assert_eq!(layout.tree, TreeMode::PerPane);
         assert!(!layout.toolbar && layout.stacked);
         assert_eq!(
-            settings.saved_place(),
+            first(&settings).saved_place(),
             SavedPlace {
                 position: Some((-1600, 120)),
                 size: Some((1400, 900)),
@@ -3189,7 +3338,8 @@ mod tests {
         settings.save(dir.path()).expect("saved");
         let written = std::fs::read_to_string(&file).expect("saved");
         for part in [
-            "version = 2\n",
+            "version = 3\n",
+            "[[windows]]",
             "tree = \"per-pane\"",
             "hide_toolbar = true",
             "window_at = [-1600, 120]",
@@ -3203,21 +3353,24 @@ mod tests {
             (TreeMode::PerPane, "per-pane"),
             (TreeMode::Hidden, "hidden"),
         ] {
-            let mut session = settings.session();
+            let mut session = first(&settings).session();
             session.layout.tree = mode;
             let mut changed = settings.clone();
-            changed.set_session(&session);
+            first_mut(&mut changed).set_session(&session);
             changed.save(dir.path()).expect("saved");
             let written = std::fs::read_to_string(&file).expect("saved");
             assert!(written.contains(&format!("tree = \"{name}\"")), "{written}");
-            assert_eq!(load(dir.path()).settings.session().layout.tree, mode);
+            assert_eq!(
+                first(&load(dir.path()).settings).session().layout.tree,
+                mode
+            );
         }
         // Shown, the toolbar is not written; nor is a window that is not maximized.
-        let mut session = settings.session();
+        let mut session = first(&settings).session();
         session.layout.toolbar = true;
         let mut shown = settings;
-        shown.set_session(&session);
-        shown.maximized = false;
+        first_mut(&mut shown).set_session(&session);
+        first_mut(&mut shown).maximized = false;
         let text = shown.to_text().expect("text");
         assert!(
             !text.contains("hide_toolbar") && !text.contains("maximized"),
@@ -3241,7 +3394,7 @@ mod tests {
             assert_eq!(loaded.backup, None, "{odd}");
             assert_eq!(backups(dir.path()), Vec::<String>::new(), "{odd}");
             assert_eq!(std::fs::read_to_string(&file).expect("kept"), text);
-            let layout = loaded.settings.session().layout;
+            let layout = first(&loaded.settings).session().layout;
             assert_eq!(layout.tree, TreeMode::Shared, "{odd}");
             // One odd value costs no other key.
             assert!(layout.stacked, "{odd}");
@@ -3250,11 +3403,12 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_version_3_is_read_as_far_as_it_goes_and_not_migrated() {
+    fn a_file_of_version_4_is_read_as_far_as_it_goes_and_not_migrated() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let file = dir.path().join(FILE_NAME);
-        let text = "version = 3\ntheme = \"dark\"\nwindow_at = [10, 20]\nmaximized = \"maybe\"\n\
-                    halo = 4\n\n[layout]\ntree = \"per-pane\"\nhide_tree = true\n\
+        let text = "version = 4\ntheme = \"dark\"\nhalo = 4\nwindow = [900, 700]\n\n\
+                    [[windows]]\nwindow_at = [10, 20]\nmaximized = \"maybe\"\nglow = 2\n\n\
+                    [windows.layout]\ntree = \"per-pane\"\nhide_tree = true\n\
                     hide_toolbar = true\ntabs_below = true\n";
         std::fs::write(&file, text).expect("written");
 
@@ -3264,34 +3418,46 @@ mod tests {
         assert!(loaded.writable && loaded.backup.is_none());
         assert_eq!(backups(dir.path()), Vec::<String>::new());
         let settings = loaded.settings;
-        assert_eq!(settings.version, 3);
-        let layout = settings.session().layout;
+        assert_eq!(settings.version, 4);
+        assert_eq!(settings.windows.len(), 1);
+        let layout = first(&settings).session().layout;
         assert_eq!(layout.tree, TreeMode::PerPane);
         assert!(!layout.toolbar);
-        assert_eq!(settings.window_at, Some((10, 20)));
-        assert!(!settings.maximized, "a value it cannot read");
+        assert_eq!(first(&settings).window_at, Some((10, 20)));
+        assert!(!first(&settings).maximized, "a value it cannot read");
         assert_eq!(settings.theme, ThemeChoice::Dark);
-        // A version 3's `hide_tree` is none of this version's: it stays as it was, with the keys
-        // this version does not know, and the version too.
+        // A version 4's `hide_tree` is none of this version's: it stays as it was, with the keys
+        // this version does not know (a window's key at the top among them: no migration
+        // moves it), and the version too.
         assert_eq!(
-            settings.layout.extra.get("hide_tree"),
+            first(&settings).layout.extra.get("hide_tree"),
             Some(&toml::Value::Boolean(true))
         );
+        assert_eq!(first(&settings).window, None);
         let written = settings.to_text().expect("text");
         for part in [
-            "version = 3\n",
+            "version = 4\n",
             "halo = 4",
+            "window = [900, 700]",
+            "glow = 2",
             "tabs_below = true",
             "hide_tree = true",
             "tree = \"per-pane\"",
         ] {
             assert!(written.contains(part), "{part} in {written}");
         }
-        // A version 3 file with a mode this version does not know shows the shared tree.
-        std::fs::write(&file, "version = 3\n[layout]\ntree = \"floating\"\n").expect("written");
+        // A version 4 file with a mode this version does not know shows the shared tree.
+        std::fs::write(
+            &file,
+            "version = 4\n[[windows]]\n[windows.layout]\ntree = \"floating\"\n",
+        )
+        .expect("written");
         let loaded = load_at(dir.path());
         assert!(loaded.backup.is_none());
-        assert_eq!(loaded.settings.session().layout.tree, TreeMode::Shared);
+        assert_eq!(
+            first(&loaded.settings).session().layout.tree,
+            TreeMode::Shared
+        );
     }
 
     #[test]
@@ -3300,7 +3466,7 @@ mod tests {
         let file = dir.path().join(FILE_NAME);
         // None of it until the first save.
         let defaults = Settings::default();
-        assert_eq!(defaults.saved_place(), SavedPlace::default());
+        assert_eq!(first(&defaults).saved_place(), SavedPlace::default());
         let text = defaults.to_text().expect("text");
         assert!(
             !text.contains("window_at") && !text.contains("maximized"),
@@ -3317,8 +3483,8 @@ mod tests {
                 .expect("written");
             let loaded = load(dir.path());
             assert!(loaded.backup.is_none(), "{odd}");
-            assert_eq!(loaded.settings.window_at, None, "{odd}");
-            assert!(loaded.settings.maximized, "{odd}");
+            assert_eq!(first(&loaded.settings).window_at, None, "{odd}");
+            assert!(first(&loaded.settings).maximized, "{odd}");
             assert_eq!(loaded.settings.theme, ThemeChoice::Dark);
         }
     }
@@ -3421,8 +3587,8 @@ mod tests {
     fn a_file_of_a_newer_version_that_can_be_read_is_kept_as_it_is() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let file = dir.path().join(FILE_NAME);
-        let newer = "version = 7\ntheme = \"neon\"\nshow_hidden = true\nzoom = 3\n\
-                     [sparkle]\nlevel = 9\n";
+        let newer = "version = 7\ntheme = \"neon\"\nzoom = 3\n\n[[windows]]\n\
+                     show_hidden = true\nglow = 2\n\n[sparkle]\nlevel = 9\n";
         std::fs::write(&file, newer).expect("written");
 
         let loaded = load_at(dir.path());
@@ -3439,11 +3605,12 @@ mod tests {
             ThemeChoice::System,
             "a theme it does not know"
         );
-        assert!(settings.show_hidden);
+        assert!(first(&settings).show_hidden);
         // Its keys and its version are written back.
         let text = settings.to_text().expect("text");
         assert!(text.starts_with("version = 7\n"), "{text}");
         assert!(text.contains("zoom = 3"), "{text}");
+        assert!(text.contains("glow = 2"), "{text}");
         assert!(text.contains("[sparkle]"), "{text}");
         assert_eq!(peek_look(dir.path()).theme, ThemeChoice::System);
     }
@@ -3547,7 +3714,7 @@ mod tests {
             std::fs::create_dir(made.as_local().expect("local")).expect("made");
         }
         let mut stored = Settings::default();
-        stored.set_session(&Session {
+        first_mut(&mut stored).set_session(&Session {
             panes: [
                 SessionPane {
                     tabs: vec![a.clone(), gone.clone(), b.clone()],
@@ -3566,7 +3733,7 @@ mod tests {
             layout: Layout::default(),
         });
         stored.save(dir.path()).expect("saved");
-        let session = load(dir.path()).settings.session();
+        let session = first(&load(dir.path()).settings).session();
         assert_eq!(
             session.folders(),
             [a.clone(), gone, b.clone(), slow.clone(), unplugged.clone()]
@@ -3608,14 +3775,19 @@ mod tests {
 
     #[test]
     fn the_window_size_is_kept_in_bounds() {
-        let sized = |window| Settings {
-            window: Some(window),
-            ..Settings::default()
+        let sized = |window| {
+            one_window(WindowSession {
+                window: Some(window),
+                ..WindowSession::default()
+            })
         };
-        assert_eq!(sized((1500, 900)).window_size(), Some((1500, 900)));
-        assert_eq!(sized((300, 200)).window_size(), Some(MIN_WINDOW));
-        assert_eq!(sized((1000, 100)).window_size(), Some((1000, 560)));
-        assert_eq!(sized((u32::MAX, u32::MAX)).window_size(), Some(MAX_WINDOW));
+        assert_eq!(first(&sized((1500, 900))).window_size(), Some((1500, 900)));
+        assert_eq!(first(&sized((300, 200))).window_size(), Some(MIN_WINDOW));
+        assert_eq!(first(&sized((1000, 100))).window_size(), Some((1000, 560)));
+        assert_eq!(
+            first(&sized((u32::MAX, u32::MAX))).window_size(),
+            Some(MAX_WINDOW)
+        );
     }
 
     /// A settings file as 0.5.0 wrote it: version 2, the main window's place and the job
@@ -3643,25 +3815,179 @@ mod tests {
 
         let loaded = load_at(dir.path());
 
-        // Read as it is, not backed up, and still version 2: the key is one added beside the
-        // others.
+        // Read in memory, not backed up, as version 3 (`a_0_5_0_settings_file_opens_as_its_one_
+        // window`); the job window's key is one added beside the others.
         assert!(loaded.writable && loaded.backup.is_none());
         assert_eq!(backups(dir.path()), Vec::<String>::new());
         let settings = loaded.settings;
         assert_eq!(settings.version, SETTINGS_VERSION);
-        assert_eq!(SETTINGS_VERSION, 2);
-        assert!(settings.session().layout.jobs_window);
+        assert_eq!(SETTINGS_VERSION, 3);
+        assert!(first(&settings).session().layout.jobs_window);
         assert_eq!(settings.job_window, None);
         assert_eq!(settings.job_window_place(), SavedPlace::default());
         assert!(settings.extra.is_empty(), "{:?}", settings.extra);
         // The main window's place is as it was.
-        assert_eq!(settings.saved_place().position, Some((120, 80)));
+        assert_eq!(first(&settings).saved_place().position, Some((120, 80)));
         // Written back without the key while there is no place to keep.
         settings.save(dir.path()).expect("saved");
         let written = std::fs::read_to_string(&file).expect("saved");
-        assert!(written.starts_with("version = 2\n"), "{written}");
+        assert!(written.starts_with("version = 3\n"), "{written}");
         assert!(!written.contains("job_window"), "{written}");
         assert_eq!(load(dir.path()), writable(settings));
+    }
+
+    /// LAY-07: 0.5.0's file (version 2) kept the place, tabs, active pane, hidden items,
+    /// extensions and layout of its one window at the top. This version reads it as the list of
+    /// that one window, the active one, and every other key as it was.
+    #[test]
+    fn a_0_5_0_settings_file_opens_as_its_one_window() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(FILE_NAME);
+        let a = toml_string(&folder(dir.path(), "a").to_uri());
+        let text = file_of_0_5_0(&a);
+        std::fs::write(&file, &text).expect("written");
+
+        let loaded = load_at(dir.path());
+
+        // Read in memory, not backed up, the file as it was.
+        assert!(loaded.writable && loaded.backup.is_none());
+        assert_eq!(backups(dir.path()), Vec::<String>::new());
+        assert_eq!(std::fs::read_to_string(&file).expect("kept"), text);
+        let settings = loaded.settings;
+        assert_eq!(settings.version, 3);
+        let (windows, active) = settings.window_list();
+        assert_eq!((windows.len(), active), (1, 0));
+        let window = &windows[0];
+        assert_eq!(window.window_size(), Some((1400, 860)));
+        assert_eq!(window.saved_place().position, Some((120, 80)));
+        assert!(!window.maximized && !window.show_hidden && !window.hide_extensions);
+        let session = window.session();
+        assert_eq!(session.panes[0].tabs, [folder(dir.path(), "a")]);
+        assert_eq!(session.active_pane, 0);
+        assert!(session.layout.dual && session.layout.jobs_window && !session.layout.preview);
+        assert!(window.extra.is_empty() && window.layout.extra.is_empty());
+        assert!(settings.extra.is_empty(), "{:?}", settings.extra);
+        assert_eq!(settings.theme, ThemeChoice::Dark);
+        assert_eq!(settings.drag_default, DragDefault::Move);
+        // The step moves the window's keys, all of them, and changes nothing else.
+        let mut wanted: toml::Table = toml::from_str(&text).expect("a table");
+        let migrated = migrate(wanted.clone(), 2).expect("migrated");
+        let mut own = toml::Table::new();
+        for key in WINDOW_KEYS {
+            if let Some(value) = wanted.remove(key) {
+                own.insert(key.to_owned(), value);
+            }
+        }
+        assert_eq!(own.len(), 6, "{own:?}");
+        wanted.insert("version".to_owned(), toml::Value::Integer(3));
+        wanted.insert(
+            "windows".to_owned(),
+            toml::Value::Array(vec![toml::Value::Table(own)]),
+        );
+        assert_eq!(migrated, wanted);
+        // Written back as version 3, with the window in the list and none of its keys at the
+        // top, and read again the same.
+        settings.save(dir.path()).expect("saved");
+        let written = std::fs::read_to_string(&file).expect("saved");
+        assert!(written.starts_with("version = 3\n"), "{written}");
+        assert_eq!(written.matches("[[windows]]").count(), 1, "{written}");
+        assert!(
+            !written.contains("active_window"),
+            "the first is not written: {written}"
+        );
+        let top: toml::Table = toml::from_str(&written).expect("a table");
+        for key in WINDOW_KEYS {
+            assert!(!top.contains_key(key), "{key} in {written}");
+        }
+        assert_eq!(load(dir.path()), writable(settings));
+    }
+
+    /// LAY-07: every window open at the app's end is kept in the order they opened, each with
+    /// its own place, tabs, active pane, hidden items, extensions, layout and the keys of a
+    /// newer version, with the one active last marked; they read back the same.
+    #[test]
+    fn the_windows_round_trip_in_their_order_with_the_one_active_last() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(FILE_NAME);
+        let mut settings = full(dir.path());
+        let mut second = WindowSession {
+            window: Some((900, 700)),
+            window_at: Some((300, 200)),
+            ..WindowSession::default()
+        };
+        let mut layout = Layout::default();
+        layout.stacked = true;
+        second.set_session(&Session {
+            panes: [
+                SessionPane {
+                    tabs: vec![folder(dir.path(), "b")],
+                    active: 0,
+                    pinned: Vec::new(),
+                },
+                SessionPane::default(),
+            ],
+            active_pane: 0,
+            show_hidden: false,
+            hide_extensions: false,
+            layout,
+        });
+        second
+            .extra
+            .insert("glow".to_owned(), toml::Value::Integer(2));
+        settings.windows.push(second.clone());
+        settings.active_window = 1;
+
+        settings.save(dir.path()).expect("saved");
+
+        let written = std::fs::read_to_string(&file).expect("saved");
+        assert!(written.starts_with("version = 3\n"), "{written}");
+        assert!(written.contains("active_window = 1\n"), "{written}");
+        assert_eq!(written.matches("[[windows]]").count(), 2, "{written}");
+        let loaded = load_at(dir.path());
+        assert_eq!(loaded, writable(settings.clone()));
+        let (windows, active) = loaded.settings.window_list();
+        assert_eq!(active, 1);
+        assert_eq!(windows[1], second);
+        assert_eq!(windows[0], settings.windows[0]);
+        assert_eq!(windows[0].window_at, Some((-1200, 40)));
+        assert_eq!(
+            windows[1].session().panes[0].tabs,
+            [folder(dir.path(), "b")]
+        );
+        assert!(windows[1].session().layout.dual && !windows[0].session().layout.dual);
+    }
+
+    /// LAY-07: settings without a window (a first run, a list this version cannot read) open
+    /// one at the defaults, and a mark past the list is the last window; an empty list is not
+    /// written.
+    #[test]
+    fn settings_without_a_window_open_one_at_the_defaults() {
+        let one = (vec![WindowSession::default()], 0);
+        assert_eq!(Settings::default().window_list(), one);
+        let text = Settings::default().to_text().expect("text");
+        assert!(
+            !text.contains("windows") && !text.contains("active_window"),
+            "{text}"
+        );
+        for text in [
+            "version = 3\n",
+            "version = 3\nwindows = []\n",
+            "version = 3\nwindows = 5\nactive_window = 4\n",
+            "version = 3\nwindows = [1, \"two\"]\nactive_window = \"first\"\n",
+        ] {
+            assert_eq!(parse(text).expect("read").window_list(), one, "{text}");
+        }
+        let settings = parse(
+            "version = 3\nactive_window = 7\n\n[[windows]]\nactive_pane = 1\n\n\
+             [[windows]]\nshow_hidden = true\nwindow_at = \"left\"\n",
+        )
+        .expect("read");
+        let (windows, active) = settings.window_list();
+        assert_eq!(active, 1);
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].active_pane, 1);
+        // One value it cannot read costs no other key of its window.
+        assert!(windows[1].show_hidden && windows[1].window_at.is_none());
     }
 
     #[test]
@@ -3675,7 +4001,7 @@ mod tests {
         };
         settings.save(dir.path()).expect("saved");
         let written = std::fs::read_to_string(&file).expect("saved");
-        assert!(written.starts_with("version = 2\n"), "{written}");
+        assert!(written.starts_with("version = 3\n"), "{written}");
         for part in ["x = -1500", "y = 220", "width = 640", "height = 480"] {
             assert!(written.contains(part), "{part} in {written}");
         }
@@ -3786,8 +4112,8 @@ mod tests {
         assert_eq!(load(dir.path()), writable(settings));
         assert_eq!(peek_look(dir.path()).theme, ThemeChoice::HighContrast);
         // An added value: the file keeps the version it had.
-        assert_eq!(SETTINGS_VERSION, 2);
-        assert!(text.contains("version = 2\n"), "{text}");
+        assert_eq!(SETTINGS_VERSION, 3);
+        assert!(text.contains("version = 3\n"), "{text}");
 
         let older: Older = toml::from_str(&text).expect("an older build reads it");
         assert_eq!(older.theme, Before::System);
@@ -3833,13 +4159,13 @@ mod tests {
                         "{text}"
                     );
                 }
-                assert!(text.contains("version = 2\n"), "{text}");
+                assert!(text.contains("version = 3\n"), "{text}");
                 assert_eq!(load(dir.path()), writable(settings));
                 let look = peek_look(dir.path());
                 assert_eq!((look.density, look.font_scale), (density, font_scale));
             }
         }
-        assert_eq!(SETTINGS_VERSION, 2);
+        assert_eq!(SETTINGS_VERSION, 3);
         // 0.4.0's file has neither key.
         std::fs::write(
             dir.path().join(FILE_NAME),
@@ -3989,7 +4315,10 @@ mod tests {
         }
         let last = Settings {
             theme: ThemeChoice::Dark,
-            show_hidden: true,
+            windows: vec![WindowSession {
+                show_hidden: true,
+                ..WindowSession::default()
+            }],
             ..Settings::default()
         };
         let text = last.to_text().expect("text");
