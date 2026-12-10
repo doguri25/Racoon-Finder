@@ -5,9 +5,15 @@
 //! A request is one line of JSON and its reply one line of text ([`encode`], [`decode`],
 //! [`Reply::line`], [`Reply::parse`]). They travel over an [`Endpoint`]:
 //! - on Windows, the named pipe `\\.\pipe\<DATA_DIR_NAME>-open-<session>`, one per user
-//!   session, which refuses clients from other machines;
+//!   session, which refuses clients from other machines and other users: its DACL admits the
+//!   user alone, and a client sends nothing unless the pipe's owner is its user and the process
+//!   that serves it runs as its user;
 //! - elsewhere, the Unix domain socket `open.sock` in the app's data folder, which only the user
 //!   may use.
+//!
+//! An elevated app (run as administrator) is out of reach of a launcher or a second start that is
+//! not elevated: the client cannot open the elevated process's token, or the pipe at all, and
+//! takes it as [`SendError::NoServer`]. Nothing is sent.
 //!
 //! The app [`serve`]s its endpoint on a thread of its own; another process [`send`]s it one
 //! request and waits a bounded time for the reply. A connection carries one request: the server
@@ -109,7 +115,9 @@ impl Server {
 /// Why [`send`] did not get a reply.
 #[derive(Debug, thiserror::Error)]
 pub enum SendError {
-    /// Nothing serves the endpoint: no app runs, or it runs without a server.
+    /// Nothing of the user's serves the endpoint: no app runs, it runs without a server, or
+    /// what holds the name is not the user's (another user's pipe, or an elevated app's when
+    /// this process is not elevated). Nothing was sent.
     #[error("nothing serves the endpoint")]
     NoServer,
     /// The server did not take the request, or did not answer it, within the wait.
