@@ -4394,6 +4394,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-ipc"
+version = "0.6.0"
+dependencies = [
+ "rf-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "windows",
+]
+
+[[package]]
 name = "rf-jobs"
 version = "0.6.0"
 dependencies = [
