@@ -71,6 +71,9 @@ pub enum Command {
     NewWindow,
     /// 창 닫기: this window closes, as its close button does; its jobs go on in the others.
     CloseWindow,
+    /// 끝내기: the app ends with every window, as the last window's close button ends it (it
+    /// asks first while jobs run), and every window open is kept for the next start (LAY-07).
+    Quit,
     /// The tab that shows goes one place left in its tab bar.
     MoveTabLeft,
     /// The tab that shows goes one place right in its tab bar.
@@ -837,6 +840,9 @@ static WINDOWS: &[(Chord, Command)] = &[
     // takes Shift too, as the browsers have it.
     (c('n', CTRL), C::NewWindow),
     (c('w', CTRL_SHIFT), C::CloseWindow),
+    // The app's end with every window: the browsers' and the Linux desktops' Ctrl+Q. File
+    // Explorer has none: its Alt+F4 closes one window, which here keeps only the last.
+    (c('q', CTRL), C::Quit),
     // The browsers' keys to move a tab; File Explorer has none.
     (k(Key::PageUp, CTRL_SHIFT), C::MoveTabLeft),
     (k(Key::PageDown, CTRL_SHIFT), C::MoveTabRight),
@@ -983,6 +989,8 @@ static MACOS: &[(Chord, Command)] = &[
     // Finder's new window; ⌘W is 탭 닫기, so the window's close is ⇧⌘W, as Safari's.
     (c('n', CMD), C::NewWindow),
     (c('w', CMD_SHIFT), C::CloseWindow),
+    // 끝내기 has no key here: ⌘Q is the app menu's 종료, which AppKit takes before the window
+    // sees the key, and which ends the app with every window kept (`controller::end_at_exit`).
     // Finder has no keys to move a tab. The browsers' ⌃⇧⇞ and ⌃⇧⇟ are fn⌃⇧↑ and fn⌃⇧↓ on a
     // Mac keyboard, which macOS 15 takes to arrange windows; ⇧⌘← and ⇧⌘→ are free, on every
     // layout, and a text field that has the keys keeps them for selecting.
@@ -1242,6 +1250,7 @@ mod tests {
             (text("T"), CTRL_SHIFT, C::ReopenTab),
             (text("n"), CTRL, C::NewWindow),
             (text("W"), CTRL_SHIFT, C::CloseWindow),
+            (text("q"), CTRL, C::Quit),
             // The browsers' keys to move a tab.
             (key(Key::PageUp), CTRL_SHIFT, C::MoveTabLeft),
             (key(Key::PageDown), CTRL_SHIFT, C::MoveTabRight),
@@ -1448,6 +1457,10 @@ mod tests {
         );
         // Explorer's Ctrl+Shift with a digit is a view; macOS takes ⇧⌘3 and ⇧⌘4 for screenshots.
         assert_eq!(command_for("#", CMD_SHIFT, Os::MacOs), None);
+        // ⌘Q is the app menu's 종료, AppKit's own: 끝내기 has no key on a Mac, ⌃Q neither.
+        assert_eq!(command_for("q", CMD, Os::MacOs), None);
+        assert_eq!(command_for("q", CTL, Os::MacOs), None);
+        assert_eq!(shortcut(&C::Quit, Os::MacOs), None);
         let windows_none = [
             // Finder's keys with Ctrl in the place of Command are nothing on Windows: Back (⌘[),
             // Open (⌘O), the properties (⌘I), the hidden items (⇧⌘.) and Go to Folder (⇧⌘G) have
@@ -1875,6 +1888,7 @@ mod tests {
             (C::NewFolder, Some("Ctrl+Shift+N"), Some("⇧⌘N")),
             (C::NewWindow, Some("Ctrl+N"), Some("⌘N")),
             (C::CloseWindow, Some("Ctrl+Shift+W"), Some("⇧⌘W")),
+            (C::Quit, Some("Ctrl+Q"), None),
             (C::Back, Some("Alt+←"), Some("⌘[")),
             (C::Up, Some("Alt+↑"), Some("⌘↑")),
             (C::ToggleTree, Some("Ctrl+B"), Some("⌃⌘S")),
@@ -2311,7 +2325,7 @@ mod tests {
             assert_eq!(command_for("한글", NONE, os), typed("한글"));
             // Held with a modifier other than Shift, a letter types nothing.
             for mods in [CTRL, ALT, META] {
-                assert_eq!(command_for("q", mods, os), None, "{os:?} {mods:?}");
+                assert_eq!(command_for("k", mods, os), None, "{os:?} {mods:?}");
             }
         }
     }
@@ -2319,7 +2333,7 @@ mod tests {
     #[test]
     fn other_keys_do_nothing() {
         let none = [
-            (text("q"), CTRL),
+            (text("k"), CTRL),
             (text("m"), CTRL),
             (text("a"), ALT),
             (text("z"), CTRL_ALT),
@@ -2368,7 +2382,7 @@ mod tests {
                     pane_command(&key(Key::DownArrow), NONE, os, typing),
                     Some(C::CursorDown)
                 );
-                assert_eq!(pane_command("q", CTRL, os, typing), None);
+                assert_eq!(pane_command("k", CTRL, os, typing), None);
             }
         }
         // Ctrl+Space selects on Windows whether a name is being typed or not; ⌘Y is quick look.

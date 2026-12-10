@@ -446,13 +446,15 @@ impl Maker<'_> {
                 .with_shortcut(key("sync-navigation"))
                 .checked_if(f.sync_navigation)
                 .enabled_if(f.dual_pane),
-            // The windows (LAY-07): another beside this one, at its folders and layout, and this
-            // one closed. Not `done`: the new window takes the keys, and a closed one needs none.
+            // The windows (LAY-07): another beside this one, at its folders and layout, this
+            // one closed, and the app ended with every window. Not `done`: the new window takes
+            // the keys, and a closed one needs none.
             MenuItem::separator(),
             MenuItem::item("command:new-window", (self.word)("view-new-window"))
                 .with_shortcut(key("new-window")),
             MenuItem::item("command:close-window", (self.word)("view-close-window"))
                 .with_shortcut(key("close-window")),
+            MenuItem::item("command:quit", (self.word)("view-quit")).with_shortcut(key("quit")),
         ]
     }
 

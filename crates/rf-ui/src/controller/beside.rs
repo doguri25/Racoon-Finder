@@ -160,6 +160,27 @@ impl Controller {
         });
     }
 
+    /// 끝내기 from the window's key or menu: the app ends with every window on the next turn of
+    /// the event loop ([`Controller::quit_app`]), once the change that asked for it has been
+    /// carried out, as [`Controller::close_later`] closes a window.
+    pub(super) fn quit_later(&self) {
+        let id = self.id;
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            with(id, Controller::quit_app);
+        });
+    }
+
+    /// The app is asked to end with every window, in this window: 끝내기, or the clean
+    /// removal's request ([`super::quit_requested`]). With no job running it ends at once; else
+    /// this window asks first, as the last window's close button does, and offers the tray only
+    /// when it is the last window open ([`AppState::quit_asked`]). The end keeps every window
+    /// open then ([`Controller::final_settings`], LAY-07), where closing them one by one keeps
+    /// only the last.
+    pub(super) fn quit_app(&self) {
+        let alone = windows::count() <= 1;
+        self.update(|state| state.quit_asked(alone));
+    }
+
     /// 창 닫기, and the window's close button. With other windows open, only this one closes
     /// ([`Controller::close_beside`]); the last one ends the app as the close button always has:
     /// it asks first while jobs run, and offers the tray where it may.

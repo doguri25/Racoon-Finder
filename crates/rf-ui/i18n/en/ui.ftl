@@ -170,6 +170,10 @@ view-same-folder = Same Folder in Other Pane
 view-sync = Sync Navigation
 view-new-window = New Window
 view-close-window = Close Window
+view-quit = { $os ->
+        [windows] Exit
+       *[other] Quit
+    }
 view-tab = Tab
 view-tab-duplicate = Duplicate Tab
 view-tab-unpin = Unpin Tab

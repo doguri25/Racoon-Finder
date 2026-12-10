@@ -760,3 +760,67 @@ fn a_tab_change_in_one_window_sends_nothing_to_the_other() {
     assert_ne!(sent_to_b(), before);
     p.end();
 }
+
+/// 끝내기 (Ctrl+Q, 보기 ▸ 배치 ▸ 끝내기; LAY-07) with no job running: the app ends at once, on
+/// the event loop's next turn, and the settings its end writes keep both windows, in the order
+/// they opened, with the one that asked the active one.
+#[test]
+fn the_app_s_end_keeps_every_window_open() {
+    let mut p = Pair::new();
+    p.controller.window_moved((100, 80));
+    p.open_b();
+    let b_id = p.b_id();
+    with(b_id, |c| c.window_moved((400, 300)));
+    let under_way = || with(b_id, |c| c.quitting.borrow().is_some()).expect("B is in the list");
+    p.b().invoke_command("quit".into());
+    assert!(!under_way(), "nothing before the event loop turns");
+    slint::platform::update_timers_and_animations();
+    assert!(under_way(), "the end under way");
+    let end = with(b_id, |c| c.quitting.borrow_mut().take())
+        .flatten()
+        .expect("the end's worker");
+    end.join().expect("the end's work");
+    let file = p.dir.path().join("config").join("settings.toml");
+    let text = std::fs::read_to_string(&file).expect("the settings written at the end");
+    let settings = read(&text);
+    let places: Vec<_> = settings.windows.iter().map(|w| w.window_at).collect();
+    assert_eq!(places, [Some((100, 80)), Some((400, 300))], "{text}");
+    assert_eq!(settings.active_window, 1, "{text}");
+    p.end();
+}
+
+/// 끝내기 while a job runs: the window active last asks once, as the last window's close
+/// button does, and the other asks nothing; 취소 keeps both windows open and the job going.
+#[test]
+fn the_app_s_end_asks_once_while_a_job_runs_and_cancel_keeps_every_window() {
+    let mut p = Pair::new();
+    p.open_b();
+    let b_id = p.b_id();
+    p.a_moves_x();
+    window_focused(p.a_id);
+    p.a.invoke_command("quit".into());
+    slint::platform::update_timers_and_animations();
+    let quit_asked = |id| {
+        Pair::state_of(id, |s| match s.modal() {
+            Some(Modal::Confirm(confirm)) => Some((confirm.purpose.clone(), confirm.alt.clone())),
+            _ => None,
+        })
+    };
+    // Two windows: no tray offered, which only the last window hides behind.
+    assert_eq!(
+        quit_asked(p.a_id),
+        Some((ConfirmPurpose::Quit, String::new()))
+    );
+    assert_eq!(quit_asked(b_id), None);
+    assert!(p.controller.quitting.borrow().is_none());
+    // 취소: both windows stay, and nothing ends.
+    p.controller.update(AppState::dialog_cancelled);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(windows::count(), 2);
+    assert!(p.a.window().is_visible() && p.b().window().is_visible());
+    assert_eq!(quit_asked(p.a_id), None);
+    assert!(!Pair::state_of(p.a_id, AppState::quitting));
+    assert!(p.controller.quitting.borrow().is_none());
+    p.next_end();
+    p.end();
+}

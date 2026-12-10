@@ -336,19 +336,40 @@ fn a_second_start_shows_the_window() {
 fn the_clean_removal_has_the_app_end_as_the_close_button_does() {
     // No job runs: it ends at once, without a question, and only once.
     let mut idle = ready(vec![], vec![]);
-    assert_eq!(idle.quit_asked(), [Effect::Quit]);
+    assert_eq!(idle.quit_asked(true), [Effect::Quit]);
     assert!(idle.quitting());
-    assert_eq!(idle.quit_asked(), []);
+    assert_eq!(idle.quit_asked(true), []);
 
     // Jobs run, and the window is behind the tray icon: it comes back with the usual question,
     // and nothing ends until it is answered.
     let mut state = with_jobs(&[1]);
     to_tray(&mut state);
-    assert_eq!(state.quit_asked(), [Effect::FromTray]);
+    assert_eq!(state.quit_asked(true), [Effect::FromTray]);
     assert!(!state.background() && !state.quitting());
     assert_eq!(the_confirm(&state).purpose, ConfirmPurpose::Quit);
     assert_eq!(state.confirm_accepted(), [Effect::Quit]);
     assert!(state.quitting());
+}
+
+/// 끝내기 with other windows open (LAY-07): the question while jobs run offers no tray, which
+/// only the last window hides behind; the last window's offers it as its close button does.
+#[test]
+fn the_app_s_end_offers_the_tray_only_to_the_last_window() {
+    let mut beside = with_jobs(&[1]);
+    assert_eq!(beside.quit_asked(false), [Effect::FromTray]);
+    let asked = the_confirm(&beside);
+    assert_eq!(
+        (&asked.purpose, asked.alt.as_str()),
+        (&ConfirmPurpose::Quit, "")
+    );
+    assert!(!beside.quitting());
+
+    let mut alone = with_jobs(&[1]);
+    assert_eq!(alone.quit_asked(true), [Effect::FromTray]);
+    assert_ne!(the_confirm(&alone).alt, "");
+    let mut closed = with_jobs(&[1]);
+    assert_eq!(closed.request_close(), []);
+    assert_eq!(the_confirm(&closed).alt, the_confirm(&alone).alt);
 }
 
 #[test]

@@ -213,10 +213,11 @@ pub fn show_requested() {
 }
 
 /// The clean removal (`--cleanup`) asked this one to end ([`crate::instance`]),
-/// from the thread that looks for such requests: it ends as its close button does, with the
-/// question about running jobs, for which the window comes back from behind the tray icon.
+/// from the thread that looks for such requests: the app ends with every window as by 끝내기,
+/// with the question about running jobs in the window active last, for which it comes back
+/// from behind the tray icon ([`Controller::quit_app`]).
 pub fn quit_requested() {
-    windows::post_active(|c| c.update(AppState::quit_asked));
+    windows::post_active(Controller::quit_app);
 }
 
 /// The event loop starts (winit's `resumed`), before it makes the windows shown before it:
@@ -3734,6 +3735,7 @@ impl Controller {
             "toggle-hidden" => Command::ToggleHidden,
             "new-window" => Command::NewWindow,
             "close-window" => Command::CloseWindow,
+            "quit" => Command::Quit,
             "toggle-extensions" => Command::ToggleExtensions,
             "select-all" => Command::SelectAll,
             "clear-selection" => Command::ClearSelection,
@@ -3830,6 +3832,7 @@ impl Controller {
                 }
                 Effect::NewWindow => self.open_beside(),
                 Effect::CloseWindow => self.close_later(),
+                Effect::AskQuit => self.quit_later(),
                 Effect::CheckTrash { .. }
                 | Effect::CheckCopies { .. }
                 | Effect::CheckFolders(_)
@@ -4089,7 +4092,8 @@ impl Controller {
             | Effect::ToTray
             | Effect::FromTray
             | Effect::NewWindow
-            | Effect::CloseWindow => {}
+            | Effect::CloseWindow
+            | Effect::AskQuit => {}
         }
     }
 
@@ -4229,7 +4233,8 @@ impl Controller {
             | Effect::FindPlaces
             | Effect::FromTray
             | Effect::NewWindow
-            | Effect::CloseWindow => {}
+            | Effect::CloseWindow
+            | Effect::AskQuit => {}
         }
     }
 

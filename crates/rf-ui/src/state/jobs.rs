@@ -752,6 +752,12 @@ impl AppState {
     /// that shows, which comes back if the user stays), which may offer to go on behind the
     /// tray icon (module `tray`); without, the app ends.
     pub fn request_close(&mut self) -> Vec<Effect> {
+        self.ask_to_end(true)
+    }
+
+    /// [`AppState::request_close`], with the tray offered only where `tray_allowed`: only the
+    /// last window open hides behind it (LAY-07).
+    pub(super) fn ask_to_end(&mut self, tray_allowed: bool) -> Vec<Effect> {
         if self.quitting {
             return Vec::new();
         }
@@ -766,7 +772,7 @@ impl AppState {
         }
         // The jobs may go on behind the tray icon, where it is offered and nothing else waits
         // for the user.
-        let tray = self.tray_offer();
+        let tray = self.tray_offer().filter(|_| tray_allowed);
         if let Some(shown) = self.modal.take() {
             self.later.push_front(shown);
         }

@@ -1789,6 +1789,7 @@ pub fn show_shortcuts(window: &MainWindow, os: Os) {
     shown.set_move_tab_right(key(Command::MoveTabRight));
     shown.set_new_window(key(Command::NewWindow));
     shown.set_close_window(key(Command::CloseWindow));
+    shown.set_quit(key(Command::Quit));
     shown.set_toggle_tree(key(Command::ToggleTree));
     shown.set_focus_tree(key(Command::FocusTree));
     shown.set_toggle_preview(key(Command::TogglePreview));

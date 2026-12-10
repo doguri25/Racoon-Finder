@@ -152,6 +152,7 @@ view-same-folder = 같은 폴더를 반대편에
 view-sync = 탐색 동기화
 view-new-window = 새 창
 view-close-window = 창 닫기
+view-quit = 끝내기
 view-tab = 탭
 view-tab-duplicate = 탭 복제
 view-tab-unpin = 탭 고정 풀기

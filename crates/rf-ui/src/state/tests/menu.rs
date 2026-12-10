@@ -512,12 +512,13 @@ fn checked(items: &[MenuItem]) -> Vec<&str> {
         .collect()
 }
 
-/// 새 창 and 창 닫기 (LAY-07) end 배치, after a line: their commands and keys, and no mark.
+/// 새 창, 창 닫기 and 끝내기 (LAY-07) end 배치, after a line: their commands and keys, and no
+/// mark.
 #[test]
-fn the_view_menu_opens_and_closes_windows() {
+fn the_view_menu_opens_and_closes_windows_and_ends_the_app() {
     let items = korean(&ViewMenuFacts::default());
     let layout = sub(&items, "배치");
-    let at = layout.len() - 2;
+    let at = layout.len() - 3;
     assert!(layout[at - 1].is_separator());
     let windows: Vec<(&str, &str, &str, Option<bool>)> = layout[at..]
         .iter()
@@ -535,6 +536,7 @@ fn the_view_menu_opens_and_closes_windows() {
         [
             ("새 창", "command:new-window", "<new-window>", None),
             ("창 닫기", "command:close-window", "<close-window>", None),
+            ("끝내기", "command:quit", "<quit>", None),
         ]
     );
 }

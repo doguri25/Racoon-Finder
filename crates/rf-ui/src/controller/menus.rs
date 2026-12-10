@@ -605,6 +605,7 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
         "reopen-tab" => shortcuts.get_reopen_tab(),
         "new-window" => shortcuts.get_new_window(),
         "close-window" => shortcuts.get_close_window(),
+        "quit" => shortcuts.get_quit(),
         "copy-path" => shortcuts.get_copy_path(),
         "move-to" => shortcuts.get_move_to(),
         "copy-to" => shortcuts.get_copy_to(),

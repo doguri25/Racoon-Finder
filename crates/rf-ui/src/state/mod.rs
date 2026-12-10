@@ -326,6 +326,8 @@ pub enum Effect {
     NewWindow,
     /// 창 닫기: close this window, as its close button does.
     CloseWindow,
+    /// 끝내기: end the app with every window ([`AppState::quit_asked`], LAY-07).
+    AskQuit,
     /// Write the log of the job that left `report` into `folder`, named by the job
     /// ([`crate::jobs::log_name`]) or a free name beside it, on a worker thread
     /// ([`crate::jobs::save_log`]), then hand what came of it to [`AppState::log_saved`].
@@ -821,6 +823,7 @@ impl AppState {
             Command::ReopenTab => self.reopen_tab(side),
             Command::NewWindow => vec![Effect::NewWindow],
             Command::CloseWindow => vec![Effect::CloseWindow],
+            Command::Quit => vec![Effect::AskQuit],
             Command::MoveTabLeft => self.shift_tab(side, self.panes[side].active(), -1),
             Command::MoveTabRight => self.shift_tab(side, self.panes[side].active(), 1),
             Command::FocusFilter => self.focus_filter(),

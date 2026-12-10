@@ -168,14 +168,16 @@ impl AppState {
         self.come_back()
     }
 
-    /// The clean removal asked this one to end (module `instance`): as the window's close button
-    /// does, it ends at once when no job runs, and asks first when jobs do, for which the window
-    /// comes back from behind the tray icon, or to the front.
-    pub fn quit_asked(&mut self) -> Vec<Effect> {
+    /// The app is asked to end with every window: 끝내기 (Ctrl+Q, 보기 ▸ 배치 ▸ 끝내기) or the
+    /// clean removal (module `instance`). As the last window's close button does, it ends at
+    /// once when no job runs, and asks first when jobs do, for which the window comes back from
+    /// behind the tray icon, or to the front. The tray is offered only when the window is
+    /// `alone`, the last one open: only the last window hides behind it (LAY-07).
+    pub fn quit_asked(&mut self, alone: bool) -> Vec<Effect> {
         if self.quitting {
             return Vec::new();
         }
-        let mut effects = self.request_close();
+        let mut effects = self.ask_to_end(alone);
         if !self.quitting {
             effects.extend(self.come_back());
         }
