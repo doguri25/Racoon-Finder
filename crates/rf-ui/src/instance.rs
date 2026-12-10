@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use rf_ipc::{Reply, SendError};
+use rf_ipc::{EncodeError, OpenRequest, Reply, Request, SendError};
 
 /// The name of the lock file in the journal's folder.
 pub const LOCK_FILE: &str = "instance.lock";
@@ -276,7 +276,8 @@ pub enum Start {
     /// This process has the lock: the app starts.
     Lock(InstanceLock),
     /// The app that runs took the request: to show its window, or to open a place
-    /// ([`take_or_hand_over`]).
+    /// ([`take_or_hand_over`]); or it may have, and nothing more is to be done (a connection
+    /// that failed once the place may have been sent).
     Shown,
     /// The app that runs neither took the request nor ended meanwhile; or it showed its window
     /// but did not take the place to open.
@@ -305,10 +306,13 @@ pub fn take_or_ask(
 }
 
 /// Takes the lock in `dir`, or, while another process holds it, hands that one the place to
-/// open with `hand_over` (the app's sends an `rf_ipc` request, waiting the time it is given)
-/// and ends once it took it: [`Start::Shown`]. A server not up yet (the app that holds the lock
-/// is starting) is tried again every [`SHOW_POLL`] for [`SHOW_WAIT`], and the lock with it: an
-/// app that ended meanwhile leaves this one the lock, to open the place itself. An app that
+/// open with `hand_over` (the app's sends an `rf_ipc` request, waiting the time it is given,
+/// [`send_open`]) and ends once it took it: [`Start::Shown`]. A server not up yet (the app that
+/// holds the lock is starting: nothing was sent) is tried again every [`SHOW_POLL`] for
+/// [`SHOW_WAIT`], and the lock with it: an app that ended meanwhile leaves this one the lock, to
+/// open the place itself. A request that may have reached the app is never sent again, so a
+/// place never opens twice: with no answer in time the app is asked to show, as below, and a
+/// connection that failed ends this start as if it was taken. An app that
 /// answers that it is ending lets the lock go at the end of its end: the lock is tried for
 /// `wait` (the app's is [`crate::QUIT_WAIT`]). A place that cannot be put in a request (a path
 /// that is not Unicode) is left out: the app is only asked to show, as by [`take_or_ask`].
@@ -343,13 +347,19 @@ fn hand_over_for(
         // Each try waits what is left, a poll's time at least.
         let left = deadline.saturating_duration_since(Instant::now());
         match hand_over(left.max(SHOW_POLL)) {
-            Ok(Reply::Ok) => return Ok(Start::Shown),
+            // Taken. Or the connection failed, maybe once the line was written: the app may
+            // have taken it, so it is not sent again (the place could open twice), and nothing
+            // more is shown.
+            Ok(Reply::Ok) | Err(SendError::Io(_)) => return Ok(Start::Shown),
             Ok(Reply::Ending) => return wait_for_lock(dir, wait),
-            // The app will not take it (it could not read it): no use trying again.
-            Ok(Reply::Refused(_)) => break,
+            // The app will not take it (it could not read it): no use trying again. Or no answer
+            // came in time (a server that is busy or hangs): the line may have reached the app,
+            // so it is not sent again; the app is asked to show and said to run, as for a place
+            // nobody took. If it did take it, the place opens too, with the notice.
+            Ok(Reply::Refused(_)) | Err(SendError::TimedOut) => break,
             Err(SendError::Encode(_)) => return take_or_ask(dir, ask, wait),
-            // Not handed over: no server yet, or none that answers in time.
-            Err(SendError::NoServer | SendError::TimedOut | SendError::Io(_)) => {}
+            // Nothing was sent: no server yet (the app is starting). Tried again.
+            Err(SendError::NoServer) => {}
         }
         match InstanceLock::acquire(dir) {
             Ok(lock) => return Ok(Start::Lock(lock)),
@@ -365,6 +375,24 @@ fn hand_over_for(
         return Ok(Start::Running);
     }
     wait_for_lock(dir, wait)
+}
+
+/// Sends `request`, a place to open, with `send` (the app's is `rf_ipc::send`): one that cannot
+/// be put on a line because it is too long (too many items to select) is sent again without its
+/// items to select, so that the place opens at least. Only one too long is: it was not sent.
+pub fn send_open(
+    request: &OpenRequest,
+    mut send: impl FnMut(&Request) -> Result<Reply, SendError>,
+) -> Result<Reply, SendError> {
+    match send(&Request::Open(request.clone())) {
+        Err(SendError::Encode(EncodeError::TooLong(_))) if !request.select.is_empty() => {
+            send(&Request::Open(OpenRequest {
+                select: Vec::new(),
+                ..request.clone()
+            }))
+        }
+        sent => sent,
+    }
 }
 
 /// Tries the lock in `dir` every [`SHOW_POLL`] for `wait`: [`Start::Lock`] once it is free, or
@@ -627,12 +655,11 @@ mod tests {
             take_or_hand_over(&journal, |_| Ok(Reply::Ok), |_| panic!("not asked"), WAIT),
             Ok(Start::Shown)
         ));
-        // Its server is not up yet, or does not answer in time (it is starting): the place is
-        // sent again until it is taken, each try with a poll's time at least.
+        // Its server is not up yet (it is starting): the place is sent again until it is
+        // taken, each try with a poll's time at least.
         let mut answers = vec![
             Err(SendError::NoServer),
-            Err(SendError::TimedOut),
-            Err(SendError::Io(std::io::Error::other("cut short"))),
+            Err(SendError::NoServer),
             Ok(Reply::Ok),
         ]
         .into_iter();
@@ -699,7 +726,7 @@ mod tests {
         // A place that cannot be put in a request: it only shows, as a start without one.
         let start = hand_over_for(
             &journal,
-            |_| Err(SendError::Encode(rf_ipc::EncodeError::TooLong(1))),
+            |_| Err(SendError::Encode(EncodeError::TooLong(1))),
             |_| true,
             tries,
             WAIT,
@@ -728,6 +755,91 @@ mod tests {
             Duration::ZERO,
         );
         assert!(matches!(start, Ok(Start::Lock(_))), "{start:?}");
+    }
+
+    #[test]
+    fn a_place_that_may_have_reached_the_app_is_never_sent_again() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let journal = dir.path().join("data");
+        let _running = InstanceLock::acquire(&journal).expect("the running app's lock");
+        // No answer in time: sent once; the app is asked to show and said to run (if it took
+        // the place after all, it opens too, with the notice).
+        let mut sent = 0;
+        let mut asked = false;
+        let start = take_or_hand_over(
+            &journal,
+            |_| {
+                sent += 1;
+                Err(SendError::TimedOut)
+            },
+            |_| {
+                asked = true;
+                true
+            },
+            WAIT,
+        );
+        assert!(matches!(start, Ok(Start::Running)), "{start:?}");
+        assert_eq!((sent, asked), (1, true));
+        // The connection failed, maybe once the place was written: sent once, and nothing
+        // more is shown.
+        let mut sent = 0;
+        let start = take_or_hand_over(
+            &journal,
+            |_| {
+                sent += 1;
+                Err(SendError::Io(std::io::Error::other("cut short")))
+            },
+            |_| panic!("not asked"),
+            WAIT,
+        );
+        assert!(matches!(start, Ok(Start::Shown)), "{start:?}");
+        assert_eq!(sent, 1);
+    }
+
+    #[test]
+    fn too_many_items_to_select_leave_the_place_to_open() {
+        let c = PathBuf::from(if cfg!(windows) { r"C:\c" } else { "/c" });
+        let request = OpenRequest {
+            target: rf_ipc::OpenTarget::Path(c.clone()),
+            select: vec![c.join("a"), c.join("b")],
+            source: rf_ipc::Source::Start,
+        };
+        // Too long a line with its items: sent again without them, and the place opens.
+        let mut sent = Vec::new();
+        let reply = send_open(&request, |line| {
+            sent.push(line.clone());
+            match line {
+                Request::Open(open) if !open.select.is_empty() => {
+                    Err(SendError::Encode(EncodeError::TooLong(1)))
+                }
+                _ => Ok(Reply::Ok),
+            }
+        });
+        assert_eq!(reply.ok(), Some(Reply::Ok));
+        let place = OpenRequest {
+            select: Vec::new(),
+            ..request.clone()
+        };
+        assert_eq!(sent, [Request::Open(request.clone()), Request::Open(place)]);
+        // The place alone is too long: it only shows, as before; any other answer is as it came.
+        let alone = OpenRequest {
+            select: Vec::new(),
+            ..request.clone()
+        };
+        let mut tries = 0;
+        let reply = send_open(&alone, |_| {
+            tries += 1;
+            Err(SendError::Encode(EncodeError::TooLong(1)))
+        });
+        assert!(matches!(reply, Err(SendError::Encode(_))), "{reply:?}");
+        assert_eq!(tries, 1);
+        let mut tries = 0;
+        let reply = send_open(&request, |_| {
+            tries += 1;
+            Err(SendError::NoServer)
+        });
+        assert!(matches!(reply, Err(SendError::NoServer)), "{reply:?}");
+        assert_eq!(tries, 1);
     }
 
     #[test]

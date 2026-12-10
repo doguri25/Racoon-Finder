@@ -164,8 +164,8 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     let started = match (&asked, &endpoint) {
         // The place goes to the instance that runs, which opens it.
         (Some(asked), Some(endpoint)) => {
-            let request = rf_ipc::Request::Open(asked.clone());
-            let hand_over = |wait| rf_ipc::send(endpoint, &request, wait);
+            let hand_over =
+                |wait| instance::send_open(asked, |request| rf_ipc::send(endpoint, request, wait));
             instance::take_or_hand_over(paths.data_dir(), hand_over, ask, QUIT_WAIT)
         }
         // No place, or no endpoint (a socket's path too long): it only shows.
