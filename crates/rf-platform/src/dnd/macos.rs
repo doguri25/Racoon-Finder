@@ -87,7 +87,7 @@ use super::{
     DragMods, DropEffect, DropHandler, DroppedItems, Effects, answer_for, button_held, drop_taken,
     ended_effect, flag_mods, flipped_point, icon_place, left_pressed, mask_effects, source_mask,
 };
-use crate::clipboard::{file_item, file_paths, file_url_type};
+use crate::clipboard::{file_item, file_paths, file_url_type, on_board};
 use crate::shell::{Owner, WindowPoint};
 
 pub const DRAGS_OUT: bool = true;
@@ -284,7 +284,8 @@ pub fn held_mods() -> DragMods {
 /// left out of the paths as a paste leaves them out ([`DroppedItems::skipped`]); `None` when it
 /// names no file at all.
 fn items_of(sender: &ProtocolObject<dyn NSDraggingInfo>) -> Option<DroppedItems> {
-    let (paths, skipped) = autoreleasepool(|_| file_paths(&sender.draggingPasteboard()));
+    // In turn with the clipboard's calls, as every pasteboard call is (`on_board`).
+    let (paths, skipped) = on_board(|| file_paths(&sender.draggingPasteboard()));
     if paths.is_empty() && skipped == 0 {
         return None;
     }

@@ -18,11 +18,17 @@
 //!
 //! The pasteboard does not say whether files are to be moved: Finder moves what was copied with
 //! ⌥⌘V. So the [`DropEffect`] of [`put_files`] is not kept, and [`get_files`] gives none.
+//!
+//! `AppKit` does not say that `NSPasteboard` may be used from two threads at once, and the app
+//! asks it from two: the window's thread (whether a paste has files, for the menus) and the
+//! clipboard's worker (its change count and its files). Every function here that asks a
+//! pasteboard does so with [`PASTEBOARD`] held ([`on_board`]), one call at a time.
 
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
@@ -44,6 +50,17 @@ pub(crate) fn file_url_type() -> &'static NSPasteboardType {
 fn text_type() -> &'static NSPasteboardType {
     // SAFETY: as above.
     unsafe { NSPasteboardTypeString }
+}
+
+/// Held around every call that asks a pasteboard, from whatever thread ([`on_board`]).
+static PASTEBOARD: Mutex<()> = Mutex::new(());
+
+/// Runs `ask`, which asks a pasteboard, with [`PASTEBOARD`] held and in an autorelease pool of
+/// its own. Only around `AppKit`'s calls: `ask` neither waits nor calls back. A lock left poisoned
+/// by a panic elsewhere is taken all the same: it guards no data, only the turns.
+pub(crate) fn on_board<R>(ask: impl FnOnce() -> R) -> R {
+    let _turn = PASTEBOARD.lock().unwrap_or_else(PoisonError::into_inner);
+    autoreleasepool(|_| ask())
 }
 
 fn failed(what: &str) -> io::Error {
@@ -82,7 +99,7 @@ pub(crate) fn url(path: &Path) -> io::Result<Retained<NSURL>> {
 }
 
 pub fn put_files(paths: &[PathBuf], _effect: DropEffect) -> io::Result<u64> {
-    autoreleasepool(|_| {
+    on_board(|| {
         let lines: Vec<String> = paths
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
@@ -108,7 +125,7 @@ pub fn put_files(paths: &[PathBuf], _effect: DropEffect) -> io::Result<u64> {
 const READ_TRIES: u32 = 3;
 
 pub fn get_files() -> io::Result<Option<ClipboardFiles>> {
-    autoreleasepool(|_| {
+    on_board(|| {
         let board = NSPasteboard::generalPasteboard();
         // The change count before and after the items: when they differ, another app wrote
         // while they were read, and they may be half its and half what was there.
@@ -138,7 +155,8 @@ pub fn get_files() -> io::Result<Option<ClipboardFiles>> {
 
 /// The paths of the file URLs of the pasteboard's items, and how many of those URLs name no
 /// path that can be read safely (`PastedUrl::Skipped`, and a file reference URL whose item the
-/// system does not find). The general pasteboard's, and a drag's (`crate::dnd`).
+/// system does not find). The general pasteboard's, and a drag's (`crate::dnd`); called with
+/// [`PASTEBOARD`] held ([`on_board`]).
 pub(crate) fn file_paths(board: &NSPasteboard) -> (Vec<PathBuf>, usize) {
     let items = board
         .pasteboardItems()
@@ -177,14 +195,14 @@ fn reference_path(text: &NSString) -> Option<PathBuf> {
 }
 
 pub fn has_files() -> bool {
-    autoreleasepool(|_| {
+    on_board(|| {
         NSPasteboard::generalPasteboard()
             .canReadItemWithDataConformingToTypes(&NSArray::from_slice(&[file_url_type()]))
     })
 }
 
 pub fn put_text(text: &str) -> io::Result<u64> {
-    autoreleasepool(|_| {
+    on_board(|| {
         let board = NSPasteboard::generalPasteboard();
         let change = board.clearContents();
         if !board.setString_forType(&NSString::from_str(text), text_type()) {
@@ -195,7 +213,7 @@ pub fn put_text(text: &str) -> io::Result<u64> {
 }
 
 pub fn get_text() -> io::Result<Option<String>> {
-    autoreleasepool(|_| {
+    on_board(|| {
         let board = NSPasteboard::generalPasteboard();
         Ok(board
             .stringForType(text_type())
@@ -204,11 +222,11 @@ pub fn get_text() -> io::Result<Option<String>> {
 }
 
 pub fn change_count() -> Option<u64> {
-    autoreleasepool(|_| u64::try_from(NSPasteboard::generalPasteboard().changeCount()).ok())
+    on_board(|| u64::try_from(NSPasteboard::generalPasteboard().changeCount()).ok())
 }
 
 pub fn clear_if_unchanged(change: u64) -> io::Result<bool> {
-    autoreleasepool(|_| {
+    on_board(|| {
         let board = NSPasteboard::generalPasteboard();
         if count(board.changeCount()) != change {
             return Ok(false);

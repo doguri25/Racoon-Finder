@@ -4,7 +4,8 @@
 //! --test-threads=1`); on Linux the clipboard is this process's own and they always run.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::process::Command;
+use std::sync::{Arc, Barrier, Mutex, MutexGuard, PoisonError};
 
 use rf_platform::clipboard::{self, ClipboardFiles, DropEffect};
 
@@ -137,4 +138,89 @@ fn text_goes_on_the_clipboard_where_the_system_has_one() {
 fn a_path_without_a_network_drive_has_no_share() {
     let local = std::env::temp_dir().join("a.txt");
     assert_eq!(clipboard::universal_path(&local), None);
+}
+
+/// Set for the child process of
+/// [`the_clipboard_is_asked_from_several_threads_at_once`], which alone runs
+/// [`several_threads_ask_the_clipboard`].
+const THREADS_CHILD: &str = "RF_CLIPBOARD_THREADS_CHILD";
+
+/// How many threads ask at once, and how many times each asks both questions.
+const THREADS: usize = 4;
+const ROUNDS: usize = 250;
+
+/// The clipboard is asked from several threads at once, as the app's window (whether a paste
+/// has files, for its menus) and its clipboard worker (the change count) ask it: every call
+/// waits its turn (on macOS one lock is held around every pasteboard call), and every answer is
+/// the one a lone call gives. It reads only, and leaves the clipboard as it is.
+///
+/// Asking `AppKit`'s pasteboard from two threads at once can crash the process, which no
+/// assertion catches, so the threads ask in a child process of this test binary
+/// ([`several_threads_ask_the_clipboard`]): a crash there fails this test, with what the child
+/// said, and the rest of the binary goes on. On Windows and macOS, as the other tests of the
+/// real clipboard, it needs a desktop session and runs by hand or in CI's step for them
+/// (`--ignored --test-threads=1`); on Linux the clipboard is this process's own and it always
+/// runs.
+#[test]
+#[cfg_attr(
+    any(windows, target_os = "macos"),
+    ignore = "needs an interactive session"
+)]
+fn the_clipboard_is_asked_from_several_threads_at_once() {
+    let _held = hold();
+    let exe = std::env::current_exe().expect("the test binary");
+    let output = Command::new(exe)
+        .args([
+            "--exact",
+            "several_threads_ask_the_clipboard",
+            "--include-ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env(THREADS_CHILD, "1")
+        .output()
+        .expect("the child runs");
+    assert!(
+        output.status.success(),
+        "the clipboard asked from {THREADS} threads at once ended the child with {:?}: is every \
+         pasteboard call behind the lock of rf-platform's clipboard/macos.rs?\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    // The child ran the threads, not nothing.
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+/// The part of [`the_clipboard_is_asked_from_several_threads_at_once`] that runs in its child
+/// process; nothing anywhere else.
+#[test]
+fn several_threads_ask_the_clipboard() {
+    if std::env::var_os(THREADS_CHILD).is_none() {
+        return;
+    }
+    let count = clipboard::change_count();
+    let files = clipboard::has_files();
+    let start = Arc::new(Barrier::new(THREADS));
+    let threads: Vec<_> = (0..THREADS)
+        .map(|_| {
+            let start = Arc::clone(&start);
+            std::thread::spawn(move || {
+                start.wait();
+                for _ in 0..ROUNDS {
+                    assert_eq!(clipboard::change_count(), count);
+                    assert_eq!(clipboard::has_files(), files);
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread
+            .join()
+            .expect("each thread has the answers a lone call has");
+    }
 }

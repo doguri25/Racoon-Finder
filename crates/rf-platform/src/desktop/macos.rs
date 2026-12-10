@@ -140,7 +140,10 @@ pub fn notify(_app_id: Option<&str>, title: &str, body: &str) -> io::Result<()> 
 
 /// Whether 손쉬운 사용 ▸ 디스플레이 ▸ 대비 증가 is on.
 pub fn high_contrast() -> bool {
-    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast()
+    // In a pool of its own, as `notify`: it may be asked from a thread without one.
+    autoreleasepool(|_| {
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast()
+    })
 }
 
 /// Whether the app runs from an app bundle, which alone may use the notification center: a
