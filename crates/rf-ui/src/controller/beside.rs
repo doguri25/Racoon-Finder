@@ -120,6 +120,17 @@ impl Controller {
         Some((id, session))
     }
 
+    /// 창 닫기 from the window's key or menu: the window closes on the next turn of the event
+    /// loop, as by its close button, once the change that asked for it has been carried out.
+    /// Closed in the middle of that change, the rest of it would run for a window that has
+    /// gone: its redraw would show its job window again, with no window to belong to.
+    pub(super) fn close_later(&self) {
+        let id = self.id;
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            with(id, Controller::close_requested);
+        });
+    }
+
     /// 창 닫기, and the window's close button. With other windows open, only this one closes
     /// ([`Controller::close_beside`]); the last one ends the app as the close button always has:
     /// it asks first while jobs run, and offers the tray where it may.

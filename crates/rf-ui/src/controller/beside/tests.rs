@@ -282,6 +282,33 @@ fn only_the_last_window_s_close_asks_about_the_jobs() {
 }
 
 #[test]
+fn closing_a_window_by_its_key_leaves_no_job_window_behind() {
+    let mut p = Pair::new();
+    p.open_b();
+    let b_id = p.b_id();
+    // 보기 ▸ 작업 패널 ▸ 별도 창 in A, after B opened: B's panel stays under its panes.
+    p.a.invoke_command("toggle-jobs-window".into());
+    assert!(p.controller.shows_job_window());
+    let b_layout = Pair::state_of(b_id, AppState::layout);
+    assert!(!b_layout.jobs_window);
+
+    // 창 닫기 in A, from its command, as its key and its menu item give it: A goes, and so does
+    // its job window, which no window wants now.
+    p.a.invoke_command("close-window".into());
+    slint::platform::update_timers_and_animations();
+    assert!(!p.a.window().is_visible());
+    assert_eq!(windows::count(), 1);
+    assert!(
+        !p.controller.shows_job_window(),
+        "A's job window went with A"
+    );
+    assert_eq!(with(b_id, Controller::shows_job_window), Some(false));
+    assert_eq!(Pair::state_of(b_id, AppState::layout), b_layout);
+    assert_eq!(Pair::state_of(b_id, |s| s.modal().cloned()), None);
+    p.end();
+}
+
+#[test]
 fn what_the_windows_share_shows_at_once_in_the_other_and_no_save_undoes_it() {
     let mut p = Pair::new();
     p.open_b();

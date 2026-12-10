@@ -3689,7 +3689,7 @@ impl Controller {
                     }
                 }
                 Effect::NewWindow => self.open_beside(),
-                Effect::CloseWindow => self.close_requested(),
+                Effect::CloseWindow => self.close_later(),
                 Effect::CheckTrash { .. }
                 | Effect::CheckCopies { .. }
                 | Effect::CheckFolders(_)
