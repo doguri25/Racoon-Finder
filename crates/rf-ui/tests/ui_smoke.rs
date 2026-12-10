@@ -9732,26 +9732,26 @@ fn heads_in(window: &MainWindow, words: &Localizer) {
         10 => "column-deleted",
         _ => "column-name",
     };
-    let mut view = window.get_left_pane();
-    let columns: Vec<rf_ui::ColumnView> = view
-        .columns
-        .iter()
-        .map(|mut column| {
-            column.title = words.text(key_of(column.id), &[]).into();
-            column
-        })
-        .collect();
-    view.columns = ModelRc::new(slint::VecModel::from(columns));
-    window.set_left_pane(view);
+    let worded = |mut view: PaneView| {
+        let columns: Vec<rf_ui::ColumnView> = view
+            .columns
+            .iter()
+            .map(|mut column| {
+                column.title = words.text(key_of(column.id), &[]).into();
+                column
+            })
+            .collect();
+        view.columns = ModelRc::new(slint::VecModel::from(columns));
+        view
+    };
+    window.set_left_pane(worded(window.get_left_pane()));
+    window.set_right_pane(worded(window.get_right_pane()));
 }
 
-/// The menus of a tab, of the heads, of 선택 and of the sidebar fit the 900x560 window at the
-/// largest look (넉넉하게, 130 %) in Korean and in English, whose words are longer (I18N-01), as the
-/// menus of a list do (`menus_fit`), with every column shown: each inside the window, side by
-/// side narrower than it; the heads' menu with its 열 순서 ▸ and a column's moves open.
-#[test]
-fn the_menus_of_the_panes_and_the_sidebar_fit_the_smallest_window_in_both_languages() {
-    use slint::platform::PointerEventButton;
+/// The window of the fit tests of the panes' and the sidebar's menus: the sidebar's places and
+/// recent folders, both panes in 자세히 with every column shown, 900x560 at the largest look
+/// (넉넉하게, 130 %).
+fn largest_look_window() -> MainWindow {
     let (window, _calls, tree_rows) = drop_window();
     let (state, _places) = favorites_state();
     tree_rows.set_recent(RecentBlock {
@@ -9773,13 +9773,24 @@ fn the_menus_of_the_panes_and_the_sidebar_fit_the_smallest_window_in_both_langua
         columns: Column::OPTIONAL.into_iter().map(ShownColumn::new).collect(),
         ..FolderView::default()
     });
-    let models = PaneModels::default();
-    window.set_left_pane(models.view(&pane, true));
+    window.set_left_pane(PaneModels::default().view(&pane, true));
+    window.set_right_pane(PaneModels::default().view(&pane, false));
     ui_bridge::show_shortcuts(&window, Os::Windows);
     window.window().set_size(LogicalSize::new(900.0, 560.0));
     window.set_density(2);
     window.set_font_scale(130);
     slint::platform::update_timers_and_animations();
+    window
+}
+
+/// The menus of a tab, of the heads, of 선택 and of the sidebar fit the 900x560 window at the
+/// largest look (넉넉하게, 130 %) in Korean and in English, whose words are longer (I18N-01), as the
+/// menus of a list do (`menus_fit`), with every column shown: each inside the window, side by
+/// side narrower than it; the heads' menu with its 열 순서 ▸ and a column's moves open.
+#[test]
+fn the_menus_of_the_panes_and_the_sidebar_fit_the_smallest_window_in_both_languages() {
+    use slint::platform::PointerEventButton;
+    let window = largest_look_window();
     for lang in [Lang::Ko, Lang::En] {
         let words = Localizer::new(lang);
         ui_bridge::speak_in(&window, &words);
@@ -9835,6 +9846,58 @@ fn the_menus_of_the_panes_and_the_sidebar_fit_the_smallest_window_in_both_langua
         );
         fits("the sidebar's empty part", "sidebar-menu-name", 1);
         press(&window, Key::Escape);
+    }
+}
+
+/// The heads' menu at the right pane's heads, by the window's right edge (on the last head that
+/// shows there), fits the 900x560 window at the largest look in Korean and in English: the menu
+/// ends where the press was, and its 열 순서 ▸ and a column's moves open to the left of the panel
+/// they come from (the moves too, though the right of 열 순서 has room: they do not fall back over
+/// the menu), all inside the window.
+#[test]
+fn the_heads_menu_by_the_right_edge_opens_its_sub_menus_leftwards_inside_the_smallest_window() {
+    use slint::platform::PointerEventButton;
+    let window = largest_look_window();
+    for lang in [Lang::Ko, Lang::En] {
+        let words = Localizer::new(lang);
+        ui_bridge::speak_in(&window, &words);
+        heads_in(&window, &words);
+        slint::platform::update_timers_and_animations();
+        let say = |key: &str| words.text(key, &[]);
+        // The right pane's heads: the row of the name's head furthest right.
+        let name = labelled(&window, &say("column-name"), AccessibleRole::Button)
+            .iter()
+            .map(centre)
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .expect("the right pane's heads");
+        let at = LogicalPosition::new(900.0 - 24.0, name.y);
+        button_at(&window, at, PointerEventButton::Right);
+        assert_eq!(shown_menu(&window), Some(say("head-menu-name")), "{lang:?}");
+        key_to_item(&window, &say("view-column-order"));
+        press(&window, Key::RightArrow);
+        key_to_item(&window, &say("column-accessed"));
+        press(&window, Key::RightArrow);
+        menus_fit(&window, &format!("{lang:?} the right pane's heads"), 3);
+        let panels = menu_panels(&window);
+        let right = |panel: &ElementHandle| panel.absolute_position().x + panel.size().width;
+        assert!(
+            (right(&panels[0]) - at.x).abs() < 0.5,
+            "{lang:?}: the menu ends at {} for a press at {}",
+            right(&panels[0]),
+            at.x
+        );
+        for pair in panels.windows(2) {
+            assert!(
+                right(&pair[1]) <= pair[0].absolute_position().x + 2.5,
+                "{lang:?}: a sub-menu {}..{} beside its panel from {}",
+                pair[1].absolute_position().x,
+                right(&pair[1]),
+                pair[0].absolute_position().x
+            );
+        }
+        for _ in 0..3 {
+            press(&window, Key::Escape);
+        }
     }
 }
 
@@ -13967,7 +14030,8 @@ fn a_press_beside_the_menu_closes_it_and_goes_no_further() {
 /// Where the panels of the menu the app draws go (`MenuPlace`), with numbers: a menu under a button
 /// starts at the button's left edge, or, with no room at its right, ends at the button's right
 /// edge (not wholly left of it), and lies inside the window where neither fits. A sub-menu goes at
-/// its menu's right, else at its left, else as far right as it fits. A panel starts at its point,
+/// its menu's right, else at its left, else as far right as it fits; the sub-menu of a panel that
+/// went at the left of its own goes on at the left while it fits. A panel starts at its point,
 /// or ends there, or lies as low as it fits; one taller than the window but its gaps takes them,
 /// evenly above and below.
 #[test]
@@ -13987,6 +14051,20 @@ fn a_menu_s_panels_go_where_they_fit() {
     assert_eq!(place.invoke_beside(100.0, 300.0, 200.0, room, pad), 398.0);
     assert_eq!(place.invoke_beside(500.0, 300.0, 200.0, room, pad), 302.0);
     assert_eq!(place.invoke_beside(100.0, 700.0, 200.0, room, pad), 696.0);
+    // Beside a panel that went at the left of its own: at its left while it fits, though its
+    // right has room; else at its right, as for the others.
+    assert_eq!(
+        place.invoke_beside_going(300.0, 150.0, 200.0, room, pad, true),
+        102.0
+    );
+    assert_eq!(
+        place.invoke_beside_going(300.0, 150.0, 200.0, room, pad, false),
+        448.0
+    );
+    assert_eq!(
+        place.invoke_beside_going(100.0, 150.0, 200.0, room, pad, true),
+        248.0
+    );
 
     let room = 560.0;
     // A panel 200 tall from a point: below it, above it, as low as it fits.

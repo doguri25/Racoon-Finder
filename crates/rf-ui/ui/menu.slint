@@ -289,6 +289,23 @@ export global MenuPlace {
         return max(pad, room - pad - w);
     }
 
+    // Where a sub-menu `w` wide starts beside its panel (`left`, `width`), which itself opened
+    // at the left of the panel it came from (`leftward`): at its left too, while it fits there,
+    // so that the menus go on the way they went and none falls back over the panels it came
+    // from; else as `beside` puts it.
+    public pure function beside-going(left: length, width: length, w: length, room: length, pad: length, leftward: bool) -> length {
+        if (leftward && left - w + 2px >= pad) {
+            return left - w + 2px;
+        }
+        if (left + width - 2px + w <= room - pad) {
+            return left + width - 2px;
+        }
+        if (left - w + 2px >= pad) {
+            return left - w + 2px;
+        }
+        return max(pad, room - pad - w);
+    }
+
     // Where a sub-menu `h` tall starts: its first row level with the row it opened from (at
     // `row`), raised as far as it needs to end inside the window; one taller than the window but
     // its gaps takes them, as at `from-y`.
@@ -459,7 +476,7 @@ export component AppMenu {
             shown: root.levels.length > 2;
             level: root.levels[2];
             most-width: root.room-width - 2 * root.pad;
-            x: MenuPlace.beside(second.x, second.width, self.width, root.room-width, root.pad);
+            x: MenuPlace.beside-going(second.x, second.width, self.width, root.room-width, root.pad, second.x < first.x);
             y: MenuPlace.level-with(second.y + root.pad + self.level.anchor - second.level.scroll, self.height, root.room-height, root.pad);
             hovered(row) => {
                 root.hovered(2, row);
@@ -476,7 +493,7 @@ export component AppMenu {
             shown: root.levels.length > 3;
             level: root.levels[3];
             most-width: root.room-width - 2 * root.pad;
-            x: MenuPlace.beside(third.x, third.width, self.width, root.room-width, root.pad);
+            x: MenuPlace.beside-going(third.x, third.width, self.width, root.room-width, root.pad, third.x < second.x);
             y: MenuPlace.level-with(third.y + root.pad + self.level.anchor - third.level.scroll, self.height, root.room-height, root.pad);
             hovered(row) => {
                 root.hovered(3, row);
