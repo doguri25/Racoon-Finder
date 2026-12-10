@@ -16,7 +16,7 @@ use super::*;
 const WAIT: Duration = Duration::from_secs(10);
 
 /// An endpoint that no other test, and no app, uses.
-fn unique(tag: &str) -> Endpoint {
+pub(crate) fn unique(tag: &str) -> Endpoint {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     Endpoint::named(&format!("t{}-{n}-{tag}", std::process::id()))
@@ -32,13 +32,13 @@ fn open(path: &str) -> Request {
 
 /// A client that speaks raw bytes.
 #[cfg(unix)]
-fn raw(endpoint: &Endpoint) -> std::os::unix::net::UnixStream {
+pub(crate) fn raw(endpoint: &Endpoint) -> std::os::unix::net::UnixStream {
     std::os::unix::net::UnixStream::connect(&endpoint.0).unwrap()
 }
 
 /// A client that speaks raw bytes, once the server listens again.
 #[cfg(windows)]
-fn raw(endpoint: &Endpoint) -> std::fs::File {
+pub(crate) fn raw(endpoint: &Endpoint) -> std::fs::File {
     const ERROR_PIPE_BUSY: i32 = 231;
     for _ in 0..1000 {
         match std::fs::OpenOptions::new()

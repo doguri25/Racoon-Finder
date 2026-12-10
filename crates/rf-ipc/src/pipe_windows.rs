@@ -4,11 +4,12 @@
 //!
 //! The server makes one instance of the pipe, with `FILE_FLAG_FIRST_PIPE_INSTANCE` (so it fails
 //! when any process already has a pipe of that name, rather than share it), a limit of one
-//! instance (so no other can be added beside it), `PIPE_REJECT_REMOTE_CLIENTS` and the default
-//! security, which lets only the user, the system and administrators write to it. Its thread then
-//! serves one client after another on that same instance: it waits for a client
-//! (`ConnectNamedPipe`), reads one line, calls the handler, writes the reply, waits for the
-//! client to close its end, and disconnects (`DisconnectNamedPipe`) to wait for the next. The
+//! instance (so no other can be added beside it), `PIPE_REJECT_REMOTE_CLIENTS` and a protected
+//! DACL that allows the user who runs the server and nobody else (`D:P(A;;GA;;;<user SID>)`): no
+//! other user of the machine can open the pipe, so none can hold its one instance or send it a
+//! request. Its thread then serves one client after another on that same instance: it waits for
+//! a client (`ConnectNamedPipe`), reads one line, calls the handler, writes the reply, waits for
+//! the client to close its end, and disconnects (`DisconnectNamedPipe`) to wait for the next. The
 //! instance lives as long as the server, so its name never goes away between two clients: a
 //! client that comes while another is served gets `ERROR_PIPE_BUSY` and waits, where it would
 //! get `ERROR_FILE_NOT_FOUND`, "no app", if each client had an instance made for it. The wait for
@@ -23,9 +24,14 @@
 //! The client opens the pipe with `CreateFileW`: `ERROR_FILE_NOT_FOUND` is
 //! [`SendError::NoServer`] at once, and `ERROR_PIPE_BUSY` waits with `WaitNamedPipeW` for the
 //! time that is left. It opens with `SECURITY_IDENTIFICATION`, so the server may learn who the
-//! user is but cannot act as the user. Its write and read are overlapped too, each waited for
-//! with the time that is left of the whole wait, and cancelled when it runs out.
+//! user is but cannot act as the user. Before it writes anything, it checks that the process at
+//! the server end runs as its own user (`GetNamedPipeServerProcessId`, that process's token,
+//! `EqualSid`). A pipe of the name that another user made first, before the app could, gets
+//! nothing: the client closes it and takes it as [`SendError::NoServer`]. Its write and read are
+//! overlapped too, each waited for with the time that is left of the whole wait, and cancelled
+//! when it runs out.
 
+use std::ffi::c_void;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::Arc;
@@ -36,7 +42,15 @@ use rf_core::AppPaths;
 use windows::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_NO_DATA,
     ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, ERROR_SEM_TIMEOUT,
-    GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
+    GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, LocalFree, WAIT_EVENT, WAIT_OBJECT_0,
+    WAIT_TIMEOUT, WIN32_ERROR,
+};
+use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{
+    EqualSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+    TOKEN_USER, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE,
@@ -45,14 +59,15 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcessId, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects,
+    CreateEventW, GetCurrentProcess, GetCurrentProcessId, INFINITE, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION, ResetEvent, SetEvent, WaitForMultipleObjects,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, PWSTR};
 
 use crate::{
     DecodeError, Handler, Line, LineReader, Reply, SendError, answer, app_pipe_name, closed,
@@ -119,6 +134,132 @@ impl Event {
     fn raw(&self) -> HANDLE {
         HANDLE(self.0.as_raw_handle())
     }
+}
+
+/// Memory that a call allocated with `LocalAlloc` for its caller, freed with `LocalFree` when
+/// dropped.
+#[derive(Debug)]
+struct Local(*mut c_void);
+
+impl Drop for Local {
+    fn drop(&mut self) {
+        // SAFETY: the pointer is null or came from a call that allocates with `LocalAlloc`; this
+        // guard alone owns it, and frees it once, here.
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+    }
+}
+
+/// The user an access token belongs to: its `TOKEN_USER`, with the SID it points to.
+#[derive(Debug)]
+struct User {
+    /// What `GetTokenInformation` wrote: a `TOKEN_USER`, then the SID it points to. `u64` units
+    /// keep the `TOKEN_USER` at the start aligned. The buffer never moves on the heap, so the
+    /// pointer stays good while `self` lives, wherever `self` goes.
+    buffer: Vec<u64>,
+}
+
+impl User {
+    /// The user this process runs as.
+    fn current() -> io::Result<User> {
+        // SAFETY: no preconditions; the pseudo-handle it gives needs no closing.
+        User::of_process(unsafe { GetCurrentProcess() })
+    }
+
+    /// The user that `process` runs as: a handle with `PROCESS_QUERY_LIMITED_INFORMATION`, or
+    /// the current process's pseudo-handle.
+    fn of_process(process: HANDLE) -> io::Result<User> {
+        let mut token = HANDLE::default();
+        // SAFETY: `process` is a process handle as above, open through the call; `token` is a
+        // writable handle that the call fills.
+        unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) }.map_err(|e| to_io(&e))?;
+        // SAFETY: `token` is a new, open handle that nothing else owns.
+        let owned = unsafe { OwnedHandle::from_raw_handle(token.0) };
+        // `owned` closes the token when this returns.
+        let token = HANDLE(owned.as_raw_handle());
+        let mut needed = 0_u32;
+        // SAFETY: `token` is open with `TOKEN_QUERY`. A query of the size alone, with no buffer:
+        // it fails with `ERROR_INSUFFICIENT_BUFFER` and sets `needed`.
+        let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &raw mut needed) };
+        let len = usize::try_from(needed).unwrap_or(0);
+        if len < size_of::<TOKEN_USER>() {
+            return Err(io::Error::other("the token has no user"));
+        }
+        let mut buffer = vec![0_u64; len.div_ceil(8)];
+        // SAFETY: `token` as above; `buffer` is writable for at least `needed` bytes and lives
+        // through the call.
+        unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                Some(buffer.as_mut_ptr().cast()),
+                needed,
+                &raw mut needed,
+            )
+        }
+        .map_err(|e| to_io(&e))?;
+        Ok(User { buffer })
+    }
+
+    /// The user's SID. It points into `self`: use it only while `self` lives.
+    fn sid(&self) -> PSID {
+        // SAFETY: the buffer is at least a `TOKEN_USER` long and starts with the one that
+        // `GetTokenInformation` wrote, aligned for it (`u64` units).
+        unsafe { (*self.buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+    }
+
+    /// Whether `self` and `other` are the same user.
+    fn is(&self, other: &User) -> bool {
+        // SAFETY: both SIDs point into `self` and `other`, which live through the call.
+        unsafe { EqualSid(self.sid(), other.sid()) }.is_ok()
+    }
+}
+
+/// A security descriptor whose protected DACL has one entry: all access for the user this
+/// process runs as. Nobody else may open what it guards: not other users, not the system's
+/// services, not administrators who do not run as this user.
+fn for_this_user_alone() -> io::Result<Local> {
+    let user = User::current()?;
+    let mut text = PWSTR::null();
+    // SAFETY: the SID is good while `user` lives, through the call; `text` is writable and, on
+    // success, a NUL-terminated string that the call allocated with `LocalAlloc`.
+    unsafe { ConvertSidToStringSidW(user.sid(), &raw mut text) }.map_err(|e| to_io(&e))?;
+    let text = Local(text.0.cast());
+    // SAFETY: `text` is the NUL-terminated string from above, freed only when `text` drops.
+    let sid = unsafe { PWSTR(text.0.cast()).to_string() }.map_err(io::Error::other)?;
+    let sddl = wide(&format!("D:P(A;;GA;;;{sid})"));
+    let mut descriptor = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
+    // SAFETY: `sddl` is NUL-terminated and outlives the call; `descriptor` is writable and, on
+    // success, a security descriptor that the call allocated with `LocalAlloc`.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl.as_ptr()),
+            SDDL_REVISION_1,
+            &raw mut descriptor,
+            None,
+        )
+    }
+    .map_err(|e| to_io(&e))?;
+    Ok(Local(descriptor.0))
+}
+
+/// The user that the process at the server end of the client end `pipe` runs as; `None` when
+/// that cannot be learnt.
+fn server_user(pipe: HANDLE) -> Option<User> {
+    let mut process_id = 0_u32;
+    // SAFETY: `pipe` is an open client end of a pipe; `process_id` is a writable `u32`.
+    unsafe { GetNamedPipeServerProcessId(pipe, &raw mut process_id) }.ok()?;
+    // SAFETY: no preconditions beyond the arguments; a failure comes back as an `Err`.
+    let process =
+        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) }.ok()?;
+    // SAFETY: `process` is a new, open handle that nothing else owns.
+    let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
+    User::of_process(HANDLE(process.as_raw_handle())).ok()
+}
+
+/// Whether the server at the other end of the client end `pipe` runs as the user this process
+/// runs as. Anything that cannot be learnt counts as no.
+fn served_by_this_user(pipe: HANDLE) -> bool {
+    User::current().is_ok_and(|user| server_user(pipe).is_some_and(|server| server.is(&user)))
 }
 
 /// How an overlapped call ended.
@@ -276,9 +417,17 @@ pub(crate) struct Server {
 
 pub(crate) fn serve(name: &str, handler: Handler, timeout: Duration) -> io::Result<Server> {
     let name = wide(name);
-    // SAFETY: `name` is NUL-terminated and outlives the call. No security attributes: the
-    // default security of a pipe gives the user, the system and administrators full control and
-    // everyone else only reading, so no other user can send a request.
+    // The default security of a pipe lets everyone, anonymous included, open it for reading,
+    // which is a whole connection: another user could hold the one instance.
+    let descriptor = for_this_user_alone()?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(u32::MAX),
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: false.into(),
+    };
+    // SAFETY: `name` is NUL-terminated and outlives the call. `attributes` and the security
+    // descriptor it points to (owned by `descriptor`) live through the call; the pipe keeps a
+    // copy of the descriptor, not the pointer.
     let pipe = unsafe {
         CreateNamedPipeW(
             PCWSTR(name.as_ptr()),
@@ -288,12 +437,17 @@ pub(crate) fn serve(name: &str, handler: Handler, timeout: Duration) -> io::Resu
             BUFFER,
             BUFFER,
             0,
-            None,
+            Some(&raw const attributes),
         )
     };
-    if pipe.is_invalid() {
-        return Err(io::Error::last_os_error());
-    }
+    // The error is taken before `LocalFree` could change it.
+    let made = if pipe.is_invalid() {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(pipe)
+    };
+    drop(descriptor);
+    let pipe = made?;
     // SAFETY: `pipe` is a new, open handle that nothing else owns.
     let pipe = unsafe { OwnedHandle::from_raw_handle(pipe.0) };
     let done = Event::new()?;
@@ -387,6 +541,11 @@ fn exchange(calls: &Calls<'_>, handler: &mut Handler, timeout: Duration) -> bool
 pub(crate) fn send(name: &str, line: &[u8], wait: Duration) -> Result<Reply, SendError> {
     let deadline = Instant::now() + wait;
     let pipe = open(&wide(name), deadline)?;
+    // A pipe of this name that another user made would get every path sent: send it nothing,
+    // and close it (`pipe` drops) as if no app ran.
+    if !served_by_this_user(HANDLE(pipe.as_raw_handle())) {
+        return Err(SendError::NoServer);
+    }
     let done = Event::new()?;
     let calls = Calls {
         pipe: HANDLE(pipe.as_raw_handle()),
@@ -473,5 +632,86 @@ fn gone(error: &windows::core::Error) -> SendError {
         closed()
     } else {
         SendError::Io(to_io(error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+    use windows::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
+    };
+
+    use super::*;
+    use crate::tests::{raw, unique};
+    use crate::{Reply, serve};
+
+    /// `ACCESS_ALLOWED_ACE_TYPE` of winnt.h, which the `windows` crate keeps behind a feature this
+    /// crate needs for nothing else.
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+
+    #[test]
+    fn the_pipe_admits_its_own_user_alone() {
+        let endpoint = unique("dacl");
+        let _server = serve(&endpoint, |_| Reply::Ok).unwrap();
+        let client = raw(&endpoint);
+        let pipe = HANDLE(client.as_raw_handle());
+        let user = User::current().unwrap();
+
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut descriptor = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
+        // SAFETY: `pipe` is open for reading, which includes `READ_CONTROL`; `dacl` and
+        // `descriptor` are writable. On success `descriptor` was allocated with `LocalAlloc`, and
+        // `dacl` points into it.
+        let read = unsafe {
+            GetSecurityInfo(
+                pipe,
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(&raw mut dacl),
+                None,
+                Some(&raw mut descriptor),
+            )
+        };
+        assert_eq!(read, ERROR_SUCCESS);
+        let _descriptor = Local(descriptor.0);
+        // A null DACL would let everyone in.
+        assert!(!dacl.is_null());
+        // SAFETY: `dacl` points to the ACL in the descriptor, which `_descriptor` keeps.
+        let count = unsafe { (*dacl).AceCount };
+        let mut entries = Vec::new();
+        for index in 0..u32::from(count) {
+            let mut ace: *mut c_void = std::ptr::null_mut();
+            // SAFETY: `dacl` as above, and `index` is below its count; `ace` is writable and, on
+            // success, points to the entry, inside the ACL.
+            unsafe { GetAce(dacl, index, &raw mut ace) }.unwrap();
+            // SAFETY: every entry starts with an `ACE_HEADER`.
+            let kind = unsafe { (*ace.cast::<ACE_HEADER>()).AceType };
+            let is_user = (kind == ACCESS_ALLOWED_ACE_TYPE).then(|| {
+                // SAFETY: an access-allowed entry is an `ACCESS_ALLOWED_ACE`, whose SID starts at
+                // `SidStart` and runs to the end of the entry; no reference is made to it.
+                let sid = unsafe { &raw mut (*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart };
+                // SAFETY: `sid` is in the ACL that `_descriptor` keeps; `user`'s SID lives with
+                // `user`.
+                unsafe { EqualSid(PSID(sid.cast()), user.sid()) }.is_ok()
+            });
+            entries.push((kind, is_user));
+        }
+        // One entry: this user may. Nobody else is named, so nobody else may.
+        assert_eq!(entries, [(ACCESS_ALLOWED_ACE_TYPE, Some(true))]);
+    }
+
+    #[test]
+    fn a_client_finds_its_own_user_at_the_server_end() {
+        let endpoint = unique("whose");
+        let _server = serve(&endpoint, |_| Reply::Ok).unwrap();
+        let client = raw(&endpoint);
+        let pipe = HANDLE(client.as_raw_handle());
+        let server = server_user(pipe).unwrap();
+        assert!(server.is(&User::current().unwrap()));
+        assert!(served_by_this_user(pipe));
     }
 }
