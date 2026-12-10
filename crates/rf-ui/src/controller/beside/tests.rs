@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -15,11 +16,12 @@ use slint::ComponentHandle;
 
 use super::super::{Controller, connect, testkit, window_focused};
 use crate::MainWindow;
-use crate::dialogs::{ConfirmPurpose, Modal};
+use crate::dialogs::{ConfirmPurpose, ConflictChoice, Modal};
 use crate::jobs::{JobEffect, Jobs};
 use crate::keys::{Command, Mods};
 use crate::loader::LoadEvent;
-use crate::settings::{Density, DragDefault, Saver, Settings, ThemeChoice};
+use crate::resolver::Question;
+use crate::settings::{Density, DragDefault, Saver, Session, Settings, ThemeChoice};
 use crate::state::{AppState, Effect, LEFT, Paging};
 use crate::ui_bridge;
 use crate::windows::{self, WindowId, with};
@@ -28,14 +30,16 @@ use crate::windows::{self, WindowId, with};
 const WAIT: Duration = Duration::from_secs(20);
 
 /// Window A, the app's first, over the folders `left` (which holds `x.txt`) and `right`, and,
-/// once [`Pair::open_b`] has run, window B, which A's 새 창 opened. The engine's events come to
-/// the test, which hands them to every window as the event loop would ([`super::super::job_event`]).
+/// once [`Pair::open_b`] has run, window B, which A's 새 창 opened. The engine's events and
+/// questions come to the test, which hands them to the windows as the event loop would
+/// ([`super::super::job_event`], [`super::super::post_question`]).
 struct Pair {
     dir: tempfile::TempDir,
     left: PathBuf,
     right: PathBuf,
     jobs: Jobs,
     events: Receiver<JobEvent>,
+    questions: Receiver<Question>,
     a: MainWindow,
     a_id: WindowId,
     controller: Rc<Controller>,
@@ -53,12 +57,14 @@ impl Pair {
         std::fs::create_dir(&right).expect("a folder");
         std::fs::write(left.join("x.txt"), b"x").expect("a file");
         let (sent, events) = mpsc::channel();
+        let (asked, questions) = mpsc::channel();
+        let asked = Mutex::new(asked);
         let jobs = Jobs::start(
             &root.join("journal"),
             move |event| {
                 let _ = sent.send(event);
             },
-            |_| false,
+            move |question| asked.lock().is_ok_and(|asked| asked.send(question).is_ok()),
         )
         .expect("the engine");
         let saver = Saver::new(root.join("config"), true);
@@ -100,6 +106,7 @@ impl Pair {
             right,
             jobs,
             events,
+            questions,
             a,
             a_id,
             controller,
@@ -110,19 +117,31 @@ impl Pair {
     /// Window B opens beside A, as A's 새 창 opens it, and its panes show the session it was
     /// given, as the worker that looks at its folders would hand them over.
     fn open_b(&mut self) {
+        let session = self.show_b();
+        self.b_finds_its_folders(session);
+    }
+
+    /// Window B opens beside A, as A's 새 창 opens it, while its folders are still being looked
+    /// at: it has no state yet. Gives the session its panes are to show.
+    fn show_b(&mut self) -> Session {
         let (b_id, session) = self.controller.show_beside().expect("the new window");
-        let local = |path: &Path| VPath::local(path).expect("a local path");
-        let (left, right) = (local(&self.left), local(&self.right));
-        with(b_id, |c| {
-            testkit::leave_the_clipboard(&c.window.upgrade().expect("the window"));
-            c.open(left, right, session, &[], None, &TimeZone::UTC);
-        })
-        .expect("B is in the list");
         let b = with(b_id, |c| c.window.upgrade())
             .flatten()
             .expect("B's window");
-        slint::platform::update_timers_and_animations();
+        testkit::leave_the_clipboard(&b);
         self.b = Some((b, b_id));
+        session
+    }
+
+    /// The worker that looks at B's folders hands them over: B's panes show `session`.
+    fn b_finds_its_folders(&self, session: Session) {
+        let local = |path: &Path| VPath::local(path).expect("a local path");
+        let (left, right) = (local(&self.left), local(&self.right));
+        with(self.b_id(), |c| {
+            c.open(left, right, session, &[], None, &TimeZone::UTC);
+        })
+        .expect("B is in the list");
+        slint::platform::update_timers_and_animations();
     }
 
     fn b(&self) -> &MainWindow {
@@ -159,6 +178,11 @@ impl Pair {
                 return report;
             }
         }
+    }
+
+    /// The next question of a job, which the engine asks as the job waits for its answer.
+    fn next_question(&self) -> Question {
+        self.questions.recv_timeout(WAIT).expect("the job asks")
     }
 
     /// A moves `x.txt` from the left pane's folder to the right one's, by a job of the engine.
@@ -248,6 +272,91 @@ fn closing_a_window_keeps_its_jobs() {
     assert!(p.left.join("x.txt").exists());
     assert!(!p.right.join("x.txt").exists());
     assert_eq!(Pair::state_of(p.b_id(), |s| s.modal().cloned()), None);
+    p.end();
+}
+
+/// A's move of `x.txt` meets the `x.txt` of the right folder: the job waits for the answer, and
+/// A shows the question.
+fn a_asks_about_x(p: &Pair) {
+    std::fs::write(p.right.join("x.txt"), b"old").expect("a file");
+    p.a_moves_x();
+    let question = p.next_question();
+    with(p.a_id, |c| c.question(question));
+    assert!(Pair::state_of(p.a_id, |s| matches!(
+        s.modal(),
+        Some(Modal::Conflict(_))
+    )));
+}
+
+/// The window `id` shows a job's question about a name taken.
+fn asks_about_a_name(id: WindowId) -> bool {
+    with(id, |c| {
+        c.state
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| matches!(s.modal(), Some(Modal::Conflict(_))))
+    })
+    .unwrap_or(false)
+}
+
+#[test]
+fn a_window_that_closes_before_the_other_has_its_folders_leaves_it_the_question_and_the_job() {
+    let mut p = Pair::new();
+    a_asks_about_x(&p);
+    // 새 창: B opens, and its folders are still being looked at.
+    let session = p.show_b();
+    let b_id = p.b_id();
+    assert_eq!(with(b_id, |c| c.state.borrow().is_none()), Some(true));
+
+    // A's close button: B, the only window left, has no state to take the question into yet.
+    p.a.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(windows::count(), 1);
+    assert!(!p.jobs.is_closed());
+
+    // B's folders come: the question shows there, and its answer ends the job, which B tells of.
+    p.b_finds_its_folders(session);
+    assert!(asks_about_a_name(b_id), "the question waited for B");
+    with(b_id, |c| {
+        c.update(|s| s.conflict_answered(ConflictChoice::Overwrite, false));
+    });
+    let moved = p.next_end();
+    assert_eq!(moved.outcome, rf_jobs::Outcome::Completed);
+    assert!(!p.left.join("x.txt").exists());
+    assert_eq!(
+        std::fs::read(p.right.join("x.txt")).expect("the moved file"),
+        b"x"
+    );
+    let recent = Pair::state_of(b_id, AppState::recent_rows);
+    assert_eq!(recent.len(), 1);
+    assert!(recent[0].ok);
+    assert!(texts(p.b(), "항목 1개를 이동했습니다") > 0, "B's toast");
+    p.end();
+}
+
+#[test]
+fn a_window_that_closes_leaves_its_question_to_a_window_that_shows_its_folders() {
+    let mut p = Pair::new();
+    p.open_b();
+    let b_id = p.b_id();
+    a_asks_about_x(&p);
+    // A's 새 창 again: C, still looking at its folders, is the window active last.
+    let (c_id, _) = p.controller.show_beside().expect("the new window");
+    assert_eq!(windows::active(), Some(c_id));
+
+    // A closes: B, which shows its folders, asks at once; C does not.
+    p.a.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(windows::count(), 2);
+    assert!(asks_about_a_name(b_id), "B asks");
+    with(b_id, |c| {
+        c.update(|s| s.conflict_answered(ConflictChoice::Skip, false));
+    });
+    assert_eq!(p.next_end().outcome, rf_jobs::Outcome::Completed);
+    assert!(p.left.join("x.txt").exists(), "skipped");
+    assert_eq!(Pair::state_of(b_id, |s| s.modal().cloned()), None);
     p.end();
 }
 

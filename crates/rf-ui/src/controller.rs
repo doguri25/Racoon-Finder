@@ -2181,6 +2181,9 @@ enum Early {
     Seed(Box<JobSeed>),
     /// Another window started a job ([`AppState::track_other`]).
     Started(Started),
+    /// A window closed and left this one its jobs and their questions
+    /// ([`beside::Inheritance`]).
+    Inherit(Box<beside::Inheritance>),
 }
 
 impl Controller {
@@ -2386,6 +2389,7 @@ impl Controller {
                     state.track_other(started);
                     Vec::new()
                 }
+                Early::Inherit(inheritance) => inheritance.hand_to(&mut state),
             });
         }
         *self.state.borrow_mut() = Some(state);

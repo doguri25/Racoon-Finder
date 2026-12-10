@@ -23,11 +23,38 @@ use crate::{ui_bridge, words};
 
 /// What a window that closes hands to the one that stays (LAY-07): its jobs, which that window
 /// tells of from now on, and their questions, which it asks.
+#[derive(Debug, Default)]
 pub(super) struct Inheritance {
     jobs: Vec<rf_jobs::JobId>,
     questions: Vec<Modal>,
     /// The questions that came before the window's state did.
     early: Vec<Question>,
+}
+
+impl Inheritance {
+    /// `state` takes what the window that closed left: its jobs first, whose ends `state`'s
+    /// window tells of from now on, then their questions.
+    pub(super) fn hand_to(self, state: &mut AppState) -> Vec<super::Effect> {
+        let Inheritance {
+            jobs,
+            questions,
+            early,
+        } = self;
+        state.adopt_jobs(&jobs);
+        let mut effects = state.adopt_questions(questions);
+        for question in early {
+            effects.extend(state.question(question));
+        }
+        effects
+    }
+
+    /// What a window that closed before this one's state came left to it, which this one
+    /// hands on now in its turn.
+    fn take(&mut self, earlier: Inheritance) {
+        self.jobs.extend(earlier.jobs);
+        self.questions.extend(earlier.questions);
+        self.early.extend(earlier.early);
+    }
 }
 
 impl Controller {
@@ -148,69 +175,57 @@ impl Controller {
     }
 
     /// This window closes while others stay (LAY-07). Its jobs go on: the window that was
-    /// active last of the others takes them, tells of their ends and asks their questions, with
-    /// undo there as here; the job panel's own window, if this window showed it, opens there
-    /// where it was, if that window's layout has it. No question about the running jobs: the
-    /// app goes on. What this window showed (its tabs, layout and place) goes with it; the
-    /// settings keep the place and tabs of the window that closes last.
+    /// active last of the others that show their folders takes them, tells of their ends and
+    /// asks their questions, with undo there as here; the job panel's own window, if this
+    /// window showed it, opens there where it was, if that window's layout has it. No question
+    /// about the running jobs: the app goes on. What this window showed (its tabs, layout and
+    /// place) goes with it; the settings keep the place and tabs of the window that closes last.
     fn close_beside(&self) {
-        let (inheritance, early) = {
-            let mut state = self.state.borrow_mut();
-            let early: Vec<Question> = self
-                .early
-                .take()
-                .into_iter()
-                .filter_map(|early| match early {
-                    Early::Question(question) => Some(question),
-                    _ => None,
-                })
-                .collect();
-            let inheritance = state.as_mut().map(|state| Inheritance {
-                jobs: state.own_jobs(),
-                questions: state.take_questions(),
-                early: Vec::new(),
-            });
-            (inheritance, early)
-        };
-        let mut inheritance = inheritance.unwrap_or(Inheritance {
-            jobs: Vec::new(),
-            questions: Vec::new(),
-            early: Vec::new(),
-        });
-        inheritance.early = early;
+        let mut inheritance = Inheritance::default();
+        for early in self.early.take() {
+            match early {
+                Early::Question(question) => inheritance.early.push(question),
+                Early::Inherit(earlier) => inheritance.take(*earlier),
+                Early::Event(_) | Early::Seed(_) | Early::Started(_) => {}
+            }
+        }
+        if let Some(state) = self.state.borrow_mut().as_mut() {
+            inheritance.jobs.extend(state.own_jobs());
+            inheritance.questions.extend(state.take_questions());
+        }
+        // A window still looking at its folders can show no question yet: one that shows its
+        // folders asks at once, and a job waits for no worker that may be slow to answer.
+        let ready = windows::others(self.id)
+            .into_iter()
+            .find(|other| with(*other, Controller::has_state).unwrap_or(false));
         let had_job_window = self.shows_job_window();
         self.hide_job_window();
         self.hide_window();
         let CloseOutcome::Others { next } = windows::close(self.id) else {
             return;
         };
-        with(next, |heir| heir.inherit(inheritance));
+        with(ready.unwrap_or(next), |heir| heir.inherit(inheritance));
         if had_job_window {
             pass_job_window();
         }
     }
 
+    /// Whether the window shows its folders: its state has come.
+    fn has_state(&self) -> bool {
+        self.state.borrow().is_some()
+    }
+
     /// The jobs and questions of a window that closed are this window's now ([`Inheritance`]).
+    /// Before this window's state has come they wait, all of them, with the engine's other
+    /// early news, and the state takes them as it comes ([`Controller::open`]).
     fn inherit(&self, inheritance: Inheritance) {
-        let Inheritance {
-            jobs,
-            questions,
-            early,
-        } = inheritance;
-        if self.state.borrow().is_none() {
-            // Before the state: they wait with the engine's other early news.
+        if !self.has_state() {
             self.early
                 .borrow_mut()
-                .extend(early.into_iter().map(Early::Question));
+                .push(Early::Inherit(Box::new(inheritance)));
             return;
         }
-        self.update(|state| {
-            state.adopt_jobs(&jobs);
-            state.adopt_questions(questions)
-        });
-        for question in early {
-            self.question(question);
-        }
+        self.update(|state| inheritance.hand_to(state));
     }
 
     /// This window started the job `started`: the other windows show its row too, and leave its
