@@ -732,6 +732,21 @@ impl Controller {
         }
     }
 
+    /// The start opened this window, the one that was active last, with others, which showed
+    /// before it ([`super::show_other_windows`]): now it is there and shows, it takes the
+    /// keyboard, in front of them, by the window system's own call. Once, at the start; nothing
+    /// for a window the start opened alone, which has it anyway.
+    pub(super) fn focus_as_started(&self) {
+        if !self.focus_after_show.take() {
+            return;
+        }
+        if let Some(window) = self.window.upgrade() {
+            window
+                .window()
+                .with_winit_window(slint::winit_030::winit::window::Window::focus_window);
+        }
+    }
+
     /// The window moved to `corner` (outer, physical, as winit's `Moved` tells): the settings
     /// keep it while the window has a place of its own ([`WindowKept`]).
     pub(super) fn window_moved(&self, corner: (i32, i32)) {

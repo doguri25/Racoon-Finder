@@ -158,13 +158,16 @@ pub fn run(start: Option<PathBuf>) -> Result<(), RunError> {
     if let Some(requests) = &requests {
         controller::stop_requests_at_quit(requests.stopper());
     }
+    // The other windows of the last run first, in their order (LAY-07); the one that was
+    // active last shows last, in front.
+    controller::show_other_windows(id);
     let shown = window.show();
     if shown.is_ok() {
         controller::window_shown(&window, id);
     }
-    // The list of windows holds the first window and its controller from now on, as it holds
-    // every other: they go when the window closes while others stay (LAY-07), with its
-    // listings, watches and workers.
+    // The list of windows holds this window and its controller from now on, as it holds every
+    // other: they go when the window closes while others stay (LAY-07), with its listings,
+    // watches and workers.
     drop(window);
     // The loop runs until the controller ends it (the app's end, `controller::quit`): the
     // window hides while its jobs go on behind the tray icon, which must not end it.
@@ -196,7 +199,7 @@ pub fn run(start: Option<PathBuf>) -> Result<(), RunError> {
 }
 
 /// What the app does at two turns of the event loop: as it starts (`resumed`, before Slint
-/// makes the window the app showed before the loop), the window goes where it was when the app
+/// makes the windows the app showed before the loop), each window goes where it was when the app
 /// last ended, on the screens there are now ([`controller::place_window`], LAY-07); and as it
 /// ends, the app's end runs ([`controller::end_at_exit`]): on macOS the system may end the
 /// process right after the loop's `exiting`, before [`run`] goes on.

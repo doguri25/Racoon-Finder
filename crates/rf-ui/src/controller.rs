@@ -214,9 +214,10 @@ pub fn quit_requested() {
 }
 
 /// The event loop starts (winit's `resumed`), before it makes the windows shown before it:
-/// the window goes where the settings say it was, on the screens `event_loop` tells of, the
-/// system's main one first ([`crate::state::placement`], LAY-07). Once; nothing before the
-/// controller is there.
+/// every window the start opened goes where the settings say it was, on the screens
+/// `event_loop` tells of, the system's main one first ([`crate::state::placement`], LAY-07);
+/// one off every screen where the system puts a new window. Once for each; nothing before the
+/// controllers are there.
 pub fn place_window(event_loop: &slint::winit_030::winit::event_loop::ActiveEventLoop) {
     let screens = persist::screens(
         event_loop.primary_monitor().as_ref(),
@@ -229,7 +230,8 @@ pub fn place_window(event_loop: &slint::winit_030::winit::event_loop::ActiveEven
 /// there, which it is not until the event loop runs at the first show and which may be a new
 /// one after the tray, the window's drop target takes the system's drags on it (DND-05 받기),
 /// and at the first show a window the start asked to be maximized is maximized once more
-/// ([`Controller::maximize_as_placed`]). Nothing for a window of another backend than winit's
+/// ([`Controller::maximize_as_placed`]), and the window that was active last takes the keyboard
+/// from the others the start opened ([`Controller::focus_as_started`]). Nothing for a window of another backend than winit's
 /// (the tests').
 pub fn window_shown(window: &MainWindow, id: WindowId) {
     let weak = window.as_weak();
@@ -244,6 +246,7 @@ pub fn window_shown(window: &MainWindow, id: WindowId) {
             with(id, |c| {
                 c.follow_window();
                 c.maximize_as_placed();
+                c.focus_as_started();
             });
         }
     });
@@ -275,8 +278,9 @@ fn ask_system(id: WindowId, work: ShellWork, owner: Owner) {
 /// What the window starts with, besides the job engine.
 #[derive(Debug)]
 pub struct Startup {
-    /// The folder the app's first argument names: the left pane shows it, in a new tab after
-    /// the tabs of the last run (or the one of them that shows it), and has the keyboard.
+    /// The folder the app's first argument names: the left pane of the window that was active
+    /// last shows it, in a new tab after the tabs of the last run (or the one of them that
+    /// shows it), and has the keyboard.
     pub start: Option<PathBuf>,
     /// The settings of the last run ([`crate::settings::load`]).
     pub settings: Settings,
@@ -302,14 +306,16 @@ pub struct Startup {
     pub removal_offer: Option<crate::removal::Offer>,
 }
 
-/// Connects the window's callbacks to a new controller with the job engine `jobs`, gives the
-/// window the theme and the size of the settings (before it shows), starts finding the folders
-/// to show and the sidebar's places, and returns the window's id. The list of windows holds the
-/// controller, as it holds every window's: it is reachable through [`with`] until the window
-/// closes, or until [`end`], and nothing else keeps it.
+/// Opens the windows of the last run (LAY-07, [`open_windows`]): `window` is the one that was
+/// active last, the active one of the list from now on. Starts finding the folders of each
+/// one's tabs and the sidebar's places (once for them all), and returns the id of `window`,
+/// which shows the folder the app is asked to open (`Startup::start`) and the notice of a
+/// settings file backed up. The list of windows holds the controllers, each with the job engine
+/// `jobs`: each is reachable through [`with`] until its window closes, or until [`end`], and
+/// nothing else keeps it. The start's others show before `window` ([`show_other_windows`]).
 pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     let Startup {
-        start,
+        mut start,
         settings,
         saver,
         log_dir,
@@ -320,11 +326,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         exe,
         removal_offer,
     } = startup;
-    let (mut parts, active) = settings.window_list();
-    let part = parts.swap_remove(active);
-    dress_window(window, &settings, &part, removal_offer);
-    let session = part.session();
-    let mut shared = Shared::new(jobs, settings, saver);
+    let mut shared = Shared::new(jobs, settings.clone(), saver);
     shared.notifier = OsNotifier::system(notification_app_id);
     *shared.removal.borrow_mut() = Some(removal::Context {
         paths,
@@ -333,20 +335,85 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     });
     shared.cache_dir = Some(cache_dir);
     shared.log_dir = log_dir;
-    let id = windows::reserve();
-    let controller = Rc::new(Controller::with_shared(window, id, &part, shared));
-    let loader = controller.loader.clone();
-    windows::insert(id, Some(window), controller);
-    connect(window, id);
-    watch_winit_events(window, id);
-
-    find_folders(id, loader, session, start);
+    let (id, opened) = open_windows(window, &settings, &shared, removal_offer);
+    let mut ids = Vec::with_capacity(opened.len());
+    for (opened, loader, session) in opened {
+        let start = if opened == id { start.take() } else { None };
+        find_folders(opened, loader, session, start);
+        ids.push(opened);
+    }
     if let Some(backup) = settings_backup {
         // Runs once the event loop does, that is, once the window is open.
         post(id, move |c| c.notice(&words::settings_backed_up(&backup)));
     }
-    find_places(id);
+    find_places_for(ids);
     id
+}
+
+/// Makes the windows of `settings` ([`Settings::window_list`]) in the order they opened at the
+/// last end, each with its own part of the settings and a controller that shares `shared`:
+/// `window` is the one that was active last, and the start's others are made here (one that
+/// cannot be made is left out). Each one gets the theme and its size and layout (before it
+/// shows), joins the list of windows and has its callbacks connected; the one active last is
+/// the active one of the list. Gives its id, and each window's id, loader and the tabs its panes
+/// are to show once their folders have been looked at.
+fn open_windows(
+    window: &MainWindow,
+    settings: &Settings,
+    shared: &Shared,
+    removal_offer: Option<crate::removal::Offer>,
+) -> (WindowId, Vec<(WindowId, Loader, Session)>) {
+    let (parts, active) = settings.window_list();
+    let several = parts.len() > 1;
+    let mut opened = Vec::with_capacity(parts.len());
+    let mut active_id = None;
+    for (at, part) in parts.iter().enumerate() {
+        let made;
+        let shown = if at == active {
+            window
+        } else {
+            let Ok(other) = ui_bridge::new_main_window() else {
+                continue;
+            };
+            other.set_app_title(rf_core::identity::DISPLAY_NAME.into());
+            made = other;
+            &made
+        };
+        dress_window(shown, settings, part, removal_offer);
+        let id = windows::reserve();
+        let controller = Rc::new(Controller::with_shared(shown, id, part, shared.clone()));
+        if at == active {
+            active_id = Some(id);
+            // In front of the others, which show before it, with the keyboard.
+            controller.focus_after_show.set(several);
+        }
+        opened.push((id, controller.loader.clone(), part.session()));
+        windows::insert(id, Some(shown), controller);
+        connect(shown, id);
+        watch_winit_events(shown, id);
+    }
+    let id = active_id.expect("the window active last is always opened");
+    windows::activate(id);
+    (id, opened)
+}
+
+/// Shows the windows [`begin`] opened besides the one that was active last, `active`, in the
+/// order they opened: before it, which shows last, in front. A window that cannot show is none:
+/// it leaves the list.
+pub fn show_other_windows(active: WindowId) {
+    for id in windows::in_order() {
+        if id == active {
+            continue;
+        }
+        let Some(window) = with(id, |c| c.window.upgrade()).flatten() else {
+            continue;
+        };
+        if window.show().is_ok() {
+            window_shown(&window, id);
+        } else {
+            windows::close(id);
+        }
+    }
 }
 
 /// Gives `window` what it shows before its first frame, from `settings` and from its own part of
@@ -439,11 +506,24 @@ fn find_folders(id: WindowId, loader: Loader, session: Session, start: Option<Pa
 }
 
 /// Finds the places of the sidebar (the well-known folders and the drives) on a worker thread,
-/// and hands them to the controller of the window `id`: as the app starts, and for F5 in 내 PC.
+/// and hands them to the controller of the window `id`: for a window 새 창 opens before they are
+/// known, and for F5 in 내 PC.
 fn find_places(id: WindowId) {
-    spawn_worker(id, "rf-ui-places", move || {
+    find_places_for(vec![id]);
+}
+
+/// Finds the places of the sidebar once, on a worker thread, and hands them to the controller
+/// of each window of `ids`: as the app starts, for every window it opens.
+fn find_places_for(ids: Vec<WindowId>) {
+    let Some(&first) = ids.first() else {
+        return;
+    };
+    spawn_worker(first, "rf-ui-places", move || {
         let found = found_places();
-        post(id, move |c| c.set_places(&found));
+        for id in ids {
+            let found = found.clone();
+            post(id, move |c| c.set_places(&found));
+        }
     });
 }
 
@@ -2080,6 +2160,9 @@ pub struct Controller {
     /// The start asked for a maximized window: it is maximized once more as it shows
     /// ([`Controller::maximize_as_placed`]).
     maximize_after_show: Cell<bool>,
+    /// The start opened this window, the one active last, with others: it takes the keyboard
+    /// as it shows, after them ([`Controller::focus_as_started`]).
+    focus_after_show: Cell<bool>,
     /// Stops a worker's look at copies and their originals once a newer look replaces it, and
     /// every look as the app ends.
     checks: RefCell<CopyChecks>,
@@ -2264,6 +2347,7 @@ impl Controller {
             window_kept: RefCell::new(WindowKept::new(part)),
             own_part: RefCell::new(part.clone()),
             maximize_after_show: Cell::new(false),
+            focus_after_show: Cell::new(false),
             ledger: shared.ledger,
             settings: shared.settings,
             saver: shared.saver,
@@ -5456,6 +5540,113 @@ mod tests {
         });
         assert!(refused.is_none());
         assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    /// LAY-07: the start opens every window the settings keep, in their order, each at its own
+    /// place and size (one off every screen where the system puts a new window), with its own
+    /// layout and tabs; the one active last is the window the app made, the list's active one,
+    /// and takes the keyboard after the others show before it.
+    #[test]
+    fn the_start_opens_every_window_of_the_settings_in_their_order_with_its_own_part() {
+        use crate::settings::{SessionPane, WindowSession};
+
+        i_slint_backend_testing::init_no_event_loop();
+        windows::clear();
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let root = dir.path().canonicalize().expect("the folder's real path");
+        let jobs = Jobs::start(&root.join("journal"), |_| {}, |_| false).expect("the engine");
+        let tab = |name: &str| VPath::local(root.join(name)).expect("a local path");
+        let part = |x: i32, dual: bool, name: &str| {
+            let mut part = WindowSession {
+                window: Some((900, 700)),
+                window_at: Some((x, 50)),
+                ..WindowSession::default()
+            };
+            let mut layout = Layout::default();
+            layout.dual = dual;
+            part.set_session(&Session {
+                panes: [
+                    SessionPane {
+                        tabs: vec![tab(name)],
+                        ..SessionPane::default()
+                    },
+                    SessionPane::default(),
+                ],
+                layout,
+                ..Session::default()
+            });
+            part
+        };
+        let wanted = [(10, true, "a"), (400, false, "b"), (5000, true, "c")];
+        let settings = Settings {
+            windows: wanted
+                .iter()
+                .map(|&(x, dual, name)| part(x, dual, name))
+                .collect(),
+            active_window: 1,
+            ..Settings::default()
+        };
+        let shared = Shared::new(
+            jobs.clone(),
+            settings.clone(),
+            Saver::new(root.join("config"), true),
+        );
+        let window = ui_bridge::new_main_window().expect("the window");
+
+        let (active, opened) = open_windows(&window, &settings, &shared, None);
+
+        let ids: Vec<WindowId> = opened.iter().map(|(id, ..)| *id).collect();
+        assert_eq!(windows::in_order(), ids);
+        assert_eq!(ids.get(1), Some(&active));
+        assert_eq!(windows::active(), Some(active));
+        assert!(!window.get_dual_pane(), "the window made is the active one");
+        for ((id, _, session), (x, dual, name)) in opened.iter().zip(wanted) {
+            let place = with(*id, |c| c.saved_place.get()).flatten();
+            assert_eq!(place.and_then(|place| place.position), Some((x, 50)));
+            assert_eq!(place.and_then(|place| place.size), Some((900, 700)));
+            let shown = with(*id, |c| c.window.upgrade())
+                .flatten()
+                .expect("its window");
+            assert_eq!(shown.get_dual_pane(), dual, "{name}");
+            assert_eq!(session.panes[LEFT].tabs, [tab(name)]);
+            let focus = with(*id, |c| c.focus_after_show.get());
+            assert_eq!(focus, Some(*id == active), "{name}");
+        }
+        // As the event loop starts, each goes where it was, on the screens there are now.
+        let screen = Screen {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale: 1.0,
+        };
+        windows::for_each(|c| c.place_window(&[screen]));
+        let places: Vec<_> = ids
+            .iter()
+            .map(|id| with(*id, |c| c.window_kept.borrow().position()).flatten())
+            .collect();
+        assert_eq!(places, [Some((10, 50)), Some((400, 50)), None]);
+        // The others show, in their order; the active one is left to show last.
+        show_other_windows(active);
+        let visible: Vec<bool> = ids
+            .iter()
+            .map(|id| {
+                with(*id, |c| c.window.upgrade())
+                    .flatten()
+                    .is_some_and(|shown| shown.window().is_visible())
+            })
+            .collect();
+        assert_eq!(visible, [true, false, true]);
+        windows::clear();
+
+        // Settings without a window open one, at the defaults, which has the keyboard anyway.
+        let lone = ui_bridge::new_main_window().expect("the window");
+        let (active, opened) = open_windows(&lone, &Settings::default(), &shared, None);
+        assert_eq!(opened.len(), 1);
+        assert_eq!(with(active, |c| c.focus_after_show.get()), Some(false));
+        windows::clear();
+        drop((window, lone));
+        assert!(jobs.close_down_with_grace(ENGINE_END, ENGINE_END));
     }
 
     #[test]
