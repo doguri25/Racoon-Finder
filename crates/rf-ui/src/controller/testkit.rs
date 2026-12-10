@@ -32,7 +32,7 @@ use crate::settings::{Saver, Settings};
 use crate::state::{AppState, Effect, LEFT, TrayCommand};
 use crate::windows;
 use crate::words::JobWork;
-use crate::{JobWindow, MainWindow, ui_bridge, words};
+use crate::{ItemMenu, JobWindow, MainWindow, ui_bridge, words};
 
 /// A shown main window with its controller, reachable as the app's is ([`super::with`]), over
 /// the folders `left` and `right`, whose listings it was given. Its tray icon is a record of
@@ -88,6 +88,7 @@ impl Bench {
         let id = controller.id();
         windows::insert(id, None, Rc::clone(&controller));
         connect(&window, id);
+        leave_the_clipboard(&window);
         let (left, right) = (
             VPath::local(left).expect("a local path"),
             VPath::local(right).expect("a local path"),
@@ -349,4 +350,13 @@ impl TrayHost for TrayRecord {
     fn reword(&self) {
         self.rewords.set(self.rewords.get() + 1);
     }
+}
+
+/// The menus of `window`, connected to its controller, ask the tests' answer whether a paste
+/// has files (none), not the system's clipboard: the tests run on threads of their own, and on
+/// macOS two threads that ask the pasteboard at once can crash the test binary.
+pub(crate) fn leave_the_clipboard(window: &MainWindow) {
+    window
+        .global::<ItemMenu<'_>>()
+        .on_no_files_to_paste(|| true);
 }

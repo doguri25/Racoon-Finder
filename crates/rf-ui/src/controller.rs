@@ -6289,6 +6289,7 @@ mod tests {
             let id = controller.id();
             windows::insert(id, None, Rc::clone(&controller));
             connect(&window, id);
+            testkit::leave_the_clipboard(&window);
             let drops = Rc::new(Cell::new(0));
             let counted = Rc::clone(&drops);
             window.on_drop_items(move |data, place, s, i| {
