@@ -4433,6 +4433,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-open"
+version = "0.6.0"
+dependencies = [
+ "rf-core",
+ "rf-ipc",
+ "tempfile",
+ "windows",
+]
+
+[[package]]
 name = "rf-platform"
 version = "0.6.0"
 dependencies = [
