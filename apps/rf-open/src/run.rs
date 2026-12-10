@@ -53,6 +53,11 @@ pub(crate) enum Outcome {
 ///   but answers handed the place on to the app that does). The run falls back when the app
 ///   cannot start, answers anything else, has ended with no server answering, or the wait is
 ///   over.
+///
+/// A fallback does not mean the app never got the request (a known limit). An app that hangs
+/// past the wait has the request in its pipe or socket: once it resumes it reads it late, and
+/// opens the place that the fallback opened too. So does an app whose reply is lost after it
+/// read the request (the connection breaks, or its handler fails and it refuses).
 pub(crate) fn run(request: &OpenRequest, wait: Duration, world: &mut impl World) -> Outcome {
     let deadline = world.now() + wait;
     match world.send(&Request::Open(request.clone()), wait) {

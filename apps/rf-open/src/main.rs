@@ -15,11 +15,17 @@
 //!    answer, cannot start, ends without answering or does not come up in time, or the place
 //!    cannot be sent (a path that is not Unicode).
 //!
-//! Every path ends in exactly one delivered request or one fallback ([`run::run`]). Two known
-//! limits:
+//! Every path ends in exactly one delivered request or one fallback ([`run::run`]), as the
+//! launcher sees it. Three known limits:
 //! - **A very slow cold start opens the folder twice.** The wait runs out, File Explorer opens
 //!   the folder, and the app, once it is up, opens it too: the place is on its command line. The
 //!   launcher does not stop the app, which may be the start the user wanted.
+//! - **An app that hangs past the wait and then resumes opens the folder too.** The request was
+//!   already in the app's pipe or socket when the wait ran out (`TimedOut`), so File Explorer
+//!   opens the folder, and the app, once it resumes, reads the request late and opens it as
+//!   well. The launcher cannot take back a request it has sent. A reply lost after the app read
+//!   the request (a broken connection, or `Refused` from a handler that failed) opens twice the
+//!   same way.
 //! - **An app run as administrator is out of reach** of a launcher that is not: rf-ipc cannot
 //!   check that app's process and takes it for no server. The launcher then starts the app, whose
 //!   second start cannot reach it either, and falls back: File Explorer opens the folder.
