@@ -3790,18 +3790,25 @@ mod tests {
         );
     }
 
-    /// A settings file as 0.5.0 wrote it: version 2, the main window's place and the job
-    /// panel in a window of its own (`jobs_window`), with no place for that window.
-    fn file_of_0_5_0(a: &str) -> String {
+    /// A settings file as 0.5.0 (tag v0.5.0, 31b01af) writes it, every key of it in its order:
+    /// version 2; the look; the main window's place, maximized, with extensions hidden; a
+    /// favorite (`b`); the job panel in a window of its own (`jobs_window`), with no place for
+    /// that window; the two panes over `a` and `b`; and the view of `a`.
+    fn file_of_0_5_0(a: &str, b: &str) -> String {
         format!(
-            "version = 2\ntheme = \"dark\"\nshow_hidden = false\nwindow = [1400, 860]\n\
-             window_at = [120, 80]\nactive_pane = 0\nrecent_targets = []\n\
-             drag_default = \"move\"\nmove_undo_toast = true\nsystem_menu_first = false\n\
-             show_thumbnails = true\nlong_press = true\nlong_press_ms = 500\n\
-             checkbox_select = false\non_error = \"continue\"\npick_start = \"opposite\"\n\
-             recent_folders = []\n\n[layout]\nsingle_pane = false\nstacked = false\n\
-             split = 0.5\ntree = \"shared\"\npreview = false\njobs_window = true\n\n\
-             [[panes]]\ntabs = [{a}]\nactive = 0\n"
+            "version = 2\ntheme = \"dark\"\ndensity = \"roomy\"\nfont_scale = 115\n\
+             language = \"en\"\nshow_hidden = false\nhide_extensions = true\n\
+             window = [1400, 860]\nwindow_at = [120, 80]\nmaximized = true\nactive_pane = 0\n\
+             recent_targets = []\ndrag_default = \"move\"\nmove_undo_toast = true\n\
+             system_menu_first = false\nshow_thumbnails = true\nlong_press = true\n\
+             long_press_ms = 500\ncheckbox_select = false\non_error = \"continue\"\n\
+             pick_start = \"opposite\"\nrecent_folders = []\nrecent_folded = true\n\n\
+             [[favorites]]\nname = \"b\"\npath = {b}\n\n\
+             [layout]\nsingle_pane = false\nstacked = false\nsplit = 0.5\ntree = \"shared\"\n\
+             preview = false\njobs_window = true\n\n\
+             [[panes]]\ntabs = [{a}]\nactive = 0\n\n[[panes]]\ntabs = [{b}]\nactive = 0\n\n\
+             [[folder_views]]\nfolder = {a}\nmode = \"list\"\nsort = \"size\"\n\
+             descending = true\n"
         )
     }
 
@@ -3810,7 +3817,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let file = dir.path().join(FILE_NAME);
         let a = toml_string(&folder(dir.path(), "a").to_uri());
-        let text = file_of_0_5_0(&a);
+        let b = toml_string(&folder(dir.path(), "b").to_uri());
+        let text = file_of_0_5_0(&a, &b);
         std::fs::write(&file, &text).expect("written");
 
         let loaded = load_at(dir.path());
@@ -3844,7 +3852,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let file = dir.path().join(FILE_NAME);
         let a = toml_string(&folder(dir.path(), "a").to_uri());
-        let text = file_of_0_5_0(&a);
+        let b = toml_string(&folder(dir.path(), "b").to_uri());
+        let text = file_of_0_5_0(&a, &b);
         std::fs::write(&file, &text).expect("written");
 
         let loaded = load_at(dir.path());
@@ -3860,15 +3869,32 @@ mod tests {
         let window = &windows[0];
         assert_eq!(window.window_size(), Some((1400, 860)));
         assert_eq!(window.saved_place().position, Some((120, 80)));
-        assert!(!window.maximized && !window.show_hidden && !window.hide_extensions);
+        assert!(window.maximized && !window.show_hidden && window.hide_extensions);
         let session = window.session();
         assert_eq!(session.panes[0].tabs, [folder(dir.path(), "a")]);
+        assert_eq!(session.panes[1].tabs, [folder(dir.path(), "b")]);
         assert_eq!(session.active_pane, 0);
         assert!(session.layout.dual && session.layout.jobs_window && !session.layout.preview);
         assert!(window.extra.is_empty() && window.layout.extra.is_empty());
         assert!(settings.extra.is_empty(), "{:?}", settings.extra);
         assert_eq!(settings.theme, ThemeChoice::Dark);
         assert_eq!(settings.drag_default, DragDefault::Move);
+        // What every window shares stays at the top: the look, the favorites, the folders' views.
+        assert_eq!(
+            (settings.density, settings.font_scale, settings.language),
+            (Density::Roomy, FontScale::Larger, LanguageChoice::En)
+        );
+        assert_eq!(
+            settings.favorites,
+            [Favorite::new("b", &folder(dir.path(), "b"))]
+        );
+        assert!(settings.recent_folded);
+        assert_eq!(settings.folder_views.len(), 1);
+        assert_eq!(
+            settings.folder_views[0].folder,
+            folder(dir.path(), "a").to_uri()
+        );
+        assert_eq!(settings.folder_views[0].mode, "list");
         // The step moves the window's keys, all of them, and changes nothing else.
         let mut wanted: toml::Table = toml::from_str(&text).expect("a table");
         let migrated = migrate(wanted.clone(), 2).expect("migrated");
@@ -3878,7 +3904,7 @@ mod tests {
                 own.insert(key.to_owned(), value);
             }
         }
-        assert_eq!(own.len(), 6, "{own:?}");
+        assert_eq!(own.len(), WINDOW_KEYS.len(), "{own:?}");
         wanted.insert("version".to_owned(), toml::Value::Integer(3));
         wanted.insert(
             "windows".to_owned(),
