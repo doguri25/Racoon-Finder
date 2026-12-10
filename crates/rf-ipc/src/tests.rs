@@ -230,6 +230,36 @@ fn a_client_that_keeps_sending_nothing_is_dropped_at_its_deadline() {
     assert!(matches!(result, Ok(Reply::Ok)), "{result:?}");
 }
 
+/// The client's side of the same: a server that writes nothing over and over, and never a
+/// reply, does not keep the client past its wait. The writes stop by themselves after [`WAIT`],
+/// so that a client held by them ends the test, late, rather than hang it.
+#[cfg(unix)]
+#[test]
+fn a_server_that_keeps_sending_nothing_does_not_hold_the_client() {
+    let endpoint = unique("mute");
+    let listener = std::os::unix::net::UnixListener::bind(&endpoint.0).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = std::thread::spawn({
+        let stop = Arc::clone(&stop);
+        move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let until = Instant::now() + WAIT;
+            while !stop.load(Ordering::SeqCst)
+                && Instant::now() < until
+                && stream.write(&[]).is_ok()
+            {}
+        }
+    });
+    let started = Instant::now();
+    let result = send(&endpoint, &Request::Show, Duration::from_millis(300));
+    let took = started.elapsed();
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+    std::fs::remove_file(&endpoint.0).unwrap();
+    assert!(matches!(result, Err(SendError::TimedOut)), "{result:?}");
+    assert!(took < WAIT, "the client was held for {took:?}");
+}
+
 #[test]
 fn a_handler_that_panics_answers_no_and_the_server_goes_on() {
     let endpoint = unique("panic");

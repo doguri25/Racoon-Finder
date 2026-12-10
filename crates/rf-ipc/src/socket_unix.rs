@@ -1,10 +1,10 @@
 //! The transport on Unix: a Unix domain socket.
 //!
 //! The server binds the socket in a new folder beside its path that only the user may enter
-//! (0700), makes it the user's alone there (0600), and only then renames it into its place: no
-//! other user can reach it at any moment, whatever the umask and whoever may enter the data
-//! folder. A file left by an app that ended without removing it is removed first, unless a
-//! server still answers on it. The server accepts on one thread, one connection at a time. Before
+//! (0700), makes it the user's alone there (0600), and only then links it into its place with a
+//! hard link, which fails when anything is there and never replaces it: no other user can reach
+//! it at any moment, whatever the umask and whoever may enter the data folder. A file left by an
+//! app that ended without removing it is removed first, unless a server still answers on it. The server accepts on one thread, one connection at a time. Before
 //! every read of a connection it waits with `poll` for something to read, for the time that is
 //! left of the connection's timeout, so a client that is silent, or sends its line slowly, is
 //! dropped once the timeout has passed. A timed read alone would not do: on macOS its time
@@ -14,6 +14,14 @@
 //! The thread waits in `accept`, which nothing but a connection ends: dropping the [`Server`]
 //! shuts the connection it serves down, then connects once to wake the thread, which sees that
 //! it is stopped and ends. Then the socket file goes, if it is still the one the server made.
+//!
+//! The client waits for the reply the same way, with `poll` before every read, so a server that
+//! writes nothing over and over cannot hold it past its wait.
+//!
+//! A known limit: the client does not ask who listens on the socket. Whoever may write the data
+//! folder may replace `open.sock` with a socket of their own. Only the user may write it as the
+//! app makes it, but under a umask of 002 the folder is the user's group's too, and a member of
+//! that group could then take the requests.
 
 use std::collections::hash_map::RandomState;
 use std::fs::{self, DirBuilder, Permissions};
@@ -113,7 +121,7 @@ pub(crate) fn serve(path: &Path, handler: Handler, timeout: Duration) -> io::Res
 /// `path` and then changing the mode would leave the socket, in between, with the mode the umask
 /// gives, which may let others connect; and a connection made then outlives the change. So the
 /// socket is bound in a new folder beside `path` that only the user may enter, made 0600 there,
-/// and renamed into place. Returns the listener and the device and inode of the socket file.
+/// and linked into place. Returns the listener and the device and inode of the socket file.
 fn bind_private(path: &Path) -> io::Result<(UnixListener, (u64, u64))> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "a socket path needs a folder")
@@ -121,14 +129,14 @@ fn bind_private(path: &Path) -> io::Result<(UnixListener, (u64, u64))> {
     let folder = private_folder(parent)?;
     let inner = folder.join("s");
     let bound = bind_and_move(&inner, path);
-    // The socket file is gone from the folder already when it was renamed.
+    // Linked into its place or not, the socket file's name in the folder goes, and the folder.
     let _ = fs::remove_file(&inner);
     let _ = fs::remove_dir(&folder);
     bound
 }
 
 /// Binds the socket at `inner`, in a folder only the user may enter, makes it the user's alone
-/// and renames it to `path`.
+/// and links it to `path`, as `bind` at `path` would: refused when any file is there.
 fn bind_and_move(inner: &Path, path: &Path) -> io::Result<(UnixListener, (u64, u64))> {
     let listener = UnixListener::bind(inner)?;
     #[cfg(test)]
@@ -139,14 +147,15 @@ fn bind_and_move(inner: &Path, path: &Path) -> io::Result<(UnixListener, (u64, u
     });
     fs::set_permissions(inner, Permissions::from_mode(0o600))?;
     let meta = fs::symlink_metadata(inner)?;
-    // `bind` refused a path where any file is; `rename` would replace the file.
-    if fs::symlink_metadata(path).is_ok() {
-        return Err(io::Error::new(
-            io::ErrorKind::AddrInUse,
-            "a file is where the socket goes",
-        ));
-    }
-    fs::rename(inner, path)?;
+    // `bind` refused a path where any file is, at once: so does `link`, which never replaces
+    // a file, where a check before a `rename` would leave a moment for one to come.
+    fs::hard_link(inner, path).map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            io::Error::new(io::ErrorKind::AddrInUse, "a file is where the socket goes")
+        } else {
+            error
+        }
+    })?;
     Ok((listener, (meta.dev(), meta.ino())))
 }
 
@@ -172,7 +181,7 @@ fn private_folder(parent: &Path) -> io::Result<PathBuf> {
 }
 
 /// What the tests see of a socket just bound: called with the path it is bound at, before its
-/// mode is changed or it is renamed.
+/// mode is changed or it is linked into place.
 #[cfg(test)]
 pub(crate) type BindHook = Box<dyn FnMut(&Path)>;
 
@@ -343,7 +352,14 @@ pub(crate) fn send(path: &Path, line: &[u8], wait: Duration) -> Result<Reply, Se
     let mut reader = LineReader::default();
     let mut chunk = [0_u8; 512];
     loop {
-        stream.set_read_timeout(Some(left(deadline).ok_or(SendError::TimedOut)?))?;
+        let left = left(deadline).ok_or(SendError::TimedOut)?;
+        // As in `exchange`: a read alone could outlast the wait on macOS.
+        if !readable(&stream, left)? {
+            // The time is up, or a signal cut the wait short: the top of the loop tells which.
+            continue;
+        }
+        // Only a backstop now: the read has something to read.
+        stream.set_read_timeout(Some(left))?;
         match stream.read(&mut chunk) {
             Ok(0) => return Err(closed()),
             Ok(read) => match reader.push(&chunk[..read]) {
