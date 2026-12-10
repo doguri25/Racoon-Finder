@@ -307,6 +307,11 @@ impl Jobs {
     /// ([`rf_jobs::testkit::shutdown_with_grace`]). Such a test proves that the journal ends,
     /// not that it does so within 2 s, which a stalled disk on a loaded test machine can
     /// outlast; a journal that never ends still makes it `false`.
+    ///
+    /// For tests only: the app's quit uses [`Jobs::close_down`] and its 2 s journal grace.
+    /// Public, and hidden from the docs, for rf-ui's own tests in `tests/`, which a
+    /// `#[cfg(test)]` gate would leave out.
+    #[doc(hidden)]
     pub fn close_down_with_grace(&self, timeout: Duration, grace: Duration) -> bool {
         let engine = Graced {
             engine: &self.engine,
