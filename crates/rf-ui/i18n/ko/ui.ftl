@@ -263,7 +263,7 @@ tray-resume-all = 모두 계속
 tray-pause-all = 모두 일시정지
 tray-quit = 끝내기
 
-## 보기 ▸ 테마의 언어 (다시 시작하면 바뀐다). 언어의 이름은 어느 언어로든 그 언어로 쓴다.
+## 보기 ▸ 테마의 언어 (고르면 바로 바뀐다). 언어의 이름은 어느 언어로든 그 언어로 쓴다.
 
 view-language-system = 언어: 시스템 설정 따르기
 view-language-ko = 언어: 한국어

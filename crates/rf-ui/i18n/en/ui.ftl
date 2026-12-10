@@ -292,8 +292,8 @@ tray-quit = { $os ->
        *[other] Quit
     }
 
-## The language, in View ▸ Theme (it changes at the next start). The names of the languages are
-## in their own language, whatever the window's.
+## The language, in View ▸ Theme (it changes as soon as it is chosen). The names of the languages
+## are in their own language, whatever the window's.
 
 view-language-system = Language: Use System Setting
 view-language-ko = Language: 한국어
