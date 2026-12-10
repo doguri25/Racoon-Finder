@@ -744,7 +744,7 @@ mod tests {
 
     use super::*;
     use crate::tests::{raw, unique};
-    use crate::{Reply, serve};
+    use crate::{Request, send, serve};
 
     /// `ACCESS_ALLOWED_ACE_TYPE` of winnt.h, which the `windows` crate keeps behind a feature this
     /// crate needs for nothing else.
@@ -809,6 +809,53 @@ mod tests {
         }
         // One entry: this user may. Nobody else is named, so nobody else may.
         assert_eq!(entries, [(ACCESS_ALLOWED_ACE_TYPE, Some(true))]);
+    }
+
+    /// A pipe of the name that shuts the user out, as another user's or an elevated app's does:
+    /// its DACL is empty and protected, so not even its owner may open it to read and write.
+    /// `CreateFileW` fails with `ERROR_ACCESS_DENIED`, which is no server of ours.
+    #[test]
+    fn a_pipe_that_shuts_the_user_out_is_no_server() {
+        let endpoint = unique("shut");
+        let name = wide(&endpoint.0);
+        let sddl = wide("D:P");
+        let mut descriptor = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
+        // SAFETY: `sddl` is NUL-terminated and outlives the call; `descriptor` is writable and, on
+        // success, a security descriptor that the call allocated with `LocalAlloc`.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(sddl.as_ptr()),
+                SDDL_REVISION_1,
+                &raw mut descriptor,
+                None,
+            )
+        }
+        .unwrap();
+        let descriptor = Local(descriptor.0);
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap(),
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: false.into(),
+        };
+        // SAFETY: `name` is NUL-terminated and outlives the call; `attributes` and the descriptor
+        // it points to (owned by `descriptor`) live through the call.
+        let pipe = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(name.as_ptr()),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                BUFFER,
+                BUFFER,
+                0,
+                Some(&raw const attributes),
+            )
+        };
+        assert!(!pipe.is_invalid(), "{}", io::Error::last_os_error());
+        // SAFETY: `pipe` is a new, open handle that nothing else owns.
+        let _pipe = unsafe { OwnedHandle::from_raw_handle(pipe.0) };
+        let result = send(&endpoint, &Request::Show, Duration::from_secs(10));
+        assert!(matches!(result, Err(SendError::NoServer)), "{result:?}");
     }
 
     #[test]
