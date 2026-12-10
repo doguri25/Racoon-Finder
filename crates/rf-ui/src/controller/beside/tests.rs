@@ -335,6 +335,64 @@ fn a_window_that_closes_before_the_other_has_its_folders_leaves_it_the_question_
     p.end();
 }
 
+/// The settings that `file` reads once a save on a worker thread has written what `done` looks
+/// for.
+fn written(file: &Path, done: impl Fn(&Settings) -> bool) -> Settings {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(file)
+            && let Ok(settings) = toml::from_str::<Settings>(&text)
+            && done(&settings)
+        {
+            return settings;
+        }
+        assert!(Instant::now() < deadline, "the save is written in time");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A window closes while the windows left still look at their folders, so that no change of a
+/// window that shows its folders saves the settings: they are saved without it all the same,
+/// with what the windows share as it showed them, whether a save was planned as it closed or
+/// not (LAY-07).
+#[test]
+fn a_window_that_closes_before_the_others_have_their_folders_is_left_out_of_the_settings() {
+    let mut p = Pair::new();
+    let file = p.dir.path().join("config").join("settings.toml");
+    let _session = p.show_b();
+    let b_id = p.b_id();
+    let (c_id, _) = p.controller.show_beside().expect("a third window");
+    with(b_id, |c| c.window_moved((400, 300)));
+    with(c_id, |c| c.window_moved((700, 500)));
+    // A changes what the windows share, which plans a save, and closes before it is due.
+    p.controller.update(|state| {
+        state.set_drag_default(DragDefault::Copy);
+        Vec::new()
+    });
+    p.a.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(windows::count(), 2);
+    let unshown = |id| with(id, |c| c.state.borrow().is_none());
+    assert_eq!((unshown(b_id), unshown(c_id)), (Some(true), Some(true)));
+    i_slint_backend_testing::mock_elapsed_time(super::super::SAVE_DELAY);
+    let settings = written(&file, |settings| settings.windows.len() == 2);
+    let places: Vec<_> = settings.windows.iter().map(|w| w.window_at).collect();
+    assert_eq!(places, [Some((400, 300)), Some((700, 500))]);
+    assert_eq!(settings.drag_default, DragDefault::Copy);
+    // B closes with no save planned: its close plans one.
+    p.b()
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(windows::count(), 1);
+    i_slint_backend_testing::mock_elapsed_time(super::super::SAVE_DELAY);
+    let settings = written(&file, |settings| settings.windows.len() == 1);
+    assert_eq!(settings.windows[0].window_at, Some((700, 500)));
+    assert_eq!(settings.drag_default, DragDefault::Copy);
+    p.end();
+}
+
 #[test]
 fn a_window_that_closes_leaves_its_question_to_a_window_that_shows_its_folders() {
     let mut p = Pair::new();

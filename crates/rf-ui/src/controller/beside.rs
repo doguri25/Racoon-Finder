@@ -224,9 +224,15 @@ impl Controller {
             return;
         };
         // The heir's change saves the settings without this window.
-        with(ready_window().unwrap_or(next), |heir| {
+        let ready = ready_window();
+        with(ready.unwrap_or(next), |heir| {
             heir.inherit(inheritance);
         });
+        if ready.is_none() {
+            // No window left shows its folders to make that change: the heir plans the save
+            // all the same, with what the windows shared last.
+            with(next, Controller::plan_save_unshown);
+        }
         if had_job_window {
             pass_job_window();
         }

@@ -607,6 +607,22 @@ impl Controller {
             settings.long_press_ms = state.long_press_ms();
             settings.checkbox_select = state.checkbox_select();
         }
+        self.with_windows(settings)
+    }
+
+    /// The settings as a window that does not show its folders yet keeps them: what the windows
+    /// shared last ([`Controller::share_settings`]), with every open window's own part. For the
+    /// save that leaves out a window that closed while no window left showed its folders
+    /// ([`Controller::plan_save_unshown`]); `None` for a window that has closed while others
+    /// stay.
+    fn snapshot_unshown(&self) -> Option<(Settings, String)> {
+        let settings = self.settings.borrow().clone();
+        self.with_windows(settings)
+    }
+
+    /// `settings` with the look, the place and size of the job panel's own window and every
+    /// open window's own part ([`Controller::window_parts`]), and its text.
+    fn with_windows(&self, mut settings: Settings) -> Option<(Settings, String)> {
         settings.set_look(self.look.get());
         settings.job_window = self.panel.kept.borrow().job_place();
         (settings.windows, settings.active_window) = self.window_parts()?;
@@ -863,9 +879,22 @@ impl Controller {
     /// is made by the window active last of those that show their folders
     /// ([`super::beside::ready_window`]).
     pub(super) fn plan_save(&self) {
-        let Some((settings, now)) = self.snapshot() else {
-            return;
-        };
+        if let Some(snapshot) = self.snapshot() {
+            self.plan_save_of(snapshot);
+        }
+    }
+
+    /// A window closed while no window left shows its folders, so that none plans the save
+    /// without it as its change would ([`Controller::close_beside`]): this one plans it, with
+    /// what the windows shared last, and makes it when it is due ([`Controller::save_due`]).
+    pub(super) fn plan_save_unshown(&self) {
+        if let Some(snapshot) = self.snapshot().or_else(|| self.snapshot_unshown()) {
+            self.plan_save_of(snapshot);
+        }
+    }
+
+    /// A save of `settings`, whose text is `now`, after a change ([`Controller::plan_save`]).
+    fn plan_save_of(&self, (settings, now): (Settings, String)) {
         self.share_settings(&settings);
         if !self.ledger.borrow().takes_changes() {
             return;
@@ -881,10 +910,12 @@ impl Controller {
         }
     }
 
-    /// The planned save: what the window shows now, on a worker thread.
+    /// The planned save: what the window shows now, on a worker thread. While no window shows
+    /// its folders, what the windows shared last, with their parts
+    /// ([`Controller::plan_save_unshown`]).
     fn save_due(&self) {
         let id = self.id;
-        let snapshot = self.snapshot();
+        let snapshot = self.snapshot().or_else(|| self.snapshot_unshown());
         let text = self
             .ledger
             .borrow_mut()
