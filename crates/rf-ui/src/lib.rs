@@ -77,28 +77,31 @@ pub enum RunError {
     Thread(std::io::Error),
 }
 
-/// Shows the main window and runs the event loop until the app ends.
+/// Shows the app's windows and runs the event loop until the app ends.
 ///
-/// The window opens as the last run left it ([`settings`]): its size, the theme, the tabs of
-/// both panes and the pane with the keyboard, the hidden items shown or not. `start` (the app's
-/// first argument) is a folder the left pane shows too, in a new tab, with the keyboard. On the
-/// first run the left pane opens `start` or the home folder, the right one the documents
-/// folder, or home.
+/// Every window open at the last run's end opens again as it was left ([`settings`], LAY-07),
+/// in the order they opened, the one active last in front of the others with the keyboard:
+/// each with its size and place, the tabs of both panes and the pane with the keyboard, the
+/// hidden items shown or not, and its layout; the theme is every window's. `start` (the app's
+/// first argument) is a folder that the left pane of the window active last shows too, in a new
+/// tab, with the keyboard. On the first run one window opens: its left pane shows `start` or
+/// the home folder, the right one the documents folder, or home.
 ///
 /// One instance of the app runs at a time: it takes the lock in the folder of the job
-/// journal ([`instance`]) before anything else. A second one has the running one show its
-/// window and ends quietly, with `Ok` ([`instance::ask_to_show`]); only when the running one
-/// does not answer, and still holds the lock (it may have been ending), does it say that the
-/// app runs, in a small window, and end with [`RunError::AlreadyRunning`]
+/// journal ([`instance`]) before anything else. A second one has the running one show the
+/// window active last and ends quietly, with `Ok` ([`instance::ask_to_show`]); only when the
+/// running one does not answer, and still holds the lock (it may have been ending), does it say
+/// that the app runs, in a small window, and end with [`RunError::AlreadyRunning`]
 /// ([`instance::take_or_ask`]). The job engine keeps its journal in that folder.
 ///
-/// When the window closes, the settings are written (waiting [`controller::FINAL_SAVE_WAIT`] at
-/// most), and the engine is shut down and the jobs' questions are released
-/// ([`jobs::close_down`]), before this returns. The same end runs, without the question about
-/// running jobs, when the system ends the event loop under the app (macOS ⌘Q and the Dock's
-/// 종료, after which the system ends the process; [`controller::end_at_exit`]). Where the system
-/// has a tray, the window may instead hide while its jobs go on behind the tray icon; the app
-/// ends the same way once they have ended ([`notify`]).
+/// When the last window closes, or 끝내기 ends the app with every window open, the settings are
+/// written with the windows open then (waiting [`controller::FINAL_SAVE_WAIT`] at most), and
+/// the engine is shut down and the jobs' questions are released ([`jobs::close_down`]), before
+/// this returns. The same end runs, without the question about running jobs, when the system
+/// ends the event loop under the app (macOS ⌘Q and the Dock's 종료, after which the system ends
+/// the process; [`controller::end_at_exit`]). Where the system has a tray, the last window may
+/// instead hide while its jobs go on behind the tray icon; the app ends the same way once they
+/// have ended ([`notify`]).
 pub fn run(start: Option<PathBuf>) -> Result<(), RunError> {
     // The app's own end runs also when the system ends the event loop under the app (macOS ⌘Q,
     // the Dock's 종료), from the loop's `exiting`. A backend that cannot start this way is left
