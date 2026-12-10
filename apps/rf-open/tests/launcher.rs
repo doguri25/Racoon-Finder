@@ -119,6 +119,13 @@ impl Case {
 const OPENER: &str = "#!/bin/sh\n\
     { pwd -P; for arg in \"$@\"; do printf '%s\\n' \"$arg\"; done; echo end; } >> \"$RFO_OPENED\"\n";
 
+/// The opener's own arguments before the place: `open -a Finder <place>` on macOS, `xdg-open
+/// <place>` elsewhere.
+#[cfg(target_os = "macos")]
+const OPENER_OPTIONS: &[&str] = &["-a", "Finder"];
+#[cfg(all(unix, not(target_os = "macos")))]
+const OPENER_OPTIONS: &[&str] = &[];
+
 /// A launcher whose fallback is real, with a fake opener (`xdg-open`, and `open` for macOS) alone
 /// on its `PATH`, so that no real file manager can be reached. Unix only: on Windows the fallback
 /// is the shell's call and `explorer.exe` from the Windows folder, which no `PATH` stands in for.
@@ -160,14 +167,15 @@ impl Case {
         finish(command, args)
     }
 
-    /// What the fake opener wrote, waited for up to `wait`: the folder it ran in, then its
-    /// arguments. `None` when it has not run.
+    /// What the fake opener wrote, waited for up to `wait` and then cleared: the folder it ran
+    /// in, then its arguments. `None` when it has not run.
     fn opened(&self, wait: Duration) -> Option<Vec<String>> {
         let until = Instant::now() + wait;
         loop {
             if let Ok(text) = fs::read_to_string(self.opened_file()) {
                 let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
                 if lines.last().is_some_and(|line| line == "end") {
+                    fs::remove_file(self.opened_file()).unwrap();
                     lines.pop();
                     return Some(lines);
                 }
@@ -225,6 +233,8 @@ fn every_failure_ends_in_one_fallback() {
     a_path_that_cannot_be_sent_falls_back_once();
     #[cfg(unix)]
     a_launcher_on_a_test_pipe_opens_no_file_manager();
+    #[cfg(unix)]
+    a_real_fallback_runs_in_the_home_folder();
 }
 
 /// (a) A server takes each request: no fallback.
@@ -396,4 +406,29 @@ fn a_launcher_on_a_test_pipe_opens_no_file_manager() {
         assert!(!status.success(), "{fallback_env}: {status}");
     }
     assert_eq!(case.opened(Duration::ZERO), None);
+}
+
+/// A real fallback (here that of a launcher started by a fallback, which goes straight to it)
+/// runs the system's opener in the home folder, not in the launcher's folder, which may be the
+/// very folder it opens; a relative place is made the launcher's folder's first.
+#[cfg(unix)]
+fn a_real_fallback_runs_in_the_home_folder() {
+    let case = Case::new();
+    let folder = case.folder("새 폴더 r");
+    let status = case.launch_real(&["새 폴더 r".into()], |command| {
+        command
+            .current_dir(case.dir.path())
+            .env("RF_OPEN_FALLBACK", "1");
+    });
+    assert!(status.success(), "{status}");
+    let opened = case.opened(STUCK).expect("the opener ran");
+    let (ran_in, args) = opened.split_first().unwrap();
+    assert_eq!(Path::new(ran_in), case.home().canonicalize().unwrap());
+    let (place, options) = args.split_last().unwrap();
+    assert_eq!(options, OPENER_OPTIONS);
+    assert!(Path::new(place).is_absolute(), "{place}");
+    assert_eq!(
+        Path::new(place).canonicalize().unwrap(),
+        folder.canonicalize().unwrap()
+    );
 }

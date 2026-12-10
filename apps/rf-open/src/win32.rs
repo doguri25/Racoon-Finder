@@ -64,11 +64,16 @@ pub(crate) fn mark_fallback(name: &str) {
     unsafe { std::env::set_var(name, "1") };
 }
 
+/// The Windows folder (`%SystemRoot%`), when the environment names it.
+pub(crate) fn windows_folder() -> Option<PathBuf> {
+    std::env::var_os("SystemRoot").map(PathBuf::from)
+}
+
 /// `explorer.exe` in the Windows folder (not looked for along `PATH`, nor beside the launcher).
 pub(crate) fn explorer() -> PathBuf {
-    std::env::var_os("SystemRoot").map_or_else(
+    windows_folder().map_or_else(
         || PathBuf::from("explorer.exe"),
-        |root| PathBuf::from(root).join("explorer.exe"),
+        |root| root.join("explorer.exe"),
     )
 }
 

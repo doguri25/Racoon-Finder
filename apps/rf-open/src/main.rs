@@ -75,6 +75,8 @@ fn main() -> ExitCode {
             args::explorer_place(&request)
         }
     };
+    // The file manager runs in a folder of the system's, not the launcher's.
+    let place = place.map(absolute_place);
     let fell_back = match (&options.fallback_to, &options.pipe) {
         (Some(file), _) => fallback::write_decision(file, place.as_deref()).is_ok(),
         // A test's launcher (`--pipe`) never opens a real file manager, even when its line
@@ -98,18 +100,31 @@ fn is_file(path: &Path) -> bool {
 /// `request` with its relative paths made absolute, from the launcher's current folder: the app
 /// runs in a folder of its own. The shell passes absolute paths; a terminal may not.
 fn absolute(mut request: OpenRequest) -> OpenRequest {
-    let made = |path: PathBuf| {
-        if path.is_relative() {
-            std::path::absolute(&path).unwrap_or(path)
-        } else {
-            path
-        }
-    };
     if let OpenTarget::Path(path) = &mut request.target {
-        *path = made(std::mem::take(path));
+        *path = made_absolute(std::mem::take(path));
     }
-    request.select = request.select.into_iter().map(made).collect();
+    request.select = request.select.into_iter().map(made_absolute).collect();
     request
+}
+
+/// `path` made absolute from the launcher's current folder when it is relative.
+fn made_absolute(path: PathBuf) -> PathBuf {
+    if path.is_relative() {
+        std::path::absolute(&path).unwrap_or(path)
+    } else {
+        path
+    }
+}
+
+/// The fallback's `place` with a relative path made absolute, from the launcher's current
+/// folder: the file manager runs in a folder of the system's ([`fallback::open`]). A name of the
+/// shell's (This PC, the Recycle Bin, `shell:…`) stays as it is.
+fn absolute_place(place: OsString) -> OsString {
+    if args::is_virtual(&place) {
+        place
+    } else {
+        made_absolute(place.into()).into_os_string()
+    }
 }
 
 /// The endpoint the request goes to: the test's (`--pipe`), or the app's.
@@ -195,6 +210,8 @@ impl run::World for Live {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+
     use super::*;
 
     /// The launcher starts the app by its package's name, which it makes from the display name:
@@ -240,6 +257,18 @@ mod tests {
                 source: rf_ipc::Source::Launcher,
             };
             assert_eq!(absolute(request).target, target);
+        }
+        // So is the fallback's place; a name of the shell's stays as it is.
+        assert_eq!(
+            absolute_place("a b".into()),
+            here.join("a b").into_os_string()
+        );
+        for place in [
+            here.ancestors().last().unwrap().as_os_str(),
+            OsStr::new(args::TRASH),
+            OsStr::new("shell:Downloads"),
+        ] {
+            assert_eq!(absolute_place(place.to_owned()), place);
         }
     }
 }

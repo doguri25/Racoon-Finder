@@ -223,6 +223,17 @@ fn set<T>(slot: &mut Option<T>, value: Option<T>) -> bool {
     known
 }
 
+/// Whether `place` is a name of the shell's (`::{…}`, `shell:…` in any case), not a path: This
+/// PC, the Recycle Bin and every other virtual folder.
+pub(crate) fn is_virtual(place: &OsStr) -> bool {
+    place.to_str().is_some_and(|text| {
+        text.starts_with(VIRTUAL)
+            || text
+                .get(..SHELL.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(SHELL))
+    })
+}
+
 /// What the path `path` asks for. `is_file` is asked only of a path the app opens, and of one
 /// with a folder above it.
 fn asked_for(path: OsString, is_file: impl Fn(&Path) -> bool) -> Asked {
@@ -236,12 +247,9 @@ fn asked_for(path: OsString, is_file: impl Fn(&Path) -> bool) -> Asked {
         if text.eq_ignore_ascii_case(TRASH) {
             return Asked::Open(request(OpenTarget::Trash, Source::Launcher));
         }
-        let shell = text
-            .get(..SHELL.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(SHELL));
-        if text.starts_with(VIRTUAL) || shell {
-            return Asked::Shell(Some(path));
-        }
+    }
+    if is_virtual(&path) {
+        return Asked::Shell(Some(path));
     }
     let path = PathBuf::from(path);
     let folder = path
