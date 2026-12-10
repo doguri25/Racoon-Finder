@@ -2513,7 +2513,10 @@ impl Controller {
         state.offer_system_menu(rf_platform::shell::SYSTEM_MENU);
         state.set_removal_offer(self.removal.borrow().as_ref().and_then(|c| c.offer));
         state.settle_views(&mut effects);
-        if !self.saver.writable() {
+        // The folders came while the app ends, which another window asked for: nothing is told
+        // over the closing note (the windows that showed theirs told of the settings before).
+        let ending = self.quitting.borrow().is_some();
+        if !self.saver.writable() && !ending {
             effects.push(Effect::Notice(words::settings_unreadable().to_owned()));
         }
         let places = self.places.borrow().clone();
@@ -2528,6 +2531,12 @@ impl Controller {
             state.set_log_dir(dir);
         }
         state.set_tray(rf_platform::desktop::TRAY);
+        // The window closes for the end as its folders show, as the windows that showed theirs
+        // did, before it takes the engine's news that came before its state: the end's guards
+        // drop here what they drop there (a question, the journal's error, a job's toast).
+        if ending {
+            state.app_ends();
+        }
         for early in self.early.take() {
             effects.extend(match early {
                 Early::Event(event) => state.job_event(event),
@@ -2542,11 +2551,6 @@ impl Controller {
                 }
                 Early::Inherit(inheritance) => inheritance.hand_to(&mut state),
             });
-        }
-        // The folders came while the app ends, which another window asked for: this window
-        // closes for the end as they show, as the windows that showed theirs did.
-        if self.quitting.borrow().is_some() {
-            state.app_ends();
         }
         *self.state.borrow_mut() = Some(state);
         self.apply(effects);
@@ -3120,8 +3124,9 @@ impl Controller {
 
     /// The record of the drag of rows in flight ([`windows::flight`]), when the system's drag
     /// that carries `items` is that drag from another window of the app: the id it carries is
-    /// the record's. The record is the app's own copy, so nothing of the window the rows came from
-    /// is called or borrowed: that window may be inside the system's loop of the drag (Windows).
+    /// the record's. It is the registry's record, shared, so nothing of the window the rows came
+    /// from is called or borrowed: that window may be inside the system's loop of the drag
+    /// (Windows).
     fn flight_of(&self, items: &DroppedItems) -> Option<Rc<Flight>> {
         windows::flight().filter(|flight| flight.window != self.id && items.ours == Some(flight.id))
     }

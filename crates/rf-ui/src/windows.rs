@@ -9,8 +9,9 @@
 //! It also keeps the record of the drag of rows in flight (DND-01, 창↔창): the window a drag of
 //! its rows leaves as the system's drag notes what it carries ([`take_off`]) before the system
 //! takes it, and forgets it as the system tells its end ([`landed`]). Another window the drag
-//! comes over reads that owned copy ([`flight`]) and never calls into the window it came from,
-//! which may be inside the system's loop of that drag, its state free but its stack not.
+//! comes over reads the registry's record ([`flight`]), which it shares, and never calls into
+//! the window it came from, which may be inside the system's loop of that drag, its state free
+//! but its stack not.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

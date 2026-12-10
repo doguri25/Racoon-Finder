@@ -19,7 +19,7 @@ use rf_platform::shell::{Owner, WindowPoint};
 use slint::ComponentHandle;
 
 use super::super::drops::WindowDrops;
-use super::super::{Controller, connect, testkit, window_focused};
+use super::super::{Controller, Early, connect, testkit, window_focused};
 use crate::dialogs::{ConfirmPurpose, ConflictChoice, Modal};
 use crate::jobs::{JobEffect, Jobs};
 use crate::keys::{Command, Mods};
@@ -54,6 +54,11 @@ struct Pair {
 impl Pair {
     /// Window A alone, shown, with its listings.
     fn new() -> Pair {
+        Pair::saving(true)
+    }
+
+    /// [`Pair::new`], with settings the app may write only where `writable`.
+    fn saving(writable: bool) -> Pair {
         i_slint_backend_testing::init_no_event_loop();
         let dir = tempfile::tempdir().expect("a temporary folder");
         let root = dir.path().canonicalize().expect("the folder's real path");
@@ -72,7 +77,7 @@ impl Pair {
             move |question| asked.lock().is_ok_and(|asked| asked.send(question).is_ok()),
         )
         .expect("the engine");
-        let saver = Saver::new(root.join("config"), true);
+        let saver = Saver::new(root.join("config"), writable);
         windows::clear();
         let a = ui_bridge::new_main_window().expect("the window");
         a.window().set_size(slint::LogicalSize::new(1280.0, 800.0));
@@ -931,6 +936,88 @@ fn a_second_quit_from_another_window_while_the_app_ends_does_nothing() {
     slint::platform::update_timers_and_animations();
     assert_eq!(worker(), Some(first), "one end");
     with(b_id, Controller::quit);
+    assert_eq!(worker(), Some(first), "one end");
+    drop(c);
+    let end = p
+        .controller
+        .quitting
+        .borrow_mut()
+        .take()
+        .expect("the end's worker");
+    end.join().expect("the end's work");
+    p.end();
+}
+
+/// A window whose folders arrive while the app ends shows no notice over its closing note, as a
+/// window that showed its folders before shows none that comes during the end: not the journal's
+/// error the engine told it before its state came, nor the settings the app may not write, which
+/// C, open before the end, told of then. It ends with the end under way.
+#[test]
+fn a_window_whose_folders_arrive_while_the_app_ends_tells_nothing_over_the_closing_note() {
+    let mut p = Pair::saving(false);
+    // B is still looking at its folders; C, A's second 새 창, shows its own and tells of the
+    // settings.
+    let session = p.show_b();
+    let b_id = p.b_id();
+    let (c_id, c_session) = p.controller.show_beside().expect("a third window");
+    let local = |path: &Path| VPath::local(path).expect("a local path");
+    with(c_id, |c| {
+        c.open(
+            local(&p.left),
+            local(&p.right),
+            c_session,
+            &[],
+            None,
+            &TimeZone::UTC,
+        );
+    })
+    .expect("C is in the list");
+    slint::platform::update_timers_and_animations();
+    let c = with(c_id, |c| c.window.upgrade())
+        .flatten()
+        .expect("C's window");
+    assert!(texts(&c, words::settings_unreadable()) > 0, "C tells of it");
+    p.a.invoke_command("quit".into());
+    slint::platform::update_timers_and_animations();
+    let worker = || {
+        p.controller
+            .quitting
+            .borrow()
+            .as_ref()
+            .map(|end| end.thread().id())
+    };
+    let first = worker().expect("the end under way");
+    // The engine tells B of the journal's error while the app ends, before B's state comes.
+    with(b_id, |c| {
+        c.job_event(JobEvent::JournalError {
+            message: "the journal".to_owned(),
+        });
+    })
+    .expect("B is in the list");
+    let kept = with(b_id, |c| {
+        matches!(
+            c.early.borrow().last(),
+            Some(Early::Event(JobEvent::JournalError { .. }))
+        )
+    });
+    assert_eq!(kept, Some(true), "B keeps it");
+    p.b_finds_its_folders(session);
+    assert!(Pair::state_of(b_id, AppState::quitting), "B ends");
+    assert_eq!(p.b().get_dialog(), DialogKind::Closing);
+    assert_eq!(p.b().get_closing_text(), words::closing());
+    assert_eq!(
+        texts(p.b(), words::journal_error()),
+        0,
+        "no news over the note"
+    );
+    assert_eq!(
+        texts(p.b(), words::settings_unreadable()),
+        0,
+        "no notice either"
+    );
+    // 끝내기 in B: the end under way is the only one.
+    p.b().invoke_command("quit".into());
+    slint::platform::update_timers_and_animations();
     assert_eq!(worker(), Some(first), "one end");
     drop(c);
     let end = p
