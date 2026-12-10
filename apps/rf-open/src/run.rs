@@ -48,8 +48,8 @@ pub(crate) enum Outcome {
 /// - The app answers `OK`: [`Outcome::Delivered`].
 /// - It is ending, refuses, does not answer within the wait (it hangs), the connection breaks,
 ///   or the request cannot be sent: [`Outcome::Fallback`]. The app is not started again.
-/// - No app serves: the run starts the app with the place on its command line, then asks it to
-///   [`Request::Show`] until it answers. `OK` is [`Outcome::Started`] (an app that has ended
+/// - No app serves: with time left, the run starts the app with the place on its command line,
+///   then asks it to [`Request::Show`] until it answers; with none, it falls back at once. `OK` is [`Outcome::Started`] (an app that has ended
 ///   but answers handed the place on to the app that does). The run falls back when the app
 ///   cannot start, answers anything else, has ended with no server answering, or the wait is
 ///   over.
@@ -65,7 +65,9 @@ pub(crate) fn run(request: &OpenRequest, wait: Duration, world: &mut impl World)
         Err(SendError::NoServer) => {}
         Ok(Reply::Ending | Reply::Refused(_)) | Err(_) => return Outcome::Fallback,
     }
-    if !world.start_app(&app_args(request)) {
+    // An app started with no time left would come up after the fallback and open the place a
+    // second time.
+    if time_left(deadline, world.now()).is_none() || !world.start_app(&app_args(request)) {
         return Outcome::Fallback;
     }
     loop {
@@ -326,13 +328,15 @@ mod tests {
             assert_eq!(run_with(&mut fake), Outcome::Fallback, "{then:?}");
             assert_eq!(fake.shows(), 1, "{then:?}");
         }
-        // A wait of nothing starts the app and gives it no time.
+        // With no time left once no server answers (a wait of nothing), the app is not started:
+        // it would come up after the fallback and open the place a second time.
         let mut fake = Fake::new(&[Answer::NoServer], Answer::Ok);
         assert_eq!(
             run(&a_folder(), Duration::ZERO, &mut fake),
             Outcome::Fallback
         );
-        assert_eq!(fake.started.len(), 1);
+        assert_eq!(fake.started, Vec::<Vec<OsString>>::new());
+        assert_eq!(fake.shows(), 0);
     }
 
     fn an_app_that_cannot_start_or_ends_falls_back_at_once() {
