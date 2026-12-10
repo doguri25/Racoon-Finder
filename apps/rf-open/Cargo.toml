@@ -11,12 +11,6 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# The root is not `src/main.rs`: the workspace's checks know the app's main as `apps/*/src/main.rs`
-# (rf-ui's language test: the one place a run's language is set), and the launcher is not the app.
-[[bin]]
-name = "rf-open"
-path = "src/launcher.rs"
-
 # The launcher starts on every folder the shell opens and must stay small and quick (PRD WINX-03:
 # under 1 MB, built with the `launcher` profile): no UI, no `rf-platform`, no `rf-ui`.
 [dependencies]

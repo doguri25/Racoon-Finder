@@ -955,12 +955,23 @@ mod tests {
         );
         // The check sees the calls it allows.
         assert!(switching > 0, "{SWITCHING_TESTS} switches no language");
-        let (_, main, _) = sources
+        // The app's main sets the language once as it starts, and no other app's main does
+        // (the launcher's has no words): the calls of every `apps/*/src/main.rs` are counted
+        // together, in no order of the folder's.
+        let inits: Vec<(&str, usize)> = sources
             .iter()
-            .find(|(name, _, _)| named(name, CHANGE_THE_LANGUAGE[0].1))
-            .expect("the app's main");
-        let main: String = main.iter().collect();
-        assert_eq!(calls_of(&main, "init", false).len(), 1);
+            .filter(|(name, _, _)| named(name, CHANGE_THE_LANGUAGE[0].1))
+            .map(|(name, main, _)| {
+                let main: String = main.iter().collect();
+                (name.as_str(), calls_of(&main, "init", false).len())
+            })
+            .collect();
+        assert!(!inits.is_empty(), "no app's main");
+        assert_eq!(
+            inits.iter().map(|(_, calls)| calls).sum::<usize>(),
+            1,
+            "{inits:?}"
+        );
     }
 
     /// Test support that is compiled into the library (`rf_vfs::testkit`, which the tests of
