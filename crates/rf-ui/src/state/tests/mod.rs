@@ -2,7 +2,8 @@
 //! file commands, the jobs and the dialogs ([`jobs`]), dragging rows ([`drag`]) and out of the
 //! window ([`drag_out`]), and the layout and the commands between the panes ([`layout`]), the
 //! tree from the keyboard ([`sidebar`]),
-//! the tabs ([`tabs`]), the selection tools and listing again ([`select`]), the system clipboard
+//! the tabs ([`tabs`]), the selection tools and listing again ([`select`]), what windows beside
+//! each other give and take ([`beside`]), the system clipboard
 //! ([`clipboard`]), the properties window ([`properties`]), the item menu and the system's ways
 //! to open an item ([`shell`]), the folder tree's modes and the toolbar ([`trees`]), with the
 //! helpers they share.
@@ -17,6 +18,7 @@ use slint::platform::Key;
 use std::sync::Arc;
 
 mod address;
+mod beside;
 mod clipboard;
 mod copies;
 mod drag;

@@ -46,12 +46,13 @@ impl AppState {
     }
 
     /// What every window shares of `settings`, which another window changed: the recent
-    /// targets, the sidebar's favorites and recent folders, the folders' views and the choices
-    /// of 보기 ▸ 설정. The look and the language are the window's ([`crate::controller`]); the
-    /// tabs, the layout and the place are this window's own and stay.
+    /// targets, the sidebar's favorites and recent folders (what differs only:
+    /// [`AppState::take_shared_sidebar`]), the folders' views and the choices of 보기 ▸ 설정.
+    /// The look and the language are the window's ([`crate::controller`]); the tabs, the layout
+    /// and the place are this window's own and stay.
     pub fn take_shared(&mut self, settings: &Settings) -> Vec<Effect> {
         self.set_recent_targets(settings.recent());
-        let effects = self.restore_sidebar(settings);
+        let effects = self.take_shared_sidebar(settings);
         self.set_views(settings.views());
         self.set_drag_default(settings.drag_default);
         self.set_move_undo_toast(settings.move_undo_toast);

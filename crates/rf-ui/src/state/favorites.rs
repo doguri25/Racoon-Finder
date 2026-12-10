@@ -179,6 +179,60 @@ impl AppState {
         effects
     }
 
+    /// Another window changed what the windows share of the sidebar (LAY-07), to `settings`:
+    /// this one takes only what differs, so that its trees, its cursor and an open picker stay
+    /// as they are. A change of the favorites starts the trees again from the new roots, as it
+    /// does in the window that made it; the recent folders change in place, the folders found
+    /// missing that stay listed keep their marks, and only the new ones are looked at.
+    pub(super) fn take_shared_sidebar(&mut self, settings: &Settings) -> Vec<Effect> {
+        let favorites: Vec<Favorite> = settings
+            .favorites
+            .iter()
+            .filter(|favorite| favorite.folder().is_some())
+            .cloned()
+            .collect();
+        let edited = settings.favorites_emptied || !favorites.is_empty();
+        let mut effects = Vec::new();
+        if favorites != self.kept.favorites || edited != self.kept.edited {
+            effects = self.set_favorites(favorites, settings.favorites_emptied);
+        }
+        effects.extend(self.take_recent_folders(settings.recent_visits()));
+        self.set_recent_folded(settings.recent_folded);
+        effects
+    }
+
+    /// The recent folders another window left, `folders`, in place of these: see
+    /// [`AppState::take_shared_sidebar`].
+    fn take_recent_folders(&mut self, folders: Vec<VPath>) -> Vec<Effect> {
+        let mut seen = HashSet::new();
+        let recent: Vec<VPath> = folders
+            .into_iter()
+            .filter(|folder| seen.insert(folder.clone()))
+            .take(RECENT_FOLDERS)
+            .collect();
+        if recent == self.kept.recent {
+            return Vec::new();
+        }
+        let new: Vec<VPath> = recent
+            .iter()
+            .filter(|folder| !self.kept.recent.contains(folder))
+            .cloned()
+            .collect();
+        self.kept.recent = recent;
+        let asked = self.folders_to_check();
+        self.kept.missing.retain(|gone| asked.contains(gone));
+        if let Some(RecentAt::Item(at)) = self.kept.cursor {
+            self.kept.cursor = Some(match self.kept.recent.len().checked_sub(1) {
+                Some(last) => RecentAt::Item(at.min(last)),
+                None => RecentAt::Head,
+            });
+        }
+        if new.is_empty() || !self.kept.look.may_start() {
+            return Vec::new();
+        }
+        vec![Effect::CheckFolders(new)]
+    }
+
     /// Puts what the settings keep of the sidebar into `settings`: the favorites the user keeps
     /// (none until they edited the list, or a list they emptied), the recent folders and whether
     /// their group is folded.
