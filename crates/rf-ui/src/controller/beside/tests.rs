@@ -884,12 +884,30 @@ fn the_app_s_end_keeps_every_window_open() {
 }
 
 /// 끝내기 from another window while the app ends: nothing starts again (no second end, no second
-/// worker), and every window shows the closing note, not only the one that asked.
+/// worker), and every window shows the closing note, not only the one that asked: a window that
+/// shows its folders at once, and one whose folders arrive while the app ends as they arrive.
 #[test]
 fn a_second_quit_from_another_window_while_the_app_ends_does_nothing() {
     let mut p = Pair::new();
-    p.open_b();
+    // B is still looking at its folders; C, A's second 새 창, shows its own.
+    let session = p.show_b();
     let b_id = p.b_id();
+    let (c_id, c_session) = p.controller.show_beside().expect("a third window");
+    let local = |path: &Path| VPath::local(path).expect("a local path");
+    with(c_id, |c| {
+        c.open(
+            local(&p.left),
+            local(&p.right),
+            c_session,
+            &[],
+            None,
+            &TimeZone::UTC,
+        );
+    })
+    .expect("C is in the list");
+    let c = with(c_id, |c| c.window.upgrade())
+        .flatten()
+        .expect("C's window");
     p.a.invoke_command("quit".into());
     slint::platform::update_timers_and_animations();
     let worker = || {
@@ -900,15 +918,21 @@ fn a_second_quit_from_another_window_while_the_app_ends_does_nothing() {
             .map(|end| end.thread().id())
     };
     let first = worker().expect("the end under way");
-    for (id, window) in [(p.a_id, &p.a), (b_id, p.b())] {
+    assert_eq!(with(b_id, |c| c.state.borrow().is_none()), Some(true));
+    // B's folders arrive while the app ends: B closes for the end as it shows them.
+    p.b_finds_its_folders(session);
+    for (id, window) in [(p.a_id, &p.a), (b_id, p.b()), (c_id, &c)] {
         assert!(Pair::state_of(id, AppState::quitting), "{id:?} ends");
         assert_eq!(window.get_dialog(), DialogKind::Closing, "{id:?}");
         assert_eq!(window.get_closing_text(), words::closing(), "{id:?}");
     }
-    // 끝내기 in B: the end under way is the only one.
+    // 끝내기 in B, by its key or straight to the end: the end under way is the only one.
     p.b().invoke_command("quit".into());
     slint::platform::update_timers_and_animations();
     assert_eq!(worker(), Some(first), "one end");
+    with(b_id, Controller::quit);
+    assert_eq!(worker(), Some(first), "one end");
+    drop(c);
     let end = p
         .controller
         .quitting

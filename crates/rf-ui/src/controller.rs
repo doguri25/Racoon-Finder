@@ -2543,6 +2543,11 @@ impl Controller {
                 Early::Inherit(inheritance) => inheritance.hand_to(&mut state),
             });
         }
+        // The folders came while the app ends, which another window asked for: this window
+        // closes for the end as they show, as the windows that showed theirs did.
+        if self.quitting.borrow().is_some() {
+            state.app_ends();
+        }
         *self.state.borrow_mut() = Some(state);
         self.apply(effects);
         self.fit_preview();
