@@ -341,8 +341,9 @@ thread_local! {
 /// The window that was active last of those that show their folders (their state has come);
 /// `None` while none does. A window still looking at its folders can show no question yet: one
 /// that shows its folders asks at once, and a job waits for no worker that may be slow to
-/// answer. A closing window's jobs and questions go to it ([`Controller::close_requested`]),
-/// and it makes the saves of the settings, whose shared part it shows.
+/// answer. A closing window's jobs and questions go to it ([`Controller::close_requested`]), as
+/// a job's question does ([`super::ask_question`]), and it makes the saves of the settings,
+/// whose shared part it shows.
 pub(super) fn ready_window() -> Option<WindowId> {
     windows::by_activity()
         .into_iter()

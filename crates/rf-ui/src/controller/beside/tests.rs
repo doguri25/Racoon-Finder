@@ -361,6 +361,31 @@ fn a_window_that_closes_leaves_its_question_to_a_window_that_shows_its_folders()
 }
 
 #[test]
+fn a_job_s_question_goes_to_a_window_that_shows_its_folders() {
+    let mut p = Pair::new();
+    std::fs::write(p.right.join("x.txt"), b"old").expect("a file");
+    p.a_moves_x();
+    let question = p.next_question();
+    // 새 창: B, still looking at its folders, is the window active last.
+    let session = p.show_b();
+    let b_id = p.b_id();
+    assert_eq!(windows::active(), Some(b_id));
+
+    // The question, as the event loop hands it on: A, which shows its folders, asks at once.
+    super::super::ask_question(question);
+    assert!(asks_about_a_name(p.a_id), "A asks");
+    // B's folders come: it does not ask too.
+    p.b_finds_its_folders(session);
+    assert!(!asks_about_a_name(b_id));
+    with(p.a_id, |c| {
+        c.update(|s| s.conflict_answered(ConflictChoice::Skip, false));
+    });
+    assert_eq!(p.next_end().outcome, rf_jobs::Outcome::Completed);
+    assert!(p.left.join("x.txt").exists(), "skipped");
+    p.end();
+}
+
+#[test]
 fn only_the_last_window_s_close_asks_about_the_jobs() {
     let mut p = Pair::new();
     p.open_b();

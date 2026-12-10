@@ -189,15 +189,21 @@ pub fn job_event(event: JobEvent) {
     }
 }
 
-/// Hands a question of a job to the window that was active last, from the job's worker
-/// thread; `false` when the event loop has ended, and nobody is left to answer it.
+/// Hands a question of a job to the windows ([`ask_question`]), from the job's worker thread;
+/// `false` when the event loop has ended, and nobody is left to answer it.
 pub fn post_question(question: Question) -> bool {
-    slint::invoke_from_event_loop(move || {
-        // Without a window (the last has closed) the question stays open until the engine's
-        // end releases it.
-        windows::with_active(|c| c.question(question));
-    })
-    .is_ok()
+    slint::invoke_from_event_loop(move || ask_question(question)).is_ok()
+}
+
+/// A question of a job, on the thread of the event loop: the window active last of those that
+/// show their folders asks it at once ([`beside::ready_window`]), as a closing window's
+/// questions go. While no window shows its folders yet, the one active last keeps it until its
+/// state comes. Without a window (the last has closed) the question stays open until the
+/// engine's end releases it.
+fn ask_question(question: Question) {
+    if let Some(id) = beside::ready_window().or_else(windows::active) {
+        with(id, |c| c.question(question));
+    }
 }
 
 /// A second start of the app asked this one to show its window ([`crate::instance`]), from
