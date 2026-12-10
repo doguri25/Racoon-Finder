@@ -241,8 +241,10 @@ fn an_app_that_does_not_answer_in_time_falls_back_once() {
     let status = case.launch(300, &[arg(&folder)], false);
     assert!(status.success(), "{status}");
     assert_eq!(case.decisions(), explorer_at(&folder));
-    // The request did reach the server, which had not answered when the launcher gave up.
-    assert!(matches!(requests.try_recv(), Ok(Request::Open(_))));
+    // The request did reach the server, which had not answered when the launcher gave up. The
+    // launcher gives up after its wait whether or not the server's thread has come to the
+    // handler yet, so the request is waited for, not taken as already there.
+    assert!(matches!(requests.recv_timeout(STUCK), Ok(Request::Open(_))));
     let _ = release.send(());
     drop(server);
 }
