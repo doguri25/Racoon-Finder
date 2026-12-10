@@ -305,6 +305,25 @@ fn two_windows_on_one_folder_both_see_a_new_folder() {
 }
 
 #[test]
+fn two_windows_on_one_folder_both_see_a_rename() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().canonicalize().unwrap();
+    std::fs::write(dir.join("old.txt"), b"old").unwrap();
+    let mut a = Live::open(local(&dir));
+    let mut b = Live::open(local(&dir));
+    a.arm_watch(&dir);
+    b.arm_watch(&dir);
+
+    // A rename in one window (here on disk, as its job does it) shows in both lists.
+    std::fs::rename(dir.join("old.txt"), dir.join("새 이름.txt")).unwrap();
+    for (live, which) in [(&mut a, "A"), (&mut b, "B")] {
+        live.wait_for(&format!("the new name in {which}"), |live| {
+            live.shows("새 이름.txt") && !live.shows("old.txt")
+        });
+    }
+}
+
+#[test]
 fn vanished_folder_goes_to_nearest_parent() {
     let t = tempfile::tempdir().unwrap();
     let inner = t.path().join("a").join("b");
