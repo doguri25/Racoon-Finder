@@ -1506,6 +1506,10 @@ export component MainWindow inherits Window {
                         root.tree-clicked(0, index);
                         keys.focus();
                     }
+                    // A left or middle press on its list's empty part, as a click on a row.
+                    blank-pressed => {
+                        keys.focus();
+                    }
                     row-toggled(index) => {
                         root.tree-toggled(0, index);
                         keys.focus();
@@ -1608,6 +1612,10 @@ export component MainWindow inherits Window {
                             root.tree-clicked(0, index);
                             keys.focus();
                         }
+                        // A left or middle press on its list's empty part, as a click on a row.
+                        blank-pressed => {
+                            keys.focus();
+                        }
                         row-toggled(index) => {
                             root.tree-toggled(0, index);
                             keys.focus();
@@ -1656,6 +1664,10 @@ export component MainWindow inherits Window {
                         }
                         row-clicked(index) => {
                             root.tree-clicked(1, index);
+                            keys.focus();
+                        }
+                        // A left or middle press on its list's empty part, as a click on a row.
+                        blank-pressed => {
                             keys.focus();
                         }
                         row-toggled(index) => {

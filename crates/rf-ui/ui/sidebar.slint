@@ -531,6 +531,9 @@ export component Sidebar inherits Rectangle {
     callback favorite-menu-wanted(index: int, x: length, y: length);
     callback blank-menu-wanted(x: length, y: length);
     callback folder-menu-wanted(index: int, x: length, y: length);
+    // A left or middle press on the part of the list that is no row: the window gives the
+    // panes the keys, as at a click on a row.
+    callback blank-pressed();
 
     // The place of the tree under the point (`x`, `y`) of the window: in its list, the row the
     // pointer moved over last (`pointed-row`), the gap of the list of favorites at its edge, or
@@ -663,8 +666,11 @@ export component Sidebar inherits Rectangle {
         }
     }
 
-    // A right press on the part of the list that is no row asks for the menu of the empty part
-    // (a row takes its own presses); the other presses there do nothing.
+    // A right press on the part of the list that is no row (a group's head, the room beside the
+    // rows and under them) asks for the menu of the empty part (a row takes its own presses); a
+    // left or middle press there gives the keys to the panes, as a click on a row does
+    // (`blank-pressed`), which it did before this area was here: it went on to the window's
+    // keys.
     AppMenuArea {
         x: root.list-x;
         y: root.list-y;
@@ -673,6 +679,9 @@ export component Sidebar inherits Rectangle {
         enabled: root.accepts-drops;
         wanted(x, y) => {
             root.blank-menu-wanted(x, y);
+        }
+        other-pressed => {
+            root.blank-pressed();
         }
 
         list := ListView {
@@ -795,6 +804,7 @@ export component TreeBox inherits FocusScope {
     callback favorite-menu-wanted(index: int, x: length, y: length);
     callback blank-menu-wanted(x: length, y: length);
     callback folder-menu-wanted(index: int, x: length, y: length);
+    callback blank-pressed();
 
     public function scroll-to(index: int) {
         sidebar.scroll-to(index);
@@ -883,6 +893,9 @@ export component TreeBox inherits FocusScope {
         }
         folder-menu-wanted(index, x, y) => {
             root.folder-menu-wanted(index, x, y);
+        }
+        blank-pressed => {
+            root.blank-pressed();
         }
     }
 }

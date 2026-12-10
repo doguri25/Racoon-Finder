@@ -497,14 +497,20 @@ export component AppMenu {
 // window's coordinates, for `app-menu.open(x, y, 0px)` once Rust has the menu's items. The keys
 // that open a menu (the menu key, Shift+F10, macOS ⌃↩) are `keys.rs`'s, never this one's; a
 // long press is Rust's (`pointer.rs`). It takes every press it is under, as a `TouchArea` does:
-// a left click comes as `clicked`, for what a click there did before it was here, and
-// `enabled: false` leaves the presses to its children and to what is under it.
+// a left click comes as `clicked`, and the press of any other button than the right one as
+// `other-pressed`, for what such a press there did before it was here (the menus Slint opened
+// took the right press alone, and left the others to what was under them); `enabled: false`
+// leaves the presses to its children and to what is under it.
 export component AppMenuArea inherits TouchArea {
     callback wanted(x: length, y: length);
+    // A button other than the right one went down here (left, middle), as it starts.
+    callback other-pressed();
 
     pointer-event(event) => {
         if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
             root.wanted(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        } else if (event.kind == PointerEventKind.down) {
+            root.other-pressed();
         }
     }
 }

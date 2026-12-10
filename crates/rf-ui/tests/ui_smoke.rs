@@ -9658,6 +9658,64 @@ fn a_press_beside_a_sidebar_menu_only_closes_it() {
     press(&window, Key::Escape);
 }
 
+/// A left or a middle press on the part of the sidebar's list that is no row (a group's head,
+/// the room under the rows) gives the keys to the panes, as a click on a row does, and as it
+/// did when the menu of the empty part was Slint's (which took the right press alone, and left
+/// the others to the window's keys): F6 gives the tree the keys, and after the press ↓ is the
+/// panes' (it moves the list's cursor), not the tree's. No menu opens.
+#[test]
+fn a_left_or_middle_press_on_the_sidebar_s_empty_part_gives_the_keys_to_the_panes() {
+    use slint::platform::PointerEventButton;
+    let (window, _calls) = sidebar_window();
+    let keys = Calls::default();
+    // F6 gives the tree the keys, as Rust does with it (`focus-tree`).
+    let f6 = special(Key::F6);
+    let weak = window.as_weak();
+    let record = keys.clone();
+    window.on_key(move |text, _, _, _, _, _| {
+        if text == f6.as_str() {
+            if let Some(window) = weak.upgrade() {
+                window.invoke_focus_tree(0);
+            }
+        } else {
+            record.note("panes");
+        }
+        true
+    });
+    let record = keys.clone();
+    window.on_tree_key(move |_, _, _, _, _, _| {
+        record.note("tree");
+        true
+    });
+    let list = labelled(&window, "폴더 트리", AccessibleRole::List)
+        .into_iter()
+        .find(|list| list.size().width > 0.0)
+        .expect("the tree's list");
+    let (top, bottom) = (
+        list.absolute_position().y,
+        list.absolute_position().y + list.size().height,
+    );
+    // The head of the favorites, in that list.
+    let head = labelled(&window, "즐겨찾기", AccessibleRole::Text)
+        .into_iter()
+        .map(|text| centre(&text))
+        .find(|at| at.y > top && at.y < bottom)
+        .expect("the favorites' head");
+    let usb = centre_of(&window, "USB", AccessibleRole::ListItem);
+    let below = LogicalPosition::new(usb.x, usb.y + 150.0);
+    for (place, at) in [("head", head), ("below", below)] {
+        for button in [PointerEventButton::Left, PointerEventButton::Middle] {
+            press(&window, Key::F6);
+            press(&window, Key::DownArrow);
+            assert_eq!(keys.take(), ["tree"], "{place} {button:?}");
+            button_at(&window, at, button);
+            assert_eq!(shown_menu(&window), None, "{place} {button:?}");
+            press(&window, Key::DownArrow);
+            assert_eq!(keys.take(), ["panes"], "{place} {button:?}");
+        }
+    }
+}
+
 /// The left pane's column heads in `words`' language, as Rust would give them (the tests keep
 /// Rust's own words Korean).
 fn heads_in(window: &MainWindow, words: &Localizer) {
