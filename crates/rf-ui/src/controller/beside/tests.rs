@@ -1,7 +1,9 @@
 //! Two main windows on one job engine (LAY-07): what closing one does with its jobs and its job
 //! window, which close asks before the app ends, the settings both windows share, which window a
-//! second start shows, and each window's own menu.
+//! second start shows, each window's own menu, and a drag of rows from one onto the other
+//! (DND-01).
 
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -12,19 +14,22 @@ use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use jiff::tz::TimeZone;
 use rf_core::{Entry, EntryKind, VPath};
 use rf_jobs::{JobEvent, JobReport, JobSpec, TransferMode, TransferOptions, TransferSpec};
+use rf_platform::dnd::{DragMods, DropEffect, DropHandler, DroppedItems, Effects};
+use rf_platform::shell::{Owner, WindowPoint};
 use slint::ComponentHandle;
 
+use super::super::drops::WindowDrops;
 use super::super::{Controller, connect, testkit, window_focused};
-use crate::MainWindow;
 use crate::dialogs::{ConfirmPurpose, ConflictChoice, Modal};
 use crate::jobs::{JobEffect, Jobs};
 use crate::keys::{Command, Mods};
 use crate::loader::LoadEvent;
 use crate::resolver::Question;
 use crate::settings::{Density, DragDefault, Saver, Session, Settings, ThemeChoice};
-use crate::state::{AppState, Column, Effect, LEFT, Paging};
+use crate::state::{AppState, Column, DropSource, Effect, LEFT, Paging};
 use crate::ui_bridge;
 use crate::windows::{self, WindowId, with};
+use crate::{DragPointer, DropPlace, MainWindow};
 
 /// The longest a test waits for the engine.
 const WAIT: Duration = Duration::from_secs(20);
@@ -880,5 +885,136 @@ fn the_app_s_end_asks_once_while_a_job_runs_and_cancel_keeps_every_window() {
     assert!(!Pair::state_of(p.a_id, AppState::quitting));
     assert!(p.controller.quitting.borrow().is_none());
     p.next_end();
+    p.end();
+}
+
+thread_local! {
+    /// Where the stand-in of the system's drag takes the drag of window A's rows: over window B,
+    /// at a point of B's.
+    static ONTO: Cell<Option<(WindowId, WindowId, WindowPoint)>> = const { Cell::new(None) };
+    /// What the stand-in heard.
+    static HEARD: RefCell<Option<Heard>> = const { RefCell::new(None) };
+}
+
+/// What the stand-in of the system's drag heard: B's answers to the drag's step over it and to
+/// its drop, whether the record of the drag in flight named A's drag while it ran, and whose drag
+/// B took it for over its list.
+type Heard = (
+    Option<DropEffect>,
+    Option<DropEffect>,
+    bool,
+    Option<DropSource>,
+);
+
+/// The system's drag of window A's rows as Windows runs it, inside A's call: it passes over
+/// window B and drops there with no key, then tells A its end (a move answers no effect on
+/// Windows). A's state is held all the while, as the stack of A is inside the call: B can borrow
+/// nothing of A's, and calling into A would fail.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "it stands in for the system's call, which can fail"
+)]
+fn drag_onto_b(
+    _owner: Owner,
+    paths: &[PathBuf],
+    allowed: Effects,
+    ours: u64,
+    done: Box<dyn FnOnce(Option<DropEffect>)>,
+) -> std::io::Result<()> {
+    let (a_id, b_id, at) = ONTO.get().expect("where the drag goes");
+    let items = DroppedItems {
+        paths: paths.to_vec(),
+        ours: Some(ours),
+        skipped: 0,
+    };
+    let heard = with(a_id, |a| {
+        let _held = a.state.borrow_mut();
+        let in_flight =
+            windows::flight().is_some_and(|flight| flight.window == a_id && flight.id == ours);
+        let b = WindowDrops(b_id);
+        let over = b.over(at, DragMods::default(), allowed, &items);
+        let source = with(b_id, |b| {
+            b.state
+                .borrow()
+                .as_ref()
+                .map(|state| state.drop_source(Some(ours)))
+        })
+        .flatten();
+        let dropped = b.drop(at, DragMods::default(), allowed, items, false);
+        (over, dropped, in_flight, source)
+    })
+    .expect("A is open");
+    HEARD.set(Some(heard));
+    done(None);
+    Ok(())
+}
+
+/// A point of `window` over the list of its right pane, where a drop goes into that pane's
+/// folder.
+fn over_right_list(window: &MainWindow) -> WindowPoint {
+    let steps = |count: u16| (0..count).map(|step| f32::from(step) * 16.0);
+    for y in steps(80) {
+        for x in steps(160) {
+            let found = window.invoke_spot_at(x, y);
+            if found.found && found.place == DropPlace::List && found.side == 1 && found.index < 0 {
+                return WindowPoint { x, y };
+            }
+        }
+    }
+    panic!("the right pane's list is in the window");
+}
+
+#[test]
+fn a_drag_of_rows_onto_another_window_moves_and_that_window_undoes_it() {
+    let mut p = Pair::new();
+    p.open_b();
+    let b_id = p.b_id();
+    ONTO.set(Some((p.a_id, b_id, over_right_list(p.b()))));
+    HEARD.set(None);
+    p.controller.system_drag.set(drag_onto_b);
+
+    // A's row of x.txt is pressed and dragged past A's edges, the left button down.
+    p.controller
+        .update(|state| state.press_row(LEFT, 0, false, false));
+    p.a.global::<DragPointer<'_>>().set_rows(true);
+    p.controller.left_down.set(true);
+    p.controller.drag_leaves();
+
+    // B took it as a drag of rows: a move without a key, from the record of the drag in flight
+    // that A left before the system's drag began.
+    assert_eq!(
+        HEARD.take(),
+        Some((
+            Some(DropEffect::Move),
+            Some(DropEffect::Move),
+            true,
+            Some(DropSource::ThisApp { window: p.a_id })
+        ))
+    );
+    // The system told the end: no record is left, and A's drag is over.
+    assert!(windows::flight().is_none());
+    slint::platform::update_timers_and_animations();
+    assert_eq!(Pair::state_of(p.a_id, |s| s.drag().cloned()), None);
+
+    // B's job moves the file into B's right folder; B tells of it and offers its undo
+    // (DND-07), A asks nothing and follows the job.
+    let moved = p.next_end();
+    assert_eq!(moved.outcome, rf_jobs::Outcome::Completed);
+    assert!(!p.left.join("x.txt").exists());
+    assert!(p.right.join("x.txt").exists());
+    assert!(texts(p.b(), "항목 1개를 옮겼습니다") > 0, "B's toast");
+    assert_eq!(texts(&p.a, "항목 1개를 옮겼습니다"), 0, "no toast in A");
+    assert_eq!(Pair::state_of(p.a_id, |s| s.modal().cloned()), None);
+    assert_eq!(Pair::state_of(p.a_id, AppState::active_jobs), 0);
+
+    // One undo in B brings it back.
+    assert!(Pair::state_of(b_id, AppState::can_undo));
+    p.b().invoke_command("undo".into());
+    let undone = p.next_end();
+    assert_eq!(undone.outcome, rf_jobs::Outcome::Completed);
+    assert!(p.left.join("x.txt").exists());
+    assert!(!p.right.join("x.txt").exists());
+    assert_eq!(Pair::state_of(b_id, |s| s.modal().cloned()), None);
+    ONTO.set(None);
     p.end();
 }

@@ -45,7 +45,11 @@
 //! that takes them, with no borrow of the state held (on Windows the system's drag runs inside
 //! that call, and the window's own drop target answers it there). The app deletes nothing once
 //! it ends ([`AppState::drag_out_ended`]). Where the system takes no such drag (Linux), the drag
-//! stays Slint's.
+//! stays Slint's. While it is in flight, the app's other windows find what it carries in the
+//! record the window leaves for them (`crate::windows::take_off`, DND-01 창↔창): one it comes over
+//! takes it as a drag of rows from that window, by the rule between panes, and submits the job of
+//! its drop itself, never calling into the window the rows came from
+//! ([`AppState::drag_in_flight`]).
 //!
 //! The system's own menu of items (Windows' shell menu, OPS-05) and its picker of the ways to
 //! share them (macOS) run on the UI thread, on the next turn of the event loop after they are
@@ -114,9 +118,9 @@ use crate::settings::{
 };
 use crate::state::long_press::Spot;
 use crate::state::{
-    AppState, ClipboardFailure, Column, DropSpot, Effect, Hover, JobSeed, LEFT, Layout, LinkFacts,
-    MenuShown, Paging, PathForm, RIGHT, SavedPlace, Screen, ShellWork, Subfolders, TRASH_COMMANDS,
-    TreeMode, Unkept, dropped_effect, preview_width, start_folders,
+    AppState, ClipboardFailure, Column, DropSpot, Effect, Flight, Hover, JobSeed, LEFT, Layout,
+    LinkFacts, MenuShown, Paging, PathForm, RIGHT, SavedPlace, Screen, ShellWork, Subfolders,
+    TRASH_COMMANDS, TreeMode, Unkept, dropped_effect, preview_width, start_folders,
 };
 use crate::ui_bridge::{
     self, PaneModels, PickModels, PreviewModels, PropertiesModels, RecentBlock, RecentFolder,
@@ -1790,6 +1794,12 @@ struct WindowCalls {
 /// Work for the controller that another thread hands to the UI thread ([`WindowCalls::post`]).
 type Posted = Box<dyn FnOnce(&Controller) + Send>;
 
+/// Carries a drag of rows on out of the window as the system's drag (`rf_platform::dnd::drag_out`,
+/// [`Controller::drag_leaves`]): the system's call in the app; the tests, which have no system's
+/// drag, put a stand-in here.
+type SystemDrag =
+    fn(Owner, &[PathBuf], Effects, u64, Box<dyn FnOnce(Option<DropEffect>)>) -> std::io::Result<()>;
+
 impl Default for WindowCalls {
     fn default() -> WindowCalls {
         WindowCalls {
@@ -2175,6 +2185,8 @@ pub struct Controller {
     /// The drag of rows that left the window goes out on the next turn of the event loop
     /// ([`Controller::pointer_outside`]).
     leaving: Cell<bool>,
+    /// How the drag of rows goes on out of the window ([`SystemDrag`]).
+    system_drag: Cell<SystemDrag>,
     /// The theme, the density and the size of text chosen in the 보기 menu (THEME-07).
     look: Cell<Look>,
     /// Where the settings say the window was (LAY-07), until it is put there once, as the
@@ -2397,6 +2409,7 @@ impl Controller {
             press: pointer::PressWork::new(),
             left_down: Cell::new(false),
             leaving: Cell::new(false),
+            system_drag: Cell::new(dnd::drag_out as SystemDrag),
             checks: RefCell::new(CopyChecks::default()),
             sorter: sorter_for(id),
             matcher: matcher_for(id),
@@ -2944,8 +2957,10 @@ impl Controller {
         self.spring.hover(rest);
     }
 
-    /// A drag of another app (or of this app's rows, through the system's drag) carrying `items`,
-    /// with the keys `mods` held and allowing `allowed`, is over the point `at` of the window: what
+    /// A drag of another app (or of this app's rows, through the system's drag: this window's, or
+    /// another window's whose record of the drag in flight names it, [`Controller::flight_of`])
+    /// carrying `items`, with the keys `mods` held and allowing `allowed`, is over the point `at`
+    /// of the window: what
     /// a drop there would do, for the system's pointer, or `None`. The window shows it as it shows
     /// a drag of rows: what a drop does or why not beside the pointer, the frame of the place
     /// that takes it, the time of a rest there; and the list or the tree under it scrolls when
@@ -2972,8 +2987,12 @@ impl Controller {
             self.leave_tree(&window);
         }
         let spot = ui_bridge::spot_found(&place);
+        let flight = self.flight_of(items);
         let hover = match self.state.try_borrow_mut().ok()?.as_mut() {
-            Some(state) => state.outside_hover(spot, items, mods, allowed),
+            Some(state) => {
+                state.drag_in_flight(flight);
+                state.outside_hover(spot, items, mods, allowed)
+            }
             None => Hover::Nothing,
         };
         let effect = hover.effect(allowed);
@@ -3076,6 +3095,14 @@ impl Controller {
         }
     }
 
+    /// The record of the drag of rows in flight ([`windows::flight`]), when the system's drag
+    /// that carries `items` is that drag from another window of the app: the id it carries is
+    /// the record's. The record is the app's own copy, so nothing of the window the rows came from
+    /// is called or borrowed: that window may be inside the system's loop of the drag (Windows).
+    fn flight_of(&self, items: &DroppedItems) -> Option<Flight> {
+        windows::flight().filter(|flight| flight.window != self.id && items.ours == Some(flight.id))
+    }
+
     /// The drop of another app's drag on `spot`, as [`Controller::outside_drop`] makes it.
     fn drop_outside(
         &self,
@@ -3086,11 +3113,12 @@ impl Controller {
         right_button: bool,
     ) -> Option<DropEffect> {
         let id = self.id;
+        let flight = self.flight_of(&items);
         let (done, effects) = {
             let mut state = self.state.try_borrow_mut().ok()?;
-            state
-                .as_mut()?
-                .outside_drop(spot, items, mods, allowed, right_button)
+            let state = state.as_mut()?;
+            state.drag_in_flight(flight);
+            state.outside_drop(spot, items, mods, allowed, right_button)
         };
         slint::Timer::single_shot(Duration::ZERO, move || {
             with(id, |c| c.update(move |_| effects));
@@ -3349,6 +3377,12 @@ impl Controller {
     ///    window (module `drops`), the drag of rows that came back. Its end comes to
     ///    [`AppState::drag_out_ended`], which does nothing with what the taker did: the app
     ///    deletes nothing.
+    ///
+    /// From just before the system's drag begins until the system tells its end, the app's other
+    /// windows find what it carries in the record of the drag in flight ([`windows::take_off`],
+    /// [`AppState::flight`]): a drop on one of them is that window's drop of these rows, whose job
+    /// it submits and whose undo it offers (DND-01, DND-07). This window does nothing more at the
+    /// end, whatever that window made of it.
     fn drag_leaves(&self) {
         let id = self.id;
         self.leaving.set(false);
@@ -3358,29 +3392,35 @@ impl Controller {
         if !window.global::<DragPointer<'_>>().get_rows() || !self.left_down.get() {
             return;
         }
-        let out = self
-            .state
-            .borrow_mut()
-            .as_mut()
-            .and_then(AppState::drag_leaves_window);
-        let Some(out) = out else {
+        let leaves = self.state.borrow_mut().as_mut().and_then(|state| {
+            let out = state.drag_leaves_window()?;
+            Some((out, state.flight(id)))
+        });
+        let Some((out, flight)) = leaves else {
             return;
         };
         self.end_drag_of_rows(&window);
         let ours = out.ours;
+        if let Some(flight) = flight {
+            windows::take_off(flight);
+        }
         let done: Box<dyn FnOnce(Option<DropEffect>)> = Box::new(move |taken| {
+            // At once, even should this window close before the next turn of the event loop:
+            // the system's drag that ends here is no drag of rows for the other windows any more.
+            windows::landed(ours);
             // Out of the system's call (macOS: its callback) first.
             slint::Timer::single_shot(Duration::ZERO, move || {
                 with(id, |c| c.update(|state| state.drag_out_ended(ours, taken)));
             });
         });
-        let begun = dnd::drag_out(self.owner(), &out.paths, Effects::ALL, out.ours, done);
+        let begun = (self.system_drag.get())(self.owner(), &out.paths, Effects::ALL, ours, done);
         // Nothing waits for the button's release any more: the system's drag has it (winit hears
         // no release of it), or it is up already (a loop of the system took its release), or
         // Slint's drag is over anyway.
         self.left_down.set(false);
         if let Err(error) = begun {
             log_drag_out_failed(&error);
+            windows::landed(ours);
             self.update(|state| state.drag_out_ended(ours, None));
         }
     }

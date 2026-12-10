@@ -12,8 +12,8 @@
 //!   returns, but for the drop description of the drag over the window, which it holds until
 //!   the drag leaves or drops). A drag without `CF_HDROP` (text from a browser) is answered
 //!   `DROPEFFECT_NONE` all the way. The tag of the app's own drag, in its registered format
-//!   ([`ours_format`](super::ours_format)), names the drag when this process started it
-//!   ([`ours_in`](super::ours_in)).
+//!   ([`ours_format`](super::ours_format)), names the drag when this process started it, from
+//!   any of its windows ([`ours_in`](super::ours_in)).
 //! - **The keys and the point:** `grfKeyState` ([`key_mods`](super::key_mods); the right
 //!   button of the drag is noted as it enters, since its release clears it before `Drop`), and
 //!   `POINTL`, a screen point in physical pixels, named in the window's logical pixels

@@ -45,8 +45,9 @@
 //!   never a move. The menu of 놓을 때 묻기 and a refusal take nothing, so the source learns of nothing
 //!   before the user chooses, and the drag image slides back. The app's job deletes each
 //!   original of a move once its copy is done.
-//! - **The app's own drag** (a drag of rows that left the window and came back) is the one whose
-//!   `draggingSource` is the app's own source object ([`DragSource`]): [`ours_of`] names its id.
+//! - **The app's own drag** (a drag of rows that left a window of the app, back over that
+//!   window or over another of the app's) is the one whose `draggingSource` is the app's own
+//!   source object ([`DragSource`]): [`ours_of`] names its id.
 //! - **A drag out** ([`drag_out`]) is a dragging session that the window's view (winit's) begins
 //!   (`beginDraggingSessionWithItems:event:source:`), with a dragging item for each path: its
 //!   file URL, written byte for byte as the clipboard writes it, and its icon
@@ -297,8 +298,9 @@ fn items_of(sender: &ProtocolObject<dyn NSDraggingInfo>) -> Option<DroppedItems>
 }
 
 /// The id of the drag `sender` when this app started it ([`DroppedItems::ours`]): a drag of rows
-/// that left the window and came back, whose `draggingSource` is the app's own source object
-/// ([`DragSource`]). Another app's drag has no source in this process (nil).
+/// that left a window of the app (this one, or another of the app's), whose `draggingSource` is
+/// the app's own source object ([`DragSource`]). Another app's drag has no source in this
+/// process (nil).
 fn ours_of(sender: &ProtocolObject<dyn NSDraggingInfo>) -> Option<u64> {
     let source = sender.draggingSource()?;
     source

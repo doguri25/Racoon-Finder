@@ -100,7 +100,8 @@ pub use clipboard::{
 };
 pub use copies::copy_origins;
 pub use drag::{
-    Drag, DragOut, DropOffer, DropSpot, Hover, MOVE_TOAST_TIME, SPRING_DELAY, dropped_effect,
+    Drag, DragOut, DropOffer, DropSource, DropSpot, Flight, Hover, MOVE_TOAST_TIME, SPRING_DELAY,
+    dropped_effect,
 };
 pub use favorites::{RECENT_FOLDERS, RecentAt, Unkept};
 use layout::Step;
@@ -522,6 +523,9 @@ pub struct AppState {
     /// The drag of another app over the window, while the system tells of one (module
     /// `outside`).
     outside: Option<outside::Outside>,
+    /// A drag of rows from another window of the app over this one, as the record of the drag in
+    /// flight tells ([`AppState::drag_in_flight`]).
+    beside_drag: Option<drag::BesideDrag>,
     /// The list of a folder's subfolders that the `›` after a piece of a path row opened.
     subfolders: Option<Subfolders>,
     /// The completion list of the path field being edited.
@@ -650,6 +654,7 @@ impl AppState {
             drag_submits: Vec::new(),
             dragged_moves: HashMap::new(),
             outside: None,
+            beside_drag: None,
             subfolders: None,
             completion: None,
             environment: Environment::default(),

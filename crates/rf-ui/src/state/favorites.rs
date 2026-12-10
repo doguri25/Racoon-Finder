@@ -537,7 +537,7 @@ impl AppState {
         if self.modal.is_some() || self.quitting {
             return Hover::Nothing;
         }
-        let Some(drag) = self.drag.as_mut().filter(|drag| drag.id == id && id != 0) else {
+        let Some(drag) = self.drag_mut(id) else {
             return Hover::Nothing;
         };
         // Nothing here opens by a rest.
@@ -574,10 +574,9 @@ impl AppState {
         if !matches!(self.keep_hover_rows(id, index, mods), Hover::Keeps { .. }) {
             return Vec::new();
         }
-        let Some(drag) = self.drag.take() else {
+        let Some((drag, _)) = self.take_drag(id) else {
             return Vec::new();
         };
-        self.pending_click = None;
         self.keep_folders(drag.request.sources, index)
     }
 

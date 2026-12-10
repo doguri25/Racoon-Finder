@@ -3,7 +3,8 @@
 //! window ([`drag_out`]), and the layout and the commands between the panes ([`layout`]), the
 //! tree from the keyboard ([`sidebar`]),
 //! the tabs ([`tabs`]), the selection tools and listing again ([`select`]), what windows beside
-//! each other give and take ([`beside`]), the system clipboard
+//! each other give and take ([`beside`]) and a drag of rows between them ([`between_windows`]),
+//! the system clipboard
 //! ([`clipboard`]), the properties window ([`properties`]), the item menu and the system's ways
 //! to open an item ([`shell`]), the folder tree's modes and the toolbar ([`trees`]), with the
 //! helpers they share.
@@ -19,6 +20,7 @@ use std::sync::Arc;
 
 mod address;
 mod beside;
+mod between_windows;
 mod clipboard;
 mod copies;
 mod drag;

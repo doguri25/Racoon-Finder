@@ -125,7 +125,8 @@ pub fn held_mods() -> DragMods {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DroppedItems {
     pub paths: Vec<PathBuf>,
-    /// The id of the drag when this app dragged them out itself; `None` for another app's.
+    /// The id of the drag when this app dragged them out itself, from any of its windows; `None`
+    /// for another app's.
     pub ours: Option<u64>,
     /// How many of its items the system's drag names in a way that gives no path to read safely,
     /// and are left out of `paths`: on macOS a file URL of another computer
@@ -218,8 +219,9 @@ pub const DRAGS_OUT: bool = imp::DRAGS_OUT;
 /// files and folders at `paths` (DND-05 보내기), which another app takes as the system's rules
 /// say (File Explorer and Finder by their keys, a browser's upload, a mail's attachment). The
 /// drag allows `allowed`, and carries the tag of the app's drag `ours` ([`ours_tag`], or on
-/// macOS the app's own source object), so that the window's own drop target knows it as this
-/// drag of rows should it come back over the window ([`DroppedItems::ours`]). `done` hears what
+/// macOS the app's own source object), so that the app's drop targets know it as this drag of
+/// rows ([`DroppedItems::ours`]): the window's own, should it come back over the window, and
+/// those of the app's other windows it passes over. `done` hears what
 /// the app that took it did, once, when the drag ends: `None` for nothing. A drop back on the
 /// window is the window's own drop, whose job it made as it took it: `done` hears what that drop
 /// answered (`None` for a move on Windows, whose drop answers no effect for a move; a copy, and
@@ -232,8 +234,8 @@ pub const DRAGS_OUT: bool = imp::DRAGS_OUT;
 /// and never from inside a call of that drop target:
 ///
 /// - **Windows:** the drag runs inside this call, in the system's own loop (`SHDoDragDrop`,
-///   with the shell's drag image), which calls the window's drop target as the drag passes over
-///   the window; `done` is called before it returns. The item ids of the paths go (as File
+///   with the shell's drag image), which calls the drop targets of the app's windows as the
+///   drag passes over them; `done` is called before it returns. The item ids of the paths go (as File
 ///   Explorer's own drag carries them), with the tag in the format [`ours_format`]; a path that
 ///   names no item (any more) is left out.
 /// - **macOS:** the drag begins (`beginDraggingSessionWithItems:event:source:` on the window's

@@ -29,6 +29,13 @@
 //! - **This app's own drag**, which went out of the window and came back through the system's
 //!   drag (its id is [`DroppedItems::ours`]), is a drag of rows: the items of its press go, by
 //!   [`AppState::drop_items`]'s way, with the keys the system tells.
+//! - **A drag of rows from another window of the app** (DND-01, 창↔창) carries that window's
+//!   drag id. The window it left tells the others what it carries while it is in flight
+//!   ([`Flight`](super::Flight), [`AppState::drag_in_flight`]), so this window takes it the same
+//!   way ([`DropSource::ThisApp`]): the rule between panes (a move by default, the keys and the
+//!   setting), the items of its press, the folder they are in refused (DND-09), the 휴지통 of the
+//!   sidebar and the list of favorites as for this window's rows. This window submits the job, so
+//!   its end offers the undo here (DND-07).
 
 use rf_core::VPath;
 use rf_jobs::TransferMode;
@@ -37,7 +44,7 @@ use rf_platform::dnd::{DragMods, DropEffect, DroppedItems, Effects};
 use super::clipboard::local_paths;
 use super::drag::{AskedDrop, DropOffer, Hover, ask_menu, asked, dropped_effect};
 use super::drop_rule::DropChoice;
-use super::{AppState, DropSpot, Effect};
+use super::{AppState, DropSource, DropSpot, Effect};
 use crate::pick::Validity;
 use crate::words;
 
@@ -87,7 +94,7 @@ impl AppState {
         self.note_outside(items, mods, allowed);
         if let Some(id) = self.ours(items.ours) {
             let Some(spot) = spot else {
-                if let Some(drag) = self.drag.as_mut() {
+                if let Some(drag) = self.drag_mut(id) {
                     drag.shown = None;
                 }
                 return Hover::Nothing;
@@ -147,10 +154,11 @@ impl AppState {
             skipped,
         } = items;
         if let Some(id) = self.ours(ours) {
-            let Some(spot) = spot else {
-                return (None, Vec::new());
-            };
-            let effects = self.drop_with(id, spot, mods, allowed, right_button);
+            let effects = spot
+                .map(|spot| self.drop_with(id, spot, mods, allowed, right_button))
+                .unwrap_or_default();
+            // Another window's drag is over here, dropped or not.
+            self.beside_drag = None;
             return (dropped_effect(&effects), effects);
         }
         let Some(spot) = spot.filter(|_| self.modal.is_none() && !self.quitting) else {
@@ -197,11 +205,7 @@ impl AppState {
         } else {
             offer.choice
         };
-        let side = match spot {
-            DropSpot::Pane { side, .. } | DropSpot::Tab { side, .. } => side,
-            DropSpot::Tree { tree, .. } => self.tree_pane(tree),
-            DropSpot::Favorites { .. } => self.active,
-        };
+        let side = self.drop_side(spot);
         let DropOffer { folder, .. } = offer;
         // The items already there stay where they are (DND-09).
         let sources: Vec<VPath> = sources
@@ -239,16 +243,21 @@ impl AppState {
     /// rested on opens.
     pub fn outside_leave(&mut self) {
         self.outside = None;
+        self.beside_drag = None;
     }
 
     /// The folder the last hover of the drag over the window showed the items would go into: a
     /// drag of another app's while the system tells of one, else the drag readied last (this
     /// app's own through the system too).
     pub(super) fn shown_folder(&self) -> Option<VPath> {
-        match &self.outside {
-            Some(outside) if self.ours(outside.items.ours).is_none() => outside.shown.clone(),
-            _ => self.drag.as_ref().and_then(|drag| drag.shown.clone()),
-        }
+        let id = match &self.outside {
+            Some(outside) => match self.ours(outside.items.ours) {
+                Some(id) => id,
+                None => return outside.shown.clone(),
+            },
+            None => self.drag_id(),
+        };
+        self.drag_ref(id).and_then(|drag| drag.shown.clone())
     }
 
     /// Whether the place `spot` still takes the items of the drag over the window, with the keys
@@ -280,11 +289,14 @@ impl AppState {
         }
     }
 
-    /// The id of the drag readied last, when a drag of the system's is it: `ours` is the id the
-    /// system's drag carries ([`DroppedItems::ours`]), for a drag of rows carried out of the
-    /// window and back.
+    /// The id of a drag of rows, when a drag of the system's is one ([`AppState::drop_source`]):
+    /// `ours` is the id the system's drag carries ([`DroppedItems::ours`]), for a drag of rows
+    /// carried out of this window and back, or out of another window of the app.
     fn ours(&self, ours: Option<u64>) -> Option<u64> {
-        ours.filter(|&id| id != 0 && id == self.drag_id())
+        match self.drop_source(ours) {
+            DropSource::ThisWindow | DropSource::ThisApp { .. } => ours,
+            DropSource::Other => None,
+        }
     }
 
     /// Notes the drag of another app that carries `items`: a new one, or the keys and what it

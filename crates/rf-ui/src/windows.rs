@@ -5,12 +5,19 @@
 //! its [`WindowId`] ([`with`]); what the app hears from outside a window (the engine's events,
 //! a second start's request, the end of the loop) goes to every window, or to the one that was
 //! active last ([`with_active`]).
+//!
+//! It also keeps the record of the drag of rows in flight (DND-01, 창↔창): the window a drag of
+//! its rows leaves as the system's drag notes what it carries ([`take_off`]) before the system
+//! takes it, and forgets it as the system tells its end ([`landed`]). Another window the drag
+//! comes over reads that owned copy ([`flight`]) and never calls into the window it came from,
+//! which may be inside the system's loop of that drag, its state free but its stack not.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::MainWindow;
 use crate::controller::Controller;
+use crate::state::Flight;
 use crate::state::windows::WindowList;
 pub use crate::state::windows::{CloseOutcome, WindowId};
 
@@ -27,6 +34,9 @@ struct Windows {
     /// The window the start puts in front of the others ([`set_start_front`]), and whether it
     /// has come to the front since.
     front: Cell<Option<(WindowId, bool)>>,
+    /// The drag of rows a window carries out as the system's drag, until the system tells its
+    /// end ([`take_off`], [`landed`]).
+    flight: RefCell<Option<Flight>>,
 }
 
 /// One window of the list.
@@ -223,9 +233,34 @@ pub fn clear() {
             list.close(id);
         }
         windows.front.set(None);
+        windows.flight.take();
         windows.open.take()
     });
     drop(gone);
+}
+
+/// A drag of rows of the window `flight.window` goes out as the system's drag: the other
+/// windows find what it carries in `flight` while it is in flight ([`flight`]). It takes the
+/// place of any earlier one, whose end the system no longer tells.
+pub fn take_off(flight: Flight) {
+    WINDOWS.with(|windows| *windows.flight.borrow_mut() = Some(flight));
+}
+
+/// The system's drag that carries the drag of rows `id` is over, dropped or not: the record of
+/// it goes. Nothing for the end of an earlier drag, which comes late.
+pub fn landed(id: u64) {
+    WINDOWS.with(|windows| {
+        windows
+            .flight
+            .borrow_mut()
+            .take_if(|flight| flight.id == id);
+    });
+}
+
+/// The drag of rows that a window of the app carries out as the system's drag, while it is in
+/// flight ([`take_off`]); `None` when none is.
+pub fn flight() -> Option<Flight> {
+    WINDOWS.with(|windows| windows.flight.borrow().clone())
 }
 
 /// Posts `f` to the event loop, for the window that is active then; nothing when the loop has

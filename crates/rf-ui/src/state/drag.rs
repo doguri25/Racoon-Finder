@@ -37,6 +37,12 @@
 //! stays readied, so that it is still this drag of rows should it come back over the window
 //! (module `outside`). Its end ([`AppState::drag_out_ended`]) makes no job, whatever the app that
 //! took it did: that app finishes a move, and the app deletes nothing.
+//!
+//! The app's other windows know that drag too (DND-01, 창↔창): while it is in flight, the window
+//! it left tells them what it carries ([`AppState::flight`], kept by `crate::windows`), and a
+//! window it comes over takes it as a drag of rows from another window of the app
+//! ([`AppState::drag_in_flight`], [`DropSource::ThisApp`]), by the rule between panes. No window
+//! reads another's state for it: the record is an owned copy, which the other windows only read.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -52,6 +58,7 @@ use super::drop_rule::{self, DropChoice};
 use super::favorites::Unkept;
 use super::jobs::submit;
 use super::links::link_job;
+use super::windows::WindowId;
 use super::{AppState, Effect, MenuShown, load};
 use crate::jobs::JobEffect;
 use crate::pane::next_generation;
@@ -69,7 +76,9 @@ pub const MOVE_TOAST_TIME: Duration = Duration::from_secs(5);
 /// The items a drag from a pane carries, as they were when the press readied it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Drag {
-    /// What the drag's payload carries ([`AppState::drag_id`]).
+    /// What the drag's payload carries ([`AppState::drag_id`]): one counter of the process gives
+    /// it, so no two drags of the app's windows ever have the same id, and the system's drag of
+    /// one window's rows names that drag alone in every window ([`Flight`]).
     pub id: u64,
     /// The pane the rows are dragged from.
     pub side: usize,
@@ -95,6 +104,42 @@ pub struct Drag {
 pub struct DragOut {
     pub paths: Vec<PathBuf>,
     pub ours: u64,
+}
+
+/// The record of a drag of rows that a window of the app carries out as the system's drag
+/// ([`AppState::flight`]), which that window leaves for the app's other windows while the drag
+/// is in flight: from its start until the system tells its end. A window the system's drag
+/// comes over finds in it what the drop needs ([`AppState::drag_in_flight`]), without a call
+/// into the window the rows came from, which may be inside the system's loop of that drag.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flight {
+    /// The window the rows are dragged from.
+    pub window: WindowId,
+    /// The drag's id, which the system's drag carries ([`DragOut::ours`]).
+    pub id: u64,
+    /// The items of the press that readied the drag, and the folder they are in.
+    pub request: PickRequest,
+}
+
+/// Whose drag of the system's is over the window ([`AppState::drop_source`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropSource {
+    /// This window's own drag of rows, which went out of the window and came back.
+    ThisWindow,
+    /// A drag of rows from `window`, another window of the app: a drop takes it as a drag between
+    /// panes (DND-01).
+    ThisApp { window: WindowId },
+    /// Another app's drag, or another running copy of this app's (DND-05 받기).
+    Other,
+}
+
+/// A drag of rows from another window of the app over this one, as its [`Flight`] tells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BesideDrag {
+    window: WindowId,
+    /// The items of its press, under its id, with what each folder hovered here makes of them.
+    /// Its `side` names no pane of this window: a drop goes by the pane it lands on.
+    drag: Drag,
 }
 
 /// A place a drag is over.
@@ -251,6 +296,7 @@ impl AppState {
         // and no drag of another app is over the window while the button is down in it.
         self.asked_drop = None;
         self.outside = None;
+        self.beside_drag = None;
         // A row the window drew and the state no longer has readies no drag, rather than
         // leaving the last press's.
         self.drag = None;
@@ -309,6 +355,122 @@ impl AppState {
     /// The drag readied by the last press, if any.
     pub fn drag(&self) -> Option<&Drag> {
         self.drag.as_ref()
+    }
+
+    /// The drag whose payload carries `id`: the one the last press readied, else the drag of rows
+    /// from another window of the app over this one ([`AppState::drag_in_flight`]). Never for 0,
+    /// which no drag has.
+    pub(super) fn drag_mut(&mut self, id: u64) -> Option<&mut Drag> {
+        if id == 0 {
+            return None;
+        }
+        if self.drag.as_ref().is_some_and(|drag| drag.id == id) {
+            return self.drag.as_mut();
+        }
+        self.beside_drag
+            .as_mut()
+            .map(|beside| &mut beside.drag)
+            .filter(|drag| drag.id == id)
+    }
+
+    /// [`AppState::drag_mut`], to look at.
+    pub(super) fn drag_ref(&self, id: u64) -> Option<&Drag> {
+        if id == 0 {
+            return None;
+        }
+        self.drag.as_ref().filter(|drag| drag.id == id).or_else(|| {
+            self.beside_drag
+                .as_ref()
+                .map(|beside| &beside.drag)
+                .filter(|drag| drag.id == id)
+        })
+    }
+
+    /// Takes the drag whose payload carries `id` ([`AppState::drag_mut`]) for its drop, and says
+    /// whether it is another window's: a drop of that one goes by the pane it lands on, and
+    /// leaves this window's own press as it is.
+    pub(super) fn take_drag(&mut self, id: u64) -> Option<(Drag, bool)> {
+        if id == 0 {
+            return None;
+        }
+        if let Some(drag) = self.drag.take_if(|drag| drag.id == id) {
+            self.pending_click = None;
+            return Some((drag, false));
+        }
+        self.beside_drag
+            .take_if(|beside| beside.drag.id == id)
+            .map(|beside| (beside.drag, true))
+    }
+
+    /// Whose drag of the system's carries the id `ours` ([`DroppedItems::ours`]): this window's
+    /// drag of rows, gone out and come back; another window's of the app, whose record of the
+    /// drag in flight the window was told ([`AppState::drag_in_flight`]); or another app's (no id,
+    /// or the id of no drag the window knows: another running copy of the app tags its drags
+    /// with another process).
+    ///
+    /// [`DroppedItems::ours`]: rf_platform::dnd::DroppedItems::ours
+    pub fn drop_source(&self, ours: Option<u64>) -> DropSource {
+        let Some(id) = ours.filter(|&id| id != 0) else {
+            return DropSource::Other;
+        };
+        if self.drag_id() == id {
+            return DropSource::ThisWindow;
+        }
+        match &self.beside_drag {
+            Some(beside) if beside.drag.id == id => DropSource::ThisApp {
+                window: beside.window,
+            },
+            _ => DropSource::Other,
+        }
+    }
+
+    /// The record of the drag of rows that went out of the window as the system's drag
+    /// ([`AppState::drag_leaves_window`]) and is not over yet, as the window `window` (this one)
+    /// leaves it for the app's other windows ([`Flight`]); `None` for no drag readied, and for one
+    /// that never went out.
+    pub fn flight(&self, window: WindowId) -> Option<Flight> {
+        let drag = self.drag.as_ref().filter(|drag| drag.out)?;
+        Some(Flight {
+            window,
+            id: drag.id,
+            request: drag.request.clone(),
+        })
+    }
+
+    /// The system tells of a drag over the window, and `flight` is the record of the drag of rows
+    /// that another window of the app carries out, when the system's drag is that one (`None`:
+    /// it is not). From then on the drag of the system that carries its id is a drag of rows from
+    /// that window ([`DropSource::ThisApp`]): it hovers and drops by the rule between panes, with
+    /// the items of its press ([`AppState::outside_hover`], [`AppState::outside_drop`]). Told again
+    /// at each step of the drag: the same drag keeps what the folders hovered so far make of it.
+    pub fn drag_in_flight(&mut self, flight: Option<Flight>) {
+        let Some(Flight {
+            window,
+            id,
+            request,
+        }) = flight
+        else {
+            self.beside_drag = None;
+            return;
+        };
+        if self
+            .beside_drag
+            .as_ref()
+            .is_some_and(|beside| beside.window == window && beside.drag.id == id)
+        {
+            return;
+        }
+        self.beside_drag = Some(BesideDrag {
+            window,
+            drag: Drag {
+                id,
+                side: self.active,
+                request,
+                takes: HashMap::new(),
+                shown: None,
+                out: true,
+            },
+        });
     }
 
     /// Whether Shift is held, as the window last heard.
@@ -391,7 +553,7 @@ impl AppState {
         }
         let folder = self.spot_folder(spot);
         let to_trash = self.trash_spot(spot);
-        let drag = self.drag.as_mut().filter(|drag| drag.id == id && id != 0)?;
+        let drag = self.drag_mut(id)?;
         drag.shown = None;
         let folder = folder?;
         // The 휴지통 of the sidebar takes the items into the trash, as Delete does.
@@ -409,14 +571,10 @@ impl AppState {
         if takes != Validity::Ok {
             return None;
         }
-        let choice = self.drop_choice(
-            &self.drag.as_ref()?.request.from_dir,
-            &folder,
-            mods,
-            allowed,
-        );
+        let from = drag.request.from_dir.clone();
+        let choice = self.drop_choice(&from, &folder, mods, allowed);
         if !matches!(choice, DropChoice::Refuse(_))
-            && let Some(drag) = self.drag.as_mut()
+            && let Some(drag) = self.drag_mut(id)
         {
             drag.shown = Some(folder.clone());
         }
@@ -459,7 +617,7 @@ impl AppState {
             return None;
         }
         let folder = self.spot_folder(spot)?;
-        let drag = self.drag.as_mut().filter(|drag| drag.id == id && id != 0)?;
+        let drag = self.drag_mut(id)?;
         let takes = *drag
             .takes
             .entry(folder.clone())
@@ -494,11 +652,7 @@ impl AppState {
         if let DropSpot::Favorites { index } = spot {
             return self.keep_dropped_rows(id, index, mods);
         }
-        let shown = self
-            .drag
-            .as_ref()
-            .filter(|drag| drag.id == id && id != 0)
-            .and_then(|drag| drag.shown.clone());
+        let shown = self.drag_ref(id).and_then(|drag| drag.shown.clone());
         let live = self.modal.is_none() && !self.quitting;
         let Some(offer) = self.offer_with(id, spot, mods, allowed) else {
             // The window showed a folder that takes them, and the place holds one that does not.
@@ -507,10 +661,7 @@ impl AppState {
             }
             // A list of the shell takes nothing; the drop says why, as the hover did.
             if live
-                && self
-                    .drag
-                    .as_ref()
-                    .is_some_and(|drag| drag.id == id && id != 0)
+                && self.drag_ref(id).is_some()
                 && self
                     .spot_folder(spot)
                     .is_some_and(|folder| !crate::tree::holds_folders(&folder))
@@ -525,10 +676,9 @@ impl AppState {
         // On the 휴지통 of the sidebar: the trash takes them, by the rules of Delete (a place
         // without a trash asks before a delete for good).
         if self.trash_spot(spot) {
-            let Some(drag) = self.drag.take() else {
+            let Some((drag, _)) = self.take_drag(id) else {
                 return Vec::new();
             };
-            self.pending_click = None;
             return vec![Effect::CheckTrash {
                 folder: drag.request.from_dir,
                 paths: drag.request.sources,
@@ -542,23 +692,28 @@ impl AppState {
             // The keys or the drag refuse it.
             DropChoice::Refuse(_) => return Vec::new(),
         };
-        let Some(drag) = self.drag.take() else {
+        let Some((drag, beside)) = self.take_drag(id) else {
             return Vec::new();
         };
-        self.pending_click = None;
+        // The job of a drag from another window is asked for in the pane it lands on.
+        let side = if beside {
+            self.drop_side(spot)
+        } else {
+            drag.side
+        };
         if choice == DropChoice::Do(DropEffect::Link) {
-            return Self::drop_links(&drag.request.sources, &offer.folder, drag.side);
+            return Self::drop_links(&drag.request.sources, &offer.folder, side);
         }
         let Some(mode) = mode else {
             self.asked_drop = Some(AskedDrop {
                 sources: drag.request.sources,
                 folder: offer.folder,
-                side: drag.side,
+                side,
                 allowed,
             });
             return vec![ask_menu(allowed)];
         };
-        self.drop_transfer(mode, &drag.request.sources, &offer.folder, drag.side)
+        self.drop_transfer(mode, &drag.request.sources, &offer.folder, side)
     }
 
     /// The menu of 놓을 때 묻기 chose `mode` (여기로 이동, 여기로 복사), or nothing (취소, and Esc
@@ -785,6 +940,16 @@ impl AppState {
             }
             // Not a folder the items go into: they are kept as favorites.
             DropSpot::Favorites { .. } => None,
+        }
+    }
+
+    /// The pane a drop on `spot` is made in, for a drag that comes from outside the window's
+    /// panes (another app's, another window's): the job it submits is asked for there.
+    pub(super) fn drop_side(&self, spot: DropSpot) -> usize {
+        match spot {
+            DropSpot::Pane { side, .. } | DropSpot::Tab { side, .. } => side,
+            DropSpot::Tree { tree, .. } => self.tree_pane(tree),
+            DropSpot::Favorites { .. } => self.active,
         }
     }
 }
