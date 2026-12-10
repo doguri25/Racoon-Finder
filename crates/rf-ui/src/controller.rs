@@ -5411,8 +5411,13 @@ mod tests {
     /// The text and the modifiers of the chords that open the menu of the items here
     /// (`Command::ContextMenu`): the menu key on Windows and Linux, Linux's Shift+F10, macOS ⌃↩.
     fn context_menu_keys() -> Vec<(String, Mods)> {
+        keys_of(&Command::ContextMenu)
+    }
+
+    /// The text and the modifiers of the chords of `command` on this system (`keys.rs`).
+    fn keys_of(command: &Command) -> Vec<(String, Mods)> {
         keys::bindings(Os::CURRENT)
-            .filter(|(_, command)| **command == Command::ContextMenu)
+            .filter(|(_, bound)| *bound == command)
             .map(|(chord, _)| {
                 let text = match chord.press {
                     keys::Press::Key(key) => char::from(key).to_string(),
@@ -5636,6 +5641,54 @@ mod tests {
             d.window.invoke_close_app_menu();
             assert_eq!(shown_menu(&d), None);
         }
+        d.end();
+    }
+
+    /// The tree's menu key opens a favorite's menu with the moves its row allows, as a right
+    /// press on it does: 위로 off on the first favorite, 아래로 off on the last (the menu Slint
+    /// opened from the keys had both on).
+    #[test]
+    fn the_tree_s_menu_key_opens_a_favorite_s_menu_with_the_moves_its_row_allows() {
+        use slint::platform::Key;
+
+        let d = Dragging::new();
+        let c = &d.controller;
+        let kept = |label: &str, folder: &str| Place {
+            label: label.to_owned(),
+            path: VPath::local(d.dir.path().join(folder)).expect("a local path"),
+            kind: places::PlaceKind::Kept,
+            space: None,
+        };
+        c.set_places(&[kept("one", "left"), kept("two", "right")]);
+        slint::platform::update_timers_and_animations();
+        let word = |key: &str| ui_bridge::word(&d.window, key);
+        let (up, down) = (word("sidebar-move-up"), word("sidebar-move-down"));
+        // Whether the items 위로 and 아래로 of the menu that shows can be chosen.
+        let moves = || {
+            let level =
+                slint::Model::row_data(&d.window.get_app_menu_levels(), 0).expect("the menu shows");
+            let enabled = |title: &str| {
+                slint::Model::iter(&level.rows)
+                    .find(|row| row.title == title)
+                    .map(|row| row.enabled)
+            };
+            (enabled(&up), enabled(&down))
+        };
+        let (menu, menu_mods) = context_menu_keys().remove(0);
+        // The tree takes the keys (F6), its cursor on the left pane's folder: the first favorite.
+        let (to_tree, to_tree_mods) = keys_of(&Command::FocusTree).remove(0);
+        assert!(c.key(&to_tree, to_tree_mods, false));
+        assert!(c.tree_key(LEFT, &menu, menu_mods));
+        assert_eq!(shown_menu(&d), Some(word("favorite-menu-name")));
+        assert_eq!(moves(), (Some(false), Some(true)), "the first favorite");
+        d.window.invoke_close_app_menu();
+        // ↓ to the second favorite, the last.
+        let below = char::from(Key::DownArrow).to_string();
+        assert!(c.tree_key(LEFT, &below, Mods::NONE));
+        assert!(c.tree_key(LEFT, &menu, menu_mods));
+        assert_eq!(shown_menu(&d), Some(word("favorite-menu-name")));
+        assert_eq!(moves(), (Some(true), Some(false)), "the last favorite");
+        d.window.invoke_close_app_menu();
         d.end();
     }
 

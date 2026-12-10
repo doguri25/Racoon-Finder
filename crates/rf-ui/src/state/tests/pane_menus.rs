@@ -385,6 +385,75 @@ fn the_select_menu_has_its_items_in_their_order_with_their_keys() {
     }
 }
 
+/// The menus take the words of the window's language (I18N-01): in English, the heads' menu, a
+/// tab's and the 선택 menu read as the English window says them, the column titles as the heads
+/// show them.
+#[test]
+fn the_pane_menus_speak_the_english_window_s_words() {
+    let en = |key: &str| Localizer::new(Lang::En).text(key, &[]);
+    let heads = head_menu(
+        &HeadMenuFacts {
+            columns: vec!["Size".into(), "Date Modified".into()],
+            ..folder_heads()
+        },
+        &en,
+        &key,
+    );
+    assert_eq!(
+        titles(&heads),
+        [
+            "Size",
+            "Date Modified",
+            "Date Created",
+            "Date Accessed",
+            "Type",
+            "Extension",
+            "Attributes",
+            "Path",
+            "-",
+            "Column Order",
+            "Size All Columns to Fit",
+        ]
+    );
+    let order = heads[9].children().expect("a sub-menu");
+    assert_eq!(titles(order), ["Size", "Date Modified"]);
+    assert_eq!(
+        titles(order[0].children().expect("a sub-menu")),
+        ["Move Left", "Move Right"]
+    );
+    let facts = TabMenuFacts {
+        pinned: true,
+        ..TabMenuFacts::default()
+    };
+    assert_eq!(
+        titles(&tab_menu(facts, &en, &key)),
+        [
+            "Close",
+            "Close Other Tabs",
+            "Close Tabs to the Right",
+            "-",
+            "Duplicate",
+            "Unpin",
+            "Move to Other Pane",
+            "-",
+            "Reopen Closed Tab",
+        ]
+    );
+    assert_eq!(
+        titles(&select_menu(true, &en, &key)),
+        [
+            "Select All",
+            "Select None",
+            "Invert Selection",
+            "-",
+            "Select by Pattern…",
+            "Select Same Extension",
+            "-",
+            "Select with Check Boxes",
+        ]
+    );
+}
+
 #[test]
 fn the_pane_menus_fit_in_the_levels_the_window_draws() {
     let heads = head_menu(&folder_heads(), &ko, &key);

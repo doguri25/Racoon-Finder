@@ -85,6 +85,39 @@ fn a_favorite_s_menu_has_its_items_in_their_order_with_their_keys() {
     assert_eq!(depth_of(&items), 0);
 }
 
+/// The sidebar's menus take the words of the window's language (I18N-01): in English, as the
+/// English window says them.
+#[test]
+fn the_sidebar_s_menus_speak_the_english_window_s_words() {
+    let en = |key: &str| Localizer::new(Lang::En).text(key, &[]);
+    let favorite = favorite_menu(
+        FavoriteMenuFacts {
+            can_up: true,
+            can_down: true,
+        },
+        &en,
+        &key,
+    );
+    assert_eq!(
+        titles(&favorite),
+        [
+            "Open",
+            "Open in Other Pane",
+            "-",
+            "Rename",
+            "Remove from Favorites",
+            "-",
+            "Move Up",
+            "Move Down",
+        ]
+    );
+    assert_eq!(
+        titles(&favorites_blank_menu(&en)),
+        ["Add Current Folder to Favorites"]
+    );
+    assert_eq!(titles(&row_add_menu(&en)), ["Add This Folder to Favorites"]);
+}
+
 #[test]
 fn the_first_and_the_last_favorite_do_not_move_past_the_ends() {
     let each = |can_up, can_down| {
