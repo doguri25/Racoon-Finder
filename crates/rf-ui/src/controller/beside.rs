@@ -70,7 +70,8 @@ impl Controller {
             .unwrap_or_default();
         let placed = cascade(
             SavedPlace {
-                position: kept.position(),
+                // A window the user has not moved yet is where the system put it.
+                position: kept.position().or_else(|| persist::outer_position(&main)),
                 size: kept.size(),
                 maximized: kept.maximized(),
             },

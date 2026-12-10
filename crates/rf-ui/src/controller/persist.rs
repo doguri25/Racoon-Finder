@@ -459,6 +459,16 @@ impl WindowKept {
     }
 }
 
+/// Where the outer top-left corner of `window` is on the desktop now, in physical pixels, as the
+/// window system tells it; `None` where it does not (Wayland, the tests' backend). For a new
+/// window beside one whose place no move has told yet (LAY-07).
+pub(super) fn outer_position(window: &MainWindow) -> Option<(i32, i32)> {
+    window
+        .window()
+        .with_winit_window(|winit| winit.outer_position().ok().map(|at| (at.x, at.y)))
+        .flatten()
+}
+
 /// The text of what every window shares of `settings` (LAY-07): all but each window's own place,
 /// tabs, active pane, hidden items, extensions and layout. Two windows compare it to tell a
 /// change that the others must take ([`Controller::share_settings`]); `None` when it cannot be written.
