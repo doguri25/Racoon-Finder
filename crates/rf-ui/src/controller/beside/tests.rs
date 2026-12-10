@@ -418,6 +418,21 @@ fn closing_a_window_by_its_key_leaves_no_job_window_behind() {
 }
 
 #[test]
+fn a_window_that_closes_while_others_stay_lets_go_of_its_controller() {
+    let mut p = Pair::new();
+    p.open_b();
+    let b = windows::weak(p.b_id()).expect("B's controller");
+    // 창 닫기 in B: it closes on the next turn, and its controller goes on the turn after, with
+    // its listings, watches and workers; nothing else holds it.
+    p.b().invoke_command("close-window".into());
+    slint::platform::update_timers_and_animations();
+    assert_eq!(windows::count(), 1);
+    slint::platform::update_timers_and_animations();
+    assert!(b.upgrade().is_none(), "B's controller is gone");
+    p.end();
+}
+
+#[test]
 fn what_the_windows_share_shows_at_once_in_the_other_and_no_save_undoes_it() {
     let mut p = Pair::new();
     p.open_b();

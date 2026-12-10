@@ -149,7 +149,7 @@ pub fn run(start: Option<PathBuf>) -> Result<(), RunError> {
         exe,
         paths: paths.clone(),
     };
-    let controller = controller::begin(&window, startup, jobs.clone());
+    let id = controller::begin(&window, startup, jobs.clone());
     // A second start of the app shows this one's window. Without the look (no thread), a second
     // start says that the app runs, as before. The app's end stops the look as it begins.
     let requests = lock
@@ -158,14 +158,17 @@ pub fn run(start: Option<PathBuf>) -> Result<(), RunError> {
     if let Some(requests) = &requests {
         controller::stop_requests_at_quit(requests.stopper());
     }
+    let shown = window.show();
+    if shown.is_ok() {
+        controller::window_shown(&window, id);
+    }
+    // The list of windows holds the first window and its controller from now on, as it holds
+    // every other: they go when the window closes while others stay (LAY-07), with its
+    // listings, watches and workers.
+    drop(window);
     // The loop runs until the controller ends it (the app's end, `controller::quit`): the
     // window hides while its jobs go on behind the tray icon, which must not end it.
-    let result = window.show().and_then(|()| {
-        controller::window_shown(&window, controller.id());
-        slint::run_event_loop_until_quit()
-    });
-    drop(controller);
-    let _ = window.hide();
+    let result = shown.and_then(|()| slint::run_event_loop_until_quit());
     windows::for_each(controller::Controller::hide_window);
     // `None` when the end through the close button has taken them already: from the window
     // that was active last, whose place and tabs the settings keep.

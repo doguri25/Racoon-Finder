@@ -302,9 +302,10 @@ pub struct Startup {
 
 /// Connects the window's callbacks to a new controller with the job engine `jobs`, gives the
 /// window the theme and the size of the settings (before it shows), starts finding the folders
-/// to show and the sidebar's places, and returns the controller. It stays reachable through
-/// [`with`] until it is dropped with [`end`].
-pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> Rc<Controller> {
+/// to show and the sidebar's places, and returns the window's id. The list of windows holds the
+/// controller, as it holds every window's: it is reachable through [`with`] until the window
+/// closes, or until [`end`], and nothing else keeps it.
+pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     let Startup {
         start,
         settings,
@@ -330,17 +331,18 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> Rc<Controller
     shared.log_dir = log_dir;
     let id = windows::reserve();
     let controller = Rc::new(Controller::with_shared(window, id, &settings, shared));
-    windows::insert(id, Some(window), Rc::clone(&controller));
+    let loader = controller.loader.clone();
+    windows::insert(id, Some(window), controller);
     connect(window, id);
     watch_winit_events(window, id);
 
-    find_folders(id, controller.loader.clone(), session, start);
+    find_folders(id, loader, session, start);
     if let Some(backup) = settings_backup {
         // Runs once the event loop does, that is, once the window is open.
         post(id, move |c| c.notice(&words::settings_backed_up(&backup)));
     }
     find_places(id);
-    controller
+    id
 }
 
 /// Gives `window` what it shows before its first frame, from `settings`: its size, its theme,

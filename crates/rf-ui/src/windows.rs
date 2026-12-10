@@ -65,6 +65,13 @@ fn controller(id: WindowId) -> Option<Rc<Controller>> {
     })
 }
 
+/// A handle on the controller of the window `id` that does not keep it: it no longer upgrades
+/// once the window has closed and nothing else holds its controller.
+#[cfg(test)]
+pub fn weak(id: WindowId) -> Option<std::rc::Weak<Controller>> {
+    controller(id).map(|controller| Rc::downgrade(&controller))
+}
+
 /// Calls `f` with the controller of the window `id`; `None`, without calling it, when that
 /// window is not open (before it opens, after it closes, or on another thread). The list is
 /// not borrowed while `f` runs, so that `f` may open or close windows.
