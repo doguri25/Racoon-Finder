@@ -183,6 +183,7 @@ impl Controller {
     /// A left press at `at` (a finger when `finger` has its id): a long press is armed when it is
     /// on a pane's list and the setting is on.
     pub(super) fn press_began(&self, at: Spot, finger: Option<u64>) {
+        let id = self.id;
         // A new press forgets the last one, a menu that opened included: its release may never
         // have come (an OS menu's loop takes it), and waiting for it would withhold this
         // press's release.
@@ -226,8 +227,8 @@ impl Controller {
         }
         self.press
             .timer
-            .start(slint::TimerMode::Repeated, TICK, || {
-                with(Controller::press_tick);
+            .start(slint::TimerMode::Repeated, TICK, move || {
+                with(id, Controller::press_tick);
             });
     }
 
@@ -319,14 +320,15 @@ impl Controller {
 
     /// Waits for the rename a slow second click left waiting, while one does.
     fn slow_wait(&self) {
+        let id = self.id;
         let Some(until) = self.press.slow.borrow().waiting_until() else {
             return;
         };
         let wait = until.saturating_duration_since(Instant::now());
         self.press
             .slow_timer
-            .start(slint::TimerMode::SingleShot, wait, || {
-                with(Controller::slow_tick);
+            .start(slint::TimerMode::SingleShot, wait, move || {
+                with(id, Controller::slow_tick);
             });
     }
 

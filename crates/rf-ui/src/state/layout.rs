@@ -681,7 +681,7 @@ fn place(
 }
 
 /// Whether a window at `corner` of `size` (logical) is whole on `screen` with its frame.
-fn whole_on(corner: (i32, i32), size: (u32, u32), screen: &Screen) -> bool {
+pub(super) fn whole_on(corner: (i32, i32), size: (u32, u32), screen: &Screen) -> bool {
     let size = outer(size, screen.scale);
     overlap(corner, size, screen) == size
 }
@@ -747,7 +747,7 @@ fn overlap(corner: (i32, i32), size: (u32, u32), screen: &Screen) -> (u32, u32) 
 }
 
 /// `size` in logical pixels as physical ones on a screen of `scale`.
-fn physical(size: (u32, u32), scale: f64) -> (u32, u32) {
+pub(super) fn physical(size: (u32, u32), scale: f64) -> (u32, u32) {
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
     } else {

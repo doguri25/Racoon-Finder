@@ -46,6 +46,11 @@ impl AppState {
         self.log_dir = Some(dir);
     }
 
+    /// The app's folder for logs, once taken ([`AppState::set_log_dir`]).
+    pub fn log_dir(&self) -> Option<&VPath> {
+        self.log_dir.as_ref()
+    }
+
     /// 최근 완료's 펼치기 or 접기.
     pub fn recent_toggled(&mut self) {
         self.recent_open = !self.recent_open;

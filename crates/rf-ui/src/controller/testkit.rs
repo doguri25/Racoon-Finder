@@ -22,7 +22,7 @@ use rf_jobs::{
 use rf_vfs::ShellPlace;
 use slint::ComponentHandle;
 
-use super::{CONTROLLER, Controller, connect};
+use super::{Controller, connect};
 use crate::format::shell_place_at;
 use crate::jobs::{self, Jobs};
 use crate::loader::LoadEvent;
@@ -30,6 +30,7 @@ use crate::notify::{Tray, TrayHost, TrayView};
 use crate::places::{self, Place};
 use crate::settings::{Saver, Settings};
 use crate::state::{AppState, Effect, LEFT, TrayCommand};
+use crate::windows;
 use crate::words::JobWork;
 use crate::{JobWindow, MainWindow, ui_bridge, words};
 
@@ -78,12 +79,15 @@ impl Bench {
         window.show().expect("the window shows");
         let jobs = Jobs::start(&data.join("journal"), |_| {}, |_| false).expect("the engine");
         let saver = Saver::new(data.join("config"), true);
+        // A bench of its own: the windows of an earlier bench of the thread leave the list.
+        windows::clear();
         let mut controller = Controller::new(&window, jobs.clone(), Settings::default(), saver);
         let tray = Rc::new(TrayRecord::default());
-        controller.tray = Tray::new(Box::new(Rc::clone(&tray)));
+        controller.tray = Rc::new(Tray::new(Box::new(Rc::clone(&tray))));
         let controller = Rc::new(controller);
-        CONTROLLER.with(|cell| *cell.borrow_mut() = Some(Rc::clone(&controller)));
-        connect(&window);
+        let id = controller.id();
+        windows::insert(id, None, Rc::clone(&controller));
+        connect(&window, id);
         let (left, right) = (
             VPath::local(left).expect("a local path"),
             VPath::local(right).expect("a local path"),

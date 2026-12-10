@@ -771,6 +771,7 @@ impl Controller {
     /// After a change (the window moved, too): a save [`SAVE_DELAY`] from now, when the
     /// settings differ from those last written and none is planned yet.
     pub(super) fn plan_save(&self) {
+        let id = self.id;
         if !self.ledger.borrow().takes_changes() {
             return;
         }
@@ -779,14 +780,15 @@ impl Controller {
         };
         if self.ledger.borrow_mut().plan(&now) {
             self.save_timer
-                .start(TimerMode::SingleShot, SAVE_DELAY, || {
-                    with(Controller::save_due);
+                .start(TimerMode::SingleShot, SAVE_DELAY, move || {
+                    with(id, Controller::save_due);
                 });
         }
     }
 
     /// The planned save: what the window shows now, on a worker thread.
     fn save_due(&self) {
+        let id = self.id;
         let snapshot = self.snapshot();
         let text = self
             .ledger
@@ -796,9 +798,9 @@ impl Controller {
             return;
         };
         *self.settings.borrow_mut() = settings;
-        let started = self.saver.save_in_background(text, |result| {
+        let started = self.saver.save_in_background(text, move |result| {
             if result.is_err() {
-                post(Controller::save_failed);
+                post(id, Controller::save_failed);
             }
         });
         if started.is_err() {

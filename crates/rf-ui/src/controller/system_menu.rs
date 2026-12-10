@@ -82,6 +82,7 @@ impl Controller {
     /// loop ([`Controller::system_menu`]), at its place, read now: after the scroll to its row,
     /// which this turn's redraw has made.
     pub(super) fn ask_system_menu(&self, ask: SystemMenuAsk) {
+        let id = self.id;
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -96,7 +97,7 @@ impl Controller {
         };
         let at = WindowPoint { x: at.x, y: at.y };
         slint::Timer::single_shot(Duration::ZERO, move || {
-            with(|c| c.system_menu(&ask, at));
+            with(id, |c| c.system_menu(&ask, at));
         });
     }
 
@@ -144,6 +145,7 @@ impl Controller {
     /// Shows the system's picker of the ways to share `paths` (macOS) on the next turn of the
     /// event loop, where the item menu showed.
     pub(super) fn ask_share(&self, paths: Vec<VPath>) {
+        let id = self.id;
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -153,7 +155,7 @@ impl Controller {
             y: menu.get_at_y(),
         };
         slint::Timer::single_shot(Duration::ZERO, move || {
-            with(|c| c.share(&paths, at));
+            with(id, |c| c.share(&paths, at));
         });
     }
 

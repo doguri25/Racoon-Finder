@@ -12,13 +12,14 @@ use rf_platform::dnd::{DragMods, DropEffect, DropHandler, DropHint, DroppedItems
 use rf_platform::shell::{Owner, WindowPoint};
 
 use super::{Controller, with};
+use crate::windows::WindowId;
 
 /// The system's drags over the window, which the platform's drop target hands over, for the
 /// controller to answer ([`Controller::outside_over`], [`Controller::outside_drop`],
-/// [`Controller::outside_leave`]). It holds nothing of the window: each step finds the
-/// controller of the thread, and answers nothing once there is none.
-#[derive(Debug, Default)]
-pub struct WindowDrops;
+/// [`Controller::outside_leave`]). It holds nothing of the window but its id: each step finds
+/// the window's controller, and answers nothing once there is none.
+#[derive(Debug)]
+pub struct WindowDrops(pub WindowId);
 
 impl DropHandler for WindowDrops {
     fn over(
@@ -28,11 +29,11 @@ impl DropHandler for WindowDrops {
         allowed: Effects,
         items: &DroppedItems,
     ) -> Option<DropEffect> {
-        with(|c| c.outside_over(at, items, mods, allowed)).flatten()
+        with(self.0, |c| c.outside_over(at, items, mods, allowed)).flatten()
     }
 
     fn leave(&self) {
-        with(Controller::outside_leave);
+        with(self.0, Controller::outside_leave);
     }
 
     fn drop(
@@ -43,11 +44,14 @@ impl DropHandler for WindowDrops {
         items: DroppedItems,
         right_button: bool,
     ) -> Option<DropEffect> {
-        with(|c| c.outside_drop(at, items, mods, allowed, right_button)).flatten()
+        with(self.0, |c| {
+            c.outside_drop(at, items, mods, allowed, right_button)
+        })
+        .flatten()
     }
 
     fn hint(&self) -> DropHint {
-        with(Controller::outside_hint).unwrap_or_default()
+        with(self.0, Controller::outside_hint).unwrap_or_default()
     }
 }
 

@@ -50,6 +50,7 @@ mod tray;
 mod trees;
 mod undo_list;
 mod view;
+mod windows;
 
 fn folder(name: &str) -> VPath {
     VPath::local(std::env::temp_dir().join(name)).expect("a local path")

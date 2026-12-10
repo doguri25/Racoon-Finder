@@ -24,6 +24,7 @@ use super::{Controller, FINAL_SAVE_WAIT, end_work};
 use crate::removal::{self, Offer, Outcome};
 use crate::state::{RemovalStop, RemovalWork};
 use crate::ui_bridge::post;
+use crate::windows::WindowId;
 use crate::words;
 
 /// Where the app runs from and what its menu offers for removing it.
@@ -50,6 +51,7 @@ impl Controller {
     /// Has a worker list what 완전 삭제… would delete; the list comes to
     /// [`AppState::removal_planned`](crate::state::AppState::removal_planned).
     pub(super) fn plan_removal(&self) {
+        let id = self.id;
         let Some(context) = self.removal.borrow().clone() else {
             return self
                 .update(|state| state.removal_planned(Err(words::background_failed().to_owned())));
@@ -71,7 +73,7 @@ impl Controller {
                     }
                 }))
                 .unwrap_or_else(|_| Err(words::background_failed().to_owned()));
-                post(move |c| c.update(|state| state.removal_planned(plan)));
+                post(id, move |c| c.update(|state| state.removal_planned(plan)));
             });
         if started.is_err() {
             self.update(|state| state.removal_planned(Err(words::background_failed().to_owned())));
@@ -81,6 +83,7 @@ impl Controller {
     /// Starts the uninstaller beside the executable (제거 프로그램 열기). It runs the same
     /// cleanup as `--cleanup`, which asks this app to end.
     pub(super) fn open_uninstaller(&self) {
+        let id = self.id;
         let exe = self
             .removal
             .borrow()
@@ -97,7 +100,9 @@ impl Controller {
                     .stdin(std::process::Stdio::null())
                     .spawn();
                 if let Err(error) = started {
-                    post(move |c| c.notice(&words::uninstaller_failed(&error.to_string())));
+                    post(id, move |c| {
+                        c.notice(&words::uninstaller_failed(&error.to_string()))
+                    });
                 }
             });
         if started.is_err() {
@@ -108,6 +113,7 @@ impl Controller {
     /// 완전 삭제… was confirmed ([`AppState::begin_removal`](crate::state::AppState)): the
     /// first part, the backup, on a worker.
     pub(super) fn remove_app(&self, backup: bool) {
+        let id = self.id;
         let Some(context) = self.removal.borrow().clone() else {
             return self.removal_stopped(RemovalStop::BackupFailed(
                 words::background_failed().to_owned(),
@@ -128,13 +134,17 @@ impl Controller {
                     .map(rf_platform::can_trash_app_bundle)
                 {
                     let text = words::removal_blocked(block).to_owned();
-                    return post(move |c| c.removal_stopped(RemovalStop::BackupFailed(text)));
+                    return post(id, move |c| {
+                        c.removal_stopped(RemovalStop::BackupFailed(text))
+                    });
                 }
                 let documents = documents_folder();
                 let saved = || text.and_then(|text| saver.save_within(text, FINAL_SAVE_WAIT));
                 match back_up_first(&context.paths, backup, documents.as_deref(), saved) {
-                    Ok(copy) => post(move |c| c.removal_continue(copy)),
-                    Err(text) => post(move |c| c.removal_stopped(RemovalStop::BackupFailed(text))),
+                    Ok(copy) => post(id, move |c| c.removal_continue(copy)),
+                    Err(text) => post(id, move |c| {
+                        c.removal_stopped(RemovalStop::BackupFailed(text))
+                    }),
                 }
             });
         if started.is_err() {
@@ -146,6 +156,7 @@ impl Controller {
 
     /// The backup is done (`copy`: where it went, if there were settings): the second part.
     fn removal_continue(&self, copy: Option<PathBuf>) {
+        let id = self.id;
         let Some(context) = self.removal.borrow().clone() else {
             return;
         };
@@ -162,7 +173,11 @@ impl Controller {
                 end_work(end);
                 if !saver.stop_within(FINAL_SAVE_WAIT) {
                     // A write of the settings still hangs and could make the folder again.
-                    return stopped(backed_up, vec![words::removal_save_pending().to_owned()]);
+                    return stopped(
+                        backed_up,
+                        vec![words::removal_save_pending().to_owned()],
+                        id,
+                    );
                 }
                 let outcome = removal::remove(
                     &context.paths,
@@ -178,11 +193,11 @@ impl Controller {
                         });
                     }
                     Outcome::Incomplete { lines } => {
-                        stopped(backed_up, lines);
+                        stopped(backed_up, lines, id);
                     }
                     Outcome::NotTrashed { reason, mut lines } => {
                         lines.insert(0, words::removal_not_trashed(&reason));
-                        stopped(backed_up, lines);
+                        stopped(backed_up, lines, id);
                     }
                 }
             });
@@ -201,11 +216,11 @@ impl Controller {
 
 /// Tells the window how far the removal got, `lines` in all, after the backup `backed_up` if
 /// one was made.
-fn stopped(backed_up: Option<String>, mut lines: Vec<String>) {
+fn stopped(backed_up: Option<String>, mut lines: Vec<String>, id: WindowId) {
     if let Some(done) = backed_up {
         lines.insert(0, done);
     }
-    post(move |c| c.removal_stopped(RemovalStop::Partway(lines)));
+    post(id, move |c| c.removal_stopped(RemovalStop::Partway(lines)));
 }
 
 /// The documents folder (the home folder where the system has none), as a local path.

@@ -87,6 +87,7 @@ mod tray;
 mod undo_list;
 mod view;
 pub mod view_menu;
+pub mod windows;
 
 pub use address::{
     Completion, Environment, FileUrl, MAX_NAMES, Names, Subfolders, Typed, expand_user_path,

@@ -32,6 +32,7 @@ pub mod theme;
 pub mod thumbs;
 pub mod tree;
 pub mod ui_bridge;
+pub mod windows;
 pub mod words;
 
 #[cfg(test)]
@@ -160,15 +161,17 @@ pub fn run(start: Option<PathBuf>) -> Result<(), RunError> {
     // The loop runs until the controller ends it (the app's end, `controller::quit`): the
     // window hides while its jobs go on behind the tray icon, which must not end it.
     let result = window.show().and_then(|()| {
-        controller::window_shown(&window);
+        controller::window_shown(&window, controller.id());
         slint::run_event_loop_until_quit()
     });
-    let _ = window.hide();
-    // `None` when the end through the close button has taken them already.
-    let last = controller.final_settings();
-    // Stops the listings and the watches before the window goes.
-    drop(requests);
     drop(controller);
+    let _ = window.hide();
+    windows::for_each(controller::Controller::hide_window);
+    // `None` when the end through the close button has taken them already: from the window
+    // that was active last, whose place and tabs the settings keep.
+    let last = windows::with_active(controller::Controller::final_settings).flatten();
+    // Stops the listings and the watches before the windows go.
+    drop(requests);
     controller::end();
     if !jobs.is_closed() || last.is_some() {
         // The event loop ended some other way than the window's close button: write the

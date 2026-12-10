@@ -1,0 +1,175 @@
+//! The app's windows (LAY-07): every main window open on the thread of the event loop, each
+//! with its controller, in the order they were active in ([`WindowList`]). The windows share
+//! one job engine, one saver of the settings, the notifications and the tray icon; each keeps
+//! its own panes, tabs, dialogs and menus. A window's callbacks find their own controller by
+//! its [`WindowId`] ([`with`]); what the app hears from outside a window (the engine's events,
+//! a second start's request, the end of the loop) goes to every window, or to the one that was
+//! active last ([`with_active`]).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::MainWindow;
+use crate::controller::Controller;
+use crate::state::windows::WindowList;
+pub use crate::state::windows::{CloseOutcome, WindowId};
+
+thread_local! {
+    static WINDOWS: Windows = Windows::default();
+}
+
+/// The windows of this thread: their ids in the order they were active in, and each one's
+/// window and controller, which the list keeps alive until the window closes.
+#[derive(Default)]
+struct Windows {
+    list: RefCell<WindowList>,
+    open: RefCell<Vec<Open>>,
+}
+
+/// One window of the list.
+struct Open {
+    id: WindowId,
+    /// Keeps the window alive: its controller holds it weakly. `None` for a window that someone
+    /// else holds (the tests' benches).
+    _window: Option<MainWindow>,
+    controller: Rc<Controller>,
+}
+
+/// A new id for a window that is about to open, the active one from now on. The window joins
+/// the list with [`insert`].
+pub fn reserve() -> WindowId {
+    WINDOWS.with(|windows| windows.list.borrow_mut().open())
+}
+
+/// The window `id` ([`reserve`]) opens with `controller`; `window` is kept alive with it until
+/// it closes ([`close`]), unless `None`.
+pub fn insert(id: WindowId, window: Option<&MainWindow>, controller: Rc<Controller>) {
+    WINDOWS.with(|windows| {
+        windows.open.borrow_mut().push(Open {
+            id,
+            _window: window.map(slint::ComponentHandle::clone_strong),
+            controller,
+        });
+    });
+}
+
+/// The controller of the window `id`, when it is open.
+fn controller(id: WindowId) -> Option<Rc<Controller>> {
+    WINDOWS.with(|windows| {
+        windows
+            .open
+            .borrow()
+            .iter()
+            .find(|open| open.id == id)
+            .map(|open| Rc::clone(&open.controller))
+    })
+}
+
+/// Calls `f` with the controller of the window `id`; `None`, without calling it, when that
+/// window is not open (before it opens, after it closes, or on another thread). The list is
+/// not borrowed while `f` runs, so that `f` may open or close windows.
+pub fn with<R>(id: WindowId, f: impl FnOnce(&Controller) -> R) -> Option<R> {
+    let controller = controller(id)?;
+    Some(f(&controller))
+}
+
+/// The window that was active last, of those open.
+pub fn active() -> Option<WindowId> {
+    WINDOWS.with(|windows| {
+        let open = windows.open.borrow();
+        let list = windows.list.borrow();
+        list.by_activity()
+            .find(|id| open.iter().any(|open| open.id == *id))
+    })
+}
+
+/// Calls `f` with the controller of the window that was active last; `None` when no window is
+/// open.
+pub fn with_active<R>(f: impl FnOnce(&Controller) -> R) -> Option<R> {
+    with(active()?, f)
+}
+
+/// Calls `f` with every window's controller, the one active last first. Windows that open or
+/// close while it runs are not taken in or left out.
+pub fn for_each(mut f: impl FnMut(&Controller)) {
+    let controllers: Vec<Rc<Controller>> = WINDOWS.with(|windows| {
+        let open = windows.open.borrow();
+        let list = windows.list.borrow();
+        list.by_activity()
+            .filter_map(|id| open.iter().find(|open| open.id == id))
+            .map(|open| Rc::clone(&open.controller))
+            .collect()
+    });
+    for controller in &controllers {
+        f(controller);
+    }
+}
+
+/// The ids of the open windows other than `id`, the one active last first.
+pub fn others(id: WindowId) -> Vec<WindowId> {
+    WINDOWS.with(|windows| {
+        let open = windows.open.borrow();
+        let list = windows.list.borrow();
+        list.by_activity()
+            .filter(|other| *other != id && open.iter().any(|open| open.id == *other))
+            .collect()
+    })
+}
+
+/// How many windows are open.
+pub fn count() -> usize {
+    WINDOWS.with(|windows| windows.open.borrow().len())
+}
+
+/// The window `id` became the active one (it took the focus, or the user used it).
+pub fn activate(id: WindowId) {
+    WINDOWS.with(|windows| {
+        windows.list.borrow_mut().activate(id);
+    });
+}
+
+/// The window `id` closes: it leaves the list, and its controller and window go once nothing
+/// else holds them. Says whether others remain, and which of them was active last.
+pub fn close(id: WindowId) -> CloseOutcome {
+    let (outcome, gone) = WINDOWS.with(|windows| {
+        let outcome = windows.list.borrow_mut().close(id);
+        let mut open = windows.open.borrow_mut();
+        let gone = open
+            .iter()
+            .position(|open| open.id == id)
+            .map(|at| open.remove(at));
+        (outcome, gone)
+    });
+    // Dropped with nothing borrowed: the controller's end may ask for the list.
+    drop(gone);
+    outcome
+}
+
+/// Every window leaves the list, as the app ends: their controllers stop their listings and
+/// watches.
+pub fn clear() {
+    let gone = WINDOWS.with(|windows| {
+        let mut list = windows.list.borrow_mut();
+        // Closed one by one: an id is never given twice, not even after this.
+        let ids: Vec<WindowId> = list.by_activity().collect();
+        for id in ids {
+            list.close(id);
+        }
+        windows.open.take()
+    });
+    drop(gone);
+}
+
+/// Posts `f` to the event loop, for the window that is active then; nothing when the loop has
+/// ended or no window is open.
+pub fn post_active(f: impl FnOnce(&Controller) + Send + 'static) {
+    // An error means the event loop has ended; there is no window left to update.
+    let _ = slint::invoke_from_event_loop(move || {
+        with_active(f);
+    });
+}
+
+/// Posts `f` to the event loop, for every window open then.
+pub fn post_all(f: impl Fn(&Controller) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || for_each(|controller| f(controller)));
+}

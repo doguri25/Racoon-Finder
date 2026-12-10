@@ -54,6 +54,7 @@ use crate::state::{
 };
 use crate::theme::{self, Colors, Fonts, IconStyle, Rgba, Sizes, Tokens};
 use crate::tree::{NodeId, Tree, TreeRowData};
+use crate::windows::WindowId;
 use crate::words;
 use crate::{
     ColumnView, ConfirmView, ConflictView, Crumb, DialogKind, DragPointer, DropAt, DropPlace,
@@ -90,10 +91,10 @@ const PICK_CHIPS: usize = 3;
 
 /// Runs `f` with the controller on the UI thread, from any thread, and returns at once. Once
 /// the window has closed nothing runs and `f` is dropped.
-pub fn post(f: impl FnOnce(&Controller) + Send + 'static) {
+pub fn post(id: WindowId, f: impl FnOnce(&Controller) + Send + 'static) {
     // An error means the event loop has ended; there is no window left to update.
     let _ = slint::invoke_from_event_loop(move || {
-        controller::with(f);
+        controller::with(id, f);
     });
 }
 

@@ -120,6 +120,7 @@ use crate::ui_bridge::{
     self, PaneModels, PickModels, PreviewModels, PropertiesModels, RecentBlock, RecentFolder,
     RowSlot, TreeRows, post,
 };
+use crate::windows::{self, WindowId};
 use crate::{
     DialogKind, DragPointer, DropPlace, FolderMenuRow, HistoryRowView, ItemMenu, JobRowView,
     JobWindow, MainWindow, RecentRowView, StatusFit, TabDrop, VisitEntry, open, words,
@@ -165,45 +166,48 @@ pub const VANISHED_SETTLE: Duration = Duration::from_millis(300);
 /// How often the clipboard's change count is asked while items the window cut are on it.
 pub const CLIPBOARD_POLL: Duration = Duration::from_millis(500);
 
-thread_local! {
-    static CONTROLLER: RefCell<Option<Rc<Controller>>> = const { RefCell::new(None) };
+/// Calls `f` with the controller of the window `id`; `None`, without calling it, when that
+/// window is not open (before it opens, after it closes, or on another thread).
+pub fn with<R>(id: WindowId, f: impl FnOnce(&Controller) -> R) -> Option<R> {
+    windows::with(id, f)
 }
 
-/// Calls `f` with the controller of this thread's window; `None`, without calling it, when
-/// there is none (before the window opens, after it closes, or on another thread).
-pub fn with<R>(f: impl FnOnce(&Controller) -> R) -> Option<R> {
-    let controller = CONTROLLER.with(|cell| cell.borrow().clone())?;
-    Some(f(&controller))
-}
-
-/// Hands an event of the job engine to the controller, from any thread (the bridge thread of
-/// [`Jobs::start`]).
+/// Hands an event of the job engine to the windows, from any thread (the bridge thread of
+/// [`Jobs::start`]): every window shows the jobs, whichever started them. The news of the
+/// journal goes to the window that was active last only, which tells it once.
 pub fn job_event(event: JobEvent) {
-    post(move |c| c.job_event(event));
+    if matches!(
+        event,
+        JobEvent::Recovered { .. } | JobEvent::JournalError { .. }
+    ) {
+        windows::post_active(move |c| c.job_event(event));
+    } else {
+        windows::post_all(move |c| c.job_event(event.clone()));
+    }
 }
 
-/// Hands a question of a job to the controller, from the job's worker thread; `false` when the
-/// event loop has ended, and nobody is left to answer it.
+/// Hands a question of a job to the window that was active last, from the job's worker
+/// thread; `false` when the event loop has ended, and nobody is left to answer it.
 pub fn post_question(question: Question) -> bool {
     slint::invoke_from_event_loop(move || {
-        // Without a controller (the window has closed) the question stays open until the
-        // engine's end releases it.
-        with(|c| c.question(question));
+        // Without a window (the last has closed) the question stays open until the engine's
+        // end releases it.
+        windows::with_active(|c| c.question(question));
     })
     .is_ok()
 }
 
 /// A second start of the app asked this one to show its window ([`crate::instance`]), from
-/// the thread that looks for such requests.
+/// the thread that looks for such requests: the window that was active last shows.
 pub fn show_requested() {
-    post(|c| c.update(AppState::show_asked));
+    windows::post_active(|c| c.update(AppState::show_asked));
 }
 
 /// The clean removal (`--cleanup`) asked this one to end ([`crate::instance`]),
 /// from the thread that looks for such requests: it ends as its close button does, with the
 /// question about running jobs, for which the window comes back from behind the tray icon.
 pub fn quit_requested() {
-    post(|c| c.update(AppState::quit_asked));
+    windows::post_active(|c| c.update(AppState::quit_asked));
 }
 
 /// The event loop starts (winit's `resumed`), before it makes the windows shown before it:
@@ -215,16 +219,16 @@ pub fn place_window(event_loop: &slint::winit_030::winit::event_loop::ActiveEven
         event_loop.primary_monitor().as_ref(),
         event_loop.available_monitors(),
     );
-    with(|c| c.place_window(&screens));
+    windows::for_each(|c| c.place_window(&screens));
 }
 
-/// The window shows (its first show, its return from the tray): once its winit window is
+/// The window `id` shows (its first show, its return from the tray): once its winit window is
 /// there, which it is not until the event loop runs at the first show and which may be a new
 /// one after the tray, the window's drop target takes the system's drags on it (DND-05 받기),
 /// and at the first show a window the start asked to be maximized is maximized once more
 /// ([`Controller::maximize_as_placed`]). Nothing for a window of another backend than winit's
 /// (the tests').
-pub fn window_shown(window: &MainWindow) {
+pub fn window_shown(window: &MainWindow, id: WindowId) {
     let weak = window.as_weak();
     let _ = slint::spawn_local(async move {
         let Some(window) = weak.upgrade() else {
@@ -234,7 +238,7 @@ pub fn window_shown(window: &MainWindow) {
         // after a hide.
         let made = window.window().winit_window().await.is_ok();
         if made {
-            with(|c| {
+            with(id, |c| {
                 c.follow_window();
                 c.maximize_as_placed();
             });
@@ -242,24 +246,26 @@ pub fn window_shown(window: &MainWindow) {
     });
 }
 
-/// Hands the window `stop`, which the app's end uses as it begins, so that no second start's
-/// request to show the window is taken by an app that is ending (`Controller::quit`).
+/// Hands the windows `stop`, which the app's end uses as it begins, so that no second start's
+/// request to show a window is taken by an app that is ending (`Controller::quit`).
 pub fn stop_requests_at_quit(stop: RequestStop) {
-    with(|c| *c.request_stop.borrow_mut() = Some(stop));
+    windows::with_active(|c| *c.request_stop.borrow_mut() = Some(stop));
 }
 
-/// Opens `file` with the system's default app, on a worker thread; a failure shows as a notice.
-fn open_file(file: VPath) {
-    open::open_file(file, |kind| {
-        post(move |c| c.notice(&words::cannot_open(kind)));
+/// Opens `file` with the system's default app, on a worker thread; a failure shows as a notice
+/// in the window `id`.
+fn open_file(id: WindowId, file: VPath) {
+    open::open_file(file, move |kind| {
+        post(id, move |c| c.notice(&words::cannot_open(kind)));
     });
 }
 
 /// Asks the system for `work` on a worker thread ([`open::shell`]), with the app's window
-/// `owner` for its dialogs; what it has for the window comes back to [`Controller::shell_news`].
-fn ask_system(work: ShellWork, owner: Owner) {
-    open::shell(work, owner, |news| {
-        post(move |c| c.shell_news(news));
+/// `owner` for its dialogs; what it has for the window `id` comes back to
+/// [`Controller::shell_news`].
+fn ask_system(id: WindowId, work: ShellWork, owner: Owner) {
+    open::shell(work, owner, move |news| {
+        post(id, move |c| c.shell_news(news));
     });
 }
 
@@ -333,22 +339,23 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> Rc<Controller
     window
         .global::<ItemMenu<'_>>()
         .set_shares(rf_platform::shell::SHARES);
-    let mut controller = Controller::new(window, jobs, settings, saver);
-    controller.notifier = OsNotifier::system(notification_app_id);
-    let controller = Rc::new(controller);
-    *controller.log_dir.borrow_mut() = log_dir;
-    *controller.removal.borrow_mut() = Some(removal::Context {
+    let mut shared = Shared::new(jobs, settings.clone(), saver);
+    shared.notifier = OsNotifier::system(notification_app_id);
+    *shared.removal.borrow_mut() = Some(removal::Context {
         paths,
         exe,
         offer: removal_offer,
     });
-    *controller.thumber.cache_dir.borrow_mut() = Some(cache_dir);
-    CONTROLLER.with(|cell| *cell.borrow_mut() = Some(Rc::clone(&controller)));
-    connect(window);
-    watch_winit_events(window);
+    shared.cache_dir = Some(cache_dir);
+    shared.log_dir = log_dir;
+    let id = windows::reserve();
+    let controller = Rc::new(Controller::with_shared(window, id, &settings, shared));
+    windows::insert(id, Some(window), Rc::clone(&controller));
+    connect(window, id);
+    watch_winit_events(window, id);
 
     let loader = controller.loader.clone();
-    spawn_worker("rf-ui-start", move || {
+    spawn_worker(id, "rf-ui-start", move || {
         // The first read of the rights of a symbolic link is made here, not by the first menu.
         let _ = rf_platform::symlink_needs_privilege_cached();
         let home = rf_platform::known_folder(KnownFolder::Home);
@@ -385,29 +392,33 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> Rc<Controller
                 session.with_start(left.clone(), found.get(&left).copied(), &mut waiting);
             left_out = (!shown).then(|| left.clone());
         }
-        post(move |c| c.open(left, right, session, &waiting, home, &tz));
+        post(id, move |c| {
+            c.open(left, right, session, &waiting, home, &tz)
+        });
         if let Some(folder) = left_out {
-            post(move |c| c.notice(&words::start_folder_gone(&folder)));
+            post(id, move |c| c.notice(&words::start_folder_gone(&folder)));
         }
         // The folders not known in time, as they come.
         for (path, what) in checks {
-            post(move |c| c.update(|state| state.restored_folder(&path, what)));
+            post(id, move |c| {
+                c.update(|state| state.restored_folder(&path, what))
+            });
         }
     });
     if let Some(backup) = settings_backup {
         // Runs once the event loop does, that is, once the window is open.
-        post(move |c| c.notice(&words::settings_backed_up(&backup)));
+        post(id, move |c| c.notice(&words::settings_backed_up(&backup)));
     }
-    find_places();
+    find_places(id);
     controller
 }
 
 /// Finds the places of the sidebar (the well-known folders and the drives) on a worker thread,
-/// and hands them to the controller: as the app starts, and for F5 in 내 PC.
-fn find_places() {
-    spawn_worker("rf-ui-places", || {
+/// and hands them to the controller of the window `id`: as the app starts, and for F5 in 내 PC.
+fn find_places(id: WindowId) {
+    spawn_worker(id, "rf-ui-places", move || {
         let found = found_places();
-        post(move |c| c.set_places(&found));
+        post(id, move |c| c.set_places(&found));
     });
 }
 
@@ -432,7 +443,7 @@ pub fn found_places() -> Vec<Place> {
 /// controller or the end is done. Blocks the thread of the event loop (on macOS the main
 /// thread, while the system waits to end the process) for [`END_WAIT`] at most, about 11.5 s.
 pub fn end_at_exit() {
-    if let Some(Some(pending)) = with(Controller::end_for_exit) {
+    if let Some(Some(pending)) = windows::with_active(Controller::end_for_exit) {
         let _ = pending.join();
     }
 }
@@ -539,21 +550,20 @@ fn log_cut_left(why: &str) {
     eprintln!("a cut cancelled with Esc may still be on the clipboard: {why}");
 }
 
-/// Drops the controller of this thread, which stops every listing and watch.
+/// Drops the windows' controllers of this thread, which stops every listing and watch.
 pub fn end() {
-    let controller = CONTROLLER.with(|cell| cell.borrow_mut().take());
-    drop(controller);
+    windows::clear();
 }
 
 /// Runs `f` on a new thread. A thread that cannot start (the system is out of threads or
-/// memory) leaves its work undone, and a notice says so.
-fn spawn_worker(name: &str, f: impl FnOnce() + Send + 'static) {
+/// memory) leaves its work undone, and a notice in the window `id` says so.
+fn spawn_worker(id: WindowId, name: &str, f: impl FnOnce() + Send + 'static) {
     if std::thread::Builder::new()
         .name(name.to_owned())
         .spawn(f)
         .is_err()
     {
-        post(|c| c.notice(words::background_failed()));
+        post(id, |c| c.notice(words::background_failed()));
     }
 }
 
@@ -603,91 +613,93 @@ fn number(value: usize) -> i32 {
 }
 
 /// The 보기 menu's theme, density and size of text (THEME-07), to the controller.
-fn connect_look(window: &MainWindow) {
-    window.on_theme_chosen(|choice| {
+fn connect_look(window: &MainWindow, id: WindowId) {
+    window.on_theme_chosen(move |choice| {
         if let Some(theme) = theme_of(choice) {
-            with(|c| c.choose_theme(theme));
+            with(id, |c| c.choose_theme(theme));
         }
     });
-    window.on_density_chosen(|density| {
+    window.on_density_chosen(move |density| {
         if let Some(density) = density_of(density) {
-            with(|c| c.choose_density(density));
+            with(id, |c| c.choose_density(density));
         }
     });
-    window.on_font_scale_chosen(|percent| {
+    window.on_font_scale_chosen(move |percent| {
         if let Some(scale) = FontScale::of_percent(i64::from(percent)) {
-            with(|c| c.choose_font_scale(scale));
+            with(id, |c| c.choose_font_scale(scale));
         }
     });
-    window.on_language_chosen(|choice| {
+    window.on_language_chosen(move |choice| {
         if let Some(language) = language_of(choice) {
-            with(|c| c.choose_language(language));
+            with(id, |c| c.choose_language(language));
         }
     });
 }
 
-fn connect(window: &MainWindow) {
-    window.on_key(|text, ctrl, shift, alt, meta, repeat| {
+fn connect(window: &MainWindow, id: WindowId) {
+    window.on_key(move |text, ctrl, shift, alt, meta, repeat| {
         let mods = Mods {
             ctrl,
             shift,
             alt,
             meta,
         };
-        with(|c| c.key(&text, mods, repeat)).unwrap_or(false)
+        with(id, |c| c.key(&text, mods, repeat)).unwrap_or(false)
     });
-    window.on_command(|name| {
+    window.on_command(move |name| {
         // The release of a long press on 뒤로 or 앞으로 that opened the visit history's menu
         // clicks nothing.
-        if with(Controller::release_swallowed).unwrap_or(false) {
+        if with(id, Controller::release_swallowed).unwrap_or(false) {
             return;
         }
-        with(|c| c.command(&name));
+        with(id, |c| c.command(&name));
     });
-    window.on_tree_key(|tree, text, ctrl, shift, alt, meta| {
+    window.on_tree_key(move |tree, text, ctrl, shift, alt, meta| {
         let mods = Mods {
             ctrl,
             shift,
             alt,
             meta,
         };
-        with(|c| c.tree_key(tree_index(tree), &text, mods)).unwrap_or(false)
+        with(id, |c| c.tree_key(tree_index(tree), &text, mods)).unwrap_or(false)
     });
-    window.connect_panel();
-    connect_quick_look(window);
-    window.on_split_changed(|share| {
-        with(|c| {
+    window.connect_panel(id);
+    connect_quick_look(window, id);
+    window.on_split_changed(move |share| {
+        with(id, |c| {
             c.update(|state| {
                 state.set_split_share(f64::from(share));
                 Vec::new()
             });
         });
     });
-    connect_look(window);
-    window.on_window_resized(|| {
-        with(Controller::window_resized);
+    connect_look(window, id);
+    window.on_window_resized(move || {
+        with(id, Controller::window_resized);
     });
-    window.on_pane_activated(|s| {
-        with(|c| {
+    window.on_pane_activated(move |s| {
+        with(id, |c| {
             c.update(|state| {
                 state.activate(side(s));
                 Vec::new()
             });
         });
     });
-    window.on_crumb_clicked(|s, i| {
-        with(|c| c.update_at(i, |state, i| state.open_crumb(side(s), i)));
+    window.on_crumb_clicked(move |s, i| {
+        with(id, |c| {
+            c.update_at(i, |state, i| state.open_crumb(side(s), i))
+        });
     });
-    window.on_path_entered(|s, text| {
-        with(|c| c.update(|state| state.enter_path(side(s), &text)));
+    window.on_path_entered(move |s, text| {
+        with(id, |c| c.update(|state| state.enter_path(side(s), &text)));
     });
-    connect_address(window);
-    window.on_filter_edited(|text| {
-        with(|c| c.update(|state| state.filter_edited(&text)));
+    connect_address(window, id);
+    window.on_filter_edited(move |text| {
+        with(id, |c| c.update(|state| state.filter_edited(&text)));
     });
-    connect_view(window);
-    window.on_row_clicked(|s, i, ctrl, shift, on_name| {
-        with(|c| {
+    connect_view(window, id);
+    window.on_row_clicked(move |s, i, ctrl, shift, on_name| {
+        with(id, |c| {
             // Before the press changes the selection: whether it may be a slow second click.
             if let Some(row) = index(i) {
                 c.slow_press(side(s), row, ctrl || shift, on_name, Instant::now());
@@ -695,56 +707,58 @@ fn connect(window: &MainWindow) {
             c.update_at(i, |state, i| state.press_row(side(s), i, ctrl, shift));
         });
     });
-    window.on_visible_range(|s, first, last| {
-        with(|c| c.visible_range(side(s), first, last));
+    window.on_visible_range(move |s, first, last| {
+        with(id, |c| c.visible_range(side(s), first, last));
     });
-    window.on_row_released(|s, i| {
+    window.on_row_released(move |s, i| {
         // The release of a long press that opened a menu clicks nothing.
-        if with(Controller::release_swallowed).unwrap_or(false) {
+        if with(id, Controller::release_swallowed).unwrap_or(false) {
             return;
         }
-        with(|c| {
+        with(id, |c| {
             c.update_at(i, |state, i| state.release_row(side(s), i));
             c.slow_release(Instant::now());
         });
     });
-    connect_checkboxes(window);
-    window.on_row_activated(|s, i| {
-        with(|c| {
+    connect_checkboxes(window, id);
+    window.on_row_activated(move |s, i| {
+        with(id, |c| {
             // A double click opens: its first click renames nothing (OPS-02).
             c.slow_cancel();
             c.update_at(i, |state, i| state.open_row(side(s), i));
         });
     });
-    window.on_retry(|s| {
-        with(|c| c.update(|state| state.retry(side(s))));
+    window.on_retry(move |s| {
+        with(id, |c| c.update(|state| state.retry(side(s))));
     });
-    connect_sidebar(window);
-    connect_visits(window);
-    connect_drops(window);
-    connect_tabs(window);
-    connect_jobs(window);
-    connect_report(window);
-    connect_pick(window);
-    connect_properties(window);
+    connect_sidebar(window, id);
+    connect_visits(window, id);
+    connect_drops(window, id);
+    connect_tabs(window, id);
+    connect_jobs(window, id);
+    connect_report(window, id);
+    connect_pick(window, id);
+    connect_properties(window, id);
 }
 
 /// The callbacks of the checkboxes (NAV-15) and of the long press's time (PICK-02).
-fn connect_checkboxes(window: &MainWindow) {
+fn connect_checkboxes(window: &MainWindow, id: WindowId) {
     // The checkbox of a row (NAV-15): selects or lets go of that row alone, and the head's of all.
-    window.on_row_checkbox(|s, i| {
+    window.on_row_checkbox(move |s, i| {
         // The release of a long press that opened a menu ticks nothing.
-        if with(Controller::release_swallowed).unwrap_or(false) {
+        if with(id, Controller::release_swallowed).unwrap_or(false) {
             return;
         }
-        with(|c| c.update_at(i, |state, i| state.click_checkbox(side(s), i)));
+        with(id, |c| {
+            c.update_at(i, |state, i| state.click_checkbox(side(s), i))
+        });
     });
-    window.on_all_checkbox(|s| {
-        with(|c| c.update(|state| state.toggle_all(side(s))));
+    window.on_all_checkbox(move |s| {
+        with(id, |c| c.update(|state| state.toggle_all(side(s))));
     });
-    window.on_long_press_ms_chosen(|ms| {
+    window.on_long_press_ms_chosen(move |ms| {
         if let Ok(ms) = u16::try_from(ms) {
-            with(|c| {
+            with(id, |c| {
                 c.update(|state| {
                     state.set_long_press_ms(ms);
                     Vec::new()
@@ -756,29 +770,29 @@ fn connect_checkboxes(window: &MainWindow) {
 
 /// The callbacks of the sidebar: a click on a row or its chevron, and the favorites (the press
 /// that readies a drag of one, the items of the menus).
-fn connect_sidebar(window: &MainWindow) {
-    window.on_tree_clicked(|tree, i| {
-        with(|c| c.tree_clicked(tree_index(tree), i));
+fn connect_sidebar(window: &MainWindow, id: WindowId) {
+    window.on_tree_clicked(move |tree, i| {
+        with(id, |c| c.tree_clicked(tree_index(tree), i));
     });
-    window.on_tree_toggled(|tree, i| {
-        with(|c| c.tree_toggled(tree_index(tree), i));
+    window.on_tree_toggled(move |tree, i| {
+        with(id, |c| c.tree_toggled(tree_index(tree), i));
     });
-    window.on_favorite_pressed(|i| {
-        with(|c| c.favorite_pressed(i));
+    window.on_favorite_pressed(move |i| {
+        with(id, |c| c.favorite_pressed(i));
     });
-    window.on_favorite_command(|tree, i, name| {
-        with(|c| {
+    window.on_favorite_command(move |tree, i, name| {
+        with(id, |c| {
             c.update_at(i, |state, i| {
                 state.activate_tree_pane(tree_index(tree));
                 state.favorite_command(i, &name)
             });
         });
     });
-    window.on_row_command(|tree, i, name| {
-        with(|c| c.row_command(tree_index(tree), i, &name));
+    window.on_row_command(move |tree, i, name| {
+        with(id, |c| c.row_command(tree_index(tree), i, &name));
     });
-    window.on_favorites_blank_command(|tree, name| {
-        with(|c| {
+    window.on_favorites_blank_command(move |tree, name| {
+        with(id, |c| {
             c.update(|state| {
                 state.activate_tree_pane(tree_index(tree));
                 state.favorites_blank_command(&name)
@@ -789,20 +803,20 @@ fn connect_sidebar(window: &MainWindow) {
 
 /// The callbacks of the visit history's menu under 뒤로 and 앞으로 (NAV-04): it is about to
 /// show, and a line of it was chosen.
-fn connect_visits(window: &MainWindow) {
-    window.on_visits_asked(|way| {
-        with(|c| c.show_visits(ui_bridge::way_of(way)));
+fn connect_visits(window: &MainWindow, id: WindowId) {
+    window.on_visits_asked(move |way| {
+        with(id, |c| c.show_visits(ui_bridge::way_of(way)));
     });
-    window.on_visit_chosen(|way, i| {
-        with(|c| c.visit_chosen(way, i));
+    window.on_visit_chosen(move |way, i| {
+        with(id, |c| c.visit_chosen(way, i));
     });
 }
 
 /// What the menu of 놓을 때 묻기 chose (`drop-menu-chosen`): `move`, `copy`, `link`, or `cancel`
 /// (and anything else), which makes no drop.
-fn drop_menu_chosen(name: &str) {
+fn drop_menu_chosen(name: &str, id: WindowId) {
     if name == "link" {
-        with(|c| c.update(AppState::drop_menu_link));
+        with(id, |c| c.update(AppState::drop_menu_link));
         return;
     }
     let mode = match name {
@@ -810,22 +824,22 @@ fn drop_menu_chosen(name: &str) {
         "copy" => Some(TransferMode::Copy),
         _ => None,
     };
-    with(|c| c.update(|state| state.drop_menu_chosen(mode)));
+    with(id, |c| c.update(|state| state.drop_menu_chosen(mode)));
 }
 
 /// The callbacks of a drag of rows: a hover over a place and a drop there, the choice of the
 /// menu of 놓을 때 묻기, and 보기 ▸ 설정 ▸ 끌어 놓기: ….
-fn connect_drops(window: &MainWindow) {
-    window.on_drop_check(|data, place, s, i| {
-        with(|c| c.drop_check(&data, place, s, i)).unwrap_or(DragAction::None)
+fn connect_drops(window: &MainWindow, id: WindowId) {
+    window.on_drop_check(move |data, place, s, i| {
+        with(id, |c| c.drop_check(&data, place, s, i)).unwrap_or(DragAction::None)
     });
-    window.on_drop_items(|data, place, s, i| {
-        with(|c| c.drop_items(&data, place, s, i)).unwrap_or(DragAction::None)
+    window.on_drop_items(move |data, place, s, i| {
+        with(id, |c| c.drop_items(&data, place, s, i)).unwrap_or(DragAction::None)
     });
-    window.on_drop_menu_chosen(|name| drop_menu_chosen(&name));
-    window.on_drag_default_chosen(|choice| {
+    window.on_drop_menu_chosen(move |name| drop_menu_chosen(&name, id));
+    window.on_drag_default_chosen(move |choice| {
         if let Some(default) = ui_bridge::drag_default_of(choice) {
-            with(|c| {
+            with(id, |c| {
                 c.update(|state| {
                     state.set_drag_default(default);
                     Vec::new()
@@ -834,16 +848,16 @@ fn connect_drops(window: &MainWindow) {
         }
     });
     // 머무르면 열기 (DND-08) and the lists that scroll under a drag.
-    window.on_drag_ended(|| {
-        with(Controller::drag_gone);
+    window.on_drag_ended(move || {
+        with(id, Controller::drag_gone);
     });
-    window.on_drag_hovers_nothing(|| {
-        with(|c| c.spring.stop());
+    window.on_drag_hovers_nothing(move || {
+        with(id, |c| c.spring.stop());
     });
-    window.global::<DragPointer<'_>>().on_moved_under(|| {
+    window.global::<DragPointer<'_>>().on_moved_under(move || {
         // After the step of the list is drawn, outside Slint's timer.
-        slint::Timer::single_shot(Duration::ZERO, || {
-            with(Controller::hover_again);
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            with(id, Controller::hover_again);
         });
     });
 }
@@ -851,39 +865,39 @@ fn connect_drops(window: &MainWindow) {
 /// The callbacks of the properties window: an algorithm chosen, the 중지 of the count and of
 /// the checksums, 복사 of a row's checksum, the field 비교 and OS 속성 창 열기; and the menu of
 /// the apps that can open a file.
-fn connect_properties(window: &MainWindow) {
-    window.on_properties_algorithm(|number| {
-        with(|c| c.update(|state| state.choose_algorithm(number)));
+fn connect_properties(window: &MainWindow, id: WindowId) {
+    window.on_properties_algorithm(move |number| {
+        with(id, |c| c.update(|state| state.choose_algorithm(number)));
     });
-    window.on_properties_stop(|| {
-        with(|c| c.update(AppState::stop_count));
+    window.on_properties_stop(move || {
+        with(id, |c| c.update(AppState::stop_count));
     });
-    window.on_properties_stop_hashes(|| {
-        with(|c| c.update(AppState::stop_hashes));
+    window.on_properties_stop_hashes(move || {
+        with(id, |c| c.update(AppState::stop_hashes));
     });
-    window.on_properties_copy(|row| {
-        with(|c| c.update_at(row, AppState::copy_checksum));
+    window.on_properties_copy(move |row| {
+        with(id, |c| c.update_at(row, AppState::copy_checksum));
     });
-    window.on_properties_compare(|text| {
-        with(|c| {
+    window.on_properties_compare(move |text| {
+        with(id, |c| {
             c.update(|state| {
                 state.compare_edited(&text);
                 Vec::new()
             });
         });
     });
-    window.on_properties_system(|| {
-        with(|c| c.update(AppState::system_properties_of_window));
+    window.on_properties_system(move || {
+        with(id, |c| c.update(AppState::system_properties_of_window));
     });
-    window.on_open_with_chosen(|index| {
-        with(|c| c.update_at(index, AppState::open_with_chosen));
+    window.on_open_with_chosen(move |index| {
+        with(id, |c| c.update_at(index, AppState::open_with_chosen));
     });
 }
 
 /// The callbacks of quick look (VIEW-01): its keys, which go nowhere else, and its close button
 /// and the click beside it.
-fn connect_quick_look(window: &MainWindow) {
-    window.on_quick_look_key(|text, ctrl, shift, alt, meta| {
+fn connect_quick_look(window: &MainWindow, id: WindowId) {
+    window.on_quick_look_key(move |text, ctrl, shift, alt, meta| {
         let mods = Mods {
             ctrl,
             shift,
@@ -891,11 +905,11 @@ fn connect_quick_look(window: &MainWindow) {
             meta,
         };
         if let Some(key) = keys::quick_look_key(&text, mods, Os::CURRENT) {
-            with(|c| c.update(|state| state.quick_look_key(key)));
+            with(id, |c| c.update(|state| state.quick_look_key(key)));
         }
     });
-    window.on_quick_look_closed(|| {
-        with(|c| {
+    window.on_quick_look_closed(move || {
+        with(id, |c| {
             c.update(|state| {
                 state.close_quick_look();
                 Vec::new()
@@ -906,45 +920,51 @@ fn connect_quick_look(window: &MainWindow) {
 
 /// The callbacks of the panes' views (NAV-07, NAV-08, NAV-10): the order, the columns of 자세히
 /// and the 보기 menu's commands for a folder's view.
-fn connect_view(window: &MainWindow) {
-    window.on_sort(|s, column, then| {
+fn connect_view(window: &MainWindow, id: WindowId) {
+    window.on_sort(move |s, column, then| {
         if let Some(key) = ui_bridge::sort_key(column) {
-            with(|c| c.update(|state| state.sort_by(side(s), key, then)));
+            with(id, |c| c.update(|state| state.sort_by(side(s), key, then)));
         }
     });
-    window.on_sort_then(|s, column| {
+    window.on_sort_then(move |s, column| {
         let key = ui_bridge::sort_key(column);
-        with(|c| c.update(|state| state.sort_then(side(s), key)));
+        with(id, |c| c.update(|state| state.sort_then(side(s), key)));
     });
-    window.on_column_toggled(|s, column| {
+    window.on_column_toggled(move |s, column| {
         if let Some(column) = Column::from_number(column) {
-            with(|c| c.update(|state| state.toggle_column(side(s), column)));
+            with(id, |c| {
+                c.update(|state| state.toggle_column(side(s), column))
+            });
         }
     });
-    window.on_column_moved(|s, from, slot| {
+    window.on_column_moved(move |s, from, slot| {
         if let (Some(from), Some(slot)) = (index(from), index(slot)) {
-            with(|c| c.update(|state| state.move_column(side(s), from, slot)));
+            with(id, |c| {
+                c.update(|state| state.move_column(side(s), from, slot))
+            });
         }
     });
-    window.on_column_resized(|s, column, width| {
+    window.on_column_resized(move |s, column, width| {
         let width = whole_width(width);
         if let Some(column) = Column::from_number(column) {
-            with(|c| c.update(|state| state.set_column_width(side(s), column, width)));
+            with(id, |c| {
+                c.update(|state| state.set_column_width(side(s), column, width))
+            });
         }
     });
-    window.on_column_texts(|s, column, first, count| {
+    window.on_column_texts(move |s, column, first, count| {
         let (Some(column), Some(first), Some(count)) =
             (Column::from_number(column), index(first), index(count))
         else {
             return SharedString::new();
         };
-        with(|c| c.panes[side(s)].column_texts(column, first, count))
+        with(id, |c| c.panes[side(s)].column_texts(column, first, count))
             .unwrap_or_default()
             .into()
     });
-    window.on_view_command(|s, name| {
+    window.on_view_command(move |s, name| {
         let side = side(s);
-        with(|c| match name.as_str() {
+        with(id, |c| match name.as_str() {
             "folders-first" => c.update(|state| state.toggle_folders_first(side)),
             "apply-below" => c.update(|state| state.apply_view_to_subfolders(side)),
             "reset-view" => c.update(|state| state.reset_view(side)),
@@ -953,17 +973,17 @@ fn connect_view(window: &MainWindow) {
         });
     });
     // The thumbnail view's size slider (NAV-06): a drag, a click on its rail, its keys.
-    window.on_thumb_size_changed(|s, size| {
-        with(|c| c.thumb_slider(side(s), size));
+    window.on_thumb_size_changed(move |s, size| {
+        with(id, |c| c.thumb_slider(side(s), size));
     });
-    window.on_size_key(|text, ctrl, shift, alt, meta| {
+    window.on_size_key(move |text, ctrl, shift, alt, meta| {
         let mods = Mods {
             ctrl,
             shift,
             alt,
             meta,
         };
-        with(|c| c.size_key(&text, mods)).unwrap_or(false)
+        with(id, |c| c.size_key(&text, mods)).unwrap_or(false)
     });
 }
 
@@ -985,33 +1005,39 @@ fn whole_width(width: f32) -> u32 {
 
 /// The callbacks of the address bar (NAV-03): the `›` of a piece of a path row and its list of
 /// folders, and the completion list of a path field.
-fn connect_address(window: &MainWindow) {
-    window.on_subfolders_clicked(|s, i| {
-        with(|c| c.update_at(i, |state, i| state.open_subfolders(side(s), i)));
+fn connect_address(window: &MainWindow, id: WindowId) {
+    window.on_subfolders_clicked(move |s, i| {
+        with(id, |c| {
+            c.update_at(i, |state, i| state.open_subfolders(side(s), i))
+        });
     });
-    window.on_subfolder_chosen(|i| {
-        with(|c| c.update_at(i, AppState::choose_subfolder));
+    window.on_subfolder_chosen(move |i| {
+        with(id, |c| c.update_at(i, AppState::choose_subfolder));
     });
-    window.on_subfolders_dismissed(|| {
-        with(Controller::close_subfolders);
+    window.on_subfolders_dismissed(move || {
+        with(id, Controller::close_subfolders);
     });
-    window.on_path_edited(|s, text| {
-        with(|c| c.update(|state| state.path_edited(side(s), &text)));
+    window.on_path_edited(move |s, text| {
+        with(id, |c| c.update(|state| state.path_edited(side(s), &text)));
     });
-    window.on_completion_step(|s, delta| {
+    window.on_completion_step(move |s, delta| {
         let delta = if delta < 0 { -1 } else { 1 };
-        with(|c| c.update(|state| state.completion_step(side(s), delta)));
+        with(id, |c| {
+            c.update(|state| state.completion_step(side(s), delta))
+        });
     });
-    window.on_path_completed(|s, text| {
-        with(|c| c.complete_path(side(s), &text))
+    window.on_path_completed(move |s, text| {
+        with(id, |c| c.complete_path(side(s), &text))
             .unwrap_or_default()
             .into()
     });
-    window.on_completion_chosen(|s, i| {
-        with(|c| c.update_at(i, |state, i| state.choose_completion(side(s), i)));
+    window.on_completion_chosen(move |s, i| {
+        with(id, |c| {
+            c.update_at(i, |state, i| state.choose_completion(side(s), i))
+        });
     });
-    window.on_completion_dismissed(|s| {
-        with(|c| {
+    window.on_completion_dismissed(move |s| {
+        with(id, |c| {
             c.update(|state| {
                 state.dismiss_completion(side(s));
                 Vec::new()
@@ -1022,24 +1048,28 @@ fn connect_address(window: &MainWindow) {
 
 /// The callbacks of the panes' tab bars: a press, the close button, the new tab button, a
 /// tab's menu, and a drag of a tab.
-fn connect_tabs(window: &MainWindow) {
-    window.on_tab_selected(|s, i| {
-        with(|c| c.press_tab(side(s), i));
+fn connect_tabs(window: &MainWindow, id: WindowId) {
+    window.on_tab_selected(move |s, i| {
+        with(id, |c| c.press_tab(side(s), i));
     });
-    window.on_tab_closed(|s, i| {
-        with(|c| c.update_at(i, |state, i| state.close_tab(side(s), i)));
+    window.on_tab_closed(move |s, i| {
+        with(id, |c| {
+            c.update_at(i, |state, i| state.close_tab(side(s), i))
+        });
     });
-    window.on_tab_added(|s| {
-        with(|c| c.update(|state| state.add_tab(side(s))));
+    window.on_tab_added(move |s| {
+        with(id, |c| c.update(|state| state.add_tab(side(s))));
     });
-    window.on_tab_command(|s, i, name| {
-        with(|c| c.update_at(i, |state, i| tab_command(state, side(s), i, &name)));
+    window.on_tab_command(move |s, i, name| {
+        with(id, |c| {
+            c.update_at(i, |state, i| tab_command(state, side(s), i, &name))
+        });
     });
-    window.on_tab_move_check(|data, s, slot| {
-        with(|c| c.tab_move_check(&data, side(s), slot)).unwrap_or(TabDrop::Refused)
+    window.on_tab_move_check(move |data, s, slot| {
+        with(id, |c| c.tab_move_check(&data, side(s), slot)).unwrap_or(TabDrop::Refused)
     });
-    window.on_tab_move_dropped(|data, s, slot| {
-        with(|c| c.tab_move_dropped(&data, side(s), slot)).unwrap_or(false)
+    window.on_tab_move_dropped(move |data, s, slot| {
+        with(id, |c| c.tab_move_dropped(&data, side(s), slot)).unwrap_or(false)
     });
 }
 
@@ -1062,8 +1092,8 @@ fn tab_command(state: &mut AppState, side: usize, index: usize, name: &str) -> V
 
 /// Looks on a worker thread at which of the `folders` (recent ones and favorites) are folders
 /// still, then tells the state ([`AppState::folders_checked`]).
-fn check_folders(folders: Vec<VPath>) {
-    spawn_worker("rf-ui-recent", move || {
+fn check_folders(folders: Vec<VPath>, id: WindowId) {
+    spawn_worker(id, "rf-ui-recent", move || {
         // A look that panics still answers (with nothing found), or no further look would
         // ever start.
         let found: Vec<(VPath, bool)> =
@@ -1077,7 +1107,7 @@ fn check_folders(folders: Vec<VPath>) {
                     .collect()
             }))
             .unwrap_or_default();
-        post(move |c| {
+        post(id, move |c| {
             c.update(|state| state.folders_checked(&found));
         });
     });
@@ -1086,10 +1116,10 @@ fn check_folders(folders: Vec<VPath>) {
 /// Looks on a worker thread at which of the `sources` another app's drag dropped on the list of
 /// favorites are folders (a link to one counts), then tells the state
 /// ([`AppState::folders_kept`]), which keeps those. The UI thread never looks at them.
-fn keep_dropped(generation: u64, sources: Vec<VPath>, index: Option<usize>) {
-    spawn_worker("rf-ui-keep", move || {
+fn keep_dropped(generation: u64, sources: Vec<VPath>, index: Option<usize>, id: WindowId) {
+    spawn_worker(id, "rf-ui-keep", move || {
         let (folders, others): (Vec<VPath>, Vec<VPath>) = sources.into_iter().partition(is_folder);
-        post(move |c| {
+        post(id, move |c| {
             c.update(|state| state.folders_kept(generation, folders, !others.is_empty(), index));
         });
     });
@@ -1192,37 +1222,41 @@ fn dropped_action(effects: &[Effect]) -> DragAction {
 
 /// A finger on the screen: it arms, moves and ends a long press. True when the release of a
 /// press whose menu opened must not reach Slint.
-fn winit_touch(window: &slint::Window, touch: &slint::winit_030::winit::event::Touch) -> bool {
+fn winit_touch(
+    window: &slint::Window,
+    touch: &slint::winit_030::winit::event::Touch,
+    id: WindowId,
+) -> bool {
     let at = touch
         .location
         .to_logical::<f32>(f64::from(window.scale_factor()));
     let spot = Spot::new(at.x, at.y);
-    let id = touch.id;
+    let finger = touch.id;
     match touch.phase {
         TouchPhase::Started => {
-            with(|c| {
+            with(id, |c| {
                 c.pointer.set(Some(WindowPoint { x: at.x, y: at.y }));
                 // A finger down is a new press, whatever the last one left.
                 c.press_reset();
                 if c.fingers_changed(true) > 1 {
                     c.press_cancel();
                 } else {
-                    c.press_began(spot, Some(id));
+                    c.press_began(spot, Some(finger));
                 }
             });
             false
         }
         TouchPhase::Moved => {
-            with(|c| {
+            with(id, |c| {
                 c.pointer.set(Some(WindowPoint { x: at.x, y: at.y }));
-                if c.is_press_finger(id) {
+                if c.is_press_finger(finger) {
                     c.press_moved(spot);
                 }
             });
             false
         }
-        TouchPhase::Ended | TouchPhase::Cancelled => with(|c| {
-            let mine = c.is_press_finger(id);
+        TouchPhase::Ended | TouchPhase::Cancelled => with(id, |c| {
+            let mine = c.is_press_finger(finger);
             c.fingers_changed(false);
             mine && c.press_released()
         })
@@ -1232,10 +1266,10 @@ fn winit_touch(window: &slint::Window, touch: &slint::winit_030::winit::event::T
 
 /// A mouse button: the left one arms and ends a long press, the right one has its menu, the
 /// fourth and fifth go back and forward. True when Slint must not see the event.
-fn winit_mouse_button(state: ElementState, button: MouseButton) -> bool {
+fn winit_mouse_button(state: ElementState, button: MouseButton, id: WindowId) -> bool {
     match (state, button) {
         (ElementState::Pressed, MouseButton::Left) => {
-            with(|c| {
+            with(id, |c| {
                 c.left_down.set(true);
                 // Every left press forgets the last one, on a list or not.
                 c.press_reset();
@@ -1246,13 +1280,13 @@ fn winit_mouse_button(state: ElementState, button: MouseButton) -> bool {
             false
         }
         (ElementState::Pressed, MouseButton::Right) => {
-            with(Controller::press_cancel);
-            with(Controller::right_button_pressed).unwrap_or(false)
+            with(id, Controller::press_cancel);
+            with(id, Controller::right_button_pressed).unwrap_or(false)
         }
         // The mouse's fourth and fifth buttons: the active pane's Back and Forward, or the close
         // of the menu the app draws when it shows.
         (ElementState::Pressed, MouseButton::Back | MouseButton::Forward) => {
-            with(|c| {
+            with(id, |c| {
                 c.press_cancel();
                 c.mouse_nav(button == MouseButton::Back);
             });
@@ -1260,18 +1294,18 @@ fn winit_mouse_button(state: ElementState, button: MouseButton) -> bool {
         }
         (ElementState::Pressed, _) => {
             // The middle button, or any other: not a long press.
-            with(Controller::press_cancel);
+            with(id, Controller::press_cancel);
             false
         }
         (ElementState::Released, MouseButton::Left) => {
-            let opened = with(|c| {
+            let opened = with(id, |c| {
                 c.left_down.set(false);
                 c.press_released()
             })
             .unwrap_or(false);
             // Once Slint has taken the release: its drop, or the end of the drag.
-            slint::Timer::single_shot(Duration::ZERO, || {
-                with(Controller::left_button_released);
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                with(id, Controller::left_button_released);
             });
             // The release of a press whose menu opened: Slint was told already.
             opened
@@ -1303,15 +1337,15 @@ fn winit_mouse_button(state: ElementState, button: MouseButton) -> bool {
 /// not scroll the list. While the menu the app draws shows over the window, none of them acts
 /// on it, as while a dialog shows (`drops-blocked`, [`Controller::app_menu_shows`]): the press
 /// that closes the menu does nothing else.
-fn watch_winit_events(window: &MainWindow) {
-    window.window().on_winit_window_event(|window, event| {
+fn watch_winit_events(window: &MainWindow, id: WindowId) {
+    window.window().on_winit_window_event(move |window, event| {
         match event {
             WinitEvent::HoveredFileCancelled => {
-                with(Controller::outside_leave);
+                with(id, Controller::outside_leave);
             }
             WinitEvent::DroppedFile(path) => {
                 let path = path.clone();
-                with(|c| c.file_dropped(path));
+                with(id, |c| c.file_dropped(path));
             }
             WinitEvent::ModifiersChanged(modifiers) => {
                 let mods = ui_bridge::drag_mods(modifiers.state());
@@ -1321,49 +1355,49 @@ fn watch_winit_events(window: &MainWindow) {
                 } else {
                     modifiers.state().control_key()
                 };
-                with(|c| {
+                with(id, |c| {
                     c.modifiers_changed(mods);
                     c.zoom_key(zoom);
                 });
             }
             WinitEvent::MouseWheel { delta, .. } => {
                 // The list moves under a press that waits: it is no long press of that row.
-                with(Controller::press_cancel);
+                with(id, Controller::press_cancel);
                 let (lines, pixels) = match delta {
                     MouseScrollDelta::LineDelta(_, y) => (Some(f64::from(*y)), 0.0),
                     MouseScrollDelta::PixelDelta(at) => {
                         (None, at.y / f64::from(window.scale_factor()))
                     }
                 };
-                if with(|c| c.zoom_wheel(lines, pixels)).unwrap_or(false) {
+                if with(id, |c| c.zoom_wheel(lines, pixels)).unwrap_or(false) {
                     return EventResult::PreventDefault;
                 }
             }
             WinitEvent::PinchGesture { delta, phase, .. } => {
                 let (delta, started) = (*delta, *phase == TouchPhase::Started);
-                with(|c| c.zoom_pinch(delta, started));
+                with(id, |c| c.zoom_pinch(delta, started));
             }
             // A swipe of two fingers (winit tells it on iOS alone; on desktops it stays idle).
             WinitEvent::PanGesture { delta, phase, .. } => {
                 let dx = delta.x / window.scale_factor();
                 let started = *phase == TouchPhase::Started;
                 let ended = matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled);
-                with(|c| c.swipe(dx, started, ended));
+                with(id, |c| c.swipe(dx, started, ended));
             }
             // A key ends a long press that waits.
             WinitEvent::KeyboardInput {
                 event: key_event, ..
             } if key_event.state == ElementState::Pressed => {
-                with(Controller::press_cancel);
+                with(id, Controller::press_cancel);
             }
             WinitEvent::Focused(false) => {
-                with(Controller::press_focus_lost);
+                with(id, Controller::press_focus_lost);
             }
             // The trash cannot be watched: it is listed again as the window comes to the front.
             // The theme of the system's setting is looked at again then too: the system does
             // not always tell the window that high contrast turned on or off.
             WinitEvent::Focused(true) => {
-                with(|c| {
+                with(id, |c| {
                     c.update(AppState::window_focused);
                     c.look_at_system_theme();
                 });
@@ -1371,15 +1405,15 @@ fn watch_winit_events(window: &MainWindow) {
             // The settings keep the window's place (LAY-07).
             WinitEvent::Moved(at) => {
                 let corner = (at.x, at.y);
-                with(|c| c.window_moved(corner));
+                with(id, |c| c.window_moved(corner));
             }
             WinitEvent::Touch(touch) => {
-                if winit_touch(window, touch) {
+                if winit_touch(window, touch, id) {
                     return EventResult::PreventDefault;
                 }
             }
             WinitEvent::CursorLeft { .. } => {
-                with(|c| {
+                with(id, |c| {
                     c.press_cancel();
                     c.pointer_left();
                 });
@@ -1387,19 +1421,21 @@ fn watch_winit_events(window: &MainWindow) {
             WinitEvent::CursorMoved { position, .. }
                 if ui_bridge::outside_window(*position, window.size()) =>
             {
-                with(|c| {
+                with(id, |c| {
                     c.press_cancel();
                     c.pointer_outside();
                 });
             }
             WinitEvent::CursorMoved { position, .. } => {
                 let at = position.to_logical::<f32>(f64::from(window.scale_factor()));
-                with(|c| {
+                with(id, |c| {
                     c.pointer.set(Some(WindowPoint { x: at.x, y: at.y }));
                     c.press_moved(Spot::new(at.x, at.y));
                 });
             }
-            WinitEvent::MouseInput { state, button, .. } if winit_mouse_button(*state, *button) => {
+            WinitEvent::MouseInput { state, button, .. }
+                if winit_mouse_button(*state, *button, id) =>
+            {
                 return EventResult::PreventDefault;
             }
             _ => {}
@@ -1409,36 +1445,36 @@ fn watch_winit_events(window: &MainWindow) {
 }
 
 /// The callbacks of the destination picker.
-fn connect_pick(window: &MainWindow) {
-    window.on_pick_target_clicked(|i| {
-        with(|c| c.update_at(i, AppState::pick_clicked));
+fn connect_pick(window: &MainWindow, id: WindowId) {
+    window.on_pick_target_clicked(move |i| {
+        with(id, |c| c.update_at(i, AppState::pick_clicked));
     });
-    window.on_pick_step(|delta| {
+    window.on_pick_step(move |delta| {
         let delta = if delta < 0 { -1 } else { 1 };
-        with(|c| c.update(|state| state.pick_step(delta)));
+        with(id, |c| c.update(|state| state.pick_step(delta)));
     });
-    window.on_pick_enter(|| {
-        with(|c| c.update(AppState::pick_enter));
+    window.on_pick_enter(move || {
+        with(id, |c| c.update(AppState::pick_enter));
     });
-    window.on_pick_confirmed(|| {
-        with(|c| c.update(AppState::pick_confirmed));
+    window.on_pick_confirmed(move || {
+        with(id, |c| c.update(AppState::pick_confirmed));
     });
-    window.on_pick_mode(|is_move| {
+    window.on_pick_mode(move |is_move| {
         let mode = if is_move {
             TransferMode::Move
         } else {
             TransferMode::Copy
         };
-        with(|c| {
+        with(id, |c| {
             c.update(|state| {
                 state.pick_mode(mode);
                 Vec::new()
             });
         });
     });
-    window.on_pick_policy(|i| {
+    window.on_pick_policy(move |i| {
         if let Some(&policy) = index(i).and_then(|i| POLICIES.get(i)) {
-            with(|c| {
+            with(id, |c| {
                 c.update(|state| {
                     state.pick_policy(policy);
                     Vec::new()
@@ -1446,45 +1482,45 @@ fn connect_pick(window: &MainWindow) {
             });
         }
     });
-    window.on_pick_follow_links_toggled(|| {
-        with(|c| {
+    window.on_pick_follow_links_toggled(move || {
+        with(id, |c| {
             c.update(|state| {
                 state.pick_follow_links_toggled();
                 Vec::new()
             });
         });
     });
-    window.on_pick_filter_edited(|text| {
-        with(|c| c.update(|state| state.pick_filter(&text)));
+    window.on_pick_filter_edited(move |text| {
+        with(id, |c| c.update(|state| state.pick_filter(&text)));
     });
-    window.on_pick_path_edited(|text| {
-        with(|c| c.update(|state| state.pick_path_edited(&text)));
+    window.on_pick_path_edited(move |text| {
+        with(id, |c| c.update(|state| state.pick_path_edited(&text)));
     });
-    window.on_pick_path_completed(|text| {
-        with(|c| c.pick_complete_path(&text))
+    window.on_pick_path_completed(move |text| {
+        with(id, |c| c.pick_complete_path(&text))
             .unwrap_or_default()
             .into()
     });
-    window.on_pick_key(|text, ctrl, shift, alt, meta| {
+    window.on_pick_key(move |text, ctrl, shift, alt, meta| {
         let mods = Mods {
             ctrl,
             shift,
             alt,
             meta,
         };
-        with(|c| c.pick_key(&text, mods)).unwrap_or(false)
+        with(id, |c| c.pick_key(&text, mods)).unwrap_or(false)
     });
-    window.on_pick_path_entered(|text| {
-        with(|c| c.update(|state| state.pick_path_entered(&text)));
+    window.on_pick_path_entered(move |text| {
+        with(id, |c| c.update(|state| state.pick_path_entered(&text)));
     });
-    window.on_pick_tree_clicked(|i| {
-        with(|c| c.update_at(i, AppState::pick_tree_clicked));
+    window.on_pick_tree_clicked(move |i| {
+        with(id, |c| c.update_at(i, AppState::pick_tree_clicked));
     });
-    window.on_pick_tree_toggled(|i| {
-        with(|c| c.update_at(i, AppState::pick_tree_toggled));
+    window.on_pick_tree_toggled(move |i| {
+        with(id, |c| c.update_at(i, AppState::pick_tree_toggled));
     });
-    window.on_pick_new_folder(|| {
-        with(|c| c.update(AppState::pick_new_folder));
+    window.on_pick_new_folder(move || {
+        with(id, |c| c.update(AppState::pick_new_folder));
     });
 }
 
@@ -1566,9 +1602,9 @@ struct WindowCalls {
     has_keys: fn(&JobWindow) -> bool,
     /// Takes the panel's window's own button off the taskbar (Windows; nothing elsewhere).
     leave_taskbar: fn(&JobWindow),
-    /// Hands work to the UI thread, to run on the controller there ([`post`]): the way the
-    /// answer of `set_owner` comes back from the thread that tells it.
-    post: fn(Posted),
+    /// Hands work to the UI thread, to run on the controller of the window there ([`post`]):
+    /// the way the answer of `set_owner` comes back from the thread that tells it.
+    post: fn(WindowId, Posted),
 }
 
 /// Work for the controller that another thread hands to the UI thread ([`WindowCalls::post`]).
@@ -1587,8 +1623,8 @@ impl Default for WindowCalls {
 }
 
 /// Hands `work` to the UI thread ([`post`]).
-fn post_to_ui(work: Posted) {
-    post(work);
+fn post_to_ui(id: WindowId, work: Posted) {
+    post(id, work);
 }
 
 /// Asks for the job panel's own window `own` to be the main window `main`'s, by the window
@@ -1668,9 +1704,9 @@ struct PanelShown {
 /// panel has to itself (LAY-09). Both name the panel's properties and callbacks alike, so one
 /// set of handlers and one set of facts serve both: neither keeps anything of its own.
 trait PanelHost {
-    /// Connects the panel's buttons and keys to the controller of this thread. Each handler
+    /// Connects the panel's buttons and keys to the controller of the window `id`. Each handler
     /// borrows the state only while it changes it ([`Controller::update`]).
-    fn connect_panel(&self);
+    fn connect_panel(&self, id: WindowId);
 
     /// Takes the panel's models, the same for every place.
     fn take_models(&self, panel: &PanelPlace);
@@ -1682,63 +1718,65 @@ trait PanelHost {
 macro_rules! panel_host {
     ($window:ty) => {
         impl PanelHost for $window {
-            fn connect_panel(&self) {
-                self.on_panel_key(|text, ctrl, shift, alt, meta| {
+            fn connect_panel(&self, id: WindowId) {
+                self.on_panel_key(move |text, ctrl, shift, alt, meta| {
                     let mods = Mods {
                         ctrl,
                         shift,
                         alt,
                         meta,
                     };
-                    with(|c| c.panel_key(&text, mods)).unwrap_or(false)
+                    with(id, |c| c.panel_key(&text, mods)).unwrap_or(false)
                 });
-                self.on_job_pause(|i| {
-                    with(|c| c.update_at(i, |state, i| state.job_control(i, 0)));
+                self.on_job_pause(move |i| {
+                    with(id, |c| c.update_at(i, |state, i| state.job_control(i, 0)));
                 });
-                self.on_job_resume(|i| {
-                    with(|c| c.update_at(i, |state, i| state.job_control(i, 1)));
+                self.on_job_resume(move |i| {
+                    with(id, |c| c.update_at(i, |state, i| state.job_control(i, 1)));
                 });
-                self.on_job_cancel(|i| {
-                    with(|c| c.update_at(i, |state, i| state.job_control(i, 2)));
+                self.on_job_cancel(move |i| {
+                    with(id, |c| c.update_at(i, |state, i| state.job_control(i, 2)));
                 });
-                self.on_job_move_up(|i| {
-                    with(|c| c.update_at(i, |state, i| state.job_move(i, true)));
+                self.on_job_move_up(move |i| {
+                    with(id, |c| c.update_at(i, |state, i| state.job_move(i, true)));
                 });
-                self.on_job_move_down(|i| {
-                    with(|c| c.update_at(i, |state, i| state.job_move(i, false)));
+                self.on_job_move_down(move |i| {
+                    with(id, |c| c.update_at(i, |state, i| state.job_move(i, false)));
                 });
-                self.on_recent_toggled(|| {
-                    with(|c| {
+                self.on_recent_toggled(move || {
+                    with(id, |c| {
                         c.update(|state| {
                             state.recent_toggled();
                             Vec::new()
                         });
                     });
                 });
-                self.on_recent_cleared(|| {
-                    with(|c| {
+                self.on_recent_cleared(move || {
+                    with(id, |c| {
                         c.update(|state| {
                             state.recent_cleared();
                             Vec::new()
                         });
                     });
                 });
-                self.on_recent_details(|i| {
-                    with(|c| c.update_at(i, AppState::recent_details));
+                self.on_recent_details(move |i| {
+                    with(id, |c| c.update_at(i, AppState::recent_details));
                 });
-                self.on_recent_save(|i| {
-                    with(|c| c.update_at(i, AppState::save_log_asked));
+                self.on_recent_save(move |i| {
+                    with(id, |c| c.update_at(i, AppState::save_log_asked));
                 });
-                self.on_history_toggled(|| {
-                    with(|c| {
+                self.on_history_toggled(move || {
+                    with(id, |c| {
                         c.update(|state| {
                             state.history_toggled();
                             Vec::new()
                         });
                     });
                 });
-                self.on_history_run(|redo, i| {
-                    with(|c| c.update_at(i, |state, i| state.history_run(redo, i)));
+                self.on_history_run(move |redo, i| {
+                    with(id, |c| {
+                        c.update_at(i, |state, i| state.history_run(redo, i))
+                    });
                 });
             }
 
@@ -1766,99 +1804,107 @@ panel_host!(MainWindow);
 panel_host!(JobWindow);
 
 /// The question's 트레이에서 계속, and the fitting of the panes' status lines.
-fn connect_report(window: &MainWindow) {
+fn connect_report(window: &MainWindow, id: WindowId) {
     // The status lines of the panes take as many of their parts as the pane is wide.
     window
         .global::<StatusFit<'_>>()
-        .on_fit(|parts, cells| ui_bridge::fit_status(&parts, cells).into());
-    window.on_confirm_alternative(|| {
-        with(|c| c.update(AppState::confirm_alternative));
+        .on_fit(move |parts, cells| ui_bridge::fit_status(&parts, cells).into());
+    window.on_confirm_alternative(move || {
+        with(id, |c| c.update(AppState::confirm_alternative));
     });
 }
 
 /// The callbacks of the dialogs and the toast, and the close button.
-fn connect_jobs(window: &MainWindow) {
-    window.on_row_menu(|s, i| {
-        with(|c| c.update_at(i, |state, i| state.row_menu(side(s), i)));
+fn connect_jobs(window: &MainWindow, id: WindowId) {
+    window.on_row_menu(move |s, i| {
+        with(id, |c| {
+            c.update_at(i, |state, i| state.row_menu(side(s), i))
+        });
     });
     // Each menu asks as it shows, on the UI thread: the look reads nothing and does not wait
     // for an app that holds the clipboard.
     window
         .global::<ItemMenu<'_>>()
-        .on_no_files_to_paste(|| !rf_platform::clipboard::has_files());
-    window.on_name_edited(|text| {
-        with(|c| {
+        .on_no_files_to_paste(move || !rf_platform::clipboard::has_files());
+    window.on_name_edited(move |text| {
+        with(id, |c| {
             c.update(|state| {
                 state.name_edited(&text);
                 Vec::new()
             });
         });
     });
-    window.on_name_accepted(|text| {
-        with(|c| c.update(|state| state.name_confirmed(&text)));
+    window.on_name_accepted(move |text| {
+        with(id, |c| c.update(|state| state.name_confirmed(&text)));
     });
-    window.on_name_tabbed(|text, backward| {
-        with(|c| c.update(|state| state.name_tabbed(&text, backward)));
+    window.on_name_tabbed(move |text, backward| {
+        with(id, |c| c.update(|state| state.name_tabbed(&text, backward)));
     });
-    window.on_dialog_cancelled(|| {
-        with(|c| c.update(AppState::dialog_cancelled));
+    window.on_dialog_cancelled(move || {
+        with(id, |c| c.update(AppState::dialog_cancelled));
     });
-    window.on_confirm_accepted(|| {
-        with(|c| c.update(AppState::confirm_accepted));
+    window.on_confirm_accepted(move || {
+        with(id, |c| c.update(AppState::confirm_accepted));
     });
-    window.on_confirm_check_toggled(|| {
-        with(|c| {
+    window.on_confirm_check_toggled(move || {
+        with(id, |c| {
             c.update(|state| {
                 state.confirm_check_toggled();
                 Vec::new()
             });
         });
     });
-    window.on_conflict_answered(|choice, apply_all| {
+    window.on_conflict_answered(move |choice, apply_all| {
         let choice = ui_bridge::conflict_choice(choice);
-        with(|c| c.update(|state| state.conflict_answered(choice, apply_all)));
+        with(id, |c| {
+            c.update(|state| state.conflict_answered(choice, apply_all))
+        });
     });
-    window.on_error_answered(|choice, apply_all| {
+    window.on_error_answered(move |choice, apply_all| {
         let choice = ui_bridge::error_choice(choice);
-        with(|c| c.update(|state| state.error_answered(choice, apply_all)));
+        with(id, |c| {
+            c.update(|state| state.error_answered(choice, apply_all))
+        });
     });
-    window.on_message_retried(|| {
-        with(|c| c.update(AppState::failures_retried));
+    window.on_message_retried(move || {
+        with(id, |c| c.update(AppState::failures_retried));
     });
-    window.on_preflight_answered(|choice| {
-        with(|c| c.update(|state| state.preflight_answered(choice)));
+    window.on_preflight_answered(move |choice| {
+        with(id, |c| c.update(|state| state.preflight_answered(choice)));
     });
-    window.on_recovery_chosen(|i, run_again| {
-        with(|c| c.update_at(i, |state, i| state.recovery_chosen(i, run_again)));
+    window.on_recovery_chosen(move |i, run_again| {
+        with(id, |c| {
+            c.update_at(i, |state, i| state.recovery_chosen(i, run_again))
+        });
     });
-    window.on_pattern_edited(|text| {
-        with(|c| c.update(|state| state.pattern_edited(&text)));
+    window.on_pattern_edited(move |text| {
+        with(id, |c| c.update(|state| state.pattern_edited(&text)));
     });
-    window.on_pattern_syntax(|regex| {
-        with(|c| c.update(|state| state.pattern_syntax(regex)));
+    window.on_pattern_syntax(move |regex| {
+        with(id, |c| c.update(|state| state.pattern_syntax(regex)));
     });
-    window.on_pattern_case(|ignore| {
-        with(|c| c.update(|state| state.pattern_case(ignore)));
+    window.on_pattern_case(move |ignore| {
+        with(id, |c| c.update(|state| state.pattern_case(ignore)));
     });
-    window.on_pattern_mode(|add| {
-        with(|c| {
+    window.on_pattern_mode(move |add| {
+        with(id, |c| {
             c.update(|state| {
                 state.pattern_mode(add);
                 Vec::new()
             });
         });
     });
-    window.on_pattern_accepted(|text| {
-        with(|c| c.update(|state| state.pattern_confirmed(&text)));
+    window.on_pattern_accepted(move |text| {
+        with(id, |c| c.update(|state| state.pattern_confirmed(&text)));
     });
-    window.on_notice_action(|token| {
+    window.on_notice_action(move |token| {
         if let Ok(token) = u64::try_from(token) {
-            with(|c| c.update(|state| state.toast_clicked(token)));
+            with(id, |c| c.update(|state| state.toast_clicked(token)));
         }
     });
-    window.on_notice_closed(|token| {
+    window.on_notice_closed(move |token| {
         if let Ok(token) = u64::try_from(token) {
-            with(|c| {
+            with(id, |c| {
                 c.update(|state| {
                     state.toast_closed(token);
                     Vec::new()
@@ -1868,8 +1914,8 @@ fn connect_jobs(window: &MainWindow) {
     });
     // The window stays until the jobs have stopped (carry-m1-03 "quit order"); the controller
     // ends the event loop then. Without a controller nothing holds it.
-    window.window().on_close_requested(|| {
-        if with(Controller::close_requested).is_some() {
+    window.window().on_close_requested(move || {
+        if with(id, Controller::close_requested).is_some() {
             CloseRequestResponse::KeepWindowShown
         } else {
             // The event loop runs until it is ended (`crate::run`): a hidden window does not.
@@ -1882,8 +1928,11 @@ fn connect_jobs(window: &MainWindow) {
 /// Carries out the [`AppState`]'s effects for the window: the loader's tickets, the worker
 /// threads, and what the screen shows.
 pub struct Controller {
+    /// The window's place in the app's list of windows ([`windows`]).
+    id: WindowId,
     window: slint::Weak<MainWindow>,
     loader: Loader,
+    /// The job engine, which every window shares.
     jobs: Jobs,
     /// `None` until the folders to start at are known.
     state: RefCell<Option<AppState>>,
@@ -1922,15 +1971,15 @@ pub struct Controller {
     /// shows another folder or tab scrolls to its cursor, or its top.
     shown: RefCell<[Option<(usize, VPath)>; 2]>,
     /// The settings as last read or written, with the keys of a newer version: a save writes
-    /// them with what the window shows then.
-    settings: RefCell<Settings>,
+    /// them with what the window shows then. One copy for every window ([`Shared`]).
+    settings: Rc<RefCell<Settings>>,
     saver: Saver,
-    /// Whether, and what, to save after a change ([`SaveLedger`]).
-    ledger: RefCell<SaveLedger>,
-    /// Runs [`SAVE_DELAY`] after the first change since the last save.
-    save_timer: slint::Timer,
+    /// Whether, and what, to save after a change ([`SaveLedger`]); the windows' one.
+    ledger: Rc<RefCell<SaveLedger>>,
+    /// Runs [`SAVE_DELAY`] after the first change since the last save, of any window.
+    save_timer: Rc<slint::Timer>,
     /// Whether a failed save has been told (once is enough).
-    save_failure_told: Cell<bool>,
+    save_failure_told: Rc<Cell<bool>>,
     /// The id of the drag whose payload the window holds.
     shown_drag: Cell<u64>,
     /// What the item menu's 링크 만들기 ▸ holds: set again only when it changed, so that a menu
@@ -2002,14 +2051,63 @@ pub struct Controller {
     /// Shows the notifications of the system.
     notifier: OsNotifier,
     /// The tray icon while the window is hidden.
-    tray: Tray,
+    tray: Rc<Tray>,
     /// Stops the look for a second start's requests to show the window, as the app ends.
-    request_stop: RefCell<Option<RequestStop>>,
+    request_stop: Rc<RefCell<Option<RequestStop>>>,
     /// The worker of the app's end, once [`Controller::quit`] started it.
-    quitting: RefCell<Option<JoinHandle<()>>>,
+    quitting: Rc<RefCell<Option<JoinHandle<()>>>>,
     /// Where the app runs from, for removing it; `None` until [`begin`] knows (and in the tests
     /// of the controller).
-    removal: RefCell<Option<removal::Context>>,
+    removal: Rc<RefCell<Option<removal::Context>>>,
+}
+
+/// What the windows share ([`windows`]): the job engine, the settings and their saves, the
+/// notifications, the tray icon, the app's end and where the app runs from. Clones share them;
+/// a new window takes a clone ([`Controller::shared`]).
+#[derive(Clone)]
+struct Shared {
+    jobs: Jobs,
+    settings: Rc<RefCell<Settings>>,
+    saver: Saver,
+    ledger: Rc<RefCell<SaveLedger>>,
+    save_timer: Rc<slint::Timer>,
+    save_failure_told: Rc<Cell<bool>>,
+    notifier: OsNotifier,
+    tray: Rc<Tray>,
+    request_stop: Rc<RefCell<Option<RequestStop>>>,
+    quitting: Rc<RefCell<Option<JoinHandle<()>>>>,
+    removal: Rc<RefCell<Option<removal::Context>>>,
+    /// The app's folder for logs: each window's state takes it as it opens.
+    log_dir: Option<VPath>,
+    /// The thumbnails' disk cache folder.
+    cache_dir: Option<PathBuf>,
+}
+
+impl Shared {
+    /// The windows' share of a start with the job engine `jobs` and `settings`, written back
+    /// by `saver`.
+    fn new(jobs: Jobs, settings: Settings, saver: Saver) -> Shared {
+        Shared {
+            jobs,
+            ledger: Rc::new(RefCell::new(SaveLedger::new(
+                settings.to_text().unwrap_or_default(),
+                saver.writable(),
+            ))),
+            settings: Rc::new(RefCell::new(settings)),
+            saver,
+            save_timer: Rc::new(slint::Timer::default()),
+            save_failure_told: Rc::new(Cell::new(false)),
+            notifier: OsNotifier::system(None),
+            tray: Rc::new(Tray::new(Box::new(SlintTray::new(|command| {
+                windows::with_active(|c| c.update(|state| state.tray_command(command)));
+            })))),
+            request_stop: Rc::new(RefCell::new(None)),
+            quitting: Rc::new(RefCell::new(None)),
+            removal: Rc::new(RefCell::new(None)),
+            log_dir: None,
+            cache_dir: None,
+        }
+    }
 }
 
 impl fmt::Debug for Controller {
@@ -2037,19 +2135,38 @@ enum Early {
 }
 
 impl Controller {
+    /// The controller of `window`, the first of the app's windows, with the job engine `jobs`
+    /// and `settings`, written back by `saver`. It is the active window of the list from now
+    /// on; it joins it with [`windows::insert`].
     fn new(window: &MainWindow, jobs: Jobs, settings: Settings, saver: Saver) -> Controller {
+        let shared = Shared::new(jobs, settings, saver);
+        let settings = shared.settings.borrow().clone();
+        Controller::with_shared(window, windows::reserve(), &settings, shared)
+    }
+
+    /// The controller of `window`, the window `id` of the list, which shares `shared` with the
+    /// others; `settings` say where it is and what its panes and job panel show.
+    fn with_shared(
+        window: &MainWindow,
+        id: WindowId,
+        settings: &Settings,
+        shared: Shared,
+    ) -> Controller {
         let tree_rows = tree_models(window);
-        let panel = PanelPlace::new(&settings);
+        let panel = PanelPlace::new(settings);
         window.take_models(&panel);
         let open_with_apps = Rc::new(VecModel::default());
         window.set_open_with_apps(ModelRc::from(Rc::clone(&open_with_apps)));
         let visit_rows = Rc::new(VecModel::default());
         window.set_visit_entries(ModelRc::from(Rc::clone(&visit_rows)));
         set_first_drag_payloads(window);
+        let thumber = Thumber::new();
+        *thumber.cache_dir.borrow_mut() = shared.cache_dir;
         Controller {
+            id,
             window: window.as_weak(),
             loader: Loader::new(rf_vfs::Vfs::with_local_and_shell()),
-            jobs,
+            jobs: shared.jobs,
             state: RefCell::new(None),
             early: RefCell::new(Vec::new()),
             tz: RefCell::new(TimeZone::UTC),
@@ -2067,25 +2184,22 @@ impl Controller {
             shown: RefCell::new([None, None]),
             look: Cell::new(settings.look()),
             saved_place: Cell::new(Some(settings.saved_place())),
-            window_kept: RefCell::new(WindowKept::new(&settings)),
+            window_kept: RefCell::new(WindowKept::new(settings)),
             maximize_after_show: Cell::new(false),
-            ledger: RefCell::new(SaveLedger::new(
-                settings.to_text().unwrap_or_default(),
-                saver.writable(),
-            )),
-            settings: RefCell::new(settings),
-            saver,
-            save_timer: slint::Timer::default(),
-            save_failure_told: Cell::new(false),
+            ledger: shared.ledger,
+            settings: shared.settings,
+            saver: shared.saver,
+            save_timer: shared.save_timer,
+            save_failure_told: shared.save_failure_told,
             shown_drag: Cell::new(0),
             shown_links: Cell::new(LinkFacts::default()),
-            spring: Spring::new(|spot| {
-                with(|c| c.spring_due(spot));
+            spring: Spring::new(move |spot| {
+                with(id, |c| c.spring_due(spot));
             }),
             dropped_files: RefCell::new(Vec::new()),
             pointer: Cell::new(None),
-            drop_target: DropTarget::new(|owner| {
-                dnd::register_drop_target(owner, Rc::new(WindowDrops))
+            drop_target: DropTarget::new(move |owner| {
+                dnd::register_drop_target(owner, Rc::new(WindowDrops(id)))
             }),
             outside_hint: RefCell::new(DropHint::default()),
             moved_over_tree: Cell::new(false),
@@ -2093,8 +2207,8 @@ impl Controller {
             left_down: Cell::new(false),
             leaving: Cell::new(false),
             checks: RefCell::new(CopyChecks::default()),
-            sorter: sorter::sorter(|outcome| {
-                post(move |c| {
+            sorter: sorter::sorter(move |outcome| {
+                post(id, move |c| {
                     c.update(|state| match outcome {
                         Outcome::Done(sorted) => state.sorted(sorted),
                         Outcome::Failed((generation, serial)) => {
@@ -2103,8 +2217,8 @@ impl Controller {
                     });
                 });
             }),
-            matcher: matcher::matcher(|outcome| {
-                post(move |c| {
+            matcher: matcher::matcher(move |outcome| {
+                post(id, move |c| {
                     c.update(|state| match outcome {
                         Outcome::Done(matched) => state.pattern_matched(matched),
                         Outcome::Failed(generation) => state.pattern_failed(generation),
@@ -2116,28 +2230,33 @@ impl Controller {
                 Previewer::new(
                     PREVIEW_DELAY,
                     move |request, cancel| preview::make_preview(request, &vfs, cancel),
-                    |previewed| post(move |c| c.update(|state| state.previewed(previewed))),
+                    move |previewed| {
+                        post(id, move |c| c.update(|state| state.previewed(previewed)))
+                    },
                 )
             },
             preview: PreviewModels::default(),
-            thumber: Thumber::new(),
-            measurer: measurer(),
-            hasher: hasher(),
+            thumber,
+            measurer: measurer(id),
+            hasher: hasher(id),
             properties: PropertiesModels::default(),
-            clipper: Clipper::start(Arc::new(OsClipboard), Os::CURRENT, |done| {
-                post(move |c| c.clipboard_done(done));
+            clipper: Clipper::start(Arc::new(OsClipboard), Os::CURRENT, move |done| {
+                post(id, move |c| c.clipboard_done(done));
             }),
             clipboard_timer: slint::Timer::default(),
             open_with_apps,
-            log_dir: RefCell::new(None),
-            notifier: OsNotifier::system(None),
-            tray: Tray::new(Box::new(SlintTray::new(|command| {
-                with(|c| c.update(|state| state.tray_command(command)));
-            }))),
-            request_stop: RefCell::new(None),
-            quitting: RefCell::new(None),
-            removal: RefCell::new(None),
+            log_dir: RefCell::new(shared.log_dir),
+            notifier: shared.notifier,
+            tray: shared.tray,
+            request_stop: shared.request_stop,
+            quitting: shared.quitting,
+            removal: shared.removal,
         }
+    }
+
+    /// The window's place in the app's list of windows.
+    pub fn id(&self) -> WindowId {
+        self.id
     }
 
     /// Shows the tabs of `session` in the panes (`left` and `right` for a pane without), with
@@ -2739,6 +2858,7 @@ impl Controller {
         allowed: Effects,
         right_button: bool,
     ) -> Option<DropEffect> {
+        let id = self.id;
         let (done, effects) = {
             let mut state = self.state.try_borrow_mut().ok()?;
             state
@@ -2746,7 +2866,7 @@ impl Controller {
                 .outside_drop(spot, items, mods, allowed, right_button)
         };
         slint::Timer::single_shot(Duration::ZERO, move || {
-            with(|c| c.update(move |_| effects));
+            with(id, |c| c.update(move |_| effects));
         });
         done
     }
@@ -2755,14 +2875,15 @@ impl Controller {
     /// own drop target takes drops): the files of one drop come one after another, so the next
     /// turn of the event loop takes all of them at once ([`Controller::files_dropped`]).
     fn file_dropped(&self, path: PathBuf) {
+        let id = self.id;
         let first = {
             let mut dropped = self.dropped_files.borrow_mut();
             dropped.push(path);
             dropped.len() == 1
         };
         if first {
-            slint::Timer::single_shot(Duration::ZERO, || {
-                with(Controller::files_dropped);
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                with(id, Controller::files_dropped);
             });
         }
     }
@@ -2841,9 +2962,10 @@ impl Controller {
     /// place opens, as the state says (a folder, a tab, a folder of the tree). What is under the
     /// still pointer may be another place then, which the window asks about again.
     fn spring_due(&self, spot: DropSpot) {
+        let id = self.id;
         self.update(|state| state.drag_rests(spot));
-        slint::Timer::single_shot(Duration::ZERO, || {
-            with(Controller::hover_again);
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            with(id, Controller::hover_again);
         });
     }
 
@@ -2974,13 +3096,14 @@ impl Controller {
     /// stays Slint's, and a release out there drops nothing); and any drag over the window is
     /// gone from it.
     fn pointer_outside(&self) {
+        let id = self.id;
         let rows = self
             .window
             .upgrade()
             .is_some_and(|window| window.global::<DragPointer<'_>>().get_rows());
         if dnd::DRAGS_OUT && rows && !self.leaving.replace(true) {
-            slint::Timer::single_shot(Duration::ZERO, || {
-                with(Controller::drag_leaves);
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                with(id, Controller::drag_leaves);
             });
         }
         self.drag_maybe_gone();
@@ -3000,6 +3123,7 @@ impl Controller {
     ///    [`AppState::drag_out_ended`], which does nothing with what the taker did: the app
     ///    deletes nothing.
     fn drag_leaves(&self) {
+        let id = self.id;
         self.leaving.set(false);
         let Some(window) = self.window.upgrade() else {
             return;
@@ -3020,7 +3144,7 @@ impl Controller {
         let done: Box<dyn FnOnce(Option<DropEffect>)> = Box::new(move |taken| {
             // Out of the system's call (macOS: its callback) first.
             slint::Timer::single_shot(Duration::ZERO, move || {
-                with(|c| c.update(|state| state.drag_out_ended(ours, taken)));
+                with(id, |c| c.update(|state| state.drag_out_ended(ours, taken)));
             });
         });
         let begun = dnd::drag_out(self.owner(), &out.paths, Effects::ALL, out.ours, done);
@@ -3040,6 +3164,7 @@ impl Controller {
     /// without a move of the mouse. Slint asks again at the press of a key itself, but winit may
     /// tell the keys held after that press.
     fn modifiers_changed(&self, mods: DragMods) {
+        let id = self.id;
         if let Some(state) = self.state.borrow_mut().as_mut() {
             state.modifiers_changed(mods);
         }
@@ -3048,8 +3173,8 @@ impl Controller {
             .upgrade()
             .is_some_and(|window| window.global::<DragPointer<'_>>().get_over())
         {
-            slint::Timer::single_shot(Duration::ZERO, || {
-                with(Controller::hover_again);
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                with(id, Controller::hover_again);
             });
         }
     }
@@ -3488,6 +3613,7 @@ impl Controller {
     }
 
     fn apply(&self, effects: Vec<Effect>) {
+        let id = self.id;
         let mut on_screen = Vec::new();
         let mut job_asked = false;
         for effect in effects {
@@ -3529,18 +3655,20 @@ impl Controller {
                     self.list(effect);
                 }
                 Effect::Follow { generation, link } => {
-                    self.loader.follow(generation, link, |followed| {
-                        post(move |c| c.update(|state| state.followed(followed)));
+                    self.loader.follow(generation, link, move |followed| {
+                        post(id, move |c| c.update(|state| state.followed(followed)));
                     });
                 }
-                Effect::OpenFile(file) => open_file(file),
-                Effect::Shell(work) => ask_system(work, self.owner()),
+                Effect::OpenFile(file) => open_file(id, file),
+                Effect::Shell(work) => ask_system(id, work, self.owner()),
                 Effect::ReloadLater {
                     generation,
                     path,
                     after,
                 } => slint::Timer::single_shot(after, move || {
-                    with(|c| c.update(|state| state.reload_due(generation, &path, Instant::now())));
+                    with(id, |c| {
+                        c.update(|state| state.reload_due(generation, &path, Instant::now()))
+                    });
                 }),
                 Effect::Notice(_)
                 | Effect::EditPath(_)
@@ -3632,6 +3760,7 @@ impl Controller {
     /// Asks the clipboard's change count every [`CLIPBOARD_POLL`] while the state watches it
     /// ([`AppState::clipboard_watched`]), and not otherwise.
     fn watch_clipboard(&self) {
+        let id = self.id;
         let watched = self
             .state
             .borrow()
@@ -3642,8 +3771,8 @@ impl Controller {
         }
         if watched {
             self.clipboard_timer
-                .start(TimerMode::Repeated, CLIPBOARD_POLL, || {
-                    with(|c| c.clipper.poll());
+                .start(TimerMode::Repeated, CLIPBOARD_POLL, move || {
+                    with(id, |c| c.clipper.poll());
                 });
         } else {
             self.clipboard_timer.stop();
@@ -3661,38 +3790,43 @@ impl Controller {
     /// Carries out an effect whose work blocks, on a worker thread of its own: its result comes
     /// back to the state on the UI thread.
     fn on_worker(&self, effect: Effect) {
+        let id = self.id;
         match effect {
             Effect::CheckTrash { folder, paths } => {
-                spawn_worker("rf-ui-trash", move || {
+                spawn_worker(id, "rf-ui-trash", move || {
                     let supported = rf_platform::trash_supported(&folder);
-                    post(move |c| c.update(|state| state.trash_checked(paths, supported)));
+                    post(id, move |c| {
+                        c.update(|state| state.trash_checked(paths, supported))
+                    });
                 });
             }
             Effect::CheckCopies { token, copies, at } => {
                 let loader = self.loader.clone();
                 let cancel = self.checks.borrow_mut().start();
-                spawn_worker("rf-ui-originals", move || {
+                spawn_worker(id, "rf-ui-originals", move || {
                     let found: Vec<_> = copies
                         .iter()
                         .map(|(made, original)| loader.check_copy(made, at, original, &cancel))
                         .collect();
-                    post(move |c| c.update(|state| state.copies_checked(token, &found)));
+                    post(id, move |c| {
+                        c.update(|state| state.copies_checked(token, &found))
+                    });
                 });
             }
             Effect::ReadSpace { tabs, drives } => self.read_space(tabs, drives),
-            Effect::FindPlaces => find_places(),
-            Effect::CheckFolders(folders) => check_folders(folders),
+            Effect::FindPlaces => find_places(id),
+            Effect::CheckFolders(folders) => check_folders(folders, id),
             Effect::KeepDropped {
                 generation,
                 sources,
                 index,
-            } => keep_dropped(generation, sources, index),
+            } => keep_dropped(generation, sources, index, id),
             Effect::FindExisting { generation, path } => {
                 let loader = self.loader.clone();
-                spawn_worker("rf-ui-vanished", move || {
+                spawn_worker(id, "rf-ui-vanished", move || {
                     std::thread::sleep(VANISHED_SETTLE);
                     let found = loader.nearest_existing_parent(&path);
-                    post(move |c| {
+                    post(id, move |c| {
                         c.update(|state| {
                             state.found_existing(generation, &path, found, Instant::now())
                         });
@@ -3705,9 +3839,9 @@ impl Controller {
                 from_dir,
             } => {
                 let loader = self.loader.clone();
-                spawn_worker("rf-ui-pick", move || {
+                spawn_worker(id, "rf-ui-pick", move || {
                     let facts = loader.inspect_target(&path, &from_dir);
-                    post(move |c| {
+                    post(id, move |c| {
                         c.update(|state| state.target_inspected(generation, &path, facts));
                     });
                 });
@@ -4318,14 +4452,17 @@ impl Controller {
     /// Runs the timer of the speed graphs while jobs are under way (`active`), and stops it
     /// when none is: a sample every [`jobs::SPEED_SAMPLE_EVERY`].
     fn time_speeds(&self, active: bool) {
+        let id = self.id;
         if !active {
             self.panel.speed_timer.stop();
         } else if !self.panel.speed_timer.running() {
-            self.panel
-                .speed_timer
-                .start(TimerMode::Repeated, jobs::SPEED_SAMPLE_EVERY, || {
-                    with(Controller::sample_speeds);
-                });
+            self.panel.speed_timer.start(
+                TimerMode::Repeated,
+                jobs::SPEED_SAMPLE_EVERY,
+                move || {
+                    with(id, Controller::sample_speeds);
+                },
+            );
         }
     }
 
@@ -4422,6 +4559,7 @@ impl Controller {
     /// backend than winit's (the tests', which call [`Controller::job_window_made`]
     /// themselves).
     fn adopt_job_window(&self, own: &JobWindow) {
+        let id = self.id;
         let show = self.panel.show.get().wrapping_add(1);
         self.panel.show.set(show);
         self.panel.owned.set(false);
@@ -4443,7 +4581,7 @@ impl Controller {
                 None => false,
             };
             if own_made && main_made {
-                with(|c| c.job_window_made(show));
+                with(id, |c| c.job_window_made(show));
             }
         });
     }
@@ -4462,9 +4600,10 @@ impl Controller {
         };
         let calls = self.panel.calls.get();
         let back = calls.post;
+        let id = self.id;
         let told: Told = Box::new(move |answer| {
             let owned = answer.is_ok();
-            back(Box::new(move |c| c.job_window_owned(show, owned)));
+            back(id, Box::new(move |c| c.job_window_owned(show, owned)));
         });
         (calls.set_owner)(&own, &main, told);
     }
@@ -4509,6 +4648,7 @@ impl Controller {
     /// batch of events, so the keys go back as that batch is done, and only where nothing in
     /// it pressed in the window ([`Controller::job_window_hand_back`]).
     fn job_window_focused(&self, now: Instant) {
+        let id = self.id;
         let Some(until) = self.panel.hand_back.take() else {
             return;
         };
@@ -4518,7 +4658,7 @@ impl Controller {
         let show = self.panel.show.get();
         // The event loop runs timers as it starts its next turn, after this batch of events.
         slint::Timer::single_shot(Duration::ZERO, move || {
-            with(|c| c.job_window_hand_back(show));
+            with(id, |c| c.job_window_hand_back(show));
         });
     }
 
@@ -4550,6 +4690,7 @@ impl Controller {
     /// ([`Controller::place_job_window`]). Its close button puts the panel back under the panes
     /// ([`Controller::dock_jobs`]).
     fn open_job_window(&self) -> Result<(), slint::PlatformError> {
+        let id = self.id;
         let own = ui_bridge::new_job_window()?;
         own.set_window_title(words::job_window_title().into());
         ui_bridge::follow_theme(&own);
@@ -4569,15 +4710,15 @@ impl Controller {
             .as_ref()
             .is_some_and(|(kind, _, _)| *kind != DialogKind::None);
         own.set_blocked(blocked);
-        own.connect_panel();
-        own.on_blocked_clicked(|| {
-            with(Controller::show_main_window);
+        own.connect_panel(self.id);
+        own.on_blocked_clicked(move || {
+            with(id, Controller::show_main_window);
         });
-        own.window().on_close_requested(|| {
-            with(Controller::dock_jobs);
+        own.window().on_close_requested(move || {
+            with(id, Controller::dock_jobs);
             CloseRequestResponse::HideWindow
         });
-        own.window().on_winit_window_event(|window, event| {
+        own.window().on_winit_window_event(move |window, event| {
             match event {
                 // As the main window does: coming to the front, it looks at the system's high
                 // contrast setting again, for both windows.
@@ -4585,7 +4726,7 @@ impl Controller {
                 // click's (its press comes next, in the same batch of events).
                 WinitEvent::Focused(true) => {
                     let now = Instant::now();
-                    with(|c| {
+                    with(id, |c| {
                         c.job_window_focused(now);
                         c.look_at_system_theme();
                     });
@@ -4596,24 +4737,24 @@ impl Controller {
                     state: ElementState::Pressed,
                     ..
                 } => {
-                    with(Controller::job_window_touched);
+                    with(id, Controller::job_window_touched);
                 }
                 WinitEvent::KeyboardInput {
                     event,
                     is_synthetic: false,
                     ..
                 } if event.state.is_pressed() => {
-                    with(Controller::job_window_touched);
+                    with(id, Controller::job_window_touched);
                 }
                 // The settings keep its place and size, and it opens there again (LAY-09).
                 WinitEvent::Moved(at) => {
                     let corner = (at.x, at.y);
-                    with(|c| c.job_window_moved(corner));
+                    with(id, |c| c.job_window_moved(corner));
                 }
                 WinitEvent::Resized(size) => {
                     let size = size.to_logical::<f32>(f64::from(window.scale_factor()));
                     let size = slint::LogicalSize::new(size.width, size.height);
-                    with(|c| c.job_window_resized(size));
+                    with(id, |c| c.job_window_resized(size));
                 }
                 _ => {}
             }
@@ -4654,6 +4795,13 @@ impl Controller {
         }
     }
 
+    /// The window hides, as the app ends after its event loop.
+    pub fn hide_window(&self) {
+        if let Some(window) = self.window.upgrade() {
+            let _ = window.hide();
+        }
+    }
+
     /// The window's drop target goes on the handle the window has now, unless it is there
     /// already ([`DropTarget::follow`]).
     fn follow_window(&self) {
@@ -4684,6 +4832,7 @@ impl Controller {
     /// system; the window hiding while the jobs go on behind the tray icon, once it shows; or
     /// the window showing again, in front, the redraw taking the icon away.
     fn desktop(&self, effect: Effect) {
+        let id = self.id;
         let window = self.window.upgrade();
         match (effect, window) {
             (Effect::Notify(notice), _) => self.notifier.notify(notice),
@@ -4698,7 +4847,7 @@ impl Controller {
                 if view.is_some_and(|view| self.tray.follow(Some(view))) {
                     let _ = window.hide();
                 } else {
-                    post(|c| c.update(AppState::tray_unavailable));
+                    post(id, |c| c.update(AppState::tray_unavailable));
                 }
             }
             (Effect::FromTray, Some(window)) => {
@@ -4707,7 +4856,7 @@ impl Controller {
                     winit.set_minimized(false);
                     winit.focus_window();
                 });
-                window_shown(&window);
+                window_shown(&window, id);
             }
             _ => {}
         }
@@ -4716,20 +4865,21 @@ impl Controller {
     /// Reads again on a worker thread the free space of the folders of `tabs`, for the tabs
     /// that still have the generation each comes with, and of the drives `drives`.
     fn read_space(&self, tabs: Vec<(u64, VPath)>, drives: Vec<VPath>) {
+        let id = self.id;
         let loader = self.loader.clone();
-        spawn_worker("rf-ui-space", move || {
+        spawn_worker(id, "rf-ui-space", move || {
             for (generation, path) in tabs {
                 if let Some(available) = loader.free_space(&path) {
                     let event = LoadEvent::Space {
                         generation,
                         available,
                     };
-                    post(move |c| c.loaded(event));
+                    post(id, move |c| c.loaded(event));
                 }
             }
             for drive in drives {
                 if let Ok(space) = rf_platform::disk_space(&drive) {
-                    post(move |c| c.drive_space(&drive, space));
+                    post(id, move |c| c.drive_space(&drive, space));
                 }
             }
         });
@@ -4739,7 +4889,8 @@ impl Controller {
     /// or the names of a list of the address bar) on the loader; it comes back to
     /// [`Controller::loaded`].
     fn list(&self, effect: Effect) {
-        let loaded = |event: LoadEvent| post(move |c| c.loaded(event));
+        let id = self.id;
+        let loaded = move |event: LoadEvent| post(id, move |c| c.loaded(event));
         let (generation, ticket) = match effect {
             // 내 PC lists the sidebar's drives, which the state has: no look at the disks.
             Effect::Load(request)
@@ -4747,7 +4898,9 @@ impl Controller {
                     == Some(rf_vfs::ShellPlace::Computer) =>
             {
                 let generation = request.generation;
-                post(move |c| c.update(|state| state.list_computer(generation)));
+                post(id, move |c| {
+                    c.update(|state| state.list_computer(generation))
+                });
                 return;
             }
             Effect::Load(request) => (request.generation, self.loader.request(request, loaded)),
@@ -4767,8 +4920,9 @@ impl Controller {
     /// the job and the time it started here ([`jobs::log_name`]), and hands the name it was
     /// written under, or why not, to the state.
     fn save_log(&self, report: jobs::SharedReport, folder: VPath) {
+        let id = self.id;
         let tz = self.tz.borrow().clone();
-        spawn_worker("rf-ui-log", move || {
+        spawn_worker(id, "rf-ui-log", move || {
             let name = jobs::log_name(&report.0, &tz);
             let saved = match folder.as_local() {
                 Some(folder) => jobs::save_log(&report.0, folder, &name)
@@ -4779,7 +4933,7 @@ impl Controller {
                     .map_err(|error| jobs::log_error(folder, error)),
                 None => Err(rf_core::ErrorKind::Unsupported),
             };
-            post(move |c| c.update(|state| state.log_saved(saved)));
+            post(id, move |c| c.update(|state| state.log_saved(saved)));
         });
     }
 
@@ -4876,16 +5030,16 @@ impl Controller {
 
 /// The measure worker of the properties window: it reads through the local provider and hands
 /// what it finds to the controller, from its thread.
-fn measurer() -> Measurer {
+fn measurer(id: WindowId) -> Measurer {
     let vfs = rf_vfs::Vfs::with_local();
     properties::measurer(
         move |request, cancel| {
             crate::properties::measure(request, &vfs, cancel, PROGRESS_GAP, &mut |news| {
-                post(move |c| c.measure_news(news));
+                post(id, move |c| c.measure_news(news));
             })
         },
-        |outcome| {
-            post(move |c| match outcome {
+        move |outcome| {
+            post(id, move |c| match outcome {
                 Outcome::Done((generation, tally)) => c.measured(generation, Some(tally)),
                 Outcome::Failed(generation) => c.measured(generation, None),
             });
@@ -4894,7 +5048,7 @@ fn measurer() -> Measurer {
 }
 
 /// The worker of the checksums of the properties window, as [`measurer`].
-fn hasher() -> Hasher {
+fn hasher(id: WindowId) -> Hasher {
     let vfs = rf_vfs::Vfs::with_local();
     properties::hasher(
         move |request, cancel| {
@@ -4905,14 +5059,14 @@ fn hasher() -> Hasher {
                 HASH_CHUNK,
                 PROGRESS_GAP,
                 &mut |news| {
-                    post(move |c| c.hash_news(news));
+                    post(id, move |c| c.hash_news(news));
                 },
             )
         },
-        |outcome| {
+        move |outcome| {
             // A request that ended has told of every file already.
             if let Outcome::Failed(generation) = outcome {
-                post(move |c| c.hashes_failed(generation));
+                post(id, move |c| c.hashes_failed(generation));
             }
         },
     )
@@ -5524,9 +5678,10 @@ mod tests {
         // What the menu tells the window it chose, which goes on to Rust as the controller has it.
         let said = Rc::new(RefCell::new(Vec::<String>::new()));
         let record = Rc::clone(&said);
+        let id = d.controller.id();
         d.window.on_drop_menu_chosen(move |name| {
             record.borrow_mut().push(name.to_string());
-            drop_menu_chosen(&name);
+            drop_menu_chosen(&name, id);
         });
         for close in [
             "Esc",
@@ -5722,7 +5877,8 @@ mod tests {
         c.pointer.set(Some(WindowPoint { x, y }));
         assert!(!winit_mouse_button(
             ElementState::Pressed,
-            MouseButton::Left
+            MouseButton::Left,
+            c.id()
         ));
         assert!(!c.press.machine.borrow().is_armed());
         assert!(!c.press.timer.running());
@@ -5738,7 +5894,8 @@ mod tests {
         // Closed, the same press arms a long press, as it always did.
         assert!(!winit_mouse_button(
             ElementState::Pressed,
-            MouseButton::Left
+            MouseButton::Left,
+            c.id()
         ));
         assert!(c.press.machine.borrow().is_armed());
         c.press_cancel();
@@ -5762,7 +5919,8 @@ mod tests {
         // Windows' menu shows nor is the press kept from Slint, which closes the menu with it.
         assert!(!winit_mouse_button(
             ElementState::Pressed,
-            MouseButton::Right
+            MouseButton::Right,
+            c.id()
         ));
         let menu = d.window.global::<ItemMenu<'_>>();
         assert_ne!(
@@ -5829,10 +5987,15 @@ mod tests {
             "no long press of 뒤로"
         );
         // Slint never sees the fourth button: the hook closes the menu, and the pane stays.
-        assert!(winit_mouse_button(ElementState::Pressed, MouseButton::Back));
+        assert!(winit_mouse_button(
+            ElementState::Pressed,
+            MouseButton::Back,
+            c.id()
+        ));
         assert!(winit_mouse_button(
             ElementState::Released,
-            MouseButton::Back
+            MouseButton::Back,
+            c.id()
         ));
         slint::platform::update_timers_and_animations();
         assert!(!d.window.get_app_menu_shows(), "the press closed the menu");
@@ -5840,7 +6003,11 @@ mod tests {
 
         // Closed, the fourth button goes back, as it always did, and 뒤로 has its long press.
         assert_eq!(d.window.invoke_visits_button_at(bx, by), 0);
-        assert!(winit_mouse_button(ElementState::Pressed, MouseButton::Back));
+        assert!(winit_mouse_button(
+            ElementState::Pressed,
+            MouseButton::Back,
+            c.id()
+        ));
         assert_eq!(location(LEFT), first);
         d.end();
     }
@@ -6109,13 +6276,14 @@ mod tests {
                 Settings::default(),
                 saver,
             ));
-            CONTROLLER.with(|cell| *cell.borrow_mut() = Some(Rc::clone(&controller)));
-            connect(&window);
+            let id = controller.id();
+            windows::insert(id, None, Rc::clone(&controller));
+            connect(&window, id);
             let drops = Rc::new(Cell::new(0));
             let counted = Rc::clone(&drops);
             window.on_drop_items(move |data, place, s, i| {
                 counted.set(counted.get() + 1);
-                with(|c| c.drop_items(&data, place, s, i)).unwrap_or(DragAction::None)
+                with(id, |c| c.drop_items(&data, place, s, i)).unwrap_or(DragAction::None)
             });
             let left = VPath::local(&left).expect("a local path");
             let (mut state, effects) = AppState::new(
@@ -6224,7 +6392,7 @@ mod tests {
         }
 
         fn end(self) {
-            CONTROLLER.with(|cell| cell.borrow_mut().take());
+            windows::clear();
             drop(self.controller);
             assert!(self.jobs.close_down_with_grace(ENGINE_END, ENGINE_END));
         }
@@ -6594,7 +6762,7 @@ mod tests {
     }
 
     /// The UI thread's queue, kept on the thread that hands it work; [`answer`] runs it.
-    fn posts(work: Posted) {
+    fn posts(_: WindowId, work: Posted) {
         POSTED.with_borrow_mut(|posted| posted.push(work));
     }
 

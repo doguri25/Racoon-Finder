@@ -128,17 +128,19 @@ impl Controller {
     /// Asks the pools for what the panes show [`THUMB_BATCH`] from now, unless that is asked
     /// already.
     pub(super) fn schedule_thumbs(&self) {
+        let id = self.id;
         if !self.thumber.batch.running() {
             self.thumber
                 .batch
-                .start(TimerMode::SingleShot, THUMB_BATCH, || {
-                    with(Controller::ask_thumbs);
+                .start(TimerMode::SingleShot, THUMB_BATCH, move || {
+                    with(id, Controller::ask_thumbs);
                 });
         }
     }
 
     /// Hands each pane's pool the files its icons show that do not show their thumbnail yet.
     fn ask_thumbs(&self) {
+        let id = self.id;
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -217,8 +219,8 @@ impl Controller {
         if asked_any && !thumber.harvest.running() {
             thumber
                 .harvest
-                .start(TimerMode::Repeated, THUMB_HARVEST, || {
-                    with(Controller::harvest_thumbs);
+                .start(TimerMode::Repeated, THUMB_HARVEST, move || {
+                    with(id, Controller::harvest_thumbs);
                 });
         }
     }
