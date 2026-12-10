@@ -75,11 +75,14 @@ fn main() -> ExitCode {
             args::explorer_place(&request)
         }
     };
-    let fell_back = match &options.fallback_to {
-        Some(file) => fallback::write_decision(file, place.as_deref()),
-        None => fallback::open(place.as_deref(), again),
+    let fell_back = match (&options.fallback_to, &options.pipe) {
+        (Some(file), _) => fallback::write_decision(file, place.as_deref()).is_ok(),
+        // A test's launcher (`--pipe`) never opens a real file manager, even when its line
+        // lacks `--fallback-to`: it opens nothing and ends with an error.
+        (None, Some(_)) => false,
+        (None, None) => fallback::open(place.as_deref(), again).is_ok(),
     };
-    if fell_back.is_ok() {
+    if fell_back {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

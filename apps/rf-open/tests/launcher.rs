@@ -2,6 +2,10 @@
 //! endpoint of its own) stands for the app, and the launcher writes its fallback's decision to a
 //! file (`--fallback-to`) instead of opening a file manager. The app it would start does not
 //! exist (`--app`), so no test starts the real one either.
+//!
+//! On Unix, the cases that run the launcher with no `--fallback-to` give it a `PATH` that holds
+//! only a fake opener in the case's folder, which writes down how it was run, so no real file
+//! manager can be reached there either.
 
 use std::ffi::OsString;
 use std::fs;
@@ -96,19 +100,7 @@ impl Case {
             command.env("RF_OPEN_FALLBACK", "1");
         }
         more(&mut command);
-        let mut child = command.spawn().unwrap();
-        let stuck = Instant::now() + STUCK;
-        loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                return status;
-            }
-            if Instant::now() > stuck {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("the launcher ran for more than {STUCK:?}: {args:?}");
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        finish(command, args)
     }
 
     /// The fallback's decisions so far, one per line; none when the launcher never fell back.
@@ -118,6 +110,91 @@ impl Case {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => panic!("{error}"),
         }
+    }
+}
+
+/// The fake of the system's opener: it writes the folder it runs in and its arguments, one per
+/// line, then `end`, to the file `RFO_OPENED` names.
+#[cfg(unix)]
+const OPENER: &str = "#!/bin/sh\n\
+    { pwd -P; for arg in \"$@\"; do printf '%s\\n' \"$arg\"; done; echo end; } >> \"$RFO_OPENED\"\n";
+
+/// A launcher whose fallback is real, with a fake opener (`xdg-open`, and `open` for macOS) alone
+/// on its `PATH`, so that no real file manager can be reached. Unix only: on Windows the fallback
+/// is the shell's call and `explorer.exe` from the Windows folder, which no `PATH` stands in for.
+#[cfg(unix)]
+impl Case {
+    fn opened_file(&self) -> PathBuf {
+        self.dir.path().join("opened.txt")
+    }
+
+    /// The home folder the launcher is given.
+    fn home(&self) -> PathBuf {
+        let home = self.dir.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    /// Runs the launcher with no escape key and no `--fallback-to`, `args` after them, with the
+    /// fake opener for its `PATH` and the case's home for its home; waits for it to end.
+    fn launch_real(&self, args: &[OsString], more: impl FnOnce(&mut Command)) -> ExitStatus {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let bin = self.dir.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        for name in ["xdg-open", "open"] {
+            let script = bin.join(name);
+            fs::write(&script, OPENER).unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut command = Command::new(LAUNCHER);
+        command
+            .args(["--escape", "none", "--wait-ms", "3000"])
+            .args(args)
+            .stdin(Stdio::null())
+            .env_remove("RF_OPEN_FALLBACK")
+            .env("PATH", &bin)
+            .env("HOME", self.home())
+            .env("RFO_OPENED", self.opened_file());
+        more(&mut command);
+        finish(command, args)
+    }
+
+    /// What the fake opener wrote, waited for up to `wait`: the folder it ran in, then its
+    /// arguments. `None` when it has not run.
+    fn opened(&self, wait: Duration) -> Option<Vec<String>> {
+        let until = Instant::now() + wait;
+        loop {
+            if let Ok(text) = fs::read_to_string(self.opened_file()) {
+                let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+                if lines.last().is_some_and(|line| line == "end") {
+                    lines.pop();
+                    return Some(lines);
+                }
+            }
+            if Instant::now() > until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Runs `command`, the launcher with `args`, and waits for it to end: a launcher that runs past
+/// [`STUCK`] is killed and fails the test.
+fn finish(mut command: Command, args: &[OsString]) -> ExitStatus {
+    let mut child = command.spawn().unwrap();
+    let stuck = Instant::now() + STUCK;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() > stuck {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the launcher ran for more than {STUCK:?}: {args:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -146,6 +223,8 @@ fn every_failure_ends_in_one_fallback() {
     a_launcher_started_by_a_fallback_sends_nothing();
     #[cfg(unix)]
     a_path_that_cannot_be_sent_falls_back_once();
+    #[cfg(unix)]
+    a_launcher_on_a_test_pipe_opens_no_file_manager();
 }
 
 /// (a) A server takes each request: no fallback.
@@ -289,4 +368,32 @@ fn a_path_that_cannot_be_sent_falls_back_once() {
     assert_eq!(case.decisions(), explorer_at(Path::new(&odd)));
     assert_eq!(requests.try_recv(), Err(TryRecvError::Empty));
     drop(server);
+}
+
+/// A launcher on a test's endpoint (`--pipe`) with no `--fallback-to` opens nothing where it
+/// would fall back, and ends with an error: a test that forgets `--fallback-to` opens no real
+/// file manager. Here the fake opener would show it.
+#[cfg(unix)]
+fn a_launcher_on_a_test_pipe_opens_no_file_manager() {
+    let case = Case::new();
+    let folder = case.folder("m");
+    let no_app = case.dir.path().join("no-app");
+    let line = [
+        "--pipe".into(),
+        case.name.clone().into(),
+        "--app".into(),
+        arg(&no_app),
+        arg(&folder),
+    ];
+    // No app serves and none can start; then a launcher started by a fallback, which sends
+    // nothing.
+    for fallback_env in [false, true] {
+        let status = case.launch_real(&line, |command| {
+            if fallback_env {
+                command.env("RF_OPEN_FALLBACK", "1");
+            }
+        });
+        assert!(!status.success(), "{fallback_env}: {status}");
+    }
+    assert_eq!(case.opened(Duration::ZERO), None);
 }

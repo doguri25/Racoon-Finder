@@ -11,6 +11,9 @@
 //! - `--app <path>` is the app to start, in place of the one beside the launcher;
 //! - `--fallback-to <file>` writes the fallback's decision to `file` (one line: `explorer`, or
 //!   `explorer <path>`) instead of opening the system's file manager, so that no test opens one.
+//!
+//! With `--pipe` and no `--fallback-to`, the launcher refuses a real fallback: it opens nothing
+//! and ends with an error, so that a test that forgets `--fallback-to` still opens no file manager.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
