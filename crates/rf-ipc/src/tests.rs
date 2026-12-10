@@ -228,6 +228,24 @@ fn a_client_that_keeps_sending_nothing_is_dropped_at_its_deadline() {
 }
 
 #[test]
+fn a_handler_that_panics_answers_no_and_the_server_goes_on() {
+    let endpoint = unique("panic");
+    let server = serve(&endpoint, |request| match request {
+        // On purpose, and without the panic hook, which would only print.
+        Request::Show => panic::resume_unwind(Box::new("the handler failed")),
+        Request::Open(_) => Reply::Ok,
+    })
+    .unwrap();
+    assert!(server.is_running());
+    assert_eq!(
+        send(&endpoint, &Request::Show, WAIT).unwrap(),
+        Reply::Refused("internal".to_owned())
+    );
+    assert_eq!(send(&endpoint, &open("/srv"), WAIT).unwrap(), Reply::Ok);
+    assert!(server.is_running());
+}
+
+#[test]
 fn dropping_the_server_stops_it_at_once() {
     let endpoint = unique("drop");
     let server = serve_with(&endpoint, Box::new(|_| Reply::Ok), Duration::from_secs(60)).unwrap();

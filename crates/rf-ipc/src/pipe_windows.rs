@@ -483,6 +483,14 @@ pub(crate) fn serve(name: &str, handler: Handler, timeout: Duration) -> io::Resu
     })
 }
 
+impl Server {
+    pub(crate) fn is_running(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+    }
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         // SAFETY: the event is the server's own, open while `self.stop` lives.

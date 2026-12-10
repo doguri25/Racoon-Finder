@@ -37,6 +37,7 @@ mod tests;
 
 use std::fmt;
 use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::time::{Duration, Instant};
 
 use rf_core::AppPaths;
@@ -92,8 +93,17 @@ impl fmt::Display for Endpoint {
 /// the handler is running, which it lets finish. On Unix it then removes the socket.
 #[derive(Debug)]
 pub struct Server {
-    /// Held for its `Drop`.
-    _inner: imp::Server,
+    inner: imp::Server,
+}
+
+impl Server {
+    /// Whether the server's thread still serves. It ends early only when the endpoint fails in a
+    /// way it cannot go on from (a pipe that takes no clients any more, on Windows); a handler
+    /// that panics does not end it (see [`serve`]). A server that has ended can be dropped and
+    /// the endpoint served again.
+    pub fn is_running(&self) -> bool {
+        self.inner.is_running()
+    }
 }
 
 /// Why [`send`] did not get a reply.
@@ -119,8 +129,10 @@ type Handler = Box<dyn FnMut(Request) -> Reply + Send>;
 
 /// Serves `endpoint` on a thread of its own until the [`Server`] is dropped: each request a
 /// client sends is handed to `handler`, one at a time, and its [`Reply`] goes back. A line that
-/// is not a request gets [`Reply::Refused`] without the handler. Fails when the endpoint cannot
-/// be served, among others when another server serves it.
+/// is not a request gets [`Reply::Refused`] without the handler. A handler that panics answers
+/// `NO internal` for that request, and the server goes on with the next one, to the same
+/// handler: one request that trips a fault does not end the server. Fails when the endpoint
+/// cannot be served, among others when another server serves it.
 pub fn serve(
     endpoint: &Endpoint,
     handler: impl FnMut(Request) -> Reply + Send + 'static,
@@ -130,7 +142,7 @@ pub fn serve(
 
 /// [`serve`] with `timeout` in place of [`READ_TIMEOUT`].
 fn serve_with(endpoint: &Endpoint, handler: Handler, timeout: Duration) -> io::Result<Server> {
-    imp::serve(&endpoint.0, handler, timeout).map(|inner| Server { _inner: inner })
+    imp::serve(&endpoint.0, handler, timeout).map(|inner| Server { inner })
 }
 
 /// Sends `request` to the server of `endpoint` and returns its reply. Everything (waiting for a
@@ -203,15 +215,16 @@ impl LineReader {
     }
 }
 
-/// The server's reply to `line` (without its `\n`): the handler's, when it is a request. The
-/// time the handler takes is added to `deadline`, the connection's: the client is not charged
-/// for it, so a slow handler does not cost it its reply.
+/// The server's reply to `line` (without its `\n`): the handler's, when it is a request, or
+/// `NO internal` when the handler panics. The time the handler takes is added to `deadline`, the
+/// connection's: the client is not charged for it, so a slow handler does not cost it its reply.
 fn answer(line: &[u8], handler: &mut Handler, deadline: &mut Instant) -> Reply {
     match std::str::from_utf8(line) {
         Ok(text) => match decode(text) {
             Ok(request) => {
                 let handling = Instant::now();
-                let reply = handler(request);
+                let reply = panic::catch_unwind(AssertUnwindSafe(|| handler(request)))
+                    .unwrap_or_else(|_| Reply::Refused("internal".to_owned()));
                 *deadline += handling.elapsed();
                 reply
             }

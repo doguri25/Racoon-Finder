@@ -208,6 +208,12 @@ impl Drop for Server {
 }
 
 impl Server {
+    pub(crate) fn is_running(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+    }
+
     /// Whether the socket file is still the one this server made.
     fn is_ours(&self) -> bool {
         fs::symlink_metadata(&self.path).is_ok_and(|meta| (meta.dev(), meta.ino()) == self.file)
