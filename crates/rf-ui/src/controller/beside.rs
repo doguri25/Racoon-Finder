@@ -141,9 +141,14 @@ impl Controller {
                 .window()
                 .set_size(slint::LogicalSize::new(logical(width), logical(height)));
         }
-        if window.show().is_ok() {
-            window_shown(&window, id);
+        if window.show().is_err() {
+            // A window that cannot show is none: it leaves the list, and the window that was
+            // active before it is again.
+            windows::close(id);
+            self.notice(words::background_failed());
+            return None;
         }
+        window_shown(&window, id);
         Some((id, session))
     }
 

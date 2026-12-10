@@ -4579,11 +4579,15 @@ impl Controller {
     /// the system gives them: bringing the main window forward then would hide it behind a
     /// maximized main window.
     fn place_job_panel(&self) {
-        // The app has one such window: while another window shows it, this one's panel stays
-        // under its panes.
-        let wanted = self.state.borrow().as_ref().is_some_and(|state| {
-            state.layout().jobs_window && !state.background() && !state.quitting()
-        }) && !beside::job_window_elsewhere(self.id);
+        // The app has one such window: while another window shows it, this one shows no job
+        // panel, neither under its panes (its layout puts the panel in a window of its own)
+        // nor in a window, and the one window shows every job. Asked of the other windows
+        // with no borrow of this one's state held.
+        let elsewhere = beside::job_window_elsewhere(self.id);
+        let wanted = !elsewhere
+            && self.state.borrow().as_ref().is_some_and(|state| {
+                state.layout().jobs_window && !state.background() && !state.quitting()
+            });
         let own = self
             .panel
             .window
@@ -4799,8 +4803,10 @@ impl Controller {
                 // contrast setting again, for both windows.
                 // Given the keys as it showed, owned, it gives them back, unless the focus is a
                 // click's (its press comes next, in the same batch of events).
+                // Its main window is the active one then, as by its own focus (LAY-07).
                 WinitEvent::Focused(true) => {
                     let now = Instant::now();
+                    windows::activate(id);
                     with(id, |c| {
                         c.job_window_focused(now);
                         c.look_at_system_theme();
