@@ -2,7 +2,9 @@
 //! [<path>]`, after the program's name, once `--cleanup` and `--cleanup-plan` are ruled out
 //! ([`crate::cleanup`]).
 //!
-//! - `<path>` is a folder to open, or a file, whose folder opens with the file selected.
+//! - `<path>` is a folder to open, or a file, whose folder opens with the file selected. With
+//!   several (items dropped on the program, or sent to it with Send To), the first opens and
+//!   the rest are left, as in 0.6.0.
 //! - `--place` opens a place instead: home, 내 PC, 휴지통, or the folder the active pane shows.
 //! - `--select` (any number of times) selects those items in the folder that opens; alone, it
 //!   opens the folder of the first one.
@@ -12,9 +14,8 @@
 //!   to an app that runs does.
 //!
 //! A relative path is made whole against the folder the app was started in, before it is
-//! handed to an app that runs in another one. An argument the app does not know, a second path,
-//! a path beside `--place`, or `--wine` beside a path, `--place` or `--select` is a [`Usage`]
-//! error.
+//! handed to an app that runs in another one. An argument the app does not know, a path beside
+//! `--place`, or `--wine` beside a path, `--place` or `--select` is a [`Usage`] error.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -40,9 +41,10 @@ pub fn parse(args: &[OsString], current_dir: Option<&Path>, os: Os) -> Result<St
     let mut rest = args.iter();
     while let Some(argument) = rest.next() {
         if !options || !starts_with(argument, "-") || argument == "-" {
-            // A path; an empty argument (a shortcut's) is none.
-            if !argument.is_empty() && target.replace(whole(argument, current_dir, os)).is_some() {
-                return Err(Usage);
+            // A path; an empty argument (a shortcut's) is none. Only the first opens: Windows
+            // passes several for items dropped on the program or sent to it with Send To.
+            if !argument.is_empty() && target.is_none() {
+                target = Some(whole(argument, current_dir, os));
             }
             continue;
         }
@@ -185,6 +187,17 @@ mod tests {
     }
 
     #[test]
+    fn of_several_paths_the_first_opens() {
+        // Items dropped on the program, or sent to it with Send To: the first opens, with the
+        // items to select, and the rest are left, as in 0.6.0.
+        let start = read(&["docs", "--select", "docs/a.txt", "more", "", "last.txt"])
+            .expect("several paths");
+        assert_eq!(start.target, Some(OpenTarget::Path(here().join("docs"))));
+        assert_eq!(start.select, [here().join("docs/a.txt")]);
+        assert_eq!(read(&["docs", "more"]), read(&["docs"]));
+    }
+
+    #[test]
     fn after_two_dashes_a_name_that_starts_with_a_dash_is_a_path() {
         let start = read(&["--", "-notes"]).expect("a path");
         assert_eq!(start.target, Some(OpenTarget::Path(here().join("-notes"))));
@@ -211,7 +224,7 @@ mod tests {
             &["--place", "desktop"],
             &["--place", "home", "--place", "trash"],
             &["--place", "home", "docs"],
-            &["docs", "more"],
+            &["--place", "home", "docs", "more"],
             &["docs", "--cleanup"],
             &["--wine", "docs"],
             &["docs", "--wine"],
