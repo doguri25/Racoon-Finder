@@ -5441,12 +5441,14 @@ mod tests {
                 assert!(keys.contains(&(menu_key, Mods::NONE)), "{keys:?}");
                 assert!(keys.contains(&shift_f10), "{keys:?}");
             }
+            // ⌃↩: Slint reports Control as `meta` on macOS (and Command as `ctrl`), as the
+            // table's `CTL` says (keys.rs, private to it).
             Os::MacOs => assert_eq!(
                 keys,
                 [(
                     char::from(Key::Return).to_string(),
                     Mods {
-                        ctrl: true,
+                        meta: true,
                         ..Mods::NONE
                     }
                 )]
