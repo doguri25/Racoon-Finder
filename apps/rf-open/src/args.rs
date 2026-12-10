@@ -3,8 +3,8 @@
 //! The command line is `rf-open [--wine] [--place this-pc|trash] [--escape shift|ctrl|alt|none]
 //! [--wait-ms N] [<path>]`, as the registration writes it: `"<launcher>" --escape <k> --wait-ms
 //! <n> "%1"` for folders and drives, `… --place this-pc` and `… --place trash` for the desktop's
-//! This PC and Recycle Bin, `"<launcher>" --wine` for Win+E. An argument that starts with `-` is an
-//! option; any other is a path.
+//! This PC and Recycle Bin, `"<launcher>" --escape <k> --wine` for Win+E. An argument that starts
+//! with `-` is an option; any other is a path.
 //!
 //! Three more options are for tests only, and nothing registers them:
 //! - `--pipe <name>` sends to [`rf_ipc::Endpoint::named`]`(name)`, never to the app's endpoint;
@@ -420,6 +420,14 @@ mod tests {
             place(OpenTarget::Trash, Source::Launcher)
         );
         assert_eq!(read(&["--wine"]), place(OpenTarget::Home, Source::WinE));
+        // The registered Win+E line, and its options in either order.
+        for args in [
+            ["--escape", "none", "--wine"],
+            ["--wine", "--escape", "none"],
+        ] {
+            assert_eq!(read(&args), place(OpenTarget::Home, Source::WinE));
+            assert_eq!(options(&line(&args)).escape, EscapeKey::None);
+        }
         assert_eq!(
             read(&["--escape", "alt", "--wait-ms", "500", "--wine"]),
             place(OpenTarget::Home, Source::WinE)

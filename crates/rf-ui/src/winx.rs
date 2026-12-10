@@ -210,7 +210,7 @@ pub fn launcher_beside(exe: &Path) -> PathBuf {
 /// | `Drive\shell\open\command`, `…\explore\command` | the same |
 /// | `CLSID\{20D04FE0-…}\shell\open\command` (This PC) | `"<launcher>" --escape <k> --place this-pc` |
 /// | `CLSID\{645FF040-…}\shell\open\command` (Recycle Bin) | `"<launcher>" --escape <k> --place trash` |
-/// | with `win_e`, `CLSID\{52205fd8-…}\shell\opennewwindow\command` | `"<launcher>" --wine` |
+/// | with `win_e`, `CLSID\{52205fd8-…}\shell\opennewwindow\command` | `"<launcher>" --escape <k> --wine` |
 pub fn changes(options: &Options) -> Vec<Change> {
     changes_under(CLASSES, options)
 }
@@ -242,7 +242,7 @@ fn changes_under(base: &str, options: &Options) -> Vec<Change> {
     if options.win_e {
         keys.push((
             format!(r"CLSID\{WIN_E}\shell\opennewwindow\command"),
-            format!("{launcher} --wine"),
+            format!("{launcher} --escape {escape} --wine"),
         ));
     }
     keys.into_iter()
@@ -419,7 +419,7 @@ mod tests {
         const THIS_PC: &str =
             r#""C:\Program Files\Finder\rf-open.exe" --escape ctrl --place this-pc"#;
         const TRASH: &str = r#""C:\Program Files\Finder\rf-open.exe" --escape ctrl --place trash"#;
-        const WIN_E: &str = r#""C:\Program Files\Finder\rf-open.exe" --wine"#;
+        const WIN_E: &str = r#""C:\Program Files\Finder\rf-open.exe" --escape ctrl --wine"#;
         let table: [(&str, &str); 7] = [
             (r"Directory\shell\open\command", FOLDER),
             (r"Directory\shell\explore\command", FOLDER),

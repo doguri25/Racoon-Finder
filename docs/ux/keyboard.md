@@ -2535,7 +2535,7 @@ Windows에서 폴더, 드라이브, 내 PC, 휴지통을 탐색기 대신 이 �
 | `Drive\shell\open\command`, `Drive\shell\explore\command` | 같다 |
 | `CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\open\command`(내 PC) | `"<런처>" --escape <k> --place this-pc` |
 | `CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell\open\command`(휴지통) | `"<런처>" --escape <k> --place trash` |
-| Win+E도일 때만 `CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command` | `"<런처>" --wine` |
+| Win+E도일 때만 `CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command` | `"<런처>" --escape <k> --wine` |
 
 - `Folder` 클래스와 HKLM은 건드리지 않고, `/select`도 가로채지 않는다. 그래서 다음은 탐색기에 남는다.
   - 제어판, 설정, 프린터 같은 셸 가상 폴더;
@@ -2574,7 +2574,6 @@ Windows에서 폴더, 드라이브, 내 PC, 휴지통을 탐색기 대신 이 �
 
 **알려진 한계.**
 
-- Win+E 줄에는 계획의 표대로 `--escape`가 없다. 그래서 Win+E의 탈출 키는 설정과 상관없이 런처의 기본값인 Shift다.
 - 원장은 시스템이 이미 같은 값을 갖고 있던 키를 적지 않는다. 지우기 전에 남은 등록이 그런 경우다. 그러면 시작할 때마다
   지금 등록이 설정과 다르다고 보고 다시 등록한다. 해는 없다. 끌 때는 적지 않은 키를 되돌리지 않는다.
 - Windows의 설정 하위 메뉴가 한 줄 길어져 612 px다(줄 18개, 구분선 4개). 900×560 창(보통·100%)에서는 전부터 창보다 길어
