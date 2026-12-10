@@ -399,6 +399,8 @@ fn the_pane_menus_speak_the_english_window_s_words() {
         &en,
         &key,
     );
+    // "Type", and "Kind" on macOS, as Finder says.
+    let kind = en("column-kind");
     assert_eq!(
         titles(&heads),
         [
@@ -406,7 +408,7 @@ fn the_pane_menus_speak_the_english_window_s_words() {
             "Date Modified",
             "Date Created",
             "Date Accessed",
-            "Type",
+            kind.as_str(),
             "Extension",
             "Attributes",
             "Path",
