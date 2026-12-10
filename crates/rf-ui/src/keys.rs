@@ -840,8 +840,9 @@ static WINDOWS: &[(Chord, Command)] = &[
     // takes Shift too, as the browsers have it.
     (c('n', CTRL), C::NewWindow),
     (c('w', CTRL_SHIFT), C::CloseWindow),
-    // The app's end with every window: the browsers' and the Linux desktops' Ctrl+Q. File
-    // Explorer has none: its Alt+F4 closes one window, which here keeps only the last.
+    // The app's end with every window: Ctrl+Q, the quit key of the Linux desktops (GNOME's and
+    // KDE's apps). File Explorer has none: its Alt+F4 closes one window, which here keeps only
+    // the last.
     (c('q', CTRL), C::Quit),
     // The browsers' keys to move a tab; File Explorer has none.
     (k(Key::PageUp, CTRL_SHIFT), C::MoveTabLeft),
