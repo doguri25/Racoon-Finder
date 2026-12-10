@@ -205,6 +205,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
         settings_backup: loaded.backup,
         notification_app_id: rf_platform::desktop::notification_app_id(paths.mode()),
         removal_offer: removal::detect(&paths, exe.as_deref()),
+        winx: winx::detect(&paths, exe.as_deref()),
         exe,
         paths: paths.clone(),
     };

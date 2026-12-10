@@ -7,7 +7,7 @@ use crate::state::menu::{
     MAX_DEPTH, MenuId, MenuItem, MenuKey, MenuMetrics, MenuModel, MenuOutcome, depth_of,
     menu_height, starts_with,
 };
-use crate::state::view_menu::{PATH_FORMS, ViewMenuFacts, view_menu, view_menu_words};
+use crate::state::view_menu::{PATH_FORMS, ViewMenuFacts, WinxFacts, view_menu, view_menu_words};
 use crate::theme;
 
 /// The heights of the built-in light theme at 보통 and 100 %, in a window `room` tall.
@@ -411,10 +411,10 @@ fn a_menu_taller_than_the_window_scrolls_to_every_item() {
 /// tokens' (rows of `row-height`, separators of `2 × gap-xs + 1`), and its panel may reach the
 /// window's edges, its own padding the only gap. No text is measured. macOS's (the app's own
 /// removal at its bottom) shows whole: 16 rows and 4 separators, 548 px. An installed Windows
-/// build's has one row more (Windows' own menu, and the system's 앱 설치 제거 for the removal):
-/// 17 rows and 4 separators, 580 px, 28 px more than the window has room for since 밖에서 연
-/// 폴더 came (WINX-05). Its panel scrolls there, the keys bringing every item into view, and
-/// shows whole in a window 588 px tall.
+/// build's has two rows more (Windows' own menu, 탐색기 대체 (실험적), and the system's 앱 설치
+/// 제거 for the removal): 18 rows and 4 separators, 612 px, 60 px more than the window has room
+/// for since 밖에서 연 폴더 (WINX-05) and 탐색기 대체 (WINX-01) came. Its panel scrolls there,
+/// the keys bringing every item into view, and shows whole in a window 620 px tall.
 #[test]
 fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
     let metrics = normal(560.0);
@@ -445,15 +445,16 @@ fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
 
     let windows = ViewMenuFacts {
         system_menu_offered: true,
+        winx: Some(WinxFacts::default()),
         removal_offer: 2,
         ..ViewMenuFacts::default()
     };
     let items = korean(&windows);
     let rows = sub(&items, &title);
     let separators = rows.iter().filter(|item| item.is_separator()).count();
-    assert_eq!((rows.len() - separators, separators), (17, 4));
-    let whole = 17.0 * metrics.row + 4.0 * metrics.separator;
-    assert_eq!(whole, 580.0, "{metrics:?}");
+    assert_eq!((rows.len() - separators, separators), (18, 4));
+    let whole = 18.0 * metrics.row + 4.0 * metrics.separator;
+    assert_eq!(whole, 612.0, "{metrics:?}");
     let (height, scrolls) = menu_height(rows, metrics.row, metrics.separator, metrics.max_rows());
     assert!(scrolls);
     assert_eq!(height, metrics.max_rows());
@@ -753,4 +754,79 @@ fn the_view_menu_s_words_are_the_window_s() {
     ] {
         assert!(words.iter().any(|word| word == key), "{key}");
     }
+}
+
+/// 탐색기 대체 (실험적) is in 설정 only where the system offers it (Windows, WINX-01): 켜기,
+/// Win+E도, 탈출 키 ▸ and Win+E로 열 곳 ▸, each as the settings have it. A portable copy, or one
+/// without its launcher, has the group off and says why in one line; a change under way has the
+/// items wait.
+#[test]
+fn the_explorer_replacement_is_offered_where_it_can_be() {
+    let ko = Localizer::new(Lang::Ko);
+    let word = |key: &str| ko.text(key, &[]);
+    let settings_title = word("view-settings");
+    let group = word("view-winx");
+    let elsewhere = korean(&ViewMenuFacts::default());
+    assert!(
+        sub(&elsewhere, &settings_title)
+            .iter()
+            .all(|item| item.title != group)
+    );
+    let shown = |winx: WinxFacts| {
+        let facts = ViewMenuFacts {
+            winx: Some(winx),
+            ..ViewMenuFacts::default()
+        };
+        sub(sub(&korean(&facts), &settings_title), &group).to_vec()
+    };
+    let ready = shown(WinxFacts {
+        on: true,
+        escape: 2,
+        win_e_opens: 1,
+        ..WinxFacts::default()
+    });
+    let titles: Vec<&str> = ready.iter().map(|item| item.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            word("view-winx-on"),
+            word("view-winx-win-e"),
+            word("view-winx-escape"),
+            word("view-winx-win-e-opens"),
+        ]
+    );
+    assert!(ready.iter().all(|item| item.enabled));
+    assert_eq!(
+        (ready[0].checked, ready[1].checked),
+        (Some(true), Some(false))
+    );
+    assert_eq!(
+        checked(ready[2].children().expect("the keys")),
+        [word("view-winx-escape-alt")]
+    );
+    assert_eq!(
+        checked(ready[3].children().expect("the places")),
+        [word("view-winx-win-e-this-pc")]
+    );
+    for (blocked, why) in [(1, "view-winx-portable"), (2, "view-winx-no-launcher")] {
+        let off = shown(WinxFacts {
+            blocked,
+            ..WinxFacts::default()
+        });
+        assert!(
+            off.iter()
+                .filter(|item| !item.is_separator())
+                .all(|item| !item.enabled),
+            "{off:?}"
+        );
+        let last = off.last().expect("a line");
+        assert_eq!(last.title, word(why));
+        assert!(off[off.len() - 2].is_separator());
+    }
+    let busy = shown(WinxFacts {
+        busy: true,
+        ..WinxFacts::default()
+    });
+    assert_eq!(busy.len(), 4);
+    assert!(busy.iter().all(|item| !item.enabled));
 }

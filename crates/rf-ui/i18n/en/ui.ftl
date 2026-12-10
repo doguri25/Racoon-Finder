@@ -200,6 +200,21 @@ view-open-in = Folders Opened from Outside
 view-open-in-tab = New Tab
 view-open-in-window = New Window
 view-open-in-pane = Active Pane
+# Replacing File Explorer (Windows only, WINX-01, 07, 08). The last two say why it cannot be turned on.
+view-winx = Replace File Explorer (Experimental)
+view-winx-on = On
+view-winx-win-e = Win+E Too
+view-winx-escape = Escape Key
+view-winx-escape-shift = Shift
+view-winx-escape-ctrl = Ctrl
+view-winx-escape-alt = Alt
+view-winx-escape-none = None
+view-winx-win-e-opens = Win+E Opens
+view-winx-win-e-home = Home Folder
+view-winx-win-e-this-pc = This PC
+view-winx-win-e-last = Last Folder
+view-winx-portable = Unavailable in a Portable Copy
+view-winx-no-launcher = Unavailable Without the Launcher
 # Windows only.
 view-system-menu-first = Right-Click Shows Windows Menu
 # Only an installed app on Windows.

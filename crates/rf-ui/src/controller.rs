@@ -152,6 +152,7 @@ mod system_menu;
 #[doc(hidden)]
 pub mod testkit;
 mod thumber;
+mod winx;
 
 use clipboard::{Clipper, Done, OsClipboard};
 use drops::{DropTarget, WindowDrops};
@@ -322,6 +323,9 @@ pub struct Startup {
     /// What the bottom of 보기 ▸ 설정 offers for removing the app
     /// ([`removal::detect`](crate::removal::detect)).
     pub removal_offer: Option<crate::removal::Offer>,
+    /// What 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) can offer ([`crate::winx::detect`]); `None` where
+    /// the system does not offer it.
+    pub winx: Option<crate::winx::Offer>,
 }
 
 /// Opens the windows of the last run (LAY-07, [`open_windows`]): `window` is the one that was
@@ -343,7 +347,9 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         paths,
         exe,
         removal_offer,
+        winx: winx_offer,
     } = startup;
+    winx::set_offer(winx_offer);
     let mut shared = Shared::new(jobs, settings.clone(), saver);
     shared.notifier = OsNotifier::system(notification_app_id);
     *shared.removal.borrow_mut() = Some(removal::Context {
@@ -368,6 +374,9 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         // Runs once the event loop does, that is, once the window is open.
         post(id, move |c| c.notice(&words::settings_backed_up(&backup)));
     }
+    // The File Explorer replacement the settings ask for is made again where it is not the one
+    // in place (WINX-01), on a worker.
+    post(id, Controller::check_winx_at_start);
     find_places_for(ids);
     id
 }

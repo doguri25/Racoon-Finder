@@ -179,6 +179,21 @@ view-open-in = 밖에서 연 폴더
 view-open-in-tab = 새 탭
 view-open-in-window = 새 창
 view-open-in-pane = 활성 패널
+# 탐색기 대체 (Windows에만 있다, WINX-01·07·08). 아래 두 줄은 켤 수 없는 이유.
+view-winx = 탐색기 대체 (실험적)
+view-winx-on = 켜기
+view-winx-win-e = Win+E도
+view-winx-escape = 탈출 키
+view-winx-escape-shift = Shift
+view-winx-escape-ctrl = Ctrl
+view-winx-escape-alt = Alt
+view-winx-escape-none = 없음
+view-winx-win-e-opens = Win+E로 열 곳
+view-winx-win-e-home = 홈 폴더
+view-winx-win-e-this-pc = 내 PC
+view-winx-win-e-last = 마지막 폴더
+view-winx-portable = 포터블 실행에서는 쓸 수 없음
+view-winx-no-launcher = 앱 옆에 rf-open.exe가 없어 쓸 수 없음
 # Windows에만 있다.
 view-system-menu-first = 오른쪽 클릭에 Windows 메뉴 바로 띄우기
 # 설치한 앱의 Windows에만 있다.

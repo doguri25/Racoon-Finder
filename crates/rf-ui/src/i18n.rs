@@ -2354,10 +2354,15 @@ mod tests {
 
     /// What English messages say that is the name of a menu, an item or a button, but is not:
     /// the message, and the key of the title its words happen to be.
-    const NOT_A_MENU_NAME: [(&str, &str); 2] = [
+    const NOT_A_MENU_NAME: [(&str, &str); 6] = [
         // Windows' own Settings, and macOS's System Settings.
         ("link-needs-privilege", "view-settings"),
         ("shell-finder-not-allowed", "view-settings"),
+        // The place This PC, not the item of 탐색기 대체 ▸ Win+E로 열 곳 ▸ that opens it.
+        ("drop-refused-shell-place", "view-winx-win-e-this-pc"),
+        ("notice-computer-view-fixed", "view-winx-win-e-this-pc"),
+        ("pick-problem-shell-place", "view-winx-win-e-this-pc"),
+        ("shell-blocked", "view-winx-win-e-this-pc"),
     ];
 
     /// Every menu or item an English message names is listed in [`NAMED_IN_MESSAGES`], also

@@ -6,8 +6,9 @@
 //! (작업 패널 ▸, LAY-09), the layout and the commands between the panes (배치 ▸), the tabs, 경로
 //! 복사 of the active pane's items, and 설정 (what a drop does, the thumbnails, the checkboxes,
 //! the long press, the undo of a dragged move, whether a copy or a move asks about each item
-//! that fails, where the destination picker starts, on Windows the menu of a right click, and
-//! the way out of the app where the system offers one).
+//! that fails, where the destination picker starts, where a folder from outside opens, on
+//! Windows the File Explorer replacement and the menu of a right click, and the way out of the
+//! app where the system offers one).
 //!
 //! [`view_menu`] makes its items from what the window shows ([`ViewMenuFacts`]), in the
 //! window's words (`word`, a key of `ui/tr.slint`) and with the keys the window shows (`key`, a
@@ -18,6 +19,8 @@
 //!   `tab-command` for the active pane;
 //! - `theme:N`, `density:N`, `scale:N`, `language:N`, `drop:N` and `press:N`: the choice of a
 //!   theme, a density, a size of text, a language, what a drop does, how long a press is held;
+//! - `winx:toggle`, `winx:win-e`, `escape:N` and `win-e-opens:N`: the File Explorer
+//!   replacement, Win+E with it, its escape key and what Win+E opens (Windows);
 //! - `sort:N`, `then:N` (−1 for none), `ascending`, `descending`, `then-ascending` and
 //!   `then-descending` (each only when the direction is not that already), `column:N`,
 //!   `move-column:FROM:SLOT`: the active pane's order and columns;
@@ -87,6 +90,9 @@ pub struct ViewMenuFacts {
     pub pick_from_last: bool,
     /// Where a folder another program asks the app to open goes (0 새 탭, 1 새 창, 2 활성 패널).
     pub open_in: i32,
+    /// The group 탐색기 대체 (실험적) of 설정 (WINX-01): `None` where the system does not offer it
+    /// (all but Windows).
+    pub winx: Option<WinxFacts>,
     pub system_menu_offered: bool,
     pub system_menu_first: bool,
     /// What the bottom of 설정 offers for removing the app: 0 nothing, 1 the app's own removal
@@ -140,6 +146,7 @@ impl Default for ViewMenuFacts {
             ask_on_error: false,
             pick_from_last: false,
             open_in: 0,
+            winx: None,
             system_menu_offered: false,
             system_menu_first: false,
             removal_offer: 0,
@@ -147,6 +154,23 @@ impl Default for ViewMenuFacts {
             copy_path_form: -1,
         }
     }
+}
+
+/// What the group 탐색기 대체 (실험적) of 설정 shows (WINX-01, WINX-07, WINX-08).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WinxFacts {
+    /// Why it cannot be turned on: 0 it can, 1 a portable copy, 2 no launcher beside the app.
+    pub blocked: i32,
+    /// A change of the registration is under way: the items wait for it.
+    pub busy: bool,
+    /// The app stands in for File Explorer.
+    pub on: bool,
+    /// Win+E opens the app too.
+    pub win_e: bool,
+    /// The escape key: 0 Shift, 1 Ctrl, 2 Alt, 3 none.
+    pub escape: i32,
+    /// What Win+E opens: 0 the home folder, 1 내 PC, 2 the last folder.
+    pub win_e_opens: i32,
 }
 
 /// The keys of `ui/tr.slint` of the forms of 경로 복사, in the order of their numbers
@@ -569,6 +593,9 @@ impl Maker<'_> {
                 ),
             ),
         ]);
+        if let Some(winx) = &f.winx {
+            settings.push(MenuItem::submenu((self.word)("view-winx"), self.winx(winx)));
+        }
         if f.system_menu_offered {
             settings.push(
                 self.done("command:toggle-system-menu-first", "view-system-menu-first")
@@ -588,6 +615,63 @@ impl Maker<'_> {
             settings.push(self.done("command:open-uninstaller", "view-open-uninstaller"));
         }
         settings
+    }
+}
+
+impl Maker<'_> {
+    /// 탐색기 대체 (실험적): 켜기, Win+E도, 탈출 키 ▸ and Win+E로 열 곳 ▸, all off while a change
+    /// is under way, and with the reason under them where it cannot be turned on.
+    fn winx(&self, w: &WinxFacts) -> Vec<MenuItem> {
+        let free = w.blocked == 0 && !w.busy;
+        let choices = |items: &[(&str, &str, i32)], chosen| {
+            self.choices(items, chosen)
+                .into_iter()
+                .map(|item| item.enabled_if(free))
+                .collect::<Vec<_>>()
+        };
+        let mut items = vec![
+            self.done("winx:toggle", "view-winx-on")
+                .checked_if(w.on)
+                .enabled_if(free),
+            self.done("winx:win-e", "view-winx-win-e")
+                .checked_if(w.win_e)
+                .enabled_if(free),
+            MenuItem::submenu(
+                (self.word)("view-winx-escape"),
+                choices(
+                    &[
+                        ("escape", "view-winx-escape-shift", 0),
+                        ("escape", "view-winx-escape-ctrl", 1),
+                        ("escape", "view-winx-escape-alt", 2),
+                        ("escape", "view-winx-escape-none", 3),
+                    ],
+                    w.escape,
+                ),
+            )
+            .enabled_if(free),
+            MenuItem::submenu(
+                (self.word)("view-winx-win-e-opens"),
+                choices(
+                    &[
+                        ("win-e-opens", "view-winx-win-e-home", 0),
+                        ("win-e-opens", "view-winx-win-e-this-pc", 1),
+                        ("win-e-opens", "view-winx-win-e-last", 2),
+                    ],
+                    w.win_e_opens,
+                ),
+            )
+            .enabled_if(free),
+        ];
+        let why = match w.blocked {
+            1 => Some("view-winx-portable"),
+            2 => Some("view-winx-no-launcher"),
+            _ => None,
+        };
+        if let Some(why) = why {
+            items.push(MenuItem::separator());
+            items.push(MenuItem::item("winx:why", (self.word)(why)).enabled_if(false));
+        }
+        items
     }
 }
 
@@ -620,6 +704,10 @@ pub fn view_menu_words() -> Vec<String> {
                 stacked: flipped,
                 tab_pinned: flipped,
                 system_menu_offered: true,
+                winx: Some(WinxFacts {
+                    blocked: if flipped { 2 } else { 1 },
+                    ..WinxFacts::default()
+                }),
                 removal_offer: if flipped { 2 } else { 1 },
                 ..ViewMenuFacts::default()
             };

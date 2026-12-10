@@ -15,8 +15,12 @@
 //! removal (`--cleanup`) does the same with the whole ledger.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
-use rf_ledger::{Change, EntryId, EntryState, Ledger, LedgerError, RevertReport, Value};
+use rf_core::{AppPaths, InstallMode};
+use rf_ledger::{
+    Change, EntryId, EntryState, Ledger, LedgerError, RevertReport, SystemBackend, Value,
+};
 pub use rf_platform::shell::associations_changed;
 
 use crate::settings::EscapeKey;
@@ -93,6 +97,66 @@ impl From<LedgerError> for WinxError {
             LedgerError::PortableMode => WinxError::Portable,
             other => WinxError::Ledger(other),
         }
+    }
+}
+
+/// What the settings can offer of the replacement, as the start finds it ([`detect`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// It can be turned on, with this launcher.
+    Ready(PathBuf),
+    /// A portable copy never changes the system (INST-06).
+    Portable,
+    /// The launcher is not beside the app.
+    NoLauncher,
+}
+
+impl Offer {
+    /// Why it cannot be turned on, as the settings' group shows it: 0 it can, 1 a portable
+    /// copy, 2 no launcher.
+    pub fn blocked(&self) -> i32 {
+        match self {
+            Offer::Ready(_) => 0,
+            Offer::Portable => 1,
+            Offer::NoLauncher => 2,
+        }
+    }
+}
+
+/// What the settings can offer of the replacement to the app that runs as `exe` with the layout
+/// `paths`; `None` where the system does not offer it ([`OFFERED`]). Looks at the disk (the
+/// launcher beside `exe`), so it runs at the start, before the window shows, and not later on
+/// the UI thread. With no `exe` there is no launcher.
+pub fn detect(paths: &AppPaths, exe: Option<&Path>) -> Option<Offer> {
+    OFFERED.then(|| {
+        offer(
+            paths.mode(),
+            exe.map(launcher_beside).filter(|l| l.is_file()),
+        )
+    })
+}
+
+/// [`detect`] once the disk has been looked at: `launcher` is the one there is.
+fn offer(mode: InstallMode, launcher: Option<PathBuf>) -> Offer {
+    match (mode, launcher) {
+        (InstallMode::Portable, _) => Offer::Portable,
+        (InstallMode::Installed, Some(launcher)) => Offer::Ready(launcher),
+        (InstallMode::Installed, None) => Offer::NoLauncher,
+    }
+}
+
+/// [`turn`] on the ledger of `paths` with `backend`, for a worker thread of the app: one at a
+/// time in the process, so that two never write the ledger file at once.
+pub fn settle(
+    paths: &AppPaths,
+    backend: Box<dyn SystemBackend>,
+    options: Option<&Options>,
+) -> (Result<(), WinxError>, bool) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    match Ledger::open(paths, backend) {
+        Ok((mut ledger, _)) => turn(&mut ledger, options),
+        Err(error) => (Err(error.into()), false),
     }
 }
 
@@ -532,6 +596,50 @@ mod tests {
         let (result, _) = turn(&mut ledger, None);
         assert!(result.is_ok());
         assert_eq!(ledger.entries(), []);
+    }
+
+    #[test]
+    fn the_start_finds_what_it_can_offer_and_a_worker_settles_it() {
+        let launcher = PathBuf::from(LAUNCHER);
+        assert_eq!(
+            offer(InstallMode::Installed, Some(launcher.clone())),
+            Offer::Ready(launcher.clone())
+        );
+        assert_eq!(offer(InstallMode::Installed, None), Offer::NoLauncher);
+        assert_eq!(
+            offer(InstallMode::Portable, Some(launcher)),
+            Offer::Portable
+        );
+        assert_eq!(
+            [
+                Offer::Ready(PathBuf::new()),
+                Offer::Portable,
+                Offer::NoLauncher
+            ]
+            .map(|o| o.blocked()),
+            [0, 1, 2]
+        );
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let paths = installed(dir.path());
+        let exe = dir.path().join("bin").join("app.exe");
+        assert_eq!(detect(&paths, None), OFFERED.then_some(Offer::NoLauncher));
+        std::fs::write(launcher_beside(&exe), b"").expect("made");
+        assert_eq!(
+            detect(&paths, Some(&exe)),
+            OFFERED.then(|| Offer::Ready(launcher_beside(&exe)))
+        );
+
+        let fake = FakeBackend::new();
+        let (result, changed) = settle(&paths, Box::new(fake.clone()), Some(&options(true)));
+        assert!(result.is_ok() && changed);
+        // The ledger file has it: the next worker finds it in place.
+        let (result, changed) = settle(&paths, Box::new(fake.clone()), Some(&options(true)));
+        assert!(result.is_ok() && !changed);
+        let (result, changed) = settle(&paths, Box::new(fake.clone()), None);
+        assert!(result.is_ok() && changed);
+        for change in changes(&options(true)) {
+            assert_eq!(fake.get(&change.target), None, "{change:?}");
+        }
     }
 
     #[test]
