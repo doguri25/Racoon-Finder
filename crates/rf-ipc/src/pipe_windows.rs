@@ -215,9 +215,17 @@ impl Calls<'_> {
         }
         let mut events = vec![self.done.raw()];
         events.extend(self.stop.map(Event::raw));
-        let millis = deadline.map_or(INFINITE, millis_until);
-        // SAFETY: both handles are events, open while `self` lives.
-        let woke = unsafe { WaitForMultipleObjects(&events, false, millis) };
+        let woke = loop {
+            let millis = deadline.map_or(INFINITE, millis_until);
+            // SAFETY: both handles are events, open while `self` lives.
+            let woke = unsafe { WaitForMultipleObjects(&events, false, millis) };
+            // Windows ends a timed wait at a tick of its clock, which can come a few
+            // milliseconds before the deadline as `Instant` reads it: wait out the rest.
+            if woke == WAIT_TIMEOUT && deadline.and_then(crate::left).is_some() {
+                continue;
+            }
+            break woke;
+        };
         if woke == WAIT_OBJECT_0 {
             // SAFETY: `overlapped` is the call's, whose event is set: it has completed.
             return match unsafe {
@@ -447,7 +455,9 @@ fn open(name: &[u16], deadline: Instant) -> Result<OwnedHandle, SendError> {
         let ready = unsafe { WaitNamedPipeW(PCWSTR(name.as_ptr()), millis_until(deadline).max(1)) };
         match ready.ok() {
             Ok(()) => {}
-            Err(error) if is(&error, ERROR_SEM_TIMEOUT) => return Err(SendError::TimedOut),
+            // The wait may end a tick early (see `Calls::finish`): the loop tries again until
+            // the deadline has passed.
+            Err(error) if is(&error, ERROR_SEM_TIMEOUT) => {}
             Err(error) if is(&error, ERROR_FILE_NOT_FOUND) => return Err(SendError::NoServer),
             Err(error) => return Err(SendError::Io(to_io(&error))),
         }
