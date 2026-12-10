@@ -60,10 +60,6 @@ i-slint-backend-testing = "=1.18.1"
 i-slint-core = { version = "=1.18.1", default-features = false }
 tempfile = "3.27.0"
 
-# The Windows test of the registration removes its own test key at the end, as rf-ledger's do.
-[target.'cfg(target_os = "windows")'.dev-dependencies]
-windows-registry = "0.6.1"
-
 # The real tray icon, by hand (`cargo test -p rf-ui --test tray -- --ignored`): on macOS the
 # icon is AppKit's, which only the main thread may make, and the test harness runs each test on
 # a thread of its own, so this test has its own `main`.
