@@ -57,6 +57,7 @@ use crate::tree::{NodeId, Tree};
 use crate::words;
 
 mod address;
+mod beside;
 mod clipboard;
 mod copies;
 mod drag;
@@ -93,6 +94,7 @@ pub use address::{
     Completion, Environment, FileUrl, MAX_NAMES, Names, Subfolders, Typed, expand_user_path,
     is_remote_url, read_file_url, read_typed, shell_place_named, split_last,
 };
+pub use beside::JobSeed;
 pub use clipboard::{
     CLEAR_TRIES, ClipboardFailure, ClipboardWork, CutLeft, PathForm, file_url, path_text,
 };
@@ -319,6 +321,11 @@ pub enum Effect {
     ToTray,
     /// Show the window again, in front, and take the tray icon away.
     FromTray,
+    /// 새 창: open another main window beside this one, at the active pane's folder, with this
+    /// window's layout (LAY-07).
+    NewWindow,
+    /// 창 닫기: close this window, as its close button does.
+    CloseWindow,
     /// Write the log of the job that left `report` into `folder`, named by the job
     /// ([`crate::jobs::log_name`]) or a free name beside it, on a worker thread
     /// ([`crate::jobs::save_log`]), then hand what came of it to [`AppState::log_saved`].
@@ -812,6 +819,8 @@ impl AppState {
             Command::NextTab => self.step_tab(side, 1),
             Command::PrevTab => self.step_tab(side, -1),
             Command::ReopenTab => self.reopen_tab(side),
+            Command::NewWindow => vec![Effect::NewWindow],
+            Command::CloseWindow => vec![Effect::CloseWindow],
             Command::MoveTabLeft => self.shift_tab(side, self.panes[side].active(), -1),
             Command::MoveTabRight => self.shift_tab(side, self.panes[side].active(), 1),
             Command::FocusFilter => self.focus_filter(),

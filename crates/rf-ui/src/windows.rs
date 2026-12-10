@@ -105,6 +105,17 @@ pub fn for_each(mut f: impl FnMut(&Controller)) {
     }
 }
 
+/// The ids of the open windows, the one active last first.
+pub fn by_activity() -> Vec<WindowId> {
+    WINDOWS.with(|windows| {
+        let open = windows.open.borrow();
+        let list = windows.list.borrow();
+        list.by_activity()
+            .filter(|id| open.iter().any(|open| open.id == *id))
+            .collect()
+    })
+}
+
 /// The ids of the open windows other than `id`, the one active last first.
 pub fn others(id: WindowId) -> Vec<WindowId> {
     WINDOWS.with(|windows| {
@@ -140,8 +151,11 @@ pub fn close(id: WindowId) -> CloseOutcome {
             .map(|at| open.remove(at));
         (outcome, gone)
     });
-    // Dropped with nothing borrowed: the controller's end may ask for the list.
-    drop(gone);
+    // Dropped on the next turn of the event loop, with nothing borrowed: the window's own
+    // callback that closed it may still be running.
+    if let Some(gone) = gone {
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || drop(gone));
+    }
     outcome
 }
 

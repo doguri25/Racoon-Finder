@@ -872,3 +872,47 @@ fn a_note_of_work_still_running_stays_in_the_new_language() {
     assert_eq!(checking(&english), 0);
     bench.finish();
 }
+
+/// A dialog open in one window says its words in the language another window chose (LAY-07),
+/// and its keys stay on the button they were on: the language alone gives no dialog a new start.
+#[test]
+fn a_dialog_in_one_window_takes_the_language_another_chose_and_keeps_its_button() {
+    let _turn = turn();
+    let (bench, _dir) = bench();
+    let beside = bench.beside();
+    let window = &bench.window;
+    let (korean, english) = (Localizer::new(Lang::Ko), Localizer::new(Lang::En));
+    // The bench's window asks before the app ends, while its copy runs; Tab puts the keys on
+    // 취소 (Enter alone would quit).
+    bench.copy_runs("x.txt");
+    bench.ask_to_quit();
+    assert!(bench.asks());
+    let title = |words: &Localizer| shown(window, &said(words, "quit-title", &[]));
+    assert!(title(&korean) > 0, "the question shows");
+    press(window, Key::Tab);
+
+    // English, from the other window's 보기 ▸ 테마.
+    beside.window.invoke_language_chosen(ENGLISH);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(i18n::lang(), Lang::En);
+    assert_eq!(window.get_language_choice(), ENGLISH);
+    assert!(title(&english) > 0, "the question in English");
+    assert_eq!(title(&korean), 0);
+    let cancel = said(&english, "common-cancel", &[]);
+    assert!(labelled(window, &cancel, AccessibleRole::Button) > 0);
+    no_korean(window, "the window with the question");
+    no_korean(&beside.window, "the window that chose");
+    // The keys are still on 취소: Enter cancels, and the app goes on.
+    press(window, Key::Return);
+    slint::platform::update_timers_and_animations();
+    assert!(!bench.asks(), "the question was answered");
+    assert!(!bench.quitting());
+    assert!(window.window().is_visible());
+
+    window.invoke_language_chosen(KOREAN);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(i18n::lang(), Lang::Ko);
+    assert_eq!(beside.window.get_language_choice(), KOREAN);
+    drop(beside);
+    bench.finish();
+}

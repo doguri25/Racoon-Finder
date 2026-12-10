@@ -46,6 +46,9 @@ export struct PatternView {
 }
 
 export struct ConfirmView {
+    // A new number for each question the window asks, and for a change of what it asks; the same
+    // after a change of the language (I18N-01), which keeps the button the keys are on.
+    serial: int,
     title: string,
     message: string,
     // The items it is about; empty for none.
@@ -68,6 +71,8 @@ export struct ConfirmView {
 }
 
 export struct MessageView {
+    // A new number for each list the window shows; the same after a change of the language.
+    serial: int,
     title: string,
     lines: [string],
     // The first lines, which the window lays out out of sight to fit its list to them.
@@ -92,12 +97,16 @@ export struct ErrorView {
 }
 
 export struct RecoveryView {
+    // A new number each time the list of jobs changes; the same after a change of the language.
+    serial: int,
     title: string,
     note: string,
     rows: [string],
 }
 
 export struct PreflightView {
+    // A new number for each question; the same after a change of the language.
+    serial: int,
     title: string,
     lines: [string],
     // The first lines, which the window lays out out of sight to fit its list to them.
@@ -700,15 +709,15 @@ export component ConfirmDialog inherits DialogFrame {
     // The checkbox, where there is one, is the last stop of Tab, after the buttons.
     property <int> check-stop: root.view.alt-text != "" ? 3 : 2;
     property <int> buttons: root.check-stop + (root.view.check-text != "" ? 1 : 0);
-    // What the dialog asks, so that a change of the checkbox does not start it again.
-    property <string> asks: root.view.title + "\n" + root.view.message;
+    // Another confirm in the same dialog starts again; a change of the checkbox or of the
+    // language does not (`view.serial`).
+    private property <int> serial: root.view.serial;
 
     init => {
         root.on-button = root.view.danger ? 0 : -1;
         keys.focus();
     }
-    // Another confirm in the same dialog starts again.
-    changed asks => {
+    changed serial => {
         root.on-button = root.view.danger ? 0 : -1;
     }
 
@@ -853,8 +862,9 @@ export component MessageDialog inherits DialogFrame {
 
     // 0 while the keys are on 확인, 1 on 다시 시도 (where there is one); -1 before Tab.
     property <int> on-button: -1;
-    // Another list in the same window starts again.
-    changed view => {
+    // Another list in the same window starts again; a change of the language does not.
+    private property <int> serial: root.view.serial;
+    changed serial => {
         root.on-button = -1;
     }
 
@@ -1107,8 +1117,10 @@ export component RecoveryDialog inherits DialogFrame {
     // The button the keys are on: 2 × job for its 버리기, one more for its 다시 실행, and the
     // last one, 2 × the number of jobs, 닫기.
     property <int> on-button: root.view.rows.length * 2;
-    // A job answered goes from the list: the keys start again on 닫기.
-    changed view => {
+    // A job answered goes from the list: the keys start again on 닫기. A change of the
+    // language keeps them where they are.
+    private property <int> serial: root.view.serial;
+    changed serial => {
         root.on-button = root.view.rows.length * 2;
     }
 
@@ -1255,7 +1267,9 @@ export component PreflightDialog inherits DialogFrame {
     // The button the keys are on, in their order on screen: 0 취소, 1 막힌 항목 건너뛰기 (only
     // with blocked items), 2 계속.
     property <int> on-button: 0;
-    changed view => {
+    // Another question starts again on 취소; a change of the language does not.
+    private property <int> serial: root.view.serial;
+    changed serial => {
         root.on-button = 0;
     }
 

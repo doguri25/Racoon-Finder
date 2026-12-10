@@ -354,7 +354,7 @@ pub(super) fn screens(
 
 /// The screens of the desktop, as the window system tells them to `window` ([`screens`]);
 /// `None` for a window of another backend than winit's (the tests') or one not made yet.
-fn screens_of(window: &MainWindow) -> Option<Vec<Screen>> {
+pub(super) fn screens_of(window: &MainWindow) -> Option<Vec<Screen>> {
     window.window().with_winit_window(|winit| {
         screens(winit.primary_monitor().as_ref(), winit.available_monitors())
     })
@@ -457,6 +457,19 @@ impl WindowKept {
     pub(super) fn maximized(&self) -> bool {
         self.maximized
     }
+}
+
+/// The text of what every window shares of `settings` (LAY-07): all but each window's own place,
+/// tabs, active pane, hidden items, extensions and layout. Two windows compare it to tell a
+/// change that the others must take ([`Controller::share_settings`]); `None` when it cannot be written.
+pub(super) fn shared_text(settings: &Settings) -> Option<String> {
+    let mut shared = settings.clone();
+    shared.set_session(&Settings::default().session());
+    shared.panes = Vec::new();
+    shared.window = None;
+    shared.window_at = None;
+    shared.maximized = false;
+    shared.to_text().ok()
 }
 
 /// What has been written of the settings, and whether to write more: from the text of the
@@ -565,7 +578,7 @@ impl Controller {
     /// window's size and place (both kept as they were while the window is maximized, full
     /// screen or minimized), whether it is maximized, and the job panel's own window's place
     /// and size (the same way). `None` before the panes show.
-    fn snapshot(&self) -> Option<(Settings, String)> {
+    pub(super) fn snapshot(&self) -> Option<(Settings, String)> {
         let mut settings = self.settings.borrow().clone();
         {
             let state = self.state.borrow();
@@ -770,18 +783,22 @@ impl Controller {
 
     /// After a change (the window moved, too): a save [`SAVE_DELAY`] from now, when the
     /// settings differ from those last written and none is planned yet.
+    ///
+    /// With more than one window, what they share of the settings goes to the others first
+    /// ([`Controller::share_settings`]); the save is the window's that was active last, whose place and
+    /// tabs the settings keep (LAY-07).
     pub(super) fn plan_save(&self) {
-        let id = self.id;
+        let Some((settings, now)) = self.snapshot() else {
+            return;
+        };
+        self.share_settings(&settings);
         if !self.ledger.borrow().takes_changes() {
             return;
         }
-        let Some((_, now)) = self.snapshot() else {
-            return;
-        };
         if self.ledger.borrow_mut().plan(&now) {
             self.save_timer
                 .start(TimerMode::SingleShot, SAVE_DELAY, move || {
-                    with(id, Controller::save_due);
+                    crate::windows::with_active(Controller::save_due);
                 });
         }
     }
@@ -843,8 +860,20 @@ impl Controller {
         if choice != before {
             self.plan_save();
         }
+        let others = crate::windows::others(self.id);
+        for other in &others {
+            with(*other, |c| {
+                if let Some(window) = c.window.upgrade() {
+                    window.set_language_choice(language_number(choice));
+                }
+            });
+        }
         if i18n::switch(i18n::spoken_for(choice)) {
             self.reword();
+            // Every window speaks the new language at once, its dialogs too.
+            for other in others {
+                with(other, Controller::reword);
+            }
         }
     }
 

@@ -286,6 +286,24 @@ fn watch_reports_new_and_removed_files() {
     assert_eq!(live.vanished, []);
 }
 
+/// Two windows on one folder (LAY-07): each lists and watches it with a loader of its own, so a
+/// folder made from one of them (by its job, on the disk) shows in the other as well.
+#[test]
+fn two_windows_on_one_folder_both_see_a_new_folder() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().canonicalize().unwrap();
+    std::fs::write(dir.join("old.txt"), b"old").unwrap();
+    let mut a = Live::open(local(&dir));
+    let mut b = Live::open(local(&dir));
+    a.arm_watch(&dir);
+    b.arm_watch(&dir);
+
+    std::fs::create_dir(dir.join("새 폴더")).unwrap();
+    a.wait_for("the new folder in A", |live| live.shows("새 폴더"));
+    b.wait_for("the new folder in B", |live| live.shows("새 폴더"));
+    assert!(a.shows("old.txt") && b.shows("old.txt"));
+}
+
 #[test]
 fn vanished_folder_goes_to_nearest_parent() {
     let t = tempfile::tempdir().unwrap();

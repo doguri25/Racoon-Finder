@@ -121,6 +121,48 @@ impl Bench {
         }
     }
 
+    /// A second main window beside the bench's, as its 새 창 opens one (LAY-07), over the same
+    /// folders, whose listings come through the event loop (the tests' backend runs none): it
+    /// shares the bench's engine, settings and tray icon, and keeps its own panes and dialogs.
+    pub fn beside(&self) -> Beside {
+        let (id, session) = self.controller.show_beside().expect("the new window");
+        let (left, right) = (self.left.clone(), self.right.clone());
+        let window = windows::with(id, |c| {
+            let window = c.window.upgrade().expect("the new window");
+            leave_the_clipboard(&window);
+            c.open(left, right, session, &[], None, &jiff::tz::TimeZone::UTC);
+            window
+        })
+        .expect("the new window is in the list");
+        slint::platform::update_timers_and_animations();
+        Beside { window }
+    }
+
+    /// The window's close button with the bench's jobs under way, on a system without a tray:
+    /// the window asks before the app ends.
+    pub fn ask_to_quit(&self) {
+        self.controller.update(AppState::request_close);
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Whether a dialog shows over the window.
+    pub fn asks(&self) -> bool {
+        self.controller
+            .state
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.modal().is_some())
+    }
+
+    /// Whether the app is ending.
+    pub fn quitting(&self) -> bool {
+        self.controller
+            .state
+            .borrow()
+            .as_ref()
+            .is_some_and(AppState::quitting)
+    }
+
     /// The settings as the controller keeps them, to be written.
     pub fn settings(&self) -> Settings {
         self.controller.settings.borrow().clone()
@@ -326,6 +368,18 @@ impl Bench {
         let _ = window.hide();
         let wait = Duration::from_secs(10);
         assert!(jobs.close_down_with_grace(wait, wait), "the engine ends");
+    }
+}
+
+/// A main window that a [`Bench`]'s window opened beside it ([`Bench::beside`]). The list of the
+/// app's windows keeps it until the bench finishes.
+pub struct Beside {
+    pub window: MainWindow,
+}
+
+impl fmt::Debug for Beside {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Beside").finish_non_exhaustive()
     }
 }
 

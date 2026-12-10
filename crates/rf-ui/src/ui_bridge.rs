@@ -1787,6 +1787,8 @@ pub fn show_shortcuts(window: &MainWindow, os: Os) {
     shown.set_reopen_tab(key(Command::ReopenTab));
     shown.set_move_tab_left(key(Command::MoveTabLeft));
     shown.set_move_tab_right(key(Command::MoveTabRight));
+    shown.set_new_window(key(Command::NewWindow));
+    shown.set_close_window(key(Command::CloseWindow));
     shown.set_toggle_tree(key(Command::ToggleTree));
     shown.set_focus_tree(key(Command::FocusTree));
     shown.set_toggle_preview(key(Command::TogglePreview));
@@ -2670,10 +2672,11 @@ pub fn pattern_view(dialog: &PatternDialog) -> PatternView {
     }
 }
 
-/// The confirmation; its first `MEASURED_LINES` lines go in `head` too, as in
-/// [`message_view`].
-pub fn confirm_view(confirm: &Confirm) -> ConfirmView {
+/// The confirmation, numbered `serial` (a new number starts its keys again); its first
+/// `MEASURED_LINES` lines go in `head` too, as in [`message_view`].
+pub fn confirm_view(confirm: &Confirm, serial: i32) -> ConfirmView {
     ConfirmView {
+        serial,
         title: confirm.title.as_str().into(),
         message: confirm.message.as_str().into(),
         detail: confirm.detail.as_str().into(),
@@ -2690,9 +2693,10 @@ pub fn confirm_view(confirm: &Confirm) -> ConfirmView {
 
 /// The window of failed items, with 다시 시도 when they can be tried again. Its first
 /// `MEASURED_LINES` lines go in `head` too: the window fits its list to their height once
-/// wrapped.
-pub fn message_view(failures: &Failures) -> MessageView {
+/// wrapped. Numbered `serial`, as [`confirm_view`].
+pub fn message_view(failures: &Failures, serial: i32) -> MessageView {
     MessageView {
+        serial,
         title: failures.title.as_str().into(),
         lines: lines_model(&failures.lines),
         head: lines_model(head(&failures.lines)),
@@ -2722,8 +2726,9 @@ fn head(lines: &[String]) -> &[String] {
     &lines[..lines.len().min(MEASURED_LINES)]
 }
 
-/// The recovery dialog, with the times the jobs were submitted in `tz`.
-pub fn recovery_view(recovery: &Recovery, tz: &TimeZone) -> RecoveryView {
+/// The recovery dialog, with the times the jobs were submitted in `tz`, numbered `serial` (as
+/// [`confirm_view`]).
+pub fn recovery_view(recovery: &Recovery, tz: &TimeZone, serial: i32) -> RecoveryView {
     let rows: Vec<String> = recovery
         .jobs
         .iter()
@@ -2733,6 +2738,7 @@ pub fn recovery_view(recovery: &Recovery, tz: &TimeZone) -> RecoveryView {
         })
         .collect();
     RecoveryView {
+        serial,
         title: words::recovery_title(recovery.jobs.len()).into(),
         note: words::recovery_note().into(),
         rows: lines_model(&rows),
@@ -2740,10 +2746,11 @@ pub fn recovery_view(recovery: &Recovery, tz: &TimeZone) -> RecoveryView {
 }
 
 /// The pre-flight window for `question`; its first `MEASURED_LINES` lines go in `head` too, as
-/// in [`message_view`].
-pub fn preflight_view(question: &PreflightQuestion) -> PreflightView {
+/// in [`message_view`]. Numbered `serial`, as [`confirm_view`].
+pub fn preflight_view(question: &PreflightQuestion, serial: i32) -> PreflightView {
     let lines = question.lines();
     PreflightView {
+        serial,
         title: words::preflight_title().into(),
         lines: lines_model(&lines),
         head: lines_model(head(&lines)),
@@ -3669,11 +3676,11 @@ mod tests {
             model.iter().map(|line| line.to_string()).collect()
         };
         let many = failures(MEASURED_LINES + 5);
-        let view = message_view(&many);
+        let view = message_view(&many, 0);
         assert_eq!(shown(&view.lines), many.lines);
         assert_eq!(shown(&view.head), many.lines[..MEASURED_LINES]);
         let few = failures(2);
-        assert_eq!(shown(&message_view(&few).head), few.lines);
+        assert_eq!(shown(&message_view(&few, 0).head), few.lines);
         // 다시 시도 shows only for a window that has something to try again.
         assert!(!view.retry);
         let retry = crate::dialogs::Retry {
@@ -3687,7 +3694,7 @@ mod tests {
             retry: Some(retry),
             ..few
         };
-        assert!(message_view(&again).retry);
+        assert!(message_view(&again, 0).retry);
     }
 
     /// A conflict question of a copy between two files of 3 bytes, the one that would come a

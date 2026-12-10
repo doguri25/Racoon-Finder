@@ -603,6 +603,8 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
         "move-tab-left" => shortcuts.get_move_tab_left(),
         "move-tab-right" => shortcuts.get_move_tab_right(),
         "reopen-tab" => shortcuts.get_reopen_tab(),
+        "new-window" => shortcuts.get_new_window(),
+        "close-window" => shortcuts.get_close_window(),
         "copy-path" => shortcuts.get_copy_path(),
         "move-to" => shortcuts.get_move_to(),
         "copy-to" => shortcuts.get_copy_to(),

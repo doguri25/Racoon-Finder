@@ -757,6 +757,8 @@ pub struct Ended {
     /// The pane that asked for it, if one did.
     pub origin: Option<usize>,
     pub report: Arc<JobReport>,
+    /// Another window started it ([`JobRows::track_other`]): that window tells of its end.
+    pub other: bool,
 }
 
 /// One job the window follows.
@@ -773,6 +775,8 @@ struct Tracked {
     progress: Progress,
     /// Its speed over its last minute of work ([`JobRows::sample_speeds`]).
     speeds: SpeedSamples,
+    /// Another window started it, and tells of its end ([`JobRows::track_other`]).
+    other: bool,
 }
 
 /// The jobs that have not ended, as the job panel shows them: one row for each job a worker
@@ -824,6 +828,7 @@ impl JobRows {
                 job.spec = spec.or(job.spec.take());
                 job.origin = origin;
                 job.via_history = via_history;
+                job.other = false;
             }
             None => self.jobs.push(Tracked {
                 id,
@@ -835,8 +840,51 @@ impl JobRows {
                 started: None,
                 progress: Progress::default(),
                 speeds: SpeedSamples::default(),
+                other: false,
             }),
         }
+    }
+
+    /// Follows the job `started`, which another window submitted (LAY-07): its row shows here
+    /// as there, and that window tells of its end ([`Ended::other`]). It came from no pane of
+    /// this window.
+    pub fn track_other(&mut self, started: Started) {
+        let id = started.id;
+        self.track(Started {
+            origin: None,
+            ..started
+        });
+        if let Some(job) = self.find_mut(id) {
+            job.other = true;
+        }
+    }
+
+    /// The jobs `ids`, another window's until it closed, are this window's from now on: it tells
+    /// of their ends.
+    pub fn adopt(&mut self, ids: &[JobId]) {
+        for job in self.jobs.iter_mut().filter(|job| ids.contains(&job.id)) {
+            job.other = false;
+        }
+    }
+
+    /// The jobs this window started (or took over), which have not ended.
+    pub fn own(&self) -> Vec<JobId> {
+        self.jobs
+            .iter()
+            .filter(|job| !job.other)
+            .map(|job| job.id)
+            .collect()
+    }
+
+    /// These rows as a new window takes them: every job is another window's there.
+    #[must_use]
+    pub fn for_other_window(&self) -> JobRows {
+        let mut rows = self.clone();
+        for job in &mut rows.jobs {
+            job.other = true;
+            job.origin = None;
+        }
+        rows
     }
 
     /// Takes an event of the engine. Gives the job that ended for a `Finished` event; the job
@@ -876,6 +924,7 @@ impl JobRows {
                     .iter()
                     .position(|job| job.id == id)
                     .map(|index| self.jobs.remove(index));
+                let other = job.as_ref().is_some_and(|job| job.other);
                 let (work, origin) = match job {
                     Some(job) if job.work != JobWork::Other => (job.work, job.origin),
                     Some(job) => (JobWork::of(&report.spec), job.origin),
@@ -886,6 +935,7 @@ impl JobRows {
                     work,
                     origin,
                     report,
+                    other,
                 })
             }
             JobEvent::Queue { order } => {
@@ -1077,6 +1127,7 @@ impl JobRows {
                 started: None,
                 progress: Progress::default(),
                 speeds: SpeedSamples::default(),
+                other: false,
             });
             self.jobs.len() - 1
         };

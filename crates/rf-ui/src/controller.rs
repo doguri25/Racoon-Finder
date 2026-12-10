@@ -99,7 +99,7 @@ use crate::hashing::{self, HASH_CHUNK, HashNews, PROGRESS_GAP};
 use crate::history::Way;
 use crate::i18n;
 use crate::instance::RequestStop;
-use crate::jobs::{self, Jobs, QUIT_TIMEOUT};
+use crate::jobs::{self, Jobs, QUIT_TIMEOUT, Started};
 use crate::keys::{self, Command, Mods};
 use crate::loader::{CopyChecks, LoadEvent, LoadTicket, Loader};
 use crate::notify::{NOTICE_WAIT, Notifier, OsNotifier, SlintTray, Tray};
@@ -112,7 +112,7 @@ use crate::resolver::Question;
 use crate::settings::{FontScale, Look, OnError, PickStart, Saver, Session, Settings, Waiting};
 use crate::state::long_press::Spot;
 use crate::state::{
-    AppState, ClipboardFailure, Column, DropSpot, Effect, Hover, LEFT, Layout, LinkFacts,
+    AppState, ClipboardFailure, Column, DropSpot, Effect, Hover, JobSeed, LEFT, Layout, LinkFacts,
     MenuShown, Paging, PathForm, RIGHT, SavedPlace, Screen, ShellWork, Subfolders, TRASH_COMMANDS,
     TreeMode, Unkept, dropped_effect, preview_width, start_folders,
 };
@@ -126,6 +126,7 @@ use crate::{
     JobWindow, MainWindow, RecentRowView, StatusFit, TabDrop, VisitEntry, open, words,
 };
 
+mod beside;
 pub mod clipboard;
 mod drops;
 mod matcher;
@@ -200,7 +201,7 @@ pub fn post_question(question: Question) -> bool {
 /// A second start of the app asked this one to show its window ([`crate::instance`]), from
 /// the thread that looks for such requests: the window that was active last shows.
 pub fn show_requested() {
-    windows::post_active(|c| c.update(AppState::show_asked));
+    windows::post_active(Controller::show_asked);
 }
 
 /// The clean removal (`--cleanup`) asked this one to end ([`crate::instance`]),
@@ -316,29 +317,8 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> Rc<Controller
         exe,
         removal_offer,
     } = startup;
-    if let Some((width, height)) = settings.window_size() {
-        window.set_start_width(logical(width));
-        window.set_start_height(logical(height));
-    }
+    dress_window(window, &settings, removal_offer);
     let session = settings.session();
-    let started_at = start.is_some();
-    // The tokens of the theme before the first frame; the window asks again whenever its
-    // theme changes.
-    ui_bridge::follow_theme(window);
-    window.set_theme_choice(theme_number(settings.theme));
-    window.set_density(density_number(settings.density));
-    window.set_font_scale(i32::from(settings.font_scale.percent()));
-    window.set_language_choice(language_number(settings.language));
-    window.invoke_show_theme();
-    // The layout of the last run from the start, before the panes' folders are known.
-    show_layout(window, session.layout, false);
-    ui_bridge::show_shortcuts(window, Os::CURRENT);
-    window.set_system_menu_offered(rf_platform::shell::SYSTEM_MENU);
-    window.set_removal_offer(crate::removal::Offer::number(removal_offer));
-    window.set_remove_app_title(words::remove_app_menu().into());
-    window
-        .global::<ItemMenu<'_>>()
-        .set_shares(rf_platform::shell::SHARES);
     let mut shared = Shared::new(jobs, settings.clone(), saver);
     shared.notifier = OsNotifier::system(notification_app_id);
     *shared.removal.borrow_mut() = Some(removal::Context {
@@ -354,7 +334,51 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> Rc<Controller
     connect(window, id);
     watch_winit_events(window, id);
 
-    let loader = controller.loader.clone();
+    find_folders(id, controller.loader.clone(), session, start);
+    if let Some(backup) = settings_backup {
+        // Runs once the event loop does, that is, once the window is open.
+        post(id, move |c| c.notice(&words::settings_backed_up(&backup)));
+    }
+    find_places(id);
+    controller
+}
+
+/// Gives `window` what it shows before its first frame, from `settings`: its size, its theme,
+/// density, size of text and language, its layout, the keys of its menus, and what the system
+/// and `removal_offer` let it offer.
+fn dress_window(
+    window: &MainWindow,
+    settings: &Settings,
+    removal_offer: Option<crate::removal::Offer>,
+) {
+    if let Some((width, height)) = settings.window_size() {
+        window.set_start_width(logical(width));
+        window.set_start_height(logical(height));
+    }
+    // The tokens of the theme before the first frame; the window asks again whenever its
+    // theme changes.
+    ui_bridge::follow_theme(window);
+    window.set_theme_choice(theme_number(settings.theme));
+    window.set_density(density_number(settings.density));
+    window.set_font_scale(i32::from(settings.font_scale.percent()));
+    window.set_language_choice(language_number(settings.language));
+    window.invoke_show_theme();
+    // The layout of the last run from the start, before the panes' folders are known.
+    show_layout(window, settings.session().layout, false);
+    ui_bridge::show_shortcuts(window, Os::CURRENT);
+    window.set_system_menu_offered(rf_platform::shell::SYSTEM_MENU);
+    window.set_removal_offer(crate::removal::Offer::number(removal_offer));
+    window.set_remove_app_title(words::remove_app_menu().into());
+    window
+        .global::<ItemMenu<'_>>()
+        .set_shares(rf_platform::shell::SHARES);
+}
+
+/// Finds the folders the window `id` opens at, on a worker thread with `loader`: those of the
+/// tabs of `session`, and `start`, the folder the app's first argument names, in a new tab
+/// after them; the window's panes show them once they are known ([`Controller::open`]).
+fn find_folders(id: WindowId, loader: Loader, session: Session, start: Option<PathBuf>) {
+    let started_at = start.is_some();
     spawn_worker(id, "rf-ui-start", move || {
         // The first read of the rights of a symbolic link is made here, not by the first menu.
         let _ = rf_platform::symlink_needs_privilege_cached();
@@ -405,12 +429,6 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> Rc<Controller
             });
         }
     });
-    if let Some(backup) = settings_backup {
-        // Runs once the event loop does, that is, once the window is open.
-        post(id, move |c| c.notice(&words::settings_backed_up(&backup)));
-    }
-    find_places(id);
-    controller
 }
 
 /// Finds the places of the sidebar (the well-known folders and the drives) on a worker thread,
@@ -1433,12 +1451,7 @@ fn watch_winit_events(window: &MainWindow, id: WindowId) {
             // The trash cannot be watched: it is listed again as the window comes to the front.
             // The theme of the system's setting is looked at again then too: the system does
             // not always tell the window that high contrast turned on or off.
-            WinitEvent::Focused(true) => {
-                with(id, |c| {
-                    c.update(AppState::window_focused);
-                    c.look_at_system_theme();
-                });
-            }
+            WinitEvent::Focused(true) => window_focused(id),
             // The settings keep the window's place (LAY-07).
             WinitEvent::Moved(at) => {
                 let corner = (at.x, at.y);
@@ -1602,18 +1615,20 @@ struct PanelPlace {
     touched: Cell<bool>,
     /// The size and place of the panel's own window, as the window system told them at its
     /// moves and resizes (module `persist`): what the settings keep of them, and where the
-    /// window opens again (LAY-09).
-    kept: RefCell<WindowKept>,
+    /// window opens again (LAY-09). One for every window: the app has one such window, which
+    /// moves from a window that closes to one that stays.
+    kept: Rc<RefCell<WindowKept>>,
     /// The screens the event loop told of as it started ([`Controller::place_window`]), for
     /// the panel's own window to open on while the main window is not made yet; `None` before.
     screens: RefCell<Option<Vec<Screen>>>,
 }
 
 impl PanelPlace {
-    /// The panel's places, its own window to open where `settings` say it was.
-    fn new(settings: &Settings) -> PanelPlace {
+    /// The panel's places, its own window to open where `kept` says, which every window shares:
+    /// the app has one such window.
+    fn new(kept: Rc<RefCell<WindowKept>>) -> PanelPlace {
         PanelPlace {
-            kept: RefCell::new(WindowKept::job(settings)),
+            kept,
             ..PanelPlace::default()
         }
     }
@@ -1968,6 +1983,11 @@ pub struct Controller {
     /// The number of the item the name window names, a new one for each item, which starts the
     /// window again (`NameView.serial`: a Tab of a rename names the next item in it).
     name_serial: Cell<i32>,
+    /// The number of the confirmation, the list of failed items, the jobs the last run left or
+    /// the pre-flight question shown, a new one each time what it asks changes, which starts it
+    /// again; not for new words alone, so that a change of the language, from this window or
+    /// another, leaves the keys on the button they were on ([`same_question`]).
+    dialog_serial: Cell<i32>,
     /// The lines of the visit history's menu (NAV-04), filled as it opens, and the folder each
     /// line names, by its way and its place.
     visit_rows: Rc<VecModel<VisitEntry>>,
@@ -2076,6 +2096,11 @@ pub struct Controller {
     /// Where the app runs from, for removing it; `None` until [`begin`] knows (and in the tests
     /// of the controller).
     removal: Rc<RefCell<Option<removal::Context>>>,
+    /// The thumbnails' disk cache folder, which a new window's thumbnails use too.
+    cache_dir: Option<PathBuf>,
+    /// The text of what the windows share of the settings as this window last told the others
+    /// or was told by them ([`persist::shared_text`]): a change of it goes to the others.
+    shared_sent: RefCell<Option<String>>,
 }
 
 /// What the windows share ([`windows`]): the job engine, the settings and their saves, the
@@ -2098,6 +2123,8 @@ struct Shared {
     log_dir: Option<VPath>,
     /// The thumbnails' disk cache folder.
     cache_dir: Option<PathBuf>,
+    /// The size and place of the job panel's own window, of which the app has one.
+    job_kept: Rc<RefCell<WindowKept>>,
 }
 
 impl Shared {
@@ -2106,6 +2133,7 @@ impl Shared {
     fn new(jobs: Jobs, settings: Settings, saver: Saver) -> Shared {
         Shared {
             jobs,
+            job_kept: Rc::new(RefCell::new(WindowKept::job(&settings))),
             ledger: Rc::new(RefCell::new(SaveLedger::new(
                 settings.to_text().unwrap_or_default(),
                 saver.writable(),
@@ -2149,6 +2177,10 @@ fn tree_models(window: &MainWindow) -> [Rc<TreeRows>; 2] {
 enum Early {
     Event(JobEvent),
     Question(Question),
+    /// The job panel of the window this new one opened beside ([`AppState::job_seed`]).
+    Seed(Box<JobSeed>),
+    /// Another window started a job ([`AppState::track_other`]).
+    Started(Started),
 }
 
 impl Controller {
@@ -2170,7 +2202,7 @@ impl Controller {
         shared: Shared,
     ) -> Controller {
         let tree_rows = tree_models(window);
-        let panel = PanelPlace::new(settings);
+        let panel = PanelPlace::new(Rc::clone(&shared.job_kept));
         window.take_models(&panel);
         let open_with_apps = Rc::new(VecModel::default());
         window.set_open_with_apps(ModelRc::from(Rc::clone(&open_with_apps)));
@@ -2178,7 +2210,7 @@ impl Controller {
         window.set_visit_entries(ModelRc::from(Rc::clone(&visit_rows)));
         set_first_drag_payloads(window);
         let thumber = Thumber::new();
-        *thumber.cache_dir.borrow_mut() = shared.cache_dir;
+        thumber.cache_dir.borrow_mut().clone_from(&shared.cache_dir);
         Controller {
             id,
             window: window.as_weak(),
@@ -2190,6 +2222,7 @@ impl Controller {
             panel,
             shown_modal: RefCell::new(None),
             name_serial: Cell::new(0),
+            dialog_serial: Cell::new(0),
             visit_rows,
             visit_paths: RefCell::new(Vec::new()),
             pick: PickModels::default(),
@@ -2224,24 +2257,8 @@ impl Controller {
             left_down: Cell::new(false),
             leaving: Cell::new(false),
             checks: RefCell::new(CopyChecks::default()),
-            sorter: sorter::sorter(move |outcome| {
-                post(id, move |c| {
-                    c.update(|state| match outcome {
-                        Outcome::Done(sorted) => state.sorted(sorted),
-                        Outcome::Failed((generation, serial)) => {
-                            state.sort_failed(generation, serial)
-                        }
-                    });
-                });
-            }),
-            matcher: matcher::matcher(move |outcome| {
-                post(id, move |c| {
-                    c.update(|state| match outcome {
-                        Outcome::Done(matched) => state.pattern_matched(matched),
-                        Outcome::Failed(generation) => state.pattern_failed(generation),
-                    });
-                });
-            }),
+            sorter: sorter_for(id),
+            matcher: matcher_for(id),
             previewer: {
                 let vfs = rf_vfs::Vfs::with_local();
                 Previewer::new(
@@ -2268,6 +2285,33 @@ impl Controller {
             request_stop: shared.request_stop,
             quitting: shared.quitting,
             removal: shared.removal,
+            cache_dir: shared.cache_dir,
+            shared_sent: RefCell::new(None),
+        }
+    }
+
+    /// What this window shares with the others, for a new one ([`Shared`]).
+    fn shared(&self) -> Shared {
+        Shared {
+            jobs: self.jobs.clone(),
+            settings: Rc::clone(&self.settings),
+            saver: self.saver.clone(),
+            ledger: Rc::clone(&self.ledger),
+            save_timer: Rc::clone(&self.save_timer),
+            save_failure_told: Rc::clone(&self.save_failure_told),
+            notifier: self.notifier.clone(),
+            tray: Rc::clone(&self.tray),
+            request_stop: Rc::clone(&self.request_stop),
+            quitting: Rc::clone(&self.quitting),
+            removal: Rc::clone(&self.removal),
+            log_dir: self.log_dir.borrow().clone().or_else(|| {
+                self.state
+                    .borrow()
+                    .as_ref()
+                    .and_then(|state| state.log_dir().cloned())
+            }),
+            cache_dir: self.cache_dir.clone(),
+            job_kept: Rc::clone(&self.panel.kept),
         }
     }
 
@@ -2334,6 +2378,14 @@ impl Controller {
             effects.extend(match early {
                 Early::Event(event) => state.job_event(event),
                 Early::Question(question) => state.question(question),
+                Early::Seed(seed) => {
+                    state.seed_jobs(*seed);
+                    Vec::new()
+                }
+                Early::Started(started) => {
+                    state.track_other(started);
+                    Vec::new()
+                }
             });
         }
         *self.state.borrow_mut() = Some(state);
@@ -2386,16 +2438,6 @@ impl Controller {
             return;
         }
         self.update(|state| state.question(question));
-    }
-
-    /// The window's close button: the state asks first if jobs run, or ends the app.
-    fn close_requested(&self) {
-        if self.state.borrow().is_none() {
-            // Nothing shows yet, so nothing can be under way.
-            self.quit();
-            return;
-        }
-        self.update(AppState::request_close);
     }
 
     /// Ends the app on a worker thread: the settings are written a last time (waiting
@@ -3550,6 +3592,8 @@ impl Controller {
             "undo" => Command::Undo,
             "redo" => Command::Redo,
             "toggle-hidden" => Command::ToggleHidden,
+            "new-window" => Command::NewWindow,
+            "close-window" => Command::CloseWindow,
             "toggle-extensions" => Command::ToggleExtensions,
             "select-all" => Command::SelectAll,
             "clear-selection" => Command::ClearSelection,
@@ -3637,12 +3681,15 @@ impl Controller {
             match effect {
                 Effect::Job(effect) => {
                     job_asked = true;
-                    if let Some(started) = self.jobs.carry_out(effect)
-                        && let Some(state) = self.state.borrow_mut().as_mut()
-                    {
-                        state.track(started);
+                    if let Some(started) = self.jobs.carry_out(effect) {
+                        self.tell_started(&started);
+                        if let Some(state) = self.state.borrow_mut().as_mut() {
+                            state.track(started);
+                        }
                     }
                 }
+                Effect::NewWindow => self.open_beside(),
+                Effect::CloseWindow => self.close_requested(),
                 Effect::CheckTrash { .. }
                 | Effect::CheckCopies { .. }
                 | Effect::CheckFolders(_)
@@ -3900,7 +3947,9 @@ impl Controller {
             | Effect::Removal(_)
             | Effect::Notify(_)
             | Effect::ToTray
-            | Effect::FromTray => {}
+            | Effect::FromTray
+            | Effect::NewWindow
+            | Effect::CloseWindow => {}
         }
     }
 
@@ -3993,19 +4042,7 @@ impl Controller {
                 text,
                 action,
                 time,
-            } => {
-                if let Some(window) = self.window.upgrade() {
-                    // A token past the range of a Slint int has no button to click.
-                    let token = i32::try_from(token).unwrap_or(0);
-                    match time {
-                        Some(time) => {
-                            let ms = i64::try_from(time.as_millis()).unwrap_or(i64::MAX);
-                            window.invoke_show_toast_for(text.into(), action.into(), token, ms);
-                        }
-                        None => window.invoke_show_toast(text.into(), action.into(), token),
-                    }
-                }
-            }
+            } => self.show_toast(token, text, action, time),
             Effect::Busy { token, text } => {
                 if let Some(window) = self.window.upgrade() {
                     window.invoke_show_busy(text.into(), i32::try_from(token).unwrap_or(0));
@@ -4050,7 +4087,25 @@ impl Controller {
             | Effect::Notify(_)
             | Effect::ToTray
             | Effect::FindPlaces
-            | Effect::FromTray => {}
+            | Effect::FromTray
+            | Effect::NewWindow
+            | Effect::CloseWindow => {}
+        }
+    }
+
+    /// Shows the toast `text` with the button `action` for the token `token`, for `time` or the
+    /// toasts' own time ([`Effect::Toast`]).
+    fn show_toast(&self, token: u64, text: String, action: String, time: Option<Duration>) {
+        if let Some(window) = self.window.upgrade() {
+            // A token past the range of a Slint int has no button to click.
+            let token = i32::try_from(token).unwrap_or(0);
+            match time {
+                Some(time) => {
+                    let ms = i64::try_from(time.as_millis()).unwrap_or(i64::MAX);
+                    window.invoke_show_toast_for(text.into(), action.into(), token, ms);
+                }
+                None => window.invoke_show_toast(text.into(), action.into(), token),
+            }
         }
     }
 
@@ -4518,9 +4573,11 @@ impl Controller {
     /// the system gives them: bringing the main window forward then would hide it behind a
     /// maximized main window.
     fn place_job_panel(&self) {
+        // The app has one such window: while another window shows it, this one's panel stays
+        // under its panes.
         let wanted = self.state.borrow().as_ref().is_some_and(|state| {
             state.layout().jobs_window && !state.background() && !state.quitting()
-        });
+        }) && !beside::job_window_elsewhere(self.id);
         let own = self
             .panel
             .window
@@ -4537,6 +4594,8 @@ impl Controller {
             }
             self.panel.owned.set(false);
             self.panel.hand_back.set(None);
+            // Another window whose layout has it shows it now.
+            beside::pass_job_window();
             return;
         }
         // The window that shows takes the keyboard, as the system gives it, until the window
@@ -4805,6 +4864,12 @@ impl Controller {
         }
     }
 
+    /// A second start of the app asked for its window ([`show_requested`]): this one, the one
+    /// active last, shows in front, from behind the tray icon too.
+    fn show_asked(&self) {
+        self.update(AppState::show_asked);
+    }
+
     /// The window hides, as the app ends after its event loop.
     pub fn hide_window(&self) {
         if let Some(window) = self.window.upgrade() {
@@ -4983,6 +5048,18 @@ impl Controller {
             return;
         }
         let tz = self.tz.borrow();
+        let same = self
+            .shown_modal
+            .borrow()
+            .as_ref()
+            .is_some_and(|(shown_kind, shown, _)| {
+                *shown_kind == kind && same_question(shown.as_ref(), now.1.as_ref())
+            });
+        if !same {
+            self.dialog_serial
+                .set(self.dialog_serial.get().wrapping_add(1));
+        }
+        let serial = self.dialog_serial.get();
         match &now.1 {
             _ if kind == DialogKind::Closing => {
                 let text = if state.removing() {
@@ -5004,13 +5081,13 @@ impl Controller {
                 window.set_name_view(ui_bridge::name_view(dialog, self.name_serial.get()));
             }
             Some(Modal::Confirm(confirm)) => {
-                window.set_confirm_view(ui_bridge::confirm_view(confirm));
+                window.set_confirm_view(ui_bridge::confirm_view(confirm, serial));
             }
             Some(Modal::Failures(failures)) => {
-                window.set_message_view(ui_bridge::message_view(failures));
+                window.set_message_view(ui_bridge::message_view(failures, serial));
             }
             Some(Modal::Recovery(recovery)) => {
-                window.set_recovery_view(ui_bridge::recovery_view(recovery, &tz));
+                window.set_recovery_view(ui_bridge::recovery_view(recovery, &tz, serial));
             }
             Some(Modal::Conflict(question)) => {
                 window.set_conflict_view(ui_bridge::conflict_view(question, &tz));
@@ -5019,7 +5096,7 @@ impl Controller {
                 window.set_error_view(ui_bridge::error_view(question));
             }
             Some(Modal::Preflight(question)) => {
-                window.set_preflight_view(ui_bridge::preflight_view(question));
+                window.set_preflight_view(ui_bridge::preflight_view(question, serial));
             }
             Some(Modal::Pattern(dialog)) => {
                 window.set_pattern_view(ui_bridge::pattern_view(dialog));
@@ -5036,6 +5113,57 @@ impl Controller {
         }
         *self.shown_modal.borrow_mut() = Some(now);
     }
+}
+
+/// Whether the dialog `now` asks what `shown` asked, in other words perhaps: the language
+/// changed (I18N-01), or a confirmation's checkbox flipped. Then its keys stay on the button
+/// they were on; any other change starts it again (`dialog_serial`).
+fn same_question(shown: Option<&Modal>, now: Option<&Modal>) -> bool {
+    let (Some(shown), Some(now)) = (shown, now) else {
+        return shown.is_none() && now.is_none();
+    };
+    let mut reworded = shown.clone();
+    reworded.reword();
+    if let (Modal::Confirm(before), Modal::Confirm(after)) = (&mut reworded, now) {
+        before.checked = after.checked;
+    }
+    reworded == *now
+}
+
+/// The window `id` came to the front: it is the active one from now on (a second start shows
+/// it, the engine's questions go to it), the trash it shows is listed again, and the theme of
+/// the system's setting is looked at again (the system does not always tell the window that
+/// high contrast turned on or off).
+fn window_focused(id: WindowId) {
+    windows::activate(id);
+    with(id, |c| {
+        c.update(AppState::window_focused);
+        c.look_at_system_theme();
+    });
+}
+
+/// The sort worker of the window `id`: what it sorted goes to that window's state.
+fn sorter_for(id: WindowId) -> Sorter {
+    sorter::sorter(move |outcome| {
+        post(id, move |c| {
+            c.update(|state| match outcome {
+                Outcome::Done(sorted) => state.sorted(sorted),
+                Outcome::Failed((generation, serial)) => state.sort_failed(generation, serial),
+            });
+        });
+    })
+}
+
+/// The worker that matches names to a pattern for the window `id`, as [`sorter_for`].
+fn matcher_for(id: WindowId) -> Matcher {
+    matcher::matcher(move |outcome| {
+        post(id, move |c| {
+            c.update(|state| match outcome {
+                Outcome::Done(matched) => state.pattern_matched(matched),
+                Outcome::Failed(generation) => state.pattern_failed(generation),
+            });
+        });
+    })
 }
 
 /// The measure worker of the properties window: it reads through the local provider and hands
@@ -6436,7 +6564,7 @@ mod tests {
             .expect("a transfer"),
         );
         d.controller.update(|state| {
-            state.track(jobs::Started {
+            state.track(Started {
                 id: JobId(id),
                 work: words::JobWork::of(&spec),
                 spec: Some(Arc::new(spec.clone())),

@@ -66,6 +66,11 @@ pub enum Command {
     CloseTab,
     /// The tab the active pane closed last comes back.
     ReopenTab,
+    /// 새 창: another main window opens at the active pane's folder, with this one's layout
+    /// (LAY-07).
+    NewWindow,
+    /// 창 닫기: this window closes, as its close button does; its jobs go on in the others.
+    CloseWindow,
     /// The tab that shows goes one place left in its tab bar.
     MoveTabLeft,
     /// The tab that shows goes one place right in its tab bar.
@@ -828,6 +833,10 @@ static WINDOWS: &[(Chord, Command)] = &[
     (c('t', CTRL), C::NewTab),
     (c('w', CTRL), C::CloseTab),
     (c('t', CTRL_SHIFT), C::ReopenTab),
+    // The browsers' and File Explorer's new window; Ctrl+W is 탭 닫기, so the window's close
+    // takes Shift too, as the browsers have it.
+    (c('n', CTRL), C::NewWindow),
+    (c('w', CTRL_SHIFT), C::CloseWindow),
     // The browsers' keys to move a tab; File Explorer has none.
     (k(Key::PageUp, CTRL_SHIFT), C::MoveTabLeft),
     (k(Key::PageDown, CTRL_SHIFT), C::MoveTabRight),
@@ -971,6 +980,9 @@ static MACOS: &[(Chord, Command)] = &[
     (c('t', CMD), C::NewTab),
     (c('w', CMD), C::CloseTab),
     (c('t', CMD_SHIFT), C::ReopenTab),
+    // Finder's new window; ⌘W is 탭 닫기, so the window's close is ⇧⌘W, as Safari's.
+    (c('n', CMD), C::NewWindow),
+    (c('w', CMD_SHIFT), C::CloseWindow),
     // Finder has no keys to move a tab. The browsers' ⌃⇧⇞ and ⌃⇧⇟ are fn⌃⇧↑ and fn⌃⇧↓ on a
     // Mac keyboard, which macOS 15 takes to arrange windows; ⇧⌘← and ⇧⌘→ are free, on every
     // layout, and a text field that has the keys keeps them for selecting.
@@ -1228,6 +1240,8 @@ mod tests {
             (text("t"), CTRL, C::NewTab),
             (text("w"), CTRL, C::CloseTab),
             (text("T"), CTRL_SHIFT, C::ReopenTab),
+            (text("n"), CTRL, C::NewWindow),
+            (text("W"), CTRL_SHIFT, C::CloseWindow),
             // The browsers' keys to move a tab.
             (key(Key::PageUp), CTRL_SHIFT, C::MoveTabLeft),
             (key(Key::PageDown), CTRL_SHIFT, C::MoveTabRight),
@@ -1320,6 +1334,8 @@ mod tests {
             (text("t"), CMD, C::NewTab),
             (text("w"), CMD, C::CloseTab),
             (text("T"), CMD_SHIFT, C::ReopenTab),
+            (text("n"), CMD, C::NewWindow),
+            (text("W"), CMD_SHIFT, C::CloseWindow),
             (key(Key::LeftArrow), CMD_SHIFT, C::MoveTabLeft),
             (key(Key::RightArrow), CMD_SHIFT, C::MoveTabRight),
             (key(Key::DownArrow), CMD, C::Open),
@@ -1857,6 +1873,8 @@ mod tests {
     fn labels_as_each_system_writes_them() {
         let cases = [
             (C::NewFolder, Some("Ctrl+Shift+N"), Some("⇧⌘N")),
+            (C::NewWindow, Some("Ctrl+N"), Some("⌘N")),
+            (C::CloseWindow, Some("Ctrl+Shift+W"), Some("⇧⌘W")),
             (C::Back, Some("Alt+←"), Some("⌘[")),
             (C::Up, Some("Alt+↑"), Some("⌘↑")),
             (C::ToggleTree, Some("Ctrl+B"), Some("⌃⌘S")),
@@ -2302,7 +2320,7 @@ mod tests {
     fn other_keys_do_nothing() {
         let none = [
             (text("q"), CTRL),
-            (text("n"), CTRL),
+            (text("m"), CTRL),
             (text("a"), ALT),
             (text("z"), CTRL_ALT),
             (key(Key::F2), SHIFT),

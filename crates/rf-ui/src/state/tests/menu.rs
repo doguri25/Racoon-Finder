@@ -512,6 +512,33 @@ fn checked(items: &[MenuItem]) -> Vec<&str> {
         .collect()
 }
 
+/// 새 창 and 창 닫기 (LAY-07) end 배치, after a line: their commands and keys, and no mark.
+#[test]
+fn the_view_menu_opens_and_closes_windows() {
+    let items = korean(&ViewMenuFacts::default());
+    let layout = sub(&items, "배치");
+    let at = layout.len() - 2;
+    assert!(layout[at - 1].is_separator());
+    let windows: Vec<(&str, &str, &str, Option<bool>)> = layout[at..]
+        .iter()
+        .map(|item| {
+            (
+                item.title.as_str(),
+                item.id.as_str(),
+                item.shortcut.as_str(),
+                item.checked,
+            )
+        })
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            ("새 창", "command:new-window", "<new-window>", None),
+            ("창 닫기", "command:close-window", "<close-window>", None),
+        ]
+    );
+}
+
 /// The 보기 menu's items, their order, their marks and what they do, as the menu Slint drew had
 /// them.
 #[test]

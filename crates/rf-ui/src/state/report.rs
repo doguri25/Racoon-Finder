@@ -146,6 +146,9 @@ impl AppState {
         if !self.quitting && !matches!(work, JobWork::Create | JobWork::Rename) {
             self.recent_jobs.add(work, Arc::clone(&report));
         }
+        if ended.other {
+            return self.other_job_ended(&report);
+        }
         let notice = self.job_notice(work, &report);
         let mut effects = self.job_ended(ended);
         effects.extend(self.after_job(work, &report, notice));

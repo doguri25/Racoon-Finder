@@ -2171,6 +2171,8 @@ fn a_confirm_is_answered_from_the_keyboard_on_the_button_it_is_on() {
     let show = |danger: bool, count: usize| {
         window.set_dialog(DialogKind::None);
         window.set_confirm_view(ConfirmView {
+            // Each confirm is a new one.
+            serial: i32::try_from(count).expect("a small count"),
             title: "영구 삭제".into(),
             message: format!("항목 {count}개를 영구 삭제할까요? 되돌릴 수 없습니다.").into(),
             ok_text: "영구 삭제".into(),
@@ -2244,6 +2246,8 @@ fn a_confirm_with_a_checkbox_flips_it_by_the_pointer_and_from_the_keyboard() {
     let label = "문서 폴더에 설정 백업";
     let show = |checked: bool| {
         window.set_confirm_view(ConfirmView {
+            // The same confirm all along: a flip of its checkbox keeps its number.
+            serial: 1,
             title: "앱 완전 삭제".into(),
             message: "이 컴퓨터에서 앱을 지웁니다.".into(),
             lines: ModelRc::new(slint::VecModel::from(vec!["삭제: /a".into()])),
@@ -2291,6 +2295,7 @@ fn a_confirm_with_a_checkbox_flips_it_by_the_pointer_and_from_the_keyboard() {
     assert_eq!(calls.take(), ["toggled"]);
     // A confirm without a checkbox has no such stop: Tab goes 취소, the button, 취소.
     window.set_confirm_view(ConfirmView {
+        serial: 2,
         title: "영구 삭제".into(),
         message: "항목 1개를 영구 삭제할까요?".into(),
         ok_text: "영구 삭제".into(),
@@ -2458,7 +2463,7 @@ fn the_copies_an_undo_could_not_trash_are_listed_by_their_whole_paths() {
         resumed: false,
     };
     let confirm = rf_ui::dialogs::Confirm::delete_copies(spec, record);
-    window.set_confirm_view(ui_bridge::confirm_view(&confirm));
+    window.set_confirm_view(ui_bridge::confirm_view(&confirm, 1));
     window.set_dialog(DialogKind::Confirm);
     for copy in &copies {
         assert_eq!(
@@ -2494,7 +2499,7 @@ fn the_failures_window_shows_whole_paths_wrapped() {
         retry: None,
         spoken: None,
     };
-    window.set_message_view(ui_bridge::message_view(&failures));
+    window.set_message_view(ui_bridge::message_view(&failures, 1));
     window.set_dialog(DialogKind::Message);
 
     // Each line shows once: the copy the window measures is out of sight.
@@ -2568,7 +2573,7 @@ fn the_preflight_window_fits_its_list_to_wrapped_lines() {
         issues: vec![issue(&long_name), issue("a.txt")],
     };
     let lines = question.lines();
-    window.set_preflight_view(ui_bridge::preflight_view(&question));
+    window.set_preflight_view(ui_bridge::preflight_view(&question, 1));
     window.set_dialog(DialogKind::Preflight);
 
     // Each line shows once: the copy the window measures is out of sight.
@@ -5263,6 +5268,7 @@ fn the_failures_window_is_closed_and_scrolled_from_the_keys() {
         .collect();
     let head: Vec<SharedString> = lines[..12].to_vec();
     window.set_message_view(MessageView {
+        serial: 1,
         title: "처리하지 못한 항목".into(),
         lines: ModelRc::new(slint::VecModel::from(lines)),
         head: ModelRc::new(slint::VecModel::from(head)),
@@ -5312,6 +5318,7 @@ fn the_failures_window_tries_again_from_its_button_and_the_keys() {
     let lines: Vec<SharedString> = vec!["a.txt: 권한이 없습니다".into()];
     let show = |retry: bool| {
         window.set_message_view(MessageView {
+            serial: i32::from(retry),
             title: "처리하지 못한 항목".into(),
             lines: ModelRc::new(slint::VecModel::from(lines.clone())),
             head: ModelRc::new(slint::VecModel::from(lines.clone())),
@@ -5486,8 +5493,11 @@ fn recovered_jobs_are_answered_from_the_keys_starting_on_close() {
     let record = calls.clone();
     window.on_dialog_cancelled(move || record.note("closed"));
     let show = |rows: &[&str]| {
+        let serial = i32::try_from(rows.len()).expect("a few rows");
         let rows: Vec<SharedString> = rows.iter().map(|&row| row.into()).collect();
         window.set_recovery_view(RecoveryView {
+            // Each list of jobs is a new one.
+            serial,
             title: "끝나지 않은 작업".into(),
             note: "다시 실행하거나 버립니다".into(),
             rows: ModelRc::new(slint::VecModel::from(rows)),
@@ -5617,6 +5627,7 @@ fn the_notice_window_closes_from_the_keys_on_its_button() {
 fn preflight_view(has_blocked: bool) -> PreflightView {
     let lines: Vec<SharedString> = vec!["a.txt: 이름이 너무 깁니다".into()];
     PreflightView {
+        serial: i32::from(has_blocked),
         title: "복사하기 전에 확인할 것이 있습니다".into(),
         lines: ModelRc::new(slint::VecModel::from(lines.clone())),
         head: ModelRc::new(slint::VecModel::from(lines)),
@@ -12197,7 +12208,7 @@ fn the_trash_s_questions_name_what_goes_and_start_on_cancel() {
     ] {
         answers.borrow_mut().clear();
         window.set_dialog(DialogKind::None);
-        window.set_confirm_view(ui_bridge::confirm_view(&confirm));
+        window.set_confirm_view(ui_bridge::confirm_view(&confirm, 1));
         window.set_dialog(DialogKind::Confirm);
         slint::platform::update_timers_and_animations();
         assert_eq!(
@@ -13029,6 +13040,7 @@ fn the_window_of_unfinished_jobs_stays_inside_the_window() {
         .map(|i| SharedString::from(format!("새로 만들기 · 새 폴더 {i} → /home/me")))
         .collect();
     window.set_recovery_view(RecoveryView {
+        serial: 1,
         title: "지난번에 끝나지 않은 작업이 8개 있습니다".into(),
         note: "하나\n둘\n셋\n넷\n다섯\n여섯".into(),
         rows: ModelRc::new(slint::VecModel::from(rows)),

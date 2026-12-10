@@ -1460,7 +1460,7 @@ fn record_paths(record: &UndoRecord) -> Vec<&VPath> {
 /// sources and targets, each once, and a transfer's targets themselves, which it merged into
 /// where a folder of the same name was there (the tree lists again only the folders it has
 /// listed, so a target that is a file, or a folder the job made, costs nothing).
-fn touched_folders(spec: &JobSpec, outputs: &[VPath]) -> Vec<VPath> {
+pub(super) fn touched_folders(spec: &JobSpec, outputs: &[VPath]) -> Vec<VPath> {
     let mut paths: Vec<&VPath> = outputs.iter().collect();
     let mut folders: Vec<VPath> = Vec::new();
     match spec {

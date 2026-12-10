@@ -1,0 +1,341 @@
+//! The windows beside each other (LAY-07): 새 창 opens one, 창 닫기 or a window's close button
+//! closes one while others stay, and what one window changes that every window shares reaches
+//! the others at once: the settings, the jobs it starts, and the job panel's own window, of which
+//! the app has one.
+
+use std::rc::Rc;
+
+use slint::ComponentHandle;
+
+use super::persist::{self, logical, shared_text};
+use super::{
+    Controller, Early, dress_window, find_folders, find_places, watch_winit_events, window_shown,
+    with,
+};
+use crate::dialogs::Modal;
+use crate::jobs::Started;
+use crate::resolver::Question;
+use crate::settings::{Look, Session, Settings};
+use crate::state::windows::cascade;
+use crate::state::{AppState, SavedPlace};
+use crate::windows::{self, CloseOutcome, WindowId};
+use crate::{ui_bridge, words};
+
+/// What a window that closes hands to the one that stays (LAY-07): its jobs, which that window
+/// tells of from now on, and their questions, which it asks.
+pub(super) struct Inheritance {
+    jobs: Vec<rf_jobs::JobId>,
+    questions: Vec<Modal>,
+    /// The questions that came before the window's state did.
+    early: Vec<Question>,
+}
+
+impl Controller {
+    /// 새 창: another main window opens beside this one (LAY-07), a step down and right of it,
+    /// at this window's size, on the same screen ([`cascade`]); with this window's layout,
+    /// hidden items and extensions, its left pane at the folder of this window's active pane
+    /// and its right pane at the other pane's ([`AppState::window_session`]). Its job panel shows
+    /// the jobs under way and 최근 완료 as this one does. From then on each window keeps its own
+    /// tabs, layout and place, and shares the rest.
+    pub(super) fn open_beside(&self) {
+        let Some((id, session)) = self.show_beside() else {
+            return;
+        };
+        with(id, |c| {
+            find_folders(id, c.loader.clone(), session, None);
+            if c.places.borrow().is_empty() {
+                find_places(id);
+            }
+        });
+    }
+
+    /// The new window of [`Controller::open_beside`], made, in the list and shown: its id, and
+    /// the session its panes are to show once their folders have been looked at (a worker does
+    /// that, and the state comes then).
+    pub(super) fn show_beside(&self) -> Option<(WindowId, Session)> {
+        let (Some((mut settings, _)), Some(main)) = (self.snapshot(), self.window.upgrade()) else {
+            return None;
+        };
+        let (session, seed) = {
+            let state = self.state.borrow();
+            let state = state.as_ref()?;
+            (state.window_session(), state.job_seed())
+        };
+        // The new window's state starts from what this one shows now, not from the last save.
+        *self.settings.borrow_mut() = settings.clone();
+        self.shared_sent.replace(shared_text(&settings));
+        let kept = *self.window_kept.borrow();
+        let screens = persist::screens_of(&main)
+            .or_else(|| self.panel.screens.borrow().clone())
+            .unwrap_or_default();
+        let placed = cascade(
+            SavedPlace {
+                position: kept.position(),
+                size: kept.size(),
+                maximized: kept.maximized(),
+            },
+            &screens,
+        );
+        settings.window = placed.size.or(settings.window);
+        settings.window_at = placed.position;
+        settings.maximized = false;
+        settings.set_session(&session);
+        let Ok(window) = ui_bridge::new_main_window() else {
+            self.notice(words::background_failed());
+            return None;
+        };
+        window.set_app_title(rf_core::identity::DISPLAY_NAME.into());
+        let offer = self
+            .removal
+            .borrow()
+            .as_ref()
+            .and_then(|context| context.offer);
+        dress_window(&window, &settings, offer);
+        let id = windows::reserve();
+        let controller = Rc::new(Controller::with_shared(
+            &window,
+            id,
+            &settings,
+            self.shared(),
+        ));
+        controller
+            .early
+            .borrow_mut()
+            .push(Early::Seed(Box::new(seed)));
+        controller.places.replace(self.places.borrow().clone());
+        windows::insert(id, Some(&window), Rc::clone(&controller));
+        super::connect(&window, id);
+        watch_winit_events(&window, id);
+        if !screens.is_empty() {
+            controller.place_window(&screens);
+        } else if let Some((width, height)) = placed.size {
+            window
+                .window()
+                .set_size(slint::LogicalSize::new(logical(width), logical(height)));
+        }
+        if window.show().is_ok() {
+            window_shown(&window, id);
+        }
+        Some((id, session))
+    }
+
+    /// 창 닫기, and the window's close button. With other windows open, only this one closes
+    /// ([`Controller::close_beside`]); the last one ends the app as the close button always has:
+    /// it asks first while jobs run, and offers the tray where it may.
+    pub(super) fn close_requested(&self) {
+        if windows::count() > 1 && windows::others(self.id).len() + 1 == windows::count() {
+            self.close_beside();
+            return;
+        }
+        if self.state.borrow().is_none() {
+            // Nothing shows yet, so nothing can be under way.
+            self.quit();
+            return;
+        }
+        self.update(AppState::request_close);
+    }
+
+    /// This window closes while others stay (LAY-07). Its jobs go on: the window that was
+    /// active last of the others takes them, tells of their ends and asks their questions, with
+    /// undo there as here; the job panel's own window, if this window showed it, opens there
+    /// where it was, if that window's layout has it. No question about the running jobs: the
+    /// app goes on. What this window showed (its tabs, layout and place) goes with it; the
+    /// settings keep the place and tabs of the window that closes last.
+    fn close_beside(&self) {
+        let (inheritance, early) = {
+            let mut state = self.state.borrow_mut();
+            let early: Vec<Question> = self
+                .early
+                .take()
+                .into_iter()
+                .filter_map(|early| match early {
+                    Early::Question(question) => Some(question),
+                    _ => None,
+                })
+                .collect();
+            let inheritance = state.as_mut().map(|state| Inheritance {
+                jobs: state.own_jobs(),
+                questions: state.take_questions(),
+                early: Vec::new(),
+            });
+            (inheritance, early)
+        };
+        let mut inheritance = inheritance.unwrap_or(Inheritance {
+            jobs: Vec::new(),
+            questions: Vec::new(),
+            early: Vec::new(),
+        });
+        inheritance.early = early;
+        let had_job_window = self.shows_job_window();
+        self.hide_job_window();
+        self.hide_window();
+        let CloseOutcome::Others { next } = windows::close(self.id) else {
+            return;
+        };
+        with(next, |heir| heir.inherit(inheritance));
+        if had_job_window {
+            pass_job_window();
+        }
+    }
+
+    /// The jobs and questions of a window that closed are this window's now ([`Inheritance`]).
+    fn inherit(&self, inheritance: Inheritance) {
+        let Inheritance {
+            jobs,
+            questions,
+            early,
+        } = inheritance;
+        if self.state.borrow().is_none() {
+            // Before the state: they wait with the engine's other early news.
+            self.early
+                .borrow_mut()
+                .extend(early.into_iter().map(Early::Question));
+            return;
+        }
+        self.update(|state| {
+            state.adopt_jobs(&jobs);
+            state.adopt_questions(questions)
+        });
+        for question in early {
+            self.question(question);
+        }
+    }
+
+    /// This window started the job `started`: the other windows show its row too, and leave its
+    /// end to this one.
+    pub(super) fn tell_started(&self, started: &Started) {
+        for other in windows::others(self.id) {
+            with(other, |c| c.started_elsewhere(started.clone()));
+        }
+    }
+
+    /// Another window started the job `started`.
+    fn started_elsewhere(&self, started: Started) {
+        if self.state.borrow().is_none() {
+            self.early.borrow_mut().push(Early::Started(started));
+            return;
+        }
+        if let Some(state) = self.state.borrow_mut().as_mut() {
+            state.track_other(started);
+        }
+        self.redraw_jobs(false);
+    }
+
+    /// Whether this window shows the job panel's own window now.
+    pub(super) fn shows_job_window(&self) -> bool {
+        self.panel
+            .window
+            .borrow()
+            .as_ref()
+            .is_some_and(|own| own.window().is_visible())
+    }
+
+    /// The job panel's own window hides, as its window closes.
+    fn hide_job_window(&self) {
+        if let Some(own) = self.panel.window.borrow().as_ref() {
+            let _ = own.hide();
+        }
+        self.panel.owned.set(false);
+        self.panel.hand_back.set(None);
+    }
+
+    /// What this window's change left of the settings, `settings`: when what the windows share
+    /// of them changed, every other window takes it at once ([`Controller::take_shared`]), so
+    /// that no window saves an old copy of it over a newer one. The settings the windows keep
+    /// in common are this window's from now on. Nothing with one window, and nothing while
+    /// another window's change is being taken.
+    pub(super) fn share_settings(&self, settings: &Settings) {
+        if windows::count() < 2 || SHARING.with(std::cell::Cell::get) {
+            return;
+        }
+        let Some(text) = shared_text(settings) else {
+            return;
+        };
+        if self.shared_sent.borrow().as_deref() == Some(text.as_str()) {
+            return;
+        }
+        self.shared_sent.replace(Some(text.clone()));
+        *self.settings.borrow_mut() = settings.clone();
+        SHARING.with(|sharing| sharing.set(true));
+        for other in windows::others(self.id) {
+            with(other, |c| c.take_shared(settings, &text));
+        }
+        SHARING.with(|sharing| sharing.set(false));
+    }
+
+    /// Another window changed what the windows share of the settings, to `settings` (`text`):
+    /// this window shows it at once, its look and its choices, and keeps its own tabs, layout
+    /// and place.
+    fn take_shared(&self, settings: &Settings, text: &str) {
+        self.shared_sent.replace(Some(text.to_owned()));
+        self.show_look(settings.look());
+        if let Some(window) = self.window.upgrade() {
+            window.set_language_choice(persist::language_number(settings.language));
+        }
+        if self.state.borrow().is_some() {
+            self.update(|state| state.take_shared(settings));
+        }
+    }
+
+    /// The window and the job panel's own window show `look`, chosen in another window.
+    fn show_look(&self, look: Look) {
+        if self.look.get() == look {
+            return;
+        }
+        self.look.set(look);
+        let theme = persist::theme_number(look.theme);
+        let density = persist::density_number(look.density);
+        let percent = i32::from(look.font_scale.percent());
+        if let Some(window) = self.window.upgrade() {
+            window.set_theme_choice(theme);
+            window.set_density(density);
+            window.set_font_scale(percent);
+        }
+        if let Some(own) = self.panel.window.borrow().as_ref() {
+            own.set_theme_choice(theme);
+            own.set_density(density);
+            own.set_font_scale(percent);
+        }
+    }
+
+    /// Whether this window's layout asks for the job panel's own window now.
+    fn wants_job_window(&self) -> bool {
+        self.state.borrow().as_ref().is_some_and(|state| {
+            state.layout().jobs_window && !state.background() && !state.quitting()
+        })
+    }
+}
+
+thread_local! {
+    /// A window's change of the shared settings is being taken by the others
+    /// ([`Controller::share_settings`]): they do not tell it on.
+    static SHARING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a window other than `id` shows the job panel's own window: the app has one.
+pub(super) fn job_window_elsewhere(id: WindowId) -> bool {
+    windows::others(id)
+        .into_iter()
+        .any(|other| with(other, Controller::shows_job_window).unwrap_or(false))
+}
+
+/// The job panel's own window went with the window that showed it (it closed, or its layout
+/// put the panel back under its panes): the window active last of those whose layout has one
+/// opens it, where it was.
+pub(super) fn pass_job_window() {
+    for id in windows::by_activity() {
+        let taken = with(id, |c| {
+            if c.wants_job_window() && !c.shows_job_window() {
+                c.place_job_panel();
+            }
+            c.shows_job_window()
+        })
+        .unwrap_or(false);
+        if taken {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

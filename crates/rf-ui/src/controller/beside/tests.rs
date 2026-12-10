@@ -1,0 +1,420 @@
+//! Two main windows on one job engine (LAY-07): what closing one does with its jobs and its job
+//! window, which close asks before the app ends, the settings both windows share, which window a
+//! second start shows, and each window's own menu.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use jiff::tz::TimeZone;
+use rf_core::{Entry, EntryKind, VPath};
+use rf_jobs::{JobEvent, JobReport, JobSpec, TransferMode, TransferOptions, TransferSpec};
+use slint::ComponentHandle;
+
+use super::super::{Controller, connect, testkit, window_focused};
+use crate::MainWindow;
+use crate::dialogs::{ConfirmPurpose, Modal};
+use crate::jobs::{JobEffect, Jobs};
+use crate::keys::{Command, Mods};
+use crate::loader::LoadEvent;
+use crate::settings::{Density, DragDefault, Saver, Settings, ThemeChoice};
+use crate::state::{AppState, Effect, LEFT, Paging};
+use crate::ui_bridge;
+use crate::windows::{self, WindowId, with};
+
+/// The longest a test waits for the engine.
+const WAIT: Duration = Duration::from_secs(20);
+
+/// Window A, the app's first, over the folders `left` (which holds `x.txt`) and `right`, and,
+/// once [`Pair::open_b`] has run, window B, which A's 새 창 opened. The engine's events come to
+/// the test, which hands them to every window as the event loop would ([`super::super::job_event`]).
+struct Pair {
+    dir: tempfile::TempDir,
+    left: PathBuf,
+    right: PathBuf,
+    jobs: Jobs,
+    events: Receiver<JobEvent>,
+    a: MainWindow,
+    a_id: WindowId,
+    controller: Rc<Controller>,
+    b: Option<(MainWindow, WindowId)>,
+}
+
+impl Pair {
+    /// Window A alone, shown, with its listings.
+    fn new() -> Pair {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let root = dir.path().canonicalize().expect("the folder's real path");
+        let (left, right) = (root.join("left"), root.join("right"));
+        std::fs::create_dir(&left).expect("a folder");
+        std::fs::create_dir(&right).expect("a folder");
+        std::fs::write(left.join("x.txt"), b"x").expect("a file");
+        let (sent, events) = mpsc::channel();
+        let jobs = Jobs::start(
+            &root.join("journal"),
+            move |event| {
+                let _ = sent.send(event);
+            },
+            |_| false,
+        )
+        .expect("the engine");
+        let saver = Saver::new(root.join("config"), true);
+        windows::clear();
+        let a = ui_bridge::new_main_window().expect("the window");
+        a.window().set_size(slint::LogicalSize::new(1280.0, 800.0));
+        a.show().expect("it shows");
+        let controller = Rc::new(Controller::new(
+            &a,
+            jobs.clone(),
+            Settings::default(),
+            saver,
+        ));
+        let a_id = controller.id();
+        windows::insert(a_id, None, Rc::clone(&controller));
+        connect(&a, a_id);
+        testkit::leave_the_clipboard(&a);
+        let local = |path: &Path| VPath::local(path).expect("a local path");
+        let (mut state, effects) = AppState::new(local(&left), local(&right), None);
+        for effect in effects {
+            if let Effect::Load(request) = effect {
+                let entries = if request.path == local(&left) {
+                    vec![Entry::new("x.txt", EntryKind::File)]
+                } else {
+                    Vec::new()
+                };
+                state.loaded(LoadEvent::Listed {
+                    generation: request.generation,
+                    entries,
+                });
+            }
+        }
+        *controller.state.borrow_mut() = Some(state);
+        controller.redraw();
+        slint::platform::update_timers_and_animations();
+        Pair {
+            dir,
+            left,
+            right,
+            jobs,
+            events,
+            a,
+            a_id,
+            controller,
+            b: None,
+        }
+    }
+
+    /// Window B opens beside A, as A's 새 창 opens it, and its panes show the session it was
+    /// given, as the worker that looks at its folders would hand them over.
+    fn open_b(&mut self) {
+        let (b_id, session) = self.controller.show_beside().expect("the new window");
+        let local = |path: &Path| VPath::local(path).expect("a local path");
+        let (left, right) = (local(&self.left), local(&self.right));
+        with(b_id, |c| {
+            testkit::leave_the_clipboard(&c.window.upgrade().expect("the window"));
+            c.open(left, right, session, &[], None, &TimeZone::UTC);
+        })
+        .expect("B is in the list");
+        let b = with(b_id, |c| c.window.upgrade())
+            .flatten()
+            .expect("B's window");
+        slint::platform::update_timers_and_animations();
+        self.b = Some((b, b_id));
+    }
+
+    fn b(&self) -> &MainWindow {
+        &self.b.as_ref().expect("B is open").0
+    }
+
+    fn b_id(&self) -> WindowId {
+        self.b.as_ref().expect("B is open").1
+    }
+
+    /// Calls `f` with the state of the window `id`.
+    fn state_of<R>(id: WindowId, f: impl FnOnce(&AppState) -> R) -> R {
+        with(id, |c| c.state.borrow().as_ref().map(f))
+            .flatten()
+            .expect("the window's state")
+    }
+
+    /// Hands the engine's events to every window open, as the event loop does, until the end of
+    /// a job comes; gives its report.
+    fn next_end(&self) -> std::sync::Arc<JobReport> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .expect("the job ends in time");
+            let event = self.events.recv_timeout(left).expect("the engine's news");
+            let ended = match &event {
+                JobEvent::Finished { report, .. } => Some(std::sync::Arc::clone(report)),
+                _ => None,
+            };
+            windows::for_each(|c| c.job_event(event.clone()));
+            slint::platform::update_timers_and_animations();
+            if let Some(report) = ended {
+                return report;
+            }
+        }
+    }
+
+    /// A moves `x.txt` from the left pane's folder to the right one's, by a job of the engine.
+    fn a_moves_x(&self) {
+        let spec = JobSpec::Transfer(
+            TransferSpec::into_dir(
+                TransferMode::Move,
+                &[VPath::local(self.left.join("x.txt")).expect("a local path")],
+                &VPath::local(&self.right).expect("a local path"),
+                TransferOptions::default(),
+            )
+            .expect("a transfer"),
+        );
+        self.controller.update(|_| {
+            vec![Effect::Job(JobEffect::Submit {
+                spec,
+                origin: Some(LEFT),
+            })]
+        });
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn end(self) {
+        let Pair {
+            dir,
+            jobs,
+            controller,
+            a,
+            b,
+            ..
+        } = self;
+        windows::clear();
+        drop(controller);
+        let _ = a.hide();
+        drop(b);
+        slint::platform::update_timers_and_animations();
+        assert!(jobs.close_down_with_grace(WAIT, WAIT), "the engine ends");
+        drop(dir);
+    }
+}
+
+/// How many texts of `window` read `label`.
+fn texts(window: &MainWindow, label: &str) -> usize {
+    ElementHandle::find_by_accessible_label(window, label)
+        .filter(|found| found.accessible_role() == Some(AccessibleRole::Text))
+        .count()
+}
+
+#[test]
+fn closing_a_window_keeps_its_jobs() {
+    let mut p = Pair::new();
+    p.open_b();
+    assert_eq!(windows::count(), 2);
+    // A starts a job: B's panel shows its row too.
+    p.a_moves_x();
+    assert_eq!(Pair::state_of(p.a_id, AppState::active_jobs), 1);
+    assert_eq!(Pair::state_of(p.b_id(), AppState::active_jobs), 1);
+
+    // A's close button, while the job is under way: A goes, and nothing asks.
+    p.a.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    slint::platform::update_timers_and_animations();
+    assert!(!p.a.window().is_visible());
+    assert_eq!(windows::count(), 1);
+    assert_eq!(windows::active(), Some(p.b_id()));
+    assert!(p.b().window().is_visible());
+    assert_eq!(Pair::state_of(p.b_id(), |s| s.modal().cloned()), None);
+    assert!(!p.jobs.is_closed());
+
+    // The job goes on and ends; B tells of it, as A would have, and its 최근 완료 shows it.
+    assert_eq!(texts(p.b(), "항목 1개를 이동했습니다"), 0);
+    let moved = p.next_end();
+    assert_eq!(moved.outcome, rf_jobs::Outcome::Completed);
+    assert!(!p.left.join("x.txt").exists());
+    assert!(p.right.join("x.txt").exists());
+    assert_eq!(Pair::state_of(p.b_id(), AppState::active_jobs), 0);
+    let recent = Pair::state_of(p.b_id(), AppState::recent_rows);
+    assert_eq!(recent.len(), 1);
+    assert!(recent[0].ok);
+    assert!(texts(p.b(), "항목 1개를 이동했습니다") > 0, "B's toast");
+
+    // B undoes it: the file is back, and nothing asked anything.
+    assert!(Pair::state_of(p.b_id(), AppState::can_undo));
+    p.b().invoke_command("undo".into());
+    let undone = p.next_end();
+    assert_eq!(undone.outcome, rf_jobs::Outcome::Completed);
+    assert!(p.left.join("x.txt").exists());
+    assert!(!p.right.join("x.txt").exists());
+    assert_eq!(Pair::state_of(p.b_id(), |s| s.modal().cloned()), None);
+    p.end();
+}
+
+#[test]
+fn only_the_last_window_s_close_asks_about_the_jobs() {
+    let mut p = Pair::new();
+    p.open_b();
+    p.a_moves_x();
+    // 창 닫기 of B, from its 보기 menu's command: B goes, and A asks nothing.
+    p.b().invoke_command("close-window".into());
+    slint::platform::update_timers_and_animations();
+    assert!(!p.b().window().is_visible());
+    assert_eq!(windows::count(), 1);
+    assert_eq!(Pair::state_of(p.a_id, |s| s.modal().cloned()), None);
+
+    // The last window's close button asks first while the job runs, as it always has.
+    p.a.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    slint::platform::update_timers_and_animations();
+    assert!(p.a.window().is_visible());
+    assert!(
+        Pair::state_of(p.a_id, |s| matches!(
+            s.modal(),
+            Some(Modal::Confirm(confirm)) if confirm.purpose == ConfirmPurpose::Quit
+        )),
+        "the question before the end"
+    );
+    // 취소: the app goes on, and the job ends.
+    p.controller.update(AppState::dialog_cancelled);
+    p.next_end();
+    p.end();
+}
+
+#[test]
+fn what_the_windows_share_shows_at_once_in_the_other_and_no_save_undoes_it() {
+    let mut p = Pair::new();
+    p.open_b();
+    let b_id = p.b_id();
+    // The theme chosen in A shows in B at once.
+    p.controller.choose_theme(ThemeChoice::Dark);
+    slint::platform::update_timers_and_animations();
+    assert!(p.b().global::<crate::Theme<'_>>().get_dark());
+    // The density chosen in B shows in A.
+    with(b_id, |c| c.choose_density(Density::Roomy));
+    slint::platform::update_timers_and_animations();
+    assert_eq!(p.a.get_density(), 2);
+    // 놓을 때 chosen in A is B's too.
+    p.a.invoke_drag_default_chosen(1);
+    assert_eq!(
+        Pair::state_of(b_id, AppState::drag_default),
+        Pair::state_of(p.a_id, AppState::drag_default)
+    );
+    assert_ne!(
+        Pair::state_of(b_id, AppState::drag_default),
+        DragDefault::default()
+    );
+    // Whichever window saves, it saves every change, not its old copy of the other's: the
+    // window active last saves (B), and A would save the same.
+    let a_text = p.controller.settings_text().expect("A's settings");
+    let b_text = with(b_id, Controller::settings_text)
+        .flatten()
+        .expect("B's settings");
+    for text in [&a_text, &b_text] {
+        assert!(text.contains("theme = \"dark\""), "{text}");
+        assert!(text.contains("density = \"roomy\""), "{text}");
+        assert!(text.contains("drag_default"), "{text}");
+    }
+    let saved = windows::with_active(Controller::final_settings)
+        .flatten()
+        .expect("the last save");
+    assert_eq!(saved, b_text);
+    p.end();
+}
+
+#[test]
+fn the_job_window_moves_to_the_window_left_when_its_window_closes() {
+    let mut p = Pair::new();
+    // 보기 ▸ 작업 패널 ▸ 별도 창 in A, before B opens: B's layout has it too, but the app has one
+    // job window, and it stays A's.
+    p.a.invoke_command("toggle-jobs-window".into());
+    assert!(p.controller.shows_job_window());
+    p.open_b();
+    let b_id = p.b_id();
+    assert!(Pair::state_of(b_id, |s| s.layout().jobs_window));
+    assert_eq!(with(b_id, Controller::shows_job_window), Some(false));
+    assert!(p.controller.shows_job_window());
+
+    // A closes: B shows the job window now, where it was.
+    p.a.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(with(b_id, Controller::shows_job_window), Some(true));
+    p.end();
+}
+
+#[test]
+fn a_second_start_shows_the_window_active_last() {
+    let mut p = Pair::new();
+    p.open_b();
+    let b_id = p.b_id();
+    p.controller.hide_window();
+    with(b_id, Controller::hide_window);
+    // A came to the front last: a second start's request shows A, and B stays hidden.
+    window_focused(b_id);
+    window_focused(p.a_id);
+    windows::with_active(Controller::show_asked);
+    slint::platform::update_timers_and_animations();
+    assert!(p.a.window().is_visible());
+    assert!(!p.b().window().is_visible());
+    // Then B.
+    window_focused(b_id);
+    windows::with_active(Controller::show_asked);
+    assert!(p.b().window().is_visible());
+    p.end();
+}
+
+#[test]
+fn each_window_has_its_own_app_menu() {
+    let mut p = Pair::new();
+    p.open_b();
+    p.a.invoke_show_view_menu();
+    slint::platform::update_timers_and_animations();
+    assert!(p.a.get_app_menu_shows());
+    assert!(!p.b().get_app_menu_shows());
+    // B's menu opens beside A's, which stays open, and closes alone.
+    p.b().invoke_show_view_menu();
+    slint::platform::update_timers_and_animations();
+    assert!(p.b().get_app_menu_shows());
+    assert!(p.a.get_app_menu_shows());
+    p.b().invoke_close_app_menu();
+    slint::platform::update_timers_and_animations();
+    assert!(!p.b().get_app_menu_shows());
+    assert!(p.a.get_app_menu_shows());
+    p.a.invoke_close_app_menu();
+    p.end();
+}
+
+#[test]
+fn a_new_window_opens_a_step_down_and_right_of_its_opener_with_its_folders_and_layout() {
+    let mut p = Pair::new();
+    // A's right pane is the active one, and its layout has one pane.
+    p.controller.update(|state| {
+        let mut effects = Vec::new();
+        for command in [Command::SwitchPane, Command::ToggleDualPane] {
+            effects.extend(
+                state
+                    .key(command, Mods::default(), Paging::rows(1), Instant::now())
+                    .unwrap_or_default(),
+            );
+        }
+        effects
+    });
+    p.controller.window_moved((100, 80));
+    p.open_b();
+    let b_id = p.b_id();
+    let local = |path: &Path| VPath::local(path).expect("a local path");
+    // Its left pane at A's active pane's folder, its right at the other's; A's layout.
+    assert_eq!(
+        Pair::state_of(b_id, |s| s.window_session().panes.map(|pane| pane.tabs)),
+        [vec![local(&p.right)], vec![local(&p.left)]]
+    );
+    assert_eq!(
+        Pair::state_of(b_id, AppState::layout),
+        Pair::state_of(p.a_id, AppState::layout)
+    );
+    // A step down and right of A (no screens are known here to keep it on).
+    let b_at = with(b_id, |c| c.window_kept.borrow().position()).flatten();
+    assert_eq!(b_at, Some((132, 112)));
+    p.end();
+}
