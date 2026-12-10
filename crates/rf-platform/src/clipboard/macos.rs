@@ -20,10 +20,12 @@
 //! ⌥⌘V. So the [`DropEffect`] of [`put_files`] is not kept, and [`get_files`] gives none.
 //!
 //! `AppKit` does not say that `NSPasteboard` may be used from two threads at once, and the app
-//! asks it from two: the window's thread (whether a paste has files, for the menus) and the
-//! clipboard's worker (its change count and its files). Every function here that asks a
-//! pasteboard does so with [`PASTEBOARD`] held ([`on_board`]), one call at a time; the window's
-//! thread does not wait for its turn ([`has_files`]).
+//! asks it from two: the window's thread (whether a paste has files, for the menus; the files
+//! of a drag over the window) and the clipboard's worker (its change count and its files).
+//! Every function here that asks a pasteboard does so with [`PASTEBOARD`] held ([`on_board`]),
+//! one call at a time. Whether files are there ([`has_files`]) does not wait for its turn; the
+//! files of a drag (`dnd::macos`) still do, behind a worker's call that reads another app's
+//! lazily promised data.
 
 use std::ffi::OsString;
 use std::io;

@@ -152,9 +152,9 @@ const ROUNDS: usize = 250;
 /// The clipboard is asked from several threads at once, as the app's window (whether a paste
 /// has files, for its menus) and its clipboard worker (the change count) ask it: no two calls
 /// ask at once (on macOS one lock is held around every pasteboard call), and every answer is
-/// the one a lone call gives, except that whether files are there never waits for its turn and
-/// says `true` while another call asks (`clipboard::has_files`). It reads only, and leaves the
-/// clipboard as it is.
+/// the one a lone call gives, except that on macOS whether files are there never waits for its
+/// turn and says `true` while another call asks (`clipboard::has_files`). It reads only, and
+/// leaves the clipboard as it is.
 ///
 /// Asking `AppKit`'s pasteboard from two threads at once can crash the process, which no
 /// assertion catches, so the threads ask in a child process of this test binary
@@ -215,9 +215,14 @@ fn several_threads_ask_the_clipboard() {
                 start.wait();
                 for _ in 0..ROUNDS {
                     assert_eq!(clipboard::change_count(), count);
-                    // A lone call's answer, or `true` while another thread asks: never `false`
-                    // when files are there.
-                    assert!(clipboard::has_files() || !files, "files are there");
+                    if cfg!(target_os = "macos") {
+                        // A lone call's answer, or `true` while another thread asks: never
+                        // `false` when files are there.
+                        assert!(clipboard::has_files() || !files, "files are there");
+                    } else {
+                        // Only macOS gives the busy answer; elsewhere every call waits its turn.
+                        assert_eq!(clipboard::has_files(), files);
+                    }
                 }
             })
         })
