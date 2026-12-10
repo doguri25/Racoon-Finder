@@ -4,10 +4,10 @@
 //!
 //! The server makes one instance of the pipe, with `FILE_FLAG_FIRST_PIPE_INSTANCE` (so it fails
 //! when any process already has a pipe of that name, rather than share it), a limit of one
-//! instance (so no other can be added beside it), `PIPE_REJECT_REMOTE_CLIENTS` and a protected
-//! DACL that allows the user who runs the server and nobody else (`D:P(A;;GA;;;<user SID>)`): no
-//! other user of the machine can open the pipe, so none can hold its one instance or send it a
-//! request. Its thread then serves one client after another on that same instance: it waits for
+//! instance (so no other can be added beside it), `PIPE_REJECT_REMOTE_CLIENTS`, the user who
+//! runs the server as its owner and a protected DACL that allows that user and nobody else
+//! (`O:<user SID>D:P(A;;GA;;;<user SID>)`): no other user of the machine can open the pipe, so
+//! none can hold its one instance or send it a request. Its thread then serves one client after another on that same instance: it waits for
 //! a client (`ConnectNamedPipe`), reads one line, calls the handler, writes the reply, waits for
 //! the client to close its end, and disconnects (`DisconnectNamedPipe`) to wait for the next. The
 //! instance lives as long as the server, so its name never goes away between two clients: a
@@ -24,12 +24,22 @@
 //! The client opens the pipe with `CreateFileW`: `ERROR_FILE_NOT_FOUND` is
 //! [`SendError::NoServer`] at once, and `ERROR_PIPE_BUSY` waits with `WaitNamedPipeW` for the
 //! time that is left. It opens with `SECURITY_IDENTIFICATION`, so the server may learn who the
-//! user is but cannot act as the user. Before it writes anything, it checks that the process at
-//! the server end runs as its own user (`GetNamedPipeServerProcessId`, that process's token,
-//! `EqualSid`). A pipe of the name that another user made first, before the app could, gets
-//! nothing: the client closes it and takes it as [`SendError::NoServer`]. Its write and read are
-//! overlapped too, each waited for with the time that is left of the whole wait, and cancelled
-//! when it runs out.
+//! user is but cannot act as the user. Before it writes anything, it checks two things, and a
+//! pipe that fails either gets nothing: the client closes it and takes it as
+//! [`SendError::NoServer`].
+//! - The pipe's owner is its own user (`GetSecurityInfo` on its own handle, `EqualSid`). The
+//!   owner is a property of the pipe itself, and no other user can make an object owned by this
+//!   one without `SeRestorePrivilege`: a pipe of the name that another user made first, before
+//!   the app could, fails it.
+//! - The process at the server end runs as its own user (`GetNamedPipeServerProcessId`, that
+//!   process's token, `EqualSid`). A process id alone names no pipe, since ids are reused; the
+//!   check is kept for what it refuses besides: an elevated app, whose token a process that is
+//!   not elevated cannot open, stays out of reach of a launcher or a second start that is not.
+//!
+//! A pipe of the name that shuts the user out (`CreateFileW` fails with `ERROR_ACCESS_DENIED`:
+//! another user's, or an elevated app's that carries a high label) is no server of ours either:
+//! [`SendError::NoServer`] too. Its write and read are overlapped too, each waited for with the
+//! time that is left of the whole wait, and cancelled when it runs out.
 
 use std::ffi::c_void;
 use std::io;
@@ -40,17 +50,18 @@ use std::time::{Duration, Instant};
 
 use rf_core::AppPaths;
 use windows::Win32::Foundation::{
-    ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_NO_DATA,
-    ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, ERROR_SEM_TIMEOUT,
-    GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, LocalFree, WAIT_EVENT, WAIT_OBJECT_0,
-    WAIT_TIMEOUT, WIN32_ERROR,
+    ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_INCOMPLETE,
+    ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+    ERROR_PIPE_NOT_CONNECTED, ERROR_SEM_TIMEOUT, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE,
+    HANDLE, HLOCAL, LocalFree, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows::Win32::Security::{
-    EqualSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-    TOKEN_USER, TokenUser,
+    EqualSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE,
@@ -214,9 +225,11 @@ impl User {
     }
 }
 
-/// A security descriptor whose protected DACL has one entry: all access for the user this
-/// process runs as. Nobody else may open what it guards: not other users, not the system's
-/// services, not administrators who do not run as this user.
+/// A security descriptor that names the user this process runs as its owner, and whose
+/// protected DACL has one entry: all access for that user. Nobody else may open what it guards:
+/// not other users, not the system's services, not administrators who do not run as this user.
+/// The owner is named, rather than left to the token's default (Administrators, for an elevated
+/// administrator), so that a client can tell the pipe is this user's ([`owned_by_this_user`]).
 fn for_this_user_alone() -> io::Result<Local> {
     let user = User::current()?;
     let mut text = PWSTR::null();
@@ -226,7 +239,7 @@ fn for_this_user_alone() -> io::Result<Local> {
     let text = Local(text.0.cast());
     // SAFETY: `text` is the NUL-terminated string from above, freed only when `text` drops.
     let sid = unsafe { PWSTR(text.0.cast()).to_string() }.map_err(io::Error::other)?;
-    let sddl = wide(&format!("D:P(A;;GA;;;{sid})"));
+    let sddl = wide(&format!("O:{sid}D:P(A;;GA;;;{sid})"));
     let mut descriptor = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
     // SAFETY: `sddl` is NUL-terminated and outlives the call; `descriptor` is writable and, on
     // success, a security descriptor that the call allocated with `LocalAlloc`.
@@ -260,6 +273,42 @@ fn server_user(pipe: HANDLE) -> Option<User> {
 /// runs as. Anything that cannot be learnt counts as no.
 fn served_by_this_user(pipe: HANDLE) -> bool {
     User::current().is_ok_and(|user| server_user(pipe).is_some_and(|server| server.is(&user)))
+}
+
+/// Whether the pipe whose client end is `pipe` is owned by the user this process runs as, as
+/// the app's server makes it ([`for_this_user_alone`]). Only that user, or an administrator with
+/// `SeRestorePrivilege`, can make an object owned by that user, so another user's pipe of the
+/// name fails this however its server's process id is reused. Anything that cannot be learnt
+/// counts as no.
+fn owned_by_this_user(pipe: HANDLE) -> bool {
+    let Ok(user) = User::current() else {
+        return false;
+    };
+    let mut owner = PSID(std::ptr::null_mut());
+    let mut descriptor = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
+    // SAFETY: `pipe` is an open client end, opened with `GENERIC_READ`, which includes
+    // `READ_CONTROL`; `owner` and `descriptor` are writable. On success `descriptor` was
+    // allocated with `LocalAlloc`, and `owner` points into it.
+    let read = unsafe {
+        GetSecurityInfo(
+            pipe,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&raw mut owner),
+            None,
+            None,
+            None,
+            Some(&raw mut descriptor),
+        )
+    };
+    if read != ERROR_SUCCESS {
+        return false;
+    }
+    // Freed once the owner has been compared.
+    let _descriptor = Local(descriptor.0);
+    // SAFETY: `owner` points into the descriptor that `_descriptor` keeps until this returns;
+    // `user`'s SID lives with `user`.
+    !owner.0.is_null() && unsafe { EqualSid(owner, user.sid()) }.is_ok()
 }
 
 /// How an overlapped call ended.
@@ -582,8 +631,10 @@ pub(crate) fn send(name: &str, line: &[u8], wait: Duration) -> Result<Reply, Sen
     let deadline = Instant::now() + wait;
     let pipe = open(&wide(name), deadline)?;
     // A pipe of this name that another user made would get every path sent: send it nothing,
-    // and close it (`pipe` drops) as if no app ran.
-    if !served_by_this_user(HANDLE(pipe.as_raw_handle())) {
+    // and close it (`pipe` drops) as if no app ran. The owner tells whose the pipe is; the
+    // process check keeps an elevated app out of reach of a client that is not elevated.
+    let raw = HANDLE(pipe.as_raw_handle());
+    if !owned_by_this_user(raw) || !served_by_this_user(raw) {
         return Err(SendError::NoServer);
     }
     let done = Event::new()?;
@@ -643,7 +694,9 @@ fn open(name: &[u16], deadline: Instant) -> Result<OwnedHandle, SendError> {
             Ok(pipe) => return Ok(unsafe { OwnedHandle::from_raw_handle(pipe.0) }),
             Err(error) => error,
         };
-        if is(&error, ERROR_FILE_NOT_FOUND) {
+        // No pipe of the name; or one that shuts this user out, which no server of ours makes:
+        // another user's, or an elevated app's.
+        if is(&error, ERROR_FILE_NOT_FOUND) || is(&error, ERROR_ACCESS_DENIED) {
             return Err(SendError::NoServer);
         }
         if !is(&error, ERROR_PIPE_BUSY) {
@@ -681,8 +734,6 @@ fn gone(error: &windows::core::Error) -> SendError {
 
 #[cfg(test)]
 mod tests {
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
     use windows::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
     };
@@ -703,17 +754,18 @@ mod tests {
         let pipe = HANDLE(client.as_raw_handle());
         let user = User::current().unwrap();
 
+        let mut owner = PSID(std::ptr::null_mut());
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut descriptor = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
-        // SAFETY: `pipe` is open for reading, which includes `READ_CONTROL`; `dacl` and
+        // SAFETY: `pipe` is open for reading, which includes `READ_CONTROL`; `owner`, `dacl` and
         // `descriptor` are writable. On success `descriptor` was allocated with `LocalAlloc`, and
-        // `dacl` points into it.
+        // `owner` and `dacl` point into it.
         let read = unsafe {
             GetSecurityInfo(
                 pipe,
                 SE_KERNEL_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                None,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                Some(&raw mut owner),
                 None,
                 Some(&raw mut dacl),
                 None,
@@ -722,6 +774,13 @@ mod tests {
         };
         assert_eq!(read, ERROR_SUCCESS);
         let _descriptor = Local(descriptor.0);
+        // The pipe is the user's own, not the token's default owner's (Administrators, for an
+        // elevated administrator).
+        assert!(!owner.0.is_null());
+        // SAFETY: `owner` points into the descriptor that `_descriptor` keeps; `user`'s SID lives
+        // with `user`.
+        assert!(unsafe { EqualSid(owner, user.sid()) }.is_ok());
+        assert!(owned_by_this_user(pipe));
         // A null DACL would let everyone in.
         assert!(!dacl.is_null());
         // SAFETY: `dacl` points to the ACL in the descriptor, which `_descriptor` keeps.
@@ -757,5 +816,6 @@ mod tests {
         let server = server_user(pipe).unwrap();
         assert!(server.is(&User::current().unwrap()));
         assert!(served_by_this_user(pipe));
+        assert!(owned_by_this_user(pipe));
     }
 }
