@@ -13,7 +13,8 @@
 //! do: on macOS its time starts again whenever the socket wakes it, so a client that writes
 //! nothing over and over, or reads a byte at a time, would hold it without end. And no timeout
 //! is set on the socket at all: macOS refuses to set one (`EINVAL`) once the other end has
-//! closed, which a server does as soon as it has written its reply.
+//! closed, which a server does as soon as it has written its reply. Making a connection
+//! non-blocking is an ioctl (`FIONBIO`), not a socket option, and has no such check.
 //!
 //! The thread waits in `accept`, which nothing but a connection ends: dropping the [`Server`]
 //! shuts the connection it serves down, then connects once to wake the thread, which sees that
@@ -239,8 +240,9 @@ fn run(listener: &UnixListener, state: &Mutex<State>, mut handler: Handler, time
 /// closes at once.
 fn exchange(mut stream: &UnixStream, handler: &mut Handler, timeout: Duration) {
     let mut deadline = Instant::now() + timeout;
-    // Before the first byte, as the client cannot have closed yet unless it is gone already: a
-    // connection that cannot be made so is dropped.
+    // An ioctl (`FIONBIO`), not a socket option: macOS checks the state of the connection for a
+    // socket option, which then fails once the client has closed (`EINVAL`), but not for this.
+    // Keep it so. A connection that cannot be made so is dropped all the same.
     if stream.set_nonblocking(true).is_err() {
         return;
     }
@@ -377,7 +379,7 @@ pub(crate) fn send(path: &Path, line: &[u8], wait: Duration) -> Result<Reply, Se
         }
         Err(error) => return Err(SendError::Io(error)),
     };
-    // Before the first byte, as in `exchange`: the server has not answered, so it has not closed.
+    // As in `exchange`: an ioctl, which does not fail when the server has closed already.
     stream.set_nonblocking(true)?;
     let mut rest = line;
     while !rest.is_empty() {

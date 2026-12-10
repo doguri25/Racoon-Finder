@@ -301,6 +301,17 @@ fn a_server_that_reads_a_byte_at_a_time_does_not_hold_the_client() {
     assert!(took < WAIT, "the client was held for {took:?}");
 }
 
+/// A wait longer than one `poll` may be (`i32::MAX` milliseconds, some 25 days, on macOS, which
+/// refuses more with `EINVAL`) still gets the reply, which comes at once.
+#[test]
+fn a_wait_of_a_month_still_gets_its_reply() {
+    let endpoint = unique("month");
+    let _server = serve(&endpoint, |_| Reply::Ok).unwrap();
+    let month = Duration::from_hours(24 * 30);
+    assert_eq!(send(&endpoint, &Request::Show, month).unwrap(), Reply::Ok);
+    assert_eq!(send(&endpoint, &open("/srv"), month).unwrap(), Reply::Ok);
+}
+
 #[test]
 fn a_handler_that_panics_answers_no_and_the_server_goes_on() {
     let endpoint = unique("panic");
