@@ -47,7 +47,7 @@ jobs:
       # A test binary that crashes on macOS leaves a report with the faulting thread's backtrace.
       - name: upload macOS crash reports
         if: failure() && runner.os == 'macOS'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: macos-crash-reports
           path: ~/Library/Logs/DiagnosticReports/*.ips
