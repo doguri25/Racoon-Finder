@@ -95,9 +95,9 @@ fn time_left(deadline: Instant, now: Instant) -> Option<Duration> {
     (!left.is_zero()).then_some(left)
 }
 
-/// The app's command line for `request` (`[--select <path>]… [--place home|this-pc|trash|last]
-/// [<path>]`). Win+E starts the app as the Start menu does, with no place: where it opens is the
-/// app's setting.
+/// The app's command line for `request` (`[--select <path>]… [--wine | --place
+/// home|this-pc|trash|last | <path>]`). Win+E passes `--wine`, and the app opens what its setting
+/// `win_e_opens` says, as it does for a Win+E request it serves.
 pub(crate) fn app_args(request: &OpenRequest) -> Vec<OsString> {
     let mut args = Vec::new();
     for path in &request.select {
@@ -105,7 +105,10 @@ pub(crate) fn app_args(request: &OpenRequest) -> Vec<OsString> {
         args.push(path.clone().into_os_string());
     }
     let place = match &request.target {
-        _ if request.source == Source::WinE => return args,
+        _ if request.source == Source::WinE => {
+            args.push("--wine".into());
+            return args;
+        }
         OpenTarget::Path(path) => {
             args.push(path.clone().into_os_string());
             return args;
@@ -392,10 +395,10 @@ mod tests {
             args(request(OpenTarget::Last, &[], Source::Launcher)),
             ["--place", "last"]
         );
-        // Win+E starts the app as the Start menu does: where to open is its own setting.
+        // Win+E tells the app it is Win+E: it opens what its setting `win_e_opens` says.
         assert_eq!(
             args(request(OpenTarget::Home, &[], Source::WinE)),
-            Vec::<String>::new()
+            ["--wine"]
         );
     }
 }
