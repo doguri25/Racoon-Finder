@@ -48,9 +48,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           # Some runner images come with only Microsoft's package source, and then apt finds none
-          # of these: add Ubuntu's own archive when no source names it. GitHub's images name it
-          # through `mirror+file:/etc/apt/apt-mirrors.txt`, so that list counts too.
-          if ! grep -rqsE 'ubuntu\.com/ubuntu' /etc/apt/sources.list /etc/apt/sources.list.d/ /etc/apt/apt-mirrors.txt; then
+          # of these: add Ubuntu's own archive when no source names it.
+          if ! grep -rqsE 'ubuntu\.com/ubuntu' /etc/apt/sources.list /etc/apt/sources.list.d/; then
             codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
             printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: %s %s-updates %s-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
               "$codename" "$codename" "$codename" | sudo tee /etc/apt/sources.list.d/ubuntu-archive.sources > /dev/null
