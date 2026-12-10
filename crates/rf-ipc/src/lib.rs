@@ -50,8 +50,9 @@ pub use request::{
 /// The name of the app's socket in its data folder (not Windows).
 pub const SOCKET_FILE: &str = "open.sock";
 
-/// How long the server gives a connection to send its line, and then to take the reply and
-/// close: a connection that is silent longer is dropped.
+/// How long the server gives a connection in all: to send its line, take the reply and (on
+/// Windows) close its end. The time the handler takes is not counted. A connection that takes
+/// longer is dropped, so it holds up the next one for no longer than this.
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Where requests go: the app's pipe or socket ([`Endpoint::for_app`]), or one that a test
@@ -202,11 +203,18 @@ impl LineReader {
     }
 }
 
-/// The server's reply to `line` (without its `\n`): the handler's, when it is a request.
-fn answer(line: &[u8], handler: &mut Handler) -> Reply {
+/// The server's reply to `line` (without its `\n`): the handler's, when it is a request. The
+/// time the handler takes is added to `deadline`, the connection's: the client is not charged
+/// for it, so a slow handler does not cost it its reply.
+fn answer(line: &[u8], handler: &mut Handler, deadline: &mut Instant) -> Reply {
     match std::str::from_utf8(line) {
         Ok(text) => match decode(text) {
-            Ok(request) => handler(request),
+            Ok(request) => {
+                let handling = Instant::now();
+                let reply = handler(request);
+                *deadline += handling.elapsed();
+                reply
+            }
             Err(error) => Reply::Refused(error.to_string()),
         },
         Err(_) => Reply::Refused("the line is not UTF-8".to_owned()),

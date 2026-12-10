@@ -148,10 +148,11 @@ fn run(listener: &UnixListener, state: &Mutex<State>, mut handler: Handler, time
     }
 }
 
-/// Serves one connection: reads its line within `timeout`, answers it and closes. The reply,
-/// once written, reaches the client even though the server closes at once.
+/// Serves one connection: reads its line, answers it and closes, all within `timeout` (the
+/// handler's time aside). The reply, once written, reaches the client even though the server
+/// closes at once.
 fn exchange(mut stream: &UnixStream, handler: &mut Handler, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
+    let mut deadline = Instant::now() + timeout;
     let mut reader = LineReader::default();
     let mut chunk = [0_u8; 4096];
     let reply = loop {
@@ -165,7 +166,7 @@ fn exchange(mut stream: &UnixStream, handler: &mut Handler, timeout: Duration) {
             Ok(0) => return,
             Ok(read) => match reader.push(&chunk[..read]) {
                 Line::More => {}
-                Line::Whole(line) => break answer(&line, handler),
+                Line::Whole(line) => break answer(&line, handler, &mut deadline),
                 Line::TooLong => break Reply::Refused(DecodeError::TooLong.to_string()),
             },
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -173,7 +174,10 @@ fn exchange(mut stream: &UnixStream, handler: &mut Handler, timeout: Duration) {
             Err(_) => return,
         }
     };
-    if stream.set_write_timeout(Some(timeout)).is_ok() {
+    // The write has what is left of the connection's time.
+    if let Some(left) = left(deadline)
+        && stream.set_write_timeout(Some(left)).is_ok()
+    {
         let _ = stream.write_all(reply.line().as_bytes());
     }
 }

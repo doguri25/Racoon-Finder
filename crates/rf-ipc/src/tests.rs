@@ -4,7 +4,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -184,6 +184,47 @@ fn a_silent_client_or_a_bad_line_does_not_hold_the_server() {
     }
     assert_eq!(send(&endpoint, &open("/srv"), WAIT).unwrap(), Reply::Ok);
     assert_eq!(handled.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_client_that_says_more_after_its_line_still_gets_its_reply() {
+    let endpoint = unique("more");
+    let _server = serve_with(&endpoint, Box::new(|_| Reply::Ok), Duration::from_secs(5)).unwrap();
+    let mut client = raw(&endpoint);
+    client.write_all(b"{\"v\":1,\"cmd\":\"show\"}\n").unwrap();
+    // The pause lets the server read the line, write the reply and begin to wait for the client
+    // to close. The bytes that follow come in that wait, and must not end it before the client
+    // has read its reply: on Windows, disconnecting throws away what the client has not read.
+    std::thread::sleep(Duration::from_millis(200));
+    // On Unix the server closes once it has written, and this write may fail.
+    let _ = client.write_all(b"more");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(reply_line(&mut client), "OK\n");
+}
+
+#[test]
+fn a_client_that_keeps_sending_nothing_is_dropped_at_its_deadline() {
+    let endpoint = unique("nothing");
+    let _server = serve_with(
+        &endpoint,
+        Box::new(|_| Reply::Ok),
+        Duration::from_millis(300),
+    )
+    .unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut client = raw(&endpoint);
+    // Zero-byte writes, as fast as they go, until the server drops the client or the test is
+    // over. On Windows each one ends a read of the server's at once, with nothing.
+    let writer = std::thread::spawn({
+        let stop = Arc::clone(&stop);
+        move || while !stop.load(Ordering::SeqCst) && client.write(&[]).is_ok() {}
+    });
+    // The next client is served once the first one's time is up, though the writes go on until
+    // this send returns.
+    let result = send(&endpoint, &Request::Show, WAIT);
+    stop.store(true, Ordering::SeqCst);
+    writer.join().unwrap();
+    assert!(matches!(result, Ok(Reply::Ok)), "{result:?}");
 }
 
 #[test]

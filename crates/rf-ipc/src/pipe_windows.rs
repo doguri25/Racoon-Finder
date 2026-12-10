@@ -520,17 +520,24 @@ fn run(pipe: &OwnedHandle, done: &Event, stop: &Event, mut handler: Handler, tim
     }
 }
 
-/// Serves the connected client: reads its line within `timeout`, answers it, and gives it
-/// `timeout` to close its end. Returns `false` once the server is stopped.
+/// Serves the connected client: reads its line, answers it, and waits for the client to close
+/// its end. The client has `timeout` for all of that together (the handler's time aside), so a
+/// client that is slow at every step still holds the instance no longer. Returns `false` once
+/// the server is stopped.
 fn exchange(calls: &Calls<'_>, handler: &mut Handler, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
+    let mut deadline = Instant::now() + timeout;
     let mut reader = LineReader::default();
     let mut chunk = [0_u8; BUFFER as usize];
     let reply = loop {
+        // A read only waits, and so only looks at the deadline, when nothing has come; a client
+        // that keeps sending nothing (zero-byte writes) ends every read at once.
+        if crate::left(deadline).is_none() {
+            return true;
+        }
         match calls.read(&mut chunk, deadline) {
             Ended::Moved(read) => match reader.push(&chunk[..bytes(read)]) {
                 Line::More => {}
-                Line::Whole(line) => break answer(&line, handler),
+                Line::Whole(line) => break answer(&line, handler, &mut deadline),
                 Line::TooLong => break Reply::Refused(DecodeError::TooLong.to_string()),
             },
             Ended::Stopped => return false,
@@ -540,7 +547,6 @@ fn exchange(calls: &Calls<'_>, handler: &mut Handler, timeout: Duration) -> bool
     };
     let line = reply.line();
     let mut rest = line.as_bytes();
-    let deadline = Instant::now() + timeout;
     while !rest.is_empty() {
         match calls.write(rest, deadline) {
             Ended::Moved(written) if written > 0 => {
@@ -550,11 +556,18 @@ fn exchange(calls: &Calls<'_>, handler: &mut Handler, timeout: Duration) -> bool
             _ => return true,
         }
     }
-    // The client closes once it has the reply: its end closing fails this read.
-    !matches!(
-        calls.read(&mut chunk[..1], Instant::now() + timeout),
-        Ended::Stopped
-    )
+    // The client closes once it has the reply: its end closing fails a read. Whatever it sends
+    // before that is read and dropped, until it closes or its time is up.
+    loop {
+        if crate::left(deadline).is_none() {
+            return true;
+        }
+        match calls.read(&mut chunk, deadline) {
+            Ended::Moved(_) => {}
+            Ended::Stopped => return false,
+            Ended::TimedOut | Ended::Failed(_) => return true,
+        }
+    }
 }
 
 pub(crate) fn send(name: &str, line: &[u8], wait: Duration) -> Result<Reply, SendError> {
@@ -583,6 +596,10 @@ pub(crate) fn send(name: &str, line: &[u8], wait: Duration) -> Result<Reply, Sen
     let mut reader = LineReader::default();
     let mut chunk = [0_u8; 512];
     loop {
+        // As in `exchange`: reads that end at once with nothing must not outlast the wait.
+        if crate::left(deadline).is_none() {
+            return Err(SendError::TimedOut);
+        }
         match calls.read(&mut chunk, deadline) {
             Ended::Moved(read) => match reader.push(&chunk[..bytes(read)]) {
                 Line::More => {}
