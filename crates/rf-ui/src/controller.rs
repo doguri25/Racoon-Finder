@@ -899,6 +899,16 @@ fn connect_checkboxes(window: &MainWindow, id: WindowId) {
             });
         }
     });
+    window.on_open_in_chosen(move |choice| {
+        if let Some(open_in) = ui_bridge::open_in_of(choice) {
+            with(id, |c| {
+                c.update(|state| {
+                    state.set_open_in(open_in);
+                    Vec::new()
+                });
+            });
+        }
+    });
 }
 
 /// The callbacks of the sidebar: a click on a row or its chevron, and the favorites (the press
@@ -2504,6 +2514,7 @@ impl Controller {
             state.set_move_undo_toast(settings.move_undo_toast);
             state.set_on_error(settings.on_error);
             state.set_pick_start(settings.pick_start);
+            state.set_open_in(settings.open_in);
             state.set_system_menu_first(settings.system_menu_first);
             state.set_show_thumbnails(settings.show_thumbnails);
             state.set_long_press(settings.long_press);
@@ -4493,6 +4504,7 @@ impl Controller {
             window.set_move_undo_toast(state.move_undo_toast());
             window.set_ask_on_error(state.on_error() == OnError::Ask);
             window.set_pick_from_last(state.pick_start() == PickStart::Last);
+            window.set_open_in(ui_bridge::open_in_number(state.open_in()));
             window.set_show_thumbnails(state.show_thumbnails());
             window.set_long_press(state.long_press());
             window.set_long_press_ms(i32::from(state.long_press_ms()));

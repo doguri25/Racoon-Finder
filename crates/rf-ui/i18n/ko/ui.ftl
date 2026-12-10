@@ -174,6 +174,11 @@ view-long-press-1200 = 길게 누르기 시간: 1200 ms
 view-move-undo-toast = 끌어서 옮긴 뒤 되돌리기 알림
 view-ask-on-error = 복사·이동 오류는 파일마다 묻기
 view-pick-from-last = 복사·이동 창을 최근 위치의 첫 폴더로 열기
+# 다른 프로그램이 열어 달라고 한 폴더(두 번째 실행, 런처)가 열리는 곳.
+view-open-in = 밖에서 연 폴더
+view-open-in-tab = 새 탭
+view-open-in-window = 새 창
+view-open-in-pane = 활성 패널
 # Windows에만 있다.
 view-system-menu-first = 오른쪽 클릭에 Windows 메뉴 바로 띄우기
 # 설치한 앱의 Windows에만 있다.

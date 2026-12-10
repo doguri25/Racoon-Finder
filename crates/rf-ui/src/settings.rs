@@ -16,7 +16,9 @@
 //! icon views show thumbnails (`show_thumbnails`, VIEW-09), whether a long press opens the menu
 //! (`long_press`, with its delay `long_press_ms`, PICK-02), whether the rows show checkboxes
 //! (`checkbox_select`, NAV-15), what a copy or a move does about an item that fails
-//! (`on_error`, XFER-09) and where the destination picker starts (`pick_start`, PICK-05); the
+//! (`on_error`, XFER-09), where the destination picker starts (`pick_start`, PICK-05) and where
+//! a folder another program asks the app to open goes (`open_in`, WINX-05), and what Win+E
+//! opens (`win_e_opens`, WINX-07); the
 //! language the app speaks (`language`, I18N-01), which takes effect at the next start; and
 //! the sidebar's favorites the user
 //! keeps (`[[favorites]]`, NAV-05: none until the user first edits the list, then the whole list),
@@ -280,6 +282,35 @@ pub enum PickStart {
     Last,
 }
 
+/// Where a folder that another program asks the app to open goes (보기 ▸ 설정 ▸ 밖에서 연 폴더,
+/// WINX-05): a second start of the app with a folder, or the launcher. `open_in = "tab"`,
+/// `"window"` or `"pane"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OpenIn {
+    /// A new tab in the active pane of the window active last.
+    #[default]
+    Tab,
+    /// A new window, as 새 창 opens one.
+    Window,
+    /// The tab the active pane shows goes there.
+    Pane,
+}
+
+/// What Win+E opens once the app stands in for File Explorer (WINX-07; its setting shows on
+/// Windows only, with Task 4): `win_e_opens = "home"`, `"this-pc"` or `"last"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WinEOpens {
+    /// The home folder.
+    #[default]
+    Home,
+    /// 내 PC.
+    ThisPc,
+    /// The folder the active pane showed last.
+    Last,
+}
+
 /// The folder tree's mode as stored (`[layout] tree`, LAY-03): `"shared"`, `"per-pane"` or
 /// `"hidden"`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -505,6 +536,17 @@ pub struct Settings {
     /// cannot read, starts there.
     #[serde(deserialize_with = "or_default")]
     pub pick_start: PickStart,
+    /// Where a folder another program asks the app to open goes (WINX-05): a new tab unless the
+    /// file says `"window"` or `"pane"`. A file without the key (0.6.0 and before), or with a
+    /// value this version cannot read, opens a tab; not written while it does. A key added
+    /// beside the others: the version stays.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub open_in: OpenIn,
+    /// What Win+E opens (WINX-07): home unless the file says `"this-pc"` or `"last"`. A file
+    /// without the key, or with a value this version cannot read, opens home; not written while
+    /// it does.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub win_e_opens: WinEOpens,
     /// The favorites the user keeps under "즐겨찾기" in the sidebar, in order (NAV-05). None until
     /// the user first edits the list (add, remove, rename, reorder): the sidebar then shows the
     /// system's well-known folders, and the first edit makes that list the user's own and keeps
@@ -568,6 +610,8 @@ impl Default for Settings {
             checkbox_select: false,
             on_error: OnError::default(),
             pick_start: PickStart::default(),
+            open_in: OpenIn::default(),
+            win_e_opens: WinEOpens::default(),
             favorites: Vec::new(),
             favorites_emptied: false,
             recent_folders: Vec::new(),
@@ -1510,6 +1554,8 @@ impl Settings {
             checkbox_select: self.checkbox_select,
             on_error: self.on_error,
             pick_start: self.pick_start,
+            open_in: self.open_in,
+            win_e_opens: self.win_e_opens,
             favorites: self.favorites.clone(),
             favorites_emptied: self.favorites_emptied,
             recent_folders: self.recent_folders.clone(),
@@ -1917,6 +1963,8 @@ mod tests {
             checkbox_select: true,
             on_error: OnError::Ask,
             pick_start: PickStart::Last,
+            open_in: OpenIn::Window,
+            win_e_opens: WinEOpens::ThisPc,
             ..Settings::default()
         };
         first_mut(&mut settings).set_session(&Session {
@@ -2276,6 +2324,75 @@ mod tests {
         std::fs::write(&file, "pick_start = 3\ntheme = \"dark\"\n").expect("written");
         let loaded = load(dir.path()).settings;
         assert_eq!(loaded.pick_start, PickStart::Opposite);
+        assert_eq!(loaded.theme, ThemeChoice::Dark);
+    }
+
+    #[test]
+    fn where_an_outside_folder_opens_round_trips_and_an_older_file_opens_a_tab() {
+        // A new tab, and home for Win+E, unless the file says otherwise (WINX-05, WINX-07).
+        let defaults = Settings::default();
+        assert_eq!(
+            (defaults.open_in, defaults.win_e_opens),
+            (OpenIn::Tab, WinEOpens::Home)
+        );
+        // Not written while they are the defaults: a 0.6.0 file saves as it did.
+        let text = defaults.to_text().expect("the text");
+        assert!(
+            !text.contains("open_in") && !text.contains("win_e_opens"),
+            "{text}"
+        );
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(FILE_NAME);
+        for (open_in, win_e_opens, names) in [
+            (OpenIn::Window, WinEOpens::ThisPc, ("window", "this-pc")),
+            (OpenIn::Pane, WinEOpens::Last, ("pane", "last")),
+        ] {
+            let settings = Settings {
+                open_in,
+                win_e_opens,
+                ..Settings::default()
+            };
+            settings.save(dir.path()).expect("saved");
+            let text = std::fs::read_to_string(&file).expect("read");
+            assert!(
+                text.contains(&format!("open_in = \"{}\"", names.0)),
+                "{text}"
+            );
+            assert!(
+                text.contains(&format!("win_e_opens = \"{}\"", names.1)),
+                "{text}"
+            );
+            // The keys add no version.
+            assert!(
+                text.contains(&format!("version = {SETTINGS_VERSION}")),
+                "{text}"
+            );
+            assert_eq!(load(dir.path()), writable(settings));
+        }
+        // A 0.6.0 file has no such keys: a tab and home, and it loads as it is.
+        std::fs::write(
+            &file,
+            "version = 3\ntheme = \"dark\"\npick_start = \"last\"\n",
+        )
+        .expect("written");
+        let loaded = load(dir.path());
+        assert!(loaded.backup.is_none() && loaded.writable);
+        assert_eq!(
+            (loaded.settings.open_in, loaded.settings.win_e_opens),
+            (OpenIn::Tab, WinEOpens::Home)
+        );
+        assert_eq!(loaded.settings.pick_start, PickStart::Last);
+        // A value this version cannot read takes the default, and costs no other key.
+        std::fs::write(
+            &file,
+            "open_in = \"sideways\"\nwin_e_opens = 7\ntheme = \"dark\"\n",
+        )
+        .expect("written");
+        let loaded = load(dir.path()).settings;
+        assert_eq!(
+            (loaded.open_in, loaded.win_e_opens),
+            (OpenIn::Tab, WinEOpens::Home)
+        );
         assert_eq!(loaded.theme, ThemeChoice::Dark);
     }
 

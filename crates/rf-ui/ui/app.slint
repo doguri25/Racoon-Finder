@@ -223,6 +223,9 @@ export component MainWindow inherits Window {
     // 보기 ▸ 설정 ▸ 복사·이동 창을 최근 위치의 첫 폴더로 열기 (PICK-05), which Rust sets back to the state's
     // after the toggle; off, the destination picker starts at the other pane's folder.
     in-out property <bool> pick-from-last;
+    // 보기 ▸ 설정 ▸ 밖에서 연 폴더 (WINX-05): where a folder another program asks the app to open
+    // goes (0 새 탭, 1 새 창, 2 활성 패널).
+    in property <int> open-in;
     // 보기 ▸ 설정 ▸ 썸네일 보이기, which Rust sets back to the state's after the toggle.
     in-out property <bool> show-thumbnails: true;
     in-out property <bool> system-menu-first;
@@ -354,6 +357,8 @@ export component MainWindow inherits Window {
     callback drag-default-chosen(choice: int);
     // 보기 ▸ 설정 ▸ 길게 누르기 시간 chose `ms` milliseconds.
     callback long-press-ms-chosen(ms: int);
+    // 보기 ▸ 설정 ▸ 밖에서 연 폴더 chose `choice` (the numbers of `open-in`).
+    callback open-in-chosen(choice: int);
     // The window's size changed (the settings keep it).
     callback window-resized();
     callback pane-activated(side: int);

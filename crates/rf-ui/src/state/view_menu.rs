@@ -85,6 +85,8 @@ pub struct ViewMenuFacts {
     pub move_undo_toast: bool,
     pub ask_on_error: bool,
     pub pick_from_last: bool,
+    /// Where a folder another program asks the app to open goes (0 새 탭, 1 새 창, 2 활성 패널).
+    pub open_in: i32,
     pub system_menu_offered: bool,
     pub system_menu_first: bool,
     /// What the bottom of 설정 offers for removing the app: 0 nothing, 1 the app's own removal
@@ -137,6 +139,7 @@ impl Default for ViewMenuFacts {
             move_undo_toast: true,
             ask_on_error: false,
             pick_from_last: false,
+            open_in: 0,
             system_menu_offered: false,
             system_menu_first: false,
             removal_offer: 0,
@@ -509,8 +512,9 @@ impl Maker<'_> {
     }
 
     /// 설정: what a drop does, the thumbnails, the checkboxes, the long press and its time, the
-    /// undo of a dragged move, the failed items, the picker's start, Windows' own menu first,
-    /// and the way out of the app.
+    /// undo of a dragged move, the failed items, the picker's start, where a folder another
+    /// program asks the app to open goes (one row, with its choices beside it), Windows' own
+    /// menu first, and the way out of the app.
     fn settings(&self) -> Vec<MenuItem> {
         let f = self.f;
         let mut settings = self.choices(
@@ -553,6 +557,17 @@ impl Maker<'_> {
                 .checked_if(f.ask_on_error),
             self.done("command:toggle-pick-start", "view-pick-from-last")
                 .checked_if(f.pick_from_last),
+            MenuItem::submenu(
+                (self.word)("view-open-in"),
+                self.choices(
+                    &[
+                        ("open-in", "view-open-in-tab", 0),
+                        ("open-in", "view-open-in-window", 1),
+                        ("open-in", "view-open-in-pane", 2),
+                    ],
+                    f.open_in,
+                ),
+            ),
         ]);
         if f.system_menu_offered {
             settings.push(

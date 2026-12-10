@@ -724,6 +724,7 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
         move_undo_toast: window.get_move_undo_toast(),
         ask_on_error: window.get_ask_on_error(),
         pick_from_last: window.get_pick_from_last(),
+        open_in: window.get_open_in(),
         system_menu_offered: window.get_system_menu_offered(),
         system_menu_first: window.get_system_menu_first(),
         removal_offer: window.get_removal_offer(),
@@ -847,6 +848,7 @@ fn carry_out_view(window: &MainWindow, id: &MenuId) {
         "language" => window.invoke_language_chosen(number()),
         "drop" => window.invoke_drag_default_chosen(number()),
         "press" => window.invoke_long_press_ms_chosen(number()),
+        "open-in" => window.invoke_open_in_chosen(number()),
         "sort" => window.invoke_sort(side, number(), false),
         "then" => window.invoke_sort_then(side, number()),
         // A direction that is the order's already changes nothing.

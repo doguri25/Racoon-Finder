@@ -195,6 +195,11 @@ view-long-press-1200 = Long Press: 1200 ms
 view-move-undo-toast = Offer Undo After a Dragged Move
 view-ask-on-error = Ask on Each Copy or Move Error
 view-pick-from-last = Start Copy and Move at Last Folder
+# Where a folder another program asks the app to open goes (a second start, the launcher).
+view-open-in = Folders Opened from Outside
+view-open-in-tab = New Tab
+view-open-in-window = New Window
+view-open-in-pane = Active Pane
 # Windows only.
 view-system-menu-first = Right-Click Shows Windows Menu
 # Only an installed app on Windows.

@@ -59,6 +59,7 @@ impl AppState {
         self.set_move_undo_toast(settings.move_undo_toast);
         self.set_on_error(settings.on_error);
         self.set_pick_start(settings.pick_start);
+        self.set_open_in(settings.open_in);
         self.set_system_menu_first(settings.system_menu_first);
         self.set_show_thumbnails(settings.show_thumbnails);
         self.set_long_press(settings.long_press);

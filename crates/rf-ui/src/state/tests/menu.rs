@@ -407,22 +407,25 @@ fn a_menu_taller_than_the_window_scrolls_to_every_item() {
     assert!(menu.keyed_in_view(1));
 }
 
-/// 설정 of an installed Windows build (Windows' own menu offered, the app removed by the system's
-/// 앱 설치 제거) at 보통 and 100 % shows whole in the smallest window, 900 × 560: its rows and
-/// separators are the tokens' (16 rows of `row-height`, 4 separators of `2 × gap-xs + 1`, 548
-/// in all), and its panel may reach the window's edges, its own padding the only gap. No text
-/// is measured.
+/// 설정 at 보통 and 100 % in the smallest window, 900 × 560: its rows and separators are the
+/// tokens' (rows of `row-height`, separators of `2 × gap-xs + 1`), and its panel may reach the
+/// window's edges, its own padding the only gap. No text is measured. macOS's (the app's own
+/// removal at its bottom) shows whole: 16 rows and 4 separators, 548 px. An installed Windows
+/// build's has one row more (Windows' own menu, and the system's 앱 설치 제거 for the removal):
+/// 17 rows and 4 separators, 580 px, 28 px more than the window has room for since 밖에서 연
+/// 폴더 came (WINX-05). Its panel scrolls there, the keys bringing every item into view, and
+/// shows whole in a window 588 px tall.
 #[test]
 fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
     let metrics = normal(560.0);
-    let facts = ViewMenuFacts {
-        system_menu_offered: true,
-        removal_offer: 2,
+    let ko = Localizer::new(Lang::Ko);
+    let title = ko.text("view-settings", &[]);
+    let mac = ViewMenuFacts {
+        removal_offer: 1,
         ..ViewMenuFacts::default()
     };
-    let ko = Localizer::new(Lang::Ko);
-    let items = korean(&facts);
-    let rows = sub(&items, &ko.text("view-settings", &[]));
+    let items = korean(&mac);
+    let rows = sub(&items, &title);
     let separators = rows.iter().filter(|item| item.is_separator()).count();
     assert_eq!((rows.len() - separators, separators), (16, 4));
     let (height, scrolls) = menu_height(rows, metrics.row, metrics.separator, metrics.max_rows());
@@ -434,11 +437,43 @@ fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
     assert!(!scrolls, "{height} in {}", metrics.max_rows());
     assert!(height + 2.0 * metrics.pad <= 560.0);
     let mut menu = MenuModel::new(items.clone(), metrics);
-    while menu.keyed().map(|item| item.title.as_str()) != Some(&ko.text("view-settings", &[])) {
+    while menu.keyed().map(|item| item.title.as_str()) != Some(&title) {
         menu.key(MenuKey::Down);
     }
     menu.key(MenuKey::Right);
     assert_eq!(menu.height(1), (height, false));
+
+    let windows = ViewMenuFacts {
+        system_menu_offered: true,
+        removal_offer: 2,
+        ..ViewMenuFacts::default()
+    };
+    let items = korean(&windows);
+    let rows = sub(&items, &title);
+    let separators = rows.iter().filter(|item| item.is_separator()).count();
+    assert_eq!((rows.len() - separators, separators), (17, 4));
+    let whole = 17.0 * metrics.row + 4.0 * metrics.separator;
+    assert_eq!(whole, 580.0, "{metrics:?}");
+    let (height, scrolls) = menu_height(rows, metrics.row, metrics.separator, metrics.max_rows());
+    assert!(scrolls);
+    assert_eq!(height, metrics.max_rows());
+    let taller = normal(whole + 2.0 * metrics.pad);
+    assert_eq!(
+        menu_height(rows, taller.row, taller.separator, taller.max_rows()),
+        (whole, false)
+    );
+    // The keys reach its last item, which scrolls into view.
+    let mut menu = MenuModel::new(items.clone(), metrics);
+    while menu.keyed().map(|item| item.title.as_str()) != Some(&title) {
+        menu.key(MenuKey::Down);
+    }
+    menu.key(MenuKey::Right);
+    menu.key(MenuKey::Up);
+    assert_eq!(
+        menu.current(1),
+        rows.iter().rposition(MenuItem::is_selectable)
+    );
+    assert!(menu.keyed_in_view(1));
 }
 
 #[test]

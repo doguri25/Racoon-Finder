@@ -52,7 +52,9 @@ use crate::places::Place;
 use crate::preview::PreviewRequest;
 use crate::properties::MeasureRequest;
 use crate::selection::Pick;
-use crate::settings::{DragDefault, Found, OnError, PickStart, Session, SessionPane, Waiting};
+use crate::settings::{
+    DragDefault, Found, OnError, OpenIn, PickStart, Session, SessionPane, Waiting,
+};
 use crate::tree::{NodeId, Tree};
 use crate::words;
 
@@ -78,6 +80,7 @@ mod preview;
 mod properties;
 mod removal;
 mod report;
+mod requests;
 mod select;
 mod shell;
 mod sidebar;
@@ -494,6 +497,9 @@ pub struct AppState {
     on_error: OnError,
     /// Where the destination picker starts (보기 ▸ 설정, PICK-05).
     pick_start: PickStart,
+    /// Where a folder another program asks the app to open goes (보기 ▸ 설정 ▸ 밖에서 연 폴더,
+    /// WINX-05).
+    open_in: OpenIn,
     /// The jobs whose failed items were tried again (다시 시도 of the window of failed items):
     /// none of their windows offers it a second time. Kept apart from 최근 완료, whose 지우기
     /// must not bring the offer back while the job's toast still shows.
@@ -642,6 +648,7 @@ impl AppState {
             move_undo_toast: true,
             on_error: OnError::default(),
             pick_start: PickStart::default(),
+            open_in: OpenIn::default(),
             retried_jobs: HashSet::new(),
             system_menu_first: false,
             show_thumbnails: true,

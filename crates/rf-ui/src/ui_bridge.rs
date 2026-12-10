@@ -46,7 +46,7 @@ use crate::places::{Place, PlaceKind, recent_slot};
 use crate::preview::PreviewContent;
 use crate::properties::{self, Properties, Verdict};
 use crate::selection::Selection;
-use crate::settings::{DragDefault, FontScale};
+use crate::settings::{DragDefault, FontScale, OpenIn};
 use crate::state::drop_rule::DropChoice;
 use crate::state::{
     AppState, Column, Completion, DropSpot, HistoryView, LEFT, LinkFacts, MenuFacts, Names,
@@ -1586,6 +1586,26 @@ pub fn drag_default_of(number: i32) -> Option<DragDefault> {
         1 => Some(DragDefault::Copy),
         2 => Some(DragDefault::System),
         3 => Some(DragDefault::Ask),
+        _ => None,
+    }
+}
+
+/// The number of the item of 보기 ▸ 설정 ▸ 밖에서 연 폴더 that `open_in` is (the window's
+/// `open-in`): 0 새 탭, 1 새 창, 2 활성 패널.
+pub fn open_in_number(open_in: OpenIn) -> i32 {
+    match open_in {
+        OpenIn::Tab => 0,
+        OpenIn::Window => 1,
+        OpenIn::Pane => 2,
+    }
+}
+
+/// The place whose item is number `number` ([`open_in_number`]); `None` for no item.
+pub fn open_in_of(number: i32) -> Option<OpenIn> {
+    match number {
+        0 => Some(OpenIn::Tab),
+        1 => Some(OpenIn::Window),
+        2 => Some(OpenIn::Pane),
         _ => None,
     }
 }
@@ -4223,6 +4243,18 @@ mod tests {
         assert_eq!(drag_default_number(DragDefault::Ask), 3);
         assert_eq!(drag_default_of(-1), None);
         assert_eq!(drag_default_of(4), None);
+    }
+
+    #[test]
+    fn the_places_of_an_outside_folder_have_the_numbers_of_their_menu_items() {
+        for open_in in [OpenIn::Tab, OpenIn::Window, OpenIn::Pane] {
+            assert_eq!(open_in_of(open_in_number(open_in)), Some(open_in));
+        }
+        // The order of 보기 ▸ 설정 ▸ 밖에서 연 폴더: 새 탭, 새 창, 활성 패널.
+        assert_eq!(open_in_number(OpenIn::Tab), 0);
+        assert_eq!(open_in_number(OpenIn::Pane), 2);
+        assert_eq!(open_in_of(-1), None);
+        assert_eq!(open_in_of(3), None);
     }
 
     #[test]

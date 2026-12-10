@@ -292,9 +292,10 @@ Slint 전역 `Theme`의 이름은 색과 `[size]`는 키 그대로, `[font]`는 
 열린다: 모든 패널이 창 안에 있다(`the_view_menu_fits_the_smallest_window_in_both_languages`,
 `the_menu_the_app_draws_stays_inside_the_window`, 영어의 모든 항목에 키로 닿는 것은
 `a_menu_taller_than_the_window_scrolls_to_every_item`, 자리의 셈은 `a_menu_s_panels_go_where_they_fit`). 보통·100%에서는
-설치한 Windows판의 설정(가장 긴 하위 메뉴)도 스크롤 없이 다 들어간다: 항목 16개와 구분선 4개가 548px, 패널이 556px로 창의
-560px 안이다(토큰으로만 셈한 테스트 `settings_shows_whole_in_the_smallest_window_at_normal_density`). 다른 메뉴는 크기가
-그대로라 그대로 들어간다.
+macOS판의 설정도 스크롤 없이 다 들어간다: 항목 16개와 구분선 4개가 548px, 패널이 556px로 창의 560px 안이다. 설치한
+Windows판의 설정(가장 긴 하위 메뉴)은 "밖에서 연 폴더"(WINX-05)가 더해져 항목 17개와 구분선 4개, 580px이다. 900×560에서는
+28px 넘쳐 스크롤되고(키가 닿는 항목이 보이게 스크롤된다), 창의 높이가 588px부터 다 들어간다(토큰으로만 셈한 테스트
+`settings_shows_whole_in_the_smallest_window_at_normal_density`). 다른 메뉴는 크기가 그대로라 그대로 들어간다.
 
 **붙은 작업 패널의 높이 상한(LAY-09).** 패널 아래에 붙은 작업 패널은 창이 허락하는 한 각 패널의 목록에 줄 세 개를 남긴다:
 패널의 높이는 `min(패널이 원하는 높이, max(바닥, 창의 높이 − 나머지 − 3 × 줄 높이))`이고 0보다 작지 않다

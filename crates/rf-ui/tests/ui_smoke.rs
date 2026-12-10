@@ -6068,6 +6068,7 @@ fn the_view_menu_fits_the_smallest_window_in_both_languages() {
         for (sub, then) in [
             ("view-sort", "view-then-sort"),
             ("view-columns", "view-column-order"),
+            ("view-settings", "view-open-in"),
         ] {
             open(&[sub, then]);
             fits(then, 3);
@@ -6543,6 +6544,52 @@ fn the_view_menu_s_settings_choose_what_a_drop_does() {
     assert_eq!(calls.take(), ["toggle-system-menu-first"]);
 }
 
+/// 보기 ▸ 설정 ▸ 밖에서 연 폴더 (WINX-05) is one row of 설정 on every system, with its three
+/// places beside it: each asks Rust for its number, the one Rust sets has the mark, and the keys
+/// reach them (KEY-02).
+#[test]
+fn the_view_menu_s_settings_choose_where_a_folder_from_outside_opens() {
+    let window = window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_open_in_chosen(move |choice| record.note(format!("open-in {choice}")));
+    let button = labelled(&window, "보기", AccessibleRole::Button).remove(0);
+    let open = |subs: &[&str]| {
+        button.invoke_accessible_default_action();
+        for sub in subs {
+            choose_item(&window, sub);
+        }
+    };
+    let close = |levels: usize| {
+        for _ in 0..levels {
+            press(&window, Key::Escape);
+        }
+    };
+    let items = [(0, "새 탭"), (1, "새 창"), (2, "활성 패널")];
+    for (choice, item) in items {
+        open(&["설정", "밖에서 연 폴더"]);
+        choose_item(&window, item);
+        assert_eq!(calls.take(), [format!("open-in {choice}")], "{item}");
+    }
+    for (choice, item) in items {
+        window.set_open_in(choice);
+        open(&["설정", "밖에서 연 폴더"]);
+        assert!(menu_marked(&window, item), "the mark is by {item}");
+        for (_, other) in items.iter().filter(|(other, _)| *other != choice) {
+            assert!(!menu_marked(&window, other), "no mark by {other}");
+        }
+        close(3);
+    }
+    // The keys: the row of 설정, → opens its places, ↓ ↓ and Enter take the second.
+    open(&["설정"]);
+    key_to_item(&window, "밖에서 연 폴더");
+    press(&window, Key::RightArrow);
+    press(&window, Key::DownArrow);
+    press(&window, Key::DownArrow);
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["open-in 1"]);
+}
+
 #[test]
 fn the_view_menu_s_settings_choose_whether_a_transfer_asks_about_each_failure() {
     let window = window();
@@ -6585,9 +6632,10 @@ fn the_view_menu_s_settings_choose_whether_a_transfer_asks_about_each_failure() 
     close();
     // The keys reach it (KEY-02): F10 opens the menu, as its test shows; here the item is in
     // the sub-menu the keys walk, inside the smallest window with every other item there is.
-    // At 보통 and 100 % 설정 shows whole there (the tokens alone tell:
-    // `state::tests::menu::settings_shows_whole_in_the_smallest_window_at_normal_density`);
-    // taller than the window, the panel would scroll each item the keys reach into view.
+    // At 보통 and 100 % an installed Windows build's 설정 is 28 px taller than the window has
+    // room for (the tokens alone tell:
+    // `state::tests::menu::settings_shows_whole_in_the_smallest_window_at_normal_density`):
+    // the panel scrolls each item the keys reach into view.
     window.window().set_size(LogicalSize::new(900.0, 560.0));
     window.set_system_menu_offered(true);
     window.set_removal_offer(2);
@@ -6632,40 +6680,37 @@ fn the_view_menu_s_settings_end_with_the_way_to_remove_the_app() {
     for _ in 0..2 {
         press(&window, Key::Escape);
     }
+    // Windows, installed: 제거 프로그램 열기 under the Windows menu's item. With 밖에서 연 폴더
+    // too (WINX-05) 설정 is taller than a 900x560 window has room for: the keys bring the last
+    // item into view, inside the window (the keys reach a menu the pointer opened, before it
+    // chooses anything).
+    window.set_removal_offer(2);
+    window.set_system_menu_offered(true);
+    open(&["설정"]);
+    assert!(shown(uninstall) && !shown(delete));
+    press(&window, Key::End);
+    let end = menu_item_end(&window, uninstall);
+    assert!(end <= 560.0, "설정 ends at {end}px of 560");
+    let at = |title: &str| {
+        menu_item(&window, title)
+            .unwrap_or_else(|| panic!("the menu shows {title}"))
+            .absolute_position()
+            .y
+    };
+    assert!(at(uninstall) > at(windows_menu));
+    choose_item(&window, uninstall);
+    assert_eq!(calls.take(), ["open-uninstaller"]);
     // macOS: 완전 삭제…, below everything else, inside the window.
     window.set_removal_offer(1);
     window.set_remove_app_title(delete.into());
     window.set_system_menu_offered(false);
     open(&["설정"]);
     assert!(shown(delete) && !shown(uninstall));
-    let thumbnails = ElementHandle::find_by_accessible_label(&window, "썸네일 보이기")
-        .next()
-        .expect("the menu shows the thumbnails item");
-    let last = ElementHandle::find_by_accessible_label(&window, delete)
-        .next()
-        .expect("the menu shows 완전 삭제…");
-    assert!(last.absolute_position().y > thumbnails.absolute_position().y);
-    let end = last.absolute_position().y + last.size().height;
+    assert!(at(delete) > at("썸네일 보이기"));
+    let end = menu_item_end(&window, delete);
     assert!(end <= 560.0, "설정 ends at {end}px of 560");
     choose_item(&window, delete);
     assert_eq!(calls.take(), ["remove-app"]);
-    // Windows, installed: 제거 프로그램 열기 under the Windows menu's item, which together
-    // still end inside a 900x560 window.
-    window.set_removal_offer(2);
-    window.set_system_menu_offered(true);
-    open(&["설정"]);
-    assert!(shown(uninstall) && !shown(delete));
-    let last = ElementHandle::find_by_accessible_label(&window, uninstall)
-        .next()
-        .expect("the menu shows 제거 프로그램 열기");
-    let above = ElementHandle::find_by_accessible_label(&window, windows_menu)
-        .next()
-        .expect("the menu shows the Windows item");
-    assert!(last.absolute_position().y > above.absolute_position().y);
-    let end = last.absolute_position().y + last.size().height;
-    assert!(end <= 560.0, "설정 ends at {end}px of 560");
-    choose_item(&window, uninstall);
-    assert_eq!(calls.take(), ["open-uninstaller"]);
 }
 
 #[test]
