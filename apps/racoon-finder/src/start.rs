@@ -195,6 +195,7 @@ mod tests {
         assert_eq!(start.target, Some(OpenTarget::Path(here().join("docs"))));
         assert_eq!(start.select, [here().join("docs/a.txt")]);
         assert_eq!(read(&["docs", "more"]), read(&["docs"]));
+        assert_eq!(read(&["--", "-a", "-b"]), read(&["--", "-a"]));
     }
 
     #[test]
@@ -224,7 +225,10 @@ mod tests {
             &["--place", "desktop"],
             &["--place", "home", "--place", "trash"],
             &["--place", "home", "docs"],
-            &["--place", "home", "docs", "more"],
+            // Options after a path that is left are still read.
+            &["docs", "more", "--place", "home"],
+            &["docs", "more", "--verbose"],
+            &["docs", "more", "--wine"],
             &["docs", "--cleanup"],
             &["--wine", "docs"],
             &["docs", "--wine"],
