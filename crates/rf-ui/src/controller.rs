@@ -1972,8 +1972,8 @@ fn connect_jobs(window: &MainWindow, id: WindowId) {
             c.update_at(i, |state, i| state.row_menu(side(s), i));
         });
     });
-    // Each menu asks as it shows, on the UI thread: the look reads nothing and does not wait
-    // for an app that holds the clipboard.
+    // Each menu asks as it shows, on the UI thread: the look reads nothing and waits neither
+    // for an app that holds the clipboard nor for the clipboard's worker (`has_files`).
     window
         .global::<ItemMenu<'_>>()
         .on_no_files_to_paste(move || !rf_platform::clipboard::has_files());

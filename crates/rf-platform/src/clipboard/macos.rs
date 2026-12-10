@@ -22,13 +22,14 @@
 //! `AppKit` does not say that `NSPasteboard` may be used from two threads at once, and the app
 //! asks it from two: the window's thread (whether a paste has files, for the menus) and the
 //! clipboard's worker (its change count and its files). Every function here that asks a
-//! pasteboard does so with [`PASTEBOARD`] held ([`on_board`]), one call at a time.
+//! pasteboard does so with [`PASTEBOARD`] held ([`on_board`]), one call at a time; the window's
+//! thread does not wait for its turn ([`has_files`]).
 
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError, TryLockError};
 
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
@@ -61,6 +62,17 @@ static PASTEBOARD: Mutex<()> = Mutex::new(());
 pub(crate) fn on_board<R>(ask: impl FnOnce() -> R) -> R {
     let _turn = PASTEBOARD.lock().unwrap_or_else(PoisonError::into_inner);
     autoreleasepool(|_| ask())
+}
+
+/// Runs `ask` as [`on_board`] does when no other call asks a pasteboard now; `None`, without
+/// running it, while one does.
+fn on_board_now<R>(ask: impl FnOnce() -> R) -> Option<R> {
+    let _turn = match PASTEBOARD.try_lock() {
+        Ok(turn) => turn,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return None,
+    };
+    Some(autoreleasepool(|_| ask()))
 }
 
 fn failed(what: &str) -> io::Error {
@@ -194,11 +206,15 @@ fn reference_path(text: &NSString) -> Option<PathBuf> {
         .map(|path| PathBuf::from(path.to_string()))
 }
 
+/// Asked on the window's thread as a menu opens: while the clipboard's worker asks a pasteboard
+/// (it may read many files), the answer is that files are there, rather than a wait. A paste
+/// then says what it found.
 pub fn has_files() -> bool {
-    on_board(|| {
+    on_board_now(|| {
         NSPasteboard::generalPasteboard()
             .canReadItemWithDataConformingToTypes(&NSArray::from_slice(&[file_url_type()]))
     })
+    .unwrap_or(true)
 }
 
 pub fn put_text(text: &str) -> io::Result<u64> {
@@ -238,4 +254,18 @@ pub fn clear_if_unchanged(change: u64) -> io::Result<bool> {
 
 pub fn universal_path(_path: &Path) -> Option<PathBuf> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whether_files_are_there_does_not_wait_for_another_call() {
+        // The clipboard's worker asks the pasteboard: the window's thread does not wait for its
+        // turn, and the answer leaves a paste on.
+        let turn = PASTEBOARD.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(has_files());
+        drop(turn);
+    }
 }
