@@ -4398,6 +4398,7 @@ name = "rf-ipc"
 version = "0.6.0"
 dependencies = [
  "rf-core",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

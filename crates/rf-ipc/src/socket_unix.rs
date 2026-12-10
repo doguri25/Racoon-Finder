@@ -4,9 +4,12 @@
 //! (0700), makes it the user's alone there (0600), and only then renames it into its place: no
 //! other user can reach it at any moment, whatever the umask and whoever may enter the data
 //! folder. A file left by an app that ended without removing it is removed first, unless a
-//! server still answers on it. The server accepts on one thread, one connection at a time. Every
-//! read of a connection has the time that is left of the connection's timeout, so a client that
-//! is silent, or sends its line slowly, is dropped once the timeout has passed.
+//! server still answers on it. The server accepts on one thread, one connection at a time. Before
+//! every read of a connection it waits with `poll` for something to read, for the time that is
+//! left of the connection's timeout, so a client that is silent, or sends its line slowly, is
+//! dropped once the timeout has passed. A timed read alone would not do: on macOS its time
+//! starts again whenever the socket wakes it, and a client that writes nothing over and over
+//! wakes it without end.
 //!
 //! The thread waits in `accept`, which nothing but a connection ends: dropping the [`Server`]
 //! shuts the connection it serves down, then connects once to wake the thread, which sees that
@@ -27,6 +30,8 @@ use std::time::{Duration, Instant};
 
 use rf_core::AppPaths;
 use rf_core::identity::DATA_DIR_NAME;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
 
 use crate::{
     DecodeError, Handler, Line, LineReader, Reply, SOCKET_FILE, SendError, answer, closed, left,
@@ -226,6 +231,13 @@ fn exchange(mut stream: &UnixStream, handler: &mut Handler, timeout: Duration) {
         let Some(left) = left(deadline) else {
             return;
         };
+        match readable(stream, left) {
+            Ok(true) => {}
+            // The time is up, or a signal cut the wait short: the top of the loop tells which.
+            Ok(false) => continue,
+            Err(_) => return,
+        }
+        // Only a backstop now: the read has something to read.
         if stream.set_read_timeout(Some(left)).is_err() {
             return;
         }
@@ -246,6 +258,23 @@ fn exchange(mut stream: &UnixStream, handler: &mut Handler, timeout: Duration) {
         && stream.set_write_timeout(Some(left)).is_ok()
     {
         let _ = stream.write_all(reply.line().as_bytes());
+    }
+}
+
+/// Waits up to `left` for `stream` to have something to read: data, its end (the client closed,
+/// or the drop shut it down) or an error. `true` once it has; `false` when the wait ended without
+/// (the time is up, or a signal cut it short). The wait is `left` rounded up to a whole
+/// millisecond, so it never ends before the time is up; `poll`'s own clock goes on through any
+/// wakeup that brings nothing, where a timed read's starts again (macOS).
+fn readable(stream: &UnixStream, left: Duration) -> io::Result<bool> {
+    let millis = u64::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX);
+    let wait = Timespec::try_from(Duration::from_millis(millis))
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
+    let mut fds = [PollFd::new(stream, PollFlags::IN)];
+    match poll(&mut fds, Some(&wait)) {
+        Ok(ready) => Ok(ready > 0),
+        Err(Errno::INTR) => Ok(false),
+        Err(error) => Err(error.into()),
     }
 }
 

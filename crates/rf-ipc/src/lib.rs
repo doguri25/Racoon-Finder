@@ -15,7 +15,7 @@
 //! or a line longer than [`MAX_LINE`], is dropped, so it cannot hold up the next one.
 //!
 //! The launcher links this crate, so it depends on nothing but `rf-core`, serde and, on Windows,
-//! the `windows` crate.
+//! the `windows` crate (elsewhere, `rustix` for `poll`).
 
 mod request;
 
