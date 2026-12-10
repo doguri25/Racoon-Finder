@@ -44,6 +44,14 @@ jobs:
         # A clipboard owner that hangs cannot take the job's time.
         timeout-minutes: 5
         run: cargo test -p rf-platform --test clipboard --locked -- --ignored --test-threads=1
+      # A test binary that crashes on macOS leaves a report with the faulting thread's backtrace.
+      - name: upload macOS crash reports
+        if: failure() && runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-crash-reports
+          path: ~/Library/Logs/DiagnosticReports/*.ips
+          if-no-files-found: ignore
 
   deny:
     name: cargo-deny
