@@ -702,7 +702,8 @@ export component MainWindow inherits Window {
     }
 
     // The 보기 menu's 분할선을 왼쪽으로/오른쪽으로 (위로/아래로): the divider moves by `step` of
-    // the room, as far as a drag could take it.
+    // the room, kept `split.least` from either end. A stacked drag stops at the upper pane's three
+    // rows while the job panel is above its floor; these keys go past that line.
     function move-divider(step: float) {
         if (split.room > 0) {
             root.split-changed(clamp(split.first + split.room * step, split.least, split.room - split.least) / split.room);
