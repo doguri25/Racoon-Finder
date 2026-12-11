@@ -1,7 +1,8 @@
 # Builds the demo app for each OS and uploads one downloadable package per platform
 # (README.md "데모 실행" tells users how to get and run them). A version tag (`v0.6.0`), or a
 # manual run with "release" ticked, also publishes the four packages, the two Windows installers and the macOS disk
-# image (seven files) as the GitHub release v<workspace version>, with docs/releases/<tag>.md as its notes.
+# image (seven files) as the GitHub release v<workspace version>, with docs/releases/<tag>.md as its notes,
+# and with the files' signed list (update.json, update.json.sig) when the secret RF_UPDATE_SIGNING_KEY is set.
 name: Demo build
 
 on:
@@ -602,13 +603,16 @@ jobs:
 
   # A version tag, or a manual run with "release", publishes the packages of this run as a
   # pre-release (a demo, not 1.0). The tag names the workspace version, and its notes must exist;
-  # a manual run creates the tag on the commit it built.
+  # a manual run creates the tag on the commit it built. With the secret RF_UPDATE_SIGNING_KEY the
+  # release also gets the signed list of its files that the app's one-step update needs.
   release:
     name: release
     needs: [package, installer]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Ten minutes were for the files' download and upload; the list's writer adds its build (seconds
+    # from cold, plus its crates' download) and the hashing of the seven files.
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -633,10 +637,9 @@ jobs:
           path: dist
           merge-multiple: true
           skip-decompress: true
-      - name: Publish the release
+      # The seven files, checked, and their list in $RUNNER_TEMP for the steps below.
+      - name: Check the release files
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # 4 packages (3 archives + the Linux tar.gz), 2 Windows installers and 1 macOS disk image.
@@ -649,9 +652,73 @@ jobs:
             echo "::error::expected 4 packages + 2 installers + 1 disk image (7 files), found $packages packages, $installers installers, $images disk images, ${#files[@]} files"
             exit 1
           fi
+          printf '%s\n' "${files[@]}" > "$RUNNER_TEMP/release-files"
+
+      # The signed list of the files (PRD 4.3, SEC-02): update.json is each file's name, SHA-256
+      # and size, written by rf-update itself (examples/update-list.rs), so its form has one
+      # source; update.json.sig is the 64-byte ed25519 signature of its exact bytes. The runner's
+      # Rust (rustup, with rust-toolchain.toml) builds the writer: nothing is installed.
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the update list's writer
+        run: cargo build --locked -p rf-update --example update-list
+      # The key is the update key's ed25519 private key in PEM (`openssl genpkey -algorithm
+      # ed25519`), whose public half is installer/update/update-key.pub.pem. It is written to a
+      # file only this user can read, removed on any exit, and never printed. Without it the
+      # release goes out with neither file: the app then only tells people of it (no one-step
+      # install).
+      - name: Write and sign the update list
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.name }}
+          RF_UPDATE_SIGNING_KEY: ${{ secrets.RF_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < "$RUNNER_TEMP/release-files"
+          cargo run --locked --quiet -p rf-update --example update-list -- "${TAG#v}" "${files[@]}" > dist/update.json
+          cat dist/update.json
+          if [ -z "${RF_UPDATE_SIGNING_KEY:-}" ]; then
+            rm -f dist/update.json dist/update.json.sig
+            echo "::warning::RF_UPDATE_SIGNING_KEY is not set: $TAG goes out unsigned, without update.json and update.json.sig, so the app only tells people of it (no one-step install)"
+            exit 0
+          fi
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/update-key.XXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$RF_UPDATE_SIGNING_KEY" > "$key"
+          if ! openssl pkeyutl -sign -rawin -inkey "$key" -in dist/update.json -out dist/update.json.sig; then
+            echo "::error::RF_UPDATE_SIGNING_KEY could not sign update.json: it is not an ed25519 private key in PEM"
+            exit 1
+          fi
+          rm -f -- "$key"
+          size=$(wc -c < dist/update.json.sig)
+          if [ "$size" -ne 64 ]; then
+            echo "::error::update.json.sig has $size bytes, where an ed25519 signature has 64: RF_UPDATE_SIGNING_KEY is not the update key"
+            exit 1
+          fi
+          if ! openssl pkeyutl -verify -rawin -pubin -inkey installer/update/update-key.pub.pem -sigfile dist/update.json.sig -in dist/update.json; then
+            echo "::error::update.json.sig does not verify with installer/update/update-key.pub.pem: the secret RF_UPDATE_SIGNING_KEY is not the update key"
+            exit 1
+          fi
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < "$RUNNER_TEMP/release-files"
+          # The signed list goes with them when the step above made it: both of its files, or neither.
+          lists=()
+          if [ -e dist/update.json ] || [ -e dist/update.json.sig ]; then
+            if [ ! -f dist/update.json ] || [ ! -f dist/update.json.sig ]; then
+              echo "::error::dist has only one of update.json and update.json.sig"
+              exit 1
+            fi
+            lists=(dist/update.json dist/update.json.sig)
+          fi
           tag="${{ steps.tag.outputs.name }}"
           # A pushed tag is used as it is; a manual run tags the commit it built.
           if [ "$GITHUB_REF_TYPE" = tag ]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi
-          gh release create "$tag" "${files[@]}" "${where[@]}" --prerelease \
+          gh release create "$tag" "${files[@]}" "${lists[@]}" "${where[@]}" --prerelease \
             --title "Racoon Finder ${tag#v} (데모)" \
             --notes-file "docs/releases/$tag.md"

@@ -386,6 +386,14 @@ fn a_list_signed_by_openssl_verifies() {
 }
 
 #[test]
+fn the_list_the_release_job_writes_is_the_one_openssl_signed() {
+    // `Manifest::to_json` is what examples/update-list.rs writes for the release job: the
+    // fixture, signed by OpenSSL as the job signs, comes back byte for byte.
+    let manifest = Manifest::verified(SIGNED, SIGNED_SIG, &test_key()).unwrap();
+    assert_eq!(manifest.to_json(), SIGNED);
+}
+
+#[test]
 fn a_list_is_refused_with_another_key() {
     assert!(matches!(
         Manifest::verified(SIGNED, SIGNED_SIG, &PUBLIC_KEY),

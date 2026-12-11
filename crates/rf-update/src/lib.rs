@@ -9,6 +9,8 @@
 //!   Either way the app only tells people about it and opens its page.
 //! - [`fetch_file`] downloads one file of a verified list and checks its size and SHA-256.
 //! - [`package_for`] names the file this copy of the app installs from.
+//! - [`Manifest::of_files`] and [`Manifest::to_json`] write a release's list, as the release job
+//!   does before it signs it (`examples/update-list.rs`).
 //!
 //! The network is [`Fetch`]: the app passes [`Curl`], the system's curl; tests pass a fake that
 //! serves bytes from a map. This crate has no UI; the app calls it on a worker thread.
@@ -196,6 +198,28 @@ fn is_device_name(name: &str) -> bool {
 
 /// Whether the file at `path` has `entry`'s size and SHA-256.
 fn matches_entry(path: &Path, entry: &Entry) -> Result<(), UpdateError> {
+    let (size, sha256) = size_and_sha256(path, entry.size)?;
+    if size != entry.size {
+        return Err(UpdateError::Mismatch(format!(
+            "{} has {}{size} bytes, the signed list {}",
+            entry.name,
+            if size > entry.size { "over " } else { "" },
+            entry.size
+        )));
+    }
+    if sha256 != entry.sha256 {
+        return Err(UpdateError::Mismatch(format!(
+            "{} has another SHA-256 than the signed list's",
+            entry.name
+        )));
+    }
+    Ok(())
+}
+
+/// The size of the file at `path` and the SHA-256 of its bytes, read to its end. The reading
+/// stops once the file has more than `max` bytes: the size is then over `max`, and the hash is
+/// not the file's.
+pub(crate) fn size_and_sha256(path: &Path, max: u64) -> Result<(u64, [u8; 32]), UpdateError> {
     let io_error = |e: io::Error| UpdateError::Io(format!("{}: {e}", path.display()));
     let mut file = File::open(path).map_err(io_error)?;
     let mut hasher = Sha256::new();
@@ -209,26 +233,14 @@ fn matches_entry(path: &Path, entry: &Entry) -> Result<(), UpdateError> {
             Err(e) => return Err(io_error(e)),
         };
         size += read as u64;
-        if size > entry.size {
+        if size > max {
             break;
         }
         hasher.update(&buffer[..read]);
     }
-    if size != entry.size {
-        return Err(UpdateError::Mismatch(format!(
-            "{} has {}{size} bytes, the signed list {}",
-            entry.name,
-            if size > entry.size { "over " } else { "" },
-            entry.size
-        )));
-    }
-    if hasher.finalize().as_slice() != entry.sha256 {
-        return Err(UpdateError::Mismatch(format!(
-            "{} has another SHA-256 than the signed list's",
-            entry.name
-        )));
-    }
-    Ok(())
+    let mut sha256 = [0; 32];
+    sha256.copy_from_slice(&hasher.finalize());
+    Ok((size, sha256))
 }
 
 /// A build of the app that installs itself from a package of a release.
