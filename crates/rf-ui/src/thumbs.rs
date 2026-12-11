@@ -1351,17 +1351,26 @@ mod tests {
             free: Mutex::new(0),
             freed: Condvar::new(),
         };
+        // The watchdog's timeout bounds the decode and the cache write once the permit comes: 3 s
+        // is long enough for a loaded CI runner (1 s was not, on Windows).
+        let timeout = Duration::from_secs(3);
         let dir = tempfile::tempdir().unwrap();
-        let pool = decoding_pool(
-            dir.path(),
-            &PERMITS,
-            Duration::from_secs(1),
-            Duration::from_secs(30),
-        );
+        let pool = decoding_pool(dir.path(), &PERMITS, timeout, Duration::from_secs(30));
         pool.want(1, vec![want_pic(dir.path())]);
-        // Longer than the watchdog's timeout, with a permit short. The timeout is long enough for
-        // a loaded machine to decode a 30 px picture within it once the permit comes.
-        std::thread::sleep(Duration::from_secs(3));
+        // The worker waits for the permit with its clock stopped...
+        let deadline = Instant::now() + WAIT;
+        while !pool
+            .inner
+            .lock()
+            .running
+            .values()
+            .any(|(_, started)| started.is_none())
+        {
+            assert!(Instant::now() < deadline, "the worker waits for a permit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // ...for longer than the watchdog's timeout, and is not given up on.
+        std::thread::sleep(timeout + Duration::from_secs(1));
         assert!(pool.take_ready().is_empty());
         *PERMITS.free.lock().unwrap() += 1;
         PERMITS.freed.notify_one();
