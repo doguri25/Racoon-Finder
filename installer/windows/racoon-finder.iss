@@ -142,6 +142,12 @@ Name: "{autodesktop}\Racoon Finder"; Filename: "{app}\racoon-finder.exe"; AppUse
 
 [Run]
 Filename: "{app}\racoon-finder.exe"; Description: "{cm:RfLaunch}"; Flags: nowait postinstall skipifsilent
+; The restart after an update: the app's updater runs this installer with /SILENT ... /RFRESTART=1
+; and quits, and the app starts again once it is installed. Only in a silent run (skipifnotsilent;
+; an interactive run has the box above), and postinstall so that it comes after ssPostInstall,
+; where [Code] runs `--winx on`: an entry without postinstall runs before it, and the running app
+; would make `--winx on` end with 3. As postinstall, it runs as the user who started Setup.
+Filename: "{app}\racoon-finder.exe"; Flags: nowait postinstall skipifnotsilent; Check: RestartAsked
 
 ; No [UninstallRun]: `racoon-finder.exe --cleanup` is run from [Code] below, because its
 ; arguments depend on the question asked at the start of the uninstall and its exit code is reported.
@@ -150,10 +156,18 @@ Filename: "{app}\racoon-finder.exe"; Description: "{cm:RfLaunch}"; Flags: nowait
 var
   BackupSettings: Boolean;
 
+// The [Run] entry that starts the app again after an update: only when the command line has
+// /RFRESTART=1 (the app's updater passes it; the name is matched in any case).
+function RestartAsked(): Boolean;
+begin
+  Result := ExpandConstant('{param:RFRESTART|0}') = '1';
+end;
+
 // The task winx: `racoon-finder.exe --winx on`, hidden, waited for. ssPostInstall comes after the
-// files are in place and before the [Run] entry that starts the app from the last page, whose
-// instance lock would make it end with 3. A failure is logged (CI looks for '--winx on failed')
-// and said unless silent, and never stops the install: the app is installed either way.
+// files are in place and before the postinstall [Run] entries that start the app (the last page's
+// box, or the restart an update asks for), whose instance lock would make it end with 3. A failure
+// is logged (CI looks for '--winx on failed') and said unless silent, and never stops the install:
+// the app is installed either way.
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Exe, Note: String;

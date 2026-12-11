@@ -92,6 +92,44 @@ still removes it, since the uninstall log keeps every install's entries. (Inno's
 shortcut; the help describes `checkedonce` only as "unchecked when a previous version is installed",
 not with `unchecked`, so the script uses the directive the help documents.)
 
+## The restart after an update (`/RFRESTART=1`)
+
+The app's one-step update, on an installed copy (not a portable one), downloads the installer of the
+new release, checks it against the release's signed list `update.json` (`crates/rf-update`), runs it as
+
+```bat
+RacoonFinder-setup-<version>-windows-<arch>.exe /SILENT /SUPPRESSMSGBOXES /NORESTART /RFRESTART=1
+```
+
+and quits. `/RFRESTART=1` asks Setup to start the app again once the install is done: the `[Run]`
+entry
+
+```
+Filename: "{app}\racoon-finder.exe"; Flags: nowait postinstall skipifnotsilent; Check: RestartAsked
+```
+
+starts `{app}\racoon-finder.exe` without waiting for it, as the user who started Setup (the installer is
+per user, `PrivilegesRequired=lowest`, so that is the person who ran the app). `RestartAsked` in
+`[Code]` is true when `{param:RFRESTART|0}` is `1`; Setup matches the parameter's name in any case.
+Without the parameter (an ordinary install, silent or not, and CI's smoke test, which must not start
+the app on the runner) the entry does nothing.
+
+- **Why `postinstall`.** Inno runs the `[Run]` entries without `postinstall` right after the files are
+  in place, *before* `CurStepChanged(ssPostInstall)`, and that is where `[Code]` runs `--winx on` for
+  the task `winx`. An app started there would hold its instance lock, and `--winx on` would end with 3.
+  The `postinstall` entries run after `ssPostInstall`, when Setup finishes. In a silent run there is no
+  last page to tick them on: Setup runs each `postinstall` entry that its flags and `Check` let through
+  and that is not `unchecked` (Inno's `Setup.WizardForm.pas`, `UpdateRunList`, adds them ticked in every
+  mode, and `Setup.MainForm.pas`, `Finish`, runs the ticked ones).
+- **Why `skipifnotsilent`.** In an interactive run the last page already has the box "Launch Racoon
+  Finder" (`skipifsilent`), so the restart is left out there and the app never starts twice. In a silent
+  run that box is left out, and only the restart can run.
+- **When it does not start.** If Windows has to restart to finish the install (a file in use that can
+  only be replaced at the restart), Setup runs no `postinstall` entry (Inno's help, flag `postinstall`).
+  With `/NORESTART` Setup does not restart Windows either; the app is installed and the person starts it.
+- An update passes no `/TASKS`, and `UsePreviousTasks=no` (above), so it never runs `--winx on`: the
+  replacement stays as the person left it in the app.
+
 ## The AppId rule
 
 `AppId` in the script is a GUID generated once. **It must never change**: Windows and later
@@ -165,4 +203,5 @@ On a failure it prints the keys under `HKCU\Software\Classes\Directory\shell` an
 - No option yet to start resident at sign-in (M1-12).
 - The script could not be compiled by the author's tooling; CI is its first compile. That holds for
   the languages too: the English pages and messages have not been seen on a real Windows yet, nor
-  have the task `winx`, its messages and the uninstaller's (CI runs them silently).
+  have the task `winx`, its messages and the uninstaller's (CI runs them silently), nor the restart
+  with `/RFRESTART=1` (CI does not pass it).
