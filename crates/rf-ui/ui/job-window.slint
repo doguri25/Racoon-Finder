@@ -98,6 +98,10 @@ export component JobWindow inherits Window {
     private property <bool> nothing: root.job-rows.length == 0 && root.job-queue.length == 0 && root.recent-rows.length == 0 && root.history-title == "";
 
     title: root.window-title;
+    // The app's icon (scripts/make-icons.py draws it) for the title bar and the taskbar, on the
+    // systems that take it from the window (Windows, X11): the Dock shows the bundle's icon and
+    // Wayland the desktop entry's.
+    icon: @image-url("app-icon.png");
     preferred-width: 720px;
     preferred-height: 620px;
     min-width: 520px;

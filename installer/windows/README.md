@@ -24,6 +24,18 @@ as it is. The script stops with an error on an older compiler or when that file 
 the Inno Setup on the runner image if it is 6.3 or newer, else installs a pinned 6.x with Chocolatey
 (never the latest: a 7.x installs to a different folder).
 
+## The icon
+
+The installer and the uninstaller carry `installer/icons/app.ico` (`SetupIconFile=..\icons\app.ico`,
+relative to the script's folder, so build from a checkout of the repository). `racoon-finder.exe`
+carries the same icon as a resource, with its version information (file description
+"Racoon Finder", the workspace version): `apps/racoon-finder/build.rs` compiles both in with the
+Windows SDK's `rc.exe` when Windows builds the app for Windows (`winresource`; a build on another
+system leaves them out). The Start menu and desktop shortcuts and the Apps list entry
+(`UninstallDisplayIcon`) show the exe's icon, and the app's windows show `crates/rf-ui/ui/app-icon.png`.
+`scripts/make-icons.py` draws them all: run it again after a change to the drawing and commit what it
+writes.
+
 ## Languages
 
 The installer and the uninstaller speak English (`compiler:Default.isl`) and Korean

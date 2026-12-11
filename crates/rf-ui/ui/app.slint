@@ -1146,6 +1146,10 @@ export component MainWindow inherits Window {
     }
 
     title: root.app-title;
+    // The app's icon (scripts/make-icons.py draws it) for the title bar and the taskbar, on the
+    // systems that take it from the window (Windows, X11): the Dock shows the bundle's icon and
+    // Wayland the desktop entry's.
+    icon: @image-url("app-icon.png");
     preferred-width: root.start-width;
     preferred-height: root.start-height;
     min-width: 900px;

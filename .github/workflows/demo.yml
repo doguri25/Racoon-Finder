@@ -123,8 +123,21 @@ jobs:
             exit 1
           fi
           app="dist/$PACKAGE/$app_name.app"
-          mkdir -p "$app/Contents/MacOS"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           cp target/release/racoon-finder "$app/Contents/MacOS/"
+          # The bundle's icon (scripts/make-icons.py draws it): Info.plist's CFBundleIconFile
+          # names it without its extension. Copied before the bundle is signed.
+          icns=installer/icons/app.icns
+          if [ ! -s "$icns" ]; then
+            echo "::error file=$icns::the app's icon is missing"
+            exit 1
+          fi
+          icon_name=$(plutil -extract CFBundleIconFile raw -o - "$plist")
+          if [ "$icon_name" != AppIcon ]; then
+            echo "::error file=$plist::CFBundleIconFile is '$icon_name' but the bundle's icon is AppIcon.icns"
+            exit 1
+          fi
+          cp "$icns" "$app/Contents/Resources/AppIcon.icns"
           sed "s/__VERSION__/$version/g" "$plist" > "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
           # Ad-hoc signature: not notarized, but Apple silicon refuses to run unsigned code.
@@ -164,6 +177,9 @@ jobs:
           set -euo pipefail
           mkdir -p "dist/$PACKAGE"
           cp target/release/racoon-finder "dist/$PACKAGE/"
+          # The app's icon, 256 px (scripts/make-icons.py draws it), for the desktop entry. The
+          # entry and the install script that put both in place come with M1-11b Task A2.
+          cp installer/icons/app-256.png "dist/$PACKAGE/"
           cp installer/demo/linux.txt "dist/$PACKAGE/$GUIDE_NAME"
           tar -czf "dist/$PACKAGE.tar.gz" -C dist "$PACKAGE"
 

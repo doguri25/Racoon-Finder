@@ -42,7 +42,11 @@ AppPublisher=doguri25
 VersionInfoVersion={#AppVersion}
 VersionInfoProductName=Racoon Finder
 UninstallDisplayName=Racoon Finder
+; The Apps list shows the icon of the installed exe (apps/racoon-finder/build.rs puts
+; installer/icons/app.ico in it); the installer and the uninstaller carry the same icon.
 UninstallDisplayIcon={app}\racoon-finder.exe
+; Relative to this script's folder, the default source directory.
+SetupIconFile=..\icons\app.ico
 ; Per user: no administrator prompt, nothing outside the user's profile.
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\RacoonFinder

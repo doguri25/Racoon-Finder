@@ -2970,6 +2970,173 @@ mod tests {
         );
     }
 
+    /// The folder of the screens, `crates/rf-ui/ui`.
+    fn ui_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("ui")
+    }
+
+    /// The windows' icon, `ui/app-icon.png` (drawn by `scripts/make-icons.py`), is a PNG of 256
+    /// pixels a side.
+    #[test]
+    fn the_window_icon_is_a_png_of_256_pixels() {
+        let bytes = std::fs::read(ui_dir().join("app-icon.png")).expect("ui/app-icon.png");
+        let icon = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+            .expect("ui/app-icon.png is a PNG");
+        assert_eq!((icon.width(), icon.height()), (256, 256));
+    }
+
+    /// Every window of the app shows its icon in the title bar and the taskbar: each component
+    /// of the screens that inherits `Window` (or `Dialog`, also a window of its own) binds
+    /// `icon: @image-url("app-icon.png")` itself, not only an element inside it. The scan reaches
+    /// the windows that the makers build.
+    #[test]
+    fn every_window_shows_the_app_icon() {
+        const ICON: &str = r#"@image-url("app-icon.png")"#;
+        // The scan: what a comment or a string says is not code, and an element's binding is
+        // the element's.
+        let sample = concat!(
+            "component Sample inherits Window {\n",
+            "    // icon: @image-url(\"other.png\");\n",
+            "    title: \"icon: x; {\";\n",
+            "    Button { icon: \"back\"; }\n",
+            "    icon: @image-url(\"app-icon.png\");\n",
+            "}\n",
+        );
+        let code = slint_code(sample);
+        assert_eq!(code.len(), sample.len());
+        let body = code.find('{').expect("a body") + 1;
+        let spans = own_bindings(&code, body, "icon");
+        let values: Vec<&str> = spans
+            .iter()
+            .map(|&(from, to)| sample[from..to].trim())
+            .collect();
+        assert_eq!(values, [ICON]);
+
+        let window = regex::Regex::new(r"\bcomponent\s+([\w-]+)\s+inherits\s+(Window|Dialog)\s*\{")
+            .expect("a pattern");
+        let mut files: Vec<PathBuf> = std::fs::read_dir(ui_dir())
+            .expect("the screens' folder")
+            .map(|entry| entry.expect("an entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "slint"))
+            .collect();
+        files.sort();
+        let mut windows = Vec::new();
+        for path in files {
+            let source = std::fs::read_to_string(&path).expect("a .slint file");
+            let code = slint_code(&source);
+            for found in window.captures_iter(&code) {
+                let name = found[1].to_owned();
+                let body = found.get(0).expect("the match").end();
+                let values: Vec<&str> = own_bindings(&code, body, "icon")
+                    .iter()
+                    .map(|&(from, to)| source[from..to].trim())
+                    .collect();
+                assert_eq!(values, [ICON], "{}: {name}", path.display());
+                windows.push(name);
+            }
+        }
+        for made in ["MainWindow", "NoticeWindow", "JobWindow"] {
+            assert!(
+                windows.iter().any(|name| name == made),
+                "{made}: {windows:?}"
+            );
+        }
+    }
+
+    /// The Slint source `source` with its comments and the insides of its strings made spaces,
+    /// byte for byte: what is left is the code, at the offsets it has in `source`.
+    fn slint_code(source: &str) -> String {
+        fn blank(code: &mut String, c: char) {
+            code.extend(std::iter::repeat_n(' ', c.len_utf8()));
+        }
+        let mut code = String::with_capacity(source.len());
+        let mut chars = source.chars().peekable();
+        let (mut in_string, mut in_line_comment, mut in_block_comment) = (false, false, false);
+        while let Some(c) = chars.next() {
+            if in_line_comment {
+                in_line_comment = c != '\n';
+                if in_line_comment {
+                    blank(&mut code, c);
+                } else {
+                    code.push(c);
+                }
+            } else if in_block_comment {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    code.push_str("  ");
+                    in_block_comment = false;
+                } else if c == '\n' {
+                    code.push(c);
+                } else {
+                    blank(&mut code, c);
+                }
+            } else if in_string {
+                if c == '"' {
+                    in_string = false;
+                    code.push(c);
+                } else {
+                    blank(&mut code, c);
+                    // An escaped character, `\"` among them, stays in the string.
+                    if c == '\\'
+                        && let Some(escaped) = chars.next()
+                    {
+                        blank(&mut code, escaped);
+                    }
+                }
+            } else if c == '"' {
+                in_string = true;
+                code.push(c);
+            } else if c == '/' && matches!(chars.peek(), Some('/' | '*')) {
+                in_block_comment = chars.next() == Some('*');
+                in_line_comment = !in_block_comment;
+                code.push_str("  ");
+            } else {
+                code.push(c);
+            }
+        }
+        code
+    }
+
+    /// The bindings of `property` that the block of `code` ([`slint_code`]) opening at `body`
+    /// (just after its `{`) holds itself, not those of the elements inside it: each as the span
+    /// from after its colon to its semicolon.
+    fn own_bindings(code: &str, body: usize, property: &str) -> Vec<(usize, usize)> {
+        let bytes = code.as_bytes();
+        let in_name = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
+        let mut found = Vec::new();
+        let mut depth = 1;
+        let mut at = body;
+        while at < bytes.len() && depth > 0 {
+            match bytes[at] {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                _ if depth == 1
+                    && bytes[at..].starts_with(property.as_bytes())
+                    && !in_name(bytes[at - 1]) =>
+                {
+                    let after = at + property.len();
+                    let colon = after
+                        + bytes[after..]
+                            .iter()
+                            .take_while(|b| b.is_ascii_whitespace())
+                            .count();
+                    if bytes.get(colon) == Some(&b':') && bytes.get(colon + 1) != Some(&b'=') {
+                        let end = colon
+                            + bytes[colon..]
+                                .iter()
+                                .position(|&b| b == b';')
+                                .expect("a binding ends with `;`");
+                        found.push((colon + 1, end));
+                        at = end;
+                    }
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+        found
+    }
+
     /// The words Rust makes for the window with a name or a key in them (screen.ftl).
     #[test]
     fn the_window_s_words_with_a_name_hold_it() {
