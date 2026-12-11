@@ -348,11 +348,12 @@ pub fn installer_command(file: &Path) -> Command {
     command
 }
 
-/// Starts the installer `file` and does not wait for it; the app then ends the normal way. The
-/// installer does not wait for the app to end: when it finds the app's files in use, it has the
-/// system's Restart Manager ask the app to close, and a silent install that cannot have it closed
-/// stops without installing. An installed copy marks that it runs with [`RUNNING_MUTEX`] for the
-/// whole life of its process ([`mark_running`]), which an installer can wait for.
+/// Starts the installer `file` and does not wait for it; the app then ends the normal way. An
+/// installed copy marks that it runs with [`RUNNING_MUTEX`] for the whole life of its process
+/// ([`mark_running`]), and the Windows installer, run with `/RFRESTART=1`, waits up to 30 s for
+/// it to go before it looks for the app's files in use. A copy still running then is asked to
+/// close through the system's Restart Manager (never forced), and a silent install that cannot
+/// have it closed stops without installing.
 pub fn start_installer(file: &Path) -> io::Result<()> {
     installer_command(file).spawn().map(drop)
 }

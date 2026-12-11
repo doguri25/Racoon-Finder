@@ -752,9 +752,12 @@ fn log_cut_left(why: &str) {
     eprintln!("a cut cancelled with Esc may still be on the clipboard: {why}");
 }
 
-/// Drops the windows' controllers of this thread, which stops every listing and watch.
+/// Drops the windows' controllers of this thread, which stops every listing and watch, and
+/// stops an update's check or download under way, waiting [`update::STOP_WAIT`] at most for it
+/// (nothing is left to stop after the normal end, which did it already).
 pub fn end() {
     windows::clear();
+    let _ = update::stop().wait(update::STOP_WAIT);
 }
 
 /// Runs `f` on a new thread. A thread that cannot start (the system is out of threads or

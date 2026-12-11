@@ -63,6 +63,9 @@ ArchitecturesInstallIn64BitMode=arm64
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 #endif
+; A log of every run in the user's %TEMP% ("Setup Log <date> #<n>.txt"): an update runs Setup
+; silently, so the log is the only trace of one that did not finish ([Code] logs its own steps).
+SetupLogging=yes
 ; An upgrade closes the running app first and does not start it again by itself.
 CloseApplications=yes
 RestartApplications=no

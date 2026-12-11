@@ -5,7 +5,8 @@
 use std::io;
 
 /// Holds the mutex called `name` until the process ends, when the system lets it go; another
-/// process that holds it too (a second start, which ends at once) keeps it until that one ends.
+/// process that holds it too (a second start, which mostly hands its request over and ends) keeps
+/// it until that one ends.
 /// Nothing to do on other systems, which have no named mutex.
 ///
 /// # Errors
