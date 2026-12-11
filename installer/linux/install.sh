@@ -10,9 +10,14 @@
 #   ~/.local/lib/<DATA_DIR_NAME>/   the program: the executable, uninstall.sh, the icon, and the
 #                                   empty marker `installed` by which the app's updater knows an
 #                                   installed copy
-#   ~/.local/bin/<EXE_NAME>         a symbolic link to the executable
+#   ~/.local/bin/<EXE_NAME>         a symbolic link to the executable; made where nothing is, and
+#                                   replaced only when it is a link to this program or leads nowhere
 #   $XDG_DATA_HOME/applications/<BUNDLE_ID>.desktop            the menu entry (XDG_DATA_HOME
 #   $XDG_DATA_HOME/icons/hicolor/256x256/apps/<BUNDLE_ID>.png  defaults to ~/.local/share)
+#
+# The first install writes the paths of the menu entry and the icon to the file `paths` in the
+# program folder. A later install and uninstall.sh use them from there, so an XDG_DATA_HOME that
+# differs then (an update the app starts, say) still finds them.
 #
 # The program is not put in the app's data folder, ~/.local/share/<DATA_DIR_NAME>/, which the
 # app's clean removal (--cleanup, run by uninstall.sh) deletes whole.
@@ -21,8 +26,8 @@
 # is taken, nothing is changed and the exit code is 3. Without the flock tool that is not checked.
 #
 # Exit codes: 0 installed; 1 failed (the message says why); 3 the app runs: nothing was changed.
-# It speaks Korean when the locale is Korean (LC_ALL, LC_MESSAGES, LANG), English otherwise, as
-# the app does.
+# It speaks Korean when the locale is Korean, English otherwise, as the app does: the first of
+# LANGUAGE (its first entry), LC_ALL, LC_MESSAGES and LANG that is set decides.
 set -eu
 
 # The app's identity, as crates/rf-core/src/identity.rs has it (DATA_DIR_NAME, BUNDLE_ID,
@@ -32,7 +37,8 @@ BUNDLE_ID=io.github.doguri25.RacoonFinder
 DISPLAY_NAME='Racoon Finder'
 EXE_NAME=racoon-finder
 
-case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in
+locale=${LANGUAGE:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}
+case ${locale%%:*} in
 [Kk][Oo] | [Kk][Oo][-_.@]*) korean=yes ;;
 *) korean=no ;;
 esac
@@ -71,13 +77,27 @@ case $share_dir in
 /*) ;;
 *) share_dir=$HOME/.local/share ;;
 esac
-apps_dir=$share_dir/applications
-entry=$apps_dir/$BUNDLE_ID.desktop
-icon_dir=$share_dir/icons/hicolor/256x256/apps
-icon=$icon_dir/$BUNDLE_ID.png
+entry=$share_dir/applications/$BUNDLE_ID.desktop
+icon=$share_dir/icons/hicolor/256x256/apps/$BUNDLE_ID.png
+# Where the first install put the menu entry and the icon, when it recorded it; a recorded path
+# is taken only when it ends as the one above does.
+paths=$prog_dir/paths
+if [ -f "$paths" ]; then
+	recorded=$(sed -n 's/^entry=//p' "$paths" | head -n 1)
+	case $recorded in
+	/*/applications/"$BUNDLE_ID".desktop) entry=$recorded ;;
+	esac
+	recorded=$(sed -n 's/^icon=//p' "$paths" | head -n 1)
+	case $recorded in
+	/*/icons/hicolor/256x256/apps/"$BUNDLE_ID".png) icon=$recorded ;;
+	esac
+fi
+apps_dir=${entry%/*}
+icon_dir=${icon%/*}
+hicolor_dir=${icon_dir%/256x256/apps}
 
-# The files beside this script, as the tar.gz has them.
-here=$(cd "$(dirname "$0")" && pwd)
+# The files beside this script, as the tar.gz has them. CDPATH would make cd print the folder.
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 icon_file=app-256.png
 for file in "$EXE_NAME" uninstall.sh app.desktop "$icon_file"; do
 	if [ ! -f "$here/$file" ]; then
@@ -86,8 +106,9 @@ for file in "$EXE_NAME" uninstall.sh app.desktop "$icon_file"; do
 	fi
 done
 
-# The Exec key holds the path as one argument, and the file can't hold control characters.
-case $exe in
+# The Exec key holds the path as one argument, and neither the entry nor the file `paths` can
+# hold control characters.
+case $exe$entry$icon in
 *[[:cntrl:]]*) fail "The install folder's path holds a control character: nothing was installed." \
 	"설치할 폴더의 경로에 제어 문자가 있어 아무것도 설치하지 않았습니다." ;;
 esac
@@ -133,12 +154,17 @@ refresh_caches() {
 	if [ -f "$apps_dir/mimeinfo.cache" ] && command -v update-desktop-database >/dev/null 2>&1; then
 		update-desktop-database -q "$apps_dir" >/dev/null 2>&1 || true
 	fi
-	if [ -f "$share_dir/icons/hicolor/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
-		gtk-update-icon-cache -q -t -f "$share_dir/icons/hicolor" >/dev/null 2>&1 || true
+	if [ -f "$hicolor_dir/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+		gtk-update-icon-cache -q -t -f "$hicolor_dir" >/dev/null 2>&1 || true
 	fi
 }
 
 mkdir -p "$prog_dir" "$bin_dir" "$apps_dir" "$icon_dir"
+
+# The places of the menu entry and the icon, before either is made.
+printf '%s\n' "# Written by install.sh: where it put the menu entry and the icon, for uninstall.sh." \
+	"entry=$entry" "icon=$icon" >"$paths.new"
+mv -f "$paths.new" "$paths"
 
 # The program folder; the marker last, once the program is whole.
 put "$here/$EXE_NAME" "$exe" 755
@@ -146,13 +172,20 @@ put "$here/uninstall.sh" "$prog_dir/uninstall.sh" 755
 put "$here/$icon_file" "$prog_dir/$icon_file" 644
 : >"$prog_dir/installed"
 
-# The link. Something else of that name that isn't a link is left alone.
+# The link: a link to this program (however the path is spelled) or to nothing is replaced;
+# another link or anything else of that name is left alone.
 link_note=
-if [ -L "$link" ] || [ ! -e "$link" ]; then
-	rm -f "$link"
-	ln -s "$exe" "$link"
+if [ -L "$link" ]; then
+	if [ "$link" -ef "$exe" ] || [ ! -e "$link" ] || [ "$(readlink "$link")" = "$exe" ]; then
+		rm -f "$link"
+		ln -s "$exe" "$link"
+	else
+		link_note=other
+	fi
+elif [ -e "$link" ]; then
+	link_note=plain
 else
-	link_note=yes
+	ln -s "$exe" "$link"
 fi
 
 put "$here/$icon_file" "$icon" 644
@@ -161,8 +194,9 @@ sed -e '/^#/d' \
 	-e "s|@NAME@|$(sed_text "$DISPLAY_NAME")|g" \
 	-e "s|@EXEC@|$(sed_text "$(exec_arg "$exe")")|g" \
 	-e "s|@ICON@|$(sed_text "$BUNDLE_ID")|g" \
+	-e "s|@APP_ID@|$(sed_text "$BUNDLE_ID")|g" \
 	"$here/app.desktop" >"$entry.new"
-if grep -q '@[A-Z]*@' "$entry.new"; then
+if grep -q '@[A-Z_]*@' "$entry.new"; then
 	rm -f "$entry.new"
 	fail "app.desktop has a placeholder install.sh doesn't fill in: the menu entry was not written." \
 		"app.desktop에 install.sh가 채우지 못하는 자리가 있어 메뉴 항목을 쓰지 않았습니다."
@@ -174,7 +208,10 @@ refresh_caches
 
 say "$DISPLAY_NAME is installed:" "$DISPLAY_NAME를 설치했습니다."
 say "  program     $exe" "  프로그램    $exe"
-if [ -n "$link_note" ]; then
+if [ "$link_note" = other ]; then
+	say "  link        not made: $link is a link to something else ($(readlink "$link"))" \
+		"  링크        만들지 않음: $link 가 다른 것을 가리키는 링크입니다 ($(readlink "$link"))"
+elif [ "$link_note" = plain ]; then
 	say "  link        not made: $link is there and isn't a link" \
 		"  링크        만들지 않음: 같은 이름의 링크 아닌 파일이 있습니다 ($link)"
 else

@@ -200,8 +200,9 @@ jobs:
 
       # The Linux package's install.sh and uninstall.sh (installer/linux), as a person runs them,
       # in a home folder of their own: install, the installed program starts, install again (the
-      # upgrade), an install refused while the app's lock is held, and the removal. The scripts
-      # are POSIX sh, checked by the shellcheck of the runner image.
+      # upgrade, without XDG_DATA_HOME, as an update the app starts may run), an install refused
+      # while the app's lock is held, the removal (also without it), and a removal with nothing
+      # installed. The scripts are POSIX sh, checked by the shellcheck of the runner image.
       - name: Try the Linux install and removal
         if: runner.os == 'Linux'
         shell: bash
@@ -241,13 +242,20 @@ jobs:
             test -x "$prog/$exe_name" && test -x "$prog/uninstall.sh" || { echo "::error::after $1, the program is not executable"; exit 1; }
             test -L "$link" || { echo "::error::after $1, $link is not a symbolic link"; exit 1; }
             test "$(readlink -f "$link")" = "$(readlink -f "$prog/$exe_name")" || { echo "::error::after $1, $link leads to $(readlink -f "$link")"; exit 1; }
-            # The entry runs the installed program, quoted, with the paths it is given.
-            if ! grep -qxF "Exec=\"$prog/$exe_name\" %F" "$entry" || ! grep -qxF "Icon=$bundle_id" "$entry"; then
-              echo "::error::after $1, the menu entry does not run the program or show the icon"
+            # The entry runs the installed program, quoted, with the paths it is given; its icon and
+            # its windows' class are the bundle id the app gives its windows.
+            if ! grep -qxF "Exec=\"$prog/$exe_name\" %F" "$entry" || ! grep -qxF "Icon=$bundle_id" "$entry" ||
+              ! grep -qxF "StartupWMClass=$bundle_id" "$entry"; then
+              echo "::error::after $1, the menu entry does not run the program, show the icon or name the windows' class"
               cat "$entry"
               exit 1
             fi
-            if command -v desktop-file-validate > /dev/null; then desktop-file-validate "$entry"; fi
+            if command -v desktop-file-validate > /dev/null; then
+              desktop-file-validate "$entry"
+              echo "after $1: desktop-file-validate passed the menu entry"
+            else
+              echo "after $1: desktop-file-validate is not on this runner image, so the menu entry was not validated"
+            fi
             if find "$prog" "$XDG_DATA_HOME" -name '*.new' | grep .; then
               echo "::error::after $1, a .new file is left"
               exit 1
@@ -259,8 +267,14 @@ jobs:
           # The program starts through the link (a missing library or a crash at start would show
           # here); --cleanup-plan lists what --cleanup would do and changes nothing.
           "$link" --cleanup-plan
-          "$pkg/install.sh"
+          # The menu entry and the icon stay where the first install put them (it recorded them in
+          # the program folder), whatever XDG_DATA_HOME says now.
+          env -u XDG_DATA_HOME "$pkg/install.sh"
           installed "the upgrade"
+          if [ -e "$HOME/.local/share/applications/$bundle_id.desktop" ]; then
+            echo "::error::the upgrade without XDG_DATA_HOME made a second menu entry"
+            exit 1
+          fi
 
           # While the app's instance lock is held, the install changes nothing and ends with 3.
           mkdir -p "$data_root/state"
@@ -277,14 +291,21 @@ jobs:
           fi
 
           # The removal: --cleanup deletes the data folder (the state folder made above), then the
-          # script removes what install.sh made.
-          "$prog/uninstall.sh"
+          # script removes what install.sh made, where the first install recorded it.
+          env -u XDG_DATA_HOME "$prog/uninstall.sh"
           for path in "$prog" "$link" "$entry" "$icon" "$data_root"; do
             if [ -e "$path" ] || [ -L "$path" ]; then
               echo "::error::$path is still there after uninstall.sh"
               exit 1
             fi
           done
+          # Once more, with nothing installed: it says so and ends with 0.
+          said=$(env -u LANGUAGE LC_ALL=C "$pkg/uninstall.sh")
+          printf '%s\n' "$said"
+          if ! printf '%s\n' "$said" | grep -q "isn't installed for this user"; then
+            echo "::error::uninstall.sh with nothing installed did not say so"
+            exit 1
+          fi
 
       # Uploaded as-is (not zipped again): a zipped artifact loses the executable bits that
       # the macOS app and the Linux binary need, and users would get a zip inside a zip.

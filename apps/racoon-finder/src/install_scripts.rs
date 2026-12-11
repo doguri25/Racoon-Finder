@@ -3,6 +3,7 @@
 //! template of the menu entry. These tests hold them to [`rf_core::identity`], to this
 //! executable's name and to the folders [`AppPaths`] gives a Linux install: above all, the
 //! program folder lies outside the data folder, which the clean removal deletes whole.
+//! The menu entry names the windows' app id, which `rf_ui::run` sets.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -14,6 +15,8 @@ use rf_ui::instance::LOCK_FILE;
 const INSTALL: &str = include_str!("../../../installer/linux/install.sh");
 const UNINSTALL: &str = include_str!("../../../installer/linux/uninstall.sh");
 const DESKTOP: &str = include_str!("../../../installer/linux/app.desktop");
+/// Where the app gives its windows their app id (`slint::set_xdg_app_id`).
+const UI_RUN: &str = include_str!("../../../crates/rf-ui/src/lib.rs");
 
 /// The name of the executable the scripts install: this one's.
 const EXE_NAME: &str = env!("CARGO_BIN_NAME");
@@ -79,6 +82,21 @@ fn expand(value: &str, vars: &HashMap<&str, String>) -> Option<String> {
     }
     out.push_str(rest);
     Some(out)
+}
+
+/// The lines of `script` from the first one that starts with `first` to the first one after it
+/// that starts with `last`, both kept.
+fn block<'a>(script: &'a str, first: &str, last: &str) -> Vec<&'a str> {
+    let lines: Vec<&str> = script.lines().collect();
+    let start = lines
+        .iter()
+        .position(|line| line.starts_with(first))
+        .unwrap_or_else(|| panic!("no line starts with {first}"));
+    let end = lines[start..]
+        .iter()
+        .position(|line| line.starts_with(last))
+        .unwrap_or_else(|| panic!("no line starts with {last} after {first}"));
+    lines[start..=start + end].to_vec()
 }
 
 /// The script's top-level variables whose values `expand` can work out, with `HOME` = `home`.
@@ -154,9 +172,24 @@ fn the_program_folder_is_not_in_the_data_folder_the_clean_removal_deletes() {
                 .unwrap_or_else(|| panic!("{name} is not set from plain values")),
         )
     };
+    // Both work out every place with the same lines, the menu entry and the icon too (from
+    // XDG_DATA_HOME, or from what the first install recorded).
+    assert_eq!(
+        block(INSTALL, "prog_dir=", "hicolor_dir="),
+        block(UNINSTALL, "prog_dir=", "hicolor_dir="),
+        "install.sh and uninstall.sh work out the places differently"
+    );
     let install = layout(INSTALL, &home);
     let uninstall = layout(UNINSTALL, &home);
-    for name in ["prog_dir", "bin_dir", "link", "exe", "data_root", "lock"] {
+    for name in [
+        "prog_dir",
+        "bin_dir",
+        "link",
+        "exe",
+        "data_root",
+        "lock",
+        "paths",
+    ] {
         assert_eq!(
             path(&install, name),
             path(&uninstall, name),
@@ -166,6 +199,7 @@ fn the_program_folder_is_not_in_the_data_folder_the_clean_removal_deletes() {
     let program = path(&install, "prog_dir");
     assert_eq!(path(&install, "exe"), exe);
     assert_eq!(program, exe.parent().expect("a folder"));
+    assert_eq!(path(&install, "paths").parent(), Some(program.as_path()));
     assert_eq!(
         path(&install, "link"),
         home.join(".local").join("bin").join(EXE_NAME)
@@ -198,6 +232,7 @@ fn the_desktop_entry_template_lists_the_app_for_folders_and_install_sh_fills_it_
         "Name[ko]=@NAME@",
         "Exec=@EXEC@ %F",
         "Icon=@ICON@",
+        "StartupWMClass=@APP_ID@",
         "Terminal=false",
         "Categories=System;FileTools;FileManager;",
         "MimeType=inode/directory;",
@@ -215,13 +250,33 @@ fn the_desktop_entry_template_lists_the_app_for_folders_and_install_sh_fills_it_
             rest = &after[end + 1..];
         }
     }
-    assert_eq!(placeholders, BTreeSet::from(["EXEC", "ICON", "NAME"]));
+    assert_eq!(
+        placeholders,
+        BTreeSet::from(["APP_ID", "EXEC", "ICON", "NAME"])
+    );
     for name in placeholders {
         assert!(
             INSTALL.contains(&format!("s|@{name}@|")),
             "install.sh does not fill in @{name}@"
         );
     }
+    // The icon's name and the windows' class are the bundle id, which the app gives its windows
+    // as their app id: a dock then shows them with the entry's icon.
+    for name in ["ICON", "APP_ID"] {
+        assert!(
+            INSTALL.contains(&format!("s|@{name}@|$(sed_text \"$BUNDLE_ID\")|g")),
+            "install.sh does not fill in @{name}@ with BUNDLE_ID"
+        );
+    }
+    let code: String = UI_RUN
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"))
+        .collect();
+    assert!(
+        code.contains("set_xdg_app_id(rf_core::identity::BUNDLE_ID)"),
+        "rf_ui::run gives the windows no app id, or not BUNDLE_ID"
+    );
     let product = product();
     for line in &lines {
         assert!(

@@ -153,6 +153,10 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     let _ = slint::BackendSelector::new()
         .with_winit_custom_application_handler(LoopHooks)
         .select();
+    // The windows' Wayland app id and X11 class (only there; once a backend is selected): the
+    // name of the Linux menu entry, installer/linux/app.desktop's StartupWMClass, so a dock
+    // matches the windows to its icon.
+    let _ = slint::set_xdg_app_id(rf_core::identity::BUNDLE_ID);
     let paths = rf_core::AppPaths::detect()?;
     paths.ensure_dirs()?;
     // The instance that runs shows its window, which may be hidden behind the tray icon; only
