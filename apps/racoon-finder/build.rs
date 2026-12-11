@@ -4,9 +4,10 @@
 //!
 //! Only when a Windows host builds for Windows with the MSVC toolchain, as CI and the demo
 //! packages do: the resource compiler (`rc.exe`) comes with the Windows SDK that the toolchain
-//! links against. Any other build leaves the resources out and changes nothing else. That is the
-//! development container's clippy for the Windows targets: it runs on Linux, where neither
-//! `rc.exe` nor the SDK is, and only checks the code, which does not need the resources.
+//! links against. Any other build leaves the resources out and changes nothing else; a Windows
+//! host building for another Windows toolchain says so in a warning. Leaving them out is right
+//! for the development container's clippy for the Windows targets: it runs on Linux, where
+//! neither `rc.exe` nor the SDK is, and only checks the code, which does not need the resources.
 
 /// The icon, from this crate's folder.
 const ICON: &str = "../../installer/icons/app.ico";
@@ -16,6 +17,12 @@ fn main() {
     let env = |name: &str| std::env::var(name).unwrap_or_default();
     if env("CARGO_CFG_TARGET_OS") == "windows" && env("CARGO_CFG_TARGET_ENV") == "msvc" {
         windows_resources(&env("CARGO_MANIFEST_DIR"));
+    } else if cfg!(windows) && env("CARGO_CFG_TARGET_OS") == "windows" {
+        // A Windows host building for another Windows toolchain (GNU, say) would otherwise ship
+        // an executable without its icon, without a word.
+        println!(
+            "cargo:warning=no icon or version resource: only an MSVC build embeds them (build.rs)"
+        );
     }
 }
 

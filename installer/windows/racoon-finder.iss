@@ -111,8 +111,14 @@ english.RfBackupAsk=Back up the settings before uninstalling?%n%nYes copies the 
 korean.RfBackupAsk=삭제하기 전에 설정을 백업할까요?%n%n"예"를 누르면 설정 파일을 문서 폴더의 RacoonFinder-settings-backup.toml로 복사합니다.
 english.RfCleanupNotStarted=The program that cleans up the app's data couldn't be started. Uninstalling goes on.%nIf the folders %APPDATA%\RacoonFinder and %LOCALAPPDATA%\RacoonFinder are still there, delete them yourself.
 korean.RfCleanupNotStarted=앱의 데이터를 정리하는 프로그램을 실행하지 못했습니다. 프로그램은 계속 삭제합니다.%n%APPDATA%\RacoonFinder 와 %LOCALAPPDATA%\RacoonFinder 폴더가 남아 있으면 직접 지워 주세요.
-english.RfBackupFailed=The settings couldn't be backed up, so the app's settings and history were not deleted (exit code 4).%nUninstalling goes on. The settings are left as they were.
-korean.RfBackupFailed=설정을 백업하지 못해 앱의 설정과 기록은 지우지 않았습니다 (종료 코드 4).%n프로그램은 계속 삭제합니다. 설정은 그대로 남아 있습니다.
+; Exit codes 3 and 4 of --cleanup, and the replacement still in place: the uninstall stops before
+; any file is removed, and running the uninstaller again does the whole removal.
+english.RfCleanupRunning=Racoon Finder is still running, so nothing was removed. Quit it and run the uninstaller again.
+korean.RfCleanupRunning=Racoon Finder가 아직 실행 중이라 아무것도 지우지 않았습니다. 앱을 끝낸 뒤 제거 프로그램을 다시 실행하세요.
+english.RfBackupFailed=The settings couldn't be backed up, so nothing was removed (exit code 4).%nRun the uninstaller again and answer No to the backup question.
+korean.RfBackupFailed=설정을 백업하지 못해 아무것도 지우지 않았습니다 (종료 코드 4).%n제거 프로그램을 다시 실행하고 백업 질문에 "아니요"를 누르세요.
+english.RfWinxStillOn=Folders are still set to open in Racoon Finder, so nothing was removed: without the program, folders would no longer open.%nStart Racoon Finder, untick View ▸ Settings ▸ Replace File Explorer (Experimental) ▸ On, quit it, and run the uninstaller again. If Racoon Finder doesn't start, install it again first.
+korean.RfWinxStillOn=폴더가 아직 Racoon Finder에서 열리도록 되어 있어 아무것도 지우지 않았습니다. 지금 프로그램을 지우면 폴더가 열리지 않습니다.%nRacoon Finder를 실행해 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기의 체크를 풀고, 앱을 끝낸 뒤 제거 프로그램을 다시 실행하세요. Racoon Finder가 실행되지 않으면 먼저 다시 설치하세요.
 english.RfCleanupPartly=Not all of the app's data could be cleaned up (exit code [code]).%nUninstalling goes on. If the folders %APPDATA%\RacoonFinder and %LOCALAPPDATA%\RacoonFinder are still there, delete them yourself.
 korean.RfCleanupPartly=앱의 데이터를 모두 정리하지 못했습니다 (종료 코드 [code]).%n프로그램은 계속 삭제합니다. %APPDATA%\RacoonFinder 와 %LOCALAPPDATA%\RacoonFinder 폴더가 남아 있으면 직접 지워 주세요.
 
@@ -193,43 +199,77 @@ begin
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
 end;
 
+// Ends the uninstall with a message (none when silent): Abort in usUninstall stops it before the
+// uninstall log is processed, so no file is removed and the uninstaller can be run again.
+procedure StopUninstall(const Why, MessageName: String);
+begin
+  Log('stopping the uninstall, nothing removed: ' + Why);
+  if not UninstallSilent then
+    SuppressibleMsgBox(CustomMessage(MessageName), mbError, MB_OK, IDOK);
+  Abort;
+end;
+
+// Whether the folders' open command, the first key of the File Explorer replacement
+// (crates/rf-ui/src/winx.rs), still runs this install's rf-open.exe (the case of a path does not
+// matter to Windows).
+function ReplacementStillOn(): Boolean;
+var
+  Command: String;
+begin
+  Result := False;
+  if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Classes\Directory\shell\open\command', '', Command) then
+    Result := Pos(AnsiLowerCase(ExpandConstant('{app}\rf-open.exe')), AnsiLowerCase(Command)) > 0;
+end;
+
 // Runs before the files are deleted (usUninstall comes before the uninstall log is processed),
 // while racoon-finder.exe and rf-open.exe are still there. --cleanup asks a running app to quit,
 // puts back what the app changed (the File Explorer replacement too), and deletes its settings,
-// cache and logs. A failure is reported but never stops the uninstall.
+// cache and logs. The uninstall stops, removing nothing, when the user can fix the cause and run
+// the uninstaller again: the app still runs (3) or the backup failed (4), which both leave the
+// replacement in place; or the replacement still runs this rf-open.exe once --cleanup is over,
+// however it ended, and deleting the launcher would leave folders that no longer open. Any other
+// failure is reported (unless silent) and the uninstall goes on.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Exe, Params, Backup, Note: String;
   Code: Integer;
+  Started: Boolean;
 begin
   if CurUninstallStep <> usUninstall then Exit;
   Exe := ExpandConstant('{app}\racoon-finder.exe');
-  if not FileExists(Exe) then Exit;
-  Params := '--cleanup';
-  if BackupSettings then
+  Started := False;
+  Code := 0;
+  if FileExists(Exe) then
   begin
-    Backup := ExpandConstant('{userdocs}\RacoonFinder-settings-backup.toml');
-    Params := Params + ' --backup-settings "' + Backup + '"';
-  end;
-  if not Exec(Exe, Params, '', SW_HIDE, ewWaitUntilTerminated, Code) then
-  begin
-    Log('could not start ' + Exe + ': ' + SysErrorMessage(Code));
-    if not UninstallSilent then
-      SuppressibleMsgBox(CustomMessage('RfCleanupNotStarted'), mbError, MB_OK, IDOK);
+    Params := '--cleanup';
+    if BackupSettings then
+    begin
+      Backup := ExpandConstant('{userdocs}\RacoonFinder-settings-backup.toml');
+      Params := Params + ' --backup-settings "' + Backup + '"';
+    end;
+    Started := Exec(Exe, Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
+    if not Started then
+      Log('--cleanup failed: could not start ' + Exe + ': ' + SysErrorMessage(Code))
+    else if Code = 0 then
+      Log('--cleanup done')
+    else
+      Log('--cleanup exit code ' + IntToStr(Code));
+    if Started and (Code = 3) then
+      StopUninstall('the app is still running', 'RfCleanupRunning');
+    if Started and (Code = 4) then
+      StopUninstall('the settings could not be backed up', 'RfBackupFailed');
   end
+  else
+    Log('--cleanup not run: ' + Exe + ' is missing');
+  if ReplacementStillOn() then
+    StopUninstall('folders still open through ' + ExpandConstant('{app}\rf-open.exe'), 'RfWinxStillOn');
+  if UninstallSilent or not FileExists(Exe) then Exit;
+  if not Started then
+    SuppressibleMsgBox(CustomMessage('RfCleanupNotStarted'), mbError, MB_OK, IDOK)
   else if Code <> 0 then
   begin
-    Log('--cleanup exit code ' + IntToStr(Code));
-    if not UninstallSilent then
-    begin
-      if Code = 4 then
-        SuppressibleMsgBox(CustomMessage('RfBackupFailed'), mbError, MB_OK, IDOK)
-      else
-      begin
-        Note := CustomMessage('RfCleanupPartly');
-        StringChangeEx(Note, '[code]', IntToStr(Code), True);
-        SuppressibleMsgBox(Note, mbError, MB_OK, IDOK);
-      end;
-    end;
+    Note := CustomMessage('RfCleanupPartly');
+    StringChangeEx(Note, '[code]', IntToStr(Code), True);
+    SuppressibleMsgBox(Note, mbError, MB_OK, IDOK);
   end;
 end;

@@ -1,6 +1,6 @@
 //! `--winx on|off` (WINX-01): puts the app in File Explorer's place for folders, or takes it out
-//! of it, with no window. The installer runs it for its task "탐색기 대체로 쓰기", hidden, and
-//! reads the exit code ([`Exit`]).
+//! of it, with no window. The installer runs it for its task `winx` ("탐색기 대체 (실험적)"),
+//! hidden, and reads the exit code ([`Exit`]).
 //!
 //! It reads the settings (Win+E도 and the escape key are theirs), makes or puts back the
 //! registration through the ledger ([`rf_ui::winx`]), tells the shell, and saves
