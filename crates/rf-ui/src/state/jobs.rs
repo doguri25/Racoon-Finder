@@ -562,6 +562,11 @@ impl AppState {
                 self.close();
                 self.update_step(step)
             }
+            ConfirmPurpose::InstallDownloaded(file) => {
+                let file = file.clone();
+                self.close();
+                self.install_downloaded_accepted(file)
+            }
         }
     }
 

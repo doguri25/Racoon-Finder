@@ -490,6 +490,9 @@ pub enum ConfirmPurpose {
     NewVersion(Box<NewVersion>),
     /// 설치하고 다시 시작 while jobs run: the question before the app ends, then `step`.
     QuitToUpdate(UpdateStep),
+    /// The installer downloaded to this file is here while a window shows something else: its
+    /// button (설치하고 다시 시작) starts it; 나중에 does nothing.
+    InstallDownloaded(PathBuf),
 }
 
 /// What 설치하고 다시 시작 does once the question before the app ends is answered yes.
@@ -699,6 +702,22 @@ impl Confirm {
         Confirm::spoken(ConfirmPurpose::NewVersion(Box::new(new)), true, words)
     }
 
+    /// The installer of a new version, downloaded to `file`, is here while a window shows
+    /// something else (a name being typed, a question): the window asks before the installer ends
+    /// the app over it. 설치하고 다시 시작 starts it; 나중에, in 취소's place, where the keys start
+    /// (it shows by itself), does nothing.
+    pub fn install_downloaded(file: PathBuf) -> Confirm {
+        Confirm::said(ConfirmPurpose::InstallDownloaded(file), true, || {
+            ConfirmWords {
+                title: words::update_title().to_owned(),
+                message: words::update_downloaded().to_owned(),
+                ok: words::update_install_button().to_owned(),
+                cancel: words::update_later_button().to_owned(),
+                ..ConfirmWords::default()
+            }
+        })
+    }
+
     /// The question before 하위 폴더에 적용 gives `view` to `folder`, called `name`, and the
     /// folders below it, of which `below` have views of their own that they would forget.
     pub fn apply_view_below(folder: VPath, view: FolderView, name: &str, below: usize) -> Confirm {
@@ -829,7 +848,8 @@ impl Confirm {
             | ConfirmPurpose::RemoveApp
             | ConfirmPurpose::RemoveAppWithJobs { .. }
             | ConfirmPurpose::NewVersion(_)
-            | ConfirmPurpose::QuitToUpdate(_) => None,
+            | ConfirmPurpose::QuitToUpdate(_)
+            | ConfirmPurpose::InstallDownloaded(_) => None,
         }
     }
 }

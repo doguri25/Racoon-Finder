@@ -12,11 +12,16 @@
 //! - 나중에 (and Esc) closes it.
 //!
 //! Once the package is there ([`AppState::update_downloaded`]), jobs that run then are asked
-//! about the same way; without, or once that is answered yes, the window is the closing note and
-//! takes no click until a worker has started the installer ([`UpdateWork::Install`]). Started,
-//! the app ends the way it always does ([`AppState::install_started`]): the settings are written
-//! and the lock goes. Not started, the window is the window again, with what it showed, and a
-//! notice says why ([`AppState::install_failed`]). Jobs are never ended without the question.
+//! about the same way. With none, a window that shows something else then (a name being typed,
+//! a question), this one or another, asks again ([`Confirm::install_downloaded`]) once it is
+//! answered, rather than drop it. Without either, or once that is answered yes, the window is the
+//! closing note and takes no click until a worker has started the installer
+//! ([`UpdateWork::Install`]); every other window takes no more work meanwhile either
+//! ([`AppState::install_elsewhere`]). Started, the app ends the way it always does
+//! ([`AppState::install_started`]): the settings are written and the lock goes. Not started, the
+//! windows are the windows again, with what they showed, and a notice says why
+//! ([`AppState::install_failed`], [`AppState::install_released`]). Jobs are never ended without
+//! the question.
 
 use std::path::PathBuf;
 
@@ -34,7 +39,7 @@ pub enum UpdateWork {
     /// worker thread; a failure shows as a notice.
     OpenPage(String),
     /// Download the package of the new version on a worker thread, then hand the file to
-    /// [`AppState::update_downloaded`]. Only one download at a time, and none during a check.
+    /// [`AppState::update_downloaded`]. Only one download at a time; a check may run beside it.
     Download(Box<NewVersion>),
     /// Start the installer downloaded to this file on a worker thread, without waiting for it,
     /// then hand how it went to [`AppState::install_started`] or [`AppState::install_failed`].
@@ -102,9 +107,14 @@ impl AppState {
     }
 
     /// The download has ended with `result`, the installer's file or why not: the note goes.
-    /// With the file, the installer starts once the jobs that run, if any, are asked about. A
-    /// download that failed says why; one stopped as the app ends says nothing.
-    pub fn update_downloaded(&mut self, result: Result<PathBuf, UpdateError>) -> Vec<Effect> {
+    /// With the file, the installer starts ([`AppState::install_downloaded`]; `shows_elsewhere`:
+    /// another window shows something, a name being typed or a question). A download that failed
+    /// says why; one stopped as the app ends says nothing.
+    pub fn update_downloaded(
+        &mut self,
+        result: Result<PathBuf, UpdateError>,
+        shows_elsewhere: bool,
+    ) -> Vec<Effect> {
         let mut effects: Vec<Effect> = self
             .update_note
             .take()
@@ -115,19 +125,57 @@ impl AppState {
             return effects;
         }
         match result {
-            Ok(file) => effects.extend(self.ask_before_update(UpdateStep::Install(file))),
+            Ok(file) => effects.extend(self.install_downloaded(file, shows_elsewhere)),
             Err(UpdateError::Stopped) => {}
             Err(error) => effects.push(Effect::Notice(words::update_download_failed(&error))),
         }
         effects
     }
 
-    /// The installer at `file` is about to start: the window is the closing note and takes no
-    /// click or key, as when the app ends. What showed and what waited to show are kept aside,
-    /// not answered or dropped: the installer may not start ([`AppState::install_failed`]).
-    fn begin_install(&mut self, file: PathBuf) -> Vec<Effect> {
-        if self.quitting {
+    /// The installer downloaded to `file` is here. Jobs that run are asked about first
+    /// ([`Confirm::quit_to_update`]). With none, the installer starts at once, unless this
+    /// window shows something (a name being typed, a question), or another one does
+    /// (`shows_elsewhere`): the installer would end the app over it, so the window asks again
+    /// ([`Confirm::install_downloaded`]), after what this one shows, and 나중에 there does
+    /// nothing (the folder goes a day later).
+    fn install_downloaded(&mut self, file: PathBuf, shows_elsewhere: bool) -> Vec<Effect> {
+        if self.jobs.active() == 0 && (self.modal.is_some() || shows_elsewhere) {
+            self.open(Modal::Confirm(Confirm::install_downloaded(file)));
             return Vec::new();
+        }
+        self.ask_before_update(UpdateStep::Install(file))
+    }
+
+    /// 설치하고 다시 시작 of the window that asks again ([`Confirm::install_downloaded`]): the
+    /// installer starts, after the question before the app ends when jobs run by now.
+    pub(super) fn install_downloaded_accepted(&mut self, file: PathBuf) -> Vec<Effect> {
+        self.ask_before_update(UpdateStep::Install(file))
+    }
+
+    /// The installer at `file` is about to start: the window is the closing note and takes no
+    /// click or key, as when the app ends ([`AppState::hold_for_install`]).
+    fn begin_install(&mut self, file: PathBuf) -> Vec<Effect> {
+        if !self.hold_for_install() {
+            return Vec::new();
+        }
+        vec![Effect::Update(UpdateWork::Install(file))]
+    }
+
+    /// Another window starts the installer of a new version: this one takes no more work
+    /// meanwhile, as at the app's end, and shows the same closing note. What it showed comes back
+    /// if the installer does not start ([`AppState::install_released`]).
+    pub fn install_elsewhere(&mut self) -> Vec<Effect> {
+        self.hold_for_install();
+        Vec::new()
+    }
+
+    /// The window waits for the installer to start: it is the closing note and takes no click or
+    /// key, as when the app ends. What showed and what waited to show are kept aside, not
+    /// answered or dropped, apart from this update's own questions: the installer may not start.
+    /// `false` when the app ends already.
+    fn hold_for_install(&mut self) -> bool {
+        if self.quitting {
+            return false;
         }
         // The questions of this update go: they are answered.
         let of_this_update = |modal: &Modal| {
@@ -136,7 +184,9 @@ impl AppState {
                 Modal::Confirm(confirm)
                     if matches!(
                         confirm.purpose,
-                        ConfirmPurpose::NewVersion(_) | ConfirmPurpose::QuitToUpdate(_)
+                        ConfirmPurpose::NewVersion(_)
+                            | ConfirmPurpose::QuitToUpdate(_)
+                            | ConfirmPurpose::InstallDownloaded(_)
                     )
             )
         };
@@ -147,10 +197,10 @@ impl AppState {
             .chain(self.later.drain(..))
             .filter(|modal| !of_this_update(modal))
             .collect();
-        self.toast = None;
+        // The toast stays: a click on it does nothing while the app seems to end.
         self.quitting = true;
         self.installing = true;
-        vec![Effect::Update(UpdateWork::Install(file))]
+        true
     }
 
     /// Whether the window waits for the installer to start: it shows the closing note.
@@ -174,14 +224,31 @@ impl AppState {
     /// The installer did not start, for `reason`: the window is the window again, with what it
     /// showed, and a notice says so. The app goes on.
     pub fn install_failed(&mut self, reason: &str) -> Vec<Effect> {
-        if !self.installing {
+        if !self.release_install() {
             return Vec::new();
+        }
+        vec![Effect::Notice(words::update_installer_failed(reason))]
+    }
+
+    /// The installer that another window started has started or not: this window is the window
+    /// again, with what it showed. Should the app end now, it closes for the end as every window
+    /// does ([`AppState::app_ends`]).
+    pub fn install_released(&mut self) -> Vec<Effect> {
+        self.release_install();
+        Vec::new()
+    }
+
+    /// The wait for the installer is over: what was kept aside shows again, in its order, and
+    /// the window takes work. `false` when it did not wait.
+    fn release_install(&mut self) -> bool {
+        if !self.installing {
+            return false;
         }
         self.installing = false;
         self.quitting = false;
         for modal in std::mem::take(&mut self.install_stash) {
             self.open(modal);
         }
-        vec![Effect::Notice(words::update_installer_failed(reason))]
+        true
     }
 }

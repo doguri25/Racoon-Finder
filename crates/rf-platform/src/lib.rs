@@ -11,6 +11,7 @@ pub mod known;
 pub mod links;
 pub mod meta;
 pub mod natural;
+pub mod running;
 pub mod shell;
 pub mod sparse;
 pub mod thumbs;
@@ -38,6 +39,7 @@ pub use links::{
 };
 pub use meta::{copy_extras, set_attributes, set_times};
 pub use natural::{NaturalKey, natural_cmp, portable_natural_cmp};
+pub use running::hold_named_mutex;
 pub use sparse::{DataRanges, data_ranges, file_data_ranges, mark_sparse};
 pub use thumbs::{
     Thumb, ThumbOutcome, bgra_to_rgba_rows, fit_within, os_thumbnail, supports_os_thumbnails,

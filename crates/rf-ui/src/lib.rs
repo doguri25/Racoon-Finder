@@ -159,6 +159,9 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     // matches the windows to its icon.
     let _ = slint::set_xdg_app_id(rf_core::identity::BUNDLE_ID);
     let paths = rf_core::AppPaths::detect()?;
+    // As early as the install mode is known, and for the whole life of the process: the
+    // installer of an update can wait for an installed copy to end (`update::mark_running`).
+    update::mark_running(&paths);
     paths.ensure_dirs()?;
     // The instance that runs shows its window, which may be hidden behind the tray icon; only
     // when it does not answer, and has not ended a while later (one that is ending lets the lock

@@ -1123,6 +1123,17 @@ pub fn update_later_button() -> &'static str {
     t_static("update-later-button")
 }
 
+/// What the window that asks again says when the installer is downloaded while a window shows
+/// something else.
+pub fn update_downloaded() -> &'static str {
+    t_static("update-downloaded")
+}
+
+/// Why a release's page was not opened: its address is not a release page on GitHub.
+pub fn update_not_release_page() -> &'static str {
+    t_static("update-not-release-page")
+}
+
 /// The notice of 지금 확인 when there is no newer version than `current`.
 pub fn update_latest(current: &Version) -> String {
     t("update-latest", &[("current", current.to_string().into())])

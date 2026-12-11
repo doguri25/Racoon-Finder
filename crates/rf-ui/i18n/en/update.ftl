@@ -12,11 +12,14 @@ update-why-page-only = This copy can't update itself. Get the new version from t
 update-install-button = Install and Restart
 update-page-button = Download Page
 update-later-button = Later
+# When the download ends while another window or a dialog shows: asked once more before the app
+# quits.
+update-downloaded = The new version is downloaded. Install it and restart now?
 
 ## Notices
 
 # When Check Now found no newer version.
-update-latest = You have the latest version ({ $current })
+update-latest = You have the latest version ({ $current }).
 # $why: one of the update-error-* below.
 update-check-failed = Couldn't check for a new version: { $why }
 update-downloading = Downloading the new version…
@@ -24,6 +27,8 @@ update-download-failed = Couldn't download the new version: { $why }
 # $reason: what the system said, in English.
 update-installer-failed = Couldn't start the installer, so the app stays open: { $reason }
 update-page-failed = Couldn't open the download page: { $reason }
+# $reason of update-page-failed: the address the release gave isn't a GitHub release page.
+update-not-release-page = the address isn't a release page on GitHub
 # What the window says while the installer starts. Once it has, the app quits.
 update-starting = Starting the new version's installer…
 

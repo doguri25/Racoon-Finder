@@ -4,11 +4,13 @@
 //! once it has started or not.
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use super::*;
 use crate::DialogKind;
 use crate::dialogs::{Confirm, ConfirmPurpose, Modal, UpdateStep};
 use crate::jobs::Started;
+use crate::keys::Command;
 use crate::resolver::{Asked, Question};
 use crate::ui_bridge::dialog_kind;
 use crate::update::{NewVersion, NoInstall};
@@ -168,7 +170,7 @@ fn install_with_no_job_running_downloads_under_a_note_then_starts_the_installer(
 
     let file = installer();
     assert_eq!(
-        state.update_downloaded(Ok(file.clone())),
+        state.update_downloaded(Ok(file.clone()), false),
         [
             Effect::NotBusy(token),
             Effect::Update(UpdateWork::Install(file))
@@ -228,7 +230,7 @@ fn install_with_jobs_running_asks_first_and_cancel_does_nothing() {
 
     // The jobs still run once it is there: asked again before the installer starts.
     let file = installer();
-    assert_eq!(state.update_downloaded(Ok(file.clone())), []);
+    assert_eq!(state.update_downloaded(Ok(file.clone()), false), []);
     let confirm = the_confirm(&state);
     assert_eq!(
         confirm.purpose,
@@ -255,7 +257,7 @@ fn an_installer_that_does_not_start_gives_the_window_back_with_what_it_showed() 
     };
     assert_eq!(state.confirm_alternative(), []);
     assert_eq!(state.confirm_accepted().len(), 1, "the download");
-    assert_eq!(state.update_downloaded(Ok(installer())), []);
+    assert_eq!(state.update_downloaded(Ok(installer()), false), []);
     // A question of the job comes while the question before the installer shows: it waits.
     state.question(question(7));
     assert!(matches!(
@@ -298,7 +300,7 @@ fn a_download_that_fails_says_why_and_one_stopped_as_the_app_ends_says_nothing()
     let token = *token;
     let error = UpdateError::Mismatch("the size differs".to_owned());
     assert_eq!(
-        state.update_downloaded(Err(error.clone())),
+        state.update_downloaded(Err(error.clone()), false),
         [
             Effect::NotBusy(token),
             Effect::Notice(words::update_download_failed(&error))
@@ -309,7 +311,7 @@ fn a_download_that_fails_says_why_and_one_stopped_as_the_app_ends_says_nothing()
     state.update_downloading();
     assert!(
         !state
-            .update_downloaded(Err(UpdateError::Stopped))
+            .update_downloaded(Err(UpdateError::Stopped), false)
             .iter()
             .any(|effect| matches!(effect, Effect::Notice(_)))
     );
@@ -317,7 +319,7 @@ fn a_download_that_fails_says_why_and_one_stopped_as_the_app_ends_says_nothing()
     // The app ends while it downloads: the file that comes starts nothing.
     state.update_downloading();
     assert!(state.begin_quit().contains(&Effect::Quit));
-    let after = state.update_downloaded(Ok(installer()));
+    let after = state.update_downloaded(Ok(installer()), false);
     assert!(
         after
             .iter()
@@ -342,7 +344,10 @@ fn the_note_that_another_notice_replaced_does_not_say_itself_again() {
             .iter()
             .any(|effect| matches!(effect, Effect::Busy { .. }))
     );
-    assert_eq!(state.update_downloaded(Err(UpdateError::Stopped)), []);
+    assert_eq!(
+        state.update_downloaded(Err(UpdateError::Stopped), false),
+        []
+    );
 }
 
 #[test]
@@ -368,4 +373,112 @@ fn every_error_of_a_check_has_its_own_words() {
         "최신 버전입니다 (0.6.0)",
         "the running version, with no particle after it"
     );
+}
+
+/// The package is there while the window shows something else, here the name window of a new
+/// folder: the installer would end the app over the name being typed, so it does not start;
+/// once the name window is answered, the window asks again. 나중에 there does nothing.
+#[test]
+fn a_download_that_ends_over_a_dialog_asks_again_after_it() {
+    let new_folder = |state: &mut AppState| {
+        state.key(Command::NewFolder, NONE, Paging::rows(1), Instant::now());
+        assert!(matches!(state.modal(), Some(Modal::Name(_))));
+    };
+    let mut state = found(new_version(Ok(())));
+    assert_eq!(state.confirm_alternative().len(), 1, "the download");
+    new_folder(&mut state);
+    let file = installer();
+    assert_eq!(state.update_downloaded(Ok(file.clone()), false), []);
+    assert!(!state.quitting() && !state.installing());
+    assert!(
+        matches!(state.modal(), Some(Modal::Name(_))),
+        "the name is not dropped"
+    );
+
+    state.dialog_cancelled();
+    let confirm = the_confirm(&state);
+    assert_eq!(
+        confirm.purpose,
+        ConfirmPurpose::InstallDownloaded(file.clone())
+    );
+    assert_eq!(confirm.title, words::update_title());
+    assert_eq!(confirm.message, words::update_downloaded());
+    assert_eq!(confirm.ok, words::update_install_button());
+    assert_eq!(confirm.alt, "");
+    assert_eq!(confirm.cancel, words::update_later_button());
+    assert!(
+        confirm.danger,
+        "it shows by itself: the keys start on 나중에"
+    );
+    assert_eq!(state.dialog_cancelled(), []);
+    assert_eq!(state.modal(), None);
+    assert!(!state.quitting());
+
+    // Another window shows something: asked at once, and answered yes, the installer starts.
+    assert_eq!(state.update_downloaded(Ok(file.clone()), true), []);
+    assert_eq!(
+        the_confirm(&state).purpose,
+        ConfirmPurpose::InstallDownloaded(file.clone())
+    );
+    assert_eq!(
+        state.confirm_accepted(),
+        [Effect::Update(UpdateWork::Install(file.clone()))]
+    );
+    assert!(state.installing() && state.quitting());
+
+    // Jobs that run by the time it is answered are asked about first.
+    let mut state = found(new_version(Ok(())));
+    state.dialog_cancelled();
+    new_folder(&mut state);
+    assert_eq!(state.update_downloaded(Ok(file.clone()), false), []);
+    state.dialog_cancelled();
+    running(&mut state, 1);
+    assert_eq!(state.confirm_accepted(), []);
+    assert_eq!(
+        the_confirm(&state).purpose,
+        ConfirmPurpose::QuitToUpdate(UpdateStep::Install(file))
+    );
+    assert!(!state.quitting());
+}
+
+/// Another window starts the installer: this one is the closing note and takes no work, what it
+/// shows and what comes to ask is kept aside, and it all comes back once the installer has
+/// started or not. Should the app end then, it closes for the end as every window does.
+#[test]
+fn a_window_waits_while_another_starts_the_installer_and_gets_its_dialogs_back() {
+    let mut state = ready(vec![], vec![]);
+    running(&mut state, 1);
+    state.key(Command::NewFolder, NONE, Paging::rows(1), Instant::now());
+    assert_eq!(state.install_elsewhere(), []);
+    assert!(state.installing() && state.quitting());
+    assert_eq!(state.modal(), None);
+    assert_eq!(
+        dialog_kind(state.modal(), state.quitting()),
+        DialogKind::Closing
+    );
+    // A question of a job that comes meanwhile waits.
+    state.question(Question {
+        id: 3,
+        job: JobId(1),
+        asked: Asked::Preflight(Vec::new()),
+    });
+    assert_eq!(state.modal(), None);
+    // Asked again, it changes nothing.
+    assert_eq!(state.install_elsewhere(), []);
+
+    assert_eq!(state.install_released(), []);
+    assert!(!state.installing() && !state.quitting());
+    assert!(matches!(state.modal(), Some(Modal::Name(_))));
+    state.dialog_cancelled();
+    assert!(matches!(state.modal(), Some(Modal::Preflight(q)) if q.id == 3));
+    assert_eq!(state.install_released(), [], "nothing more comes of it");
+
+    // Held again, then released as the app ends: it closes for the end.
+    assert_eq!(state.install_elsewhere(), []);
+    assert_eq!(state.install_released(), []);
+    assert!(state.app_ends());
+    assert!(state.quitting() && state.modal().is_none());
+    // A window that ends already is not held.
+    assert_eq!(state.install_elsewhere(), []);
+    assert!(!state.installing());
 }

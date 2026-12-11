@@ -20,6 +20,10 @@
 //!   and the installer starts from there ([`installer_command`]). Folders a day old go at the
 //!   next start ([`clean_downloads`]).
 //!
+//! - **The mark that the app runs** ([`mark_running`]): an installed copy on Windows holds the
+//!   named mutex [`RUNNING_MUTEX`] for the whole life of its process, which an installer can wait
+//!   for before it replaces the app's files.
+//!
 //! The network itself is `rf_update`'s; the window's part is in `state::update` and
 //! `controller::update`. Everything here that touches the disk runs on a worker thread, or at
 //! the start before the window shows ([`detect`]).
@@ -30,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rf_core::identity::TEMP_PREFIX;
+use rf_core::identity::{RUNNING_MUTEX, TEMP_PREFIX};
 use rf_core::{AppPaths, InstallMode, Os};
 use rf_update::{Entry, Fetch, Found, Release, Signed, Target, UpdateError, Version};
 
@@ -46,6 +50,9 @@ pub const CHECK_EVERY: Duration = Duration::from_hours(24);
 /// The file in the data folder that holds the time of the last check that read the release
 /// list, in seconds since the Unix epoch.
 pub const STAMP_NAME: &str = "update-checked";
+
+/// The file the stamp is written to before it is renamed over [`STAMP_NAME`].
+pub const STAMP_TEMP_NAME: &str = "update-checked.tmp";
 
 /// How old a download folder must be before the start removes it: a day, so that an installer
 /// started from one has long finished.
@@ -86,6 +93,34 @@ pub fn detect(paths: &AppPaths, exe: Option<&Path>) -> UpdateWay {
     way(Os::CURRENT, paths.mode(), uninstaller)
 }
 
+/// Whether a copy on `os`, installed as `mode`, marks that it runs with [`RUNNING_MUTEX`]: an
+/// installed copy on Windows, whose files an installer replaces; not a portable one (the
+/// `PORTABLE_MARKER` file beside its executable), which no installer knows.
+pub fn marks_running(os: Os, mode: InstallMode) -> bool {
+    matches!((os, mode), (Os::Windows, InstallMode::Installed))
+}
+
+/// Marks that the app with the layout `paths` runs, when it does ([`marks_running`]): it holds
+/// [`RUNNING_MUTEX`] until its process ends. A mutex the system refuses is logged, and the app
+/// runs all the same.
+pub fn mark_running(paths: &AppPaths) {
+    if !marks_running(Os::CURRENT, paths.mode()) {
+        return;
+    }
+    if let Err(error) = rf_platform::hold_named_mutex(RUNNING_MUTEX) {
+        log(&format!("the mark that the app runs was not made: {error}"));
+    }
+}
+
+/// Tells what happened where a developer or a report of a user sees it.
+#[expect(
+    clippy::print_stderr,
+    reason = "the app has no log of its own yet; Slint's own messages go to the same place"
+)]
+fn log(line: &str) {
+    eprintln!("update: {line}");
+}
+
 /// Whether the automatic check is due at `now`, after the last check that read the release list
 /// at `last` (both in seconds since the Unix epoch): when there was none, when it is
 /// [`CHECK_EVERY`] old, and when it is in the future (the clock went back, and a stamp ahead of
@@ -115,10 +150,15 @@ pub fn read_stamp(data_dir: &Path) -> Option<u64> {
     text.trim().parse().ok()
 }
 
-/// Writes `now` as the time of the last check that read the release list.
+/// Writes `now` as the time of the last check that read the release list: to [`STAMP_TEMP_NAME`]
+/// first, then renamed over the stamp, so that a write cut off leaves the stamp as it was.
 pub fn write_stamp(data_dir: &Path, now: u64) -> io::Result<()> {
     fs::create_dir_all(data_dir)?;
-    fs::write(stamp_file(data_dir), format!("{now}\n"))
+    let temp = data_dir.join(STAMP_TEMP_NAME);
+    fs::write(&temp, format!("{now}\n"))?;
+    fs::rename(&temp, stamp_file(data_dir)).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
 }
 
 /// The time now, in seconds since the Unix epoch (0 for a clock before it).
@@ -134,8 +174,7 @@ pub fn unix_now() -> u64 {
 pub enum NoInstall {
     /// The release has no signed list, or its list has no package for this build.
     Unsigned,
-    /// The release's signed list could not be verified (its signature, its version, or its
-    /// download).
+    /// The release's signed list could not be verified (its signature or its version).
     Invalid,
     /// This copy cannot replace itself ([`UpdateWay::PageOnly`]).
     PageOnly,
@@ -309,8 +348,11 @@ pub fn installer_command(file: &Path) -> Command {
     command
 }
 
-/// Starts the installer `file` and does not wait for it: it goes on after the app ends, which it
-/// waits for before it replaces the app's files.
+/// Starts the installer `file` and does not wait for it; the app then ends the normal way. The
+/// installer does not wait for the app to end: when it finds the app's files in use, it has the
+/// system's Restart Manager ask the app to close, and a silent install that cannot have it closed
+/// stops without installing. An installed copy marks that it runs with [`RUNNING_MUTEX`] for the
+/// whole life of its process ([`mark_running`]), which an installer can wait for.
 pub fn start_installer(file: &Path) -> io::Result<()> {
     installer_command(file).spawn().map(drop)
 }
@@ -449,6 +491,26 @@ mod tests {
         }
         fs::write(stamp_file(&data), " 42 \r\n").expect("written");
         assert_eq!(read_stamp(&data), Some(42));
+        // Written through a file of its own, renamed over the stamp: none is left, and one left by
+        // a write cut off is no stamp and does not stop the next.
+        fs::write(data.join(STAMP_TEMP_NAME), "4").expect("written");
+        assert_eq!(read_stamp(&data), Some(42));
+        write_stamp(&data, 1_900_000_000).expect("written");
+        assert_eq!(read_stamp(&data), Some(1_900_000_000));
+        assert!(!data.join(STAMP_TEMP_NAME).exists());
+    }
+
+    #[test]
+    fn only_an_installed_windows_copy_marks_that_it_runs() {
+        assert!(marks_running(Os::Windows, InstallMode::Installed));
+        for (os, mode) in [
+            (Os::Windows, InstallMode::Portable),
+            (Os::MacOs, InstallMode::Installed),
+            (Os::Other, InstallMode::Installed),
+            (Os::Other, InstallMode::Portable),
+        ] {
+            assert!(!marks_running(os, mode), "{os:?} {mode:?}");
+        }
     }
 
     fn release(version: Version, names: &[&str]) -> Release {
@@ -789,6 +851,45 @@ mod tests {
         assert_eq!(clean_downloads(&temp, later), 1);
         assert!(!folder.exists());
         assert!(fs::symlink_metadata(&link).is_ok(), "the link stays");
+        assert!(outside.join("keep.txt").is_file());
+    }
+
+    /// The same with Windows junctions, which any user can make: a junction of a download
+    /// folder's name is left alone, and one inside an old download folder is removed without
+    /// what it points at.
+    #[cfg(windows)]
+    #[test]
+    fn cleaning_never_follows_a_junction_out_of_the_temp_folder() {
+        let junction = |at: &Path, to: &Path| {
+            let made = Command::new("cmd")
+                .arg("/c")
+                .arg("mklink")
+                .arg("/J")
+                .arg(at)
+                .arg(to)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("cmd runs");
+            assert!(made.success(), "a junction at {}", at.display());
+        };
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let temp = dir.path().join("tmp");
+        fs::create_dir_all(&temp).expect("a folder");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).expect("a folder");
+        fs::write(outside.join("keep.txt"), b"x").expect("a file");
+        let prefix = download_prefix();
+        let named = temp.join(format!("{prefix}0.7.1-junction"));
+        junction(&named, &outside);
+        let folder = temp.join(format!("{prefix}0.7.1-real"));
+        fs::create_dir_all(&folder).expect("a folder");
+        junction(&folder.join("inside"), &outside);
+
+        let later = SystemTime::now() + KEEP_DOWNLOADS + Duration::from_secs(3600);
+        assert_eq!(clean_downloads(&temp, later), 1);
+        assert!(!folder.exists());
+        assert!(fs::symlink_metadata(&named).is_ok(), "the junction stays");
         assert!(outside.join("keep.txt").is_file());
     }
 }

@@ -623,7 +623,7 @@ pub fn found_places() -> Vec<Place> {
 /// engine shut down, the questions released) and waits for it. The jobs under way are stopped
 /// as at any other end, and the next start offers them again. Nothing when there is no
 /// controller or the end is done. Blocks the thread of the event loop (on macOS the main
-/// thread, while the system waits to end the process) for [`END_WAIT`] at most, about 11.5 s.
+/// thread, while the system waits to end the process) for [`END_WAIT`] at most, about 12.5 s.
 pub fn end_at_exit() {
     if let Some(Some(pending)) = windows::with_active(Controller::end_for_exit) {
         let _ = pending.join();
@@ -644,11 +644,13 @@ pub fn final_settings() -> Option<String> {
 pub const CLEAR_AT_END: Duration = Duration::from_millis(500);
 
 /// How long the work of the app's end takes at most: the clipboard
-/// ([`CLEAR_AT_END`], 0.5 s), the settings ([`FINAL_SAVE_WAIT`], 2 s), the jobs
-/// ([`QUIT_TIMEOUT`], 5 s) and the journal's last records after them
-/// ([`rf_jobs::JOURNAL_GRACE`], 2 s), and the last notifications ([`NOTICE_WAIT`], 2 s).
+/// ([`CLEAR_AT_END`], 0.5 s), the settings ([`FINAL_SAVE_WAIT`], 2 s), the update's check or
+/// download that stops ([`update::STOP_WAIT`], 1 s), the jobs ([`QUIT_TIMEOUT`], 5 s) and the
+/// journal's last records after them ([`rf_jobs::JOURNAL_GRACE`], 2 s), and the last
+/// notifications ([`NOTICE_WAIT`], 2 s).
 pub const END_WAIT: Duration = CLEAR_AT_END
     .saturating_add(FINAL_SAVE_WAIT)
+    .saturating_add(update::STOP_WAIT)
     .saturating_add(QUIT_TIMEOUT)
     .saturating_add(rf_jobs::JOURNAL_GRACE)
     .saturating_add(NOTICE_WAIT);
@@ -656,9 +658,11 @@ pub const END_WAIT: Duration = CLEAR_AT_END
 /// What the app's end does on a worker, after the windows' part ([`End`]): the cancelled cuts
 /// the clipboard may still hold are emptied (waiting [`CLEAR_AT_END`] at most for them all; one
 /// that stays is noted in the log), `last`, the text of the settings, is written (waiting
-/// [`FINAL_SAVE_WAIT`] at most), then the engine shuts down and the jobs' questions are released
-/// ([`Jobs::close_down`]), and the last notification, of the jobs that ended behind the tray
-/// icon, is waited for ([`NOTICE_WAIT`] at most). Blocks: a worker's.
+/// [`FINAL_SAVE_WAIT`] at most), the update's check or download, told to stop, ends (waiting
+/// [`update::STOP_WAIT`] at most: curl does not outlive the app, nor what it wrote), then the
+/// engine shuts down and the jobs' questions are released ([`Jobs::close_down`]), and the last
+/// notification, of the jobs that ended behind the tray icon, is waited for ([`NOTICE_WAIT`] at
+/// most). Blocks: a worker's.
 fn end_work(end: End) {
     let End {
         jobs,
@@ -666,6 +670,7 @@ fn end_work(end: End) {
         notifier,
         last,
         cleared,
+        update,
     } = end;
     // One wait for all the windows' cuts: the clipboard is one.
     let until = Instant::now() + CLEAR_AT_END;
@@ -681,6 +686,7 @@ fn end_work(end: End) {
     if let Some(text) = last {
         let _ = saver.save_within(text, FINAL_SAVE_WAIT);
     }
+    update.wait(update::STOP_WAIT);
     jobs.close_down(QUIT_TIMEOUT);
     // The last notification is not cut off by the end of the app.
     notifier.wait_idle(NOTICE_WAIT);
@@ -731,6 +737,8 @@ struct End {
     /// The answers of the clipboard's workers to the emptying of the cancelled cuts, one for
     /// each window that had one due.
     cleared: Vec<Receiver<Result<bool, ClipboardFailure>>>,
+    /// The update's check or download, told to stop ([`update::stop`]).
+    update: update::Stopping,
 }
 
 /// Notes that a cut cancelled with Esc may still be on the clipboard as the app ends, and why:
@@ -2738,8 +2746,9 @@ impl Controller {
         if let Some(stop) = self.request_stop.borrow().as_ref() {
             stop.stop();
         }
-        // A check or a download under way stops: curl does not outlive the app.
-        update::stop();
+        // A check or a download under way stops now; the end's worker waits for it, so that curl
+        // does not outlive the app.
+        let update = update::stop();
         let mut cleared = Vec::new();
         self.each_window(|c| cleared.extend(c.end_own()));
         let ready = beside::ready_window().filter(|id| *id != self.id);
@@ -2753,6 +2762,7 @@ impl Controller {
             notifier: self.notifier.clone(),
             last,
             cleared,
+            update,
         }
     }
 
@@ -5691,6 +5701,7 @@ mod tests {
             notifier: notifier.clone(),
             last: Some("theme = \"dark\"\n".to_owned()),
             cleared: vec![cleared],
+            update: update::Stopping::default(),
         });
         answering.join().expect("the answer");
         assert!(jobs.is_closed());
@@ -5714,6 +5725,7 @@ mod tests {
             notifier,
             last: None,
             cleared: vec![unanswered, unanswered_too],
+            update: update::Stopping::default(),
         });
         assert!(started.elapsed() >= CLEAR_AT_END);
         assert!(jobs.is_closed());

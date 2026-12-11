@@ -18,6 +18,11 @@ pub const AUMID: &str = "io.github.doguri25.RacoonFinder";
 /// The GitHub repository (`owner/name`) whose releases the app checks for updates (PRD 4.3).
 pub const REPOSITORY: &str = "doguri25/Racoon-Finder";
 
+/// The name of the mutex an installed copy of the app holds on Windows for as long as its
+/// process runs (PRD 4.3). The Windows installer waits for it to go before it replaces the app's
+/// files during an update. Session-local: no `Global\` or `Local\` prefix.
+pub const RUNNING_MUTEX: &str = "io.github.doguri25.RacoonFinder.running";
+
 /// Custom URL scheme registered by the app (PRD MACX-02).
 pub const URL_SCHEME: &str = "racoonfinder";
 
@@ -40,5 +45,15 @@ mod tests {
     #[test]
     fn the_windows_id_is_the_bundle_id() {
         assert_eq!(AUMID, BUNDLE_ID);
+    }
+
+    /// The installer finds the running app by this name: the app's own, in the session's
+    /// namespace (a backslash would name another namespace, or be refused).
+    #[test]
+    fn the_running_mutex_is_named_after_the_bundle_id() {
+        assert_ne!(RUNNING_MUTEX, "");
+        assert!(!RUNNING_MUTEX.contains('\\'));
+        assert!(RUNNING_MUTEX.starts_with(BUNDLE_ID));
+        assert!(RUNNING_MUTEX.len() > BUNDLE_ID.len());
     }
 }

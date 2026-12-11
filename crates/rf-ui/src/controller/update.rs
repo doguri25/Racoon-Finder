@@ -17,9 +17,11 @@
 //!   window of a newer version, or for 지금 확인 a notice; a check that read the release list
 //!   writes the stamp, one that failed does not.
 //! - The download and the start of the installer run on workers; their answers go to the window
-//!   that asked when it is still open, else to the active one.
+//!   that asked when it is still open, else to the active one. While the installer starts, every
+//!   other window takes no more work either, and takes it again if it does not start.
 //! - As the app ends ([`stop`]), a check or a download under way is stopped: curl is killed and
-//!   what it wrote is removed, and nothing is told.
+//!   what it wrote is removed, and nothing is told. The end waits for those workers
+//!   ([`Stopping::wait`], [`STOP_WAIT`] at most), so that curl does not outlive the app.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -27,7 +29,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::time::{Duration, Instant, SystemTime};
 
 use rf_core::AppPaths;
 use rf_core::identity::VERSION;
@@ -53,11 +56,50 @@ struct Run {
     app: Option<App>,
     checking: bool,
     downloading: bool,
+    /// The workers that use the network, each of which ends its channel as it ends: the end of
+    /// the app waits for them ([`stop`]).
+    workers: Vec<Receiver<()>>,
 }
 
 impl Run {
     fn busy(&self) -> bool {
         self.checking || self.downloading
+    }
+
+    /// A worker that uses the network has started, and ends `done` as it ends; those that ended
+    /// are forgotten.
+    fn started(&mut self, done: Receiver<()>) {
+        self.workers
+            .retain(|done| matches!(done.try_recv(), Err(TryRecvError::Empty)));
+        self.workers.push(done);
+    }
+}
+
+/// How long the app's end waits at most for the workers that use the network once they are told
+/// to stop ([`Stopping::wait`]): curl looks at the flag every 100 ms, then it is killed and what
+/// it wrote is removed.
+pub(super) const STOP_WAIT: Duration = Duration::from_secs(1);
+
+/// The workers that use the network as the app ends ([`stop`]), told to stop.
+#[derive(Debug, Default)]
+pub(super) struct Stopping(Vec<Receiver<()>>);
+
+impl Stopping {
+    /// Waits for the workers to end, `bound` at most in all, and says whether they all did; one
+    /// that did not is noted in the log. Blocks: the end's worker.
+    pub(super) fn wait(self, bound: Duration) -> bool {
+        let until = Instant::now() + bound;
+        let ended = self.0.into_iter().all(|done| {
+            let left = until.saturating_duration_since(Instant::now());
+            matches!(
+                done.recv_timeout(left),
+                Ok(()) | Err(RecvTimeoutError::Disconnected)
+            )
+        });
+        if !ended {
+            log("a check or a download had not stopped as the app ended");
+        }
+        ended
     }
 }
 
@@ -89,6 +131,10 @@ type Browse = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 /// Starts the installer at the path, and does not wait for it.
 type Install = dyn Fn(&Path) -> io::Result<()> + Send + Sync;
 
+/// Runs the work on a worker thread with the name; `false` when none could start (the system is
+/// out of threads), and then the work did not run.
+type Spawn = dyn Fn(&str, Box<dyn FnOnce() + Send>) -> bool + Send + Sync;
+
 /// What the update asks of the system: the network, the browser and the installer. The app's
 /// are the system's own ([`System::real`]); the tests give stand-ins.
 #[derive(Clone)]
@@ -96,6 +142,7 @@ struct System {
     network: Arc<Network>,
     browse: Arc<Browse>,
     install: Arc<Install>,
+    spawn: Arc<Spawn>,
 }
 
 impl fmt::Debug for System {
@@ -106,8 +153,8 @@ impl fmt::Debug for System {
 
 impl System {
     /// The system's: curl for the network ([`Curl::find`], stopped by the app's flag), the
-    /// system's way of opening a web page, and the installer started from its folder
-    /// ([`update::start_installer`]).
+    /// system's way of opening a web page, the installer started from its folder
+    /// ([`update::start_installer`]), and threads.
     fn real() -> System {
         System {
             network: Arc::new(|stop| {
@@ -116,8 +163,17 @@ impl System {
             }),
             browse: Arc::new(|page| opener::open(page).map_err(|error| error.to_string())),
             install: Arc::new(update::start_installer),
+            spawn: Arc::new(spawn_thread),
         }
     }
+}
+
+/// Runs `work` on a new thread named `name` ([`Spawn`]).
+fn spawn_thread(name: &str, work: Box<dyn FnOnce() + Send>) -> bool {
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(work)
+        .is_ok()
 }
 
 /// The start of the app, with its folders `paths` and the `way` this copy updates
@@ -151,13 +207,16 @@ pub(super) fn start(paths: &AppPaths, way: UpdateWay) {
         });
 }
 
-/// The app ends: a check or a download under way stops, and none starts any more.
-pub(super) fn stop() {
+/// The app ends: a check or a download under way stops, and none starts any more. Gives the
+/// workers to wait for ([`Stopping::wait`]).
+pub(super) fn stop() -> Stopping {
     RUN.with(|run| {
-        if let Some(app) = &run.borrow().app {
+        let mut run = run.borrow_mut();
+        if let Some(app) = &run.app {
             app.stop.store(true, Ordering::SeqCst);
         }
-    });
+        Stopping(std::mem::take(&mut run.workers))
+    })
 }
 
 fn set_app(app: Option<App>) {
@@ -195,11 +254,16 @@ fn check(asked: Asked) {
     let Some(app) = app else {
         return;
     };
-    let started = on_worker("rf-ui-update-check", move || {
+    let (ends, done) = mpsc::channel();
+    let spawn = Arc::clone(&app.system.spawn);
+    let started = on_worker(&spawn, "rf-ui-update-check", move || {
+        let _ends = ends;
         let result = look(&app, asked, update::unix_now());
         windows::post_app(move || checked(asked, result));
     });
-    if !started {
+    if started {
+        RUN.with(|run| run.borrow_mut().started(done));
+    } else {
         RUN.with(|run| run.borrow_mut().checking = false);
         if asked == Asked::Now {
             windows::with_active(|c| c.notice(words::background_failed()));
@@ -253,7 +317,8 @@ fn checked(asked: Asked, result: Option<Result<Option<Found>, UpdateError>>) {
 
 /// The download that the window `id` asked for has ended with `result`, on the UI thread: it is
 /// no longer under way, and the window that asked, or the active one when it has closed, takes
-/// the file or says why there is none ([`AppState::update_downloaded`]).
+/// the file or says why there is none ([`AppState::update_downloaded`]), knowing whether another
+/// window shows something the installer would end the app over.
 fn downloaded(id: WindowId, result: Result<PathBuf, UpdateError>) {
     RUN.with(|run| run.borrow_mut().downloading = false);
     match &result {
@@ -261,28 +326,60 @@ fn downloaded(id: WindowId, result: Result<PathBuf, UpdateError>) {
         Err(error) => log(&format!("the download failed: {error}")),
     }
     if let Some(to) = to_window(id) {
-        windows::with(to, |c| c.update(|state| state.update_downloaded(result)));
+        let elsewhere = shows_elsewhere(to);
+        windows::with(to, |c| {
+            c.update(|state| state.update_downloaded(result, elsewhere));
+        });
     }
 }
 
+/// Whether a window other than `id` shows a dialog (a name being typed, a question).
+fn shows_elsewhere(id: WindowId) -> bool {
+    let mut shows = false;
+    windows::for_each(|c| {
+        if c.id != id {
+            shows |= c
+                .state
+                .try_borrow()
+                .is_ok_and(|state| state.as_ref().is_some_and(|s| s.modal().is_some()));
+        }
+    });
+    shows
+}
+
 /// The installer that the window `id` was to start has started (`Ok`) or not, on the UI
-/// thread: the window that waits for it ends the app, or is the window again
-/// ([`AppState::install_started`], [`AppState::install_failed`]). Should that window have
-/// closed meanwhile, the active one ends the app all the same once the installer runs.
+/// thread. Every other window is the window again ([`AppState::install_released`]); the one
+/// that waits for it ends the app, or is the window again too ([`AppState::install_started`],
+/// [`AppState::install_failed`]). Should that window have closed meanwhile, the active one ends
+/// the app once the installer runs, asking first about the jobs that run as any end does, or
+/// says that it did not start.
 fn installer_started(id: WindowId, result: &Result<(), String>) {
     if let Err(reason) = result {
         log(&format!("the installer did not start: {reason}"));
     }
-    if windows::with(id, |_| ()).is_some() {
-        windows::with(id, |c| {
-            c.update(|state| match result {
-                Ok(()) => state.install_started(),
-                Err(reason) => state.install_failed(reason),
-            });
+    release_others(id);
+    let waited = windows::with(id, |c| {
+        c.update(|state| match result {
+            Ok(()) => state.install_started(),
+            Err(reason) => state.install_failed(reason),
         });
-    } else if result.is_ok() {
-        windows::with_active(|c| c.update(AppState::begin_quit));
+    });
+    if waited.is_none() {
+        windows::with_active(|c| match result {
+            Ok(()) => c.update(|state| state.quit_asked(true)),
+            Err(reason) => c.notice(&words::update_installer_failed(reason)),
+        });
     }
+}
+
+/// Every window but `id` takes work again after the start of the installer
+/// ([`AppState::install_released`]).
+fn release_others(id: WindowId) {
+    windows::for_each(|c| {
+        if c.id != id {
+            c.update(AppState::install_released);
+        }
+    });
 }
 
 /// The window `id` when it is still open, else the active one; `None` with no window left.
@@ -290,22 +387,11 @@ fn to_window(id: WindowId) -> Option<WindowId> {
     windows::with(id, |_| id).or_else(windows::active)
 }
 
-/// Runs `work` on a worker thread named `name`; `false` when none could start (the system is out
-/// of threads), and then `work` did not run.
-#[cfg(not(test))]
-fn on_worker(name: &str, work: impl FnOnce() + Send + 'static) -> bool {
-    std::thread::Builder::new()
-        .name(name.to_owned())
-        .spawn(work)
-        .is_ok()
-}
-
-/// The tests have no event loop, and what a worker posts waits on the thread that posted it
-/// ([`windows::run_posted`]): the work runs here, at once.
-#[cfg(test)]
-fn on_worker(_name: &str, work: impl FnOnce() + Send + 'static) -> bool {
-    work();
-    true
+/// Runs `work` on a worker thread named `name` through `spawn`, the system's
+/// ([`System::spawn`]); `false` when none could start (the system is out of threads), and then
+/// `work` did not run.
+fn on_worker(spawn: &Arc<Spawn>, name: &str, work: impl FnOnce() + Send + 'static) -> bool {
+    spawn(name, Box::new(work))
 }
 
 /// Tells what happened to a check, a download or the installer where a developer or a report
@@ -318,9 +404,25 @@ fn log(line: &str) {
     eprintln!("update: {line}");
 }
 
-/// Whether `page` is a release's page on GitHub, the only kind of page the window opens.
+/// Whether `page` is a release's page on GitHub, the only kind of page the window opens:
+/// exactly `https://github.com/<owner>/<repository>/releases/tag/<tag>`, with no other segment,
+/// no query or fragment, no backslash, space or control character, and no `.` or `..` for a
+/// name. Any repository: one renamed since keeps its releases (`rf_update::check`).
 fn is_release_page(page: &str) -> bool {
-    page.starts_with("https://github.com/") && page.contains("/releases/tag/")
+    let Some(path) = page.strip_prefix("https://github.com/") else {
+        return false;
+    };
+    if path
+        .chars()
+        .any(|c| matches!(c, '?' | '#' | '\\') || c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let name = |part: &str| !part.is_empty() && part != "." && part != "..";
+    match path.split('/').collect::<Vec<_>>().as_slice() {
+        [owner, repository, "releases", "tag", tag] => name(owner) && name(repository) && name(tag),
+        _ => false,
+    }
 }
 
 impl Controller {
@@ -363,15 +465,17 @@ impl Controller {
         }
     }
 
-    /// Opens `page` in the browser on a worker; a failure shows as a notice.
+    /// Opens `page` in the browser on a worker; a failure, and a page that is not a release's on
+    /// GitHub ([`is_release_page`]), show as a notice.
     fn open_page(&self, app: &App, page: String) {
         if !is_release_page(&page) {
             log(&format!("not a release page, not opened: {page}"));
+            self.notice(&words::update_page_failed(words::update_not_release_page()));
             return;
         }
         let id = self.id;
         let browse = Arc::clone(&app.system.browse);
-        let started = on_worker("rf-ui-update-page", move || {
+        let started = on_worker(&app.system.spawn, "rf-ui-update-page", move || {
             if let Err(reason) = browse(&page) {
                 log(&format!("the page did not open: {reason}"));
                 windows::post_or_active(id, move |c| {
@@ -401,13 +505,17 @@ impl Controller {
         }
         let id = self.id;
         let release = new.release.clone();
-        let started = on_worker("rf-ui-update-download", move || {
+        let (ends, done) = mpsc::channel();
+        let spawn = Arc::clone(&app.system.spawn);
+        let started = on_worker(&spawn, "rf-ui-update-download", move || {
+            let _ends = ends;
             let result = (app.system.network)(&app.stop).and_then(|fetch| {
                 update::download(fetch.as_ref(), &app.temp_dir, &release, &entry)
             });
             windows::post_app(move || downloaded(id, result));
         });
         if started {
+            RUN.with(|run| run.borrow_mut().started(done));
             self.update(AppState::update_downloading);
         } else {
             RUN.with(|run| run.borrow_mut().downloading = false);
@@ -416,15 +524,22 @@ impl Controller {
     }
 
     /// Starts the installer `file` on a worker (an antivirus may hold its start a while); how
-    /// it went comes to [`installer_started`].
+    /// it went comes to [`installer_started`]. Meanwhile every other window takes no more work
+    /// either ([`AppState::install_elsewhere`]), as at the app's end.
     fn start_installer(&self, app: &App, file: PathBuf) {
         let id = self.id;
+        windows::for_each(|c| {
+            if c.id != id {
+                c.update(AppState::install_elsewhere);
+            }
+        });
         let install = Arc::clone(&app.system.install);
-        let started = on_worker("rf-ui-update-install", move || {
+        let started = on_worker(&app.system.spawn, "rf-ui-update-install", move || {
             let result = install(&file).map_err(|error| error.to_string());
             windows::post_app(move || installer_started(id, &result));
         });
         if !started {
+            release_others(id);
             self.update(|state| state.install_failed(words::background_failed()));
         }
     }
@@ -495,6 +610,13 @@ mod tests {
         }
     }
 
+    /// The tests have no event loop, and what a worker posts waits on the thread that posted it
+    /// ([`windows::run_posted`]): the work runs here, at once.
+    fn inline(_name: &str, work: Box<dyn FnOnce() + Send>) -> bool {
+        work();
+        true
+    }
+
     /// What the stand-ins of the browser and the installer were asked.
     #[derive(Clone, Default)]
     struct Record {
@@ -537,6 +659,7 @@ mod tests {
                     Ok(())
                 }
             }),
+            spawn: Arc::new(inline),
         };
         let app = App {
             way,
@@ -568,6 +691,11 @@ mod tests {
 
     fn is_busy() -> bool {
         RUN.with(|run| run.borrow().busy())
+    }
+
+    /// What the start set up goes, and nothing is under way.
+    fn reset() {
+        RUN.with(|run| *run.borrow_mut() = Run::default());
     }
 
     #[test]
@@ -639,12 +767,53 @@ mod tests {
     #[test]
     fn only_a_release_page_on_github_is_opened() {
         assert!(is_release_page(PAGE));
-        assert!(!is_release_page("https://example.com/releases/tag/v1"));
-        assert!(!is_release_page(
-            "http://github.com/owner/app/releases/tag/v1"
+        assert!(is_release_page(
+            "https://github.com/someone-else/renamed/releases/tag/v0.7.1-beta.1"
         ));
-        assert!(!is_release_page("https://github.com/owner/app"));
-        assert!(!is_release_page("file:///etc/passwd"));
+        for page in [
+            "https://example.com/releases/tag/v1",
+            "http://github.com/owner/app/releases/tag/v1",
+            "https://github.com.example/owner/app/releases/tag/v1",
+            "https://github.com/owner/app",
+            "file:///etc/passwd",
+            // Not exactly owner/repository/releases/tag/tag.
+            "https://github.com/owner/app/releases/tag/",
+            "https://github.com/owner/app/releases/tag",
+            "https://github.com/owner/app/releases/tag/v1/",
+            "https://github.com/owner/app/releases/tag/v1/assets",
+            "https://github.com/owner/app/releases/download/v1/setup.exe",
+            "https://github.com/owner/releases/tag/v1",
+            "https://github.com//app/releases/tag/v1",
+            "https://github.com/owner/app/x/releases/tag/v1",
+            "https://github.com/owner/../releases/tag/v1",
+            "https://github.com/owner/app/releases/tag/..",
+            "https://github.com/login?return_to=/owner/app/releases/tag/v1",
+            // No query, fragment, backslash, space or control character.
+            "https://github.com/owner/app/releases/tag/v1?x=1",
+            "https://github.com/owner/app/releases/tag/v1#top",
+            "https://github.com/owner\\app/releases/tag/v1",
+            "https://github.com/owner/app/releases/tag/v 1",
+            "https://github.com/owner/app/releases/tag/v1\n",
+        ] {
+            assert!(!is_release_page(page), "{page:?}");
+        }
+    }
+
+    /// A page that is not a release's on GitHub is not opened, and the window says so.
+    #[test]
+    fn a_page_that_is_not_a_release_s_is_not_opened_and_says_so() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let bench = bench(dir.path());
+        let (app, asked) = test_app(dir.path(), UpdateWay::PageOnly, None, false);
+        set_app(Some(app));
+        let page = "https://github.com/owner/app/releases/download/v1/setup.exe";
+        windows::with_active(|c| c.update_work(UpdateWork::OpenPage(page.to_owned())));
+        slint::platform::update_timers_and_animations();
+        assert!(asked.pages.lock().expect("the record").is_empty());
+        let refused = words::update_page_failed(words::update_not_release_page());
+        assert!(shown(&bench.window, &refused) > 0, "{refused}");
+        reset();
+        bench.finish();
     }
 
     /// The labels with `text` that show in `window` as text.
@@ -930,6 +1099,191 @@ mod tests {
             .count();
         assert_eq!(folders, 1, "only the first download's folder");
         set_app(None);
+        bench.finish();
+    }
+
+    /// The download of a network that writes part of the file, then waits until the app's flag
+    /// says stop, as curl does, and takes a moment more to end, as curl's kill does. Tells
+    /// `entered` where it writes.
+    struct Blocking {
+        stop: Arc<AtomicBool>,
+        entered: Arc<Mutex<mpsc::Sender<PathBuf>>>,
+    }
+
+    impl Fetch for Blocking {
+        fn get(&self, url: &str, _max: u64) -> Result<Vec<u8>, UpdateError> {
+            Err(UpdateError::Network(format!("{url}: no answer")))
+        }
+
+        fn save(&self, _url: &str, to: &Path, _max: u64) -> Result<(), UpdateError> {
+            fs::write(to, b"the first part").map_err(|e| UpdateError::Io(e.to_string()))?;
+            let _ = self
+                .entered
+                .lock()
+                .expect("the channel")
+                .send(to.to_owned());
+            let given_up = Instant::now() + Duration::from_secs(20);
+            while !self.stop.load(Ordering::SeqCst) && Instant::now() < given_up {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            Err(UpdateError::Stopped)
+        }
+    }
+
+    /// The app ends while a download runs on its own thread: the end tells it to stop and waits
+    /// for it, so that once the end is over, no transfer goes on and nothing it wrote is left.
+    #[test]
+    fn the_end_waits_for_the_download_it_stops_which_leaves_nothing() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let bench = bench(dir.path());
+        let url = "https://example.invalid/setup.exe";
+        let (mut app, _) = test_app(dir.path(), UpdateWay::Installer, None, false);
+        let (entered, writes) = mpsc::channel();
+        let entered = Arc::new(Mutex::new(entered));
+        app.system.network = Arc::new(move |stop| {
+            Ok(Box::new(Blocking {
+                stop: Arc::clone(stop),
+                entered: Arc::clone(&entered),
+            }) as Box<dyn Fetch>)
+        });
+        // Real threads: the download runs beside this one, as in the app.
+        app.system.spawn = Arc::new(spawn_thread);
+        set_app(Some(app));
+        answer(|state| state.new_version_found(installable(url, b"the installer")));
+        answer(AppState::confirm_alternative);
+        let file = writes
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the download writes");
+        let folder = file.parent().expect("its folder").to_owned();
+        assert!(file.is_file() && is_busy());
+
+        // The app ends, the way it always does.
+        answer(AppState::begin_quit);
+        let end = windows::with_active(|c| c.quitting.borrow_mut().take()).flatten();
+        end.expect("the end's worker").join().expect("the end");
+        assert!(!file.exists(), "what the download wrote is gone");
+        assert!(!folder.exists(), "its folder is gone");
+        reset();
+        bench.finish();
+    }
+
+    /// A worker that does not end holds the end no longer than the bound; one that ended, or
+    /// was never there, not at all.
+    #[test]
+    fn the_end_waits_for_a_worker_that_does_not_stop_no_longer_than_the_bound() {
+        let (_running, done) = mpsc::channel::<()>();
+        let (ended, done_too) = mpsc::channel::<()>();
+        drop(ended);
+        let started = Instant::now();
+        assert!(!Stopping(vec![done_too, done]).wait(Duration::from_millis(50)));
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        assert!(started.elapsed() < STOP_WAIT);
+        assert!(Stopping::default().wait(STOP_WAIT));
+    }
+
+    /// The installer started for a window that has closed meanwhile: the active window ends the
+    /// app as any end does, asking first about the jobs that run.
+    #[test]
+    fn an_installer_whose_window_has_closed_still_asks_about_the_jobs() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let bench = bench(dir.path());
+        bench.copy_runs("a.txt");
+        let gone = windows::reserve();
+        installer_started(gone, &Ok(()));
+        assert!(bench.asks(), "the question before the app ends");
+        assert!(!bench.quitting());
+        assert!(matches!(shows(), Some(ConfirmPurpose::Quit)));
+
+        // Not started: the active window says so, and nothing ends.
+        answer(AppState::dialog_cancelled);
+        installer_started(gone, &Err("refused".to_owned()));
+        slint::platform::update_timers_and_animations();
+        let refused = words::update_installer_failed("refused");
+        assert!(shown(&bench.window, &refused) > 0, "{refused}");
+        assert!(!bench.quitting());
+        reset();
+        bench.finish();
+    }
+
+    /// Whether window `id` waits for the installer, ends, and what dialog shows over it.
+    fn window_is(id: WindowId) -> (bool, bool, Option<String>) {
+        windows::with(id, |c| {
+            let state = c.state.borrow();
+            let state = state.as_ref().expect("a state");
+            let shows = match state.modal() {
+                Some(Modal::Name(_)) => Some("name".to_owned()),
+                Some(Modal::Confirm(confirm)) => Some(format!("{:?}", confirm.purpose)),
+                Some(other) => Some(format!("{other:?}")),
+                None => None,
+            };
+            (state.installing(), state.quitting(), shows)
+        })
+        .expect("the window is open")
+    }
+
+    /// Two windows; the second shows the name window of a new folder. The download of the first
+    /// ends: rather than end the app over the name being typed, the first asks again. Answered
+    /// yes, the installer starts, and meanwhile the second takes no work either; it does not
+    /// start, and both are the windows they were. The next time it starts, and the app ends with
+    /// both.
+    #[test]
+    fn while_the_installer_starts_every_window_waits_and_none_is_ended_over_a_dialog() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let bench = bench(dir.path());
+        let first = windows::active().expect("the bench's window");
+        let _beside = bench.beside();
+        let second = windows::others(first)[0];
+        windows::with(second, |c| {
+            c.update(|state| {
+                state
+                    .key(
+                        crate::keys::Command::NewFolder,
+                        crate::keys::Mods::NONE,
+                        crate::state::Paging::rows(1),
+                        Instant::now(),
+                    )
+                    .unwrap_or_default()
+            });
+        });
+        assert_eq!(window_is(second), (false, false, Some("name".to_owned())));
+
+        let url = "https://example.invalid/setup.exe";
+        let body = b"the new version's installer";
+        let in_first = |f: &dyn Fn(&mut AppState) -> Vec<crate::state::Effect>| {
+            windows::with(first, |c| c.update(f));
+        };
+        for starts in [false, true] {
+            let served = Served::new(&[(url, body)]);
+            let (app, asked) = test_app(dir.path(), UpdateWay::Installer, Some(served), !starts);
+            set_app(Some(app));
+            in_first(&|state| state.new_version_found(installable(url, body)));
+            in_first(&AppState::confirm_alternative);
+            windows::run_posted();
+            // Downloaded, and asked again rather than started.
+            let (installing, quitting, shows) = window_is(first);
+            assert!(!installing && !quitting);
+            assert!(shows.is_some_and(|shows| shows.starts_with("InstallDownloaded")));
+            assert!(asked.installers.lock().expect("the record").is_empty());
+
+            // 설치하고 다시 시작: both windows wait for the installer, the name kept aside.
+            in_first(&AppState::confirm_accepted);
+            assert_eq!(window_is(first), (true, true, None));
+            assert_eq!(window_is(second), (true, true, None));
+            windows::run_posted();
+            assert_eq!(asked.installers.lock().expect("the record").len(), 1);
+            if starts {
+                // Both close for the app's end.
+                assert_eq!(window_is(first), (false, true, None));
+                assert_eq!(window_is(second), (false, true, None));
+                let end = windows::with(first, |c| c.quitting.borrow_mut().take()).flatten();
+                end.expect("the end's worker").join().expect("the end");
+            } else {
+                assert_eq!(window_is(first), (false, false, None));
+                assert_eq!(window_is(second), (false, false, Some("name".to_owned())));
+            }
+        }
+        reset();
         bench.finish();
     }
 }
