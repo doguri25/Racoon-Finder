@@ -196,6 +196,10 @@ view-winx-portable = 포터블 실행에서는 쓸 수 없음
 view-winx-no-launcher = 앱 옆에 rf-open.exe가 없어 쓸 수 없음
 # Windows에만 있다.
 view-system-menu-first = 오른쪽 클릭에 Windows 메뉴 바로 띄우기
+# 새 버전 확인. 지금 확인은 확인이나 내려받기가 진행되는 동안 꺼진다.
+view-update = 업데이트
+view-update-auto = 자동으로 확인
+view-update-now = 지금 확인
 # 설치한 앱의 Windows에만 있다.
 view-open-uninstaller = 제거 프로그램 열기
 

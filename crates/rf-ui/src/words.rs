@@ -21,6 +21,7 @@ use rf_jobs::{
 use rf_platform::dnd::DropEffect;
 use rf_platform::shell::App;
 use rf_platform::{KnownFolder, LinkKind};
+use rf_update::{UpdateError, Version};
 use rf_vfs::ShellPlace;
 
 use crate::format::{Rounding, format_size, format_size_rounded, short_path};
@@ -31,6 +32,7 @@ use crate::pattern::{MAX_PATTERN_CHARS, PatternError};
 use crate::pick::Validity;
 use crate::state::drop_rule::{DropChoice, Refusal};
 use crate::state::{ClipboardFailure, Column};
+use crate::update::NoInstall;
 
 /// How many characters a path takes at most in a row of a recovered job, beside its buttons:
 /// the middle of a longer one is left out ([`short_path`]), so that the end of the path stays
@@ -1076,6 +1078,76 @@ pub fn winx_no_launcher_off() -> &'static str {
 /// What `--winx` says on a system other than Windows (exit code 2).
 pub fn winx_not_here() -> &'static str {
     t_static("winx-not-here")
+}
+
+/// The title of the window of a newer version.
+pub fn update_title() -> &'static str {
+    t_static("update-title")
+}
+
+/// What the window of a newer version says: the app's name with the `new` version, and the
+/// `current` one.
+pub fn update_message(new: &Version, current: &Version) -> String {
+    t(
+        "update-message",
+        &[
+            ("app", rf_core::identity::DISPLAY_NAME.into()),
+            ("new", new.to_string().into()),
+            ("current", current.to_string().into()),
+        ],
+    )
+}
+
+/// The line of the window of a newer version that says why it is not installed here.
+pub fn update_why(why: NoInstall) -> &'static str {
+    match why {
+        NoInstall::Unsigned => t_static("update-why-unsigned"),
+        NoInstall::Invalid => t_static("update-why-invalid"),
+        NoInstall::PageOnly => t_static("update-why-page-only"),
+    }
+}
+
+/// The button of the window of a newer version that opens its page.
+pub fn update_page_button() -> &'static str {
+    t_static("update-page-button")
+}
+
+/// The button of the window of a newer version that closes it and does nothing.
+pub fn update_later_button() -> &'static str {
+    t_static("update-later-button")
+}
+
+/// The notice of 지금 확인 when there is no newer version than `current`.
+pub fn update_latest(current: &Version) -> String {
+    t("update-latest", &[("current", current.to_string().into())])
+}
+
+/// Why a check or a download failed, by the kind of `error`, in the app's words (its own text is
+/// for the log).
+pub fn update_error(error: &UpdateError) -> &'static str {
+    match error {
+        UpdateError::NoCurl => t_static("update-error-curl"),
+        UpdateError::Network(_) => t_static("update-error-network"),
+        UpdateError::Format(_) => t_static("update-error-format"),
+        UpdateError::Signature(_) => t_static("update-error-signature"),
+        UpdateError::Version(_) => t_static("update-error-version"),
+        UpdateError::Mismatch(_) => t_static("update-error-mismatch"),
+        UpdateError::Io(_) => t_static("update-error-io"),
+        UpdateError::Stopped => t_static("update-error-stopped"),
+    }
+}
+
+/// The notice of 지금 확인 when the check failed with `error`.
+pub fn update_check_failed(error: &UpdateError) -> String {
+    t(
+        "update-check-failed",
+        &[("why", update_error(error).into())],
+    )
+}
+
+/// The notice when the browser did not open the new version's page, for `reason`.
+pub fn update_page_failed(reason: &str) -> String {
+    t("update-page-failed", &[("reason", reason.into())])
 }
 
 /// What `--winx` says while the app runs (exit code 3).

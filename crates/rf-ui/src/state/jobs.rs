@@ -23,7 +23,7 @@ use rf_jobs::{
 };
 use rf_vfs::{NameFolding, fold_name};
 
-use super::{AppState, Effect, MOVE_TOAST_TIME, RIGHT, ToastAction};
+use super::{AppState, Effect, MOVE_TOAST_TIME, RIGHT, ToastAction, UpdateWork};
 use crate::dialogs::{
     Confirm, ConfirmPurpose, ConflictChoice, ConflictQuestion, DeleteWhy, ErrorChoice,
     ErrorQuestion, Failures, Modal, NameCheck, NameDialog, NamePurpose, PreflightQuestion,
@@ -543,6 +543,12 @@ impl AppState {
             ConfirmPurpose::RemoveAppWithJobs { backup } => {
                 let backup = *backup;
                 self.begin_removal(backup)
+            }
+            // 내려받기 페이지.
+            ConfirmPurpose::NewVersion(new) => {
+                let page = new.release.page.clone();
+                self.close();
+                vec![Effect::Update(UpdateWork::OpenPage(page))]
             }
         }
     }

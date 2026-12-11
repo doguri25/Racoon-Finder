@@ -32,6 +32,7 @@ pub mod theme;
 pub mod thumbs;
 pub mod tree;
 pub mod ui_bridge;
+pub mod update;
 pub mod windows;
 pub mod winx;
 pub mod words;
@@ -226,6 +227,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
         notification_app_id: rf_platform::desktop::notification_app_id(paths.mode()),
         removal_offer: removal::detect(&paths, exe.as_deref()),
         winx: winx::detect(&paths, exe.as_deref()),
+        update: update::detect(&paths, exe.as_deref()),
         exe,
         paths: paths.clone(),
     };

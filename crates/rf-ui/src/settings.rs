@@ -20,7 +20,8 @@
 //! a folder another program asks the app to open goes (`open_in`, WINX-05), and on Windows
 //! whether the app stands in for File Explorer (`replace_explorer`, WINX-01), Win+E too
 //! (`win_e`, WINX-07), with the key that escapes to File Explorer (`escape_key`, WINX-08), and
-//! what Win+E opens (`win_e_opens`, WINX-07); the
+//! what Win+E opens (`win_e_opens`, WINX-07), and whether the app looks for a newer version by
+//! itself (`check_updates`); the
 //! language the app speaks (`language`, I18N-01), which takes effect at the next start; and
 //! the sidebar's favorites the user
 //! keeps (`[[favorites]]`, NAV-05: none until the user first edits the list, then the whole list),
@@ -589,6 +590,11 @@ pub struct Settings {
     /// Not written while it is Shift.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub escape_key: EscapeKey,
+    /// The app looks for a newer version once a day, a little after the start (보기 ▸ 설정 ▸
+    /// 업데이트 ▸ 자동으로 확인): on unless the file says `false`. Not written while on, so a
+    /// 0.6.0 file saves as it did. A key added beside the others: the version stays.
+    #[serde(skip_serializing_if = "is_true", deserialize_with = "or_true")]
+    pub check_updates: bool,
     /// The favorites the user keeps under "즐겨찾기" in the sidebar, in order (NAV-05). None until
     /// the user first edits the list (add, remove, rename, reorder): the sidebar then shows the
     /// system's well-known folders, and the first edit makes that list the user's own and keeps
@@ -657,6 +663,7 @@ impl Default for Settings {
             replace_explorer: false,
             win_e: false,
             escape_key: EscapeKey::default(),
+            check_updates: true,
             favorites: Vec::new(),
             favorites_emptied: false,
             recent_folders: Vec::new(),
@@ -867,6 +874,14 @@ pub struct FolderViewSettings {
 )]
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's `skip_serializing_if` hands the field by reference"
+)]
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -1604,6 +1619,7 @@ impl Settings {
             replace_explorer: self.replace_explorer,
             win_e: self.win_e,
             escape_key: self.escape_key,
+            check_updates: self.check_updates,
             favorites: self.favorites.clone(),
             favorites_emptied: self.favorites_emptied,
             recent_folders: self.recent_folders.clone(),
@@ -2510,6 +2526,41 @@ mod tests {
             (loaded.replace_explorer, loaded.win_e, loaded.escape_key),
             (false, false, EscapeKey::Shift)
         );
+        assert_eq!(loaded.theme, ThemeChoice::Dark);
+    }
+
+    #[test]
+    fn checking_for_updates_round_trips_and_an_older_file_has_it_on() {
+        // On unless the file says otherwise, and not written while on: a 0.6.0 file saves as it
+        // did.
+        let defaults = Settings::default();
+        assert!(defaults.check_updates);
+        let text = defaults.to_text().expect("the text");
+        assert!(!text.contains("check_updates"), "{text}");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(FILE_NAME);
+        let settings = Settings {
+            check_updates: false,
+            ..Settings::default()
+        };
+        settings.save(dir.path()).expect("saved");
+        let text = std::fs::read_to_string(&file).expect("read");
+        for line in [
+            "check_updates = false".to_owned(),
+            format!("version = {SETTINGS_VERSION}"),
+        ] {
+            assert!(text.contains(&line), "{line}: {text}");
+        }
+        assert_eq!(load(dir.path()), writable(settings));
+        // A 0.6.0 file has no such key: on, and it loads as it is.
+        std::fs::write(&file, "version = 3\ntheme = \"dark\"\n").expect("written");
+        let loaded = load(dir.path());
+        assert!(loaded.backup.is_none() && loaded.writable);
+        assert!(loaded.settings.check_updates);
+        // A value this version cannot read is on, and costs no other key.
+        std::fs::write(&file, "check_updates = \"no\"\ntheme = \"dark\"\n").expect("written");
+        let loaded = load(dir.path()).settings;
+        assert!(loaded.check_updates);
         assert_eq!(loaded.theme, ThemeChoice::Dark);
     }
 

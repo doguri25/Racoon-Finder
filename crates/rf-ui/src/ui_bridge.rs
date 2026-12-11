@@ -2709,6 +2709,7 @@ pub fn confirm_view(confirm: &Confirm, serial: i32) -> ConfirmView {
         alt_text: confirm.alt.as_str().into(),
         check_text: confirm.check.as_str().into(),
         checked: confirm.checked,
+        cancel_text: confirm.cancel.as_str().into(),
     }
 }
 

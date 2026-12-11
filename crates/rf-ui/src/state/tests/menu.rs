@@ -7,7 +7,9 @@ use crate::state::menu::{
     MAX_DEPTH, MenuId, MenuItem, MenuKey, MenuMetrics, MenuModel, MenuOutcome, depth_of,
     menu_height, starts_with,
 };
-use crate::state::view_menu::{PATH_FORMS, ViewMenuFacts, WinxFacts, view_menu, view_menu_words};
+use crate::state::view_menu::{
+    PATH_FORMS, UpdateFacts, ViewMenuFacts, WinxFacts, view_menu, view_menu_words,
+};
 use crate::theme;
 
 /// The heights of the built-in light theme at 보통 and 100 %, in a window `room` tall.
@@ -829,6 +831,60 @@ fn the_explorer_replacement_is_offered_where_it_can_be() {
     });
     assert_eq!(busy.len(), 4);
     assert!(busy.iter().all(|item| !item.enabled));
+}
+
+/// 업데이트 is in 설정 wherever the app checks for a newer version (PRD 4.3): 자동으로 확인 as
+/// the settings have it, and 지금 확인, which waits while a check or a download is under way. In
+/// English: Updates ▸ Check Automatically, Check Now.
+#[test]
+fn the_check_for_updates_is_in_the_settings() {
+    let ko = Localizer::new(Lang::Ko);
+    let word = |key: &str| ko.text(key, &[]);
+    let settings_title = word("view-settings");
+    let group = word("view-update");
+    assert_eq!(group, "업데이트");
+    let without = korean(&ViewMenuFacts::default());
+    assert!(
+        sub(&without, &settings_title)
+            .iter()
+            .all(|item| item.title != group)
+    );
+    let shown = |update: UpdateFacts| {
+        let facts = ViewMenuFacts {
+            update: Some(update),
+            ..ViewMenuFacts::default()
+        };
+        sub(sub(&korean(&facts), &settings_title), &group).to_vec()
+    };
+    let idle = shown(UpdateFacts {
+        auto: true,
+        busy: false,
+    });
+    let titles: Vec<&str> = idle.iter().map(|item| item.title.as_str()).collect();
+    assert_eq!(titles, ["자동으로 확인", "지금 확인"]);
+    let ids: Vec<&str> = idle.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, ["update:auto;done", "update:now;done"]);
+    assert_eq!((idle[0].checked, idle[1].checked), (Some(true), None));
+    assert!(idle.iter().all(|item| item.enabled));
+
+    let busy = shown(UpdateFacts {
+        auto: false,
+        busy: true,
+    });
+    assert_eq!(busy[0].checked, Some(false));
+    assert!(busy[0].enabled, "자동으로 확인 does not wait");
+    assert!(!busy[1].enabled, "지금 확인 waits");
+
+    let en = Localizer::new(Lang::En);
+    let english = |key: &str| en.text(key, &[]);
+    assert_eq!(
+        [
+            english("view-update"),
+            english("view-update-auto"),
+            english("view-update-now")
+        ],
+        ["Updates", "Check Automatically", "Check Now"]
+    );
 }
 
 /// A replacement that is on stays free to turn off without its launcher (rf-open.exe gone):

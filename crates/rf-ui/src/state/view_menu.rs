@@ -7,8 +7,8 @@
 //! 복사 of the active pane's items, and 설정 (what a drop does, the thumbnails, the checkboxes,
 //! the long press, the undo of a dragged move, whether a copy or a move asks about each item
 //! that fails, where the destination picker starts, where a folder from outside opens, on
-//! Windows the File Explorer replacement and the menu of a right click, and the way out of the
-//! app where the system offers one).
+//! Windows the File Explorer replacement and the menu of a right click, the check for a newer
+//! version, and the way out of the app where the system offers one).
 //!
 //! [`view_menu`] makes its items from what the window shows ([`ViewMenuFacts`]), in the
 //! window's words (`word`, a key of `ui/tr.slint`) and with the keys the window shows (`key`, a
@@ -21,6 +21,8 @@
 //!   theme, a density, a size of text, a language, what a drop does, how long a press is held;
 //! - `winx:toggle`, `winx:win-e`, `escape:N` and `win-e-opens:N`: the File Explorer
 //!   replacement, Win+E with it, its escape key and what Win+E opens (Windows);
+//! - `update:auto` and `update:now`: whether the app looks for a newer version by itself, and a
+//!   look now;
 //! - `sort:N`, `then:N` (−1 for none), `ascending`, `descending`, `then-ascending` and
 //!   `then-descending` (each only when the direction is not that already), `column:N`,
 //!   `move-column:FROM:SLOT`: the active pane's order and columns;
@@ -93,6 +95,9 @@ pub struct ViewMenuFacts {
     /// The group 탐색기 대체 (실험적) of 설정 (WINX-01): `None` where the system does not offer it
     /// (all but Windows).
     pub winx: Option<WinxFacts>,
+    /// The group 업데이트 of 설정: `None` where the app has no check for updates (a window
+    /// without the app's controller, in the tests).
+    pub update: Option<UpdateFacts>,
     pub system_menu_offered: bool,
     pub system_menu_first: bool,
     /// What the bottom of 설정 offers for removing the app: 0 nothing, 1 the app's own removal
@@ -147,6 +152,7 @@ impl Default for ViewMenuFacts {
             pick_from_last: false,
             open_in: 0,
             winx: None,
+            update: None,
             system_menu_offered: false,
             system_menu_first: false,
             removal_offer: 0,
@@ -171,6 +177,15 @@ pub struct WinxFacts {
     pub escape: i32,
     /// What Win+E opens: 0 the home folder, 1 내 PC, 2 the last folder.
     pub win_e_opens: i32,
+}
+
+/// What the group 업데이트 of 설정 shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UpdateFacts {
+    /// The app looks for a newer version by itself, once a day (자동으로 확인).
+    pub auto: bool,
+    /// A check or a download is under way: 지금 확인 waits for it.
+    pub busy: bool,
 }
 
 /// The keys of `ui/tr.slint` of the forms of 경로 복사, in the order of their numbers
@@ -602,6 +617,17 @@ impl Maker<'_> {
                     .checked_if(f.system_menu_first),
             );
         }
+        if let Some(update) = f.update {
+            settings.push(MenuItem::submenu(
+                (self.word)("view-update"),
+                vec![
+                    self.done("update:auto", "view-update-auto")
+                        .checked_if(update.auto),
+                    self.done("update:now", "view-update-now")
+                        .enabled_if(!update.busy),
+                ],
+            ));
+        }
         if f.removal_offer != 0 {
             settings.push(MenuItem::separator());
         }
@@ -709,6 +735,10 @@ pub fn view_menu_words() -> Vec<String> {
                 winx: Some(WinxFacts {
                     blocked: if flipped { 2 } else { 1 },
                     ..WinxFacts::default()
+                }),
+                update: Some(UpdateFacts {
+                    auto: flipped,
+                    busy: flipped,
                 }),
                 removal_offer: if flipped { 2 } else { 1 },
                 ..ViewMenuFacts::default()

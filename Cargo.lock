@@ -4544,6 +4544,7 @@ dependencies = [
  "rf-jobs",
  "rf-ledger",
  "rf-platform",
+ "rf-update",
  "rf-vfs",
  "serde",
  "sha1",

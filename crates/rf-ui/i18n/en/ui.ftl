@@ -217,6 +217,10 @@ view-winx-portable = Unavailable in a Portable Copy
 view-winx-no-launcher = Unavailable Without the Launcher
 # Windows only.
 view-system-menu-first = Right-Click Shows Windows Menu
+# Looking for a newer version. Check Now is off while a check or a download is under way.
+view-update = Updates
+view-update-auto = Check Automatically
+view-update-now = Check Now
 # Only an installed app on Windows.
 view-open-uninstaller = Open Uninstaller
 

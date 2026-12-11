@@ -36,6 +36,7 @@ rf-ipc = { version = "0.6.0", path = "../rf-ipc" }
 rf-jobs = { version = "0.6.0", path = "../rf-jobs" }
 rf-ledger = { version = "0.6.0", path = "../rf-ledger" }
 rf-platform = { version = "0.6.0", path = "../rf-platform" }
+rf-update = { version = "0.6.0", path = "../rf-update" }
 rf-vfs = { version = "0.6.0", path = "../rf-vfs" }
 serde = { version = "1.0.229", features = ["derive"] }
 sha1 = { version = "0.11.0", default-features = false }

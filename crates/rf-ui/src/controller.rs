@@ -152,6 +152,7 @@ mod system_menu;
 #[doc(hidden)]
 pub mod testkit;
 mod thumber;
+mod update;
 mod winx;
 
 use clipboard::{Clipper, Done, OsClipboard};
@@ -326,6 +327,8 @@ pub struct Startup {
     /// What 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) can offer ([`crate::winx::detect`]); `None` where
     /// the system does not offer it.
     pub winx: Option<crate::winx::Offer>,
+    /// How this copy replaces itself with a newer version ([`crate::update::detect`]).
+    pub update: crate::update::UpdateWay,
 }
 
 /// Opens the windows of the last run (LAY-07, [`open_windows`]): `window` is the one that was
@@ -348,6 +351,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         exe,
         removal_offer,
         winx: winx_offer,
+        update: update_way,
     } = startup;
     let mut shared = Shared::new(jobs, settings.clone(), saver);
     winx::set_run(
@@ -356,6 +360,8 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         shared.saver.clone(),
     );
     shared.notifier = OsNotifier::system(notification_app_id);
+    // The check for a newer version, a little after the start (PRD 4.3).
+    update::start(&paths, update_way);
     *shared.removal.borrow_mut() = Some(removal::Context {
         paths,
         exe,
@@ -2731,6 +2737,8 @@ impl Controller {
         if let Some(stop) = self.request_stop.borrow().as_ref() {
             stop.stop();
         }
+        // A check under way stops: curl does not outlive the app.
+        update::stop();
         let mut cleared = Vec::new();
         self.each_window(|c| cleared.extend(c.end_own()));
         let ready = beside::ready_window().filter(|id| *id != self.id);
@@ -4021,7 +4029,7 @@ impl Controller {
                 | Effect::ReadSpace { .. } => self.on_worker(effect),
                 Effect::SaveLog { report, folder } => self.save_log(report, folder),
                 Effect::Quit => self.quit(),
-                Effect::Removal(work) => self.removal_work(work),
+                Effect::Removal(_) | Effect::Update(_) => self.app_work(effect),
                 Effect::Notify(_) | Effect::ToTray | Effect::FromTray => self.desktop(effect),
                 Effect::Sort(_)
                 | Effect::MatchNames(_)
@@ -4097,6 +4105,16 @@ impl Controller {
         }
         // Any change may be one the settings keep (a tab, the hidden items, a recent target).
         self.plan_save();
+    }
+
+    /// Carries out a step of what the app does to itself, not to a window: its removal
+    /// ([`Effect::Removal`]) or its update ([`Effect::Update`]).
+    fn app_work(&self, effect: Effect) {
+        match effect {
+            Effect::Removal(work) => self.removal_work(work),
+            Effect::Update(work) => self.update_work(work),
+            _ => {}
+        }
     }
 
     /// What a worker that asked the system something has for the window: the apps for the menu
@@ -4267,6 +4285,7 @@ impl Controller {
             | Effect::SaveLog { .. }
             | Effect::Quit
             | Effect::Removal(_)
+            | Effect::Update(_)
             | Effect::Notify(_)
             | Effect::ToTray
             | Effect::FromTray
@@ -4408,6 +4427,7 @@ impl Controller {
             | Effect::SaveLog { .. }
             | Effect::Quit
             | Effect::Removal(_)
+            | Effect::Update(_)
             | Effect::Notify(_)
             | Effect::ToTray
             | Effect::FindPlaces

@@ -89,6 +89,7 @@ mod tabs;
 mod trash;
 mod tray;
 mod undo_list;
+mod update;
 mod view;
 pub mod view_menu;
 pub mod windows;
@@ -126,6 +127,7 @@ pub use shell::{MenuFacts, MenuShown, ShellWork, SystemMenuAsk, SystemMenuPlace,
 pub use trash::{TRASH_COMMANDS, changes_trash, computer_entries, place_capabilities};
 pub use tray::TrayCommand;
 pub use undo_list::{HistoryLine, HistoryView};
+pub use update::UpdateWork;
 pub use view::{
     Chosen, Column, DEFAULT_THUMB_SIZE, FolderView, GridShape, KeyMove, MAX_COLUMN_WIDTH,
     MAX_FOLDER_URI, MAX_FOLDER_VIEWS, MAX_THUMB_SIZE, MIN_COLUMN_WIDTH, MIN_THUMB_SIZE, Paging,
@@ -348,6 +350,8 @@ pub enum Effect {
     SaveLog { report: SharedReport, folder: VPath },
     /// A step of removing the app, on a worker thread ([`RemovalWork`]).
     Removal(RemovalWork),
+    /// A step of 내려받기 페이지 of a newer version, on a worker thread ([`UpdateWork`]).
+    Update(UpdateWork),
     /// Find the places of the sidebar again on a worker thread (the well-known folders and the
     /// drives, `crate::places`), then call [`AppState::set_places`]: F5 in 내 PC, whose list is
     /// the sidebar's drives.

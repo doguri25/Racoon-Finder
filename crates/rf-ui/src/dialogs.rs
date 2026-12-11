@@ -26,6 +26,7 @@ use crate::pattern::{NamePattern, PatternError, PatternSyntax};
 use crate::pick::Picker;
 use crate::resolver::QuestionId;
 use crate::state::FolderView;
+use crate::update::NewVersion;
 use crate::words::{self, JobWork};
 
 /// A window over the main window. While one shows, the main window takes no keys or clicks.
@@ -482,6 +483,9 @@ pub enum ConfirmPurpose {
     /// listing the question counted: what came into the trash since stays there, and an item that
     /// changed since is not deleted (`TrashItemChanged`).
     EmptyTrash(Vec<TrashItem>),
+    /// A newer version was found: its button (내려받기 페이지) opens its page; 나중에 does
+    /// nothing.
+    NewVersion(Box<NewVersion>),
 }
 
 /// A window that asks before something happens that cannot be taken back.
@@ -510,6 +514,8 @@ pub struct Confirm {
     pub check: String,
     /// Whether the checkbox is on.
     pub checked: bool,
+    /// The label of the button that closes it without an answer; empty for 취소.
+    pub cancel: String,
     /// The words above in every language, which [`Confirm::reword`] shows in the language of
     /// the moment.
     words: Box<Spoken<ConfirmWords>>,
@@ -526,6 +532,7 @@ struct ConfirmWords {
     ok: String,
     alt: String,
     check: String,
+    cancel: String,
 }
 
 impl Confirm {
@@ -550,6 +557,7 @@ impl Confirm {
             alt: String::new(),
             check: String::new(),
             checked: false,
+            cancel: String::new(),
             words: Box::new(words),
         };
         confirm.reword();
@@ -568,6 +576,7 @@ impl Confirm {
             ok,
             alt,
             check,
+            cancel,
         } = self.words.now().clone();
         self.title = title;
         self.message = message;
@@ -577,6 +586,7 @@ impl Confirm {
         self.ok = ok;
         self.alt = alt;
         self.check = check;
+        self.cancel = cancel;
     }
 
     /// The question before `paths` are deleted for good.
@@ -637,6 +647,26 @@ impl Confirm {
                 .to_owned(),
             ..ConfirmWords::default()
         })
+    }
+
+    /// The window of a newer version `new`: what it is, beside the running one, and why it is not
+    /// installed here when it is not. 내려받기 페이지 opens its page; 나중에, in 취소's place,
+    /// closes it. It may show by itself while the user types, a while after the start: the keys
+    /// start on 나중에, as on 취소 of a question that destroys something (`danger`), so that Enter
+    /// alone never opens the browser.
+    pub fn new_version(new: NewVersion) -> Confirm {
+        let words = Spoken::new(|| ConfirmWords {
+            title: words::update_title().to_owned(),
+            message: words::update_message(&new.release.version, &new.current),
+            detail: match new.install {
+                Ok(_) => String::new(),
+                Err(why) => words::update_why(why).to_owned(),
+            },
+            ok: words::update_page_button().to_owned(),
+            cancel: words::update_later_button().to_owned(),
+            ..ConfirmWords::default()
+        });
+        Confirm::spoken(ConfirmPurpose::NewVersion(Box::new(new)), true, words)
     }
 
     /// The question before 하위 폴더에 적용 gives `view` to `folder`, called `name`, and the
@@ -767,7 +797,8 @@ impl Confirm {
             ConfirmPurpose::Quit
             | ConfirmPurpose::ApplyViewBelow { .. }
             | ConfirmPurpose::RemoveApp
-            | ConfirmPurpose::RemoveAppWithJobs { .. } => None,
+            | ConfirmPurpose::RemoveAppWithJobs { .. }
+            | ConfirmPurpose::NewVersion(_) => None,
         }
     }
 }

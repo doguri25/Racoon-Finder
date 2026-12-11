@@ -68,6 +68,8 @@ export struct ConfirmView {
     // A checkbox under the list (설정 백업); empty for none, and whether it is on.
     check-text: string,
     checked: bool,
+    // The label of the button that closes it without an answer (나중에); empty for 취소.
+    cancel-text: string,
 }
 
 export struct MessageView {
@@ -812,7 +814,7 @@ export component ConfirmDialog inherits DialogFrame {
                 padding-top: Theme.gap-s;
 
                 OutlineButton {
-                    text: Tr.common-cancel;
+                    text: root.view.cancel-text != "" ? root.view.cancel-text : Tr.common-cancel;
                     focused: root.on-button == 0;
                     clicked => {
                         root.cancelled();
