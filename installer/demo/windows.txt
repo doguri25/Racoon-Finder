@@ -55,6 +55,7 @@ portable 파일 없이 실행한 적이 있다면 %APPDATA%\RacoonFinder 와
 - 설정을 백업하지 못했을 때: 다시 제거하면서 백업 질문에 "아니요"를 누릅니다.
 - 폴더가 아직 이 앱에서 열리도록 되어 있을 때(탐색기 대체를 되돌리지 못함): 지금 지우면 폴더가
   열리지 않게 되므로, 앱에서 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기의 체크를 푼 뒤 다시 제거합니다.
-  그래도 계속 멈추면(앱의 기록 폴더 %LOCALAPPDATA%\RacoonFinder 를 지운 경우 등) 마지막 방법으로
+  그래도 계속 멈추거나 "앱에 되돌릴 값의 기록이 없습니다"가 뜨면(앱의 기록 폴더
+  %LOCALAPPDATA%\RacoonFinder 를 지운 경우 등. 이때 설정과 캐시는 이미 지워집니다) 마지막 방법으로
   레지스트리 편집기에서 HKEY_CURRENT_USER\Software\Classes 아래 탐색기 대체 키(일곱 개의 목록은 저장소의
   installer/windows/README.md에 있습니다) 가운데 기본값에 rf-open.exe가 들어 있는 command 키만 지운 뒤 다시 제거합니다.

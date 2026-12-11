@@ -173,7 +173,10 @@ one instead of upgrading, and leaves two entries in the Apps list.
      `CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command` (Win+E). The
      message says to turn the replacement off in the app (View ▸ Settings ▸ Replace File Explorer
      (Experimental) ▸ On, unticked), or to install again first if the app doesn't start, and to run
-     the uninstaller again (`RfWinxStillOn`).
+     the uninstaller again (`RfWinxStillOn`). When `--cleanup` had finished (0) and the keys still run
+     the launcher, the app had no record of them: its data is already deleted, so the stop keeps only
+     the program, and the message says so and points to the last resort below (`RfWinxNoRecord`; the
+     log says `stopping the uninstall, the program kept (the app's data was already removed): …`).
 
    Both 3 and 4 end `--cleanup` before it puts anything back, so the replacement is still in place
    then too. The step runs in `CurUninstallStepChanged(usUninstall)`, where `Abort` ends the uninstall
@@ -184,8 +187,9 @@ one instead of upgrading, and leaves two entries in the Apps list.
    install folder, the Apps list entry.
 
 **When turning it off doesn't help.** The app puts the keys back from its record of what it changed
-(the ledger in `%LOCALAPPDATA%\RacoonFinder`). If that folder was deleted while the replacement was
-on, or the ledger can't be read, nothing can put the keys back, and the uninstaller keeps refusing.
+(the ledger, `%LOCALAPPDATA%\RacoonFinder\state\ledger.json`). If that folder was deleted while the
+replacement was on, or the ledger can't be read, nothing can put the keys back, and the uninstaller
+keeps refusing (after a lost ledger it has already deleted the settings and cache the first time).
 Then, as a last resort, open the Registry Editor, go to `HKEY_CURRENT_USER\Software\Classes`, and of
 the seven keys above delete each `command` key whose default value names `rf-open.exe` (only those:
 a key whose value names something else is not this app's). Then run the uninstaller again.
