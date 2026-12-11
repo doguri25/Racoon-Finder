@@ -51,6 +51,7 @@ fn windows_installed_layout() {
     assert_eq!(p.temp_dir(), f.root.join("Temp"));
     assert_eq!(p.preferences_file(), None);
     assert_eq!(p.owned_paths(), [roaming, local]);
+    assert_eq!(p.installed_program_dir(), None);
 }
 
 #[test]
@@ -69,6 +70,7 @@ fn macos_layout() {
     assert_eq!(p.log_dir(), logs);
     assert_eq!(p.preferences_file(), Some(plist.as_path()));
     assert_eq!(p.owned_paths(), [support, caches, logs, plist]);
+    assert_eq!(p.installed_program_dir(), None);
 }
 
 #[test]
@@ -88,6 +90,10 @@ fn portable_marker_puts_everything_under_data() {
     assert_eq!(p.log_dir(), data.join("logs"));
     assert_eq!(p.temp_dir(), data.join("tmp"));
     assert_eq!(p.owned_paths(), [data]);
+    assert_eq!(p.installed_program_dir(), None);
+    // A portable copy on Linux too: nothing installed it.
+    let p = AppPaths::resolve(Os::Other, &f.exe, &only_temp).unwrap();
+    assert_eq!(p.installed_program_dir(), None);
 }
 
 #[test]
@@ -182,6 +188,14 @@ fn other_os_uses_home_local_share() {
         .join(DATA_DIR_NAME);
     assert_eq!(p.config_dir(), root.join("config"));
     assert_eq!(p.owned_paths(), [root]);
+    // Where install.sh puts the program.
+    let program = f
+        .root
+        .join("home")
+        .join(".local")
+        .join("lib")
+        .join(DATA_DIR_NAME);
+    assert_eq!(p.installed_program_dir(), Some(program.as_path()));
 }
 
 #[test]

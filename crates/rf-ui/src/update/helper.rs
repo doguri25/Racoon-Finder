@@ -10,6 +10,13 @@
 //! after the app ends (the downloads are removed a day later). It first waits for the app's
 //! process to end, [`WAIT`] at most: the app's end takes about 12.5 s at most.
 //!
+//! It runs in a process group of its own. The app may be the session leader of a terminal
+//! (`xterm -e <program>`, a terminal profile whose command is the app): when it ends, the system
+//! hangs up the terminal's foreground process group, which a helper in the app's group would be
+//! in, and a Ctrl+C typed while the app ends would reach it too. It needs no terminal (it reads
+//! nothing and writes to its log), so a group of its own is enough. An app run as a systemd user
+//! service is another matter: the end of the service may end everything it started.
+//!
 //! [`UpdateWay::MacBundle`]: super::UpdateWay::MacBundle
 //! [`UpdateWay::LinuxScript`]: super::UpdateWay::LinuxScript
 
@@ -35,8 +42,8 @@ const POLL: Duration = Duration::from_millis(50);
 
 /// The command that runs the helper `script` with `args` (its `$1`, `$2`, …):
 /// `/bin/sh -c <script> sh <args>…`, in the download folder `folder`, with nothing to read, and
-/// writing what it says to the log there (to nothing when the log cannot be opened). Started and
-/// not waited for, it outlives the app.
+/// writing what it says to the log there (to nothing when the log cannot be opened), in a
+/// process group of its own. Started and not waited for, it outlives the app.
 pub fn command(script: &str, args: &[OsString], folder: &Path) -> Command {
     let mut command = Command::new(SHELL);
     command
@@ -45,6 +52,11 @@ pub fn command(script: &str, args: &[OsString], folder: &Path) -> Command {
         .arg("sh")
         .args(args)
         .current_dir(folder);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     logged(&mut command, folder);
     command
 }
@@ -116,6 +128,29 @@ mod tests {
         let given: Vec<_> = command.get_args().collect();
         assert_eq!(given, ["-c", "echo \"$1\"", "sh", "12", "/a b/$(x)"]);
         assert_eq!(command.get_current_dir(), Some(dir.path()));
+    }
+
+    /// The helper leads a process group of its own (a group of its process's number exists), which
+    /// a hang-up of the app's terminal does not reach; a shell started the plain way is in the
+    /// group of the process that started it.
+    #[cfg(unix)]
+    #[test]
+    fn the_helper_runs_in_a_process_group_of_its_own() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let leads = r#"if kill -s 0 -- "-$$" 2>/dev/null; then echo leads; else echo joins; fi"#;
+        let status = command(leads, &[], dir.path()).status().expect("it runs");
+        assert!(status.success());
+        let mut plain = Command::new(SHELL);
+        plain.arg("-c").arg(leads);
+        run(
+            plain,
+            "the plain shell",
+            dir.path(),
+            Duration::from_secs(20),
+        )
+        .expect("it runs");
+        let log = fs::read_to_string(dir.path().join(LOG_NAME)).expect("the log");
+        assert_eq!(log, "leads\njoins\n");
     }
 
     #[cfg(unix)]

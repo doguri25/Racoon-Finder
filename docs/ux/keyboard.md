@@ -2466,27 +2466,44 @@ Windows 설치형 사본은 실행되는 내내 이름 있는 뮤텍스 `io.gith
   나타나지 않는다). 이미지 안의 `Racoon Finder.app`의 `Info.plist`를 `/usr/bin/plutil`로 읽어 번들 ID가
   `io.github.doguri25.RacoonFinder`이고 `CFBundleShortVersionString`이 받은 버전일 때만 `/usr/bin/ditto`로 앱 옆의 숨은
   폴더 `.Racoon Finder.app.new`에 복사한다(지난번에 남은 것은 먼저 지운다). 다르면 복사하지 않는다. 붙인 이미지는 어느
-  길로든 `hdiutil detach`로 떼고, 안 떨어지면 `-force`로 한 번 더 뗀다.
+  길로든 `hdiutil detach`로 떼고, 안 떨어지면 `-force`로 한 번 더 뗀다. 붙이기가 실패했는데(시간 제한에 걸린 경우 등)
+  붙일 자리가 빈 폴더가 아니면 무언가 붙은 것으로 보고 똑같이 뗀다.
+- 그 전에 지난 업데이트가 남긴 옛 앱 `.Racoon Finder.app.old`가 있으면 지운다. 지우지 못하면(다른 계정의 파일이 든 경우
+  등) 아무것도 넘기지 않고 "새 버전을 설치하지 못해 앱을 그대로 둡니다: … could not be removed …" 알림이 뜨고 앱은
+  계속된다.
 - 그다음 `/bin/sh` 도우미를 띄우고(경로는 모두 인자로만 넘긴다) 앱은 평소처럼 끝난다. 도우미는 앱 프로세스가 끝나기를
   120초까지 기다린다(1초마다 `kill -0`). 그래도 돌고 있으면 새 앱을 지우고 아무것도 바꾸지 않는다. 끝나면 옛 앱을
-  `.Racoon Finder.app.old`로 옮기고 새 앱을 그 자리로 옮긴 뒤, 옛 것을 지우고 `/usr/bin/open`으로 새 앱을 연다. 새 앱을
-  옮기지 못하면 옛 앱을 제자리로 되돌려 연다. 옛 앱을 옮기지 못하면 아무것도 바꾸지 않고 옛 앱을 연다. 어느 길이든 그
-  자리에는 열 수 있는 앱이 남는다.
+  `.Racoon Finder.app.old`로 옮기고 새 앱을 그 자리로 옮긴 뒤, 옛 것을 지우고 `/usr/bin/open`으로 새 앱을 연다. 옛 앱을
+  옮기지 못하면(macOS의 앱 관리 보호가 막는 경우 등) 아무것도 바꾸지 않고 옛 앱을 연다. 새 앱을 옮기지 못하면 옛 앱을
+  제자리로 되돌려 연다. 그것마저 못 하면 옛 앱을 숨은 이름 `.Racoon Finder.app.old` 그대로 열고, 새 앱도
+  `.Racoon Finder.app.new`로 남겨 둔다(`install.log`에 "could not go back either"). 어느 길이든 앱 하나는 열린다.
+- 도우미는 자기만의 프로세스 그룹에서 돈다. 그래서 터미널에서 띄운 앱이 그 터미널의 세션 리더여도(`xterm -e <실행 파일>`,
+  명령이 앱인 터미널 프로필) 앱이 끝날 때 터미널이 보내는 끊김 신호(SIGHUP)나 그동안 누른 Ctrl+C가 도우미에 닿지 않는다.
+  앱을 systemd 사용자 서비스로 돌리는 경우는 다르다: 서비스가 끝날 때 systemd가 서비스가 띄운 것을 모두 끝낼 수 있어
+  도우미도 끝날 수 있다(그 경우는 다루지 않는다). Linux에서도 같다.
 - hdiutil·ditto와 도우미가 말한 것은 내려받기 폴더의 `install.log`에 남는다. curl로 받은 파일에는 격리 속성
   (`com.apple.quarantine`)이 붙지 않고 앱도 확장 속성을 건드리지 않으므로, 새 앱을 처음 열 때 "인터넷에서 내려받은 앱"
   확인이 뜨지 않는다.
 
-**Linux에서 바꾸는 법**(`install.sh`로 설치한 사본: `install.sh`가 실행 파일 옆에 남기는 빈 `installed` 표시 파일로 안다.
-`~/.local/bin`의 링크로 실행해도 링크를 따라간 실제 실행 파일을 본다):
+**Linux에서 바꾸는 법**(`install.sh`로 설치한 사본: `install.sh`가 실행 파일 옆에 남기는 빈 `installed` 표시 파일이
+지금 `HOME`의 `~/.local/lib/RacoonFinder`, 곧 `install.sh`가 프로그램을 넣는 폴더에 있을 때만 그렇게 안다. 두 폴더는 링크를
+따라간 실제 경로로 견주고, `~/.local/bin`의 링크로 실행해도 링크를 따라간 실제 실행 파일을 본다. 표시 파일이 있어도 그
+폴더를 다른 곳에 복사해 실행했거나 다른 `HOME`으로 실행한 사본(`sudo` 등)은 새 `install.sh`가 다른 곳에 하나 더 설치하게
+되므로 페이지만 연다):
 
 - macOS처럼 설치 버튼을 보이기 전에 프로그램 폴더(`~/.local/lib/RacoonFinder`)에 쓸 수 있는지 본다.
 - 받은 `.tar.gz`를 `/usr/bin/tar`(없으면 `/bin/tar`)로 `-xzf <파일> -C <내려받기 폴더>/unpacked --no-same-owner` 풀고,
   꾸러미 이름의 폴더(`RacoonFinder-demo-linux-x64/`) 안에 `install.sh`와 실행 파일이 있는지 본다.
 - 그다음 `/bin/sh` 도우미를 띄우고 앱은 평소처럼 끝난다. 도우미는 앱 프로세스가 끝나기를 120초까지 기다린다(그래도 돌고
   있으면 아무것도 하지 않는다). 끝나면 `sh install.sh`를 실행하고(앱의 잠금이 아직 잡혀 있으면 `install.sh`는 3으로
-  끝난다), 어떻게 끝났든 설치된 실행 파일을 `setsid`(없으면 `nohup`)로 다시 띄운다. `install.sh`의 출력과 종료 코드는
-  내려받기 폴더의 `install.log`에 남는다. `install.sh`는 그때의 `HOME` 아래에 설치하므로 설치한 사용자로 실행한 사본이어야
-  제자리를 바꾼다.
+  끝난다), 어떻게 끝났든 설치된 실행 파일을 `/` 폴더에서(하루 뒤 지워지는 내려받기 폴더가 아니라) `setsid`(없으면
+  `nohup`)로 다시 띄운다. 실행 파일이 없으면 띄우지 않고 그렇게 적는다. `install.sh`의 출력과 종료 코드, 다시 띄운
+  프로세스 번호는 내려받기 폴더의 `install.log`에 남는다.
+
+도우미가 앱이 끝나기를 기다리는 몇 초 동안 사용자가 옛 앱을 손으로 다시 열면: macOS에서는 도우미가 그대로 바꾸므로 돌고
+있는 옛 앱의 번들이 옮겨져 지워지고, 마지막의 `open`은 돌고 있는 옛 앱을 앞으로 가져올 뿐이다. 새 버전은 다음 실행부터
+뜬다. Linux에서는 `install.sh`가 잠금을 보고 3으로 끝나 아무것도 설치하지 않고, 다시 띄운 프로그램은 돌고 있는 앱에 일을
+넘긴다. 둘 다 앱을 망가뜨리지 않는다.
 
 앱이 끝날 때 확인이나 내려받기가 진행 중이면 curl을 멈추고 받던 파일과 폴더를 지운다. 아무것도 알리지 않는다. 끝내기는
 이것이 끝나기를 1초까지 기다린 뒤 작업 엔진을 닫으므로 curl이 앱보다 오래 남지 않는다. 다 받은 내려받기 폴더는 설치
@@ -2546,12 +2563,17 @@ Windows 연결 지점은 따라가지 않는다). 마지막 확인 시각은 `up
   12. macOS, `/Applications`에 넣은 앱, 서명된 릴리스: 설치하고 다시 시작 → 앱이 끝나고 몇 초 안에 새 버전이 열린다(지금
       확인이 새 버전을 말한다). 격리 확인 창이 뜨지 않는다. 설정과 탭은 그대로다. `/Applications`에 `.Racoon Finder.app.new`나
       `.old`가 남지 않고(`ls -a`), Finder 사이드바에 이미지가 나타나지 않으며 끝난 뒤 `hdiutil info`에 붙은 이미지가 없다.
-      `$TMPDIR/RacoonFinder-update-*/install.log`에 "the new version is at …"이 있다.
+      `$TMPDIR/RacoonFinder-update-*/install.log`에 "the new version is at …"이 있다. 옛 앱이 열리고 로그에 "could not be
+      moved aside"가 있으면 macOS의 앱 관리 보호(시스템 설정 ▸ 개인정보 보호 및 보안 ▸ 앱 관리, Ventura 이후)가 옮기기를
+      막은 것이다: 그 설정에서 이 앱을 허용한 뒤 다시 해 보고 결과를 적어 주세요. 한 번은 도우미가 기다리는 동안 Dock에서
+      옛 앱을 다시 열어 본다: 앱은 망가지지 않고 다음 실행에 새 버전이 뜬다.
   13. macOS, 받은 `.dmg`를 열고 그 안의 앱을 바로 실행 → 새 버전 창에 설치하고 다시 시작이 없고 "이 사본은 스스로 바꿀 수
       없습니다" 줄이 있다. 내려받기 폴더에서 옮기지 않고 연 앱(App Translocation)도 같다.
   14. Linux, `install.sh`로 설치하고 `~/.local/bin`의 링크나 메뉴로 실행한 사본, 서명된 릴리스: 설치하고 다시 시작 → 앱이
       끝나고 새 버전이 다시 뜬다(지금 확인이 새 버전을 말한다). `/tmp/RacoonFinder-update-*/install.log`에 `install.sh`의
-      출력, "install.sh ended with 0", "started … again"이 있다. 메뉴 항목과 링크는 그대로다.
+      출력, "install.sh ended with 0", "started … again (process …)"이 있다. 메뉴 항목과 링크는 그대로다. 한 번은 앱을
+      `xterm -e ~/.local/bin/racoon-finder`처럼 터미널의 세션 리더로 띄워 해 본다: 앱이 끝나고 터미널이 닫혀도 새 버전이
+      다시 뜬다. 다른 `HOME`으로(`HOME=/tmp/x ~/.local/lib/RacoonFinder/racoon-finder`) 실행하면 설치하고 다시 시작이 없다.
   15. Linux, tar.gz를 풀기만 하고 그 폴더에서 실행 → 새 버전 창에 설치하고 다시 시작이 없고 "이 사본은 스스로 바꿀 수
       없습니다" 줄이 있다.
 

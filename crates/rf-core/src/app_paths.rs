@@ -73,6 +73,7 @@ pub struct AppPaths {
     temp: PathBuf,
     preferences: Option<PathBuf>,
     owned: Vec<PathBuf>,
+    program: Option<PathBuf>,
 }
 
 impl AppPaths {
@@ -122,6 +123,7 @@ impl AppPaths {
             temp: root.join(TMP),
             preferences: None,
             owned: vec![root.to_path_buf()],
+            program: None,
         }
     }
 
@@ -139,6 +141,7 @@ impl AppPaths {
             temp,
             preferences: None,
             owned: vec![roaming, local],
+            program: None,
         }
     }
 
@@ -159,12 +162,15 @@ impl AppPaths {
             temp,
             preferences: Some(plist.clone()),
             owned: vec![support, caches, logs, plist],
+            program: None,
         }
     }
 
-    /// Development layout for targets the product does not ship on.
+    /// Development layout for targets the product does not ship on; on Linux, the layout of the
+    /// tar.gz's `install.sh`, which puts the program in `~/.local/lib/<DATA_DIR_NAME>`.
     fn other(home: &Path, temp: PathBuf) -> Self {
-        let root = home.join(".local").join("share").join(DATA_DIR_NAME);
+        let local = home.join(".local");
+        let root = local.join("share").join(DATA_DIR_NAME);
         Self {
             mode: InstallMode::Installed,
             config: root.join(CONFIG),
@@ -174,6 +180,7 @@ impl AppPaths {
             temp,
             preferences: None,
             owned: vec![root],
+            program: Some(local.join("lib").join(DATA_DIR_NAME)),
         }
     }
 
@@ -208,6 +215,14 @@ impl AppPaths {
     /// The macOS preferences property list, if this layout has one.
     pub fn preferences_file(&self) -> Option<&Path> {
         self.preferences.as_deref()
+    }
+
+    /// The folder the system's own install script puts the program in, for this layout: on Linux
+    /// (and other Unix systems), `~/.local/lib/<DATA_DIR_NAME>`, where the tar.gz's `install.sh`
+    /// installs it. `None` on Windows and macOS (whose installer and app bundle are known by what
+    /// is beside the executable) and for a portable copy.
+    pub fn installed_program_dir(&self) -> Option<&Path> {
+        self.program.as_deref()
     }
 
     /// Everything the app owns outside the shared temp folder: the paths an

@@ -116,7 +116,8 @@ pub struct Beside {
     pub uninstaller: bool,
     /// The `Contents/Info.plist` of the app bundle the executable is in (macOS).
     pub info_plist: bool,
-    /// The marker [`INSTALLED_MARKER`] that the Linux `install.sh` puts beside the executable.
+    /// The marker [`INSTALLED_MARKER`] that the Linux `install.sh` puts beside the executable,
+    /// in the folder it installs the program in for this user ([`installed_by_script`]).
     pub installed: bool,
 }
 
@@ -128,7 +129,8 @@ pub struct Beside {
 /// - on macOS, the bundle for an executable at `<X>.app/Contents/MacOS/<exe>` whose bundle has
 ///   its `Info.plist` (`rf_platform::app_bundle_of`);
 /// - on Linux (`Os::Other`), the script for an installed copy with the marker `install.sh`
-///   leaves beside the executable (one unpacked from the tar.gz has none);
+///   leaves beside the executable, in the folder it installs the program in (one unpacked from
+///   the tar.gz has none; [`installed_by_script`]);
 /// - the page for every other copy: a portable one, which nothing installed, and one whose
 ///   executable is not known.
 ///
@@ -160,9 +162,24 @@ pub fn detect(paths: &AppPaths, exe: Option<&Path>) -> UpdateWay {
         info_plist: Os::CURRENT == Os::MacOs
             && rf_platform::app_bundle_of(exe)
                 .is_some_and(|app| app.join("Contents").join("Info.plist").is_file()),
-        installed: Os::CURRENT == Os::Other && exe.with_file_name(INSTALLED_MARKER).is_file(),
+        installed: Os::CURRENT == Os::Other && installed_by_script(exe, paths),
     });
     way(Os::CURRENT, paths.mode(), real.as_deref(), beside)
+}
+
+/// Whether the executable at the real path `exe` is the one that the Linux `install.sh`
+/// installed for this user: it has the marker [`INSTALLED_MARKER`] beside it, in the folder
+/// `install.sh` puts the program in (`AppPaths::installed_program_dir`,
+/// `~/.local/lib/<DATA_DIR_NAME>`), the two compared by their real paths. A copy with the marker
+/// anywhere else (its folder copied elsewhere, or run with another `HOME`) would have the new
+/// `install.sh` install a second copy, which the restart does not start: it only opens the page.
+/// Looks at the disk.
+pub fn installed_by_script(exe: &Path, paths: &AppPaths) -> bool {
+    let Some(place) = paths.installed_program_dir() else {
+        return false;
+    };
+    let place = fs::canonicalize(place).unwrap_or_else(|_| place.to_owned());
+    exe.parent() == Some(place.as_path()) && exe.with_file_name(INSTALLED_MARKER).is_file()
 }
 
 /// The way that can install the version a check found, `found`, in a copy that updates the `way`
@@ -537,6 +554,7 @@ pub fn clean_downloads(temp_dir: &Path, now: SystemTime) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use rf_core::identity::DATA_DIR_NAME;
     use rf_update::{Asset, Manifest, UpdateError};
 
     use super::*;
@@ -626,13 +644,17 @@ mod tests {
     /// The layout of this system under `root`, with the executable at `exe` under it: installed
     /// unless the `portable` marker is beside it (not on macOS).
     fn layout_at(root: &Path, exe: &Path) -> AppPaths {
+        layout_with(root, &root.join("home"), exe)
+    }
+
+    /// The same, with the home folder `home`.
+    fn layout_with(root: &Path, home: &Path, exe: &Path) -> AppPaths {
         fs::create_dir_all(exe.parent().expect("a folder")).expect("made");
         fs::write(exe, b"").expect("the program");
-        let home = root.join("home");
         let base = rf_core::BaseDirs {
             app_data: Some(home.join("AppData").join("Roaming")),
             local_app_data: Some(home.join("AppData").join("Local")),
-            home: Some(home),
+            home: Some(home.to_owned()),
             temp: root.join("tmp"),
         };
         AppPaths::resolve(Os::CURRENT, exe, &base).expect("the layout")
@@ -693,13 +715,17 @@ mod tests {
         }
     }
 
-    /// Linux: the marker that install.sh leaves beside the real executable, which a link on the
-    /// PATH leads to; a tar.gz unpacked and run where it is has none.
+    /// Linux: the marker that install.sh leaves beside the real executable, in the folder it
+    /// installs the program in for this user, which a link on the PATH leads to. A tar.gz
+    /// unpacked and run where it is has no marker; a copy with the marker anywhere else (its
+    /// folder copied, or run with another HOME) would have install.sh install a second copy, and
+    /// only opens the page.
     #[test]
-    fn the_start_finds_the_mark_of_install_sh_on_linux() {
+    fn the_start_finds_the_copy_install_sh_installed_on_linux() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = fs::canonicalize(dir.path()).expect("the real temp dir");
-        let exe = root.join("lib").join("app");
+        let local_lib = |home: &Path| home.join(".local").join("lib").join(DATA_DIR_NAME);
+        let exe = local_lib(&root.join("home")).join("app");
         let paths = layout_at(&root, &exe);
         assert_eq!(detect(&paths, Some(&exe)), UpdateWay::PageOnly, "unpacked");
         fs::write(exe.with_file_name(INSTALLED_MARKER), b"").expect("the marker");
@@ -711,11 +737,25 @@ mod tests {
             UpdateWay::PageOnly
         };
         assert_eq!(detect(&paths, Some(&exe)), script);
+        // The program folder copied elsewhere, marker and all.
+        let copied = root.join("elsewhere").join("app");
+        let elsewhere = layout_at(&root, &copied);
+        fs::write(copied.with_file_name(INSTALLED_MARKER), b"").expect("the marker");
+        assert_eq!(detect(&elsewhere, Some(&copied)), UpdateWay::PageOnly);
         #[cfg(unix)]
         {
+            // Started through the link on the PATH, or with HOME a link to the home folder:
+            // compared by their real paths.
             let link = root.join("bin-app");
             std::os::unix::fs::symlink(&exe, &link).expect("a link");
             assert_eq!(detect(&paths, Some(&link)), script);
+            let linked_home = root.join("home-link");
+            std::os::unix::fs::symlink(root.join("home"), &linked_home).expect("a link");
+            let through_link = layout_with(&root, &linked_home, &exe);
+            assert_eq!(detect(&through_link, Some(&exe)), script);
+            // Run with another HOME, whose install.sh would install elsewhere.
+            let other_home = layout_with(&root, &root.join("other-home"), &exe);
+            assert_eq!(detect(&other_home, Some(&exe)), UpdateWay::PageOnly);
         }
         // Portable, marker or not.
         fs::write(exe.with_file_name(rf_core::identity::PORTABLE_MARKER), b"").expect("made");

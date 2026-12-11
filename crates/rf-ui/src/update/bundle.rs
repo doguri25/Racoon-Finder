@@ -3,23 +3,28 @@
 //!
 //! All of it runs on a worker, after the image's size and SHA-256 are the signed list's:
 //!
-//! 1. The image is attached read-only, without a Finder window, at `mnt` in the download folder
-//!    (`hdiutil attach`, [`attach_args`]).
+//! 1. A copy of the old app that an earlier update left aside (`.<name>.app.old`) is removed:
+//!    one that cannot be is said, and nothing is handed over (the helper would stop at it, after
+//!    the app has ended, every time). Then the image is attached read-only, without a Finder
+//!    window, at `mnt` in the download folder (`hdiutil attach`, [`attach_args`]).
 //! 2. Its app, `<DISPLAY_NAME>.app`, must be this app (`CFBundleIdentifier` is `BUNDLE_ID`) at
 //!    the version the update is for (`CFBundleShortVersionString`), read with `plutil`
 //!    ([`plist_args`]).
 //! 3. It is copied beside the running app as the hidden `.<name>.app.new`, after any copy an
 //!    earlier try left there is removed (`ditto`).
 //! 4. The image is detached, with `-force` on a second try ([`detach_args`]), whatever the
-//!    steps after its attach did.
+//!    steps after its attach did; and after an attach that failed, when something was mounted
+//!    all the same (one cut short at its limit).
 //! 5. The helper [`SCRIPT`] starts ([`helper_args`]), and the app ends the normal way.
 //!
 //! Any of these that fails leaves the running app as it was, says why, and the app goes on. The
 //! helper waits for the app's process to end, moves the app aside as `.<name>.app.old`, moves the
-//! new one into its place and opens it, then removes the old one. If the new one cannot be moved
-//! in, the old one goes back to its place and opens: whatever fails, an app that opens is left at
-//! the app's place (Review Focus 5). The update downloads with curl, which sets no quarantine on
-//! what it writes, so the new app opens without Gatekeeper's question of a first start.
+//! new one into its place and opens it, then removes the old one. If the app cannot be moved
+//! aside, it stays and opens. If the new one cannot be moved in, the old one goes back to its
+//! place and opens; should even that fail, the old one opens from its hidden name and the new
+//! one stays beside it, for the user to put back. Whatever fails, an app opens (Review Focus 5).
+//! The update downloads with curl, which sets no quarantine on what it writes, so the new app
+//! opens without Gatekeeper's question of a first start.
 
 use std::ffi::OsString;
 use std::fs;
@@ -59,11 +64,13 @@ fi
 if ! mv "$new" "$app"; then
 	echo "the new version could not be moved to $app: the old one goes back"
 	if mv "$aside" "$app"; then
+		rm -rf "$new"
 		"$open" "$app"
 	else
-		echo "the old version could not go back: it is at $aside"
+		echo "the old version could not go back either: it opens from $aside"
+		echo "the new version stays at $new"
+		"$open" "$aside"
 	fi
-	rm -rf "$new"
 	exit 1
 fi
 echo "the new version is at $app"
@@ -192,10 +199,11 @@ pub fn helper_args(pid: u32, app: &Path, places: &Places, open: &Path, wait: u32
 }
 
 /// Readies the new app of `version` beside the running one, from the disk image ([`Places`]):
-/// attaches the image, checks its app, copies it to [`Places::new`] and detaches the image
-/// again, whatever happened once it was attached. An error says why, and leaves no new app.
-/// Blocks: a worker's.
+/// removes an old app an earlier update left aside, attaches the image, checks its app, copies
+/// it to [`Places::new`] and detaches the image again, whatever happened once it was attached.
+/// An error says why, and leaves no new app. Blocks: a worker's.
 pub fn prepare(tools: &Tools, places: &Places, version: Version) -> io::Result<()> {
+    clear(&places.aside)?;
     fs::create_dir_all(&places.mount).map_err(|error| {
         io::Error::new(
             error.kind(),
@@ -205,7 +213,12 @@ pub fn prepare(tools: &Tools, places: &Places, version: Version) -> io::Result<(
     let mut attach = Command::new(&tools.hdiutil);
     attach.args(attach_args(&places.image, &places.mount));
     if let Err(error) = helper::run(attach, "hdiutil attach", &places.folder, ATTACH_LIMIT) {
-        let _ = fs::remove_dir(&places.mount);
+        // An attach that failed may have mounted the image all the same (one cut short at its
+        // limit): a mount point that is not an empty folder any more is detached.
+        if fs::remove_dir(&places.mount).is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
+        {
+            detach(tools, places);
+        }
         return Err(error);
     }
     let copied = check(tools, &places.in_image, version).and_then(|()| copy(tools, places));
@@ -252,15 +265,20 @@ fn plist_value(tools: &Tools, key: &str, plist: &Path) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// Removes what an earlier try left at `path`, or says why it could not.
+fn clear(path: &Path) -> io::Result<()> {
+    helper::remove(path).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("{} could not be removed: {error}", path.display()),
+        )
+    })
+}
+
 /// Copies the new app beside the running one, over what an earlier try left there; a copy cut
 /// short is removed.
 fn copy(tools: &Tools, places: &Places) -> io::Result<()> {
-    helper::remove(&places.new).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("{} could not be removed: {error}", places.new.display()),
-        )
-    })?;
+    clear(&places.new)?;
     let mut ditto = Command::new(&tools.ditto);
     ditto.arg(&places.in_image).arg(&places.new);
     helper::run(ditto, "ditto", &places.folder, COPY_LIMIT).inspect_err(|_| {
@@ -369,16 +387,18 @@ mod tests {
         );
         let app = Path::new("/Applications/Demo.app");
         let places = places(app, image).expect("places");
+        // The paths as `places` gives them (Windows joins with `\`).
+        let expected: Vec<OsString> = vec![
+            "4242".into(),
+            app.into(),
+            places.new.clone().into(),
+            places.aside.clone().into(),
+            "/usr/bin/open".into(),
+            "120".into(),
+        ];
         assert_eq!(
             helper_args(4242, app, &places, Path::new("/usr/bin/open"), 120),
-            [
-                "4242",
-                "/Applications/Demo.app",
-                "/Applications/.Demo.app.new",
-                "/Applications/.Demo.app.old",
-                "/usr/bin/open",
-                "120"
-            ]
+            expected
         );
         assert_eq!(
             Tools::system(),
@@ -395,6 +415,7 @@ mod tests {
     mod with_stand_ins {
         use std::os::unix::fs::PermissionsExt;
         use std::process::{Child, ExitStatus};
+        use std::time::Instant;
 
         use super::*;
 
@@ -408,9 +429,10 @@ mod tests {
         }
 
         /// Stand-ins of the system's programs in `dir`: `hdiutil` notes each call in `calls`
-        /// beside it, attaches a folder for an image by copying it to the mount point, and
-        /// detaches by emptying that; `plutil` reads a "plist" of `key=value` lines; `ditto`
-        /// copies; `open` notes what it opens in `opened` beside it.
+        /// beside it, attaches a folder for an image by copying it to the mount point (and then
+        /// fails when the image holds `attach-fails`), and detaches by emptying that; `plutil`
+        /// reads a "plist" of `key=value` lines; `ditto` copies; `open` notes what it opens in
+        /// `opened` beside it.
         fn stand_ins(dir: &Path) -> Tools {
             let tools = Tools {
                 hdiutil: dir.join("hdiutil"),
@@ -422,7 +444,7 @@ mod tests {
                 &tools.hdiutil,
                 r#"echo "$1" >> "${0%/*}/calls"
 case $1 in
-attach) cp -R "$7/." "$6" ;;
+attach) cp -R "$7/." "$6" && ! [ -e "$7/attach-fails" ] ;;
 detach) rm -rf "$2" && mkdir "$2" ;;
 esac"#,
             );
@@ -437,6 +459,21 @@ printf '%s\n' "$value""#,
             tools
         }
 
+        /// A stand-in of `mv` in `dir`, for the helper's `PATH`: the system's, except that a
+        /// move to `refused` fails.
+        fn refusing_mv(dir: &Path, refused: &Path) -> PathBuf {
+            let refused = refused.to_str().expect("a plain path");
+            script(
+                &dir.join("mv"),
+                &format!(
+                    r#"for last; do :; done
+[ "$last" = '{refused}' ] && exit 1
+exec /bin/mv "$@""#
+                ),
+            );
+            dir.to_owned()
+        }
+
         /// What the stand-in programs in `dir` were asked to do, one line each, in `file`.
         fn lines(dir: &Path, file: &str) -> Vec<String> {
             fs::read_to_string(dir.join(file))
@@ -446,10 +483,9 @@ printf '%s\n' "$value""#,
                 .collect()
         }
 
-        /// A download folder in `dir` with a "disk image" (a folder here) whose app has the
-        /// identifier `id` and the version `version`; and the running app.
-        fn setup(dir: &Path, id: &str, version: &str) -> (PathBuf, Places) {
-            let image = dir.join("download").join("pkg.dmg");
+        /// A "disk image" (a folder here) at `image` whose app has the identifier `id` and the
+        /// version `version`.
+        fn image_at(image: &Path, id: &str, version: &str) {
             let contents = image.join(format!("{DISPLAY_NAME}.app")).join("Contents");
             fs::create_dir_all(contents.join("MacOS")).expect("made");
             fs::write(contents.join("MacOS").join("new-version"), b"x").expect("written");
@@ -458,11 +494,44 @@ printf '%s\n' "$value""#,
                 format!("CFBundleIdentifier={id}\nCFBundleShortVersionString={version}\n"),
             )
             .expect("written");
+        }
+
+        /// The running app, in `dir`.
+        fn running_app(dir: &Path) -> PathBuf {
             let app = dir.join("Applications").join("Demo.app");
             fs::create_dir_all(app.join("Contents")).expect("made");
             fs::write(app.join("Contents").join("old-version"), b"x").expect("written");
+            app
+        }
+
+        /// A download folder in `dir` with a disk image whose app has the identifier `id` and
+        /// the version `version`; and the running app.
+        fn setup(dir: &Path, id: &str, version: &str) -> (PathBuf, Places) {
+            let image = dir.join("download").join("pkg.dmg");
+            image_at(&image, id, version);
+            let app = running_app(dir);
             let places = places(&app, &image).expect("places");
             (app, places)
+        }
+
+        /// Whether `done` holds within a few seconds (the helper runs on its own).
+        fn soon(done: impl Fn() -> bool) -> bool {
+            let until = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < until {
+                if done() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        }
+
+        /// Whether this user writes in `folder` even when it is read-only (root does).
+        fn writes_anyway(folder: &Path) -> bool {
+            let tried = folder.join("tried");
+            let wrote = fs::write(&tried, b"x").is_ok();
+            let _ = fs::remove_file(&tried);
+            wrote
         }
 
         #[test]
@@ -470,16 +539,49 @@ printf '%s\n' "$value""#,
             let dir = tempfile::tempdir().expect("a temp dir");
             let tools = stand_ins(&dir.path().join("tools"));
             let (_app, places) = setup(dir.path(), BUNDLE_ID, "0.7.1");
-            // What an earlier try left goes first.
+            // What an earlier try left goes first, and the old app an earlier swap left aside.
             fs::create_dir_all(places.new.join("stale")).expect("made");
+            fs::create_dir_all(places.aside.join("Contents")).expect("made");
 
             prepare(&tools, &places, VERSION).expect("ready");
             let tools_dir = dir.path().join("tools");
             assert_eq!(lines(&tools_dir, "calls"), ["attach", "detach"]);
             assert!(places.new.join("Contents/MacOS/new-version").is_file());
             assert!(!places.new.join("stale").exists());
+            assert!(!places.aside.exists(), "the old app left aside goes");
             assert!(!places.mount.exists(), "the mount point goes");
             assert_eq!(lines(&tools_dir, "opened"), Vec::<String>::new());
+        }
+
+        /// An old app left aside that cannot be removed (files of another user in it, made
+        /// here with a read-only folder) stops the update before anything is attached: the
+        /// helper would stop at it after the app has ended, every time.
+        #[test]
+        fn an_old_app_left_aside_that_cannot_go_stops_the_update_with_why() {
+            let dir = tempfile::tempdir().expect("a temp dir");
+            let tools = stand_ins(&dir.path().join("tools"));
+            let (_app, places) = setup(dir.path(), BUNDLE_ID, "0.7.1");
+            let locked = places.aside.join("Contents");
+            fs::create_dir_all(&locked).expect("made");
+            fs::write(locked.join("old-version"), b"x").expect("written");
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).expect("read-only");
+            if writes_anyway(&locked) {
+                fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("writable");
+                println!("skipped: this user writes in a read-only folder (root)");
+                return;
+            }
+            let result = prepare(&tools, &places, VERSION);
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("writable");
+            let error = result.expect_err("refused");
+            assert!(
+                error.to_string().contains("could not be removed"),
+                "{error}"
+            );
+            assert_eq!(
+                lines(&dir.path().join("tools"), "calls"),
+                Vec::<String>::new()
+            );
+            assert!(!places.new.exists());
         }
 
         #[test]
@@ -518,20 +620,45 @@ printf '%s\n' "$value""#,
             assert!(!places.new.exists() && !places.mount.exists());
         }
 
+        /// An attach that fails once the image is mounted all the same (as one cut short at its
+        /// limit may be) is detached, and nothing is copied.
+        #[test]
+        fn an_attach_that_failed_but_mounted_is_detached() {
+            let dir = tempfile::tempdir().expect("a temp dir");
+            let tools = stand_ins(&dir.path().join("tools"));
+            let (_app, places) = setup(dir.path(), BUNDLE_ID, "0.7.1");
+            fs::write(places.image.join("attach-fails"), b"").expect("written");
+            let error = prepare(&tools, &places, VERSION).expect_err("refused");
+            assert!(
+                error.to_string().contains("hdiutil attach failed"),
+                "{error}"
+            );
+            assert_eq!(
+                lines(&dir.path().join("tools"), "calls"),
+                ["attach", "detach"]
+            );
+            assert!(!places.new.exists() && !places.mount.exists());
+        }
+
         /// Runs the helper [`SCRIPT`] to its end for the process `pid` and the app of `places`,
-        /// waiting `wait` seconds at most; gives how it ended and its log.
+        /// waiting `wait` seconds at most, with the programs in `first` ahead on its `PATH`;
+        /// gives how it ended and its log.
         fn swap(
             tools: &Tools,
             pid: u32,
             app: &Path,
             places: &Places,
             wait: u32,
+            first: Option<&Path>,
         ) -> (ExitStatus, String) {
             fs::create_dir_all(&places.folder).expect("made");
             let args = helper_args(pid, app, places, &tools.open, wait);
-            let status = helper::command(SCRIPT, &args, &places.folder)
-                .status()
-                .expect("the helper runs");
+            let mut command = helper::command(SCRIPT, &args, &places.folder);
+            if let Some(first) = first {
+                let path = std::env::var("PATH").unwrap_or_default();
+                command.env("PATH", format!("{}:{path}", first.display()));
+            }
+            let status = command.status().expect("the helper runs");
             let log = fs::read_to_string(places.folder.join(helper::LOG_NAME)).expect("its log");
             (status, log)
         }
@@ -560,6 +687,11 @@ printf '%s\n' "$value""#,
             fs::write(places.new.join("Contents").join("new-version"), b"x").expect("written");
         }
 
+        /// `path` as the stand-in `open` notes it.
+        fn line(path: &Path) -> String {
+            path.to_string_lossy().into_owned()
+        }
+
         #[test]
         fn once_the_app_has_ended_the_new_app_takes_its_place_and_opens() {
             let dir = tempfile::tempdir().expect("a temp dir");
@@ -570,14 +702,13 @@ printf '%s\n' "$value""#,
             fs::create_dir_all(places.aside.join("stale")).expect("made");
 
             let (pid, reaper) = ending();
-            let (status, log) = swap(&tools, pid, &app, &places, helper::WAIT);
+            let (status, log) = swap(&tools, pid, &app, &places, helper::WAIT, None);
             reaper.join().expect("reaped");
             assert!(status.success(), "{log}");
             assert!(app.join("Contents").join("new-version").is_file(), "{log}");
             assert!(!app.join("Contents").join("old-version").exists());
             assert!(!places.new.exists() && !places.aside.exists(), "{log}");
-            let app_line = app.to_string_lossy().into_owned();
-            assert_eq!(lines(&dir.path().join("tools"), "opened"), [app_line]);
+            assert_eq!(lines(&dir.path().join("tools"), "opened"), [line(&app)]);
             assert!(
                 log.contains("has ended") && log.contains("new version is at"),
                 "{log}"
@@ -590,13 +721,50 @@ printf '%s\n' "$value""#,
             let tools = stand_ins(&dir.path().join("tools"));
             let (app, places) = setup(dir.path(), BUNDLE_ID, "0.7.1");
             // No new app beside it: the second move fails.
-            let (status, log) = swap(&tools, ended(), &app, &places, helper::WAIT);
+            let (status, log) = swap(&tools, ended(), &app, &places, helper::WAIT, None);
             assert!(!status.success(), "{log}");
             assert!(app.join("Contents").join("old-version").is_file(), "{log}");
             assert!(!places.aside.exists() && !places.new.exists(), "{log}");
-            let app_line = app.to_string_lossy().into_owned();
-            assert_eq!(lines(&dir.path().join("tools"), "opened"), [app_line]);
+            assert_eq!(lines(&dir.path().join("tools"), "opened"), [line(&app)]);
             assert!(log.contains("the old one goes back"), "{log}");
+        }
+
+        /// The app cannot be moved aside (as App Management may refuse): it stays as it was and
+        /// opens, and the new one goes.
+        #[test]
+        fn an_app_that_cannot_be_moved_aside_stays_and_opens() {
+            let dir = tempfile::tempdir().expect("a temp dir");
+            let tools = stand_ins(&dir.path().join("tools"));
+            let (app, places) = setup(dir.path(), BUNDLE_ID, "0.7.1");
+            staged(&places);
+            let first = refusing_mv(&dir.path().join("first"), &places.aside);
+            let (status, log) = swap(&tools, ended(), &app, &places, 0, Some(&first));
+            assert!(!status.success(), "{log}");
+            assert!(app.join("Contents").join("old-version").is_file(), "{log}");
+            assert!(!places.aside.exists() && !places.new.exists(), "{log}");
+            assert_eq!(lines(&dir.path().join("tools"), "opened"), [line(&app)]);
+            assert!(log.contains("could not be moved aside"), "{log}");
+        }
+
+        /// Neither the new app nor the old one can be moved to the app's place: the old one opens
+        /// from its hidden name, and both stay for the user to put back.
+        #[test]
+        fn when_neither_app_can_take_the_place_the_old_one_opens_from_aside() {
+            let dir = tempfile::tempdir().expect("a temp dir");
+            let tools = stand_ins(&dir.path().join("tools"));
+            let (app, places) = setup(dir.path(), BUNDLE_ID, "0.7.1");
+            staged(&places);
+            let first = refusing_mv(&dir.path().join("first"), &app);
+            let (status, log) = swap(&tools, ended(), &app, &places, 0, Some(&first));
+            assert!(!status.success(), "{log}");
+            assert!(!app.exists(), "{log}");
+            assert!(places.aside.join("Contents/old-version").is_file(), "{log}");
+            assert!(places.new.join("Contents/new-version").is_file(), "{log}");
+            assert_eq!(
+                lines(&dir.path().join("tools"), "opened"),
+                [line(&places.aside)]
+            );
+            assert!(log.contains("could not go back either"), "{log}");
         }
 
         #[test]
@@ -606,7 +774,7 @@ printf '%s\n' "$value""#,
             let (app, places) = setup(dir.path(), BUNDLE_ID, "0.7.1");
             staged(&places);
             // This test's own process runs on, and the helper gives up at once.
-            let (status, log) = swap(&tools, std::process::id(), &app, &places, 0);
+            let (status, log) = swap(&tools, std::process::id(), &app, &places, 0, None);
             assert!(!status.success(), "{log}");
             assert!(app.join("Contents").join("old-version").is_file());
             assert!(!places.new.exists() && !places.aside.exists());
@@ -615,6 +783,44 @@ printf '%s\n' "$value""#,
                 Vec::<String>::new()
             );
             assert!(log.contains("still runs"), "{log}");
+        }
+
+        /// The whole install, as the app runs it: the version from the download folder, the new
+        /// app readied beside the old one, and the helper started, which swaps them once the
+        /// app's process has ended and opens the new one.
+        #[test]
+        fn install_readies_the_new_app_and_its_helper_swaps_it_in() {
+            let dir = tempfile::tempdir().expect("a temp dir");
+            let tools = stand_ins(&dir.path().join("tools"));
+            let folder =
+                crate::update::download_dir(&dir.path().join("tmp"), VERSION).expect("a folder");
+            let image = folder.join("pkg.dmg");
+            image_at(&image, BUNDLE_ID, "0.7.1");
+            let app = running_app(dir.path());
+
+            install(&tools, &app, &image, ended()).expect("handed over");
+            let opened = || lines(&dir.path().join("tools"), "opened") == [line(&app)];
+            let log = || fs::read_to_string(folder.join(helper::LOG_NAME)).unwrap_or_default();
+            assert!(soon(opened), "the new app opens: {}", log());
+            assert!(
+                app.join("Contents/MacOS/new-version").is_file(),
+                "{}",
+                log()
+            );
+            assert!(!app.join("Contents/old-version").exists());
+            let places = places(&app, &image).expect("places");
+            assert!(!places.new.exists() && !places.aside.exists());
+            assert!(log().contains("the new version is at"), "{}", log());
+
+            // A disk image that is not in a download folder says no version: nothing is attached.
+            let stray = dir.path().join("elsewhere").join("pkg.dmg");
+            image_at(&stray, BUNDLE_ID, "0.7.1");
+            let error = install(&tools, &app, &stray, ended()).expect_err("refused");
+            assert!(error.to_string().contains("download folder"), "{error}");
+            assert_eq!(
+                lines(&dir.path().join("tools"), "calls"),
+                ["attach", "detach"]
+            );
         }
     }
 }

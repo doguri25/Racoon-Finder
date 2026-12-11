@@ -12,8 +12,9 @@
 //! Any of these that fails leaves the app as it was, says why, and the app goes on. The helper
 //! waits for the app's process to end, runs the new `install.sh` (which replaces each file over
 //! the old one, so that running it again is an upgrade), logs how it ended, and, however it
-//! ended, starts the installed program again, on its own (`setsid`, or `nohup`, where there
-//! is one). `install.sh` ends with 3 when the app's lock is held: the app has ended by then, so
+//! ended, starts the installed program again from `/` (not from the download folder, which goes
+//! a day later), on its own (`setsid`, or `nohup`, where there is one), and logs whether it
+//! could. `install.sh` ends with 3 when the app's lock is held: the app has ended by then, so
 //! that is another copy, and it changes nothing.
 
 use std::ffi::OsString;
@@ -41,6 +42,11 @@ done
 echo "the app (process $pid) has ended: running $script"
 /bin/sh "$script"
 echo "install.sh ended with $?"
+cd /
+if ! [ -f "$program" ] || ! [ -x "$program" ]; then
+	echo "$program could not be started again: it is not a program"
+	exit 1
+fi
 if command -v setsid >/dev/null 2>&1; then
 	setsid "$program" </dev/null >/dev/null 2>&1 &
 elif command -v nohup >/dev/null 2>&1; then
@@ -48,7 +54,7 @@ elif command -v nohup >/dev/null 2>&1; then
 else
 	"$program" </dev/null >/dev/null 2>&1 &
 fi
-echo "started $program again"
+echo "started $program again (process $!)"
 "#;
 
 /// Where tar may be, by absolute path, in the order they are tried.
@@ -316,16 +322,32 @@ mod tests {
             (pid, reaper)
         }
 
-        /// Whether `path` is there within a few seconds (the program starts on its own).
-        fn appears(path: &Path) -> bool {
+        /// A process that has ended and was waited for: nothing runs under its number.
+        fn ended() -> u32 {
+            let mut child = Command::new("true").spawn().expect("started");
+            child.wait().expect("ended");
+            child.id()
+        }
+
+        /// Whether `path` holds `text` within a few seconds (the program starts on its own).
+        fn holds_soon(path: &Path, text: &str) -> bool {
             let until = Instant::now() + Duration::from_secs(10);
             while Instant::now() < until {
-                if path.exists() {
+                if fs::read_to_string(path).is_ok_and(|held| held == text) {
                     return true;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
             false
+        }
+
+        /// A stand-in of the installed program at `program`, which writes the folder it was
+        /// started in to `started` beside it.
+        fn program_at(program: &Path) {
+            script(
+                program,
+                r#"pwd > "${0%/*}/started.tmp" && mv "${0%/*}/started.tmp" "${0%/*}/started""#,
+            );
         }
 
         #[test]
@@ -336,7 +358,7 @@ mod tests {
             // install.sh says that the app runs (3): the program starts all the same.
             script(&install_sh, r#"touch "${0%/*}/installed"; exit 3"#);
             let program = dir.path().join("lib").join("app");
-            script(&program, r#"touch "${0%/*}/started""#);
+            program_at(&program);
 
             let (pid, reaper) = ending();
             let (status, log) = run_helper(&folder, pid, &install_sh, &program, helper::WAIT);
@@ -344,7 +366,25 @@ mod tests {
             assert!(status.success(), "{log}");
             assert!(folder.join("installed").is_file(), "{log}");
             assert!(log.contains("install.sh ended with 3"), "{log}");
-            assert!(appears(&program.with_file_name("started")), "{log}");
+            assert!(log.contains("again (process "), "{log}");
+            // From `/`, not from the download folder, which goes a day later.
+            let started = program.with_file_name("started");
+            assert!(holds_soon(&started, "/\n"), "{log}");
+        }
+
+        /// A program that is not there (any more) is not started, and the log says so.
+        #[test]
+        fn a_program_that_is_gone_is_not_said_to_have_started() {
+            let dir = tempfile::tempdir().expect("a temp dir");
+            let folder = dir.path().join("download");
+            let install_sh = folder.join("install.sh");
+            script(&install_sh, "exit 0");
+            let program = dir.path().join("lib").join("app");
+            let (status, log) = run_helper(&folder, ended(), &install_sh, &program, 0);
+            assert!(!status.success(), "{log}");
+            assert!(log.contains("install.sh ended with 0"), "{log}");
+            assert!(log.contains("could not be started again"), "{log}");
+            assert!(!log.contains("again (process"), "{log}");
         }
 
         #[test]
@@ -354,13 +394,49 @@ mod tests {
             let install_sh = folder.join("install.sh");
             script(&install_sh, r#"touch "${0%/*}/installed""#);
             let program = dir.path().join("lib").join("app");
-            script(&program, r#"touch "${0%/*}/started""#);
+            program_at(&program);
             // This test's own process runs on, and the helper gives up at once.
             let (status, log) = run_helper(&folder, std::process::id(), &install_sh, &program, 0);
             assert!(!status.success(), "{log}");
             assert!(log.contains("still runs"), "{log}");
             assert!(!folder.join("installed").exists());
             assert!(!program.with_file_name("started").exists());
+        }
+
+        /// The whole install, as the app runs it: the package unpacked in its download folder,
+        /// and the helper started, which runs its install.sh once the app's process has ended
+        /// and starts the program again.
+        #[test]
+        fn install_unpacks_the_package_and_its_helper_runs_install_sh() {
+            let Some(tar) = tar() else {
+                eprintln!("no tar at {TARS:?}: skipped");
+                return;
+            };
+            let dir = tempfile::tempdir().expect("a temp dir");
+            let package = packed(dir.path(), &tar, None);
+            let program = dir.path().join("lib").join("app");
+            program_at(&program);
+
+            install(&program, &package, ended()).expect("handed over");
+            let started = program.with_file_name("started");
+            assert!(holds_soon(&started, "/\n"), "the program starts again");
+            let log_file = package.with_file_name(helper::LOG_NAME);
+            let ended_well =
+                || fs::read_to_string(&log_file).is_ok_and(|log| log.contains("again (process "));
+            let until = Instant::now() + Duration::from_secs(10);
+            while !ended_well() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let log = fs::read_to_string(&log_file).expect("its log");
+            assert!(
+                log.contains("installing") && log.contains("install.sh ended with 0"),
+                "{log}"
+            );
+
+            // A package without the program's name: nothing is handed over.
+            let other = dir.path().join("lib").join("other");
+            let error = install(&other, &package, ended()).expect_err("refused");
+            assert!(error.to_string().contains("has no"), "{error}");
         }
     }
 }
