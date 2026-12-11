@@ -5,9 +5,25 @@ Racoon Finder 데모 (Linux)
 아무 파일이나 복사해 넣은 뒤 그 안에서만 써 봅니다.
 
 
-실행
+설치
 
-이 폴더에서 ./racoon-finder 를 실행합니다.
+이 폴더에서 ./install.sh 를 실행합니다. 관리자 권한(sudo)은 필요 없고, 내 계정에만 설치합니다.
+
+  프로그램:    ~/.local/lib/RacoonFinder (실행 파일, uninstall.sh, 아이콘)
+  링크:        ~/.local/bin/racoon-finder
+  메뉴 항목:   ~/.local/share/applications/io.github.doguri25.RacoonFinder.desktop
+  아이콘:      ~/.local/share/icons/hicolor/256x256/apps/io.github.doguri25.RacoonFinder.png
+
+XDG_DATA_HOME을 정해 두었다면 메뉴 항목과 아이콘은 그 아래에 둡니다.
+설치한 뒤에는 프로그램 메뉴에서 열거나, 터미널에서 racoon-finder 를 실행합니다.
+~/.local/bin 이 PATH에 없으면 install.sh가 알려 줍니다. 그때는 메뉴에서 열거나
+~/.local/lib/RacoonFinder/racoon-finder 로 실행합니다.
+파일 관리자에서 폴더를 오른쪽 클릭하면 "다른 프로그램으로 열기" 같은 메뉴에 나옵니다. 폴더의 기본 프로그램은 바꾸지 않습니다.
+
+새 버전은 새 tar.gz를 풀고 그 안의 ./install.sh 를 다시 실행하면 됩니다. 설정과 작업 기록은 그대로입니다.
+앱이 실행 중이면 install.sh는 아무것도 바꾸지 않고 앱을 먼저 끄라고 알립니다.
+
+설치하지 않고 이 폴더에서 ./racoon-finder 를 바로 실행해도 됩니다.
 
 
 데이터
@@ -17,4 +33,14 @@ Racoon Finder 데모 (Linux)
 
 지우기
 
-앱을 끈 뒤 이 폴더와 ~/.local/share/RacoonFinder 를 지웁니다.
+설치했으면 앱을 끈 뒤 다음을 실행합니다.
+
+  ~/.local/lib/RacoonFinder/uninstall.sh
+
+설정·작업 기록·캐시·로그(~/.local/share/RacoonFinder)와 앱이 바꾼 것을 먼저 정리하고,
+설치한 프로그램·링크·메뉴 항목·아이콘을 지웁니다. 한 일은 한 줄씩 알려 줍니다.
+
+  --keep-data                       설정과 작업 기록은 남기고 프로그램만 지웁니다(다시 설치할 때 그대로 씁니다).
+  --backup-settings <파일>          지우기 전에 설정 파일을 <파일>로 복사합니다. 복사하지 못하면 아무것도 지우지 않습니다.
+
+설치하지 않고 썼으면 앱을 끈 뒤 이 폴더와 ~/.local/share/RacoonFinder 를 지웁니다.

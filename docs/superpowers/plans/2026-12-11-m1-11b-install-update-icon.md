@@ -116,27 +116,35 @@ Rust TLS 스택을 들이지 않고, 무결성은 서명이 지킨다.
 **Files:**
 - `installer/windows/racoon-finder.iss`, `installer/windows/README.md`
 - 새 `installer/linux/install.sh`, `installer/linux/uninstall.sh`, `installer/linux/app.desktop`
+- 새 `apps/racoon-finder/src/install_scripts.rs`(스크립트의 이름·폴더를 확인하는 테스트)
 - `installer/demo/{windows,macos,linux}.txt`
 - `.github/workflows/demo.yml`
 
 - [ ] **Windows 설치 프로그램:**
   - `[Files]`에 `rf-open.exe`를 더한다. 지금은 빠져 있어서, 설치한 사본은 탐색기 대체를 켤 수 없다.
-  - `[Tasks]`에 "탐색기 대체 (실험적)"를 더한다. `Flags: unchecked dontinheritcheck`라서 업그레이드가 다시 켜지 않는다. 고르면 설치 끝에 `{app}\racoon-finder.exe --winx on`을 창 없이 기다려 실행한다. 0이 아니면 종료 코드별 문장으로 알리고, 설치는 계속한다.
-  - 제거는 지금처럼 `--cleanup`이 원장을 되돌린다. 탐색기 대체도 그 안에 있다.
+  - `[Tasks]`에 `winx`를 더한다. 이름은 앱의 설정과 같은 "탐색기 대체 (실험적)"이고, `Flags: unchecked`다. 고르면 설치 끝(`ssPostInstall`)에 `{app}\racoon-finder.exe --winx on`을 창 없이 기다려 실행한다. 0이 아니면 기록에 남기고, 조용한 설치가 아니면 종료 코드별 문장으로 알린다. 설치는 계속한다.
+  - `UsePreviousTasks=no`를 둔다. Inno는 기본으로 지난 설치가 고른 작업을 마법사와 `/TASKS`보다 먼저 되살리고, `dontinheritcheck`는 하위 작업에만 듣는다. 그래서 그것만으로는 업그레이드나 자동 업데이트가 앱에서 끈 탐색기 대체를 다시 켠다. 탐색기 대체는 이번 실행에서 고르거나 `/TASKS`로 넘길 때만 켠다.
+  - 제거는 지금처럼 `--cleanup`이 원장을 되돌린다. 탐색기 대체도 그 안에 있다. `usUninstall`은 파일을 지우기 전이라 exe와 `rf-open.exe`가 아직 있다.
 - [ ] **CI 설치 검사(demo.yml, x64):**
-  - 지금의 무인 설치·제거에 `/TASKS="winxon"`(이름은 구현이 정한다)을 더한다.
-  - 설치 뒤 `HKCU\Software\Classes\Directory\shell\open\command`의 기본값이 설치 폴더의 `rf-open.exe`를 가리키는지 본다.
-  - 제거 뒤 그 키가 없는지 본다. 실행 서버 이미지에 원래 값이 있었다면 원래 값인지 본다.
+  - 지금의 무인 설치·제거에 `/TASKS="winx"`를 더한다.
+  - 설치 전에 `HKCU\Software\Classes\Directory\shell\open\command`의 기본값을 읽는다. 키가 없으면 없다고 적어 둔다.
+  - 설치 뒤 `rf-open.exe`가 있고, 그 기본값이 설치 폴더의 `rf-open.exe`를 가리키는지(대소문자 무관) 본다. 설치 기록에 실패 줄이 없어야 한다.
+  - 제거 뒤 그 키가 설치 전과 같은지 본다. 없었으면 없고, 있었으면 같은 값이다. 실패하면 키를 출력한다.
 - [ ] **Linux `install.sh`:**
-  - `${XDG_DATA_HOME:-$HOME/.local/share}/<DATA_DIR_NAME>/`에 실행 파일, `uninstall.sh`, 아이콘, 표시 파일 `installed`를 둔다. `installed`는 업데이트가 "설치한 사본"을 알아보는 표시다.
-  - `$HOME/.local/bin/<실행 파일 이름>`에 링크를 둔다.
-  - `applications/<BUNDLE_ID>.desktop`과 `icons/hicolor/256x256/apps/<BUNDLE_ID>.png`를 둔다.
-  - 다시 실행하면 업그레이드다.
-  - 실행 중인 앱이 있으면 끝내 달라고 말하고 멈춘다. 실행 여부는 `--cleanup-plan`처럼 앱이 알려 주는 길이 있으면 그것을, 없으면 lock 파일을 본다. 구현이 정하고 문서에 적는다.
-- [ ] **Linux `uninstall.sh`:**
-  - 앱의 `--cleanup`으로 데이터와 원장을 정리한다. `--keep-data`면 건너뛴다.
-  - 그다음 설치한 파일을 지우고, 무엇을 했는지 출력한다.
-- [ ] **CI(Linux 묶음 단계):** 임시 HOME·XDG_*로 `install.sh` → `--cleanup-plan` 실행 → `uninstall.sh`를 돈다. 파일이 생기고 사라지는지 본다.
+  - 프로그램 폴더는 데이터 폴더가 아니다. 앱은 데이터를 `$HOME/.local/share/<DATA_DIR_NAME>/`에 두고(`AppPaths::other`, `XDG_DATA_HOME`은 보지 않는다), `--cleanup`은 그 폴더를 통째로 지운다.
+  - 그래서 프로그램은 `$HOME/.local/lib/<DATA_DIR_NAME>/`에 둔다. 실행 파일, `uninstall.sh`, 아이콘, 표시 파일 `installed`가 들어간다. `installed`는 업데이트가 "설치한 사본"을 알아보는 표시다.
+  - `$HOME/.local/bin/<실행 파일 이름>`에 심볼릭 링크를 둔다. `current_exe()`가 링크를 풀므로 `portable`·`installed` 표시는 진짜 파일 옆에서 찾는다.
+  - 메뉴 항목과 아이콘은 데스크톱 환경이 읽는 `${XDG_DATA_HOME:-$HOME/.local/share}` 아래에 둔다. `applications/<BUNDLE_ID>.desktop`과 `icons/hicolor/256x256/apps/<BUNDLE_ID>.png`다. 메뉴 항목은 틀 `app.desktop`을 채워 쓴다.
+  - 파일마다 `.new`로 복사한 뒤 `mv -f`로 바꾼다. 그래서 다시 실행하면 업그레이드다.
+  - 실행 중인 앱이 있으면 끝내 달라고 말하고 종료 코드 3으로 멈춘다. 앱의 `state/instance.lock`을 `flock -n`으로 잡아 본다(앱의 잠금도 flock(2)이다). `flock`이 없으면 한 줄로 알리고 계속한다.
+- [ ] **Linux `uninstall.sh [--keep-data] [--backup-settings <파일>]`:**
+  - 앱의 `--cleanup`으로 데이터와 원장을 정리한다. `--keep-data`면 건너뛴다. 3(실행 중)·4(백업 실패)면 아무것도 지우지 않고 그 코드로 끝나고, 1·5면 알리고 계속한다.
+  - 그다음 설치한 파일을 지우고, 무엇을 했는지 출력한다. 링크는 우리 실행 파일을 가리키는 심볼릭 링크일 때만, 프로그램 폴더는 `installed`가 있을 때만 지운다.
+- [ ] 두 스크립트는 맨 위에 `DATA_DIR_NAME`·`BUNDLE_ID`·`DISPLAY_NAME`·`EXE_NAME`을 둔다. 앱의 테스트가 `include_str!`로 읽어 `rf_core::identity`와 맞는지 본다.
+- [ ] **CI(Linux 묶음 단계):**
+  - tar.gz에 `install.sh`·`uninstall.sh`·`app.desktop`을 더하고, 실행 비트를 지킨다.
+  - `shellcheck -s sh`로 두 스크립트를 검사한다. 실행 서버에 없으면 실패한다.
+  - 임시 `HOME`·`XDG_DATA_HOME`으로 `install.sh` → 링크로 `--cleanup-plan` → `install.sh`(업그레이드) → `uninstall.sh`를 돈다. 파일이 생기고 사라지는지 본다.
 - [ ] 안내 글(`installer/demo/*.txt`)에 OS별 설치·제거 방법을 적는다. macOS는 DMG로 설치하고, "완전 삭제…"로 지운다.
 - [ ] 커밋: 설치 프로그램 하나, Linux 스크립트 하나, 문서 하나.
 
