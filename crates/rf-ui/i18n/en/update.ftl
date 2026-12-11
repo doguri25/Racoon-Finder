@@ -25,12 +25,14 @@ update-check-failed = Couldn't check for a new version: { $why }
 update-downloading = Downloading the new version…
 update-download-failed = Couldn't download the new version: { $why }
 # $reason: what the system said, in English.
-update-installer-failed = Couldn't start the installer, so the app stays open: { $reason }
+# When the installer didn't start (Windows), or the new version couldn't be readied (macOS, Linux).
+update-installer-failed = Couldn't install the new version, so the app stays open: { $reason }
 update-page-failed = Couldn't open the download page: { $reason }
 # $reason of update-page-failed: the address the release gave isn't a GitHub release page.
 update-not-release-page = the address isn't a release page on GitHub
-# What the window says while the installer starts. Once it has, the app quits.
-update-starting = Starting the new version's installer…
+# What the window says while the update is handed over (the installer starts on Windows; on macOS
+# and Linux the new version is readied and a helper starts). Once it is, the app quits.
+update-starting = Installing the new version…
 
 ## Why a check or a download failed, by the kind of error
 

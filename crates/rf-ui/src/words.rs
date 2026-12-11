@@ -1175,7 +1175,9 @@ pub fn update_download_failed(error: &UpdateError) -> String {
     )
 }
 
-/// The notice when the downloaded installer did not start, for `reason`: the app goes on.
+/// The notice when the update was not handed over, for `reason`: the downloaded installer did
+/// not start (Windows), or the new version could not be readied beside the app or its helper did
+/// not start (macOS, Linux). The app goes on.
 pub fn update_installer_failed(reason: &str) -> String {
     t("update-installer-failed", &[("reason", reason.into())])
 }
@@ -1185,7 +1187,8 @@ pub fn update_page_failed(reason: &str) -> String {
     t("update-page-failed", &[("reason", reason.into())])
 }
 
-/// What the window says while the new version's installer starts, before the app ends.
+/// What the window says while the update is handed over (`update::install`), before the app
+/// ends.
 pub fn update_starting() -> &'static str {
     t_static("update-starting")
 }

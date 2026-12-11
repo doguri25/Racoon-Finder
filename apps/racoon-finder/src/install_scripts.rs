@@ -8,7 +8,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use rf_core::identity::{BUNDLE_ID, DATA_DIR_NAME, DISPLAY_NAME};
+use rf_core::identity::{BUNDLE_ID, DATA_DIR_NAME, DISPLAY_NAME, INSTALLED_MARKER};
 use rf_core::{AppPaths, BaseDirs, Os};
 use rf_ui::instance::LOCK_FILE;
 
@@ -289,4 +289,26 @@ fn the_desktop_entry_template_lists_the_app_for_folders_and_install_sh_fills_it_
             "app.desktop spells the app's name: {line}"
         );
     }
+}
+
+/// The update installs a copy over itself only when the marker is beside its executable
+/// (`rf_ui::update::detect`): install.sh puts it there, under the name the app looks for, once
+/// the program is whole, and uninstall.sh removes the program folder only with it.
+#[test]
+fn install_sh_leaves_the_marker_the_update_knows_an_installed_copy_by() {
+    let marker = format!("\"$prog_dir/{INSTALLED_MARKER}\"");
+    let made = format!(": >{marker}");
+    assert!(INSTALL.contains(&made), "install.sh does not make {marker}");
+    let made_at = INSTALL.find(&made).expect("made");
+    let program_at = INSTALL
+        .find("put \"$here/$EXE_NAME\" \"$exe\" 755")
+        .expect("install.sh copies the program");
+    assert!(
+        program_at < made_at,
+        "install.sh makes the marker before it copies the program"
+    );
+    assert!(
+        UNINSTALL.contains(&format!("[ -f {marker} ]")),
+        "uninstall.sh does not look for {marker}"
+    );
 }

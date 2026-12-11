@@ -24,12 +24,14 @@ update-check-failed = 새 버전을 확인하지 못했습니다: { $why }
 update-downloading = 새 버전을 내려받는 중…
 update-download-failed = 새 버전을 내려받지 못했습니다: { $why }
 # $reason: 시스템이 말한 까닭(영어일 수 있다).
-update-installer-failed = 설치 프로그램을 시작하지 못해 앱을 그대로 둡니다: { $reason }
+# 설치 프로그램이 시작되지 않았거나(Windows), 새 버전을 준비하지 못했을 때(macOS, Linux).
+update-installer-failed = 새 버전을 설치하지 못해 앱을 그대로 둡니다: { $reason }
 update-page-failed = 내려받기 페이지를 열지 못했습니다: { $reason }
 # update-page-failed의 $reason: 릴리스가 가리킨 주소가 GitHub의 릴리스 페이지 모양이 아닐 때.
 update-not-release-page = GitHub의 릴리스 페이지 주소가 아닙니다
-# 설치 프로그램이 시작되기를 기다리는 동안 창이 보이는 말. 시작되면 앱이 끝난다.
-update-starting = 새 버전의 설치 프로그램을 시작하는 중…
+# 설치를 넘기기를 기다리는 동안 창이 보이는 말(Windows는 설치 프로그램의 시작, macOS와 Linux는
+# 새 버전의 준비와 도우미의 시작). 넘기면 앱이 끝난다.
+update-starting = 새 버전을 설치하는 중…
 
 ## 확인이나 내려받기가 실패한 까닭(오류의 종류마다)
 

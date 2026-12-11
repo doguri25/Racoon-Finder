@@ -22,6 +22,10 @@
 //! windows are the windows again, with what they showed, and a notice says why
 //! ([`AppState::install_failed`], [`AppState::install_released`]). Jobs are never ended without
 //! the question.
+//!
+//! "The installer" here is whatever takes the update over (`update::install`): the new version's
+//! installer on Windows; on macOS and Linux the helper that finishes it once the app has ended,
+//! which starts once the new version is ready beside the app.
 
 use std::path::PathBuf;
 

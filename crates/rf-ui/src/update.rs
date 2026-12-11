@@ -3,9 +3,13 @@
 //! behind.
 //!
 //! - **The way** ([`UpdateWay`]) is decided once at the start ([`detect`]), from the system, the
-//!   install mode and the uninstaller beside the executable, as the removal's offer is
-//!   (`crate::removal`): an installed copy on Windows runs the new version's installer; every
-//!   other copy (portable, macOS, Linux) is told of the new version and opens its page.
+//!   install mode and what is beside the executable, as the removal's offer is
+//!   (`crate::removal`): an installed copy on Windows runs the new version's installer; an app
+//!   bundle on macOS is replaced by the new version's ([`bundle`]); a copy that the Linux
+//!   `install.sh` installed runs the new version's `install.sh` ([`script`]); every other copy
+//!   (portable, a build folder, an unpacked tar.gz) is told of the new version and opens its
+//!   page. The two that write beside the app look first whether they can, once a check has
+//!   found a version to install ([`way_now`]).
 //! - **When:** the automatic check runs once a little after the start ([`FIRST_CHECK`]), and
 //!   only when the last check that read the release list is a day old ([`due`], with the stamp
 //!   [`STAMP_NAME`] in the data folder).
@@ -17,8 +21,9 @@
 //!   build's package; otherwise why not ([`NoInstall`]).
 //! - **The download** ([`download`]) goes to a fresh private folder in the temp folder
 //!   ([`download_dir`]), which stays after the app ends so that the installer can still read it,
-//!   and the installer starts from there ([`installer_command`]). Folders a day old go at the
-//!   next start ([`clean_downloads`]).
+//!   and the update is handed over from there ([`install`]: the installer starts,
+//!   [`installer_command`], or a helper finishes it once the app has ended, [`helper`]). Folders
+//!   a day old go at the next start ([`clean_downloads`]).
 //!
 //! - **The mark that the app runs** ([`mark_running`]): an installed copy on Windows holds the
 //!   named mutex [`RUNNING_MUTEX`] for the whole life of its process, which an installer can wait
@@ -34,11 +39,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rf_core::identity::{RUNNING_MUTEX, TEMP_PREFIX};
+use rf_core::identity::{INSTALLED_MARKER, RUNNING_MUTEX, TEMP_PREFIX};
 use rf_core::{AppPaths, InstallMode, Os};
 use rf_update::{Entry, Fetch, Found, Release, Signed, Target, UpdateError, Version};
 
 use crate::{removal, words};
+
+pub mod bundle;
+pub mod helper;
+pub mod script;
 
 /// How long after the start the automatic check runs: the window is up, and the folders it
 /// shows are listed, before the network is asked anything.
@@ -65,32 +74,126 @@ pub const INSTALLER_ARGS: [&str; 4] =
     ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RFRESTART=1"];
 
 /// How this copy of the app replaces itself with a newer version.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateWay {
     /// The new version's installer runs over this one (an installed copy on Windows).
     Installer,
+    /// The new version's app bundle, copied out of its disk image beside this one, takes the
+    /// place of the bundle `app` once the app has ended, and opens ([`bundle`], macOS).
+    MacBundle {
+        /// The app bundle that runs, `<X>.app`.
+        app: PathBuf,
+    },
+    /// The new version's `install.sh`, unpacked from its tar.gz, installs it over this one once
+    /// the app has ended, and the installed executable `program` starts again ([`script`],
+    /// Linux).
+    LinuxScript {
+        /// The real path of the executable that runs, which an upgrade keeps.
+        program: PathBuf,
+    },
     /// This copy cannot replace itself: the window opens the new version's page.
     PageOnly,
 }
 
-/// The way of a copy on `os`, installed as `mode`, with or without the uninstaller beside its
-/// executable (`uninstaller`): the installer for an installed copy on Windows that has its
-/// uninstaller (the installer put it there, and runs over the same folder); the page for every
-/// other copy (a portable one, which no installer knows, and macOS and Linux for now).
-pub fn way(os: Os, mode: InstallMode, uninstaller: bool) -> UpdateWay {
-    match (os, mode, uninstaller) {
-        (Os::Windows, InstallMode::Installed, true) => UpdateWay::Installer,
-        _ => UpdateWay::PageOnly,
+impl UpdateWay {
+    /// The folder this way writes in beside the app, which must be writable when the update is
+    /// installed ([`way_now`]): the folder of the app bundle, or the program folder; `None` for
+    /// the installer, which writes where it installed, and for the page.
+    pub fn writes_in(&self) -> Option<&Path> {
+        match self {
+            UpdateWay::MacBundle { app } => app.parent(),
+            UpdateWay::LinuxScript { program } => program.parent(),
+            UpdateWay::Installer | UpdateWay::PageOnly => None,
+        }
     }
 }
 
-/// The way of the app that runs as `exe` with the layout `paths` ([`way`]). Looks at the disk
-/// (the uninstaller on Windows), so it runs at the start, before the window shows. `exe` is
-/// `None` when the system does not say where the program is: then only the page is offered.
+/// What the start finds beside the program on the disk, which decides how it updates ([`way`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Beside {
+    /// The uninstaller the Windows installer puts beside the executable
+    /// ([`removal::uninstaller_beside`]).
+    pub uninstaller: bool,
+    /// The `Contents/Info.plist` of the app bundle the executable is in (macOS).
+    pub info_plist: bool,
+    /// The marker [`INSTALLED_MARKER`] that the Linux `install.sh` puts beside the executable.
+    pub installed: bool,
+}
+
+/// The way of a copy on `os`, installed as `mode`, whose executable is at `exe` (its real path;
+/// `None` when the system does not say), with `beside` it:
+///
+/// - the installer for an installed copy on Windows that has its uninstaller (the installer put
+///   it there, and runs over the same folder);
+/// - on macOS, the bundle for an executable at `<X>.app/Contents/MacOS/<exe>` whose bundle has
+///   its `Info.plist` (`rf_platform::app_bundle_of`);
+/// - on Linux (`Os::Other`), the script for an installed copy with the marker `install.sh`
+///   leaves beside the executable (one unpacked from the tar.gz has none);
+/// - the page for every other copy: a portable one, which nothing installed, and one whose
+///   executable is not known.
+///
+/// Pure: what is on the disk is in `beside`.
+pub fn way(os: Os, mode: InstallMode, exe: Option<&Path>, beside: Beside) -> UpdateWay {
+    let (InstallMode::Installed, Some(exe)) = (mode, exe) else {
+        return UpdateWay::PageOnly;
+    };
+    match os {
+        Os::Windows if beside.uninstaller => UpdateWay::Installer,
+        Os::MacOs if beside.info_plist => rf_platform::app_bundle_of(exe)
+            .map_or(UpdateWay::PageOnly, |app| UpdateWay::MacBundle { app }),
+        Os::Other if beside.installed => UpdateWay::LinuxScript {
+            program: exe.to_owned(),
+        },
+        Os::Windows | Os::MacOs | Os::Other => UpdateWay::PageOnly,
+    }
+}
+
+/// The way of the app that runs as `exe` with the layout `paths` ([`way`]), from the real path of
+/// `exe` (links resolved, as `install.sh` puts a link to the program on the `PATH`). Looks at the
+/// disk (what is beside the executable), so it runs at the start, before the window shows.
+/// `exe` is `None` when the system does not say where the program is: then only the page is
+/// offered.
 pub fn detect(paths: &AppPaths, exe: Option<&Path>) -> UpdateWay {
-    let uninstaller = matches!(Os::CURRENT, Os::Windows)
-        && exe.is_some_and(|exe| removal::uninstaller_beside(exe).is_file());
-    way(Os::CURRENT, paths.mode(), uninstaller)
+    let real = exe.map(|exe| fs::canonicalize(exe).unwrap_or_else(|_| exe.to_owned()));
+    let beside = real.as_deref().map_or_else(Beside::default, |exe| Beside {
+        uninstaller: Os::CURRENT == Os::Windows && removal::uninstaller_beside(exe).is_file(),
+        info_plist: Os::CURRENT == Os::MacOs
+            && rf_platform::app_bundle_of(exe)
+                .is_some_and(|app| app.join("Contents").join("Info.plist").is_file()),
+        installed: Os::CURRENT == Os::Other && exe.with_file_name(INSTALLED_MARKER).is_file(),
+    });
+    way(Os::CURRENT, paths.mode(), real.as_deref(), beside)
+}
+
+/// The way that can install the version a check found, `found`, in a copy that updates the `way`
+/// it does: that way, unless it writes beside the app ([`UpdateWay::writes_in`]) and that folder
+/// cannot be written now ([`can_write`]); then only the page. That is an app run from its disk
+/// image, a copy macOS runs from a read-only place of its own (App Translocation), and a folder
+/// this user may not change (`/Applications` of another account). Looks at the disk only for a
+/// release whose signed list verified, the only one that can be installed, so it runs on the
+/// check's worker, before the window offers the install.
+pub fn way_now(way: UpdateWay, found: Option<&Found>) -> UpdateWay {
+    let verified = found.is_some_and(|found| matches!(found.signed, Signed::Verified(_)));
+    if !verified
+        || matches!(way, UpdateWay::Installer | UpdateWay::PageOnly)
+        || way.writes_in().is_some_and(can_write)
+    {
+        return way;
+    }
+    log(&format!(
+        "the folder of this copy cannot be written, so only the page is offered: {way:?}"
+    ));
+    UpdateWay::PageOnly
+}
+
+/// Whether this user can make something in `folder` now: a hidden folder of a name of its own is
+/// made there and removed again. Writes to the disk: a worker's.
+pub fn can_write(folder: &Path) -> bool {
+    tempfile::Builder::new()
+        .prefix(&format!(".{TEMP_PREFIX}probe-"))
+        .tempdir_in(folder)
+        .and_then(tempfile::TempDir::close)
+        .is_ok()
 }
 
 /// Whether a copy on `os`, installed as `mode`, marks that it runs with [`RUNNING_MUTEX`]: an
@@ -208,9 +311,9 @@ impl NewVersion {
         let Found { release, signed } = found;
         let install = match (signed, way) {
             (_, UpdateWay::PageOnly) => Err(NoInstall::PageOnly),
-            (Signed::Invalid(_), UpdateWay::Installer) => Err(NoInstall::Invalid),
-            (Signed::Unsigned, UpdateWay::Installer) => Err(NoInstall::Unsigned),
-            (Signed::Verified(manifest), UpdateWay::Installer) => target
+            (Signed::Invalid(_), _) => Err(NoInstall::Invalid),
+            (Signed::Unsigned, _) => Err(NoInstall::Unsigned),
+            (Signed::Verified(manifest), _) => target
                 .and_then(|target| rf_update::package_for(target, &release.version))
                 .filter(|name| release.asset(name).is_some())
                 .and_then(|name| manifest.file(&name).cloned())
@@ -358,6 +461,41 @@ pub fn start_installer(file: &Path) -> io::Result<()> {
     installer_command(file).spawn().map(drop)
 }
 
+/// Hands the update over, the `way` this copy updates, once its package `file` is downloaded and
+/// its size and SHA-256 are the signed list's; the app then ends the normal way, and what took
+/// it over replaces it and starts the new version:
+///
+/// - [`UpdateWay::Installer`]: the installer starts ([`start_installer`]);
+/// - [`UpdateWay::MacBundle`]: the new app is copied out of its disk image beside this one, and
+///   a helper swaps the two once this process has ended ([`bundle::install`]);
+/// - [`UpdateWay::LinuxScript`]: the package is unpacked, and a helper runs its `install.sh` once
+///   this process has ended ([`script::install`]).
+///
+/// An error says why in a line (in English, as the system's are), and leaves the app as it was.
+/// Blocks for what comes before the hand-over (the disk image, the copy, the unpacking): it runs
+/// on a worker.
+pub fn install(way: &UpdateWay, file: &Path) -> io::Result<()> {
+    let pid = std::process::id();
+    match way {
+        UpdateWay::Installer => start_installer(file),
+        UpdateWay::MacBundle { app } => bundle::install(&bundle::Tools::system(), app, file, pid),
+        UpdateWay::LinuxScript { program } => script::install(program, file, pid),
+        UpdateWay::PageOnly => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this copy cannot replace itself",
+        )),
+    }
+}
+
+/// The version that the download `file` is of, from the name of the folder it was downloaded to
+/// ([`download_dir`]: `<TEMP_PREFIX>update-<version>-<random>`); `None` for a file in any other
+/// folder.
+pub fn downloaded_version(file: &Path) -> Option<Version> {
+    let folder = file.parent()?.file_name()?.to_str()?;
+    let (version, _random) = folder.strip_prefix(&download_prefix())?.rsplit_once('-')?;
+    Version::parse(version)
+}
+
 /// Removes the download folders in `temp_dir` ([`download_prefix`]) last changed more than
 /// [`KEEP_DOWNLOADS`] before `now`, and gives how many it removed. Only real folders: a link of
 /// that name is never followed, nor removed, and nothing inside a folder is followed out of it
@@ -403,37 +541,93 @@ mod tests {
 
     use super::*;
 
+    /// The way from the facts: each system's own, for an installed copy with what its install
+    /// put beside the executable; the page for everything else.
     #[test]
-    fn only_an_installed_windows_copy_with_its_uninstaller_runs_the_installer() {
-        assert_eq!(
-            way(Os::Windows, InstallMode::Installed, true),
-            UpdateWay::Installer
-        );
-        // A portable copy has no uninstaller and no installer knows it; an installed copy whose
-        // uninstaller is gone is no longer what the installer made.
-        assert_eq!(
-            way(Os::Windows, InstallMode::Portable, true),
-            UpdateWay::PageOnly
-        );
-        assert_eq!(
-            way(Os::Windows, InstallMode::Installed, false),
-            UpdateWay::PageOnly
-        );
-        // macOS and Linux open the page, for now.
-        for os in [Os::MacOs, Os::Other] {
-            for mode in [InstallMode::Installed, InstallMode::Portable] {
-                for uninstaller in [false, true] {
-                    assert_eq!(way(os, mode, uninstaller), UpdateWay::PageOnly);
-                }
+    fn each_system_replaces_only_a_copy_its_install_made() {
+        let all = Beside {
+            uninstaller: true,
+            info_plist: true,
+            installed: true,
+        };
+        let only = |uninstaller, info_plist, installed| Beside {
+            uninstaller,
+            info_plist,
+            installed,
+        };
+        let exe = Path::new("/a/bin/app");
+        let in_bundle = Path::new("/Applications/Demo.app/Contents/MacOS/demo");
+        let bundle = UpdateWay::MacBundle {
+            app: PathBuf::from("/Applications/Demo.app"),
+        };
+        let script = UpdateWay::LinuxScript {
+            program: exe.to_owned(),
+        };
+        let cases = [
+            // Each system's own fact: the uninstaller the Windows installer put beside it, an
+            // executable in its place in an app bundle with its Info.plist, the marker
+            // install.sh put beside the real executable.
+            (
+                Os::Windows,
+                exe,
+                only(true, false, false),
+                UpdateWay::Installer,
+            ),
+            (
+                Os::MacOs,
+                in_bundle,
+                only(false, true, false),
+                bundle.clone(),
+            ),
+            (Os::Other, exe, only(false, false, true), script.clone()),
+            (Os::Windows, exe, all, UpdateWay::Installer),
+            (Os::MacOs, in_bundle, all, bundle),
+            (Os::Other, exe, all, script),
+            // Without it, the page: an uninstaller gone, an executable out of a bundle, a bundle
+            // without its Info.plist, a tar.gz unpacked and run where it is.
+            (
+                Os::Windows,
+                exe,
+                only(false, true, true),
+                UpdateWay::PageOnly,
+            ),
+            (Os::MacOs, exe, all, UpdateWay::PageOnly),
+            (
+                Os::MacOs,
+                in_bundle,
+                only(true, false, true),
+                UpdateWay::PageOnly,
+            ),
+            (Os::Other, exe, only(true, true, false), UpdateWay::PageOnly),
+            (
+                Os::Other,
+                in_bundle,
+                only(true, true, false),
+                UpdateWay::PageOnly,
+            ),
+        ];
+        for (os, exe, beside, expected) in cases {
+            let got = way(os, InstallMode::Installed, Some(exe), beside);
+            assert_eq!(got, expected, "{os:?} {} {beside:?}", exe.display());
+        }
+        // A portable copy, which nothing installed, and a program the system does not name.
+        for os in [Os::Windows, Os::MacOs, Os::Other] {
+            for exe in [exe, in_bundle] {
+                let got = way(os, InstallMode::Portable, Some(exe), all);
+                assert_eq!(got, UpdateWay::PageOnly);
             }
+            assert_eq!(
+                way(os, InstallMode::Installed, None, all),
+                UpdateWay::PageOnly
+            );
         }
     }
 
-    /// The layout of this system under `root`, with the executable in `root/bin`: installed
+    /// The layout of this system under `root`, with the executable at `exe` under it: installed
     /// unless the `portable` marker is beside it (not on macOS).
-    fn layout(root: &Path) -> (AppPaths, PathBuf) {
-        let exe = root.join("bin").join("app.exe");
+    fn layout_at(root: &Path, exe: &Path) -> AppPaths {
         fs::create_dir_all(exe.parent().expect("a folder")).expect("made");
+        fs::write(exe, b"").expect("the program");
         let home = root.join("home");
         let base = rf_core::BaseDirs {
             app_data: Some(home.join("AppData").join("Roaming")),
@@ -441,8 +635,13 @@ mod tests {
             home: Some(home),
             temp: root.join("tmp"),
         };
-        let paths = AppPaths::resolve(Os::CURRENT, &exe, &base).expect("the layout");
-        (paths, exe)
+        AppPaths::resolve(Os::CURRENT, exe, &base).expect("the layout")
+    }
+
+    /// The layout of this system under `root`, with the executable in `root/bin`.
+    fn layout(root: &Path) -> (AppPaths, PathBuf) {
+        let exe = root.join("bin").join("app.exe");
+        (layout_at(root, &exe), exe)
     }
 
     #[test]
@@ -462,6 +661,65 @@ mod tests {
         let marker = exe.with_file_name(rf_core::identity::PORTABLE_MARKER);
         fs::write(marker, b"").expect("the marker");
         let (paths, exe) = layout(dir.path());
+        assert_eq!(detect(&paths, Some(&exe)), UpdateWay::PageOnly);
+    }
+
+    /// macOS: an executable in its place in a bundle that has its Info.plist, found by its real
+    /// path (a link to it counts as it).
+    #[test]
+    fn the_start_finds_the_app_bundle_on_macos() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = fs::canonicalize(dir.path()).expect("the real temp dir");
+        let app = root.join("Applications").join("Demo.app");
+        let exe = app.join("Contents").join("MacOS").join("demo");
+        let paths = layout_at(&root, &exe);
+        assert_eq!(
+            detect(&paths, Some(&exe)),
+            UpdateWay::PageOnly,
+            "no Info.plist"
+        );
+        fs::write(app.join("Contents").join("Info.plist"), b"").expect("the plist");
+        let bundle = if Os::CURRENT == Os::MacOs {
+            UpdateWay::MacBundle { app: app.clone() }
+        } else {
+            UpdateWay::PageOnly
+        };
+        assert_eq!(detect(&paths, Some(&exe)), bundle);
+        #[cfg(unix)]
+        {
+            let link = root.join("demo-link");
+            std::os::unix::fs::symlink(&exe, &link).expect("a link");
+            assert_eq!(detect(&paths, Some(&link)), bundle);
+        }
+    }
+
+    /// Linux: the marker that install.sh leaves beside the real executable, which a link on the
+    /// PATH leads to; a tar.gz unpacked and run where it is has none.
+    #[test]
+    fn the_start_finds_the_mark_of_install_sh_on_linux() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = fs::canonicalize(dir.path()).expect("the real temp dir");
+        let exe = root.join("lib").join("app");
+        let paths = layout_at(&root, &exe);
+        assert_eq!(detect(&paths, Some(&exe)), UpdateWay::PageOnly, "unpacked");
+        fs::write(exe.with_file_name(INSTALLED_MARKER), b"").expect("the marker");
+        let script = if Os::CURRENT == Os::Other {
+            UpdateWay::LinuxScript {
+                program: exe.clone(),
+            }
+        } else {
+            UpdateWay::PageOnly
+        };
+        assert_eq!(detect(&paths, Some(&exe)), script);
+        #[cfg(unix)]
+        {
+            let link = root.join("bin-app");
+            std::os::unix::fs::symlink(&exe, &link).expect("a link");
+            assert_eq!(detect(&paths, Some(&link)), script);
+        }
+        // Portable, marker or not.
+        fs::write(exe.with_file_name(rf_core::identity::PORTABLE_MARKER), b"").expect("made");
+        let paths = layout_at(&root, &exe);
         assert_eq!(detect(&paths, Some(&exe)), UpdateWay::PageOnly);
     }
 
@@ -559,10 +817,27 @@ mod tests {
         let offer = |signed, way, target| {
             NewVersion::of(found(signed, &with_package), current, way, target).install
         };
-        assert_eq!(
-            offer(verified(), UpdateWay::Installer, Some(target)),
-            Ok(entry(&package))
-        );
+        let bundle = || UpdateWay::MacBundle {
+            app: PathBuf::from("/Applications/Demo.app"),
+        };
+        let script = || UpdateWay::LinuxScript {
+            program: PathBuf::from("/home/u/.local/lib/demo/app"),
+        };
+        for way in [UpdateWay::Installer, bundle(), script()] {
+            assert_eq!(
+                offer(verified(), way.clone(), Some(target)),
+                Ok(entry(&package)),
+                "{way:?}"
+            );
+            assert_eq!(
+                offer(invalid(), way.clone(), Some(target)),
+                Err(NoInstall::Invalid)
+            );
+            assert_eq!(
+                offer(Signed::Unsigned, way, Some(target)),
+                Err(NoInstall::Unsigned)
+            );
+        }
         // Every Signed × way.
         let page_only = [verified(), invalid(), Signed::Unsigned];
         for signed in page_only {
@@ -608,6 +883,128 @@ mod tests {
             None,
         );
         assert_eq!((offered.release, offered.current), (with_package, current));
+    }
+
+    /// A release found with a list that verified, the only one the install is offered for.
+    fn verified_found() -> Found {
+        let version = Version::new(0, 7, 1);
+        Found {
+            release: release(version, &[]),
+            signed: Signed::Verified(Manifest {
+                version,
+                files: Vec::new(),
+            }),
+        }
+    }
+
+    /// The way that can install a version found: the bundle and the script keep theirs only
+    /// where the folder they write in can be written, and only a verified list makes them look;
+    /// the installer and the page never do.
+    #[test]
+    fn a_way_that_writes_beside_the_app_needs_its_folder_writable() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let here = dir.path().join("Applications");
+        fs::create_dir_all(&here).expect("a folder");
+        let gone = dir.path().join("gone");
+        let bundle_in = |folder: &Path| UpdateWay::MacBundle {
+            app: folder.join("Demo.app"),
+        };
+        let script_in = |folder: &Path| UpdateWay::LinuxScript {
+            program: folder.join("app"),
+        };
+        let found = verified_found();
+        for way in [bundle_in(&here), script_in(&here)] {
+            assert_eq!(way_now(way.clone(), Some(&found)), way);
+        }
+        // The probe leaves nothing behind.
+        assert_eq!(fs::read_dir(&here).expect("listed").count(), 0);
+        for way in [bundle_in(&gone), script_in(&gone)] {
+            assert_eq!(way_now(way, Some(&found)), UpdateWay::PageOnly);
+        }
+        // Nothing to install: nothing is looked at, and the window tells why it cannot install
+        // (`NewVersion::of`).
+        let unsigned = Found {
+            signed: Signed::Unsigned,
+            ..verified_found()
+        };
+        let invalid = Found {
+            signed: Signed::Invalid(UpdateError::Signature("bad".to_owned())),
+            ..verified_found()
+        };
+        for found in [None, Some(&unsigned), Some(&invalid)] {
+            assert_eq!(way_now(bundle_in(&gone), found), bundle_in(&gone));
+            assert_eq!(way_now(script_in(&gone), found), script_in(&gone));
+        }
+        for way in [UpdateWay::Installer, UpdateWay::PageOnly] {
+            assert_eq!(way_now(way.clone(), Some(&found)), way);
+        }
+        assert_eq!(bundle_in(&here).writes_in(), Some(here.as_path()));
+        assert_eq!(script_in(&here).writes_in(), Some(here.as_path()));
+    }
+
+    /// A folder this user cannot write (a mounted disk image, a translocated app, another
+    /// account's /Applications), made read-only for the test. Root writes everywhere: then the
+    /// test cannot tell, and says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_folder_cannot_take_the_new_version() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let folder = dir.path().join("Applications");
+        fs::create_dir_all(&folder).expect("a folder");
+        assert!(can_write(&folder));
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).expect("read-only");
+        let writes_anyway = fs::create_dir(folder.join("tried")).is_ok();
+        if writes_anyway {
+            let _ = fs::remove_dir(folder.join("tried"));
+        } else {
+            assert!(!can_write(&folder));
+            let way = UpdateWay::MacBundle {
+                app: folder.join("Demo.app"),
+            };
+            assert_eq!(way_now(way, Some(&verified_found())), UpdateWay::PageOnly);
+        }
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("writable");
+        if writes_anyway {
+            println!("skipped: this user writes in a read-only folder (root)");
+        }
+    }
+
+    /// The version a download is of comes back from the name of its folder; a file anywhere else
+    /// has none.
+    #[test]
+    fn a_download_says_its_version_by_its_folder() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let version = Version::new(0, 7, 12);
+        let folder = download_dir(dir.path(), version).expect("a folder");
+        assert_eq!(
+            downloaded_version(&folder.join("package.dmg")),
+            Some(version)
+        );
+        let prefix = download_prefix();
+        for odd in [
+            dir.path().join("package.dmg"),
+            dir.path().join("other").join("package.dmg"),
+            dir.path()
+                .join(format!("{prefix}0.7-abc"))
+                .join("package.dmg"),
+            dir.path()
+                .join(format!("{prefix}0.7.1"))
+                .join("package.dmg"),
+            PathBuf::from("package.dmg"),
+        ] {
+            assert_eq!(downloaded_version(&odd), None, "{}", odd.display());
+        }
+    }
+
+    /// The page cannot install, and says why without starting anything.
+    #[test]
+    fn the_page_installs_nothing() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let error =
+            install(&UpdateWay::PageOnly, &dir.path().join("package")).expect_err("nothing to do");
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     }
 
     /// The end of a check, for each who asked × what it found: the automatic check shows only

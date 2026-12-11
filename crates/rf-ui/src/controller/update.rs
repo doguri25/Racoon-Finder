@@ -16,9 +16,13 @@
 //! - What a check found goes to the window that is active when it ends ([`update::told`]): the
 //!   window of a newer version, or for 지금 확인 a notice; a check that read the release list
 //!   writes the stamp, one that failed does not.
-//! - The download and the start of the installer run on workers; their answers go to the window
-//!   that asked when it is still open, else to the active one. While the installer starts, every
-//!   other window takes no more work either, and takes it again if it does not start.
+//! - The download and the hand-over (the installer's start on Windows; on macOS and Linux the new
+//!   version readied beside the app and the helper's start, [`update::install`]) run on workers;
+//!   their answers go to the window that asked when it is still open, else to the active one.
+//!   While the update is handed over, every other window takes no more work either, and takes it
+//!   again if the hand-over fails.
+//! - A copy that replaces itself in its own folder (macOS, Linux) offers the install only when
+//!   the folder can be written then: the check's worker looks ([`update::way_now`]).
 //! - As the app ends ([`stop`]), a check or a download under way is stopped: curl is killed and
 //!   what it wrote is removed, and nothing is told. The end waits for those workers
 //!   ([`Stopping::wait`], [`STOP_WAIT`] at most), so that curl does not outlive the app.
@@ -128,14 +132,16 @@ type Network = dyn Fn(&Arc<AtomicBool>) -> Result<Box<dyn Fetch>, UpdateError> +
 /// Opens a page in the browser, or says why not.
 type Browse = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 
-/// Starts the installer at the path, and does not wait for it.
-type Install = dyn Fn(&Path) -> io::Result<()> + Send + Sync;
+/// Hands the update over the way this copy updates, from the package at the path
+/// ([`update::install`]): the installer starts, or the new version is readied and the helper
+/// starts; neither is waited for.
+type Install = dyn Fn(&UpdateWay, &Path) -> io::Result<()> + Send + Sync;
 
 /// Runs the work on a worker thread with the name; `false` when none could start (the system is
 /// out of threads), and then the work did not run.
 type Spawn = dyn Fn(&str, Box<dyn FnOnce() + Send>) -> bool + Send + Sync;
 
-/// What the update asks of the system: the network, the browser and the installer. The app's
+/// What the update asks of the system: the network, the browser and the hand-over. The app's
 /// are the system's own ([`System::real`]); the tests give stand-ins.
 #[derive(Clone)]
 struct System {
@@ -153,8 +159,8 @@ impl fmt::Debug for System {
 
 impl System {
     /// The system's: curl for the network ([`Curl::find`], stopped by the app's flag), the
-    /// system's way of opening a web page, the installer started from its folder
-    /// ([`update::start_installer`]), and threads.
+    /// system's way of opening a web page, the hand-over of each way ([`update::install`]), and
+    /// threads.
     fn real() -> System {
         System {
             network: Arc::new(|stop| {
@@ -162,7 +168,7 @@ impl System {
                     .map(|curl| Box::new(curl.with_stop(Arc::clone(stop))) as Box<dyn Fetch>)
             }),
             browse: Arc::new(|page| opener::open(page).map_err(|error| error.to_string())),
-            install: Arc::new(update::start_installer),
+            install: Arc::new(update::install),
             spawn: Arc::new(spawn_thread),
         }
     }
@@ -259,7 +265,12 @@ fn check(asked: Asked) {
     let started = on_worker(&spawn, "rf-ui-update-check", move || {
         let _ends = ends;
         let result = look(&app, asked, update::unix_now());
-        windows::post_app(move || checked(asked, result));
+        let found = result
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .and_then(Option::as_ref);
+        let way = update::way_now(app.way.clone(), found);
+        windows::post_app(move || checked(asked, result, way));
     });
     if started {
         RUN.with(|run| run.borrow_mut().started(done));
@@ -290,8 +301,9 @@ fn look(app: &App, asked: Asked, now: u64) -> Option<Result<Option<Found>, Updat
 }
 
 /// The check that `asked` has ended with `result` (`None`: it was not due), on the UI thread:
-/// the check is no longer under way, and the window active now shows what [`update::told`] says.
-fn checked(asked: Asked, result: Option<Result<Option<Found>, UpdateError>>) {
+/// the check is no longer under way, and the window active now shows what [`update::told`] says
+/// for a copy that can install the `way` the check's worker found ([`update::way_now`]).
+fn checked(asked: Asked, result: Option<Result<Option<Found>, UpdateError>>, way: UpdateWay) {
     let app = RUN.with(|run| {
         let mut run = run.borrow_mut();
         run.checking = false;
@@ -300,7 +312,7 @@ fn checked(asked: Asked, result: Option<Result<Option<Found>, UpdateError>>) {
     let (Some(result), Some(app)) = (result, app) else {
         return;
     };
-    let (told, line) = update::told(asked, result, app.way, app.target, app.current);
+    let (told, line) = update::told(asked, result, way, app.target, app.current);
     if let Some(line) = line {
         log(&line);
     }
@@ -347,15 +359,15 @@ fn shows_elsewhere(id: WindowId) -> bool {
     shows
 }
 
-/// The installer that the window `id` was to start has started (`Ok`) or not, on the UI
-/// thread. Every other window is the window again ([`AppState::install_released`]); the one
-/// that waits for it ends the app, or is the window again too ([`AppState::install_started`],
-/// [`AppState::install_failed`]). Should that window have closed meanwhile, the active one ends
-/// the app once the installer runs, asking first about the jobs that run as any end does, or
-/// says that it did not start.
+/// The update that the window `id` was to hand over has been handed over (`Ok`: the installer
+/// or the helper has started) or not, on the UI thread. Every other window is the window again
+/// ([`AppState::install_released`]); the one that waits for it ends the app, or is the window
+/// again too ([`AppState::install_started`], [`AppState::install_failed`]). Should that window
+/// have closed meanwhile, the active one ends the app once the hand-over is done, asking first
+/// about the jobs that run as any end does, or says that it was not.
 fn installer_started(id: WindowId, result: &Result<(), String>) {
     if let Err(reason) = result {
-        log(&format!("the installer did not start: {reason}"));
+        log(&format!("the update was not handed over: {reason}"));
     }
     release_others(id);
     let waited = windows::with(id, |c| {
@@ -523,9 +535,11 @@ impl Controller {
         }
     }
 
-    /// Starts the installer `file` on a worker (an antivirus may hold its start a while); how
-    /// it went comes to [`installer_started`]. Meanwhile every other window takes no more work
-    /// either ([`AppState::install_elsewhere`]), as at the app's end.
+    /// Hands the update over from the package `file` on a worker, the way this copy updates
+    /// ([`update::install`]: the installer starts, which an antivirus may hold a while; or the
+    /// new version is readied beside the app, a few seconds, and the helper starts); how it went
+    /// comes to [`installer_started`]. Meanwhile every other window takes no more work either
+    /// ([`AppState::install_elsewhere`]), as at the app's end.
     fn start_installer(&self, app: &App, file: PathBuf) {
         let id = self.id;
         windows::for_each(|c| {
@@ -534,8 +548,9 @@ impl Controller {
             }
         });
         let install = Arc::clone(&app.system.install);
+        let way = app.way.clone();
         let started = on_worker(&app.system.spawn, "rf-ui-update-install", move || {
-            let result = install(&file).map_err(|error| error.to_string());
+            let result = install(&way, &file).map_err(|error| error.to_string());
             windows::post_app(move || installer_started(id, &result));
         });
         if !started {
@@ -617,16 +632,17 @@ mod tests {
         true
     }
 
-    /// What the stand-ins of the browser and the installer were asked.
+    /// What the stand-ins of the browser and the hand-over were asked.
     #[derive(Clone, Default)]
     struct Record {
         pages: Arc<Mutex<Vec<String>>>,
         installers: Arc<Mutex<Vec<PathBuf>>>,
+        ways: Arc<Mutex<Vec<UpdateWay>>>,
         networks: Arc<AtomicUsize>,
     }
 
     /// The app as the start sets it up, in `dir`, over the network `served` (none: no curl),
-    /// with an installer that starts unless `install_fails`.
+    /// with a hand-over that works unless `install_fails`.
     fn test_app(
         dir: &Path,
         way: UpdateWay,
@@ -634,9 +650,10 @@ mod tests {
         install_fails: bool,
     ) -> (App, Record) {
         let asked = Record::default();
-        let (pages, installers, networks) = (
+        let (pages, installers, ways, networks) = (
             Arc::clone(&asked.pages),
             Arc::clone(&asked.installers),
+            Arc::clone(&asked.ways),
             Arc::clone(&asked.networks),
         );
         let system = System {
@@ -651,8 +668,9 @@ mod tests {
                 pages.lock().expect("the record").push(page.to_owned());
                 Ok(())
             }),
-            install: Arc::new(move |file| {
+            install: Arc::new(move |way, file| {
                 installers.lock().expect("the record").push(file.to_owned());
+                ways.lock().expect("the record").push(way.clone());
                 if install_fails {
                     Err(io::Error::other("refused"))
                 } else {
@@ -1038,6 +1056,10 @@ mod tests {
         assert!(!is_busy());
         let started = asked.installers.lock().expect("the record").clone();
         assert_eq!(started.len(), 1, "the installer started once");
+        assert_eq!(
+            *asked.ways.lock().expect("the record"),
+            [UpdateWay::Installer]
+        );
         let file = &started[0];
         assert_eq!(fs::read(file).expect("the package"), body);
         let folder = file.parent().expect("its folder");
@@ -1224,9 +1246,10 @@ mod tests {
 
     /// Two windows; the second shows the name window of a new folder. The download of the first
     /// ends: rather than end the app over the name being typed, the first asks again. Answered
-    /// yes, the installer starts, and meanwhile the second takes no work either; it does not
-    /// start, and both are the windows they were. The next time it starts, and the app ends with
-    /// both.
+    /// yes, the update is handed over, and meanwhile the second takes no work either; the
+    /// hand-over fails, and both are the windows they were. The next time it works, and the app
+    /// ends with both. The ways of macOS and Linux hand over as the installer does, each its own
+    /// way.
     #[test]
     fn while_the_installer_starts_every_window_waits_and_none_is_ended_over_a_dialog() {
         let dir = tempfile::tempdir().expect("a temp dir");
@@ -1253,9 +1276,15 @@ mod tests {
         let in_first = |f: &dyn Fn(&mut AppState) -> Vec<crate::state::Effect>| {
             windows::with(first, |c| c.update(f));
         };
-        for starts in [false, true] {
+        let mac = UpdateWay::MacBundle {
+            app: dir.path().join("Applications").join("Demo.app"),
+        };
+        let linux = UpdateWay::LinuxScript {
+            program: dir.path().join("lib").join("app"),
+        };
+        for (starts, way) in [(false, mac), (true, linux)] {
             let served = Served::new(&[(url, body)]);
-            let (app, asked) = test_app(dir.path(), UpdateWay::Installer, Some(served), !starts);
+            let (app, asked) = test_app(dir.path(), way.clone(), Some(served), !starts);
             set_app(Some(app));
             in_first(&|state| state.new_version_found(installable(url, body)));
             in_first(&AppState::confirm_alternative);
@@ -1272,6 +1301,7 @@ mod tests {
             assert_eq!(window_is(second), (true, true, None));
             windows::run_posted();
             assert_eq!(asked.installers.lock().expect("the record").len(), 1);
+            assert_eq!(*asked.ways.lock().expect("the record"), [way]);
             if starts {
                 // Both close for the app's end.
                 assert_eq!(window_is(first), (false, true, None));

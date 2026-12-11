@@ -35,6 +35,11 @@ pub const PORTABLE_MARKER: &str = "portable";
 /// Folder next to the executable that holds all data in portable mode (PRD INST-06).
 pub const PORTABLE_DATA_DIR: &str = "data";
 
+/// Name of the empty marker file the Linux `install.sh` puts beside the executable it installs
+/// (PRD 4.3): the update knows an installed copy by it, which the new version's `install.sh`
+/// can replace.
+pub const INSTALLED_MARKER: &str = "installed";
+
 /// Crate version, shared by every workspace member.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
