@@ -6,8 +6,8 @@
 //!
 //! `cargo run -p rf-update --example update-list -- <version> <file>...`
 //!
-//! The release job (`.github/workflows/demo.yml`, job `release`) runs it on the release's files
-//! and signs what it writes with `openssl pkeyutl -sign -rawin` (`update.json.sig`).
+//! Job `release` of `.github/workflows/demo.yml` runs it to write update.json; job `publish`
+//! checks that list and signs it with `openssl pkeyutl -sign -rawin` (update.json.sig).
 
 use std::io::{self, Write};
 use std::process::ExitCode;

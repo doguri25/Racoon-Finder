@@ -738,8 +738,9 @@ jobs:
             exit 1
           fi
           printf '%s\n' "${files[@]}" > "$RUNNER_TEMP/release-files"
-      # update.json lists exactly the seven files, by name, SHA-256 and size, for this version: the
-      # key never signs a list that is not this release's.
+      # update.json is, byte for byte, the list of the seven files for this version, in the form
+      # rf-update's Manifest::to_json writes (compact JSON, the keys in this order, then a newline;
+      # the fixture test pins it): the key never signs bytes another parser could read otherwise.
       - name: Check the update list
         shell: bash
         env:
@@ -750,8 +751,6 @@ jobs:
           /usr/bin/python3 -I - "${TAG#v}" dist/update.json "${files[@]}" <<'EOF'
           import hashlib, json, os, sys
           version, listing, paths = sys.argv[1], sys.argv[2], sys.argv[3:]
-          with open(listing, "rb") as f:
-              got = json.load(f)
           files = []
           for path in sorted(paths, key=lambda p: os.path.basename(p).encode()):
               digest = hashlib.sha256()
@@ -759,8 +758,15 @@ jobs:
                   for chunk in iter(lambda: f.read(1 << 20), b""):
                       digest.update(chunk)
               files.append({"name": os.path.basename(path), "sha256": digest.hexdigest(), "size": os.path.getsize(path)})
-          if got != {"version": version, "files": files}:
-              print(f"::error::update.json does not list exactly the seven files of {version} (names, SHA-256 and sizes)")
+          expected = json.dumps({"version": version, "files": files}, separators=(",", ":"), ensure_ascii=False) + "\n"
+          try:
+              with open(listing, "rb") as f:
+                  got = f.read()
+          except OSError as e:
+              print(f"::error::update.json could not be read: {e.strerror}")
+              sys.exit(1)
+          if got != expected.encode():
+              print(f"::error::update.json is not, byte for byte, the list of the seven files of {version} (names, SHA-256 and sizes)")
               sys.exit(1)
           EOF
       # The key is the update key's ed25519 private key in PEM (`openssl genpkey -algorithm
