@@ -122,7 +122,7 @@ korean.RfCleanupRunning=Racoon Finder가 아직 실행 중이라 아무것도 �
 english.RfBackupFailed=The settings couldn't be backed up, so nothing was removed (exit code 4).%nRun the uninstaller again and answer No to the backup question.
 korean.RfBackupFailed=설정을 백업하지 못해 아무것도 지우지 않았습니다 (종료 코드 4).%n제거 프로그램을 다시 실행하고 백업 질문에 "아니요"를 누르세요.
 english.RfWinxStillOn=Folders are still set to open in Racoon Finder, so nothing was removed: without the program, folders would no longer open.%nStart Racoon Finder, untick View ▸ Settings ▸ Replace File Explorer (Experimental) ▸ On, quit it, and run the uninstaller again. If Racoon Finder doesn't start, install it again first.
-korean.RfWinxStillOn=폴더가 아직 Racoon Finder에서 열리도록 되어 있어 아무것도 지우지 않았습니다. 지금 프로그램을 지우면 폴더가 열리지 않습니다.%nRacoon Finder를 실행해 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기의 체크를 풀고, 앱을 끝낸 뒤 제거 프로그램을 다시 실행하세요. Racoon Finder가 실행되지 않으면 먼저 다시 설치하세요.
+korean.RfWinxStillOn=폴더가 아직 Racoon Finder에서 열리도록 되어 있어 아무것도 지우지 않았습니다. 지금 프로그램을 지우면 폴더가 열리지 않습니다.%nRacoon Finder를 실행한 뒤 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기의 체크를 풀고, 앱을 끝낸 뒤 제거 프로그램을 다시 실행하세요. Racoon Finder가 실행되지 않으면 먼저 다시 설치하세요.
 english.RfCleanupPartly=Not all of the app's data could be cleaned up (exit code [code]).%nUninstalling goes on. If the folders %APPDATA%\RacoonFinder and %LOCALAPPDATA%\RacoonFinder are still there, delete them yourself.
 korean.RfCleanupPartly=앱의 데이터를 모두 정리하지 못했습니다 (종료 코드 [code]).%n프로그램은 계속 삭제합니다. %APPDATA%\RacoonFinder 와 %LOCALAPPDATA%\RacoonFinder 폴더가 남아 있으면 직접 지워 주세요.
 
@@ -251,16 +251,29 @@ begin
   Abort;
 end;
 
-// Whether the folders' open command, the first key of the File Explorer replacement
-// (crates/rf-ui/src/winx.rs), still runs this install's rf-open.exe (the case of a path does not
-// matter to Windows).
-function ReplacementStillOn(): Boolean;
+// Whether the default value of HKCU\Software\Classes\<Key> runs this install's rf-open.exe (the
+// case of a path does not matter to Windows). A value someone else wrote never names it.
+function KeyRunsLauncher(const Key: String): Boolean;
 var
   Command: String;
 begin
-  Result := False;
-  if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Classes\Directory\shell\open\command', '', Command) then
-    Result := Pos(AnsiLowerCase(ExpandConstant('{app}\rf-open.exe')), AnsiLowerCase(Command)) > 0;
+  Result := RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Classes\' + Key, '', Command)
+    and (Pos(AnsiLowerCase(ExpandConstant('{app}\rf-open.exe')), AnsiLowerCase(Command)) > 0);
+end;
+
+// Whether any key of the File Explorer replacement still runs this install's rf-open.exe: the
+// keys of `changes` in crates/rf-ui/src/winx.rs, Win+E's included (a test in apps/racoon-finder
+// holds this list to it). --cleanup reverts them one by one and goes on past one that fails, so
+// one key put back says nothing of the others.
+function ReplacementStillOn(): Boolean;
+begin
+  Result := KeyRunsLauncher('Directory\shell\open\command')
+    or KeyRunsLauncher('Directory\shell\explore\command')
+    or KeyRunsLauncher('Drive\shell\open\command')
+    or KeyRunsLauncher('Drive\shell\explore\command')
+    or KeyRunsLauncher('CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\open\command')
+    or KeyRunsLauncher('CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell\open\command')
+    or KeyRunsLauncher('CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command');
 end;
 
 // Runs before the files are deleted (usUninstall comes before the uninstall log is processed),

@@ -106,6 +106,14 @@ for file in "$EXE_NAME" uninstall.sh app.desktop "$icon_file"; do
 	fi
 done
 
+# Each placeholder of the menu entry's template is one this script fills in. The template is
+# checked, before anything is installed, not the filled entry: its paths can hold anything.
+if sed -e '/^#/d' -e 's/@NAME@//g' -e 's/@EXEC@//g' -e 's/@ICON@//g' -e 's/@APP_ID@//g' \
+	"$here/app.desktop" | grep -q '@[A-Z_][A-Z_]*@'; then
+	fail "app.desktop has a placeholder install.sh doesn't fill in: nothing was installed." \
+		"app.desktop에 install.sh가 채우지 못하는 자리가 있어 아무것도 설치하지 않았습니다."
+fi
+
 # The Exec key holds the path as one argument, and neither the entry nor the file `paths` can
 # hold control characters.
 case $exe$entry$icon in
@@ -196,11 +204,6 @@ sed -e '/^#/d' \
 	-e "s|@ICON@|$(sed_text "$BUNDLE_ID")|g" \
 	-e "s|@APP_ID@|$(sed_text "$BUNDLE_ID")|g" \
 	"$here/app.desktop" >"$entry.new"
-if grep -q '@[A-Z_]*@' "$entry.new"; then
-	rm -f "$entry.new"
-	fail "app.desktop has a placeholder install.sh doesn't fill in: the menu entry was not written." \
-		"app.desktop에 install.sh가 채우지 못하는 자리가 있어 메뉴 항목을 쓰지 않았습니다."
-fi
 chmod 644 "$entry.new"
 mv -f "$entry.new" "$entry"
 

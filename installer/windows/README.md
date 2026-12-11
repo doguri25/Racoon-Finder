@@ -161,9 +161,16 @@ one instead of upgrading, and leaves two entries in the Apps list.
      the uninstaller again." (`RfCleanupRunning`);
    - 4, the backup failed: "…so nothing was removed (exit code 4). Run the uninstaller again and
      answer No to the backup question." (`RfBackupFailed`);
-   - whatever `--cleanup` returned (or when it could not run), the folders' open command
-     (`HKCU\Software\Classes\Directory\shell\open\command`) still runs this install's
-     `rf-open.exe`: deleting the launcher would leave folders that no longer open anywhere. The
+   - whatever `--cleanup` returned (or when it could not run), a key of the File Explorer replacement
+     still runs this install's `rf-open.exe`: deleting the launcher would leave folders (or drives,
+     This PC, the Recycle Bin, Win+E) that no longer open anywhere. `ReplacementStillOn` reads the
+     default value of each of the seven keys under `HKCU\Software\Classes` that the replacement
+     writes (`changes` in `crates/rf-ui/src/winx.rs`; a test in `apps/racoon-finder` holds the two
+     lists together): `Directory\shell\open\command`, `Directory\shell\explore\command`,
+     `Drive\shell\open\command`, `Drive\shell\explore\command`,
+     `CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\open\command` (This PC),
+     `CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell\open\command` (Recycle Bin) and
+     `CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command` (Win+E). The
      message says to turn the replacement off in the app (View ▸ Settings ▸ Replace File Explorer
      (Experimental) ▸ On, unticked), or to install again first if the app doesn't start, and to run
      the uninstaller again (`RfWinxStillOn`).
@@ -175,6 +182,13 @@ one instead of upgrading, and leaves two entries in the Apps list.
    uninstall goes on.
 4. Removes what Inno installed: the exe, `rf-open.exe`, the Start menu and desktop shortcuts, the
    install folder, the Apps list entry.
+
+**When turning it off doesn't help.** The app puts the keys back from its record of what it changed
+(the ledger in `%LOCALAPPDATA%\RacoonFinder`). If that folder was deleted while the replacement was
+on, or the ledger can't be read, nothing can put the keys back, and the uninstaller keeps refusing.
+Then, as a last resort, open the Registry Editor, go to `HKEY_CURRENT_USER\Software\Classes`, and of
+the seven keys above delete each `command` key whose default value names `rf-open.exe` (only those:
+a key whose value names something else is not this app's). Then run the uninstaller again.
 
 It touches nothing else. A portable install (a `portable` file next to the exe) is not affected, and
 `--cleanup` run from a portable folder does nothing.

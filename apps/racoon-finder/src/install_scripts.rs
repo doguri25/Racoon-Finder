@@ -259,6 +259,11 @@ fn the_desktop_entry_template_lists_the_app_for_folders_and_install_sh_fills_it_
             INSTALL.contains(&format!("s|@{name}@|")),
             "install.sh does not fill in @{name}@"
         );
+        // ...and its check of the template, before anything is installed, knows it.
+        assert!(
+            INSTALL.contains(&format!("s/@{name}@//g")),
+            "install.sh's template check does not know @{name}@"
+        );
     }
     // The icon's name and the windows' class are the bundle id, which the app gives its windows
     // as their app id: a dock then shows them with the entry's icon.

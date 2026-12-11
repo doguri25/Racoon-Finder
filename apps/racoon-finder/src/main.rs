@@ -10,6 +10,8 @@ mod cleanup;
 #[cfg(test)]
 mod install_scripts;
 mod start;
+#[cfg(test)]
+mod windows_installer;
 mod winx;
 
 use std::ffi::OsString;
