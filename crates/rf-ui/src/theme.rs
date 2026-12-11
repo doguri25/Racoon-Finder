@@ -755,10 +755,12 @@ mod tests {
     }
 
     /// The colors and sizes `theme.slint` had before the tokens (its `out` properties, light
-    /// and dark): the built-in light and dark themes must look exactly as before. The mixed
-    /// colors are computed as Slint computed them then, with Slint's own `mix`.
+    /// and dark): the built-in light and dark themes look as before, but for the accent, which is
+    /// the wine of the app icon since the icon turned wine, and what is made of it (the
+    /// selection, the fields' text selection, the text on the dark accent and the toasts' link).
+    /// The mixed colors are computed as Slint computed them then, with Slint's own `mix`.
     #[test]
-    fn light_and_dark_keep_the_values_theme_slint_had() {
+    fn light_and_dark_keep_their_palette() {
         let hex = |text: &str| color_of(text).expect("a color");
         let mix = |a: Rgba, b: Rgba, factor: f32| {
             let slint = |c: Rgba| slint::Color::from_argb_u8(c.alpha, c.red, c.green, c.blue);
@@ -799,10 +801,10 @@ mod tests {
             ("on-text-selection", "#1C2024", "#E7E9EC"),
             ("folder", "#B7791F", "#E0A84A"),
             ("warning", "#B7791F", "#E0A84A"),
-            ("on-accent", "#FFFFFF", "#0E1A33"),
+            ("on-accent", "#FFFFFF", "#2A0815"),
             ("toast-bg", "#1C2024", "#2C3138"),
             ("toast-text", "#F2F4F7", "#F2F4F7"),
-            ("toast-link", "#9DBBFF", "#9DBBFF"),
+            ("toast-link", "#F2A7C1", "#F2A7C1"),
             ("toast-hover", "#FFFFFF1F", "#FFFFFF1F"),
             ("toast-pressed", "#FFFFFF33", "#FFFFFF33"),
             ("shadow", "#00000033", "#00000033"),
@@ -816,7 +818,7 @@ mod tests {
             assert_eq!(of(&dark.color, key), hex(dark_was), "dark {key}");
         }
         // accent: `root.dark ? root.accent-base.mix(#FFFFFF, 0.65) : root.accent-base`.
-        let (base, white) = (hex("#2F6FEB"), hex("#FFFFFF"));
+        let (base, white) = (hex("#92284C"), hex("#FFFFFF"));
         assert_eq!(light.color.accent, base);
         assert_eq!(dark.color.accent, mix(base, white, 0.65));
         // selection: `root.dark ? root.accent.mix(root.panel, 0.22)
@@ -902,7 +904,7 @@ mod tests {
             "\"\"",
         ] {
             let error = parse(&light_with(
-                "accent = \"#2F6FEB\"",
+                "accent = \"#92284C\"",
                 &format!("accent = {bad}"),
             ))
             .expect_err(bad);
@@ -914,7 +916,7 @@ mod tests {
         }
         // Either case, and an alpha.
         let tokens = parse(&light_with(
-            "accent = \"#2F6FEB\"",
+            "accent = \"#92284C\"",
             "accent = \"#2f6feb80\"",
         ))
         .expect("taken");
@@ -1374,12 +1376,14 @@ mod tests {
     }
 
     /// The light and dark themes show the selected text in a field as before (`text` on
-    /// `selection`, with their ratios); high contrast gives it the accent.
+    /// `selection`), readable and apart from the field; high contrast gives it the accent.
     #[test]
     fn light_and_dark_select_text_in_fields_as_before() {
-        // The text on the selection, and the selection against the field: the ratios of 0.4.0,
-        // less 0.01.
-        for (theme, on, against) in [(Builtin::Light, 14.05, 1.08), (Builtin::Dark, 9.10, 1.62)] {
+        // The text on the selection at 7:1 or more (0.4.0's blue had 14.06 and 9.11; the wine
+        // has 13.40 and 9.98), and the selection against the field: 0.4.0's ratios less 0.01 in
+        // the light theme (1.09, now 1.14), and 1.45 in the dark one (1.62 then; the wine's 22%
+        // over the panel is darker, 1.48).
+        for (theme, on, against) in [(Builtin::Light, 7.0, 1.08), (Builtin::Dark, 7.0, 1.45)] {
             let c = theme.tokens().color;
             let ratio = contrast(c.on_text_selection, c.text_selection);
             assert!(ratio >= on, "{theme:?}: {ratio:.3}");

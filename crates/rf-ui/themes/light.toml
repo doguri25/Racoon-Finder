@@ -23,16 +23,17 @@ folder = "#B7791F"
 # The folder amber, for icons only: on the panel it is 3.6:1, enough for a graphic (3:1) but
 # not for text (4.5:1); a warning's text stays `text`.
 warning = "#B7791F"
-accent = "#2F6FEB"
+# The wine of the app icon (the top of its square); white on it is 8:1.
+accent = "#92284C"
 on-accent = "#FFFFFF"
 # 12% of the accent over white.
-selection = "#E6EEFD"
+selection = "#F2E5EA"
 # The selected text in a field: the selection's color, and the text.
-text-selection = "#E6EEFD"
+text-selection = "#F2E5EA"
 on-text-selection = "#1C2024"
 toast-bg = "#1C2024"
 toast-text = "#F2F4F7"
-toast-link = "#9DBBFF"
+toast-link = "#F2A7C1"
 toast-hover = "#FFFFFF1F"
 toast-pressed = "#FFFFFF33"
 shadow = "#00000033"

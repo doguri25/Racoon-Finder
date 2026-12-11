@@ -134,8 +134,8 @@ fn main_window_builds_with_theme() {
     ui_bridge::show_theme(&window, &theme::Builtin::Dark.tokens());
     assert!(theme.get_dark());
     assert_eq!(theme.get_bg(), Color::from_rgb_u8(0x15, 0x17, 0x1A));
-    assert_eq!(theme.get_accent(), Color::from_rgb_u8(0x78, 0xA1, 0xF2));
-    assert_eq!(theme.get_selection(), Color::from_rgb_u8(0x31, 0x3C, 0x51));
+    assert_eq!(theme.get_accent(), Color::from_rgb_u8(0xB8, 0x73, 0x8B));
+    assert_eq!(theme.get_selection(), Color::from_rgb_u8(0x3F, 0x32, 0x3B));
 }
 
 /// Each window takes its theme as it asks (`Theme.pick`): 시스템 설정 따르기, 밝게, 어둡게 and
