@@ -11,7 +11,7 @@
 ;   ISCC.exe /DAppVersion=0.6.0 /DArch=x64 /DSource=C:\path\to\folder\with\exe racoon-finder.iss
 ;   AppVersion  plain x.y.z, the workspace version
 ;   Arch        x64 or arm64, which Windows the installer accepts
-;   Source      folder that holds racoon-finder.exe
+;   Source      folder that holds racoon-finder.exe and rf-open.exe (the portable zip's files)
 
 ; Inno Setup 6.3 added the x64compatible architecture identifier and the official Korean translation
 ; (Languages\Korean.isl) that this script uses.
@@ -25,7 +25,7 @@
   #error Pass /DArch=x64 or /DArch=arm64
 #endif
 #ifndef Source
-  #error Pass /DSource=<folder holding racoon-finder.exe>
+  #error Pass /DSource=<folder holding racoon-finder.exe and rf-open.exe>
 #endif
 #if (Arch != "x64") && (Arch != "arm64")
   #error Arch must be x64 or arm64
@@ -62,6 +62,13 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; An upgrade closes the running app first and does not start it again by itself.
 CloseApplications=yes
 RestartApplications=no
+; The tasks start as [Tasks] says on every run, never as the install before chose them. With the
+; default (yes) Setup restores the last install's choices before the wizard and /TASKS, whatever
+; the flags say, so an upgrade or a silent update would run `--winx on` again after the person had
+; turned the replacement off in the app. The replacement is turned on only when this run asks for
+; it: the box ticked, or /TASKS (/MERGETASKS) naming winx. A desktop shortcut made before stays
+; when its box is left unticked: Setup does not delete it, and the uninstaller still does.
+UsePreviousTasks=no
 OutputBaseFilename=RacoonFinder-setup-{#AppVersion}-windows-{#Arch}
 Compression=lzma2
 SolidCompression=yes
@@ -87,6 +94,19 @@ english.RfDesktopIcon=Create a desktop shortcut
 korean.RfDesktopIcon=바탕 화면에 바로 가기 만들기
 english.RfLaunch=Launch Racoon Finder
 korean.RfLaunch=Racoon Finder 실행
+; The task winx, and what is said when `racoon-finder.exe --winx on` fails (the exit codes of
+; apps/racoon-finder/src/winx.rs). Both use the name of the app's own setting and the way to it,
+; View ▸ Settings ▸ Replace File Explorer (Experimental) ▸ On (view-winx in crates/rf-ui/i18n).
+english.RfWinx=Replace File Explorer (Experimental): open folders in Racoon Finder
+korean.RfWinx=탐색기 대체 (실험적): 폴더를 탐색기 대신 Racoon Finder에서 열기
+english.RfWinxNotStarted=File Explorer was not replaced: the app couldn't be started to do it. Racoon Finder is installed.%nTurn it on later in the app: View ▸ Settings ▸ Replace File Explorer (Experimental) ▸ On.
+korean.RfWinxNotStarted=탐색기 대체를 켜려고 앱을 실행하지 못해 켜지 않았습니다. Racoon Finder는 설치했습니다.%n나중에 앱에서 켜 주세요: 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기
+english.RfWinxFailed=File Explorer couldn't be replaced (exit code [code]). Racoon Finder is installed, and folders still open in File Explorer.%nTurn it on later in the app: View ▸ Settings ▸ Replace File Explorer (Experimental) ▸ On.
+korean.RfWinxFailed=탐색기 대체를 켜지 못했습니다 (종료 코드 [code]). Racoon Finder는 설치했고, 폴더는 그대로 탐색기에서 열립니다.%n나중에 앱에서 켜 주세요: 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기
+english.RfWinxNotHere=This copy of Racoon Finder can't replace File Explorer (exit code 2). Racoon Finder is installed, and folders still open in File Explorer.
+korean.RfWinxNotHere=이 Racoon Finder로는 탐색기를 대체할 수 없습니다 (종료 코드 2). Racoon Finder는 설치했고, 폴더는 그대로 탐색기에서 열립니다.
+english.RfWinxRunning=File Explorer was not replaced because Racoon Finder is running (exit code 3). Racoon Finder is installed.%nTurn it on in the app: View ▸ Settings ▸ Replace File Explorer (Experimental) ▸ On.
+korean.RfWinxRunning=Racoon Finder가 실행 중이라 탐색기 대체를 켜지 않았습니다 (종료 코드 3). Racoon Finder는 설치했습니다.%n앱에서 켜 주세요: 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기
 english.RfBackupAsk=Back up the settings before uninstalling?%n%nYes copies the settings file to RacoonFinder-settings-backup.toml in your Documents folder.
 korean.RfBackupAsk=삭제하기 전에 설정을 백업할까요?%n%n"예"를 누르면 설정 파일을 문서 폴더의 RacoonFinder-settings-backup.toml로 복사합니다.
 english.RfCleanupNotStarted=The program that cleans up the app's data couldn't be started. Uninstalling goes on.%nIf the folders %APPDATA%\RacoonFinder and %LOCALAPPDATA%\RacoonFinder are still there, delete them yourself.
@@ -98,11 +118,16 @@ korean.RfCleanupPartly=앱의 데이터를 모두 정리하지 못했습니다 (
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:RfDesktopIcon}"; Flags: unchecked
+; Off unless ticked in this run or named in /TASKS: see UsePreviousTasks above. [Code] runs
+; `--winx on` for it once the files are in place.
+Name: "winx"; Description: "{cm:RfWinx}"; Flags: unchecked
 
 [Files]
-; Only the program. No `portable` marker file: its absence is what makes the app keep its data
-; in %APPDATA%\RacoonFinder and %LOCALAPPDATA%\RacoonFinder.
+; The program and the launcher the File Explorer replacement registers (apps/rf-open), which must
+; sit beside it. No `portable` marker file: its absence is what makes the app keep its data in
+; %APPDATA%\RacoonFinder and %LOCALAPPDATA%\RacoonFinder.
 Source: "{#Source}\racoon-finder.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Source}\rf-open.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; The AppUserModelID is the same as identity::AUMID, so notifications show the app's name and icon.
@@ -119,6 +144,45 @@ Filename: "{app}\racoon-finder.exe"; Description: "{cm:RfLaunch}"; Flags: nowait
 var
   BackupSettings: Boolean;
 
+// The task winx: `racoon-finder.exe --winx on`, hidden, waited for. ssPostInstall comes after the
+// files are in place and before the [Run] entry that starts the app from the last page, whose
+// instance lock would make it end with 3. A failure is logged (CI looks for '--winx on failed')
+// and said unless silent, and never stops the install: the app is installed either way.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Exe, Note: String;
+  Code: Integer;
+begin
+  if CurStep <> ssPostInstall then Exit;
+  if not WizardIsTaskSelected('winx') then Exit;
+  Exe := ExpandConstant('{app}\racoon-finder.exe');
+  if not Exec(Exe, '--winx on', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+  begin
+    Log('--winx on failed: could not start ' + Exe + ': ' + SysErrorMessage(Code));
+    Note := CustomMessage('RfWinxNotStarted');
+  end
+  else
+  begin
+    if Code = 0 then
+    begin
+      Log('--winx on done');
+      Exit;
+    end;
+    Log('--winx on failed: exit code ' + IntToStr(Code));
+    // 1 failed (what it had changed is put back), 2 not here, 3 the app runs; any other code is
+    // said as a failure with its number.
+    if Code = 2 then
+      Note := CustomMessage('RfWinxNotHere')
+    else if Code = 3 then
+      Note := CustomMessage('RfWinxRunning')
+    else
+      Note := CustomMessage('RfWinxFailed');
+    StringChangeEx(Note, '[code]', IntToStr(Code), True);
+  end;
+  if not WizardSilent then
+    SuppressibleMsgBox(Note, mbError, MB_OK, IDOK);
+end;
+
 // Asked once, before anything is removed. No answer (silent uninstall) means no backup.
 function InitializeUninstall(): Boolean;
 begin
@@ -129,9 +193,10 @@ begin
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
 end;
 
-// Runs before the files are deleted, while racoon-finder.exe is still there. --cleanup asks a
-// running app to quit, puts back what the app changed, and deletes its settings, cache and logs.
-// A failure is reported but never stops the uninstall.
+// Runs before the files are deleted (usUninstall comes before the uninstall log is processed),
+// while racoon-finder.exe and rf-open.exe are still there. --cleanup asks a running app to quit,
+// puts back what the app changed (the File Explorer replacement too), and deletes its settings,
+// cache and logs. A failure is reported but never stops the uninstall.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Exe, Params, Backup, Note: String;

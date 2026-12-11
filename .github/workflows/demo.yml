@@ -276,7 +276,9 @@ jobs:
             $zip = "pkg/RacoonFinder-demo-windows-$arch.zip"
             $src = Join-Path $env:RUNNER_TEMP "src-$arch"
             Expand-Archive -Path $zip -DestinationPath $src -Force
-            if (-not (Test-Path (Join-Path $src 'racoon-finder.exe'))) { throw "$zip has no racoon-finder.exe" }
+            foreach ($file in 'racoon-finder.exe', 'rf-open.exe') {
+              if (-not (Test-Path (Join-Path $src $file))) { throw "$zip has no $file" }
+            }
             & $iscc "/DAppVersion=$version" "/DArch=$arch" "/DSource=$src" "/O$out" installer/windows/racoon-finder.iss
             if ($LASTEXITCODE -ne 0) { throw "ISCC failed for $arch (exit $LASTEXITCODE)" }
             $setup = Join-Path $out "RacoonFinder-setup-$version-windows-$arch.exe"
@@ -285,7 +287,9 @@ jobs:
           Get-ChildItem $out | Format-Table Name, Length
 
       # Silent install and uninstall of the x64 installer on the runner (no UI is needed with
-      # /VERYSILENT). The uninstaller runs --cleanup against the runner's own empty profile.
+      # /VERYSILENT), with the task winx: the install makes the File Explorer replacement with
+      # `--winx on`, and the uninstaller's --cleanup, against the runner's own empty profile, puts
+      # the registration back as it was.
       - name: Smoke-test the x64 installer
         shell: pwsh
         run: |
@@ -294,13 +298,41 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'rfinst'
           $installLog = Join-Path $env:RUNNER_TEMP 'install.log'
           $uninstallLog = Join-Path $env:RUNNER_TEMP 'uninstall.log'
+          # The folders' open command of the current user, the first key the replacement sets
+          # (crates/rf-ui/src/winx.rs). $null when the key is absent, else its default value
+          # ($null inside when the key has none).
+          $openKey = 'HKCU:\Software\Classes\Directory\shell\open\command'
+          function Read-OpenCommand {
+            if (-not (Test-Path -LiteralPath $openKey)) { return $null }
+            return [pscustomobject]@{ Value = (Get-Item -LiteralPath $openKey).GetValue('', $null, 'DoNotExpandEnvironmentNames') }
+          }
+          function Format-OpenCommand($state) {
+            if ($null -eq $state) { return 'the key is absent' }
+            if ($null -eq $state.Value) { return 'the key has no default value' }
+            return "default value '$($state.Value)'"
+          }
+          $before = Read-OpenCommand
+          Write-Host "Before the install: $(Format-OpenCommand $before)"
           try {
             $p = Start-Process -FilePath $setup -PassThru -ArgumentList @(
-              '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=$dir", "/LOG=$installLog")
+              '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS="winx"', "/DIR=$dir", "/LOG=$installLog")
             if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'the installer did not finish in 120 s' }
             if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
             if (-not (Test-Path (Join-Path $dir 'racoon-finder.exe'))) { throw 'racoon-finder.exe was not installed' }
+            if (-not (Test-Path (Join-Path $dir 'rf-open.exe'))) { throw 'rf-open.exe was not installed' }
             if (Test-Path (Join-Path $dir 'portable')) { throw 'the installer put a portable marker in the install folder' }
+
+            # The installer carries on when --winx on fails and only logs it: the job must not.
+            $log = Get-Content $installLog -Raw
+            if ($log -match '--winx on failed') { throw 'the installer could not turn the replacement on (see the log below)' }
+            if ($log -notmatch '--winx on done') { throw 'the installer did not run --winx on for /TASKS="winx" (see the log below)' }
+            $installed = Read-OpenCommand
+            Write-Host "After the install: $(Format-OpenCommand $installed)"
+            $launcher = Join-Path $dir 'rf-open.exe'
+            if ($null -eq $installed -or $null -eq $installed.Value -or
+                $installed.Value.IndexOf($launcher, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+              throw "the folders' open command does not run $launcher"
+            }
 
             # The installed program starts on this runner (a missing DLL or a crash at start would
             # show here); --cleanup-plan lists what --cleanup would do and changes nothing.
@@ -319,6 +351,27 @@ jobs:
             # The uninstaller carries on when --cleanup fails and only logs it: the job must not.
             if (-not (Test-Path $uninstallLog)) { throw 'the uninstaller wrote no log' }
             if ((Get-Content $uninstallLog -Raw) -match 'could not start|--cleanup exit code') { throw 'the uninstaller did not run --cleanup cleanly (see the log below)' }
+
+            # --cleanup put the registration back: the key as it was before the install.
+            $after = Read-OpenCommand
+            Write-Host "After the uninstall: $(Format-OpenCommand $after)"
+            if ($null -eq $before) {
+              if ($null -ne $after) { throw "the folders' open command key was absent before the install and is still there" }
+            } elseif ($null -eq $after -or -not ($after.Value -ceq $before.Value)) {
+              throw "the folders' open command is not back as it was ($(Format-OpenCommand $before))"
+            }
+          }
+          catch {
+            Write-Host "::group::$openKey and the keys beside it"
+            Write-Host "Before the install: $(Format-OpenCommand $before)"
+            $shell = 'HKCU:\Software\Classes\Directory\shell'
+            if (Test-Path -LiteralPath $shell) {
+              Get-ChildItem -LiteralPath $shell -Recurse | ForEach-Object { $_ | Format-List | Out-String | Write-Host }
+            } else {
+              Write-Host "$shell is absent"
+            }
+            Write-Host '::endgroup::'
+            throw
           }
           finally {
             foreach ($log in $installLog, $uninstallLog) {
