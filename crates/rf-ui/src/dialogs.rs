@@ -11,6 +11,7 @@
 //! state hands it to the engine.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use rf_core::{EntryKind, ErrorKind, Os, VPath};
 use rf_jobs::{
@@ -483,9 +484,21 @@ pub enum ConfirmPurpose {
     /// listing the question counted: what came into the trash since stays there, and an item that
     /// changed since is not deleted (`TrashItemChanged`).
     EmptyTrash(Vec<TrashItem>),
-    /// A newer version was found: its button (내려받기 페이지) opens its page; 나중에 does
-    /// nothing.
+    /// A newer version was found: its button (내려받기 페이지) opens its page; its third answer
+    /// (설치하고 다시 시작), offered when it can be installed, downloads and installs it; 나중에
+    /// does nothing.
     NewVersion(Box<NewVersion>),
+    /// 설치하고 다시 시작 while jobs run: the question before the app ends, then `step`.
+    QuitToUpdate(UpdateStep),
+}
+
+/// What 설치하고 다시 시작 does once the question before the app ends is answered yes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateStep {
+    /// Download the new version's package, then start it.
+    Download(Box<NewVersion>),
+    /// Start the installer downloaded to this file.
+    Install(PathBuf),
 }
 
 /// A window that asks before something happens that cannot be taken back.
@@ -649,11 +662,23 @@ impl Confirm {
         })
     }
 
+    /// The question before the app ends to install a new version, while `running` jobs run: the
+    /// question before the app ends ([`Confirm::quit`], without the tray), and then `step`.
+    pub fn quit_to_update(running: usize, step: UpdateStep) -> Confirm {
+        Confirm::said(ConfirmPurpose::QuitToUpdate(step), false, || ConfirmWords {
+            title: words::quit_title().to_owned(),
+            message: words::quit_with_jobs(running),
+            ok: words::quit_button().to_owned(),
+            ..ConfirmWords::default()
+        })
+    }
+
     /// The window of a newer version `new`: what it is, beside the running one, and why it is not
-    /// installed here when it is not. 내려받기 페이지 opens its page; 나중에, in 취소's place,
-    /// closes it. It may show by itself while the user types, a while after the start: the keys
-    /// start on 나중에, as on 취소 of a question that destroys something (`danger`), so that Enter
-    /// alone never opens the browser.
+    /// installed here when it is not. 내려받기 페이지 opens its page; 설치하고 다시 시작, the main
+    /// button, is there when it can be installed; 나중에, in 취소's place, closes it. It may show
+    /// by itself while the user types, a while after the start: the keys start on 나중에, as on
+    /// 취소 of a question that destroys something (`danger`), so that Enter alone never opens the
+    /// browser or ends the app.
     pub fn new_version(new: NewVersion) -> Confirm {
         let words = Spoken::new(|| ConfirmWords {
             title: words::update_title().to_owned(),
@@ -663,6 +688,11 @@ impl Confirm {
                 Err(why) => words::update_why(why).to_owned(),
             },
             ok: words::update_page_button().to_owned(),
+            alt: if new.install.is_ok() {
+                words::update_install_button().to_owned()
+            } else {
+                String::new()
+            },
             cancel: words::update_later_button().to_owned(),
             ..ConfirmWords::default()
         });
@@ -798,7 +828,8 @@ impl Confirm {
             | ConfirmPurpose::ApplyViewBelow { .. }
             | ConfirmPurpose::RemoveApp
             | ConfirmPurpose::RemoveAppWithJobs { .. }
-            | ConfirmPurpose::NewVersion(_) => None,
+            | ConfirmPurpose::NewVersion(_)
+            | ConfirmPurpose::QuitToUpdate(_) => None,
         }
     }
 }

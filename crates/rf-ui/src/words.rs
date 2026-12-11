@@ -1107,6 +1107,12 @@ pub fn update_why(why: NoInstall) -> &'static str {
     }
 }
 
+/// The button of the window of a newer version that downloads and installs it, and starts the
+/// app again.
+pub fn update_install_button() -> &'static str {
+    t_static("update-install-button")
+}
+
 /// The button of the window of a newer version that opens its page.
 pub fn update_page_button() -> &'static str {
     t_static("update-page-button")
@@ -1145,9 +1151,32 @@ pub fn update_check_failed(error: &UpdateError) -> String {
     )
 }
 
+/// What shows while the new version downloads.
+pub fn update_downloading() -> &'static str {
+    t_static("update-downloading")
+}
+
+/// The notice when the new version's download failed with `error`.
+pub fn update_download_failed(error: &UpdateError) -> String {
+    t(
+        "update-download-failed",
+        &[("why", update_error(error).into())],
+    )
+}
+
+/// The notice when the downloaded installer did not start, for `reason`: the app goes on.
+pub fn update_installer_failed(reason: &str) -> String {
+    t("update-installer-failed", &[("reason", reason.into())])
+}
+
 /// The notice when the browser did not open the new version's page, for `reason`.
 pub fn update_page_failed(reason: &str) -> String {
     t("update-page-failed", &[("reason", reason.into())])
+}
+
+/// What the window says while the new version's installer starts, before the app ends.
+pub fn update_starting() -> &'static str {
+    t_static("update-starting")
 }
 
 /// What `--winx` says while the app runs (exit code 3).

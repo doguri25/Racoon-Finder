@@ -1,37 +1,43 @@
-//! How the [`Controller`] looks for a newer version (PRD 4.3): the group 업데이트 of 보기 ▸ 설정,
-//! the automatic check, and the worker of [`UpdateWork`].
+//! How the [`Controller`] looks for a newer version, and downloads and starts its installer
+//! (PRD 4.3): the group 업데이트 of 보기 ▸ 설정, the automatic check, and the workers of
+//! [`UpdateWork`].
 //!
 //! The check is the app's, not a window's, as the File Explorer replacement is
 //! (`controller::winx`): what the start found ([`start`]: the running version, the way this copy
-//! updates, the folders) and whether a check is under way live on the UI thread,
+//! updates, the folders) and whether a check or a download is under way live on the UI thread,
 //! for every window. Every look at the network runs on a worker thread through `rf_update`'s
 //! [`Fetch`], which only the app makes real ([`System::real`]: the system's curl); the tests give
 //! their own, so that none of them reaches the network, opens a page or starts a program.
 //!
 //! - The automatic check runs once, [`FIRST_CHECK`](update::FIRST_CHECK) after the start, when
 //!   자동으로 확인 is on and the last check is a day old (the stamp, read on the worker).
-//! - 지금 확인 checks at once, whatever the stamp says; it waits while a check is under way.
+//! - 지금 확인 checks at once, whatever the stamp says; it waits while a check or a download is
+//!   under way.
 //! - What a check found goes to the window that is active when it ends ([`update::told`]): the
 //!   window of a newer version, or for 지금 확인 a notice; a check that read the release list
 //!   writes the stamp, one that failed does not.
-//! - As the app ends ([`stop`]), a check under way is stopped: curl is killed and what it wrote
-//!   is removed, and nothing is told.
+//! - The download and the start of the installer run on workers; their answers go to the window
+//!   that asked when it is still open, else to the active one.
+//! - As the app ends ([`stop`]), a check or a download under way is stopped: curl is killed and
+//!   what it wrote is removed, and nothing is told.
 
 use std::cell::RefCell;
 use std::fmt;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 use rf_core::AppPaths;
 use rf_core::identity::VERSION;
 use rf_update::{Curl, Fetch, Found, Target, UpdateError, Version};
 
 use super::Controller;
-use crate::state::UpdateWork;
 use crate::state::view_menu::UpdateFacts;
+use crate::state::{AppState, UpdateWork};
 use crate::update::{self, Asked, Told, UpdateWay};
-use crate::windows;
+use crate::windows::{self, WindowId};
 use crate::words;
 
 thread_local! {
@@ -46,15 +52,16 @@ struct Run {
     /// menu has no group 업데이트.
     app: Option<App>,
     checking: bool,
+    downloading: bool,
 }
 
 impl Run {
     fn busy(&self) -> bool {
-        self.checking
+        self.checking || self.downloading
     }
 }
 
-/// What a check needs, for every window.
+/// What a check and a download need, for every window.
 #[derive(Clone, Debug)]
 struct App {
     /// How this copy replaces itself ([`update::detect`]).
@@ -66,23 +73,29 @@ struct App {
     target: Option<Target>,
     /// The app's data folder, which holds the stamp of the last check.
     data_dir: PathBuf,
+    /// The app's temp folder, which the downloads go to.
+    temp_dir: PathBuf,
     /// Set as the app ends: a transfer under way stops.
     stop: Arc<AtomicBool>,
     system: System,
 }
 
-/// A fetcher for a check, which stops once its flag is set; or why there is none.
+/// A fetcher for a check or a download, which stops once its flag is set; or why there is none.
 type Network = dyn Fn(&Arc<AtomicBool>) -> Result<Box<dyn Fetch>, UpdateError> + Send + Sync;
 
 /// Opens a page in the browser, or says why not.
 type Browse = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 
-/// What the update asks of the system: the network and the browser. The app's
+/// Starts the installer at the path, and does not wait for it.
+type Install = dyn Fn(&Path) -> io::Result<()> + Send + Sync;
+
+/// What the update asks of the system: the network, the browser and the installer. The app's
 /// are the system's own ([`System::real`]); the tests give stand-ins.
 #[derive(Clone)]
 struct System {
     network: Arc<Network>,
     browse: Arc<Browse>,
+    install: Arc<Install>,
 }
 
 impl fmt::Debug for System {
@@ -92,8 +105,9 @@ impl fmt::Debug for System {
 }
 
 impl System {
-    /// The system's: curl for the network ([`Curl::find`], stopped by the app's flag), and the
-    /// system's way of opening a web page.
+    /// The system's: curl for the network ([`Curl::find`], stopped by the app's flag), the
+    /// system's way of opening a web page, and the installer started from its folder
+    /// ([`update::start_installer`]).
     fn real() -> System {
         System {
             network: Arc::new(|stop| {
@@ -101,13 +115,15 @@ impl System {
                     .map(|curl| Box::new(curl.with_stop(Arc::clone(stop))) as Box<dyn Fetch>)
             }),
             browse: Arc::new(|page| opener::open(page).map_err(|error| error.to_string())),
+            install: Arc::new(update::start_installer),
         }
     }
 }
 
 /// The start of the app, with its folders `paths` and the `way` this copy updates
 /// ([`update::detect`]): the automatic check is set for [`FIRST_CHECK`](update::FIRST_CHECK)
-/// from now.
+/// from now, and a worker removes the downloads of earlier runs that are a day old
+/// ([`update::clean_downloads`]).
 pub(super) fn start(paths: &AppPaths, way: UpdateWay) {
     let Some(current) = Version::parse(VERSION) else {
         log(&format!(
@@ -120,14 +136,22 @@ pub(super) fn start(paths: &AppPaths, way: UpdateWay) {
         current,
         target: Target::current(),
         data_dir: paths.data_dir().to_owned(),
+        temp_dir: paths.temp_dir().to_owned(),
         stop: Arc::new(AtomicBool::new(false)),
         system: System::real(),
     };
+    let temp_dir = app.temp_dir.clone();
     set_app(Some(app));
     slint::Timer::single_shot(update::FIRST_CHECK, auto_check);
+    // Not waited for: what it does not remove now goes at a later start.
+    let _ = std::thread::Builder::new()
+        .name("rf-ui-update-clean".to_owned())
+        .spawn(move || {
+            update::clean_downloads(&temp_dir, SystemTime::now());
+        });
 }
 
-/// The app ends: a check under way stops, and none starts any more.
+/// The app ends: a check or a download under way stops, and none starts any more.
 pub(super) fn stop() {
     RUN.with(|run| {
         if let Some(app) = &run.borrow().app {
@@ -153,7 +177,8 @@ fn auto_check() {
     }
 }
 
-/// Starts a check that `asked` for on a worker, unless a check is under way or the app ends.
+/// Starts a check that `asked` for on a worker, unless a check or a download is under way or
+/// the app ends.
 fn check(asked: Asked) {
     let app = RUN.with(|run| {
         let mut run = run.borrow_mut();
@@ -226,6 +251,45 @@ fn checked(asked: Asked, result: Option<Result<Option<Found>, UpdateError>>) {
     }
 }
 
+/// The download that the window `id` asked for has ended with `result`, on the UI thread: it is
+/// no longer under way, and the window that asked, or the active one when it has closed, takes
+/// the file or says why there is none ([`AppState::update_downloaded`]).
+fn downloaded(id: WindowId, result: Result<PathBuf, UpdateError>) {
+    RUN.with(|run| run.borrow_mut().downloading = false);
+    match &result {
+        Ok(_) | Err(UpdateError::Stopped) => {}
+        Err(error) => log(&format!("the download failed: {error}")),
+    }
+    if let Some(to) = to_window(id) {
+        windows::with(to, |c| c.update(|state| state.update_downloaded(result)));
+    }
+}
+
+/// The installer that the window `id` was to start has started (`Ok`) or not, on the UI
+/// thread: the window that waits for it ends the app, or is the window again
+/// ([`AppState::install_started`], [`AppState::install_failed`]). Should that window have
+/// closed meanwhile, the active one ends the app all the same once the installer runs.
+fn installer_started(id: WindowId, result: &Result<(), String>) {
+    if let Err(reason) = result {
+        log(&format!("the installer did not start: {reason}"));
+    }
+    if windows::with(id, |_| ()).is_some() {
+        windows::with(id, |c| {
+            c.update(|state| match result {
+                Ok(()) => state.install_started(),
+                Err(reason) => state.install_failed(reason),
+            });
+        });
+    } else if result.is_ok() {
+        windows::with_active(|c| c.update(AppState::begin_quit));
+    }
+}
+
+/// The window `id` when it is still open, else the active one; `None` with no window left.
+fn to_window(id: WindowId) -> Option<WindowId> {
+    windows::with(id, |_| id).or_else(windows::active)
+}
+
 /// Runs `work` on a worker thread named `name`; `false` when none could start (the system is out
 /// of threads), and then `work` did not run.
 #[cfg(not(test))]
@@ -244,7 +308,8 @@ fn on_worker(_name: &str, work: impl FnOnce() + Send + 'static) -> bool {
     true
 }
 
-/// Tells what happened to a check or a page where a developer or a report of a user sees it.
+/// Tells what happened to a check, a download or the installer where a developer or a report
+/// of a user sees it.
 #[expect(
     clippy::print_stderr,
     reason = "the app has no log of its own yet; Slint's own messages go to the same place"
@@ -291,8 +356,11 @@ impl Controller {
         let Some(app) = app() else {
             return;
         };
-        let UpdateWork::OpenPage(page) = work;
-        self.open_page(&app, page);
+        match work {
+            UpdateWork::OpenPage(page) => self.open_page(&app, page),
+            UpdateWork::Download(new) => self.download(app, &new),
+            UpdateWork::Install(file) => self.start_installer(&app, file),
+        }
     }
 
     /// Opens `page` in the browser on a worker; a failure shows as a notice.
@@ -315,23 +383,68 @@ impl Controller {
             self.notice(words::background_failed());
         }
     }
+
+    /// Downloads the package of `new` on a worker, under a note that stays while it does; the
+    /// file comes to [`downloaded`]. Nothing while another download is under way.
+    fn download(&self, app: App, new: &update::NewVersion) {
+        let Ok(entry) = new.install.clone() else {
+            return;
+        };
+        let refused = RUN.with(|run| {
+            let mut run = run.borrow_mut();
+            let refused = run.downloading || app.stop.load(Ordering::SeqCst);
+            run.downloading |= !refused;
+            refused
+        });
+        if refused {
+            return;
+        }
+        let id = self.id;
+        let release = new.release.clone();
+        let started = on_worker("rf-ui-update-download", move || {
+            let result = (app.system.network)(&app.stop).and_then(|fetch| {
+                update::download(fetch.as_ref(), &app.temp_dir, &release, &entry)
+            });
+            windows::post_app(move || downloaded(id, result));
+        });
+        if started {
+            self.update(AppState::update_downloading);
+        } else {
+            RUN.with(|run| run.borrow_mut().downloading = false);
+            self.notice(words::background_failed());
+        }
+    }
+
+    /// Starts the installer `file` on a worker (an antivirus may hold its start a while); how
+    /// it went comes to [`installer_started`].
+    fn start_installer(&self, app: &App, file: PathBuf) {
+        let id = self.id;
+        let install = Arc::clone(&app.system.install);
+        let started = on_worker("rf-ui-update-install", move || {
+            let result = install(&file).map_err(|error| error.to_string());
+            windows::post_app(move || installer_started(id, &result));
+        });
+        if !started {
+            self.update(|state| state.install_failed(words::background_failed()));
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
     use std::fs;
-    use std::path::Path;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
 
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
+    use rf_update::{Asset, Entry, Release};
+    use sha2::{Digest, Sha256};
 
     use super::*;
     use crate::controller::testkit::Bench;
     use crate::dialogs::{ConfirmPurpose, Modal};
-    use crate::state::AppState;
-    use crate::update::NoInstall;
+    use crate::update::{NewVersion, NoInstall};
 
     const CURRENT: Version = Version::new(0, 6, 0);
     const NEWER: Version = Version::new(0, 7, 1);
@@ -382,17 +495,28 @@ mod tests {
         }
     }
 
-    /// What the stand-in of the browser was asked, and how often the network was.
+    /// What the stand-ins of the browser and the installer were asked.
     #[derive(Clone, Default)]
     struct Record {
         pages: Arc<Mutex<Vec<String>>>,
+        installers: Arc<Mutex<Vec<PathBuf>>>,
         networks: Arc<AtomicUsize>,
     }
 
-    /// The app as the start sets it up, in `dir`, over the network `served` (none: no curl).
-    fn test_app(dir: &Path, way: UpdateWay, served: Option<Served>) -> (App, Record) {
+    /// The app as the start sets it up, in `dir`, over the network `served` (none: no curl),
+    /// with an installer that starts unless `install_fails`.
+    fn test_app(
+        dir: &Path,
+        way: UpdateWay,
+        served: Option<Served>,
+        install_fails: bool,
+    ) -> (App, Record) {
         let asked = Record::default();
-        let (pages, networks) = (Arc::clone(&asked.pages), Arc::clone(&asked.networks));
+        let (pages, installers, networks) = (
+            Arc::clone(&asked.pages),
+            Arc::clone(&asked.installers),
+            Arc::clone(&asked.networks),
+        );
         let system = System {
             network: Arc::new(move |_stop| {
                 networks.fetch_add(1, Ordering::SeqCst);
@@ -405,12 +529,21 @@ mod tests {
                 pages.lock().expect("the record").push(page.to_owned());
                 Ok(())
             }),
+            install: Arc::new(move |file| {
+                installers.lock().expect("the record").push(file.to_owned());
+                if install_fails {
+                    Err(io::Error::other("refused"))
+                } else {
+                    Ok(())
+                }
+            }),
         };
         let app = App {
             way,
             current: CURRENT,
             target: Target::current(),
             data_dir: dir.join("data"),
+            temp_dir: dir.join("temp"),
             stop: Arc::new(AtomicBool::new(false)),
             system,
         };
@@ -441,7 +574,7 @@ mod tests {
     fn an_automatic_check_asks_nothing_until_it_is_due_and_stamps_only_a_check_that_read() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let served = Served::new(&[(&rf_update::releases_url(), b"[]")]);
-        let (app, _) = test_app(dir.path(), UpdateWay::PageOnly, Some(served.clone()));
+        let (app, _) = test_app(dir.path(), UpdateWay::PageOnly, Some(served.clone()), false);
         let day = update::CHECK_EVERY.as_secs();
         let now = 10 * day;
 
@@ -458,7 +591,7 @@ mod tests {
         assert_eq!(update::read_stamp(&app.data_dir), Some(now + 3600));
 
         // A check that fails writes no stamp.
-        let (failing, _) = test_app(dir.path(), UpdateWay::PageOnly, None);
+        let (failing, _) = test_app(dir.path(), UpdateWay::PageOnly, None, false);
         let later = now + 2 * day;
         assert_eq!(
             look(&failing, Asked::Auto, later),
@@ -466,7 +599,7 @@ mod tests {
         );
         assert_eq!(update::read_stamp(&app.data_dir), Some(now + 3600));
         let broken = Served::new(&[(&rf_update::releases_url(), b"not json")]);
-        let (broken, _) = test_app(dir.path(), UpdateWay::PageOnly, Some(broken));
+        let (broken, _) = test_app(dir.path(), UpdateWay::PageOnly, Some(broken), false);
         assert!(matches!(
             look(&broken, Asked::Now, later),
             Some(Err(UpdateError::Format(_)))
@@ -480,7 +613,7 @@ mod tests {
     fn an_answer_with_no_window_still_ends_the_check() {
         windows::clear();
         let dir = tempfile::tempdir().expect("a temp dir");
-        let (app, _) = test_app(dir.path(), UpdateWay::PageOnly, None);
+        let (app, _) = test_app(dir.path(), UpdateWay::PageOnly, None, false);
         set_app(Some(app));
         check(Asked::Now);
         assert!(is_busy(), "the answer has not run yet");
@@ -494,7 +627,7 @@ mod tests {
     fn no_check_starts_once_the_app_ends() {
         windows::clear();
         let dir = tempfile::tempdir().expect("a temp dir");
-        let (app, asked) = test_app(dir.path(), UpdateWay::PageOnly, None);
+        let (app, asked) = test_app(dir.path(), UpdateWay::PageOnly, None, false);
         set_app(Some(app));
         stop();
         check(Asked::Now);
@@ -557,7 +690,7 @@ mod tests {
         let bench = bench(dir.path());
         let url = rf_update::releases_url();
         let served = Served::new(&[(&url, &releases(&[]))]);
-        let (app, asked) = test_app(dir.path(), UpdateWay::Installer, Some(served));
+        let (app, asked) = test_app(dir.path(), UpdateWay::Installer, Some(served), false);
         set_app(Some(app));
         let facts = || windows::with_active(Controller::update_facts).flatten();
         assert_eq!(
@@ -625,7 +758,7 @@ mod tests {
             (list, br#"{"version":"0.7.1","files":[]}"#),
             (sig, &[0u8; 64]),
         ]);
-        let (app, _) = test_app(dir.path(), UpdateWay::Installer, Some(served));
+        let (app, _) = test_app(dir.path(), UpdateWay::Installer, Some(served), false);
         set_app(Some(app));
         windows::with_active(|c| c.update_chosen("now"));
         windows::run_posted();
@@ -644,7 +777,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let bench = bench(dir.path());
         let served = Served::new(&[(&rf_update::releases_url(), b"[]")]);
-        let (app, _) = test_app(dir.path(), UpdateWay::PageOnly, Some(served));
+        let (app, _) = test_app(dir.path(), UpdateWay::PageOnly, Some(served), false);
         set_app(Some(app));
 
         windows::with_active(|c| c.update_chosen("now"));
@@ -654,7 +787,7 @@ mod tests {
         assert!(shown(&bench.window, &latest) > 0, "{latest}");
         assert!(!bench.asks());
 
-        let (app, asked) = test_app(dir.path(), UpdateWay::PageOnly, None);
+        let (app, asked) = test_app(dir.path(), UpdateWay::PageOnly, None, false);
         set_app(Some(app));
         // The stamp of the check before: the automatic one is not due, and asks nothing.
         auto_check();
@@ -682,6 +815,120 @@ mod tests {
         slint::platform::update_timers_and_animations();
         assert!(shown(&bench.window, &failed) > 0, "{failed}");
         assert!(update::read_stamp(&dir.path().join("data")).is_none());
+        set_app(None);
+        bench.finish();
+    }
+
+    /// A version that can be installed, with the package at `url` holding `body`.
+    fn installable(url: &str, body: &[u8]) -> NewVersion {
+        let name = "setup.exe";
+        let release = Release {
+            version: NEWER,
+            tag: format!("v{NEWER}"),
+            page: PAGE.to_owned(),
+            prerelease: false,
+            assets: vec![Asset {
+                name: name.to_owned(),
+                url: url.to_owned(),
+                size: body.len() as u64,
+            }],
+        };
+        let entry = Entry {
+            name: name.to_owned(),
+            sha256: Sha256::digest(body).into(),
+            size: body.len() as u64,
+        };
+        NewVersion {
+            release,
+            current: CURRENT,
+            install: Ok(entry),
+        }
+    }
+
+    /// 설치하고 다시 시작 with no job running: the package downloads under a note to a fresh
+    /// folder in the temp folder, the installer starts from there, and the app ends the way it
+    /// always does.
+    #[test]
+    fn install_downloads_the_package_starts_the_installer_and_ends_the_app() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let bench = bench(dir.path());
+        let url = "https://example.invalid/setup.exe";
+        let body = b"the new version's installer";
+        let served = Served::new(&[(url, body)]);
+        let (app, asked) = test_app(dir.path(), UpdateWay::Installer, Some(served), false);
+        set_app(Some(app));
+        answer(|state| state.new_version_found(installable(url, body)));
+        assert!(matches!(shows(), Some(ConfirmPurpose::NewVersion(_))));
+
+        answer(AppState::confirm_alternative);
+        slint::platform::update_timers_and_animations();
+        assert!(is_busy(), "the download's answer has not run yet");
+        let downloading = words::update_downloading();
+        assert!(shown(&bench.window, downloading) > 0, "{downloading}");
+        windows::run_posted();
+        assert!(!is_busy());
+        let started = asked.installers.lock().expect("the record").clone();
+        assert_eq!(started.len(), 1, "the installer started once");
+        let file = &started[0];
+        assert_eq!(fs::read(file).expect("the package"), body);
+        let folder = file.parent().expect("its folder");
+        assert_eq!(folder.parent(), Some(dir.path().join("temp").as_path()));
+        let name = folder.file_name().expect("a name").to_string_lossy();
+        assert!(name.starts_with(&format!("{}{NEWER}-", update::download_prefix())));
+        // The window is the closing note and waits for the installer's start; the app does not
+        // end before.
+        let waits = || {
+            windows::with_active(|c| {
+                let installing = c.state.borrow().as_ref().is_some_and(AppState::installing);
+                (installing, c.quitting.borrow().is_some())
+            })
+        };
+        assert!(bench.quitting());
+        assert_eq!(waits(), Some((true, false)));
+
+        windows::run_posted();
+        assert!(bench.quitting(), "the app ends");
+        assert_eq!(waits(), Some((false, true)));
+        // The end runs on a worker of its own: it is waited for here.
+        let end = windows::with_active(|c| c.quitting.borrow_mut().take()).flatten();
+        if let Some(end) = end {
+            end.join().expect("the end");
+        }
+        set_app(None);
+        bench.finish();
+    }
+
+    /// An installer that does not start leaves the app as it was, says why, and a download that
+    /// fails says why too.
+    #[test]
+    fn an_installer_that_does_not_start_leaves_the_app_running() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let bench = bench(dir.path());
+        let url = "https://example.invalid/setup.exe";
+        let body = b"the new version's installer";
+        let served = Served::new(&[(url, body)]);
+        let (app, _) = test_app(dir.path(), UpdateWay::Installer, Some(served), true);
+        set_app(Some(app));
+        answer(|state| state.new_version_found(installable(url, body)));
+        answer(AppState::confirm_alternative);
+        windows::run_posted();
+        windows::run_posted();
+        slint::platform::update_timers_and_animations();
+        assert!(!bench.quitting());
+        let refused = words::update_installer_failed("refused");
+        assert!(shown(&bench.window, &refused) > 0, "{refused}");
+
+        // A package that is not the signed list's: the download fails, and leaves nothing.
+        answer(|state| state.new_version_found(installable(url, b"another installer")));
+        answer(AppState::confirm_alternative);
+        windows::run_posted();
+        slint::platform::update_timers_and_animations();
+        assert!(!bench.quitting());
+        assert!(!is_busy());
+        let folders = fs::read_dir(dir.path().join("temp"))
+            .expect("the temp folder")
+            .count();
+        assert_eq!(folders, 1, "only the first download's folder");
         set_app(None);
         bench.finish();
     }

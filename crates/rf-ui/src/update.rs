@@ -1,5 +1,6 @@
 //! Updates (PRD 4.3): how this copy of the app replaces itself with a newer version, when it
-//! looks for one, and what the window offers for a version it found.
+//! looks for one, what the window offers for a version it found, and the downloads it leaves
+//! behind.
 //!
 //! - **The way** ([`UpdateWay`]) is decided once at the start ([`detect`]), from the system, the
 //!   install mode and the uninstaller beside the executable, as the removal's offer is
@@ -14,6 +15,10 @@
 //! - **What is offered** for a version found ([`NewVersion`]): its page always, and the install
 //!   only when its signed list verified, this copy can replace itself and the list has this
 //!   build's package; otherwise why not ([`NoInstall`]).
+//! - **The download** ([`download`]) goes to a fresh private folder in the temp folder
+//!   ([`download_dir`]), which stays after the app ends so that the installer can still read it,
+//!   and the installer starts from there ([`installer_command`]). Folders a day old go at the
+//!   next start ([`clean_downloads`]).
 //!
 //! The network itself is `rf_update`'s; the window's part is in `state::update` and
 //! `controller::update`. Everything here that touches the disk runs on a worker thread, or at
@@ -22,10 +27,12 @@
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rf_core::identity::TEMP_PREFIX;
 use rf_core::{AppPaths, InstallMode, Os};
-use rf_update::{Entry, Found, Release, Signed, Target, UpdateError, Version};
+use rf_update::{Entry, Fetch, Found, Release, Signed, Target, UpdateError, Version};
 
 use crate::{removal, words};
 
@@ -39,6 +46,16 @@ pub const CHECK_EVERY: Duration = Duration::from_hours(24);
 /// The file in the data folder that holds the time of the last check that read the release
 /// list, in seconds since the Unix epoch.
 pub const STAMP_NAME: &str = "update-checked";
+
+/// How old a download folder must be before the start removes it: a day, so that an installer
+/// started from one has long finished.
+pub const KEEP_DOWNLOADS: Duration = Duration::from_hours(24);
+
+/// What the installer is started with: no question and no message box (`/SILENT
+/// /SUPPRESSMSGBOXES`), no restart of the system (`/NORESTART`), and the app started again once
+/// it is done (`/RFRESTART=1`, the installer's own switch).
+pub const INSTALLER_ARGS: [&str; 4] =
+    ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RFRESTART=1"];
 
 /// How this copy of the app replaces itself with a newer version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,6 +248,110 @@ pub fn told(
             )
         }
     }
+}
+
+/// What every download folder's name starts with, in the temp folder.
+pub fn download_prefix() -> String {
+    format!("{TEMP_PREFIX}update-")
+}
+
+/// Makes a fresh folder for the download of `version` in `temp_dir`:
+/// `<TEMP_PREFIX>update-<version>-<random>`, which only this user can write (made by `tempfile`,
+/// so its name is new and nobody put a link in it beforehand). It is kept after the app ends,
+/// so that the installer started from it can still read it; [`clean_downloads`] removes it a
+/// day later.
+pub fn download_dir(temp_dir: &Path, version: Version) -> io::Result<PathBuf> {
+    fs::create_dir_all(temp_dir)?;
+    let prefix = format!("{}{version}-", download_prefix());
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(&prefix);
+    // The temp folder may be the system's, which every user can write (Linux): the folder is
+    // this user's alone. Elsewhere it is in the user's own profile.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    Ok(builder.tempdir_in(temp_dir)?.keep())
+}
+
+/// Downloads `entry` of `release` through `fetch` into a fresh folder in `temp_dir`
+/// ([`download_dir`]) and gives the file, once its size and SHA-256 are the signed list's
+/// ([`rf_update::fetch_file`]). A download that fails leaves no file, and no folder. Runs on a
+/// worker thread.
+pub fn download(
+    fetch: &dyn Fetch,
+    temp_dir: &Path,
+    release: &Release,
+    entry: &Entry,
+) -> Result<PathBuf, UpdateError> {
+    let dir = download_dir(temp_dir, release.version)
+        .map_err(|e| UpdateError::Io(format!("a folder in {}: {e}", temp_dir.display())))?;
+    rf_update::fetch_file(fetch, release, entry, &dir).inspect_err(|_| {
+        // Empty by now: `fetch_file` removes what it wrote.
+        let _ = fs::remove_dir(&dir);
+    })
+}
+
+/// The command that starts the installer `file` ([`INSTALLER_ARGS`]): the program itself, run
+/// from the folder it was downloaded to (no shell, no copy that could be swapped for another
+/// between its check and its start), with nothing to read or write on the console.
+pub fn installer_command(file: &Path) -> Command {
+    let mut command = Command::new(file);
+    command
+        .args(INSTALLER_ARGS)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(folder) = file.parent() {
+        command.current_dir(folder);
+    }
+    command
+}
+
+/// Starts the installer `file` and does not wait for it: it goes on after the app ends, which it
+/// waits for before it replaces the app's files.
+pub fn start_installer(file: &Path) -> io::Result<()> {
+    installer_command(file).spawn().map(drop)
+}
+
+/// Removes the download folders in `temp_dir` ([`download_prefix`]) last changed more than
+/// [`KEEP_DOWNLOADS`] before `now`, and gives how many it removed. Only real folders: a link of
+/// that name is never followed, nor removed, and nothing inside a folder is followed out of it
+/// (`remove_dir_all` removes the links inside without following them). A folder changed after
+/// `now` (the clock went back) stays. Reads and deletes, so it runs on a worker thread.
+pub fn clean_downloads(temp_dir: &Path, now: SystemTime) -> usize {
+    let Ok(listing) = fs::read_dir(temp_dir) else {
+        return 0;
+    };
+    let prefix = download_prefix();
+    let mut removed = 0;
+    for entry in listing.flatten() {
+        if !entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(prefix.as_bytes())
+        {
+            continue;
+        }
+        let path = entry.path();
+        // Not followed: a link (a Windows junction too) is no folder here.
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_dir() {
+            continue;
+        }
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|changed| now.duration_since(changed).ok())
+            .is_some_and(|age| age > KEEP_DOWNLOADS);
+        if old && fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 #[cfg(test)]
@@ -489,5 +610,185 @@ mod tests {
             })
         ));
         assert!(log.is_some_and(|line| line.contains("v0.7.1") && line.contains("wrong key")));
+    }
+
+    /// A network that serves `body` at every address.
+    struct Serving(Vec<u8>);
+
+    impl Fetch for Serving {
+        fn get(&self, _url: &str, _max: u64) -> Result<Vec<u8>, UpdateError> {
+            Ok(self.0.clone())
+        }
+
+        fn save(&self, _url: &str, to: &Path, _max: u64) -> Result<(), UpdateError> {
+            fs::write(to, &self.0).map_err(|e| UpdateError::Io(e.to_string()))
+        }
+    }
+
+    /// A network that answers nothing.
+    struct Offline;
+
+    impl Fetch for Offline {
+        fn get(&self, url: &str, _max: u64) -> Result<Vec<u8>, UpdateError> {
+            Err(UpdateError::Network(url.to_owned()))
+        }
+
+        fn save(&self, url: &str, _to: &Path, _max: u64) -> Result<(), UpdateError> {
+            Err(UpdateError::Network(url.to_owned()))
+        }
+    }
+
+    #[test]
+    fn a_download_lands_in_a_fresh_folder_and_one_that_fails_leaves_nothing() {
+        use sha2::{Digest, Sha256};
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let temp = dir.path().join("tmp");
+        let body = b"the installer".to_vec();
+        let version = Version::new(0, 7, 1);
+        let release = release(version, &["setup.exe"]);
+        let good = Entry {
+            name: "setup.exe".to_owned(),
+            sha256: Sha256::digest(&body).into(),
+            size: body.len() as u64,
+        };
+        let file = download(&Serving(body.clone()), &temp, &release, &good).expect("downloaded");
+        assert_eq!(fs::read(&file).expect("the file"), body);
+        let folder = file.parent().expect("its folder");
+        assert_eq!(folder.parent(), Some(temp.as_path()));
+        let name = folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("a name");
+        assert!(
+            name.starts_with(&format!("{}0.7.1-", download_prefix())),
+            "{name}"
+        );
+
+        // Another file than the signed list's, or no network: no file and no folder is left.
+        let other = Entry {
+            sha256: [7; 32],
+            ..good.clone()
+        };
+        assert!(matches!(
+            download(&Serving(body.clone()), &temp, &release, &other),
+            Err(UpdateError::Mismatch(_))
+        ));
+        assert!(matches!(
+            download(&Offline, &temp, &release, &good),
+            Err(UpdateError::Network(_))
+        ));
+        assert_eq!(
+            fs::read_dir(&temp).expect("listed").count(),
+            1,
+            "only the first"
+        );
+    }
+
+    #[test]
+    fn the_installer_runs_silently_from_its_folder_and_restarts_the_app() {
+        assert_eq!(
+            INSTALLER_ARGS,
+            ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RFRESTART=1"]
+        );
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("setup.exe");
+        let command = installer_command(&file);
+        assert_eq!(command.get_program(), file.as_os_str());
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, INSTALLER_ARGS.map(std::ffi::OsStr::new));
+        assert_eq!(command.get_current_dir(), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_download_folder_is_fresh_kept_and_named_for_its_version() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let temp = dir.path().join("tmp");
+        let version = Version::new(0, 7, 1);
+        let first = download_dir(&temp, version).expect("a folder");
+        let second = download_dir(&temp, version).expect("another folder");
+        assert_ne!(first, second);
+        for made in [&first, &second] {
+            assert!(made.is_dir(), "kept: {}", made.display());
+            assert_eq!(made.parent(), Some(temp.as_path()));
+            let name = made
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("a name");
+            let start = format!("{}0.7.1-", download_prefix());
+            assert!(name.starts_with(&start), "{name}");
+            assert!(name.len() > start.len(), "{name}");
+            assert_eq!(fs::read_dir(made).expect("listed").count(), 0);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&first)
+                .expect("its metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0, "only its user can use it: {mode:o}");
+        }
+    }
+
+    #[test]
+    fn cleaning_removes_only_download_folders_a_day_old() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let temp = dir.path().join("tmp");
+        let prefix = download_prefix();
+        let download = |name: &str| {
+            let folder = temp.join(format!("{prefix}{name}"));
+            fs::create_dir_all(folder.join("inner")).expect("a folder");
+            fs::write(folder.join("setup.exe"), b"x").expect("a file");
+            folder
+        };
+        let old = download("0.7.1-abc");
+        let other = temp.join(format!("{TEMP_PREFIX}thumbs"));
+        fs::create_dir_all(&other).expect("a folder");
+        let plain = temp.join("someone-else");
+        fs::create_dir_all(&plain).expect("a folder");
+        let file = temp.join(format!("{prefix}note.txt"));
+        fs::write(&file, b"x").expect("a file");
+
+        // Nothing is a day old yet.
+        assert_eq!(clean_downloads(&temp, SystemTime::now()), 0);
+        assert!(old.is_dir());
+        // A day and an hour later: the download goes, and nothing else.
+        let later = SystemTime::now() + KEEP_DOWNLOADS + Duration::from_secs(3600);
+        assert_eq!(clean_downloads(&temp, later), 1);
+        assert!(!old.exists());
+        assert!(other.is_dir() && plain.is_dir() && file.is_file());
+        // A folder changed after `now` (the clock went back) stays.
+        let new = download("0.7.2-def");
+        let earlier = SystemTime::now() - Duration::from_secs(3600);
+        assert_eq!(clean_downloads(&temp, earlier), 0);
+        assert!(new.is_dir());
+        // No temp folder: nothing to do.
+        assert_eq!(clean_downloads(&dir.path().join("none"), later), 0);
+    }
+
+    /// A link with a download's name is not followed, nor removed, and a link inside a download
+    /// is removed without what it points at.
+    #[cfg(unix)]
+    #[test]
+    fn cleaning_never_follows_a_link_out_of_the_temp_folder() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let temp = dir.path().join("tmp");
+        fs::create_dir_all(&temp).expect("a folder");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).expect("a folder");
+        fs::write(outside.join("keep.txt"), b"x").expect("a file");
+        let prefix = download_prefix();
+        let link = temp.join(format!("{prefix}0.7.1-link"));
+        std::os::unix::fs::symlink(&outside, &link).expect("a link");
+        let folder = temp.join(format!("{prefix}0.7.1-real"));
+        fs::create_dir_all(&folder).expect("a folder");
+        std::os::unix::fs::symlink(&outside, folder.join("inside")).expect("a link");
+
+        let later = SystemTime::now() + KEEP_DOWNLOADS + Duration::from_secs(3600);
+        assert_eq!(clean_downloads(&temp, later), 1);
+        assert!(!folder.exists());
+        assert!(fs::symlink_metadata(&link).is_ok(), "the link stays");
+        assert!(outside.join("keep.txt").is_file());
     }
 }

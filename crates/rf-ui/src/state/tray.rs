@@ -81,13 +81,23 @@ impl AppState {
 
     /// The third answer of the question that shows, 트레이에서 계속: the window hides, and the
     /// jobs go on behind the tray icon. If the jobs have ended meanwhile, the app ends; if
-    /// something else came to ask the user meanwhile, it shows and the window stays.
+    /// something else came to ask the user meanwhile, it shows and the window stays. The window
+    /// of a newer version has 설치하고 다시 시작 there instead (module `update`).
     pub fn confirm_alternative(&mut self) -> Vec<Effect> {
         let Some(Modal::Confirm(confirm)) = &self.modal else {
             return Vec::new();
         };
-        if confirm.purpose != ConfirmPurpose::Quit || confirm.alt.is_empty() {
+        if confirm.alt.is_empty() {
             return Vec::new();
+        }
+        match &confirm.purpose {
+            ConfirmPurpose::Quit => {}
+            ConfirmPurpose::NewVersion(new) => {
+                let new = new.clone();
+                self.close();
+                return self.install_asked(new);
+            }
+            _ => return Vec::new(),
         }
         self.close();
         if self.jobs.active() == 0 {

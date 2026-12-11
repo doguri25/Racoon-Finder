@@ -2369,6 +2369,49 @@ fn the_question_before_the_end_offers_the_tray_as_its_main_answer() {
     assert_eq!(calls.take(), ["quit"]);
 }
 
+/// The window of a new version (PRD 4.3) shows 나중에 in 취소's place, and the keys start on
+/// it: it may show by itself while the user types, and Enter alone neither opens the browser
+/// nor ends the app. Tab reaches 내려받기 페이지 and 설치하고 다시 시작.
+#[test]
+fn the_window_of_a_new_version_starts_on_later() {
+    let window = window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_confirm_accepted(move || record.note("page"));
+    let record = calls.clone();
+    window.on_confirm_alternative(move || record.note("install"));
+    let record = calls.clone();
+    window.on_dialog_cancelled(move || record.note("later"));
+    window.set_confirm_view(ConfirmView {
+        title: "새 버전".into(),
+        message: "새 버전이 나왔습니다: 앱 0.7.1 (지금 0.6.0)".into(),
+        ok_text: "내려받기 페이지".into(),
+        alt_text: "설치하고 다시 시작".into(),
+        cancel_text: "나중에".into(),
+        danger: true,
+        ..ConfirmView::default()
+    });
+    window.set_dialog(DialogKind::Confirm);
+    slint::platform::update_timers_and_animations();
+    for label in ["나중에", "내려받기 페이지", "설치하고 다시 시작"] {
+        assert_eq!(
+            labelled(&window, label, AccessibleRole::Button).len(),
+            1,
+            "{label}"
+        );
+    }
+    assert!(labelled(&window, "취소", AccessibleRole::Button).is_empty());
+    let key = |key: Key| char::from(key).to_string();
+    let (tab, enter) = (key(Key::Tab), key(Key::Return));
+    chord(&window, &[&enter]);
+    assert_eq!(calls.take(), ["later"]);
+    for answer in ["page", "install", "later"] {
+        chord(&window, &[&tab]);
+        chord(&window, &[&enter]);
+        assert_eq!(calls.take(), [answer]);
+    }
+}
+
 #[test]
 fn the_picker_of_a_log_has_no_toggle_and_no_conflict_policy() {
     let window = window();

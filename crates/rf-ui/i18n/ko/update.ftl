@@ -9,6 +9,7 @@ update-message = 새 버전이 나왔습니다: { $app } { $new } (지금 { $cur
 update-why-unsigned = 이 버전은 자동 설치를 지원하지 않습니다. 내려받기 페이지에서 받아 주세요.
 update-why-invalid = 이 버전의 서명을 확인하지 못해 자동으로 설치하지 않습니다.
 update-why-page-only = 이 사본은 스스로 바꿀 수 없습니다. 내려받기 페이지에서 받아 주세요.
+update-install-button = 설치하고 다시 시작
 update-page-button = 내려받기 페이지
 update-later-button = 나중에
 
@@ -18,7 +19,13 @@ update-later-button = 나중에
 update-latest = 최신 버전입니다 ({ $current })
 # $why: 아래 update-error-* 하나.
 update-check-failed = 새 버전을 확인하지 못했습니다: { $why }
+update-downloading = 새 버전을 내려받는 중…
+update-download-failed = 새 버전을 내려받지 못했습니다: { $why }
+# $reason: 시스템이 말한 까닭(영어일 수 있다).
+update-installer-failed = 설치 프로그램을 시작하지 못해 앱을 그대로 둡니다: { $reason }
 update-page-failed = 내려받기 페이지를 열지 못했습니다: { $reason }
+# 설치 프로그램이 시작되기를 기다리는 동안 창이 보이는 말. 시작되면 앱이 끝난다.
+update-starting = 새 버전의 설치 프로그램을 시작하는 중…
 
 ## 확인이나 내려받기가 실패한 까닭(오류의 종류마다)
 

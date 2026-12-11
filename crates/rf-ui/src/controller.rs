@@ -360,7 +360,8 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         shared.saver.clone(),
     );
     shared.notifier = OsNotifier::system(notification_app_id);
-    // The check for a newer version, a little after the start (PRD 4.3).
+    // The check for a newer version, a little after the start, and the downloads of earlier
+    // runs that are a day old go (PRD 4.3).
     update::start(&paths, update_way);
     *shared.removal.borrow_mut() = Some(removal::Context {
         paths,
@@ -2737,7 +2738,7 @@ impl Controller {
         if let Some(stop) = self.request_stop.borrow().as_ref() {
             stop.stop();
         }
-        // A check under way stops: curl does not outlive the app.
+        // A check or a download under way stops: curl does not outlive the app.
         update::stop();
         let mut cleared = Vec::new();
         self.each_window(|c| cleared.extend(c.end_own()));
@@ -5438,6 +5439,8 @@ impl Controller {
             _ if kind == DialogKind::Closing => {
                 let text = if state.removing() {
                     words::removing()
+                } else if state.installing() {
+                    words::update_starting().to_owned()
                 } else {
                     words::closing().to_owned()
                 };

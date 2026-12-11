@@ -350,7 +350,8 @@ pub enum Effect {
     SaveLog { report: SharedReport, folder: VPath },
     /// A step of removing the app, on a worker thread ([`RemovalWork`]).
     Removal(RemovalWork),
-    /// A step of 내려받기 페이지 of a newer version, on a worker thread ([`UpdateWork`]).
+    /// A step of 내려받기 페이지 or 설치하고 다시 시작 of a newer version, on a worker thread
+    /// ([`UpdateWork`]).
     Update(UpdateWork),
     /// Find the places of the sidebar again on a worker thread (the well-known folders and the
     /// drives, `crate::places`), then call [`AppState::set_places`]: F5 in 내 PC, whose list is
@@ -486,6 +487,14 @@ pub struct AppState {
     /// The windows and job questions that were open when 완전 삭제… began, kept aside until it
     /// is known whether it goes on.
     removal_stash: Vec<Modal>,
+    /// The token of the note that shows while a newer version downloads (module `update`).
+    update_note: Option<u64>,
+    /// The installer of a newer version is starting (the app is `quitting` meanwhile, so the
+    /// window is the closing note).
+    installing: bool,
+    /// The windows and job questions that were open when the installer was asked to start, kept
+    /// aside until it is known whether it started.
+    install_stash: Vec<Modal>,
     /// Whether the notice of a journal error has shown (once is enough).
     journal_error_told: bool,
     /// For each job under way, how far the user had changed the selection of each tab when it
@@ -651,6 +660,9 @@ impl AppState {
             planning_removal: false,
             removing: false,
             removal_stash: Vec::new(),
+            update_note: None,
+            installing: false,
+            install_stash: Vec::new(),
             journal_error_told: false,
             selections_at_submit: HashMap::new(),
             copies: copies::Copies::default(),
@@ -1128,8 +1140,9 @@ impl AppState {
     /// which stay as they were opened, and in the rows of 내 PC, which is listed again at once
     /// wherever it is; the windows that show and wait take their words in it
     /// ([`Modal::reword`]), and so do the picker's folders. The note of work still running that
-    /// shows says itself again in it (the window drops the other notices). What the user typed
-    /// and chose stays. Everything else the window shows is made as it is drawn.
+    /// shows (a check of copies, a download) says itself again in it (the window drops the other
+    /// notices). What the user typed and chose stays. Everything else the window shows is made
+    /// as it is drawn.
     pub fn reword(&mut self) -> Vec<Effect> {
         for place in self.places.iter_mut().chain(&mut self.kept.known) {
             place.relabel();
@@ -1149,6 +1162,7 @@ impl AppState {
         }
         let mut effects = self.list_computer_again();
         effects.extend(self.checking_note());
+        effects.extend(self.update_note_again());
         effects
     }
 

@@ -175,8 +175,9 @@ impl AppState {
     /// app ends, it is left unanswered, for the release that follows the engine's shutdown.
     pub fn question(&mut self, question: Question) -> Vec<Effect> {
         // While the app removes itself, a question that comes before the engine ends is kept
-        // aside with the windows that were open ([`AppState::removal_stopped`]).
-        if self.quitting && !self.removing {
+        // aside with the windows that were open ([`AppState::removal_stopped`]); so is one that
+        // comes while the installer of a new version starts ([`AppState::install_failed`]).
+        if self.quitting && !self.removing && !self.installing {
             return Vec::new();
         }
         let Question { id, job, asked } = question;
@@ -199,6 +200,12 @@ impl AppState {
         };
         if self.removing {
             self.removal_stash.push(modal);
+            return Vec::new();
+        }
+        // Kept, not lost, while the installer of a new version starts: it shows should the
+        // installer not start.
+        if self.installing {
+            self.install_stash.push(modal);
             return Vec::new();
         }
         self.open(modal);
@@ -550,6 +557,11 @@ impl AppState {
                 self.close();
                 vec![Effect::Update(UpdateWork::OpenPage(page))]
             }
+            ConfirmPurpose::QuitToUpdate(step) => {
+                let step = step.clone();
+                self.close();
+                self.update_step(step)
+            }
         }
     }
 
@@ -752,6 +764,7 @@ impl AppState {
             self.toast = None;
         }
         self.copies_note_closed(token);
+        self.update_note_closed(token);
     }
 
     /// The window's close button: with jobs under way, a confirmation first (over any window
