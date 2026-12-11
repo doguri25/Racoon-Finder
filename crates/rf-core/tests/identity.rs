@@ -7,11 +7,21 @@ fn identity_values() {
     assert_eq!(identity::DISPLAY_NAME, "Racoon Finder");
     assert_eq!(identity::DATA_DIR_NAME, "RacoonFinder");
     assert_eq!(identity::BUNDLE_ID, "io.github.doguri25.RacoonFinder");
+    assert_eq!(identity::REPOSITORY, "doguri25/Racoon-Finder");
     assert_eq!(identity::URL_SCHEME, "racoonfinder");
     assert_eq!(identity::TEMP_PREFIX, "RacoonFinder-");
     assert_eq!(identity::PORTABLE_MARKER, "portable");
     assert_eq!(identity::PORTABLE_DATA_DIR, "data");
     assert_eq!(identity::VERSION, env!("CARGO_PKG_VERSION"));
+}
+
+/// The repository the updates come from is the one the workspace names.
+#[test]
+fn the_update_repository_is_the_workspace_repository() {
+    assert_eq!(
+        env!("CARGO_PKG_REPOSITORY"),
+        format!("https://github.com/{}", identity::REPOSITORY)
+    );
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

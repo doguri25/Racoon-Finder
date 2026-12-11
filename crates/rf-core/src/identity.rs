@@ -15,6 +15,9 @@ pub const BUNDLE_ID: &str = "io.github.doguri25.RacoonFinder";
 /// the app's name and icon. The same value as [`BUNDLE_ID`], under the name Windows gives it.
 pub const AUMID: &str = "io.github.doguri25.RacoonFinder";
 
+/// The GitHub repository (`owner/name`) whose releases the app checks for updates (PRD 4.3).
+pub const REPOSITORY: &str = "doguri25/Racoon-Finder";
+
 /// Custom URL scheme registered by the app (PRD MACX-02).
 pub const URL_SCHEME: &str = "racoonfinder";
 

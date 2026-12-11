@@ -1,0 +1,25 @@
+[package]
+name = "rf-update"
+description = "Updates: the running version against GitHub's releases, the release's signed list of files (ed25519), and their download through the system's curl, checked by size and SHA-256."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# No UI, no TLS stack of its own: HTTPS is the system's curl, and the signature keeps the files
+# whole (PRD 4.3, SEC-02).
+[dependencies]
+# Verification only: no signing, no key generation, no precomputed tables.
+ed25519-dalek = { version = "3.0.0", default-features = false }
+rf-core = { version = "0.6.0", path = "../rf-core" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = { version = "0.11.1", default-features = false }
+# The folder `Curl::get` downloads into, removed when it is done.
+tempfile = "3.27.0"
+thiserror = "2.0.21"
