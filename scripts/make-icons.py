@@ -4,13 +4,14 @@
 usage: python3 scripts/make-icons.py
 
 Needs Pillow (10 or newer). The drawing is code, so the icon is the same on every run: a raccoon's
-face, in the blue of the tray icon (crates/rf-ui/ui/tray-icon.png), on a rounded square.
+face on a rounded square of wine red.
 
 Writes, from the repository root:
   installer/icons/app-<n>.png   n = 16 ... 1024, full-bleed (Windows, Linux, the window)
   installer/icons/app.ico       Windows: the .exe's icon and the installer's (16 ... 256)
   installer/icons/app.icns      macOS: the bundle's icon, on Apple's grid (a margin round it)
   crates/rf-ui/ui/app-icon.png  the windows' icon, 256 px
+  crates/rf-ui/ui/tray-icon.png the tray's icon, 64 px (the system scales it)
 """
 
 from pathlib import Path
@@ -20,21 +21,25 @@ from PIL import Image, ImageDraw, ImageFilter
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "installer" / "icons"
 WINDOW_ICON = ROOT / "crates" / "rf-ui" / "ui" / "app-icon.png"
+TRAY_ICON = ROOT / "crates" / "rf-ui" / "ui" / "tray-icon.png"
 
 # Drawn this many times larger than 1024 px, then scaled down: smooth edges.
 SCALE = 4
 S = 1024 * SCALE
 
-BLUE_TOP = (66, 133, 255)
-BLUE_BOTTOM = (37, 92, 214)
-FUR = (241, 244, 250)
-FUR_SHADE = (205, 213, 228)
-EAR = (88, 99, 122)
-STRIPE = (150, 160, 182)
-MASK = (31, 42, 68)
+# Wine red, lighter at the top; the fur and the mask lean warm to go with it.
+WINE_TOP = (146, 40, 76)
+WINE_BOTTOM = (96, 18, 46)
+FUR = (248, 243, 244)
+FUR_SHADE = (226, 210, 216)
+EAR = (96, 74, 86)
+STRIPE = (172, 150, 160)
+MASK = (44, 26, 36)
 EYE = (255, 255, 255)
-PUPIL = (20, 26, 40)
-NOSE = (31, 42, 68)
+PUPIL = (26, 14, 20)
+NOSE = (44, 26, 36)
+NOSE_SHINE = (124, 96, 108)
+SHADOW = (40, 8, 20)
 
 
 def p(x):
@@ -47,9 +52,9 @@ def box(cx, cy, rx, ry):
 
 
 def rounded_square(margin, radius):
-    """The blue body: a vertical gradient inside a rounded square, on a clear canvas."""
+    """The wine body: a vertical gradient inside a rounded square, on a clear canvas."""
     gradient = Image.new("RGBA", (S, S))
-    top, bottom = BLUE_TOP, BLUE_BOTTOM
+    top, bottom = WINE_TOP, WINE_BOTTOM
     for y in range(S):
         t = y / (S - 1)
         colour = tuple(round(a + (b - a) * t) for a, b in zip(top, bottom)) + (255,)
@@ -108,14 +113,14 @@ def face(canvas, shrink):
     # Muzzle and nose.
     ell(512, 690, 118, 82, (255, 255, 255))
     ell(512, 660, 40, 28, NOSE)
-    ell(500, 652, 10, 6, (90, 104, 136))
+    ell(500, 652, 10, 6, NOSE_SHINE)
 
     canvas.alpha_composite(layer)
 
 
 def soft_shadow(body, offset, blur):
     alpha = body.getchannel("A")
-    shadow = Image.new("RGBA", (S, S), (10, 20, 50, 0))
+    shadow = Image.new("RGBA", (S, S), SHADOW + (0,))
     shadow.putalpha(alpha.point(lambda a: a * 0.35))
     shadow = shadow.filter(ImageFilter.GaussianBlur(p(blur)))
     out = Image.new("RGBA", (S, S), (0, 0, 0, 0))
@@ -147,9 +152,11 @@ def main():
     flat.save(OUT / "app.ico", sizes=[(n, n) for n in (16, 24, 32, 48, 64, 128, 256)])
     apple_grid().save(OUT / "app.icns")
     flat.resize((256, 256), Image.LANCZOS).save(WINDOW_ICON, optimize=True)
+    flat.resize((64, 64), Image.LANCZOS).save(TRAY_ICON, optimize=True)
     for path in sorted(OUT.iterdir()):
         print(f"{path.relative_to(ROOT)}: {path.stat().st_size} bytes")
-    print(f"{WINDOW_ICON.relative_to(ROOT)}: {WINDOW_ICON.stat().st_size} bytes")
+    for path in (WINDOW_ICON, TRAY_ICON):
+        print(f"{path.relative_to(ROOT)}: {path.stat().st_size} bytes")
 
 
 if __name__ == "__main__":

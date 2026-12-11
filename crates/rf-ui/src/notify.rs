@@ -337,7 +337,7 @@ impl TrayHost for SlintTray {
     }
 }
 
-/// The picture of the tray icon: the app's logo on a square of the accent color, 64 pixels a
+/// The picture of the tray icon: the app's icon (drawn by `scripts/make-icons.py`), 64 pixels a
 /// side, which the system scales to its tray's size. An empty image, which shows no icon, if
 /// it could not be read.
 pub fn tray_icon() -> Image {
