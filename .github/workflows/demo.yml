@@ -610,13 +610,17 @@ jobs:
     needs: [package, installer]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release)
     runs-on: ubuntu-latest
-    # Ten minutes were for the files' download and upload; the list's writer adds its build (seconds
-    # from cold, plus its crates' download) and the hashing of the seven files.
+    # Ten minutes were for the files' download and upload; the list's writer adds its build (under a
+    # minute from cold, without a cache) and the hashing of the seven files.
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      # The job builds crates.io code (the list's writer): the write token is not kept in
+      # .git/config. Nothing here uses git with it; gh takes GH_TOKEN in the publish step.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Check the tag
         id: tag
         shell: bash
@@ -657,36 +661,52 @@ jobs:
       # The signed list of the files (PRD 4.3, SEC-02): update.json is each file's name, SHA-256
       # and size, written by rf-update itself (examples/update-list.rs), so its form has one
       # source; update.json.sig is the 64-byte ed25519 signature of its exact bytes. The runner's
-      # Rust (rustup, with rust-toolchain.toml) builds the writer: nothing is installed.
-      - uses: Swatinem/rust-cache@v2
+      # Rust (rustup, with rust-toolchain.toml) builds the writer: nothing is installed. No cache:
+      # this job holds the signing key and a write token, a restored cache could put code ahead of
+      # cargo or openssl, and the build takes seconds.
       - name: Build the update list's writer
         run: cargo build --locked -p rf-update --example update-list
-      # The key is the update key's ed25519 private key in PEM (`openssl genpkey -algorithm
-      # ed25519`), whose public half is installer/update/update-key.pub.pem. It is written to a
-      # file only this user can read, removed on any exit, and never printed. Without it the
-      # release goes out with neither file: the app then only tells people of it (no one-step
-      # install).
-      - name: Write and sign the update list
+      # Without the signing key in its env: cargo and the example run here, and so does crates.io
+      # code. The list is written even for an unsigned release, so a broken writer fails it too.
+      - name: Write the update list
         shell: bash
         env:
           TAG: ${{ steps.tag.outputs.name }}
-          RF_UPDATE_SIGNING_KEY: ${{ secrets.RF_UPDATE_SIGNING_KEY }}
         run: |
           set -euo pipefail
           mapfile -t files < "$RUNNER_TEMP/release-files"
           cargo run --locked --quiet -p rf-update --example update-list -- "${TAG#v}" "${files[@]}" > dist/update.json
           cat dist/update.json
+      # The key is the update key's ed25519 private key in PEM (`openssl genpkey -algorithm
+      # ed25519`), whose public half is installer/update/update-key.pub.pem. Only the system's bash
+      # and tools run here, by their paths in /usr/bin, never what an earlier step may have put on
+      # PATH. The key is written to a file only this user can read, removed on any exit, and never
+      # printed. Without it the release goes out with neither file: the app then only tells people
+      # of it (no one-step install).
+      - name: Sign the update list
+        shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        env:
+          TAG: ${{ steps.tag.outputs.name }}
+          RF_UPDATE_SIGNING_KEY: ${{ secrets.RF_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          export PATH=/usr/bin:/bin
           if [ -z "${RF_UPDATE_SIGNING_KEY:-}" ]; then
             rm -f dist/update.json dist/update.json.sig
             echo "::warning::RF_UPDATE_SIGNING_KEY is not set: $TAG goes out unsigned, without update.json and update.json.sig, so the app only tells people of it (no one-step install)"
             exit 0
           fi
+          if [ ! -x /usr/bin/openssl ]; then
+            echo "::error::/usr/bin/openssl is not on this runner: update.json cannot be signed"
+            exit 1
+          fi
           umask 077
           key=$(mktemp "$RUNNER_TEMP/update-key.XXXXXX")
           trap 'rm -f -- "$key"' EXIT
           printf '%s\n' "$RF_UPDATE_SIGNING_KEY" > "$key"
-          if ! openssl pkeyutl -sign -rawin -inkey "$key" -in dist/update.json -out dist/update.json.sig; then
-            echo "::error::RF_UPDATE_SIGNING_KEY could not sign update.json: it is not an ed25519 private key in PEM"
+          # An empty pass phrase and no stdin: an encrypted key fails at once, never waits.
+          if ! /usr/bin/openssl pkeyutl -sign -rawin -inkey "$key" -passin pass: -in dist/update.json -out dist/update.json.sig < /dev/null; then
+            echo "::error::RF_UPDATE_SIGNING_KEY could not sign update.json: it is not an unencrypted ed25519 private key in PEM"
             exit 1
           fi
           rm -f -- "$key"
@@ -695,7 +715,7 @@ jobs:
             echo "::error::update.json.sig has $size bytes, where an ed25519 signature has 64: RF_UPDATE_SIGNING_KEY is not the update key"
             exit 1
           fi
-          if ! openssl pkeyutl -verify -rawin -pubin -inkey installer/update/update-key.pub.pem -sigfile dist/update.json.sig -in dist/update.json; then
+          if ! /usr/bin/openssl pkeyutl -verify -rawin -pubin -inkey installer/update/update-key.pub.pem -sigfile dist/update.json.sig -in dist/update.json < /dev/null; then
             echo "::error::update.json.sig does not verify with installer/update/update-key.pub.pem: the secret RF_UPDATE_SIGNING_KEY is not the update key"
             exit 1
           fi
@@ -704,6 +724,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.name }}
         run: |
           set -euo pipefail
           mapfile -t files < "$RUNNER_TEMP/release-files"
@@ -716,7 +737,7 @@ jobs:
             fi
             lists=(dist/update.json dist/update.json.sig)
           fi
-          tag="${{ steps.tag.outputs.name }}"
+          tag=$TAG
           # A pushed tag is used as it is; a manual run tags the commit it built.
           if [ "$GITHUB_REF_TYPE" = tag ]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi
           gh release create "$tag" "${files[@]}" "${lists[@]}" "${where[@]}" --prerelease \
