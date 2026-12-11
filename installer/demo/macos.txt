@@ -32,6 +32,9 @@ Racoon Finder 데모 (macOS)
 지우기
 
 앱의 보기 메뉴(Command-J) > 설정 맨 아래 "Racoon Finder 완전 삭제…"를 고르면 앱이 바꾼 것을 되돌리고
-위의 세 폴더를 지운 뒤 앱을 휴지통으로 옮깁니다(지우기 전에 설정을 문서 폴더에 백업할 수 있습니다).
-직접 지우려면 앱을 끈 뒤 Racoon Finder.app과 위의 세 폴더를 휴지통으로 옮깁니다.
+위의 세 폴더와 앱의 환경설정(~/Library/Preferences/io.github.doguri25.RacoonFinder.plist)을 지운 뒤
+앱을 휴지통으로 옮깁니다(지우기 전에 설정을 문서 폴더에 백업할 수 있습니다).
+직접 지우려면 앱을 끈 뒤 Racoon Finder.app과 위의 세 폴더를 휴지통으로 옮기고, 터미널에서 다음 줄을
+실행해 환경설정도 지웁니다. plist 파일만 지우면 macOS가 기억해 둔 값이 남을 수 있습니다.
+  defaults delete io.github.doguri25.RacoonFinder
 Finder에서 이동 > 폴더로 이동(Shift-Command-G)에 위 경로를 붙여 넣으면 바로 열립니다.

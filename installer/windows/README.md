@@ -30,8 +30,10 @@ The installer and the uninstaller carry `installer/icons/app.ico` (`SetupIconFil
 relative to the script's folder, so build from a checkout of the repository). `racoon-finder.exe`
 carries the same icon as a resource, with its version information (file description
 "Racoon Finder", the workspace version): `apps/racoon-finder/build.rs` compiles both in with the
-Windows SDK's `rc.exe` when Windows builds the app for Windows (`winresource`; a build on another
-system leaves them out). The Start menu and desktop shortcuts and the Apps list entry
+Windows SDK's `rc.exe` when Windows builds the app for a Windows MSVC target (`winresource`; any
+other build, a GNU one included, leaves them out, and on a Windows host says so in a warning). The
+demo build's Windows package step checks the exe's file description and version, so a package
+without them fails. The Start menu and desktop shortcuts and the Apps list entry
 (`UninstallDisplayIcon`) show the exe's icon, and the app's windows show `crates/rf-ui/ui/app-icon.png`.
 `scripts/make-icons.py` draws them all: run it again after a change to the drawing and commit what it
 writes.
@@ -71,7 +73,8 @@ Replace File Explorer (Experimental) ▸ On (보기 ▸ 설정 ▸ 탐색기 대
   setting. The install goes on and ends as installed either way.
 - The uninstaller's `--cleanup` puts the registration back with everything else the ledger holds,
   before any file is deleted (`usUninstall` comes before the uninstall log is processed), so
-  `rf-open.exe` and `racoon-finder.exe` are still there while it runs.
+  `rf-open.exe` and `racoon-finder.exe` are still there while it runs. The uninstaller never deletes
+  `rf-open.exe` while the replacement still runs it: it stops first (see below).
 
 **`UsePreviousTasks=no`.** By default (`yes`) Setup reads the tasks the last install chose from the
 registry (`Inno Setup: Selected Tasks`) and ticks them again before the wizard and `/TASKS` apply,
@@ -99,13 +102,31 @@ one instead of upgrading, and leaves two entries in the Apps list.
 
 1. Asks "삭제하기 전에 설정을 백업할까요?" ("Back up the settings before uninstalling?", default: No). Yes copies `settings.toml` to
    `Documents\RacoonFinder-settings-backup.toml`. A silent uninstall does not ask: no backup.
-2. Runs `racoon-finder.exe --cleanup [--backup-settings <file>]` (from `[Code]`, before the files are
-   deleted): it asks a running app to quit (waits up to 30 s), puts back what the app changed (the
-   File Explorer replacement too), and deletes the settings, cache (thumbnails too), logs and
-   temporary files. Exit codes: 0 done,
-   3 app still running, 4 backup failed (nothing deleted), 5 partly done. A nonzero code does not stop
-   the uninstall; a message names the code (none in a silent uninstall; the code goes to the log).
-3. Removes what Inno installed: the exe, `rf-open.exe`, the Start menu and desktop shortcuts, the
+2. Runs `racoon-finder.exe --cleanup [--backup-settings <file>]` (from `[Code]`, at `usUninstall`,
+   before the files are deleted): it asks a running app to quit (waits up to 30 s), puts back what the
+   app changed (the File Explorer replacement too), and deletes the settings, cache (thumbnails too),
+   logs and temporary files. Exit codes: 0 done (the log says `--cleanup done`), 1 failed, 3 app still
+   running, 4 backup failed, 5 partly done; anything else is logged as `--cleanup exit code <n>`.
+3. **Stops, removing nothing,** when going on would leave something the user can't put right
+   afterwards, with a message (none in a silent uninstall, which then ends with exit code 1; the log
+   says `stopping the uninstall, nothing removed: …`):
+   - 3, the app still runs: "Racoon Finder is still running, so nothing was removed. Quit it and run
+     the uninstaller again." (`RfCleanupRunning`);
+   - 4, the backup failed: "…so nothing was removed (exit code 4). Run the uninstaller again and
+     answer No to the backup question." (`RfBackupFailed`);
+   - whatever `--cleanup` returned (or when it could not run), the folders' open command
+     (`HKCU\Software\Classes\Directory\shell\open\command`) still runs this install's
+     `rf-open.exe`: deleting the launcher would leave folders that no longer open anywhere. The
+     message says to turn the replacement off in the app (View ▸ Settings ▸ Replace File Explorer
+     (Experimental) ▸ On, unticked), or to install again first if the app doesn't start, and to run
+     the uninstaller again (`RfWinxStillOn`).
+
+   Both 3 and 4 end `--cleanup` before it puts anything back, so the replacement is still in place
+   then too. The step runs in `CurUninstallStepChanged(usUninstall)`, where `Abort` ends the uninstall
+   before the uninstall log is processed (Inno's `Setup.Uninstall.pas`: an exception there is fatal).
+   Any other failure (1, 5, or `--cleanup` not started) is said in a message naming the code and the
+   uninstall goes on.
+4. Removes what Inno installed: the exe, `rf-open.exe`, the Start menu and desktop shortcuts, the
    install folder, the Apps list entry.
 
 It touches nothing else. A portable install (a `portable` file next to the exe) is not affected, and
@@ -120,17 +141,23 @@ C:\Temp\rfinst\unins000.exe /VERYSILENT /SUPPRESSMSGBOXES /LOG=uninstall.log
 
 The silent uninstall runs `--cleanup` without the backup question. The uninstaller returns before it
 has finished (it re-launches itself from a temp folder), so wait until the folder is gone. CI does this
-for the x64 installer, with `/TASKS="winx"`, and checks the replacement both ways on the runner's own
-profile:
+for the x64 installer on the runner's own profile. It reads the default values of the six keys the
+replacement sets under `HKCU\Software\Classes` (`Directory` and `Drive`, `shell\open` and
+`shell\explore`; This PC and the Recycle Bin, `CLSID\{…}\shell\open`; each `\command`) before
+the first install, then:
 
-- before the install it reads the default value of
-  `HKCU\Software\Classes\Directory\shell\open\command` (or notes that the key is absent);
-- after the install `rf-open.exe` is in the folder, the log has `--winx on done` and no
-  `--winx on failed`, and that default value runs `<install folder>\rf-open.exe` (compared without
-  case);
-- after the uninstall the key is as it was: absent if it was absent, else the same value.
+1. installs with `/TASKS="winx"`: `rf-open.exe` is in the folder, the log has `--winx on done` and no
+   `--winx on failed`, and all six run `<install folder>\rf-open.exe` (compared without case);
+2. holds the app's instance lock (`%LOCALAPPDATA%\RacoonFinder\state\instance.lock`) as a running
+   app would and uninstalls: `--cleanup` ends with 3, the uninstaller stops with a nonzero exit code,
+   and the files and the six keys are still there;
+3. lets the lock go and uninstalls again: the log has `--cleanup done`, the folder goes, and each key
+   is as it was before the first install (absent if it was absent, else the same value);
+4. installs with `/TASKS="winx"` again, turns the replacement off with `racoon-finder.exe --winx off`,
+   and runs the installer again without `/TASKS`, as an update does: its log has no `--winx on`, and
+   the keys stay as they were before; then uninstalls.
 
-On a failure it prints the keys under `HKCU\Software\Classes\Directory\shell` and both logs. The manual list is in the root `README.md`, "실제 PC에서 손으로 확인할 것".
+On a failure it prints the keys under `HKCU\Software\Classes\Directory\shell` and every log. The manual list is in the root `README.md`, "실제 PC에서 손으로 확인할 것".
 
 ## Known limits
 
@@ -138,4 +165,4 @@ On a failure it prints the keys under `HKCU\Software\Classes\Directory\shell` an
 - No option yet to start resident at sign-in (M1-12).
 - The script could not be compiled by the author's tooling; CI is its first compile. That holds for
   the languages too: the English pages and messages have not been seen on a real Windows yet, nor
-  have the task `winx` and its messages (CI runs it silently).
+  have the task `winx`, its messages and the uninstaller's (CI runs them silently).
