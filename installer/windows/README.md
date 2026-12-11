@@ -127,6 +127,15 @@ the app on the runner) the entry does nothing.
 - **When it does not start.** If Windows has to restart to finish the install (a file in use that can
   only be replaced at the restart), Setup runs no `postinstall` entry (Inno's help, flag `postinstall`).
   With `/NORESTART` Setup does not restart Windows either; the app is installed and the person starts it.
+- **Setup waits for the app to end.** The app starts Setup and only then ends, which can take some
+  seconds while it stops running jobs. Setup does not wait for that by itself: on the Preparing page it
+  asks the Restart Manager to close the copies that use its files, and in a silent run a copy that
+  can't be closed makes it abort without a word (`/SUPPRESSMSGBOXES` takes the box's default, Abort).
+  So with `/RFRESTART=1`, `PrepareToInstall` in `[Code]` first waits, up to 30 s, while the named mutex
+  `io.github.doguri25.RacoonFinder.running` exists (`RunningMutex` at the top of the script, the same
+  text as `rf_core::identity::RUNNING_MUTEX`; the installed app holds it for its whole life, a portable
+  copy doesn't). The log says `waited … ms for the running app to end`. A copy still running after
+  that is closed as before (`CloseApplications=yes`, never forced).
 - An update passes no `/TASKS`, and `UsePreviousTasks=no` (above), so it never runs `--winx on`: the
   replacement stays as the person left it in the app.
 

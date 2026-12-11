@@ -31,6 +31,10 @@
   #error Arch must be x64 or arm64
 #endif
 
+; The named mutex the installed app holds while it runs: rf_core::identity::RUNNING_MUTEX, the same
+; text (a test in apps/racoon-finder checks the two match).
+#define RunningMutex "io.github.doguri25.RacoonFinder.running"
+
 [Setup]
 ; AppId identifies this program to Windows and to later installers (upgrade in place, one entry
 ; in the Apps list). It was generated once and MUST NEVER CHANGE, or an upgrade installs a second copy.
@@ -161,6 +165,30 @@ var
 function RestartAsked(): Boolean;
 begin
   Result := ExpandConstant('{param:RFRESTART|0}') = '1';
+end;
+
+// After an update the app starts this installer and then ends, which can take some seconds while
+// it stops running jobs. Setup must not look for running copies before that: in a silent run, a
+// copy the Restart Manager can't close makes Setup abort without a word. So with /RFRESTART=1 it
+// waits, up to 30 s, while the app's mutex (rf_core::identity::RUNNING_MUTEX, held by the
+// installed copy for its whole life) exists. PrepareToInstall runs before that look. A copy still
+// running after the wait is left to CloseApplications as before (closed, never forced).
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Waited: Integer;
+begin
+  Result := '';
+  if RestartAsked() then
+  begin
+    Waited := 0;
+    while CheckForMutexes('{#RunningMutex}') and (Waited < 30000) do
+    begin
+      Sleep(250);
+      Waited := Waited + 250;
+    end;
+    if Waited > 0 then
+      Log(Format('waited %d ms for the running app to end', [Waited]));
+  end;
 end;
 
 // The task winx: `racoon-finder.exe --winx on`, hidden, waited for. ssPostInstall comes after the
