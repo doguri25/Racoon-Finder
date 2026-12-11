@@ -605,19 +605,21 @@ jobs:
   # pre-release (a demo, not 1.0). The tag names the workspace version, and its notes must exist;
   # a manual run creates the tag on the commit it built. With the secret RF_UPDATE_SIGNING_KEY the
   # release also gets the signed list of its files that the app's one-step update needs.
+  #
+  # Two jobs. `release` builds rf-update's list writer, which runs crates.io code, and writes the
+  # list: it has no secret and only reads the repository. `publish`, on a fresh runner, compiles
+  # nothing and runs no action but checkout and download-artifact: it alone has the signing key
+  # and the write token. It checks the files and the list again itself, then signs and publishes.
   release:
     name: release
     needs: [package, installer]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release)
     runs-on: ubuntu-latest
-    # Ten minutes were for the files' download and upload; the list's writer adds its build (under a
-    # minute from cold, without a cache) and the hashing of the seven files.
     timeout-minutes: 15
     permissions:
-      contents: write
+      contents: read
     steps:
-      # The job builds crates.io code (the list's writer): the write token is not kept in
-      # .git/config. Nothing here uses git with it; gh takes GH_TOKEN in the publish step.
+      # The job builds crates.io code: no token is kept in .git/config.
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -658,16 +660,13 @@ jobs:
           fi
           printf '%s\n' "${files[@]}" > "$RUNNER_TEMP/release-files"
 
-      # The signed list of the files (PRD 4.3, SEC-02): update.json is each file's name, SHA-256
-      # and size, written by rf-update itself (examples/update-list.rs), so its form has one
-      # source; update.json.sig is the 64-byte ed25519 signature of its exact bytes. The runner's
-      # Rust (rustup, with rust-toolchain.toml) builds the writer: nothing is installed. No cache:
-      # this job holds the signing key and a write token, a restored cache could put code ahead of
-      # cargo or openssl, and the build takes seconds.
+      # The list of the files (PRD 4.3, SEC-02): update.json is each file's name, SHA-256 and size,
+      # written by rf-update itself (examples/update-list.rs), so its form has one source. The
+      # runner's Rust (rustup, with rust-toolchain.toml) builds the writer: nothing is installed.
+      # No cache: a restored cache could run code here, and the build takes seconds. The list is
+      # written even for an unsigned release, so a broken writer fails it too.
       - name: Build the update list's writer
         run: cargo build --locked -p rf-update --example update-list
-      # Without the signing key in its env: cargo and the example run here, and so does crates.io
-      # code. The list is written even for an unsigned release, so a broken writer fails it too.
       - name: Write the update list
         shell: bash
         env:
@@ -677,12 +676,98 @@ jobs:
           mapfile -t files < "$RUNNER_TEMP/release-files"
           cargo run --locked --quiet -p rf-update --example update-list -- "${TAG#v}" "${files[@]}" > dist/update.json
           cat dist/update.json
+      # As it is (archive: false): the artifact is named update.json.
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/update.json
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
+
+  # Signs the list and publishes the release. Nothing from `release` is trusted but as data: the
+  # tag and the seven files are checked again here, and update.json must list exactly those files
+  # for this version before it is signed.
+  publish:
+    name: publish
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # For Cargo.toml, the release notes and the update key's public half. No token is kept in
+      # .git/config: gh takes GH_TOKEN in the publish step.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The same check as in `release`.
+      - name: Check the tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          tag="v$version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not name the workspace version $version"
+            exit 1
+          fi
+          test -f "docs/releases/$tag.md" || { echo "::error::docs/releases/$tag.md is missing"; exit 1; }
+          echo "name=$tag" >> "$GITHUB_OUTPUT"
+      # The seven files and update.json.
+      # The packages were uploaded as they are (archive: false). download-artifact v8 would
+      # still unpack the three that are zip files, so skip-decompress keeps them whole.
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+          skip-decompress: true
+      # The same check as in `release`.
+      - name: Check the release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 4 packages (3 archives + the Linux tar.gz), 2 Windows installers and 1 macOS disk image.
+          mapfile -t files < <(find dist -type f \( -name 'RacoonFinder-demo-*' -o -name 'RacoonFinder-setup-*.exe' \) | sort)
+          printf '%s\n' "${files[@]}"
+          packages=$(printf '%s\n' "${files[@]}" | grep -c 'RacoonFinder-demo-.*\.\(zip\|tar\.gz\)$' || true)
+          installers=$(printf '%s\n' "${files[@]}" | grep -c 'RacoonFinder-setup-.*\.exe$' || true)
+          images=$(printf '%s\n' "${files[@]}" | grep -c 'RacoonFinder-demo-.*-macos-arm64\.dmg$' || true)
+          if [ "$packages" -ne 4 ] || [ "$installers" -ne 2 ] || [ "$images" -ne 1 ] || [ "${#files[@]}" -ne 7 ]; then
+            echo "::error::expected 4 packages + 2 installers + 1 disk image (7 files), found $packages packages, $installers installers, $images disk images, ${#files[@]} files"
+            exit 1
+          fi
+          printf '%s\n' "${files[@]}" > "$RUNNER_TEMP/release-files"
+      # update.json lists exactly the seven files, by name, SHA-256 and size, for this version: the
+      # key never signs a list that is not this release's.
+      - name: Check the update list
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.name }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < "$RUNNER_TEMP/release-files"
+          /usr/bin/python3 -I - "${TAG#v}" dist/update.json "${files[@]}" <<'EOF'
+          import hashlib, json, os, sys
+          version, listing, paths = sys.argv[1], sys.argv[2], sys.argv[3:]
+          with open(listing, "rb") as f:
+              got = json.load(f)
+          files = []
+          for path in sorted(paths, key=lambda p: os.path.basename(p).encode()):
+              digest = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b""):
+                      digest.update(chunk)
+              files.append({"name": os.path.basename(path), "sha256": digest.hexdigest(), "size": os.path.getsize(path)})
+          if got != {"version": version, "files": files}:
+              print(f"::error::update.json does not list exactly the seven files of {version} (names, SHA-256 and sizes)")
+              sys.exit(1)
+          EOF
       # The key is the update key's ed25519 private key in PEM (`openssl genpkey -algorithm
       # ed25519`), whose public half is installer/update/update-key.pub.pem. Only the system's bash
-      # and tools run here, by their paths in /usr/bin, never what an earlier step may have put on
-      # PATH. The key is written to a file only this user can read, removed on any exit, and never
-      # printed. Without it the release goes out with neither file: the app then only tells people
-      # of it (no one-step install).
+      # and tools run here, by their paths in /usr/bin. The key is written to a file only this user
+      # can read, removed on any exit, and never printed. Without it the release goes out with
+      # neither file: the app then only tells people of it (no one-step install).
       - name: Sign the update list
         shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
         env:
