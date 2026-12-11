@@ -2,7 +2,8 @@
 
 use std::fmt;
 
-/// A version of the app, `x.y.z`. Release tags carry a `v` in front (`v0.7.1`). A pre-release or
+/// A version of the app, `x.y.z`. Release tags carry a `v` in front (`v0.7.1`), and only such
+/// tags are releases (see [`parse_releases`](crate::parse_releases)). A pre-release or
 /// build suffix (`0.7.1-rc.1`, `0.7.1+abc`) is not a version here: the app's own versions never
 /// have one, and a tag with one is not a release the app updates to.
 ///

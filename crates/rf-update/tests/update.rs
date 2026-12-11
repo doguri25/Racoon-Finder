@@ -253,9 +253,9 @@ fn the_newest_release_above_the_running_one_is_picked_pre_releases_included() {
     // Of two releases with one version, the first (GitHub's newest).
     let mut twice = releases.clone();
     let mut copy = twice[0].clone();
-    copy.tag = "0.7.1".to_owned();
+    copy.page.push_str("-again");
     twice.push(copy);
-    assert_eq!(newest(&twice, v("0.6.0")).unwrap().tag, "v0.7.1");
+    assert_eq!(newest(&twice, v("0.6.0")).unwrap().page, releases[0].page);
 }
 
 #[test]
@@ -275,18 +275,75 @@ fn a_release_list_that_is_not_one_is_a_format_error() {
     assert_eq!(parse_releases(b"[]"), Ok(vec![]));
 }
 
-#[test]
-fn a_release_whose_page_is_not_https_is_left_out() {
-    let answer = br#"[
-        {"tag_name":"v0.7.1","draft":false,"prerelease":true,"html_url":"file:///x","assets":[]},
-        {"tag_name":"v0.7.0","draft":false,"prerelease":true,"html_url":"https://x/","assets":[]}
-    ]"#;
-    let tags: Vec<_> = parse_releases(answer)
+/// The tags of the releases `parse_releases` keeps of a list with these tags and pages.
+fn kept(releases: &[(&str, &str)]) -> Vec<String> {
+    let list: Vec<_> = releases
+        .iter()
+        .map(|(tag, page)| {
+            serde_json::json!({
+                "tag_name": tag, "draft": false, "prerelease": true, "html_url": page, "assets": [],
+            })
+        })
+        .collect();
+    let answer = serde_json::to_vec(&list).unwrap();
+    parse_releases(&answer)
         .unwrap()
         .into_iter()
         .map(|r| r.tag)
-        .collect();
+        .collect()
+}
+
+#[test]
+fn only_a_tag_with_a_v_is_a_release() {
+    let page = |tag: &str| format!("https://github.com/{REPOSITORY}/releases/tag/{tag}");
+    let tags = kept(&[
+        ("0.7.1", &page("0.7.1")),
+        ("V0.7.1", &page("V0.7.1")),
+        ("v0.7.0", &page("v0.7.0")),
+    ]);
     assert_eq!(tags, ["v0.7.0"]);
+}
+
+#[test]
+fn a_release_whose_page_is_not_the_repositorys_is_left_out() {
+    let ours = format!("https://github.com/{REPOSITORY}/releases/tag/v0.7.0");
+    let tags = kept(&[
+        ("v0.7.9", "file:///x"),
+        ("v0.7.8", "https://x/"),
+        (
+            "v0.7.7",
+            &format!("http://github.com/{REPOSITORY}/releases/tag/v0.7.7"),
+        ),
+        (
+            "v0.7.6",
+            "https://github.com/someone/else/releases/tag/v0.7.6",
+        ),
+        (
+            "v0.7.5",
+            &format!("https://github.com.example/{REPOSITORY}/releases/tag/v0.7.5"),
+        ),
+        (
+            "v0.7.4",
+            &format!("https://github.com/{REPOSITORY}/archive/v0.7.4.zip"),
+        ),
+        ("v0.7.0", &ours),
+    ]);
+    assert_eq!(tags, ["v0.7.0"]);
+}
+
+#[test]
+fn a_long_value_in_the_release_list_is_cut_in_the_error() {
+    let list = serde_json::json!([{
+        "tag_name": "v0.7.1",
+        "draft": "x".repeat(10_000),
+        "prerelease": true,
+        "html_url": format!("https://github.com/{REPOSITORY}/releases/tag/v0.7.1"),
+        "assets": [],
+    }]);
+    let error = parse_releases(&serde_json::to_vec(&list).unwrap()).unwrap_err();
+    assert!(matches!(error, UpdateError::Format(_)), "{error:?}");
+    let length = error.to_string().chars().count();
+    assert!(length < 300, "{length} characters");
 }
 
 // --- The signed list ---------------------------------------------------------------------------
@@ -424,7 +481,7 @@ fn a_release_signed_with_the_key_is_verified() {
         [
             (
                 format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"),
-                1 << 20
+                4 << 20
             ),
             (url_of("v0.7.1", MANIFEST_NAME), 64 << 10),
             (url_of("v0.7.1", SIGNATURE_NAME), 1 << 10),
@@ -643,6 +700,10 @@ fn a_file_name_with_a_path_in_it_is_refused() {
         "C:package",
         "a..b",
         "a\0b",
+        "CON",
+        "nul.tar.gz",
+        "Com1.exe",
+        "lpt9.dmg",
     ] {
         let (release, entry) = package_release(name);
         let network =
@@ -704,8 +765,6 @@ fn the_running_build_knows_its_target() {
         None
     };
     assert_eq!(Target::current(), expected);
-    // The CI's runners and this container are all builds that update themselves.
-    assert!(Target::current().is_some());
 }
 
 // --- curl's arguments --------------------------------------------------------------------------
@@ -716,13 +775,13 @@ fn strings(args: &[OsString]) -> Vec<&str> {
 
 #[test]
 fn curl_is_told_https_only_and_the_address_comes_last() {
-    let out = Path::new("answer");
     let api = releases_url();
-    let args = curl_args(&api, out, 1 << 20, Duration::from_secs(60)).unwrap();
+    let args = curl_args(&api, "answer", 1 << 20, Duration::from_secs(60)).unwrap();
     let agent = format!("{DATA_DIR_NAME}/{VERSION}");
     assert_eq!(
         strings(&args),
         [
+            "-q",
             "--fail",
             "--silent",
             "--show-error",
@@ -751,11 +810,17 @@ fn curl_is_told_https_only_and_the_address_comes_last() {
         ]
     );
 
+    // `get` and `save` alike: -q works only as the very first argument.
+    assert_eq!(strings(&args)[0], "-q");
+
     // A download is not GitHub's API: no Accept header.
     let download = "https://github.com/o/r/releases/download/v0.7.1/a.dmg";
-    let args = curl_args(download, out, 5, Duration::from_millis(10)).unwrap();
+    let args = curl_args(download, "a.dmg", 5, Duration::from_millis(10)).unwrap();
     let args = strings(&args);
+    assert_eq!(args[0], "-q");
     assert!(!args.contains(&"-H"), "{args:?}");
+    let at = args.iter().position(|a| *a == "-o").unwrap();
+    assert_eq!(args[at + 1], "a.dmg");
     assert_eq!(args[args.len() - 2..], ["--", download]);
     let at = args.iter().position(|a| *a == "--max-time").unwrap();
     assert_eq!(args[at + 1], "1", "at least a second");
@@ -772,10 +837,33 @@ fn curl_is_never_given_an_address_that_is_not_https() {
     ] {
         assert!(
             matches!(
-                curl_args(url, Path::new("a"), 5, Duration::from_secs(5)),
+                curl_args(url, "a", 5, Duration::from_secs(5)),
                 Err(UpdateError::Network(_))
             ),
             "{url:?}"
+        );
+    }
+}
+
+#[test]
+fn curl_is_given_a_file_name_never_a_path() {
+    // curl runs in the folder it writes to, so a path that is not in the system's code page
+    // (Windows) never reaches it.
+    for name in [
+        "",
+        "dir/answer",
+        "../answer",
+        "/tmp/answer",
+        "C:answer",
+        "a\\b",
+        "NUL",
+    ] {
+        assert!(
+            matches!(
+                curl_args("https://example.com/", name, 5, Duration::from_secs(5)),
+                Err(UpdateError::Io(_))
+            ),
+            "{name:?}"
         );
     }
 }

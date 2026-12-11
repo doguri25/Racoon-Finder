@@ -32,8 +32,10 @@ pub use manifest::{Entry, MANIFEST_NAME, Manifest, PUBLIC_KEY, SIGNATURE_NAME};
 pub use release::{Asset, Release, newest, parse_releases};
 pub use version::Version;
 
-/// The release list may be up to 1 MiB.
-const RELEASES_MAX: u64 = 1 << 20;
+/// The release list may be up to 4 MiB. Twenty releases with their notes and GitHub's fields
+/// come to well under 1 MiB today; the room is for later notes, which a client already shipped
+/// must still be able to read.
+const RELEASES_MAX: u64 = 4 << 20;
 
 /// The signed list may be up to 64 KiB.
 const MANIFEST_MAX: u64 = 64 << 10;
@@ -128,7 +130,11 @@ fn verified(
 /// Downloads `release`'s file `entry` into the folder `dir` and returns its path, once its size
 /// and SHA-256 are the ones `entry` gives. When they are not, or the download fails, the file is
 /// removed. A name that is not a plain file name (a path separator, `..`, a drive or stream
-/// `:`) is refused before anything is downloaded.
+/// `:`, a Windows device name) is refused before anything is downloaded.
+///
+/// `dir` must be a fresh folder that only this user can write: the download would follow a
+/// link someone put at the file's place, and the file must not change between its check and its
+/// use.
 pub fn fetch_file(
     fetch: &dyn Fetch,
     release: &Release,
@@ -158,11 +164,31 @@ pub fn fetch_file(
     Ok(path)
 }
 
-fn is_plain_name(name: &str) -> bool {
+/// Whether `name` is a file name and nothing more, on every system (a signed list is the same for
+/// all of them): not empty, no path separator, no `..`, no drive or stream `:`, no NUL, and not
+/// a Windows device name.
+pub(crate) fn is_plain_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && !name.contains("..")
         && !name.contains(['/', '\\', ':', '\0'])
+        && !is_device_name(name)
+}
+
+/// `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9` and `LPT1`-`LPT9`, in any case and with any
+/// extension (`nul.txt`): on Windows these name a device, not a file in the folder.
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let stem = stem.to_ascii_uppercase();
+    matches!(
+        stem.as_bytes(),
+        b"CON"
+            | b"PRN"
+            | b"AUX"
+            | b"NUL"
+            | [b'C', b'O', b'M', b'1'..=b'9']
+            | [b'L', b'P', b'T', b'1'..=b'9']
+    )
 }
 
 /// Whether the file at `path` has `entry`'s size and SHA-256.
@@ -241,4 +267,49 @@ pub fn package_for(target: Target, version: &Version) -> Option<String> {
         Target::MacArm64 => format!("{DATA_DIR_NAME}-demo-{version}-macos-arm64.dmg"),
         Target::LinuxX64 => format!("{DATA_DIR_NAME}-demo-linux-x64.tar.gz"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_plain_name;
+
+    #[test]
+    fn plain_names_are_file_names_on_every_system() {
+        for name in [
+            "package.tar.gz",
+            "update.json",
+            "console.txt",
+            "nullable.dmg",
+            "COM0",
+            "com10",
+            "LPT",
+            "auxiliary",
+            "a.con",
+        ] {
+            assert!(is_plain_name(name), "{name:?}");
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            "a..b",
+            "../x",
+            "a/b",
+            "a\\b",
+            "C:x",
+            "a\0b",
+            "CON",
+            "con",
+            "Nul.txt",
+            "aux.tar.gz",
+            "PRN",
+            "COM1",
+            "com9.exe",
+            "LPT1",
+            "lpt9",
+            "CON .txt",
+        ] {
+            assert!(!is_plain_name(name), "{name:?}");
+        }
+    }
 }

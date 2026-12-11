@@ -5,17 +5,24 @@
 //! is used, redirects included, and the only thing sent is the User-Agent
 //! `<DATA_DIR_NAME>/<VERSION>` (PRIV-02). What comes back is trusted only once the signature
 //! and the hashes say so.
+//!
+//! curl reads no `.curlrc` (`-q`): everything it does is on its command line. A proxy comes
+//! from the environment only (`HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`).
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::Duration;
 
 use rf_core::identity::{DATA_DIR_NAME, TEMP_PREFIX, VERSION};
 
-use crate::UpdateError;
+use crate::error::cut;
+use crate::{UpdateError, is_plain_name};
 
 /// GitHub's REST API, which gets the `Accept` header it asks for.
 const API: &str = "https://api.github.com/";
@@ -25,6 +32,12 @@ const GET_TIME: Duration = Duration::from_secs(60);
 
 /// How long a [`Fetch::save`] may take in all: a package is tens of megabytes.
 const SAVE_TIME: Duration = Duration::from_mins(30);
+
+/// The name of the file [`Fetch::get`] has curl write, in a folder of its own.
+const ANSWER: &str = "answer";
+
+/// How often a transfer that can be stopped looks at its flag.
+const POLL: Duration = Duration::from_millis(100);
 
 /// Gets things from the network. The app uses [`Curl`]; tests serve bytes from a map.
 pub trait Fetch {
@@ -37,10 +50,11 @@ pub trait Fetch {
 }
 
 /// The system's curl, run by its absolute path with a list of arguments and no shell, without a
-/// window on Windows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// window on Windows. It runs in the folder it writes to, and is given the file's name only.
+#[derive(Debug, Clone)]
 pub struct Curl {
     program: PathBuf,
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl Curl {
@@ -49,8 +63,22 @@ impl Curl {
         candidates()
             .into_iter()
             .find(|program| program.is_file())
-            .map(|program| Curl { program })
+            .map(|program| Curl {
+                program,
+                stop: None,
+            })
             .ok_or(UpdateError::NoCurl)
+    }
+
+    /// This curl, with transfers that end as soon as `stop` is set (the app sets it when it
+    /// quits): curl is killed, what it wrote is removed, and the transfer is
+    /// [`UpdateError::Stopped`]. A transfer asked for once `stop` is set does not start.
+    #[must_use]
+    pub fn with_stop(self, stop: Arc<AtomicBool>) -> Curl {
+        Curl {
+            stop: Some(stop),
+            ..self
+        }
     }
 
     /// The path of the program that runs.
@@ -58,30 +86,20 @@ impl Curl {
         &self.program
     }
 
-    /// Runs curl to write `url`'s body to `out`.
-    fn run(&self, url: &str, out: &Path, max: u64, max_time: Duration) -> Result<(), UpdateError> {
+    /// Runs curl in `folder` to write `url`'s body to the file `name` there.
+    fn run(
+        &self,
+        url: &str,
+        folder: &Path,
+        name: &str,
+        max: u64,
+        max_time: Duration,
+    ) -> Result<(), UpdateError> {
         let mut command = Command::new(&self.program);
         command
-            .args(curl_args(url, out, max, max_time)?)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            /// `CREATE_NO_WINDOW`: no console window flashes up for curl.
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let output = command.output().map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => UpdateError::NoCurl,
-            _ => UpdateError::Io(format!("could not run {}: {e}", self.program.display())),
-        })?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(UpdateError::Network(failure(&output)))
-        }
+            .args(curl_args(url, name, max, max_time)?)
+            .current_dir(folder);
+        finish(command, self.stop.as_deref(), &folder.join(name))
     }
 }
 
@@ -94,16 +112,17 @@ impl Fetch for Curl {
             .prefix(&format!("{TEMP_PREFIX}update-"))
             .tempdir()
             .map_err(|e| UpdateError::Io(format!("a temporary folder: {e}")))?;
-        let file = dir.path().join("answer");
-        self.run(url, &file, max, GET_TIME)?;
-        read_at_most(&file, max)
+        self.run(url, dir.path(), ANSWER, max, GET_TIME)?;
+        read_at_most(&dir.path().join(ANSWER), max)
     }
 
-    /// Removes `to` again when the download fails or is too large.
+    /// `to` must be a plain file name in a folder. It is removed again when the download fails
+    /// or is too large.
     fn save(&self, url: &str, to: &Path, max: u64) -> Result<(), UpdateError> {
         https_only(url)?;
+        let (folder, name) = folder_and_name(to)?;
         let saved = self
-            .run(url, to, max, SAVE_TIME)
+            .run(url, folder, name, max, SAVE_TIME)
             .and_then(|()| saved_size(to))
             .and_then(|size| {
                 if size > max {
@@ -119,23 +138,33 @@ impl Fetch for Curl {
     }
 }
 
-/// curl's arguments to write `url`'s body to the file `out`:
+/// curl's arguments to write `url`'s body to the file `name` in the folder it runs in:
+/// - first `-q`: no `.curlrc`, so nothing but these arguments says what curl does;
 /// - https only, redirects included, at most 5 of them;
 /// - fail on an HTTP error, rather than save the error page;
 /// - 15 seconds to connect, `max_time` (whole seconds) in all, at most `max` bytes;
 /// - no globbing: `[]` and `{}` in an address are the address's own;
 /// - the User-Agent `<DATA_DIR_NAME>/<VERSION>`, and GitHub's `Accept` header for its API;
+/// - the file's name alone, never a path;
 /// - the address last, after `--`.
 ///
-/// An address that is not https is refused here, so nothing runs for it.
+/// An address that is not https is refused ([`UpdateError::Network`]), and a name that is not a
+/// plain file name ([`UpdateError::Io`]), so nothing runs for them.
 pub fn curl_args(
     url: &str,
-    out: &Path,
+    name: &str,
     max: u64,
     max_time: Duration,
 ) -> Result<Vec<OsString>, UpdateError> {
     https_only(url)?;
+    if !is_plain_name(name) {
+        return Err(UpdateError::Io(format!(
+            "{:?} is not a plain file name",
+            cut(name)
+        )));
+    }
     let mut args: Vec<OsString> = [
+        "-q",
         "--fail",
         "--silent",
         "--show-error",
@@ -164,7 +193,7 @@ pub fn curl_args(
         args.push("Accept: application/vnd.github+json".into());
     }
     args.push("-o".into());
-    args.push(out.into());
+    args.push(name.into());
     args.push("--".into());
     args.push(url.into());
     Ok(args)
@@ -175,8 +204,22 @@ fn https_only(url: &str) -> Result<(), UpdateError> {
         Ok(())
     } else {
         Err(UpdateError::Network(format!(
-            "refused an address that is not https: {url}"
+            "refused an address that is not https: {}",
+            cut(url)
         )))
+    }
+}
+
+/// The folder `to` is in and its plain file name, where curl runs and what it writes.
+fn folder_and_name(to: &Path) -> Result<(&Path, &str), UpdateError> {
+    let folder = to.parent().filter(|folder| !folder.as_os_str().is_empty());
+    let name = to.file_name().and_then(OsStr::to_str);
+    match (folder, name) {
+        (Some(folder), Some(name)) if is_plain_name(name) => Ok((folder, name)),
+        _ => Err(UpdateError::Io(format!(
+            "{} is not a plain file in a folder",
+            cut(&to.display().to_string())
+        ))),
     }
 }
 
@@ -184,14 +227,101 @@ fn too_large(max: u64) -> UpdateError {
     UpdateError::Network(format!("the answer is larger than {max} bytes"))
 }
 
+/// Runs `command` (curl, or a test's program) to its end, with no window on Windows. When
+/// `stop` is given, it is looked at every [`POLL`]; once it is set, the program is killed and
+/// `partial`, the file it writes, is removed.
+fn finish(
+    mut command: Command,
+    stop: Option<&AtomicBool>,
+    partial: &Path,
+) -> Result<(), UpdateError> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        /// `CREATE_NO_WINDOW`: no console window flashes up for curl.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let program = PathBuf::from(command.get_program());
+    let not_run = |e: io::Error| match e.kind() {
+        io::ErrorKind::NotFound => UpdateError::NoCurl,
+        _ => UpdateError::Io(format!("could not run {}: {e}", program.display())),
+    };
+    let output = match stop {
+        None => command.output().map_err(not_run)?,
+        Some(stop) if stop.load(Ordering::Relaxed) => return Err(UpdateError::Stopped),
+        Some(stop) => {
+            let child = command.spawn().map_err(not_run)?;
+            wait_or_stop(child, stop, partial)?
+        }
+    };
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(UpdateError::Network(failure(&output)))
+    }
+}
+
+/// Waits for `child` to end, or kills it once `stop` is set and removes `partial`. Its error
+/// words are read on a thread of their own, so a full pipe never holds it up.
+fn wait_or_stop(
+    mut child: Child,
+    stop: &AtomicBool,
+    partial: &Path,
+) -> Result<Output, UpdateError> {
+    let words = child.stderr.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut words = Vec::new();
+            let _ = pipe.read_to_end(&mut words);
+            words
+        })
+    });
+    let collect = |words: Option<thread::JoinHandle<Vec<u8>>>| {
+        words
+            .and_then(|reader| reader.join().ok())
+            .unwrap_or_default()
+    };
+    let end = |child: &mut Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            end(&mut child);
+            collect(words);
+            let _ = fs::remove_file(partial);
+            return Err(UpdateError::Stopped);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Ok(Output {
+                    status,
+                    stdout: Vec::new(),
+                    stderr: collect(words),
+                });
+            }
+            Ok(None) => thread::sleep(POLL),
+            Err(e) => {
+                end(&mut child);
+                collect(words);
+                return Err(UpdateError::Io(format!("waiting for curl: {e}")));
+            }
+        }
+    }
+}
+
 /// curl's own words for a failure (`curl: (6) Could not resolve host: …`), or its exit code.
 fn failure(output: &Output) -> String {
     let words = String::from_utf8_lossy(&output.stderr);
-    let words: String = words.trim().chars().take(400).collect();
+    let words = words.trim();
     match (output.status.code(), words.is_empty()) {
         (Some(code), true) => format!("curl ended with {code}"),
         (None, true) => "curl was stopped".to_owned(),
-        (_, false) => words,
+        (_, false) => cut(words),
     }
 }
 
@@ -295,7 +425,13 @@ mod tests {
     fn missing_curl() -> (tempfile::TempDir, Curl) {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("no-such-program");
-        (dir, Curl { program })
+        (
+            dir,
+            Curl {
+                program,
+                stop: None,
+            },
+        )
     }
 
     #[test]
@@ -337,6 +473,102 @@ mod tests {
     }
 
     #[test]
+    fn a_place_to_save_must_be_a_plain_file_in_a_folder() {
+        // Were anything run, the missing program would make it `NoCurl`.
+        let (dir, curl) = missing_curl();
+        for to in [
+            PathBuf::from("package.tar.gz"),
+            PathBuf::new(),
+            dir.path().join(".."),
+            dir.path().join("nul.txt"),
+        ] {
+            assert!(
+                matches!(
+                    curl.save("https://example.com/", &to, 10),
+                    Err(UpdateError::Io(_))
+                ),
+                "{}",
+                to.display()
+            );
+        }
+    }
+
+    #[test]
+    fn a_transfer_asked_for_once_stopped_does_not_start() {
+        // Were anything run, the missing program would make it `NoCurl`.
+        let (dir, curl) = missing_curl();
+        let curl = curl.with_stop(Arc::new(AtomicBool::new(true)));
+        assert_eq!(
+            curl.get("https://example.com/", 10),
+            Err(UpdateError::Stopped)
+        );
+        let to = dir.path().join("file");
+        assert_eq!(
+            curl.save("https://example.com/", &to, 10),
+            Err(UpdateError::Stopped)
+        );
+        assert!(!to.exists());
+    }
+
+    /// The system's `sleep`, which runs for as long as it is told.
+    #[cfg(unix)]
+    fn sleep_program() -> &'static Path {
+        ["/bin/sleep", "/usr/bin/sleep"]
+            .into_iter()
+            .map(Path::new)
+            .find(|program| program.is_file())
+            .expect("a sleep program")
+    }
+
+    /// A program that runs for 30 seconds, stopped after a fifth of a second: it is killed, and
+    /// the file it was writing is removed. Without the kill, it would end on its own and be `Ok`.
+    #[cfg(unix)]
+    #[test]
+    fn a_running_transfer_is_killed_when_stopped() {
+        let sleep = sleep_program();
+        let dir = tempfile::tempdir().unwrap();
+        let partial = dir.path().join("package.tar.gz");
+        fs::write(&partial, b"the first bytes").unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let setter = {
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(200));
+                stop.store(true, Ordering::Relaxed);
+            })
+        };
+        let mut command = Command::new(sleep);
+        command.arg("30");
+        assert_eq!(
+            finish(command, Some(&stop), &partial),
+            Err(UpdateError::Stopped)
+        );
+        setter.join().unwrap();
+        assert!(!partial.exists());
+    }
+
+    /// With a flag that is never set, a program runs to its end, and its error words are read.
+    #[cfg(unix)]
+    #[test]
+    fn a_transfer_that_is_not_stopped_ends_as_usual() {
+        let sleep = sleep_program();
+        let dir = tempfile::tempdir().unwrap();
+        let partial = dir.path().join("answer");
+        let stop = AtomicBool::new(false);
+        let mut command = Command::new(sleep);
+        command.arg("0");
+        assert_eq!(finish(command, Some(&stop), &partial), Ok(()));
+        // `sleep` refuses an option it does not know, in words of its own, and fails.
+        let mut command = Command::new(sleep);
+        command.arg("--no-such-option");
+        let result = finish(command, Some(&stop), &partial);
+        assert!(
+            matches!(&result, Err(UpdateError::Network(words)) if words.contains("sleep")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
     fn an_answer_over_its_limit_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("answer");
@@ -347,5 +579,16 @@ mod tests {
             Err(UpdateError::Network(_))
         ));
         assert_eq!(read_at_most(&dir.path().join("none"), 4).unwrap(), b"");
+    }
+
+    #[test]
+    fn a_long_address_is_cut_in_the_error() {
+        let url = format!("http://{}", "a".repeat(10_000));
+        let error = https_only(&url).unwrap_err().to_string();
+        assert!(
+            error.chars().count() < 300,
+            "{} characters",
+            error.chars().count()
+        );
     }
 }

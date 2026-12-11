@@ -2,6 +2,9 @@
 
 use serde::Deserialize;
 
+use rf_core::identity::REPOSITORY;
+
+use crate::error::cut;
 use crate::{UpdateError, Version};
 
 /// A published release whose tag is a [`Version`].
@@ -11,7 +14,8 @@ pub struct Release {
     pub version: Version,
     /// The tag itself, `v0.7.1`.
     pub tag: String,
-    /// Its page on GitHub (`html_url`), where people download it by hand. Always https.
+    /// Its page on GitHub (`html_url`), where people download it by hand. Always under
+    /// `https://github.com/<REPOSITORY>/releases/`.
     pub page: String,
     /// GitHub's pre-release mark. A pre-release is a new version all the same: the demo's
     /// releases are all pre-releases, and channels come with 1.0.
@@ -55,15 +59,24 @@ struct RawAsset {
 }
 
 /// The releases in GitHub's answer to `GET /repos/{owner}/{repo}/releases`, in its order
-/// (newest first). Left out: drafts, releases whose tag is not a [`Version`] (`v0.7.2-rc.1`,
-/// `nightly`), and releases whose page is not https, which the app could not open safely. An
-/// answer that is not a list of releases is [`UpdateError::Format`].
+/// (newest first). Left out:
+/// - drafts;
+/// - releases whose tag is not `v` and a [`Version`] (`0.7.1`, `v0.7.2-rc.1`, `nightly`);
+/// - releases whose page is not under `https://github.com/<REPOSITORY>/releases/`: the app
+///   opens the page, and a list that did not come from GitHub must not send people elsewhere.
+///
+/// An answer that is not a list of releases is [`UpdateError::Format`].
 pub fn parse_releases(json: &[u8]) -> Result<Vec<Release>, UpdateError> {
     let raw: Vec<RawRelease> = serde_json::from_slice(json)
-        .map_err(|e| UpdateError::Format(format!("the release list: {e}")))?;
+        .map_err(|e| UpdateError::Format(format!("the release list: {}", cut(&e.to_string()))))?;
+    let pages = format!("https://github.com/{REPOSITORY}/releases/");
     Ok(raw
         .into_iter()
-        .filter(|release| !release.draft && release.html_url.starts_with("https://"))
+        .filter(|release| {
+            !release.draft
+                && release.tag_name.starts_with('v')
+                && release.html_url.starts_with(&pages)
+        })
         .filter_map(|release| {
             Some(Release {
                 version: Version::parse(&release.tag_name)?,
