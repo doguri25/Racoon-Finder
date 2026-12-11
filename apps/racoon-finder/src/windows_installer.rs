@@ -1,11 +1,13 @@
 //! The Windows installer's script (the one `.iss` file in `installer/windows`): before the
 //! uninstaller deletes the launcher, it reads the File Explorer replacement's keys, which must be
-//! the ones [`rf_ui::winx::changes`] writes. These tests hold the script to the app.
+//! the ones [`rf_ui::winx::changes`] writes; and during an update, Setup waits for the mutex the
+//! installed app holds, which must be [`RUNNING_MUTEX`]. These tests hold the script to the app.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use rf_core::identity::RUNNING_MUTEX;
 use rf_ledger::Target;
 use rf_ui::settings::EscapeKey;
 use rf_ui::winx::{self, Options};
@@ -54,4 +56,15 @@ fn the_uninstaller_reads_every_key_the_replacement_writes() {
     let read: BTreeSet<String> = keys_read(&script).into_iter().map(str::to_owned).collect();
     assert_eq!(written.len(), 7, "six keys and Win+E's");
     assert_eq!(read, written);
+}
+
+#[test]
+fn setup_waits_for_the_mutex_the_app_holds() {
+    let script = script();
+    let defined: Vec<&str> = script
+        .lines()
+        .filter_map(|line| line.strip_prefix("#define RunningMutex "))
+        .collect();
+    assert_eq!(defined, [format!("\"{RUNNING_MUTEX}\"").as_str()]);
+    assert!(script.contains("CheckForMutexes('{#RunningMutex}')"));
 }
