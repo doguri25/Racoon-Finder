@@ -70,7 +70,8 @@ pub enum Signed {
 
 /// The newest release above `current`, and whether its files may be installed, checked against
 /// the update key [`PUBLIC_KEY`]. `Ok(None)` when there is none. An error is the release list's
-/// own: no network, no curl, or an answer that is not GitHub's list.
+/// own (no network, no curl, or an answer that is not GitHub's list), or
+/// [`UpdateError::Stopped`] when any of the check's transfers was stopped.
 pub fn check(fetch: &dyn Fetch, current: Version) -> Result<Option<Found>, UpdateError> {
     check_with_key(fetch, current, &PUBLIC_KEY)
 }
@@ -89,6 +90,8 @@ pub fn check_with_key(
     let signed = match (release.asset(MANIFEST_NAME), release.asset(SIGNATURE_NAME)) {
         (Some(list), Some(sig)) => match verified(fetch, release, list, sig, current, key) {
             Ok(manifest) => Signed::Verified(manifest),
+            // A stop is the app quitting, not a list that fails its check.
+            Err(UpdateError::Stopped) => return Err(UpdateError::Stopped),
             Err(e) => Signed::Invalid(e),
         },
         _ => Signed::Unsigned,

@@ -230,6 +230,9 @@ fn too_large(max: u64) -> UpdateError {
 /// Runs `command` (curl, or a test's program) to its end, with no window on Windows. When
 /// `stop` is given, it is looked at every [`POLL`]; once it is set, the program is killed and
 /// `partial`, the file it writes, is removed.
+///
+/// A program that cannot be started is [`UpdateError::NoCurl`] only when it is not there; a
+/// folder to run in that is not there is [`UpdateError::Io`].
 fn finish(
     mut command: Command,
     stop: Option<&AtomicBool>,
@@ -247,9 +250,19 @@ fn finish(
         command.creation_flags(CREATE_NO_WINDOW);
     }
     let program = PathBuf::from(command.get_program());
-    let not_run = |e: io::Error| match e.kind() {
-        io::ErrorKind::NotFound => UpdateError::NoCurl,
-        _ => UpdateError::Io(format!("could not run {}: {e}", program.display())),
+    let folder = command
+        .get_current_dir()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let not_run = |e: io::Error| {
+        if e.kind() == io::ErrorKind::NotFound && !program.is_file() {
+            UpdateError::NoCurl
+        } else {
+            UpdateError::Io(format!(
+                "could not run {} in {}: {e}",
+                program.display(),
+                folder.display()
+            ))
+        }
     };
     let output = match stop {
         None => command.output().map_err(not_run)?,
@@ -267,47 +280,57 @@ fn finish(
 }
 
 /// Waits for `child` to end, or kills it once `stop` is set and removes `partial`. Its error
-/// words are read on a thread of their own, so a full pipe never holds it up.
+/// words are read on a thread of their own, so a full pipe never holds it up; once the child is
+/// killed, they are not needed, and the thread is left to end on its own.
 fn wait_or_stop(
     mut child: Child,
     stop: &AtomicBool,
     partial: &Path,
 ) -> Result<Output, UpdateError> {
-    let words = child.stderr.take().map(|mut pipe| {
-        thread::spawn(move || {
-            let mut words = Vec::new();
-            let _ = pipe.read_to_end(&mut words);
-            words
-        })
-    });
-    let collect = |words: Option<thread::JoinHandle<Vec<u8>>>| {
-        words
-            .and_then(|reader| reader.join().ok())
-            .unwrap_or_default()
-    };
     let end = |child: &mut Child| {
         let _ = child.kill();
         let _ = child.wait();
     };
+    let reader = child
+        .stderr
+        .take()
+        .map(|mut pipe| {
+            thread::Builder::new().spawn(move || {
+                let mut words = Vec::new();
+                let _ = pipe.read_to_end(&mut words);
+                words
+            })
+        })
+        .transpose();
+    let words = match reader {
+        Ok(words) => words,
+        Err(e) => {
+            end(&mut child);
+            return Err(UpdateError::Io(format!(
+                "a thread to read curl's words: {e}"
+            )));
+        }
+    };
     loop {
         if stop.load(Ordering::Relaxed) {
             end(&mut child);
-            collect(words);
             let _ = fs::remove_file(partial);
             return Err(UpdateError::Stopped);
         }
         match child.try_wait() {
             Ok(Some(status)) => {
+                let stderr = words
+                    .and_then(|reader| reader.join().ok())
+                    .unwrap_or_default();
                 return Ok(Output {
                     status,
                     stdout: Vec::new(),
-                    stderr: collect(words),
+                    stderr,
                 });
             }
             Ok(None) => thread::sleep(POLL),
             Err(e) => {
                 end(&mut child);
-                collect(words);
                 return Err(UpdateError::Io(format!("waiting for curl: {e}")));
             }
         }
@@ -566,6 +589,35 @@ mod tests {
             matches!(&result, Err(UpdateError::Network(words)) if words.contains("sleep")),
             "{result:?}"
         );
+    }
+
+    /// A program that is there, asked to run in a folder that is not: that is not a missing
+    /// curl, with or without a stop flag.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_is_not_there_is_not_a_missing_curl() {
+        let sleep = sleep_program();
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone");
+        let never = AtomicBool::new(false);
+        for stop in [None, Some(&never)] {
+            let mut command = Command::new(sleep);
+            command.arg("0").current_dir(&gone);
+            let result = finish(command, stop, &gone.join("answer"));
+            assert!(
+                matches!(&result, Err(UpdateError::Io(words)) if words.contains("gone")),
+                "{result:?}"
+            );
+        }
+        // The same through `save`, which runs in the folder it saves to.
+        let curl = Curl {
+            program: sleep.to_path_buf(),
+            stop: None,
+        };
+        let to = gone.join("package.tar.gz");
+        let result = curl.save("https://example.com/", &to, 10);
+        assert!(matches!(&result, Err(UpdateError::Io(_))), "{result:?}");
+        assert!(!gone.exists());
     }
 
     #[test]

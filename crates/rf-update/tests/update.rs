@@ -305,7 +305,7 @@ fn only_a_tag_with_a_v_is_a_release() {
 }
 
 #[test]
-fn a_release_whose_page_is_not_the_repositorys_is_left_out() {
+fn a_release_whose_page_is_not_a_github_release_page_is_left_out() {
     let ours = format!("https://github.com/{REPOSITORY}/releases/tag/v0.7.0");
     let tags = kept(&[
         ("v0.7.9", "file:///x"),
@@ -314,9 +314,11 @@ fn a_release_whose_page_is_not_the_repositorys_is_left_out() {
             "v0.7.7",
             &format!("http://github.com/{REPOSITORY}/releases/tag/v0.7.7"),
         ),
+        // A renamed or moved repository: GitHub answers the old name's list with the new name's
+        // pages, which must still count.
         (
             "v0.7.6",
-            "https://github.com/someone/else/releases/tag/v0.7.6",
+            "https://github.com/someone/renamed/releases/tag/v0.7.6",
         ),
         (
             "v0.7.5",
@@ -326,9 +328,13 @@ fn a_release_whose_page_is_not_the_repositorys_is_left_out() {
             "v0.7.4",
             &format!("https://github.com/{REPOSITORY}/archive/v0.7.4.zip"),
         ),
+        (
+            "v0.7.3",
+            &format!("https://github.com/{REPOSITORY}/releases/download/v0.7.3/a.dmg"),
+        ),
         ("v0.7.0", &ours),
     ]);
-    assert_eq!(tags, ["v0.7.0"]);
+    assert_eq!(tags, ["v0.7.6", "v0.7.0"]);
 }
 
 #[test]
@@ -563,6 +569,23 @@ fn a_signed_list_that_does_not_download_is_invalid() {
         "{:?}",
         found.signed
     );
+}
+
+#[test]
+fn a_check_stopped_on_its_way_is_stopped() {
+    // While the signed list or its signature downloads: not a list that fails its check.
+    for name in [MANIFEST_NAME, SIGNATURE_NAME] {
+        let network =
+            serving(SIGNED, SIGNED_SIG).fail(&url_of("v0.7.1", name), UpdateError::Stopped);
+        assert_eq!(
+            check_with_key(&network, v("0.7.0"), &test_key()),
+            Err(UpdateError::Stopped),
+            "{name}"
+        );
+    }
+    // While the release list downloads.
+    let network = FakeFetch::default().fail(&releases_url(), UpdateError::Stopped);
+    assert_eq!(check(&network, v("0.6.0")), Err(UpdateError::Stopped));
 }
 
 #[test]

@@ -2,8 +2,6 @@
 
 use serde::Deserialize;
 
-use rf_core::identity::REPOSITORY;
-
 use crate::error::cut;
 use crate::{UpdateError, Version};
 
@@ -14,8 +12,8 @@ pub struct Release {
     pub version: Version,
     /// The tag itself, `v0.7.1`.
     pub tag: String,
-    /// Its page on GitHub (`html_url`), where people download it by hand. Always under
-    /// `https://github.com/<REPOSITORY>/releases/`.
+    /// Its page on GitHub (`html_url`), where people download it by hand. Always a release page
+    /// on github.com: `https://github.com/…/releases/tag/…`.
     pub page: String,
     /// GitHub's pre-release mark. A pre-release is a new version all the same: the demo's
     /// releases are all pre-releases, and channels come with 1.0.
@@ -62,20 +60,22 @@ struct RawAsset {
 /// (newest first). Left out:
 /// - drafts;
 /// - releases whose tag is not `v` and a [`Version`] (`0.7.1`, `v0.7.2-rc.1`, `nightly`);
-/// - releases whose page is not under `https://github.com/<REPOSITORY>/releases/`: the app
-///   opens the page, and a list that did not come from GitHub must not send people elsewhere.
+/// - releases whose page is not a release page on github.com (`https://github.com/…` with
+///   `/releases/tag/` in it): the app opens the page, and it must not send people to another site
+///   or to a file. The repository's name is not checked: once it is renamed or moved, GitHub
+///   still answers the old name's list, with pages under the new name.
 ///
 /// An answer that is not a list of releases is [`UpdateError::Format`].
 pub fn parse_releases(json: &[u8]) -> Result<Vec<Release>, UpdateError> {
     let raw: Vec<RawRelease> = serde_json::from_slice(json)
         .map_err(|e| UpdateError::Format(format!("the release list: {}", cut(&e.to_string()))))?;
-    let pages = format!("https://github.com/{REPOSITORY}/releases/");
     Ok(raw
         .into_iter()
         .filter(|release| {
             !release.draft
                 && release.tag_name.starts_with('v')
-                && release.html_url.starts_with(&pages)
+                && release.html_url.starts_with("https://github.com/")
+                && release.html_url.contains("/releases/tag/")
         })
         .filter_map(|release| {
             Some(Release {
