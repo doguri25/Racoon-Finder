@@ -17,7 +17,7 @@
 | 9 | [M1-08 데모 4판](2026-11-05-m1-08-demo-4.md) **(완료, 0.4.0)** | OS 썸네일(VIEW-09), 즐겨찾기 편집·끌어 놓아 추가·최근 폴더, 링크 만들기(바로 가기·별칭·심볼릭 링크·정션), 마우스 4·5번·트랙패드·길게 누르기·체크박스 선택, 되돌리기 기록·상태 표시줄, Windows 설치 프로그램(사용자 단위, AUMID, 클린 삭제), macOS 디스크 이미지와 완전 삭제, 설정 버전, 0.4.0 | Linux에서 구현(OS 코드는 CI가 검증, 썸네일·링크·설치는 손으로) |
 | 10 | [M1-09 데모 5판](2026-11-13-m1-09-demo-5.md) **(완료, 0.5.0)** | M1 Alpha의 남은 빈칸: 전송의 남은 선택(다시 시도, 정책 두 가지, 현재 파일·속도 그래프·순서 바꾸기), 새 파일·Tab 이름 바꾸기·방문 기록, 패널별 트리·툴바 숨김·창 위치, 썸네일 보기·타일·열, 휴지통과 내 PC, 테마 토큰·고대비·밀도·글자 크기, 한국어·영어(Fluent), 0.5.0 | Linux에서 구현(OS 코드는 CI가 검증, 휴지통·고대비·언어는 손으로) |
 | 11 | [M1-10 데모 6판](2026-11-20-m1-10-demo-6.md) **(완료, 0.6.0)** | M1-09가 넘긴 것: 휴지통 보내기·영구 삭제의 다시 시도, 작업 패널 높이 상한, 재시작 없는 언어 전환, 주 창에 딸린 작업 창, 앱이 그리는 메뉴, 창 여러 개(LAY-07), 창 사이 끌어 놓기(DND-01), 0.6.0 | Linux에서 구현(딸린 창·OS 끌기는 CI와 손으로) |
-| 12 | [M1-11 데모 7판](2026-12-10-m1-11-demo-7.md) **(진행 중: Task 1~4 완료. 아이콘·설치·제거·자동 업데이트는 [추가분](2026-12-11-m1-11b-install-update-icon.md), 상주 모드는 M1-12)** | 탐색기 대체(WINX) 1차: 두 번째 실행이 넘기는 열기 요청(`rf-ipc`, Named Pipe·Unix 소켓)과 열 곳(WINX-05), 경량 런처 `rf-open`(WINX-03), 원장을 거치는 HKCU 등록과 Win+E(WINX-01·06·07, 실험적·기본 꺼짐), 상주 모드와 "탐색기로 열기"(WINX-04·08), 설치 옵션, 0.7.0 | Linux에서 구현(파이프·레지스트리는 CI, 진입 경로·Win+E·로그인 시작은 실제 Windows 11에서 손으로) |
+| 12 | [M1-11 데모 7판](2026-12-10-m1-11-demo-7.md) **(완료, 0.7.0)** | Task 1~4: 탐색기 대체(WINX) 1차. 두 번째 실행이 넘기는 열기 요청(`rf-ipc`, Named Pipe·Unix 소켓)과 열 곳(WINX-05), 경량 런처 `rf-open`(WINX-03), 원장을 거치는 HKCU 등록과 Win+E(WINX-01·06·07, 실험적·기본 꺼짐). [추가분](2026-12-11-m1-11b-install-update-icon.md)(A1~A4): 앱 아이콘, 설치·제거 마무리(설치 프로그램의 런처와 탐색기 대체 선택, 되돌릴 수 없으면 멈추는 제거 프로그램, Linux `install.sh`·`uninstall.sh`), 자동 업데이트(`rf-update`, PRD 4.3), 0.7.0. 상주 모드와 "탐색기로 열기"(Task 5), 설치 프로그램의 상주 선택(Task 6의 나머지)은 M1-12로 넘겼다 | Linux에서 구현(파이프·레지스트리·설치 스크립트는 CI, 진입 경로·Win+E·업데이트는 실제 PC에서 손으로) |
 
 - M1-04는 M1-01 뒤라면 언제 실행해도 된다. M1-02와 M1-03은 이 순서대로 실행한다.
 - M1-01~04는 UI와 무관한 코어라서 M0와 병행할 수 있다. 다만 최소 Rust 버전은 M0의 결정 D2를 따른다(아래 참고).
@@ -27,8 +27,14 @@
 M0 결정 게이트를 통과한 뒤에 작성한다.
 
 - M1 UI 셸: Slint 듀얼 패널, 트리, 탭, 가상화 목록, PICK 모달, 테마, 작업 완료 OS 알림(XFER-14), 트레이·메뉴 막대 진행 표시(XFER-15). 데모 범위는 M1-05가 먼저 구현했고 M1-06이 넓혔다.
-- M1 Windows 플랫폼 통합: 탐색기 대체 런처(WINX), 상주 모드, 보조 프로세스 격리(VIEW-08), 권한 상승 보조 프로세스(OPS-16, Windows UAC),
-  깨끗한 VM에서의 설치 검증(INST-07), 압축 파일 연결(INST-01의 나머지), 서명·공증, winget·Homebrew(INST-09)
+- M1-12: 상주 모드(WINX-04, 로그인할 때 시작하고 트레이에서 기다리기)와 폴더 메뉴·트레이의 "탐색기로 열기"(WINX-08), 설치
+  프로그램의 상주 선택(INST-01). M1-11의 Task 5와 Task 6의 상주 부분을 이어 쓴다. M1-11 Task 4가 넘긴 것: `resident` 그룹의 작업도
+  `winx::settle`과 같은 잠금(`ONE_AT_A_TIME`)을 잡아야 한다(아니면 한 프로세스의 두 `Ledger`가 ledger.json을 서로 덮어쓸 수 있다).
+  macOS의 메뉴 막대 상주와 로그인 항목(MACX-06)은 M2다.
+- M1 Windows 플랫폼 통합: 탐색기 대체의 나머지(Win+E의 방법 B·C, `/select` 받기, 네트워크 아이콘, 탐색기 오른쪽 클릭의 "Racoon
+  Finder에서 열기" WINX-09, 점프 목록·오버레이 WINX-10), 보조 프로세스 격리(VIEW-08), 권한 상승 보조 프로세스(OPS-16, Windows UAC),
+  깨끗한 VM에서의 설치 검증(INST-07), 압축 파일 연결(INST-01의 나머지), 서명·공증, winget·Homebrew(INST-09), 업데이트의 stable·beta
+  채널(1.0)
 - M1-09·M1-10이 일부러 넘긴 나머지: macOS 메뉴 막대의 앱 메뉴(지금은 Slint가 두는 기본 앱 메뉴뿐이라 ⌘Q는 AppKit의 종료로 묻지 않고
   끝난다), 날짜·숫자 현지화(I18N-03, M2), 테마 가져오기·내보내기와 프리셋 6종(THEME-02·05, M3), 네트워크 위치(NAV-16의 일부),
   즐겨찾기 그룹(NAV-05의 일부), EXIF·ID3 등 추가 열(NAV-07의 나머지), 그룹 헤더(NAV-09, P1), 빠른 필터의 와일드카드·정규식(FIND-01,
@@ -49,6 +55,10 @@ M0 결정 게이트를 통과한 뒤에 작성한다.
   - **문구(M1-10 Task 3, 메모만).** 처리하지 못한 항목 창의 `Spoken`은 두 언어를 미리 다 만든다(큰 실패 목록에서 일과 메모리가 두 배,
     `report_lines`는 세 번 돈다). `controller::testkit`(`#[doc(hidden)] pub mod`)은 릴리스 빌드에도 들어간다(해로운 것은 없다. `testkit`
     기능으로 막을 수 있다).
+- M1-11의 리뷰가 남긴 작은 항목(0.7.0 때 열려 있던 것): Task 2의 m1·m11~m13과 재리뷰의 n1~n8(대부분 앱이 시작하거나 끝나는 짧은
+  틈에 요청이나 답이 사라지는 경우. n5는 제거 프로그램의 종료 요청이 버려져 시간 초과로 끝나는 경우), Task 4의 N1(설정을 읽지 못하면
+  등록을 지운다), N3(`SHCNF_FLUSH`를 그대로 쓴다), N4, M3(Windows 레지스트리 테스트의 뒷정리). 자세한 것은 [M1-11 계획](2026-12-10-m1-11-demo-7.md)의
+  진행 상황과 각 리뷰 파일에 있다.
 - M0 결정 D1이 Qt 6이면 Qt 스파이크 계획을 먼저 쓴다.
 
 ## 계획 작성 중 확인된 사실
@@ -114,6 +124,35 @@ M0 결정에 영향을 주는 사항이다.
      (Windows에서는 그 창이 `SHDoDragDrop`의 루프 안에 있다). **Linux**: Slint의 `DragArea`는 창 하나 안에서만 끌고, Linux에서는 OS의
      끌기로 이어지지 않는다(`rf_platform::dnd::DRAGS_OUT`가 거짓). X11에서는 끄는 동안 시작한 창이 마우스를 잡고 있고, Wayland는 창의 화면
      위치를 알려 주지 않는다. 그래서 Linux에는 창 사이 끌기를 두지 않았다.
+9. **열기 요청, 런처, 탐색기 대체, 업데이트(M1-11에서 확인).**
+   - **열기 요청의 전송(`rf-ipc`).** Windows는 사용자 세션마다 하나인 Named Pipe `\\.\pipe\RacoonFinder-open-<세션>`이다. 서버는
+     인스턴스 하나만(`FILE_FLAG_FIRST_PIPE_INSTANCE`, 상한 1) `PIPE_REJECT_REMOTE_CLIENTS`와 그 사용자만 허용하는 보호된 DACL
+     (`O:<SID>D:P(A;;GA;;;<SID>)`)로 만들고, 그 인스턴스를 `ConnectNamedPipe`·`DisconnectNamedPipe`로 되풀이해 쓴다(클라이언트마다
+     만들면 그 틈에 온 클라이언트가 "앱 없음"을 본다). 클라이언트는 쓰기 전에 파이프의 소유자와 서버 프로세스의 사용자가 자기인지
+     본다. 그래서 관리자 권한 앱에는 보통 권한의 런처와 두 번째 실행이 닿지 않는다. Unix는 데이터 폴더의 `open.sock`이다: 0700 폴더
+     안에서 바인드하고 0600으로 만든 뒤 하드 링크로 제자리에 놓는다(무엇이 있으면 실패하고 바꾸지 않는다). 연결은 논블로킹이고
+     읽기·쓰기마다 `poll`로 남은 시간만 기다린다. 소켓에 시간 제한은 두지 않는다: macOS는 상대가 닫은 소켓의 시간 제한을 `EINVAL`로
+     거절한다.
+   - **런처 `rf-open`.** 런처 전용 프로필(`opt-level = "z"`, LTO, `panic = "abort"`, strip)로 x64 360,448 B, ARM64 349,184 B다. CI는
+     1,048,576 B 이상이면 실패한다(WINX-03). 앱이 열지 못하는 길은 모두 탐색기가 한 번 여는 것으로 끝난다: `HKLM\Software\Classes\Folder`
+     클래스 키로 `ShellExecuteExW`를 불러 HKCU의 재정의를 건너뛰고, 그래도 셸이 런처로 돌려보내면 환경의 `RF_OPEN_FALLBACK=1`을 보고
+     곧바로 `explorer.exe "<경로>"`로 간다.
+   - **등록 표.** `HKCU\Software\Classes` 아래 `Directory`·`Drive`의 `shell\open`·`shell\explore`, 내 PC(`CLSID\{20D04FE0-…}`)와
+     휴지통(`CLSID\{645FF040-…}`)의 `shell\open`, Win+E도일 때만 `CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow`의
+     `command`에 런처 명령을 (기본) 값으로, 같은 키에 `DelegateExecute`를 빈 값으로 쓴다. `Folder` 클래스와 HKLM은 건드리지 않고, 쓴
+     뒤 `SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_FLUSH)`로 알린다. 모든 쓰기는 원장 그룹 `winx`를 거쳐 끄기와 `--cleanup`이 켜기 전의
+     값으로 되돌린다. 설치 프로그램은 `UsePreviousTasks=no`라서 덮어 설치(와 업데이트)가 탐색기 대체를 다시 켜지 않고, 제거
+     프로그램은 이 일곱 키 가운데 하나라도 이 설치의 `rf-open.exe`를 부르면 아무것도 지우지 않고 멈춘다.
+   - **업데이트.** `rf-update`가 `api.github.com`의 릴리스 목록을 읽고, 새 버전의 `update.json`과 `update.json.sig`를 받아 ed25519로
+     검증한다(서명은 `update.json`의 바이트 그대로에 대한 64바이트 원시 서명, 공개 키는 `installer/update/update-key.pub.pem`, 앱에는
+     32바이트로 들어간다). 맞지 않는 서명, 태그와 다른 목록의 버전, 지금보다 높지 않은 버전, 크기나 SHA-256이 다른 파일은 언제나
+     거절한다. HTTPS는 OS에 딸린 `curl`을 절대 경로로, 셸 없이 부른다(`-q`, `--proto =https --proto-redir =https`, 넘어가기 5번까지,
+     User-Agent `RacoonFinder/<버전>`만, 프록시는 환경 변수만). 바꾸는 길은 셋이다: Windows는 설치 프로그램을
+     `/SILENT /SUPPRESSMSGBOXES /NORESTART /RFRESTART=1`로 돌리고, 설치 프로그램은 뮤텍스 `io.github.doguri25.RacoonFinder.running`이
+     풀리기를 30초까지 기다린 뒤 바꾸고 앱을 다시 띄운다. macOS는 DMG를 읽기 전용으로 붙여 번들 ID와 버전을 확인하고 `ditto`로
+     `.Racoon Finder.app.new`에 복사한 뒤, 앱이 끝나면 `/bin/sh` 도우미가 바꾸고 연다. Linux는 tar.gz를 풀고, 앱이 끝나면 도우미가 새
+     `install.sh`를 돌려 앱을 다시 띄운다. 서명 키(`RF_UPDATE_SIGNING_KEY`)가 없는 릴리스 작업은 목록과 서명을 올리지 않으므로 그
+     릴리스는 알리기만 된다.
 
 ## 실행 방법
 
