@@ -1,0 +1,192 @@
+#!/bin/sh
+# Installs Racoon Finder for the current user, from the unpacked tar.gz it comes in.
+#
+#   ./install.sh
+#
+# It takes the files that sit beside it, wherever it is run from. Running it again is an upgrade:
+# each file is copied to a .new name beside its place and then moved over the old one, so a
+# half-copied file never replaces a good one. Nothing needs root, and nothing else is touched:
+#
+#   ~/.local/lib/<DATA_DIR_NAME>/   the program: the executable, uninstall.sh, the icon, and the
+#                                   empty marker `installed` by which the app's updater knows an
+#                                   installed copy
+#   ~/.local/bin/<EXE_NAME>         a symbolic link to the executable
+#   $XDG_DATA_HOME/applications/<BUNDLE_ID>.desktop            the menu entry (XDG_DATA_HOME
+#   $XDG_DATA_HOME/icons/hicolor/256x256/apps/<BUNDLE_ID>.png  defaults to ~/.local/share)
+#
+# The program is not put in the app's data folder, ~/.local/share/<DATA_DIR_NAME>/, which the
+# app's clean removal (--cleanup, run by uninstall.sh) deletes whole.
+#
+# A running app holds an flock(2) lock on state/instance.lock in its data folder: when the lock
+# is taken, nothing is changed and the exit code is 3. Without the flock tool that is not checked.
+#
+# Exit codes: 0 installed; 1 failed (the message says why); 3 the app runs: nothing was changed.
+# It speaks Korean when the locale is Korean (LC_ALL, LC_MESSAGES, LANG), English otherwise, as
+# the app does.
+set -eu
+
+# The app's identity, as crates/rf-core/src/identity.rs has it (DATA_DIR_NAME, BUNDLE_ID,
+# DISPLAY_NAME), and the executable's name. A test of the app holds these to it.
+DATA_DIR_NAME=RacoonFinder
+BUNDLE_ID=io.github.doguri25.RacoonFinder
+DISPLAY_NAME='Racoon Finder'
+EXE_NAME=racoon-finder
+
+case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in
+[Kk][Oo] | [Kk][Oo][-_.@]*) korean=yes ;;
+*) korean=no ;;
+esac
+
+# say <English> <Korean>: one line, in the language of the locale.
+say() {
+	if [ "$korean" = yes ]; then
+		printf '%s\n' "$2"
+	else
+		printf '%s\n' "$1"
+	fi
+}
+
+# fail <English> <Korean>: says it on standard error and ends with 1.
+fail() {
+	say "$1" "$2" >&2
+	exit 1
+}
+
+case ${HOME:-} in
+/*) ;;
+*) fail "HOME is not an absolute folder: nothing was installed." \
+	"HOME이 절대 경로의 폴더가 아니라 아무것도 설치하지 않았습니다." ;;
+esac
+
+# Where everything goes. uninstall.sh has the same lines.
+prog_dir=$HOME/.local/lib/$DATA_DIR_NAME
+bin_dir=$HOME/.local/bin
+link=$bin_dir/$EXE_NAME
+exe=$prog_dir/$EXE_NAME
+data_root=$HOME/.local/share/$DATA_DIR_NAME
+lock=$data_root/state/instance.lock
+share_dir=${XDG_DATA_HOME:-}
+# A relative XDG_DATA_HOME is to be ignored (XDG Base Directory specification).
+case $share_dir in
+/*) ;;
+*) share_dir=$HOME/.local/share ;;
+esac
+apps_dir=$share_dir/applications
+entry=$apps_dir/$BUNDLE_ID.desktop
+icon_dir=$share_dir/icons/hicolor/256x256/apps
+icon=$icon_dir/$BUNDLE_ID.png
+
+# The files beside this script, as the tar.gz has them.
+here=$(cd "$(dirname "$0")" && pwd)
+icon_file=app-256.png
+for file in "$EXE_NAME" uninstall.sh app.desktop "$icon_file"; do
+	if [ ! -f "$here/$file" ]; then
+		fail "$here/$file is missing: nothing was installed. Unpack the whole tar.gz and run install.sh from it." \
+			"$here/$file 파일이 없어 아무것도 설치하지 않았습니다. tar.gz를 통째로 푼 뒤 그 안의 install.sh를 실행하세요."
+	fi
+done
+
+# The Exec key holds the path as one argument, and the file can't hold control characters.
+case $exe in
+*[[:cntrl:]]*) fail "The install folder's path holds a control character: nothing was installed." \
+	"설치할 폴더의 경로에 제어 문자가 있어 아무것도 설치하지 않았습니다." ;;
+esac
+
+# Is the app running? It holds the lock for as long as it runs (File::try_lock, flock(2)). A lock
+# file that isn't there has no app behind it; flock would make one, so it is only tried on one.
+if [ -e "$lock" ]; then
+	if command -v flock >/dev/null 2>&1; then
+		if ! flock -n "$lock" true; then
+			say "Quit $DISPLAY_NAME first, then run install.sh again. Nothing was changed." \
+				"$DISPLAY_NAME를 먼저 끝낸 뒤 install.sh를 다시 실행하세요. 아무것도 바꾸지 않았습니다." >&2
+			exit 3
+		fi
+	else
+		say "flock is not installed, so whether $DISPLAY_NAME runs can't be checked: installing anyway." \
+			"flock이 없어 $DISPLAY_NAME가 실행 중인지 확인하지 못했습니다. 그대로 설치합니다."
+	fi
+fi
+
+# put <source> <target> <mode>: a copy beside the target, then moved over it.
+put() {
+	cp "$1" "$2.new"
+	chmod "$3" "$2.new"
+	mv -f "$2.new" "$2"
+}
+
+# The Exec value's argument for the path $1 (Desktop Entry specification, "The Exec key"): in
+# double quotes, with ", `, $ and \ escaped by a backslash and % doubled; then every backslash
+# doubled again, as a reader undoes the file's string escapes before the quoting.
+exec_arg() {
+	printf '%s\n' "$1" | sed -e 's/[\\"`$]/\\&/g' -e 's/%/%%/g' -e 's/\\/\\\\/g' -e 's/^/"/' -e 's/$/"/'
+}
+
+# $1 made safe for the replacement side of a sed s|…|…| command.
+sed_text() {
+	printf '%s\n' "$1" | sed -e 's/[\\&|]/\\&/g'
+}
+
+# The menus read the entries and icons by themselves. A cache already there is refreshed so that
+# it doesn't hide them; none is made, as one nobody refreshes would hide other apps' icons later.
+# Failures don't matter.
+refresh_caches() {
+	if [ -f "$apps_dir/mimeinfo.cache" ] && command -v update-desktop-database >/dev/null 2>&1; then
+		update-desktop-database -q "$apps_dir" >/dev/null 2>&1 || true
+	fi
+	if [ -f "$share_dir/icons/hicolor/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+		gtk-update-icon-cache -q -t -f "$share_dir/icons/hicolor" >/dev/null 2>&1 || true
+	fi
+}
+
+mkdir -p "$prog_dir" "$bin_dir" "$apps_dir" "$icon_dir"
+
+# The program folder; the marker last, once the program is whole.
+put "$here/$EXE_NAME" "$exe" 755
+put "$here/uninstall.sh" "$prog_dir/uninstall.sh" 755
+put "$here/$icon_file" "$prog_dir/$icon_file" 644
+: >"$prog_dir/installed"
+
+# The link. Something else of that name that isn't a link is left alone.
+link_note=
+if [ -L "$link" ] || [ ! -e "$link" ]; then
+	rm -f "$link"
+	ln -s "$exe" "$link"
+else
+	link_note=yes
+fi
+
+put "$here/$icon_file" "$icon" 644
+
+sed -e '/^#/d' \
+	-e "s|@NAME@|$(sed_text "$DISPLAY_NAME")|g" \
+	-e "s|@EXEC@|$(sed_text "$(exec_arg "$exe")")|g" \
+	-e "s|@ICON@|$(sed_text "$BUNDLE_ID")|g" \
+	"$here/app.desktop" >"$entry.new"
+if grep -q '@[A-Z]*@' "$entry.new"; then
+	rm -f "$entry.new"
+	fail "app.desktop has a placeholder install.sh doesn't fill in: the menu entry was not written." \
+		"app.desktop에 install.sh가 채우지 못하는 자리가 있어 메뉴 항목을 쓰지 않았습니다."
+fi
+chmod 644 "$entry.new"
+mv -f "$entry.new" "$entry"
+
+refresh_caches
+
+say "$DISPLAY_NAME is installed:" "$DISPLAY_NAME를 설치했습니다."
+say "  program     $exe" "  프로그램    $exe"
+if [ -n "$link_note" ]; then
+	say "  link        not made: $link is there and isn't a link" \
+		"  링크        만들지 않음: 같은 이름의 링크 아닌 파일이 있습니다 ($link)"
+else
+	say "  link        $link" "  링크        $link"
+fi
+say "  menu entry  $entry" "  메뉴 항목   $entry"
+say "  icon        $icon" "  아이콘      $icon"
+say "  removal     $prog_dir/uninstall.sh" "  제거        $prog_dir/uninstall.sh"
+say "Its settings and history are kept in $data_root." \
+	"설정과 작업 기록은 $data_root 에 둡니다."
+case :${PATH:-}: in
+*:"$bin_dir":* | *:"$bin_dir"/:*) ;;
+*) say "Note: $bin_dir is not in PATH. Start the app from the menu or as $exe, or add $bin_dir to PATH." \
+	"참고: $bin_dir 가 PATH에 없습니다. 메뉴에서 열거나 $exe 로 실행하세요. PATH에 $bin_dir 를 더해도 됩니다." ;;
+esac

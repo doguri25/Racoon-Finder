@@ -7,6 +7,8 @@
 //! for the installer ([`winx`], exit codes 0 done, 1 failed, 2 not here, 3 the app runs).
 
 mod cleanup;
+#[cfg(test)]
+mod install_scripts;
 mod start;
 mod winx;
 

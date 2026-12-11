@@ -177,11 +177,103 @@ jobs:
           set -euo pipefail
           mkdir -p "dist/$PACKAGE"
           cp target/release/racoon-finder "dist/$PACKAGE/"
-          # The app's icon, 256 px (scripts/make-icons.py draws it), for the desktop entry. The
-          # entry and the install script that put both in place come with M1-11b Task A2.
+          # The install and removal scripts, the menu entry's template they fill in, and the
+          # app's icon, 256 px (scripts/make-icons.py draws it), for the menu (installer/linux).
+          cp installer/linux/install.sh installer/linux/uninstall.sh installer/linux/app.desktop "dist/$PACKAGE/"
           cp installer/icons/app-256.png "dist/$PACKAGE/"
           cp installer/demo/linux.txt "dist/$PACKAGE/$GUIDE_NAME"
+          # tar keeps the modes: the program and the scripts run as they come out of it.
+          chmod 755 "dist/$PACKAGE/racoon-finder" "dist/$PACKAGE/install.sh" "dist/$PACKAGE/uninstall.sh"
+          chmod 644 "dist/$PACKAGE/app.desktop" "dist/$PACKAGE/app-256.png" "dist/$PACKAGE/$GUIDE_NAME"
           tar -czf "dist/$PACKAGE.tar.gz" -C dist "$PACKAGE"
+
+      # The Linux package's install.sh and uninstall.sh (installer/linux), as a person runs them,
+      # in a home folder of their own: install, the installed program starts, install again (the
+      # upgrade), an install refused while the app's lock is held, and the removal. The scripts
+      # are POSIX sh, checked by the shellcheck of the runner image.
+      - name: Try the Linux install and removal
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v shellcheck > /dev/null; then
+            echo "::error::shellcheck is not on this runner image: the install scripts are not checked"
+            exit 1
+          fi
+          shellcheck --version
+          shellcheck -s sh installer/linux/install.sh installer/linux/uninstall.sh
+          # The names come from crates/rf-core/src/identity.rs; the executable is the package's.
+          ident() { sed -n "s/^pub const $1: &str = \"\(.*\)\";\$/\1/p" crates/rf-core/src/identity.rs; }
+          data_dir_name=$(ident DATA_DIR_NAME)
+          bundle_id=$(ident BUNDLE_ID)
+          exe_name=racoon-finder
+          work=$(mktemp -d "$RUNNER_TEMP/rf-linux.XXXXXX")
+          mkdir "$work/unpacked" "$work/home" "$work/data" "$work/tmp"
+          tar -xzf "dist/$PACKAGE.tar.gz" -C "$work/unpacked"
+          pkg=$work/unpacked/$PACKAGE
+          for file in "$exe_name" install.sh uninstall.sh; do
+            test -x "$pkg/$file" || { echo "::error::$file in the tar.gz is not executable"; exit 1; }
+          done
+          # A home, data and temp folder of their own: --cleanup deletes the app's entries in the
+          # temp folder too.
+          export HOME=$work/home XDG_DATA_HOME=$work/data TMPDIR=$work/tmp
+          prog=$HOME/.local/lib/$data_dir_name
+          link=$HOME/.local/bin/$exe_name
+          entry=$XDG_DATA_HOME/applications/$bundle_id.desktop
+          icon=$XDG_DATA_HOME/icons/hicolor/256x256/apps/$bundle_id.png
+          data_root=$HOME/.local/share/$data_dir_name
+          installed() {
+            local file
+            for file in "$prog/$exe_name" "$prog/uninstall.sh" "$prog/app-256.png" "$prog/installed" "$entry" "$icon"; do
+              test -f "$file" || { echo "::error::after $1, $file is missing"; exit 1; }
+            done
+            test -x "$prog/$exe_name" && test -x "$prog/uninstall.sh" || { echo "::error::after $1, the program is not executable"; exit 1; }
+            test -L "$link" || { echo "::error::after $1, $link is not a symbolic link"; exit 1; }
+            test "$(readlink -f "$link")" = "$(readlink -f "$prog/$exe_name")" || { echo "::error::after $1, $link leads to $(readlink -f "$link")"; exit 1; }
+            # The entry runs the installed program, quoted, with the paths it is given.
+            if ! grep -qxF "Exec=\"$prog/$exe_name\" %F" "$entry" || ! grep -qxF "Icon=$bundle_id" "$entry"; then
+              echo "::error::after $1, the menu entry does not run the program or show the icon"
+              cat "$entry"
+              exit 1
+            fi
+            if command -v desktop-file-validate > /dev/null; then desktop-file-validate "$entry"; fi
+            if find "$prog" "$XDG_DATA_HOME" -name '*.new' | grep .; then
+              echo "::error::after $1, a .new file is left"
+              exit 1
+            fi
+          }
+
+          "$pkg/install.sh"
+          installed "the install"
+          # The program starts through the link (a missing library or a crash at start would show
+          # here); --cleanup-plan lists what --cleanup would do and changes nothing.
+          "$link" --cleanup-plan
+          "$pkg/install.sh"
+          installed "the upgrade"
+
+          # While the app's instance lock is held, the install changes nothing and ends with 3.
+          mkdir -p "$data_root/state"
+          touch -d '2000-01-01' "$prog/$exe_name"
+          code=0
+          flock "$data_root/state/instance.lock" "$pkg/install.sh" || code=$?
+          if [ "$code" != 3 ]; then
+            echo "::error::install.sh with the app's lock held ended with $code, not 3"
+            exit 1
+          fi
+          if [ "$(date -r "$prog/$exe_name" +%Y)" != 2000 ]; then
+            echo "::error::install.sh with the app's lock held replaced the program"
+            exit 1
+          fi
+
+          # The removal: --cleanup deletes the data folder (the state folder made above), then the
+          # script removes what install.sh made.
+          "$prog/uninstall.sh"
+          for path in "$prog" "$link" "$entry" "$icon" "$data_root"; do
+            if [ -e "$path" ] || [ -L "$path" ]; then
+              echo "::error::$path is still there after uninstall.sh"
+              exit 1
+            fi
+          done
 
       # Uploaded as-is (not zipped again): a zipped artifact loses the executable bits that
       # the macOS app and the Linux binary need, and users would get a zip inside a zip.
