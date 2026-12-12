@@ -86,7 +86,9 @@ in the app. With `UsePreviousTasks=no` every run starts from `[Tasks]` as writte
 `/TASKS` (or `/MERGETASKS`) in this run.** A run that leaves it unticked changes nothing: the
 replacement stays on or off as the app left it. The desktop shortcut box starts unticked on an upgrade
 too; a shortcut made before stays (Setup never deletes what an unticked task made), and the uninstaller
-still removes it, since the uninstall log keeps every install's entries. (Inno's own source,
+still removes it, since the uninstall log keeps every install's entries. The one exception is an
+upgrade of an install under the earlier name, whose desktop shortcut `[InstallDelete]` removes: there
+the box starts ticked (see below). (Inno's own source,
 `Setup.WizardForm.pas`, restores a task the last install chose as "not `checkedonce`", so
 `Flags: unchecked checkedonce` would also keep `winx` off on an upgrade while remembering the
 shortcut; the help describes `checkedonce` only as "unchecked when a previous version is installed",
@@ -153,6 +155,19 @@ earlier app's mutex as for the current one (`EarlierRunningMutex`), and `[Instal
 earlier executable and Start menu and desktop shortcuts before the new ones are made. The app moves
 the earlier data folders to the new names when it first starts; if a move fails, it uses the earlier
 folder for that run and tries again at the next start.
+
+The desktop shortcut comes back under the new name when the earlier install had one. With
+`UsePreviousTasks=no` and `desktopicon` unticked at first it would otherwise be gone, so `[Code]`:
+
+- looks for `{autodesktop}\Racoon Finder.lnk` in `InitializeWizard`, before anything is removed (the
+  wizard is made in a silent run too, unseen);
+- ticks the `desktopicon` box in `CurPageChanged` when the page of tasks is first shown. The list of
+  tasks is filled only then (`CreateTaskButtons` in Inno's `Setup.WizardForm.pas`), so
+  `WizardSelectTasks` in `InitializeWizard` would find no box to tick. Unticked by the person, the box
+  stays unticked, and the shortcut is left out;
+- makes the shortcut through `Check: DesktopIconWanted` on its `[Icons]` entry: the box ticked, or a
+  silent run (the app's own update, `/SILENT`, or `/VERYSILENT`) over an install that had one,
+  whatever its tasks are.
 
 ## What the uninstaller does
 

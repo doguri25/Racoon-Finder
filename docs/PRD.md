@@ -698,7 +698,7 @@ Racoon-Finder/         저장소(이름은 Q1 이전 철자 그대로)
 │  ├─ rf-platform-mac  NSFileViewer, Quick Look, 휴지통, 키체인, 드래그 앤 드롭
 │  └─ rf-ui            Slint UI, 뷰모델(가상화 목록 모델)
 ├─ apps/
-│  ├─ raccoon-finder    메인 앱
+│  ├─ raccoon-finder   메인 앱
 │  ├─ rf-open          Windows 경량 런처(WINX-03)
 │  ├─ rf-indexd        색인 프로세스(Windows 서비스 또는 사용자 프로세스, macOS LaunchAgent)
 │  └─ rf-helper        격리 프로세스(미리보기, 셸 확장, 관리자 작업)

@@ -1,7 +1,9 @@
 //! `--cleanup [--backup-settings <file>]` and `--cleanup-plan` (PRD INST-04): the
 //! clean removal the uninstaller runs, with no window and no lock logic of the app.
 //!
-//! - `--cleanup-plan` prints what `--cleanup` would do and does nothing.
+//! - `--cleanup-plan` prints what `--cleanup` would do and does nothing more: like every start
+//!   of the app, it comes after `main` has moved an earlier install's data to the current names
+//!   ([`crate::earlier`]), which is all it changes.
 //! - `--cleanup` asks a running app to end (a `quit.request` file beside its instance lock,
 //!   [`rf_ui::instance::ask_to_quit`]) and waits up to [`QUIT_WAIT`] for the lock to be free;
 //!   copies `settings.toml` to the `--backup-settings` file if asked to; then

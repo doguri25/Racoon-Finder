@@ -79,7 +79,8 @@ RestartApplications=no
 ; the flags say, so an upgrade or a silent update would run `--winx on` again after the person had
 ; turned the replacement off in the app. The replacement is turned on only when this run asks for
 ; it: the box ticked, or /TASKS (/MERGETASKS) naming winx. A desktop shortcut made before stays
-; when its box is left unticked: Setup does not delete it, and the uninstaller still does.
+; when its box is left unticked: Setup does not delete it, and the uninstaller still does. The one
+; of an install under the app's earlier names is made again under this name: see [InstallDelete].
 UsePreviousTasks=no
 OutputBaseFilename=RaccoonFinder-setup-{#AppVersion}-windows-{#Arch}
 Compression=lzma2
@@ -145,13 +146,18 @@ korean.RfCleanupPartly=앱의 데이터를 모두 정리하지 못했습니다 (
 ; entries. The rest it registered is taken over as it is: the Apps list's entry (rewritten with
 ; this install's names and icon), the uninstaller and its log, and the File Explorer replacement's
 ; keys, which run {app}\rf-open.exe (the app moves its ledger, their record, to its new folder on its
-; first start). A test in apps/raccoon-finder holds these lines to identity.rs.
+; first start). Its desktop shortcut, when it had one, is made again under this install's name, as
+; its Start menu one is: the box of desktopicon starts ticked (CurPageChanged in [Code]), and a
+; silent run (an update by the app, say) makes it whatever its tasks are (DesktopIconWanted);
+; InitializeWizard looks for it before it is removed. Unticking the box leaves it out. A test in apps/raccoon-finder holds these lines, and the one in [Code], to identity.rs.
 [InstallDelete]
 Type: files; Name: "{app}\racoon-finder.exe"
 Type: files; Name: "{autoprograms}\Racoon Finder.lnk"
 Type: files; Name: "{autodesktop}\Racoon Finder.lnk"
 
 [Tasks]
+; Unticked, but ticked at first over an install under the earlier names that had a desktop
+; shortcut: see [InstallDelete].
 Name: "desktopicon"; Description: "{cm:RfDesktopIcon}"; Flags: unchecked
 ; Off unless ticked in this run or named in /TASKS: see UsePreviousTasks above. [Code] runs
 ; `--winx on` for it once the files are in place.
@@ -166,8 +172,10 @@ Source: "{#Source}\rf-open.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; The AppUserModelID is the same as identity::AUMID, so notifications show the app's name and icon.
+; The desktop shortcut is made when DesktopIconWanted says so: the task desktopicon ticked, or a
+; silent run over an install under the earlier names that had one (see [InstallDelete]).
 Name: "{autoprograms}\Raccoon Finder"; Filename: "{app}\raccoon-finder.exe"; AppUserModelID: "io.github.doguri25.RaccoonFinder"
-Name: "{autodesktop}\Raccoon Finder"; Filename: "{app}\raccoon-finder.exe"; AppUserModelID: "io.github.doguri25.RaccoonFinder"; Tasks: desktopicon
+Name: "{autodesktop}\Raccoon Finder"; Filename: "{app}\raccoon-finder.exe"; AppUserModelID: "io.github.doguri25.RaccoonFinder"; Check: DesktopIconWanted
 
 [Run]
 Filename: "{app}\raccoon-finder.exe"; Description: "{cm:RfLaunch}"; Flags: nowait postinstall skipifsilent
@@ -184,6 +192,41 @@ Filename: "{app}\raccoon-finder.exe"; Flags: nowait postinstall skipifnotsilent;
 [Code]
 var
   BackupSettings: Boolean;
+  // Whether an install under the app's earlier names left a desktop shortcut, looked for before
+  // [InstallDelete] removes it, and whether the box of desktopicon was ticked for it already.
+  EarlierDesktopIcon: Boolean;
+  DesktopIconOffered: Boolean;
+
+// The wizard is made in a silent run too, unseen, so this runs on every install, before anything
+// is removed.
+procedure InitializeWizard();
+begin
+  EarlierDesktopIcon := FileExists(ExpandConstant('{autodesktop}\Racoon Finder.lnk'));
+  if EarlierDesktopIcon then
+    Log('the install under the earlier names has a desktop shortcut: it is made again under this name');
+end;
+
+// Over such an install the box of desktopicon starts ticked, once: with UsePreviousTasks=no and
+// the task's unchecked flag it would start unticked, and the shortcut would be gone. The list of
+// tasks is filled only as its page is shown, so the box is ticked here: WizardSelectTasks in
+// InitializeWizard would find no box to tick. Unticked by the person, it stays so when the page is
+// shown again.
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpSelectTasks) and EarlierDesktopIcon and not DesktopIconOffered then
+  begin
+    DesktopIconOffered := True;
+    WizardSelectTasks('desktopicon');
+  end;
+end;
+
+// The desktop shortcut of [Icons]: the box ticked (or /TASKS naming desktopicon); and in a silent
+// run over an install under the earlier names that had one, always, whatever the unseen page of
+// tasks was left with.
+function DesktopIconWanted(): Boolean;
+begin
+  Result := WizardIsTaskSelected('desktopicon') or (WizardSilent and EarlierDesktopIcon);
+end;
 
 // The [Run] entry that starts the app again after an update: only when the command line has
 // /RFRESTART=1 (the app's updater passes it; the name is matched in any case).

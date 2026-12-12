@@ -4,7 +4,8 @@
 //! executable's name and to the folders [`AppPaths`] gives a Linux install: above all, the
 //! program folder lies outside the data folder, which the clean removal deletes whole.
 //! The menu entry names the windows' app id, which `rf_ui::run` sets. `install.sh` removes an
-//! install under the app's earlier names first, with that install's own `uninstall.sh`.
+//! install under the app's earlier names first, with that install's own `uninstall.sh`, unless
+//! the app runs on that install's data.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -38,11 +39,12 @@ fn identity() -> Vars {
     ]
 }
 
-/// Each script, and the variables it sets first: install.sh also the earlier data folder's name,
-/// to find an install under the earlier names.
+/// Each script, and the variables it sets first: install.sh also the earlier data folder's name
+/// and the earlier display name, to find an install under the earlier names and to name it.
 fn scripts() -> [(&'static str, &'static str, Vars); 2] {
     let mut install = identity();
     install.push(("EARLIER_DATA_DIR_NAME", EARLIER_DATA_DIR_NAME));
+    install.push(("EARLIER_DISPLAY_NAME", EARLIER_DISPLAY_NAME));
     [
         ("install.sh", INSTALL, install),
         ("uninstall.sh", UNINSTALL, identity()),
@@ -338,6 +340,7 @@ fn install_sh_leaves_the_marker_the_update_knows_an_installed_copy_by() {
 /// An install under the app's earlier names (0.7.1 and before) is removed by its own
 /// `uninstall.sh --keep-data`, from its program folder, before install.sh changes anything; the
 /// app moves the data it keeps when it first starts (`rf_core::AppPaths::move_earlier_data`).
+/// Only a real one runs: a file, not a link, in a folder whose install finished (its marker).
 #[test]
 fn install_sh_removes_an_earlier_install_first_and_keeps_its_data() {
     let home = std::env::temp_dir().join("home");
@@ -346,6 +349,17 @@ fn install_sh_removes_an_earlier_install_first_and_keeps_its_data() {
     assert_eq!(
         install.get("earlier_uninstall").map(PathBuf::from),
         Some(earlier_program.join("uninstall.sh"))
+    );
+    assert_eq!(
+        install.get("earlier_marker").map(PathBuf::from),
+        Some(earlier_program.join(INSTALLED_MARKER))
+    );
+    assert!(
+        INSTALL.contains(
+            "if [ -f \"$earlier_uninstall\" ] && [ ! -L \"$earlier_uninstall\" ] \
+             && [ -f \"$earlier_marker\" ]; then"
+        ),
+        "install.sh runs an earlier uninstall.sh that is a link, or without the marker"
     );
     // Not the program folder of this install, nor the earlier data folder, which stays.
     assert_ne!(
@@ -357,10 +371,6 @@ fn install_sh_removes_an_earlier_install_first_and_keeps_its_data() {
     let run_at = INSTALL
         .find(run)
         .expect("install.sh runs the earlier uninstall.sh");
-    assert!(
-        INSTALL.contains("if [ -f \"$earlier_uninstall\" ]; then"),
-        "install.sh runs the earlier uninstall.sh whether it is there or not"
-    );
     for change in [
         "mkdir -p \"$prog_dir\"",
         "put \"$here/$EXE_NAME\" \"$exe\" 755",
@@ -374,8 +384,13 @@ fn install_sh_removes_an_earlier_install_first_and_keeps_its_data() {
             "install.sh changes something before the earlier uninstall.sh"
         );
     }
-    // Its own checks come first: a missing file or the running app changes nothing.
-    for check in ["fail \"$here/$file is missing", "flock -n \"$lock\" true"] {
+    // Its own checks come first: a missing file or the running app changes nothing, the app
+    // on the earlier data folder too (see the next test).
+    for check in [
+        "fail \"$here/$file is missing",
+        "flock -n \"$lock\" true",
+        "flock -n \"$earlier_lock\" true",
+    ] {
         let at = INSTALL
             .find(check)
             .unwrap_or_else(|| panic!("install.sh has no {check}"));
@@ -396,7 +411,68 @@ fn install_sh_removes_an_earlier_install_first_and_keeps_its_data() {
         });
         assert!(at < fails, "{case}");
     }
-    assert!(after.contains("if [ \"$code\" = 3 ]; then\n\t\t\texit 3"));
+    let cases = block(&INSTALL[run_at..], "\tcase $code in", "\tesac");
+    let running = block(&cases.join("\n"), "\t3)", "\t\t;;").join("\n");
+    assert!(running.contains("\n\t\texit 3\n"), "{running}");
+    // What it says sends the person back to install.sh, never to that uninstall.sh, which
+    // without --keep-data deletes the data.
+    for line in cases.iter().filter(|line| line.contains("say ")) {
+        assert!(!line.contains("run uninstall.sh"), "{line}");
+    }
+    let failed = block(&cases.join("\n"), "\t*)", "\t\t;;").join("\n");
+    for (say, what) in [
+        (&running, "then run install.sh again"),
+        (&failed, "then run install.sh again"),
+        (&failed, "Don't run that uninstall.sh yourself"),
+    ] {
+        assert!(say.contains(what), "{say}");
+    }
     // The option keeps the data, as this version's uninstall.sh has it too.
     assert!(UNINSTALL.contains("--keep-data) keep_data=yes ;;"));
+}
+
+/// While the app runs on the data under the earlier names (the earlier app, or this one on what
+/// its move left), install.sh changes nothing and ends with 3, as for the current app: it tries
+/// the instance lock the app holds in that data folder, the one the start of the app looks at
+/// before it moves the data (`rf_core::AppPaths::instance_locks`), before the earlier
+/// uninstall.sh runs.
+#[test]
+fn install_sh_changes_nothing_while_the_app_runs_on_the_earlier_data() {
+    let home = std::env::temp_dir().join("home");
+    let exe = home
+        .join(".local")
+        .join("lib")
+        .join(DATA_DIR_NAME)
+        .join(EXE_NAME);
+    let base = BaseDirs {
+        home: Some(home.clone()),
+        temp: std::env::temp_dir(),
+        ..BaseDirs::default()
+    };
+    let paths = AppPaths::resolve(Os::Other, &exe, &base).expect("the layout");
+    let install = layout(INSTALL, &home);
+    let earlier_lock = PathBuf::from(&install["earlier_lock"]);
+    assert_eq!(paths.instance_locks().first(), Some(&earlier_lock));
+    assert_eq!(
+        earlier_lock,
+        home.join(".local")
+            .join("share")
+            .join(EARLIER_DATA_DIR_NAME)
+            .join("state")
+            .join(LOCK_FILE)
+    );
+    assert_eq!(
+        paths.earlier_places()[0].earlier,
+        PathBuf::from(&install["earlier_root"])
+    );
+    let check = block(INSTALL, "if [ -e \"$earlier_lock\" ]", "fi").join("\n");
+    assert!(
+        check.contains("if ! flock -n \"$earlier_lock\" true; then"),
+        "{check}"
+    );
+    assert!(check.contains("\t\texit 3\n\t"), "{check}");
+    assert!(
+        check.contains("then run install.sh again. Nothing was changed."),
+        "{check}"
+    );
 }

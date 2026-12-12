@@ -3,10 +3,11 @@
 //!
 //! An install of 0.7.1 or before kept them under the app's earlier names (PRD Q1,
 //! `identity::EARLIER_*`): the app moves them to the current ones as it starts
-//! ([`AppPaths::move_earlier_data`]). What could not be moved is used where it is until a later
-//! start moves it ([`AppPaths::detect`]).
+//! ([`AppPaths::move_earlier_data`]), unless an app runs on them. What could not be moved is used
+//! where it is until a later start moves it ([`AppPaths::detect`]).
 
 use std::fmt;
+use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -23,6 +24,11 @@ const STATE: &str = "state";
 const CACHE: &str = "cache";
 const LOGS: &str = "logs";
 const TMP: &str = "tmp";
+
+/// The name of the app's instance lock in its data folder ([`AppPaths::data_dir`]): a running app
+/// holds the system's file lock on it (`File::try_lock`) for as long as it runs, as 0.7.1 and
+/// before did under the earlier names ([`instance_lock_held`]).
+pub const INSTANCE_LOCK_FILE: &str = "instance.lock";
 
 /// The names an installed layout is made of: the current ones, or the earlier ones.
 #[derive(Clone, Copy, Debug)]
@@ -103,6 +109,8 @@ pub struct AppPaths {
     owned: Vec<PathBuf>,
     program: Option<PathBuf>,
     earlier: Vec<EarlierPlace>,
+    /// The instance locks of [`Self::resolve`]'s layout under the earlier and the current names.
+    instance_locks: Vec<PathBuf>,
 }
 
 /// A folder or file in which an install under the app's earlier names (0.7.1 and before, PRD Q1)
@@ -138,6 +146,12 @@ pub enum EarlierMove {
     CurrentTaken(EarlierPlace),
     /// Left as it is: the earlier path is a symbolic link.
     Link(EarlierPlace),
+    /// Left as it is, as every place is on this start: an app runs on the data, as the instance
+    /// lock (the path) is held ([`AppPaths::instance_locks`]), whether the app under the earlier
+    /// names or this one on what a move left. The app uses the earlier place where it is
+    /// ([`AppPaths::detect`]), so a second start shows the app that runs, and the next start
+    /// tries again.
+    InUse(EarlierPlace, PathBuf),
     /// Left as it is: the rename failed, for example on Windows while the earlier app still has
     /// a file in the folder open. The app uses the earlier place where it is this run
     /// ([`AppPaths::detect`]), and the next start tries again.
@@ -154,6 +168,7 @@ impl EarlierMove {
             Self::Moved(place)
             | Self::CurrentTaken(place)
             | Self::Link(place)
+            | Self::InUse(place, _)
             | Self::Failed(place, _)
             | Self::Unreadable(place, _) => place,
         }
@@ -170,6 +185,12 @@ impl fmt::Display for EarlierMove {
                 write!(f, "left {earlier} as it is: {current} is there already")
             }
             Self::Link(_) => write!(f, "left {earlier} as it is: it is a symbolic link"),
+            Self::InUse(_, lock) => write!(
+                f,
+                "left {earlier} as it is: an app runs on the data ({} is held), the next start \
+                 tries again",
+                lock.display()
+            ),
             Self::Failed(_, error) => write!(
                 f,
                 "could not move {earlier} to {current} ({error}): using it where it is, \
@@ -263,7 +284,12 @@ impl AppPaths {
         };
         let mut paths = installed(CURRENT)?;
         // The same layout under the earlier names, owned path for owned path.
-        paths.earlier = installed(EARLIER)?
+        let earlier = installed(EARLIER)?;
+        paths.instance_locks = vec![
+            earlier.data.join(INSTANCE_LOCK_FILE),
+            paths.data.join(INSTANCE_LOCK_FILE),
+        ];
+        paths.earlier = earlier
             .owned
             .into_iter()
             .zip(paths.owned.iter().cloned())
@@ -284,6 +310,7 @@ impl AppPaths {
             owned: vec![root.to_path_buf()],
             program: None,
             earlier: Vec::new(),
+            instance_locks: Vec::new(),
         }
     }
 
@@ -303,6 +330,7 @@ impl AppPaths {
             owned: vec![roaming, local],
             program: None,
             earlier: Vec::new(),
+            instance_locks: Vec::new(),
         }
     }
 
@@ -325,6 +353,7 @@ impl AppPaths {
             owned: vec![support, caches, logs, plist],
             program: None,
             earlier: Vec::new(),
+            instance_locks: Vec::new(),
         }
     }
 
@@ -344,6 +373,7 @@ impl AppPaths {
             owned: vec![root],
             program: Some(local.join("lib").join(names.data_dir)),
             earlier: Vec::new(),
+            instance_locks: Vec::new(),
         }
     }
 
@@ -405,28 +435,56 @@ impl AppPaths {
         &self.earlier
     }
 
+    /// The instance lock files ([`INSTANCE_LOCK_FILE`]) a running app holds, whose data
+    /// [`Self::move_earlier_data`] must not move: the one in the data folder of this layout under
+    /// the app's earlier names, which 0.7.1 and before held and which this app holds while it
+    /// runs on an earlier data folder a move left, then the one under the current names, which
+    /// this app holds while it runs on the current data folder, the rest maybe still on what a
+    /// move left. None for a portable copy.
+    pub fn instance_locks(&self) -> &[PathBuf] {
+        &self.instance_locks
+    }
+
     /// Moves the data of an install under the app's earlier names to the current ones
     /// ([`Self::earlier_places`]). It is meant for the very start of the app, before anything
-    /// reads or makes the current folders.
+    /// reads or makes the current folders, and before the app takes its own instance lock.
     ///
     /// A place is renamed with `std::fs::rename`, never copied, and only when
     /// [`EarlierPlace::is_unmoved`]. Otherwise it is left as it is, and the app uses what the
-    /// current path has. When the rename fails, it is left too: [`Self::detect`] then keeps the
-    /// earlier path for this run, and the next start tries again. Nothing is made. Returns what
-    /// was done with each place that has something at its earlier path, in order; nothing for
-    /// the others.
+    /// current path has. Before the first rename, the instance locks ([`Self::instance_locks`])
+    /// are looked at ([`instance_lock_held`]): while an app holds one, it runs on the data, and
+    /// nothing is moved on this start ([`EarlierMove::InUse`]). When the rename fails, the place
+    /// is left too. Either way [`Self::detect`] then keeps the earlier path for this run, and the
+    /// next start tries again. Nothing is made. Returns what was done with each place that has
+    /// something at its earlier path, in order; nothing for the others.
     pub fn move_earlier_data(&self) -> Vec<EarlierMove> {
-        self.move_earlier_data_with(|from, to| std::fs::rename(from, to))
+        self.move_earlier_data_with(instance_lock_held, |from, to| std::fs::rename(from, to))
     }
 
-    /// [`Self::move_earlier_data`] with `rename` in place of `std::fs::rename` (a test's).
+    /// [`Self::move_earlier_data`] with `lock_held` in place of [`instance_lock_held`] and
+    /// `rename` in place of `std::fs::rename` (a test's). `lock_held` is asked about the instance
+    /// locks at most once each, and only when there is a place to move.
     pub fn move_earlier_data_with(
         &self,
+        mut lock_held: impl FnMut(&Path) -> bool,
         mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
     ) -> Vec<EarlierMove> {
+        // Looked at as the first place to move is met, before its rename, and then kept.
+        let (mut looked, mut held) = (false, None);
+        let mut in_use = || {
+            if !looked {
+                looked = true;
+                held = self
+                    .instance_locks
+                    .iter()
+                    .find(|lock| lock_held(lock))
+                    .cloned();
+            }
+            held.clone()
+        };
         self.earlier
             .iter()
-            .filter_map(|place| move_place(place, &mut rename))
+            .filter_map(|place| move_place(place, &mut in_use, &mut rename))
             .collect()
     }
 
@@ -491,8 +549,10 @@ fn look(place: &EarlierPlace) -> Look {
 }
 
 /// [`AppPaths::move_earlier_data`] for one place: `None` when nothing is at its earlier path.
+/// `in_use` is the instance lock an app holds, if any.
 fn move_place(
     place: &EarlierPlace,
+    in_use: &mut impl FnMut() -> Option<PathBuf>,
     rename: &mut impl FnMut(&Path, &Path) -> io::Result<()>,
 ) -> Option<EarlierMove> {
     let found = look(place);
@@ -502,11 +562,26 @@ fn move_place(
         Look::Link => EarlierMove::Link(place),
         Look::CurrentTaken => EarlierMove::CurrentTaken(place),
         Look::Unreadable(error) => EarlierMove::Unreadable(place, error),
-        Look::Unmoved => match rename(&place.earlier, &place.current) {
-            Ok(()) => EarlierMove::Moved(place),
-            Err(error) => EarlierMove::Failed(place, error),
-        },
+        Look::Unmoved => {
+            if let Some(lock) = in_use() {
+                return Some(EarlierMove::InUse(place, lock));
+            }
+            match rename(&place.earlier, &place.current) {
+                Ok(()) => EarlierMove::Moved(place),
+                Err(error) => EarlierMove::Failed(place, error),
+            }
+        }
     })
+}
+
+/// Whether a running app holds the instance lock `lock` ([`INSTANCE_LOCK_FILE`]), looked at as
+/// the app takes it: the system's file lock, `File::try_lock` (`flock(2)` on Unix, `LockFileEx`
+/// on Windows), which another process, or another open of the file in this one, holds. The file
+/// is opened to read and never made; the lock taken to look is let go at once. A file that is
+/// not there, or cannot be opened, or a lock the system refuses for another reason, has no app
+/// behind it.
+pub fn instance_lock_held(lock: &Path) -> bool {
+    File::open(lock).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
 fn require_absolute(path: &Path) -> Result<(), PathError> {

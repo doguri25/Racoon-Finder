@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use rf_core::app_paths::{INSTANCE_LOCK_FILE, instance_lock_held};
 use rf_core::identity::{BUNDLE_ID, DATA_DIR_NAME, EARLIER_BUNDLE_ID, EARLIER_DATA_DIR_NAME};
 use rf_core::{AppPaths, BaseDirs, EarlierMove, EarlierPlace, Error, InstallMode, Os, PathError};
 
@@ -419,13 +420,16 @@ fn a_failed_rename_is_reported_and_leaves_the_earlier_path() {
     // As Windows refuses while the earlier app has a file in the folder open; the other place
     // still moves.
     let local = &p.earlier_places()[1];
-    let done = p.move_earlier_data_with(|from, to| {
-        if from == local.earlier {
-            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
-        } else {
-            std::fs::rename(from, to)
-        }
-    });
+    let done = p.move_earlier_data_with(
+        |_| false,
+        |from, to| {
+            if from == local.earlier {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            } else {
+                std::fs::rename(from, to)
+            }
+        },
+    );
     match done.as_slice() {
         [
             EarlierMove::Moved(roaming),
@@ -444,6 +448,191 @@ fn a_failed_rename_is_reported_and_leaves_the_earlier_path() {
         b"earlier"
     );
     assert!(!local.current.exists());
+}
+
+// --- An app that runs on the data (its instance lock held) ---------------------------------------
+
+/// The instance locks are in the data folder of the layout under the earlier names, where 0.7.1
+/// and before held it, and in the current one; a portable copy has none.
+#[test]
+fn the_instance_locks_are_in_the_data_folders_of_both_names() {
+    let f = fake();
+    let home = f.root.join("home");
+    let support = home.join("Library").join("Application Support");
+    for (os, earlier) in [
+        (
+            Os::Windows,
+            f.root
+                .join("Local")
+                .join(EARLIER_DATA_DIR_NAME)
+                .join("state"),
+        ),
+        (Os::MacOs, support.join(EARLIER_BUNDLE_ID).join("state")),
+        (
+            Os::Other,
+            home.join(".local")
+                .join("share")
+                .join(EARLIER_DATA_DIR_NAME)
+                .join("state"),
+        ),
+    ] {
+        let p = AppPaths::resolve(os, &f.exe, &f.base).unwrap();
+        assert_eq!(
+            p.instance_locks(),
+            [
+                earlier.join(INSTANCE_LOCK_FILE),
+                p.data_dir().join(INSTANCE_LOCK_FILE)
+            ],
+            "{os:?}"
+        );
+        // The earlier one is the earlier data folder's, wherever the app runs.
+        let kept = p.clone().keep_earlier_places_where(|_| true);
+        assert_eq!(kept.instance_locks(), p.instance_locks(), "{os:?}");
+        assert_eq!(
+            kept.data_dir().join(INSTANCE_LOCK_FILE),
+            earlier.join(INSTANCE_LOCK_FILE)
+        );
+    }
+    std::fs::write(f.root.join("bin").join("portable"), b"").unwrap();
+    let p = AppPaths::resolve(Os::Windows, &f.exe, &f.base).unwrap();
+    assert_eq!(p.instance_locks(), Vec::<PathBuf>::new());
+}
+
+/// While an app holds an instance lock, it runs on the data: nothing is moved on this start, and
+/// the app runs on the earlier places, so that a second start finds the app that runs.
+#[test]
+fn nothing_moves_while_an_app_holds_an_instance_lock() {
+    let f = fake();
+    let p = AppPaths::resolve(Os::Windows, &f.exe, &f.base).unwrap();
+    for e in p.earlier_places() {
+        std::fs::create_dir_all(e.earlier.join("state")).unwrap();
+        std::fs::write(e.earlier.join("state").join("ledger.json"), b"earlier").unwrap();
+    }
+    // The earlier app's, or this app's on the current data folder with a place a move left.
+    for held in p.instance_locks().to_vec() {
+        let mut asked = Vec::new();
+        let done = p.move_earlier_data_with(
+            |lock| {
+                asked.push(lock.to_path_buf());
+                lock == held
+            },
+            |from, _| panic!("moved {}", from.display()),
+        );
+        let found = p
+            .instance_locks()
+            .iter()
+            .position(|lock| *lock == held)
+            .unwrap();
+        assert_eq!(
+            asked,
+            p.instance_locks()[..=found],
+            "asked once each, in order"
+        );
+        assert_eq!(done.len(), 2);
+        for (outcome, e) in done.iter().zip(p.earlier_places()) {
+            assert!(
+                matches!(outcome, EarlierMove::InUse(left, lock) if left == e && *lock == held),
+                "{outcome}"
+            );
+            let said = outcome.to_string();
+            assert!(
+                said.contains("is held") && said.contains("next start tries again"),
+                "{said}"
+            );
+        }
+        for e in p.earlier_places() {
+            assert!(e.is_unmoved());
+        }
+        let paths = p.clone().keep_unmoved_earlier_places();
+        assert_eq!(paths.config_dir(), p.earlier_places()[0].earlier);
+        assert_eq!(
+            paths.data_dir(),
+            p.earlier_places()[1].earlier.join("state")
+        );
+    }
+}
+
+/// The locks are looked at only when there is something to move.
+#[test]
+fn the_locks_are_not_looked_at_with_nothing_to_move() {
+    let f = fake();
+    let p = AppPaths::resolve(Os::Other, &f.exe, &f.base).unwrap();
+    let never = |lock: &Path| -> bool { panic!("looked at {}", lock.display()) };
+    assert!(p.move_earlier_data_with(never, |_, _| Ok(())).is_empty());
+    let e = &p.earlier_places()[0];
+    std::fs::create_dir_all(&e.earlier).unwrap();
+    std::fs::create_dir_all(&e.current).unwrap();
+    let done = p.move_earlier_data_with(never, |_, _| Ok(()));
+    assert!(
+        matches!(done.as_slice(), [EarlierMove::CurrentTaken(_)]),
+        "{done:?}"
+    );
+}
+
+/// On disk, with the lock held as the app holds it: the earlier app runs, so its folder stays;
+/// once it has ended, the lock file it leaves has no app behind it and the move goes on.
+#[test]
+fn the_earlier_app_s_held_lock_keeps_its_folder_until_it_ends() {
+    let f = fake();
+    let start = || AppPaths::resolve(Os::Other, &f.exe, &f.base).unwrap();
+    let e = start().earlier_places()[0].clone();
+    let lock = e.earlier.join("state").join(INSTANCE_LOCK_FILE);
+    assert_eq!(start().instance_locks()[0], lock);
+    std::fs::create_dir_all(e.earlier.join("config")).unwrap();
+    std::fs::write(e.earlier.join("config").join("settings.toml"), b"earlier").unwrap();
+    // No lock file: no app.
+    assert!(!instance_lock_held(&lock));
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let app = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock)
+        .unwrap();
+    app.try_lock().unwrap();
+    assert!(instance_lock_held(&lock));
+
+    let done = start().move_earlier_data();
+    assert!(
+        matches!(done.as_slice(), [EarlierMove::InUse(..)]),
+        "{done:?}"
+    );
+    assert!(e.is_unmoved());
+    assert!(
+        std::fs::symlink_metadata(&e.current).is_err(),
+        "made the current folder"
+    );
+    let paths = start().keep_unmoved_earlier_places();
+    assert_eq!(paths.data_dir(), lock.parent().unwrap());
+
+    // The earlier app ends; its lock file stays.
+    drop(app);
+    assert!(lock.is_file());
+    assert!(!instance_lock_held(&lock));
+    let done = start().move_earlier_data();
+    assert!(
+        matches!(done.as_slice(), [EarlierMove::Moved(..)]),
+        "{done:?}"
+    );
+    assert_eq!(
+        std::fs::read(e.current.join("config").join("settings.toml")).unwrap(),
+        b"earlier"
+    );
+    assert_eq!(start().keep_unmoved_earlier_places(), start());
+}
+
+/// What cannot be locked has no app behind it: a folder where the lock file would be.
+#[test]
+fn a_lock_that_cannot_be_taken_is_not_held() {
+    let f = fake();
+    let lock = f.root.join(INSTANCE_LOCK_FILE);
+    std::fs::create_dir(&lock).unwrap();
+    assert!(!instance_lock_held(&lock));
+    assert!(!instance_lock_held(
+        &f.root.join("nowhere").join(INSTANCE_LOCK_FILE)
+    ));
+    assert!(!f.root.join("nowhere").exists());
 }
 
 #[test]
@@ -572,9 +761,10 @@ fn a_failed_move_runs_on_the_earlier_folder_and_the_next_start_moves_it() {
     assert!(e.is_unmoved());
 
     // The first start: the rename is refused.
-    let done = start().move_earlier_data_with(|_, _| {
-        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
-    });
+    let done = start().move_earlier_data_with(
+        |_| false,
+        |_, _| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+    );
     assert!(
         matches!(done.as_slice(), [EarlierMove::Failed(..)]),
         "{done:?}"

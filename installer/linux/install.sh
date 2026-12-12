@@ -28,10 +28,16 @@
 # An install under the app's earlier names (0.7.1 and before), whose program folder is
 # ~/.local/lib/<EARLIER_DATA_DIR_NAME>/, is removed before anything is installed, by its own
 # uninstall.sh with --keep-data: its program, link, menu entry and icon go, its data stays, and
-# the app moves the data to its new folder when it first starts. That uninstall.sh refuses while
-# the earlier app runs (exit code 3, passed on); when it fails, nothing is installed. When it
-# removed the app but left something it didn't make (exit code 5: another program's link, say),
-# the install goes on, as nothing left then has this install's names.
+# the app moves the data to its new folder when it first starts. Only a real one is run: a file,
+# not a link, in a folder its install.sh finished (the marker `installed` in it); else nothing of
+# that install is touched. While the app runs on that install's data (the lock in its data
+# folder, ~/.local/share/<EARLIER_DATA_DIR_NAME>/state/instance.lock, taken), nothing is changed
+# and the exit code is 3: checked here as for the current app, before that uninstall.sh runs,
+# which refuses then too (exit code 3, passed on). When it fails, nothing is installed, and the
+# message sends the person back to install.sh, never to that uninstall.sh, which deletes the data
+# without --keep-data. When it removed the app but left something it didn't make (exit code 5:
+# another program's link, say), the install goes on, as nothing left then has this install's
+# names.
 #
 # Exit codes: 0 installed; 1 failed (the message says why); 3 the app runs: nothing was changed.
 # It speaks Korean when the locale is Korean, English otherwise, as the app does: the first of
@@ -44,8 +50,10 @@ DATA_DIR_NAME=RaccoonFinder
 BUNDLE_ID=io.github.doguri25.RaccoonFinder
 DISPLAY_NAME='Raccoon Finder'
 EXE_NAME=raccoon-finder
-# The data folder's name up to 0.7.1 (EARLIER_DATA_DIR_NAME), to find an earlier install.
+# The data folder's name and the app's name up to 0.7.1 (EARLIER_DATA_DIR_NAME,
+# EARLIER_DISPLAY_NAME), to find an earlier install and to name it.
 EARLIER_DATA_DIR_NAME=RacoonFinder
+EARLIER_DISPLAY_NAME='Racoon Finder'
 
 locale=${LANGUAGE:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}
 case ${locale%%:*} in
@@ -105,8 +113,13 @@ fi
 apps_dir=${entry%/*}
 icon_dir=${icon%/*}
 hicolor_dir=${icon_dir%/256x256/apps}
-# The removal script an install under the earlier names put in its program folder.
-earlier_uninstall=$HOME/.local/lib/$EARLIER_DATA_DIR_NAME/uninstall.sh
+# The program folder of an install under the earlier names, the removal script it put there and
+# the marker its install.sh put there last; and the lock its app holds while it runs, as $lock.
+earlier_prog_dir=$HOME/.local/lib/$EARLIER_DATA_DIR_NAME
+earlier_uninstall=$earlier_prog_dir/uninstall.sh
+earlier_marker=$earlier_prog_dir/installed
+earlier_root=$HOME/.local/share/$EARLIER_DATA_DIR_NAME
+earlier_lock=$earlier_root/state/instance.lock
 
 # The files beside this script, as the tar.gz has them. CDPATH would make cd print the folder.
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -148,6 +161,16 @@ if [ -e "$lock" ]; then
 	fi
 fi
 
+# Is the app running on the data under its earlier name: the earlier app, or this one on what a
+# move left? The same look at the lock of that data folder, before the earlier install is removed.
+if [ -e "$earlier_lock" ] && command -v flock >/dev/null 2>&1; then
+	if ! flock -n "$earlier_lock" true; then
+		say "Quit $EARLIER_DISPLAY_NAME first (the app under its earlier name, running on $earlier_root), then run install.sh again. Nothing was changed." \
+			"$EARLIER_DISPLAY_NAME(이전 이름의 앱, $earlier_root 사용 중)를 먼저 끝낸 뒤 install.sh를 다시 실행하세요. 아무것도 바꾸지 않았습니다." >&2
+		exit 3
+	fi
+fi
+
 # put <source> <target> <mode>: a copy beside the target, then moved over it.
 put() {
 	cp "$1" "$2.new"
@@ -180,22 +203,27 @@ refresh_caches() {
 }
 
 # An install under the earlier names goes first, its data kept (see the top). Its uninstall.sh
-# says what it removes; the program folder it came from goes too.
-if [ -f "$earlier_uninstall" ]; then
-	say "Removing the app installed under its earlier name, keeping its data: ${earlier_uninstall%/*}" \
-		"이전 이름으로 설치한 앱을 지웁니다(데이터는 남깁니다): ${earlier_uninstall%/*}"
+# says what it removes; the program folder it came from goes too. Only a real one runs: a file,
+# not a link (to a script of anyone's), beside the marker of an install that finished.
+if [ -f "$earlier_uninstall" ] && [ ! -L "$earlier_uninstall" ] && [ -f "$earlier_marker" ]; then
+	say "Removing $EARLIER_DISPLAY_NAME, the app installed under its earlier name, keeping its data: $earlier_prog_dir" \
+		"이전 이름으로 설치한 앱 $EARLIER_DISPLAY_NAME를 지웁니다(데이터는 남깁니다): $earlier_prog_dir"
 	code=0
 	sh "$earlier_uninstall" --keep-data || code=$?
+	# Whatever the lines above say, the way on is this script, never that uninstall.sh by hand:
+	# without --keep-data it deletes the data.
 	case $code in
 	0) ;;
 	5) say "Something the earlier install didn't make was left (see the lines above): installing all the same." \
 		"이전 설치가 만들지 않은 것이 남았습니다(위의 줄을 보세요). 그대로 설치합니다." ;;
+	3)
+		say "Quit $EARLIER_DISPLAY_NAME first, then run install.sh again, not the uninstall.sh the line above names. Nothing was changed." \
+			"$EARLIER_DISPLAY_NAME를 먼저 끝낸 뒤, 위의 줄이 말하는 uninstall.sh가 아니라 install.sh를 다시 실행하세요. 아무것도 바꾸지 않았습니다." >&2
+		exit 3
+		;;
 	*)
-		say "The app installed under its earlier name couldn't be removed (exit code $code): nothing was installed. See the lines above, then run install.sh again." \
-			"이전 이름으로 설치한 앱을 지우지 못해 (종료 코드 $code) 아무것도 설치하지 않았습니다. 위의 줄을 본 뒤 install.sh를 다시 실행하세요." >&2
-		if [ "$code" = 3 ]; then
-			exit 3
-		fi
+		say "$EARLIER_DISPLAY_NAME, the app installed under its earlier name, couldn't be removed (exit code $code): nothing was installed. Put right what the lines above say, then run install.sh again. Don't run that uninstall.sh yourself: without --keep-data it deletes the app's data." \
+			"이전 이름으로 설치한 앱 $EARLIER_DISPLAY_NAME를 지우지 못해 (종료 코드 $code) 아무것도 설치하지 않았습니다. 위의 줄이 말하는 문제를 고친 뒤 install.sh를 다시 실행하세요. 그 uninstall.sh를 직접 실행하지 마세요. --keep-data 없이 실행하면 앱의 데이터를 지웁니다." >&2
 		exit 1
 		;;
 	esac

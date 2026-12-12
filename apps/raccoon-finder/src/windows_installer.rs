@@ -3,7 +3,8 @@
 //! the ones [`rf_ui::winx::changes`] writes; during an update, Setup waits for the mutex the
 //! installed app holds, which must be [`RUNNING_MUTEX`], or the one an install under the app's
 //! earlier names holds, [`EARLIER_RUNNING_MUTEX`]; and it names the app as
-//! [`rf_core::identity`] does, and the earlier install's leftovers it removes as they were named.
+//! [`rf_core::identity`] does, and the earlier install's leftovers it removes as they were named,
+//! its desktop shortcut made again under the app's name.
 //! These tests hold the script to the app.
 
 use std::collections::BTreeSet;
@@ -165,8 +166,25 @@ fn the_script_names_the_app_as_identity_does() {
     }
 }
 
+/// The line `[Code]` looks for the desktop shortcut of an install under the earlier names with.
+fn earlier_desktop_icon_looked_for() -> String {
+    format!(
+        r"  EarlierDesktopIcon := FileExists(ExpandConstant('{{autodesktop}}\{EARLIER_DISPLAY_NAME}.lnk'));"
+    )
+}
+
+/// The text of the `[Code]` routine that starts with the line `head`, to its first `end;`.
+fn routine<'a>(script: &'a str, head: &str) -> &'a str {
+    let start = script
+        .find(&format!("\n{head}\n"))
+        .unwrap_or_else(|| panic!("no {head}"));
+    let rest = &script[start + 1..];
+    &rest[..rest.find("\nend;\n").expect("the routine ends")]
+}
+
 /// An upgrade of an install under the earlier names removes its program and shortcuts, which
-/// this install does not replace; the earlier names appear nowhere else in the script.
+/// this install does not replace; the earlier names appear nowhere else in the script but where
+/// `[Code]` looks for the desktop shortcut before it is removed.
 #[test]
 fn the_install_removes_what_an_earlier_install_left() {
     let script = script();
@@ -189,8 +207,57 @@ fn the_install_removes_what_an_earlier_install_left() {
         .filter(|line| line.to_lowercase().contains(&earlier))
         .collect();
     let define = format!("#define EarlierRunningMutex \"{EARLIER_RUNNING_MUTEX}\"");
+    let looked_for = earlier_desktop_icon_looked_for();
     let expected: Vec<&str> = std::iter::once(define.as_str())
         .chain(removed.iter().map(String::as_str))
+        .chain(std::iter::once(looked_for.as_str()))
         .collect();
     assert_eq!(named, expected);
+}
+
+/// The desktop shortcut of an install under the earlier names, which `[InstallDelete]` removes,
+/// is made again under the app's name. With `UsePreviousTasks=no` and its task unticked at first
+/// it would be gone, an update's silent run included. So `[Code]` looks for it before anything is
+/// removed, ticks the task's box once its page is shown (the list of tasks is empty before, so
+/// `WizardSelectTasks` in `InitializeWizard` would tick nothing), and the shortcut's `Check`
+/// makes it in a silent run whatever the tasks are.
+#[test]
+fn an_upgrade_keeps_the_desktop_shortcut_an_earlier_install_had() {
+    let script = script();
+    assert!(
+        section(&script, "Setup").contains(&"UsePreviousTasks=no"),
+        "the tasks start as [Tasks] says"
+    );
+    assert!(
+        section(&script, "Tasks").contains(
+            &r#"Name: "desktopicon"; Description: "{cm:RfDesktopIcon}"; Flags: unchecked"#
+        )
+    );
+    let desktop: Vec<&str> = section(&script, "Icons")
+        .into_iter()
+        .filter(|icon| icon.starts_with(r#"Name: "{autodesktop}\"#))
+        .collect();
+    assert_eq!(desktop.len(), 1, "{desktop:?}");
+    assert!(
+        desktop[0].ends_with("; Check: DesktopIconWanted") && !desktop[0].contains("Tasks:"),
+        "{}",
+        desktop[0]
+    );
+    assert!(
+        routine(&script, "procedure InitializeWizard();")
+            .contains(&format!("\n{}\n", earlier_desktop_icon_looked_for()))
+    );
+    let page = routine(&script, "procedure CurPageChanged(CurPageID: Integer);");
+    assert!(
+        page.contains(
+            "if (CurPageID = wpSelectTasks) and EarlierDesktopIcon and not DesktopIconOffered then"
+        ) && page.contains("DesktopIconOffered := True;")
+            && page.contains("WizardSelectTasks('desktopicon');"),
+        "{page}"
+    );
+    assert!(
+        routine(&script, "function DesktopIconWanted(): Boolean;").contains(
+            "Result := WizardIsTaskSelected('desktopicon') or (WizardSilent and EarlierDesktopIcon);"
+        )
+    );
 }

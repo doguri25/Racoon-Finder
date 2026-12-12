@@ -37,8 +37,9 @@ use std::time::{Duration, Instant};
 
 use rf_ipc::{EncodeError, OpenRequest, Reply, Request, SendError};
 
-/// The name of the lock file in the journal's folder.
-pub const LOCK_FILE: &str = "instance.lock";
+/// The name of the lock file in the journal's folder: the one the start of the app looks at
+/// before it moves an earlier install's data (`rf_core::app_paths::instance_lock_held`).
+pub const LOCK_FILE: &str = rf_core::app_paths::INSTANCE_LOCK_FILE;
 
 /// The name of the file a second start of the app puts beside the lock to have the running one
 /// show its window.
@@ -509,6 +510,31 @@ mod tests {
         drop(first);
         let next = InstanceLock::acquire(&journal).expect("the lock is free again");
         drop(next);
+    }
+
+    /// The start of the app looks at the instance lock before it moves an earlier install's data
+    /// (`rf_core::app_paths::instance_lock_held`): it sees the lock as the app holds it, in the
+    /// file 0.7.1 and before held too, and lets it go at once.
+    #[test]
+    fn the_start_sees_the_lock_the_app_holds() {
+        use rf_core::app_paths::instance_lock_held;
+
+        assert_eq!(LOCK_FILE, "instance.lock", "the name 0.7.1 locked");
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let journal = dir.path().join("data");
+        assert!(!instance_lock_held(&journal.join(LOCK_FILE)));
+        assert!(!journal.exists(), "the look made the folder");
+        let app = InstanceLock::acquire(&journal).expect("the app gets the lock");
+        assert!(instance_lock_held(app.path()));
+        // The look took nothing: the lock is still the app's.
+        assert!(matches!(
+            InstanceLock::acquire(&journal),
+            Err(InstanceError::AlreadyRunning(_))
+        ));
+        drop(app);
+        assert!(!instance_lock_held(&journal.join(LOCK_FILE)));
+        // Nor does the look keep the lock from the next app.
+        drop(InstanceLock::acquire(&journal).expect("the lock is free"));
     }
 
     #[test]
