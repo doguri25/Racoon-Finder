@@ -1,0 +1,416 @@
+//! Test support compiled into the library: a main window with its controller over two folders a
+//! test made, for the tests of the screens that need the controller and must run in a binary of
+//! their own (`tests/language_switch.rs`, whose tests alone change the language of their run).
+//! The app never calls it.
+//!
+//! What the controller hears from workers and the job engine comes back through the event loop,
+//! which the tests' backend does not run: the bench gives the controller the listings and the
+//! job's news itself, as those would.
+
+use std::cell::{Cell, RefCell};
+use std::fmt;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rf_core::{Entry, ErrorKind, Os, VPath};
+use rf_jobs::{
+    CreatedItem, FailureReason, ItemFailure, JobEvent, JobId, JobReport, JobSpec, JobState,
+    Outcome, Progress, Stage, Totals, TransferMode, TransferOptions, TransferSpec, UndoRecord,
+};
+use rf_vfs::ShellPlace;
+use slint::ComponentHandle;
+
+use super::{Controller, connect};
+use crate::format::shell_place_at;
+use crate::jobs::{self, Jobs};
+use crate::loader::LoadEvent;
+use crate::notify::{Tray, TrayHost, TrayView};
+use crate::places::{self, Place};
+use crate::settings::{Saver, Settings};
+use crate::state::{AppState, Effect, LEFT, TrayCommand};
+use crate::windows;
+use crate::words::JobWork;
+use crate::{ItemMenu, JobWindow, MainWindow, ui_bridge, words};
+
+/// A shown main window with its controller, reachable as the app's is ([`super::with`]), over
+/// the folders `left` and `right`, whose listings it was given. Its tray icon is a record of
+/// what the controller asks of it ([`TrayRecord`]): the app's own makes the system's icon,
+/// which only the main thread may make on macOS, and the tests run on other threads.
+pub struct Bench {
+    pub window: MainWindow,
+    controller: Rc<Controller>,
+    jobs: Jobs,
+    tray: Rc<TrayRecord>,
+    left: VPath,
+    right: VPath,
+}
+
+impl fmt::Debug for Bench {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Bench")
+            .field("left", &self.left)
+            .field("right", &self.right)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Bench {
+    /// The window, `size` (its width and height), shown on the testing backend that the caller
+    /// has set up, its controller with the settings of a first run, the job engine's journal and
+    /// the settings in `data`; the left pane lists `left` as holding `entries`, the right one
+    /// `right` as empty, and the sidebar has the places of the shell (내 PC, 휴지통), which ask
+    /// the system nothing.
+    pub fn new(
+        data: &Path,
+        left: &Path,
+        right: &Path,
+        entries: &[Entry],
+        size: (f32, f32),
+    ) -> Bench {
+        let window = ui_bridge::new_main_window().expect("the main window");
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(size.0, size.1));
+        // What the app gives the window once, as it starts (`begin`).
+        ui_bridge::show_shortcuts(&window, Os::CURRENT);
+        window.set_remove_app_title(words::remove_app_menu().into());
+        window.show().expect("the window shows");
+        let jobs = Jobs::start(&data.join("journal"), |_| {}, |_| false).expect("the engine");
+        let saver = Saver::new(data.join("config"), true);
+        // A bench of its own: the windows of an earlier bench of the thread leave the list.
+        windows::clear();
+        let mut controller = Controller::new(&window, jobs.clone(), Settings::default(), saver);
+        let tray = Rc::new(TrayRecord::default());
+        controller.tray = Rc::new(Tray::new(Box::new(Rc::clone(&tray))));
+        let controller = Rc::new(controller);
+        let id = controller.id();
+        windows::insert(id, None, Rc::clone(&controller));
+        connect(&window, id);
+        leave_the_clipboard(&window);
+        let (left, right) = (
+            VPath::local(left).expect("a local path"),
+            VPath::local(right).expect("a local path"),
+        );
+        let (mut state, effects) = AppState::new(left.clone(), right.clone(), None);
+        for effect in effects {
+            if let Effect::Load(request) = effect {
+                let listed = if request.path == left {
+                    entries.to_vec()
+                } else {
+                    Vec::new()
+                };
+                state.loaded(LoadEvent::Listed {
+                    generation: request.generation,
+                    entries: listed,
+                });
+            }
+        }
+        *controller.state.borrow_mut() = Some(state);
+        controller.set_places(&places::shell_places());
+        controller.redraw();
+        slint::platform::update_timers_and_animations();
+        Bench {
+            window,
+            controller,
+            jobs,
+            tray,
+            left,
+            right,
+        }
+    }
+
+    /// A second main window beside the bench's, as its 새 창 opens one (LAY-07), over the same
+    /// folders, whose listings come through the event loop (the tests' backend runs none): it
+    /// shares the bench's engine, settings and tray icon, and keeps its own panes and dialogs.
+    pub fn beside(&self) -> Beside {
+        let (id, session) = self.controller.show_beside().expect("the new window");
+        let (left, right) = (self.left.clone(), self.right.clone());
+        let window = windows::with(id, |c| {
+            let window = c.window.upgrade().expect("the new window");
+            leave_the_clipboard(&window);
+            c.open(left, right, session, &[], None, &jiff::tz::TimeZone::UTC);
+            window
+        })
+        .expect("the new window is in the list");
+        slint::platform::update_timers_and_animations();
+        Beside { window }
+    }
+
+    /// The window's close button with the bench's jobs under way, on a system without a tray:
+    /// the window asks before the app ends.
+    pub fn ask_to_quit(&self) {
+        self.controller.update(AppState::request_close);
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Whether a dialog shows over the window.
+    pub fn asks(&self) -> bool {
+        self.controller
+            .state
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.modal().is_some())
+    }
+
+    /// Whether the app is ending.
+    pub fn quitting(&self) -> bool {
+        self.controller
+            .state
+            .borrow()
+            .as_ref()
+            .is_some_and(AppState::quitting)
+    }
+
+    /// The settings as the controller keeps them, to be written.
+    pub fn settings(&self) -> Settings {
+        self.controller.settings.borrow().clone()
+    }
+
+    /// A copy of `name` from the left pane's folder to the right one's runs, as the engine
+    /// would tell of it: it is under way, a byte of it done, on that file.
+    pub fn copy_runs(&self, name: &str) {
+        let source = self.left.join(name).expect("a name");
+        let spec = JobSpec::Transfer(
+            TransferSpec::into_dir(
+                TransferMode::Copy,
+                std::slice::from_ref(&source),
+                &self.right,
+                TransferOptions::default(),
+            )
+            .expect("a transfer"),
+        );
+        let id = JobId(1);
+        self.controller.update(|state| {
+            state.track(jobs::Started {
+                id,
+                work: JobWork::of(&spec),
+                spec: Some(Arc::new(spec.clone())),
+                origin: Some(LEFT),
+                via_history: false,
+            });
+            Vec::new()
+        });
+        for event in [
+            JobEvent::State {
+                id,
+                state: JobState::Queued,
+            },
+            JobEvent::State {
+                id,
+                state: JobState::Running,
+            },
+            JobEvent::Progress {
+                id,
+                progress: Progress {
+                    done: Totals {
+                        files: 0,
+                        dirs: 0,
+                        bytes: 1,
+                    },
+                    total: Totals {
+                        files: 1,
+                        dirs: 0,
+                        bytes: 4,
+                    },
+                    current: Some(source.clone()),
+                    bytes_per_sec: 1,
+                    eta: None,
+                },
+            },
+        ] {
+            self.controller.job_event(event);
+        }
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// The places of the sidebar are `found`, as a worker that looked for them would hand them
+    /// over (they may have been made before a change of the language).
+    pub fn set_places(&self, found: &[Place]) {
+        self.controller.set_places(found);
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// The tabs that show 내 PC are given its listing, the drives of the sidebar, as the
+    /// controller's answer to their request would (it comes through the event loop).
+    pub fn list_computer(&self) {
+        self.controller.update(|state| {
+            let waiting: Vec<u64> = state
+                .panes()
+                .iter()
+                .flat_map(crate::pane::Pane::tabs)
+                .filter(|tab| shell_place_at(tab.location()) == Some(ShellPlace::Computer))
+                .map(crate::pane::Tab::generation)
+                .collect();
+            waiting
+                .into_iter()
+                .flat_map(|generation| state.list_computer(generation))
+                .collect()
+        });
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// The copy of `name` from the left pane's folder to the right one's has ended, and its undo
+    /// could not send the copy to the trash: a worker looks at the copy's original before the
+    /// copy is offered for a delete for good, under a note that stays while it does. Its answer
+    /// comes through the event loop: the check stays under way.
+    pub fn copies_check_runs(&self, name: &str) {
+        let (source, copy) = (
+            self.left.join(name).expect("a name"),
+            self.right.join(name).expect("a name"),
+        );
+        let copied = JobSpec::Transfer(
+            TransferSpec::into_dir(
+                TransferMode::Copy,
+                std::slice::from_ref(&source),
+                &self.right,
+                TransferOptions::default(),
+            )
+            .expect("a transfer"),
+        );
+        let record = UndoRecord::Copied {
+            created: vec![CreatedItem {
+                path: copy.clone(),
+                is_dir: false,
+                size: 4,
+                modified: None,
+                identity: None,
+            }],
+            overwritten: 0,
+            at: None,
+        };
+        let mut report = JobReport::new(JobId(11), &copied);
+        report.undo = Some(record.clone());
+        self.ended(copied, JobWork::Copy, report);
+        let undo = JobSpec::Undo(record);
+        let mut report = JobReport::new(JobId(12), &undo);
+        report.outcome = Outcome::CompletedWithErrors;
+        report.failures = vec![ItemFailure {
+            source: Some(copy),
+            target: None,
+            stage: Stage::Delete,
+            kind: ErrorKind::Unsupported,
+            message: String::new(),
+            reason: Some(FailureReason::TrashRefused),
+        }];
+        self.ended(undo, JobWork::Undo, report);
+    }
+
+    /// The job of `spec`, doing `work`, has ended with `report`, as the engine would tell of it.
+    fn ended(&self, spec: JobSpec, work: JobWork, report: JobReport) {
+        let id = report.id;
+        self.controller.update(|state| {
+            state.track(jobs::Started {
+                id,
+                work,
+                spec: Some(Arc::new(spec)),
+                origin: Some(LEFT),
+                via_history: work == JobWork::Undo,
+            });
+            Vec::new()
+        });
+        self.controller.job_event(JobEvent::Finished {
+            id,
+            report: Arc::new(report),
+        });
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// The window hides while its jobs go on behind the tray icon, as the question before it
+    /// closes offers (XFER-15), on a system that has a tray.
+    pub fn to_tray(&self) {
+        self.controller.update(|state| {
+            state.set_tray(true);
+            state.request_close()
+        });
+        self.controller.update(AppState::confirm_alternative);
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// The window shows again from behind the tray icon (its 창 열기).
+    pub fn from_tray(&self) {
+        self.controller
+            .update(|state| state.tray_command(TrayCommand::Open));
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// What the tray icon shows, while it shows: the view the controller gave it last.
+    pub fn tray(&self) -> Option<TrayView> {
+        self.tray.shown.borrow().clone()
+    }
+
+    /// How many times the controller had the tray icon take its words again.
+    pub fn tray_rewords(&self) -> usize {
+        self.tray.rewords.get()
+    }
+
+    /// The job panel's own window, once it has been made (LAY-09).
+    pub fn job_window(&self) -> Option<JobWindow> {
+        self.controller
+            .panel
+            .window
+            .borrow()
+            .as_ref()
+            .map(ComponentHandle::clone_strong)
+    }
+
+    /// The controller goes, and the engine shuts down.
+    pub fn finish(self) {
+        let Bench {
+            window,
+            controller,
+            jobs,
+            ..
+        } = self;
+        drop(controller);
+        super::end();
+        let _ = window.hide();
+        let wait = Duration::from_secs(10);
+        assert!(jobs.close_down_with_grace(wait, wait), "the engine ends");
+    }
+}
+
+/// A main window that a [`Bench`]'s window opened beside it ([`Bench::beside`]). The list of the
+/// app's windows keeps it until the bench finishes.
+pub struct Beside {
+    pub window: MainWindow,
+}
+
+impl fmt::Debug for Beside {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Beside").finish_non_exhaustive()
+    }
+}
+
+/// The tray icon of the [`Bench`]: what the controller asked it to show, and how many times it
+/// had it take its words again.
+#[derive(Debug, Default)]
+pub struct TrayRecord {
+    shown: RefCell<Option<TrayView>>,
+    rewords: Cell<usize>,
+}
+
+impl TrayHost for TrayRecord {
+    fn show(&self, view: &TrayView) -> bool {
+        *self.shown.borrow_mut() = Some(view.clone());
+        true
+    }
+
+    fn hide(&self) {
+        *self.shown.borrow_mut() = None;
+    }
+
+    fn reword(&self) {
+        self.rewords.set(self.rewords.get() + 1);
+    }
+}
+
+/// The menus of `window`, connected to its controller, ask the tests' answer whether a paste
+/// has files (none), not the system's clipboard: the tests run on threads of their own, and on
+/// macOS two threads that ask the pasteboard at once can crash the test binary.
+pub(crate) fn leave_the_clipboard(window: &MainWindow) {
+    window
+        .global::<ItemMenu<'_>>()
+        .on_no_files_to_paste(|| true);
+}

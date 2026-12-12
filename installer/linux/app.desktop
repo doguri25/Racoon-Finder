@@ -1,0 +1,25 @@
+# The desktop entry of the app, a template: install.sh drops these comment lines, fills in the
+# placeholders and writes it to $XDG_DATA_HOME/applications/<BUNDLE_ID>.desktop
+# (XDG_DATA_HOME defaults to ~/.local/share).
+#   @NAME@  the app's name, DISPLAY_NAME
+#   @EXEC@  the installed executable, quoted and escaped as the Exec key wants it
+#   @ICON@  the icon's name, BUNDLE_ID (the icon is icons/hicolor/256x256/apps/<BUNDLE_ID>.png)
+#   @APP_ID@  BUNDLE_ID, the app id (Wayland) and class (X11) the app gives its windows
+#           (slint::set_xdg_app_id in crates/rf-ui/src/lib.rs), so a dock matches them to this entry
+# %F: the app opens the first path it is given. MimeType lists it under "Open with" for folders;
+# install.sh doesn't change which app is the default for folders.
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=@NAME@
+Name[ko]=@NAME@
+GenericName=File Manager
+GenericName[ko]=파일 관리자
+Comment=Browse and manage files in two panes
+Comment[ko]=두 패널로 파일을 살펴보고 관리합니다
+Exec=@EXEC@ %F
+Icon=@ICON@
+StartupWMClass=@APP_ID@
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;

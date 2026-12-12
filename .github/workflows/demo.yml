@@ -1,0 +1,842 @@
+# Builds the demo app for each OS and uploads one downloadable package per platform
+# (README.md "데모 실행" tells users how to get and run them). A version tag (`v0.7.3`), or a
+# manual run with "release" ticked, also publishes the four packages, the two Windows installers and the macOS disk
+# image (seven files) as the GitHub release v<workspace version>, with docs/releases/<tag>.md as its notes,
+# and with the files' signed list (update.json, update.json.sig) when the secret RF_UPDATE_SIGNING_KEY is set.
+name: Demo build
+
+on:
+  push:
+    branches: [main, "feat/**"]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish the packages as the release v<workspace version> (creates the tag on this commit)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # File name of the guide inside every package; the text comes from installer/demo/<os>.txt.
+  GUIDE_NAME: "데모-안내.txt"
+
+jobs:
+  package:
+    name: package (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, platform: windows-x64, ext: zip }
+          - { os: windows-11-arm, platform: windows-arm64, ext: zip }
+          - { os: macos-15, platform: macos-arm64, ext: zip }
+          - { os: ubuntu-latest, platform: linux-x64, ext: tar.gz }
+    env:
+      PACKAGE: RaccoonFinder-demo-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Linux UI libraries
+        if: runner.os == 'Linux'
+        run: |
+          # Some runner images come with only Microsoft's package source, and then apt finds none
+          # of these: add Ubuntu's own archive when no source names it.
+          if ! grep -rqsE 'ubuntu\.com/ubuntu' /etc/apt/sources.list /etc/apt/sources.list.d/; then
+            codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+            printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: %s %s-updates %s-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+              "$codename" "$codename" "$codename" | sudo tee /etc/apt/sources.list.d/ubuntu-archive.sources > /dev/null
+          fi
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked -p raccoon-finder
+        env:
+          # Windows: link the C runtime into the .exe so it runs without the Visual C++ redistributable.
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+      # The launcher the Explorer replacement registers (apps/rf-open, PRD WINX-03): built with its
+      # own small profile, and under 1 MB or the job fails.
+      - name: Build the launcher (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --profile launcher --locked -p rf-open
+          if ($LASTEXITCODE -ne 0) { throw "cargo build of rf-open failed (exit $LASTEXITCODE)" }
+          $size = (Get-Item target/launcher/rf-open.exe).Length
+          Write-Host "rf-open.exe: $size bytes (it must stay under 1048576)"
+          if ($size -ge 1048576) {
+            Write-Host "::error::rf-open.exe is $size bytes: the launcher must stay under 1048576 bytes (PRD WINX-03)"
+            exit 1
+          }
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The exe carries its icon and version information (apps/raccoon-finder/build.rs; one
+          # resource holds both, so the version information stands for the icon too). A build
+          # that skipped them would still succeed: check what the file says.
+          $name = (Select-String -Path crates/rf-core/src/identity.rs -Pattern '^pub const DISPLAY_NAME: &str = "(.*)";$' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $info = (Get-Item target/release/raccoon-finder.exe).VersionInfo
+          Write-Host "raccoon-finder.exe: FileDescription '$($info.FileDescription)', FileVersion '$($info.FileVersion)'"
+          if ($info.FileDescription -cne $name -or $info.FileVersion -cne $version) {
+            Write-Host "::error file=apps/raccoon-finder/build.rs::raccoon-finder.exe's icon and version resource is missing or wrong: FileDescription '$($info.FileDescription)' should be '$name', FileVersion '$($info.FileVersion)' should be '$version'"
+            exit 1
+          }
+          $dir = Join-Path dist $env:PACKAGE
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          Copy-Item target/release/raccoon-finder.exe $dir
+          # The launcher sits beside the app it starts.
+          Copy-Item target/launcher/rf-open.exe $dir
+          # Empty marker: the app keeps all its data in the `data` folder next to the .exe,
+          # so deleting the folder removes everything (PRD INST-06, identity::PORTABLE_MARKER).
+          New-Item -ItemType File -Path (Join-Path $dir portable) | Out-Null
+          Copy-Item installer/demo/windows.txt (Join-Path $dir $env:GUIDE_NAME)
+          # The files sit at the top of the zip: Explorer's "Extract All" already makes a folder.
+          Compress-Archive -Path (Join-Path $dir '*') -DestinationPath "dist/$($env:PACKAGE).zip"
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The bundle's name and identifier come from crates/rf-core/src/identity.rs.
+          ident() { sed -n "s/^pub const $1: &str = \"\(.*\)\";\$/\1/p" crates/rf-core/src/identity.rs; }
+          app_name=$(ident DISPLAY_NAME)
+          bundle_id=$(ident BUNDLE_ID)
+          plist=installer/macos/Info.plist
+          check() {
+            local value
+            value=$(plutil -extract "$1" raw -o - "$plist")
+            if [ "$value" != "$2" ]; then
+              echo "::error file=$plist::$1 is '$value' but identity.rs says '$2'"
+              exit 1
+            fi
+          }
+          check CFBundleName "$app_name"
+          check CFBundleDisplayName "$app_name"
+          check CFBundleIdentifier "$bundle_id"
+          # The executable the bundle starts is the one copied into it below.
+          bundle_exe=$(plutil -extract CFBundleExecutable raw -o - "$plist")
+          if [ "$bundle_exe" != raccoon-finder ]; then
+            echo "::error file=$plist::CFBundleExecutable is '$bundle_exe' but the app's executable is raccoon-finder"
+            exit 1
+          fi
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "raccoon-finder"))')
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::CFBundleVersion needs a plain x.y.z version, got '$version'"
+            exit 1
+          fi
+          app="dist/$PACKAGE/$app_name.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp target/release/raccoon-finder "$app/Contents/MacOS/"
+          # The bundle's icon (scripts/make-icons.py draws it): Info.plist's CFBundleIconFile
+          # names it without its extension. Copied before the bundle is signed.
+          icns=installer/icons/app.icns
+          if [ ! -s "$icns" ]; then
+            echo "::error file=$icns::the app's icon is missing"
+            exit 1
+          fi
+          icon_name=$(plutil -extract CFBundleIconFile raw -o - "$plist")
+          if [ "$icon_name" != AppIcon ]; then
+            echo "::error file=$plist::CFBundleIconFile is '$icon_name' but the bundle's icon is AppIcon.icns"
+            exit 1
+          fi
+          cp "$icns" "$app/Contents/Resources/AppIcon.icns"
+          sed "s/__VERSION__/$version/g" "$plist" > "$app/Contents/Info.plist"
+          plutil -lint "$app/Contents/Info.plist"
+          # Ad-hoc signature: not notarized, but Apple silicon refuses to run unsigned code.
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          cp installer/demo/macos.txt "dist/$PACKAGE/$GUIDE_NAME"
+          ditto -c -k --keepParent "dist/$PACKAGE" "dist/$PACKAGE.zip"
+
+          # Disk image: the app, a link to /Applications to drag it onto, and the guide.
+          # ditto keeps the signature and the executable bits of the bundle.
+          dmg="RaccoonFinder-demo-$version-macos-arm64.dmg"
+          stage="$RUNNER_TEMP/dmg-stage"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          ditto "$app" "$stage/$app_name.app"
+          ln -s /Applications "$stage/Applications"
+          cp installer/demo/macos.txt "$stage/$GUIDE_NAME"
+          # hdiutil sometimes fails with "Resource busy" on the runners (diskimages-help still
+          # running): retry a few times before giving up.
+          made=0
+          for attempt in 1 2 3 4 5; do
+            if hdiutil create -volname "Raccoon Finder" -srcfolder "$stage" -ov -format UDZO "dist/$dmg"; then
+              made=1
+              break
+            fi
+            echo "hdiutil attempt $attempt failed; retrying"
+            sleep $((attempt * 5))
+          done
+          test "$made" = 1
+          test -s "dist/$dmg"
+          echo "DMG_NAME=$dmg" >> "$GITHUB_ENV"
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "dist/$PACKAGE"
+          cp target/release/raccoon-finder "dist/$PACKAGE/"
+          # The install and removal scripts, the menu entry's template they fill in, and the
+          # app's icon, 256 px (scripts/make-icons.py draws it), for the menu (installer/linux).
+          cp installer/linux/install.sh installer/linux/uninstall.sh installer/linux/app.desktop "dist/$PACKAGE/"
+          cp installer/icons/app-256.png "dist/$PACKAGE/"
+          cp installer/demo/linux.txt "dist/$PACKAGE/$GUIDE_NAME"
+          # tar keeps the modes: the program and the scripts run as they come out of it.
+          chmod 755 "dist/$PACKAGE/raccoon-finder" "dist/$PACKAGE/install.sh" "dist/$PACKAGE/uninstall.sh"
+          chmod 644 "dist/$PACKAGE/app.desktop" "dist/$PACKAGE/app-256.png" "dist/$PACKAGE/$GUIDE_NAME"
+          tar -czf "dist/$PACKAGE.tar.gz" -C dist "$PACKAGE"
+
+      # The Linux package's install.sh and uninstall.sh (installer/linux), as a person runs them,
+      # in a home folder of their own: install, the installed program starts, install again (the
+      # upgrade, without XDG_DATA_HOME, as an update the app starts may run), an install refused
+      # while the app's lock is held, the removal (also without it), and a removal with nothing
+      # installed. The scripts are POSIX sh, checked by the shellcheck of the runner image.
+      - name: Try the Linux install and removal
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v shellcheck > /dev/null; then
+            echo "::error::shellcheck is not on this runner image: the install scripts are not checked"
+            exit 1
+          fi
+          shellcheck --version
+          shellcheck -s sh installer/linux/install.sh installer/linux/uninstall.sh
+          # The names come from crates/rf-core/src/identity.rs; the executable is the package's.
+          ident() { sed -n "s/^pub const $1: &str = \"\(.*\)\";\$/\1/p" crates/rf-core/src/identity.rs; }
+          data_dir_name=$(ident DATA_DIR_NAME)
+          bundle_id=$(ident BUNDLE_ID)
+          exe_name=raccoon-finder
+          work=$(mktemp -d "$RUNNER_TEMP/rf-linux.XXXXXX")
+          mkdir "$work/unpacked" "$work/home" "$work/data" "$work/tmp"
+          tar -xzf "dist/$PACKAGE.tar.gz" -C "$work/unpacked"
+          pkg=$work/unpacked/$PACKAGE
+          for file in "$exe_name" install.sh uninstall.sh; do
+            test -x "$pkg/$file" || { echo "::error::$file in the tar.gz is not executable"; exit 1; }
+          done
+          # A home, data and temp folder of their own: --cleanup deletes the app's entries in the
+          # temp folder too.
+          export HOME=$work/home XDG_DATA_HOME=$work/data TMPDIR=$work/tmp
+          prog=$HOME/.local/lib/$data_dir_name
+          link=$HOME/.local/bin/$exe_name
+          entry=$XDG_DATA_HOME/applications/$bundle_id.desktop
+          icon=$XDG_DATA_HOME/icons/hicolor/256x256/apps/$bundle_id.png
+          data_root=$HOME/.local/share/$data_dir_name
+          installed() {
+            local file
+            for file in "$prog/$exe_name" "$prog/uninstall.sh" "$prog/app-256.png" "$prog/installed" "$entry" "$icon"; do
+              test -f "$file" || { echo "::error::after $1, $file is missing"; exit 1; }
+            done
+            test -x "$prog/$exe_name" && test -x "$prog/uninstall.sh" || { echo "::error::after $1, the program is not executable"; exit 1; }
+            test -L "$link" || { echo "::error::after $1, $link is not a symbolic link"; exit 1; }
+            test "$(readlink -f "$link")" = "$(readlink -f "$prog/$exe_name")" || { echo "::error::after $1, $link leads to $(readlink -f "$link")"; exit 1; }
+            # The entry runs the installed program, quoted, with the paths it is given; its icon and
+            # its windows' class are the bundle id the app gives its windows.
+            if ! grep -qxF "Exec=\"$prog/$exe_name\" %F" "$entry" || ! grep -qxF "Icon=$bundle_id" "$entry" ||
+              ! grep -qxF "StartupWMClass=$bundle_id" "$entry"; then
+              echo "::error::after $1, the menu entry does not run the program, show the icon or name the windows' class"
+              cat "$entry"
+              exit 1
+            fi
+            if command -v desktop-file-validate > /dev/null; then
+              desktop-file-validate "$entry"
+              echo "after $1: desktop-file-validate passed the menu entry"
+            else
+              echo "after $1: desktop-file-validate is not on this runner image, so the menu entry was not validated"
+            fi
+            if find "$prog" "$XDG_DATA_HOME" -name '*.new' | grep .; then
+              echo "::error::after $1, a .new file is left"
+              exit 1
+            fi
+          }
+
+          "$pkg/install.sh"
+          installed "the install"
+          # The program starts through the link (a missing library or a crash at start would show
+          # here); --cleanup-plan lists what --cleanup would do and changes nothing.
+          "$link" --cleanup-plan
+          # The menu entry and the icon stay where the first install put them (it recorded them in
+          # the program folder), whatever XDG_DATA_HOME says now.
+          env -u XDG_DATA_HOME "$pkg/install.sh"
+          installed "the upgrade"
+          if [ -e "$HOME/.local/share/applications/$bundle_id.desktop" ]; then
+            echo "::error::the upgrade without XDG_DATA_HOME made a second menu entry"
+            exit 1
+          fi
+
+          # While the app's instance lock is held, the install changes nothing and ends with 3.
+          mkdir -p "$data_root/state"
+          touch -d '2000-01-01' "$prog/$exe_name"
+          code=0
+          flock "$data_root/state/instance.lock" "$pkg/install.sh" || code=$?
+          if [ "$code" != 3 ]; then
+            echo "::error::install.sh with the app's lock held ended with $code, not 3"
+            exit 1
+          fi
+          if [ "$(date -r "$prog/$exe_name" +%Y)" != 2000 ]; then
+            echo "::error::install.sh with the app's lock held replaced the program"
+            exit 1
+          fi
+
+          # The removal: --cleanup deletes the data folder (the state folder made above), then the
+          # script removes what install.sh made, where the first install recorded it.
+          env -u XDG_DATA_HOME "$prog/uninstall.sh"
+          for path in "$prog" "$link" "$entry" "$icon" "$data_root"; do
+            if [ -e "$path" ] || [ -L "$path" ]; then
+              echo "::error::$path is still there after uninstall.sh"
+              exit 1
+            fi
+          done
+          # Once more, with nothing installed: it says so and ends with 0.
+          said=$(env -u LANGUAGE LC_ALL=C "$pkg/uninstall.sh")
+          printf '%s\n' "$said"
+          if ! printf '%s\n' "$said" | grep -q "isn't installed for this user"; then
+            echo "::error::uninstall.sh with nothing installed did not say so"
+            exit 1
+          fi
+
+      # Uploaded as-is (not zipped again): a zipped artifact loses the executable bits that
+      # the macOS app and the Linux binary need, and users would get a zip inside a zip.
+      # The artifact is named after the file, e.g. RaccoonFinder-demo-windows-x64.zip.
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ env.PACKAGE }}.${{ matrix.ext }}
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
+      - name: Upload the macOS disk image
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ env.DMG_NAME }}
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
+
+  # Wraps the Windows packages' raccoon-finder.exe in a per-user Inno Setup installer
+  # (installer/windows/). Unsigned, like the packages.
+  installer:
+    name: installer (windows)
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      # The packages were uploaded as they are (archive: false); skip-decompress keeps the zip whole.
+      - uses: actions/download-artifact@v8
+        with:
+          name: RaccoonFinder-demo-windows-x64.zip
+          path: pkg
+          skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: RaccoonFinder-demo-windows-arm64.zip
+          path: pkg
+          skip-decompress: true
+      - name: Build the installers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Same source as the release job: the first `version = "..."` line of the root Cargo.toml.
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "need a plain x.y.z version, got '$version'" }
+          "INSTALLER_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          # The script needs Inno Setup 6.3 or newer (it also checks this itself). Use the
+          # preinstalled one when it is new enough, else install a pinned 6.x. Not the latest
+          # package: a 7.x installs elsewhere and the paths below would not hold.
+          function Find-Iscc {
+            $found = @()
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $found += $cmd.Source }
+            foreach ($dir in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, (Join-Path $env:LOCALAPPDATA 'Programs'), 'C:\ProgramData\chocolatey\lib', 'C:\ProgramData\chocolatey\bin')) {
+              if ($dir -and (Test-Path $dir)) {
+                $found += Get-ChildItem -Path $dir -Filter ISCC.exe -Recurse -Depth 2 -ErrorAction SilentlyContinue | ForEach-Object FullName
+              }
+            }
+            foreach ($candidate in $found | Select-Object -Unique) {
+              try {
+                $info = (Get-Item $candidate).VersionInfo
+                Write-Host "candidate: $candidate file=$($info.FileVersionRaw) product=$($info.ProductVersion)"
+                # ISCC.exe's own file version need not equal the Inno Setup version, so also trust
+                # the 'Inno Setup 6' install folder (Inno Setup 7 installs elsewhere).
+                $v = [version]($info.FileVersionRaw.ToString())
+                if (($v -ge [version]'6.3.0' -and $v.Major -eq 6) -or $candidate -like '*\Inno Setup 6\ISCC.exe') { return $candidate }
+              } catch { Write-Host "skipping ${candidate}: $_" }
+            }
+            return $null
+          }
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            # The image's chocolatey record says InnoSetup 6.7.1 is installed but no compiler is on
+            # disk (and 6.4.3 is not in the feed): reinstall the package that is known to exist.
+            choco install innosetup --version=6.7.1 --force -y --no-progress
+            $iscc = Find-Iscc
+            if (-not $iscc) {
+              Get-ChildItem -Path 'C:\Program Files*' -Filter 'Inno*' -Directory -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "found dir: $($_.FullName)" }
+              Get-ChildItem -Path 'C:\ProgramData\chocolatey\lib\InnoSetup' -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 40 | ForEach-Object { Write-Host "choco lib: $($_.FullName)" }
+              Get-ChildItem -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Inno Setup*' } | ForEach-Object { Write-Host "uninstall key: $($_.PSChildName) -> $((Get-ItemProperty $_.PSPath).InstallLocation)" }
+              throw "no Inno Setup 6.3+ found (choco exit $LASTEXITCODE)"
+            }
+          }
+          if (-not (Test-Path $iscc)) { throw 'ISCC.exe not found' }
+          Write-Host "ISCC: $iscc ($((Get-Item $iscc).VersionInfo.ProductVersion))"
+
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          $out = (Resolve-Path dist).Path
+          foreach ($arch in 'x64', 'arm64') {
+            $zip = "pkg/RaccoonFinder-demo-windows-$arch.zip"
+            $src = Join-Path $env:RUNNER_TEMP "src-$arch"
+            Expand-Archive -Path $zip -DestinationPath $src -Force
+            foreach ($file in 'raccoon-finder.exe', 'rf-open.exe') {
+              if (-not (Test-Path (Join-Path $src $file))) { throw "$zip has no $file" }
+            }
+            & $iscc "/DAppVersion=$version" "/DArch=$arch" "/DSource=$src" "/O$out" installer/windows/raccoon-finder.iss
+            if ($LASTEXITCODE -ne 0) { throw "ISCC failed for $arch (exit $LASTEXITCODE)" }
+            $setup = Join-Path $out "RaccoonFinder-setup-$version-windows-$arch.exe"
+            if (-not (Test-Path $setup)) { throw "$setup was not produced" }
+          }
+          Get-ChildItem $out | Format-Table Name, Length
+
+      # Silent installs and uninstalls of the x64 installer on the runner (no UI is needed with
+      # /VERYSILENT), against the runner's own empty profile:
+      # 1. with the task winx the install makes the File Explorer replacement (`--winx on`);
+      #    an uninstall while the app holds its lock stops and removes nothing; the next one's
+      #    --cleanup puts the registration back as it was;
+      # 2. once the replacement is turned off, a silent upgrade without /TASKS leaves it off
+      #    (UsePreviousTasks=no).
+      - name: Smoke-test the x64 installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Get-ChildItem dist -Filter 'RaccoonFinder-setup-*-windows-x64.exe').FullName
+          $dir = Join-Path $env:RUNNER_TEMP 'rfinst'
+          $exe = Join-Path $dir 'raccoon-finder.exe'
+          $launcher = Join-Path $dir 'rf-open.exe'
+          $logs = [System.Collections.Generic.List[string]]::new()
+          # The keys the replacement sets, without Win+E (crates/rf-ui/src/winx.rs, `changes`).
+          $keys = @(
+            'Directory\shell\open\command'
+            'Directory\shell\explore\command'
+            'Drive\shell\open\command'
+            'Drive\shell\explore\command'
+            'CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\open\command'
+            'CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell\open\command'
+          ) | ForEach-Object { "HKCU:\Software\Classes\$_" }
+          # Each key: $null when absent, else its default value ($null inside when it has none).
+          function Read-Keys {
+            $state = @{}
+            foreach ($key in $keys) {
+              $state[$key] = if (Test-Path -LiteralPath $key) {
+                [pscustomobject]@{ Value = (Get-Item -LiteralPath $key).GetValue('', $null, 'DoNotExpandEnvironmentNames') }
+              } else { $null }
+            }
+            return $state
+          }
+          function Format-Key($state) {
+            if ($null -eq $state) { return 'absent' }
+            if ($null -eq $state.Value) { return 'no default value' }
+            return "'$($state.Value)'"
+          }
+          function Show-Keys($label, $state) {
+            foreach ($key in $keys) { Write-Host "${label}: $key = $(Format-Key $state[$key])" }
+          }
+          function Assert-Replaced($label) {
+            $state = Read-Keys
+            Show-Keys $label $state
+            foreach ($key in $keys) {
+              $value = $state[$key]
+              if ($null -eq $value -or $null -eq $value.Value -or
+                  $value.Value.IndexOf($launcher, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+                throw "${label}: $key does not run $launcher"
+              }
+            }
+          }
+          function Assert-AsBefore($label) {
+            $state = Read-Keys
+            Show-Keys $label $state
+            foreach ($key in $keys) {
+              $was = $before[$key]
+              $now = $state[$key]
+              if ($null -eq $was) {
+                if ($null -ne $now) { throw "${label}: $key was absent before the first install and is there" }
+              } elseif ($null -eq $now -or -not ($now.Value -ceq $was.Value)) {
+                throw "${label}: $key is not as it was before the first install ($(Format-Key $was))"
+              }
+            }
+          }
+          function Install($name, [string[]] $more) {
+            $log = Join-Path $env:RUNNER_TEMP "$name.log"
+            $logs.Add($log)
+            $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=$dir", "/LOG=$log")
+            if ($more) { $arguments += $more }
+            $p = Start-Process -FilePath $setup -PassThru -ArgumentList $arguments
+            if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "${name}: the installer did not finish in 120 s" }
+            if ($p.ExitCode -ne 0) { throw "${name}: installer exit code $($p.ExitCode)" }
+            foreach ($file in $exe, $launcher) { if (-not (Test-Path $file)) { throw "${name}: $file was not installed" } }
+            if (Test-Path (Join-Path $dir 'portable')) { throw "${name}: the installer put a portable marker in the install folder" }
+            return Get-Content $log -Raw
+          }
+          # The uninstaller copies itself to a temp folder and runs from there. The process started
+          # here waits for that copy: it ends with 0 once the files are being removed (the copy goes
+          # on removing them), and with 1 when the uninstall stopped (the copy has ended).
+          function Uninstall($name) {
+            $log = Join-Path $env:RUNNER_TEMP "$name.log"
+            $logs.Add($log)
+            $p = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -PassThru -ArgumentList @(
+              '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log")
+            if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "${name}: the uninstaller did not finish in 180 s" }
+            if (-not (Test-Path $log)) { throw "${name}: the uninstaller wrote no log" }
+            return [pscustomobject]@{ Code = $p.ExitCode; LogFile = $log }
+          }
+          function Uninstall-All($name) {
+            $result = Uninstall $name
+            if ($result.Code -ne 0) { throw "${name}: uninstaller exit code $($result.Code)" }
+            $deadline = (Get-Date).AddSeconds(90)
+            while ((Test-Path $dir) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
+            if (Test-Path $dir) { throw "${name}: the install folder is still there after 90 s: $dir" }
+            # The uninstaller goes on after some failures of --cleanup and only logs them: the job must not.
+            $log = Get-Content $result.LogFile -Raw
+            if ($log -notmatch '--cleanup done') { throw "${name}: the uninstaller did not run --cleanup (see its log below)" }
+            if ($log -match '--cleanup failed|--cleanup exit code|--cleanup not run|stopping the uninstall') {
+              throw "${name}: --cleanup did not end cleanly (see its log below)"
+            }
+          }
+          function Run-App($name, [string[]] $arguments) {
+            $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait -NoNewWindow
+            if ($p.ExitCode -ne 0) { throw "${name}: raccoon-finder.exe $arguments exit code $($p.ExitCode)" }
+          }
+
+          $before = Read-Keys
+          Show-Keys 'before the first install' $before
+          try {
+            # 1. The install with the replacement, then its removal.
+            $log = Install 'install' '/TASKS="winx"'
+            # The installer goes on when --winx on fails and only logs it: the job must not.
+            if ($log -match '--winx on failed') { throw 'the installer could not turn the replacement on (see the log below)' }
+            if ($log -notmatch '--winx on done') { throw 'the installer did not run --winx on for /TASKS="winx" (see the log below)' }
+            Assert-Replaced 'after the install'
+            # The installed program starts on this runner (a missing DLL or a crash at start would
+            # show here); --cleanup-plan lists what --cleanup would do and changes nothing.
+            Run-App 'plan' '--cleanup-plan'
+
+            # The app "runs": its instance lock (state\instance.lock in the local data folder, a
+            # file lock, rf_ui::instance) is held here. --cleanup asks it to quit, waits 30 s and
+            # ends with 3, and the uninstall stops before removing anything.
+            $lockFile = Join-Path $env:LOCALAPPDATA 'RaccoonFinder\state\instance.lock'
+            New-Item -ItemType Directory -Force -Path (Split-Path $lockFile) | Out-Null
+            $held = [System.IO.File]::Open($lockFile, 'OpenOrCreate', 'ReadWrite', 'ReadWrite')
+            try {
+              $held.Lock(0, 1)
+              $result = Uninstall 'uninstall-while-running'
+            } finally {
+              $held.Dispose()
+            }
+            if ($result.Code -eq 0) { throw 'the uninstall while the app runs did not stop (exit code 0)' }
+            $log = Get-Content $result.LogFile -Raw
+            if ($log -notmatch '--cleanup exit code 3') { throw 'the uninstall while the app runs did not see --cleanup end with 3 (see its log below)' }
+            if ($log -notmatch 'stopping the uninstall') { throw 'the uninstall while the app runs did not stop (see its log below)' }
+            foreach ($file in $exe, $launcher, (Join-Path $dir 'unins000.exe')) {
+              if (-not (Test-Path $file)) { throw "the stopped uninstall removed $file" }
+            }
+            Assert-Replaced 'after the stopped uninstall'
+
+            Uninstall-All 'uninstall'
+            Assert-AsBefore 'after the uninstall'
+
+            # 2. An upgrade does not turn the replacement on again once it was turned off.
+            $log = Install 'install-again' '/TASKS="winx"'
+            if ($log -notmatch '--winx on done') { throw 'the second install did not run --winx on (see the log below)' }
+            Assert-Replaced 'after the second install'
+            Run-App 'winx off' @('--winx', 'off')
+            Assert-AsBefore 'after --winx off'
+            $log = Install 'upgrade'
+            if ($log -match '--winx on') { throw 'the upgrade without /TASKS ran --winx on (see the log below)' }
+            Assert-AsBefore 'after the upgrade'
+            Uninstall-All 'uninstall-again'
+            Assert-AsBefore 'after the second uninstall'
+          }
+          catch {
+            Write-Host '::group::The keys under HKCU\Software\Classes\Directory\shell'
+            $shell = 'HKCU:\Software\Classes\Directory\shell'
+            if (Test-Path -LiteralPath $shell) {
+              Get-ChildItem -LiteralPath $shell -Recurse | ForEach-Object { $_ | Format-List | Out-String | Write-Host }
+            } else {
+              Write-Host "$shell is absent"
+            }
+            Write-Host '::endgroup::'
+            throw
+          }
+          finally {
+            foreach ($log in $logs) {
+              if (Test-Path $log) { Write-Host "::group::$log"; Get-Content $log; Write-Host '::endgroup::' }
+            }
+          }
+
+      # The workflow knows the version, so the paths are exact (no glob). INSTALLER_VERSION is
+      # set by the build step above.
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/RaccoonFinder-setup-${{ env.INSTALLER_VERSION }}-windows-x64.exe
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/RaccoonFinder-setup-${{ env.INSTALLER_VERSION }}-windows-arm64.exe
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
+
+  # A version tag, or a manual run with "release", publishes the packages of this run as a
+  # pre-release (a demo, not 1.0). The tag names the workspace version, and its notes must exist;
+  # a manual run creates the tag on the commit it built. With the secret RF_UPDATE_SIGNING_KEY the
+  # release also gets the signed list of its files that the app's one-step update needs.
+  #
+  # Two jobs. `release` builds rf-update's list writer, which runs crates.io code, and writes the
+  # list: it has no secret and only reads the repository. `publish`, on a fresh runner, compiles
+  # nothing and runs no action but checkout and download-artifact: it alone has the signing key
+  # and the write token. It checks the files and the list again itself, then signs and publishes.
+  release:
+    name: release
+    needs: [package, installer]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # The job builds crates.io code: no token is kept in .git/config.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          tag="v$version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not name the workspace version $version"
+            exit 1
+          fi
+          test -f "docs/releases/$tag.md" || { echo "::error::docs/releases/$tag.md is missing"; exit 1; }
+          echo "name=$tag" >> "$GITHUB_OUTPUT"
+      # The packages were uploaded as they are (archive: false). download-artifact v8 would
+      # still unpack the three that are zip files, so skip-decompress keeps them whole.
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+          skip-decompress: true
+      # The seven files, checked, and their list in $RUNNER_TEMP for the steps below.
+      - name: Check the release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 4 packages (3 archives + the Linux tar.gz), 2 Windows installers and 1 macOS disk image.
+          mapfile -t files < <(find dist -type f \( -name 'RaccoonFinder-demo-*' -o -name 'RaccoonFinder-setup-*.exe' \) | sort)
+          printf '%s\n' "${files[@]}"
+          packages=$(printf '%s\n' "${files[@]}" | grep -c 'RaccoonFinder-demo-.*\.\(zip\|tar\.gz\)$' || true)
+          installers=$(printf '%s\n' "${files[@]}" | grep -c 'RaccoonFinder-setup-.*\.exe$' || true)
+          images=$(printf '%s\n' "${files[@]}" | grep -c 'RaccoonFinder-demo-.*-macos-arm64\.dmg$' || true)
+          if [ "$packages" -ne 4 ] || [ "$installers" -ne 2 ] || [ "$images" -ne 1 ] || [ "${#files[@]}" -ne 7 ]; then
+            echo "::error::expected 4 packages + 2 installers + 1 disk image (7 files), found $packages packages, $installers installers, $images disk images, ${#files[@]} files"
+            exit 1
+          fi
+          printf '%s\n' "${files[@]}" > "$RUNNER_TEMP/release-files"
+
+      # The list of the files (PRD 4.3, SEC-02): update.json is each file's name, SHA-256 and size,
+      # written by rf-update itself (examples/update-list.rs), so its form has one source. The
+      # runner's Rust (rustup, with rust-toolchain.toml) builds the writer: nothing is installed.
+      # No cache: a restored cache could run code here, and the build takes seconds. The list is
+      # written even for an unsigned release, so a broken writer fails it too.
+      - name: Build the update list's writer
+        run: cargo build --locked -p rf-update --example update-list
+      - name: Write the update list
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.name }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < "$RUNNER_TEMP/release-files"
+          cargo run --locked --quiet -p rf-update --example update-list -- "${TAG#v}" "${files[@]}" > dist/update.json
+          cat dist/update.json
+      # As it is (archive: false): the artifact is named update.json.
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/update.json
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
+
+  # Signs the list and publishes the release. Nothing from `release` is trusted but as data: the
+  # tag and the seven files are checked again here, and update.json must list exactly those files
+  # for this version before it is signed.
+  publish:
+    name: publish
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # For Cargo.toml, the release notes and the update key's public half. No token is kept in
+      # .git/config: gh takes GH_TOKEN in the publish step.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The same check as in `release`.
+      - name: Check the tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          tag="v$version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not name the workspace version $version"
+            exit 1
+          fi
+          test -f "docs/releases/$tag.md" || { echo "::error::docs/releases/$tag.md is missing"; exit 1; }
+          echo "name=$tag" >> "$GITHUB_OUTPUT"
+      # The seven files and update.json.
+      # The packages were uploaded as they are (archive: false). download-artifact v8 would
+      # still unpack the three that are zip files, so skip-decompress keeps them whole.
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+          skip-decompress: true
+      # The same check as in `release`.
+      - name: Check the release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 4 packages (3 archives + the Linux tar.gz), 2 Windows installers and 1 macOS disk image.
+          mapfile -t files < <(find dist -type f \( -name 'RaccoonFinder-demo-*' -o -name 'RaccoonFinder-setup-*.exe' \) | sort)
+          printf '%s\n' "${files[@]}"
+          packages=$(printf '%s\n' "${files[@]}" | grep -c 'RaccoonFinder-demo-.*\.\(zip\|tar\.gz\)$' || true)
+          installers=$(printf '%s\n' "${files[@]}" | grep -c 'RaccoonFinder-setup-.*\.exe$' || true)
+          images=$(printf '%s\n' "${files[@]}" | grep -c 'RaccoonFinder-demo-.*-macos-arm64\.dmg$' || true)
+          if [ "$packages" -ne 4 ] || [ "$installers" -ne 2 ] || [ "$images" -ne 1 ] || [ "${#files[@]}" -ne 7 ]; then
+            echo "::error::expected 4 packages + 2 installers + 1 disk image (7 files), found $packages packages, $installers installers, $images disk images, ${#files[@]} files"
+            exit 1
+          fi
+          printf '%s\n' "${files[@]}" > "$RUNNER_TEMP/release-files"
+      # update.json is, byte for byte, the list of the seven files for this version, in the form
+      # rf-update's Manifest::to_json writes (compact JSON, the keys in this order, then a newline;
+      # the fixture test pins it): the key never signs bytes another parser could read otherwise.
+      - name: Check the update list
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.name }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < "$RUNNER_TEMP/release-files"
+          /usr/bin/python3 -I - "${TAG#v}" dist/update.json "${files[@]}" <<'EOF'
+          import hashlib, json, os, sys
+          version, listing, paths = sys.argv[1], sys.argv[2], sys.argv[3:]
+          files = []
+          for path in sorted(paths, key=lambda p: os.path.basename(p).encode()):
+              digest = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b""):
+                      digest.update(chunk)
+              files.append({"name": os.path.basename(path), "sha256": digest.hexdigest(), "size": os.path.getsize(path)})
+          expected = json.dumps({"version": version, "files": files}, separators=(",", ":"), ensure_ascii=False) + "\n"
+          try:
+              with open(listing, "rb") as f:
+                  got = f.read()
+          except OSError as e:
+              print(f"::error::update.json could not be read: {e.strerror}")
+              sys.exit(1)
+          if got != expected.encode():
+              print(f"::error::update.json is not, byte for byte, the list of the seven files of {version} (names, SHA-256 and sizes)")
+              sys.exit(1)
+          EOF
+      # The key is the update key's ed25519 private key in PEM (`openssl genpkey -algorithm
+      # ed25519`), whose public half is installer/update/update-key.pub.pem. Only the system's bash
+      # and tools run here, by their paths in /usr/bin. The key is written to a file only this user
+      # can read, removed on any exit, and never printed. Without it the release goes out with
+      # neither file: the app then only tells people of it (no one-step install).
+      - name: Sign the update list
+        shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
+        env:
+          TAG: ${{ steps.tag.outputs.name }}
+          RF_UPDATE_SIGNING_KEY: ${{ secrets.RF_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          export PATH=/usr/bin:/bin
+          if [ -z "${RF_UPDATE_SIGNING_KEY:-}" ]; then
+            rm -f dist/update.json dist/update.json.sig
+            echo "::warning::RF_UPDATE_SIGNING_KEY is not set: $TAG goes out unsigned, without update.json and update.json.sig, so the app only tells people of it (no one-step install)"
+            exit 0
+          fi
+          if [ ! -x /usr/bin/openssl ]; then
+            echo "::error::/usr/bin/openssl is not on this runner: update.json cannot be signed"
+            exit 1
+          fi
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/update-key.XXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$RF_UPDATE_SIGNING_KEY" > "$key"
+          # An empty pass phrase and no stdin: an encrypted key fails at once, never waits.
+          if ! /usr/bin/openssl pkeyutl -sign -rawin -inkey "$key" -passin pass: -in dist/update.json -out dist/update.json.sig < /dev/null; then
+            echo "::error::RF_UPDATE_SIGNING_KEY could not sign update.json: it is not an unencrypted ed25519 private key in PEM"
+            exit 1
+          fi
+          rm -f -- "$key"
+          size=$(wc -c < dist/update.json.sig)
+          if [ "$size" -ne 64 ]; then
+            echo "::error::update.json.sig has $size bytes, where an ed25519 signature has 64: RF_UPDATE_SIGNING_KEY is not the update key"
+            exit 1
+          fi
+          if ! /usr/bin/openssl pkeyutl -verify -rawin -pubin -inkey installer/update/update-key.pub.pem -sigfile dist/update.json.sig -in dist/update.json < /dev/null; then
+            echo "::error::update.json.sig does not verify with installer/update/update-key.pub.pem: the secret RF_UPDATE_SIGNING_KEY is not the update key"
+            exit 1
+          fi
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.name }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < "$RUNNER_TEMP/release-files"
+          # The signed list goes with them when the step above made it: both of its files, or neither.
+          lists=()
+          if [ -e dist/update.json ] || [ -e dist/update.json.sig ]; then
+            if [ ! -f dist/update.json ] || [ ! -f dist/update.json.sig ]; then
+              echo "::error::dist has only one of update.json and update.json.sig"
+              exit 1
+            fi
+            lists=(dist/update.json dist/update.json.sig)
+          fi
+          tag=$TAG
+          # A pushed tag is used as it is; a manual run tags the commit it built.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi
+          gh release create "$tag" "${files[@]}" "${lists[@]}" "${where[@]}" --prerelease \
+            --title "Raccoon Finder ${tag#v} (데모)" \
+            --notes-file "docs/releases/$tag.md"

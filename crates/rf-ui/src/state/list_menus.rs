@@ -1,0 +1,451 @@
+//! The menus of a pane's list and of what the list does, drawn by the app (THEME-07,
+//! [`super::menu`]) as the 보기 menu is ([`super::view_menu`]):
+//!
+//! - [`row_menu`], the menu of the items chosen (a right press on one, the menu key, Linux's
+//!   Shift+F10, macOS's ⌃↩, a long press): move and copy first (OPS-05), then the clipboard,
+//!   and 속성 last, as in File Explorer, each command with its key (KEY-03); in the trash
+//!   (NAV-16) 복원, 위치를 골라 꺼내기… and 영구 삭제… alone, and 열기 alone on a drive of 내 PC;
+//! - [`blank_menu`], the menu of the part of the list without items, the folder's: a new folder
+//!   or file there, a paste, 되돌리기 and 다시 실행, 새로 고침 (NAV-13), a terminal there (OPS-11)
+//!   and the folder's own 속성, and 툴바 보이기 while the toolbar is hidden (LAY-10);
+//! - [`drop_menu`], the menu of a drop that asks what to do (놓을 때 묻기, DND-04);
+//! - [`open_with_menu`], the apps that can open a file (연결 프로그램, macOS);
+//! - [`visits_menu`], the visit history under 뒤로 and 앞으로 (NAV-04).
+//!
+//! Each makes its items from what the window shows as the menu opens, in the window's words
+//! (`word`, a key of `ui/tr.slint`) and with the keys the window shows (`key`, a property of the
+//! `Shortcuts` global; empty for a command without one, and a command the system has no key for
+//! is left out where the menu Slint drew left it out: 잘라내기, 여기로 이동, 더 많은 옵션 표시).
+//! Each item's [`MenuId`](super::menu::MenuId) says what it does, which the glue
+//! (`controller::menus`) carries out with the window's own callbacks:
+//!
+//! - the item and folder menus: the name of the window's command it runs for the pane the menu
+//!   is of (`pane-menu-command`): `move`, `copy`, `cut`, `copy-files`, `paste-into`,
+//!   `paste-move-into`, `copy-path-N`, `link-N`, `share`, `new-file`, `open`, `run-as-admin`,
+//!   `open-with`, `quick-look`, `open-terminal`, `add-favorite`, `rename`, `delete`,
+//!   `delete-permanently`, `properties`, `system-properties`, `more-options`, in the trash
+//!   `restore`, `restore-elsewhere`, `delete-from-trash`; and `new-folder`, `paste`,
+//!   `paste-move`, `undo`, `redo`, `refresh`, `folder-terminal`, `folder-properties`,
+//!   `folder-more-options`, `toggle-toolbar`, in the trash `empty-trash`. Each gives the keys to
+//!   the panes once the menu has closed, as the menus Slint drew did;
+//! - the drop's: `move`, `copy`, `link` or `cancel` (`drop-menu-chosen`);
+//! - the apps': `app:N` (`open-with-chosen`);
+//! - the visits': `visit:WAY:N` (`visit-chosen`).
+
+use super::menu::MenuItem;
+use super::view_menu::PATH_FORMS;
+
+/// What the menus of a list offer, as the window has it as the menu opens (`ItemMenu`, the
+/// pane's place, `Shortcuts.copy-path-form`).
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "what the items chosen are and what the window can do, each yes or no"
+)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListMenuFacts {
+    /// What the list shows (`PaneView.place`): 0 a folder, 1 the trash, 2 내 PC.
+    pub place: i32,
+    /// One file: 연결 프로그램으로 열기….
+    pub one_file: bool,
+    /// One program the system runs as administrator: 관리자 권한으로 실행.
+    pub runnable: bool,
+    /// One folder: 터미널에서 열기.
+    pub one_folder: bool,
+    /// One item that is a folder itself: 즐겨찾기에 추가.
+    pub one_dir: bool,
+    /// One item: OS 속성 창 열기.
+    pub one_item: bool,
+    /// Items of the trash whose places the trash keeps: 복원.
+    pub can_restore: bool,
+    /// The system shares items through a picker of its own (macOS): 공유….
+    pub shares: bool,
+    /// The kinds of link 링크 만들기 ▸ offers, each its title and whether it can be made now;
+    /// none for no 링크 만들기 ▸.
+    pub links: Vec<(String, bool)>,
+    /// Something to undo, or to do again, and no undo or redo under way.
+    pub can_undo: bool,
+    pub can_redo: bool,
+    /// The toolbar shows; while it does not, the folder's menu offers 툴바 보이기.
+    pub toolbar_shown: bool,
+    /// The clipboard holds files: 붙여넣기 and 여기로 이동 can be chosen.
+    pub can_paste: bool,
+    /// The form of 경로 복사 its key copies (`PathForm::number`), −1 for none.
+    pub copy_path_form: i32,
+}
+
+impl Default for ListMenuFacts {
+    /// A folder's list, one file chosen, the clipboard empty, the toolbar shown.
+    fn default() -> ListMenuFacts {
+        ListMenuFacts {
+            place: 0,
+            one_file: true,
+            runnable: false,
+            one_folder: false,
+            one_dir: false,
+            one_item: true,
+            can_restore: false,
+            shares: false,
+            links: Vec::new(),
+            can_undo: false,
+            can_redo: false,
+            toolbar_shown: true,
+            can_paste: false,
+            copy_path_form: -1,
+        }
+    }
+}
+
+/// What the menu of a drop that asks offers: what the drag allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DropMenuFacts {
+    /// 여기로 이동, 여기로 복사 and 여기에 링크 만들기.
+    pub moves: bool,
+    pub copies: bool,
+    pub links: bool,
+}
+
+/// One line of the visit history's menu, as Rust made it (`ui_bridge::visit_rows`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisitLine {
+    /// The folder's name and the folder it is in.
+    pub title: String,
+    /// 0 a folder behind, 1 one ahead, −1 the current one (in the menu of the key: checked and
+    /// off).
+    pub way: i32,
+    /// Its place in that way's list, the nearest 0.
+    pub index: i32,
+}
+
+/// What makes the items of the menus of a list: the facts, the words and the keys.
+struct Maker<'a> {
+    f: &'a ListMenuFacts,
+    word: &'a dyn Fn(&str) -> String,
+    key: &'a dyn Fn(&str) -> String,
+}
+
+impl Maker<'_> {
+    /// The item `id` titled `title`, with the key of the `Shortcuts` property `key` (none for
+    /// an empty name).
+    fn command(&self, id: &str, title: &str, key: &str) -> MenuItem {
+        let shortcut = if key.is_empty() {
+            String::new()
+        } else {
+            (self.key)(key)
+        };
+        MenuItem::item(id, (self.word)(title)).with_shortcut(shortcut)
+    }
+
+    /// Whether the system has a key for the `Shortcuts` property `key`: where it has none, the
+    /// command is not its (잘라내기 on macOS, 여기로 이동 but on macOS, 더 많은 옵션 표시 but on
+    /// Windows).
+    fn has(&self, key: &str) -> bool {
+        !(self.key)(key).is_empty()
+    }
+
+    /// 새 파일 ▸ and its kinds of file, each made through its name window.
+    fn new_file(&self) -> MenuItem {
+        MenuItem::submenu(
+            (self.word)("command-new-file"),
+            vec![self.command("new-file", "command-new-text-file", "")],
+        )
+    }
+
+    /// 붙여넣기 (`paste`) and, where the system has it, 여기로 이동 (`paste_move`), off while the
+    /// clipboard holds no files.
+    fn paste(&self, paste: &str, paste_move: &str) -> Vec<MenuItem> {
+        let mut items = vec![
+            self.command(paste, "command-paste", "paste")
+                .enabled_if(self.f.can_paste),
+        ];
+        if self.has("paste-move") {
+            items.push(
+                self.command(paste_move, "command-paste-move", "paste-move")
+                    .enabled_if(self.f.can_paste),
+            );
+        }
+        items
+    }
+
+    /// 경로 복사 ▸: its forms, the key beside the one its key copies.
+    fn copy_path(&self) -> MenuItem {
+        let forms = PATH_FORMS
+            .iter()
+            .enumerate()
+            .map(|(i, &title)| {
+                let keyed = i32::try_from(i).is_ok_and(|i| i == self.f.copy_path_form);
+                self.command(
+                    &format!("copy-path-{i}"),
+                    title,
+                    if keyed { "copy-path" } else { "" },
+                )
+            })
+            .collect();
+        MenuItem::submenu((self.word)("command-copy-path"), forms)
+    }
+
+    /// The menu of a folder's items.
+    fn folder_items(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let mut items = vec![
+            self.command("move", "command-move-to", "move-to"),
+            self.command("copy", "command-copy-to", "copy-to"),
+            MenuItem::separator(),
+        ];
+        if self.has("cut") {
+            items.push(self.command("cut", "command-cut", "cut"));
+        }
+        items.push(self.command("copy-files", "command-copy", "copy"));
+        items.extend(self.paste("paste-into", "paste-move-into"));
+        items.push(self.copy_path());
+        if !f.links.is_empty() {
+            let links = f
+                .links
+                .iter()
+                .enumerate()
+                .map(|(i, (title, enabled))| {
+                    MenuItem::item(format!("link-{i}"), title.as_str()).enabled_if(*enabled)
+                })
+                .collect();
+            items.push(MenuItem::submenu((self.word)("command-create-link"), links));
+        }
+        if f.shares {
+            items.push(self.command("share", "command-share", ""));
+        }
+        items.extend([
+            self.new_file(),
+            MenuItem::separator(),
+            self.command("open", "command-open", "open"),
+        ]);
+        if f.runnable {
+            items.push(self.command("run-as-admin", "command-run-as-admin", ""));
+        }
+        if f.one_file {
+            items.push(self.command("open-with", "command-open-with", ""));
+        }
+        items.push(self.command("quick-look", "command-quick-look", "quick-look"));
+        if f.one_folder {
+            items.push(self.command("open-terminal", "command-open-terminal", "open-terminal"));
+        }
+        if f.one_dir {
+            items.push(self.command("add-favorite", "command-add-favorite", ""));
+        }
+        items.extend([
+            self.command("rename", "command-rename", "rename"),
+            MenuItem::separator(),
+            self.command("delete", "command-trash", "trash"),
+            self.command(
+                "delete-permanently",
+                "command-delete-permanently",
+                "delete-permanently",
+            ),
+            MenuItem::separator(),
+            // The app's own window (OPS-06), then the system's.
+            self.command("properties", "command-properties", "properties"),
+        ]);
+        if f.one_item {
+            items.push(self.command("system-properties", "command-system-properties", ""));
+        }
+        if self.has("system-menu") {
+            items.extend([
+                MenuItem::separator(),
+                self.command("more-options", "command-more-options", "system-menu"),
+            ]);
+        }
+        items
+    }
+}
+
+/// The menu of the items chosen in a list (`facts.place` says which list), in the words of
+/// `word` and with the keys of `key`.
+pub fn row_menu(
+    facts: &ListMenuFacts,
+    word: &dyn Fn(&str) -> String,
+    key: &dyn Fn(&str) -> String,
+) -> Vec<MenuItem> {
+    let m = Maker {
+        f: facts,
+        word,
+        key,
+    };
+    match facts.place {
+        // The trash's items: back where they were (when the trash keeps that place), out to a
+        // folder the user chooses, or deleted for good after a question; nothing that writes
+        // into a folder, nor reads the item.
+        1 => vec![
+            m.command("restore", "command-restore", "")
+                .enabled_if(facts.can_restore),
+            m.command("restore-elsewhere", "command-restore-to", ""),
+            MenuItem::separator(),
+            m.command("delete-from-trash", "command-delete-from-trash", "trash"),
+        ],
+        // A drive of 내 PC opens at its top folder; nothing else is done to it here.
+        2 => vec![m.command("open", "command-open", "open")],
+        0 => m.folder_items(),
+        // A list of no place the window knows has no menu (none shows).
+        _ => Vec::new(),
+    }
+}
+
+/// The menu of the part of a list without items (`facts.place` says which list), in the words
+/// of `word` and with the keys of `key`.
+pub fn blank_menu(
+    facts: &ListMenuFacts,
+    word: &dyn Fn(&str) -> String,
+    key: &dyn Fn(&str) -> String,
+) -> Vec<MenuItem> {
+    let m = Maker {
+        f: facts,
+        word,
+        key,
+    };
+    let folder = facts.place == 0;
+    let mut items = Vec::new();
+    // The trash's own: it is emptied after a question that says what goes.
+    if facts.place == 1 {
+        items.extend([
+            m.command("empty-trash", "command-empty-trash", ""),
+            MenuItem::separator(),
+        ]);
+    }
+    if folder {
+        items.extend([
+            m.command("new-folder", "command-new-folder", "new-folder"),
+            m.new_file(),
+            MenuItem::separator(),
+        ]);
+        items.extend(m.paste("paste", "paste-move"));
+    }
+    items.extend([
+        m.command("undo", "command-undo", "undo")
+            .enabled_if(facts.can_undo),
+        m.command("redo", "command-redo", "redo")
+            .enabled_if(facts.can_redo),
+        MenuItem::separator(),
+        m.command("refresh", "command-refresh", "refresh"),
+    ]);
+    if folder {
+        // The folder's, whatever is chosen: no key beside them, since their keys (Shift+F4,
+        // Alt+Enter, ⌘I) act on the chosen items when there are some.
+        items.extend([
+            m.command("folder-terminal", "command-open-terminal", ""),
+            MenuItem::separator(),
+            m.command("folder-properties", "command-properties", ""),
+        ]);
+        if m.has("system-menu") {
+            items.extend([
+                MenuItem::separator(),
+                m.command("folder-more-options", "command-more-options", "system-menu"),
+            ]);
+        }
+    }
+    // The toolbar, with the 보기 menu's button, is hidden: a way back for the pointer (the keys
+    // have F10 and the 보기 menu's 툴바).
+    if !facts.toolbar_shown {
+        items.extend([
+            MenuItem::separator(),
+            m.command("toggle-toolbar", "command-show-toolbar", ""),
+        ]);
+    }
+    items
+}
+
+/// The menu of a drop that asks, where the drop was: what the drag allows, then 취소 (Esc and a
+/// press beside the menu choose it too), in the words of `word`.
+pub fn drop_menu(facts: DropMenuFacts, word: &dyn Fn(&str) -> String) -> Vec<MenuItem> {
+    let mut items = Vec::new();
+    for (allowed, id, title) in [
+        (facts.moves, "move", "drop-menu-move"),
+        (facts.copies, "copy", "drop-menu-copy"),
+        (facts.links, "link", "drop-menu-link"),
+    ] {
+        if allowed {
+            items.push(MenuItem::item(id, word(title)));
+        }
+    }
+    items.extend([
+        MenuItem::separator(),
+        MenuItem::item("cancel", word("drop-menu-cancel")),
+    ]);
+    items
+}
+
+/// The menu of the apps that can open a file, `apps` their titles as Rust made them (the default
+/// one first, "(기본)" after its name).
+pub fn open_with_menu(apps: &[String]) -> Vec<MenuItem> {
+    apps.iter()
+        .enumerate()
+        .map(|(i, title)| MenuItem::item(format!("app:{i}"), title.as_str()))
+        .collect()
+}
+
+/// The visit history's menu of `lines`: each folder, and the current one checked and off.
+pub fn visits_menu(lines: &[VisitLine]) -> Vec<MenuItem> {
+    lines
+        .iter()
+        .map(|line| {
+            let item = MenuItem::item(format!("visit:{}:{}", line.way, line.index), &line.title)
+                .enabled_if(line.way >= 0);
+            if line.way < 0 {
+                item.checked_if(true)
+            } else {
+                item
+            }
+        })
+        .collect()
+}
+
+/// The keys of `ui/tr.slint` the menus of a list name themselves with, for the screen readers:
+/// the item menu's, the folder's, the drop's, the apps' and the visits'.
+pub const LIST_MENU_NAMES: [&str; 5] = [
+    "item-menu-name",
+    "folder-menu-name",
+    "drop-menu-name",
+    "command-open-with",
+    "toolbar-visits",
+];
+
+/// The keys of `ui/tr.slint` that the menus of a list show ([`row_menu`], [`blank_menu`],
+/// [`drop_menu`] and their names, [`LIST_MENU_NAMES`]), each once, in the order they are first
+/// asked for, with every fact on and off and every key there (for the tests of the words: each
+/// is a word some screen shows, and the menus' words are in title case in English).
+pub fn list_menus_words() -> Vec<String> {
+    let asked = std::cell::RefCell::new(Vec::<String>::new());
+    let word = |key: &str| {
+        let mut asked = asked.borrow_mut();
+        if !asked.iter().any(|seen| seen == key) {
+            asked.push(key.to_owned());
+        }
+        key.to_owned()
+    };
+    let key = |name: &str| name.to_owned();
+    for place in 0..3 {
+        for flipped in [false, true] {
+            let facts = ListMenuFacts {
+                place,
+                one_file: flipped,
+                runnable: flipped,
+                one_folder: flipped,
+                one_dir: flipped,
+                one_item: flipped,
+                shares: flipped,
+                links: vec![("link".to_owned(), true)],
+                toolbar_shown: flipped,
+                ..ListMenuFacts::default()
+            };
+            let _ = row_menu(&facts, &word, &key);
+            let _ = blank_menu(&facts, &word, &key);
+        }
+    }
+    let _ = drop_menu(
+        DropMenuFacts {
+            moves: true,
+            copies: true,
+            links: true,
+        },
+        &word,
+    );
+    for name in LIST_MENU_NAMES {
+        let _ = word(name);
+    }
+    asked.into_inner()
+}

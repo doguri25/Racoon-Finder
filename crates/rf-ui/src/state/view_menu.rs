@@ -1,0 +1,750 @@
+//! The 보기 menu of the toolbar (THEME-07: drawn by the app, [`super::menu`]): how the active
+//! pane shows its folder (its view mode, order and columns, which its column heads change too),
+//! the theme with the density and the size of the text (테마 ▸) and the language of the windows
+//! (I18N-01, at once), the hidden items and the extensions of the names, the toolbar itself
+//! (LAY-10), the folder tree (폴더 트리 ▸, LAY-03) and the preview panel, where the job panel shows
+//! (작업 패널 ▸, LAY-09), the layout and the commands between the panes (배치 ▸), the tabs, 경로
+//! 복사 of the active pane's items, and 설정 (what a drop does, the thumbnails, the checkboxes,
+//! the long press, the undo of a dragged move, whether a copy or a move asks about each item
+//! that fails, where the destination picker starts, where a folder from outside opens, on
+//! Windows the File Explorer replacement and the menu of a right click, the check for a newer
+//! version, and the way out of the app where the system offers one).
+//!
+//! [`view_menu`] makes its items from what the window shows ([`ViewMenuFacts`]), in the
+//! window's words (`word`, a key of `ui/tr.slint`) and with the keys the window shows (`key`, a
+//! property of the `Shortcuts` global). Each item's [`MenuId`](super::menu::MenuId) says what
+//! it does, which the glue (`controller::menus`) carries out with the window's own callbacks:
+//!
+//! - `command:NAME`, `view:NAME` and `tab:NAME`: the window's `command`, `view-command` and
+//!   `tab-command` for the active pane;
+//! - `theme:N`, `density:N`, `scale:N`, `language:N`, `drop:N` and `press:N`: the choice of a
+//!   theme, a density, a size of text, a language, what a drop does, how long a press is held;
+//! - `winx:toggle`, `winx:win-e`, `escape:N` and `win-e-opens:N`: the File Explorer
+//!   replacement, Win+E with it, its escape key and what Win+E opens (Windows);
+//! - `update:auto` and `update:now`: whether the app looks for a newer version by itself, and a
+//!   look now;
+//! - `sort:N`, `then:N` (−1 for none), `ascending`, `descending`, `then-ascending` and
+//!   `then-descending` (each only when the direction is not that already), `column:N`,
+//!   `move-column:FROM:SLOT`: the active pane's order and columns;
+//! - `even-split` and `divider:STEP`: the divider between the panes;
+//! - and `;done` after any of them: the keys go to the panes once the menu has closed (an item
+//!   of a sub-menu), with the window's `app-menu-keys-later("back")`.
+
+use super::menu::MenuItem;
+use super::pane_menus::{HeadMenuFacts, column_items};
+
+/// What the 보기 menu's items show and offer: the active pane's view and the window's
+/// switches, as the window has them as the menu opens.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the window's switches, each on or off, as the menu shows them"
+)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewMenuFacts {
+    /// What the active pane shows (NAV-16): 0 a folder, 1 the trash, 2 내 PC.
+    pub place: i32,
+    /// Its view mode (0 자세히 … 7 타일).
+    pub mode: i32,
+    /// Its folder has a view of its own.
+    pub own_view: bool,
+    pub sort_key: i32,
+    pub sort_ascending: bool,
+    /// The second key of the order, −1 for none.
+    pub then_key: i32,
+    pub then_ascending: bool,
+    pub folders_first: bool,
+    /// Which columns show, by number.
+    pub shows: Vec<bool>,
+    /// The titles of the columns after the name, in their order.
+    pub columns: Vec<String>,
+    /// How many tabs the active pane has, which one shows, and what can be done to it.
+    pub tabs: usize,
+    pub active_tab: usize,
+    pub tab_pinned: bool,
+    pub can_reopen: bool,
+    pub can_close_others: bool,
+    pub can_close_right: bool,
+    /// The theme (0 시스템 설정 따르기, 1 밝게, 2 어둡게, 3 고대비), the density (0 촘촘하게, 1 보통,
+    /// 2 넉넉하게), the size of text in percent and the language (0 시스템 설정 따르기, 1 한국어,
+    /// 2 English) chosen.
+    pub theme_choice: i32,
+    pub density: i32,
+    pub font_scale: i32,
+    pub language_choice: i32,
+    pub show_hidden: bool,
+    pub show_extensions: bool,
+    pub show_toolbar: bool,
+    pub show_tree: bool,
+    pub tree_per_pane: bool,
+    pub show_preview: bool,
+    pub jobs_window: bool,
+    pub dual_pane: bool,
+    pub stacked: bool,
+    pub sync_navigation: bool,
+    /// What a drop does without a modifier key (0 이동, 1 복사, 2 OS 방식, 3 매번 묻기).
+    pub drag_default: i32,
+    pub show_thumbnails: bool,
+    pub checkbox_select: bool,
+    pub long_press: bool,
+    pub long_press_ms: i32,
+    pub move_undo_toast: bool,
+    pub ask_on_error: bool,
+    pub pick_from_last: bool,
+    /// Where a folder another program asks the app to open goes (0 새 탭, 1 새 창, 2 활성 패널).
+    pub open_in: i32,
+    /// The group 탐색기 대체 (실험적) of 설정 (WINX-01): `None` where the system does not offer it
+    /// (all but Windows).
+    pub winx: Option<WinxFacts>,
+    /// The group 업데이트 of 설정: `None` where the app has no check for updates (a window
+    /// without the app's controller, in the tests).
+    pub update: Option<UpdateFacts>,
+    pub system_menu_offered: bool,
+    pub system_menu_first: bool,
+    /// What the bottom of 설정 offers for removing the app: 0 nothing, 1 the app's own removal
+    /// (macOS, titled `remove_app_title`), 2 the system's uninstaller (Windows).
+    pub removal_offer: i32,
+    pub remove_app_title: String,
+    /// The form of 경로 복사 its key copies (`PathForm::number`), −1 for none.
+    pub copy_path_form: i32,
+}
+
+impl Default for ViewMenuFacts {
+    /// A folder in 자세히 by name, with the window's switches as a new window has them.
+    fn default() -> ViewMenuFacts {
+        ViewMenuFacts {
+            place: 0,
+            mode: 0,
+            own_view: false,
+            sort_key: 0,
+            sort_ascending: true,
+            then_key: -1,
+            then_ascending: true,
+            folders_first: true,
+            shows: vec![true; 11],
+            columns: Vec::new(),
+            tabs: 1,
+            active_tab: 0,
+            tab_pinned: false,
+            can_reopen: false,
+            can_close_others: false,
+            can_close_right: false,
+            theme_choice: 0,
+            density: 1,
+            font_scale: 100,
+            language_choice: 0,
+            show_hidden: false,
+            show_extensions: true,
+            show_toolbar: true,
+            show_tree: true,
+            tree_per_pane: false,
+            show_preview: false,
+            jobs_window: false,
+            dual_pane: true,
+            stacked: false,
+            sync_navigation: false,
+            drag_default: 2,
+            show_thumbnails: true,
+            checkbox_select: false,
+            long_press: true,
+            long_press_ms: 500,
+            move_undo_toast: true,
+            ask_on_error: false,
+            pick_from_last: false,
+            open_in: 0,
+            winx: None,
+            update: None,
+            system_menu_offered: false,
+            system_menu_first: false,
+            removal_offer: 0,
+            remove_app_title: String::new(),
+            copy_path_form: -1,
+        }
+    }
+}
+
+/// What the group 탐색기 대체 (실험적) of 설정 shows (WINX-01, WINX-07, WINX-08).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WinxFacts {
+    /// Why it cannot be turned on: 0 it can, 1 a portable copy, 2 no launcher beside the app.
+    pub blocked: i32,
+    /// A change of the registration is under way: the items wait for it.
+    pub busy: bool,
+    /// The app stands in for File Explorer.
+    pub on: bool,
+    /// Win+E opens the app too.
+    pub win_e: bool,
+    /// The escape key: 0 Shift, 1 Ctrl, 2 Alt, 3 none.
+    pub escape: i32,
+    /// What Win+E opens: 0 the home folder, 1 내 PC, 2 the last folder.
+    pub win_e_opens: i32,
+}
+
+/// What the group 업데이트 of 설정 shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UpdateFacts {
+    /// The app looks for a newer version by itself, once a day (자동으로 확인).
+    pub auto: bool,
+    /// A check or a download is under way: 지금 확인 waits for it.
+    pub busy: bool,
+}
+
+/// The keys of `ui/tr.slint` of the forms of 경로 복사, in the order of their numbers
+/// (`PathForm::number`): item `i` runs the command `copy-path-i`.
+pub const PATH_FORMS: [&str; 6] = [
+    "path-form-full",
+    "path-form-name",
+    "path-form-quoted",
+    "path-form-unc",
+    "path-form-slashes",
+    "path-form-url",
+];
+
+/// The 보기 menu's items for `facts`, in the words of `word` (a key of `ui/tr.slint`) and with
+/// the keys of `key` (a property of the `Shortcuts` global; empty for a command without one).
+pub fn view_menu(
+    facts: &ViewMenuFacts,
+    word: &dyn Fn(&str) -> String,
+    key: &dyn Fn(&str) -> String,
+) -> Vec<MenuItem> {
+    let m = Maker {
+        f: facts,
+        word,
+        key,
+    };
+    let f = facts;
+    vec![
+        // 내 PC shows its drives as tiles, in their order, and nothing else (NAV-16).
+        MenuItem::submenu(word("view-mode"), m.view_mode()).enabled_if(f.place != 2),
+        MenuItem::submenu(word("view-sort"), m.sort()).enabled_if(f.place != 2),
+        MenuItem::submenu(word("view-columns"), m.columns()).enabled_if(f.mode == 0),
+        MenuItem::separator(),
+        MenuItem::submenu(word("view-theme"), m.theme()),
+        MenuItem::separator(),
+        MenuItem::item("command:toggle-hidden", word("view-show-hidden"))
+            .with_shortcut(key("toggle-hidden"))
+            .checked_if(f.show_hidden),
+        MenuItem::item("command:toggle-extensions", word("view-show-extensions"))
+            .checked_if(f.show_extensions),
+        MenuItem::item("command:toggle-toolbar", word("view-toolbar")).checked_if(f.show_toolbar),
+        MenuItem::submenu(word("tree-title"), m.tree()),
+        MenuItem::item("command:toggle-preview", word("view-preview"))
+            .with_shortcut(key("toggle-preview"))
+            .checked_if(f.show_preview),
+        MenuItem::submenu(
+            word("view-job-panel"),
+            vec![
+                m.done("command:toggle-jobs-window", "view-jobs-window")
+                    .checked_if(f.jobs_window),
+            ],
+        ),
+        MenuItem::separator(),
+        MenuItem::submenu(word("view-layout"), m.layout()),
+        MenuItem::separator(),
+        MenuItem::submenu(word("view-tab"), m.tab()),
+        MenuItem::submenu(word("command-copy-path"), m.copy_path()),
+        MenuItem::submenu(word("view-settings"), m.settings()),
+    ]
+}
+
+/// What makes the items of the 보기 menu: the facts, the words and the keys.
+struct Maker<'a> {
+    f: &'a ViewMenuFacts,
+    word: &'a dyn Fn(&str) -> String,
+    key: &'a dyn Fn(&str) -> String,
+}
+
+impl Maker<'_> {
+    /// An item of a sub-menu: the keys go to the panes once the menu has closed.
+    fn done(&self, id: &str, title: &str) -> MenuItem {
+        MenuItem::item(format!("{id};done"), (self.word)(title))
+    }
+
+    /// Items `action:N` titled by their keys, the one numbered `chosen` checked.
+    fn choices(&self, items: &[(&str, &str, i32)], chosen: i32) -> Vec<MenuItem> {
+        items
+            .iter()
+            .map(|&(action, title, n)| {
+                self.done(&format!("{action}:{n}"), title)
+                    .checked_if(chosen == n)
+            })
+            .collect()
+    }
+
+    /// 보기 방식: the thumbnails at a size of their own (NAV-06), the icons, 목록, 자세히 and
+    /// 타일, each checked when it is the view's.
+    fn view_mode(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let modes: [(&str, i32, &str); 8] = [
+            ("view-thumbnails", 6, ""),
+            ("view-extra-large-icons", 5, ""),
+            ("view-large-icons", 4, "view-large-icons"),
+            ("view-medium-icons", 3, "view-medium-icons"),
+            ("view-small-icons", 2, "view-small-icons"),
+            ("view-list", 1, "view-list"),
+            ("view-details", 0, "view-details"),
+            ("view-tiles", 7, ""),
+        ];
+        let mut view_mode: Vec<MenuItem> = modes
+            .iter()
+            .map(|&(name, mode, shortcut)| {
+                self.done(&format!("command:{name}"), name)
+                    .with_shortcut(key_of(self.key, shortcut))
+                    .checked_if(f.mode == mode)
+            })
+            .collect();
+        view_mode.extend([
+            MenuItem::separator(),
+            // The keys to the thumbnails' size slider, once the menus have closed.
+            MenuItem::item("view:focus-size", (self.word)("view-thumb-size"))
+                .enabled_if(f.mode == 6),
+            self.done("view:apply-below", "view-apply-to-subfolders"),
+            self.done("view:reset-view", "view-reset-to-default")
+                .enabled_if(f.own_view),
+        ]);
+        view_mode
+    }
+
+    /// The keys of the order, as a click on a head (the folder's dates, the trash's original
+    /// place and time of deletion).
+    fn sort_columns(&self) -> Vec<(&'static str, i32)> {
+        let (folder, trash) = (self.f.place == 0, self.f.place == 1);
+        [
+            Some(("column-name", 0)),
+            Some(("column-size", 1)),
+            folder.then_some(("column-modified", 2)),
+            folder.then_some(("column-created", 4)),
+            folder.then_some(("column-accessed", 7)),
+            Some(("column-kind", 3)),
+            Some(("column-extension", 5)),
+            trash.then_some(("column-original", 9)),
+            trash.then_some(("column-deleted", 10)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// 정렬: the key and its direction, the second key (2차 정렬 ▸) and the folders first.
+    fn sort(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let sort_columns = self.sort_columns();
+        let mut then_sort = vec![
+            self.done("then:-1", "view-then-none")
+                .checked_if(f.then_key < 0),
+        ];
+        then_sort.extend(sort_columns.iter().map(|&(title, n)| {
+            self.done(&format!("then:{n}"), title)
+                .checked_if(f.then_key == n)
+                .enabled_if(f.sort_key != n)
+        }));
+        then_sort.extend([
+            MenuItem::separator(),
+            self.done("then-ascending", "view-ascending")
+                .checked_if(f.then_key >= 0 && f.then_ascending)
+                .enabled_if(f.then_key >= 0),
+            self.done("then-descending", "view-descending")
+                .checked_if(f.then_key >= 0 && !f.then_ascending)
+                .enabled_if(f.then_key >= 0),
+        ]);
+        let mut sort: Vec<MenuItem> = sort_columns
+            .iter()
+            .map(|&(title, n)| {
+                self.done(&format!("sort:{n}"), title)
+                    .checked_if(f.sort_key == n)
+            })
+            .collect();
+        sort.extend([
+            MenuItem::separator(),
+            self.done("ascending", "view-ascending")
+                .checked_if(f.sort_ascending),
+            self.done("descending", "view-descending")
+                .checked_if(!f.sort_ascending),
+            MenuItem::separator(),
+            MenuItem::submenu((self.word)("view-then-sort"), then_sort),
+            self.done("view:folders-first", "view-folders-first")
+                .checked_if(f.folders_first),
+        ]);
+        sort
+    }
+
+    /// The columns of 자세히 after the name, and their order: the items of the menu of its heads
+    /// ([`column_items`]), whose keys go to the panes once the menu has closed.
+    fn columns(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let facts = HeadMenuFacts {
+            place: f.place,
+            shows: f.shows.clone(),
+            columns: f.columns.clone(),
+        };
+        column_items(&facts, self.word, self.key, &|id| format!("{id};done"))
+    }
+
+    /// The theme, the density and the size of text (THEME-07), and the language (I18N-01).
+    fn theme(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let mut theme = self.choices(
+            &[
+                ("theme", "view-theme-light", 1),
+                ("theme", "view-theme-dark", 2),
+                ("theme", "view-theme-high-contrast", 3),
+                ("theme", "view-theme-system", 0),
+            ],
+            f.theme_choice,
+        );
+        theme.push(MenuItem::separator());
+        theme.extend(self.choices(
+            &[
+                ("density", "view-density-compact", 0),
+                ("density", "view-density-normal", 1),
+                ("density", "view-density-roomy", 2),
+            ],
+            f.density,
+        ));
+        theme.push(MenuItem::separator());
+        theme.extend(self.choices(
+            &[
+                ("scale", "view-text-size-90", 90),
+                ("scale", "view-text-size-100", 100),
+                ("scale", "view-text-size-115", 115),
+                ("scale", "view-text-size-130", 130),
+            ],
+            f.font_scale,
+        ));
+        theme.push(MenuItem::separator());
+        theme.extend(self.choices(
+            &[
+                ("language", "view-language-system", 0),
+                ("language", "view-language-ko", 1),
+                ("language", "view-language-en", 2),
+            ],
+            f.language_choice,
+        ));
+        theme
+    }
+
+    /// The folder tree (LAY-03): one shared tree, a tree for each pane, or none, and F6 to it.
+    fn tree(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let tree_mode = match (f.show_tree, f.tree_per_pane) {
+            (false, _) => 2,
+            (true, true) => 1,
+            (true, false) => 0,
+        };
+        vec![
+            self.done("command:tree-shared", "view-tree-shared")
+                .checked_if(tree_mode == 0),
+            self.done("command:tree-per-pane", "view-tree-per-pane")
+                .checked_if(tree_mode == 1),
+            self.done("command:tree-hidden", "view-tree-hidden")
+                .with_shortcut((self.key)("toggle-tree"))
+                .checked_if(tree_mode == 2),
+            MenuItem::separator(),
+            MenuItem::item("command:focus-tree", (self.word)("view-focus-tree"))
+                .with_shortcut((self.key)("focus-tree"))
+                .enabled_if(f.show_tree),
+        ]
+    }
+
+    /// The panes: one or two, beside or above each other, the divider, and the commands
+    /// between them.
+    fn layout(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let key = self.key;
+        vec![
+            self.done("command:toggle-dual", "view-dual-pane")
+                .with_shortcut(key("toggle-dual-pane"))
+                .checked_if(f.dual_pane),
+            self.done("command:toggle-split", "view-split")
+                .with_shortcut(key("toggle-split"))
+                .checked_if(f.stacked),
+            MenuItem::separator(),
+            self.done("even-split", "view-even-split")
+                .enabled_if(f.dual_pane),
+            self.done(
+                "divider:-0.1",
+                if f.stacked {
+                    "view-divider-up"
+                } else {
+                    "view-divider-left"
+                },
+            )
+            .enabled_if(f.dual_pane),
+            self.done(
+                "divider:0.1",
+                if f.stacked {
+                    "view-divider-down"
+                } else {
+                    "view-divider-right"
+                },
+            )
+            .enabled_if(f.dual_pane),
+            MenuItem::separator(),
+            self.done("command:swap-panes", "view-swap-panes")
+                .with_shortcut(key("swap-panes")),
+            self.done("command:same-folder", "view-same-folder")
+                .with_shortcut(key("same-folder"))
+                .enabled_if(f.dual_pane),
+            self.done("command:toggle-sync", "view-sync")
+                .with_shortcut(key("sync-navigation"))
+                .checked_if(f.sync_navigation)
+                .enabled_if(f.dual_pane),
+            // The windows (LAY-07): another beside this one, at its folders and layout, this
+            // one closed, and the app ended with every window. Not `done`: the new window takes
+            // the keys, and a closed one needs none.
+            MenuItem::separator(),
+            MenuItem::item("command:new-window", (self.word)("view-new-window"))
+                .with_shortcut(key("new-window")),
+            MenuItem::item("command:close-window", (self.word)("view-close-window"))
+                .with_shortcut(key("close-window")),
+            MenuItem::item("command:quit", (self.word)("view-quit")).with_shortcut(key("quit")),
+        ]
+    }
+
+    /// The tab the active pane shows.
+    fn tab(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let key = self.key;
+        vec![
+            self.done("tab:duplicate", "view-tab-duplicate"),
+            self.done(
+                "tab:pin",
+                if f.tab_pinned {
+                    "view-tab-unpin"
+                } else {
+                    "view-tab-pin"
+                },
+            ),
+            self.done("tab:move-other", "view-tab-move-other")
+                .enabled_if(f.tabs > 1),
+            self.done("tab:move-left", "view-tab-move-left")
+                .with_shortcut(key("move-tab-left"))
+                .enabled_if(f.active_tab > 0),
+            self.done("tab:move-right", "view-tab-move-right")
+                .with_shortcut(key("move-tab-right"))
+                .enabled_if(f.active_tab + 1 < f.tabs),
+            MenuItem::separator(),
+            self.done("tab:reopen", "tab-reopen")
+                .with_shortcut(key("reopen-tab"))
+                .enabled_if(f.can_reopen),
+            self.done("tab:close-others", "tab-close-others")
+                .enabled_if(f.can_close_others),
+            self.done("tab:close-right", "tab-close-right")
+                .enabled_if(f.can_close_right),
+        ]
+    }
+
+    /// 경로 복사 of the active pane's items, the key beside the form it copies.
+    fn copy_path(&self) -> Vec<MenuItem> {
+        PATH_FORMS
+            .iter()
+            .enumerate()
+            .map(|(i, &title)| {
+                let keyed = i32::try_from(i).is_ok_and(|i| i == self.f.copy_path_form);
+                self.done(&format!("command:copy-path-{i}"), title)
+                    .with_shortcut(if keyed {
+                        (self.key)("copy-path")
+                    } else {
+                        String::new()
+                    })
+            })
+            .collect()
+    }
+
+    /// 설정: what a drop does, the thumbnails, the checkboxes, the long press and its time, the
+    /// undo of a dragged move, the failed items, the picker's start, where a folder another
+    /// program asks the app to open goes (one row, with its choices beside it), Windows' own
+    /// menu first, and the way out of the app.
+    fn settings(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let mut settings = self.choices(
+            &[
+                ("drop", "view-drop-move", 0),
+                ("drop", "view-drop-copy", 1),
+                ("drop", "view-drop-system", 2),
+                ("drop", "view-drop-ask", 3),
+            ],
+            f.drag_default,
+        );
+        settings.extend([
+            MenuItem::separator(),
+            self.done("command:toggle-thumbnails", "view-show-thumbnails")
+                .checked_if(f.show_thumbnails),
+            self.done("command:toggle-checkboxes", "select-checkboxes")
+                .checked_if(f.checkbox_select),
+            MenuItem::separator(),
+            self.done("command:toggle-long-press", "view-long-press")
+                .checked_if(f.long_press),
+        ]);
+        settings.extend(
+            self.choices(
+                &[
+                    ("press", "view-long-press-300", 300),
+                    ("press", "view-long-press-500", 500),
+                    ("press", "view-long-press-800", 800),
+                    ("press", "view-long-press-1200", 1200),
+                ],
+                f.long_press_ms,
+            )
+            .into_iter()
+            .map(|item| item.enabled_if(f.long_press)),
+        );
+        settings.extend([
+            MenuItem::separator(),
+            self.done("command:toggle-move-undo-toast", "view-move-undo-toast")
+                .checked_if(f.move_undo_toast),
+            self.done("command:toggle-ask-on-error", "view-ask-on-error")
+                .checked_if(f.ask_on_error),
+            self.done("command:toggle-pick-start", "view-pick-from-last")
+                .checked_if(f.pick_from_last),
+            MenuItem::submenu(
+                (self.word)("view-open-in"),
+                self.choices(
+                    &[
+                        ("open-in", "view-open-in-tab", 0),
+                        ("open-in", "view-open-in-window", 1),
+                        ("open-in", "view-open-in-pane", 2),
+                    ],
+                    f.open_in,
+                ),
+            ),
+        ]);
+        if let Some(winx) = &f.winx {
+            settings.push(MenuItem::submenu((self.word)("view-winx"), self.winx(winx)));
+        }
+        if f.system_menu_offered {
+            settings.push(
+                self.done("command:toggle-system-menu-first", "view-system-menu-first")
+                    .checked_if(f.system_menu_first),
+            );
+        }
+        if let Some(update) = f.update {
+            settings.push(MenuItem::submenu(
+                (self.word)("view-update"),
+                vec![
+                    self.done("update:auto", "view-update-auto")
+                        .checked_if(update.auto),
+                    self.done("update:now", "view-update-now")
+                        .enabled_if(!update.busy),
+                ],
+            ));
+        }
+        if f.removal_offer != 0 {
+            settings.push(MenuItem::separator());
+        }
+        if f.removal_offer == 1 {
+            settings.push(MenuItem::item(
+                "command:remove-app;done",
+                f.remove_app_title.clone(),
+            ));
+        }
+        if f.removal_offer == 2 {
+            settings.push(self.done("command:open-uninstaller", "view-open-uninstaller"));
+        }
+        settings
+    }
+}
+
+impl Maker<'_> {
+    /// 탐색기 대체 (실험적): 켜기, Win+E도, 탈출 키 ▸ and Win+E로 열 곳 ▸, all off while a change
+    /// is under way, and with the reason under them where it cannot be turned on. Turning it
+    /// off needs no launcher: 켜기 stays free while it is on without one.
+    fn winx(&self, w: &WinxFacts) -> Vec<MenuItem> {
+        let free = w.blocked == 0 && !w.busy;
+        let off_free = w.on && w.blocked == 2 && !w.busy;
+        let choices = |items: &[(&str, &str, i32)], chosen| {
+            self.choices(items, chosen)
+                .into_iter()
+                .map(|item| item.enabled_if(free))
+                .collect::<Vec<_>>()
+        };
+        let mut items = vec![
+            self.done("winx:toggle", "view-winx-on")
+                .checked_if(w.on)
+                .enabled_if(free || off_free),
+            self.done("winx:win-e", "view-winx-win-e")
+                .checked_if(w.win_e)
+                .enabled_if(free),
+            MenuItem::submenu(
+                (self.word)("view-winx-escape"),
+                choices(
+                    &[
+                        ("escape", "view-winx-escape-shift", 0),
+                        ("escape", "view-winx-escape-ctrl", 1),
+                        ("escape", "view-winx-escape-alt", 2),
+                        ("escape", "view-winx-escape-none", 3),
+                    ],
+                    w.escape,
+                ),
+            )
+            .enabled_if(free),
+            MenuItem::submenu(
+                (self.word)("view-winx-win-e-opens"),
+                choices(
+                    &[
+                        ("win-e-opens", "view-winx-win-e-home", 0),
+                        ("win-e-opens", "view-winx-win-e-this-pc", 1),
+                        ("win-e-opens", "view-winx-win-e-last", 2),
+                    ],
+                    w.win_e_opens,
+                ),
+            )
+            .enabled_if(free),
+        ];
+        let why = match w.blocked {
+            1 => Some("view-winx-portable"),
+            2 => Some("view-winx-no-launcher"),
+            _ => None,
+        };
+        if let Some(why) = why {
+            items.push(MenuItem::separator());
+            items.push(MenuItem::item("winx:why", (self.word)(why)).enabled_if(false));
+        }
+        items
+    }
+}
+
+/// The key of the `Shortcuts` property `name`, none for an empty name.
+fn key_of(key: &dyn Fn(&str) -> String, name: &str) -> String {
+    if name.is_empty() {
+        String::new()
+    } else {
+        key(name)
+    }
+}
+
+/// The keys of `ui/tr.slint` that [`view_menu`] shows, each once, in the order it first asks
+/// for them, with every switch it has on and off (for the tests of the words: each is a word
+/// some screen shows, and the menus' words are in title case in English).
+pub fn view_menu_words() -> Vec<String> {
+    let asked = std::cell::RefCell::new(Vec::<String>::new());
+    let word = |key: &str| {
+        let mut asked = asked.borrow_mut();
+        if !asked.iter().any(|seen| seen == key) {
+            asked.push(key.to_owned());
+        }
+        key.to_owned()
+    };
+    let none = |_: &str| String::new();
+    for place in 0..3 {
+        for flipped in [false, true] {
+            let facts = ViewMenuFacts {
+                place,
+                stacked: flipped,
+                tab_pinned: flipped,
+                system_menu_offered: true,
+                winx: Some(WinxFacts {
+                    blocked: if flipped { 2 } else { 1 },
+                    ..WinxFacts::default()
+                }),
+                update: Some(UpdateFacts {
+                    auto: flipped,
+                    busy: flipped,
+                }),
+                removal_offer: if flipped { 2 } else { 1 },
+                ..ViewMenuFacts::default()
+            };
+            let _ = view_menu(&facts, &word, &none);
+        }
+    }
+    asked.into_inner()
+}

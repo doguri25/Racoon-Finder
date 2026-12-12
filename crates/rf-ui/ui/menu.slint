@@ -1,0 +1,533 @@
+// The menus the app draws itself (THEME-07): in the theme's colors, at its density and its size of
+// text, with a bar and a frame around the keyed item in high contrast, the marks of the checked
+// items, the items that cannot be chosen now dimmed and dotted, each item's key at its right,
+// and the panels flipped up or to the left at the window's edges and scrolled where they are
+// taller than the window. One menu shows at a time, over the whole window: a press beside its
+// panels closes it and goes no further (as the menus of Slint and of the systems did), as does
+// the window's loss of the system's focus; it stays inside the window as the window changes its
+// size; and it has the keys while it shows, which say the keyed item to the screen readers and go
+// back where they were as it closes.
+//
+// Rust makes the items and holds what the keys and the pointer do (`state::menu`, the glue in
+// `controller::menus`): this draws the levels it gives (`levels`, the menu itself first, then
+// each sub-menu open below it) and tells it every key, move, click and turn of the wheel. The
+// heights are Rust's (`entry.height`, `level.height`), from the same tokens the rows here use:
+// the lists' row (`Theme.row-height`), a separator `2 × gap-xs + 1`, a padding of `gap-xs`.
+//
+// The menus that open at a right press take it through `AppMenuArea`, at the end.
+
+import { Theme, SelectedMark } from "theme.slint";
+import { Icon } from "icons.slint";
+
+// A row of a menu.
+export struct MenuRowView {
+    // The words, shown as they are (an `&` too).
+    title: string,
+    // The key that does the same outside the menu, at the right; empty for none.
+    shortcut: string,
+    checkable: bool,
+    checked: bool,
+    enabled: bool,
+    separator: bool,
+    // It opens a sub-menu, which shows (`open`).
+    submenu: bool,
+    open: bool,
+    // The keys are on it, or the pointer.
+    keyed: bool,
+    height: length,
+}
+
+// A level of a menu: the menu itself, or a sub-menu.
+export struct MenuLevelView {
+    // Its name for the screen readers: the menu's, or the item's it opened from.
+    title: string,
+    rows: [MenuRowView],
+    // How far its rows have scrolled up, the height they show at, and whether they scroll.
+    scroll: length,
+    height: length,
+    scrolls: bool,
+    // Where the row it opened from starts in the level above, from that level's first row.
+    anchor: length,
+}
+
+// What the keys of a menu are on, for the screen readers, whose focus is on the menu's keys and
+// not on a row: the name of the deepest open level, its keyed row and that row's place among its
+// items (separators left out; -1 for none), and how many items it has.
+export struct MenuKeysView {
+    level: string,
+    row: MenuRowView,
+    index: int,
+    count: int,
+}
+
+component MenuRow {
+    in property <MenuRowView> entry;
+    callback hovered();
+    callback clicked();
+
+    private property <length> check-width: Theme.font-body + Theme.gap-xs;
+    private property <length> chevron-width: Theme.font-body;
+    private property <brush> ink: root.entry.enabled ? Theme.text : Theme.disabled;
+    // The row's own width: the mark's column, the title, the key after a gap, the sub-menu's
+    // arrow.
+    private property <length> wanted: Theme.gap-s + root.check-width + Theme.gap-s + title.preferred-width + (root.entry.shortcut == "" ? 0px : 2 * Theme.gap-l + keys.preferred-width) + Theme.gap-s + root.chevron-width + Theme.gap-s;
+
+    min-width: root.wanted;
+    preferred-width: root.wanted;
+    height: root.entry.height;
+
+    // A separator: a line across the middle of its row.
+    if root.entry.separator: Rectangle {
+        x: Theme.gap-s;
+        y: (parent.height - 1px) / 2;
+        width: parent.width - 2 * Theme.gap-s;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    item := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        visible: !root.entry.separator;
+        accessible-role: list-item;
+        accessible-label: root.entry.title;
+        accessible-description: root.entry.shortcut;
+        accessible-checkable: root.entry.checkable;
+        accessible-checked: root.entry.checked;
+        accessible-expandable: root.entry.submenu;
+        accessible-expanded: root.entry.open;
+        accessible-enabled: root.entry.enabled;
+        accessible-item-selected: root.entry.keyed;
+        accessible-action-default => {
+            root.clicked();
+        }
+        border-radius: Theme.radius;
+        background: !root.entry.keyed ? transparent : (touch.pressed && root.entry.enabled) ? Theme.pressed : Theme.selection;
+        border-width: Theme.marks && root.entry.keyed ? 1px : 0px;
+        border-color: Theme.accent;
+
+        if Theme.marks && root.entry.keyed: SelectedMark { }
+
+        if root.entry.checked: Icon {
+            x: Theme.gap-s + (root.check-width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: Theme.font-body;
+            height: Theme.font-body;
+            name: "check";
+            color: root.ink;
+        }
+
+        title := Text {
+            accessible-role: none;
+            x: Theme.gap-s + root.check-width + Theme.gap-s;
+            width: max(0px, parent.width - self.x - (root.entry.shortcut == "" ? 0px : keys.preferred-width + 2 * Theme.gap-l) - root.chevron-width - 2 * Theme.gap-s);
+            height: parent.height;
+            text: root.entry.title;
+            color: root.ink;
+            font-family: Theme.font-ui;
+            font-size: Theme.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // What cannot be chosen now is told by a dotted line under its title too, not by its
+        // dimmer color alone.
+        if !root.entry.enabled: dots := Rectangle {
+            x: title.x;
+            y: parent.height / 2 + Theme.font-body * 0.6 + 1px;
+            width: min(title.preferred-width, title.width);
+            height: 1px;
+
+            for i in max(1, floor(dots.width / 4px)): Rectangle {
+                x: i * 4px;
+                width: 2px;
+                height: 1px;
+                background: Theme.disabled;
+            }
+        }
+
+        keys := Text {
+            accessible-role: none;
+            x: parent.width - self.width - root.chevron-width - 2 * Theme.gap-s;
+            width: self.preferred-width;
+            height: parent.height;
+            text: root.entry.shortcut;
+            color: root.entry.enabled ? Theme.muted : Theme.disabled;
+            font-family: Theme.font-ui;
+            font-size: Theme.font-body;
+            vertical-alignment: center;
+        }
+
+        if root.entry.submenu: Icon {
+            x: parent.width - Theme.gap-s - root.chevron-width + (root.chevron-width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: Theme.font-body;
+            height: Theme.font-body;
+            name: "chevron-right";
+            color: root.ink;
+        }
+
+        touch := TouchArea {
+            width: parent.width;
+            height: parent.height;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.move || event.kind == PointerEventKind.down) {
+                    root.hovered();
+                }
+            }
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// A panel of a menu: one level's rows.
+export component MenuFrame inherits Rectangle {
+    in property <MenuLevelView> level;
+    // Its level is open: it shows, and has room of its own only then.
+    in property <bool> shown: true;
+    // The room between the panel's edge and its rows (`gap-xs`).
+    in property <length> pad: Theme.gap-xs;
+    // The most it may be wide: the window's width but a gap at each side.
+    in property <length> most-width;
+    callback hovered(row: int);
+    callback clicked(row: int);
+    callback wheel(delta: length);
+
+    visible: root.shown;
+    width: root.shown ? min(root.most-width, max(10 * Theme.font-body, rows.preferred-width)) : 0px;
+    height: root.shown ? root.level.height + 2 * root.pad : 0px;
+    background: Theme.panel;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.marks ? Theme.text : Theme.border;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: Theme.shadow;
+    accessible-role: list;
+    accessible-label: root.level.title;
+
+    // The panel's own room takes the clicks beside its rows (they close nothing), and the wheel.
+    TouchArea {
+        scroll-event(event) => {
+            root.wheel(-event.delta-y);
+            accept
+        }
+    }
+
+    Rectangle {
+        y: root.pad;
+        width: parent.width;
+        height: root.level.height;
+        clip: true;
+
+        rows := VerticalLayout {
+            y: -root.level.scroll;
+            width: parent.width;
+            height: self.preferred-height;
+            padding-left: root.pad;
+            padding-right: root.pad;
+
+            for row[i] in root.level.rows: MenuRow {
+                entry: row;
+                hovered => {
+                    root.hovered(i);
+                }
+                clicked => {
+                    root.clicked(i);
+                }
+            }
+        }
+    }
+
+    // How far the rows have scrolled, where they do: a thin bar at the right.
+    if root.level.scrolls && rows.preferred-height > 0: Rectangle {
+        x: parent.width - 4px;
+        y: root.pad + root.level.scroll * root.level.height / rows.preferred-height;
+        width: 2px;
+        height: max(Theme.gap-m, root.level.height * root.level.height / rows.preferred-height);
+        border-radius: 1px;
+        background: Theme.muted;
+    }
+}
+
+// Where the panels of a menu go in a window `room` wide or tall, which keeps a gap `pad` at its
+// edges where it has room for one. Pure, so that a test tries them with numbers (`ui_smoke`'s
+// `a_menu_s_panels_go_where_they_fit`).
+export global MenuPlace {
+    // Where a menu `w` wide starts under an anchor from `x`, `aw` wide (the 보기 button): at the
+    // anchor's left edge, or, where the window ends first, flipped to end at its right edge; and
+    // inside the window where neither fits (an anchor the window has cut).
+    public pure function from-x(x: length, aw: length, w: length, room: length, pad: length) -> length {
+        return max(pad, min(x + w <= room - pad ? x : x + aw - w, room - pad - w));
+    }
+
+    // Where a panel `h` tall starts at point `y`: below it, above it where the window ends,
+    // and as low as it fits where neither does. A panel taller than the window but its gaps
+    // (its rows are the window's height but its padding at most, `MenuMetrics::max_rows`) takes
+    // them, evenly above and below.
+    public pure function from-y(y: length, h: length, room: length, pad: length) -> length {
+        if (y + h <= room - pad) {
+            return y;
+        }
+        if (y - h >= pad) {
+            return y - h;
+        }
+        return max(max(0px, min(pad, (room - h) / 2)), room - pad - h);
+    }
+
+    // Where a sub-menu `w` wide starts beside its panel (`left`, `width`): at its right, or at
+    // its left where the window ends, or as far right as it fits where neither does.
+    public pure function beside(left: length, width: length, w: length, room: length, pad: length) -> length {
+        if (left + width - 2px + w <= room - pad) {
+            return left + width - 2px;
+        }
+        if (left - w + 2px >= pad) {
+            return left - w + 2px;
+        }
+        return max(pad, room - pad - w);
+    }
+
+    // Where a sub-menu `w` wide starts beside its panel (`left`, `width`), which itself opened
+    // at the left of the panel it came from (`leftward`): at its left too, while it fits there,
+    // so that the menus go on the way they went and none falls back over the panels it came
+    // from; else as `beside` puts it.
+    public pure function beside-going(left: length, width: length, w: length, room: length, pad: length, leftward: bool) -> length {
+        if (leftward && left - w + 2px >= pad) {
+            return left - w + 2px;
+        }
+        if (left + width - 2px + w <= room - pad) {
+            return left + width - 2px;
+        }
+        if (left - w + 2px >= pad) {
+            return left - w + 2px;
+        }
+        return max(pad, room - pad - w);
+    }
+
+    // Where a sub-menu `h` tall starts: its first row level with the row it opened from (at
+    // `row`), raised as far as it needs to end inside the window; one taller than the window but
+    // its gaps takes them, as at `from-y`.
+    public pure function level-with(row: length, h: length, room: length, pad: length) -> length {
+        return max(max(0px, min(pad, (room - h) / 2)), min(row - pad, room - pad - h));
+    }
+}
+
+// The menu: over the whole window while it shows, from `open(x, y, w)` (a point of the window's
+// and the width of what it opens from there) to `close()`. It is put at the window's top left
+// corner, without room of its own.
+export component AppMenu {
+    in property <[MenuLevelView]> levels;
+    // What the keys are on (Rust's), which the menu's keys say to the screen readers.
+    in property <MenuKeysView> keys-on;
+    // The window's size.
+    in property <length> room-width;
+    in property <length> room-height;
+    out property <bool> is-open: popup.is-open;
+    // A key pressed while it shows (all of them stop here, Tab and a lone Alt too).
+    callback key(text: string, ctrl: bool, alt: bool, shift: bool, meta: bool);
+    // The pointer moved onto row `row` of level `level`, or clicked it; the wheel turned over a
+    // level.
+    callback hovered(level: int, row: int);
+    callback clicked(level: int, row: int);
+    callback wheel(level: int, delta: length);
+    // A press beside its panels, or the window lost the system's focus: it closes with no choice.
+    callback dismissed();
+    // It closed, for whatever reason.
+    callback closed();
+    // The window's height changed while it shows: Rust lays its levels out again (the panels
+    // move with the window's size themselves).
+    callback room-changed();
+
+    private property <length> at-x;
+    private property <length> at-y;
+    private property <length> at-width;
+    private property <length> pad: Theme.gap-xs;
+
+    width: 0px;
+    height: 0px;
+
+    // Opens the menu under the anchor from (`x`, `y`), `w` wide (the button it opens from).
+    public function open(x: length, y: length, w: length) {
+        root.at-x = x;
+        root.at-y = y;
+        root.at-width = w;
+        popup.show();
+    }
+
+    public function close() {
+        popup.close();
+    }
+
+    changed is-open => {
+        if (!self.is-open) {
+            root.closed();
+        }
+    }
+
+    changed room-height => {
+        if (self.is-open) {
+            root.room-changed();
+        }
+    }
+
+    // The window lost the system's focus while the menu showed (`keys`): it closes now.
+    away := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.is-open) {
+                root.dismissed();
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: 0px;
+        width: root.room-width;
+        height: root.room-height;
+        close-policy: no-auto-close;
+
+        TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    root.dismissed();
+                }
+            }
+            scroll-event(event) => {
+                accept
+            }
+        }
+
+        // The menu's keys, which have the focus while it shows: they say the keyed item to the
+        // screen readers (with none, the name of the level the keys are in), as the rows say
+        // themselves.
+        keys := FocusScope {
+            x: 0px;
+            y: 0px;
+            width: 0px;
+            height: 0px;
+            accessible-role: list-item;
+            accessible-label: root.keys-on.index >= 0 ? root.keys-on.row.title : root.keys-on.level;
+            accessible-description: root.keys-on.index >= 0 ? root.keys-on.row.shortcut : "";
+            accessible-checkable: root.keys-on.index >= 0 && root.keys-on.row.checkable;
+            accessible-checked: root.keys-on.index >= 0 && root.keys-on.row.checked;
+            accessible-expandable: root.keys-on.index >= 0 && root.keys-on.row.submenu;
+            accessible-expanded: root.keys-on.index >= 0 && root.keys-on.row.open;
+            accessible-enabled: root.keys-on.index < 0 || root.keys-on.row.enabled;
+            accessible-item-selectable: true;
+            accessible-item-selected: root.keys-on.index >= 0;
+            accessible-item-index: root.keys-on.index;
+            accessible-item-count: root.keys-on.count;
+            init => {
+                self.focus();
+            }
+            key-pressed(event) => {
+                root.key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+                accept
+            }
+            // Another window came to the front: the menu closes, as the systems' menus do (on
+            // the next turn: closing it changes the focus, which this change still holds).
+            focus-lost(reason) => {
+                if (reason == FocusReason.window-activation) {
+                    away.running = true;
+                }
+            }
+        }
+
+        first := MenuFrame {
+            shown: root.levels.length > 0;
+            level: root.levels[0];
+            most-width: root.room-width - 2 * root.pad;
+            x: MenuPlace.from-x(root.at-x, root.at-width, self.width, root.room-width, root.pad);
+            y: MenuPlace.from-y(root.at-y, self.height, root.room-height, root.pad);
+            hovered(row) => {
+                root.hovered(0, row);
+            }
+            clicked(row) => {
+                root.clicked(0, row);
+            }
+            wheel(delta) => {
+                root.wheel(0, delta);
+            }
+        }
+
+        second := MenuFrame {
+            shown: root.levels.length > 1;
+            level: root.levels[1];
+            most-width: root.room-width - 2 * root.pad;
+            x: MenuPlace.beside(first.x, first.width, self.width, root.room-width, root.pad);
+            y: MenuPlace.level-with(first.y + root.pad + self.level.anchor - first.level.scroll, self.height, root.room-height, root.pad);
+            hovered(row) => {
+                root.hovered(1, row);
+            }
+            clicked(row) => {
+                root.clicked(1, row);
+            }
+            wheel(delta) => {
+                root.wheel(1, delta);
+            }
+        }
+
+        third := MenuFrame {
+            shown: root.levels.length > 2;
+            level: root.levels[2];
+            most-width: root.room-width - 2 * root.pad;
+            x: MenuPlace.beside-going(second.x, second.width, self.width, root.room-width, root.pad, second.x < first.x);
+            y: MenuPlace.level-with(second.y + root.pad + self.level.anchor - second.level.scroll, self.height, root.room-height, root.pad);
+            hovered(row) => {
+                root.hovered(2, row);
+            }
+            clicked(row) => {
+                root.clicked(2, row);
+            }
+            wheel(delta) => {
+                root.wheel(2, delta);
+            }
+        }
+
+        fourth := MenuFrame {
+            shown: root.levels.length > 3;
+            level: root.levels[3];
+            most-width: root.room-width - 2 * root.pad;
+            x: MenuPlace.beside-going(third.x, third.width, self.width, root.room-width, root.pad, third.x < second.x);
+            y: MenuPlace.level-with(third.y + root.pad + self.level.anchor - third.level.scroll, self.height, root.room-height, root.pad);
+            hovered(row) => {
+                root.hovered(3, row);
+            }
+            clicked(row) => {
+                root.clicked(3, row);
+            }
+            wheel(delta) => {
+                root.wheel(3, delta);
+            }
+        }
+    }
+}
+
+// Where a right press opens a menu the app draws (every menu of the window is one: none is
+// Slint's own `ContextMenuArea` any more): it wraps what the menu is of, and a right press there
+// that its children leave (a row takes its own) tells `wanted` the point of the press, in the
+// window's coordinates, for `app-menu.open(x, y, 0px)` once Rust has the menu's items. The keys
+// that open a menu (the menu key, Shift+F10, macOS ⌃↩) are `keys.rs`'s, never this one's; a
+// long press is Rust's (`pointer.rs`). It takes every press it is under, as a `TouchArea` does:
+// a left click comes as `clicked`, and the press of any other button than the right one as
+// `other-pressed`, for what such a press there did before it was here (the menus Slint opened
+// took the right press alone, and left the others to what was under them); `enabled: false`
+// leaves the presses to its children and to what is under it.
+export component AppMenuArea inherits TouchArea {
+    callback wanted(x: length, y: length);
+    // A button other than the right one went down here (left, middle), as it starts.
+    callback other-pressed();
+
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+            root.wanted(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        } else if (event.kind == PointerEventKind.down) {
+            root.other-pressed();
+        }
+    }
+}

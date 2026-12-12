@@ -1,0 +1,90 @@
+//! The menus of the sidebar's folder tree, drawn by the app (THEME-07, [`super::menu`]) as the
+//! menus of a list are ([`super::list_menus`]):
+//!
+//! - [`favorite_menu`], the menu of a favorite (NAV-05; a right press on its row, the menu key on
+//!   it, Linux's Shift+F10, macOS's ⌃↩): its folder opens here or in the other pane, it gets
+//!   another name, leaves the list, or moves in it, each with the key the tree has for it
+//!   (KEY-03);
+//! - [`favorites_blank_menu`], the menu of the sidebar's empty part (a right press there, or the
+//!   same keys in the tree while its cursor is on no favorite): the folder of the active pane
+//!   joins the favorites;
+//! - [`row_add_menu`], the menu of a row that is no favorite but a folder (a drive, a folder of
+//!   the tree, a recent folder; a right press on it): its folder joins the favorites.
+//!
+//! Each makes its items in the window's words (`word`, a key of `ui/tr.slint`) and with the
+//! keys the window shows (`key`, a property of the `Shortcuts` global). Each item's
+//! [`MenuId`](super::menu::MenuId) is the name of the sidebar's command the glue
+//! (`controller::menus`) carries out with the window's own callbacks, as the menus Slint drew
+//! did: the favorite's `open`, `open-other`, `rename`, `remove`, `up`, `down`
+//! (`favorite-command`); the empty part's `add-current` (`favorites-blank-command`); the row's
+//! `add-this` (`row-command`).
+
+use super::menu::MenuItem;
+
+/// What the menu of a favorite offers, as the tree shows it as the menu opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FavoriteMenuFacts {
+    /// It is not the first favorite: it moves up.
+    pub can_up: bool,
+    /// It is not the last favorite: it moves down.
+    pub can_down: bool,
+}
+
+/// The menu of a favorite, in the words of `word` and with the keys of `key`.
+pub fn favorite_menu(
+    facts: FavoriteMenuFacts,
+    word: &dyn Fn(&str) -> String,
+    key: &dyn Fn(&str) -> String,
+) -> Vec<MenuItem> {
+    vec![
+        MenuItem::item("open", word("command-open")).with_shortcut(key("open")),
+        MenuItem::item("open-other", word("sidebar-open-other")),
+        MenuItem::separator(),
+        MenuItem::item("rename", word("command-rename")).with_shortcut(key("rename")),
+        MenuItem::item("remove", word("sidebar-remove-favorite")).with_shortcut(key("trash")),
+        MenuItem::separator(),
+        MenuItem::item("up", word("sidebar-move-up")).enabled_if(facts.can_up),
+        MenuItem::item("down", word("sidebar-move-down")).enabled_if(facts.can_down),
+    ]
+}
+
+/// The menu of the sidebar's empty part, in the words of `word`.
+pub fn favorites_blank_menu(word: &dyn Fn(&str) -> String) -> Vec<MenuItem> {
+    vec![MenuItem::item("add-current", word("sidebar-add-current"))]
+}
+
+/// The menu of a folder row of the sidebar that is no favorite, in the words of `word`.
+pub fn row_add_menu(word: &dyn Fn(&str) -> String) -> Vec<MenuItem> {
+    vec![MenuItem::item("add-this", word("sidebar-add-this"))]
+}
+
+/// The keys of `ui/tr.slint` the menus here name themselves with, for the screen readers: a
+/// favorite's, the empty part's and a folder row's.
+pub const SIDEBAR_MENU_NAMES: [&str; 3] = [
+    "favorite-menu-name",
+    "sidebar-menu-name",
+    "sidebar-folder-menu-name",
+];
+
+/// The keys of `ui/tr.slint` that the menus here show ([`favorite_menu`],
+/// [`favorites_blank_menu`], [`row_add_menu`] and their names, [`SIDEBAR_MENU_NAMES`]), each
+/// once, in the order they are first asked for (for the tests of the words: each is a word some
+/// screen shows, and the menus' words are in title case in English).
+pub fn sidebar_menus_words() -> Vec<String> {
+    let asked = std::cell::RefCell::new(Vec::<String>::new());
+    let word = |key: &str| {
+        let mut asked = asked.borrow_mut();
+        if !asked.iter().any(|seen| seen == key) {
+            asked.push(key.to_owned());
+        }
+        key.to_owned()
+    };
+    let key = |name: &str| name.to_owned();
+    let _ = favorite_menu(FavoriteMenuFacts::default(), &word, &key);
+    let _ = favorites_blank_menu(&word);
+    let _ = row_add_menu(&word);
+    for name in SIDEBAR_MENU_NAMES {
+        let _ = word(name);
+    }
+    asked.into_inner()
+}

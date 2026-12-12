@@ -1,0 +1,896 @@
+//! The glue of the menu the app draws (`ui/menu.slint`, THEME-07): it makes a menu's items as it
+//! is about to show (`app-menu-wanted`, whose name says what the menu is of: [`About`]), hands
+//! its keys, the pointer's moves and clicks and the wheel to its [`MenuModel`], shows the levels
+//! that model has, and carries out what a chosen item asks with the window's own callbacks, once
+//! the menu has closed ([`carry_out`]); a menu closed with nothing chosen tells it where that
+//! matters ([`closed_unchosen`]: a drop that asked is never made). [`wire`] gives a main window
+//! all of it as it is made (`ui_bridge::new_main_window`), so the screens' tests have it too.
+//!
+//! The menus: the 보기 menu ([`view_menu`]); the menus of a pane's list and of what it does
+//! ([`crate::state::list_menus`]): the item menu, the folder's, the drop's, the apps' and the
+//! visit history's; the menus of a pane's column heads and of a tab, and the 선택 menu
+//! ([`crate::state::pane_menus`]); and the menus of the sidebar's tree: a favorite's, its empty
+//! part's and a folder row's ([`crate::state::sidebar_menus`]). Every menu of the window is
+//! one of these: Slint opens none of its own.
+//!
+//! A menu's words are the window's (`Tr`, `Shortcuts`) as it opens, and again after a switch of
+//! language while it shows (`app-menu-reword`, from `Controller::reword`); so are the lines Rust
+//! gave the window for it (the apps, the visits, the item menu's facts, the tabs, the columns'
+//! heads, the favorites), read as they are then.
+//!
+//! The menu is the window's own: each main window has one (`wire`), which shows one menu at a
+//! time, and what it shows lives here, not in the state.
+//! Its levels take the window's height again as it changes while the menu shows
+//! (`app-menu-room-changed`), and the window learns what its keys are on (`app-menu-keys`),
+//! which the menu's keys say to the screen readers.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+
+use crate::keys::{self, Mods};
+use crate::state::list_menus::{
+    DropMenuFacts, ListMenuFacts, VisitLine, blank_menu, drop_menu, open_with_menu, row_menu,
+    visits_menu,
+};
+use crate::state::menu::{
+    MAX_DEPTH, MenuId, MenuItem, MenuMetrics, MenuModel, MenuOutcome, ShownLevel,
+};
+use crate::state::pane_menus::{HeadMenuFacts, TabMenuFacts, head_menu, select_menu, tab_menu};
+use crate::state::sidebar_menus::{
+    FavoriteMenuFacts, favorite_menu, favorites_blank_menu, row_add_menu,
+};
+use crate::state::view_menu::{ViewMenuFacts, view_menu};
+use crate::ui_bridge;
+use crate::{
+    ItemMenu, MainWindow, MenuKeysView, MenuLevelView, MenuRowView, PaneView, Shortcuts, Theme,
+};
+
+/// How long the pointer rests on an item before its sub-menu opens (and another one closes).
+pub const SETTLE: Duration = Duration::from_millis(400);
+
+/// What a menu is of, as its name (`app-menu-wanted`) says: what makes its items, again after a
+/// switch of language, and what its choice acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum About {
+    /// `view`: the 보기 menu, of the active pane and the window.
+    View,
+    /// `row:SIDE`: the menu of the items chosen in pane `side`'s list (0 the left one, 1 the
+    /// right one).
+    Items { side: i32 },
+    /// `blank:SIDE`: the menu of the part of pane `side`'s list without items, its folder's.
+    Folder { side: i32 },
+    /// `drop:MCL`: the menu of the drop that asks and waits for it, with what the drag allows
+    /// (`1` or `0` each: a move, a copy, a link).
+    Drop(DropMenuFacts),
+    /// `open-with`: the apps that can open the file the item menu was of.
+    Apps,
+    /// `visits:WAY`: the visit history's menu of way `way` (0 behind, 1 ahead, −1 both, from its
+    /// key).
+    Visits { way: i32 },
+    /// `head:SIDE`: the menu of pane `side`'s column heads.
+    Heads { side: i32 },
+    /// `tab:SIDE:INDEX`: the menu of tab `index` of pane `side`.
+    Tab { side: i32, index: i32 },
+    /// `select`: the 선택 menu of the toolbar, of the active pane.
+    Select,
+    /// `favorite:TREE:INDEX`: the menu of favorite `index` in tree `tree`'s sidebar (0 the shared
+    /// tree or the left pane's, 1 the right pane's).
+    Favorite { tree: i32, index: i32 },
+    /// `favorites:TREE`: the menu of the empty part of tree `tree`'s sidebar.
+    FavoritesBlank { tree: i32 },
+    /// `add-folder:TREE:ROW`: the menu of row `row` of tree `tree`'s list (its place in the list),
+    /// a folder that is no favorite.
+    AddFolder { tree: i32, row: i32 },
+}
+
+impl About {
+    /// What the menu named `name` is of; `None` for no menu of the window's.
+    fn of(name: &str) -> Option<About> {
+        let (kind, arg) = name.split_once(':').unwrap_or((name, ""));
+        let side_of = |arg: &str| match arg {
+            "0" => Some(0),
+            "1" => Some(1),
+            _ => None,
+        };
+        let side = || side_of(arg);
+        // `SIDE:N`, a side and a number of at least 0.
+        let side_and = || {
+            let (side, n) = arg.split_once(':')?;
+            Some((side_of(side)?, n.parse::<i32>().ok().filter(|n| *n >= 0)?))
+        };
+        match kind {
+            "view" => Some(About::View),
+            "row" => side().map(|side| About::Items { side }),
+            "blank" => side().map(|side| About::Folder { side }),
+            "drop" => match arg.as_bytes() {
+                &[moves, copies, links] => Some(About::Drop(DropMenuFacts {
+                    moves: moves == b'1',
+                    copies: copies == b'1',
+                    links: links == b'1',
+                })),
+                _ => None,
+            },
+            "open-with" => Some(About::Apps),
+            "visits" => arg.parse().ok().map(|way| About::Visits { way }),
+            "head" => side().map(|side| About::Heads { side }),
+            "tab" => side_and().map(|(side, index)| About::Tab { side, index }),
+            "select" => Some(About::Select),
+            "favorite" => side_and().map(|(tree, index)| About::Favorite { tree, index }),
+            "favorites" => side().map(|tree| About::FavoritesBlank { tree }),
+            "add-folder" => side_and().map(|(tree, row)| About::AddFolder { tree, row }),
+            _ => None,
+        }
+    }
+}
+
+/// The menu that shows.
+struct Open {
+    /// What it is of, which makes its items again.
+    about: About,
+    /// Its name for the screen readers.
+    title: String,
+    model: MenuModel,
+}
+
+/// A main window's menu: the one that shows, and the models its levels show through.
+struct Menus {
+    open: RefCell<Option<Open>>,
+    levels: Rc<VecModel<MenuLevelView>>,
+    rows: Vec<Rc<VecModel<MenuRowView>>>,
+    settle: slint::Timer,
+}
+
+/// Gives `window` its menus.
+pub fn wire(window: &MainWindow) {
+    let menus = Rc::new(Menus {
+        open: RefCell::new(None),
+        levels: Rc::new(VecModel::default()),
+        rows: (0..MAX_DEPTH)
+            .map(|_| Rc::new(VecModel::default()))
+            .collect(),
+        settle: slint::Timer::default(),
+    });
+    window.set_app_menu_levels(ModelRc::from(menus.levels.clone()));
+    let weak = window.as_weak();
+
+    let (each, to) = (Rc::clone(&menus), weak.clone());
+    window.on_app_menu_wanted(move |name| {
+        to.upgrade().is_some_and(|window| each.want(&window, &name))
+    });
+    let (each, to) = (Rc::clone(&menus), weak.clone());
+    window.on_app_menu_key(move |text, ctrl, alt, shift, meta| {
+        let Some(window) = to.upgrade() else {
+            return;
+        };
+        // A key the menu does not take (a lone Alt, Tab, Ctrl+…) does nothing while it shows.
+        if let Some(key) = keys::menu_key(
+            &text,
+            Mods {
+                ctrl,
+                shift,
+                alt,
+                meta,
+            },
+        ) {
+            each.settle.stop();
+            let outcome = each.act(|model| model.key(key));
+            each.after(&window, outcome);
+        }
+    });
+    let (each, to) = (Rc::clone(&menus), weak.clone());
+    window.on_app_menu_hovered(move |level, row| {
+        let (Some(window), Ok(level), Ok(row)) =
+            (to.upgrade(), usize::try_from(level), usize::try_from(row))
+        else {
+            return;
+        };
+        let outcome = each.act(|model| model.hover(level, row));
+        if outcome == MenuOutcome::Moved {
+            let (again, to) = (Rc::downgrade(&each), to.clone());
+            each.settle
+                .start(slint::TimerMode::SingleShot, SETTLE, move || {
+                    if let (Some(window), Some(again)) = (to.upgrade(), again.upgrade()) {
+                        let outcome = again.act(MenuModel::settle);
+                        again.after(&window, outcome);
+                    }
+                });
+        }
+        each.after(&window, outcome);
+    });
+    let (each, to) = (Rc::clone(&menus), weak.clone());
+    window.on_app_menu_clicked(move |level, row| {
+        let (Some(window), Ok(level), Ok(row)) =
+            (to.upgrade(), usize::try_from(level), usize::try_from(row))
+        else {
+            return;
+        };
+        each.settle.stop();
+        let outcome = each.act(|model| model.click(level, row));
+        each.after(&window, outcome);
+    });
+    let (each, to) = (Rc::clone(&menus), weak.clone());
+    window.on_app_menu_wheel(move |level, delta| {
+        let (Some(window), Ok(level)) = (to.upgrade(), usize::try_from(level)) else {
+            return;
+        };
+        let outcome = each.act(|model| model.wheel(level, delta));
+        each.after(&window, outcome);
+    });
+    let (each, to) = (Rc::clone(&menus), weak.clone());
+    window.on_app_menu_dismissed(move || {
+        if let Some(window) = to.upgrade() {
+            each.after(&window, MenuOutcome::Dismissed);
+        }
+    });
+    // Closed for whatever reason: a menu that still showed then closed with nothing chosen (the
+    // choices and the dismissals above have forgotten theirs already).
+    let (each, to) = (Rc::clone(&menus), weak.clone());
+    window.on_app_menu_closed(move || {
+        let about = each.forget();
+        if let (Some(window), Some(about)) = (to.upgrade(), about) {
+            closed_unchosen(&window, about);
+        }
+    });
+    let (each, to) = (Rc::clone(&menus), weak.clone());
+    window.on_app_menu_reword(move || {
+        if let Some(window) = to.upgrade() {
+            each.reword(&window);
+        }
+    });
+    // The window's height changed while the menu shows: its levels take the new room, and the
+    // keyed items stay in view.
+    let (each, to) = (menus, weak);
+    window.on_app_menu_room_changed(move || {
+        if let Some(window) = to.upgrade() {
+            each.show(&window);
+        }
+    });
+}
+
+impl Menus {
+    /// The menu `name` is about to show: its items, as the window has them now; `false` for a
+    /// menu with no items (a list of no place the window knows) or of nothing the window has,
+    /// which does not show, and leaves a menu that shows as it is. One that showed still (a menu
+    /// Rust opens in the place of another) closes with nothing chosen.
+    fn want(&self, window: &MainWindow, name: &str) -> bool {
+        let Some(about) = About::of(name) else {
+            return false;
+        };
+        let (title, items) = items_of(window, about);
+        if items.is_empty() {
+            return false;
+        }
+        self.settle.stop();
+        let replaced = self.open.borrow_mut().replace(Open {
+            about,
+            title,
+            model: MenuModel::new(items, metrics(window)),
+        });
+        if replaced.is_some() {
+            // The panels show another menu: they take their rows anew (see `reword`).
+            for rows in &self.rows {
+                rows.clear();
+            }
+        }
+        self.show(window);
+        if let Some(replaced) = replaced {
+            closed_unchosen(window, replaced.about);
+        }
+        true
+    }
+
+    /// What `change` does to the model of the menu that shows (nothing without one).
+    fn act(&self, change: impl FnOnce(&mut MenuModel) -> MenuOutcome) -> MenuOutcome {
+        self.open
+            .borrow_mut()
+            .as_mut()
+            .map_or(MenuOutcome::Ignored, |open| change(&mut open.model))
+    }
+
+    /// Shows what `outcome` changed, or closes the menu and carries out its choice, with no
+    /// borrow held: the window's callbacks may come back here.
+    fn after(&self, window: &MainWindow, outcome: MenuOutcome) {
+        match outcome {
+            MenuOutcome::Moved | MenuOutcome::Opened(_) | MenuOutcome::Closed(_) => {
+                self.show(window);
+            }
+            MenuOutcome::Activated(id) => {
+                let about = self.forget();
+                window.invoke_close_app_menu();
+                if let Some(about) = about {
+                    carry_out(window, about, &id);
+                }
+            }
+            MenuOutcome::Dismissed => {
+                let about = self.forget();
+                window.invoke_close_app_menu();
+                if let Some(about) = about {
+                    closed_unchosen(window, about);
+                }
+            }
+            MenuOutcome::Ignored => {}
+        }
+    }
+
+    /// The menu has closed: nothing shows. What the menu that showed was of.
+    fn forget(&self) -> Option<About> {
+        self.settle.stop();
+        let open = self.open.borrow_mut().take();
+        self.levels.clear();
+        for rows in &self.rows {
+            rows.clear();
+        }
+        open.map(|open| open.about)
+    }
+
+    /// The menu that shows takes the window's words again.
+    fn reword(&self, window: &MainWindow) {
+        let Some(about) = self.open.borrow().as_ref().map(|open| open.about) else {
+            return;
+        };
+        let (title, items) = items_of(window, about);
+        if let Some(open) = self.open.borrow_mut().as_mut() {
+            open.title = title;
+            open.model.set_items(items);
+        }
+        // Every row has new words: the panels take their rows anew. Why this is needed is not
+        // known. What was seen (Slint 1.18.1, the testing backend): with each changed row set in
+        // place (`set_row_data`), as `show` does, an open sub-menu went on showing the old words
+        // while its row model held the new ones, and the menu itself did not. Emptying the
+        // models first makes `show` fill them whole (`set_vec`), so every panel builds its rows
+        // again; nothing else is lost, since the open levels, the keyed items and the scrolls
+        // are the model's (`MenuModel::set_items` keeps them).
+        for rows in &self.rows {
+            rows.clear();
+        }
+        self.show(window);
+    }
+
+    /// Gives the window the levels of the menu that shows, and what its keys are on.
+    fn show(&self, window: &MainWindow) {
+        let mut open = self.open.borrow_mut();
+        let Some(open) = open.as_mut() else {
+            return;
+        };
+        open.model.set_metrics(metrics(window));
+        let metrics = open.model.metrics();
+        let shown = open.model.shown();
+        let deepest = shown.len().min(MAX_DEPTH).saturating_sub(1);
+        let mut keys = MenuKeysView::default();
+        for (at, level) in shown.iter().enumerate().take(MAX_DEPTH) {
+            let rows: Vec<MenuRowView> = level
+                .items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| MenuRowView {
+                    title: item.title.as_str().into(),
+                    shortcut: item.shortcut.as_str().into(),
+                    checkable: item.checked.is_some(),
+                    checked: item.checked == Some(true),
+                    enabled: item.enabled,
+                    separator: item.is_separator(),
+                    submenu: item.children().is_some(),
+                    open: level.open == Some(i),
+                    keyed: level.current == Some(i),
+                    height: metrics.height_of(item),
+                })
+                .collect();
+            if at == deepest {
+                keys = keys_on(level, &rows);
+            }
+            sync(&self.rows[at], rows);
+            let (title, anchor) = match (at.checked_sub(1), level.from) {
+                (Some(above), Some(from)) => (
+                    shown[above]
+                        .items
+                        .get(from)
+                        .map_or_else(SharedString::new, |item| item.title.as_str().into()),
+                    shown[above].tops.get(from).copied().unwrap_or(0.0),
+                ),
+                _ => (open.title.as_str().into(), 0.0),
+            };
+            if at == deepest {
+                keys.level.clone_from(&title);
+            }
+            let view = MenuLevelView {
+                title,
+                rows: ModelRc::from(Rc::clone(&self.rows[at])),
+                scroll: level.scroll,
+                height: level.height,
+                scrolls: level.scrolls,
+                anchor,
+            };
+            if at < self.levels.row_count() {
+                if self.levels.row_data(at).as_ref() != Some(&view) {
+                    self.levels.set_row_data(at, view);
+                }
+            } else {
+                self.levels.push(view);
+            }
+        }
+        let count = shown.len().min(MAX_DEPTH);
+        while self.levels.row_count() > count {
+            self.levels.remove(self.levels.row_count() - 1);
+        }
+        for rows in self.rows.iter().skip(count) {
+            rows.clear();
+        }
+        if window.get_app_menu_keys() != keys {
+            window.set_app_menu_keys(keys);
+        }
+    }
+}
+
+/// What the keys are on in `level`, whose rows are `rows`: its keyed row and that row's place
+/// among its items, and how many items it has, separators left out (the screen readers count
+/// none); -1 for no keyed row. Its name is the caller's.
+fn keys_on(level: &ShownLevel<'_>, rows: &[MenuRowView]) -> MenuKeysView {
+    let items = |end: usize| {
+        let count = level.items[..end.min(level.items.len())]
+            .iter()
+            .filter(|item| !item.is_separator())
+            .count();
+        i32::try_from(count).unwrap_or(i32::MAX)
+    };
+    let current = level.current.filter(|&at| at < rows.len());
+    MenuKeysView {
+        level: SharedString::new(),
+        row: current.map(|at| rows[at].clone()).unwrap_or_default(),
+        index: current.map_or(-1, items),
+        count: items(level.items.len()),
+    }
+}
+
+/// `model` shows `rows` now, changing only the rows that changed.
+fn sync(model: &VecModel<MenuRowView>, rows: Vec<MenuRowView>) {
+    if model.row_count() != rows.len() {
+        model.set_vec(rows);
+        return;
+    }
+    for (at, row) in rows.into_iter().enumerate() {
+        if model.row_data(at).as_ref() != Some(&row) {
+            model.set_row_data(at, row);
+        }
+    }
+}
+
+/// The heights of `window`'s theme and its height.
+fn metrics(window: &MainWindow) -> MenuMetrics {
+    let theme = window.global::<Theme<'_>>();
+    let shown = window.window();
+    let height = shown.size().to_logical(shown.scale_factor()).height;
+    // A window not laid out yet has no height: nothing scrolls then.
+    let room = if height > 0.0 { height } else { f32::MAX };
+    MenuMetrics::from_tokens(theme.get_row_height(), theme.get_gap_xs(), room)
+}
+
+/// The name for the screen readers and the items of the menu of `about`, in `window`'s words and
+/// from what the window shows now.
+fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
+    let word = |key: &str| ui_bridge::word(window, key);
+    let shortcuts = window.global::<Shortcuts<'_>>();
+    let key = |name: &str| shortcut(&shortcuts, name);
+    match about {
+        About::View => (
+            word("toolbar-view"),
+            view_menu(&view_facts(window), &word, &key),
+        ),
+        About::Items { side } => (
+            word("item-menu-name"),
+            row_menu(&list_facts(window, side), &word, &key),
+        ),
+        About::Folder { side } => (
+            word("folder-menu-name"),
+            blank_menu(&list_facts(window, side), &word, &key),
+        ),
+        About::Drop(facts) => (word("drop-menu-name"), drop_menu(facts, &word)),
+        About::Apps => {
+            let apps: Vec<String> = window
+                .get_open_with_apps()
+                .iter()
+                .map(|app| app.to_string())
+                .collect();
+            (word("command-open-with"), open_with_menu(&apps))
+        }
+        About::Visits { .. } => {
+            let lines: Vec<VisitLine> = window
+                .get_visit_entries()
+                .iter()
+                .map(|entry| VisitLine {
+                    title: entry.title.to_string(),
+                    way: entry.way,
+                    index: entry.index,
+                })
+                .collect();
+            (word("toolbar-visits"), visits_menu(&lines))
+        }
+        About::Heads { side } => {
+            let view = pane_view(window, side);
+            let facts = HeadMenuFacts {
+                place: view.place,
+                shows: view.shows.iter().collect(),
+                columns: view
+                    .columns
+                    .iter()
+                    .map(|column| column.title.to_string())
+                    .collect(),
+            };
+            (word("head-menu-name"), head_menu(&facts, &word, &key))
+        }
+        About::Tab { side, index } => {
+            let view = pane_view(window, side);
+            let tab = usize::try_from(index)
+                .ok()
+                .and_then(|at| view.tabs.row_data(at));
+            let items = tab.map_or_else(Vec::new, |tab| {
+                let facts = TabMenuFacts {
+                    closable: view.tabs.row_count() > 1,
+                    can_close_others: tab.can_close_others,
+                    can_close_right: tab.can_close_right,
+                    pinned: tab.pinned,
+                    can_reopen: view.can_reopen,
+                };
+                tab_menu(facts, &word, &key)
+            });
+            (word("tab-menu-name"), items)
+        }
+        About::Select => (
+            word("select-menu-name"),
+            select_menu(window.get_checkbox_select(), &word, &key),
+        ),
+        About::Favorite { tree, index } => (
+            word("favorite-menu-name"),
+            favorite_menu(favorite_facts(window, tree, index), &word, &key),
+        ),
+        About::FavoritesBlank { .. } => (word("sidebar-menu-name"), favorites_blank_menu(&word)),
+        About::AddFolder { .. } => (word("sidebar-folder-menu-name"), row_add_menu(&word)),
+    }
+}
+
+/// What pane `side` shows: 0 the left one, 1 the right one.
+fn pane_view(window: &MainWindow, side: i32) -> PaneView {
+    if side == 1 {
+        window.get_right_pane()
+    } else {
+        window.get_left_pane()
+    }
+}
+
+/// What the menu of favorite `index` offers, from the rows tree `tree` shows now: whether it moves
+/// up and down. Neither where the tree shows no such favorite.
+fn favorite_facts(window: &MainWindow, tree: i32, index: i32) -> FavoriteMenuFacts {
+    let rows = if tree == 1 {
+        window.get_right_tree()
+    } else {
+        window.get_tree()
+    };
+    rows.iter()
+        .find(|row| row.is_favorite && row.favorite == index)
+        .map_or_else(FavoriteMenuFacts::default, |row| FavoriteMenuFacts {
+            can_up: row.can_up,
+            can_down: row.can_down,
+        })
+}
+
+/// The key the window shows for the `Shortcuts` property `name` (of those the menus the app
+/// draws show).
+fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
+    let key = match name {
+        "view-large-icons" => shortcuts.get_view_large_icons(),
+        "view-medium-icons" => shortcuts.get_view_medium_icons(),
+        "view-small-icons" => shortcuts.get_view_small_icons(),
+        "view-list" => shortcuts.get_view_list(),
+        "view-details" => shortcuts.get_view_details(),
+        "fit-columns" => shortcuts.get_fit_columns(),
+        "select-all" => shortcuts.get_select_all(),
+        "clear-selection" => shortcuts.get_clear_selection(),
+        "invert-selection" => shortcuts.get_invert_selection(),
+        "select-pattern" => shortcuts.get_select_pattern(),
+        "select-same-extension" => shortcuts.get_select_same_extension(),
+        "close-tab" => shortcuts.get_close_tab(),
+        "toggle-hidden" => shortcuts.get_toggle_hidden(),
+        "toggle-tree" => shortcuts.get_toggle_tree(),
+        "focus-tree" => shortcuts.get_focus_tree(),
+        "toggle-preview" => shortcuts.get_toggle_preview(),
+        "toggle-dual-pane" => shortcuts.get_toggle_dual_pane(),
+        "toggle-split" => shortcuts.get_toggle_split(),
+        "swap-panes" => shortcuts.get_swap_panes(),
+        "same-folder" => shortcuts.get_same_folder(),
+        "sync-navigation" => shortcuts.get_sync_navigation(),
+        "move-tab-left" => shortcuts.get_move_tab_left(),
+        "move-tab-right" => shortcuts.get_move_tab_right(),
+        "reopen-tab" => shortcuts.get_reopen_tab(),
+        "new-window" => shortcuts.get_new_window(),
+        "close-window" => shortcuts.get_close_window(),
+        "quit" => shortcuts.get_quit(),
+        "copy-path" => shortcuts.get_copy_path(),
+        "move-to" => shortcuts.get_move_to(),
+        "copy-to" => shortcuts.get_copy_to(),
+        "cut" => shortcuts.get_cut(),
+        "copy" => shortcuts.get_copy(),
+        "paste" => shortcuts.get_paste(),
+        "paste-move" => shortcuts.get_paste_move(),
+        "open" => shortcuts.get_open(),
+        "quick-look" => shortcuts.get_quick_look(),
+        "open-terminal" => shortcuts.get_open_terminal(),
+        "rename" => shortcuts.get_rename(),
+        "trash" => shortcuts.get_trash(),
+        "delete-permanently" => shortcuts.get_delete_permanently(),
+        "properties" => shortcuts.get_properties(),
+        "system-menu" => shortcuts.get_system_menu(),
+        "new-folder" => shortcuts.get_new_folder(),
+        "undo" => shortcuts.get_undo(),
+        "redo" => shortcuts.get_redo(),
+        "refresh" => shortcuts.get_refresh(),
+        _ => SharedString::new(),
+    };
+    key.into()
+}
+
+/// What the menus of pane `side`'s list offer, from the window as it is now: the place the pane
+/// shows, what the item menu offers (`ItemMenu`, which Rust sets as it draws the window), and
+/// whether the clipboard holds files, asked as each menu shows (another app may have changed it
+/// since; Rust answers with a look that reads nothing).
+fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
+    let place = pane_view(window, side).place;
+    let menu = window.global::<ItemMenu<'_>>();
+    ListMenuFacts {
+        place,
+        one_file: menu.get_one_file(),
+        runnable: menu.get_runnable(),
+        one_folder: menu.get_one_folder(),
+        one_dir: menu.get_one_dir(),
+        one_item: menu.get_one_item(),
+        can_restore: menu.get_can_restore(),
+        shares: menu.get_shares(),
+        links: menu
+            .get_links()
+            .iter()
+            .map(|link| (link.title.to_string(), link.enabled))
+            .collect(),
+        can_undo: menu.get_can_undo(),
+        can_redo: menu.get_can_redo(),
+        toolbar_shown: menu.get_toolbar_shown(),
+        can_paste: !menu.invoke_no_files_to_paste(),
+        copy_path_form: window.global::<Shortcuts<'_>>().get_copy_path_form(),
+    }
+}
+
+/// The pane that has the keys: 0 the left one, 1 the right one.
+fn active_side(window: &MainWindow) -> i32 {
+    i32::from(window.get_right_pane().active)
+}
+
+/// What the active pane shows.
+fn active_view(window: &MainWindow) -> PaneView {
+    if window.get_right_pane().active {
+        window.get_right_pane()
+    } else {
+        window.get_left_pane()
+    }
+}
+
+/// What the 보기 menu shows, from the window as it is now.
+fn view_facts(window: &MainWindow) -> ViewMenuFacts {
+    let view = active_view(window);
+    let tabs = view.tabs.row_count();
+    let tab = usize::try_from(view.active_tab)
+        .ok()
+        .and_then(|at| view.tabs.row_data(at))
+        .unwrap_or_default();
+    ViewMenuFacts {
+        place: view.place,
+        mode: view.mode,
+        own_view: view.own_view,
+        sort_key: view.sort_key,
+        sort_ascending: view.sort_ascending,
+        then_key: view.then_key,
+        then_ascending: view.then_ascending,
+        folders_first: view.folders_first,
+        shows: view.shows.iter().collect(),
+        columns: view
+            .columns
+            .iter()
+            .map(|column| column.title.to_string())
+            .collect(),
+        tabs,
+        active_tab: usize::try_from(view.active_tab).unwrap_or(0),
+        tab_pinned: tab.pinned,
+        can_reopen: view.can_reopen,
+        can_close_others: tab.can_close_others,
+        can_close_right: tab.can_close_right,
+        theme_choice: window.get_theme_choice(),
+        density: window.get_density(),
+        font_scale: window.get_font_scale(),
+        language_choice: window.get_language_choice(),
+        show_hidden: window.get_show_hidden(),
+        show_extensions: window.get_show_extensions(),
+        show_toolbar: window.get_show_toolbar(),
+        show_tree: window.get_show_tree(),
+        tree_per_pane: window.get_tree_per_pane(),
+        show_preview: window.get_show_preview(),
+        jobs_window: window.get_jobs_window(),
+        dual_pane: window.get_dual_pane(),
+        stacked: window.get_stacked(),
+        sync_navigation: window.get_sync_navigation(),
+        drag_default: window.get_drag_default(),
+        show_thumbnails: window.get_show_thumbnails(),
+        checkbox_select: window.get_checkbox_select(),
+        long_press: window.get_long_press(),
+        long_press_ms: window.get_long_press_ms(),
+        move_undo_toast: window.get_move_undo_toast(),
+        ask_on_error: window.get_ask_on_error(),
+        pick_from_last: window.get_pick_from_last(),
+        open_in: window.get_open_in(),
+        winx: crate::windows::with_active(super::Controller::winx_facts).flatten(),
+        update: crate::windows::with_active(super::Controller::update_facts).flatten(),
+        system_menu_offered: window.get_system_menu_offered(),
+        system_menu_first: window.get_system_menu_first(),
+        removal_offer: window.get_removal_offer(),
+        remove_app_title: window.get_remove_app_title().to_string(),
+        copy_path_form: window.global::<Shortcuts<'_>>().get_copy_path_form(),
+    }
+}
+
+/// Does what the item `id` of the menu of `about` asks, with the window's own callbacks, as the
+/// menus' items did before the app drew them.
+fn carry_out(window: &MainWindow, about: About, id: &MenuId) {
+    match about {
+        About::View => carry_out_view(window, id),
+        // The pane the menu is of has the keys first, then the command acts on it; the keys are
+        // the panes' once the menu has closed.
+        About::Items { side } | About::Folder { side } => {
+            window.invoke_pane_menu_command(side, id.as_str().into());
+        }
+        About::Drop(_) => window.invoke_drop_menu_chosen(id.as_str().into()),
+        About::Apps => {
+            if let Some(index) = id
+                .as_str()
+                .strip_prefix("app:")
+                .and_then(|n| n.parse().ok())
+            {
+                window.invoke_open_with_chosen(index);
+            }
+        }
+        About::Visits { .. } => {
+            let line = id.as_str().strip_prefix("visit:").and_then(|line| {
+                let (way, index) = line.split_once(':')?;
+                Some((way.parse().ok()?, index.parse().ok()?))
+            });
+            if let Some((way, index)) = line {
+                window.invoke_visit_chosen(way, index);
+            }
+        }
+        About::Heads { side } => carry_out_heads(window, side, id),
+        // The tab's command, then the keys are the panes' (the menu has given them back to what
+        // had them as it opened).
+        About::Tab { side, index } => {
+            window.invoke_tab_command(side, index, id.as_str().into());
+            window.invoke_focus_panes();
+        }
+        About::Select => window.invoke_command(id.as_str().into()),
+        About::Favorite { tree, index } => {
+            window.invoke_favorite_command(tree, index, id.as_str().into());
+        }
+        About::FavoritesBlank { tree } => {
+            window.invoke_favorites_blank_command(tree, id.as_str().into());
+        }
+        About::AddFolder { tree, row } => {
+            window.invoke_row_command(tree, row, id.as_str().into());
+        }
+    }
+}
+
+/// Does what the item `id` of the menu of pane `side`'s column heads asks (the names of
+/// [`crate::state::pane_menus`]): a column shown or hidden, or moved, and the keys are the
+/// panes' then; or every column fitted to its texts on screen.
+fn carry_out_heads(window: &MainWindow, side: i32, id: &MenuId) {
+    let (verb, arg) = id.as_str().split_once(':').unwrap_or((id.as_str(), ""));
+    match verb {
+        "column" => {
+            window.invoke_column_toggled(side, arg.parse().unwrap_or_default());
+            window.invoke_focus_panes();
+        }
+        "move-column" => {
+            let (from, slot) = arg.split_once(':').unwrap_or((arg, ""));
+            window.invoke_column_moved(
+                side,
+                from.parse().unwrap_or_default(),
+                slot.parse().unwrap_or_default(),
+            );
+            window.invoke_focus_panes();
+        }
+        "command" if arg == "fit-columns" => window.invoke_fit_columns(side),
+        _ => {}
+    }
+}
+
+/// The menu of `about` closed with nothing chosen: Esc, a press beside it, the window's loss of
+/// the system's focus, another menu shown in its place. The drop that asked is never made (the
+/// window says 취소, as the menu's own 취소 does); the other menus have nothing to say.
+fn closed_unchosen(window: &MainWindow, about: About) {
+    if let About::Drop(_) = about {
+        window.invoke_drop_menu_chosen("cancel".into());
+    }
+}
+
+/// Does what the item `id` of the 보기 menu asks (the names of [`crate::state::view_menu`]), as
+/// its items did before the app drew it.
+fn carry_out_view(window: &MainWindow, id: &MenuId) {
+    let (action, done) = match id.as_str().strip_suffix(";done") {
+        Some(action) => (action, true),
+        None => (id.as_str(), false),
+    };
+    let (verb, arg) = action.split_once(':').unwrap_or((action, ""));
+    let number = || arg.parse::<i32>().unwrap_or_default();
+    let side = active_side(window);
+    match verb {
+        "command" => {
+            window.invoke_command(arg.into());
+            if arg == "focus-tree" {
+                window.invoke_app_menu_keys_later("tree".into());
+            }
+        }
+        "view" => {
+            window.invoke_view_command(side, arg.into());
+            if arg == "focus-size" {
+                window.invoke_app_menu_keys_later("size".into());
+            }
+        }
+        "tab" => {
+            let tab = active_view(window).active_tab;
+            window.invoke_tab_command(side, tab, arg.into());
+        }
+        "theme" => window.invoke_theme_chosen(number()),
+        "density" => window.invoke_density_chosen(number()),
+        "scale" => window.invoke_font_scale_chosen(number()),
+        "language" => window.invoke_language_chosen(number()),
+        "drop" => window.invoke_drag_default_chosen(number()),
+        "press" => window.invoke_long_press_ms_chosen(number()),
+        "open-in" => window.invoke_open_in_chosen(number()),
+        // The File Explorer replacement is the app's, not the window's.
+        "winx" => {
+            crate::windows::with_active(|c| c.winx_chosen(arg, 0));
+        }
+        "escape" | "win-e-opens" => {
+            crate::windows::with_active(|c| c.winx_chosen(verb, number()));
+        }
+        // So is the check for a newer version.
+        "update" => {
+            crate::windows::with_active(|c| c.update_chosen(arg));
+        }
+        "sort" => window.invoke_sort(side, number(), false),
+        "then" => window.invoke_sort_then(side, number()),
+        // A direction that is the order's already changes nothing.
+        "ascending" | "descending" => {
+            let view = active_view(window);
+            if view.sort_ascending != (verb == "ascending") {
+                window.invoke_sort(side, view.sort_key, false);
+            }
+        }
+        "then-ascending" | "then-descending" => {
+            let view = active_view(window);
+            if view.then_ascending != (verb == "then-ascending") {
+                window.invoke_sort(side, view.then_key, true);
+            }
+        }
+        "column" => window.invoke_column_toggled(side, number()),
+        "move-column" => {
+            let (from, slot) = arg.split_once(':').unwrap_or((arg, ""));
+            window.invoke_column_moved(
+                side,
+                from.parse().unwrap_or_default(),
+                slot.parse().unwrap_or_default(),
+            );
+        }
+        "even-split" => window.invoke_split_changed(0.5),
+        "divider" => window.invoke_app_menu_move_divider(arg.parse().unwrap_or_default()),
+        _ => {}
+    }
+    if done {
+        window.invoke_app_menu_keys_later("back".into());
+    }
+}

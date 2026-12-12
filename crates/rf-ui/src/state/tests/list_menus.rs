@@ -1,0 +1,557 @@
+//! The menus of a list, drawn by the app (THEME-07, [`crate::state::list_menus`]): their items,
+//! their order, what each does, when each can be chosen, and their keys, as the menus Slint drew
+//! had them.
+
+use crate::i18n::{Lang, Localizer};
+use crate::state::list_menus::{
+    DropMenuFacts, LIST_MENU_NAMES, ListMenuFacts, VisitLine, blank_menu, drop_menu,
+    list_menus_words, open_with_menu, row_menu, visits_menu,
+};
+use crate::state::menu::{MAX_DEPTH, MenuItem, depth_of};
+use crate::state::view_menu::PATH_FORMS;
+
+/// The keys of a system: each command's own name in angle brackets, but those it has no key
+/// for (`none`).
+fn keys(none: &'static [&'static str]) -> impl Fn(&str) -> String {
+    move |name: &str| {
+        if none.contains(&name) {
+            String::new()
+        } else {
+            format!("<{name}>")
+        }
+    }
+}
+
+/// Windows': a cut and its own menu, no 여기로 이동.
+const WINDOWS: &[&str] = &["paste-move"];
+/// macOS's: 여기로 이동, no cut and no menu of the system's own.
+const MACOS: &[&str] = &["cut", "system-menu"];
+/// Linux's: a cut, neither of the others.
+const LINUX: &[&str] = &["paste-move", "system-menu"];
+
+fn row(facts: &ListMenuFacts, none: &'static [&'static str]) -> Vec<MenuItem> {
+    let ko = Localizer::new(Lang::Ko);
+    row_menu(facts, &|key: &str| ko.text(key, &[]), &keys(none))
+}
+
+fn blank(facts: &ListMenuFacts, none: &'static [&'static str]) -> Vec<MenuItem> {
+    let ko = Localizer::new(Lang::Ko);
+    blank_menu(facts, &|key: &str| ko.text(key, &[]), &keys(none))
+}
+
+fn titles(items: &[MenuItem]) -> Vec<&str> {
+    items
+        .iter()
+        .map(|item| {
+            if item.is_separator() {
+                "-"
+            } else {
+                item.title.as_str()
+            }
+        })
+        .collect()
+}
+
+fn ids(items: &[MenuItem]) -> Vec<&str> {
+    items
+        .iter()
+        .filter(|item| !item.is_separator())
+        .map(|item| item.id.as_str())
+        .collect()
+}
+
+fn titled<'a>(items: &'a [MenuItem], title: &str) -> &'a MenuItem {
+    items
+        .iter()
+        .find(|item| item.title == title)
+        .unwrap_or_else(|| panic!("an item {title}"))
+}
+
+/// One file of a folder, with every way the system offers, on Windows.
+fn everything() -> ListMenuFacts {
+    ListMenuFacts {
+        runnable: true,
+        one_folder: true,
+        one_dir: true,
+        shares: true,
+        links: vec![("바로 가기".into(), true), ("심볼릭 링크".into(), false)],
+        can_paste: true,
+        ..ListMenuFacts::default()
+    }
+}
+
+#[test]
+fn the_item_menu_has_its_items_in_their_order_with_their_keys() {
+    let items = row(&everything(), WINDOWS);
+    assert_eq!(
+        titles(&items),
+        [
+            "이동…",
+            "복사…",
+            "-",
+            "잘라내기",
+            "복사",
+            "붙여넣기",
+            "경로 복사",
+            "링크 만들기",
+            "공유…",
+            "새 파일",
+            "-",
+            "열기",
+            "관리자 권한으로 실행",
+            "연결 프로그램으로 열기…",
+            "빠른 보기",
+            "터미널에서 열기",
+            "즐겨찾기에 추가",
+            "이름 바꾸기",
+            "-",
+            "휴지통으로 보내기",
+            "영구 삭제",
+            "-",
+            "속성",
+            "OS 속성 창 열기",
+            "-",
+            "더 많은 옵션 표시",
+        ]
+    );
+    assert_eq!(
+        ids(&items),
+        [
+            "move",
+            "copy",
+            "cut",
+            "copy-files",
+            "paste-into",
+            "",
+            "",
+            "share",
+            "",
+            "open",
+            "run-as-admin",
+            "open-with",
+            "quick-look",
+            "open-terminal",
+            "add-favorite",
+            "rename",
+            "delete",
+            "delete-permanently",
+            "properties",
+            "system-properties",
+            "more-options",
+        ]
+    );
+    let key = |title: &str| titled(&items, title).shortcut.clone();
+    for (title, shortcut) in [
+        ("이동…", "<move-to>"),
+        ("복사…", "<copy-to>"),
+        ("잘라내기", "<cut>"),
+        ("복사", "<copy>"),
+        ("붙여넣기", "<paste>"),
+        ("열기", "<open>"),
+        ("빠른 보기", "<quick-look>"),
+        ("터미널에서 열기", "<open-terminal>"),
+        ("이름 바꾸기", "<rename>"),
+        ("휴지통으로 보내기", "<trash>"),
+        ("영구 삭제", "<delete-permanently>"),
+        ("속성", "<properties>"),
+        ("더 많은 옵션 표시", "<system-menu>"),
+    ] {
+        assert_eq!(key(title), shortcut, "{title}");
+    }
+    for title in [
+        "공유…",
+        "관리자 권한으로 실행",
+        "연결 프로그램으로 열기…",
+        "즐겨찾기에 추가",
+        "OS 속성 창 열기",
+    ] {
+        assert_eq!(key(title), "", "{title}");
+    }
+    // Nothing has a mark.
+    assert!(items.iter().all(|item| item.checked.is_none()));
+}
+
+#[test]
+fn the_item_menu_s_sub_menus_have_the_forms_the_links_and_the_new_files() {
+    let items = row(&everything(), WINDOWS);
+    // 경로 복사 ▸: every form, the key beside the one its key copies.
+    let paths = titled(&items, "경로 복사").children().expect("its forms");
+    assert_eq!(paths.len(), PATH_FORMS.len());
+    assert!(paths.iter().all(|item| item.shortcut.is_empty()));
+    assert_eq!(paths[2].id.as_str(), "copy-path-2");
+    let keyed = row(
+        &ListMenuFacts {
+            copy_path_form: 2,
+            ..everything()
+        },
+        WINDOWS,
+    );
+    let paths = titled(&keyed, "경로 복사").children().expect("its forms");
+    assert_eq!(paths[2].shortcut, "<copy-path>");
+    assert_eq!(paths[0].shortcut, "");
+    // 링크 만들기 ▸: the kinds of link, off where they cannot be made.
+    let links = titled(&items, "링크 만들기").children().expect("its kinds");
+    assert_eq!(titles(links), ["바로 가기", "심볼릭 링크"]);
+    assert_eq!(ids(links), ["link-0", "link-1"]);
+    assert!(links[0].enabled && !links[1].enabled);
+    // 새 파일 ▸ 빈 텍스트 파일.
+    let new = titled(&items, "새 파일").children().expect("its kinds");
+    assert_eq!(titles(new), ["빈 텍스트 파일"]);
+    assert_eq!(ids(new), ["new-file"]);
+}
+
+#[test]
+fn the_item_menu_offers_what_the_items_and_the_system_allow() {
+    // Several items, on macOS: no cut, 여기로 이동, no menu of the system's own, none of the
+    // ways to open one item, no link to make.
+    let several = ListMenuFacts {
+        one_file: false,
+        one_item: false,
+        ..ListMenuFacts::default()
+    };
+    let items = row(&several, MACOS);
+    assert_eq!(
+        titles(&items),
+        [
+            "이동…",
+            "복사…",
+            "-",
+            "복사",
+            "붙여넣기",
+            "여기로 이동",
+            "경로 복사",
+            "새 파일",
+            "-",
+            "열기",
+            "빠른 보기",
+            "이름 바꾸기",
+            "-",
+            "휴지통으로 보내기",
+            "영구 삭제",
+            "-",
+            "속성",
+        ]
+    );
+    assert_eq!(titled(&items, "여기로 이동").id.as_str(), "paste-move-into");
+    assert_eq!(titled(&items, "여기로 이동").shortcut, "<paste-move>");
+    // The clipboard holds no files: the pastes are off, nothing else.
+    assert!(!titled(&items, "붙여넣기").enabled);
+    assert!(!titled(&items, "여기로 이동").enabled);
+    assert_eq!(items.iter().filter(|item| !item.enabled).count(), 2);
+    let pasting = row(
+        &ListMenuFacts {
+            can_paste: true,
+            ..several
+        },
+        MACOS,
+    );
+    assert!(titled(&pasting, "붙여넣기").enabled && titled(&pasting, "여기로 이동").enabled);
+    // Linux: neither 여기로 이동 nor the system's own.
+    let linux = row(&ListMenuFacts::default(), LINUX);
+    assert!(linux.iter().all(|item| item.title != "여기로 이동"));
+    assert!(linux.iter().all(|item| item.title != "더 많은 옵션 표시"));
+    assert_eq!(titled(&linux, "잘라내기").id.as_str(), "cut");
+}
+
+#[test]
+fn the_trash_and_this_pc_have_their_own_item_menus() {
+    let trash = ListMenuFacts {
+        place: 1,
+        ..ListMenuFacts::default()
+    };
+    let items = row(&trash, WINDOWS);
+    assert_eq!(
+        titles(&items),
+        ["복원", "위치를 골라 꺼내기…", "-", "영구 삭제…"]
+    );
+    assert_eq!(
+        ids(&items),
+        ["restore", "restore-elsewhere", "delete-from-trash"]
+    );
+    assert!(!items[0].enabled, "no place the trash keeps");
+    assert_eq!(items[3].shortcut, "<trash>");
+    let kept = row(
+        &ListMenuFacts {
+            can_restore: true,
+            ..trash
+        },
+        WINDOWS,
+    );
+    assert!(kept[0].enabled);
+    let pc = row(
+        &ListMenuFacts {
+            place: 2,
+            ..ListMenuFacts::default()
+        },
+        WINDOWS,
+    );
+    assert_eq!(titles(&pc), ["열기"]);
+    assert_eq!(ids(&pc), ["open"]);
+    assert_eq!(pc[0].shortcut, "<open>");
+}
+
+/// A list of a place the window does not know has no item menu, as the menu Slint drew had
+/// none: the glue then shows nothing.
+#[test]
+fn a_list_of_no_known_place_has_no_item_menu() {
+    for place in [-1, 3] {
+        let items = row(
+            &ListMenuFacts {
+                place,
+                ..everything()
+            },
+            WINDOWS,
+        );
+        assert!(items.is_empty(), "place {place}: {:?}", titles(&items));
+    }
+}
+
+#[test]
+fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
+    let items = blank(&everything(), WINDOWS);
+    assert_eq!(
+        titles(&items),
+        [
+            "새 폴더",
+            "새 파일",
+            "-",
+            "붙여넣기",
+            "되돌리기",
+            "다시 실행",
+            "-",
+            "새로 고침",
+            "터미널에서 열기",
+            "-",
+            "속성",
+            "-",
+            "더 많은 옵션 표시",
+        ]
+    );
+    assert_eq!(
+        ids(&items),
+        [
+            "new-folder",
+            "",
+            "paste",
+            "undo",
+            "redo",
+            "refresh",
+            "folder-terminal",
+            "folder-properties",
+            "folder-more-options",
+        ]
+    );
+    let key = |title: &str| titled(&items, title).shortcut.clone();
+    assert_eq!(key("새 폴더"), "<new-folder>");
+    assert_eq!(key("붙여넣기"), "<paste>");
+    assert_eq!(key("되돌리기"), "<undo>");
+    assert_eq!(key("다시 실행"), "<redo>");
+    assert_eq!(key("새로 고침"), "<refresh>");
+    assert_eq!(key("더 많은 옵션 표시"), "<system-menu>");
+    // The folder's own, without the keys that act on the chosen items.
+    assert_eq!(key("터미널에서 열기"), "");
+    assert_eq!(key("속성"), "");
+    // Nothing to undo or to do again: off.
+    assert!(!titled(&items, "되돌리기").enabled && !titled(&items, "다시 실행").enabled);
+    let undoing = blank(
+        &ListMenuFacts {
+            can_undo: true,
+            can_redo: true,
+            ..everything()
+        },
+        WINDOWS,
+    );
+    assert!(titled(&undoing, "되돌리기").enabled && titled(&undoing, "다시 실행").enabled);
+    let new = titled(&items, "새 파일").children().expect("its kinds");
+    assert_eq!(ids(new), ["new-file"]);
+    // macOS: 여기로 이동 after 붙여넣기, no menu of the system's own.
+    let mac = blank(&ListMenuFacts::default(), MACOS);
+    assert_eq!(titles(&mac)[3..6], ["붙여넣기", "여기로 이동", "되돌리기"]);
+    assert_eq!(titled(&mac, "여기로 이동").id.as_str(), "paste-move");
+    assert!(!titled(&mac, "여기로 이동").enabled);
+    assert_eq!(titles(&mac).last(), Some(&"속성"));
+}
+
+#[test]
+fn the_folder_s_menu_follows_the_place_and_the_toolbar() {
+    let trash = blank(
+        &ListMenuFacts {
+            place: 1,
+            ..ListMenuFacts::default()
+        },
+        WINDOWS,
+    );
+    assert_eq!(
+        titles(&trash),
+        [
+            "휴지통 비우기…",
+            "-",
+            "되돌리기",
+            "다시 실행",
+            "-",
+            "새로 고침"
+        ]
+    );
+    assert_eq!(ids(&trash)[0], "empty-trash");
+    let pc = blank(
+        &ListMenuFacts {
+            place: 2,
+            ..ListMenuFacts::default()
+        },
+        WINDOWS,
+    );
+    assert_eq!(titles(&pc), ["되돌리기", "다시 실행", "-", "새로 고침"]);
+    // The toolbar hidden: the pointer's way back to it, at the end of every place's.
+    for place in 0..3 {
+        let hidden = blank(
+            &ListMenuFacts {
+                place,
+                toolbar_shown: false,
+                ..ListMenuFacts::default()
+            },
+            LINUX,
+        );
+        let end = &hidden[hidden.len() - 2..];
+        assert!(end[0].is_separator(), "place {place}");
+        assert_eq!(end[1].title, "툴바 보이기", "place {place}");
+        assert_eq!(end[1].id.as_str(), "toggle-toolbar");
+    }
+}
+
+#[test]
+fn the_drop_s_menu_offers_what_the_drag_allows_and_cancels() {
+    let ko = Localizer::new(Lang::Ko);
+    let word = |key: &str| ko.text(key, &[]);
+    let all = drop_menu(
+        DropMenuFacts {
+            moves: true,
+            copies: true,
+            links: true,
+        },
+        &word,
+    );
+    assert_eq!(
+        titles(&all),
+        [
+            "여기로 이동",
+            "여기로 복사",
+            "여기에 링크 만들기",
+            "-",
+            "취소"
+        ]
+    );
+    assert_eq!(ids(&all), ["move", "copy", "link", "cancel"]);
+    assert!(
+        all.iter()
+            .all(|item| item.enabled && item.shortcut.is_empty())
+    );
+    // A drop that allows no move (Linux's drops of other apps), no copy, no link.
+    for (moves, copies, links, shown) in [
+        (false, true, false, vec!["copy", "cancel"]),
+        (true, false, true, vec!["move", "link", "cancel"]),
+        (false, false, false, vec!["cancel"]),
+    ] {
+        let items = drop_menu(
+            DropMenuFacts {
+                moves,
+                copies,
+                links,
+            },
+            &word,
+        );
+        assert_eq!(ids(&items), shown);
+        assert!(items[items.len() - 2].is_separator());
+    }
+}
+
+#[test]
+fn the_apps_and_the_visits_are_their_lines() {
+    let apps = open_with_menu(&["미리보기 (기본)".to_owned(), "R&D Tool".to_owned()]);
+    assert_eq!(titles(&apps), ["미리보기 (기본)", "R&D Tool"]);
+    assert_eq!(ids(&apps), ["app:0", "app:1"]);
+    let lines = [
+        VisitLine {
+            title: "b — /a".into(),
+            way: 1,
+            index: 0,
+        },
+        VisitLine {
+            title: "R&D — /".into(),
+            way: -1,
+            index: 0,
+        },
+        VisitLine {
+            title: "a — /".into(),
+            way: 0,
+            index: 2,
+        },
+    ];
+    let visits = visits_menu(&lines);
+    // A `&` shows as itself.
+    assert_eq!(titles(&visits), ["b — /a", "R&D — /", "a — /"]);
+    assert_eq!(ids(&visits), ["visit:1:0", "visit:-1:0", "visit:0:2"]);
+    // The current folder: checked and off; the others plain.
+    assert_eq!(visits[1].checked, Some(true));
+    assert!(!visits[1].enabled);
+    assert!(visits[0].enabled && visits[0].checked.is_none());
+    assert!(visits[2].enabled && visits[2].checked.is_none());
+}
+
+/// Every menu of a list fits the levels the drawn menu has.
+#[test]
+fn the_menus_of_a_list_are_no_deeper_than_the_drawn_menu() {
+    let ko = Localizer::new(Lang::Ko);
+    let word = |key: &str| ko.text(key, &[]);
+    let menus = [
+        row(&everything(), WINDOWS),
+        blank(&everything(), WINDOWS),
+        drop_menu(
+            DropMenuFacts {
+                moves: true,
+                copies: true,
+                links: true,
+            },
+            &word,
+        ),
+        open_with_menu(&["a".to_owned()]),
+        visits_menu(&[VisitLine {
+            title: "a".into(),
+            way: 0,
+            index: 0,
+        }]),
+    ];
+    for items in &menus {
+        assert!(depth_of(items) < MAX_DEPTH, "{:?}", titles(items));
+    }
+    assert_eq!(
+        depth_of(&menus[0]),
+        1,
+        "경로 복사 ▸, 링크 만들기 ▸, 새 파일 ▸"
+    );
+}
+
+/// Every word the menus of a list ask for is one the window has.
+#[test]
+fn the_menus_of_a_list_take_the_window_s_words() {
+    let words = list_menus_words();
+    let window: Vec<&str> = crate::ui_bridge::tr_keys().collect();
+    for word in &words {
+        assert!(window.contains(&word.as_str()), "{word}");
+    }
+    for key in [
+        "command-cut",
+        "command-paste-move",
+        "command-more-options",
+        "command-share",
+        "command-restore",
+        "command-empty-trash",
+        "command-show-toolbar",
+        "drop-menu-link",
+        "path-form-url",
+    ]
+    .into_iter()
+    .chain(LIST_MENU_NAMES)
+    {
+        assert!(words.iter().any(|word| word == key), "{key}");
+    }
+}
