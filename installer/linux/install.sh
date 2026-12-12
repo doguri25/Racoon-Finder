@@ -165,8 +165,8 @@ fi
 # move left? The same look at the lock of that data folder, before the earlier install is removed.
 if [ -e "$earlier_lock" ] && command -v flock >/dev/null 2>&1; then
 	if ! flock -n "$earlier_lock" true; then
-		say "Quit $EARLIER_DISPLAY_NAME first (the app under its earlier name, running on $earlier_root), then run install.sh again. Nothing was changed." \
-			"$EARLIER_DISPLAY_NAME(이전 이름의 앱, $earlier_root 사용 중)를 먼저 끝낸 뒤 install.sh를 다시 실행하세요. 아무것도 바꾸지 않았습니다." >&2
+		say "Quit the app that runs on $earlier_root first ($EARLIER_DISPLAY_NAME, or $DISPLAY_NAME on the data a move left there), then run install.sh again. Nothing was changed." \
+			"$earlier_root를 쓰는 앱($EARLIER_DISPLAY_NAME, 또는 옮기지 못한 데이터로 실행 중인 $DISPLAY_NAME)을 먼저 끝낸 뒤 install.sh를 다시 실행하세요. 아무것도 바꾸지 않았습니다." >&2
 		exit 3
 	fi
 fi
