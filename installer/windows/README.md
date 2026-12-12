@@ -150,11 +150,19 @@ one instead of upgrading, and leaves two entries in the Apps list.
 ## An upgrade of an install under the earlier name
 
 Up to 0.7.1 the app was spelled with one `c` (PRD Q1). The AppId is the same, so the new setup
-upgrades such an install in place: it keeps its program folder (`UsePreviousAppDir`), waits for the
+upgrades such an install in place: it keeps its program folder (`UsePreviousAppDir`) while that folder
+is there, waits for the
 earlier app's mutex as for the current one (`EarlierRunningMutex`), and `[InstallDelete]` removes the
 earlier executable and Start menu and desktop shortcuts before the new ones are made. The app moves
 the earlier data folders to the new names when it first starts; if a move fails, it uses the earlier
 folder for that run and tries again at the next start.
+
+`UsePreviousAppDir=PreviousAppDirThere` (0.7.3): the folder in the record of the install before
+(`Inno Setup: App Path` under `HKA\...\Uninstall\{#UninstallKey}`, the AppId with `_is1`) is used
+again only while it exists. A folder deleted by hand, its record left in the Apps list, would
+otherwise come back under its old name, the earlier spelling included; Setup then takes
+`DefaultDirName`, `%LOCALAPPDATA%\Programs\RaccoonFinder`, as for a new install, and the folder page
+shows in an interactive run.
 
 The desktop shortcut comes back under the new name when the earlier install had one. With
 `UsePreviousTasks=no` and `desktopicon` unticked at first it would otherwise be gone, so `[Code]`:

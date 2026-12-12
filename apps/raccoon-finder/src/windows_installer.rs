@@ -261,3 +261,44 @@ fn an_upgrade_keeps_the_desktop_shortcut_an_earlier_install_had() {
         )
     );
 }
+
+/// An upgrade takes the folder of the install before it only while that folder is there: the
+/// record Setup reads it from is the one of this script's `AppId`, and a folder deleted by hand
+/// (the record left in the Apps list) is not made again under its old name.
+#[test]
+fn a_previous_folder_that_is_gone_is_not_used_again() {
+    let script = script();
+    let setting = |name: &str| -> Vec<&str> {
+        let key = format!("{name}=");
+        script
+            .lines()
+            .filter_map(|line| line.strip_prefix(key.as_str()))
+            .collect()
+    };
+    // `{{` is Inno's escape for a brace: the AppId is the GUID in braces, its record that with
+    // `_is1`.
+    let app_id = setting("AppId");
+    assert_eq!(app_id.len(), 1, "{app_id:?}");
+    let guid = app_id[0]
+        .strip_prefix('{')
+        .expect("the AppId's brace is escaped");
+    assert_eq!(
+        defined(&script, "UninstallKey"),
+        [format!("\"{guid}_is1\"").as_str()]
+    );
+    assert_eq!(setting("UsePreviousAppDir"), ["PreviousAppDirThere"]);
+    assert_eq!(
+        setting("DefaultDirName"),
+        [format!(r"{{localappdata}}\Programs\{DATA_DIR_NAME}").as_str()]
+    );
+    let there = routine(&script, "function PreviousAppDirThere(): Boolean;");
+    assert!(
+        there.contains("Result := True;")
+            && there.contains(
+                r"RegQueryStringValue(HKA, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#UninstallKey}',"
+            )
+            && there.contains("'Inno Setup: App Path', Dir) and (Dir <> '') and not DirExists(Dir) then")
+            && there.contains("Result := False;"),
+        "{there}"
+    );
+}

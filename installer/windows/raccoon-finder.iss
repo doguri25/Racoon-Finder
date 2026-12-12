@@ -36,6 +36,9 @@
 ; install under the app's earlier names (0.7.1 and before) holds, identity::EARLIER_RUNNING_MUTEX.
 #define RunningMutex "io.github.doguri25.RaccoonFinder.running"
 #define EarlierRunningMutex "io.github.doguri25.RacoonFinder.running"
+; The name of the install's record in the Apps list, under ...\CurrentVersion\Uninstall: the AppId
+; below, braces and all, with Inno's suffix.
+#define UninstallKey "{54915450-7901-40BC-8D23-4F3D018ABAEE}_is1"
 
 [Setup]
 ; AppId identifies this program to Windows and to later installers (upgrade in place, one entry
@@ -55,10 +58,13 @@ UninstallDisplayIcon={app}\raccoon-finder.exe
 SetupIconFile=..\icons\app.ico
 ; Per user: no administrator prompt, nothing outside the user's profile.
 PrivilegesRequired=lowest
-; A new install's folder. An upgrade keeps the folder of the install before it (UsePreviousAppDir,
-; on by default), that of an install under the app's earlier names too: [InstallDelete] below
-; removes what such an install left that this one does not replace.
+; A new install's folder. An upgrade keeps the folder of the install before it, that of an install
+; under the app's earlier names too: [InstallDelete] below removes what such an install left that
+; this one does not replace. Only while that folder is there (PreviousAppDirThere in [Code]): one
+; deleted by hand, its record left in the Apps list, would come back under its old name, so Setup
+; then takes DefaultDirName as for a new install.
 DefaultDirName={localappdata}\Programs\RaccoonFinder
+UsePreviousAppDir=PreviousAppDirThere
 DefaultGroupName=Raccoon Finder
 DisableProgramGroupPage=yes
 #if Arch == "arm64"
@@ -196,6 +202,23 @@ var
   // [InstallDelete] removes it, and whether the box of desktopicon was ticked for it already.
   EarlierDesktopIcon: Boolean;
   DesktopIconOffered: Boolean;
+
+// UsePreviousAppDir: whether the folder of the install before this one, as its record in the Apps
+// list has it, is offered again. Setup asks as it makes the wizard (a silent run's too), before
+// InitializeWizard. A record without a folder, or none, is left to Setup (True: no folder, a new
+// install's default); a folder that is gone is not taken again.
+function PreviousAppDirThere(): Boolean;
+var
+  Dir: String;
+begin
+  Result := True;
+  if RegQueryStringValue(HKA, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#UninstallKey}',
+    'Inno Setup: App Path', Dir) and (Dir <> '') and not DirExists(Dir) then
+  begin
+    Log('the folder of the install before this one is gone, so it is not used again: ' + Dir);
+    Result := False;
+  end;
+end;
 
 // The wizard is made in a silent run too, unseen, so this runs on every install, before anything
 // is removed.
