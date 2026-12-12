@@ -8,7 +8,7 @@ administrator prompt) and installs to `%LOCALAPPDATA%\Programs\RaccoonFinder`.
 ## Build locally
 
 ```bat
-ISCC.exe /DAppVersion=0.7.2 /DArch=x64 /DSource=C:\path\to\folder installer\windows\raccoon-finder.iss
+ISCC.exe /DAppVersion=0.7.3 /DArch=x64 /DSource=C:\path\to\folder installer\windows\raccoon-finder.iss
 ```
 
 | Define | Meaning |
@@ -232,7 +232,7 @@ It touches nothing else. A portable install (a `portable` file next to the exe) 
 ## Test
 
 ```bat
-RaccoonFinder-setup-0.7.2-windows-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /TASKS="winx" /DIR=C:\Temp\rfinst /LOG=install.log
+RaccoonFinder-setup-0.7.3-windows-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /TASKS="winx" /DIR=C:\Temp\rfinst /LOG=install.log
 C:\Temp\rfinst\unins000.exe /VERYSILENT /SUPPRESSMSGBOXES /LOG=uninstall.log
 ```
 
