@@ -34,6 +34,7 @@ fn earlier_identity_values() {
         identity::EARLIER_RUNNING_MUTEX,
         "io.github.doguri25.RacoonFinder.running"
     );
+    assert_eq!(identity::EARLIER_TEMP_PREFIX, "RacoonFinder-");
 }
 
 /// The repository the updates come from is the one the workspace names.

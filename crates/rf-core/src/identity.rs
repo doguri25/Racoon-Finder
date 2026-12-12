@@ -65,6 +65,10 @@ pub const EARLIER_BUNDLE_ID: &str = "io.github.doguri25.RacoonFinder";
 /// by the Windows installer, which waits for it to go as it waits for the current one.
 pub const EARLIER_RUNNING_MUTEX: &str = "io.github.doguri25.RacoonFinder.running";
 
+/// [`TEMP_PREFIX`] up to 0.7.1. Read only by the clean removal, which deletes an earlier copy's
+/// temporary files and folders with the app's own.
+pub const EARLIER_TEMP_PREFIX: &str = "RacoonFinder-";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +97,7 @@ mod tests {
             (EARLIER_DATA_DIR_NAME, DATA_DIR_NAME),
             (EARLIER_BUNDLE_ID, BUNDLE_ID),
             (EARLIER_RUNNING_MUTEX, RUNNING_MUTEX),
+            (EARLIER_TEMP_PREFIX, TEMP_PREFIX),
         ] {
             assert_ne!(earlier, current);
         }
@@ -104,5 +109,7 @@ mod tests {
         assert_eq!(DATA_DIR_NAME, DISPLAY_NAME.replace(' ', ""));
         assert!(EARLIER_BUNDLE_ID.ends_with(&format!(".{EARLIER_DATA_DIR_NAME}")));
         assert!(BUNDLE_ID.ends_with(&format!(".{DATA_DIR_NAME}")));
+        assert_eq!(EARLIER_TEMP_PREFIX, format!("{EARLIER_DATA_DIR_NAME}-"));
+        assert_eq!(TEMP_PREFIX, format!("{DATA_DIR_NAME}-"));
     }
 }

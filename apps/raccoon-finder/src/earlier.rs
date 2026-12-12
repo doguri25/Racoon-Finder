@@ -3,7 +3,9 @@
 //! path into the app (`--cleanup` and `--winx` too), before anything reads or makes the current
 //! folders: the language of the start reads the settings, the clean removal deletes the current
 //! folders, and `--winx on` writes the ledger, which the installer runs on the first start after
-//! an upgrade ([`rf_core::AppPaths::move_earlier_data`]).
+//! an upgrade ([`rf_core::AppPaths::move_earlier_data`]). What could not be moved, the app uses
+//! where it is for this run, as every [`rf_core::AppPaths::detect`] that follows finds it there;
+//! the next start tries the move again.
 
 use rf_core::AppPaths;
 

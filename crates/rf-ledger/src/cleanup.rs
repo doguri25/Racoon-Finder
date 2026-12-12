@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rf_core::identity::{BUNDLE_ID, TEMP_PREFIX};
+use rf_core::identity::{BUNDLE_ID, EARLIER_TEMP_PREFIX, TEMP_PREFIX};
 use rf_core::{AppPaths, InstallMode};
 
 use crate::backend::SystemBackend;
@@ -76,7 +76,8 @@ impl CleanupReport {
 ///    owned link, which removes only the link; anything else there (a file of the user's)
 ///    gets no step.
 /// 4. `Delete` for every entry of the shared temp folder whose name starts with
-///    `identity::TEMP_PREFIX`, by name; none if the folder is missing. A temp folder that is
+///    `identity::TEMP_PREFIX`, or with `identity::EARLIER_TEMP_PREFIX` (an earlier copy's, PRD
+///    Q1), by name; none if the folder is missing. A temp folder that is
 ///    there but cannot be listed gets `ListTemp` instead, a step that fails with why when it
 ///    runs. A temp folder inside an owned path (portable mode) is not listed: it is one of the
 ///    app's folders above and goes whole.
@@ -248,23 +249,28 @@ fn portable_steps(paths: &AppPaths, root: &Path) -> Vec<CleanupAction> {
     }
 }
 
-/// What follows `TEMP_PREFIX` in the names of the release files (the installer, the demo
-/// archives and the disk image), which the browser or an extraction may leave in the temp
-/// folder: they are not the app's temporary files.
+/// What follows the prefix in the names of the release files (the installer, the demo archives
+/// and the disk image), which the browser or an extraction may leave in the temp folder: they
+/// are not the app's temporary files.
 const RELEASE_NAMES: [&str; 2] = ["setup-", "demo-"];
 
-/// Whether `name` is of a temporary file or folder of the app: it starts with `TEMP_PREFIX` and
-/// is no name of a release file.
+/// The prefixes of the app's temporary names: the current one, and the one up to 0.7.1 (PRD Q1),
+/// whose release files were named with it too.
+const TEMP_PREFIXES: [&str; 2] = [TEMP_PREFIX, EARLIER_TEMP_PREFIX];
+
+/// Whether `name` is of a temporary file or folder of the app: it starts with one of
+/// [`TEMP_PREFIXES`] and is, after it, no name of a release file.
 fn is_temp_name(name: &[u8]) -> bool {
-    let Some(rest) = name.strip_prefix(TEMP_PREFIX.as_bytes()) else {
-        return false;
-    };
-    !RELEASE_NAMES
-        .iter()
-        .any(|release| rest.starts_with(release.as_bytes()))
+    TEMP_PREFIXES.iter().any(|prefix| {
+        name.strip_prefix(prefix.as_bytes()).is_some_and(|rest| {
+            !RELEASE_NAMES
+                .iter()
+                .any(|release| rest.starts_with(release.as_bytes()))
+        })
+    })
 }
 
-/// The entries of the shared temp folder `temp` whose names start with `TEMP_PREFIX`, by name;
+/// The entries of the shared temp folder `temp` whose names are [`is_temp_name`], by name;
 /// none if the folder is missing.
 fn temp_entries(temp: &Path) -> Result<Vec<PathBuf>, LedgerError> {
     let fail = |e| store::io_error("read_dir", temp, e);
@@ -327,7 +333,7 @@ fn remove_if_empty(path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod name_tests {
-    use rf_core::identity::TEMP_PREFIX;
+    use rf_core::identity::{EARLIER_TEMP_PREFIX, TEMP_PREFIX};
 
     use super::is_temp_name;
 
@@ -342,5 +348,20 @@ mod name_tests {
         assert!(!is_temp_name(name("demo-windows-x64.zip").as_bytes()));
         assert!(!is_temp_name(name("demo-macos.dmg").as_bytes()));
         assert!(!is_temp_name(b"Other-1.tmp"));
+    }
+
+    /// An earlier copy's (up to 0.7.1, PRD Q1) go too, by the same rules after its prefix.
+    #[test]
+    fn the_sweep_takes_an_earlier_copys_temporary_names_too() {
+        let name = |rest: &str| format!("{EARLIER_TEMP_PREFIX}{rest}");
+        assert!(is_temp_name(name("update-0.7.1-a1b2").as_bytes()));
+        assert!(is_temp_name(name("dir").as_bytes()));
+        assert!(!is_temp_name(
+            name("setup-0.7.1-windows-x64.exe").as_bytes()
+        ));
+        assert!(!is_temp_name(name("demo-linux-x64.tar.gz").as_bytes()));
+        // Only a whole prefix counts.
+        let short = &EARLIER_TEMP_PREFIX[..EARLIER_TEMP_PREFIX.len() - 1];
+        assert!(!is_temp_name(format!("{short}.tmp").as_bytes()));
     }
 }

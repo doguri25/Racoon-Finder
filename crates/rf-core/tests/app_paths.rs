@@ -455,3 +455,182 @@ fn with_no_earlier_install_nothing_is_done_or_made() {
     }
     assert_eq!(names(&f.root), ["bin"]);
 }
+
+// --- The earlier places the data has not left (a failed move) -----------------------------------
+
+/// `path` with its start `from` replaced by `to`.
+fn under(path: &Path, from: &Path, to: &Path) -> PathBuf {
+    to.join(path.strip_prefix(from).unwrap())
+}
+
+/// Windows with the roaming folder moved and the local one not: the settings are the current
+/// folder's, the state, cache and logs the earlier local folder's, and both are owned.
+#[test]
+fn windows_runs_on_the_earlier_local_folder_its_move_left() {
+    let f = fake();
+    let p = AppPaths::resolve(Os::Windows, &f.exe, &f.base).unwrap();
+    let (roaming, local) = (p.earlier_places()[0].clone(), p.earlier_places()[1].clone());
+    let kept = p.clone().keep_earlier_places_where(|e| *e == local);
+    assert_eq!(kept.config_dir(), roaming.current);
+    assert_eq!(kept.data_dir(), local.earlier.join("state"));
+    assert_eq!(kept.cache_dir(), local.earlier.join("cache"));
+    assert_eq!(kept.log_dir(), local.earlier.join("logs"));
+    assert_eq!(kept.temp_dir(), p.temp_dir());
+    assert_eq!(kept.preferences_file(), None);
+    assert_eq!(
+        kept.owned_paths(),
+        [roaming.current.clone(), local.earlier.clone()]
+    );
+    // The places stay, for the move of the next start.
+    assert_eq!(kept.earlier_places(), p.earlier_places());
+    assert_eq!(kept.mode(), InstallMode::Installed);
+}
+
+/// macOS with one of its four places left at a time: just the paths in that place change.
+#[test]
+fn macos_runs_on_the_one_earlier_place_its_move_left() {
+    let f = fake();
+    let p = AppPaths::resolve(Os::MacOs, &f.exe, &f.base).unwrap();
+    for (i, left) in p.earlier_places().iter().enumerate() {
+        let kept = p.clone().keep_earlier_places_where(|e| e == left);
+        let mut owned = p.owned_paths().to_vec();
+        owned[i] = left.earlier.clone();
+        assert_eq!(kept.owned_paths(), owned, "{i}");
+        let at = |path: &Path| {
+            if path.starts_with(&left.current) {
+                under(path, &left.current, &left.earlier)
+            } else {
+                path.to_path_buf()
+            }
+        };
+        assert_eq!(kept.config_dir(), at(p.config_dir()), "{i}");
+        assert_eq!(kept.data_dir(), at(p.data_dir()), "{i}");
+        assert_eq!(kept.cache_dir(), at(p.cache_dir()), "{i}");
+        assert_eq!(kept.log_dir(), at(p.log_dir()), "{i}");
+        assert_eq!(
+            kept.preferences_file(),
+            p.preferences_file().map(at).as_deref(),
+            "{i}"
+        );
+        // Exactly one of the four kinds of path is the earlier place's.
+        let changed = [
+            kept.config_dir() != p.config_dir(),
+            kept.cache_dir() != p.cache_dir(),
+            kept.log_dir() != p.log_dir(),
+            kept.preferences_file() != p.preferences_file(),
+        ];
+        assert_eq!(changed.iter().filter(|c| **c).count(), 1, "{i}");
+    }
+}
+
+#[test]
+fn linux_runs_on_the_earlier_share_folder_its_move_left() {
+    let f = fake();
+    let p = AppPaths::resolve(Os::Other, &f.exe, &f.base).unwrap();
+    let left = p.earlier_places()[0].clone();
+    let kept = p.clone().keep_earlier_places_where(|_| true);
+    assert_eq!(kept.config_dir(), left.earlier.join("config"));
+    assert_eq!(kept.data_dir(), left.earlier.join("state"));
+    assert_eq!(kept.cache_dir(), left.earlier.join("cache"));
+    assert_eq!(kept.log_dir(), left.earlier.join("logs"));
+    assert_eq!(kept.owned_paths(), [left.earlier]);
+    // The program is not data: it stays where install.sh puts it.
+    assert_eq!(kept.installed_program_dir(), p.installed_program_dir());
+    assert_eq!(kept.temp_dir(), p.temp_dir());
+}
+
+#[test]
+fn with_nothing_left_behind_the_layout_is_the_current_one() {
+    let f = fake();
+    for os in [Os::Windows, Os::MacOs, Os::Other] {
+        let p = AppPaths::resolve(os, &f.exe, &f.base).unwrap();
+        assert_eq!(p.clone().keep_earlier_places_where(|_| false), p, "{os:?}");
+        // On disk nothing is there: nothing is unmoved.
+        assert_eq!(p.clone().keep_unmoved_earlier_places(), p, "{os:?}");
+    }
+}
+
+#[test]
+fn a_portable_copy_keeps_its_own_layout() {
+    let f = fake();
+    std::fs::write(f.root.join("bin").join("portable"), b"").unwrap();
+    for os in [Os::Windows, Os::Other] {
+        let p = AppPaths::resolve(os, &f.exe, &f.base).unwrap();
+        assert_eq!(p.clone().keep_earlier_places_where(|_| true), p, "{os:?}");
+    }
+}
+
+/// As the app starts, on disk: a move that fails leaves the app on the earlier folder for that
+/// run, which it fills; the next start moves it.
+#[test]
+fn a_failed_move_runs_on_the_earlier_folder_and_the_next_start_moves_it() {
+    let f = fake();
+    let start = || AppPaths::resolve(Os::Other, &f.exe, &f.base).unwrap();
+    let e = start().earlier_places()[0].clone();
+    std::fs::create_dir_all(e.earlier.join("config")).unwrap();
+    std::fs::write(e.earlier.join("config").join("settings.toml"), b"earlier").unwrap();
+    assert!(e.is_unmoved());
+
+    // The first start: the rename is refused.
+    let done = start().move_earlier_data_with(|_, _| {
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    });
+    assert!(
+        matches!(done.as_slice(), [EarlierMove::Failed(..)]),
+        "{done:?}"
+    );
+    let said = done[0].to_string();
+    assert!(said.contains("next start tries again"), "{said}");
+    let paths = start().keep_unmoved_earlier_places();
+    assert_eq!(paths.config_dir(), e.earlier.join("config"));
+    assert_eq!(
+        std::fs::read(paths.config_dir().join("settings.toml")).unwrap(),
+        b"earlier"
+    );
+    paths.ensure_dirs().unwrap();
+    assert!(e.earlier.join("state").is_dir());
+    assert!(
+        std::fs::symlink_metadata(&e.current).is_err(),
+        "made the current folder"
+    );
+    assert!(e.is_unmoved());
+
+    // The next start: the move goes through, and the app runs on the current folder.
+    let done = start().move_earlier_data();
+    assert!(
+        matches!(done.as_slice(), [EarlierMove::Moved(..)]),
+        "{done:?}"
+    );
+    let paths = start().keep_unmoved_earlier_places();
+    assert_eq!(paths, start());
+    assert_eq!(
+        std::fs::read(paths.config_dir().join("settings.toml")).unwrap(),
+        b"earlier"
+    );
+    assert!(paths.data_dir().is_dir());
+    assert!(!e.earlier.exists());
+    assert!(!e.is_unmoved());
+}
+
+/// A place whose current path is taken, or whose earlier path is a link, is not run on: the
+/// app uses the current path, as the move leaves both.
+#[test]
+fn only_an_unmoved_place_is_run_on() {
+    let f = fake();
+    let p = AppPaths::resolve(Os::Other, &f.exe, &f.base).unwrap();
+    let e = &p.earlier_places()[0];
+    std::fs::create_dir_all(&e.earlier).unwrap();
+    std::fs::create_dir_all(&e.current).unwrap();
+    assert!(!e.is_unmoved());
+    assert_eq!(p.clone().keep_unmoved_earlier_places(), p);
+    #[cfg(unix)]
+    {
+        std::fs::remove_dir(&e.current).unwrap();
+        std::fs::remove_dir(&e.earlier).unwrap();
+        let elsewhere = f.root.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &e.earlier).unwrap();
+        assert!(!e.is_unmoved());
+        assert_eq!(p.clone().keep_unmoved_earlier_places(), p);
+    }
+}

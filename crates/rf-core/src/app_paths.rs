@@ -3,7 +3,8 @@
 //!
 //! An install of 0.7.1 or before kept them under the app's earlier names (PRD Q1,
 //! `identity::EARLIER_*`): the app moves them to the current ones as it starts
-//! ([`AppPaths::move_earlier_data`]).
+//! ([`AppPaths::move_earlier_data`]). What could not be moved is used where it is until a later
+//! start moves it ([`AppPaths::detect`]).
 
 use std::fmt;
 use std::io;
@@ -111,8 +112,20 @@ pub struct AppPaths {
 pub struct EarlierPlace {
     /// The folder or file under the earlier names.
     pub earlier: PathBuf,
-    /// The same one under the current names: one of [`AppPaths::owned_paths`].
+    /// The same one under the current names: one of [`AppPaths::owned_paths`] of
+    /// [`AppPaths::resolve`]'s layout.
     pub current: PathBuf,
+}
+
+impl EarlierPlace {
+    /// Whether the data is still at the earlier path: something is there that is not a symbolic
+    /// link, and nothing at all is at the current path, not even an empty folder or a link that
+    /// leads nowhere. Such a place is what [`AppPaths::move_earlier_data`] renames, and what
+    /// [`AppPaths::detect`] keeps the earlier path of. A path that cannot be looked at counts as
+    /// not unmoved.
+    pub fn is_unmoved(&self) -> bool {
+        matches!(look(self), Look::Unmoved)
+    }
 }
 
 /// What [`AppPaths::move_earlier_data`] did with an [`EarlierPlace`] that has something at its
@@ -125,9 +138,13 @@ pub enum EarlierMove {
     CurrentTaken(EarlierPlace),
     /// Left as it is: the earlier path is a symbolic link.
     Link(EarlierPlace),
-    /// Left as it is: the system refused, for example Windows while the earlier app still has a
-    /// file in the folder open. The app goes on without that data.
+    /// Left as it is: the rename failed, for example on Windows while the earlier app still has
+    /// a file in the folder open. The app uses the earlier place where it is this run
+    /// ([`AppPaths::detect`]), and the next start tries again.
     Failed(EarlierPlace, io::Error),
+    /// Left as it is, as is the current path: one of them could not be looked at. The app uses
+    /// the current path.
+    Unreadable(EarlierPlace, io::Error),
 }
 
 impl EarlierMove {
@@ -137,7 +154,8 @@ impl EarlierMove {
             Self::Moved(place)
             | Self::CurrentTaken(place)
             | Self::Link(place)
-            | Self::Failed(place, _) => place,
+            | Self::Failed(place, _)
+            | Self::Unreadable(place, _) => place,
         }
     }
 }
@@ -152,22 +170,69 @@ impl fmt::Display for EarlierMove {
                 write!(f, "left {earlier} as it is: {current} is there already")
             }
             Self::Link(_) => write!(f, "left {earlier} as it is: it is a symbolic link"),
-            Self::Failed(_, error) => {
-                write!(f, "could not move {earlier} to {current}, left it: {error}")
-            }
+            Self::Failed(_, error) => write!(
+                f,
+                "could not move {earlier} to {current} ({error}): using it where it is, \
+                 the next start tries again"
+            ),
+            Self::Unreadable(_, error) => write!(
+                f,
+                "left {earlier} as it is: it or {current} could not be looked at: {error}"
+            ),
         }
     }
 }
 
 impl AppPaths {
-    /// Locates the folders for the running executable on this machine.
+    /// Locates the folders for the running executable on this machine: [`Self::resolve`]'s
+    /// layout, with the earlier path kept for each earlier place whose data has not moved
+    /// ([`Self::keep_unmoved_earlier_places`]). After a move that failed, the app so runs on the
+    /// earlier folder or file until a later start moves it.
     ///
     /// An `Err` is fatal for anything that writes: callers must not fall back to the current
     /// directory (or any other folder) in its place.
     pub fn detect() -> Result<Self> {
         let exe =
             std::env::current_exe().map_err(|e| Error::Unsupported(format!("current_exe: {e}")))?;
-        Self::resolve(Os::CURRENT, &exe, &BaseDirs::from_env())
+        Ok(Self::resolve(Os::CURRENT, &exe, &BaseDirs::from_env())?.keep_unmoved_earlier_places())
+    }
+
+    /// This layout with the earlier path kept for each earlier place that
+    /// [`EarlierPlace::is_unmoved`] ([`Self::keep_earlier_places_where`]). It looks at the two
+    /// paths of each place and changes nothing on disk.
+    #[must_use]
+    pub fn keep_unmoved_earlier_places(self) -> Self {
+        self.keep_earlier_places_where(EarlierPlace::is_unmoved)
+    }
+
+    /// This layout with the earlier path kept for each earlier place for which `unmoved` holds:
+    /// every path of the layout at or under the place's current path (the config, data, cache,
+    /// log and temp folders, the preferences file, the owned paths) is taken at or under its
+    /// earlier path instead, so the app reads, makes and removes what is there. The earlier
+    /// places themselves stay as they are, for the next move. A portable layout has none.
+    #[must_use]
+    pub fn keep_earlier_places_where(
+        mut self,
+        mut unmoved: impl FnMut(&EarlierPlace) -> bool,
+    ) -> Self {
+        let places = std::mem::take(&mut self.earlier);
+        for place in places.iter().filter(|place| unmoved(place)) {
+            for path in [
+                &mut self.config,
+                &mut self.data,
+                &mut self.cache,
+                &mut self.log,
+                &mut self.temp,
+            ]
+            .into_iter()
+            .chain(self.preferences.as_mut())
+            .chain(self.owned.iter_mut())
+            {
+                keep_earlier(path, place);
+            }
+        }
+        self.earlier = places;
+        self
     }
 
     /// Computes the layout for `os` from the executable path and the base folders.
@@ -344,12 +409,12 @@ impl AppPaths {
     /// ([`Self::earlier_places`]). It is meant for the very start of the app, before anything
     /// reads or makes the current folders.
     ///
-    /// A place is renamed with `std::fs::rename`, never copied, and only when something is at
-    /// its earlier path, that is not a symbolic link, and nothing is at its current path, not
-    /// even an empty folder. Otherwise, and when the rename fails, it is left as it is and the
-    /// app goes on with what the current path has (nothing: the defaults). Nothing is made.
-    /// Returns what was done with each place that has something at its earlier path, in order;
-    /// nothing for the others.
+    /// A place is renamed with `std::fs::rename`, never copied, and only when
+    /// [`EarlierPlace::is_unmoved`]. Otherwise it is left as it is, and the app uses what the
+    /// current path has. When the rename fails, it is left too: [`Self::detect`] then keeps the
+    /// earlier path for this run, and the next start tries again. Nothing is made. Returns what
+    /// was done with each place that has something at its earlier path, in order; nothing for
+    /// the others.
     pub fn move_earlier_data(&self) -> Vec<EarlierMove> {
         self.move_earlier_data_with(|from, to| std::fs::rename(from, to))
     }
@@ -383,27 +448,64 @@ impl AppPaths {
     }
 }
 
+/// `path` at or under `place.current` taken at or under `place.earlier` instead; any other path
+/// is left as it is.
+fn keep_earlier(path: &mut PathBuf, place: &EarlierPlace) {
+    if let Ok(rest) = path.strip_prefix(&place.current) {
+        // Joining an empty rest would add a separator at the end.
+        *path = if rest.as_os_str().is_empty() {
+            place.earlier.clone()
+        } else {
+            place.earlier.join(rest)
+        };
+    }
+}
+
+/// What is at an [`EarlierPlace`]'s two paths.
+enum Look {
+    /// Nothing at the earlier path.
+    Nothing,
+    /// A symbolic link at the earlier path.
+    Link,
+    /// Something at the earlier path, and something at the current one, a link that leads
+    /// nowhere too.
+    CurrentTaken,
+    /// Something at the earlier path that is not a link, and nothing at the current one.
+    Unmoved,
+    /// One of them could not be looked at.
+    Unreadable(io::Error),
+}
+
+fn look(place: &EarlierPlace) -> Look {
+    match std::fs::symlink_metadata(&place.earlier) {
+        Ok(earlier) if earlier.file_type().is_symlink() => return Look::Link,
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Look::Nothing,
+        Err(error) => return Look::Unreadable(error),
+    }
+    match std::fs::symlink_metadata(&place.current) {
+        Ok(_) => Look::CurrentTaken,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Look::Unmoved,
+        Err(error) => Look::Unreadable(error),
+    }
+}
+
 /// [`AppPaths::move_earlier_data`] for one place: `None` when nothing is at its earlier path.
 fn move_place(
     place: &EarlierPlace,
     rename: &mut impl FnMut(&Path, &Path) -> io::Result<()>,
 ) -> Option<EarlierMove> {
-    let left = |why: fn(EarlierPlace) -> EarlierMove| Some(why(place.clone()));
-    match std::fs::symlink_metadata(&place.earlier) {
-        Ok(earlier) if earlier.file_type().is_symlink() => return left(EarlierMove::Link),
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-        Err(error) => return Some(EarlierMove::Failed(place.clone(), error)),
-    }
-    // Anything at all, a link that leads nowhere too.
-    match std::fs::symlink_metadata(&place.current) {
-        Ok(_) => return left(EarlierMove::CurrentTaken),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Some(EarlierMove::Failed(place.clone(), error)),
-    }
-    Some(match rename(&place.earlier, &place.current) {
-        Ok(()) => EarlierMove::Moved(place.clone()),
-        Err(error) => EarlierMove::Failed(place.clone(), error),
+    let found = look(place);
+    let place = place.clone();
+    Some(match found {
+        Look::Nothing => return None,
+        Look::Link => EarlierMove::Link(place),
+        Look::CurrentTaken => EarlierMove::CurrentTaken(place),
+        Look::Unreadable(error) => EarlierMove::Unreadable(place, error),
+        Look::Unmoved => match rename(&place.earlier, &place.current) {
+            Ok(()) => EarlierMove::Moved(place),
+            Err(error) => EarlierMove::Failed(place, error),
+        },
     })
 }
 

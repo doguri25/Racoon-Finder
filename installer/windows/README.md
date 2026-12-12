@@ -145,6 +145,15 @@ the app on the runner) the entry does nothing.
 installers use it to find the installed copy, so a changed id installs a second copy next to the old
 one instead of upgrading, and leaves two entries in the Apps list.
 
+## An upgrade of an install under the earlier name
+
+Up to 0.7.1 the app was spelled with one `c` (PRD Q1). The AppId is the same, so the new setup
+upgrades such an install in place: it keeps its program folder (`UsePreviousAppDir`), waits for the
+earlier app's mutex as for the current one (`EarlierRunningMutex`), and `[InstallDelete]` removes the
+earlier executable and Start menu and desktop shortcuts before the new ones are made. The app moves
+the earlier data folders to the new names when it first starts; if a move fails, it uses the earlier
+folder for that run and tries again at the next start.
+
 ## What the uninstaller does
 
 1. Asks "삭제하기 전에 설정을 백업할까요?" ("Back up the settings before uninstalling?", default: No). Yes copies `settings.toml` to

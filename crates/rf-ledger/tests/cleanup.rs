@@ -4,7 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
 use common::*;
-use rf_core::identity::{BUNDLE_ID, PORTABLE_MARKER, TEMP_PREFIX};
+use rf_core::identity::{BUNDLE_ID, EARLIER_TEMP_PREFIX, PORTABLE_MARKER, TEMP_PREFIX};
 use rf_ledger::{CleanupAction, EntryId, FakeOp, Ledger, LedgerError, plan_cleanup, run_cleanup};
 
 /// Two applied changes plus files in every owned folder and the OS temp folder.
@@ -525,4 +525,45 @@ fn macos_cleanup_clears_the_preferences_domain_before_deleting_the_plist() {
     assert!(r.is_complete() && r.done == plan);
     assert_eq!(fx.fake.calls(), [FakeOp::ClearDomain]);
     assert!(!plist.exists());
+}
+
+/// An earlier copy's temporary entries (up to 0.7.1, PRD Q1) go with the app's own; its release
+/// files stay, as the current ones do.
+#[test]
+fn cleanup_deletes_an_earlier_copys_temp_entries_too() {
+    let fx = installed();
+    let temp = fx.paths.temp_dir();
+    let current = temp.join(format!("{TEMP_PREFIX}1.tmp"));
+    let earlier = temp.join(format!("{EARLIER_TEMP_PREFIX}update-0.7.1-a1b2"));
+    let release = temp.join(format!("{EARLIER_TEMP_PREFIX}setup-0.7.1-windows-x64.exe"));
+    std::fs::write(&current, b"x").unwrap();
+    std::fs::create_dir_all(earlier.join("inner")).unwrap();
+    std::fs::write(&release, b"x").unwrap();
+    let mut want = vec![current.clone(), earlier.clone()];
+    want.sort();
+    assert_eq!(plan_cleanup(&fx.paths).unwrap(), as_deletes(&want));
+    let r = cleanup(&fx);
+    assert!(r.is_complete(), "{r:?}");
+    assert!(current.symlink_metadata().is_err() && earlier.symlink_metadata().is_err());
+    assert!(release.exists());
+}
+
+/// After a move that failed, the app runs on the earlier folder (`AppPaths::detect`), and its
+/// clean removal deletes that folder as one of its own.
+#[test]
+fn cleanup_deletes_the_earlier_folder_the_app_runs_on() {
+    let fx = installed();
+    let local = fx.paths.earlier_places()[1].clone();
+    std::fs::create_dir_all(local.earlier.join("cache")).unwrap();
+    std::fs::write(local.earlier.join("cache").join("thumb.bin"), b"x").unwrap();
+    let paths = fx.paths.clone().keep_unmoved_earlier_places();
+    assert_eq!(paths.cache_dir(), local.earlier.join("cache"));
+    assert_eq!(
+        plan_cleanup(&paths).unwrap(),
+        [CleanupAction::Delete(local.earlier.clone())]
+    );
+    let r = run_cleanup(&paths, Box::new(fx.fake.clone())).unwrap();
+    assert!(r.is_complete(), "{r:?}");
+    assert!(local.earlier.symlink_metadata().is_err());
+    assert!(local.current.symlink_metadata().is_err());
 }
