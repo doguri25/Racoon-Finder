@@ -20,7 +20,7 @@
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000002",
         "id": 900000002,
         "node_id": "RA_fixture900000002",
-        "name": "RacoonFinder-demo-0.8.0-macos-arm64.dmg",
+        "name": "RaccoonFinder-demo-0.8.0-macos-arm64.dmg",
         "label": "",
         "content_type": "application/x-apple-diskimage",
         "state": "uploaded",
@@ -29,13 +29,13 @@
         "download_count": 0,
         "created_at": "2026-12-20T09:00:00Z",
         "updated_at": "2026-12-20T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.8.0/RacoonFinder-demo-0.8.0-macos-arm64.dmg"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.8.0/RaccoonFinder-demo-0.8.0-macos-arm64.dmg"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000003",
         "id": 900000003,
         "node_id": "RA_fixture900000003",
-        "name": "RacoonFinder-demo-linux-x64.tar.gz",
+        "name": "RaccoonFinder-demo-linux-x64.tar.gz",
         "label": "",
         "content_type": "application/x-gtar",
         "state": "uploaded",
@@ -44,7 +44,7 @@
         "download_count": 0,
         "created_at": "2026-12-20T09:00:00Z",
         "updated_at": "2026-12-20T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.8.0/RacoonFinder-demo-linux-x64.tar.gz"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.8.0/RaccoonFinder-demo-linux-x64.tar.gz"
       }
     ],
     "tarball_url": null,
@@ -72,7 +72,7 @@
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000005",
         "id": 900000005,
         "node_id": "RA_fixture900000005",
-        "name": "RacoonFinder-demo-0.7.2-rc.1-macos-arm64.dmg",
+        "name": "RaccoonFinder-demo-0.7.2-rc.1-macos-arm64.dmg",
         "label": "",
         "content_type": "application/x-apple-diskimage",
         "state": "uploaded",
@@ -81,13 +81,13 @@
         "download_count": 0,
         "created_at": "2026-12-18T09:00:00Z",
         "updated_at": "2026-12-18T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.2-rc.1/RacoonFinder-demo-0.7.2-rc.1-macos-arm64.dmg"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.2-rc.1/RaccoonFinder-demo-0.7.2-rc.1-macos-arm64.dmg"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000006",
         "id": 900000006,
         "node_id": "RA_fixture900000006",
-        "name": "RacoonFinder-demo-linux-x64.tar.gz",
+        "name": "RaccoonFinder-demo-linux-x64.tar.gz",
         "label": "",
         "content_type": "application/x-gtar",
         "state": "uploaded",
@@ -96,7 +96,7 @@
         "download_count": 0,
         "created_at": "2026-12-18T09:00:00Z",
         "updated_at": "2026-12-18T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.2-rc.1/RacoonFinder-demo-linux-x64.tar.gz"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.2-rc.1/RaccoonFinder-demo-linux-x64.tar.gz"
       }
     ],
     "tarball_url": "https://api.github.com/repos/doguri25/Racoon-Finder/tarball/v0.7.2-rc.1",
@@ -124,7 +124,7 @@
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000008",
         "id": 900000008,
         "node_id": "RA_fixture900000008",
-        "name": "RacoonFinder-demo-0.7.1-macos-arm64.dmg",
+        "name": "RaccoonFinder-demo-0.7.1-macos-arm64.dmg",
         "label": "",
         "content_type": "application/x-apple-diskimage",
         "state": "uploaded",
@@ -133,13 +133,13 @@
         "download_count": 0,
         "created_at": "2026-12-16T09:00:00Z",
         "updated_at": "2026-12-16T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.1/RacoonFinder-demo-0.7.1-macos-arm64.dmg"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.1/RaccoonFinder-demo-0.7.1-macos-arm64.dmg"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000009",
         "id": 900000009,
         "node_id": "RA_fixture900000009",
-        "name": "RacoonFinder-demo-linux-x64.tar.gz",
+        "name": "RaccoonFinder-demo-linux-x64.tar.gz",
         "label": "",
         "content_type": "application/x-gtar",
         "state": "uploaded",
@@ -148,13 +148,13 @@
         "download_count": 0,
         "created_at": "2026-12-16T09:00:00Z",
         "updated_at": "2026-12-16T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.1/RacoonFinder-demo-linux-x64.tar.gz"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.1/RaccoonFinder-demo-linux-x64.tar.gz"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000010",
         "id": 900000010,
         "node_id": "RA_fixture900000010",
-        "name": "RacoonFinder-demo-macos-arm64.zip",
+        "name": "RaccoonFinder-demo-macos-arm64.zip",
         "label": "",
         "content_type": "application/zip",
         "state": "uploaded",
@@ -163,13 +163,13 @@
         "download_count": 0,
         "created_at": "2026-12-16T09:00:00Z",
         "updated_at": "2026-12-16T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.1/RacoonFinder-demo-macos-arm64.zip"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.1/RaccoonFinder-demo-macos-arm64.zip"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000011",
         "id": 900000011,
         "node_id": "RA_fixture900000011",
-        "name": "RacoonFinder-demo-windows-arm64.zip",
+        "name": "RaccoonFinder-demo-windows-arm64.zip",
         "label": "",
         "content_type": "application/zip",
         "state": "uploaded",
@@ -178,13 +178,13 @@
         "download_count": 0,
         "created_at": "2026-12-16T09:00:00Z",
         "updated_at": "2026-12-16T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.1/RacoonFinder-demo-windows-arm64.zip"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.1/RaccoonFinder-demo-windows-arm64.zip"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000012",
         "id": 900000012,
         "node_id": "RA_fixture900000012",
-        "name": "RacoonFinder-demo-windows-x64.zip",
+        "name": "RaccoonFinder-demo-windows-x64.zip",
         "label": "",
         "content_type": "application/zip",
         "state": "uploaded",
@@ -193,13 +193,13 @@
         "download_count": 0,
         "created_at": "2026-12-16T09:00:00Z",
         "updated_at": "2026-12-16T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.1/RacoonFinder-demo-windows-x64.zip"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.1/RaccoonFinder-demo-windows-x64.zip"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000013",
         "id": 900000013,
         "node_id": "RA_fixture900000013",
-        "name": "RacoonFinder-setup-0.7.1-windows-arm64.exe",
+        "name": "RaccoonFinder-setup-0.7.1-windows-arm64.exe",
         "label": "",
         "content_type": "application/octet-stream",
         "state": "uploaded",
@@ -208,13 +208,13 @@
         "download_count": 0,
         "created_at": "2026-12-16T09:00:00Z",
         "updated_at": "2026-12-16T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.1/RacoonFinder-setup-0.7.1-windows-arm64.exe"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.1/RaccoonFinder-setup-0.7.1-windows-arm64.exe"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000014",
         "id": 900000014,
         "node_id": "RA_fixture900000014",
-        "name": "RacoonFinder-setup-0.7.1-windows-x64.exe",
+        "name": "RaccoonFinder-setup-0.7.1-windows-x64.exe",
         "label": "",
         "content_type": "application/octet-stream",
         "state": "uploaded",
@@ -223,7 +223,7 @@
         "download_count": 0,
         "created_at": "2026-12-16T09:00:00Z",
         "updated_at": "2026-12-16T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.1/RacoonFinder-setup-0.7.1-windows-x64.exe"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.1/RaccoonFinder-setup-0.7.1-windows-x64.exe"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000015",
@@ -233,8 +233,8 @@
         "label": "",
         "content_type": "application/json",
         "state": "uploaded",
-        "size": 1014,
-        "digest": "sha256:ad1db96b40d6c88295cf2b09ae29ed0fb785580edcbb0124da15ee1967209436",
+        "size": 1021,
+        "digest": "sha256:1b8d9c6e5dbc84dd2b97ac995bddd3c1d81d64eec7d20dd871c2726ce71490d3",
         "download_count": 0,
         "created_at": "2026-12-16T09:00:00Z",
         "updated_at": "2026-12-16T09:00:00Z",
@@ -249,7 +249,7 @@
         "content_type": "application/octet-stream",
         "state": "uploaded",
         "size": 64,
-        "digest": "sha256:3bf3ff6f41e2d7c65172365da3d38d6de660a3d9b9c59230664c8dc671b24512",
+        "digest": "sha256:e607afa93b713ed32ef547e61b1a653ae06384a417c6ef4404b3ef4afe2c9916",
         "download_count": 0,
         "created_at": "2026-12-16T09:00:00Z",
         "updated_at": "2026-12-16T09:00:00Z",
@@ -281,7 +281,7 @@
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000018",
         "id": 900000018,
         "node_id": "RA_fixture900000018",
-        "name": "RacoonFinder-demo-0.7.0-macos-arm64.dmg",
+        "name": "RaccoonFinder-demo-0.7.0-macos-arm64.dmg",
         "label": "",
         "content_type": "application/x-apple-diskimage",
         "state": "uploaded",
@@ -290,13 +290,13 @@
         "download_count": 0,
         "created_at": "2026-12-12T09:00:00Z",
         "updated_at": "2026-12-12T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.0/RacoonFinder-demo-0.7.0-macos-arm64.dmg"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.0/RaccoonFinder-demo-0.7.0-macos-arm64.dmg"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000019",
         "id": 900000019,
         "node_id": "RA_fixture900000019",
-        "name": "RacoonFinder-demo-linux-x64.tar.gz",
+        "name": "RaccoonFinder-demo-linux-x64.tar.gz",
         "label": "",
         "content_type": "application/x-gtar",
         "state": "uploaded",
@@ -305,13 +305,13 @@
         "download_count": 0,
         "created_at": "2026-12-12T09:00:00Z",
         "updated_at": "2026-12-12T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.0/RacoonFinder-demo-linux-x64.tar.gz"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.0/RaccoonFinder-demo-linux-x64.tar.gz"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000020",
         "id": 900000020,
         "node_id": "RA_fixture900000020",
-        "name": "RacoonFinder-demo-macos-arm64.zip",
+        "name": "RaccoonFinder-demo-macos-arm64.zip",
         "label": "",
         "content_type": "application/zip",
         "state": "uploaded",
@@ -320,13 +320,13 @@
         "download_count": 0,
         "created_at": "2026-12-12T09:00:00Z",
         "updated_at": "2026-12-12T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.0/RacoonFinder-demo-macos-arm64.zip"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.0/RaccoonFinder-demo-macos-arm64.zip"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000021",
         "id": 900000021,
         "node_id": "RA_fixture900000021",
-        "name": "RacoonFinder-demo-windows-arm64.zip",
+        "name": "RaccoonFinder-demo-windows-arm64.zip",
         "label": "",
         "content_type": "application/zip",
         "state": "uploaded",
@@ -335,13 +335,13 @@
         "download_count": 0,
         "created_at": "2026-12-12T09:00:00Z",
         "updated_at": "2026-12-12T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.0/RacoonFinder-demo-windows-arm64.zip"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.0/RaccoonFinder-demo-windows-arm64.zip"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000022",
         "id": 900000022,
         "node_id": "RA_fixture900000022",
-        "name": "RacoonFinder-demo-windows-x64.zip",
+        "name": "RaccoonFinder-demo-windows-x64.zip",
         "label": "",
         "content_type": "application/zip",
         "state": "uploaded",
@@ -350,13 +350,13 @@
         "download_count": 0,
         "created_at": "2026-12-12T09:00:00Z",
         "updated_at": "2026-12-12T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.0/RacoonFinder-demo-windows-x64.zip"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.0/RaccoonFinder-demo-windows-x64.zip"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000023",
         "id": 900000023,
         "node_id": "RA_fixture900000023",
-        "name": "RacoonFinder-setup-0.7.0-windows-arm64.exe",
+        "name": "RaccoonFinder-setup-0.7.0-windows-arm64.exe",
         "label": "",
         "content_type": "application/octet-stream",
         "state": "uploaded",
@@ -365,13 +365,13 @@
         "download_count": 0,
         "created_at": "2026-12-12T09:00:00Z",
         "updated_at": "2026-12-12T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.0/RacoonFinder-setup-0.7.0-windows-arm64.exe"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.0/RaccoonFinder-setup-0.7.0-windows-arm64.exe"
       },
       {
         "url": "https://api.github.com/repos/doguri25/Racoon-Finder/releases/assets/900000024",
         "id": 900000024,
         "node_id": "RA_fixture900000024",
-        "name": "RacoonFinder-setup-0.7.0-windows-x64.exe",
+        "name": "RaccoonFinder-setup-0.7.0-windows-x64.exe",
         "label": "",
         "content_type": "application/octet-stream",
         "state": "uploaded",
@@ -380,7 +380,7 @@
         "download_count": 0,
         "created_at": "2026-12-12T09:00:00Z",
         "updated_at": "2026-12-12T09:00:00Z",
-        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.0/RacoonFinder-setup-0.7.0-windows-x64.exe"
+        "browser_download_url": "https://github.com/doguri25/Racoon-Finder/releases/download/v0.7.0/RaccoonFinder-setup-0.7.0-windows-x64.exe"
       }
     ],
     "tarball_url": "https://api.github.com/repos/doguri25/Racoon-Finder/tarball/v0.7.0",

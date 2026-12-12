@@ -1,5 +1,5 @@
 [package]
-name = "racoon-finder"
+name = "raccoon-finder"
 description = "The demo dual-pane file manager app."
 version.workspace = true
 edition.workspace = true

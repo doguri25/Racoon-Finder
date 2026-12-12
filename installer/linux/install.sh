@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs Racoon Finder for the current user, from the unpacked tar.gz it comes in.
+# Installs Raccoon Finder for the current user, from the unpacked tar.gz it comes in.
 #
 #   ./install.sh
 #
@@ -25,6 +25,14 @@
 # A running app holds an flock(2) lock on state/instance.lock in its data folder: when the lock
 # is taken, nothing is changed and the exit code is 3. Without the flock tool that is not checked.
 #
+# An install under the app's earlier names (0.7.1 and before), whose program folder is
+# ~/.local/lib/<EARLIER_DATA_DIR_NAME>/, is removed before anything is installed, by its own
+# uninstall.sh with --keep-data: its program, link, menu entry and icon go, its data stays, and
+# the app moves the data to its new folder when it first starts. That uninstall.sh refuses while
+# the earlier app runs (exit code 3, passed on); when it fails, nothing is installed. When it
+# removed the app but left something it didn't make (exit code 5: another program's link, say),
+# the install goes on, as nothing left then has this install's names.
+#
 # Exit codes: 0 installed; 1 failed (the message says why); 3 the app runs: nothing was changed.
 # It speaks Korean when the locale is Korean, English otherwise, as the app does: the first of
 # LANGUAGE (its first entry), LC_ALL, LC_MESSAGES and LANG that is set decides.
@@ -32,10 +40,12 @@ set -eu
 
 # The app's identity, as crates/rf-core/src/identity.rs has it (DATA_DIR_NAME, BUNDLE_ID,
 # DISPLAY_NAME), and the executable's name. A test of the app holds these to it.
-DATA_DIR_NAME=RacoonFinder
-BUNDLE_ID=io.github.doguri25.RacoonFinder
-DISPLAY_NAME='Racoon Finder'
-EXE_NAME=racoon-finder
+DATA_DIR_NAME=RaccoonFinder
+BUNDLE_ID=io.github.doguri25.RaccoonFinder
+DISPLAY_NAME='Raccoon Finder'
+EXE_NAME=raccoon-finder
+# The data folder's name up to 0.7.1 (EARLIER_DATA_DIR_NAME), to find an earlier install.
+EARLIER_DATA_DIR_NAME=RacoonFinder
 
 locale=${LANGUAGE:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}
 case ${locale%%:*} in
@@ -95,6 +105,8 @@ fi
 apps_dir=${entry%/*}
 icon_dir=${icon%/*}
 hicolor_dir=${icon_dir%/256x256/apps}
+# The removal script an install under the earlier names put in its program folder.
+earlier_uninstall=$HOME/.local/lib/$EARLIER_DATA_DIR_NAME/uninstall.sh
 
 # The files beside this script, as the tar.gz has them. CDPATH would make cd print the folder.
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -166,6 +178,28 @@ refresh_caches() {
 		gtk-update-icon-cache -q -t -f "$hicolor_dir" >/dev/null 2>&1 || true
 	fi
 }
+
+# An install under the earlier names goes first, its data kept (see the top). Its uninstall.sh
+# says what it removes; the program folder it came from goes too.
+if [ -f "$earlier_uninstall" ]; then
+	say "Removing the app installed under its earlier name, keeping its data: ${earlier_uninstall%/*}" \
+		"이전 이름으로 설치한 앱을 지웁니다(데이터는 남깁니다): ${earlier_uninstall%/*}"
+	code=0
+	sh "$earlier_uninstall" --keep-data || code=$?
+	case $code in
+	0) ;;
+	5) say "Something the earlier install didn't make was left (see the lines above): installing all the same." \
+		"이전 설치가 만들지 않은 것이 남았습니다(위의 줄을 보세요). 그대로 설치합니다." ;;
+	*)
+		say "The app installed under its earlier name couldn't be removed (exit code $code): nothing was installed. See the lines above, then run install.sh again." \
+			"이전 이름으로 설치한 앱을 지우지 못해 (종료 코드 $code) 아무것도 설치하지 않았습니다. 위의 줄을 본 뒤 install.sh를 다시 실행하세요." >&2
+		if [ "$code" = 3 ]; then
+			exit 3
+		fi
+		exit 1
+		;;
+	esac
+fi
 
 mkdir -p "$prog_dir" "$bin_dir" "$apps_dir" "$icon_dir"
 

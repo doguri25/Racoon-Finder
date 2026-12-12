@@ -4,15 +4,36 @@ use rf_core::identity;
 
 #[test]
 fn identity_values() {
-    assert_eq!(identity::DISPLAY_NAME, "Racoon Finder");
-    assert_eq!(identity::DATA_DIR_NAME, "RacoonFinder");
-    assert_eq!(identity::BUNDLE_ID, "io.github.doguri25.RacoonFinder");
+    assert_eq!(identity::DISPLAY_NAME, "Raccoon Finder");
+    assert_eq!(identity::DATA_DIR_NAME, "RaccoonFinder");
+    assert_eq!(identity::BUNDLE_ID, "io.github.doguri25.RaccoonFinder");
+    assert_eq!(identity::AUMID, "io.github.doguri25.RaccoonFinder");
+    assert_eq!(
+        identity::RUNNING_MUTEX,
+        "io.github.doguri25.RaccoonFinder.running"
+    );
+    // PRD Q1 settled the app's spelling; the repository kept its name.
     assert_eq!(identity::REPOSITORY, "doguri25/Racoon-Finder");
-    assert_eq!(identity::URL_SCHEME, "racoonfinder");
-    assert_eq!(identity::TEMP_PREFIX, "RacoonFinder-");
+    assert_eq!(identity::URL_SCHEME, "raccoonfinder");
+    assert_eq!(identity::TEMP_PREFIX, "RaccoonFinder-");
     assert_eq!(identity::PORTABLE_MARKER, "portable");
     assert_eq!(identity::PORTABLE_DATA_DIR, "data");
     assert_eq!(identity::VERSION, env!("CARGO_PKG_VERSION"));
+}
+
+/// The names up to 0.7.1, by which an earlier install is found.
+#[test]
+fn earlier_identity_values() {
+    assert_eq!(identity::EARLIER_DISPLAY_NAME, "Racoon Finder");
+    assert_eq!(identity::EARLIER_DATA_DIR_NAME, "RacoonFinder");
+    assert_eq!(
+        identity::EARLIER_BUNDLE_ID,
+        "io.github.doguri25.RacoonFinder"
+    );
+    assert_eq!(
+        identity::EARLIER_RUNNING_MUTEX,
+        "io.github.doguri25.RacoonFinder.running"
+    );
 }
 
 /// The repository the updates come from is the one the workspace names.
@@ -41,7 +62,8 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// PRD Q1 may rename the product: only `identity.rs` may spell the name.
+/// Only `identity.rs` may spell the product's name, as it is or as it was up to 0.7.1: other code
+/// takes it from the constants, so a rename (PRD Q1) is a one-file change.
 #[test]
 fn product_name_appears_only_in_identity_module() {
     let core = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -50,11 +72,12 @@ fn product_name_appears_only_in_identity_module() {
         core.join("src").join("identity.rs"),
         core.join("tests").join("identity.rs"),
     ];
-    let needle = identity::DISPLAY_NAME
-        .split(' ')
-        .next()
-        .unwrap()
-        .to_lowercase();
+    let needles: Vec<String> = [identity::DISPLAY_NAME, identity::EARLIER_DISPLAY_NAME]
+        .iter()
+        .map(|name| name.split(' ').next().unwrap().to_lowercase())
+        .collect();
+    // Neither name is a part of the other, so each is looked for on its own.
+    assert_eq!(needles, ["raccoon", "racoon"]);
     let mut files = Vec::new();
     rust_files(&workspace.join("crates"), &mut files);
     rust_files(&workspace.join("apps"), &mut files);
@@ -66,10 +89,8 @@ fn product_name_appears_only_in_identity_module() {
         .iter()
         .filter(|f| !allowed.contains(f))
         .filter(|f| {
-            std::fs::read_to_string(f)
-                .unwrap()
-                .to_lowercase()
-                .contains(&needle)
+            let text = std::fs::read_to_string(f).unwrap().to_lowercase();
+            needles.iter().any(|needle| text.contains(needle.as_str()))
         })
         .collect();
     assert!(

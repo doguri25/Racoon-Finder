@@ -19,7 +19,7 @@
 ## 측정 메모
 
 - 커밋 칸은 측정한 공급자 코드(`LocalProvider`와 `sort_entries`)가 들어 있는 커밋이다.
-- 픽스처는 시스템 임시 폴더의 `RacoonFinder-bench-1k`(파일 950 + 폴더 50)와 `RacoonFinder-bench-100k`(파일 95,000 + 폴더 5,000)다. 파일은 모두 0바이트이고, 10개 중 하나는 `사진 NNNNNN.jpg`, 나머지는 `file_NNNNNN.txt`다. 처음 돌릴 때 만들고 옆의 `.complete` 표시 파일로 재사용한다. 폴더는 수동으로 지워도 된다.
+- 픽스처는 시스템 임시 폴더의 `RaccoonFinder-bench-1k`(파일 950 + 폴더 50)와 `RaccoonFinder-bench-100k`(파일 95,000 + 폴더 5,000)다. 파일은 모두 0바이트이고, 10개 중 하나는 `사진 NNNNNN.jpg`, 나머지는 `file_NNNNNN.txt`다. 처음 돌릴 때 만들고 옆의 `.complete` 표시 파일로 재사용한다. 폴더는 수동으로 지워도 된다.
 - 픽스처는 두 번째 실행부터 OS 캐시에 올라 있다. 첫 실행의 콜드 캐시 값은 기록하지 않는다.
 - `sort/100k_name`은 복제한 벡터를 정렬하고 그 벡터를 버리는 시간까지 잰다.
 - `raw/100k_read_dir`은 같은 폴더를 `std::fs::read_dir`로 읽어 이름만 센 값이다. `list/100k_full`과의 차이가 공급자가 더한 몫(항목마다 `stat`과 `Entry` 만들기)이다.

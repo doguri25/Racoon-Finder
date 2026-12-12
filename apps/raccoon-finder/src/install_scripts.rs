@@ -3,12 +3,16 @@
 //! template of the menu entry. These tests hold them to [`rf_core::identity`], to this
 //! executable's name and to the folders [`AppPaths`] gives a Linux install: above all, the
 //! program folder lies outside the data folder, which the clean removal deletes whole.
-//! The menu entry names the windows' app id, which `rf_ui::run` sets.
+//! The menu entry names the windows' app id, which `rf_ui::run` sets. `install.sh` removes an
+//! install under the app's earlier names first, with that install's own `uninstall.sh`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use rf_core::identity::{BUNDLE_ID, DATA_DIR_NAME, DISPLAY_NAME, INSTALLED_MARKER};
+use rf_core::identity::{
+    BUNDLE_ID, DATA_DIR_NAME, DISPLAY_NAME, EARLIER_DATA_DIR_NAME, EARLIER_DISPLAY_NAME,
+    INSTALLED_MARKER,
+};
 use rf_core::{AppPaths, BaseDirs, Os};
 use rf_ui::instance::LOCK_FILE;
 
@@ -21,9 +25,12 @@ const UI_RUN: &str = include_str!("../../../crates/rf-ui/src/lib.rs");
 /// The name of the executable the scripts install: this one's.
 const EXE_NAME: &str = env!("CARGO_BIN_NAME");
 
+/// Variables a script sets, with their values.
+type Vars = Vec<(&'static str, &'static str)>;
+
 /// The variables both scripts set first, and the values they must have.
-fn identity() -> [(&'static str, &'static str); 4] {
-    [
+fn identity() -> Vars {
+    vec![
         ("DATA_DIR_NAME", DATA_DIR_NAME),
         ("BUNDLE_ID", BUNDLE_ID),
         ("DISPLAY_NAME", DISPLAY_NAME),
@@ -31,8 +38,15 @@ fn identity() -> [(&'static str, &'static str); 4] {
     ]
 }
 
-fn scripts() -> [(&'static str, &'static str); 2] {
-    [("install.sh", INSTALL), ("uninstall.sh", UNINSTALL)]
+/// Each script, and the variables it sets first: install.sh also the earlier data folder's name,
+/// to find an install under the earlier names.
+fn scripts() -> [(&'static str, &'static str, Vars); 2] {
+    let mut install = identity();
+    install.push(("EARLIER_DATA_DIR_NAME", EARLIER_DATA_DIR_NAME));
+    [
+        ("install.sh", INSTALL, install),
+        ("uninstall.sh", UNINSTALL, identity()),
+    ]
 }
 
 /// The script's assignments at the top level (`name=value` at the start of a line), in order,
@@ -112,22 +126,31 @@ fn layout<'a>(script: &'a str, home: &Path) -> HashMap<&'a str, String> {
     vars
 }
 
-/// The product's name in lower case, as `crates/rf-core/tests/identity.rs` looks for it.
-fn product() -> String {
-    DISPLAY_NAME
-        .split(' ')
-        .next()
-        .expect("a name")
-        .to_lowercase()
+/// The product's name in lower case, as it is and as it was up to 0.7.1, as
+/// `crates/rf-core/tests/identity.rs` looks for them.
+fn products() -> [String; 2] {
+    [DISPLAY_NAME, EARLIER_DISPLAY_NAME]
+        .map(|name| name.split(' ').next().expect("a name").to_lowercase())
+}
+
+/// Whether `line` spells the product's name, as it is or as it was.
+fn spells_the_name(line: &str) -> bool {
+    let line = line.to_lowercase();
+    products()
+        .iter()
+        .any(|product| line.contains(product.as_str()))
 }
 
 #[test]
 fn the_scripts_set_the_apps_identity_at_the_top_and_nowhere_else() {
-    let product = product();
-    for (file, script) in scripts() {
+    for (file, script, identity) in scripts() {
         let set = assignments(script);
-        let first: Vec<&str> = set.iter().take(4).map(|&(name, _)| name).collect();
-        for (name, expected) in identity() {
+        let first: Vec<&str> = set
+            .iter()
+            .take(identity.len())
+            .map(|&(name, _)| name)
+            .collect();
+        for &(name, expected) in &identity {
             assert!(
                 first.contains(&name),
                 "{file}: {name} is not among the first variables, {first:?}"
@@ -144,8 +167,8 @@ fn the_scripts_set_the_apps_identity_at_the_top_and_nowhere_else() {
         let named: Vec<&str> = script
             .lines()
             .filter(|line| !line.trim_start().starts_with('#'))
-            .filter(|line| identity().iter().all(|(name, _)| !line.starts_with(name)))
-            .filter(|line| line.to_lowercase().contains(&product))
+            .filter(|line| identity.iter().all(|(name, _)| !line.starts_with(name)))
+            .filter(|line| spells_the_name(line))
             .collect();
         assert!(named.is_empty(), "{file} spells the app's name: {named:?}");
     }
@@ -282,10 +305,9 @@ fn the_desktop_entry_template_lists_the_app_for_folders_and_install_sh_fills_it_
         code.contains("set_xdg_app_id(rf_core::identity::BUNDLE_ID)"),
         "rf_ui::run gives the windows no app id, or not BUNDLE_ID"
     );
-    let product = product();
     for line in &lines {
         assert!(
-            !line.to_lowercase().contains(&product),
+            !spells_the_name(line),
             "app.desktop spells the app's name: {line}"
         );
     }
@@ -311,4 +333,70 @@ fn install_sh_leaves_the_marker_the_update_knows_an_installed_copy_by() {
         UNINSTALL.contains(&format!("[ -f {marker} ]")),
         "uninstall.sh does not look for {marker}"
     );
+}
+
+/// An install under the app's earlier names (0.7.1 and before) is removed by its own
+/// `uninstall.sh --keep-data`, from its program folder, before install.sh changes anything; the
+/// app moves the data it keeps when it first starts (`rf_core::AppPaths::move_earlier_data`).
+#[test]
+fn install_sh_removes_an_earlier_install_first_and_keeps_its_data() {
+    let home = std::env::temp_dir().join("home");
+    let install = layout(INSTALL, &home);
+    let earlier_program = home.join(".local").join("lib").join(EARLIER_DATA_DIR_NAME);
+    assert_eq!(
+        install.get("earlier_uninstall").map(PathBuf::from),
+        Some(earlier_program.join("uninstall.sh"))
+    );
+    // Not the program folder of this install, nor the earlier data folder, which stays.
+    assert_ne!(
+        earlier_program,
+        PathBuf::from(&install["prog_dir"]),
+        "the earlier program folder is this install's"
+    );
+    let run = "sh \"$earlier_uninstall\" --keep-data || code=$?";
+    let run_at = INSTALL
+        .find(run)
+        .expect("install.sh runs the earlier uninstall.sh");
+    assert!(
+        INSTALL.contains("if [ -f \"$earlier_uninstall\" ]; then"),
+        "install.sh runs the earlier uninstall.sh whether it is there or not"
+    );
+    for change in [
+        "mkdir -p \"$prog_dir\"",
+        "put \"$here/$EXE_NAME\" \"$exe\" 755",
+        "ln -s \"$exe\" \"$link\"",
+    ] {
+        let at = INSTALL
+            .find(change)
+            .unwrap_or_else(|| panic!("install.sh has no {change}"));
+        assert!(
+            run_at < at,
+            "install.sh changes something before the earlier uninstall.sh"
+        );
+    }
+    // Its own checks come first: a missing file or the running app changes nothing.
+    for check in ["fail \"$here/$file is missing", "flock -n \"$lock\" true"] {
+        let at = INSTALL
+            .find(check)
+            .unwrap_or_else(|| panic!("install.sh has no {check}"));
+        assert!(
+            at < run_at,
+            "install.sh removes the earlier install before {check}"
+        );
+    }
+    // Its failure stops the install, with the running app's code passed on; what it left that
+    // it didn't make (its exit code 5) does not.
+    let after = &INSTALL[run_at..];
+    let fails = after
+        .find("nothing was installed")
+        .expect("install.sh stops when the earlier uninstall.sh fails");
+    for (case, what) in [("0) ;;", "removed"), ("5) say ", "something left")] {
+        let at = after.find(case).unwrap_or_else(|| {
+            panic!("install.sh does not go on when the earlier install is {what}")
+        });
+        assert!(at < fails, "{case}");
+    }
+    assert!(after.contains("if [ \"$code\" = 3 ]; then\n\t\t\texit 3"));
+    // The option keeps the data, as this version's uninstall.sh has it too.
+    assert!(UNINSTALL.contains("--keep-data) keep_data=yes ;;"));
 }

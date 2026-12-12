@@ -11,13 +11,13 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Racoon Finder</string>
+	<string>Raccoon Finder</string>
 	<key>CFBundleDisplayName</key>
-	<string>Racoon Finder</string>
+	<string>Raccoon Finder</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.doguri25.RacoonFinder</string>
+	<string>io.github.doguri25.RaccoonFinder</string>
 	<key>CFBundleExecutable</key>
-	<string>racoon-finder</string>
+	<string>raccoon-finder</string>
 	<!-- Contents/Resources/AppIcon.icns, which the workflow copies from installer/icons/app.icns. -->
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>

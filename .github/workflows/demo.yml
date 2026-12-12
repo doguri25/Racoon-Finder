@@ -42,7 +42,7 @@ jobs:
           - { os: macos-15, platform: macos-arm64, ext: zip }
           - { os: ubuntu-latest, platform: linux-x64, ext: tar.gz }
     env:
-      PACKAGE: RacoonFinder-demo-${{ matrix.platform }}
+      PACKAGE: RaccoonFinder-demo-${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux UI libraries
@@ -60,7 +60,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release --locked -p racoon-finder
+        run: cargo build --release --locked -p raccoon-finder
         env:
           # Windows: link the C runtime into the .exe so it runs without the Visual C++ redistributable.
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
@@ -85,20 +85,20 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          # The exe carries its icon and version information (apps/racoon-finder/build.rs; one
+          # The exe carries its icon and version information (apps/raccoon-finder/build.rs; one
           # resource holds both, so the version information stands for the icon too). A build
           # that skipped them would still succeed: check what the file says.
           $name = (Select-String -Path crates/rf-core/src/identity.rs -Pattern '^pub const DISPLAY_NAME: &str = "(.*)";$' | Select-Object -First 1).Matches[0].Groups[1].Value
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
-          $info = (Get-Item target/release/racoon-finder.exe).VersionInfo
-          Write-Host "racoon-finder.exe: FileDescription '$($info.FileDescription)', FileVersion '$($info.FileVersion)'"
+          $info = (Get-Item target/release/raccoon-finder.exe).VersionInfo
+          Write-Host "raccoon-finder.exe: FileDescription '$($info.FileDescription)', FileVersion '$($info.FileVersion)'"
           if ($info.FileDescription -cne $name -or $info.FileVersion -cne $version) {
-            Write-Host "::error file=apps/racoon-finder/build.rs::racoon-finder.exe's icon and version resource is missing or wrong: FileDescription '$($info.FileDescription)' should be '$name', FileVersion '$($info.FileVersion)' should be '$version'"
+            Write-Host "::error file=apps/raccoon-finder/build.rs::raccoon-finder.exe's icon and version resource is missing or wrong: FileDescription '$($info.FileDescription)' should be '$name', FileVersion '$($info.FileVersion)' should be '$version'"
             exit 1
           }
           $dir = Join-Path dist $env:PACKAGE
           New-Item -ItemType Directory -Path $dir | Out-Null
-          Copy-Item target/release/racoon-finder.exe $dir
+          Copy-Item target/release/raccoon-finder.exe $dir
           # The launcher sits beside the app it starts.
           Copy-Item target/launcher/rf-open.exe $dir
           # Empty marker: the app keeps all its data in the `data` folder next to the .exe,
@@ -129,14 +129,20 @@ jobs:
           check CFBundleName "$app_name"
           check CFBundleDisplayName "$app_name"
           check CFBundleIdentifier "$bundle_id"
-          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "racoon-finder"))')
+          # The executable the bundle starts is the one copied into it below.
+          bundle_exe=$(plutil -extract CFBundleExecutable raw -o - "$plist")
+          if [ "$bundle_exe" != raccoon-finder ]; then
+            echo "::error file=$plist::CFBundleExecutable is '$bundle_exe' but the app's executable is raccoon-finder"
+            exit 1
+          fi
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "raccoon-finder"))')
           if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::CFBundleVersion needs a plain x.y.z version, got '$version'"
             exit 1
           fi
           app="dist/$PACKAGE/$app_name.app"
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-          cp target/release/racoon-finder "$app/Contents/MacOS/"
+          cp target/release/raccoon-finder "$app/Contents/MacOS/"
           # The bundle's icon (scripts/make-icons.py draws it): Info.plist's CFBundleIconFile
           # names it without its extension. Copied before the bundle is signed.
           icns=installer/icons/app.icns
@@ -160,7 +166,7 @@ jobs:
 
           # Disk image: the app, a link to /Applications to drag it onto, and the guide.
           # ditto keeps the signature and the executable bits of the bundle.
-          dmg="RacoonFinder-demo-$version-macos-arm64.dmg"
+          dmg="RaccoonFinder-demo-$version-macos-arm64.dmg"
           stage="$RUNNER_TEMP/dmg-stage"
           rm -rf "$stage"
           mkdir -p "$stage"
@@ -171,7 +177,7 @@ jobs:
           # running): retry a few times before giving up.
           made=0
           for attempt in 1 2 3 4 5; do
-            if hdiutil create -volname "Racoon Finder" -srcfolder "$stage" -ov -format UDZO "dist/$dmg"; then
+            if hdiutil create -volname "Raccoon Finder" -srcfolder "$stage" -ov -format UDZO "dist/$dmg"; then
               made=1
               break
             fi
@@ -188,14 +194,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "dist/$PACKAGE"
-          cp target/release/racoon-finder "dist/$PACKAGE/"
+          cp target/release/raccoon-finder "dist/$PACKAGE/"
           # The install and removal scripts, the menu entry's template they fill in, and the
           # app's icon, 256 px (scripts/make-icons.py draws it), for the menu (installer/linux).
           cp installer/linux/install.sh installer/linux/uninstall.sh installer/linux/app.desktop "dist/$PACKAGE/"
           cp installer/icons/app-256.png "dist/$PACKAGE/"
           cp installer/demo/linux.txt "dist/$PACKAGE/$GUIDE_NAME"
           # tar keeps the modes: the program and the scripts run as they come out of it.
-          chmod 755 "dist/$PACKAGE/racoon-finder" "dist/$PACKAGE/install.sh" "dist/$PACKAGE/uninstall.sh"
+          chmod 755 "dist/$PACKAGE/raccoon-finder" "dist/$PACKAGE/install.sh" "dist/$PACKAGE/uninstall.sh"
           chmod 644 "dist/$PACKAGE/app.desktop" "dist/$PACKAGE/app-256.png" "dist/$PACKAGE/$GUIDE_NAME"
           tar -czf "dist/$PACKAGE.tar.gz" -C dist "$PACKAGE"
 
@@ -219,7 +225,7 @@ jobs:
           ident() { sed -n "s/^pub const $1: &str = \"\(.*\)\";\$/\1/p" crates/rf-core/src/identity.rs; }
           data_dir_name=$(ident DATA_DIR_NAME)
           bundle_id=$(ident BUNDLE_ID)
-          exe_name=racoon-finder
+          exe_name=raccoon-finder
           work=$(mktemp -d "$RUNNER_TEMP/rf-linux.XXXXXX")
           mkdir "$work/unpacked" "$work/home" "$work/data" "$work/tmp"
           tar -xzf "dist/$PACKAGE.tar.gz" -C "$work/unpacked"
@@ -310,7 +316,7 @@ jobs:
 
       # Uploaded as-is (not zipped again): a zipped artifact loses the executable bits that
       # the macOS app and the Linux binary need, and users would get a zip inside a zip.
-      # The artifact is named after the file, e.g. RacoonFinder-demo-windows-x64.zip.
+      # The artifact is named after the file, e.g. RaccoonFinder-demo-windows-x64.zip.
       - uses: actions/upload-artifact@v7
         with:
           path: dist/${{ env.PACKAGE }}.${{ matrix.ext }}
@@ -326,7 +332,7 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-  # Wraps the Windows packages' racoon-finder.exe in a per-user Inno Setup installer
+  # Wraps the Windows packages' raccoon-finder.exe in a per-user Inno Setup installer
   # (installer/windows/). Unsigned, like the packages.
   installer:
     name: installer (windows)
@@ -338,12 +344,12 @@ jobs:
       # The packages were uploaded as they are (archive: false); skip-decompress keeps the zip whole.
       - uses: actions/download-artifact@v8
         with:
-          name: RacoonFinder-demo-windows-x64.zip
+          name: RaccoonFinder-demo-windows-x64.zip
           path: pkg
           skip-decompress: true
       - uses: actions/download-artifact@v8
         with:
-          name: RacoonFinder-demo-windows-arm64.zip
+          name: RaccoonFinder-demo-windows-arm64.zip
           path: pkg
           skip-decompress: true
       - name: Build the installers
@@ -398,15 +404,15 @@ jobs:
           New-Item -ItemType Directory -Path dist -Force | Out-Null
           $out = (Resolve-Path dist).Path
           foreach ($arch in 'x64', 'arm64') {
-            $zip = "pkg/RacoonFinder-demo-windows-$arch.zip"
+            $zip = "pkg/RaccoonFinder-demo-windows-$arch.zip"
             $src = Join-Path $env:RUNNER_TEMP "src-$arch"
             Expand-Archive -Path $zip -DestinationPath $src -Force
-            foreach ($file in 'racoon-finder.exe', 'rf-open.exe') {
+            foreach ($file in 'raccoon-finder.exe', 'rf-open.exe') {
               if (-not (Test-Path (Join-Path $src $file))) { throw "$zip has no $file" }
             }
-            & $iscc "/DAppVersion=$version" "/DArch=$arch" "/DSource=$src" "/O$out" installer/windows/racoon-finder.iss
+            & $iscc "/DAppVersion=$version" "/DArch=$arch" "/DSource=$src" "/O$out" installer/windows/raccoon-finder.iss
             if ($LASTEXITCODE -ne 0) { throw "ISCC failed for $arch (exit $LASTEXITCODE)" }
-            $setup = Join-Path $out "RacoonFinder-setup-$version-windows-$arch.exe"
+            $setup = Join-Path $out "RaccoonFinder-setup-$version-windows-$arch.exe"
             if (-not (Test-Path $setup)) { throw "$setup was not produced" }
           }
           Get-ChildItem $out | Format-Table Name, Length
@@ -422,9 +428,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $setup = (Get-ChildItem dist -Filter 'RacoonFinder-setup-*-windows-x64.exe').FullName
+          $setup = (Get-ChildItem dist -Filter 'RaccoonFinder-setup-*-windows-x64.exe').FullName
           $dir = Join-Path $env:RUNNER_TEMP 'rfinst'
-          $exe = Join-Path $dir 'racoon-finder.exe'
+          $exe = Join-Path $dir 'raccoon-finder.exe'
           $launcher = Join-Path $dir 'rf-open.exe'
           $logs = [System.Collections.Generic.List[string]]::new()
           # The keys the replacement sets, without Win+E (crates/rf-ui/src/winx.rs, `changes`).
@@ -517,7 +523,7 @@ jobs:
           }
           function Run-App($name, [string[]] $arguments) {
             $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait -NoNewWindow
-            if ($p.ExitCode -ne 0) { throw "${name}: racoon-finder.exe $arguments exit code $($p.ExitCode)" }
+            if ($p.ExitCode -ne 0) { throw "${name}: raccoon-finder.exe $arguments exit code $($p.ExitCode)" }
           }
 
           $before = Read-Keys
@@ -536,7 +542,7 @@ jobs:
             # The app "runs": its instance lock (state\instance.lock in the local data folder, a
             # file lock, rf_ui::instance) is held here. --cleanup asks it to quit, waits 30 s and
             # ends with 3, and the uninstall stops before removing anything.
-            $lockFile = Join-Path $env:LOCALAPPDATA 'RacoonFinder\state\instance.lock'
+            $lockFile = Join-Path $env:LOCALAPPDATA 'RaccoonFinder\state\instance.lock'
             New-Item -ItemType Directory -Force -Path (Split-Path $lockFile) | Out-Null
             $held = [System.IO.File]::Open($lockFile, 'OpenOrCreate', 'ReadWrite', 'ReadWrite')
             try {
@@ -590,13 +596,13 @@ jobs:
       # set by the build step above.
       - uses: actions/upload-artifact@v7
         with:
-          path: dist/RacoonFinder-setup-${{ env.INSTALLER_VERSION }}-windows-x64.exe
+          path: dist/RaccoonFinder-setup-${{ env.INSTALLER_VERSION }}-windows-x64.exe
           archive: false
           retention-days: 30
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
-          path: dist/RacoonFinder-setup-${{ env.INSTALLER_VERSION }}-windows-arm64.exe
+          path: dist/RaccoonFinder-setup-${{ env.INSTALLER_VERSION }}-windows-arm64.exe
           archive: false
           retention-days: 30
           if-no-files-found: error
@@ -649,11 +655,11 @@ jobs:
         run: |
           set -euo pipefail
           # 4 packages (3 archives + the Linux tar.gz), 2 Windows installers and 1 macOS disk image.
-          mapfile -t files < <(find dist -type f \( -name 'RacoonFinder-demo-*' -o -name 'RacoonFinder-setup-*.exe' \) | sort)
+          mapfile -t files < <(find dist -type f \( -name 'RaccoonFinder-demo-*' -o -name 'RaccoonFinder-setup-*.exe' \) | sort)
           printf '%s\n' "${files[@]}"
-          packages=$(printf '%s\n' "${files[@]}" | grep -c 'RacoonFinder-demo-.*\.\(zip\|tar\.gz\)$' || true)
-          installers=$(printf '%s\n' "${files[@]}" | grep -c 'RacoonFinder-setup-.*\.exe$' || true)
-          images=$(printf '%s\n' "${files[@]}" | grep -c 'RacoonFinder-demo-.*-macos-arm64\.dmg$' || true)
+          packages=$(printf '%s\n' "${files[@]}" | grep -c 'RaccoonFinder-demo-.*\.\(zip\|tar\.gz\)$' || true)
+          installers=$(printf '%s\n' "${files[@]}" | grep -c 'RaccoonFinder-setup-.*\.exe$' || true)
+          images=$(printf '%s\n' "${files[@]}" | grep -c 'RaccoonFinder-demo-.*-macos-arm64\.dmg$' || true)
           if [ "$packages" -ne 4 ] || [ "$installers" -ne 2 ] || [ "$images" -ne 1 ] || [ "${#files[@]}" -ne 7 ]; then
             echo "::error::expected 4 packages + 2 installers + 1 disk image (7 files), found $packages packages, $installers installers, $images disk images, ${#files[@]} files"
             exit 1
@@ -728,11 +734,11 @@ jobs:
         run: |
           set -euo pipefail
           # 4 packages (3 archives + the Linux tar.gz), 2 Windows installers and 1 macOS disk image.
-          mapfile -t files < <(find dist -type f \( -name 'RacoonFinder-demo-*' -o -name 'RacoonFinder-setup-*.exe' \) | sort)
+          mapfile -t files < <(find dist -type f \( -name 'RaccoonFinder-demo-*' -o -name 'RaccoonFinder-setup-*.exe' \) | sort)
           printf '%s\n' "${files[@]}"
-          packages=$(printf '%s\n' "${files[@]}" | grep -c 'RacoonFinder-demo-.*\.\(zip\|tar\.gz\)$' || true)
-          installers=$(printf '%s\n' "${files[@]}" | grep -c 'RacoonFinder-setup-.*\.exe$' || true)
-          images=$(printf '%s\n' "${files[@]}" | grep -c 'RacoonFinder-demo-.*-macos-arm64\.dmg$' || true)
+          packages=$(printf '%s\n' "${files[@]}" | grep -c 'RaccoonFinder-demo-.*\.\(zip\|tar\.gz\)$' || true)
+          installers=$(printf '%s\n' "${files[@]}" | grep -c 'RaccoonFinder-setup-.*\.exe$' || true)
+          images=$(printf '%s\n' "${files[@]}" | grep -c 'RaccoonFinder-demo-.*-macos-arm64\.dmg$' || true)
           if [ "$packages" -ne 4 ] || [ "$installers" -ne 2 ] || [ "$images" -ne 1 ] || [ "${#files[@]}" -ne 7 ]; then
             echo "::error::expected 4 packages + 2 installers + 1 disk image (7 files), found $packages packages, $installers installers, $images disk images, ${#files[@]} files"
             exit 1
@@ -832,5 +838,5 @@ jobs:
           # A pushed tag is used as it is; a manual run tags the commit it built.
           if [ "$GITHUB_REF_TYPE" = tag ]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi
           gh release create "$tag" "${files[@]}" "${lists[@]}" "${where[@]}" --prerelease \
-            --title "Racoon Finder ${tag#v} (데모)" \
+            --title "Raccoon Finder ${tag#v} (데모)" \
             --notes-file "docs/releases/$tag.md"

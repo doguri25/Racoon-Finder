@@ -1,23 +1,23 @@
 # Windows installer
 
-`racoon-finder.iss` is an [Inno Setup 6](https://jrsoftware.org/isinfo.php) script. CI builds it
+`raccoon-finder.iss` is an [Inno Setup 6](https://jrsoftware.org/isinfo.php) script. CI builds it
 twice per run (job `installer` in `.github/workflows/demo.yml`), once per CPU architecture, from the
-`racoon-finder.exe` and `rf-open.exe` of the portable zip. The installer is **per user** (no
-administrator prompt) and installs to `%LOCALAPPDATA%\Programs\RacoonFinder`.
+`raccoon-finder.exe` and `rf-open.exe` of the portable zip. The installer is **per user** (no
+administrator prompt) and installs to `%LOCALAPPDATA%\Programs\RaccoonFinder`.
 
 ## Build locally
 
 ```bat
-ISCC.exe /DAppVersion=0.7.1 /DArch=x64 /DSource=C:\path\to\folder installer\windows\racoon-finder.iss
+ISCC.exe /DAppVersion=0.7.1 /DArch=x64 /DSource=C:\path\to\folder installer\windows\raccoon-finder.iss
 ```
 
 | Define | Meaning |
 | --- | --- |
 | `AppVersion` | plain `x.y.z`, the workspace version (CI reads it from the root `Cargo.toml`) |
 | `Arch` | `x64` (accepts x64 and Windows on ARM through emulation) or `arm64` (ARM only) |
-| `Source` | folder that holds `racoon-finder.exe` and `rf-open.exe`, the launcher of the File Explorer replacement (no `portable` file is installed even if one is there) |
+| `Source` | folder that holds `raccoon-finder.exe` and `rf-open.exe`, the launcher of the File Explorer replacement (no `portable` file is installed even if one is there) |
 
-The output is `RacoonFinder-setup-<AppVersion>-windows-<Arch>.exe` in `installer\windows\Output`
+The output is `RaccoonFinder-setup-<AppVersion>-windows-<Arch>.exe` in `installer\windows\Output`
 (`/O<dir>` changes it). Inno Setup **6.3 or newer** is needed: 6.3 added the `x64compatible`
 identifier and the official Korean translation, which ships as `Languages\Korean.isl` and is used
 as it is. The script stops with an error on an older compiler or when that file is missing. CI uses
@@ -27,9 +27,9 @@ the Inno Setup on the runner image if it is 6.3 or newer, else installs a pinned
 ## The icon
 
 The installer and the uninstaller carry `installer/icons/app.ico` (`SetupIconFile=..\icons\app.ico`,
-relative to the script's folder, so build from a checkout of the repository). `racoon-finder.exe`
+relative to the script's folder, so build from a checkout of the repository). `raccoon-finder.exe`
 carries the same icon as a resource, with its version information (file description
-"Racoon Finder", the workspace version): `apps/racoon-finder/build.rs` compiles both in with the
+"Raccoon Finder", the workspace version): `apps/raccoon-finder/build.rs` compiles both in with the
 Windows SDK's `rc.exe` when Windows builds the app for a Windows MSVC target (`winresource`; any
 other build, a GNU one included, leaves them out, and on a Windows host says so in a warning). The
 demo build's Windows package step checks the exe's file description and version, so a package
@@ -56,16 +56,16 @@ app (View ▸ Theme, `docs/i18n.md`), not the installer's.
 ## The File Explorer replacement (task `winx`)
 
 The page of additional tasks has two boxes, both unticked: the desktop shortcut (`desktopicon`) and
-"Replace File Explorer (Experimental): open folders in Racoon Finder" / "탐색기 대체 (실험적): 폴더를
-탐색기 대신 Racoon Finder에서 열기" (`winx`), named after the app's own setting, View ▸ Settings ▸
+"Replace File Explorer (Experimental): open folders in Raccoon Finder" / "탐색기 대체 (실험적): 폴더를
+탐색기 대신 Raccoon Finder에서 열기" (`winx`), named after the app's own setting, View ▸ Settings ▸
 Replace File Explorer (Experimental) ▸ On (보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기).
 
 - The installer installs `rf-open.exe`, the launcher the replacement registers, beside
-  `racoon-finder.exe` in every install, ticked or not: the app's setting needs it too.
-- With `winx` ticked, or named in `/TASKS`, `[Code]` runs `{app}\racoon-finder.exe --winx on` hidden
+  `raccoon-finder.exe` in every install, ticked or not: the app's setting needs it too.
+- With `winx` ticked, or named in `/TASKS`, `[Code]` runs `{app}\raccoon-finder.exe --winx on` hidden
   and waits for it, at `ssPostInstall`: after the files are in place and before the last page's
-  "Launch Racoon Finder", whose instance lock would make it end with 3. It makes the registration
-  through the app's ledger, as the setting does (`apps/racoon-finder/src/winx.rs`).
+  "Launch Raccoon Finder", whose instance lock would make it end with 3. It makes the registration
+  through the app's ledger, as the setting does (`apps/raccoon-finder/src/winx.rs`).
 - Its exit code: 0 done (the log says `--winx on done`); 1 failed, what it had changed put back;
   2 not here (a portable copy, or not Windows); 3 the app runs. Anything but 0 is logged
   (`--winx on failed: exit code <n>`, or `--winx on failed: could not start …`) and, unless the install
@@ -73,7 +73,7 @@ Replace File Explorer (Experimental) ▸ On (보기 ▸ 설정 ▸ 탐색기 대
   setting. The install goes on and ends as installed either way.
 - The uninstaller's `--cleanup` puts the registration back with everything else the ledger holds,
   before any file is deleted (`usUninstall` comes before the uninstall log is processed), so
-  `rf-open.exe` and `racoon-finder.exe` are still there while it runs. The uninstaller never deletes
+  `rf-open.exe` and `raccoon-finder.exe` are still there while it runs. The uninstaller never deletes
   `rf-open.exe` while the replacement still runs it: it stops first (see below).
 
 **`UsePreviousTasks=no`.** By default (`yes`) Setup reads the tasks the last install chose from the
@@ -98,17 +98,17 @@ The app's one-step update, on an installed copy (not a portable one), downloads 
 new release, checks it against the release's signed list `update.json` (`crates/rf-update`), runs it as
 
 ```bat
-RacoonFinder-setup-<version>-windows-<arch>.exe /SILENT /SUPPRESSMSGBOXES /NORESTART /RFRESTART=1
+RaccoonFinder-setup-<version>-windows-<arch>.exe /SILENT /SUPPRESSMSGBOXES /NORESTART /RFRESTART=1
 ```
 
 and quits. `/RFRESTART=1` asks Setup to start the app again once the install is done: the `[Run]`
 entry
 
 ```
-Filename: "{app}\racoon-finder.exe"; Flags: nowait postinstall skipifnotsilent; Check: RestartAsked
+Filename: "{app}\raccoon-finder.exe"; Flags: nowait postinstall skipifnotsilent; Check: RestartAsked
 ```
 
-starts `{app}\racoon-finder.exe` without waiting for it, as the user who started Setup (the installer is
+starts `{app}\raccoon-finder.exe` without waiting for it, as the user who started Setup (the installer is
 per user, `PrivilegesRequired=lowest`, so that is the person who ran the app). `RestartAsked` in
 `[Code]` is true when `{param:RFRESTART|0}` is `1`; Setup matches the parameter's name in any case.
 Without the parameter (an ordinary install, silent or not, and CI's smoke test, which must not start
@@ -121,7 +121,7 @@ the app on the runner) the entry does nothing.
   last page to tick them on: Setup runs each `postinstall` entry that its flags and `Check` let through
   and that is not `unchecked` (Inno's `Setup.WizardForm.pas`, `UpdateRunList`, adds them ticked in every
   mode, and `Setup.MainForm.pas`, `Finish`, runs the ticked ones).
-- **Why `skipifnotsilent`.** In an interactive run the last page already has the box "Launch Racoon
+- **Why `skipifnotsilent`.** In an interactive run the last page already has the box "Launch Raccoon
   Finder" (`skipifsilent`), so the restart is left out there and the app never starts twice. In a silent
   run that box is left out, and only the restart can run.
 - **When it does not start.** If Windows has to restart to finish the install (a file in use that can
@@ -132,7 +132,7 @@ the app on the runner) the entry does nothing.
   asks the Restart Manager to close the copies that use its files, and in a silent run a copy that
   can't be closed makes it abort without a word (`/SUPPRESSMSGBOXES` takes the box's default, Abort).
   So with `/RFRESTART=1`, `PrepareToInstall` in `[Code]` first waits, up to 30 s, while the named mutex
-  `io.github.doguri25.RacoonFinder.running` exists (`RunningMutex` at the top of the script, the same
+  `io.github.doguri25.RaccoonFinder.running` exists (`RunningMutex` at the top of the script, the same
   text as `rf_core::identity::RUNNING_MUTEX`; the installed app holds it for its whole life, a portable
   copy doesn't). The log says `waited … ms for the running app to end`. A copy still running after
   that is closed as before (`CloseApplications=yes`, never forced).
@@ -148,8 +148,8 @@ one instead of upgrading, and leaves two entries in the Apps list.
 ## What the uninstaller does
 
 1. Asks "삭제하기 전에 설정을 백업할까요?" ("Back up the settings before uninstalling?", default: No). Yes copies `settings.toml` to
-   `Documents\RacoonFinder-settings-backup.toml`. A silent uninstall does not ask: no backup.
-2. Runs `racoon-finder.exe --cleanup [--backup-settings <file>]` (from `[Code]`, at `usUninstall`,
+   `Documents\RaccoonFinder-settings-backup.toml`. A silent uninstall does not ask: no backup.
+2. Runs `raccoon-finder.exe --cleanup [--backup-settings <file>]` (from `[Code]`, at `usUninstall`,
    before the files are deleted): it asks a running app to quit (waits up to 30 s), puts back what the
    app changed (the File Explorer replacement too), and deletes the settings, cache (thumbnails too),
    logs and temporary files. Exit codes: 0 done (the log says `--cleanup done`), 1 failed, 3 app still
@@ -157,7 +157,7 @@ one instead of upgrading, and leaves two entries in the Apps list.
 3. **Stops, removing nothing,** when going on would leave something the user can't put right
    afterwards, with a message (none in a silent uninstall, which then ends with exit code 1; the log
    says `stopping the uninstall, nothing removed: …`):
-   - 3, the app still runs: "Racoon Finder is still running, so nothing was removed. Quit it and run
+   - 3, the app still runs: "Raccoon Finder is still running, so nothing was removed. Quit it and run
      the uninstaller again." (`RfCleanupRunning`);
    - 4, the backup failed: "…so nothing was removed (exit code 4). Run the uninstaller again and
      answer No to the backup question." (`RfBackupFailed`);
@@ -165,7 +165,7 @@ one instead of upgrading, and leaves two entries in the Apps list.
      still runs this install's `rf-open.exe`: deleting the launcher would leave folders (or drives,
      This PC, the Recycle Bin, Win+E) that no longer open anywhere. `ReplacementStillOn` reads the
      default value of each of the seven keys under `HKCU\Software\Classes` that the replacement
-     writes (`changes` in `crates/rf-ui/src/winx.rs`; a test in `apps/racoon-finder` holds the two
+     writes (`changes` in `crates/rf-ui/src/winx.rs`; a test in `apps/raccoon-finder` holds the two
      lists together): `Directory\shell\open\command`, `Directory\shell\explore\command`,
      `Drive\shell\open\command`, `Drive\shell\explore\command`,
      `CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\open\command` (This PC),
@@ -187,7 +187,7 @@ one instead of upgrading, and leaves two entries in the Apps list.
    install folder, the Apps list entry.
 
 **When turning it off doesn't help.** The app puts the keys back from its record of what it changed
-(the ledger, `%LOCALAPPDATA%\RacoonFinder\state\ledger.json`). If that folder was deleted while the
+(the ledger, `%LOCALAPPDATA%\RaccoonFinder\state\ledger.json`). If that folder was deleted while the
 replacement was on, or the ledger can't be read, nothing can put the keys back, and the uninstaller
 keeps refusing (after a lost ledger it has already deleted the settings and cache the first time).
 Then, as a last resort, open the Registry Editor, go to `HKEY_CURRENT_USER\Software\Classes`, and of
@@ -200,7 +200,7 @@ It touches nothing else. A portable install (a `portable` file next to the exe) 
 ## Test
 
 ```bat
-RacoonFinder-setup-0.7.1-windows-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /TASKS="winx" /DIR=C:\Temp\rfinst /LOG=install.log
+RaccoonFinder-setup-0.7.1-windows-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /TASKS="winx" /DIR=C:\Temp\rfinst /LOG=install.log
 C:\Temp\rfinst\unins000.exe /VERYSILENT /SUPPRESSMSGBOXES /LOG=uninstall.log
 ```
 
@@ -213,12 +213,12 @@ the first install, then:
 
 1. installs with `/TASKS="winx"`: `rf-open.exe` is in the folder, the log has `--winx on done` and no
    `--winx on failed`, and all six run `<install folder>\rf-open.exe` (compared without case);
-2. holds the app's instance lock (`%LOCALAPPDATA%\RacoonFinder\state\instance.lock`) as a running
+2. holds the app's instance lock (`%LOCALAPPDATA%\RaccoonFinder\state\instance.lock`) as a running
    app would and uninstalls: `--cleanup` ends with 3, the uninstaller stops with a nonzero exit code,
    and the files and the six keys are still there;
 3. lets the lock go and uninstalls again: the log has `--cleanup done`, the folder goes, and each key
    is as it was before the first install (absent if it was absent, else the same value);
-4. installs with `/TASKS="winx"` again, turns the replacement off with `racoon-finder.exe --winx off`,
+4. installs with `/TASKS="winx"` again, turns the replacement off with `raccoon-finder.exe --winx off`,
    and runs the installer again without `/TASKS`, as an update does: its log has no `--winx on`, and
    the keys stay as they were before; then uninstalls.
 

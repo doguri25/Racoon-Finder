@@ -657,7 +657,7 @@ F5·Ctrl+R(macOS ⌘R), 목록 빈 곳 메뉴의 "새로 고침", 목록 오류�
 
 앱을 폴더와 함께 실행하면 그 폴더를 연다. 앱이 이미 실행 중이면 새 앱을 띄우지 않고 실행 중인 앱에 폴더를 넘긴다.
 
-- **명령 줄:** `racoon-finder [--select <경로>]… [--place home|this-pc|trash|last] [<경로>]`(macOS에서 터미널로는
+- **명령 줄:** `raccoon-finder [--select <경로>]… [--place home|this-pc|trash|last] [<경로>]`(macOS에서 터미널로는
   `open -n "<앱>.app" --args …`). `--cleanup`과 `--cleanup-plan`은 이보다 먼저 읽는다("앱 지우기" 절).
   - `<경로>`: 열 폴더다. 파일이면 그 폴더를 열고 파일을 고른다. 상대 경로는 실행한 폴더를 기준으로 온전한 경로로 바꾼 뒤
     쓴다: 폴더를 넘겨받는 앱은 다른 폴더에서 돈다.
@@ -732,14 +732,14 @@ F5·Ctrl+R(macOS ⌘R), 목록 빈 곳 메뉴의 "새로 고침", 목록 오류�
   - /Volumes, /media, /media/<사용자>, /run/media/<사용자>, /mnt 바로 아래의 *파일*(`/mnt/notes.txt` 같은)을 주면 연결되지
     않은 볼륨으로 보고 폴더로 연다.
 - **손으로 확인할 것(Windows 11·macOS 15, 데모 QA. 실제 두 프로세스와 창 관리자가 필요하다):**
-  1. 앱을 띄운 채 터미널에서 폴더를 주어 다시 실행한다(Windows `racoon-finder.exe C:\Windows`, macOS
+  1. 앱을 띄운 채 터미널에서 폴더를 주어 다시 실행한다(Windows `raccoon-finder.exe C:\Windows`, macOS
      `open -n "<앱>.app" --args /Applications`) → 새 앱은 뜨지 않고, 첫 앱의 활성 패널에 새 탭으로 열리며 창이 앞으로 온다.
      앱을 최소화했을 때와 트레이(메뉴 막대)에 숨겼을 때도 같다.
   2. 보기 ▸ 설정 ▸ 밖에서 연 폴더를 새 창으로 바꾸고 1 → 새 창이 지금 창에서 오른쪽 아래로 비켜 뜨고 왼쪽 패널이 그
      폴더다. 활성 패널로 바꾸고 1 → 활성 패널의 탭이 그 폴더로 가고 탭 수는 그대로다. 새 탭으로 되돌리고 1 → 탭이 하나 는다.
   3. 파일 경로를 주어 다시 실행한다(Windows `C:\Windows\notepad.exe`, macOS `/etc/hosts`) → 그 폴더가 열리고 파일이 골라져
      있다. `--select`로 같은 폴더의 두 파일을 주면 둘 다 골라진다.
-  4. 바탕화면 바로 가기로 1~3을 되풀이한다(Windows: 대상 `"…\racoon-finder.exe" "C:\Users\"`, 끝의 `\"` 그대로. macOS:
+  4. 바탕화면 바로 가기로 1~3을 되풀이한다(Windows: 대상 `"…\raccoon-finder.exe" "C:\Users\"`, 끝의 `\"` 그대로. macOS:
      같은 `open -n` 명령의 셸 스크립트나 단축어) → 세 설정값 모두 1~3과 같다.
   5. `--place this-pc`, `--place trash`, `--place home`, `--place last`로 다시 실행한다 → 내 PC, 휴지통, 홈, 지금 폴더가 연다.
      `--wine`으로 다시 실행하고, 앱을 끝낸 뒤 `--wine`으로 실행한다 → 두 번 다 `win_e_opens`의 자리(설정 파일에서 바꿔 본다)가
@@ -2000,7 +2000,7 @@ F6 두 번, 트리를 숨겼으면 한 번) 작업 패널이 키를 받고, 첫 
   AppleScript로 연다(`osascript`가 고정된 스크립트에 경로를 인자로 넘긴다. 경로는 스크립트 글자에 들어가지 않는다.
   스크립트의 변수 이름은 Finder 사전에 없는 `theItem`이다: `tell application "Finder"` 안에서 `target` 같은 이름은
   Finder의 속성으로 읽힌다).
-  macOS는 처음 한 번 "Racoon Finder이(가) Finder를 제어하려고 합니다"를 묻는다(`Info.plist`의
+  macOS는 처음 한 번 "Raccoon Finder이(가) Finder를 제어하려고 합니다"를 묻는다(`Info.plist`의
   `NSAppleEventsUsageDescription`). 거절하면 "Finder를 제어할 권한이 없어 정보 창을 열지 못했습니다. 시스템 설정 ▸
   개인정보 보호 및 보안 ▸ 자동화에서 허용해 주세요". 앱의 속성 창에서 버튼을 누르면 앱의 창은 닫히고 OS 창이 뜬다.
   Linux는 "이 시스템에서는 OS 속성 창을 지원하지 않습니다".
@@ -2144,8 +2144,8 @@ F6 두 번, 트리를 숨겼으면 한 번) 작업 패널이 키를 받고, 첫 
   스레드가 5초(`THUMB_TIMEOUT`)를 넘긴 호출을 포기하면 그 파일은 아이콘으로 남고(같은 목록 세대 안에서는 다시 묻지
   않는다) 새 작업자가 다음 파일을 이어서 만든다. 멈춘 스레드는 멈출 수 없어 호출이 끝날 때까지 남는다(끝나면 결과를
   버리고 스스로 끝난다).
-- **캐시 위치.** `캐시 폴더/thumbs/<요청 크기 px>/<키>.png`: Windows `%LOCALAPPDATA%\RacoonFinder\cache\thumbs`, macOS
-  `~/Library/Caches/<번들 ID>/thumbs`, 포터블 `.\data\cache\thumbs`, Linux(개발용) `~/.local/share/RacoonFinder/cache/thumbs`.
+- **캐시 위치.** `캐시 폴더/thumbs/<요청 크기 px>/<키>.png`: Windows `%LOCALAPPDATA%\RaccoonFinder\cache\thumbs`, macOS
+  `~/Library/Caches/<번들 ID>/thumbs`, 포터블 `.\data\cache\thumbs`, Linux(개발용) `~/.local/share/RaccoonFinder/cache/thumbs`.
   키는 경로·크기(바이트)·수정 시각·요청 크기의 XXH3-128이라 파일이 바뀌면 새로 만든다. 새 파일만 쓰고(임시 이름에
   `create_new`로 쓴 뒤 이름 바꾸기), 총량이 256 MiB를 넘으면 오래 전에 쓴 것부터 지운다(시작할 때, 1000장마다, 그리고 지난 검사 뒤 32 MiB(한도의 1/8)를 쓸 때마다: 썸네일 보기의 큰 단계는 한 장이 1 MB 안팎이라 1000장을 기다리면 한도를 몇 배 넘는다. 그래서 디스크 캐시는 한도보다 많아야 1/8쯤 넘는다. 큰 단계의 그림은 한도 안에 200~250장만 들어가므로 큰 사진 폴더는 다음에 다시 만들 수 있다).
   "OS가 썸네일을 주지 않음"은 디스크에 남기지 않고 그 목록 세대 동안만 기억한다(Windows의 `E_FAIL`은 잠깐일 수 있다).
@@ -2363,17 +2363,17 @@ F6 두 번, 트리를 숨겼으면 한 번) 작업 패널이 키를 받고, 첫 
 
 보기 메뉴(F10, macOS ⌘J) ▸ 설정의 맨 아래에 앱을 지우는 길이 하나 있다(구분선 아래, 시스템에 따라 다르다):
 
-- **macOS, 앱 번들로 실행할 때: "Racoon Finder 완전 삭제…"** (Slint가 앱 메뉴를 바꾸지 못해 여기에 둔다.) 번들 밖에서
+- **macOS, 앱 번들로 실행할 때: "Raccoon Finder 완전 삭제…"** (Slint가 앱 메뉴를 바꾸지 못해 여기에 둔다.) 번들 밖에서
   실행한 프로그램(`cargo run`)에는 휴지통으로 보낼 번들이 없으므로 보이지 않는다. 고르면 작업 스레드가 지울 목록을
-  만든 뒤(`rf_ledger::plan_cleanup`, 창은 디스크를 읽지 않는다) 확인 창이 뜬다: 제목 "Racoon Finder 완전 삭제", 지울
+  만든 뒤(`rf_ledger::plan_cleanup`, 창은 디스크를 읽지 않는다) 확인 창이 뜬다: 제목 "Raccoon Finder 완전 삭제", 지울
   것의 목록(되돌릴 시스템 변경, Application Support·Caches·Logs·Preferences, 임시 폴더의 앱 파일, 마지막 줄에 앱을
   휴지통으로 옮기기), 체크박스 "문서 폴더에 설정 백업"(처음엔 꺼짐), 버튼 취소 / 완전 삭제. 위험한 창이라 처음 키는
   취소에 있고, Tab은 취소 → 완전 삭제 → 체크박스이며 Space가 체크박스를 켜고 끈다.
   - 작업이 진행 중이면 한 번 더 묻는다("진행 중인 작업 N개가 있습니다 … 지금 지우면 이 작업은 멈추고 다시 이어 할 수
     없습니다"): 취소가 기다리는 쪽이다(작업은 그대로 계속되고 아무것도 지우지 않는다). "작업을 멈추고 삭제"가 계속한다.
-  - 순서: (1) 체크했으면 지금 창이 보이는 설정을 쓰고 `~/Documents/RacoonFinder-settings-backup.toml`로 복사한다
+  - 순서: (1) 체크했으면 지금 창이 보이는 설정을 쓰고 `~/Documents/RaccoonFinder-settings-backup.toml`로 복사한다
     (같은 이름이 있으면 덮어쓰지 않고 `-2`, `-3` … 으로 저장한다. 지울 폴더 안이나 문서 폴더가 없으면 거절한다). 복사하지
-    못하면 어느 것도 지우지 않고 알림이 까닭을 말한다. 앱은 그대로 쓸 수 있다. (2) 창은 "Racoon Finder를 지우는 중…"이 되어
+    못하면 어느 것도 지우지 않고 알림이 까닭을 말한다. 앱은 그대로 쓸 수 있다. (2) 창은 "Raccoon Finder를 지우는 중…"이 되어
     클릭도 질문도 받지 않는다. 썸네일·설정 저장·"끝내 달라"는 요청 확인이 멈추고 작업 엔진이 끝난다(설정은 다시 쓰지
     않는다). (3) `rf_ledger::run_cleanup`이 기록한 시스템 변경을 되돌리고 앱의 데이터를 지운다. (4) 하나도 남기지 않았을
     때만 앱 번들을 휴지통으로 옮긴다(`NSFileManager trashItemAtURL`). (5) 앱이 끝난다.
@@ -2390,11 +2390,11 @@ F6 두 번, 트리를 숨겼으면 한 번) 작업 패널이 키를 받고, 첫 
 
 손으로 확인할 것(데모 QA):
 
-  1. macOS 15, `/Applications`의 앱에서 보기 ▸ 설정 맨 아래 "Racoon Finder 완전 삭제…"가 보이고, 고르면 목록과 체크박스가
+  1. macOS 15, `/Applications`의 앱에서 보기 ▸ 설정 맨 아래 "Raccoon Finder 완전 삭제…"가 보이고, 고르면 목록과 체크박스가
      있는 창이 뜬다. 취소하면 아무것도 바뀌지 않는다.
-  2. 체크를 켜고 지우면 앱이 끝나고, `~/Documents/RacoonFinder-settings-backup.toml`이 하나 생기며(한 번 더 하면 `-2`),
-     `~/Library/Application Support|Caches|Logs/io.github.doguri25.RacoonFinder`와 `~/Library/Preferences`의 plist가 없고,
-     휴지통에 "Racoon Finder.app"이 있다. 휴지통에서 꺼내 다시 실행해도 처음 실행처럼 열린다.
+  2. 체크를 켜고 지우면 앱이 끝나고, `~/Documents/RaccoonFinder-settings-backup.toml`이 하나 생기며(한 번 더 하면 `-2`),
+     `~/Library/Application Support|Caches|Logs/io.github.doguri25.RaccoonFinder`와 `~/Library/Preferences`의 plist가 없고,
+     휴지통에 "Raccoon Finder.app"이 있다. 휴지통에서 꺼내 다시 실행해도 처음 실행처럼 열린다.
   3. 복사 작업을 돌려 두고 지우기를 고르면 작업이 진행 중이라는 두 번째 질문이 뜬다. 취소하면 복사가 계속되고, 계속하면
      작업이 멈춘 채 지우기가 끝난다.
   4. `/Applications`가 관리자 소유라 휴지통으로 옮기지 못하는 설치(다른 계정이 넣은 앱)에서는 시작하기 전에 거절한다:
@@ -2417,7 +2417,7 @@ F6 두 번, 트리를 숨겼으면 한 번) 작업 패널이 키를 받고, 첫 
   읽을 수 없음 등).
 
 찾는 일은 작업 스레드에서 하고 창은 기다리지 않는다. 새 버전을 찾으면 누가 찾았든 그때 활성 창에 **"새 버전"** 창이 뜬다:
-"새 버전이 나왔습니다: Racoon Finder 0.7.1 (지금 0.6.0)", 그 아래 설치하지 않는 까닭이 있으면 한 줄, 버튼은 나중에 /
+"새 버전이 나왔습니다: Raccoon Finder 0.7.1 (지금 0.6.0)", 그 아래 설치하지 않는 까닭이 있으면 한 줄, 버튼은 나중에 /
 내려받기 페이지 / (설치할 수 있을 때만) 설치하고 다시 시작. 입력 중에 저절로 뜰 수 있어 처음 키는 나중에에 있고 Enter만
 눌러서는 브라우저가 열리거나 앱이 끝나지 않는다. Esc와 나중에는 아무것도 하지 않는다. 내려받기 페이지는 릴리스의
 GitHub 페이지를 브라우저로 연다. 주소가 정확히 `https://github.com/<소유자>/<저장소>/releases/tag/<태그>`일 때만 열고(다른
@@ -2435,7 +2435,7 @@ GitHub 페이지를 브라우저로 연다. 주소가 정확히 `https://github.
 
 1. 작업이 진행 중이면 창을 닫을 때와 같은 질문("진행 중인 작업 N개 …")이 먼저 뜬다. 취소하면 아무것도 하지 않는다.
 2. 작업 스레드가 설치 파일(Windows 설치 프로그램, macOS `.dmg`, Linux `.tar.gz`)을 임시 폴더의 새 폴더
-   `RacoonFinder-update-<버전>-<무작위>`에 내려받는다(이 사용자만 쓸 수 있는 폴더). 그동안 "새 버전을 내려받는 중…" 알림이 남아 있고 창은 그대로 쓸 수 있다. 크기와 SHA-256이 서명된 목록과
+   `RaccoonFinder-update-<버전>-<무작위>`에 내려받는다(이 사용자만 쓸 수 있는 폴더). 그동안 "새 버전을 내려받는 중…" 알림이 남아 있고 창은 그대로 쓸 수 있다. 크기와 SHA-256이 서명된 목록과
    다르면 파일을 지우고 "새 버전을 내려받지 못했습니다: …" 알림이 뜬다. 앱은 계속된다.
 3. 다 받았을 때 작업이 진행 중이면 같은 질문을 한 번 더 한다(내려받는 동안 작업이 새로 시작됐을 수 있다). 작업이
    없어도 이 창이나 다른 창에 대화 상자(새 폴더 이름을 입력하는 창, 질문 등)가 떠 있으면 그 위로 앱을 끝내지 않고
@@ -2448,7 +2448,7 @@ GitHub 페이지를 브라우저로 연다. 주소가 정확히 `https://github.
    놓는다). 넘기지 못하면 모든 창이 띄워 두었던 대화 상자와 함께 되돌아오고 "새 버전을 설치하지 못해 앱을 그대로 둡니다:
    <까닭>" 알림이 뜬다(까닭은 시스템이나 도구가 말한 것으로 영어일 수 있다).
 
-Windows 설치형 사본은 실행되는 내내 이름 있는 뮤텍스 `io.github.doguri25.RacoonFinder.running`(세션 이름 공간)을 잡고
+Windows 설치형 사본은 실행되는 내내 이름 있는 뮤텍스 `io.github.doguri25.RaccoonFinder.running`(세션 이름 공간)을 잡고
 있고, 프로세스가 끝날 때 시스템이 놓는다. 시작 때 설치 모드를 알자마자 만들며, 만들지 못하면 로그에 남기고 앱은 그대로
 돈다. 포터블 사본은 만들지 않는다. 설치 프로그램은 `/RFRESTART=1`이 있으면 설치할 파일을 쓰는 프로그램을 찾기 전에 이
 뮤텍스가 사라지기를 30초까지 기다린다(`.iss`의 `PrepareToInstall`, 앱이 끝나는 데는 길어야 12.5초쯤). 그 뒤에도 앱이
@@ -2463,20 +2463,20 @@ Windows 설치형 사본은 실행되는 내내 이름 있는 뮤텍스 `io.gith
   없습니다" 줄이 보인다. 디스크 이미지 안의 앱을 바로 연 경우, 내려받은 앱을 옮기지 않고 열어 macOS가 읽기 전용 자리에서
   실행하는 경우(App Translocation), 이 사용자가 쓸 수 없는 `/Applications`가 그렇다.
 - 받은 `.dmg`를 `/usr/bin/hdiutil attach -nobrowse -noautoopen -readonly -mountpoint <내려받기 폴더>/mnt`로 붙인다(Finder에
-  나타나지 않는다). 이미지 안의 `Racoon Finder.app`의 `Info.plist`를 `/usr/bin/plutil`로 읽어 번들 ID가
-  `io.github.doguri25.RacoonFinder`이고 `CFBundleShortVersionString`이 받은 버전일 때만 `/usr/bin/ditto`로 앱 옆의 숨은
-  폴더 `.Racoon Finder.app.new`에 복사한다(지난번에 남은 것은 먼저 지운다). 다르면 복사하지 않는다. 붙인 이미지는 어느
+  나타나지 않는다). 이미지 안의 `Raccoon Finder.app`의 `Info.plist`를 `/usr/bin/plutil`로 읽어 번들 ID가
+  `io.github.doguri25.RaccoonFinder`이고 `CFBundleShortVersionString`이 받은 버전일 때만 `/usr/bin/ditto`로 앱 옆의 숨은
+  폴더 `.Raccoon Finder.app.new`에 복사한다(지난번에 남은 것은 먼저 지운다). 다르면 복사하지 않는다. 붙인 이미지는 어느
   길로든 `hdiutil detach`로 떼고, 안 떨어지면 `-force`로 한 번 더 뗀다. 붙이기가 실패했는데(시간 제한에 걸린 경우 등)
   붙일 자리가 빈 폴더가 아니면 무언가 붙은 것으로 보고 똑같이 뗀다.
-- 그 전에 지난 업데이트가 남긴 옛 앱 `.Racoon Finder.app.old`가 있으면 지운다. 지우지 못하면(다른 계정의 파일이 든 경우
+- 그 전에 지난 업데이트가 남긴 옛 앱 `.Raccoon Finder.app.old`가 있으면 지운다. 지우지 못하면(다른 계정의 파일이 든 경우
   등) 아무것도 넘기지 않고 "새 버전을 설치하지 못해 앱을 그대로 둡니다: … could not be removed …" 알림이 뜨고 앱은
   계속된다.
 - 그다음 `/bin/sh` 도우미를 띄우고(경로는 모두 인자로만 넘긴다) 앱은 평소처럼 끝난다. 도우미는 앱 프로세스가 끝나기를
   120초까지 기다린다(1초마다 `kill -0`). 그래도 돌고 있으면 새 앱을 지우고 아무것도 바꾸지 않는다. 끝나면 옛 앱을
-  `.Racoon Finder.app.old`로 옮기고 새 앱을 그 자리로 옮긴 뒤, 옛 것을 지우고 `/usr/bin/open`으로 새 앱을 연다. 옛 앱을
+  `.Raccoon Finder.app.old`로 옮기고 새 앱을 그 자리로 옮긴 뒤, 옛 것을 지우고 `/usr/bin/open`으로 새 앱을 연다. 옛 앱을
   옮기지 못하면(macOS의 앱 관리 보호가 막는 경우 등) 아무것도 바꾸지 않고 옛 앱을 연다. 새 앱을 옮기지 못하면 옛 앱을
-  제자리로 되돌려 연다. 그것마저 못 하면 옛 앱을 숨은 이름 `.Racoon Finder.app.old` 그대로 열고, 새 앱도
-  `.Racoon Finder.app.new`로 남겨 둔다(`install.log`에 "could not go back either"). 어느 길이든 앱 하나는 열린다.
+  제자리로 되돌려 연다. 그것마저 못 하면 옛 앱을 숨은 이름 `.Raccoon Finder.app.old` 그대로 열고, 새 앱도
+  `.Raccoon Finder.app.new`로 남겨 둔다(`install.log`에 "could not go back either"). 어느 길이든 앱 하나는 열린다.
 - 도우미는 자기만의 프로세스 그룹에서 돈다. 그래서 터미널에서 띄운 앱이 그 터미널의 세션 리더여도(`xterm -e <실행 파일>`,
   명령이 앱인 터미널 프로필) 앱이 끝날 때 터미널이 보내는 끊김 신호(SIGHUP)나 그동안 누른 Ctrl+C가 도우미에 닿지 않는다.
   앱을 systemd 사용자 서비스로 돌리는 경우는 다르다: 서비스가 끝날 때 systemd가 서비스가 띄운 것을 모두 끝낼 수 있어
@@ -2486,14 +2486,14 @@ Windows 설치형 사본은 실행되는 내내 이름 있는 뮤텍스 `io.gith
   확인이 뜨지 않는다.
 
 **Linux에서 바꾸는 법**(`install.sh`로 설치한 사본: `install.sh`가 실행 파일 옆에 남기는 빈 `installed` 표시 파일이
-지금 `HOME`의 `~/.local/lib/RacoonFinder`, 곧 `install.sh`가 프로그램을 넣는 폴더에 있을 때만 그렇게 안다. 두 폴더는 링크를
+지금 `HOME`의 `~/.local/lib/RaccoonFinder`, 곧 `install.sh`가 프로그램을 넣는 폴더에 있을 때만 그렇게 안다. 두 폴더는 링크를
 따라간 실제 경로로 견주고, `~/.local/bin`의 링크로 실행해도 링크를 따라간 실제 실행 파일을 본다. 표시 파일이 있어도 그
 폴더를 다른 곳에 복사해 실행했거나 다른 `HOME`으로 실행한 사본(`sudo` 등)은 새 `install.sh`가 다른 곳에 하나 더 설치하게
 되므로 페이지만 연다):
 
-- macOS처럼 설치 버튼을 보이기 전에 프로그램 폴더(`~/.local/lib/RacoonFinder`)에 쓸 수 있는지 본다.
+- macOS처럼 설치 버튼을 보이기 전에 프로그램 폴더(`~/.local/lib/RaccoonFinder`)에 쓸 수 있는지 본다.
 - 받은 `.tar.gz`를 `/usr/bin/tar`(없으면 `/bin/tar`)로 `-xzf <파일> -C <내려받기 폴더>/unpacked --no-same-owner` 풀고,
-  꾸러미 이름의 폴더(`RacoonFinder-demo-linux-x64/`) 안에 `install.sh`와 실행 파일이 있는지 본다.
+  꾸러미 이름의 폴더(`RaccoonFinder-demo-linux-x64/`) 안에 `install.sh`와 실행 파일이 있는지 본다.
 - 그다음 `/bin/sh` 도우미를 띄우고 앱은 평소처럼 끝난다. 도우미는 앱 프로세스가 끝나기를 120초까지 기다린다(그래도 돌고
   있으면 아무것도 하지 않는다). 끝나면 `sh install.sh`를 실행하고(앱의 잠금이 아직 잡혀 있으면 `install.sh`는 3으로
   끝난다), 어떻게 끝났든 설치된 실행 파일을 `/` 폴더에서(하루 뒤 지워지는 내려받기 폴더가 아니라) `setsid`(없으면
@@ -2507,14 +2507,14 @@ Windows 설치형 사본은 실행되는 내내 이름 있는 뮤텍스 `io.gith
 
 앱이 끝날 때 확인이나 내려받기가 진행 중이면 curl을 멈추고 받던 파일과 폴더를 지운다. 아무것도 알리지 않는다. 끝내기는
 이것이 끝나기를 1초까지 기다린 뒤 작업 엔진을 닫으므로 curl이 앱보다 오래 남지 않는다. 다 받은 내려받기 폴더는 설치
-프로그램이나 도우미가 읽어야 하므로 앱이 끝난 뒤에도 남는다. 다음 시작 때 하루가 지난 `RacoonFinder-update-*` 폴더를 지운다(링크와
+프로그램이나 도우미가 읽어야 하므로 앱이 끝난 뒤에도 남는다. 다음 시작 때 하루가 지난 `RaccoonFinder-update-*` 폴더를 지운다(링크와
 Windows 연결 지점은 따라가지 않는다). 마지막 확인 시각은 `update-checked.tmp`에 먼저 쓰고 `update-checked`로 이름을 바꿔
 쓴다.
 
 **보내는 것:** 시스템의 curl(Windows `%SystemRoot%\System32\curl.exe`, macOS `/usr/bin/curl`, Linux `/usr/bin/curl`
 또는 `/bin/curl`)이 HTTPS로만 `api.github.com`(릴리스 목록 20개)과 `github.com`(서명된 목록, 설치 파일)에 요청한다.
 `github.com`은 파일을 GitHub의 내려받기 서버(`*.githubusercontent.com`)로 넘기며 curl은 HTTPS인 넘김만 5번까지 따른다.
-요청에는 `User-Agent: RacoonFinder/<버전>`(그리고 `api.github.com`에 GitHub API의 `Accept` 머리글) 말고는 앱이 넣는 것이
+요청에는 `User-Agent: RaccoonFinder/<버전>`(그리고 `api.github.com`에 GitHub API의 `Accept` 머리글) 말고는 앱이 넣는 것이
 없다. 계정, 기기 정보, 사용 통계는 보내지 않는다. curl은 `-q`로 실행해 `.curlrc`를 읽지 않는다. 프록시는 환경 변수
 `HTTPS_PROXY`·`ALL_PROXY`·`NO_PROXY`로만 정해지고 시스템의 프록시 설정(Windows 인터넷 옵션, macOS 네트워크 설정)은 읽지
 않는다.
@@ -2543,7 +2543,7 @@ Windows 연결 지점은 따라가지 않는다). 마지막 확인 시각은 `up
   4. `HTTPS_PROXY`를 프록시로 두고 실행하면 확인이 그 프록시를 거친다. 시스템 프록시만 켜 두면 거치지 않는다.
   5. Windows 11 설치형, 서명된 릴리스: 설치하고 다시 시작 → "새 버전을 내려받는 중…" → 앱이 끝나고 설치 프로그램이 창 없이
      돌고 → 새 버전이 다시 뜬다(지금 확인이 "최신 버전입니다 (새 버전)"이라고 말한다). 설정과 탭은 그대로다. `%TEMP%`에
-     `RacoonFinder-update-*` 폴더가 남고, 하루 뒤 다음 시작에 지워진다.
+     `RaccoonFinder-update-*` 폴더가 남고, 하루 뒤 다음 시작에 지워진다.
   6. 복사 작업을 돌려 두고 설치하고 다시 시작을 누르면 질문이 먼저 뜬다. 취소하면 복사가 계속되고 아무것도 내려받지 않는다.
      계속하면 내려받는다. 다 받았을 때 복사가 아직 돌고 있으면 같은 질문이 한 번 더 뜬다. 거기서 계속하면 앱이 끝나고,
      멈춘 복사는 다음 시작의 복구 창에 나온다.
@@ -2555,25 +2555,25 @@ Windows 연결 지점은 따라가지 않는다). 마지막 확인 시각은 `up
   10. Windows 11 설치형, 큰 파일 복사를 돌려 둔 채 설치하고 다시 시작 → 두 번의 질문에 계속 → 앱이 끝나고 새 버전이 다시
       뜬다(지금 확인이 새 버전을 말한다). `%TEMP%\Setup Log*.txt`(가장 최근 것)에 "could not be shut down"이 없고,
       "waited … ms for the running app to end"가 있으면 그 시간이 30초보다 짧다. 앱이 실행 중일 때 Sysinternals
-      `handle -a RacoonFinder.running`(또는 Process Explorer)으로 뮤텍스가 보이고, 앱이 끝나면 사라진다. 포터블 사본에는
+      `handle -a RaccoonFinder.running`(또는 Process Explorer)으로 뮤텍스가 보이고, 앱이 끝나면 사라진다. 포터블 사본에는
       없다.
   11. 새 폴더 이름 창을 띄워 둔 채 내려받기가 끝나면 앱이 끝나지 않는다. 같은 창이면 이름 창을 닫은 뒤, 다른 창이면
       바로 내려받기를 누른 창에 "새 버전을 내려받았습니다 …"가 뜬다. 거기서 설치하고 다시 시작을 누르면 설치 프로그램이
       시작하는 동안 다른 창도 닫는 중 안내가 된다.
   12. macOS, `/Applications`에 넣은 앱, 서명된 릴리스: 설치하고 다시 시작 → 앱이 끝나고 몇 초 안에 새 버전이 열린다(지금
-      확인이 새 버전을 말한다). 격리 확인 창이 뜨지 않는다. 설정과 탭은 그대로다. `/Applications`에 `.Racoon Finder.app.new`나
+      확인이 새 버전을 말한다). 격리 확인 창이 뜨지 않는다. 설정과 탭은 그대로다. `/Applications`에 `.Raccoon Finder.app.new`나
       `.old`가 남지 않고(`ls -a`), Finder 사이드바에 이미지가 나타나지 않으며 끝난 뒤 `hdiutil info`에 붙은 이미지가 없다.
-      `$TMPDIR/RacoonFinder-update-*/install.log`에 "the new version is at …"이 있다. 옛 앱이 열리고 로그에 "could not be
+      `$TMPDIR/RaccoonFinder-update-*/install.log`에 "the new version is at …"이 있다. 옛 앱이 열리고 로그에 "could not be
       moved aside"가 있으면 macOS의 앱 관리 보호(시스템 설정 ▸ 개인정보 보호 및 보안 ▸ 앱 관리, Ventura 이후)가 옮기기를
       막은 것이다: 그 설정에서 이 앱을 허용한 뒤 다시 해 보고 결과를 적어 주세요. 한 번은 도우미가 기다리는 동안 Dock에서
       옛 앱을 다시 열어 본다: 앱은 망가지지 않고 다음 실행에 새 버전이 뜬다.
   13. macOS, 받은 `.dmg`를 열고 그 안의 앱을 바로 실행 → 새 버전 창에 설치하고 다시 시작이 없고 "이 사본은 스스로 바꿀 수
       없습니다" 줄이 있다. 내려받기 폴더에서 옮기지 않고 연 앱(App Translocation)도 같다.
   14. Linux, `install.sh`로 설치하고 `~/.local/bin`의 링크나 메뉴로 실행한 사본, 서명된 릴리스: 설치하고 다시 시작 → 앱이
-      끝나고 새 버전이 다시 뜬다(지금 확인이 새 버전을 말한다). `/tmp/RacoonFinder-update-*/install.log`에 `install.sh`의
+      끝나고 새 버전이 다시 뜬다(지금 확인이 새 버전을 말한다). `/tmp/RaccoonFinder-update-*/install.log`에 `install.sh`의
       출력, "install.sh ended with 0", "started … again (process …)"이 있다. 메뉴 항목과 링크는 그대로다. 한 번은 앱을
-      `xterm -e ~/.local/bin/racoon-finder`처럼 터미널의 세션 리더로 띄워 해 본다: 앱이 끝나고 터미널이 닫혀도 새 버전이
-      다시 뜬다. 다른 `HOME`으로(`HOME=/tmp/x ~/.local/lib/RacoonFinder/racoon-finder`) 실행하면 설치하고 다시 시작이 없다.
+      `xterm -e ~/.local/bin/raccoon-finder`처럼 터미널의 세션 리더로 띄워 해 본다: 앱이 끝나고 터미널이 닫혀도 새 버전이
+      다시 뜬다. 다른 `HOME`으로(`HOME=/tmp/x ~/.local/lib/RaccoonFinder/raccoon-finder`) 실행하면 설치하고 다시 시작이 없다.
   15. Linux, tar.gz를 풀기만 하고 그 폴더에서 실행 → 새 버전 창에 설치하고 다시 시작이 없고 "이 사본은 스스로 바꿀 수
       없습니다" 줄이 있다.
 
@@ -2736,7 +2736,7 @@ Windows에서 폴더, 드라이브, 내 PC, 휴지통을 탐색기 대신 이 �
 - `replace_explorer`가 꺼져 있는데 원장의 그룹 `winx`에 항목이 남아 있으면 조용히 되돌린다. 바꾸는 도중에 앱이
   죽었거나 끝났을 때가 그렇다. 원장은 값을 쓰기 전에 항목을 먼저 적으므로, 다음 시작이 남은 것을 맞춘다.
 
-**`racoon-finder --winx on|off`(설치 프로그램이 쓴다).**
+**`raccoon-finder --winx on|off`(설치 프로그램이 쓴다).**
 
 - 창을 띄우지 않는다. 설정을 읽고, 등록하거나 되돌리고, `replace_explorer`를 저장한 뒤 끝난다.
 - `on`은 설정 파일의 Win+E도와 탈출 키로 등록한다. 런처는 실행 파일 옆의 `rf-open.exe`다.
@@ -2762,7 +2762,7 @@ Windows에서 폴더, 드라이브, 내 PC, 휴지통을 탐색기 대신 이 �
 **손으로 확인할 목록 "탐색기 대체"**(Windows 11 실기, 설치형).
 
 CI는 실제 탐색기를 띄우지 않고, 실제 `Software\Classes`도 쓰지 않는다. 레지스트리 테스트는 테스트용 키
-`HKCU\Software\RacoonFinderTest-winx`에만 쓴다. 키는 `reg query "HKCU\Software\Classes\Directory\shell\open\command"`처럼
+`HKCU\Software\RaccoonFinderTest-winx`에만 쓴다. 키는 `reg query "HKCU\Software\Classes\Directory\shell\open\command"`처럼
 확인한다.
 
 1. 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기를 고른다. 확인할 것:
@@ -2801,7 +2801,7 @@ CI는 실제 탐색기를 띄우지 않고, 실제 `Software\Classes`도 쓰지 
      연다. 끝나면 이름을 되돌린다.
    - 포터블 zip의 앱에서는 "포터블 실행에서는 쓸 수 없음"이 보인다.
 9. `--winx`의 종료 코드를 확인한다. 릴리스 빌드는 창 앱이라 명령 프롬프트가 기다리지 않으므로
-   `start "" /wait racoon-finder.exe --winx on` 뒤 `echo %errorlevel%`로 본다.
+   `start "" /wait raccoon-finder.exe --winx on` 뒤 `echo %errorlevel%`로 본다.
    - 앱을 끈 채 `on`: 0이 나오고 출력은 없다. 2의 경로가 앱으로 가고, 다음 실행의 하위 메뉴에서 켜기에 체크가 있다.
    - 앱을 끈 채 `off`: 0이 나오고, 2의 경로가 탐색기로 돌아온다.
    - 앱을 띄운 채 `on`: 3이 나오고 아무것도 바뀌지 않는다.
@@ -2871,7 +2871,7 @@ macOS와 Linux에는 탈출 키가 없다.
 **손으로 확인할 목록**(Windows 11, 탐색기 대체를 켠 뒤. CI는 실제 탐색기를 띄우지 않는다):
 
 1. 시작 시간: 앱이 떠 있을 때 폴더를 열면 런처가 시작부터 끝까지 20 ms 안에 끝난다(PRD WINX-03).
-2. 대체 실행이 런처로 돌아오지 않는다: 앱을 끄고 `racoon-finder.exe`의 이름을 잠시 바꾼 뒤 폴더를 열면 탐색기가
+2. 대체 실행이 런처로 돌아오지 않는다: 앱을 끄고 `raccoon-finder.exe`의 이름을 잠시 바꾼 뒤 폴더를 열면 탐색기가
    그 폴더로 한 번 열린다. 작업 관리자에서 `rf-open.exe`와 `explorer.exe`가 거듭 뜨지 않는다. 내 PC·휴지통 아이콘과
    Win+E도 같다. 끝나면 이름을 되돌린다.
 3. 앱이 멈췄을 때(디버거로 멈춘다) 폴더를 열면 약 3초 뒤 탐색기가 한 번 연다. 앱을 다시 움직이게 하면 앱도
@@ -3023,7 +3023,7 @@ Continue), 패턴 창의 Wildcards·Regex·Ignore case 줄, 도구 모음의 거
 "시스템 디스크" → "System Disk")이 두 곳 모두와 사이드바에서 같은지 본다.
 **설치 프로그램:** 영어 Windows에서 설치하면 영어로(언어를 묻지 않고), 한국어
 Windows에서는 한국어로, 그 밖의 언어(예: 일본어)에서는 언어를 묻는 창이 English를 고른 채 뜨는지; 바탕 화면 바로 가기 항목,
-마지막 페이지의 "Launch Racoon Finder", 제거할 때의 설정 백업 질문과 오류 알림이 그 언어인지; 0.4.0(한국어만)을 덮어 설치하면
+마지막 페이지의 "Launch Raccoon Finder", 제거할 때의 설정 백업 질문과 오류 알림이 그 언어인지; 0.4.0(한국어만)을 덮어 설치하면
 앞의 언어(한국어)를 따르는지 본다.
 
 ## 대화상자 (KEY-02)
@@ -3082,7 +3082,7 @@ Windows에서는 한국어로, 그 밖의 언어(예: 일본어)에서는 언어
 | 휴지통 | 사이드바의 휴지통 줄에 끌어 놓아 보내기 | Delete(macOS ⌘⌫): 같은 규칙으로 휴지통에 보낸다 |
 | 내 PC | 드라이브 열기 | ↑↓←→로 타일을 고르고 Enter |
 | 툴바 | 뒤로·앞으로·위로, 새 폴더, 복사…, 이동…, 삭제, 이름 바꾸기, 되돌리기 | 배정표의 키. 비US 배열의 macOS에서도 뒤로·앞으로는 ⌘←·⌘→로 닿는다(위 "표기와 입력") |
-| 툴바 | 보기 메뉴: 보기 방식, 정렬, 열, 테마(밝게·어둡게·고대비·시스템 설정 따르기, 표시 밀도: 촘촘하게·보통·넉넉하게, 글자 크기: 90%·100%·115%·130%, 언어: 시스템 설정 따르기·한국어·English), 숨김 파일 보기, 파일 확장자 보기, 툴바, 폴더 트리(공유 트리, 패널별 트리, 트리 숨김, 폴더 트리로 가기), 미리 보기 패널, 작업 패널(별도 창), 배치(듀얼 패널, 위아래로 나누기, 두 패널을 같은 크기로, 분할선을 왼쪽으로·오른쪽으로(위로·아래로), 패널 바꾸기, 같은 폴더를 반대편에, 탐색 동기화, 새 창, 창 닫기, 끝내기), 탭, 경로 복사(키를 가진 패널의 항목), 설정(끌어 놓기: 이동·복사·OS 방식·매번 묻기, 썸네일 보이기, 길게 눌러 메뉴 열기, 길게 누르기 시간 300·500·800·1200 ms, 끌어서 옮긴 뒤 되돌리기 알림, 복사·이동 오류는 파일마다 묻기, 복사·이동 창을 최근 위치의 첫 폴더로 열기, Windows의 오른쪽 클릭에 Windows 메뉴 바로 띄우기, 맨 아래에 macOS의 Racoon Finder 완전 삭제… 또는 설치형 Windows의 제거 프로그램 열기) | F10(macOS ⌘J)로 메뉴를 열고 ↑↓ Enter. 보기 방식, 정렬, 2차 정렬, 열, 테마, 폴더 트리, 작업 패널, 배치, 탭, 경로 복사, 설정은 하위 메뉴(→)이고, 같은 정렬 기준을 다시 고르면 순서가 뒤집힌다. 보기 방식은 배정표의 키로도 바꾼다. 숨김 파일, 배치, 패널 사이 명령은 배정표의 키로도 |
+| 툴바 | 보기 메뉴: 보기 방식, 정렬, 열, 테마(밝게·어둡게·고대비·시스템 설정 따르기, 표시 밀도: 촘촘하게·보통·넉넉하게, 글자 크기: 90%·100%·115%·130%, 언어: 시스템 설정 따르기·한국어·English), 숨김 파일 보기, 파일 확장자 보기, 툴바, 폴더 트리(공유 트리, 패널별 트리, 트리 숨김, 폴더 트리로 가기), 미리 보기 패널, 작업 패널(별도 창), 배치(듀얼 패널, 위아래로 나누기, 두 패널을 같은 크기로, 분할선을 왼쪽으로·오른쪽으로(위로·아래로), 패널 바꾸기, 같은 폴더를 반대편에, 탐색 동기화, 새 창, 창 닫기, 끝내기), 탭, 경로 복사(키를 가진 패널의 항목), 설정(끌어 놓기: 이동·복사·OS 방식·매번 묻기, 썸네일 보이기, 길게 눌러 메뉴 열기, 길게 누르기 시간 300·500·800·1200 ms, 끌어서 옮긴 뒤 되돌리기 알림, 복사·이동 오류는 파일마다 묻기, 복사·이동 창을 최근 위치의 첫 폴더로 열기, Windows의 오른쪽 클릭에 Windows 메뉴 바로 띄우기, 맨 아래에 macOS의 Raccoon Finder 완전 삭제… 또는 설치형 Windows의 제거 프로그램 열기) | F10(macOS ⌘J)로 메뉴를 열고 ↑↓ Enter. 보기 방식, 정렬, 2차 정렬, 열, 테마, 폴더 트리, 작업 패널, 배치, 탭, 경로 복사, 설정은 하위 메뉴(→)이고, 같은 정렬 기준을 다시 고르면 순서가 뒤집힌다. 보기 방식은 배정표의 키로도 바꾼다. 숨김 파일, 배치, 패널 사이 명령은 배정표의 키로도 |
 | 패널 사이 | 분할선 끌기, 두 번 눌러 반반으로 | 보기 메뉴의 "두 패널을 같은 크기로"와 "분할선을 왼쪽으로"·"분할선을 오른쪽으로"(위아래로 나누기에서는 "위로"·"아래로"): 한 번에 10%씩 |
 | 툴바 | 이 폴더에서 거르기 | Ctrl+F·Ctrl+E·F3(macOS ⌘F), Esc로 지우고 목록으로, Enter·↓로 목록으로 |
 | 패널 | 탭 고르기·새 탭·탭 닫기·닫은 탭 다시 열기 | Ctrl+Tab·Ctrl+Shift+Tab, Ctrl+T, Ctrl+W, Ctrl+Shift+T |

@@ -4,9 +4,12 @@
 //! the Win+E key (WINX-07), which a second start hands to the app that runs. `--cleanup` and
 //! `--cleanup-plan` come first: they run the clean removal without a window ([`cleanup`]). So
 //! does `--winx on|off`, which puts the app in File Explorer's place for folders or takes it out,
-//! for the installer ([`winx`], exit codes 0 done, 1 failed, 2 not here, 3 the app runs).
+//! for the installer ([`winx`], exit codes 0 done, 1 failed, 2 not here, 3 the app runs). Before
+//! any of them, the data of an install under the app's earlier names moves to the current ones
+//! ([`earlier`]).
 
 mod cleanup;
+mod earlier;
 #[cfg(test)]
 mod install_scripts;
 mod start;
@@ -24,6 +27,9 @@ use rf_core::Os;
     reason = "a startup failure also goes to the terminal it was started from"
 )]
 fn main() -> ExitCode {
+    // First of all, on every path: nothing may read or make the app's folders before an earlier
+    // install's data has moved to them.
+    earlier::move_data();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // The language of everything the app says, the clean removal's lines too: chosen once,
     // before any window and before `--cleanup` runs, from the settings (only read here) and the

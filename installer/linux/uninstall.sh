@@ -1,11 +1,11 @@
 #!/bin/sh
-# Removes Racoon Finder that install.sh installed for the current user. install.sh puts this
+# Removes Raccoon Finder that install.sh installed for the current user. install.sh puts this
 # script in the program folder:
 #
 #   ~/.local/lib/<DATA_DIR_NAME>/uninstall.sh [--keep-data] [--backup-settings <file>]
 #
 # 1. Unless --keep-data, the app's clean removal: `<program folder>/<EXE_NAME> --cleanup
-#    [--backup-settings <file>]` (apps/racoon-finder/src/cleanup.rs). It asks a running app to
+#    [--backup-settings <file>]` (apps/raccoon-finder/src/cleanup.rs). It asks a running app to
 #    quit and waits up to 30 s for it, copies the settings to <file> when asked to, puts back what
 #    the app changed, and deletes its data folder ~/.local/share/<DATA_DIR_NAME>/ (settings,
 #    history, cache, logs). Its exit code 3 (the app still runs) or 4 (the backup failed) ends
@@ -29,10 +29,10 @@ set -eu
 
 # The app's identity, as crates/rf-core/src/identity.rs has it (DATA_DIR_NAME, BUNDLE_ID,
 # DISPLAY_NAME), and the executable's name. A test of the app holds these to it.
-DATA_DIR_NAME=RacoonFinder
-BUNDLE_ID=io.github.doguri25.RacoonFinder
-DISPLAY_NAME='Racoon Finder'
-EXE_NAME=racoon-finder
+DATA_DIR_NAME=RaccoonFinder
+BUNDLE_ID=io.github.doguri25.RaccoonFinder
+DISPLAY_NAME='Raccoon Finder'
+EXE_NAME=raccoon-finder
 
 locale=${LANGUAGE:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}
 case ${locale%%:*} in

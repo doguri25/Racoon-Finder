@@ -1,4 +1,4 @@
-# Racoon-Finder
+# Raccoon Finder
 
 Windows 11과 macOS 15에서 쓰는 듀얼 패널 파일 관리자입니다. 아직 개발 중입니다.
 
@@ -36,31 +36,50 @@ Windows 11과 macOS 15에서 쓰는 듀얼 패널 파일 관리자입니다. 아
 
 | PC | 파일 |
 | --- | --- |
-| Windows 11 (대부분의 PC) | `RacoonFinder-demo-windows-x64.zip` |
-| Windows 11 ARM (Snapdragon 등) | `RacoonFinder-demo-windows-arm64.zip` |
-| Windows 11 설치 프로그램 (x64 / ARM) | `RacoonFinder-setup-<버전>-windows-x64.exe` / `-arm64.exe` (아래 "설치하기") |
-| Apple 실리콘 Mac (M1 이후) 디스크 이미지 | `RacoonFinder-demo-<버전>-macos-arm64.dmg` (아래 "macOS 15") |
-| Apple 실리콘 Mac (M1 이후) 압축 파일 | `RacoonFinder-demo-macos-arm64.zip` |
-| Linux x64 (개발용) | `RacoonFinder-demo-linux-x64.tar.gz` |
+| Windows 11 (대부분의 PC) | `RaccoonFinder-demo-windows-x64.zip` |
+| Windows 11 ARM (Snapdragon 등) | `RaccoonFinder-demo-windows-arm64.zip` |
+| Windows 11 설치 프로그램 (x64 / ARM) | `RaccoonFinder-setup-<버전>-windows-x64.exe` / `-arm64.exe` (아래 "설치하기") |
+| Apple 실리콘 Mac (M1 이후) 디스크 이미지 | `RaccoonFinder-demo-<버전>-macos-arm64.dmg` (아래 "macOS 15") |
+| Apple 실리콘 Mac (M1 이후) 압축 파일 | `RaccoonFinder-demo-macos-arm64.zip` |
+| Linux x64 (개발용) | `RaccoonFinder-demo-linux-x64.tar.gz` |
 
 Windows에서 어느 쪽인지 모르겠으면 설정 → 시스템 → 정보의 "시스템 종류"를 봅니다("x64 기반 프로세서" 또는
 "ARM 기반 프로세서"). Intel Mac용 데모는 아직 없습니다. 압축 파일 안의 `데모-안내.txt`에 같은 안내가 짧게 들어
 있습니다.
 
+### 이름의 철자가 바뀌었습니다
+
+앱 이름은 표준 철자인 **Raccoon Finder**로 정했습니다(c가 둘). 위 표의 파일, 실행 파일(`raccoon-finder`), 설치 폴더와 데이터
+폴더(`RaccoonFinder`), 번들 ID(`io.github.doguri25.RaccoonFinder`)도 이 철자를 씁니다. Releases의 0.7.1 릴리스와 그 이전 판의
+파일, 그리고 그 판들이 만든 폴더는 c가 하나인 이전 철자입니다. 저장소 이름은 그대로입니다.
+
+- **데이터:** 이전 철자의 판을 쓰던 PC에서 새 판이 처음 시작하면, 이전 이름의 설정·작업 기록·캐시·로그 폴더(macOS는 환경설정
+  파일도)를 새 이름으로 옮깁니다. 복사하지 않고 이름만 바꾸며, 새 이름에 이미 무엇이 있으면 둘 다 그대로 둡니다. 옮기지 못하면
+  (이전 앱이 아직 파일을 열고 있을 때 등) 이전 폴더는 그대로 남고 앱은 처음 설정으로 시작합니다. 새 판을 열기 전에 이전 앱을
+  끕니다.
+- **Windows 설치형:** 새 설치 프로그램으로 덮어 설치합니다. 이전 판의 프로그램과 시작 메뉴·바탕 화면 바로 가기를 지우고 새 이름으로
+  만듭니다. 설치 폴더는 이전 판이 쓰던 `%LOCALAPPDATA%\Programs` 아래 폴더 그대로입니다(새로 설치할 때만 `RaccoonFinder`).
+- **macOS:** 이름이 달라 새 앱이 이전 앱을 덮어쓰지 않습니다. 이전 앱을 끈 뒤 새 `Raccoon Finder.app`을 응용 프로그램 폴더로
+  옮기고, 새 앱을 한 번 연 다음 이전 앱을 휴지통으로 옮깁니다.
+- **Linux:** 새 tar.gz의 `install.sh`가 이전 판을 그 판의 `uninstall.sh --keep-data`로 먼저 지웁니다(데이터는 남깁니다). 이전 앱이
+  실행 중이면 아무것도 바꾸지 않고 멈춥니다.
+- **업데이트:** 0.7.0·0.7.1의 "설치하고 다시 시작"은 새 이름의 파일을 찾지 못해 새 버전을 알리고 내려받기 페이지만 엽니다. 이번
+  한 번은 페이지에서 받아 위처럼 설치합니다.
+
 ### 설치하기 (Windows)
 
-설치 프로그램(`RacoonFinder-setup-<버전>-windows-x64.exe`, ARM PC는 `-arm64.exe`)은 **내 계정에만** 설치합니다.
-관리자 권한이 필요 없고, 앱과 탐색기 대체의 런처 `rf-open.exe`(0.7.0부터)는 `%LOCALAPPDATA%\Programs\RacoonFinder`에 들어가며,
-시작 메뉴에 **Racoon Finder** 바로 가기가 생깁니다(바탕 화면 바로 가기는 설치 중에 고르면 만듭니다). 알림도 "Racoon Finder"라는
+설치 프로그램(`RaccoonFinder-setup-<버전>-windows-x64.exe`, ARM PC는 `-arm64.exe`)은 **내 계정에만** 설치합니다.
+관리자 권한이 필요 없고, 앱과 탐색기 대체의 런처 `rf-open.exe`(0.7.0부터)는 `%LOCALAPPDATA%\Programs\RaccoonFinder`에 들어가며,
+시작 메뉴에 **Raccoon Finder** 바로 가기가 생깁니다(바탕 화면 바로 가기는 설치 중에 고르면 만듭니다). 알림도 "Raccoon Finder"라는
 이름과 아이콘으로 뜹니다.
 
-1. 저장소의 **Releases**(0.4.0부터)나 위 "내려받기"의 Actions 산출물에서 `RacoonFinder-setup-…exe`를 내려받습니다
+1. 저장소의 **Releases**(0.4.0부터)나 위 "내려받기"의 Actions 산출물에서 `RaccoonFinder-setup-…exe`를 내려받습니다
    (Windows 11 ARM이면 `-arm64.exe`). 0.3.0에는 설치 프로그램이 없습니다.
 2. 실행합니다. 서명하지 않아서 "Windows의 PC 보호" 창이 뜨면 **추가 정보** → **실행**을 누릅니다.
 3. 안내에 따라 설치합니다. 새 버전은 같은 방법으로 위에 덮어 설치하면 됩니다(실행 중인 앱은 설치 프로그램이 닫습니다).
    0.7.0부터는 앱 안에서도 바꿀 수 있습니다(아래 "업데이트하기").
 
-**탐색기 대체로 쓰기(0.7.0부터, 실험적):** "추가 작업 선택"에 **"탐색기 대체 (실험적): 폴더를 탐색기 대신 Racoon Finder에서
+**탐색기 대체로 쓰기(0.7.0부터, 실험적):** "추가 작업 선택"에 **"탐색기 대체 (실험적): 폴더를 탐색기 대신 Raccoon Finder에서
 열기"**가 꺼진 채 있습니다. 고르면 설치가 끝날 때 폴더, 드라이브, 내 PC, 휴지통을 탐색기 대신 이 앱이 열도록 등록합니다. 등록하지
 못하면 까닭을 알리고 설치는 그대로 마칩니다. 앱의 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기와 같은 것이라 거기서도 켜고 끕니다
 (아래 "0.7.0에서 알아 둘 점"). 덮어 설치할 때 이 칸은 늘 꺼진 채 나오고, 고르지 않으면 지금 상태를 그대로 둡니다. 그래서 앱에서
@@ -70,10 +89,10 @@ Windows에서 어느 쪽인지 모르겠으면 설정 → 시스템 → 정보�
 한국어·영어 Windows에서는 묻지 않고, 그 밖의 언어에서는 English가 골라진 언어 선택 창이 뜹니다. 덮어 설치하면 앞의 설치가
 쓴 언어를 따르므로 0.4.0(한국어만) 위에 설치하면 한국어입니다. 앱의 언어는 이와 따로 앱 안에서 고릅니다(아래 "한국어·English").
 
-**지우기:** 설정 → 앱 → 설치된 앱에서 Racoon Finder를 지웁니다(앱 안의 보기 ▸ 설정 맨 아래 "제거 프로그램 열기"도
+**지우기:** 설정 → 앱 → 설치된 앱에서 Raccoon Finder를 지웁니다(앱 안의 보기 ▸ 설정 맨 아래 "제거 프로그램 열기"도
 같은 제거 프로그램을 띄웁니다). 먼저 "삭제하기 전에 설정을 백업할까요?"라고 묻습니다.
-**예**를 고르면 설정 파일이 문서 폴더의 `RacoonFinder-settings-backup.toml`로 복사됩니다. 그다음 앱이 바꿔 둔 것(탐색기 대체도)을
-되돌리고, `%APPDATA%\RacoonFinder`(설정·작업 기록), `%LOCALAPPDATA%\RacoonFinder`(캐시·썸네일·로그), 임시 파일,
+**예**를 고르면 설정 파일이 문서 폴더의 `RaccoonFinder-settings-backup.toml`로 복사됩니다. 그다음 앱이 바꿔 둔 것(탐색기 대체도)을
+되돌리고, `%APPDATA%\RaccoonFinder`(설정·작업 기록), `%LOCALAPPDATA%\RaccoonFinder`(캐시·썸네일·로그), 임시 파일,
 프로그램 파일(`rf-open.exe` 포함), 시작 메뉴·바탕 화면 바로 가기를 지웁니다. 그 밖의 것은 건드리지 않습니다. 정리가 일부 실패하면
 종료 코드를 알리는 창이 뜨지만 삭제는 계속됩니다.
 
@@ -83,32 +102,32 @@ Windows에서 어느 쪽인지 모르겠으면 설정 → 시스템 → 정보�
 - 설정을 백업하지 못했을 때: 다시 제거하면서 백업 질문에 **아니요**를 누릅니다.
 - 폴더가 아직 이 앱에서 열리도록 되어 있을 때(탐색기 대체의 등록이 아직 이 설치의 `rf-open.exe`를 부를 때): 런처를 지우면 폴더가
   열리지 않게 되므로 멈춥니다. 앱에서 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기의 체크를 풀고 앱을 끝낸 뒤 다시 제거합니다(앱이
-  실행되지 않으면 먼저 다시 설치합니다). 그래도 계속 멈추면(앱의 기록 폴더 `%LOCALAPPDATA%\RacoonFinder`를 지운 경우 등) 마지막
+  실행되지 않으면 먼저 다시 설치합니다). 그래도 계속 멈추면(앱의 기록 폴더 `%LOCALAPPDATA%\RaccoonFinder`를 지운 경우 등) 마지막
   방법으로 레지스트리 편집기에서 `HKEY_CURRENT_USER\Software\Classes` 아래 탐색기 대체의 일곱 키([목록](installer/windows/README.md#what-the-uninstaller-does))
   가운데 기본값에 `rf-open.exe`가 든 `command` 키만 지운 뒤 다시 제거합니다.
 
-**압축만 풀면 되는 zip(아래 "Windows 11")과의 차이:** 설치형은 설정과 작업 기록을 `%APPDATA%\RacoonFinder`에,
-캐시와 로그를 `%LOCALAPPDATA%\RacoonFinder`에 두고, zip은 `racoon-finder.exe` 옆의 `data` 폴더에만 둡니다. 두 방식은
+**압축만 풀면 되는 zip(아래 "Windows 11")과의 차이:** 설치형은 설정과 작업 기록을 `%APPDATA%\RaccoonFinder`에,
+캐시와 로그를 `%LOCALAPPDATA%\RaccoonFinder`에 두고, zip은 `raccoon-finder.exe` 옆의 `data` 폴더에만 둡니다. 두 방식은
 서로의 데이터를 쓰지 않고, 설치 프로그램의 삭제는 zip으로 쓰던 폴더를 건드리지 않습니다. zip으로는 탐색기 대체를 켤 수 없고,
 업데이트는 내려받기 페이지만 엽니다.
 
 ### Windows 11
 
 1. 내려받은 zip을 오른쪽 클릭 → **모두 압축 풀기**. zip 안에서 바로 실행하지 마세요(아래 데이터 설명 참고).
-2. 풀린 폴더의 `racoon-finder.exe`를 실행합니다.
+2. 풀린 폴더의 `raccoon-finder.exe`를 실행합니다.
 3. "Windows의 PC 보호" 창이 뜨면 **추가 정보** → **실행**을 누릅니다. 서명하지 않은 데모라서 나오는 경고입니다.
 
-설정과 작업 기록은 `racoon-finder.exe` 옆의 `data` 폴더에만 저장됩니다. 같은 폴더의 빈 `portable` 파일이 그렇게
+설정과 작업 기록은 `raccoon-finder.exe` 옆의 `data` 폴더에만 저장됩니다. 같은 폴더의 빈 `portable` 파일이 그렇게
 하라는 표시라서, 지울 때는 앱을 끄고 폴더를 통째로 지우면 끝입니다. 옆의 `rf-open.exe`는 탐색기 대체의 런처인데, 압축만 푼
 포터블에서는 탐색기 대체를 켤 수 없어 쓰이지 않습니다.
 
 ### macOS 15
 
-디스크 이미지(`RacoonFinder-demo-<버전>-macos-arm64.dmg`)와 zip 중 편한 쪽을 받습니다. 둘 다 같은 앱이 들어 있습니다.
+디스크 이미지(`RaccoonFinder-demo-<버전>-macos-arm64.dmg`)와 zip 중 편한 쪽을 받습니다. 둘 다 같은 앱이 들어 있습니다.
 
-1. dmg는 두 번 눌러 열고, 열린 창에서 `Racoon Finder.app`을 옆의 **Applications** 바로 가기로 끌어다 놓습니다(창에는
+1. dmg는 두 번 눌러 열고, 열린 창에서 `Raccoon Finder.app`을 옆의 **Applications** 바로 가기로 끌어다 놓습니다(창에는
    `데모-안내.txt`도 있습니다). 다 옮겼으면 Finder 사이드바의 디스크 이미지 옆 꺼내기 단추를 누릅니다. zip은 엽니다(Safari는
-   알아서 풀기도 합니다). `Racoon Finder.app`을 원하면 응용 프로그램 폴더로 옮깁니다. 새 판은 같은 방법으로 덮어 옮기면 됩니다.
+   알아서 풀기도 합니다). `Raccoon Finder.app`을 원하면 응용 프로그램 폴더로 옮깁니다. 새 판은 같은 방법으로 덮어 옮기면 됩니다.
 2. 앱을 두 번 누릅니다. 공증하지 않은 데모라서 macOS가 열지 않고 경고 창을 띄웁니다. **완료**를 눌러 닫습니다.
 3. **시스템 설정 → 개인정보 보호 및 보안**의 아래쪽에서 **그래도 열기**를 누르고, 한 번 더 묻는 창에서도
    **그래도 열기**를 누른 뒤 암호(또는 Touch ID)를 넣습니다. 그다음부터는 그냥 열립니다. (macOS 14 이하에서는 앱을
@@ -116,17 +135,17 @@ Windows에서 어느 쪽인지 모르겠으면 설정 → 시스템 → 정보�
 4. 그래도 "손상되었기 때문에 열 수 없습니다"처럼 막히면 터미널에서 앱이 있는 폴더로 가서 실행한 뒤 다시 엽니다.
 
    ```sh
-   xattr -dr com.apple.quarantine "Racoon Finder.app"
+   xattr -dr com.apple.quarantine "Raccoon Finder.app"
    ```
 
 5. 데스크탑·문서·다운로드 폴더에 접근해도 되는지 물으면 **허용**을 누릅니다. 새 데모를 받을 때마다 다시 물을 수
    있습니다.
 
-설정과 작업 기록은 `~/Library/Application Support/io.github.doguri25.RacoonFinder`에 저장됩니다.
+설정과 작업 기록은 `~/Library/Application Support/io.github.doguri25.RaccoonFinder`에 저장됩니다.
 
-**지우기:** 앱의 보기 메뉴(⌘J) ▸ 설정 맨 아래 **"Racoon Finder 완전 삭제…"**를 고릅니다. 지울 것의 목록과 "문서 폴더에 설정
+**지우기:** 앱의 보기 메뉴(⌘J) ▸ 설정 맨 아래 **"Raccoon Finder 완전 삭제…"**를 고릅니다. 지울 것의 목록과 "문서 폴더에 설정
 백업" 체크박스(처음엔 꺼짐)가 있는 확인 창이 뜨고, 확인하면 앱이 바꿔 둔 것을 되돌리고 `Application Support`·`Caches`·`Logs`·
-`Preferences`의 앱 폴더와 파일을 지운 뒤 앱을 휴지통으로 옮기고 끝납니다. 체크하면 `~/Documents/RacoonFinder-settings-backup.toml`
+`Preferences`의 앱 폴더와 파일을 지운 뒤 앱을 휴지통으로 옮기고 끝납니다. 체크하면 `~/Documents/RaccoonFinder-settings-backup.toml`
 하나가 남습니다. 앱을 휴지통으로 옮길 수 없으면(`/Applications`에 넣은 계정이 달라 권한이 없을 때 등) 아무것도 지우지 않고 그 까닭을 알립니다. 지우는 도중에 휴지통 이동만 실패하면 데이터는 지워진 채 앱이 남고, 그렇게 알립니다. 손으로
 지우려면 앱과 위 폴더들, 그리고 `~/Library/Caches/`·`~/Library/Logs/` 아래의 같은 이름 폴더를 지웁니다.
 
@@ -135,37 +154,37 @@ Windows에서 어느 쪽인지 모르겠으면 설정 → 시스템 → 정보�
 Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목록은 Windows 11과 macOS 15에 맞춰져 있고, Linux에는 창 사이 끌기처럼 없는
 것이 있습니다. 0.7.0부터 tar.gz에 설치·제거 스크립트가 들어 있습니다.
 
-1. `RacoonFinder-demo-linux-x64.tar.gz`를 풉니다(`tar -xzf RacoonFinder-demo-linux-x64.tar.gz`). `RacoonFinder-demo-linux-x64`
+1. `RaccoonFinder-demo-linux-x64.tar.gz`를 풉니다(`tar -xzf RaccoonFinder-demo-linux-x64.tar.gz`). `RaccoonFinder-demo-linux-x64`
    폴더가 생깁니다.
 2. 그 폴더에서 `./install.sh`를 실행합니다. 관리자 권한(sudo)은 필요 없고 내 계정에만 설치합니다.
 
    | 무엇 | 어디 |
    | --- | --- |
-   | 프로그램(실행 파일, `uninstall.sh`, 아이콘) | `~/.local/lib/RacoonFinder` |
-   | 링크 | `~/.local/bin/racoon-finder` |
-   | 메뉴 항목 | `~/.local/share/applications/io.github.doguri25.RacoonFinder.desktop` |
-   | 아이콘 | `~/.local/share/icons/hicolor/256x256/apps/io.github.doguri25.RacoonFinder.png` |
+   | 프로그램(실행 파일, `uninstall.sh`, 아이콘) | `~/.local/lib/RaccoonFinder` |
+   | 링크 | `~/.local/bin/raccoon-finder` |
+   | 메뉴 항목 | `~/.local/share/applications/io.github.doguri25.RaccoonFinder.desktop` |
+   | 아이콘 | `~/.local/share/icons/hicolor/256x256/apps/io.github.doguri25.RaccoonFinder.png` |
 
    `XDG_DATA_HOME`을 정해 두었으면 메뉴 항목과 아이콘은 그 아래에 둡니다. 처음 설치한 곳을 프로그램 폴더에 적어 두므로, 다시
-   설치하거나 지울 때는 `XDG_DATA_HOME`이 달라도 같은 곳을 씁니다. `~/.local/bin/racoon-finder`에 이 앱이 아닌 것을 가리키는 링크나
+   설치하거나 지울 때는 `XDG_DATA_HOME`이 달라도 같은 곳을 씁니다. `~/.local/bin/raccoon-finder`에 이 앱이 아닌 것을 가리키는 링크나
    다른 파일이 이미 있으면 건드리지 않고 알립니다. 폴더의 기본 프로그램 설정은 건드리지 않습니다.
-3. 프로그램 메뉴에서 Racoon Finder를 열거나 터미널에서 `racoon-finder`를 실행합니다. `~/.local/bin`이 `PATH`에 없으면 `install.sh`가
-   알려 주니, 그때는 메뉴에서 열거나 `~/.local/lib/RacoonFinder/racoon-finder`로 실행합니다. 설치하지 않고 풀린 폴더의
-   `./racoon-finder`를 바로 실행해도 됩니다.
+3. 프로그램 메뉴에서 Raccoon Finder를 열거나 터미널에서 `raccoon-finder`를 실행합니다. `~/.local/bin`이 `PATH`에 없으면 `install.sh`가
+   알려 주니, 그때는 메뉴에서 열거나 `~/.local/lib/RaccoonFinder/raccoon-finder`로 실행합니다. 설치하지 않고 풀린 폴더의
+   `./raccoon-finder`를 바로 실행해도 됩니다.
 
 새 판은 앱의 "설치하고 다시 시작"(아래 "업데이트하기")으로 바꾸거나, 새 tar.gz를 풀고 그 안의 `./install.sh`를 다시 실행해 바꿉니다.
 설정과 작업 기록은 그대로입니다. 앱이 실행 중이면 `install.sh`는 아무것도 바꾸지 않고 앱을 먼저 끄라고 알립니다(종료 코드 3).
 
-설정·작업 기록·캐시·로그는 `~/.local/share/RacoonFinder`에 저장됩니다.
+설정·작업 기록·캐시·로그는 `~/.local/share/RaccoonFinder`에 저장됩니다.
 
-**지우기:** 앱을 끈 뒤 `~/.local/lib/RacoonFinder/uninstall.sh`를 실행합니다. 먼저 앱의 `--cleanup`으로 위 데이터 폴더와 앱이 바꾼
+**지우기:** 앱을 끈 뒤 `~/.local/lib/RaccoonFinder/uninstall.sh`를 실행합니다. 먼저 앱의 `--cleanup`으로 위 데이터 폴더와 앱이 바꾼
 것을 정리하고, 설치한 프로그램·링크·메뉴 항목·아이콘을 지운 뒤 한 일을 한 줄씩 알립니다. 앱이 30초 안에 끝나지 않으면 아무것도
 지우지 않고 멈춥니다. 설치되어 있지 않으면 그렇다고 알립니다.
 
 - `--keep-data`: 설정과 작업 기록은 남기고 프로그램만 지웁니다(다시 설치할 때 그대로 씁니다).
 - `--backup-settings <파일>`: 지우기 전에 설정 파일을 `<파일>`로 복사합니다. 복사하지 못하면 아무것도 지우지 않습니다.
 
-설치하지 않고 썼으면 앱을 끈 뒤 풀린 폴더와 `~/.local/share/RacoonFinder`를 지웁니다.
+설치하지 않고 썼으면 앱을 끈 뒤 풀린 폴더와 `~/.local/share/RaccoonFinder`를 지웁니다.
 
 ### 업데이트하기
 
@@ -182,7 +201,7 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
 - **네트워크로 보내는 것:** OS에 든 `curl`(Windows `%SystemRoot%\System32\curl.exe`, macOS `/usr/bin/curl`, Linux `/usr/bin/curl`
   또는 `/bin/curl`)이 HTTPS로만 묻습니다. 자동 확인은 하루에 한 번 `api.github.com`에서 릴리스 목록을 읽고, 새 버전이 있으면
   `github.com`에서 서명된 목록을, 설치를 고르면 설치 파일을 받습니다(`github.com`은 GitHub의 내려받기 서버로 넘깁니다). 요청에 실리는
-  앱의 정보는 `User-Agent: RacoonFinder/<버전>`뿐이고 계정·기기 정보·사용 통계는 보내지 않습니다. 프록시는 `HTTPS_PROXY` 같은 환경
+  앱의 정보는 `User-Agent: RaccoonFinder/<버전>`뿐이고 계정·기기 정보·사용 통계는 보내지 않습니다. 프록시는 `HTTPS_PROXY` 같은 환경
   변수로만 정해집니다. 자동으로 확인을 끄면 지금 확인을 고를 때만 네트워크에 묻습니다.
 
 자세한 동작은 [업데이트](docs/ux/keyboard.md#업데이트-prd-43)에 있습니다.
@@ -202,7 +221,7 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
   있는 폴더의 macOS 앱, `install.sh`로 설치한 Linux 사본에서 **설치하고 다시 시작** 한 번으로 바꿉니다. 그 밖에는 내려받기 페이지를
   엽니다(위 "업데이트하기"). 목록은 릴리스마다 ed25519로 서명하고, 앱에 든 공개 키로 확인한 목록의 크기·SHA-256에 맞는 파일만
   설치합니다. ([업데이트](docs/ux/keyboard.md#업데이트-prd-43))
-- **밖에서 연 폴더(모든 OS):** 앱을 폴더와 함께 실행하면(`racoon-finder [--select <경로>]… [--place home|this-pc|trash|last] [<경로>]`,
+- **밖에서 연 폴더(모든 OS):** 앱을 폴더와 함께 실행하면(`raccoon-finder [--select <경로>]… [--place home|this-pc|trash|last] [<경로>]`,
   macOS 터미널에서는 `open -n "<앱>.app" --args …`) 그 폴더를 엽니다. 파일을 주면 그 폴더를 열고 파일을 고르고, `--place`는 홈·내 PC·
   휴지통·지금 폴더를 엽니다. 앱이 이미 떠 있으면 새 앱을 띄우지 않고 떠 있는 앱에 넘겨, 마지막으로 앞에 있던 창이 앞으로 오며
   엽니다(최소화나 트레이에서도 돌아옵니다). 어디에 열지는 보기 ▸ 설정 ▸ **밖에서 연 폴더**의 새 탭(기본)·새 창·활성 패널로 고릅니다.
@@ -217,7 +236,7 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
   돌아오지 않습니다. ([런처 rf-open](docs/ux/keyboard.md#런처-rf-open-winx-0308))
 - **앱 아이콘:** 와인색 사각형의 너구리 얼굴입니다. Windows의 실행 파일·설치 프로그램·시작 메뉴·작업 표시줄·설치된 앱 목록, macOS의
   앱과 Dock, Linux의 메뉴 항목, 앱의 창과 트레이(macOS는 메뉴 막대) 아이콘이 같은 아이콘을 씁니다.
-- **설치와 제거:** Windows 설치 프로그램이 런처 `rf-open.exe`를 함께 설치하고 "탐색기 대체 (실험적): 폴더를 탐색기 대신 Racoon
+- **설치와 제거:** Windows 설치 프로그램이 런처 `rf-open.exe`를 함께 설치하고 "탐색기 대체 (실험적): 폴더를 탐색기 대신 Raccoon
   Finder에서 열기"를 고를 수 있습니다(위 "설치하기"). Windows 제거 프로그램은 탐색기 대체도 되돌리고, 앱이 끝나지 않거나 설정
   백업에 실패하거나 탐색기 대체가 아직 이 런처를 부르면 아무것도 지우지 않고 멈춥니다. Linux tar.gz에는 `install.sh`와
   `uninstall.sh`가 들어 있습니다(위 "Linux (개발용)").
@@ -307,7 +326,7 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
   보입니다. 패널마다 아래의 상태 표시줄은 선택(개수와 크기), 항목 수, 거르기, 드라이브의 남은 공간을 폭에 맞춰 오른쪽부터 줄여 보입니다.
 - **설정 버전과 백업:** 설정 파일에 버전이 들어 있어 앞으로의 판이 이어 읽습니다. 읽을 수 없는 설정 파일은 덮어쓰지 않고 같은
   폴더의 `settings.toml.bak-<시각>`으로 옮긴 뒤 기본값으로 시작하며, 창이 뜨면 알립니다.
-- **설치와 제거:** Windows 설치 프로그램(내 계정에만 설치, 시작 메뉴 바로 가기, 알림의 보낸 이가 "Racoon Finder")과 제거 프로그램
+- **설치와 제거:** Windows 설치 프로그램(내 계정에만 설치, 시작 메뉴 바로 가기, 알림의 보낸 이가 "Raccoon Finder")과 제거 프로그램
   (앱의 `--cleanup`이 앱이 만든 것을 모두 지우고, 설정 백업을 고를 수 있음), macOS 디스크 이미지와 앱 안의 "완전 삭제…"(위
   "설치하기"와 "macOS 15"). 앱이 바꾼 OS 설정은 변경 원장에 적혀 있어서 지울 때 되돌립니다.
 
@@ -441,7 +460,7 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
   판(0.7.1 이후)부터 볼 수 있습니다.
 - **업데이트의 네트워크:** 프록시는 환경 변수(`HTTPS_PROXY`·`ALL_PROXY`·`NO_PROXY`)로만 정해지고, Windows 인터넷 옵션이나 macOS
   네트워크 설정의 프록시는 읽지 않습니다. 자동 확인이 실패하면(오프라인, curl 없음) 아무것도 띄우지 않고 로그에만 남기고, 지금 확인의
-  실패는 까닭을 한 줄로 알립니다. 내려받은 파일은 임시 폴더의 `RacoonFinder-update-*`에 남았다가 하루 뒤 다음 시작에 지워집니다.
+  실패는 까닭을 한 줄로 알립니다. 내려받은 파일은 임시 폴더의 `RaccoonFinder-update-*`에 남았다가 하루 뒤 다음 시작에 지워집니다.
 - **탐색기 대체는 실험적입니다.** 레지스트리 방식을 실제 Windows 11에서 아직 확인하지 못해 처음에는 꺼져 있습니다. 문제가 생기면
   탈출 키(기본 Shift)를 누른 채 열면 이번만 탐색기가 열고, 앱에서 켜기의 체크를 풀거나 제거하면 켜기 전으로 돌아옵니다. 포터블(zip)로는
   켤 수 없습니다. 앱 옆에 `rf-open.exe`가 없어지면 시작할 때 등록을 되돌리고 설정을 끕니다(등록된 명령이 없는 런처를 가리키면 폴더가
@@ -457,7 +476,7 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
   계속했지만, 이제 앱이 아직 돌 때, 설정 백업에 실패했을 때, 폴더를 여는 등록이 아직 이 설치의 `rf-open.exe`를 부를 때는 아무것도 지우지
   않고 멈춥니다(위 "설치하기"). 조용한 제거(`/VERYSILENT`)는 메시지 없이 멈추고 종료 코드 1로 끝납니다. 덮어 설치와 업데이트는
   탐색기 대체를 켜지 않습니다: 그 칸을 이번 실행에서 고를 때만 켭니다.
-- **Linux의 설치·제거:** `install.sh`는 프로그램을 데이터 폴더(`~/.local/share/RacoonFinder`)가 아닌 `~/.local/lib/RacoonFinder`에 둡니다.
+- **Linux의 설치·제거:** `install.sh`는 프로그램을 데이터 폴더(`~/.local/share/RaccoonFinder`)가 아닌 `~/.local/lib/RaccoonFinder`에 둡니다.
   `--cleanup`이 데이터 폴더를 통째로 지우기 때문입니다. 앱의 업데이트는 새 `install.sh`를 그때의 `HOME`으로 실행하므로, 설치한
   사용자로 실행한 사본이어야 제자리를 바꿉니다.
 - **아이콘:** 0.6.0까지는 앱 아이콘이 없어 OS의 기본 아이콘이 보였습니다. Windows 실행 파일의 아이콘과 버전 정보는 Windows에서 만든
@@ -586,8 +605,8 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
 - **링크:** 모든 링크는 만들 때의 대상 절대 경로를 가리켜서, 대상(이나 그 위 폴더)을 옮기면 끊어집니다. macOS 별칭은 Finder와
   별칭을 아는 앱만 따라가고, Windows 바로 가기는 탐색기가 따라갑니다. 정션은 로컬 드라이브의 폴더만 가리킵니다. 링크는 로컬
   디스크에서만 만들고, 하드 링크는 아직 없습니다. 그룹 정책으로 심볼릭 링크 권한을 받은 일반 사용자는 항목이 흐리게 보일 수 있습니다.
-- **Windows 알림의 보낸 이:** 설치형은 "Racoon Finder"로 뜹니다. 압축만 푼 zip은 앱이 Windows에 이름을 등록하지 않아 "Windows
-  PowerShell"로 뜹니다. 설치형에서 시작 메뉴의 Racoon Finder 바로 가기를 지우면 알림이 뜨지 않을 수 있습니다.
+- **Windows 알림의 보낸 이:** 설치형은 "Raccoon Finder"로 뜹니다. 압축만 푼 zip은 앱이 Windows에 이름을 등록하지 않아 "Windows
+  PowerShell"로 뜹니다. 설치형에서 시작 메뉴의 Raccoon Finder 바로 가기를 지우면 알림이 뜨지 않을 수 있습니다.
 - **`--cleanup`:** 제거 프로그램이 부르는 명령입니다. 릴리즈 빌드는 콘솔 없는 프로그램이라 명령 프롬프트에서 직접 부르면 출력이
   보이지 않고 종료 코드(0 완료, 5 일부만 지움)만 남습니다.
 - **완전 삭제(macOS)가 중간에 멈추면** 앱은 끝나지 않고 어디까지 했는지 보이는데, 이때 작업 엔진은 이미 끝나 있으므로 앱을 끝내고
@@ -615,23 +634,23 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
   탐색기 창으로 엽니다. 앱이 하지 않는 명령(속성, 보내기, 셸 확장 등)이 파일을 바꾸면 앱의 되돌리기에 남지 않습니다.
   "오른쪽 클릭에 Windows 메뉴 바로 띄우기"를 켠 동안에는 "연결 프로그램으로 열기…"와 "관리자 권한으로 실행"을 Windows
   메뉴 자신의 항목으로 합니다(앱의 메뉴가 뜨지 않고, 두 명령에는 키가 없습니다).
-- **새 판의 zip을 새 폴더에 풀면(Windows):** 설정과 작업 기록은 `racoon-finder.exe` 옆의 `data` 폴더에 있으므로, 새
+- **새 판의 zip을 새 폴더에 풀면(Windows):** 설정과 작업 기록은 `raccoon-finder.exe` 옆의 `data` 폴더에 있으므로, 새
   폴더의 앱은 처음 실행처럼 빈 설정으로 시작합니다. 탭, 배치, 창 크기를 이어 쓰려면 두 앱을 모두 끈 뒤 예전 폴더의
-  `data` 폴더를 새 폴더의 `racoon-finder.exe` 옆에 통째로 복사하고(새 폴더에 `data`가 이미 있으면 바꿉니다) 새 앱을
+  `data` 폴더를 새 폴더의 `raccoon-finder.exe` 옆에 통째로 복사하고(새 폴더에 `data`가 이미 있으면 바꿉니다) 새 앱을
   실행합니다. macOS는 설정이 앱 밖(`~/Library/Application Support/…`)에 있어 앱만 바꾸면 이어집니다.
 - **0.1에서 바로 올릴 때:** 끝나지 않은 작업을 모두 끝내거나 다음 실행의 복구 창에서 버린 뒤 새 판으로 바꾸세요. 0.1(또는
   2판 개발 중의 이전 빌드)은 복사를 되돌릴 때 휴지통에 넣지 못한 복사본을 평범한 영구 삭제 작업으로 지웠습니다. 그 작업이
   작업 기록에 끝나지 않은 채 남아 있다가 새 판의 복구 창에서 "다시 실행"을 고르면, 새 판의 복사본 지우기와 달리 복사본이
   그사이 바뀌었는지 다시 확인하지 않고 지웁니다.
 - **Windows 알림의 보낸 이(zip):** 압축만 푼 zip은 앱이 Windows에 자기 이름을 등록하지 않으므로, 작업 완료 알림에는
-  보낸 이로 "Windows PowerShell"이 보입니다. 설치 프로그램으로 설치한 앱은 "Racoon Finder"로 뜹니다.
+  보낸 이로 "Windows PowerShell"이 보입니다. 설치 프로그램으로 설치한 앱은 "Raccoon Finder"로 뜹니다.
 - **macOS의 ⌘Q, 앱 메뉴의 종료, Dock의 종료:** 묻지 않고 앱을 끝냅니다. 창의 닫기 버튼과 같은 순서로 설정을 저장하고 진행
   중인 작업을 멈춘 뒤 끝나며, 멈춘 작업은 다음 실행의 복구 창에 나옵니다. 메뉴 막대로 숨긴 동안에도 같습니다. 작업이 도는
   중에 "끝낼까요?"를 묻고 "메뉴 막대에서 계속"을 고르려면 ⌘Q 대신 창의 닫기 버튼(숨긴 동안에는 메뉴 막대 아이콘의
   "끝내기")을 씁니다. (macOS가 앱을 끝내는 길에서는 묻는 창을 띄울 수 없습니다.)
 - **macOS에서 숨은 창 되찾기:** 메뉴 막대로 숨긴 창은 Dock 아이콘을 누르거나 Finder에서 앱을 다시 열어도 돌아오지
   않습니다(macOS가 실행 중인 앱에 보내는 "다시 열기"를 지금의 창 라이브러리가 앱에 알리지 않습니다). 메뉴 막대 아이콘의
-  "창 열기"(또는 아이콘 클릭)를 쓰거나, 터미널에서 `open -n "/Applications/Racoon Finder.app"`처럼 한 번 더 실행합니다.
+  "창 열기"(또는 아이콘 클릭)를 쓰거나, 터미널에서 `open -n "/Applications/Raccoon Finder.app"`처럼 한 번 더 실행합니다.
 
 ### 아직 없는 것
 
@@ -639,7 +658,7 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
   winget·Homebrew로 설치하기
 - 상주 모드(로그인할 때 시작하고 트레이에서 기다리기)와 폴더 메뉴의 "탐색기로 열기"(M1-12), 설치 프로그램의 상주·압축 파일 연결
   선택 항목, macOS 메뉴 막대의 상주와 로그인 항목
-- 탐색기 대체의 나머지: 다른 앱의 "파일 위치 열기"(`/select`) 받기, 탐색기 오른쪽 클릭의 "Racoon Finder에서 열기", 네트워크 아이콘,
+- 탐색기 대체의 나머지: 다른 앱의 "파일 위치 열기"(`/select`) 받기, 탐색기 오른쪽 클릭의 "Raccoon Finder에서 열기", 네트워크 아이콘,
   키보드 훅으로 Win+E 받기
 - 업데이트의 stable·beta 채널(지금은 데모라 pre-release도 새 버전으로 봅니다), 깨끗한 VM에서의 설치 검증(INST-07), 권한이 필요한
   작업을 맡는 보조 프로세스(OPS-16, Windows UAC)
@@ -676,7 +695,7 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
   Win+E도를 켜면 Win+E가 앱의 "Win+E로 열 곳"을 여는지, 그 설정을 내 PC로 바꾸면 내 PC인지. 제어판(Win+R `control`)과 다른 앱의
   "파일 위치 열기"는 그대로 탐색기가 여는지. ([탐색기 대체](docs/ux/keyboard.md#탐색기-대체-winx-01020607) 1~3번)
 - [ ] **Windows, Shift는 이번만 탐색기:** Shift를 누른 채 폴더를 두 번 클릭하면 이번만 탐색기가 열고, 다음 두 번 클릭은 다시
-  앱인지. 앱을 끄고 `racoon-finder.exe`의 이름을 잠시 바꾼 뒤 폴더, 내 PC, Win+E를 열면 탐색기가 그 자리를 한 번 열고 작업
+  앱인지. 앱을 끄고 `raccoon-finder.exe`의 이름을 잠시 바꾼 뒤 폴더, 내 PC, Win+E를 열면 탐색기가 그 자리를 한 번 열고 작업
   관리자에 `rf-open.exe`와 `explorer.exe`가 거듭 뜨지 않는지(끝나면 이름을 되돌립니다). ([탐색기 대체](docs/ux/keyboard.md#탐색기-대체-winx-01020607)
   4번, [런처 rf-open](docs/ux/keyboard.md#런처-rf-open-winx-0308) 2·4번)
 - [ ] **Windows, 끄면 켜기 전으로:** 켜기의 체크를 풀면 "탐색기 대체를 껐습니다" 알림이 뜨고, 위의 길이 모두 탐색기로 돌아오는지
@@ -684,15 +703,15 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
   `reg add`로 값을 넣어 둔 PC에서는 끈 뒤 그 값이 그대로인지. Win+E도만 끄면 Win+E만 탐색기로 돌아오는지.
   ([탐색기 대체](docs/ux/keyboard.md#탐색기-대체-winx-01020607) 5·6번)
 - [ ] **Windows, 제거 프로그램이 멈출 때:** 켠 채(Win+E도 켬) 큰 복사를 돌리는 중에 제거를 시작하고 앱의
-  질문에 답하지 않으면, 30초 뒤 "Racoon Finder가 아직 실행 중이라 아무것도 지우지 않았습니다"로 멈추고 앱과 등록이 그대로인지(폴더는
+  질문에 답하지 않으면, 30초 뒤 "Raccoon Finder가 아직 실행 중이라 아무것도 지우지 않았습니다"로 멈추고 앱과 등록이 그대로인지(폴더는
   여전히 앱에서 열립니다). 복사가 끝난 뒤 다시 제거하면 끝까지 지우고, 폴더와 Win+E가 탐색기로 돌아오며 표의 키가 없는지. 연습용
-  PC에서 한 번 더: 다시 설치해 켠 뒤 앱을 끄고 `%LOCALAPPDATA%\RacoonFinder\state\ledger.json`을 다른 폴더로 옮기고 제거하면 "폴더가
-  아직 Racoon Finder에서 열리도록 되어 있지만, 앱에 되돌릴 값의 기록이 없습니다. 설정과 캐시는 지웠고, 프로그램은 남겨
+  PC에서 한 번 더: 다시 설치해 켠 뒤 앱을 끄고 `%LOCALAPPDATA%\RaccoonFinder\state\ledger.json`을 다른 폴더로 옮기고 제거하면 "폴더가
+  아직 Raccoon Finder에서 열리도록 되어 있지만, 앱에 되돌릴 값의 기록이 없습니다. 설정과 캐시는 지웠고, 프로그램은 남겨
   두었습니다"로 멈추고 설치 폴더의 `rf-open.exe`가 그대로인지. 이어서 위 "설치하기"의 마지막 방법(레지스트리 편집기에서 `rf-open.exe`를 부르는
   `command` 키만 지우기) 뒤 다시 제거하면 끝까지 지우는지.
   ([탐색기 대체](docs/ux/keyboard.md#탐색기-대체-winx-01020607) 10번, [제거 프로그램](installer/windows/README.md#what-the-uninstaller-does))
 - [ ] **Windows·macOS, 두 번째 실행은 폴더를 넘김:** 앱을 띄운 채 터미널에서 폴더를 주어 다시 실행하면(Windows
-  `racoon-finder.exe C:\Windows`, macOS `open -n "/Applications/Racoon Finder.app" --args /Applications`) 새 앱이 뜨지 않고 첫 앱의
+  `raccoon-finder.exe C:\Windows`, macOS `open -n "/Applications/Raccoon Finder.app" --args /Applications`) 새 앱이 뜨지 않고 첫 앱의
   활성 패널에 새 탭으로 열리며 창이 앞으로 오는지. 앱을 최소화했을 때와 트레이(메뉴 막대)에 숨겼을 때도 같은지. 파일 경로를 주면
   그 폴더가 열리고 파일이 골라져 있는지. ([밖에서 연 폴더](docs/ux/keyboard.md#밖에서-연-폴더-명령-줄과-두-번째-실행-winx-05) 1·3번)
 - [ ] **Windows·macOS, 지금 확인:** 보기 ▸ 설정 ▸ 업데이트 ▸ 지금 확인을 고르면 "최신 버전입니다 (0.7.1)"이 뜨는지. 확인하는 동안
@@ -862,7 +881,7 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
   알림 없이 등록이 새 경로의 `rf-open.exe`로 바뀌고, 원래 폴더의 앱을 다시 실행하면 원래 경로로 돌아오는지. `rf-open.exe`의 이름을
   바꾸고 실행하면 하위 메뉴의 켜기가 꺼져 있고 "앱 옆에 rf-open.exe가 없어 쓸 수 없음"이 보이며, 켜 둔 채였으면 등록이 되돌아가고
   설정이 꺼졌다는 알림이 뜨는지. 포터블 zip의 앱에는 "포터블 실행에서는 쓸 수 없음"이 보이는지.
-  `start "" /wait racoon-finder.exe --winx on` 뒤 `echo %errorlevel%`가 앱을 끈 채 0(이어서 `off`도 0), 앱을 띄운 채 3, 포터블에서
+  `start "" /wait raccoon-finder.exe --winx on` 뒤 `echo %errorlevel%`가 앱을 끈 채 0(이어서 `off`도 0), 앱을 띄운 채 3, 포터블에서
   2이고, `--winx maybe`는 사용법 한 줄과 2인지. ([탐색기 대체](docs/ux/keyboard.md#탐색기-대체-winx-01020607) 4·7~9번)
 - [ ] **런처 rf-open:** 앱이 떠 있을 때 폴더를 열면 런처가 시작부터 끝까지 20 ms 안에 끝나는지. 앱을 디버거로 멈춘 채 폴더를 열면
   약 3초 뒤 탐색기가 한 번 열고, 앱을 다시 움직이면 앱도 그 폴더를 한 번만 여는지. 관리자 권한으로 띄운 앱이면 탐색기가 여는지.
@@ -876,32 +895,32 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
 
 #### Windows 설치 프로그램
 
-- [ ] **설치:** `RacoonFinder-setup-…-windows-x64.exe`(ARM PC는 `-arm64.exe`)를 실행합니다. 관리자 확인 창이 뜨지 않고,
-  `%LOCALAPPDATA%\Programs\RacoonFinder`에 `racoon-finder.exe`와 `rf-open.exe`(0.7.0부터)만 설치되며(`portable` 파일이 없습니다),
-  시작 메뉴에 Racoon Finder가 생기고, 설치 마지막 화면의 "Racoon Finder 실행"으로 앱이 열리는지.
-- [ ] **탐색기 대체 칸(0.7.0):** "추가 작업 선택"의 "탐색기 대체 (실험적): 폴더를 탐색기 대신 Racoon Finder에서 열기"가 꺼진 채
+- [ ] **설치:** `RaccoonFinder-setup-…-windows-x64.exe`(ARM PC는 `-arm64.exe`)를 실행합니다. 관리자 확인 창이 뜨지 않고,
+  `%LOCALAPPDATA%\Programs\RaccoonFinder`에 `raccoon-finder.exe`와 `rf-open.exe`(0.7.0부터)만 설치되며(`portable` 파일이 없습니다),
+  시작 메뉴에 Raccoon Finder가 생기고, 설치 마지막 화면의 "Raccoon Finder 실행"으로 앱이 열리는지.
+- [ ] **탐색기 대체 칸(0.7.0):** "추가 작업 선택"의 "탐색기 대체 (실험적): 폴더를 탐색기 대신 Raccoon Finder에서 열기"가 꺼진 채
   있는지. 고르고 설치하면 설치가 끝난 뒤 폴더가 앱에서 열리고, 앱의 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기에 체크가 있는지.
   고르지 않고 설치하면 폴더가 그대로 탐색기에서 열리는지.
 - [ ] **아이콘(0.7.0):** 설치 프로그램 파일과 설치 창, 시작 메뉴(와 고른 경우 바탕 화면)의 바로 가기, 작업 표시줄, 주 창과 작업 패널
   별도 창의 제목 표시줄, 설정 → 앱의 설치된 앱 목록에 앱 아이콘(와인색 사각형의 너구리 얼굴)이 보이는지. 작업 관리자에는
-  "Racoon Finder"라는 이름으로 보이는지. zip을 푼 폴더의 `racoon-finder.exe`도 탐색기에서 같은 아이콘인지.
+  "Raccoon Finder"라는 이름으로 보이는지. zip을 푼 폴더의 `raccoon-finder.exe`도 탐색기에서 같은 아이콘인지.
 - [ ] **알림의 보낸 이:** 설치한 앱에서 알림이 뜨는 일(예: 큰 복사 작업이 끝날 때)을 하고, 알림 위쪽의 보낸 이가
-  "Racoon Finder"(앱 아이콘 포함)로 보이는지. 시작 메뉴에서 연 경우와 설치 직후 "실행"으로 연 경우 둘 다.
+  "Raccoon Finder"(앱 아이콘 포함)로 보이는지. 시작 메뉴에서 연 경우와 설치 직후 "실행"으로 연 경우 둘 다.
 - [ ] **덮어 설치(업그레이드):** 앱을 켜 둔 채 이전 버전 설치 프로그램으로 설치한 뒤 새 버전을 실행합니다. 설치 프로그램이
   앱을 닫고 덮어쓰며, 설치된 앱 목록에 항목이 하나뿐이고, 설정과 작업 기록이 그대로인지. 0.7.0부터: 덮어 설치할 때 탐색기 대체
   칸이 늘 꺼진 채 나오는지. 켜 둔 탐색기 대체는 고르지 않아도 켜진 채 남고, 앱에서 끈 탐색기 대체는 덮어 설치한 뒤에도 꺼져 있는지.
 - [ ] **지우기, 백업 없이:** 설정 → 앱에서 지울 때 "설정을 백업할까요?"에 **아니요**. 문서 폴더에 백업 파일이 생기지 않는지.
-- [ ] **지우기, 백업과 함께:** 다시 설치해 설정을 바꾼 뒤 지우면서 **예**. 문서 폴더에 `RacoonFinder-settings-backup.toml`
+- [ ] **지우기, 백업과 함께:** 다시 설치해 설정을 바꾼 뒤 지우면서 **예**. 문서 폴더에 `RaccoonFinder-settings-backup.toml`
   하나가 생기고 바꾼 설정이 들어 있는지. 앱이 켜져 있어도 지우기가 앱을 끄고 진행하는지.
-- [ ] **지운 뒤:** `%APPDATA%\RacoonFinder`, `%LOCALAPPDATA%\RacoonFinder`, `%LOCALAPPDATA%\Programs\RacoonFinder`(`rf-open.exe`도),
+- [ ] **지운 뒤:** `%APPDATA%\RaccoonFinder`, `%LOCALAPPDATA%\RaccoonFinder`, `%LOCALAPPDATA%\Programs\RaccoonFinder`(`rf-open.exe`도),
   시작 메뉴(과 고른 경우 바탕 화면)의 바로 가기, 설치된 앱 목록의 항목이 모두 없는지. 탐색기 대체를 켠 채 지웠으면 그 키가 없거나
   켜기 전의 값이고, 폴더가 탐색기에서 열리는지.
 - [ ] **`--cleanup` 계획과 실행 중인 작업:** 큰 복사를 돌리는 중에 제거를 시작하면 앱 창에 평소 닫을 때와 같은 질문이 뜨는지(답하지
-  않으면 30초 뒤 제거 프로그램이 "아직 실행 중"이라고 알림). 제거 뒤 `%LOCALAPPDATA%\RacoonFinder\cache\thumbs`(썸네일 캐시)도 없는지.
+  않으면 30초 뒤 제거 프로그램이 "아직 실행 중"이라고 알림). 제거 뒤 `%LOCALAPPDATA%\RaccoonFinder\cache\thumbs`(썸네일 캐시)도 없는지.
 - [ ] **zip과 함께:** 설치형을 쓰는 PC에 zip을 푼 폴더가 있어도(그 폴더의 `data`와 `portable` 포함) 설치와 삭제가 그 폴더를
   건드리지 않는지.
 - [ ] **설치 프로그램의 언어(0.5.0):** 영어 Windows에서 설치하면 언어를 묻지 않고 영어로(바탕 화면 바로 가기 항목, 마지막 페이지의
-  "Launch Racoon Finder"), 한국어 Windows에서는 한국어로, 그 밖의 언어(예: 일본어)에서는 English가 골라진 언어 선택 창이 뜨는지. 지울
+  "Launch Raccoon Finder"), 한국어 Windows에서는 한국어로, 그 밖의 언어(예: 일본어)에서는 English가 골라진 언어 선택 창이 뜨는지. 지울
   때의 설정 백업 질문과 오류 알림도 설치한 언어인지. 0.4.0(한국어만)을 설치해 둔 영어 Windows에서 0.5.0으로 덮어 설치하면 앞의 언어인
   한국어를 따르는지. ([언어](docs/ux/keyboard.md#언어-i18n-0102))
 
@@ -927,10 +946,10 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
 - [ ] **공유…:** 항목 하나·여러 개의 "공유…"가 그 자리 아래에 공유 메뉴를 띄우고 AirDrop·메일로 보낼 수 있는지(이름에
   한글이 든 파일도 같은 파일이 첨부되는지). 빈 곳 메뉴에는 "공유…"가 없는지. ([Windows 메뉴와 macOS 공유](docs/ux/keyboard.md#windows-메뉴와-macos-공유-ops-05) 12번)
 
-- [ ] **디스크 이미지 설치:** `RacoonFinder-demo-<버전>-macos-arm64.dmg`를 열면 `Racoon Finder.app`, `Applications` 바로 가기,
+- [ ] **디스크 이미지 설치:** `RaccoonFinder-demo-<버전>-macos-arm64.dmg`를 열면 `Raccoon Finder.app`, `Applications` 바로 가기,
   `데모-안내.txt`가 보이고, 앱을 Applications로 끌어 놓으면 복사되고, 꺼낸 뒤 앱이 열리는지(처음에는 경고 → "그래도 열기").
   새 판의 dmg로 한 번 더 덮어 옮겨도 열리는지.
-- [ ] **아이콘(0.7.0):** dmg 창과 응용 프로그램 폴더의 `Racoon Finder.app`, 실행 중의 Dock과 ⌘Tab에 앱 아이콘(와인색 사각형의
+- [ ] **아이콘(0.7.0):** dmg 창과 응용 프로그램 폴더의 `Raccoon Finder.app`, 실행 중의 Dock과 ⌘Tab에 앱 아이콘(와인색 사각형의
   너구리 얼굴)이 보이는지. 0.6.0까지는 빈 앱 아이콘이었습니다.
 - [ ] **썸네일(Quick Look):** 특대 아이콘으로 연 사진 폴더에서 JPG·PNG·HEIC·MP4·PDF·Keynote의 그림이 Finder와 같게 오는지.
   투명한 PNG의 가장자리가 어둡게 번지지 않는지, 손상된 JPG와 0바이트 파일이 있어도 창이 멈추지 않는지, Quick Look이 앱 번들에서
@@ -938,9 +957,9 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
   ([썸네일 공급자](docs/ux/keyboard.md#썸네일-공급자-view-09) 2~4번)
 - [ ] **별칭:** 파일과 폴더의 "링크 만들기 ▸ 별칭"이 "이름 별칭"을 만들고 Finder가 더블클릭으로 원본을 여는지(원본을 옮겨도 따라가는지),
   되돌리기 뒤 별칭만 없어지는지. 마우스 4·5번 버튼이 macOS에서 뒤로·앞으로로 오는지. ([링크 만들기](docs/ux/keyboard.md#링크-만들기-ops-08) 4번)
-- [ ] **완전 삭제…:** `/Applications`의 앱에서 보기 ▸ 설정 맨 아래의 "Racoon Finder 완전 삭제…"가 목록과 체크박스가 있는 창을 띄우고
-  취소하면 아무것도 바뀌지 않는지. 체크를 켜고 지우면 앱이 끝나고 `~/Documents/RacoonFinder-settings-backup.toml`이 생기며(한 번 더 하면
-  `-2`), `~/Library/Application Support|Caches|Logs/io.github.doguri25.RacoonFinder`와 `~/Library/Preferences`의 plist가 없고 휴지통에
+- [ ] **완전 삭제…:** `/Applications`의 앱에서 보기 ▸ 설정 맨 아래의 "Raccoon Finder 완전 삭제…"가 목록과 체크박스가 있는 창을 띄우고
+  취소하면 아무것도 바뀌지 않는지. 체크를 켜고 지우면 앱이 끝나고 `~/Documents/RaccoonFinder-settings-backup.toml`이 생기며(한 번 더 하면
+  `-2`), `~/Library/Application Support|Caches|Logs/io.github.doguri25.RaccoonFinder`와 `~/Library/Preferences`의 plist가 없고 휴지통에
   앱이 있는지(꺼내서 다시 실행하면 처음 실행처럼 열림). 복사 작업을 돌려 둔 채 고르면 작업이 진행 중이라는 두 번째 질문이 뜨고, 다른 계정이
   넣은 앱이면 데이터만 지우고 "직접 휴지통으로 옮겨 주세요"가 뜨는지. ([앱 지우기](docs/ux/keyboard.md#앱-지우기-inst-0405) 1~4번)
 
@@ -1020,10 +1039,10 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
   행을 창 밖으로 끌고 나가도 OS의 끌기가 시작되지 않는지, 창 A의 행을 창 B 위에 놓으면 아무 일도 없는지.
   ([끌어 놓기](docs/ux/keyboard.md#끌어-놓기-dnd) 9번, 38번, 46번)
 - [ ] **Linux 설치와 제거(0.7.0, 개발용):** tar.gz를 풀고 `./install.sh`를 실행하면 위 "Linux (개발용)" 표의 네 곳에 생기고, 프로그램
-  메뉴에 Racoon Finder가 앱 아이콘과 함께 보이며, 메뉴와 터미널의 `racoon-finder`로 열리는지(창과 작업 표시줄에도 앱 아이콘). 앱을
+  메뉴에 Raccoon Finder가 앱 아이콘과 함께 보이며, 메뉴와 터미널의 `raccoon-finder`로 열리는지(창과 작업 표시줄에도 앱 아이콘). 앱을
   띄운 채 `./install.sh`를 다시 실행하면 아무것도 바꾸지 않고 종료 코드 3인지, 앱을 끄고 다시 실행하면 덮어 설치되고 설정과 작업
-  기록이 그대로인지. `~/.local/lib/RacoonFinder/uninstall.sh --keep-data`는 프로그램·링크·메뉴 항목·아이콘만 지우고
-  `~/.local/share/RacoonFinder`를 남기는지. 다시 설치한 뒤 `uninstall.sh --backup-settings ~/rf-settings.toml`은 그 파일을 만들고
+  기록이 그대로인지. `~/.local/lib/RaccoonFinder/uninstall.sh --keep-data`는 프로그램·링크·메뉴 항목·아이콘만 지우고
+  `~/.local/share/RaccoonFinder`를 남기는지. 다시 설치한 뒤 `uninstall.sh --backup-settings ~/rf-settings.toml`은 그 파일을 만들고
   데이터 폴더까지 지우는지. 풀린 폴더의 `./uninstall.sh`를 한 번 더 실행하면 "설치되어 있지 않습니다"라고 하는지.
 
 - [ ] **파일마다 묻기와 두 정책:** 보기 ▸ 설정 ▸ "복사·이동 오류는 파일마다 묻기"를 켜고 쓰기를 막은 폴더로 파일 넷을 복사해 "다시
@@ -1079,7 +1098,7 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
   "몇 번째, 모두 몇 개"를 읽는지. ([메뉴의 키](docs/ux/keyboard.md#메뉴의-키-key-02-theme-07) 1~5번)
 - [ ] **밖에서 연 폴더의 설정과 길:** 보기 ▸ 설정 ▸ 밖에서 연 폴더를 새 창으로 바꾸고 폴더를 주어 다시 실행하면 새 창이 지금 창에서
   오른쪽 아래로 비켜 뜨고 왼쪽 패널이 그 폴더인지, 활성 패널로 바꾸면 활성 패널의 탭이 그 폴더로 가고 탭 수가 그대로인지. 바탕 화면
-  바로 가기로 해도 같은지(Windows 대상 `"…\racoon-finder.exe" "C:\Users\"`, macOS는 같은 `open -n` 명령의 셸 스크립트나 단축어).
+  바로 가기로 해도 같은지(Windows 대상 `"…\raccoon-finder.exe" "C:\Users\"`, macOS는 같은 `open -n` 명령의 셸 스크립트나 단축어).
   `--place this-pc`·`trash`·`home`·`last`가 내 PC·휴지통·홈·지금 폴더를 열고, `--wine`은 앱이 떠 있을 때와 꺼져 있을 때 모두
   `win_e_opens`의 자리를 여는지. 터미널의 `.`이나 상대 경로는 그 터미널의 폴더를 여는지. 새 폴더 이름 상자를 띄운 채 활성 패널로
   열면 이름 상자가 그대로이고 폴더는 그 뒤에 새 탭으로 열리는지. "끝낼까요?"에서 끝내기를 누른 직후 다시 실행하면 앱이 끝난 뒤
@@ -1093,10 +1112,10 @@ Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목�
 - [ ] **Windows 설치형:** 서명된 새 릴리스에서 설치하고 다시 시작 → 앱이 끝나고 새 버전이 다시 뜨며 설정과 탭이 그대로인지.
   포터블 zip은 "이 사본은 스스로 바꿀 수 없습니다" 줄과 내려받기 페이지만 있는지.
 - [ ] **macOS, `/Applications`의 앱:** 설치하고 다시 시작 → 몇 초 안에 새 버전이 열리고 격리 확인 창이 뜨지 않으며,
-  `/Applications`에 `.Racoon Finder.app.new`·`.old`가 남지 않고 `hdiutil info`에 붙은 이미지가 없는지. 받은 `.dmg` 안의 앱을
+  `/Applications`에 `.Raccoon Finder.app.new`·`.old`가 남지 않고 `hdiutil info`에 붙은 이미지가 없는지. 받은 `.dmg` 안의 앱을
   바로 열었을 때는 설치하고 다시 시작이 없고 페이지만 있는지.
 - [ ] **Linux:** `install.sh`로 설치한 사본(메뉴나 `~/.local/bin`의 링크로 실행)은 설치하고 다시 시작 → 앱이 끝나고 새 버전이 다시
-  뜨는지. tar.gz를 풀기만 하고 실행한 사본은 페이지만 있는지. 무슨 일이 있었는지는 내려받기 폴더(`RacoonFinder-update-*`)의
+  뜨는지. tar.gz를 풀기만 하고 실행한 사본은 페이지만 있는지. 무슨 일이 있었는지는 내려받기 폴더(`RaccoonFinder-update-*`)의
   `install.log`에 있습니다. ([업데이트](docs/ux/keyboard.md#업데이트-prd-43) 5·8·12~15번)
 
 #### 2판에서 이어지는 확인
