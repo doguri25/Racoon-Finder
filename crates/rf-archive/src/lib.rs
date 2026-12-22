@@ -16,9 +16,12 @@ mod codec;
 mod format;
 mod index;
 mod names;
+mod packed;
+mod pass;
 mod provider;
 mod source;
 mod stream;
+mod tar;
 mod zip;
 
 pub use format::{Format, unpacked_name};

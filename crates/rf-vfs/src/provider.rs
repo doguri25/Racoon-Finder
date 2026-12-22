@@ -186,6 +186,10 @@ const SETTABLE: Attributes = Attributes::READONLY
     .union(Attributes::SYSTEM)
     .union(Attributes::ARCHIVE);
 
+/// What a job that is going to read many files holds while it does (`Provider::reading`).
+/// Dropping it lets go of what was made ready for that.
+pub trait Reading: Send + Debug {}
+
 impl MetadataPatch {
     /// The modification, access and creation times of `entry`, to put them on a copy; no
     /// attributes.
@@ -349,6 +353,19 @@ pub trait Provider: Send + Sync + Debug {
     fn unlock(&self, path: &VPath, password: &Password) -> Result<()> {
         let _ = password;
         Err(unsupported("unlock", path))
+    }
+
+    /// Says that the thread that calls is about to read the files at and below `items`: one after
+    /// the other as `list` gives them, what is in a folder before what comes after it. It may
+    /// leave out some. It holds what comes back until it is done.
+    ///
+    /// It changes nothing but how long that takes: an archive that packs its files as one stream
+    /// goes through it once, and keeps for a while what comes before it is asked for. `cancel`
+    /// ends that too: an open then fails with `Error::Cancelled`. The default implementation
+    /// gives `None`: each file opens as fast by itself.
+    fn reading(&self, items: &[&VPath], cancel: &CancelToken) -> Option<Box<dyn Reading>> {
+        let _ = (items, cancel);
+        None
     }
 
     /// What the link at `path` leads to, exactly as it is stored; a relative target stays

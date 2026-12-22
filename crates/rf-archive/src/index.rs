@@ -1,5 +1,6 @@
 //! What is in an archive: the items as it lists them, and the folder tree they make.
 
+use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
 use std::time::SystemTime;
 
@@ -24,10 +25,10 @@ pub(crate) enum RawName {
 }
 
 impl RawName {
-    fn len(&self) -> usize {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
         match self {
-            RawName::Bytes(bytes) => bytes.len(),
-            RawName::Text(text) => text.len(),
+            RawName::Bytes(bytes) => bytes,
+            RawName::Text(text) => text.as_bytes(),
         }
     }
 }
@@ -45,6 +46,8 @@ pub(crate) struct Item {
     pub(crate) created: Option<SystemTime>,
     pub(crate) accessed: Option<SystemTime>,
     pub(crate) attributes: Attributes,
+    /// Where a link leads, when the list says it and not the bytes of the item.
+    pub(crate) link: Option<Box<RawName>>,
 }
 
 impl Item {
@@ -58,6 +61,19 @@ impl Item {
             created: None,
             accessed: None,
             attributes: Attributes::empty(),
+            link: None,
+        }
+    }
+
+    /// Gives the item what the mode of a Unix system says of it.
+    pub(crate) fn set_unix_mode(&mut self, mode: Option<u32>) {
+        if self.kind != EntryKind::File {
+            return;
+        }
+        // What a new file has on Windows; Unix knows no such bit.
+        self.attributes |= Attributes::ARCHIVE;
+        if mode.is_some_and(|mode| mode != 0 && mode & 0o222 == 0) {
+            self.attributes |= Attributes::READONLY;
         }
     }
 }
@@ -72,7 +88,7 @@ pub(crate) struct Items {
 impl Items {
     /// Adds the next item. Fails when the list has more than any archive a person made.
     pub(crate) fn push(&mut self, item: Item) -> Result<(), ArchiveProblem> {
-        self.name_bytes += item.name.len();
+        self.name_bytes += item.name.as_bytes().len();
         if self.list.len() >= MAX_ITEMS || self.name_bytes > MAX_NAME_BYTES {
             return Err(ArchiveProblem::Swells);
         }
@@ -82,6 +98,11 @@ impl Items {
 
     pub(crate) fn as_slice(&self) -> &[Item] {
         &self.list
+    }
+
+    /// The item `at`, which must be there.
+    pub(crate) fn get_mut(&mut self, at: usize) -> &mut Item {
+        &mut self.list[at]
     }
 
     /// What the names that are bytes are most likely in.
@@ -182,7 +203,32 @@ impl Tree {
             };
             tree.nodes[at_index(node)].item = u32::try_from(at).unwrap_or(NO_ITEM);
         }
+        if shape.hide_mac_files {
+            tree.hide_doubles();
+        }
         Ok(tree)
+    }
+
+    /// Leaves out `._name` next to `name`: a tar of macOS keeps there what only macOS has of an
+    /// item.
+    fn hide_doubles(&mut self) {
+        let is_double = |&node: &NodeId| {
+            let Node {
+                name, parent, dir, ..
+            } = &self.nodes[at_index(node)];
+            let of = name.strip_prefix("._");
+            !dir && of.is_some_and(|name| self.child(*parent, name).is_some())
+        };
+        let len = u32::try_from(self.nodes.len()).unwrap_or(NO_ITEM);
+        let doubles: HashSet<NodeId> = (1..len).filter(is_double).collect();
+        let parents: HashSet<NodeId> = doubles.iter().map(|&node| self.parent(node)).collect();
+        for &node in &doubles {
+            self.forget_name(node);
+        }
+        for parent in parents {
+            let children = &mut self.nodes[at_index(parent)].children;
+            children.retain(|child| !doubles.contains(child));
+        }
     }
 
     fn hash(&self, parent: NodeId, name: &str) -> u64 {
@@ -238,13 +284,18 @@ impl Tree {
     }
 
     fn rename(&mut self, node: NodeId, name: String) {
-        let parent = self.nodes[at_index(node)].parent;
-        let old = self.hash(parent, &self.nodes[at_index(node)].name);
-        if let Ok(entry) = self.by_name.find_entry(old, |&other| other == node) {
-            entry.remove();
-        }
+        self.forget_name(node);
         self.nodes[at_index(node)].name = name.into();
         self.put(node);
+    }
+
+    /// Makes `node` impossible to find by its name.
+    fn forget_name(&mut self, node: NodeId) {
+        let Node { name, parent, .. } = &self.nodes[at_index(node)];
+        let hash = self.hash(*parent, name);
+        if let Ok(entry) = self.by_name.find_entry(hash, |&other| other == node) {
+            entry.remove();
+        }
     }
 
     fn add(&mut self, parent: NodeId, name: String, dir: bool) -> Result<NodeId, ArchiveProblem> {

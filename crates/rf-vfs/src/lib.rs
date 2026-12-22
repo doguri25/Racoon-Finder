@@ -18,7 +18,7 @@ pub use local::LocalProvider;
 pub use names::{NameFolding, fold_name, name_text};
 pub use provider::{
     Capabilities, DeleteMode, Deleted, LIST_BATCH_SIZE, LinkTarget, MetadataPatch, Password,
-    Provider, ReadStream, RenameMode, WriteMode, WriteStream,
+    Provider, ReadStream, Reading, RenameMode, WriteMode, WriteStream,
 };
 pub use registry::Vfs;
 pub use rf_platform::{DataRanges, DiskSpace, RootKind, TrashId, TrashItem, TrashStamp};

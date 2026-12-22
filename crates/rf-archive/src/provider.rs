@@ -5,21 +5,23 @@ use std::fmt;
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant, SystemTime};
 
 use rf_core::{Attributes, Entry, EntryKind, Error, ErrorKind, Os, Result, Scheme, VPath};
 use rf_vfs::{
     CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, LIST_BATCH_SIZE, LinkTarget,
-    LocalProvider, Password, Provider, ReadStream, RenameMode, WatchHandle, WatchSink, WriteMode,
-    WriteStream,
+    LocalProvider, Password, Provider, ReadStream, Reading, RenameMode, WatchHandle, WatchSink,
+    WriteMode, WriteStream,
 };
 
 use crate::format::Format;
-use crate::index::{Items, NodeId, ROOT, Shape, Tree};
+use crate::index::{Items, NodeId, ROOT, RawName, Shape, Tree};
 use crate::names::NameEncoding;
+use crate::pass::{self, Pass};
 use crate::source::{Part, Parts, Spool};
-use crate::stream::{Backend, ItemStream};
-use crate::zip;
+use crate::stream::{Backend, ItemStream, Stoppable};
+use crate::{packed, tar, zip};
 
 /// How many archives stay open: the list of one is in memory until it is the longest unused.
 const OPEN: usize = 8;
@@ -68,6 +70,28 @@ pub struct ArchiveProvider {
     passwords: Mutex<HashMap<VPath, Vec<Password>>>,
     /// The archives that are open, the latest used last.
     open: Mutex<Vec<Arc<Book>>>,
+    /// The jobs that read many items, each by its thread.
+    passes: Passes,
+}
+
+/// Files of an archive: their places in its list, and their sizes.
+type Files = Vec<(usize, u64)>;
+type Passes = Arc<Mutex<Vec<(ThreadId, Arc<Pass>)>>>;
+
+/// What a job holds while it reads: its passes end with it.
+#[derive(Debug)]
+struct Held {
+    all: Passes,
+    mine: Vec<Arc<Pass>>,
+}
+
+impl Reading for Held {}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let is_mine = |pass: &Arc<Pass>| self.mine.iter().any(|mine| Arc::ptr_eq(mine, pass));
+        lock(&self.all).retain(|(_, pass)| !is_mine(pass));
+    }
 }
 
 /// An archive that something asked for.
@@ -131,19 +155,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A reader that ends with an error when it is cancelled.
-struct Cancelled<'a>(&'a mut dyn Read, &'a CancelToken);
-
-impl Read for Cancelled<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.1.is_cancelled() {
-            // Not `Interrupted`: a copy tries that again.
-            return Err(io::Error::other("cancelled"));
-        }
-        self.0.read(buf)
-    }
-}
-
 impl ArchiveProvider {
     /// A provider that keeps what it must keep for a while in files of the folder `temp`.
     pub fn new(temp: PathBuf) -> ArchiveProvider {
@@ -153,6 +164,7 @@ impl ArchiveProvider {
             encodings: Mutex::default(),
             passwords: Mutex::default(),
             open: Mutex::default(),
+            passes: Arc::default(),
         }
     }
 
@@ -345,15 +357,20 @@ impl ArchiveProvider {
             }
         } else {
             let place = self.place(file, false, cancel, deep + 1)?;
-            let mut inner = self.open_item(place, file)?;
-            let spool = Spool::fill(&mut Cancelled(&mut inner, cancel), &self.temp);
+            let inner = self.open_item(place, file)?;
+            let spool = Spool::fill(&mut Stoppable(inner, cancel.clone()), &self.temp);
             Part::Spooled(Arc::new(spool.map_err(failed)?))
         };
         let parts = Parts::new(vec![part]);
-        let (items, backend) = match Format::of(&mut parts.reader()).map_err(failed)? {
-            Some(Format::Zip) => zip::open(parts, cancel).map_err(failed)?,
+        let name = file.file_name().unwrap_or_default();
+        let name = name.to_string_lossy();
+        let (items, backend) = match Format::of(&mut parts.reader(), &name).map_err(failed)? {
+            Some(Format::Zip) => zip::open(parts, cancel),
+            Some(Format::Tar) => tar::open(parts, cancel),
+            Some(Format::Packed(codec)) => packed::open(parts, codec, &name, cancel),
             None => return Err(Error::Unsupported(format!("{file} is no archive"))),
-        };
+        }
+        .map_err(failed)?;
         Ok(Archive {
             stamp,
             guessed: items.encoding(),
@@ -372,8 +389,21 @@ impl ArchiveProvider {
             .filter(|_| place.entry().kind == EntryKind::File)
             .ok_or_else(|| failed(rf_platform::fsops::not_a_regular_file()))?;
         let file = path.holder().unwrap_or_else(|| path.clone());
-        self.open_at(&place, at, self.passwords(&file))
-            .map_err(failed)
+        let pass = self.pass(&place);
+        self.open_at(&place, at, self.passwords(&file), pass.clone())
+            .map_err(|error| match pass {
+                Some(pass) if pass.is_cancelled() => Error::Cancelled,
+                _ => failed(error),
+            })
+    }
+
+    /// The pass this thread has said it reads the archive of `place` with.
+    fn pass(&self, place: &Place) -> Option<Arc<Pass>> {
+        let me = thread::current().id();
+        lock(&self.passes)
+            .iter()
+            .find(|(thread, pass)| *thread == me && pass.is_of(&place.archive.backend))
+            .map(|(_, pass)| Arc::clone(pass))
     }
 
     fn open_at(
@@ -381,10 +411,15 @@ impl ArchiveProvider {
         place: &Place,
         at: usize,
         passwords: Vec<Password>,
+        pass: Option<Arc<Pass>>,
     ) -> io::Result<ItemStream> {
         let size = place.archive.items.as_slice()[at].size;
         let backend = Arc::clone(&place.archive.backend);
-        let reopen = Arc::new(move || backend.open(at, &passwords));
+        let reopen = Arc::new(move || {
+            pass.as_ref()
+                .and_then(|pass| pass.open(at, &passwords))
+                .unwrap_or_else(|| pass::open(&*backend, at, &passwords))
+        });
         ItemStream::open(reopen, size, self.temp.clone())
     }
 
@@ -395,16 +430,23 @@ impl ArchiveProvider {
             .tree
             .item(place.node)
             .ok_or_else(|| missing("read the link", path))?;
-        if place.archive.items.as_slice()[at].size > MAX_LINK {
+        let item = &place.archive.items.as_slice()[at];
+        match item.link.as_deref() {
+            Some(RawName::Text(text)) => return Ok(text.to_string()),
+            Some(RawName::Bytes(text)) => {
+                return Ok(link_in(text.to_vec(), place.encoding));
+            }
+            None => {}
+        }
+        if item.size > MAX_LINK {
             return Err(failed(rf_core::ArchiveProblem::Damaged.into()));
         }
         let mut text = Vec::new();
         let file = path.holder().unwrap_or_else(|| path.clone());
-        self.open_at(place, at, self.passwords(&file))
+        self.open_at(place, at, self.passwords(&file), None)
             .and_then(|mut stream| stream.read_to_end(&mut text))
             .map_err(failed)?;
-        // In UTF-8 when it is that, whatever the names are in.
-        Ok(String::from_utf8(text).unwrap_or_else(|text| place.encoding.read(text.as_bytes())))
+        Ok(link_in(text, place.encoding))
     }
 
     /// `place`, or what the link there leads to in the end. A link that leads out of the archive
@@ -458,7 +500,30 @@ impl ArchiveProvider {
     }
 }
 
+/// The target of a link: in UTF-8 when it is that, whatever the names are in.
+fn link_in(text: Vec<u8>, encoding: NameEncoding) -> String {
+    String::from_utf8(text).unwrap_or_else(|text| encoding.read(text.as_bytes()))
+}
+
 impl Place {
+    /// Every file at the node and below it with its size, in the order a job comes to them: as the
+    /// lists have them, what is in a folder before what is after it.
+    fn files(&self) -> Files {
+        let items = self.archive.items.as_slice();
+        let mut files = Vec::new();
+        let mut nodes = vec![self.node];
+        while let Some(node) = nodes.pop() {
+            nodes.extend(self.tree.children(node).iter().rev());
+            if let Some(at) = self.tree.item(node)
+                && !self.tree.is_dir(node)
+                && items[at].kind == EntryKind::File
+            {
+                files.push((at, items[at].size));
+            }
+        }
+        files
+    }
+
     fn entry(&self) -> Entry {
         self.tree
             .entry(self.node, self.archive.items.as_slice(), Os::CURRENT)
@@ -573,6 +638,40 @@ impl Provider for ArchiveProvider {
         Ok(Box::new(self.open_item(place, path)?))
     }
 
+    fn reading(&self, items: &[&VPath], cancel: &CancelToken) -> Option<Box<dyn Reading>> {
+        let mut wanted: Vec<(Arc<Archive>, Files)> = Vec::new();
+        for path in items {
+            // What is wrong with it is for the open to say.
+            let Ok(place) = self.place(path, false, cancel, 0) else {
+                continue;
+            };
+            let files = place.files();
+            match wanted
+                .iter_mut()
+                .find(|(archive, _)| Arc::ptr_eq(archive, &place.archive))
+            {
+                Some((_, all)) => all.extend(files),
+                None => wanted.push((place.archive, files)),
+            }
+        }
+        let mine: Vec<Arc<Pass>> = wanted
+            .into_iter()
+            .filter_map(|(archive, files)| {
+                let backend = Arc::clone(&archive.backend);
+                Pass::new(backend, files, cancel.clone(), self.temp.clone()).map(Arc::new)
+            })
+            .collect();
+        if mine.is_empty() {
+            return None;
+        }
+        let me = thread::current().id();
+        lock(&self.passes).extend(mine.iter().map(|pass| (me, Arc::clone(pass))));
+        Some(Box::new(Held {
+            all: Arc::clone(&self.passes),
+            mine,
+        }))
+    }
+
     fn unlock(&self, path: &VPath, password: &Password) -> Result<()> {
         let place = self.place(path, false, &CancelToken::new(), 0)?;
         let Some(at) = ArchiveProvider::locked_item(&place) else {
@@ -580,7 +679,7 @@ impl Provider for ArchiveProvider {
         };
         let failed = |error| Error::io("unlock", path.clone(), error);
         let mut stream = self
-            .open_at(&place, at, vec![password.clone()])
+            .open_at(&place, at, vec![password.clone()], None)
             .map_err(failed)?;
         if place.archive.items.as_slice()[at].size <= PROVED {
             io::copy(&mut stream, &mut io::sink()).map_err(failed)?;

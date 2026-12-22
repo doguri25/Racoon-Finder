@@ -422,10 +422,7 @@ fn item_of(name: &[u8], made_by: u16, attributes: u32, packed: &Body, extra: Ext
         None => RawName::Bytes(name.into()),
     };
     let backslash = !unix;
-    let last = match &name {
-        RawName::Bytes(bytes) => bytes.last().copied(),
-        RawName::Text(text) => text.as_bytes().last().copied(),
-    };
+    let last = name.as_bytes().last().copied();
     let kind = match mode.map_or(0, |mode| mode & 0o170_000) {
         _ if last == Some(b'/') || (backslash && last == Some(b'\\')) => EntryKind::Dir,
         // With bytes it is a file, whatever it says.
@@ -451,12 +448,8 @@ fn item_of(name: &[u8], made_by: u16, attributes: u32, packed: &Body, extra: Ext
     ] {
         item.attributes.set(attribute, dos & bit != 0);
     }
-    if unix && kind == EntryKind::File {
-        // What a new file has on Windows; Unix knows no such bit.
-        item.attributes |= Attributes::ARCHIVE;
-        if mode.is_some_and(|mode| mode != 0 && mode & 0o222 == 0) {
-            item.attributes |= Attributes::READONLY;
-        }
+    if unix {
+        item.set_unix_mode(mode);
     }
     if packed.flags & ENCRYPTED != 0 {
         item.attributes |= Attributes::ENCRYPTED;

@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rf_core::ArchiveProblem;
-use rf_vfs::{Password, ReadStream};
+use rf_vfs::{CancelToken, Password, ReadStream};
 
+use crate::pass::{Run, Way};
 use crate::source::Spool;
 
 /// The items of an archive that is open: each format has one.
@@ -18,6 +19,31 @@ pub(crate) trait Backend: Send + Sync + fmt::Debug {
     /// A locked item is [`ArchiveProblem::PasswordNeeded`] without any, and
     /// [`ArchiveProblem::PasswordWrong`] when none of them is right.
     fn open(&self, at: usize, passwords: &[Password]) -> io::Result<Box<dyn Read + Send>>;
+
+    /// Where the item `at` is: by itself, or in a run with others.
+    fn way(&self, at: usize) -> Way {
+        let _ = at;
+        Way::Alone
+    }
+
+    /// Starts to go through the run `run`, in front of its first item.
+    fn start(&self, run: usize, passwords: &[Password]) -> io::Result<Box<dyn Run>> {
+        let _ = (run, passwords);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// A reader that ends with an error when it is cancelled.
+pub(crate) struct Stoppable<R>(pub(crate) R, pub(crate) CancelToken);
+
+impl<R: Read> Read for Stoppable<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.1.is_cancelled() {
+            // Not `Interrupted`: a copy tries that again.
+            return Err(io::Error::other("cancelled"));
+        }
+        self.0.read(buf)
+    }
 }
 
 /// An error of a decoder, as what it tells of the archive. An error of the file it reads (the

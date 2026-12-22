@@ -12,13 +12,17 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bzip2 = "0.6.1"
 chardetng = "1.0.0"
 crc32fast = "1.5.0"
 encoding_rs = "0.8.42"
+flate2 = { version = "1.1.10", default-features = false, features = ["runtime_detection", "zlib-rs"] }
 # Finds an item by its folder and name without keeping the names twice.
 hashbrown = "0.17.1"
 # The local times that a zip keeps, by the system's time zone.
 jiff = "0.2.38"
+lz4_flex = "0.14.2"
+lzma-rust2 = "0.26.1"
 rf-core = { version = "0.9.0", path = "../rf-core" }
 rf-platform = { version = "0.9.0", path = "../rf-platform" }
 rf-vfs = { version = "0.9.0", path = "../rf-vfs" }
@@ -30,3 +34,8 @@ unicode-normalization = "0.1.26"
 # Unpacks the items of a zip; its list is read here (`zip`). In Rust alone, so nothing is built by a
 # C compiler: deflate by zlib-rs, bzip2 by libbz2-rs, and zstd not at all (`codec` does with ruzstd).
 zip = { version = "9.10.0", default-features = false, features = ["aes-crypto", "bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "ppmd", "xz"] }
+
+[dev-dependencies]
+rf-jobs = { version = "0.9.0", path = "../rf-jobs" }
+# Makes the tars of the tests: this crate has a reader of its own.
+tar = { version = "0.4.47", default-features = false }

@@ -1,7 +1,7 @@
 //! What the archive tests share.
 #![allow(dead_code, reason = "each test program uses a part of it")]
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use rf_archive::ArchiveProvider;
@@ -71,4 +71,10 @@ pub fn noise(len: usize) -> Vec<u8> {
             state.to_le_bytes()[0]
         })
         .collect()
+}
+
+pub fn gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut to = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    to.write_all(bytes).expect("packed");
+    to.finish().expect("packed")
 }

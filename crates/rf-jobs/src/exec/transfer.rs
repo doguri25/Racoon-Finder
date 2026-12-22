@@ -2,14 +2,14 @@
 //! with everything in it. A move renames where it can, and where it cannot it copies, then
 //! deletes the source. Either leaves the record that undoes it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::io;
 use std::ops::ControlFlow;
 use std::time::SystemTime;
 
-use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, VPath};
-use rf_vfs::{MetadataPatch, Provider, RenameMode};
+use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, Scheme, VPath};
+use rf_vfs::{MetadataPatch, Provider, Reading, RenameMode};
 
 use super::file::{Source, copy_file};
 use super::scan::{Planned, follow_link, follows_links, scan_transfer};
@@ -54,6 +54,11 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
     if spec.repeats_a_name() {
         ctx.watch_own_items();
     }
+    let _reading = if moving {
+        Vec::new()
+    } else {
+        announce(ctx, &plan.items)
+    };
     for planned in &plan.items {
         let walk = Walk {
             conflict: spec.options.conflict,
@@ -97,6 +102,25 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
         }
     }
     ctx.report.undo = log.into_record(moving);
+}
+
+/// Says to the providers of `items` that they are about to be read (see [`Provider::reading`]), and
+/// gives what the job holds until it ends.
+fn announce(ctx: &Ctx<'_>, items: &[Planned]) -> Vec<Box<dyn Reading>> {
+    let mut by_scheme: BTreeMap<Scheme, Vec<&VPath>> = BTreeMap::new();
+    for Planned { item, .. } in items {
+        let source = &item.source;
+        by_scheme.entry(source.scheme()).or_default().push(source);
+    }
+    let cancel = ctx.env.control.cancel_token();
+    by_scheme
+        .into_values()
+        .filter_map(|sources| {
+            // One that serves no provider fails where it is read.
+            let provider = ctx.provider(sources.first()?).ok()?;
+            provider.reading(&sources, &cancel)
+        })
+        .collect()
 }
 
 /// The folder `source`, an item of a retried move that goes to `target`, is in, and what `stat`

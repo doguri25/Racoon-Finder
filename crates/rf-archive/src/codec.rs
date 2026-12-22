@@ -1,9 +1,179 @@
 //! Unpacking a stream of bytes, whatever archive it is in.
 
-use std::io::{self, Read};
+use std::io::{self, BufRead, BufReader, Read};
 
+use bzip2::bufread::BzDecoder;
+use flate2::bufread::GzDecoder;
+use lz4_flex::frame::FrameDecoder as Lz4Decoder;
+use lzma_rust2::XzReader;
 use rf_core::ArchiveProblem;
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
+
+use crate::stream::damaged;
+
+/// How much is read at once of what is packed.
+const BUFFER: usize = 64 << 10;
+/// The most memory an `xz` may ask for, in KiB. Its strongest usual setting asks for 65 MiB.
+const XZ_MEMORY: u32 = 1 << 20;
+
+/// How a file that is packed as a whole is packed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Codec {
+    Gzip,
+    Bzip2,
+    Xz,
+    Zstd,
+    Lz4,
+}
+
+impl Codec {
+    /// What packed a file that starts with `head`.
+    pub(crate) fn of(head: &[u8]) -> Option<Codec> {
+        // Zstandard can start with a frame that is a note.
+        let note = head.get(1..4) == Some(b"\x2a\x4d\x18") && head[0] & 0xf0 == 0x50;
+        Some(match head {
+            [0x1f, 0x8b, 8, ..] => Codec::Gzip,
+            [b'B', b'Z', b'h', b'1'..=b'9', 0x31, 0x41, ..]
+            | [b'B', b'Z', b'h', b'1'..=b'9', 0x17, 0x72, ..] => Codec::Bzip2,
+            [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => Codec::Xz,
+            [0x28, 0xb5, 0x2f, 0xfd, ..] => Codec::Zstd,
+            [0x04, 0x22, 0x4d, 0x18, ..] => Codec::Lz4,
+            _ if note => Codec::Zstd,
+            _ => return None,
+        })
+    }
+
+    /// Reads `packed` unpacked. What follows the last packed stream and is none is left out, as
+    /// `gzip` does: tapes and some programs fill a file up.
+    pub(crate) fn reader(self, packed: impl Read + Send + 'static) -> Box<dyn Read + Send> {
+        let packed: Input = BufReader::with_capacity(BUFFER, Box::new(packed));
+        let from: Box<dyn Read + Send> = match self {
+            Codec::Gzip => Box::new(Joined::<GzDecoder<Input>>::new(packed)),
+            Codec::Bzip2 => Box::new(Joined::<BzDecoder<Input>>::new(packed)),
+            Codec::Lz4 => Box::new(Joined::<Lz4Decoder<UntilEnd>>::new(packed)),
+            Codec::Xz => Box::new(XzReader::new_mem_limit(packed, true, XZ_MEMORY)),
+            Codec::Zstd => Box::new(Zstd::new(packed)),
+        };
+        Box::new(Lasting { from, broken: None })
+    }
+}
+
+type Input = BufReader<Box<dyn Read + Send>>;
+
+/// A decoder whose errors last: what is damaged gives no byte after the first bad one.
+struct Lasting {
+    from: Box<dyn Read + Send>,
+    broken: Option<ArchiveProblem>,
+}
+
+impl Read for Lasting {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(problem) = self.broken {
+            return Err(problem.into());
+        }
+        self.from.read(buf).map_err(|error| {
+            let error = damaged(error);
+            self.broken = ArchiveProblem::of(&error);
+            error
+        })
+    }
+}
+
+/// A packed stream that can have another one after it.
+trait Member: Read + Sized {
+    /// What each starts with.
+    const FIRST: u8;
+
+    fn start(from: Input) -> Self;
+    /// What follows the end of this one.
+    fn rest(self) -> io::Result<Input>;
+}
+
+impl Member for GzDecoder<Input> {
+    const FIRST: u8 = 0x1f;
+
+    fn start(from: Input) -> Self {
+        GzDecoder::new(from)
+    }
+
+    fn rest(self) -> io::Result<Input> {
+        Ok(self.into_inner())
+    }
+}
+
+impl Member for BzDecoder<Input> {
+    const FIRST: u8 = b'B';
+
+    fn start(from: Input) -> Self {
+        BzDecoder::new(from)
+    }
+
+    fn rest(self) -> io::Result<Input> {
+        Ok(self.into_inner())
+    }
+}
+
+/// Notes that its reader wanted more than there was.
+struct UntilEnd {
+    from: Input,
+    ended: bool,
+}
+
+impl Read for UntilEnd {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.from.read(buf)?;
+        self.ended |= read == 0 && !buf.is_empty();
+        Ok(read)
+    }
+}
+
+impl Member for Lz4Decoder<UntilEnd> {
+    const FIRST: u8 = 0x04;
+
+    fn start(from: Input) -> Self {
+        Lz4Decoder::new(UntilEnd { from, ended: false })
+    }
+
+    fn rest(self) -> io::Result<Input> {
+        let UntilEnd { from, ended } = self.into_inner();
+        if ended {
+            // The decoder takes the end of the file for the end of the stream, which says itself
+            // where it ends.
+            return Err(ArchiveProblem::Damaged.into());
+        }
+        Ok(from)
+    }
+}
+
+/// Packed streams one after the other, as one.
+struct Joined<M>(Option<M>);
+
+impl<M: Member> Joined<M> {
+    fn new(from: Input) -> Joined<M> {
+        Joined(Some(M::start(from)))
+    }
+}
+
+impl<M: Member> Read for Joined<M> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        while let Some(member) = &mut self.0 {
+            let read = member.read(buf)?;
+            if read > 0 {
+                return Ok(read);
+            }
+            if let Some(member) = self.0.take() {
+                let mut rest = member.rest()?;
+                if rest.fill_buf()?.first() == Some(&M::FIRST) {
+                    self.0 = Some(M::start(rest));
+                }
+            }
+        }
+        Ok(0)
+    }
+}
 
 /// A reader that keeps the error it failed with, for the reader around it, which only says that
 /// something failed.
@@ -115,32 +285,129 @@ impl<R: Read> Read for Zstd<R> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 
     use super::*;
 
-    fn unpacked(packed: &[u8]) -> io::Result<Vec<u8>> {
+    const CODECS: [Codec; 5] = [
+        Codec::Gzip,
+        Codec::Bzip2,
+        Codec::Xz,
+        Codec::Zstd,
+        Codec::Lz4,
+    ];
+
+    fn pack(codec: Codec, bytes: &[u8]) -> Vec<u8> {
+        fn written<W: Write>(mut to: W, bytes: &[u8]) -> W {
+            to.write_all(bytes).expect("packed");
+            to
+        }
+        match codec {
+            Codec::Gzip => {
+                let level = flate2::Compression::default();
+                let to = flate2::write::GzEncoder::new(Vec::new(), level);
+                written(to, bytes).finish().expect("packed")
+            }
+            Codec::Bzip2 => {
+                let level = bzip2::Compression::default();
+                let to = bzip2::write::BzEncoder::new(Vec::new(), level);
+                written(to, bytes).finish().expect("packed")
+            }
+            Codec::Xz => {
+                let options = lzma_rust2::XzOptions::with_preset(1);
+                let to = lzma_rust2::XzWriter::new(Vec::new(), options).expect("options");
+                written(to, bytes).finish().expect("packed")
+            }
+            Codec::Zstd => compress_to_vec(bytes, CompressionLevel::Fastest),
+            Codec::Lz4 => {
+                let to = lz4_flex::frame::FrameEncoder::new(Vec::new());
+                written(to, bytes).finish().expect("packed")
+            }
+        }
+    }
+
+    fn unpacked(codec: Codec, packed: &[u8]) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        Zstd::new(packed).read_to_end(&mut bytes)?;
+        let mut reader = codec.reader(io::Cursor::new(packed.to_vec()));
+        reader.read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 
+    fn problem(result: io::Result<Vec<u8>>) -> Option<ArchiveProblem> {
+        ArchiveProblem::of(&result.expect_err("refused"))
+    }
+
     #[test]
-    fn frames_follow_one_another() {
+    fn streams_follow_one_another() {
         let text = b"the quick brown fox ".repeat(20_000);
-        let frame = |bytes: &[u8]| compress_to_vec(bytes, CompressionLevel::Fastest);
+        for codec in CODECS {
+            let one = pack(codec, &text);
+            assert_eq!(Codec::of(&one), Some(codec));
+            assert!(unpacked(codec, &one).expect("read") == text, "{codec:?}");
+            let two = [one.clone(), pack(codec, b""), pack(codec, b"end")].concat();
+            let both = [&text[..], b"end"].concat();
+            assert!(unpacked(codec, &two).expect("read") == both, "{codec:?}");
+            // As a tape fills it up; `xz` counts these bytes by four.
+            let filled = [&one[..], &[0; 512]].concat();
+            if codec != Codec::Zstd {
+                assert!(unpacked(codec, &filled).expect("read") == text, "{codec:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stream_that_is_cut_off_is_damaged() {
+        let text = b"the quick brown fox ".repeat(20_000);
+        for codec in CODECS {
+            let packed = pack(codec, &text);
+            for cut in [7, packed.len() / 2, packed.len() - 6, packed.len() - 1] {
+                let cut_off = unpacked(codec, &packed[..cut]);
+                assert_eq!(problem(cut_off), Some(ArchiveProblem::Damaged), "{codec:?}");
+            }
+            let mut bad = packed.clone();
+            let middle = bad.len() / 2;
+            bad[middle] ^= 0x55;
+            assert!(unpacked(codec, &bad).is_err(), "{codec:?}");
+            // And it stays so.
+            let mut reader = codec.reader(io::Cursor::new(packed[..packed.len() / 2].to_vec()));
+            assert!(io::copy(&mut reader, &mut io::sink()).is_err(), "{codec:?}");
+            assert!(reader.read(&mut [0; 8]).is_err(), "{codec:?}");
+        }
+    }
+
+    #[test]
+    fn a_note_in_zstandard_is_passed_over() {
         let note = [
             &0x184d_2a53_u32.to_le_bytes()[..],
             &3_u32.to_le_bytes(),
             b"abc",
         ]
         .concat();
-        let packed = [note.clone(), frame(&text), note, frame(b""), frame(b"end")].concat();
-        assert!(unpacked(&packed).expect("read") == [&text[..], b"end"].concat());
-        assert_eq!(unpacked(b"").expect("nothing"), b"");
-        for cut in [1, 7, 10, 40, packed.len() - 1] {
-            assert!(unpacked(&packed[..cut]).is_err(), "cut at {cut}");
+        let packed = [note.clone(), pack(Codec::Zstd, b"text"), note].concat();
+        assert_eq!(Codec::of(&packed), Some(Codec::Zstd));
+        assert_eq!(unpacked(Codec::Zstd, &packed).expect("read"), b"text");
+        assert_eq!(unpacked(Codec::Zstd, b"").expect("nothing"), b"");
+        assert!(unpacked(Codec::Zstd, b"not packed at all").is_err());
+    }
+
+    #[test]
+    fn a_failing_file_is_not_a_damaged_one() {
+        struct Gone;
+        impl Read for Gone {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::from_raw_os_error(5))
+            }
         }
-        assert!(unpacked(b"not packed at all").is_err());
+        for codec in CODECS {
+            let packed = pack(codec, b"text");
+            for cut in [2, 5, 9] {
+                let half = io::Cursor::new(packed[..cut].to_vec());
+                let error = codec.reader(half.chain(Gone)).read(&mut [0; 8]);
+                let error = error.expect_err("gone");
+                assert_eq!(error.raw_os_error(), Some(5), "{codec:?} {cut}");
+            }
+        }
     }
 }
