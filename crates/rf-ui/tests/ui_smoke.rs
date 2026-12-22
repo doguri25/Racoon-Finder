@@ -1292,10 +1292,9 @@ fn a_long_path_starts_with_the_ellipsis_and_its_folders_follow() {
 fn rows_that_come_and_go_reach_the_list() {
     let window = window();
     let rows = Rc::new(FileRows::default());
-    let names = |list: &[&str]| -> Vec<Entry> {
-        list.iter()
-            .map(|name| entry(name, EntryKind::File, 1))
-            .collect()
+    let names = |list: &[&str]| {
+        let files = list.iter().map(|name| entry(name, EntryKind::File, 1));
+        rf_ui::pane::shared(files)
     };
     let none = Selection::default();
     rows.sync(&names(&["a.txt", "b.txt", "c.txt"]), &none);

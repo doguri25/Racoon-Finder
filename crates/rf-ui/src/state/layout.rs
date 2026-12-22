@@ -39,13 +39,13 @@
 
 use std::ffi::{OsStr, OsString};
 
-use rf_core::{Entry, EntryKind, Os};
+use rf_core::{EntryKind, Os};
 use rf_vfs::{NameFolding, fold_name};
 
 use super::{AppState, Effect, LEFT, RIGHT, load};
 use crate::history::Way;
 use crate::loader::LoadRequest;
-use crate::pane::{LoadStatus, Tab};
+use crate::pane::{LoadStatus, Row, Tab};
 use crate::words;
 
 /// The least share of the room the divider leaves the first pane (the left or top one).
@@ -789,7 +789,7 @@ fn logical(size: (u32, u32), scale: f64) -> (u32, u32) {
 /// one whose name is the same name there ([`rf_vfs::fold_name`] by the rule of `os`): it
 /// differs in case alone, or on macOS also in its Unicode form (NFC or NFD, which APFS takes
 /// for one name). `None` when there is none, or several.
-pub(super) fn same_folder<'a>(entries: &'a [Entry], name: &OsStr, os: Os) -> Option<&'a OsStr> {
+pub(super) fn same_folder<'a>(entries: &'a [Row], name: &OsStr, os: Os) -> Option<&'a OsStr> {
     let folders = entries.iter().filter(|entry| entry.kind == EntryKind::Dir);
     if let Some(exact) = folders.clone().find(|entry| entry.name == name) {
         return Some(&exact.name);

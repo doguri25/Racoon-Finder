@@ -385,8 +385,9 @@ impl Column {
         words::column_title(self)
     }
 
-    /// The key a click on its head sorts by; `None` for the attributes, which sort nothing, and
-    /// the path, the same on every row of a folder.
+    /// The key a click on its head sorts by; `None` for the attributes, which sort nothing. The
+    /// path is the same on every row of a folder, and tells rows apart only in a list of items
+    /// from below one.
     pub fn sort_key(self) -> Option<SortKey> {
         Some(match self {
             Column::Name => SortKey::Name,
@@ -398,7 +399,8 @@ impl Column {
             Column::Accessed => SortKey::Accessed,
             Column::Original => SortKey::Origin,
             Column::Deleted => SortKey::Deleted,
-            Column::Attributes | Column::Path => return None,
+            Column::Path => SortKey::Folder,
+            Column::Attributes => return None,
         })
     }
 
@@ -414,6 +416,7 @@ impl Column {
             SortKey::Accessed => Column::Accessed,
             SortKey::Origin => Column::Original,
             SortKey::Deleted => Column::Deleted,
+            SortKey::Folder => Column::Path,
         }
     }
 
@@ -1442,7 +1445,7 @@ mod tests {
         assert_eq!(Column::from_name("original"), Some(Column::Original));
         assert!(!Column::OPTIONAL.contains(&Column::Deleted));
         assert_eq!(Column::Attributes.sort_key(), None);
-        assert_eq!(Column::Path.sort_key(), None);
+        assert_eq!(Column::Path.sort_key(), Some(SortKey::Folder));
         assert_eq!(Column::Accessed.sort_key(), Some(SortKey::Accessed));
         assert_eq!(Column::from_name("accessed"), Some(Column::Accessed));
         assert_eq!(Column::from_name("path"), Some(Column::Path));

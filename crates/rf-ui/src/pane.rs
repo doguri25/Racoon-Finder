@@ -18,17 +18,17 @@
 //! hands it back with the tab's generation and the number of that sort: the rows stay in the
 //! old order until it comes, and a sort the tab no longer waits for is dropped.
 
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rf_core::{Entry, EntryKind, ErrorKind, Os, VPath};
 use rf_search::{NamePattern, PatternError, PatternSyntax};
 use rf_vfs::{
-    Change, NameFolding, SortKey, SortSpec, TrashItem, VisibilityFilter, compare_entries,
-    fold_name, sort_entries,
+    Change, NameFolding, SortKey, SortSpec, TrashItem, VisibilityFilter, fold_name, merge_entries,
+    sort_entries,
 };
 
 use crate::history::{History, Way};
@@ -48,6 +48,15 @@ pub const CLOSED_TABS_KEPT: usize = 10;
 /// order of the names), so this many take a few milliseconds.
 pub const INLINE_SORT_ROWS: usize = 2_000;
 
+/// A row of a tab. The lists that hold it (every item, those that show, the screen's rows)
+/// share it, so that a change of a long list copies no item.
+pub type Row = Arc<Entry>;
+
+/// `entries` as rows.
+pub fn shared(entries: impl IntoIterator<Item = Entry>) -> Vec<Row> {
+    entries.into_iter().map(Row::new).collect()
+}
+
 /// A tab's rows to put in a new order on a worker thread: [`SortRequest::run`] there, and the
 /// [`Sorted`] rows back to the tab (`AppState::sorted`).
 #[derive(Clone, PartialEq, Eq)]
@@ -61,7 +70,7 @@ pub struct SortRequest {
     /// The number of this sort: the rows are dropped if the tab has asked for another since.
     pub serial: u64,
     pub sort: SortSpec,
-    pub entries: Vec<Entry>,
+    pub entries: Vec<Row>,
 }
 
 impl std::fmt::Debug for SortRequest {
@@ -93,7 +102,7 @@ impl SortRequest {
 pub struct Sorted {
     pub generation: u64,
     pub serial: u64,
-    pub entries: Vec<Entry>,
+    pub entries: Vec<Row>,
 }
 
 impl std::fmt::Debug for Sorted {
@@ -111,7 +120,7 @@ impl std::fmt::Debug for Sorted {
 /// whole process.
 pub(crate) fn next_generation() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, AtomicOrdering::Relaxed)
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Where a tab's listing stands.
@@ -168,10 +177,10 @@ pub struct Tab {
     location: VPath,
     history: History,
     /// Every item of the folder, sorted by `shown_sort`.
-    all: Vec<Entry>,
+    all: Vec<Row>,
     /// The items of `all` that `filter` shows and whose names `name_filter` finds, in the same
     /// order: the rows on screen.
-    visible: Vec<Entry>,
+    visible: Vec<Row>,
     /// How many items of `all` `filter` shows, whatever their names.
     unfiltered: usize,
     /// The view mode, the columns and the order the tab shows its folder in.
@@ -337,12 +346,12 @@ impl Tab {
     }
 
     /// Every item of the folder, hidden ones too, in the tab's order.
-    pub fn all(&self) -> &[Entry] {
+    pub fn all(&self) -> &[Row] {
         &self.all
     }
 
     /// The rows on screen: the items the filter shows, in the tab's order.
-    pub fn visible(&self) -> &[Entry] {
+    pub fn visible(&self) -> &[Row] {
         &self.visible
     }
 
@@ -507,7 +516,7 @@ impl Tab {
     /// change the user makes (a click, a key, a selection tool): the name a job or
     /// [`Tab::go_up`] waits to select ([`Tab::select_names`]) is forgotten, so that it does not
     /// take the selection the user chose when it shows later.
-    pub fn selection_mut(&mut self) -> (&mut Selection, &[Entry]) {
+    pub fn selection_mut(&mut self) -> (&mut Selection, &[Row]) {
         self.user_selects();
         (&mut self.selection, &self.visible)
     }
@@ -740,7 +749,7 @@ impl Tab {
     pub fn status_parts(&self, drive_free: Option<u64>) -> Vec<String> {
         let selected = self.selection.indices(&self.visible);
         let entries = || selected.iter().filter_map(|&i| self.visible.get(i));
-        let files: Vec<&Entry> = entries()
+        let files: Vec<&Row> = entries()
             .filter(|entry| entry.kind == EntryKind::File)
             .collect();
         let filter = (!self.name_filter.is_empty()).then(|| words::StatusFilter {
@@ -907,7 +916,7 @@ impl Tab {
     /// that the keys start from there; that row is not chosen by the user, and no command that
     /// changes files acts on it ([`Selection::place_cursor`]).
     fn show_listing(&mut self, entries: Vec<Entry>) {
-        self.all = entries;
+        self.all = shared(entries);
         // The rows of the trash and their records come of one listing.
         if let Some(trash) = self.incoming_trash.take() {
             self.trash = trash;
@@ -982,11 +991,9 @@ impl Tab {
 
 /// Applies `changes`, in their order, to `entries`, which are sorted by `sort` and stay so.
 ///
-/// The rows that go are dropped in one pass; the rows that come are sorted among themselves
-/// and merged in with one more pass over the old rows, a binary search each finding where
-/// they go. For `n` rows and `k` changes that is about `n + k log n` steps, so a burst of
-/// changes costs little more than a single one.
-fn merge_changes(entries: &mut Vec<Entry>, changes: Vec<Change>, sort: SortSpec) {
+/// The rows that go are dropped in one pass, and the rows that come are merged in with one more
+/// ([`merge_entries`]), so a burst of changes costs little more than a single one.
+fn merge_changes(entries: &mut Vec<Row>, changes: Vec<Change>, sort: SortSpec) {
     // The names whose current row goes, and the rows that come, by name (a later change of a
     // name replaces an earlier one).
     let mut gone: HashSet<OsString> = HashSet::new();
@@ -1013,31 +1020,7 @@ fn merge_changes(entries: &mut Vec<Entry>, changes: Vec<Change>, sort: SortSpec)
     if !gone.is_empty() {
         entries.retain(|entry| !gone.contains(&entry.name));
     }
-    if arrived.is_empty() {
-        return;
-    }
-    let mut arrived: Vec<Entry> = arrived.into_values().collect();
-    sort_entries(&mut arrived, &sort);
-
-    // Where each new row goes among the old ones: the new rows are in order, so each search
-    // starts where the last one ended.
-    let mut places = Vec::with_capacity(arrived.len());
-    let mut start = 0;
-    for entry in &arrived {
-        start += entries[start..]
-            .partition_point(|row| compare_entries(row, entry, &sort) == Ordering::Less);
-        places.push(start);
-    }
-    // One pass that moves the old rows over and puts the new ones in between.
-    let mut old = std::mem::take(entries).into_iter();
-    entries.reserve(old.len() + arrived.len());
-    let mut moved = 0;
-    for (entry, place) in arrived.into_iter().zip(places) {
-        entries.extend(old.by_ref().take(place - moved));
-        moved = place;
-        entries.push(entry);
-    }
-    entries.extend(old);
+    merge_entries(entries, shared(arrived.into_values()), &sort);
 }
 
 /// What [`Pane::handle`] did with an event, and what the caller does next.
@@ -1369,7 +1352,7 @@ mod tests {
     /// No names, to compare an empty list with.
     const NONE: [&str; 0] = [];
 
-    fn names(entries: &[Entry]) -> Vec<&str> {
+    fn names(entries: &[Row]) -> Vec<&str> {
         entries
             .iter()
             .map(|entry| entry.name.to_str().expect("test names are text"))

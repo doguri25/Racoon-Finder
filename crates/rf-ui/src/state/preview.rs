@@ -317,6 +317,6 @@ impl AppState {
             online_only: entry.kind == EntryKind::File
                 && entry.attributes.contains(Attributes::OFFLINE),
         };
-        Some((target, entry.clone()))
+        Some((target, Entry::clone(entry)))
     }
 }

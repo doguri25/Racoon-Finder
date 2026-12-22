@@ -444,3 +444,35 @@ fn visibility_filter_follows_explorer_rules() {
             && !VisibilityFilter::default().is_visible(&all[1])
     );
 }
+
+/// The items of a list from below a folder, each named by its path from there and shown by its
+/// own name, sort by their folders, and by the names they show whatever the folders.
+#[test]
+fn items_from_below_a_folder_sort_by_their_folders() {
+    let below = |folder: &str, name: &str| {
+        let path = std::path::Path::new(folder).join(name);
+        let mut entry = Entry::new(path, EntryKind::File);
+        if !folder.is_empty() {
+            entry.label = Some(name.into());
+        }
+        entry
+    };
+    let mut items = vec![
+        below("b10", "a.txt"),
+        below("b2", "z.txt"),
+        below("", "m.txt"),
+        below("b2", "b.txt"),
+    ];
+    let shown = |items: &[Entry]| -> Vec<String> {
+        items
+            .iter()
+            .map(|entry| entry.shown_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    sort_entries(&mut items, &spec(by(SortKey::Folder, Ascending), true));
+    assert_eq!(shown(&items), ["m.txt", "b.txt", "z.txt", "a.txt"]);
+    sort_entries(&mut items, &spec(by(SortKey::Folder, Descending), true));
+    assert_eq!(shown(&items), ["a.txt", "b.txt", "z.txt", "m.txt"]);
+    sort_entries(&mut items, &SortSpec::default());
+    assert_eq!(shown(&items), ["a.txt", "b.txt", "m.txt", "z.txt"]);
+}

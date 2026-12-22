@@ -11,6 +11,7 @@ use std::fmt;
 use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use jiff::tz::TimeZone;
 use rf_core::{Attributes, Entry, EntryKind, Os, VPath};
@@ -40,7 +41,7 @@ use crate::history::{HISTORY_KEY_MENU, HISTORY_MENU, Way};
 use crate::i18n::{self, Localizer};
 use crate::jobs::{JobRow, RecentRow, speed_points};
 use crate::keys::{self, Command, PanelKey};
-use crate::pane::{LoadStatus, Pane, ancestors};
+use crate::pane::{LoadStatus, Pane, Row, ancestors};
 use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, validate};
 use crate::places::{Place, PlaceKind, recent_slot};
 use crate::preview::PreviewContent;
@@ -245,7 +246,8 @@ impl PaneModels {
                     )]
                     width: shown.width as f32,
                     align_end: shown.column.align_end(),
-                    sortable: shown.column.sort_key().is_some(),
+                    // The path is the same on every row of a folder.
+                    sortable: shown.column != Column::Path && shown.column.sort_key().is_some(),
                 })
                 .collect(),
         );
@@ -473,7 +475,7 @@ fn image_bytes(image: &slint::Image) -> usize {
 /// One row as [`FileRows`] keeps it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ShownRow {
-    entry: Entry,
+    entry: Row,
     selected: bool,
     /// Cut to the clipboard: it shows dimmed.
     cut: bool,
@@ -544,7 +546,7 @@ impl FileRows {
     /// [`FileRows::set_cut`] said, and tells the list what changed: only the selection or the
     /// dimming (a click or a key, a cut), a few rows (a change another app made), or everything
     /// (another folder), in the cheapest way that keeps it right.
-    pub fn sync(&self, entries: &[Entry], selection: &Selection) {
+    pub fn sync(&self, entries: &[Row], selection: &Selection) {
         let cut = self.cut.borrow();
         let same_entries = {
             let rows = self.rows.borrow();
@@ -583,7 +585,11 @@ impl FileRows {
             .collect();
         let changes = {
             let old = self.rows.borrow();
-            diff_rows(&old, &new, |row| &row.entry.name)
+            match rows_added(&old, &new, |a, b| Arc::ptr_eq(&a.entry, &b.entry)) {
+                Added::Steps(steps) => Some(steps),
+                Added::TooMany => None,
+                Added::NotOnly => diff_rows(&old, &new, |row| &row.entry.name),
+            }
         };
         *self.rows.borrow_mut() = new;
         tell(&self.notify, changes);
@@ -1240,6 +1246,45 @@ pub fn diff_rows<'a, T: PartialEq, K: Eq + Hash>(
     }
     steps.extend(changed);
     (steps.len() <= MAX_ROW_CHANGES).then_some(steps)
+}
+
+/// What a look at the rows alone tells of a change of the list ([`rows_added`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Added {
+    /// Rows only came: the steps that put them in.
+    Steps(Vec<RowChange>),
+    /// Rows only came, so far as was looked at, at more than [`MAX_ROW_CHANGES`] places: a
+    /// fresh start of the list shows that faster.
+    TooMany,
+    /// A row went, moved or changed: [`diff_rows`] tells how.
+    NotOnly,
+}
+
+/// The steps that turn `old` into `new` when rows only came and those there are the very same
+/// (`same`), in their order: what a search finds. It looks no name up, so it is cheap for a long
+/// list.
+fn rows_added<T: PartialEq>(old: &[T], new: &[T], same: impl Fn(&T, &T) -> bool) -> Added {
+    let mut steps: Vec<RowChange> = Vec::new();
+    let mut there = old.iter().peekable();
+    for (at, row) in new.iter().enumerate() {
+        if let Some(old) = there.next_if(|old| same(old, row)) {
+            if old != row {
+                return Added::NotOnly;
+            }
+            continue;
+        }
+        match steps.last_mut() {
+            Some(RowChange::Added { at: first, count }) if *first + *count == at => *count += 1,
+            _ => steps.push(RowChange::Added { at, count: 1 }),
+        }
+        if steps.len() > MAX_ROW_CHANGES {
+            return Added::TooMany;
+        }
+    }
+    if there.next().is_some() {
+        return Added::NotOnly;
+    }
+    Added::Steps(steps)
 }
 
 /// The row the list shows for `entry`, not dimmed. Only a file has a size; a time that is not
@@ -2922,6 +2967,7 @@ mod tests {
     use super::*;
     use crate::i18n::Lang;
     use crate::loader::LoadEvent;
+    use crate::pane::shared;
 
     /// Every word of `shown` is the message of its key in `words`, and none is empty or the key
     /// itself (a message missing in every language).
@@ -3426,10 +3472,10 @@ mod tests {
     fn file_rows_follow_entries_and_selection() {
         let model = FileRows::default();
         let mut selection = Selection::default();
-        let list = vec![
+        let list = shared([
             entry("a", EntryKind::Dir, 0),
             entry("b.txt", EntryKind::File, 10),
-        ];
+        ]);
         model.sync(&list, &selection);
         assert_eq!(model.row_count(), 2);
         assert_eq!(model.row_data(1).map(|row| row.name), Some("b.txt".into()));
@@ -3440,8 +3486,8 @@ mod tests {
         assert!(model.row_data(1).is_some_and(|row| row.selected));
 
         let mut changed = list.clone();
-        changed[1].size = 2048;
-        changed.insert(1, entry("ab", EntryKind::File, 1));
+        changed[1] = Row::new(entry("b.txt", EntryKind::File, 2048));
+        changed.insert(1, Row::new(entry("ab", EntryKind::File, 1)));
         model.sync(&changed, &selection);
         let shown: Vec<FileRow> = (0..model.row_count())
             .filter_map(|i| model.row_data(i))
@@ -3455,13 +3501,41 @@ mod tests {
     }
 
     #[test]
+    fn rows_that_only_came_are_told_without_a_lookup() {
+        let same = |a: &(u32, bool), b: &(u32, bool)| a.0 == b.0;
+        let rows =
+            |ids: &[u32]| -> Vec<(u32, bool)> { ids.iter().map(|&id| (id, false)).collect() };
+        let added = |at, count| RowChange::Added { at, count };
+        let steps = |old: &[u32], new: &[u32]| rows_added(&rows(old), &rows(new), same);
+        assert_eq!(
+            steps(&[2, 5], &[1, 2, 3, 4, 5, 6]),
+            Added::Steps(vec![added(0, 1), added(2, 2), added(5, 1)])
+        );
+        assert_eq!(steps(&[], &[1, 2]), Added::Steps(vec![added(0, 2)]));
+        assert_eq!(steps(&[1, 2], &[1, 2]), Added::Steps(vec![]));
+        // One went, or moved: not told here.
+        assert_eq!(steps(&[1, 2], &[1, 3]), Added::NotOnly);
+        assert_eq!(steps(&[1, 2], &[2, 1]), Added::NotOnly);
+        // One shows something else.
+        assert_eq!(rows_added(&rows(&[1]), &[(1, true)], same), Added::NotOnly);
+        // Too many places at once: the list starts over.
+        let old: Vec<u32> = (0..600).map(|i| i * 2).collect();
+        let new: Vec<u32> = (0..1200).collect();
+        assert_eq!(steps(&old, &new), Added::TooMany);
+        // The same steps as the other way finds.
+        let (old, new) = (rows(&[2, 5, 9]), rows(&[0, 2, 3, 5, 9, 10]));
+        let steps = diff_rows(&old, &new, |row| row.0).expect("few steps");
+        assert_eq!(rows_added(&old, &new, same), Added::Steps(steps));
+    }
+
+    #[test]
     fn file_rows_dim_the_items_cut_by_name() {
         let model = FileRows::default();
         let selection = Selection::default();
-        let list = vec![
+        let list = shared([
             entry("a", EntryKind::Dir, 0),
             entry("b.txt", EntryKind::File, 10),
-        ];
+        ]);
         let cut = |model: &FileRows| -> Vec<bool> {
             (0..model.row_count())
                 .filter_map(|i| model.row_data(i).map(|row| row.cut))
@@ -3476,7 +3550,7 @@ mod tests {
         assert_eq!(cut(&model), [false, true]);
         // A row that comes keeps the dimming of its name; one that goes takes it along.
         let mut changed = list.clone();
-        changed.insert(0, entry("0.txt", EntryKind::File, 1));
+        changed.insert(0, Row::new(entry("0.txt", EntryKind::File, 1)));
         model.sync(&changed, &selection);
         assert_eq!(cut(&model), [false, false, true]);
         model.set_cut(HashSet::new());
@@ -3535,9 +3609,7 @@ mod tests {
     fn a_list_keeps_the_thumbnails_on_screen_past_its_budget() {
         let model = FileRows::default();
         let dir = std::env::temp_dir().join("rf-thumb-screen");
-        let list: Vec<Entry> = (0..4)
-            .map(|i| entry(&format!("p{i}.png"), EntryKind::File, 1))
-            .collect();
+        let list = shared((0..4).map(|i| entry(&format!("p{i}.png"), EntryKind::File, 1)));
         model.set_folder(Some(&dir));
         model.sync(&list, &Selection::default());
         model.set_on_screen(0, 1);
@@ -3561,10 +3633,10 @@ mod tests {
     fn file_rows_show_the_thumbnails_of_their_folder() {
         let model = FileRows::default();
         let dir = std::env::temp_dir().join("rf-thumb-rows");
-        let list = vec![
+        let list = shared([
             entry("a.png", EntryKind::File, 1),
             entry("b.png", EntryKind::File, 1),
-        ];
+        ]);
         model.set_folder(Some(&dir));
         model.sync(&list, &Selection::default());
         let widths = |model: &FileRows| -> Vec<u32> {
@@ -3617,7 +3689,7 @@ mod tests {
         let mut file = entry("a.png", EntryKind::File, 10);
         file.modified = Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000));
         model.set_folder(Some(&dir));
-        model.sync(std::slice::from_ref(&file), &Selection::default());
+        model.sync(&shared([file.clone()]), &Selection::default());
         let width = |model: &FileRows| model.row_data(0).map(|row| row.thumb.size().width);
         let old = ThumbStamp {
             size: 48,
@@ -3631,7 +3703,7 @@ mod tests {
 
         // Overwritten: the same name, a later time. The old picture is no longer its own.
         file.modified = file.modified.map(|time| time + Duration::from_secs(5));
-        model.sync(std::slice::from_ref(&file), &Selection::default());
+        model.sync(&shared([file.clone()]), &Selection::default());
         let new = ThumbStamp {
             mtime: file.modified,
             ..old
@@ -3652,7 +3724,7 @@ mod tests {
         let model = FileRows::default();
         let mut dated = entry("a.txt", EntryKind::File, 1);
         dated.modified = Some(UNIX_EPOCH + Duration::from_mins(29_356_280));
-        model.sync(&[dated], &Selection::default());
+        model.sync(&shared([dated]), &Selection::default());
         let modified = || model.row_data(0).map(|row| row.modified);
         assert_eq!(modified(), Some("2025-10-25 07:20".into()));
         model.set_time_zone(TimeZone::fixed(jiff::tz::offset(9)));
@@ -4052,15 +4124,16 @@ mod tests {
             SortKey::Accessed,
             SortKey::Origin,
             SortKey::Deleted,
+            SortKey::Folder,
         ] {
             assert_eq!(sort_key(sort_column(key)), Some(key));
         }
         // The first demo's numbers stay.
         assert_eq!(sort_column(SortKey::Kind), 3);
-        // The attributes and the path sort nothing.
+        // The attributes sort nothing; the path sorts by the folder an item is in.
         assert_eq!(sort_key(6), None);
         assert_eq!(sort_key(7), Some(SortKey::Accessed));
-        assert_eq!(sort_key(8), None);
+        assert_eq!(sort_key(8), Some(SortKey::Folder));
         // The trash's: where an item was, and when it was trashed.
         assert_eq!(sort_key(9), Some(SortKey::Origin));
         assert_eq!(sort_key(10), Some(SortKey::Deleted));

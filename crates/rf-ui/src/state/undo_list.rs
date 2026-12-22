@@ -246,7 +246,7 @@ impl<'a> Listings<'a> {
         let names = self.indexed.entry(at).or_insert_with(|| {
             tab.all()
                 .iter()
-                .map(|entry| (search_key(&entry.name, Os::CURRENT), entry))
+                .map(|entry| (search_key(&entry.name, Os::CURRENT), &**entry))
                 .collect()
         });
         match names.get(&search_key(name, Os::CURRENT)) {

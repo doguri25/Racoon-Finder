@@ -588,7 +588,7 @@ impl AppState {
         }
         rows.into_iter()
             .filter_map(|row| {
-                let entry = &tab.visible()[row];
+                let entry: &Entry = &tab.visible()[row];
                 Some((tab.location().join(&entry.name).ok()?, entry))
             })
             .collect()

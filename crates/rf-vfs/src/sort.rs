@@ -5,8 +5,10 @@
 //! guaranteed to be total orders, and since Rust 1.81 `slice::sort_by` may panic on one, so
 //! every sort here goes through `stable_order_by`, a merge sort that never panics.
 
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::ffi::OsStr;
+use std::path::Path;
 
 use rf_core::{Entry, EntryKind};
 use rf_platform::NaturalKey;
@@ -37,6 +39,10 @@ pub enum SortKey {
     Origin,
     /// When an item of the trash was trashed ([`Entry::deleted`]); an unknown time sorts first.
     Deleted,
+    /// The folder an item is in below the listed one, in the natural order of its path, for a
+    /// list of items from below a folder, each named by its path from there
+    /// (`보고서/3월/a.txt`); the items right in the folder sort first.
+    Folder,
 }
 
 /// Which way a key sorts.
@@ -79,7 +85,15 @@ impl Default for SortSpec {
     }
 }
 
-/// What comparing an entry needs besides the entry itself, built once per entry.
+impl SortSpec {
+    /// Whether the order looks at one of `keys`.
+    fn uses(self, keys: &[SortKey]) -> bool {
+        keys.contains(&self.primary.key) || self.secondary.is_some_and(|by| keys.contains(&by.key))
+    }
+}
+
+/// What comparing an entry needs besides the entry itself, built once per entry: what the
+/// order at hand looks at, and nothing else.
 struct Keys {
     /// The name it shows ([`Entry::shown_name`]).
     name: NaturalKey,
@@ -87,21 +101,43 @@ struct Keys {
     extension: String,
     /// The folder it came from, when it has one ([`Entry::origin`]).
     origin: Option<NaturalKey>,
+    /// The folder it is in below the listed one, when it is not right in that
+    /// ([`SortKey::Folder`]).
+    folder: Option<NaturalKey>,
 }
 
 impl Keys {
-    fn new(entry: &Entry) -> Keys {
+    fn new(entry: &Entry, spec: SortSpec) -> Keys {
         Keys {
             name: NaturalKey::new(entry.shown_name()),
             origin: entry
                 .origin
                 .as_deref()
+                .filter(|_| spec.uses(&[SortKey::Origin]))
                 .map(|origin| NaturalKey::new(origin.as_os_str())),
             extension: entry
                 .file_extension()
+                .filter(|_| spec.uses(&[SortKey::Kind, SortKey::Extension]))
                 .map(|ext| ext.to_string_lossy().to_lowercase())
                 .unwrap_or_default(),
+            folder: spec
+                .uses(&[SortKey::Folder])
+                .then(|| Path::new(&entry.name).parent())
+                .flatten()
+                .map(Path::as_os_str)
+                .filter(|folder| !folder.is_empty())
+                .map(NaturalKey::new),
         }
+    }
+}
+
+/// Compares two folders of which either may be none, which sorts first.
+fn compare_folders(a: Option<&NaturalKey>, b: Option<&NaturalKey>) -> Ordering {
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(a), Some(b)) => a.compare(b),
     }
 }
 
@@ -138,12 +174,8 @@ fn compare_by(by: SortBy, a: (&Entry, &Keys), b: (&Entry, &Keys)) -> Ordering {
             .then_with(|| keys_a.extension.cmp(&keys_b.extension)),
         SortKey::Created => entry_a.created.cmp(&entry_b.created),
         SortKey::Extension => keys_a.extension.cmp(&keys_b.extension),
-        SortKey::Origin => match (&keys_a.origin, &keys_b.origin) {
-            (None, None) => Ordering::Equal,
-            (None, Some(_)) => Ordering::Less,
-            (Some(_), None) => Ordering::Greater,
-            (Some(a), Some(b)) => a.compare(b),
-        },
+        SortKey::Origin => compare_folders(keys_a.origin.as_ref(), keys_b.origin.as_ref()),
+        SortKey::Folder => compare_folders(keys_a.folder.as_ref(), keys_b.folder.as_ref()),
         SortKey::Deleted => entry_a.deleted.cmp(&entry_b.deleted),
         // Compared above, with the unknown times kept last.
         SortKey::Accessed => Ordering::Equal,
@@ -182,24 +214,68 @@ fn compare_with_keys(spec: SortSpec, a: (&Entry, &Keys), b: (&Entry, &Keys)) -> 
 
 /// Compares two entries by `spec`, the rule `sort_entries` sorts by.
 ///
-/// It builds the comparison keys on every call, so use it for a single comparison, such as
-/// finding where a changed entry belongs in a sorted list with a binary search. To sort many
-/// entries, use `sort_entries`.
+/// It builds the comparison keys on every call, so use it for a single comparison. To sort many
+/// entries, use `sort_entries`, and to put some into a sorted list, `merge_entries`.
 pub fn compare_entries(a: &Entry, b: &Entry, spec: &SortSpec) -> Ordering {
-    compare_with_keys(*spec, (a, &Keys::new(a)), (b, &Keys::new(b)))
+    let spec = *spec;
+    compare_with_keys(spec, (a, &Keys::new(a, spec)), (b, &Keys::new(b, spec)))
 }
 
 /// Sorts `entries` by `spec`. The sort is stable and does not panic whatever the OS natural
 /// order does; the result is always a permutation of the input.
-pub fn sort_entries(entries: &mut Vec<Entry>, spec: &SortSpec) {
+pub fn sort_entries<T: Borrow<Entry>>(entries: &mut Vec<T>, spec: &SortSpec) {
     // The keys may be tied to one thread (`NaturalKey` is not `Send` on macOS), so they live
     // only inside this call.
-    let keys: Vec<Keys> = entries.iter().map(Keys::new).collect();
+    let keys: Vec<Keys> = entries
+        .iter()
+        .map(|entry| Keys::new(entry.borrow(), *spec))
+        .collect();
     let order = stable_order_by(entries.len(), |a, b| {
-        compare_with_keys(*spec, (&entries[a], &keys[a]), (&entries[b], &keys[b]))
+        compare_with_keys(
+            *spec,
+            (entries[a].borrow(), &keys[a]),
+            (entries[b].borrow(), &keys[b]),
+        )
     });
-    let mut slots: Vec<Option<Entry>> = entries.drain(..).map(Some).collect();
+    let mut slots: Vec<Option<T>> = entries.drain(..).map(Some).collect();
     entries.extend(order.into_iter().filter_map(|index| slots[index].take()));
+}
+
+/// Puts `arrived` into `entries`, which are sorted by `spec` and stay so; of equal ones those
+/// of `arrived` go first.
+///
+/// The new ones are sorted among themselves and merged in with one pass over the old ones, a
+/// binary search each finding where they go. For `n` entries and `k` new ones that is about
+/// `n + k log n` steps, so many at once cost little more than one.
+pub fn merge_entries<T: Borrow<Entry>>(entries: &mut Vec<T>, mut arrived: Vec<T>, spec: &SortSpec) {
+    if arrived.is_empty() {
+        return;
+    }
+    sort_entries(&mut arrived, spec);
+    // Where each new entry goes among the old ones: the new ones are in order, so each search
+    // starts where the last one ended.
+    let mut places = Vec::with_capacity(arrived.len());
+    let mut start = 0;
+    for entry in &arrived {
+        let entry: &Entry = entry.borrow();
+        let keys = Keys::new(entry, *spec);
+        start += entries[start..].partition_point(|old| {
+            let old: &Entry = old.borrow();
+            compare_with_keys(*spec, (old, &Keys::new(old, *spec)), (entry, &keys))
+                == Ordering::Less
+        });
+        places.push(start);
+    }
+    // One pass that moves the old ones over and puts the new ones in between.
+    let mut old = std::mem::take(entries).into_iter();
+    entries.reserve(old.len() + arrived.len());
+    let mut moved = 0;
+    for (entry, place) in arrived.into_iter().zip(places) {
+        entries.extend(old.by_ref().take(place - moved));
+        moved = place;
+        entries.push(entry);
+    }
+    entries.extend(old);
 }
 
 /// Sorts `items` by the names `name` gives them, as `sort_entries` sorts entries by name
@@ -314,6 +390,42 @@ mod tests {
         sort_by_name(&mut alone, |name| OsStr::new(name));
         let sorted: Vec<&OsStr> = entries.iter().map(|entry| entry.name.as_os_str()).collect();
         assert_eq!(sorted, alone.iter().map(OsStr::new).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn entries_merged_into_a_sorted_list_keep_it_sorted() {
+        let entry = |name: &str, kind| Entry::new(name, kind);
+        let spec = SortSpec::default();
+        let list = |names: &[(&str, EntryKind)]| -> Vec<Entry> {
+            names
+                .iter()
+                .map(|&(name, kind)| entry(name, kind))
+                .collect()
+        };
+        let old = list(&[
+            ("d2", EntryKind::Dir),
+            ("a1", EntryKind::File),
+            ("a10", EntryKind::File),
+            ("z", EntryKind::File),
+        ]);
+        let new = list(&[
+            ("zz", EntryKind::File),
+            ("a2", EntryKind::File),
+            ("d1", EntryKind::Dir),
+            ("a11", EntryKind::File),
+            ("a", EntryKind::File),
+        ]);
+        let mut merged = old.clone();
+        merge_entries(&mut merged, new.clone(), &spec);
+        let mut sorted: Vec<Entry> = old.into_iter().chain(new.clone()).collect();
+        sort_entries(&mut sorted, &spec);
+        assert_eq!(merged, sorted);
+        // Into nothing, and nothing into it.
+        let mut empty = Vec::new();
+        merge_entries(&mut empty, new, &spec);
+        assert_eq!(empty.len(), 5);
+        merge_entries(&mut merged, Vec::new(), &spec);
+        assert_eq!(merged, sorted);
     }
 
     #[test]

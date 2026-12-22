@@ -610,7 +610,8 @@ fn sync_takes_a_folder_that_differs_in_case_alone_where_the_system_ignores_case(
 #[test]
 fn the_folder_of_the_same_name_is_the_exact_one_or_the_only_one_in_another_case() {
     use super::super::layout::same_folder;
-    let entries = vec![dir("Docs"), dir("docs"), dir("Music"), file("notes")];
+    use crate::pane::shared;
+    let entries = shared([dir("Docs"), dir("docs"), dir("Music"), file("notes")]);
     for os in [Os::Windows, Os::MacOs, Os::Other] {
         // The very name first, whatever the system.
         assert_eq!(
@@ -638,10 +639,11 @@ fn the_folder_of_the_same_name_is_the_exact_one_or_the_only_one_in_another_case(
 #[test]
 fn the_folder_of_the_same_name_ignores_the_unicode_form_on_macos() {
     use super::super::layout::same_folder;
+    use crate::pane::shared;
     // 한글 composed (NFC) and decomposed (NFD), as APFS may hand out either.
     let (nfc, nfd) = ("한글", "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}");
     assert_ne!(nfc, nfd);
-    let entries = vec![dir(nfd), dir("Music")];
+    let entries = shared([dir(nfd), dir("Music")]);
     // macOS takes the two forms for one name; Windows and Linux keep them apart.
     assert_eq!(
         same_folder(&entries, nfc.as_ref(), Os::MacOs),
@@ -651,7 +653,7 @@ fn the_folder_of_the_same_name_ignores_the_unicode_form_on_macos() {
         assert_eq!(same_folder(&entries, nfc.as_ref(), os), None, "{os:?}");
     }
     // Case still folds on macOS and Windows alone.
-    let decomposed_upper = vec![dir("\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}-Docs")];
+    let decomposed_upper = shared([dir("\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}-Docs")]);
     assert_eq!(
         same_folder(&decomposed_upper, "한글-docs".as_ref(), Os::MacOs),
         Some("\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}-Docs".as_ref())

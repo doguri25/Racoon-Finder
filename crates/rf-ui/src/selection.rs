@@ -14,6 +14,7 @@
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
+use std::sync::Arc;
 
 use rf_core::Entry;
 
@@ -26,6 +27,12 @@ pub trait Named {
 impl Named for Entry {
     fn name(&self) -> &OsStr {
         &self.name
+    }
+}
+
+impl<T: Named> Named for Arc<T> {
+    fn name(&self) -> &OsStr {
+        T::name(self)
     }
 }
 

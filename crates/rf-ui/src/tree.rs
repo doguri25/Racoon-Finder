@@ -31,7 +31,7 @@ use rf_core::{Attributes, Entry, EntryKind, Os, VPath};
 use rf_vfs::{SortSpec, VisibilityFilter, sort_entries};
 
 use crate::loader::LoadRequest;
-use crate::pane::{next_generation, search_key};
+use crate::pane::{Row, next_generation, search_key};
 
 /// Whether `path` is a folder whose folders the tree shows below it: every folder but a place of
 /// the shell (`shell://trash`, `shell://computer`, NAV-16), which is a root without a chevron
@@ -377,7 +377,7 @@ impl Tree {
     /// Otherwise the listings the change needs: a reveal that ended at one of these nodes
     /// goes on. A node whose listing is on its way is left to it, and noted as behind
     /// ([`Tree::listing_is_behind`]), whatever `entries` hold.
-    pub fn sync_folder(&mut self, path: &VPath, entries: &[Entry]) -> Option<Vec<LoadRequest>> {
+    pub fn sync_folder(&mut self, path: &VPath, entries: &[Row]) -> Option<Vec<LoadRequest>> {
         let (loading, ids): (Vec<NodeId>, Vec<NodeId>) = self
             .reachable()
             .into_iter()
@@ -395,7 +395,7 @@ impl Tree {
         let mut folders: Vec<Entry> = entries
             .iter()
             .filter(|entry| entry.kind == EntryKind::Dir)
-            .cloned()
+            .map(|entry| Entry::clone(entry))
             .collect();
         sort_entries(&mut folders, &SortSpec::default());
         let mut changed = false;
@@ -805,6 +805,7 @@ mod tests {
 
     use super::*;
     use crate::pane::ancestors;
+    use crate::pane::shared;
 
     fn folder(name: &str) -> VPath {
         VPath::local(std::env::temp_dir().join(name)).expect("a local path")
@@ -1113,14 +1114,14 @@ mod tests {
         // node takes its folders, as one listed before would.
         assert!(tree.select(0));
         assert_eq!(
-            tree.sync_folder(&home, &[dir("a"), file("x.txt")]),
+            tree.sync_folder(&home, &shared([dir("a"), file("x.txt")])),
             Some(vec![])
         );
         assert!(tree.node(0).is_some_and(|node| !node.failed));
         assert_eq!(shown(&tree), rows(&[(0, "*홈"), (1, "a")]));
         // A node never listed, which did not fail, still waits for its own first listing.
         let a = under(&home, &["a"]);
-        assert_eq!(tree.sync_folder(&a, &[dir("y")]), None);
+        assert_eq!(tree.sync_folder(&a, &shared([dir("y")])), None);
     }
 
     #[test]
@@ -1147,11 +1148,14 @@ mod tests {
         assert_eq!(tree.apply_children(request.generation, vec![dir("a")]), []);
         assert_eq!(tree.selected(), None);
         // A pane's listing of another folder changes nothing on the way.
-        assert_eq!(tree.sync_folder(&folder("other"), &[dir("new")]), None);
+        assert_eq!(
+            tree.sync_folder(&folder("other"), &shared([dir("new")])),
+            None
+        );
 
         // The pane's listing of home has it now: the tree goes on toward the folder.
         let request = the_request(
-            tree.sync_folder(&home, &[dir("a"), dir("new")])
+            tree.sync_folder(&home, &shared([dir("a"), dir("new")]))
                 .expect("the children changed"),
         );
         assert_eq!(request.path, under(&home, &["new"]));
@@ -1169,7 +1173,7 @@ mod tests {
         let request = the_request(tree.reveal(&target));
         assert!(tree.listing_failed(request.generation));
         assert_eq!(
-            tree.sync_folder(&under(&home, &["a"]), &[dir("made")]),
+            tree.sync_folder(&under(&home, &["a"]), &shared([dir("made")])),
             Some(vec![])
         );
         assert_eq!(tree.selected_row(), Some(2));
@@ -1205,7 +1209,7 @@ mod tests {
         // The user closes home: the folder that comes later does not open it again.
         assert_eq!(tree.toggle(0), None);
         assert_eq!(
-            tree.sync_folder(&home, &[dir("a"), dir("new")]),
+            tree.sync_folder(&home, &shared([dir("a"), dir("new")])),
             Some(vec![])
         );
         assert_eq!(shown(&tree), rows(&[(0, "홈")]));
@@ -1319,7 +1323,10 @@ mod tests {
         // below it.
         let before = tree.revision();
         assert_eq!(
-            tree.sync_folder(&home, &[file("z.txt"), dir("b10"), dir("b2"), dir("a")]),
+            tree.sync_folder(
+                &home,
+                &shared([file("z.txt"), dir("b10"), dir("b2"), dir("a")])
+            ),
             Some(vec![])
         );
         assert_ne!(tree.revision(), before);
@@ -1337,7 +1344,7 @@ mod tests {
 
         // A folder that became hidden goes out of sight; its node is kept.
         assert_eq!(
-            tree.sync_folder(&home, &[dir("a"), hidden(dir("b2")), dir("b10")]),
+            tree.sync_folder(&home, &shared([dir("a"), hidden(dir("b2")), dir("b10")])),
             Some(vec![])
         );
         assert_eq!(
@@ -1356,7 +1363,10 @@ mod tests {
         let place = tree.node_at(2).expect("the documents place");
         let request = tree.toggle(place).expect("the documents place is listed");
         tree.apply_children(request.generation, vec![]);
-        assert_eq!(tree.sync_folder(&docs, &[dir("새 폴더")]), Some(vec![]));
+        assert_eq!(
+            tree.sync_folder(&docs, &shared([dir("새 폴더")])),
+            Some(vec![])
+        );
         assert_eq!(
             shown(&tree),
             rows(&[
@@ -1386,7 +1396,7 @@ mod tests {
         assert_eq!(tree.generations().count(), 2);
 
         // Another app removes a, b and c.
-        assert_eq!(tree.sync_folder(&home, &[dir("d")]), Some(vec![]));
+        assert_eq!(tree.sync_folder(&home, &shared([dir("d")])), Some(vec![]));
         assert_eq!(shown(&tree), rows(&[(0, "홈"), (1, "d")]));
         assert_eq!(tree.selected(), None);
         assert_eq!(tree.generations().count(), 0);
@@ -1398,7 +1408,7 @@ mod tests {
         // A selected folder that goes away leaves nothing selected.
         assert_eq!(tree.reveal(&under(&home, &["d"])), []);
         assert_eq!(tree.selected_row(), Some(1));
-        assert_eq!(tree.sync_folder(&home, &[]), Some(vec![]));
+        assert_eq!(tree.sync_folder(&home, &shared([])), Some(vec![]));
         assert_eq!(tree.selected(), None);
         assert_eq!(tree.selected_row(), None);
     }
@@ -1459,17 +1469,23 @@ mod tests {
         // The same folders in another order, with files: nothing changes (a watch reports
         // often while a copy runs).
         assert_eq!(
-            tree.sync_folder(&home, &[dir("b"), file("x.txt"), dir("a")]),
+            tree.sync_folder(&home, &shared([dir("b"), file("x.txt"), dir("a")])),
             None
         );
         assert_eq!(tree.revision(), before);
         // Nor for a folder the tree has not listed, or one whose new listing is on its way
         // (that listing brings the change).
-        assert_eq!(tree.sync_folder(&folder("other"), &[dir("y")]), None);
-        assert_eq!(tree.sync_folder(&under(&home, &["a"]), &[dir("y")]), None);
+        assert_eq!(
+            tree.sync_folder(&folder("other"), &shared([dir("y")])),
+            None
+        );
+        assert_eq!(
+            tree.sync_folder(&under(&home, &["a"]), &shared([dir("y")])),
+            None
+        );
         let again = the_request(tree.relist_folder(&home));
         assert!(!tree.listing_is_behind(again.generation));
-        assert_eq!(tree.sync_folder(&home, &[dir("c")]), None);
+        assert_eq!(tree.sync_folder(&home, &shared([dir("c")])), None);
         assert_eq!(tree.revision(), before);
         assert!(
             tree.generations()

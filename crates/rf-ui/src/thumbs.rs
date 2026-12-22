@@ -59,11 +59,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use image::{ImageFormat, RgbaImage};
-use rf_core::{Attributes, Entry, EntryKind};
+use rf_core::{Attributes, EntryKind};
 use rf_platform::thumbs::{ThumbOutcome, fit_within};
 use rf_vfs::CancelToken;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
+use crate::pane::Row;
 use crate::preview;
 
 /// How long a worker may wait for one file's thumbnail before the watchdog gives up on it.
@@ -928,7 +929,7 @@ fn in_order(mut wants: Vec<ThumbWant>) -> Vec<ThumbWant> {
 /// `size` pixels: the files among them, ranked by their row. A folder keeps its icon, and a file
 /// that is online only (`Attributes::OFFLINE`) is not downloaded for its picture.
 pub fn visible_wants(
-    entries: &[Entry],
+    entries: &[Row],
     folder: &Path,
     first: usize,
     last: usize,
@@ -1713,6 +1714,7 @@ mod tests {
         ];
         entries[2].attributes = Attributes::OFFLINE;
         entries[3].size = 7;
+        let entries = crate::pane::shared(entries);
         let wants = visible_wants(&entries, Path::new("/x"), 0, 3, 96);
         // Folders keep their icon, a file online only is not downloaded for its picture, and
         // only the rows on screen are asked for.
