@@ -1,7 +1,7 @@
 //! The `Provider` trait every kind of location implements, and the types its methods use.
 
 use std::fmt::{self, Debug};
-use std::io::{Read, Seek, Write};
+use std::io::{self, Read, Seek, Write};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -10,6 +10,7 @@ use rf_core::{Attributes, Entry, EntryKind, Error, Result, Scheme, VPath};
 pub use rf_platform::{DataRanges, DiskSpace, TrashItem, TrashStamp};
 
 use crate::cancel::CancelToken;
+use crate::pack::{MakeMode, MakeStream, PackHow, Packing};
 use crate::watch::{WatchHandle, WatchSink};
 
 /// How many entries `Provider::list` hands to its sink at most per call.
@@ -116,7 +117,7 @@ pub trait ReadStream: Read + Seek + Send + Debug {
 
 impl ReadStream for std::fs::File {}
 
-impl<T: AsRef<[u8]> + Send + Debug> ReadStream for std::io::Cursor<T> {}
+impl<T: AsRef<[u8]> + Send + Debug> ReadStream for io::Cursor<T> {}
 
 /// A file opened for writing.
 pub trait WriteStream: Write + Send + Debug {
@@ -344,6 +345,29 @@ pub trait Provider: Send + Sync + Debug {
     fn open_read(&self, path: &VPath) -> Result<Box<dyn ReadStream>>;
     /// The data is durable only after `WriteStream::finish` returns `Ok`.
     fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>>;
+
+    /// Opens the file `path` to be written, read again and gone back in: what an archive is made
+    /// in. With [`MakeMode::New`], something that is there already fails it with `AlreadyExists`.
+    /// The default implementation is `Unsupported`.
+    fn open_make(&self, path: &VPath, mode: MakeMode) -> Result<Box<dyn MakeStream>> {
+        let _ = mode;
+        Err(unsupported("open_make", path))
+    }
+
+    /// Starts a new archive in `into`, which is empty. What takes long without a byte being asked
+    /// for stops once `cancel` is cancelled, with an error of the archive. The provider of archives
+    /// does; the default implementation is `Unsupported`. The errors are plain ones: the caller
+    /// knows what the file is called.
+    fn pack(
+        &self,
+        into: Box<dyn MakeStream>,
+        how: &PackHow,
+        cancel: &CancelToken,
+    ) -> io::Result<Box<dyn Packing>> {
+        let _ = (into, how, cancel);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     /// Space on the volume holding `path`; `None` when the provider cannot tell.
     fn space(&self, path: &VPath) -> Result<Option<DiskSpace>>;
     /// Starts watching `dir` (not its subfolders). `sink` runs on a background thread and
@@ -529,7 +553,7 @@ pub trait Provider: Send + Sync + Debug {
     /// the default.
     fn delete_leaf(&self, path: &VPath) -> Result<()> {
         if self.stat(path)?.kind == EntryKind::Dir {
-            let error = std::io::Error::from(std::io::ErrorKind::IsADirectory);
+            let error = io::Error::from(io::ErrorKind::IsADirectory);
             return Err(Error::io("delete", path.clone(), error));
         }
         self.delete(path, DeleteMode::Permanent).map(drop)

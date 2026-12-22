@@ -120,6 +120,12 @@ pub fn put_origin_mark(path: &VPath, mark: &[u8]) -> Result<()> {
     imp::put_origin_mark(&local, mark).map_err(|e| Error::io("put_origin_mark", path.clone(), e))
 }
 
+/// Who may read, write and run the item at `path`, a link itself: the bits `rwxrwxrwx`. `None` where
+/// it cannot be read, and on Windows, which has no such bits.
+pub fn mode_of(path: &VPath) -> Option<u32> {
+    imp::mode_of(&path.to_extended_length()?)
+}
+
 /// Gives the item at `path`, which was just made, the permission bits of `mode` (`rwxrwxrwx`), as
 /// far as the system gives them to a new one: it takes away what `mode` does not have, and adds
 /// only the right to run it, for those who may read it. Its owner can read it whatever `mode` says,
@@ -274,6 +280,11 @@ mod imp {
             return Ok(());
         }
         std::fs::set_permissions(local, Permissions::from_mode(mode))
+    }
+
+    pub fn mode_of(local: &Path) -> Option<u32> {
+        let meta = std::fs::symlink_metadata(local).ok()?;
+        Some(meta.permissions().mode() & 0o777)
     }
 
     pub fn put_mode(local: &Path, mode: u32) -> io::Result<()> {

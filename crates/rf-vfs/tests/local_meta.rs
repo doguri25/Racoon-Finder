@@ -108,6 +108,19 @@ fn stat_target_of_a_link_to_a_socket_is_other() {
     assert_eq!(p.stat_target(&link).unwrap().kind, EntryKind::Other);
 }
 
+/// What another kind of location is told of a file: whether it can be run, where the system says so.
+#[test]
+fn extras_say_what_can_be_run() {
+    let t = tempfile::tempdir().unwrap();
+    let p = LocalProvider::new();
+    let path = VPath::local(t.path().join("run.sh")).unwrap();
+    p.create_file(&path).unwrap();
+    rf_platform::put_mode(&path, 0o755).unwrap();
+    let mode = p.extras(&path).mode;
+    assert_eq!(mode.map(|mode| mode & 0o100), cfg!(unix).then_some(0o100));
+    assert_eq!(p.extras(&path.join("missing").unwrap()).mode, None);
+}
+
 #[test]
 fn new_methods_refuse_non_local_paths() {
     let r = VPath::new(Scheme::Remote, "p", &["x"]).unwrap();

@@ -13,6 +13,7 @@ use rf_core::{Entry, EntryKind, Error, Result, Scheme, VPath};
 use rf_platform::TrashStamp;
 
 use crate::cancel::CancelToken;
+use crate::pack::{MakeMode, MakeStream};
 use crate::provider::{
     Capabilities, DeleteMode, Deleted, DiskSpace, Extras, LinkTarget, MetadataPatch, Provider,
     ReadStream, RenameMode, WriteMode, WriteStream,
@@ -170,6 +171,10 @@ impl Provider for LocalProvider {
         ops::open_write(path, mode)
     }
 
+    fn open_make(&self, path: &VPath, mode: MakeMode) -> Result<Box<dyn MakeStream>> {
+        ops::open_make(path, mode)
+    }
+
     fn space(&self, path: &VPath) -> Result<Option<DiskSpace>> {
         rf_platform::disk_space(path).map(Some)
     }
@@ -196,6 +201,14 @@ impl Provider for LocalProvider {
 
     fn copy_extras(&self, from: &VPath, to: &VPath) -> Result<()> {
         rf_platform::copy_extras(from, to)
+    }
+
+    fn extras(&self, path: &VPath) -> Extras {
+        // Where it came from is said of what was unpacked, not of what is packed.
+        Extras {
+            mode: rf_platform::mode_of(path),
+            ..Extras::default()
+        }
     }
 
     fn put_extras(&self, path: &VPath, extras: &Extras) -> Result<()> {

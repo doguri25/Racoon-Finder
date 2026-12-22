@@ -28,6 +28,11 @@ impl CancelToken {
         self.0.load(Ordering::Acquire)
     }
 
+    /// The flag itself, for a library that looks at one. It is for looking at alone.
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0)
+    }
+
     /// `Err(Error::Cancelled)` once the token is cancelled, so an operation can write
     /// `cancel.check()?` between steps.
     pub fn check(&self) -> Result<()> {

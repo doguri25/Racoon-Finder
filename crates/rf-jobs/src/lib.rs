@@ -8,6 +8,7 @@ pub mod exec;
 pub mod id;
 pub mod journal;
 pub mod naming;
+pub mod pieces;
 pub mod preflight;
 pub mod progress;
 pub mod report;
@@ -29,6 +30,7 @@ pub use exec::{ExecEnv, ExecEvent, MAX_DEPTH, execute};
 pub use id::JobId;
 pub use journal::{IncompleteJob, JOURNAL_FILE};
 pub use naming::{MAX_NUMBERED, TEMP_SUFFIX, numbered_name, temp_job, temp_name};
+pub use pieces::{PieceCount, Pieces};
 pub use preflight::{
     CaseIndex, FsKind, INFLATES_BY, INFLATES_FROM, Issue, IssueKind, Severity, check_inflation,
     check_name, check_path_len, check_size,

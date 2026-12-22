@@ -8,6 +8,7 @@ use rf_core::{Error, ErrorKind, Result, VPath};
 
 use super::native;
 use crate::names::{LOCAL_GUARD, fold_name};
+use crate::pack::{MakeMode, MakeStream};
 use crate::provider::{
     DataRanges, DeleteMode, Deleted, LinkTarget, MetadataPatch, ReadStream, RenameMode, WriteMode,
     WriteStream,
@@ -309,6 +310,64 @@ pub(super) fn open_write(path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteS
         mode,
         holes: Holes::Untried,
     }))
+}
+
+/// Opens the file `path`, to be written and read.
+pub(super) fn open_make(path: &VPath, mode: MakeMode) -> Result<Box<dyn MakeStream>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(mode == MakeMode::New)
+        .open(native(path)?)
+        .map_err(|e| Error::io("open_make", path.clone(), e))?;
+    Ok(Box::new(LocalMaker {
+        file,
+        path: path.clone(),
+    }))
+}
+
+/// A new file being made. `path` is for error messages only.
+#[derive(Debug)]
+struct LocalMaker {
+    file: File,
+    path: VPath,
+}
+
+impl Read for LocalMaker {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buf)
+    }
+}
+
+impl Write for LocalMaker {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl Seek for LocalMaker {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.file.seek(pos)
+    }
+}
+
+impl MakeStream for LocalMaker {
+    fn cut(&mut self) -> io::Result<()> {
+        let end = self.file.stream_position()?;
+        self.file.set_len(end)
+    }
+
+    /// The sync is that of [`LocalWriter`].
+    fn finish(mut self: Box<Self>) -> Result<()> {
+        self.file
+            .flush()
+            .and_then(|()| rf_platform::sync_file(&self.file))
+            .map_err(|e| Error::io("finish", self.path.clone(), e))
+    }
 }
 
 /// A file being written. `path` is for error messages only; `mode` is how it was opened.

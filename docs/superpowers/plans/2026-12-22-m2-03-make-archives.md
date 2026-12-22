@@ -54,31 +54,33 @@
 - Modify: `crates/rf-vfs/src/{lib.rs,provider.rs,local/mod.rs}`, `crates/rf-archive/src/{lib.rs,provider.rs}`
 
 **Interfaces (Produces):**
-- `rf_vfs::MakeStream: Read + Write + Seek + Send + Debug { fn finish(self: Box<Self>) -> Result<()> }`(디스크에 내린다), `Provider::open_make(&self, path: &VPath) -> Result<Box<dyn MakeStream>>`(새 파일만, 기본 `Unsupported`)
+- `rf_vfs::MakeStream: Read + Write + Seek + Send + Debug { fn finish(self: Box<Self>) -> Result<()> }`(디스크에 내린다), `MakeStream::cut(&mut self) -> io::Result<()>`(지금 자리에서 끝낸다), `Provider::open_make(&self, path: &VPath, mode: MakeMode) -> Result<Box<dyn MakeStream>>`(`MakeMode::New`는 새 파일만, 아니면 있던 파일을 이어 연다. 기본 `Unsupported`)
 - `PackFormat::{Zip, SevenZ, Tar, TarGz, TarXz, TarZst}`, `PackFormat::ending(self) -> &'static str`(`zip`, `7z`, `tar`, `tar.gz`, `tar.xz`, `tar.zst`), `PackFormat::{takes_password, hides_names, has_strength}(self) -> bool`, `Strength::{Store, Fast, Normal, Best}`
-- `PackHow { format, strength, password: Option<Password>, hide_names: bool }`: `Serialize`하지만 암호는 적지 않고 `locked: bool`로 있었다는 것만 남긴다
-- `trait Packing: Send + Debug { fn dir(&mut self, name: &[String], entry: &Entry) -> Result<()>; fn link(&mut self, name: &[String], entry: &Entry, target: &LinkTarget) -> Result<()>; fn file(&mut self, name: &[String], entry: &Entry, mode: Option<u32>, from: &mut dyn Read) -> Result<()>; fn finish(self: Box<Self>) -> Result<Box<dyn MakeStream>>; }`. `file`이 실패하면 그 항목은 압축 파일에 없고, 다음 항목을 이어 넣을 수 있다.
-- `Provider::pack(&self, into: Box<dyn MakeStream>, how: &PackHow) -> Result<Box<dyn Packing>>`(기본 `Unsupported`, `ArchiveProvider`가 준다)
+- `PackHow { format, strength, lock: Lock }`, `Lock::{None, With { password, names: bool }, Forgotten}`: `Serialize`하지만 암호는 적지 않고 잠갔다는 것만 남긴다. 다시 읽으면 `Forgotten`이고, 그것으로는 압축 파일을 만들지 않는다
+- `trait Packing: Send + Debug { fn dir(&mut self, name: &[String], entry: &Entry); fn link(&mut self, name: &[String], entry: &Entry, target: &LinkTarget); fn file(&mut self, name: &[String], entry: &Entry, mode: Option<u32>, from: &mut dyn Read); fn finish(self: Box<Self>) -> io::Result<Box<dyn MakeStream>>; }`. 앞의 셋은 `Result<(), PackError>`를 준다: `PackError::Item`은 그 항목만의 실패, `PackError::Archive`는 압축 파일을 쓸 수 없다는 뜻이다. `file`이 실패하면 그 항목은 압축 파일에 없고, 다음 항목을 이어 넣을 수 있다.
+- `Provider::pack(&self, into: Box<dyn MakeStream>, how: &PackHow, cancel: &CancelToken) -> io::Result<Box<dyn Packing>>`(기본 `Unsupported`, `ArchiveProvider`가 준다)
 
-- [ ] 실패하는 테스트: `a_zip_holds_what_was_put_in`(폴더, 빈 폴더, 한글 이름, 시각, 실행 비트, 링크), `names_are_written_composed_and_flagged`(NFD `한글` → NFC, 비트 11), `each_strength_reads_back`, `a_packed_picture_is_only_stored`, `a_locked_zip_opens_with_its_password_alone`(AES-256), `a_file_that_fails_midway_is_not_there`(읽다가 오류가 나는 `Read` 뒤에 다른 파일), `a_file_that_grew_is_whole`(적힌 크기보다 길다), `many_items_need_zip64`(70,000개), `a_name_too_long_is_refused_alone`
-- [ ] 구현한다. 크기를 미리 믿지 않고 4 GB가 넘을 수 있으면 ZIP64 자리를 둔다.
-- [ ] `7z t`, `unzip -t`, Python `zipfile`로 확인하고 적는다. 커밋: `feat: zips can be written`
+- [x] 실패하는 테스트: `a_zip_holds_what_was_put_in`(폴더, 빈 폴더, 한글 이름, 시각, 실행 비트, 링크), `names_are_written_composed_and_flagged`(NFD `한글` → NFC, 비트 11), `each_strength_reads_back`, `a_packed_picture_is_only_stored`, `a_locked_zip_opens_with_its_password_alone`(AES-256), `a_file_that_fails_midway_is_not_there`(읽다가 오류가 나는 `Read` 뒤에 다른 파일), `a_file_that_grew_is_whole`(적힌 크기보다 길다), `many_items_need_zip64`(70,000개), `a_name_too_long_is_refused_alone`
+- [x] 구현한다. 크기를 미리 믿지 않고 4 GB가 넘을 수 있으면 ZIP64 자리를 둔다.
+- [x] `7z t`, `unzip -t`, Python `zipfile`로 확인하고 적는다. 커밋: `feat: zips can be written`
 
 ### Task 2: 7z, TAR, 나누기
 
 **Files:**
-- Create: `crates/rf-archive/src/write/{sevenz.rs,tar.rs}`, `crates/rf-jobs/src/pieces.rs`, `crates/rf-archive/tests/{write_7z.rs,write_tar.rs}`
+- Create: `crates/rf-archive/src/write/{sevenz.rs,tar.rs,packed.rs}`, `crates/rf-jobs/src/pieces.rs`, `crates/rf-archive/tests/{write_7z.rs,write_tar.rs}`
 - Modify: `crates/rf-archive/{Cargo.toml,src/write/mod.rs}`
 
 **Interfaces:**
 - Consumes: Task 1의 `Packing`, `MakeStream`
-- Produces: `Pieces::new(open: Box<dyn FnMut(usize) -> Result<Box<dyn MakeStream>> + Send>, size: Option<u64>) -> Pieces`(`MakeStream`: 조각들을 한 파일처럼 읽고 쓰고 옮겨 다닌다), `Pieces::count(&self) -> usize`
+- Produces: `Pieces::new(open: Box<dyn FnMut(usize, MakeMode) -> Result<Box<dyn MakeStream>> + Send>, size: Option<u64>) -> Pieces`(`MakeStream`: 조각들을 한 파일처럼 읽고 쓰고 옮겨 다닌다. 한 번에 여섯까지만 열어 둔다), `Pieces::count(&self) -> PieceCount`(압축 파일에 들어간 뒤에도 물을 수 있다)
 
-- 7z는 작은 파일(1 MiB 이하)을 메모리에 모아 64 MiB씩 한 덩어리로, 큰 파일은 하나씩 한 덩어리로 묶는다. LZMA2는 코어 수만큼의 스레드로 돈다(최대 8). 덩어리에 넣기 전에 다 읽으므로 읽다가 실패한 작은 파일은 덩어리를 망치지 않는다.
+- 7z는 작은 파일(4 MiB 이하)을 메모리에 모아 64 MiB씩 한 덩어리로, 큰 파일은 하나씩 한 덩어리로 묶는다. LZMA2는 코어 수만큼의 스레드로 돈다(최대 8, 최대 압축은 메모리 때문에 3). 단계는 7z와 xz가 같다: 빠르게 1(사전 1 MiB, 조각 4 MiB), 보통 3(8, 16), 최대 9(32, 32). 이 압축기는 4단계부터 세 배 느리면서 1%만 더 줄여서 보통을 3으로 했다. 덩어리에 넣기 전에 다 읽으므로 읽다가 실패한 작은 파일은 덩어리를 망치지 않는다.
 - TAR는 PAX로 적는다(긴 이름, 8 GB가 넘는 크기, UTF-8). 적힌 크기를 먼저 써야 하므로, 자란 파일은 적힌 만큼만 읽고 줄어든 파일은 그 자리에서 실패로 세고 머리를 되돌려 지운다.
 
-- [ ] 실패하는 테스트: `a_7z_holds_what_was_put_in`, `small_files_share_a_block`, `a_7z_with_hidden_names_asks_before_it_lists`, `each_tar_reads_back`(넷), `a_long_name_in_a_tar_reads_back`, `a_file_that_shrank_leaves_no_trace_in_a_tar`, `pieces_are_one_file`(조각의 경계를 지나 쓰고 앞으로 돌아가 고친다), `a_split_archive_reads_back`(ZIP, 7z)
-- [ ] 구현하고 `7z t`와 Python `tarfile`로 확인한다. 커밋: `feat: 7z, tar and split archives can be written`
+- [x] 실패하는 테스트: `a_7z_holds_what_was_put_in`, `small_files_share_a_block`, `a_7z_with_hidden_names_asks_before_it_lists`, `each_tar_reads_back`(넷), `a_long_name_in_a_tar_reads_back`, `a_file_that_shrank_leaves_no_trace_in_a_tar`, `pieces_are_one_file`(조각의 경계를 지나 쓰고 앞으로 돌아가 고친다), `a_split_archive_reads_back`(ZIP, 7z)
+- [x] 구현하고 `7z t`와 Python `tarfile`로 확인한다. 커밋: `feat: 7z, tar and split archives can be written`
+- 잰 것(소스 파일 9,837개, 400 MB, 4코어): ZIP 보통 4.8초 65.9 MB, 7z 빠르게 7.1초 47.6 MB, 보통 17.1초 43.3 MB, 최대 157초 35.3 MB, tar.gz 4.9초, tar.xz 18.4초, tar.zst 2.8초 96.8 MB. 7-Zip은 -mx1 4초 51.9 MB, -mx5 42초 35.1 MB.
+- 다른 프로그램으로 본 것: `7z t`, `unzip`, `tar`, `zstd -t`가 모두 연다. 푼 것이 원본과 같다.
 
 ### Task 3: 압축하는 작업
 

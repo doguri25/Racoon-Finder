@@ -16,8 +16,8 @@ use rf_core::{
 };
 use rf_vfs::{
     CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, Extras, LIST_BATCH_SIZE, LinkTarget,
-    LocalProvider, Password, Provider, ReadStream, Reading, RenameMode, WatchHandle, WatchSink,
-    WriteMode, WriteStream,
+    LocalProvider, MakeStream, PackHow, Packing, Password, Provider, ReadStream, Reading,
+    RenameMode, WatchHandle, WatchSink, WriteMode, WriteStream,
 };
 
 use crate::format::Format;
@@ -27,7 +27,7 @@ use crate::parts::Beside;
 use crate::pass::{self, Pass, Way};
 use crate::source::{Part, Parts, Spool};
 use crate::stream::{Backend, ItemStream, Stoppable};
-use crate::{cab, disc, packed, parts, rar, sevenz, tar, zip};
+use crate::{cab, disc, packed, parts, rar, sevenz, tar, write, zip};
 
 /// How many archives stay open, whatever they weigh: the list of one is in memory until it is the
 /// longest unused.
@@ -901,6 +901,15 @@ impl fmt::Debug for ArchiveProvider {
 }
 
 impl Provider for ArchiveProvider {
+    fn pack(
+        &self,
+        into: Box<dyn MakeStream>,
+        how: &PackHow,
+        cancel: &CancelToken,
+    ) -> io::Result<Box<dyn Packing>> {
+        write::start(into, how, cancel)
+    }
+
     fn scheme(&self) -> Scheme {
         Scheme::Archive
     }

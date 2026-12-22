@@ -158,6 +158,10 @@ fn to_code(error: &io::Error) -> Option<WIN32_ERROR> {
         .map(|code| WIN32_ERROR(code.cast_unsigned()))
 }
 
+pub fn mode_of(_: &Path) -> Option<u32> {
+    None
+}
+
 #[expect(clippy::unnecessary_wraps, reason = "it can fail on the other systems")]
 pub fn put_mode(_: &Path, _: u32) -> io::Result<()> {
     Ok(())

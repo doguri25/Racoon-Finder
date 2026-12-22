@@ -4820,6 +4820,8 @@ dependencies = [
  "criterion",
  "rf-core",
  "rf-platform",
+ "serde",
+ "serde_json",
  "tempfile",
  "unicode-normalization",
 ]

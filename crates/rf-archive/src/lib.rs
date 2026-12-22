@@ -8,6 +8,8 @@
 //!   an archive can be deleted, and its drive taken out, while a tab shows it. It writes nothing.
 //! - **Unpacking is a copy**: a transfer of the items at the root of an archive into a folder, with
 //!   the progress, the questions and the undo every copy has.
+//! - **An archive is made** ([`write`]) by a job that walks what goes in and hands it over item by
+//!   item ([`rf_vfs::Packing`]).
 //! - **What comes from an archive is not trusted.** Its names are made into plain names of one
 //!   folder tree ([`names`]), so no item can say it lies elsewhere; an item gives no more bytes than
 //!   it says ([`stream`]); a list has limits ([`index`]). Every reader is safe Rust.
@@ -30,6 +32,7 @@ mod source;
 mod stream;
 mod tar;
 mod times;
+mod write;
 mod zip;
 
 pub use format::{Format, unpacked_name, whole_name};
