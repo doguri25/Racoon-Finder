@@ -1018,7 +1018,6 @@ fn the_sidebar_has_the_places_and_a_drop_on_the_trash_sends_the_items_there() {
     assert_eq!(
         effects,
         [Effect::CheckTrash {
-            folder: folder("a"),
             paths: vec![folder("a").join("a.txt").expect("a name")],
         }]
     );

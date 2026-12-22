@@ -124,8 +124,8 @@ use crate::state::long_press::Spot;
 use crate::state::{
     AppState, ClipboardFailure, Column, DropSpot, Effect, Flight, Hover, JobSeed, LEFT, Layout,
     LinkFacts, MenuShown, Paging, PathForm, RIGHT, SavedPlace, Screen, ShellWork, Subfolders,
-    TRASH_COMMANDS, TreeMode, Unkept, asked_target, dropped_effect, preview_width, start_folders,
-    start_place,
+    TRASH_COMMANDS, TreeMode, Unkept, asked_target, by_trash, dropped_effect, preview_width,
+    start_folders, start_place,
 };
 use crate::ui_bridge::{
     self, PaneModels, PickModels, PreviewModels, PropertiesModels, RecentBlock, RecentFolder,
@@ -869,7 +869,8 @@ fn connect_look(window: &MainWindow, id: WindowId) {
     });
 }
 
-fn connect(window: &MainWindow, id: WindowId) {
+/// The callbacks of the keys pressed in the panes, and of those the filter box hands on.
+fn connect_keys(window: &MainWindow, id: WindowId) {
     window.on_key(move |text, ctrl, shift, alt, meta, repeat| {
         let mods = Mods {
             ctrl,
@@ -879,6 +880,20 @@ fn connect(window: &MainWindow, id: WindowId) {
         };
         with(id, |c| c.key(&text, mods, repeat)).unwrap_or(false)
     });
+    window.on_filter_key(move |text, ctrl, shift, alt, meta| {
+        let mods = Mods {
+            ctrl,
+            shift,
+            alt,
+            meta,
+        };
+        keys::filter_command(&text, mods, Os::CURRENT).is_some()
+            && with(id, |c| c.key(&text, mods, false)).unwrap_or(false)
+    });
+}
+
+fn connect(window: &MainWindow, id: WindowId) {
+    connect_keys(window, id);
     window.on_command(move |name| {
         // The release of a long press on 뒤로 or 앞으로 that opened the visit history's menu
         // clicks nothing.
@@ -958,7 +973,7 @@ fn connect(window: &MainWindow, id: WindowId) {
         with(id, |c| {
             // A double click opens: its first click renames nothing (OPS-02).
             c.slow_cancel();
-            c.update_at(i, |state, i| state.open_row(side(s), i));
+            c.update_at(i, |state, i| state.open_pressed(side(s), i));
         });
     });
     window.on_retry(move |s| {
@@ -1404,13 +1419,13 @@ fn tab_command(state: &mut AppState, side: usize, index: usize, name: &str) -> V
     }
 }
 
-/// Asks on a worker thread whether the volume of `folder` has a trash, for the delete of
-/// `paths`, then tells the state of the window `id` ([`AppState::trash_checked`]).
-fn check_trash(id: WindowId, folder: VPath, paths: Vec<VPath>) {
+/// Asks on a worker thread which of `paths`, the items of a delete, are where there is a trash,
+/// then tells the state of the window `id` ([`AppState::trash_checked`]).
+fn check_trash(id: WindowId, paths: Vec<VPath>) {
     spawn_worker(id, "rf-ui-trash", move || {
-        let supported = rf_platform::trash_supported(&folder);
+        let (with_trash, without) = by_trash(paths, rf_platform::trash_supported);
         post(id, move |c| {
-            c.update(|state| state.trash_checked(paths, supported));
+            c.update(|state| state.trash_checked(with_trash, without));
         });
     });
 }
@@ -2302,6 +2317,9 @@ pub struct Controller {
     /// Stops the looks at what jobs touched below a tab's folder ([`Effect::Recheck`]), by the
     /// generation of the tab's request.
     rechecks: RefCell<HashMap<u64, CancelToken>>,
+    /// The cut each pane's rows show dimmed, and the place their names are for
+    /// ([`Controller::show_cut`]).
+    dimmed: RefCell<[Option<(u64, VPath, bool)>; 2]>,
     /// The sidebar's places, the roots of the tree, once found.
     places: RefCell<Vec<Place>>,
     /// The rows of the sidebar's two trees: the shared one (or the left pane's), then the
@@ -2557,6 +2575,7 @@ impl Controller {
             pick: PickModels::default(),
             tickets: RefCell::new(HashMap::new()),
             rechecks: RefCell::new(HashMap::new()),
+            dimmed: RefCell::default(),
             places: RefCell::new(Vec::new()),
             tree_rows,
             subfolder_rows: Rc::new(VecModel::default()),
@@ -2670,6 +2689,7 @@ impl Controller {
         }
         *self.tz.borrow_mut() = tz.clone();
         let (mut state, mut effects) = AppState::restore(left, right, session, waiting, home);
+        state.set_time_zone(tz.clone());
         state.set_recent_targets(self.settings.borrow().recent());
         // The favorites the user keeps, the folders visited last and whether their group is
         // folded.
@@ -4325,7 +4345,7 @@ impl Controller {
     fn on_worker(&self, effect: Effect) {
         let id = self.id;
         match effect {
-            Effect::CheckTrash { folder, paths } => check_trash(id, folder, paths),
+            Effect::CheckTrash { paths } => check_trash(id, paths),
             Effect::CheckCopies { token, copies, at } => {
                 let loader = self.loader.clone();
                 let cancel = self.checks.borrow_mut().start();
@@ -4432,7 +4452,9 @@ impl Controller {
     }
 
     /// Looks again at the rows `asked` names of a list of what is below a folder, on a worker
-    /// ([`Loader::recheck`]): what has changed comes back as the changes of a watched folder do.
+    /// ([`Loader::recheck`]): the answer ([`LoadEvent::Rechecked`]) lets the tab's next look go.
+    /// A look that was stopped does not answer: its tab has another generation by then, or the
+    /// window rests.
     fn look_again(&self, asked: Recheck) {
         let id = self.id;
         let loader = self.loader.clone();
@@ -4444,10 +4466,12 @@ impl Controller {
             .or_default()
             .clone();
         spawn_worker(id, "rf-ui-recheck", move || {
-            let changes = loader.recheck(&asked, &cancel);
-            if !changes.is_empty() {
+            // A look that panics still answers, or the tab would never look again.
+            let look = std::panic::AssertUnwindSafe(|| loader.recheck(&asked, &cancel));
+            let changes = std::panic::catch_unwind(look).unwrap_or_default();
+            if !cancel.is_cancelled() {
                 post(id, move |c| {
-                    c.loaded(LoadEvent::Changes {
+                    c.loaded(LoadEvent::Rechecked {
                         generation,
                         changes,
                     });
@@ -4719,6 +4743,21 @@ impl Controller {
         }
     }
 
+    /// Dims the rows of pane `side` whose items are cut. Their names are worked out once for a
+    /// cut and a folder: there can be as many as there are rows, and a walk of folders draws
+    /// the pane again several times a second.
+    fn show_cut(&self, state: &AppState, side: usize) {
+        let tab = state.panes()[side].active_tab();
+        let cut = state
+            .cut_token()
+            .map(|token| (token, tab.location().clone(), tab.deep().is_some()));
+        let mut dimmed = self.dimmed.borrow_mut();
+        if dimmed[side] != cut {
+            self.panes[side].set_cut(state.cut_names(tab));
+            dimmed[side] = cut;
+        }
+    }
+
     /// Shows the state: both panes, the toolbar's buttons for the active one, and the tree.
     fn redraw(&self) {
         let Some(window) = self.window.upgrade() else {
@@ -4734,7 +4773,7 @@ impl Controller {
             for side in [LEFT, RIGHT] {
                 let pane = &state.panes()[side];
                 self.panes[side].set_show_extensions(state.show_extensions());
-                self.panes[side].set_cut(state.cut_names(pane.active_tab()));
+                self.show_cut(state, side);
                 self.panes[side].set_drives(pane.active_tab().location(), state.places());
                 let mut view = self.panes[side].view_with(
                     pane,

@@ -59,3 +59,8 @@ deep-blocked =
         [new_file] You cannot make a new file
        *[paste] You cannot paste
     } in a list of all subfolders. Press Up ({ $key }) to go back to the folder
+
+# $name: the item's name, $key: the key of Show Hidden Files.
+location-hidden = “{ $name }” is hidden, so the folder’s list does not show it. Show Hidden Files ({ $key }) shows it
+# A protected item does not show with hidden files either.
+location-protected = “{ $name }” is protected by the system, so the folder’s list does not show it

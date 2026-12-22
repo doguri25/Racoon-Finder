@@ -300,10 +300,13 @@ impl AppState {
         // A row the window drew and the state no longer has readies no drag, rather than
         // leaving the last press's.
         self.drag = None;
+        let id = self.tab(side).id();
         let (selection, rows) = self.tab_mut(side).selection_mut();
         let Some(entry) = rows.get(row) else {
+            self.pressed = [None, None];
             return Vec::new();
         };
+        let pressed = Some((id, entry.name.clone()));
         let effects = if selection.is_selected(&entry.name) && !shift {
             let name = entry.name.clone();
             selection.set_cursor(row, rows);
@@ -312,6 +315,7 @@ impl AppState {
         } else {
             self.click_row(side, row, ctrl, shift)
         };
+        self.pressed = [self.pressed[1].take(), pressed];
         // The rows of a list of the shell (the trash's items, the drives) go nowhere by a drag:
         // the trash's come out with 복원 or 위치를 골라 꺼내기….
         self.drag = self
@@ -326,6 +330,30 @@ impl AppState {
                 out: false,
             });
         effects
+    }
+
+    /// A double click on row `row` of pane `side`: the item both its presses were on opens
+    /// ([`AppState::open_row`]). Rows can come and go between them, while folders are searched
+    /// above all, and bring another item under the pointer: then nothing opens.
+    pub fn open_pressed(&mut self, side: usize, row: usize) -> Vec<Effect> {
+        let [first, second] = std::mem::take(&mut self.pressed);
+        let Some((tab, name)) = second else {
+            return self.open_row(side, row);
+        };
+        let one_item = first.is_none_or(|first| first == (tab, name.clone()));
+        if !one_item || self.tab(side).id() != tab {
+            return Vec::new();
+        }
+        let rows = self.tab(side).visible();
+        // It may have moved since the second press.
+        let there = |row: &usize| rows.get(*row).is_some_and(|entry| entry.name == name);
+        match Some(row)
+            .filter(there)
+            .or_else(|| rows.iter().position(|entry| entry.name == name))
+        {
+            Some(row) => self.open_row(side, row),
+            None => Vec::new(),
+        }
     }
 
     /// The release of a press on row `row` of pane `side` that no drag came of: the click a
@@ -686,7 +714,6 @@ impl AppState {
                 return Vec::new();
             };
             return vec![Effect::CheckTrash {
-                folder: drag.request.from_dir,
                 paths: drag.request.sources,
             }];
         }

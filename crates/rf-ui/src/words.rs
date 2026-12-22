@@ -2435,6 +2435,20 @@ pub fn deep_blocked(what: Blocked, up: &str) -> String {
     t("deep-blocked", &[("what", what.into()), ("key", up.into())])
 }
 
+/// The notice when the folder of the item `name` was opened from a list of what is below another
+/// (파일 위치 열기) and does not show it, for it is hidden, and what shows it: 숨김 파일 보기, by
+/// its key. `protected`: the system's own files do not show with that either.
+pub fn location_hidden(name: &str, protected: bool, key: &str) -> String {
+    if protected {
+        t("location-protected", &[("name", name.into())])
+    } else {
+        t(
+            "location-hidden",
+            &[("name", name.into()), ("key", key.into())],
+        )
+    }
+}
+
 /// What a list of what is below a folder is, over it and in the visit history's menu: `하위 항목
 /// 모아 보기` for the flat view, with or without the folders.
 pub fn deep_title(asked: &Asked) -> String {

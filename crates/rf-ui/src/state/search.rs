@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use jiff::tz::TimeZone;
+
 use super::{AppState, Effect};
 use crate::dialogs::{Modal, SearchDialog};
 use crate::format::shell_place_at;
@@ -20,9 +22,17 @@ pub(super) struct SearchWork {
     last: Option<SearchForm>,
     /// How many times the window's fields were given to it ([`SearchDialog::serial`]).
     serial: i32,
+    /// The user's time zone, once known.
+    zone: Option<TimeZone>,
 }
 
 impl AppState {
+    /// The days the search window is told are those of `zone`, the user's, which a worker has
+    /// looked up; until then they are those of UTC.
+    pub fn set_time_zone(&mut self, zone: TimeZone) {
+        self.search.zone = Some(zone);
+    }
+
     /// 찾기… (Ctrl+Shift+F, ⌥⌘F): the search window for the folder of pane `side`. The trash and
     /// 내 PC are no folders: a notice says so.
     pub(super) fn open_search(&mut self, side: usize) -> Vec<Effect> {
@@ -42,7 +52,8 @@ impl AppState {
         };
         let (id, folder) = (tab.id(), tab.location().clone());
         self.search.serial += 1;
-        let dialog = SearchDialog::new(side, id, folder, form, self.search.serial);
+        let zone = self.search.zone.clone().unwrap_or(TimeZone::UTC);
+        let dialog = SearchDialog::new(side, id, folder, form, self.search.serial, zone);
         self.open(Modal::Search(Box::new(dialog)));
         Vec::new()
     }

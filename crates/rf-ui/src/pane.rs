@@ -1325,6 +1325,12 @@ impl Pane {
             LoadEvent::Changes { changes, .. } => {
                 target.apply_changes(generation, changes);
             }
+            // The caller goes on with the next look ([`Tab::looked`]).
+            LoadEvent::Rechecked { changes, .. } => {
+                if !changes.is_empty() {
+                    target.apply_changes(generation, changes);
+                }
+            }
             LoadEvent::Space { available, .. } => {
                 target.apply_space(generation, available);
             }

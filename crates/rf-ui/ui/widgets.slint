@@ -543,10 +543,12 @@ export component Segment inherits Rectangle {
     in property <string> text;
     in property <string> label: root.text;
     in property <bool> chosen;
+    // Room at each side of the text: less where many parts share a row.
+    in property <length> margin: 12px;
     callback clicked();
 
     height: 30px;
-    min-width: shown.preferred-width + 24px;
+    min-width: shown.preferred-width + 2 * root.margin;
     horizontal-stretch: 0;
     border-radius: 6px;
     background: root.chosen ? Theme.panel : touch.has-hover ? Theme.pressed : transparent;

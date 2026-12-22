@@ -334,6 +334,8 @@ export component MainWindow inherits Window {
     // `Key` for a special key), the modifiers (on macOS `ctrl` is Command and `meta`
     // Control), and whether the system repeats a held key. `true` when Rust used it.
     callback key(text: string, ctrl: bool, shift: bool, alt: bool, meta: bool, repeat: bool) -> bool;
+    // A key the filter box has no use for, as above: `true` when Rust used it.
+    callback filter-key(text: string, ctrl: bool, shift: bool, alt: bool, meta: bool) -> bool;
     // A toolbar button or a menu item: back, forward, up, new-folder, copy, move, delete,
     // rename, undo, open, delete-permanently, toggle-hidden, toggle-tree, tree-shared,
     // tree-per-pane, tree-hidden, focus-tree, toggle-toolbar,
@@ -1504,6 +1506,10 @@ export component MainWindow inherits Window {
                                 // F6 leaves the field (the window's keys), but not while an input
                                 // method composes: the syllable would be lost with the focus.
                                 if (event.text == Key.F6 && self.composing) {
+                                    return accept;
+                                }
+                                // Nor does a syllable go with the search, which takes the text.
+                                if (!self.composing && root.filter-key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta)) {
                                     return accept;
                                 }
                                 reject

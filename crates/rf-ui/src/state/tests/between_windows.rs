@@ -373,7 +373,6 @@ fn the_trash_and_the_favorites_of_another_window_take_its_rows_as_their_own_wind
         (
             None,
             vec![Effect::CheckTrash {
-                folder: folder("a"),
                 paths: vec![in_a("x.txt")],
             }]
         )

@@ -13,7 +13,7 @@
 //! without a chevron, and the next opening or reveal through it tries again, as does a pane's
 //! listing of its folder. The children follow the folder afterwards: a pane's listing of the
 //! same folder reconciles them ([`Tree::sync_folder`]), and a folder a job changed is listed
-//! again ([`Tree::relist_folder`]). A reconciled node keeps the nodes of the children that are
+//! again ([`Tree::relist_folders`]). A reconciled node keeps the nodes of the children that are
 //! still there, with what is open below them.
 //!
 //! [`Tree::reveal`] follows the folder of the active pane: it opens only the folders on the
@@ -414,19 +414,19 @@ impl Tree {
         Some(requests)
     }
 
-    /// The folder `path` changed through a job: every node of it that has been listed, with
+    /// The folders `paths` changed through a job: every node of one that has been listed, with
     /// no listing on its way, is listed again, and [`Tree::apply_children`] reconciles its
     /// children when the listing comes. The requests for those listings.
-    pub fn relist_folder(&mut self, path: &VPath) -> Vec<LoadRequest> {
+    pub fn relist_folders(&mut self, paths: &HashSet<&VPath>) -> Vec<LoadRequest> {
         let ids: Vec<NodeId> = self
             .reachable()
             .into_iter()
             .filter(|&id| {
                 let node = &self.nodes[id];
-                node.path == *path
-                    && holds_folders(path)
-                    && node.children.is_some()
+                node.children.is_some()
                     && !node.loading
+                    && paths.contains(&node.path)
+                    && holds_folders(&node.path)
             })
             .collect();
         ids.into_iter().map(|id| self.list(id)).collect()
@@ -1182,7 +1182,7 @@ mod tests {
         let request = the_request(tree.reveal(&later));
         assert_eq!(request.path, target);
         assert_eq!(tree.apply_children(request.generation, vec![]), []);
-        let request = the_request(tree.relist_folder(&target));
+        let request = the_request(tree.relist_folders(&HashSet::from([&target])));
         assert_eq!(
             tree.apply_children(request.generation, vec![dir("later")]),
             []
@@ -1484,7 +1484,7 @@ mod tests {
             tree.sync_folder(&under(&home, &["a"]), &shared([dir("y")])),
             None
         );
-        let again = the_request(tree.relist_folder(&home));
+        let again = the_request(tree.relist_folders(&HashSet::from([&home])));
         assert!(!tree.listing_is_behind(again.generation));
         assert_eq!(tree.sync_folder(&home, &shared([dir("c")])), None);
         assert_eq!(tree.revision(), before);
@@ -1509,11 +1509,11 @@ mod tests {
         tree.apply_children(request.generation, vec![dir("a")]);
 
         // A job made `b` in home: the listed node is listed again, and the listing reconciles.
-        let request = the_request(tree.relist_folder(&home));
+        let request = the_request(tree.relist_folders(&HashSet::from([&home])));
         assert_eq!(request.path, home);
         // Not twice while that listing is on its way, and not a folder never listed.
-        assert_eq!(tree.relist_folder(&home), []);
-        assert_eq!(tree.relist_folder(&folder("usb")), []);
+        assert_eq!(tree.relist_folders(&HashSet::from([&home])), []);
+        assert_eq!(tree.relist_folders(&HashSet::from([&folder("usb")])), []);
         assert_eq!(
             tree.apply_children(request.generation, vec![dir("a"), dir("b")]),
             []

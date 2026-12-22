@@ -19,13 +19,13 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, VPath};
 use rf_jobs::{CopyFound, CreatedItem};
-use rf_search::{MAX_FOUND, Step, Walked, look_again, walk};
+use rf_search::{LookedAgain, MAX_FOUND, Step, Walked, look_again, walk};
 use rf_vfs::{
     CancelToken, Capabilities, Change, NameFolding, Provider, ShellPlace, SortSpec, TrashItem, Vfs,
     VisibilityFilter, WatchEvent, WatchHandle, fold_name, merge_entries, name_text, sort_by_name,
@@ -161,6 +161,12 @@ pub enum LoadEvent {
         generation: u64,
         changes: Vec<Change>,
     },
+    /// What a look again at the items a job touched found ([`Loader::recheck`]), also when that
+    /// is nothing: the next look waits for it ([`Tab::looked`](crate::pane::Tab::looked)).
+    Rechecked {
+        generation: u64,
+        changes: Vec<Change>,
+    },
     /// The watch may have lost changes: the folder must be listed again.
     Rescan { generation: u64 },
     /// The watch ended and no other change follows: the folder was removed, moved or replaced,
@@ -202,6 +208,7 @@ impl LoadEvent {
             | LoadEvent::Searching { generation, .. }
             | LoadEvent::Failed { generation, .. }
             | LoadEvent::Changes { generation, .. }
+            | LoadEvent::Rechecked { generation, .. }
             | LoadEvent::Rescan { generation }
             | LoadEvent::Vanished { generation }
             | LoadEvent::Space { generation, .. }
@@ -359,8 +366,9 @@ impl Loader {
 
     /// What became of the items `asked` names, and of the rows below them, in a list of what is
     /// below a folder: a [`Change::Upsert`] for each item a walk would find there now, and a
-    /// [`Change::Removed`] for each other one. An item that cannot be looked at stays as it is.
-    /// Blocks; call it on a worker thread. Empty once `cancel` is cancelled.
+    /// [`Change::Removed`] for each other one. An item that cannot be looked at stays as it is,
+    /// and so do the rows below a folder that cannot be read. Blocks; call it on a worker
+    /// thread. Empty once `cancel` is cancelled.
     pub fn recheck(&self, asked: &Recheck, cancel: &CancelToken) -> Vec<Change> {
         let Ok(provider) = self.vfs.provider(&asked.folder) else {
             return Vec::new();
@@ -386,6 +394,18 @@ impl Loader {
             .filter_map(|item| item.was.as_deref())
             .filter(|was| asked.rows.iter().any(|row| row.name == *was))
             .collect();
+        // The names a rename has taken away, unless a later one gave them back: the disk may
+        // still find the item under one that differs from its new name in case alone.
+        let fold = |name: &OsStr| fold_name(name, NameFolding::CaseAndForm);
+        let mut left: HashSet<&OsStr> = HashSet::new();
+        for item in &asked.items {
+            if let Some(was) = item.was.as_deref()
+                && fold(was) == fold(&item.name)
+            {
+                left.insert(was);
+                left.remove(&*item.name);
+            }
+        }
         let mut seen: HashSet<&OsStr> = HashSet::new();
         let mut changes = Vec::new();
         for item in &asked.items {
@@ -395,27 +415,37 @@ impl Loader {
                 continue;
             }
             let keep = shown(name) || item.was.as_deref().is_some_and(|was| listed.contains(was));
-            let found = look_again(
-                provider.as_ref(),
-                &asked.folder,
-                name,
-                keep,
-                &asked.deep.query,
-                &asked.deep.scope,
-                MAX_FOUND,
-                cancel,
-            );
+            let looked = if left.contains(name) {
+                Ok(LookedAgain::default())
+            } else {
+                look_again(
+                    provider.as_ref(),
+                    &asked.folder,
+                    name,
+                    keep,
+                    &asked.deep.query,
+                    &asked.deep.scope,
+                    MAX_FOUND,
+                    cancel,
+                )
+            };
             if cancel.is_cancelled() {
                 return Vec::new();
             }
-            let Ok(found) = found else {
+            let Ok(LookedAgain { found, unread }) = looked else {
                 continue;
+            };
+            let unread: HashSet<&Path> = unread.iter().map(PathBuf::as_path).collect();
+            // A row that is there may be below a folder that was not read, or be a file whose
+            // content was not.
+            let cannot_tell = |row: &OsStr| {
+                !unread.is_empty() && Path::new(row).ancestors().any(|at| unread.contains(at))
             };
             let there: HashSet<&OsStr> = found.iter().map(|entry| &*entry.name).collect();
             let below = rows.get(name).into_iter().flatten().copied();
             let gone: Vec<Change> = std::iter::once(name)
                 .chain(below.filter(|row| *row != name))
-                .filter(|row| !there.contains(row))
+                .filter(|row| !there.contains(row) && !cannot_tell(row))
                 .map(|row| Change::Removed(row.to_owned()))
                 .collect();
             changes.extend(gone);
@@ -1121,5 +1151,127 @@ impl Worker {
             }
         };
         drop(unused);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rf_search::{ContentPattern, Query, Scope};
+
+    use super::*;
+    use crate::pane::Touched;
+
+    /// What a look at `items` of a list of everything below `folder`, which has `rows`, says of
+    /// each name.
+    fn looked_at(folder: &Path, rows: &[&str], items: &[(&str, Option<&str>)]) -> Vec<String> {
+        let mut vfs = Vfs::new();
+        vfs.register(Arc::new(rf_vfs::LocalProvider::new()));
+        let asked = Recheck {
+            generation: 1,
+            folder: VPath::local(folder).expect("an absolute path"),
+            deep: Arc::new(DeepRequest {
+                query: Query::default(),
+                scope: Scope::default(),
+            }),
+            items: items
+                .iter()
+                .map(|(name, was)| Touched {
+                    name: name.into(),
+                    was: was.map(OsString::from),
+                })
+                .collect(),
+            rows: rows
+                .iter()
+                .map(|name| Arc::new(Entry::new(*name, EntryKind::File)))
+                .collect(),
+        };
+        let changes = Loader::new(vfs).recheck(&asked, &CancelToken::new());
+        let told = changes.iter().map(|change| match change {
+            Change::Upsert(entry) => format!("+{}", entry.name.display()),
+            Change::Removed(name) => format!("-{}", name.display()),
+            Change::Renamed { .. } => panic!("a look tells of no rename"),
+        });
+        told.collect()
+    }
+
+    /// A rename that changes only the case of a name leaves one row, also where the disk finds
+    /// the item under both; and one that goes back at once leaves the first.
+    #[test]
+    fn a_rename_of_the_case_alone_leaves_one_row() {
+        // The first name is the item's; the second finds it too, or is one more file on a disk
+        // that tells the two apart.
+        let folder_of = |names: [&str; 2]| {
+            let t = tempfile::tempdir().expect("a folder");
+            for name in names {
+                std::fs::write(t.path().join(name), "x").expect("a file");
+            }
+            t
+        };
+        let t = folder_of(["X.txt", "x.txt"]);
+        let there = [("X.txt", Some("x.txt")), ("x.txt", None)];
+        assert_eq!(
+            looked_at(t.path(), &["x.txt"], &there),
+            ["+X.txt", "-x.txt"]
+        );
+        let t = folder_of(["x.txt", "X.txt"]);
+        let back = [("x.txt", Some("X.txt")), ("X.txt", None)];
+        assert_eq!(
+            looked_at(t.path(), &["x.txt"], &[there, back].concat()),
+            ["-X.txt", "+x.txt"]
+        );
+    }
+
+    /// A file that cannot be read at the moment (another program holds it) may still hold what
+    /// was looked for: its row stays.
+    #[test]
+    fn a_row_whose_file_cannot_be_read_now_stays() {
+        let t = tempfile::tempdir().expect("a folder");
+        let folder = VPath::local(t.path()).expect("an absolute path");
+        std::fs::create_dir(t.path().join("sub")).expect("a folder");
+        for name in ["held.txt", "other.txt"] {
+            std::fs::write(t.path().join("sub").join(name), "needle").expect("a file");
+        }
+        // The file goes before it opens: its content cannot be read.
+        let vfs = crate::test_provider::Hooked::vfs(
+            |_, _| {},
+            |path| {
+                if path.file_name() == Some(OsStr::new("held.txt")) {
+                    std::fs::remove_file(path.as_local().expect("a local path")).expect("it goes");
+                }
+            },
+        );
+        let below = |name: &str| Path::new("sub").join(name).into_os_string();
+        let row = |name: &str| Arc::new(Entry::new(below(name), EntryKind::File));
+        let asked = Recheck {
+            generation: 1,
+            folder,
+            deep: Arc::new(DeepRequest {
+                query: Query {
+                    content: ContentPattern::new("needle", false, false).expect("a pattern"),
+                    ..Query::default()
+                },
+                scope: Scope::default(),
+            }),
+            items: vec![Touched {
+                name: "sub".into(),
+                was: None,
+            }],
+            rows: vec![row("gone.txt"), row("held.txt"), row("other.txt")],
+        };
+        let changes = Loader::new(vfs).recheck(&asked, &CancelToken::new());
+        let removed: Vec<&OsString> = changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::Removed(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(removed, [&OsString::from("sub"), &below("gone.txt")]);
+        let found = |name: &str| {
+            changes
+                .iter()
+                .any(|change| matches!(change, Change::Upsert(entry) if entry.name == below(name)))
+        };
+        assert!(found("other.txt") && !found("held.txt"));
     }
 }

@@ -136,7 +136,7 @@ fn an_inverted_selection_leaves_no_file_command_on_the_cursor_s_row() {
     state.dialog_cancelled();
     // Delete takes the selection.
     let effects = press(&mut state, &special(Key::Delete), NONE).expect("used");
-    let [Effect::CheckTrash { paths, .. }] = effects.as_slice() else {
+    let [Effect::CheckTrash { paths }] = effects.as_slice() else {
         panic!("a trash: {effects:?}");
     };
     let named: Vec<_> = paths.iter().filter_map(VPath::file_name).collect();

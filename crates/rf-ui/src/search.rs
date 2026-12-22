@@ -357,10 +357,10 @@ impl SearchForm {
     }
 }
 
-/// The time now where the user is (UTC when the system does not say where).
-pub fn now() -> Zoned {
-    let zone = TimeZone::try_system().unwrap_or(TimeZone::UTC);
-    Timestamp::now().to_zoned(zone)
+/// The time now in `zone`, the user's, which a worker has looked up as the app started: that
+/// reads the system's settings.
+pub fn now(zone: &TimeZone) -> Zoned {
+    Timestamp::now().to_zoned(zone.clone())
 }
 
 /// The moment `day` begins in the time zone of `now`.
@@ -387,6 +387,13 @@ fn read_size(text: &str) -> Option<u64> {
         _ => return None,
     };
     let (whole, part) = number.split_once('.').unwrap_or((number, ""));
+    // Commas part groups of three digits; `1,5` is no `15`, wherever a comma means `1.5`.
+    let mut groups = whole.split(',');
+    let first = groups.next().unwrap_or_default();
+    let grouped = whole.contains(',');
+    if grouped && (first.is_empty() || first.len() > 3 || groups.any(|group| group.len() != 3)) {
+        return None;
+    }
     let whole = whole.replace(',', "");
     // Twelve digits tell a byte of a terabyte.
     let part = &part[..part.len().min(12)];
@@ -530,6 +537,15 @@ mod tests {
             ("500b", Some(500)),
             ("10 바이트", Some(10)),
             ("1,000", Some(1000)),
+            ("12,345,678", Some(12_345_678)),
+            ("1,024.5 KB", Some((1024 << 10) + 512)),
+            // A comma that parts no thousands: 1.5 where it is a decimal point, and never 15.
+            ("1,5 MB", None),
+            ("1,50", None),
+            ("1000,000", None),
+            (",500", None),
+            ("1,,000", None),
+            ("1.5,000", None),
             ("10MB", Some(10 << 20)),
             ("10 mb", Some(10 << 20)),
             ("1.5 GB", Some(3 << 29)),

@@ -2835,6 +2835,7 @@ pub fn search_view(dialog: &SearchDialog) -> SearchView {
         readonly: form.readonly,
         hidden: form.hidden,
         system: form.system,
+        has_system: Os::CURRENT == Os::Windows,
         problem: dialog
             .errors
             .first()

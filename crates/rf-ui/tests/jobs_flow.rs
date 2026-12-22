@@ -575,17 +575,16 @@ fn trash_refused_asks_before_permanent_delete() {
 
     click(&mut state, LEFT, "a.txt");
     let effects = key(&mut state, Key::Delete, false);
-    let [Effect::CheckTrash { folder, paths }] = effects.as_slice() else {
+    let [Effect::CheckTrash { paths }] = effects.as_slice() else {
         panic!("the trash is looked for first: {effects:?}");
     };
-    assert_eq!(*folder, local(&left));
     assert_eq!(*paths, [local(&left.join("a.txt"))]);
     // Linux has no trash; elsewhere this test plays the folder without one, so that no file
     // of a test goes to the user's trash.
     if cfg!(target_os = "linux") {
-        assert!(!rf_platform::trash_supported(folder));
+        assert!(!rf_platform::trash_supported(&local(&left)));
     }
-    let effects = state.trash_checked(paths.clone(), false);
+    let effects = state.trash_checked(Vec::new(), paths.clone());
     assert_eq!(harness.carry_out(&mut state, effects), []);
     let Some(Modal::Confirm(confirm)) = state.modal() else {
         panic!("the user is asked: {:?}", state.modal());
@@ -629,7 +628,7 @@ fn trash_refused_asks_before_permanent_delete() {
     }
 
     // Yes deletes it for good.
-    state.trash_checked(paths.clone(), false);
+    state.trash_checked(Vec::new(), paths.clone());
     let effects = state.confirm_accepted();
     harness.run(&mut state, effects);
     assert!(!left.join("a.txt").exists());
@@ -1994,7 +1993,7 @@ mod a_trash_of_its_own {
         let [Effect::CheckTrash { paths, .. }] = effects.as_slice() else {
             panic!("the trash is looked for: {effects:?}");
         };
-        let effects = state.trash_checked(paths.clone(), true);
+        let effects = state.trash_checked(paths.clone(), Vec::new());
         harness.run(state, effects);
     }
 
@@ -2204,7 +2203,7 @@ mod a_trash_of_its_own {
         let [Effect::CheckTrash { paths, .. }] = effects.as_slice() else {
             panic!("the trash is looked for: {effects:?}");
         };
-        let effects = state.trash_checked(paths.clone(), true);
+        let effects = state.trash_checked(paths.clone(), Vec::new());
         harness.carry_out(&mut state, effects);
         // The trash shows a.txt alone, and the question counts it alone.
         state.activate(RIGHT);

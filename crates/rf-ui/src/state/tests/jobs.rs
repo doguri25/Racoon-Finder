@@ -142,7 +142,6 @@ fn a_folder_just_opened_changes_no_file_until_the_user_chooses_a_row() {
     assert_eq!(
         press(&mut state, &special(Key::Delete), NONE),
         Some(vec![Effect::CheckTrash {
-            folder: folder("a"),
             paths: vec![in_a("b.txt")],
         }])
     );
@@ -185,7 +184,6 @@ fn a_folder_just_opened_changes_no_file_until_the_user_chooses_a_row() {
     assert_eq!(
         press(&mut state, &special(Key::Delete), NONE),
         Some(vec![Effect::CheckTrash {
-            folder: folder("a"),
             paths: vec![in_a("b.txt")],
         }])
     );
@@ -201,17 +199,16 @@ fn delete_checks_for_a_trash_and_never_deletes_for_good_unasked() {
     assert_eq!(
         effects,
         [Effect::CheckTrash {
-            folder: folder("a"),
             paths: paths.clone(),
         }]
     );
     // With a trash, the items go there.
     assert_eq!(
-        the_submit(&state.trash_checked(paths.clone(), true)).0,
+        the_submit(&state.trash_checked(paths.clone(), vec![])).0,
         delete(paths.clone(), DeleteMethod::Trash)
     );
     // Without one, nothing is submitted until the user says yes (OPS-03).
-    assert_eq!(state.trash_checked(paths.clone(), false), []);
+    assert_eq!(state.trash_checked(vec![], paths.clone()), []);
     let Some(Modal::Confirm(confirm)) = state.modal() else {
         panic!("a confirmation");
     };
@@ -223,7 +220,7 @@ fn delete_checks_for_a_trash_and_never_deletes_for_good_unasked() {
     // No keeps the items.
     assert_eq!(state.dialog_cancelled(), []);
     assert_eq!(state.modal(), None);
-    state.trash_checked(paths.clone(), false);
+    state.trash_checked(vec![], paths.clone());
     assert_eq!(
         the_submit(&state.confirm_accepted()).0,
         delete(paths.clone(), DeleteMethod::Permanent)
@@ -243,6 +240,42 @@ fn delete_checks_for_a_trash_and_never_deletes_for_good_unasked() {
         "항목 2개를 영구 삭제할까요?\n휴지통을 거치지 않으며 되돌릴 수 없습니다."
     );
     assert_eq!(confirm.purpose, ConfirmPurpose::DeletePermanently(paths));
+}
+
+/// Items of one list can be on several volumes, as those of a list of what is below a folder:
+/// each goes by its own, and only those without a trash are asked about.
+#[test]
+fn a_delete_takes_each_item_by_the_trash_of_its_own_place() {
+    let paths = |names: &[&str]| -> Vec<VPath> {
+        let parts = |name: &&str| {
+            name.split('/')
+                .fold(folder("a"), |at, part| at.join(part).expect("a name"))
+        };
+        names.iter().map(parts).collect()
+    };
+    let asked = std::cell::RefCell::new(Vec::new());
+    let (with_trash, without) = by_trash(
+        paths(&["usb/x", "here", "usb/y", "deep/z", "there"]),
+        |place| {
+            asked.borrow_mut().push(place.clone());
+            *place != folder("a").join("usb").expect("a name")
+        },
+    );
+    assert_eq!(with_trash, paths(&["here", "deep/z", "there"]));
+    assert_eq!(without, paths(&["usb/x", "usb/y"]));
+    // Each folder once.
+    assert_eq!(asked.into_inner().len(), 3);
+
+    let mut state = ready(vec![file("a.txt")], vec![]);
+    let effects = state.trash_checked(with_trash.clone(), without.clone());
+    assert_eq!(
+        the_submit(&effects).0,
+        delete(with_trash, DeleteMethod::Trash)
+    );
+    let Some(Modal::Confirm(confirm)) = state.modal() else {
+        panic!("a confirmation");
+    };
+    assert_eq!(confirm.purpose, ConfirmPurpose::DeletePermanently(without));
 }
 
 /// Ends the job `id` that `spec` describes and the state followed as `work`, with the
@@ -1230,14 +1263,14 @@ fn the_same_confirmation_asks_once() {
     let mut state = ready(vec![file("a.txt")], vec![]);
     let paths = vec![in_a("a.txt")];
     // Delete pressed twice before the first answer came from the worker.
-    state.trash_checked(paths.clone(), false);
-    state.trash_checked(paths.clone(), false);
+    state.trash_checked(vec![], paths.clone());
+    state.trash_checked(vec![], paths.clone());
     assert!(matches!(state.modal(), Some(Modal::Confirm(_))));
     assert_eq!(state.dialog_cancelled(), []);
     assert_eq!(state.modal(), None);
     // Another question about other items still comes.
-    state.trash_checked(paths, false);
-    state.trash_checked(vec![in_a("b.txt")], false);
+    state.trash_checked(vec![], paths);
+    state.trash_checked(vec![], vec![in_a("b.txt")]);
     state.dialog_cancelled();
     let Some(Modal::Confirm(confirm)) = state.modal() else {
         panic!("the second question");
@@ -1664,7 +1697,7 @@ fn the_error_setting_chooses_how_a_transfer_takes_a_failure() {
     assert_eq!(state.on_error(), OnError::Ask);
     assert_eq!(errors_of(&copy_by_picker(&mut state)), ErrorPolicy::Ask);
     // A delete has no such question: it carries on whatever the setting says.
-    let trashed = state.trash_checked(vec![in_a("a.txt")], true);
+    let trashed = state.trash_checked(vec![in_a("a.txt")], vec![]);
     assert_eq!(
         the_submit(&trashed).0,
         delete(vec![in_a("a.txt")], DeleteMethod::Trash)

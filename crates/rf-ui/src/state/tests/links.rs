@@ -103,7 +103,7 @@ fn menu_on(row: usize) -> AppState {
 }
 
 /// The first entry of the menu: the kind and the link name of `name` it gives.
-fn first_entry(state: &AppState, name: &str) -> (LinkKind, std::ffi::OsString) {
+fn first_entry(state: &AppState, name: &str) -> (LinkKind, OsString) {
     let LinkChoice { kind, enabled } = state.item_links().choice(0).expect("an entry");
     assert!(enabled, "the first entry of every system works");
     (
@@ -430,7 +430,7 @@ fn the_new_links_are_selected_and_the_toast_offers_their_undo() {
     // The folder lists the links the job made, as its watch shows them.
     let kind = kinds_for(Os::CURRENT, false)[0];
     // (Under the name the job gave it after a clash: the link and its target are two rows.)
-    let made = std::ffi::OsString::from("x.txt (2)");
+    let made = OsString::from("x.txt (2)");
     let made_name = made.to_str().expect("text").to_owned();
     let mut state = ready(
         vec![dir("docs"), file("x.txt"), file(&made_name)],

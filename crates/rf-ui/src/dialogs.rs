@@ -13,6 +13,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use jiff::tz::TimeZone;
 use rf_core::{EntryKind, ErrorKind, Os, VPath};
 use rf_jobs::{
     Conflict, ConflictAction, ConflictAnswer, ConflictPolicy, CreateKind, Decision,
@@ -425,16 +426,20 @@ pub struct SearchDialog {
     pub errors: Vec<SearchError>,
     /// Another number for each time the window was given its fields: it takes them then.
     pub serial: i32,
+    /// The time zone its days are in.
+    zone: TimeZone,
 }
 
 impl SearchDialog {
-    /// The window for tab `tab` of pane `side`, which shows `folder`, starting with `form`.
+    /// The window for tab `tab` of pane `side`, which shows `folder`, starting with `form`; its
+    /// days are those of `zone`.
     pub fn new(
         side: usize,
         tab: u64,
         folder: VPath,
         form: SearchForm,
         serial: i32,
+        zone: TimeZone,
     ) -> SearchDialog {
         let mut dialog = SearchDialog {
             side,
@@ -444,6 +449,7 @@ impl SearchDialog {
             form: SearchForm::default(),
             errors: Vec::new(),
             serial,
+            zone,
         };
         dialog.fill(form, serial);
         dialog
@@ -465,7 +471,7 @@ impl SearchDialog {
 
     /// The search the fields ask for now; `None`, and why in `errors`, when they ask for none.
     pub fn search(&mut self) -> Option<Search> {
-        match self.form.read(&crate::search::now()) {
+        match self.form.read(&crate::search::now(&self.zone)) {
             Ok(search) => {
                 self.errors.clear();
                 Some(search)

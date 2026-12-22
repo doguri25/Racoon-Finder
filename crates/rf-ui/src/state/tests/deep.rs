@@ -144,7 +144,7 @@ pub(super) fn notices(effects: &[Effect]) -> Vec<&str> {
 /// The paths of the delete `effects` ask for.
 fn trashed(effects: &[Effect]) -> Vec<VPath> {
     match effects {
-        [Effect::CheckTrash { paths, .. }] => paths.clone(),
+        [Effect::CheckTrash { paths }] => paths.clone(),
         other => panic!("a look at the trash, got {other:?}"),
     }
 }
@@ -193,7 +193,7 @@ fn of_two_items_of_one_name_only_the_one_chosen_goes() {
     assert_eq!(selected(&state, LEFT).len(), 1);
     let effects = run(&mut state, Command::Trash);
     assert_eq!(trashed(&effects), [below_a("2월/보고서.txt")]);
-    let effects = state.trash_checked(trashed(&effects), true);
+    let effects = state.trash_checked(trashed(&effects), vec![]);
     let [
         Effect::Job(JobEffect::Submit {
             spec: JobSpec::Delete(spec),
@@ -582,7 +582,7 @@ fn a_renamed_row_keeps_its_folder() {
     );
     assert_eq!(recheck.rows.len(), 3);
     // Its answer: the row under its new name, in its folder and chosen.
-    state.loaded(LoadEvent::Changes {
+    state.loaded(LoadEvent::Rechecked {
         generation: recheck.generation,
         changes: vec![
             rf_vfs::Change::Removed(at("2월/보고서.txt")),
@@ -633,22 +633,153 @@ fn what_a_job_touched_while_the_folders_were_read_is_looked_at_once_more() {
     // A copy into the other pane's folder touches nothing below this one.
     let effects = ended(&mut state, &spec, JobWork::Copy, |_| {});
     assert!(rechecks(&effects).is_empty(), "{effects:?}");
-    let gone = JobSpec::Delete(rf_jobs::DeleteSpec {
-        paths: vec![below_a("1월/보고서.txt")],
-        method: DeleteMethod::Trash,
-        errors: rf_jobs::ErrorPolicy::Continue,
-        retried: false,
-    });
-    let effects = ended(&mut state, &gone, JobWork::Trash, |_| {});
+    let effects = trash_ended(&mut state, "1월/보고서.txt");
     let first: Vec<Recheck> = rechecks(&effects).into_iter().cloned().collect();
     assert_eq!(first.len(), 1);
-    // The walk had read it before the job took it away, and hands it over at its end.
+    // The walk had read it before the job took it away, and hands it over at its end: it is
+    // looked at once more, after the look under way.
     let effects = state.loaded(found(&request, three_files(), Some(whole())));
+    assert!(rechecks(&effects).is_empty(), "{effects:?}");
+    let effects = state.loaded(looked(&first[0], &["1월/보고서.txt"]));
     let [recheck] = rechecks(&effects)[..] else {
         panic!("one more look, got {effects:?}");
     };
     assert_eq!(recheck.items, first[0].items);
-    assert_eq!(recheck.rows.len(), 3);
+    let last = looked(recheck, &[]);
+    assert_eq!(state.loaded(last), []);
+}
+
+/// The trash took the item at `parts` below the left folder: what the state asks for.
+fn trash_ended(state: &mut AppState, parts: &str) -> Vec<Effect> {
+    let gone = JobSpec::Delete(rf_jobs::DeleteSpec {
+        paths: vec![below_a(parts)],
+        method: DeleteMethod::Trash,
+        errors: rf_jobs::ErrorPolicy::Continue,
+        retried: false,
+    });
+    ended(state, &gone, JobWork::Trash, |_| {})
+}
+
+/// The answer of the look `recheck`: the items at `gone` are no longer there.
+fn looked(recheck: &Recheck, gone: &[&str]) -> LoadEvent {
+    LoadEvent::Rechecked {
+        generation: recheck.generation,
+        changes: gone
+            .iter()
+            .map(|parts| rf_vfs::Change::Removed(at(parts)))
+            .collect(),
+    }
+}
+
+/// Two looks at once could answer the other way round, and the older one bring back what the
+/// newer had found gone.
+#[test]
+fn what_jobs_touched_is_looked_at_one_look_after_another() {
+    let mut state = flat(three_files());
+    let effects = trash_ended(&mut state, "x.txt");
+    let first = rechecks(&effects)[0].clone();
+    let effects = trash_ended(&mut state, "1월/보고서.txt");
+    assert!(rechecks(&effects).is_empty(), "{effects:?}");
+    let effects = trash_ended(&mut state, "2월/보고서.txt");
+    assert!(rechecks(&effects).is_empty(), "{effects:?}");
+    // The next one takes all that came since, with the rows as they are by then. A look that
+    // found nothing lets it go too.
+    let effects = state.loaded(looked(&first, &["x.txt"]));
+    let [second] = rechecks(&effects)[..] else {
+        panic!("the next look, got {effects:?}");
+    };
+    let names: Vec<&OsString> = second.items.iter().map(|item| &item.name).collect();
+    assert_eq!(names, [&at("1월/보고서.txt"), &at("2월/보고서.txt")]);
+    assert_eq!(second.rows.len(), 2);
+    assert_eq!(state.loaded(looked(second, &[])), []);
+    let effects = trash_ended(&mut state, "1월/보고서.txt");
+    let third = rechecks(&effects)[0].clone();
+    // Another walk (F5) finds things as they are: it waits for no look of the list before it.
+    let request = the_load(&run(&mut state, Command::Refresh));
+    assert_eq!(state.loaded(looked(&third, &["1월/보고서.txt"])), []);
+    let effects = state.loaded(found(&request, three_files(), Some(whole())));
+    assert!(rechecks(&effects).is_empty(), "{effects:?}");
+    assert_eq!(rechecks(&trash_ended(&mut state, "x.txt")).len(), 1);
+}
+
+/// Behind the tray icon nothing is looked at. Back from it, only the walk the rest cut off goes
+/// again: a list that is whole, or that the user stopped, stays as it is, but for what jobs
+/// touched.
+#[test]
+fn a_list_comes_back_from_the_tray_without_another_walk() {
+    let hidden = |state: &mut AppState| {
+        state.set_tray(true);
+        state.set_resident(true);
+        state.request_close();
+        assert!(state.folders_rest());
+    };
+    let left_loads = |effects: &[Effect]| -> usize {
+        let of_a = |request: &LoadRequest| request.path == folder("a");
+        loads(effects)
+            .into_iter()
+            .filter(|request| of_a(request))
+            .count()
+    };
+    // Stopped by the user, with a look under way that the rest stops.
+    let (mut state, request) = walking();
+    state.loaded(found(&request, three_files(), None));
+    state.deep_stop(LEFT);
+    let effects = trash_ended(&mut state, "x.txt");
+    assert_eq!(rechecks(&effects).len(), 1);
+    hidden(&mut state);
+    let effects = trash_ended(&mut state, "1월/보고서.txt");
+    assert!(rechecks(&effects).is_empty(), "{effects:?}");
+    let effects = state.show_asked();
+    assert_eq!(left_loads(&effects), 0, "{effects:?}");
+    let [look] = rechecks(&effects)[..] else {
+        panic!("one look, got {effects:?}");
+    };
+    let names: Vec<&OsString> = look.items.iter().map(|item| &item.name).collect();
+    assert_eq!(names, [&at("x.txt"), &at("1월/보고서.txt")]);
+    let deep = |state: &AppState| state.panes()[LEFT].active_tab().deep().map(Deep::walk);
+    assert_eq!(deep(&state), Some(Walk::Stopped));
+    // Whole, and touched by nothing.
+    let mut state = flat(three_files());
+    hidden(&mut state);
+    let effects = state.show_asked();
+    assert_eq!((left_loads(&effects), rechecks(&effects).len()), (0, 0));
+    assert_eq!(deep(&state), Some(Walk::Ended(whole())));
+    // Cut off.
+    let (mut state, _) = walking();
+    hidden(&mut state);
+    assert_eq!(left_loads(&state.show_asked()), 1);
+}
+
+/// The rows move while the folders are read: a double click opens the item both its presses were
+/// on, or nothing.
+#[test]
+fn a_double_click_opens_no_item_that_came_under_the_pointer() {
+    let press = |state: &mut AppState, row: usize| {
+        state.press_row(LEFT, row, false, false);
+        state.release_row(LEFT, row);
+    };
+    let opened = |parts: &str| [Effect::OpenFile(below_a(parts))];
+    let (mut state, request) = walking();
+    state.loaded(found(&request, vec![a_file("x.txt")], None));
+    press(&mut state, 0);
+    state.loaded(found(
+        &request,
+        vec![a_file("1.txt"), a_file("x.txt")],
+        None,
+    ));
+    press(&mut state, 0);
+    assert_eq!(state.open_pressed(LEFT, 0), []);
+    // Both on one item, which moves after the second press, or before it with the pointer.
+    press(&mut state, 1);
+    press(&mut state, 1);
+    let three = ["0.txt", "1.txt", "x.txt"].map(a_file).to_vec();
+    state.loaded(found(&request, three, None));
+    assert_eq!(state.open_pressed(LEFT, 1), opened("x.txt"));
+    press(&mut state, 2);
+    press(&mut state, 2);
+    assert_eq!(state.open_pressed(LEFT, 2), opened("x.txt"));
+    // Without a press known (another way to the row), the row itself.
+    assert_eq!(state.open_pressed(LEFT, 0), opened("0.txt"));
 }
 
 #[test]

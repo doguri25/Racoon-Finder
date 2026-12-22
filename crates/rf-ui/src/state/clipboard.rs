@@ -325,6 +325,14 @@ impl ClipWork {
 }
 
 impl AppState {
+    /// The cut whose items show dimmed, by a number of its own; `None` when nothing is cut. The
+    /// names it has in a tab ([`AppState::cut_names`]) change with it and with the tab's place
+    /// alone.
+    pub fn cut_token(&self) -> Option<u64> {
+        let own = self.clipboard.own.as_ref().filter(|own| own.cut)?;
+        Some(own.token)
+    }
+
     /// The names the rows of `tab` have for the items that were cut and that the clipboard may
     /// still hold: they show dimmed (DND-10). Empty when nothing is cut.
     pub fn cut_names(&self, tab: &Tab) -> HashSet<OsString> {

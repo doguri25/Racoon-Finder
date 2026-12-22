@@ -6237,11 +6237,12 @@ fn the_search_window_holds_its_words(window: &MainWindow, words: &Localizer, lan
             field("search-from"),
             field("search-until"),
         ],
-        vec![
-            boxed("search-readonly"),
-            boxed("search-hidden"),
-            boxed("search-system"),
-        ],
+        // Only Windows has the attribute 시스템.
+        ["search-readonly", "search-hidden", "search-system"]
+            .into_iter()
+            .filter(|key| *key != "search-system" || Os::CURRENT == Os::Windows)
+            .map(boxed)
+            .collect(),
         vec![field("search-depth"), field("search-excluded")],
     ];
     for (number, row) in rows.iter().enumerate() {
@@ -7674,6 +7675,38 @@ fn f6_leaves_the_path_field_and_the_filter_box_unless_a_syllable_is_composed() {
     window.invoke_focus_filter();
     compose(&window, "ㅅ");
     press(&window, Key::F6);
+    assert_eq!(calls.take(), Vec::<String>::new());
+}
+
+/// 하위 폴더에서 찾기 goes on from the text in the filter box, so its key works there (Rust tells
+/// which it is), but not while a syllable is composed; the other keys stay with the box.
+#[test]
+fn the_filter_box_hands_the_search_s_key_on() {
+    let window = window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_filter_key(move |text, ctrl, shift, alt, meta| {
+        let search = text.eq_ignore_ascii_case("f") && ctrl && shift && !alt && !meta;
+        if search {
+            record.note("search");
+        }
+        search
+    });
+    let record = calls.clone();
+    window.on_key(move |_, _, _, _, _, _| {
+        record.note("key");
+        true
+    });
+    let record = calls.clone();
+    window.on_filter_edited(move |text| record.note(format!("filter {text}")));
+    let (ctrl, shift) = (special(Key::Control), special(Key::Shift));
+    window.invoke_focus_filter();
+    chord(&window, &["a"]);
+    chord(&window, &[&ctrl, &shift, "F"]);
+    chord(&window, &[&ctrl, &shift, "B"]);
+    assert_eq!(calls.take(), ["filter a", "search"]);
+    compose(&window, "ㅅ");
+    chord(&window, &[&ctrl, &shift, "F"]);
     assert_eq!(calls.take(), Vec::<String>::new());
 }
 
@@ -14535,7 +14568,20 @@ fn search_window(view: SearchView) -> (MainWindow, Calls) {
 /// show, and each does what it says.
 #[test]
 fn the_search_window_is_filled_by_the_keys() {
-    let (window, calls) = search_window(search_view());
+    fill_the_search_window(true);
+}
+
+/// Where files have no attribute 시스템, the keys pass by its place.
+#[test]
+fn the_search_window_is_filled_by_the_keys_where_files_have_no_system_attribute() {
+    fill_the_search_window(false);
+}
+
+fn fill_the_search_window(has_system: bool) {
+    let (window, calls) = search_window(SearchView {
+        has_system,
+        ..search_view()
+    });
     let settle = slint::platform::update_timers_and_animations;
     let tab = || {
         press(&window, Key::Tab);
@@ -14574,7 +14620,12 @@ fn the_search_window_is_filled_by_the_keys() {
         calls.take(),
         ["2: 1", "3: 2", "by-created 1", "4: 3", "5: 4"]
     );
-    for name in ["readonly", "hidden", "system"] {
+    let attributes: &[&str] = if has_system {
+        &["readonly", "hidden", "system"]
+    } else {
+        &["readonly", "hidden"]
+    };
+    for name in attributes {
         tab();
         chord(&window, &[" "]);
         assert_eq!(calls.take(), [format!("{name} 1")]);

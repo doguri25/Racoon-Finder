@@ -9,7 +9,7 @@
 //! addresses are made in one place, [`Tab::path_of`].
 //!
 //! No watch follows such a list: what a job of the app changes is looked at again
-//! ([`Tab::recheck`]), and F5 walks again.
+//! ([`Tab::recheck`]), one look after another, and F5 walks again.
 //!
 //! [`Loader::request`]: crate::loader::Loader::request
 //! [`LoadEvent::Found`]: crate::loader::LoadEvent::Found
@@ -134,6 +134,11 @@ pub struct Deep {
     /// What jobs touched since the walk under way began: it may have found an item before the
     /// job changed it and hand it over after, so they are looked at once more at its end.
     touched: Vec<Touched>,
+    /// What a worker looks at again now. The next look starts once it has answered, with the
+    /// rows as they are then: of two at once, the older could tell last how an item was before.
+    looking: Vec<Touched>,
+    /// What jobs touched since, for the next look.
+    waiting: Vec<Touched>,
 }
 
 impl Deep {
@@ -145,6 +150,8 @@ impl Deep {
             folders: 0,
             found: 0,
             touched: Vec::new(),
+            looking: Vec::new(),
+            waiting: Vec::new(),
         }
     }
 
@@ -168,6 +175,12 @@ impl Deep {
 
     fn going(&self) -> bool {
         self.walk == Walk::Going
+    }
+
+    /// Forgets the looks: another generation's answers do not come here.
+    fn drop_looks(&mut self) {
+        self.looking.clear();
+        self.waiting.clear();
     }
 }
 
@@ -250,6 +263,8 @@ impl Tab {
         };
         deep.walk = Walk::Stopped;
         deep.holds = false;
+        // What they were for is looked at anew under the new generation (`recheck_left`).
+        deep.drop_looks();
         deep.found = self.all.len();
         self.generation = super::next_generation();
         self.pending.clear();
@@ -290,6 +305,7 @@ impl Tab {
         deep.folders = 0;
         deep.found = 0;
         deep.touched.clear();
+        deep.drop_looks();
         let request = Arc::new(deep.asked.request(self.filter));
         if !holds {
             self.all.clear();
@@ -391,10 +407,20 @@ impl Tab {
     }
 
     /// What a worker is to look at again now that a job touched the items at `paths`, each with
-    /// the address it had when it was renamed; `None` when none of them is below the folder, or
-    /// the tab lists its folder itself.
+    /// the address it had when it was renamed; `None` when none of them is below the folder, the
+    /// tab lists its folder itself, or a look is under way, after which they have theirs
+    /// ([`Tab::looked`]).
     pub fn recheck(&mut self, paths: &[(VPath, Option<VPath>)]) -> Option<Recheck> {
-        self.deep.as_ref()?;
+        self.note_touched(paths);
+        self.next_look()
+    }
+
+    /// Keeps the items at `paths`, which a job touched, for the next look: nothing is looked at
+    /// while the window rests ([`Tab::look_anew`]).
+    pub fn note_touched(&mut self, paths: &[(VPath, Option<VPath>)]) {
+        if self.deep.is_none() {
+            return;
+        }
         let items: Vec<Touched> = paths
             .iter()
             .filter_map(|(path, was)| {
@@ -404,28 +430,50 @@ impl Tab {
                 })
             })
             .collect();
-        let deep = self.deep.as_mut()?;
+        let Some(deep) = self.deep.as_mut() else {
+            return;
+        };
         if deep.going() {
             deep.touched.extend(items.iter().cloned());
         }
-        self.look_again_at(items)
+        deep.waiting.extend(items);
     }
 
     /// [`Tab::recheck`] of what jobs touched while the walk was on its way, once it has ended or
     /// was stopped.
     pub fn recheck_left(&mut self) -> Option<Recheck> {
         let deep = self.deep.as_mut().filter(|deep| !deep.going())?;
-        let items = std::mem::take(&mut deep.touched);
-        self.look_again_at(items)
+        deep.waiting.append(&mut deep.touched);
+        self.next_look()
     }
 
-    fn look_again_at(&self, items: Vec<Touched>) -> Option<Recheck> {
-        let deep = self.deep.as_ref().filter(|_| !items.is_empty())?;
+    /// The look under way has answered: the next one, when jobs have touched more since.
+    pub fn looked(&mut self) -> Option<Recheck> {
+        self.deep.as_mut()?.looking.clear();
+        self.next_look()
+    }
+
+    /// The window shows again after a rest, which stopped the look under way: what that one was
+    /// for, and what jobs touched meanwhile, is looked at now.
+    pub fn look_anew(&mut self) -> Option<Recheck> {
+        let deep = self.deep.as_mut()?;
+        let mut items = std::mem::take(&mut deep.looking);
+        items.append(&mut deep.waiting);
+        deep.waiting = items;
+        self.next_look()
+    }
+
+    fn next_look(&mut self) -> Option<Recheck> {
+        let deep = self.deep.as_mut()?;
+        if !deep.looking.is_empty() || deep.waiting.is_empty() {
+            return None;
+        }
+        deep.looking = std::mem::take(&mut deep.waiting);
         Some(Recheck {
             generation: self.generation,
             folder: self.location.clone(),
             deep: Arc::new(deep.asked.request(self.filter)),
-            items,
+            items: deep.looking.clone(),
             rows: self.all.clone(),
         })
     }

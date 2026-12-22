@@ -999,6 +999,7 @@ fn take_names(names: &mut Names, cursor: &mut Option<usize>, event: LoadEvent) {
         // A listing of names sends nothing else.
         LoadEvent::Listed { .. }
         | LoadEvent::Changes { .. }
+        | LoadEvent::Rechecked { .. }
         | LoadEvent::Rescan { .. }
         | LoadEvent::Vanished { .. }
         | LoadEvent::Space { .. }

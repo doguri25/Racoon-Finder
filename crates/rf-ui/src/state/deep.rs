@@ -16,7 +16,7 @@
 //!   user can tell. What is done to the items works as in a folder: each is at its own address
 //!   ([`Tab::path_of`](crate::pane::Tab::path_of)).
 
-use rf_core::{Entry, Os, VPath};
+use rf_core::{Attributes, Entry, Os, VPath};
 
 use super::{AppState, Effect, load};
 use crate::keys::{self, Command};
@@ -127,23 +127,32 @@ impl AppState {
 
     /// Ctrl+Enter (⌘↩), or 파일 위치 열기 in the item menu of a list of what is below a folder:
     /// the folder the one item chosen in pane `side` is in opens in a new tab, with the item
-    /// selected, and the list stays in its tab. Nothing in a folder's own list, whose folder
-    /// shows already, and nothing for several items.
+    /// selected, and the list stays in its tab. A hidden item that a search was asked for shows
+    /// in no folder while hidden items do not: a notice says so. Nothing in a folder's own list,
+    /// whose folder shows already, and nothing for several items.
     pub(super) fn open_location(&mut self, side: usize) -> Vec<Effect> {
         if self.tab(side).deep().is_none() {
             return Vec::new();
         }
         let chosen = self.chosen_entries(side);
-        let [(path, _)] = chosen.as_slice() else {
+        let [(path, entry)] = chosen.as_slice() else {
             return Vec::new();
         };
         let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
             return Vec::new();
         };
         let name = name.to_os_string();
+        let notice = (!self.tab(side).filter().is_visible(entry)).then(|| {
+            let shown = name.to_string_lossy();
+            let key = keys::shortcut(&Command::ToggleHidden, Os::CURRENT).unwrap_or_default();
+            let protected = entry.attributes.contains(Attributes::SYSTEM);
+            Effect::Notice(words::location_hidden(&shown, protected, &key))
+        });
         let request = self.panes[side].add_tab(folder);
         self.tab_mut(side).select_names(&[name]);
-        vec![Effect::Load(request)]
+        std::iter::once(Effect::Load(request))
+            .chain(notice)
+            .collect()
     }
 }
 

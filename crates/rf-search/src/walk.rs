@@ -78,6 +78,8 @@ struct Reporter<'a> {
     last: Instant,
     told: Instant,
     folders: u64,
+    /// What could not be read, for [`look_again`].
+    unread: Vec<PathBuf>,
 }
 
 impl<'a> Reporter<'a> {
@@ -89,6 +91,7 @@ impl<'a> Reporter<'a> {
             last: Instant::now(),
             told: Instant::now(),
             folders: 0,
+            unread: Vec::new(),
         }
     }
 
@@ -161,11 +164,21 @@ pub fn walk(
     Ok(walked)
 }
 
+/// What [`look_again`] found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LookedAgain {
+    pub found: Vec<Entry>,
+    /// The folders that could not be read, and the files whose content could not be, by their
+    /// paths from the root: what is there, or whether it still fits, cannot be told.
+    pub unread: Vec<PathBuf>,
+}
+
 /// What a walk of `root` for `query` within `scope` finds at the item it calls `name`, as it is
 /// now: the item itself, and for a folder what is below it, at most `limit` items. For a list
 /// that a walk made before, once the item may have changed. `keep`: the item itself is given
 /// also when it does not meet the query (any more). Nothing when it is gone, or a walk does not
-/// come there: a folder on the way is hidden or left out, or it lies too deep.
+/// come there: a folder on the way is hidden or left out, or it lies too deep. What cannot be
+/// read below it is named ([`LookedAgain::unread`]).
 ///
 /// `Err` when the item, or a folder on the way to it, cannot be looked at, or once `cancel` is
 /// cancelled.
@@ -182,15 +195,15 @@ pub fn look_again(
     scope: &Scope,
     limit: usize,
     cancel: &CancelToken,
-) -> Result<Vec<Entry>> {
+) -> Result<LookedAgain> {
     let path = Path::new(name);
     let parts = path.components().count();
     let Some(parent) = path.parent() else {
-        return Ok(Vec::new());
+        return Ok(LookedAgain::default());
     };
     let depth = u32::try_from(parts.saturating_sub(1)).unwrap_or(u32::MAX);
     if scope.depth.is_some_and(|deepest| depth > deepest) {
-        return Ok(Vec::new());
+        return Ok(LookedAgain::default());
     }
     // The folders on the way, from the root down: a walk enters each of them.
     let mut on_the_way: Vec<&Path> = parent
@@ -202,14 +215,15 @@ pub fn look_again(
         let entered = look_at(provider, root, folder.as_os_str())?
             .is_some_and(|entry| entry.kind == EntryKind::Dir && scope.lets_in(&entry));
         if !entered {
-            return Ok(Vec::new());
+            return Ok(LookedAgain::default());
         }
     }
     let Some(entry) = look_at(provider, root, name)?.filter(|entry| scope.lets_in(entry)) else {
-        return Ok(Vec::new());
+        return Ok(LookedAgain::default());
     };
     let kind = entry.kind;
     let mut found = Vec::new();
+    let mut unread = Vec::new();
     // No path for the root's own items.
     let dir = item_path(root, parent.as_os_str()).unwrap_or_else(|| root.clone());
     if keep
@@ -240,8 +254,9 @@ pub fn look_again(
             &mut reporter,
         )?;
         reporter.flush();
+        unread = reporter.unread;
     }
-    Ok(found)
+    Ok(LookedAgain { found, unread })
 }
 
 /// The item a walk of `root` calls `name`, as it is now; `None` when nothing is there.
@@ -286,6 +301,7 @@ fn read_from(
             dir
         } else {
             walked.unread_folders += 1;
+            reporter.unread.push(folder.path);
             continue;
         };
         // The files to read once the folder is closed: reading takes long.
@@ -318,7 +334,10 @@ fn read_from(
             Ok(()) => {}
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(error) if at_root => return Err(error),
-            Err(_) => walked.unread_folders += 1,
+            Err(_) => {
+                walked.unread_folders += 1;
+                reporter.unread.push(folder.path.clone());
+            }
         }
         walked.folders += 1;
         reporter.folders = walked.folders;
@@ -330,7 +349,10 @@ fn read_from(
                     reporter.take(below(&folder.path, entry));
                 }
                 Some(true) => walked.limited = true,
-                None => walked.unread_files += 1,
+                None => {
+                    walked.unread_files += 1;
+                    reporter.unread.push(folder.path.join(&entry.name));
+                }
             }
             if walked.limited {
                 break;

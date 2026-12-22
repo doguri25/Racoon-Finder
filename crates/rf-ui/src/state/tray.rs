@@ -48,7 +48,7 @@ use super::{AppState, Effect};
 use crate::dialogs::{ConfirmPurpose, Modal};
 use crate::jobs::JobEffect;
 use crate::notify::{Notice, TrayView};
-use crate::pane::Tab;
+use crate::pane::{Pane, Tab};
 use crate::words::{self, JobWork};
 
 /// An item of the tray icon's menu.
@@ -338,14 +338,21 @@ impl AppState {
 
     /// The folders of the tabs, which rested while the window was hidden
     /// ([`AppState::folders_rest`]), are listed and watched again; the rows stay until the new
-    /// listings come.
+    /// listings come. A list of what is below a folder has no watch to have missed anything: one
+    /// whose walk the rest cut off is walked again, and another, whole or stopped by the user,
+    /// is looked at where jobs touched it.
     pub(super) fn wake_folders(&mut self) -> Vec<Effect> {
         if !std::mem::take(&mut self.folders_rest) {
             return Vec::new();
         }
-        let effects = self.relist(|_| true);
-        for pane in &mut self.panes {
-            pane.tabs_mut().iter_mut().for_each(Tab::leave_when_gone);
+        let kept = |tab: &Tab| tab.deep().is_some() && !tab.walking();
+        let mut effects = self.relist(|tab| !kept(tab));
+        for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
+            if kept(tab) {
+                effects.extend(tab.look_anew().map(Effect::Recheck));
+            } else {
+                tab.leave_when_gone();
+            }
         }
         effects
     }

@@ -33,6 +33,7 @@
 //! the app's own, written on a worker thread and never over a file that is there.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -110,6 +111,7 @@ pub use drag::{
     dropped_effect,
 };
 pub use favorites::{RECENT_FOLDERS, RecentAt, Unkept};
+pub use jobs::by_trash;
 use layout::Step;
 pub use layout::{
     BOTTOM_EDGE, DEFAULT_JOB_WINDOW, DEFAULT_WINDOW, EVEN_SHARE, FRAME, Layout, MAX_SHARE,
@@ -288,9 +290,10 @@ pub enum Effect {
     /// A job it starts goes to [`AppState::track`], and what the history can do next then to
     /// [`AppState::set_history`].
     Job(JobEffect),
-    /// Find on a worker thread whether the location of `folder` has a trash
-    /// (`rf_platform::trash_supported`), then call [`AppState::trash_checked`] with `paths`.
-    CheckTrash { folder: VPath, paths: Vec<VPath> },
+    /// Find on a worker thread which of `paths` are where there is a trash
+    /// (`rf_platform::trash_supported`, by [`by_trash`]), then call
+    /// [`AppState::trash_checked`].
+    CheckTrash { paths: Vec<VPath> },
     /// Read again on a worker thread the free space of the folders of `tabs` (with each tab's
     /// generation, for [`AppState::loaded`] as a [`LoadEvent::Space`], which only a tab that
     /// still has that generation takes) and of the drives `drives` (for
@@ -615,6 +618,9 @@ pub struct AppState {
     /// The window waits behind a resident app's icon: its tabs' folders are neither listed nor
     /// watched until it shows again ([`AppState::folders_rest`]).
     folders_rest: bool,
+    /// The items the last two presses on rows were on, by their tab and name, the later one
+    /// last: a double click opens the one both were on ([`AppState::open_pressed`]).
+    pressed: [Option<(u64, OsString)>; 2],
     /// The next place asked for opens in this window whatever [`OpenIn`](crate::settings::OpenIn)
     /// says (module `requests`): it shows for that place.
     shows_for_asked: bool,
@@ -738,6 +744,7 @@ impl AppState {
             resident: false,
             behind: Vec::new(),
             folders_rest: false,
+            pressed: [None, None],
             shows_for_asked: false,
             background_failed: false,
             pending_empty: None,
@@ -1387,8 +1394,12 @@ impl AppState {
         };
         let new_rows = matches!(
             event,
-            LoadEvent::Listed { .. } | LoadEvent::Changes { .. } | LoadEvent::Found { .. }
+            LoadEvent::Listed { .. }
+                | LoadEvent::Changes { .. }
+                | LoadEvent::Rechecked { .. }
+                | LoadEvent::Found { .. }
         );
+        let looked = matches!(event, LoadEvent::Rechecked { .. });
         let generation = event.generation();
         let finished = matches!(
             event,
@@ -1404,10 +1415,15 @@ impl AppState {
                 // a reveal that lacked one of them may go on. The rows of a list of what is
                 // below the folder are not its folders.
                 let mut effects = Vec::new();
-                if finished {
-                    let left = self.panes[side].tabs_mut()[tab].recheck_left();
-                    effects.extend(left.map(Effect::Recheck));
-                }
+                let target = &mut self.panes[side].tabs_mut()[tab];
+                let next = if looked {
+                    target.looked()
+                } else if finished {
+                    target.recheck_left()
+                } else {
+                    None
+                };
+                effects.extend(next.map(Effect::Recheck));
                 let listed = &self.panes[side].tabs()[tab];
                 if new_rows && listed.status() == LoadStatus::Ready && listed.deep().is_none() {
                     let (folder, entries) = (listed.location(), listed.all());
@@ -1608,6 +1624,7 @@ impl AppState {
             LoadEvent::Found { .. }
             | LoadEvent::Searching { .. }
             | LoadEvent::Changes { .. }
+            | LoadEvent::Rechecked { .. }
             | LoadEvent::Rescan { .. }
             | LoadEvent::Vanished { .. }
             | LoadEvent::Space { .. }

@@ -684,7 +684,6 @@ fn what_windows_own_menu_chose_the_app_does_with_its_own_commands() {
     assert_eq!(
         chosen(&mut state, token, AppVerb::Delete { permanent: false }),
         [Effect::CheckTrash {
-            folder: folder("a"),
             paths: vec![in_a("a.txt"), in_a("b.txt")],
         }]
     );
@@ -812,7 +811,6 @@ fn what_windows_own_menu_chose_acts_only_on_what_the_menu_was_for() {
     assert_eq!(
         chosen(&mut state, last, trash),
         [Effect::CheckTrash {
-            folder: folder("a"),
             paths: vec![in_a("b.txt")],
         }]
     );

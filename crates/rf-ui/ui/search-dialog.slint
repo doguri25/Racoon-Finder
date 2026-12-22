@@ -35,6 +35,8 @@ export struct SearchView {
     readonly: bool,
     hidden: bool,
     system: bool,
+    // Whether files have the attribute 시스템 on this system (Windows).
+    has-system: bool,
     // Why 찾기 is off; `warns` when a field is wrong, not only everything empty.
     problem: string,
     warns: bool,
@@ -131,10 +133,12 @@ export component SearchDialog inherits DialogFrame {
         }
     }
 
-    // The keys go `step` stops on, past 찾기 while it is off.
+    // The keys go `step` stops on, past 찾기 while it is off, and past 시스템 where no file has
+    // that attribute.
     function go(step: int) {
         let next = DialogKeys.cycle(root.stop, step, root.stops);
-        root.go-to(next == 18 && !root.can-search ? DialogKeys.cycle(next, step, root.stops) : next);
+        let skipped = (next == 18 && !root.can-search) || (next == 13 && !root.view.has-system);
+        root.go-to(skipped ? DialogKeys.cycle(next, step, root.stops) : next);
     }
 
     function search() {
@@ -362,6 +366,8 @@ export component SearchDialog inherits DialogFrame {
                         Tr.search-kind-pictures, Tr.search-kind-videos, Tr.search-kind-audio, Tr.search-kind-archives
                     ]: Segment {
                         text: title;
+                        // Eight of them fit the smallest window at the largest text.
+                        margin: 7px;
                         chosen: root.view.kind == index;
                         clicked => {
                             root.choose-part(5, "kind", index);
@@ -504,7 +510,7 @@ export component SearchDialog inherits DialogFrame {
                 Rectangle {
                     width: Theme.gap-m;
                 }
-                CheckBox {
+                if root.view.has-system: CheckBox {
                     horizontal-stretch: 0;
                     text: Tr.search-system;
                     checked: root.view.system;

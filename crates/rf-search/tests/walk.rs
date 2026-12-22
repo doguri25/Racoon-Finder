@@ -362,7 +362,12 @@ impl Provider for Fake {
         Ok(())
     }
     fn stat(&self, path: &VPath) -> Result<Entry> {
-        no(path)
+        let siblings = path
+            .parent()
+            .and_then(|dir| self.folders.get(&Fake::key(&dir)));
+        let mut found = siblings.into_iter().flatten();
+        let entry = found.find(|entry| path.file_name() == Some(&entry.name));
+        entry.map_or_else(|| no(path), |entry| Ok(entry.clone()))
     }
     fn create_dir(&self, path: &VPath) -> Result<()> {
         no(path)
@@ -523,7 +528,52 @@ fn again(root: &VPath, name: &str, keep: bool, query: &Query, scope: &Scope) -> 
         &CancelToken::new(),
     )
     .expect("looked at");
-    names(&found)
+    assert_eq!(found.unread, [] as [std::path::PathBuf; 0]);
+    names(&found.found)
+}
+
+/// What cannot be read below the item is named: whoever has a list of what was there cannot tell
+/// from the look that it is gone.
+#[test]
+fn a_look_again_names_what_it_could_not_read() {
+    let fake = Fake {
+        folders: HashMap::from([
+            ("root".to_owned(), vec![dir("top")]),
+            (
+                "root/top".to_owned(),
+                vec![dir("bad"), dir("good"), file("locked")],
+            ),
+            ("root/top/good".to_owned(), vec![file("a")]),
+        ]),
+        broken: HashSet::from(["root/top/bad".to_owned()]),
+        ..Fake::default()
+    };
+    let look = |query: &Query| {
+        look_again(
+            &fake,
+            &far_root(),
+            "top".as_ref(),
+            false,
+            query,
+            &Scope::default(),
+            1_000,
+            &CancelToken::new(),
+        )
+        .expect("looked at")
+    };
+    let below = |name: &str| Path::new("top").join(name);
+    let all = look(&Query::default());
+    assert_eq!(
+        names(&all.found),
+        set(&["top", "top/bad", "top/good", "top/good/a", "top/locked"])
+    );
+    assert_eq!(all.unread, [below("bad")]);
+    let holding = look(&Query {
+        content: ContentPattern::new("needle", false, true).expect("a pattern"),
+        ..Query::default()
+    });
+    assert_eq!(names(&holding.found), set(&["top/good/a"]));
+    assert_eq!(holding.unread, [below("locked"), below("bad")]);
 }
 
 #[test]

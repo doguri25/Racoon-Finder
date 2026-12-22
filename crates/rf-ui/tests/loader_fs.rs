@@ -1176,10 +1176,11 @@ fn a_flat_view_lists_every_file_below_and_follows_what_the_app_did() {
     stopped.cancel();
     assert_eq!(loader.recheck(&asked, &stopped), []);
     let changes = loader.recheck(&asked, &CancelToken::new());
-    pane.handle(LoadEvent::Changes {
+    pane.handle(LoadEvent::Rechecked {
         generation,
         changes,
     });
+    assert_eq!(pane.tabs_mut()[0].looked(), None);
     assert_eq!(shown(&pane), ["2/summary.txt", "x.txt"]);
 
     // A whole folder goes, and its rows with it.
@@ -1188,11 +1189,30 @@ fn a_flat_view_lists_every_file_below_and_follows_what_the_app_did() {
         .recheck(&[(folder.join("2").expect("a name"), None)])
         .expect("a folder with rows of the list");
     let changes = loader.recheck(&asked, &CancelToken::new());
-    pane.handle(LoadEvent::Changes {
+    pane.handle(LoadEvent::Rechecked {
         generation,
         changes,
     });
+    assert_eq!(pane.tabs_mut()[0].looked(), None);
     assert_eq!(shown(&pane), ["x.txt"]);
+
+    // Only the case of a name changes. Where case does not count, the disk still finds the item
+    // under its old name (here: a file of that name, on the disks that tell the two apart).
+    std::fs::rename(t.path().join("x.txt"), t.path().join("X.txt")).unwrap();
+    std::fs::write(t.path().join("x.txt"), "x").unwrap();
+    let (was, is) = (
+        folder.join("x.txt").expect("a name"),
+        folder.join("X.txt").expect("a name"),
+    );
+    let asked = pane.tabs_mut()[0]
+        .recheck(&[(is, Some(was.clone())), (was, None)])
+        .expect("an item of the list");
+    let changes = loader.recheck(&asked, &CancelToken::new());
+    pane.handle(LoadEvent::Rechecked {
+        generation,
+        changes,
+    });
+    assert_eq!(shown(&pane), ["X.txt"]);
 }
 
 /// A search from the fields of its window to the rows of the list, over real files: by name, kind
@@ -1224,7 +1244,9 @@ fn a_search_finds_by_its_fields_and_keeps_what_the_app_renamed() {
         excluded: "SKIP".into(),
         ..SearchForm::default()
     };
-    let search = form.read(&rf_ui::search::now()).expect("a search");
+    let search = form
+        .read(&rf_ui::search::now(&jiff::tz::TimeZone::system()))
+        .expect("a search");
     let folder = local(t.path());
     let (mut pane, _) = Pane::new(folder.clone(), VisibilityFilter::default());
     let request = pane.tabs_mut()[0].show_deep(Asked::Search(Arc::new(search)));

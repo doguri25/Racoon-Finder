@@ -11,7 +11,7 @@
 //! notice and at the head of its failed items, with how many items it never came to, and
 //! offers no retry: the failed items are not all it left undone ([`retry_of`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::slice;
@@ -847,29 +847,31 @@ impl AppState {
         self.toast = None;
     }
 
-    /// Whether the location of `paths` has a trash, as the worker found
-    /// ([`Effect::CheckTrash`]): with one they go to it; without, a confirmation asks before
-    /// they are deleted for good, which never happens without it (OPS-03).
-    pub fn trash_checked(&mut self, paths: Vec<VPath>, supported: bool) -> Vec<Effect> {
-        if paths.is_empty() || self.quitting {
+    /// Which items of a delete are where there is a trash, as the worker found
+    /// ([`Effect::CheckTrash`]): `with_trash` go to it; for `without`, a confirmation asks
+    /// before they are deleted for good, which never happens without it (OPS-03).
+    pub fn trash_checked(&mut self, with_trash: Vec<VPath>, without: Vec<VPath>) -> Vec<Effect> {
+        if self.quitting {
             return Vec::new();
         }
-        if supported {
-            return vec![submit(
-                JobSpec::Delete(DeleteSpec {
-                    paths,
-                    method: DeleteMethod::Trash,
-                    errors: ErrorPolicy::Continue,
-                    retried: false,
-                }),
-                None,
-            )];
+        if !without.is_empty() {
+            self.open(Modal::Confirm(Confirm::delete_permanently(
+                without,
+                DeleteWhy::NoTrash,
+            )));
         }
-        self.open(Modal::Confirm(Confirm::delete_permanently(
-            paths,
-            DeleteWhy::NoTrash,
-        )));
-        Vec::new()
+        if with_trash.is_empty() {
+            return Vec::new();
+        }
+        vec![submit(
+            JobSpec::Delete(DeleteSpec {
+                paths: with_trash,
+                method: DeleteMethod::Trash,
+                errors: ErrorPolicy::Continue,
+                retried: false,
+            }),
+            None,
+        )]
     }
 
     /// The folders `folders` changed through a job of this window (a create, a rename, a
@@ -877,20 +879,20 @@ impl AppState {
     /// follows a folder a pane shows through that pane's listing ([`AppState::loaded`]); the
     /// tree's other listed nodes of these folders are listed again.
     pub fn folders_changed(&mut self, folders: &[VPath]) -> Vec<Effect> {
-        let shown: Vec<&VPath> = self
-            .panes
-            .iter()
-            .flat_map(Pane::tabs)
-            .filter(|tab| tab.lists(tab.location()))
-            .map(Tab::location)
-            .collect();
-        let mut requests: Vec<LoadRequest> = Vec::new();
-        for folder in folders.iter().filter(|folder| !shown.contains(folder)) {
-            for tree in &mut self.trees {
-                requests.extend(tree.relist_folder(folder));
+        let mut hidden: HashSet<&VPath> = folders.iter().collect();
+        for tab in self.panes.iter().flat_map(Pane::tabs) {
+            if tab.lists(tab.location()) {
+                hidden.remove(tab.location());
             }
-            requests.extend(self.pick_tree.relist_folder(folder));
         }
+        if hidden.is_empty() {
+            return Vec::new();
+        }
+        let mut requests: Vec<LoadRequest> = Vec::new();
+        for tree in &mut self.trees {
+            requests.extend(tree.relist_folders(&hidden));
+        }
+        requests.extend(self.pick_tree.relist_folders(&hidden));
         requests.into_iter().map(Effect::LoadChildren).collect()
     }
 
@@ -903,10 +905,15 @@ impl AppState {
             return Vec::new();
         }
         let touched = touched_items(&report.spec, &report.outputs);
-        self.panes
+        let tabs = self
+            .panes
             .iter_mut()
-            .flat_map(|pane| pane.tabs_mut().iter_mut())
-            .filter_map(|tab| tab.recheck(&touched))
+            .flat_map(|pane| pane.tabs_mut().iter_mut());
+        if self.folders_rest {
+            tabs.for_each(|tab| tab.note_touched(&touched));
+            return Vec::new();
+        }
+        tabs.filter_map(|tab| tab.recheck(&touched))
             .map(Effect::Recheck)
             .collect()
     }
@@ -1330,14 +1337,14 @@ impl AppState {
         Vec::new()
     }
 
-    /// Delete: the items go to the trash once a worker has found that their folder has one
-    /// ([`Effect::CheckTrash`]).
+    /// Delete: the items go to the trash once a worker has found that there is one where they
+    /// are ([`Effect::CheckTrash`]).
     pub(super) fn trash(&mut self, side: usize) -> Vec<Effect> {
         let paths = self.targets(side);
-        let Some(folder) = paths.first().and_then(VPath::parent) else {
+        if paths.first().and_then(VPath::parent).is_none() {
             return Vec::new();
-        };
-        vec![Effect::CheckTrash { folder, paths }]
+        }
+        vec![Effect::CheckTrash { paths }]
     }
 
     /// Shift+Delete: a confirmation before the items are deleted for good.
@@ -1549,24 +1556,43 @@ fn touched_paths<'a>(spec: &'a JobSpec, outputs: &'a [VPath]) -> Vec<&'a VPath> 
     paths
 }
 
+/// `paths`, the items of a delete, parted into those in a folder where there is a trash, as
+/// `supported` tells of the folder, and the others. The items of a list of what is below a
+/// folder are in many, which can be on several volumes; each folder is asked about once.
+pub fn by_trash(paths: Vec<VPath>, supported: impl Fn(&VPath) -> bool) -> (Vec<VPath>, Vec<VPath>) {
+    let mut asked: HashMap<VPath, bool> = HashMap::new();
+    paths.into_iter().partition(|path| {
+        let Some(folder) = path.parent() else {
+            return false;
+        };
+        if let Some(there) = asked.get(&folder) {
+            return *there;
+        }
+        let there = supported(&folder);
+        asked.insert(folder, there);
+        there
+    })
+}
+
 /// The folders a job of `spec` changed, with `outputs`, the paths it made: the folders of its
 /// sources and targets, each once, and a transfer's targets themselves, which it merged into
 /// where a folder of the same name was there (the tree lists again only the folders it has
 /// listed, so a target that is a file, or a folder the job made, costs nothing).
 pub(super) fn touched_folders(spec: &JobSpec, outputs: &[VPath]) -> Vec<VPath> {
-    let mut folders: Vec<VPath> = match spec {
+    let targets: Vec<VPath> = match spec {
         JobSpec::Transfer(transfer) => transfer.items.iter().map(|i| i.target.clone()).collect(),
         _ => Vec::new(),
     };
-    for folder in touched_paths(spec, outputs)
+    let mut seen = HashSet::new();
+    targets
         .into_iter()
-        .filter_map(VPath::parent)
-    {
-        if !folders.contains(&folder) {
-            folders.push(folder);
-        }
-    }
-    folders
+        .chain(
+            touched_paths(spec, outputs)
+                .into_iter()
+                .filter_map(VPath::parent),
+        )
+        .filter(|folder| seen.insert(folder.clone()))
+        .collect()
 }
 
 /// The items a job of `spec` touched, as [`touched_paths`] names them but for what a copy only

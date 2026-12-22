@@ -262,7 +262,9 @@ fn the_strip_says_every_condition() {
     let title = |change: &dyn Fn(&mut SearchForm)| {
         let mut form = SearchForm::default();
         change(&mut form);
-        let search = form.read(&crate::search::now()).expect("a search");
+        let search = form
+            .read(&crate::search::now(&jiff::tz::TimeZone::UTC))
+            .expect("a search");
         words::deep_title(&Asked::Search(Arc::new(search)))
     };
     assert_eq!(title(&|form| form.name = " 보고 ".into()), "찾기: 보고");
@@ -305,4 +307,52 @@ fn the_strip_says_every_condition() {
         }),
         "찾기: 수정한 날짜 2026-12-01"
     );
+}
+
+/// An item only the search shows, for it is hidden: the folder it is in opens, and a notice says
+/// why it is not there.
+#[test]
+fn the_folder_of_a_hidden_item_opens_with_a_notice() {
+    for system in [false, true] {
+        let (mut state, request) = searching(|form| {
+            form.hidden = true;
+            form.system = system;
+        });
+        let mut row = Arc::unwrap_or_clone(a_file("1월/숨은.txt"));
+        row.attributes = Attributes::HIDDEN;
+        if system {
+            row.attributes |= Attributes::SYSTEM;
+        }
+        state.loaded(found(&request, vec![Arc::new(row)], Some(whole())));
+        choose(&mut state, &["1월/숨은.txt"]);
+        let effects = run(&mut state, Command::OpenLocation);
+        assert_eq!(the_load(&effects).path, below_a("1월"));
+        let key = keys::shortcut(&Command::ToggleHidden, Os::CURRENT).expect("a key");
+        let notice = words::location_hidden("숨은.txt", system, &key);
+        assert_eq!(notices(&effects), [notice]);
+        // Shown with the hidden items, it needs none.
+        if !system {
+            run(&mut state, Command::PrevTab);
+            run(&mut state, Command::ToggleHidden);
+            choose(&mut state, &["1월/숨은.txt"]);
+            assert_eq!(
+                notices(&run(&mut state, Command::OpenLocation)),
+                [] as [&str; 0]
+            );
+        }
+    }
+}
+
+/// The days of the window are the user's, by the zone a worker looked up.
+#[test]
+fn a_day_begins_in_the_time_zone_of_the_user() {
+    let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(9));
+    let mut state = ready(vec![file("x.txt")], vec![]);
+    state.set_time_zone(zone);
+    run(&mut state, Command::Search);
+    state.search_edited(SearchField::From, "2026-12-22");
+    let request = the_load(&confirm(&mut state));
+    let query = &request.deep.as_ref().expect("a walk").query;
+    let start: jiff::Timestamp = "2026-12-21T15:00:00Z".parse().expect("a time");
+    assert_eq!(query.time.from, Some(start.into()));
 }

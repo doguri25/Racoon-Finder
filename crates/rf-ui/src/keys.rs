@@ -570,6 +570,12 @@ pub fn pane_command(text: &str, mods: Mods, os: Os, typing: bool) -> Option<Comm
     Some(command)
 }
 
+/// The one command of the window whose key works in the filter box: 하위 폴더에서 찾기, which goes
+/// on from the text there (FIND-02). The box keeps every other key it is given.
+pub fn filter_command(text: &str, mods: Mods, os: Os) -> Option<Command> {
+    command_for(text, mods, os).filter(|command| *command == Command::Search)
+}
+
 /// Whether `text` held with `mods` is Esc alone: in the panes it clears the selection and, with
 /// nothing selected, cancels a cut as File Explorer's Esc does
 /// ([`AppState::escape`](crate::state::AppState::escape)). The table's other key to clear the
@@ -2305,6 +2311,23 @@ mod tests {
             C::Open,
         ] {
             assert!(!command.launches(), "{command:?}");
+        }
+    }
+
+    #[test]
+    fn the_search_s_key_alone_works_in_the_filter_box() {
+        for (os, letter, mods) in [
+            (Os::Windows, "F", CTRL_SHIFT),
+            (Os::Other, "F", CTRL_SHIFT),
+            (Os::MacOs, "f", CMD_OPT),
+        ] {
+            assert_eq!(filter_command(letter, mods, os), Some(C::Search));
+        }
+        for (os, held) in [(Os::Windows, CTRL), (Os::Other, CTRL), (Os::MacOs, CMD)] {
+            for letter in ["f", "a", "v", "z", "t"] {
+                assert_eq!(filter_command(letter, held, os), None, "{letter}");
+            }
+            assert_eq!(filter_command("f", NONE, os), None);
         }
     }
 
