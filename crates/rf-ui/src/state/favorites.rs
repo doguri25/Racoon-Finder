@@ -676,7 +676,9 @@ impl AppState {
             return Vec::new();
         }
         let effects = self.look_at_folders();
-        if !effects.is_empty() {
+        // One that waits for the answer of the look under way was asked for now as well. Were it
+        // due again with that answer, a look would follow each answer without an end.
+        if self.kept.look != Look::Idle {
             self.kept.checked = Some(now);
         }
         effects

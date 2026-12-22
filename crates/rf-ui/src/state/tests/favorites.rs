@@ -839,6 +839,28 @@ fn the_group_of_recent_folders_folds() {
     assert!(!state.recent_folded());
 }
 
+/// As the app starts: the look at the folders the settings kept runs while the window changes, and
+/// every change asks whether a look is due. The looks come to an end.
+#[test]
+fn a_change_during_the_first_look_at_the_folders_leads_to_one_more_look_not_to_looks_without_end() {
+    let mut state = with_places();
+    let start = Instant::now();
+    let first = state.set_recent_folders(vec![folder("a")]);
+    assert!(matches!(first.as_slice(), [Effect::CheckFolders(_)]));
+    assert_eq!(state.check_folders_due(start), Vec::<Effect>::new());
+    let mut looks = 1;
+    // What the controller does with an answer.
+    for at in 1..20 {
+        let mut effects = state.folders_checked(&[(folder("a"), true)]);
+        effects.extend(state.check_folders_due(start + Duration::from_millis(at)));
+        looks += effects.len();
+        if effects.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(looks, 2);
+}
+
 #[test]
 fn only_one_look_at_the_folders_runs_and_the_one_asked_meanwhile_follows_its_answer() {
     let mut state = with_places();
