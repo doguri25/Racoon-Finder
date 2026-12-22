@@ -71,7 +71,8 @@ impl SearchKind {
                 Kinds::Extensions(&["mp3", "wav", "flac", "m4a", "ogg", "opus", "aac", "wma"])
             }
             SearchKind::Archives => Kinds::Extensions(&[
-                "zip", "7z", "rar", "tar", "gz", "tgz", "xz", "bz2", "zst", "alz", "egg",
+                "zip", "7z", "rar", "tar", "gz", "tgz", "xz", "txz", "bz2", "tbz2", "zst", "tzst",
+                "lz4", "cab", "iso", "alz", "egg",
             ]),
         }
     }

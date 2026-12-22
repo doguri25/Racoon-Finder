@@ -4,7 +4,8 @@
 //! - [`row_menu`], the menu of the items chosen (a right press on one, the menu key, Linux's
 //!   Shift+F10, macOS's ⌃↩, a long press): move and copy first (OPS-05), then the clipboard,
 //!   and 속성 last, as in File Explorer, each command with its key (KEY-03); in the trash
-//!   (NAV-16) 복원, 위치를 골라 꺼내기… and 영구 삭제… alone, and 열기 alone on a drive of 내 PC;
+//!   (NAV-16) 복원, 위치를 골라 꺼내기… and 영구 삭제… alone, in an archive what only reads (ARC-01),
+//!   and 열기 alone on a drive of 내 PC;
 //! - [`blank_menu`], the menu of the part of the list without items, the folder's: a new folder
 //!   or file there, a paste, 되돌리기 and 다시 실행, 새로 고침 (NAV-13), a terminal there (OPS-11)
 //!   and the folder's own 속성, and 툴바 보이기 while the toolbar is hidden (LAY-10);
@@ -22,7 +23,7 @@
 //! - the item and folder menus: the name of the window's command it runs for the pane the menu
 //!   is of (`pane-menu-command`): `move`, `copy`, `cut`, `copy-files`, `paste-into`,
 //!   `paste-move-into`, `copy-path-N`, `link-N`, `share`, `new-file`, `open`, `open-location`, `run-as-admin`,
-//!   `open-with`, `quick-look`, `open-terminal`, `add-favorite`, `rename`, `delete`,
+//!   `open-with`, `open-as-archive`, `open-in-app`, `quick-look`, `open-terminal`, `add-favorite`, `rename`, `delete`,
 //!   `delete-permanently`, `properties`, `system-properties`, `more-options`, in the trash
 //!   `restore`, `restore-elsewhere`, `delete-from-trash`; and `new-folder`, `paste`,
 //!   `paste-move`, `undo`, `redo`, `refresh`, `folder-terminal`, `folder-properties`,
@@ -32,6 +33,9 @@
 //! - the apps': `app:N` (`open-with-chosen`);
 //! - the visits': `visit:WAY:N` (`visit-chosen`).
 
+use rf_archive::NameEncoding;
+
+use super::archive::encoding_menu;
 use super::menu::MenuItem;
 use super::view_menu::PATH_FORMS;
 
@@ -64,6 +68,12 @@ pub struct ListMenuFacts {
     pub scattered: bool,
     /// Items of the trash whose places the trash keeps: 복원.
     pub can_restore: bool,
+    /// The encoding of the names in the archive the list shows; `None` in a folder.
+    pub encoding: Option<NameEncoding>,
+    /// One file that opens as an archive when asked to: 압축 파일로 열기.
+    pub as_archive: bool,
+    /// One archive that opens as a folder otherwise: 기본 프로그램으로 열기.
+    pub in_app: bool,
     /// The system shares items through a picker of its own (macOS): 공유….
     pub shares: bool,
     /// The kinds of link 링크 만들기 ▸ offers, each its title and whether it can be made now;
@@ -94,6 +104,9 @@ impl Default for ListMenuFacts {
             deep: false,
             scattered: false,
             can_restore: false,
+            encoding: None,
+            as_archive: false,
+            in_app: false,
             shares: false,
             links: Vec::new(),
             can_undo: false,
@@ -193,6 +206,40 @@ impl Maker<'_> {
         MenuItem::submenu((self.word)("command-copy-path"), forms)
     }
 
+    /// 압축 파일로 열기 and 기본 프로그램으로 열기, for a file 열기 opens the other way.
+    fn archive_ways(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let ways = [
+            (f.as_archive, "open-as-archive", "command-open-as-archive"),
+            (f.in_app, "open-in-app", "command-open-in-app"),
+        ];
+        ways.into_iter()
+            .filter(|(offered, ..)| *offered)
+            .map(|(_, id, title)| self.command(id, title, ""))
+            .collect()
+    }
+
+    /// The menu of items in an archive, which are only read: nothing that changes them, or that
+    /// takes a file of the disk.
+    fn archive_items(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let mut items = vec![
+            self.command("copy", "command-copy-to", "copy-to"),
+            MenuItem::separator(),
+            self.command("open", "command-open", "open"),
+        ];
+        items.extend(self.archive_ways());
+        if f.deep && f.one_item {
+            items.push(self.command("open-location", "command-open-location", "open-location"));
+        }
+        items.extend([
+            self.command("quick-look", "command-quick-look", "quick-look"),
+            MenuItem::separator(),
+            self.command("properties", "command-properties", "properties"),
+        ]);
+        items
+    }
+
     /// The menu of a folder's items.
     fn folder_items(&self) -> Vec<MenuItem> {
         let f = self.f;
@@ -237,6 +284,7 @@ impl Maker<'_> {
         if f.runnable {
             items.push(self.command("run-as-admin", "command-run-as-admin", ""));
         }
+        items.extend(self.archive_ways());
         if f.one_file {
             items.push(self.command("open-with", "command-open-with", ""));
         }
@@ -301,6 +349,7 @@ pub fn row_menu(
         ],
         // A drive of 내 PC opens at its top folder; nothing else is done to it here.
         2 => vec![m.command("open", "command-open", "open")],
+        0 if facts.encoding.is_some() => m.archive_items(),
         0 => m.folder_items(),
         // A list of no place the window knows has no menu (none shows).
         _ => Vec::new(),
@@ -320,6 +369,7 @@ pub fn blank_menu(
         key,
     };
     let folder = facts.place == 0;
+    let on_disk = folder && facts.encoding.is_none();
     let mut items = Vec::new();
     // The trash's own: it is emptied after a question that says what goes.
     if facts.place == 1 {
@@ -328,7 +378,7 @@ pub fn blank_menu(
             MenuItem::separator(),
         ]);
     }
-    if folder && !facts.deep {
+    if on_disk && !facts.deep {
         items.extend([
             m.command("new-folder", "command-new-folder", "new-folder"),
             m.new_file(),
@@ -346,17 +396,22 @@ pub fn blank_menu(
     ]);
     if folder {
         items.push(m.command("search", "command-search", "search"));
+        if let Some(encoding) = facts.encoding {
+            items.push(encoding_menu(encoding, word, &str::to_owned));
+        }
         // The folder's, whatever is chosen: no key beside them, since their keys (Shift+F4,
         // Alt+Enter, ⌘I) act on the chosen items when there are some.
-        items.push(m.command("folder-terminal", "command-open-terminal", ""));
-        if facts.system_files {
+        if on_disk {
+            items.push(m.command("folder-terminal", "command-open-terminal", ""));
+        }
+        if on_disk && facts.system_files {
             items.push(m.command("folder-system-files", "command-system-files", ""));
         }
         items.extend([
             MenuItem::separator(),
             m.command("folder-properties", "command-properties", ""),
         ]);
-        if m.has("system-menu") && !facts.deep {
+        if m.has("system-menu") && on_disk && !facts.deep {
             items.extend([
                 MenuItem::separator(),
                 m.command("folder-more-options", "command-more-options", "system-menu"),
@@ -454,6 +509,8 @@ pub fn list_menus_words() -> Vec<String> {
                 one_dir: flipped,
                 one_item: flipped,
                 deep: flipped,
+                as_archive: flipped,
+                in_app: flipped,
                 shares: flipped,
                 links: vec![("link".to_owned(), true)],
                 toolbar_shown: flipped,
@@ -461,6 +518,11 @@ pub fn list_menus_words() -> Vec<String> {
             };
             let _ = row_menu(&facts, &word, &key);
             let _ = blank_menu(&facts, &word, &key);
+            let archive = ListMenuFacts {
+                encoding: Some(NameEncoding::Auto),
+                ..facts
+            };
+            let _ = blank_menu(&archive, &word, &key);
         }
     }
     let _ = drop_menu(

@@ -222,6 +222,9 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     let window = ui_bridge::new_main_window()?;
     window.set_app_title(rf_core::identity::DISPLAY_NAME.into());
     let files = files::Files::new(paths.cache_dir().join("archives"));
+    files
+        .archives()
+        .set_options(loaded.settings.archives.options());
     let jobs = jobs::Jobs::start(
         files.all(),
         paths.data_dir(),

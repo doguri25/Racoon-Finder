@@ -42,6 +42,9 @@ command-new-text-file = 빈 텍스트 파일
 command-open = 열기
 command-run-as-admin = 관리자 권한으로 실행
 command-open-with = 연결 프로그램으로 열기…
+# 압축 파일이기도 한 문서나 앱 파일(docx, jar), 그리고 폴더처럼 열리는 압축 파일.
+command-open-as-archive = 압축 파일로 열기
+command-open-in-app = 기본 프로그램으로 열기
 command-quick-look = 빠른 보기
 command-open-terminal = 터미널에서 열기
 # 여러 폴더의 항목을 모은 목록에서: 항목이 든 폴더를 새 탭에 연다.
@@ -177,12 +180,22 @@ view-tab-pin = 탭 고정
 view-tab-move-other = 탭을 반대 패널로 옮기기
 view-tab-move-left = 탭을 왼쪽으로
 view-tab-move-right = 탭을 오른쪽으로
+# 압축 파일 안의 이름을 읽는 인코딩. 압축 파일이 스스로 밝히지 않을 때 쓴다.
+view-encoding = 이름 인코딩
+encoding-auto = 자동
+encoding-utf-8 = UTF-8
+encoding-korean = 한국어 (CP949)
+encoding-japanese = 일본어 (Shift_JIS)
+encoding-chinese-simplified = 중국어 간체 (GBK)
+encoding-chinese-traditional = 중국어 번체 (Big5)
+encoding-western = 서유럽 (CP437)
 view-settings = 설정
 view-drop-move = 끌어 놓기: 이동
 view-drop-copy = 끌어 놓기: 복사
 view-drop-system = 끌어 놓기: OS 방식
 view-drop-ask = 끌어 놓기: 매번 묻기
 view-show-thumbnails = 썸네일 보이기
+view-long-press-menu = 길게 누르기
 view-long-press = 길게 눌러 메뉴 열기
 view-long-press-300 = 길게 누르기 시간: 300 ms
 view-long-press-500 = 길게 누르기 시간: 500 ms
@@ -196,6 +209,11 @@ view-open-in = 밖에서 연 폴더
 view-open-in-tab = 새 탭
 view-open-in-window = 새 창
 view-open-in-pane = 활성 패널
+# 압축 파일이 열리는 방법과 그 안에서 보이는 것.
+view-archives = 압축 파일
+view-archives-here = 폴더처럼 열기
+view-archives-mac-files = macOS 정보 파일 숨기기
+view-archives-compose = 풀어진 한글 이름 합치기
 # 탐색기 대체 (Windows에만 있다, WINX-01·07·08). 아래 두 줄은 켤 수 없는 이유.
 view-winx = 탐색기 대체 (실험적)
 view-winx-on = 켜기

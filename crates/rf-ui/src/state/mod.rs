@@ -40,7 +40,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rf_core::{ErrorKind, Os, VPath};
 use rf_jobs::{CreatedItem, JobId, JobSpec, TransferMode, UndoRecord};
 use rf_platform::dnd::DragMods;
-use rf_vfs::{Password, SortKey, SortSpec, VisibilityFilter};
+use rf_vfs::{SortKey, SortSpec, VisibilityFilter};
 
 use crate::dialogs::{Failures, Modal};
 use crate::hashing::HashRequest;
@@ -102,6 +102,7 @@ pub use address::{
     Completion, Environment, FileUrl, MAX_NAMES, Names, Subfolders, Typed, expand_user_path,
     is_remote_url, read_file_url, read_typed, shell_place_named, split_last,
 };
+pub use archive::{ArchiveWays, ArchiveWork, name_encoding_of};
 pub use beside::JobSeed;
 pub use clipboard::{
     CLEAR_TRIES, ClipboardFailure, ClipboardWork, CutLeft, PathForm, file_url, path_text,
@@ -199,11 +200,8 @@ pub enum Effect {
     Follow { generation: u64, link: VPath },
     /// Open the file with the system's default app.
     OpenFile(VPath),
-    /// Try `password` on the archive at `path` on a worker thread (`Provider::unlock`), then call
-    /// [`AppState::unlocked`] with `path` and what came of it.
-    Unlock { path: VPath, password: Password },
-    /// The password of this archive is no longer to be kept (`Provider::forget`).
-    ForgetPassword(VPath),
+    /// Something of an archive for its provider or a worker.
+    Archive(ArchiveWork),
     /// The folder of the tab with `generation` came back after its watch ended, within
     /// [`AUTO_RELOAD_GAP`] of its last automatic reload: call [`AppState::reload_due`] after
     /// `after` (a one-shot timer on the UI thread).
@@ -585,7 +583,7 @@ pub struct AppState {
     /// Where `~` and the variables of a typed path come from.
     environment: Environment,
     /// The archives the panes opened (module `archive`).
-    archives: archive::ArchiveWork,
+    archives: archive::Archives,
     /// The views remembered per folder (module `view`).
     views: ViewStore,
     /// What the pattern window works with (module `select`).
@@ -734,7 +732,7 @@ impl AppState {
             subfolders: None,
             completion: None,
             environment: Environment::default(),
-            archives: archive::ArchiveWork::default(),
+            archives: archive::Archives::default(),
             views: ViewStore::default(),
             pattern: select::PatternWork::default(),
             search: search::SearchWork::default(),

@@ -2174,6 +2174,8 @@ pub fn show_item_menu(window: &MainWindow, facts: MenuFacts) {
     menu.set_one_item(facts.one_item);
     menu.set_scattered(facts.scattered);
     menu.set_can_restore(facts.can_restore);
+    menu.set_as_archive(facts.archive.as_archive);
+    menu.set_in_app(facts.archive.in_app);
 }
 
 /// Gives the item menu its 링크 만들기 ▸: the kinds of link `links` offers, named for `os`.

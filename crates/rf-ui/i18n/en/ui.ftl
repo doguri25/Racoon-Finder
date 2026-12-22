@@ -43,6 +43,9 @@ command-new-text-file = Empty Text File
 command-open = Open
 command-run-as-admin = Run as Administrator
 command-open-with = Open With…
+# A document or app file that is an archive too (docx, jar), and an archive that opens as a folder.
+command-open-as-archive = Open as Archive
+command-open-in-app = Open in Default App
 command-quick-look = Quick Look
 command-open-terminal = Open in Terminal
 # In a list of many folders: opens the folder an item is in, in a new tab.
@@ -198,12 +201,22 @@ view-tab-pin = Pin Tab
 view-tab-move-other = Move Tab to Other Pane
 view-tab-move-left = Move Tab Left
 view-tab-move-right = Move Tab Right
+# The encoding the names in an archive are read in, where it does not say itself.
+view-encoding = Name Encoding
+encoding-auto = Automatic
+encoding-utf-8 = UTF-8
+encoding-korean = Korean (CP949)
+encoding-japanese = Japanese (Shift_JIS)
+encoding-chinese-simplified = Simplified Chinese (GBK)
+encoding-chinese-traditional = Traditional Chinese (Big5)
+encoding-western = Western European (CP437)
 view-settings = Settings
 view-drop-move = On Drop: Move
 view-drop-copy = On Drop: Copy
 view-drop-system = On Drop: System Default
 view-drop-ask = On Drop: Ask Each Time
 view-show-thumbnails = Show Thumbnails
+view-long-press-menu = Long Press
 view-long-press = Long Press Opens Menu
 view-long-press-300 = Long Press: 300 ms
 view-long-press-500 = Long Press: 500 ms
@@ -217,6 +230,11 @@ view-open-in = Folders Opened from Outside
 view-open-in-tab = New Tab
 view-open-in-window = New Window
 view-open-in-pane = Active Pane
+# How archives open, and what shows of them.
+view-archives = Archives
+view-archives-here = Open as Folders
+view-archives-mac-files = Hide macOS Info Files
+view-archives-compose = Join Split Letters in Names
 # Replacing File Explorer (Windows only, WINX-01, 07, 08). The last two say why it cannot be turned on.
 view-winx = Replace File Explorer (Experimental)
 view-winx-on = On

@@ -1,8 +1,10 @@
 //! The menu the app draws (THEME-07, [`crate::state::menu`]): what its keys, the pointer and the
 //! wheel do, how tall its panels are, and the 보기 menu's items ([`crate::state::view_menu`]).
 
+use rf_archive::NameEncoding;
+
 use crate::i18n::{Lang, Localizer};
-use crate::settings::{Density, FontScale, ThemeChoice};
+use crate::settings::{ArchiveSettings, Density, FontScale, ThemeChoice};
 use crate::state::menu::{
     MAX_DEPTH, MenuId, MenuItem, MenuKey, MenuMetrics, MenuModel, MenuOutcome, depth_of,
     menu_height, starts_with,
@@ -411,12 +413,10 @@ fn a_menu_taller_than_the_window_scrolls_to_every_item() {
 
 /// 설정 at 보통 and 100 % in the smallest window, 900 × 560: its rows and separators are the
 /// tokens' (rows of `row-height`, separators of `2 × gap-xs + 1`), and its panel may reach the
-/// window's edges, its own padding the only gap. No text is measured. macOS's (the app's own
-/// removal at its bottom) shows whole: 16 rows and 4 separators, 548 px. An installed Windows
-/// build's has two rows more (Windows' own menu, 탐색기 대체 (실험적), and the system's 앱 설치
-/// 제거 for the removal): 18 rows and 4 separators, 612 px, 60 px more than the window has room
-/// for since 밖에서 연 폴더 (WINX-05) and 탐색기 대체 (WINX-01) came. Its panel scrolls there,
-/// the keys bringing every item into view, and shows whole in a window 620 px tall.
+/// window's edges, its own padding the only gap. No text is measured. It shows whole on macOS (the
+/// app's own removal at its bottom) with 13 rows and 3 separators, and on an installed Windows
+/// build, which has three rows more (Windows' own menu, 탐색기 대체 (실험적) and the start at
+/// sign-in).
 #[test]
 fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
     let metrics = normal(560.0);
@@ -426,25 +426,6 @@ fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
         removal_offer: 1,
         ..ViewMenuFacts::default()
     };
-    let items = korean(&mac);
-    let rows = sub(&items, &title);
-    let separators = rows.iter().filter(|item| item.is_separator()).count();
-    assert_eq!((rows.len() - separators, separators), (16, 4));
-    let (height, scrolls) = menu_height(rows, metrics.row, metrics.separator, metrics.max_rows());
-    assert_eq!(
-        height,
-        16.0 * metrics.row + 4.0 * metrics.separator,
-        "{metrics:?}"
-    );
-    assert!(!scrolls, "{height} in {}", metrics.max_rows());
-    assert!(height + 2.0 * metrics.pad <= 560.0);
-    let mut menu = MenuModel::new(items.clone(), metrics);
-    while menu.keyed().map(|item| item.title.as_str()) != Some(&title) {
-        menu.key(MenuKey::Down);
-    }
-    menu.key(MenuKey::Right);
-    assert_eq!(menu.height(1), (height, false));
-
     let windows = ViewMenuFacts {
         system_menu_offered: true,
         winx: Some(WinxFacts::default()),
@@ -452,32 +433,26 @@ fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
         removal_offer: 2,
         ..ViewMenuFacts::default()
     };
-    let items = korean(&windows);
-    let rows = sub(&items, &title);
-    let separators = rows.iter().filter(|item| item.is_separator()).count();
-    assert_eq!((rows.len() - separators, separators), (19, 4));
-    let whole = 19.0 * metrics.row + 4.0 * metrics.separator;
-    assert_eq!(whole, 644.0, "{metrics:?}");
-    let (height, scrolls) = menu_height(rows, metrics.row, metrics.separator, metrics.max_rows());
-    assert!(scrolls);
-    assert_eq!(height, metrics.max_rows());
-    let taller = normal(whole + 2.0 * metrics.pad);
-    assert_eq!(
-        menu_height(rows, taller.row, taller.separator, taller.max_rows()),
-        (whole, false)
-    );
-    // The keys reach its last item, which scrolls into view.
-    let mut menu = MenuModel::new(items.clone(), metrics);
-    while menu.keyed().map(|item| item.title.as_str()) != Some(&title) {
-        menu.key(MenuKey::Down);
+    for (facts, rows_and_separators, px) in [(&mac, (13, 3), 443.0), (&windows, (16, 3), 539.0)] {
+        let items = korean(facts);
+        let rows = sub(&items, &title);
+        let separators = rows.iter().filter(|item| item.is_separator()).count();
+        assert_eq!((rows.len() - separators, separators), rows_and_separators);
+        let whole = menu_height(rows, metrics.row, metrics.separator, metrics.max_rows());
+        assert_eq!(whole, (px, false), "{metrics:?}");
+        assert!(px + 2.0 * metrics.pad <= 560.0);
+        // The keys reach its last item.
+        let mut menu = MenuModel::new(items.clone(), metrics);
+        while menu.keyed().map(|item| item.title.as_str()) != Some(&title) {
+            menu.key(MenuKey::Down);
+        }
+        menu.key(MenuKey::Right);
+        assert_eq!(menu.height(1), whole);
+        menu.key(MenuKey::Up);
+        let last = rows.iter().rposition(MenuItem::is_selectable);
+        assert_eq!(menu.current(1), last);
+        assert!(menu.keyed_in_view(1));
     }
-    menu.key(MenuKey::Right);
-    menu.key(MenuKey::Up);
-    assert_eq!(
-        menu.current(1),
-        rows.iter().rposition(MenuItem::is_selectable)
-    );
-    assert!(menu.keyed_in_view(1));
 }
 
 #[test]
@@ -760,6 +735,57 @@ fn the_view_menu_opens_the_pane_s_folder_in_the_system_s_file_manager() {
     assert!(sub(&without, "탭").iter().all(|item| item.title != title));
 }
 
+/// The names of an archive are read in another encoding from 보기 방식, and 설정 has how archives
+/// open. The menu itself is as long as in a folder.
+#[test]
+fn the_view_menu_has_the_encodings_in_an_archive_and_how_archives_open() {
+    let folder = korean(&ViewMenuFacts::default());
+    let archive = korean(&ViewMenuFacts {
+        encoding: Some(NameEncoding::Japanese),
+        ..ViewMenuFacts::default()
+    });
+    assert_eq!(titles(&folder), titles(&archive));
+    let modes = sub(&archive, "보기 방식");
+    let encodings = sub(modes, "이름 인코딩");
+    assert_eq!(checked(encodings), ["일본어 (Shift_JIS)"]);
+    assert_eq!(
+        encodings[2].id.as_str(),
+        "command:encoding-korean;done",
+        "{:?}",
+        titles(encodings)
+    );
+    let names = titles(sub(&folder, "보기 방식"));
+    assert!(!names.contains(&"이름 인코딩"), "{names:?}");
+
+    let archives = |archives| {
+        let facts = ViewMenuFacts {
+            archives,
+            ..ViewMenuFacts::default()
+        };
+        let items = korean(&facts);
+        let items = sub(sub(&items, "설정"), "압축 파일");
+        assert_eq!(
+            titles(items),
+            [
+                "폴더처럼 열기",
+                "-",
+                "macOS 정보 파일 숨기기",
+                "풀어진 한글 이름 합치기"
+            ]
+        );
+        items.iter().map(|item| item.checked).collect::<Vec<_>>()
+    };
+    let settings = ArchiveSettings {
+        open_here: false,
+        hide_mac_files: true,
+        compose_names: false,
+    };
+    assert_eq!(
+        archives(settings),
+        [Some(false), None, Some(true), Some(false)]
+    );
+}
+
 /// The trash sorts and shows its own columns; 내 PC has no view mode or order to choose.
 #[test]
 fn the_view_menu_follows_the_place_the_pane_shows() {
@@ -805,12 +831,11 @@ fn the_view_menu_follows_the_place_the_pane_shows() {
         Some("앱 완전 삭제…")
     );
     assert!(settings[settings.len() - 2].is_separator());
-    assert!(
-        settings
-            .iter()
-            .filter(|item| item.title.starts_with("길게 누르기 시간"))
-            .all(|item| !item.enabled)
-    );
+    // The times of a long press that opens nothing cannot be chosen.
+    let press = sub(settings, "길게 누르기");
+    assert_eq!(press[0].checked, Some(false));
+    let times: Vec<_> = press[2..].iter().map(|item| item.enabled).collect();
+    assert_eq!(times, [false; 4]);
 }
 
 /// Every word the 보기 menu asks for is one the window has.

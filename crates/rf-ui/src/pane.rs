@@ -646,6 +646,12 @@ impl Tab {
         true
     }
 
+    /// The place the tab shows is `place` from now on, under the same step of its history; the next
+    /// listing brings its rows.
+    pub fn stand_at(&mut self, place: VPath) {
+        self.location = place;
+    }
+
     /// Whether the folder has been listed since the tab came to it.
     pub fn was_listed(&self) -> bool {
         self.was_listed

@@ -661,6 +661,9 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         deep: view.deep,
         scattered: menu.get_scattered(),
         can_restore: menu.get_can_restore(),
+        encoding: name_encoding(side),
+        as_archive: menu.get_as_archive(),
+        in_app: menu.get_in_app(),
         shares: menu.get_shares(),
         links: menu
             .get_links()
@@ -673,6 +676,12 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         can_paste: !menu.invoke_no_files_to_paste(),
         copy_path_form: window.global::<Shortcuts<'_>>().get_copy_path_form(),
     }
+}
+
+/// The encoding of the names in the archive that pane `side` shows; `None` in a folder.
+fn name_encoding(side: i32) -> Option<rf_archive::NameEncoding> {
+    let side = usize::from(side == 1);
+    crate::windows::with_active(|c| c.name_encoding(side)).flatten()
 }
 
 /// The pane that has the keys: 0 the left one, 1 the right one.
@@ -704,6 +713,7 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
         deep: view.deep,
         deep_flat: view.deep_flat,
         deep_folders: view.deep_folders,
+        encoding: name_encoding(active_side(window)),
         sort_key: view.sort_key,
         sort_ascending: view.sort_ascending,
         then_key: view.then_key,
@@ -744,6 +754,9 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
         ask_on_error: window.get_ask_on_error(),
         pick_from_last: window.get_pick_from_last(),
         open_in: window.get_open_in(),
+        archives: crate::windows::with_active(super::Controller::archive_settings)
+            .flatten()
+            .unwrap_or_default(),
         winx: crate::windows::with_active(super::Controller::winx_facts).flatten(),
         system_files: SYSTEM_FILES,
         resident: crate::windows::with_active(super::Controller::resident_facts).flatten(),

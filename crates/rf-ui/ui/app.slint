@@ -243,7 +243,7 @@ export component MainWindow inherits Window {
     in property <int> removal-offer;
     // The title of that item (1), with the product's name, which Rust sets.
     in property <string> remove-app-title;
-    // 보기 ▸ 설정 ▸ 길게 눌러 메뉴 열기 and its time in milliseconds (PICK-02), which Rust sets back
+    // 보기 ▸ 설정 ▸ 길게 누르기 ▸ 길게 눌러 메뉴 열기 and its time in milliseconds (PICK-02), which Rust sets back
     // to the state's after the toggle and the choice.
     in-out property <bool> long-press: true;
     in property <int> long-press-ms: 500;
@@ -369,7 +369,7 @@ export component MainWindow inherits Window {
     callback language-chosen(choice: int);
     // 보기 ▸ 설정 ▸ 끌어 놓기: … chose `choice` (the numbers of `drag-default`).
     callback drag-default-chosen(choice: int);
-    // 보기 ▸ 설정 ▸ 길게 누르기 시간 chose `ms` milliseconds.
+    // 보기 ▸ 설정 ▸ 길게 누르기 ▸ chose `ms` milliseconds.
     callback long-press-ms-chosen(ms: int);
     // 보기 ▸ 설정 ▸ 밖에서 연 폴더 chose `choice` (the numbers of `open-in`).
     callback open-in-chosen(choice: int);

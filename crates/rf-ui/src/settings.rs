@@ -327,6 +327,46 @@ pub enum OpenIn {
     Pane,
 }
 
+/// How archives open and what shows of them (보기 ▸ 설정 ▸ 압축 파일, ARC-01): the table `archives`
+/// of the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArchiveSettings {
+    /// An archive opens as a folder in its pane; else in its own app, as any other file.
+    #[serde(deserialize_with = "or_true")]
+    pub open_here: bool,
+    /// What macOS adds for itself does not show.
+    #[serde(deserialize_with = "or_true")]
+    pub hide_mac_files: bool,
+    /// Names whose letters are kept in pieces show whole.
+    #[serde(deserialize_with = "composed_or_default")]
+    pub compose_names: bool,
+}
+
+impl Default for ArchiveSettings {
+    fn default() -> ArchiveSettings {
+        let rf_archive::Options {
+            hide_mac_files,
+            compose_names,
+        } = rf_archive::Options::default();
+        ArchiveSettings {
+            open_here: true,
+            hide_mac_files,
+            compose_names,
+        }
+    }
+}
+
+impl ArchiveSettings {
+    /// What of them the listings of archives follow.
+    pub fn options(self) -> rf_archive::Options {
+        rf_archive::Options {
+            hide_mac_files: self.hide_mac_files,
+            compose_names: self.compose_names,
+        }
+    }
+}
+
 /// The modifier key that, held while a folder opens, sends that folder to File Explorer this
 /// once (WINX-08), as the launcher reads it from the registered command line (`--escape`):
 /// `escape_key = "shift"`, `"ctrl"`, `"alt"` or `"none"`.
@@ -604,6 +644,11 @@ pub struct Settings {
     /// beside the others: the version stays.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub open_in: OpenIn,
+    /// How archives open and what shows of them (ARC-01). A file without the table (0.9.0 and
+    /// before), or with values this version cannot read, has the defaults; not written while they
+    /// are. A key added beside the others: the version stays.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub archives: ArchiveSettings,
     /// What Win+E opens (WINX-07): home unless the file says `"this-pc"` or `"last"`. A file
     /// without the key, or with a value this version cannot read, opens home; not written while
     /// it does.
@@ -699,6 +744,7 @@ impl Default for Settings {
             on_error: OnError::default(),
             pick_start: PickStart::default(),
             open_in: OpenIn::default(),
+            archives: ArchiveSettings::default(),
             win_e_opens: WinEOpens::default(),
             replace_explorer: false,
             win_e: false,
@@ -1107,6 +1153,17 @@ where
 {
     let value = toml::Value::deserialize(deserializer)?;
     Ok(value.as_bool().unwrap_or(true))
+}
+
+/// Whether the names in archives are composed: as the system's own names are, where the file does
+/// not say.
+fn composed_or_default<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    let usual = rf_archive::Options::default().compose_names;
+    Ok(value.as_bool().unwrap_or(usual))
 }
 
 /// The version of a file that says none.
@@ -1657,6 +1714,7 @@ impl Settings {
             on_error: self.on_error,
             pick_start: self.pick_start,
             open_in: self.open_in,
+            archives: self.archives,
             win_e_opens: self.win_e_opens,
             replace_explorer: self.replace_explorer,
             win_e: self.win_e,
@@ -2085,6 +2143,10 @@ mod tests {
             on_error: OnError::Ask,
             pick_start: PickStart::Last,
             open_in: OpenIn::Window,
+            archives: ArchiveSettings {
+                open_here: false,
+                ..ArchiveSettings::default()
+            },
             win_e_opens: WinEOpens::ThisPc,
             ..Settings::default()
         };
@@ -2547,6 +2609,46 @@ mod tests {
             (OpenIn::Tab, WinEOpens::Home)
         );
         assert_eq!(loaded.theme, ThemeChoice::Dark);
+    }
+
+    #[test]
+    fn how_archives_open_round_trips_and_an_older_file_opens_them_here() {
+        let usual = Settings::default().archives;
+        assert!(usual.open_here && usual.hide_mac_files);
+        assert_eq!(usual.options(), rf_archive::Options::default());
+        // Not written while they are the defaults: a 0.9.0 file saves as it did.
+        let text = Settings::default().to_text().expect("the text");
+        assert!(!text.contains("archives"), "{text}");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(FILE_NAME);
+        let settings = Settings {
+            archives: ArchiveSettings {
+                open_here: false,
+                hide_mac_files: false,
+                compose_names: !usual.compose_names,
+            },
+            ..Settings::default()
+        };
+        settings.save(dir.path()).expect("saved");
+        assert_eq!(load(dir.path()), writable(settings));
+        // One value this version cannot read costs no other, and neither does a missing one.
+        for (text, open_here, hide_mac_files) in [
+            ("[archives]\nopen_here = false\n", false, true),
+            (
+                "[archives]\nopen_here = 7\nhide_mac_files = false\n",
+                true,
+                false,
+            ),
+            ("theme = \"dark\"\narchives = \"here\"\n", true, true),
+        ] {
+            std::fs::write(&file, text).expect("written");
+            let expected = ArchiveSettings {
+                open_here,
+                hide_mac_files,
+                ..usual
+            };
+            assert_eq!(load(dir.path()).settings.archives, expected, "{text}");
+        }
     }
 
     #[test]

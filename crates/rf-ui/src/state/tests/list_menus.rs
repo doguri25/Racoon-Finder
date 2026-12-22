@@ -2,6 +2,8 @@
 //! their order, what each does, when each can be chosen, and their keys, as the menus Slint drew
 //! had them.
 
+use rf_archive::NameEncoding;
+
 use crate::i18n::{Lang, Localizer};
 use crate::state::list_menus::{
     DropMenuFacts, LIST_MENU_NAMES, ListMenuFacts, VisitLine, blank_menu, drop_menu,
@@ -303,6 +305,70 @@ fn the_trash_and_this_pc_have_their_own_item_menus() {
 
 /// A list of a place the window does not know has no item menu, as the menu Slint drew had
 /// none: the glue then shows nothing.
+/// In an archive, which is only read, the menus have what reads it.
+#[test]
+fn an_archive_has_its_own_menus() {
+    let facts = ListMenuFacts {
+        encoding: Some(NameEncoding::Auto),
+        ..everything()
+    };
+    assert_eq!(
+        titles(&row(&facts, WINDOWS)),
+        ["복사…", "-", "열기", "빠른 보기", "-", "속성"]
+    );
+    let deep = ListMenuFacts {
+        deep: true,
+        one_item: true,
+        as_archive: true,
+        ..facts.clone()
+    };
+    assert_eq!(
+        ids(&row(&deep, WINDOWS)),
+        [
+            "copy",
+            "open",
+            "open-as-archive",
+            "open-location",
+            "quick-look",
+            "properties"
+        ]
+    );
+    let folder = blank(&facts, WINDOWS);
+    assert_eq!(
+        titles(&folder),
+        [
+            "되돌리기",
+            "다시 실행",
+            "-",
+            "새로 고침",
+            "하위 폴더에서 찾기…",
+            "이름 인코딩",
+            "-",
+            "속성",
+        ]
+    );
+    let encodings = titled(&folder, "이름 인코딩").children().expect("them");
+    assert_eq!(encodings[0].id.as_str(), "encoding-auto");
+    assert_eq!(encodings[0].checked, Some(true));
+}
+
+/// A file 열기 opens the one way opens the other way from its menu.
+#[test]
+fn the_item_menu_opens_an_archive_the_other_way_too() {
+    let menu = |as_archive, in_app| {
+        let facts = ListMenuFacts {
+            as_archive,
+            in_app,
+            ..ListMenuFacts::default()
+        };
+        let items = row(&facts, WINDOWS);
+        let open = items.iter().position(|item| item.title == "열기");
+        items[open.expect("열기") + 1].title.clone()
+    };
+    assert_eq!(menu(true, false), "압축 파일로 열기");
+    assert_eq!(menu(false, true), "기본 프로그램으로 열기");
+}
+
 #[test]
 fn a_list_of_no_known_place_has_no_item_menu() {
     for place in [-1, 3] {

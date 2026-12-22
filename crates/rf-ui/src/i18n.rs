@@ -2330,7 +2330,8 @@ mod tests {
             "a", "an", "the", "and", "but", "or", "nor", "for", "to", "of", "in", "on", "at", "by",
             "as", "with", "from", "if",
         ];
-        const UNITS: [&str; 1] = ["ms"];
+        // A unit, and a name that is written so.
+        const AS_WRITTEN: [&str; 2] = ["ms", "macOS"];
         let keys = menu_title_keys();
         for reached in [
             "view-sort",
@@ -2356,7 +2357,7 @@ mod tests {
                     let letters = word.trim_start_matches(|c: char| !c.is_alphanumeric());
                     let lower = letters.starts_with(|c: char| c.is_ascii_lowercase());
                     let bare = letters.trim_end_matches(|c: char| !c.is_alphanumeric());
-                    if lower && (first || !SHORT.contains(&bare)) && !UNITS.contains(&bare) {
+                    if lower && (first || !SHORT.contains(&bare)) && !AS_WRITTEN.contains(&bare) {
                         wrong.push(format!("{key} ({os:?}): {title:?}"));
                         break;
                     }

@@ -270,10 +270,15 @@ pub fn archive_password(name: &str) -> String {
     t("archive-password", &[("name", name.into())])
 }
 
-/// The notice when the file `name`, which has an archive's name, opens in its own app: it is no
-/// archive, or one the app does not read.
-pub fn archive_not_read(name: &str) -> String {
-    t("archive-not-read", &[("name", name.into())])
+/// The notice when the file `name` did not open as a folder, since it is no archive or one the app
+/// does not read: `opens` in its own app in place of it, or stays closed.
+pub fn archive_not_read(name: &str, opens: bool) -> String {
+    let key = if opens {
+        "archive-not-read"
+    } else {
+        "archive-not-one"
+    };
+    t(key, &[("name", name.into())])
 }
 
 /// What the head of `column` of 자세히 says (the 보기 menu's 열 and 정렬 say it too).

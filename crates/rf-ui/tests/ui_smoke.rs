@@ -17,7 +17,7 @@ use rf_ui::places::{Place, PlaceKind};
 use rf_ui::selection::Selection;
 use rf_ui::settings::{Density, FontScale, ThemeChoice};
 use rf_ui::state::{
-    AppState, Column, DEFAULT_THUMB_SIZE, DropSpot, Effect, FolderView, Hover, Layout,
+    AppState, ArchiveWays, Column, DEFAULT_THUMB_SIZE, DropSpot, Effect, FolderView, Hover, Layout,
     MAX_THUMB_SIZE, MIN_THUMB_SIZE, MenuFacts, ShownColumn, TreeMode, ViewMode, grid_shape,
 };
 use rf_ui::theme;
@@ -8270,6 +8270,11 @@ fn the_properties_window_of_one_item_opens_the_system_s_own() {
     assert!(labelled(&window, "OS 속성 창 열기", AccessibleRole::Button).is_empty());
 }
 
+const NO_ARCHIVE: ArchiveWays = ArchiveWays {
+    as_archive: false,
+    in_app: false,
+};
+
 /// What the item menu offers for one file, one program, one folder, and several items.
 const ONE_FILE: MenuFacts = MenuFacts {
     one_file: true,
@@ -8279,6 +8284,7 @@ const ONE_FILE: MenuFacts = MenuFacts {
     one_item: true,
     can_restore: false,
     scattered: false,
+    archive: NO_ARCHIVE,
 };
 const ONE_PROGRAM: MenuFacts = MenuFacts {
     runnable: true,
@@ -8292,6 +8298,7 @@ const ONE_FOLDER: MenuFacts = MenuFacts {
     one_item: true,
     can_restore: false,
     scattered: false,
+    archive: NO_ARCHIVE,
 };
 const SEVERAL: MenuFacts = MenuFacts {
     one_file: false,
@@ -8301,6 +8308,7 @@ const SEVERAL: MenuFacts = MenuFacts {
     one_item: false,
     can_restore: false,
     scattered: false,
+    archive: NO_ARCHIVE,
 };
 
 /// Sets what the item menu offers, as `AppState::item_menu` says it.
@@ -9371,6 +9379,10 @@ fn offer_everything_in(window: &MainWindow, lang: Lang) -> Localizer {
             one_item: true,
             can_restore: true,
             scattered: false,
+            archive: ArchiveWays {
+                as_archive: true,
+                in_app: true,
+            },
         },
     );
     let menu = window.global::<ItemMenu<'_>>();

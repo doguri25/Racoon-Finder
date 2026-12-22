@@ -617,6 +617,7 @@ impl Controller {
             settings.on_error = state.on_error();
             settings.pick_start = state.pick_start();
             settings.open_in = state.open_in();
+            settings.archives = state.archive_settings();
             settings.system_menu_first = state.system_menu_first();
             settings.show_thumbnails = state.show_thumbnails();
             settings.long_press = state.long_press();

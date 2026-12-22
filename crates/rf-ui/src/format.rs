@@ -6,6 +6,7 @@ use std::time::SystemTime;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use rf_archive::Format;
 use rf_core::{Attributes, Entry, EntryKind, VPath};
 
 use crate::i18n::{number, t, t_static};
@@ -224,7 +225,10 @@ pub fn kind_label(entry: &Entry) -> String {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "bmp" | "tiff" => of_kind("kind-image"),
         "mp3" | "wav" | "flac" | "m4a" => of_kind("kind-audio"),
         "mp4" | "mov" | "mkv" | "avi" => of_kind("kind-video"),
-        "zip" | "7z" | "rar" | "tar" | "gz" => of_kind("kind-archive"),
+        // An image of a disc and the first piece of a cut file open here too, but are no kind of
+        // packed file.
+        "iso" | "001" => of_kind("kind-other"),
+        _ if Format::is_archive_name(entry.shown_name()) => of_kind("kind-archive"),
         _ => of_kind("kind-other"),
     }
 }
@@ -249,10 +253,10 @@ pub fn file_icon(entry: &Entry) -> &'static str {
         }
         "mp3" | "wav" | "flac" | "m4a" | "ogg" | "aac" => "audio",
         "mp4" | "mov" | "mkv" | "avi" | "webm" => "video",
-        "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "bz2" => "archive",
         "pdf" | "txt" | "md" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "hwp"
         | "hwpx" | "rtf" | "csv" => "document",
         "exe" | "app" | "msi" | "dmg" | "sh" | "bat" | "cmd" => "app",
+        _ if Format::is_archive_name(entry.shown_name()) => "archive",
         _ => "file",
     }
 }
@@ -477,6 +481,9 @@ mod tests {
             ("a.avi", "AVI 동영상"),
             ("a.zip", "ZIP 압축 파일"),
             ("a.7z", "7Z 압축 파일"),
+            ("a.tar.zst", "ZST 압축 파일"),
+            ("a.TBZ2", "TBZ2 압축 파일"),
+            ("a.iso", "ISO 파일"),
             ("a.rar", "RAR 압축 파일"),
             ("a.tar", "TAR 압축 파일"),
             ("a.tar.gz", "GZ 압축 파일"),

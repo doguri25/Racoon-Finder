@@ -6,17 +6,21 @@
 //!   thread. When its bytes turn out to be no archive the app reads, the tab goes back and the file
 //!   opens in its own app ([`AppState::not_an_archive`]).
 //! - **A locked list asks for its password** ([`AppState::list_locked`]) over the pane that shows
-//!   it. The password goes to a worker ([`Effect::Unlock`]) and from there to the provider alone:
+//!   it. The password goes to a worker ([`ArchiveWork::Unlock`]) and from there to the provider alone:
 //!   no state, log or setting keeps it. One that 기억 was off for is forgotten when no tab shows
 //!   the archive any more and no job runs ([`AppState::forget_passwords`]).
+//! - **What shows of an archive is a choice**: the encoding of its names
+//!   ([`AppState::set_name_encoding`], for a zip that does not say), and for every archive whether
+//!   macOS's own files show and names in pieces are put together ([`ArchiveSettings`]).
 //! - **Nothing in an archive is changed**: a command that would is refused with a notice
 //!   ([`AppState::archive_refusal`]), and so is one that needs a file of the disk.
 
-use rf_archive::Format;
-use rf_core::{ErrorKind, VPath};
+use rf_archive::{Format, NameEncoding, Options};
+use rf_core::{Entry, EntryKind, ErrorKind, VPath};
 use rf_jobs::PasswordAnswer;
 use rf_vfs::Password;
 
+use super::menu::MenuItem;
 use super::{AppState, Effect, LEFT, RIGHT, load};
 use crate::dialogs::{Modal, PasswordDialog, PasswordFor};
 use crate::history::Way;
@@ -25,11 +29,86 @@ use crate::keys::Command;
 use crate::loader::{LoadEvent, is_locked};
 use crate::pane::{LoadStatus, Pane, Tab};
 use crate::resolver::QuestionId;
+use crate::settings::ArchiveSettings;
 use crate::words::{self, Blocked};
+
+/// What the state asks of the provider of archives, or of a worker, with [`Effect::Archive`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArchiveWork {
+    /// Try `password` on the archive at `path` on a worker thread (`Provider::unlock`), then call
+    /// [`AppState::unlocked`] with `path` and what came of it.
+    Unlock { path: VPath, password: Password },
+    /// The password of this archive is no longer to be kept (`Provider::forget`).
+    ForgetPassword(VPath),
+    /// The names of the archive in `file` are read in `encoding` from now on
+    /// (`ArchiveProvider::set_encoding`).
+    SetNameEncoding { file: VPath, encoding: NameEncoding },
+    /// The listings of archives follow these from now on (`ArchiveProvider::set_options`).
+    SetOptions(Options),
+}
+
+/// The encodings 이름 인코딩 ▸ offers: the name of the command that chooses each, and the key of its
+/// title in `ui/tr.slint`, which are one.
+const ENCODINGS: [(NameEncoding, &str); 7] = [
+    (NameEncoding::Auto, "encoding-auto"),
+    (NameEncoding::Utf8, "encoding-utf-8"),
+    (NameEncoding::Korean, "encoding-korean"),
+    (NameEncoding::Japanese, "encoding-japanese"),
+    (
+        NameEncoding::ChineseSimplified,
+        "encoding-chinese-simplified",
+    ),
+    (
+        NameEncoding::ChineseTraditional,
+        "encoding-chinese-traditional",
+    ),
+    (NameEncoding::Western, "encoding-western"),
+];
+
+/// Files that are zips (`cbr` a RAR, `cb7` a 7z, `cbt` a tar) and belong to an app: they open
+/// there, and as archives only when asked to.
+const PACKED_DOCUMENTS: [&str; 34] = [
+    "docx", "docm", "dotx", "xlsx", "xlsm", "xltx", "pptx", "pptm", "potx", "hwpx", "odt", "ods",
+    "odp", "odg", "epub", "jar", "war", "ear", "apk", "aab", "xapk", "ipa", "xpi", "vsix", "nupkg",
+    "whl", "msix", "appx", "cbz", "cbr", "cb7", "cbt", "kmz", "3mf",
+];
+
+/// The encoding the command `name` chooses.
+pub fn name_encoding_of(name: &str) -> Option<NameEncoding> {
+    ENCODINGS
+        .iter()
+        .find(|(_, command)| *command == name)
+        .map(|(encoding, _)| *encoding)
+}
+
+/// 이름 인코딩 ▸ of an archive whose names are read in `chosen`, in the words of `word`; `id` makes
+/// the id of an item from its command.
+pub(super) fn encoding_menu(
+    chosen: NameEncoding,
+    word: &dyn Fn(&str) -> String,
+    id: &dyn Fn(&str) -> String,
+) -> MenuItem {
+    let items = ENCODINGS
+        .iter()
+        .map(|(encoding, name)| {
+            MenuItem::item(id(name), word(name)).checked_if(*encoding == chosen)
+        })
+        .collect();
+    MenuItem::submenu(word("view-encoding"), items)
+}
+
+/// What the item menu offers for a file that is an archive or may be one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ArchiveWays {
+    /// 압축 파일로 열기: it is one of an app's own, or archives open in their app.
+    pub as_archive: bool,
+    /// 기본 프로그램으로 열기: it opens as a folder otherwise.
+    pub in_app: bool,
+}
 
 /// What the window keeps of the archives it opened.
 #[derive(Debug)]
-pub(super) struct ArchiveWork {
+pub(super) struct Archives {
     /// The tabs sent into a file by its name, until their listing says what the file is.
     opening: Vec<Opening>,
     /// The archives whose passwords are to be forgotten.
@@ -38,20 +117,22 @@ pub(super) struct ArchiveWork {
     keep: bool,
     /// [`PasswordDialog::serial`] of the last one.
     serial: i32,
+    settings: ArchiveSettings,
 }
 
-impl Default for ArchiveWork {
-    fn default() -> ArchiveWork {
-        ArchiveWork {
+impl Default for Archives {
+    fn default() -> Archives {
+        Archives {
             opening: Vec::new(),
             lent: Vec::new(),
             keep: true,
             serial: 0,
+            settings: ArchiveSettings::default(),
         }
     }
 }
 
-/// A tab on its way into a file with an archive's name.
+/// A tab on its way into a file that may be an archive.
 #[derive(Debug)]
 struct Opening {
     /// The tab's request.
@@ -59,6 +140,8 @@ struct Opening {
     file: VPath,
     /// The tab was opened for it, beside a pinned one.
     forked: bool,
+    /// The user asked for its inside, not only for the file.
+    asked: bool,
 }
 
 /// Whether `place` is in the archive `file`, or in one that is in it.
@@ -66,18 +149,138 @@ fn is_inside(place: &VPath, file: &VPath) -> bool {
     std::iter::successors(place.holder(), VPath::holder).any(|holder| holder == *file)
 }
 
+/// Whether every name on the way from the archive `file` to `place`, which is in it, is the same
+/// in every encoding.
+fn is_plain_below(place: &VPath, file: &VPath) -> bool {
+    std::iter::successors(Some(place.clone()), VPath::holder)
+        .take_while(|at| at != file)
+        .all(|at| {
+            let names = at.segments().unwrap_or_default();
+            names.iter().all(|name| name.is_ascii())
+        })
+}
+
 impl AppState {
+    /// The file of the archive that pane `side` shows the inside of.
+    pub fn archive_of(&self, side: usize) -> Option<VPath> {
+        self.tab(side).location().holder()
+    }
+
     /// Whether pane `side` shows the inside of an archive.
     pub(super) fn in_archive(&self, side: usize) -> bool {
-        self.tab(side).location().holder().is_some()
+        self.archive_of(side).is_some()
+    }
+
+    /// How archives open and what shows of them (보기 ▸ 설정 ▸ 압축 파일).
+    pub fn archive_settings(&self) -> ArchiveSettings {
+        self.archives.settings
+    }
+
+    /// Takes them as they were saved, before anything is listed.
+    pub fn set_archive_settings(&mut self, settings: ArchiveSettings) {
+        self.archives.settings = settings;
+    }
+
+    /// Takes them as they are now: when what shows of an archive changed, every tab in one lists
+    /// it again.
+    pub fn change_archive_settings(&mut self, settings: ArchiveSettings) -> Vec<Effect> {
+        let before = std::mem::replace(&mut self.archives.settings, settings);
+        let options = settings.options();
+        if before.options() == options {
+            return Vec::new();
+        }
+        let mut effects = vec![Effect::Archive(ArchiveWork::SetOptions(options))];
+        effects.extend(self.relist(|tab| tab.location().holder().is_some()));
+        effects
+    }
+
+    /// 이름 인코딩 ▸: the names of the archive in the active pane are read in `encoding`.
+    pub fn set_name_encoding(&mut self, encoding: NameEncoding) -> Vec<Effect> {
+        let Some(file) = self.archive_of(self.active) else {
+            return Vec::new();
+        };
+        let mut effects = vec![Effect::Archive(ArchiveWork::SetNameEncoding {
+            file: file.clone(),
+            encoding,
+        })];
+        effects.extend(self.reread_archive(&file));
+        effects
+    }
+
+    /// The names in the archive `file` read otherwise from now on: every tab in it lists its folder
+    /// again. One in a folder whose own name may be another now goes to the archive's top.
+    pub fn reread_archive(&mut self, file: &VPath) -> Vec<Effect> {
+        let top = VPath::archive(file);
+        for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
+            if is_inside(tab.location(), file) && !is_plain_below(tab.location(), file) {
+                tab.stand_at(top.clone());
+            }
+        }
+        self.relist(|tab| is_inside(tab.location(), file))
+    }
+
+    /// What the item menu offers for `items` besides 열기, when it is one file that is an archive
+    /// or may be one.
+    pub(super) fn archive_ways(&self, items: &[(VPath, &Entry)]) -> ArchiveWays {
+        let [(path, entry)] = items else {
+            return ArchiveWays::default();
+        };
+        let Some(name) = path.file_name().filter(|_| entry.kind == EntryKind::File) else {
+            return ArchiveWays::default();
+        };
+        let is_archive = Format::is_archive_name(name);
+        let opens_here = is_archive && self.archives.settings.open_here;
+        let of_an_app = entry
+            .extension()
+            .map(|extension| extension.to_string_lossy().to_lowercase())
+            .is_some_and(|extension| PACKED_DOCUMENTS.contains(&&*extension));
+        ArchiveWays {
+            as_archive: (is_archive && !opens_here) || of_an_app,
+            in_app: opens_here && path.as_local().is_some(),
+        }
+    }
+
+    /// 압축 파일로 열기 of the item menu: the inside of the one file chosen, whatever its name.
+    pub fn open_as_archive(&mut self) -> Vec<Effect> {
+        let side = self.active;
+        match self.chosen_file(side) {
+            Some(file) => self.go_into(side, self.panes[side].active(), file, true),
+            None => Vec::new(),
+        }
+    }
+
+    /// 기본 프로그램으로 열기 of the item menu: the one file chosen in its app, an archive too.
+    pub fn open_in_app(&mut self) -> Vec<Effect> {
+        self.chosen_file(self.active)
+            .map(open_outside)
+            .unwrap_or_default()
+    }
+
+    /// The one file chosen in pane `side`.
+    fn chosen_file(&self, side: usize) -> Option<VPath> {
+        if self.modal.is_some() || self.quitting {
+            return None;
+        }
+        match self.target_entries(side).as_slice() {
+            [(path, entry)] if entry.kind == EntryKind::File => Some(path.clone()),
+            _ => None,
+        }
     }
 
     /// Opens `file` from tab `index` of pane `side`: an archive shows its inside there (or in a
-    /// tab beside a pinned one), any other file opens in its app.
+    /// tab beside a pinned one) unless the setting says otherwise, any other file opens in its app.
     pub(super) fn open_file(&mut self, side: usize, index: usize, file: VPath) -> Vec<Effect> {
-        if !file.file_name().is_some_and(Format::is_archive_name) {
-            return open_outside(file);
+        let is_archive = file.file_name().is_some_and(Format::is_archive_name);
+        if is_archive && self.archives.settings.open_here {
+            self.go_into(side, index, file, false)
+        } else {
+            open_outside(file)
         }
+    }
+
+    /// Sends tab `index` of pane `side` into `file`, which is an archive or is `asked` to open as
+    /// one.
+    fn go_into(&mut self, side: usize, index: usize, file: VPath, asked: bool) -> Vec<Effect> {
         let pane = &self.panes[side];
         let shows = pane.active() == index;
         let forked = pane.tabs().get(index).is_some_and(Tab::pinned);
@@ -92,6 +295,7 @@ impl AppState {
             generation,
             file,
             forked,
+            asked,
         });
         let mut effects = vec![Effect::Load(request)];
         // No one move of the other pane follows it there.
@@ -101,9 +305,9 @@ impl AppState {
         effects
     }
 
-    /// Takes the end of a tab's first listing of a file it was sent into by its name: when that is
-    /// no archive the app can read, the tab goes back to where it was, and the file opens in its
-    /// own app. `None` for any other event.
+    /// Takes the end of a tab's first listing of a file it was sent into: when that is no archive
+    /// the app can read, the tab goes back to where it was, and the file opens in its own app
+    /// unless its inside was asked for. `None` for any other event.
     pub(super) fn not_an_archive(&mut self, event: &LoadEvent) -> Option<Vec<Effect>> {
         if !matches!(
             event,
@@ -119,7 +323,12 @@ impl AppState {
         let at = opening
             .iter()
             .position(|opening| opening.generation == generation)?;
-        let Opening { file, forked, .. } = opening.swap_remove(at);
+        let Opening {
+            file,
+            forked,
+            asked,
+            ..
+        } = opening.swap_remove(at);
         let LoadEvent::Failed {
             kind: ErrorKind::Unsupported,
             ..
@@ -139,8 +348,10 @@ impl AppState {
             load(self.panes[side].tabs_mut()[index].go_back())
         };
         let name = file.file_name().unwrap_or_default().to_string_lossy();
-        effects.push(Effect::Notice(words::archive_not_read(&name)));
-        effects.extend(open_outside(file));
+        effects.push(Effect::Notice(words::archive_not_read(&name, !asked)));
+        if !asked {
+            effects.extend(open_outside(file));
+        }
         Some(effects)
     }
 
@@ -192,7 +403,7 @@ impl AppState {
             PasswordFor::List(path) => {
                 let path = path.clone();
                 dialog.trying = true;
-                vec![Effect::Unlock { path, password }]
+                vec![Effect::Archive(ArchiveWork::Unlock { path, password })]
             }
             PasswordFor::Job(id) => {
                 let id = *id;
@@ -204,7 +415,7 @@ impl AppState {
     }
 
     /// What the worker found of the password given for the list at `path`
-    /// ([`Effect::Unlock`]): the tabs that wait for it list their folders, or the window asks
+    /// ([`ArchiveWork::Unlock`]): the tabs that wait for it list their folders, or the window asks
     /// again.
     pub fn unlocked(&mut self, path: &VPath, result: Result<(), ErrorKind>) -> Vec<Effect> {
         let Some(archive) = path.holder() else {
@@ -224,7 +435,7 @@ impl AppState {
         else {
             // It was closed meanwhile: nobody wants the password kept.
             return result
-                .map(|()| Effect::ForgetPassword(archive))
+                .map(|()| Effect::Archive(ArchiveWork::ForgetPassword(archive)))
                 .into_iter()
                 .collect();
         };
@@ -305,7 +516,9 @@ impl AppState {
             .into_iter()
             .partition(shows);
         self.archives.lent = kept;
-        gone.into_iter().map(Effect::ForgetPassword).collect()
+        gone.into_iter()
+            .map(|archive| Effect::Archive(ArchiveWork::ForgetPassword(archive)))
+            .collect()
     }
 
     /// What `command` does in pane `side` when it shows the inside of an archive, in the place of

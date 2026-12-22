@@ -1,6 +1,7 @@
 //! Archives in the panes, from the state's side: what opens as a folder, the way out of it, the
 //! passwords and what cannot be done inside.
 
+use rf_archive::NameEncoding;
 use rf_jobs::{JobSpec, PasswordAnswer, PasswordAsk, TransferMode};
 use rf_platform::dnd::{DragMods, DropEffect};
 use rf_vfs::Password;
@@ -10,10 +11,13 @@ use super::drag::the_submit;
 use super::*;
 use crate::dialogs::{PasswordDialog, PasswordFor};
 use crate::history::Way;
+use crate::i18n::{Lang, Localizer};
 use crate::jobs::JobEffect;
 use crate::loader::LoadEvent;
 use crate::pick::Validity;
 use crate::resolver::{Asked, Question};
+use crate::settings::ArchiveSettings;
+use crate::state::archive::{encoding_menu, name_encoding_of};
 use crate::state::drop_rule::DropChoice;
 use crate::words::Blocked;
 
@@ -110,6 +114,153 @@ fn an_archive_opens_as_a_folder_and_other_files_in_their_app() {
     assert_eq!(open(&mut state, "여름").path, sub);
 }
 
+/// [`window`] with `name` alone chosen in its left pane, and its item menu asked for.
+fn chosen(state: &mut AppState, name: &str) -> ArchiveWays {
+    let row = row_of(state, LEFT, name);
+    state.row_menu(LEFT, row);
+    state.item_menu().archive
+}
+
+const IN_APP: ArchiveWays = ArchiveWays {
+    as_archive: false,
+    in_app: true,
+};
+const AS_ARCHIVE: ArchiveWays = ArchiveWays {
+    as_archive: true,
+    in_app: false,
+};
+
+#[test]
+fn a_double_click_opens_the_inside_or_the_app_as_the_setting_says() {
+    let mut state = window();
+    // The item menu offers what a double click does not do.
+    assert_eq!(chosen(&mut state, "사진.zip"), IN_APP);
+    assert_eq!(state.open_in_app(), [Effect::OpenFile(zip("사진.zip"))]);
+    assert_eq!(chosen(&mut state, "메모.txt"), ArchiveWays::default());
+    assert_eq!(chosen(&mut state, "문서"), ArchiveWays::default());
+
+    let elsewhere = ArchiveSettings {
+        open_here: false,
+        ..ArchiveSettings::default()
+    };
+    assert_eq!(state.change_archive_settings(elsewhere), []);
+    let row = row_of(&state, LEFT, "사진.zip");
+    assert_eq!(
+        state.open_row(LEFT, row),
+        [Effect::OpenFile(zip("사진.zip"))]
+    );
+    assert_eq!(chosen(&mut state, "사진.zip"), AS_ARCHIVE);
+    assert_eq!(the_load(&state.open_as_archive()).path, inside("사진.zip"));
+}
+
+#[test]
+fn a_document_that_is_an_archive_opens_as_one_when_asked() {
+    let mut state = ready(vec![file("보고서.docx"), file("b.txt")], vec![]);
+    let row = row_of(&state, LEFT, "보고서.docx");
+    assert_eq!(
+        state.open_row(LEFT, row),
+        [Effect::OpenFile(zip("보고서.docx"))]
+    );
+    assert_eq!(chosen(&mut state, "보고서.docx"), AS_ARCHIVE);
+    let request = the_load(&state.open_as_archive());
+    assert_eq!(request.path, inside("보고서.docx"));
+    // It is none after all: the tab goes back, and nothing else opens in place of it.
+    let effects = state.loaded(failed(&request, ErrorKind::Unsupported));
+    assert_eq!(the_load(&effects).path, folder("a"));
+    let said = words::archive_not_read("보고서.docx", false);
+    assert_eq!(notices(&effects), [said]);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::OpenFile(_)))
+    );
+}
+
+#[test]
+fn another_encoding_lists_the_names_again() {
+    let mut state = in_archive();
+    let archive = zip("사진.zip");
+    assert_eq!(state.archive_of(LEFT), Some(archive.clone()));
+    assert_eq!(state.archive_of(RIGHT), None);
+    let chosen = |encoding| {
+        Effect::Archive(ArchiveWork::SetNameEncoding {
+            file: zip("사진.zip"),
+            encoding,
+        })
+    };
+    // The names are read anew only after the encoding is set.
+    let effects = state.set_name_encoding(NameEncoding::Japanese);
+    assert_eq!(effects[0], chosen(NameEncoding::Japanese));
+    let request = the_load(&effects);
+    assert_eq!(request.path, inside("사진.zip"));
+    state.loaded(listed(&request, vec![dir("abc"), dir("여름")]));
+
+    // A folder whose name reads the same in every encoding stays open, another one may be called
+    // something else now.
+    let request = open(&mut state, "abc");
+    state.loaded(listed(&request, vec![file("a.jpg")]));
+    let effects = state.set_name_encoding(NameEncoding::Korean);
+    let sub = inside("사진.zip").join("abc").expect("a name");
+    assert_eq!(the_load(&effects).path, sub);
+    run(&mut state, Command::Up);
+    let request = open_after_up(&mut state, "여름");
+    state.loaded(listed(&request, vec![file("a.jpg")]));
+    let effects = state.set_name_encoding(NameEncoding::Auto);
+    assert_eq!(effects[0], chosen(NameEncoding::Auto));
+    assert_eq!(the_load(&effects).path, inside("사진.zip"));
+
+    // In a folder of the disk there is nothing to set.
+    state.activate(RIGHT);
+    assert_eq!(state.set_name_encoding(NameEncoding::Korean), []);
+}
+
+/// Opens `name` once the tab, which went up, shows it.
+fn open_after_up(state: &mut AppState, name: &str) -> LoadRequest {
+    let generation = state.panes()[LEFT].active_tab().generation();
+    state.loaded(LoadEvent::Listed {
+        generation,
+        entries: vec![dir("abc"), dir(name)],
+    });
+    open(state, name)
+}
+
+#[test]
+fn what_shows_of_archives_changes_at_once_in_their_tabs_alone() {
+    let mut state = in_archive();
+    let settings = ArchiveSettings {
+        hide_mac_files: false,
+        ..state.archive_settings()
+    };
+    let effects = state.change_archive_settings(settings);
+    assert_eq!(effects.len(), 2, "{effects:?}");
+    assert_eq!(
+        effects[0],
+        Effect::Archive(ArchiveWork::SetOptions(settings.options()))
+    );
+    assert_eq!(the_load(&effects).path, inside("사진.zip"));
+    assert_eq!(state.change_archive_settings(settings), []);
+}
+
+#[test]
+fn every_encoding_has_a_command_of_its_own() {
+    let ko = Localizer::new(Lang::Ko);
+    let word = |key: &str| ko.text(key, &[]);
+    let menu = encoding_menu(NameEncoding::Korean, &word, &str::to_owned);
+    assert_eq!(menu.title, "이름 인코딩");
+    let items = menu.children().expect("the encodings");
+    let encodings: Vec<_> = items
+        .iter()
+        .filter_map(|item| name_encoding_of(item.id.as_str()))
+        .collect();
+    assert_eq!(encodings.len(), 7);
+    let chosen: Vec<&str> = items
+        .iter()
+        .filter(|item| item.checked == Some(true))
+        .map(|item| item.title.as_str())
+        .collect();
+    assert_eq!(chosen, ["한국어 (CP949)"]);
+}
+
 #[test]
 fn an_archive_reads_as_one_path_with_its_folders() {
     let mut state = in_archive();
@@ -143,7 +294,10 @@ fn a_file_that_is_no_archive_opens_in_its_app_and_the_tab_goes_back() {
     let effects = state.loaded(failed(&request, ErrorKind::Unsupported));
     assert_eq!(the_load(&effects).path, folder("a"));
     assert!(effects.contains(&Effect::OpenFile(zip("사진.zip"))));
-    assert_eq!(notices(&effects), [words::archive_not_read("사진.zip")]);
+    assert_eq!(
+        notices(&effects),
+        [words::archive_not_read("사진.zip", true)]
+    );
     assert_eq!(
         state.panes()[LEFT].active_tab().location(),
         &folder("a"),
@@ -183,10 +337,10 @@ fn a_locked_archive_asks_and_asks_again() {
     assert_eq!(state.password_given("", true), []);
 
     let unlock = |text: &str| {
-        [Effect::Unlock {
+        [Effect::Archive(ArchiveWork::Unlock {
             path: inside("사진.zip"),
             password: Password::new(text),
-        }]
+        })]
     };
     assert_eq!(state.password_given("x", false), unlock("x"));
     assert!(dialog(&state).trying);
@@ -207,7 +361,9 @@ fn a_locked_archive_asks_and_asks_again() {
     // 기억 was off: it is forgotten once no tab shows the archive.
     assert_eq!(state.forget_passwords(), []);
     run(&mut state, Command::Up);
-    let forget = [Effect::ForgetPassword(zip("사진.zip"))];
+    let forget = [Effect::Archive(ArchiveWork::ForgetPassword(zip(
+        "사진.zip",
+    )))];
     assert_eq!(state.forget_passwords(), forget);
     assert_eq!(state.forget_passwords(), []);
 }
@@ -246,7 +402,9 @@ fn cancelling_the_password_goes_back() {
     state.dialog_cancelled();
     assert_eq!(
         state.unlocked(&inside("사진.zip"), Ok(())),
-        [Effect::ForgetPassword(zip("사진.zip"))]
+        [Effect::Archive(ArchiveWork::ForgetPassword(zip(
+            "사진.zip"
+        )))]
     );
 }
 

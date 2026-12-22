@@ -53,7 +53,7 @@ impl AppState {
     /// and the place are this window's own and stay.
     pub fn take_shared(&mut self, settings: &Settings) -> Vec<Effect> {
         self.set_recent_targets(settings.recent());
-        let effects = self.take_shared_sidebar(settings);
+        let mut effects = self.take_shared_sidebar(settings);
         self.take_views(settings.views());
         self.set_drag_default(settings.drag_default);
         self.set_move_undo_toast(settings.move_undo_toast);
@@ -66,6 +66,7 @@ impl AppState {
         self.set_long_press_ms(settings.long_press_ms);
         self.set_checkbox_select(settings.checkbox_select);
         self.set_filter_by(settings.filter_by);
+        effects.extend(self.change_archive_settings(settings.archives));
         effects
     }
 

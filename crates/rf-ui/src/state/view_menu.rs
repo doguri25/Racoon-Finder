@@ -7,7 +7,8 @@
 //! 복사 of the active pane's items, its folder in the system's own file manager (탐색기로 열기,
 //! WINX-08), and 설정 (what a drop does, the thumbnails, the checkboxes,
 //! the long press, the undo of a dragged move, whether a copy or a move asks about each item
-//! that fails, where the destination picker starts, where a folder from outside opens, on
+//! that fails, where the destination picker starts, where a folder from outside opens, how
+//! archives open and what shows of them, on
 //! Windows the File Explorer replacement, the start at sign-in and the menu of a right click, the
 //! check for a newer version, and the way out of the app where the system offers one).
 //!
@@ -32,8 +33,12 @@
 //! - and `;done` after any of them: the keys go to the panes once the menu has closed (an item
 //!   of a sub-menu), with the window's `app-menu-keys-later("back")`.
 
+use rf_archive::NameEncoding;
+
+use super::archive::encoding_menu;
 use super::menu::MenuItem;
 use super::pane_menus::{HeadMenuFacts, column_items};
+use crate::settings::ArchiveSettings;
 
 /// What the 보기 menu's items show and offer: the active pane's view and the window's
 /// switches, as the window has them as the menu opens.
@@ -54,6 +59,8 @@ pub struct ViewMenuFacts {
     pub deep: bool,
     pub deep_flat: bool,
     pub deep_folders: bool,
+    /// The encoding of the names in the archive it shows; `None` in a folder.
+    pub encoding: Option<NameEncoding>,
     pub sort_key: i32,
     pub sort_ascending: bool,
     /// The second key of the order, −1 for none.
@@ -99,6 +106,7 @@ pub struct ViewMenuFacts {
     pub pick_from_last: bool,
     /// Where a folder another program asks the app to open goes (0 새 탭, 1 새 창, 2 활성 패널).
     pub open_in: i32,
+    pub archives: ArchiveSettings,
     /// The group 탐색기 대체 (실험적) of 설정 (WINX-01): `None` where the system does not offer it
     /// (all but Windows).
     pub winx: Option<WinxFacts>,
@@ -130,6 +138,7 @@ impl Default for ViewMenuFacts {
             deep: false,
             deep_flat: false,
             deep_folders: false,
+            encoding: None,
             sort_key: 0,
             sort_ascending: true,
             then_key: -1,
@@ -166,6 +175,7 @@ impl Default for ViewMenuFacts {
             ask_on_error: false,
             pick_from_last: false,
             open_in: 0,
+            archives: ArchiveSettings::default(),
             winx: None,
             system_files: false,
             resident: None,
@@ -339,6 +349,13 @@ impl Maker<'_> {
             self.done("view:reset-view", "view-reset-to-default")
                 .enabled_if(f.own_view),
         ]);
+        if let Some(encoding) = f.encoding {
+            let id = |command: &str| format!("command:{command};done");
+            view_mode.extend([
+                MenuItem::separator(),
+                encoding_menu(encoding, self.word, &id),
+            ]);
+        }
         view_mode
     }
 
@@ -620,24 +637,7 @@ impl Maker<'_> {
                 .checked_if(f.show_thumbnails),
             self.done("command:toggle-checkboxes", "select-checkboxes")
                 .checked_if(f.checkbox_select),
-            MenuItem::separator(),
-            self.done("command:toggle-long-press", "view-long-press")
-                .checked_if(f.long_press),
-        ]);
-        settings.extend(
-            self.choices(
-                &[
-                    ("press", "view-long-press-300", 300),
-                    ("press", "view-long-press-500", 500),
-                    ("press", "view-long-press-800", 800),
-                    ("press", "view-long-press-1200", 1200),
-                ],
-                f.long_press_ms,
-            )
-            .into_iter()
-            .map(|item| item.enabled_if(f.long_press)),
-        );
-        settings.extend([
+            MenuItem::submenu((self.word)("view-long-press-menu"), self.long_press()),
             MenuItem::separator(),
             self.done("command:toggle-move-undo-toast", "view-move-undo-toast")
                 .checked_if(f.move_undo_toast),
@@ -656,6 +656,7 @@ impl Maker<'_> {
                     f.open_in,
                 ),
             ),
+            MenuItem::submenu((self.word)("view-archives"), self.archives()),
         ]);
         if let Some(winx) = &f.winx {
             settings.push(MenuItem::submenu((self.word)("view-winx"), self.winx(winx)));
@@ -707,6 +708,44 @@ impl Maker<'_> {
 }
 
 impl Maker<'_> {
+    /// 길게 누르기: whether it opens the menu, and after how long.
+    fn long_press(&self) -> Vec<MenuItem> {
+        let on = self.f.long_press;
+        let mut items = vec![
+            self.done("command:toggle-long-press", "view-long-press")
+                .checked_if(on),
+            MenuItem::separator(),
+        ];
+        let times = self.choices(
+            &[
+                ("press", "view-long-press-300", 300),
+                ("press", "view-long-press-500", 500),
+                ("press", "view-long-press-800", 800),
+                ("press", "view-long-press-1200", 1200),
+            ],
+            self.f.long_press_ms,
+        );
+        items.extend(times.into_iter().map(|item| item.enabled_if(on)));
+        items
+    }
+
+    /// 압축 파일: whether they open as folders, and what shows of them.
+    fn archives(&self) -> Vec<MenuItem> {
+        let a = self.f.archives;
+        vec![
+            self.done("command:toggle-archives-here", "view-archives-here")
+                .checked_if(a.open_here),
+            MenuItem::separator(),
+            self.done(
+                "command:toggle-archives-mac-files",
+                "view-archives-mac-files",
+            )
+            .checked_if(a.hide_mac_files),
+            self.done("command:toggle-archives-compose", "view-archives-compose")
+                .checked_if(a.compose_names),
+        ]
+    }
+
     /// 탐색기 대체 (실험적): 켜기, Win+E도, 탈출 키 ▸ and Win+E로 열 곳 ▸, all off while a change
     /// is under way, and with the reason under them where it cannot be turned on. Turning it
     /// off needs no launcher: 켜기 stays free while it is on without one.
@@ -792,6 +831,7 @@ pub fn view_menu_words() -> Vec<String> {
             let facts = ViewMenuFacts {
                 place,
                 stacked: flipped,
+                encoding: flipped.then_some(NameEncoding::Auto),
                 tab_pinned: flipped,
                 system_menu_offered: true,
                 system_files: true,

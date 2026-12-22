@@ -43,6 +43,7 @@ use std::path::PathBuf;
 use rf_core::{Entry, EntryKind, ErrorKind, Os, VPath};
 use rf_platform::shell::{App, AppVerb, Elevation, SystemMenuChoice, can_run_as_admin, elevation};
 
+use super::archive::ArchiveWays;
 use super::deep::common_folder;
 use super::links::{LinkFacts, link_facts};
 use super::{AppState, Effect, RIGHT};
@@ -180,6 +181,8 @@ pub struct MenuFacts {
     /// Items of a list of what is below a folder that are in more than one folder: the system's
     /// own menu, which takes the items of one, is not offered.
     pub scattered: bool,
+    /// One file that is an archive or may be one: 압축 파일로 열기, 기본 프로그램으로 열기.
+    pub archive: ArchiveWays,
 }
 
 /// What the item menu offers for `items`, on a system that runs a program as administrator or
@@ -204,6 +207,7 @@ pub fn menu_facts(items: &[(VPath, &Entry)], runs_as_admin: bool) -> MenuFacts {
         one_item: true,
         can_restore: false,
         scattered: false,
+        archive: ArchiveWays::default(),
     }
 }
 
@@ -258,6 +262,7 @@ impl AppState {
         let mut menu = menu_facts(&entries, rf_platform::shell::RUNS_AS_ADMIN);
         menu.can_restore = self.can_restore(side);
         menu.scattered = self.in_one_folder(side).is_none();
+        menu.archive = self.archive_ways(&entries);
         let links = link_facts(
             Os::CURRENT,
             &entries,

@@ -2726,6 +2726,7 @@ impl Controller {
             state.set_long_press_ms(settings.long_press_ms);
             state.set_checkbox_select(settings.checkbox_select);
             state.set_filter_by(settings.filter_by);
+            state.set_archive_settings(settings.archives);
         }
         state.offer_system_menu(rf_platform::shell::SYSTEM_MENU);
         state.set_removal_offer(self.removal.borrow().as_ref().and_then(|c| c.offer));
@@ -4024,10 +4025,12 @@ impl Controller {
                 });
             }
             "toggle-toolbar" => self.update(AppState::toggle_toolbar),
+            "open-as-archive" => self.update(AppState::open_as_archive),
+            "open-in-app" => self.update(AppState::open_in_app),
             "tree-shared" => self.update(|state| state.set_tree_mode(TreeMode::Shared)),
             "tree-per-pane" => self.update(|state| state.set_tree_mode(TreeMode::PerPane)),
             "tree-hidden" => self.update(|state| state.set_tree_mode(TreeMode::Hidden)),
-            _ => return false,
+            _ => return self.archive_command(name),
         }
         true
     }
@@ -4224,8 +4227,7 @@ impl Controller {
                     });
                 }
                 Effect::OpenFile(file) => open_file(id, file),
-                Effect::Unlock { path, password } => self.unlock(path, password),
-                Effect::ForgetPassword(archive) => self.forget_password(&archive),
+                Effect::Archive(work) => self.archive_work(work),
                 Effect::Shell(work) => ask_system(id, work, self.owner()),
                 Effect::ReloadLater {
                     generation,
@@ -4418,8 +4420,7 @@ impl Controller {
             | Effect::ListNames(_)
             | Effect::Follow { .. }
             | Effect::OpenFile(_)
-            | Effect::Unlock { .. }
-            | Effect::ForgetPassword(_)
+            | Effect::Archive(_)
             | Effect::Shell(_)
             | Effect::ShowMenu(_)
             | Effect::SystemMenu(_)
@@ -4623,8 +4624,7 @@ impl Controller {
             | Effect::Follow { .. }
             | Effect::ReloadLater { .. }
             | Effect::OpenFile(_)
-            | Effect::Unlock { .. }
-            | Effect::ForgetPassword(_)
+            | Effect::Archive(_)
             | Effect::Shell(_)
             | Effect::Job(_)
             | Effect::CheckTrash { .. }

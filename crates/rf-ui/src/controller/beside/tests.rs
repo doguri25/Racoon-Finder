@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use jiff::tz::TimeZone;
+use rf_archive::NameEncoding;
 use rf_core::{Entry, EntryKind, VPath};
 use rf_ipc::{Endpoint, OpenRequest, OpenTarget, Reply, Request, Source, serve};
 use rf_jobs::{JobEvent, JobReport, JobSpec, TransferMode, TransferOptions, TransferSpec};
@@ -28,7 +29,7 @@ use crate::keys::{Command, Mods};
 use crate::loader::{LoadEvent, Looked};
 use crate::resolver::Question;
 use crate::settings::{Density, DragDefault, OpenIn, Saver, Session, Settings, ThemeChoice};
-use crate::state::{AppState, Column, DropSource, Effect, LEFT, Paging};
+use crate::state::{AppState, Column, DropSource, Effect, LEFT, Paging, RIGHT};
 use crate::ui_bridge;
 use crate::windows::{self, WindowId, with};
 use crate::{DialogKind, DragPointer, DropPlace, MainWindow, words};
@@ -597,6 +598,49 @@ fn what_the_windows_share_shows_at_once_in_the_other_and_no_save_undoes_it() {
         .flatten()
         .expect("the last save");
     assert_eq!(saved, b_text);
+    p.end();
+}
+
+/// The encoding of an archive's names and what shows of archives are one for every window: a tab of
+/// another one in the archive reads it again too.
+#[test]
+fn what_is_chosen_for_archives_reaches_the_other_window() {
+    let mut p = Pair::new();
+    p.open_b();
+    let b_id = p.b_id();
+    let file = VPath::local(p.left.join("옛 것.zip")).expect("a local path");
+    let top = VPath::archive(&file);
+    let generation = |id| Pair::state_of(id, |s| s.panes()[LEFT].active_tab().generation());
+    for id in [p.a_id, b_id] {
+        let there = top.clone();
+        with(id, |c| {
+            c.update(|s| s.go_to(there));
+        });
+    }
+    let command = |name: &str| p.controller.archive_command(name);
+
+    let before = generation(b_id);
+    assert_eq!(p.controller.name_encoding(LEFT), Some(NameEncoding::Auto));
+    assert!(command("encoding-korean"));
+    assert_eq!(p.controller.name_encoding(LEFT), Some(NameEncoding::Korean));
+    assert_eq!(
+        with(b_id, |c| c.name_encoding(LEFT)).flatten(),
+        Some(NameEncoding::Korean)
+    );
+    assert_eq!(p.controller.name_encoding(RIGHT), None);
+    assert_ne!(generation(b_id), before, "B lists the archive again");
+
+    let before = generation(b_id);
+    let shows_mac_files = || !p.controller.files.archives().options().hide_mac_files;
+    assert!(!shows_mac_files());
+    assert!(command("toggle-archives-mac-files"));
+    assert!(shows_mac_files());
+    assert_ne!(generation(b_id), before);
+    let settings = Pair::state_of(b_id, AppState::archive_settings);
+    assert!(!settings.hide_mac_files && settings.open_here);
+    let text = p.controller.settings_text().expect("A's settings");
+    assert!(text.contains("hide_mac_files = false"), "{text}");
+    assert!(!command("refresh"));
     p.end();
 }
 
