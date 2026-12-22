@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use rf_core::VPath;
 use rf_ipc::{Endpoint, OpenRequest, Request, Server};
 
-use super::{Controller, Early, find_folders, find_places, spawn_worker, with};
+use super::{Controller, Early, find_folders, find_places, resident, spawn_worker, with};
 use crate::instance::{self, RequestStop};
 use crate::state::Effect;
 use crate::windows;
@@ -60,11 +60,14 @@ fn take_request(request: Request) {
 impl Controller {
     /// Another program asks the app to open `request` in this window (WINX-05): it opens where
     /// 밖에서 연 폴더 says, and the window comes to the front. Before the window shows its
-    /// folders it waits, and opens once they show ([`Controller::open`]); nothing while the app
-    /// ends.
+    /// folders it waits, and opens once they show ([`Controller::open`]): a window that a start
+    /// at sign-in left behind the tray icon shows meanwhile. Nothing while the app ends.
     pub fn open_request(&self, request: OpenRequest) {
         if self.state.borrow().is_none() {
             self.early.borrow_mut().push(Early::Asked(request));
+            if resident::start_hidden() {
+                self.show_in_front();
+            }
             return;
         }
         let win_e = self.settings.borrow().win_e_opens;

@@ -11,6 +11,10 @@
 //! At the start ([`at_start`]) a setting that is on has the start at sign-in made again when it
 //! is not the one in place (the app moved), and a setting that is off has what the ledger still
 //! holds of one put back, quietly.
+//!
+//! The start at sign-in itself (`--resident`) makes the windows without showing them
+//! ([`hide_start`]): they wait behind the tray icon, and show together the first time one of
+//! them does ([`show_start`], module [`super::tray`]).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -36,6 +40,10 @@ struct Run {
     busy: bool,
     /// The windows' settings and their saver: an answer that finds no window still saves.
     keep: Option<(Rc<RefCell<Settings>>, Saver)>,
+    /// The windows the start made have not shown yet.
+    hidden: bool,
+    /// They show now, and go where they were as the event loop makes them.
+    to_place: bool,
 }
 
 /// Why the start at sign-in changes.
@@ -98,6 +106,31 @@ fn set_busy(busy: bool) {
 /// at sign-in (a portable copy with the settings of an installed one cannot).
 pub(super) fn is_on(settings: &Settings) -> bool {
     settings.resident && RUN.with(|run| matches!(run.borrow().offer, Some(Offer::Ready(_))))
+}
+
+/// The start leaves its windows hidden behind the tray icon.
+pub(super) fn hide_start() {
+    RUN.with(|run| run.borrow_mut().hidden = true);
+}
+
+/// Whether the windows the start made have not shown yet.
+pub(super) fn start_hidden() -> bool {
+    RUN.with(|run| run.borrow().hidden)
+}
+
+/// The windows the start left hidden are to show: `true` once, for the one that shows the others.
+pub(super) fn show_start() -> bool {
+    RUN.with(|run| {
+        let mut run = run.borrow_mut();
+        let hidden = std::mem::take(&mut run.hidden);
+        run.to_place |= hidden;
+        hidden
+    })
+}
+
+/// Whether windows the start left hidden show since the last call, and are to be placed.
+pub(super) fn take_to_place() -> bool {
+    RUN.with(|run| std::mem::take(&mut run.borrow_mut().to_place))
 }
 
 /// The worker made the start at sign-in be there (`want`) or not, or failed with the words of

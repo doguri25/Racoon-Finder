@@ -121,8 +121,8 @@ use crate::state::long_press::Spot;
 use crate::state::{
     AppState, ClipboardFailure, Column, DropSpot, Effect, Flight, Hover, JobSeed, LEFT, Layout,
     LinkFacts, MenuShown, Paging, PathForm, RIGHT, SavedPlace, Screen, ShellWork, Subfolders,
-    TRASH_COMMANDS, TrayCommand, TreeMode, Unkept, asked_target, dropped_effect, preview_width,
-    start_folders, start_place,
+    TRASH_COMMANDS, TreeMode, Unkept, asked_target, dropped_effect, preview_width, start_folders,
+    start_place,
 };
 use crate::ui_bridge::{
     self, PaneModels, PickModels, PreviewModels, PropertiesModels, RecentBlock, RecentFolder,
@@ -153,6 +153,7 @@ mod system_menu;
 #[doc(hidden)]
 pub mod testkit;
 mod thumber;
+mod tray;
 mod update;
 mod winx;
 
@@ -171,6 +172,7 @@ pub use requests::serve_requests;
 use sorter::Sorter;
 use spring::Spring;
 use thumber::Thumber;
+pub use tray::{place_shown, show_at_start, watch_taskbar};
 
 /// How long the worker waits after a folder's watch ended before it looks for the folder:
 /// a folder replaced in one go (`rm -rf dist && mkdir dist`) is back by then, and is listed
@@ -237,6 +239,10 @@ pub fn quit_requested() {
 /// one off every screen where the system puts a new window. Once for each; nothing before the
 /// controllers are there.
 pub fn place_window(event_loop: &slint::winit_030::winit::event_loop::ActiveEventLoop) {
+    // The windows a start at sign-in left hidden are placed as they show ([`place_shown`]).
+    if resident::start_hidden() {
+        return;
+    }
     let screens = persist::screens(
         event_loop.primary_monitor().as_ref(),
         event_loop.available_monitors(),
@@ -303,6 +309,9 @@ pub struct Startup {
     /// and 휴지통 open the same way; the active pane's last folder is the one it shows. The
     /// Win+E key's request (`--wine`) opens the place `win_e_opens` says.
     pub start: Option<OpenRequest>,
+    /// The start at sign-in (`--resident`): the windows wait behind the tray icon while the
+    /// settings say that the app is resident, and show as ever while they do not.
+    pub hidden: bool,
     /// The settings of the last run ([`crate::settings::load`]).
     pub settings: Settings,
     /// Writes them back (or, when the file there could not be read, writes nothing).
@@ -345,6 +354,7 @@ pub struct Startup {
 pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     let Startup {
         mut start,
+        hidden,
         settings,
         saver,
         log_dir,
@@ -385,6 +395,9 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         start.target = asked_target(start, settings.win_e_opens);
     }
     let (id, opened) = open_windows(window, &settings, &shared, removal_offer);
+    if hidden && rf_platform::desktop::TRAY && resident::is_on(&settings) {
+        with(id, Controller::wait_in_tray);
+    }
     let mut ids = Vec::with_capacity(opened.len());
     for (opened, loader, session) in opened {
         let start = if opened == id { start.take() } else { None };
@@ -459,7 +472,7 @@ fn open_windows(
 /// Shows the windows [`begin`] opened besides the one that was active last, `active`, in the
 /// order they opened: before it, which shows last, in front. A window that cannot show is none:
 /// it leaves the list.
-pub fn show_other_windows(active: WindowId) {
+fn show_other_windows(active: WindowId) {
     for id in windows::in_order() {
         if id == active {
             continue;
@@ -2632,7 +2645,7 @@ impl Controller {
         if let Some(dir) = self.log_dir.borrow_mut().take() {
             state.set_log_dir(dir);
         }
-        state.set_tray(rf_platform::desktop::TRAY);
+        state.set_tray(self.tray.offered());
         state.set_resident(resident::is_on(&self.settings.borrow()));
         // The window closes for the end as its folders show, as the windows that showed theirs
         // did, before it takes the engine's news that came before its state: the end's guards
@@ -2660,6 +2673,11 @@ impl Controller {
                 }
                 Early::Select(select) => state.select_asked(&select),
             });
+        }
+        // At a start at sign-in the window waits behind the tray icon, unless something waits
+        // for the user already.
+        if resident::start_hidden() {
+            effects.extend(state.start_hidden());
         }
         *self.state.borrow_mut() = Some(state);
         self.apply(effects);
@@ -5265,24 +5283,6 @@ impl Controller {
         }
     }
 
-    /// An item of the tray icon's menu, chosen while this window was the one active last. 끝내기
-    /// ends the app with every window ([`Controller::quit_app`]): a resident app has its icon
-    /// while several show.
-    fn tray_chosen(&self, command: TrayCommand) {
-        match command {
-            TrayCommand::Quit => self.quit_app(),
-            TrayCommand::Open | TrayCommand::PauseAll | TrayCommand::ResumeAll => {
-                self.update(|state| state.tray_command(command));
-            }
-        }
-    }
-
-    /// A second start of the app asked for its window ([`show_requested`]): this one, the one
-    /// active last, shows in front, from behind the tray icon too.
-    fn show_asked(&self) {
-        self.update(AppState::show_asked);
-    }
-
     /// The window hides, as the app ends after its event loop.
     pub fn hide_window(&self) {
         if let Some(window) = self.window.upgrade() {
@@ -5321,32 +5321,10 @@ impl Controller {
     /// the window showing again, in front (the redraw takes the icon away, unless the app is
     /// resident).
     fn desktop(&self, effect: Effect) {
-        let id = self.id;
-        let window = self.window.upgrade();
-        match (effect, window) {
-            (Effect::Notify(notice), _) => self.notifier.notify(notice),
-            (Effect::ToTray, Some(window)) => {
-                // The window hides only behind an icon that shows: one that could not be made
-                // leaves it shown, and the tray is not offered again.
-                let view = self
-                    .state
-                    .borrow()
-                    .as_ref()
-                    .and_then(|state| state.tray_view(rf_core::identity::DISPLAY_NAME));
-                if view.is_some_and(|view| self.tray.follow(Some(view))) {
-                    let _ = window.hide();
-                } else {
-                    post(id, |c| c.update(AppState::tray_unavailable));
-                }
-            }
-            (Effect::FromTray, Some(window)) => {
-                let _ = window.show();
-                window.window().with_winit_window(|winit| {
-                    winit.set_minimized(false);
-                    winit.focus_window();
-                });
-                window_shown(&window, id);
-            }
+        match effect {
+            Effect::Notify(notice) => self.notifier.notify(notice),
+            Effect::ToTray => self.hide_in_tray(),
+            Effect::FromTray => self.show_in_front(),
             _ => {}
         }
     }

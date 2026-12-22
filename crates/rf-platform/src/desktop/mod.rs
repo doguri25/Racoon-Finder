@@ -25,6 +25,10 @@
 //! answers the first question, [`ASK_WAIT`] at most): call it from a worker thread, never from
 //! the UI thread. A failure only means that nothing showed; callers log it and go on.
 //!
+//! The tray icon itself is Slint's (`rf-ui`). What Slint cannot tell of it on Windows is here:
+//! whether the notification area took it ([`tray_icon_there`]), and that a new taskbar has lost
+//! it ([`watch_taskbar`]).
+//!
 //! [`high_contrast()`] tells whether the system asks apps for high contrast colors (THEME-01): on
 //! Windows a contrast theme (`SystemParametersInfoW(SPI_GETHIGHCONTRAST)`), on macOS
 //! 대비 증가 (`NSWorkspace.accessibilityDisplayShouldIncreaseContrast`), elsewhere a GTK theme
@@ -46,6 +50,8 @@ use self::xdg_or_toast as imp;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
+mod taskbar;
+#[cfg(windows)]
 mod windows;
 #[cfg(not(target_os = "macos"))]
 mod xdg_or_toast;
@@ -62,6 +68,46 @@ pub const REPLACE_EXPLORER: bool = cfg!(windows);
 /// Whether the app offers to start at sign-in and wait behind its tray icon (WINX-04): Windows
 /// for now. Elsewhere the settings do not show it.
 pub const RESIDENT: bool = cfg!(windows);
+
+/// Hears of a taskbar made anew, until it is dropped ([`watch_taskbar`]).
+#[derive(Debug)]
+pub struct TaskbarWatch {
+    #[cfg(windows)]
+    _watch: taskbar::TaskbarWatch,
+}
+
+/// Calls `on_made`, on this thread, which must pump the system's messages, each time the system
+/// makes a taskbar, without the tray icons the one before had: as File Explorer starts (at
+/// sign-in, or again after a crash). `on_made` runs inside the system's call: it should only
+/// post its work. One watch per thread. Windows alone: elsewhere it never calls, the menu bar
+/// keeping its icons.
+pub fn watch_taskbar(on_made: impl Fn() + 'static) -> io::Result<TaskbarWatch> {
+    #[cfg(windows)]
+    {
+        Ok(TaskbarWatch {
+            _watch: taskbar::TaskbarWatch::new(on_made)?,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = on_made;
+        Ok(TaskbarWatch {})
+    }
+}
+
+/// Whether the system shows the tray icon the app made on this thread; `None` where it cannot
+/// be told (all but Windows). The notification area may refuse an icon, at sign-in above all,
+/// and lose it as the taskbar is made anew ([`watch_taskbar`]).
+pub fn tray_icon_there() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        Some(taskbar::tray_icon_there())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
 
 /// How long [`notify()`] waits on macOS for the user's answer to whether the app may notify, the
 /// first time it asks, and then for the system to take the notification. Past it nothing shows.
@@ -157,6 +203,25 @@ mod tests {
         assert_eq!(
             first,
             std::env::var("GTK_THEME").is_ok_and(|theme| names_high_contrast(&theme))
+        );
+    }
+
+    /// The version of Slint whose tray icon the Windows code (`taskbar.rs`) knows.
+    const SLINT_SEEN: &str = "1.18.1";
+
+    /// The Windows code finds the tray icon by the class Slint gives its window, which no API
+    /// promises: with another version of Slint, look at `i-slint-core`'s
+    /// `items/system_tray/windows.rs` (`CLASS_NAME`, `TRAY_UID`) and move [`SLINT_SEEN`] on.
+    #[test]
+    fn the_tray_icon_s_window_is_that_of_the_slint_in_use() {
+        let lock = include_str!("../../../../Cargo.lock");
+        let used = lock
+            .split("[[package]]")
+            .find(|package| package.contains("name = \"i-slint-core\"\n"))
+            .expect("Slint is in Cargo.lock");
+        assert!(
+            used.contains(&format!("version = \"{SLINT_SEEN}\"")),
+            "{used}"
         );
     }
 

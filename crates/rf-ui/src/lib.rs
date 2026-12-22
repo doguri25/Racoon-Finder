@@ -56,8 +56,8 @@ pub use generated::*;
 pub use rf_ipc::{OpenRequest, OpenTarget, Source};
 
 /// What the command line asks the app to open (WINX-05): the arguments
-/// `[--select <path>]… [--place home|this-pc|trash|last] [<path>]`, or `--wine`, read by the
-/// app's executable.
+/// `[--select <path>]… [--place home|this-pc|trash|last] [<path>]`, `--wine` or `--resident`,
+/// read by the app's executable.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StartRequest {
     /// The place to open: a folder or a file (whose folder opens with it selected), or a place
@@ -65,7 +65,9 @@ pub struct StartRequest {
     pub target: Option<OpenTarget>,
     /// The items to select in the folder that opens (`--select`), whole paths all.
     pub select: Vec<PathBuf>,
-    /// Whether the app starts without a window, behind its tray icon (a later task); `false`.
+    /// `--resident`: the start at sign-in (WINX-04). The app waits behind its tray icon without
+    /// a window while the setting is on, and starts as ever while it is off; an app that runs
+    /// already is left as it is.
     pub resident: bool,
     /// `--wine`: the Win+E key's request, which the launcher starts the app with when it does
     /// not run. Its place is the one 보기 ▸ 설정's `win_e_opens` says, as for the same request
@@ -169,9 +171,12 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     // when it does not answer, and has not ended a while later (one that is ending lets the lock
     // go only at the end of its end), does this one say that it runs.
     let ask = |dir: &std::path::Path| instance::ask_to_show(dir, instance::SHOW_WAIT);
+    let hidden = start.resident;
     let asked = start.into_request();
     let endpoint = rf_ipc::Endpoint::for_app(&paths);
     let started = match (&asked, &endpoint) {
+        // The start at sign-in asks nothing of an app that runs already: it is there.
+        _ if hidden => instance::take_or_ask(paths.data_dir(), |_| true, Duration::ZERO),
         // The place goes to the instance that runs, which opens it.
         (Some(asked), Some(endpoint)) => {
             let hand_over =
@@ -224,6 +229,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     let exe = std::env::current_exe().ok();
     let startup = controller::Startup {
         start: asked,
+        hidden,
         settings: loaded.settings,
         saver: saver.clone(),
         log_dir: rf_core::VPath::local(paths.log_dir()).ok(),
@@ -239,13 +245,11 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     };
     let id = controller::begin(&window, startup, jobs.clone());
     controller::stop_requests_at_quit(stop.clone());
-    // The other windows of the last run first, in their order (LAY-07); the one that was
-    // active last shows last, in front.
-    controller::show_other_windows(id);
-    let shown = window.show();
-    if shown.is_ok() {
-        controller::window_shown(&window, id);
-    }
+    // A taskbar made anew has lost the tray icon, which the app gives it again. Without the
+    // watch the icon is lost with the taskbar, as in every app that does not listen.
+    let _taskbar = controller::watch_taskbar().ok();
+    // Behind the tray icon at a start at sign-in, no window shows yet.
+    let shown = controller::show_at_start(&window, id);
     // The list of windows holds this window and its controller from now on, as it holds every
     // other: they go when the window closes while others stay (LAY-07), with its listings,
     // watches and workers.
@@ -284,10 +288,11 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     Ok(())
 }
 
-/// What the app does at two turns of the event loop: as it starts (`resumed`, before Slint
+/// What the app does at three turns of the event loop: as it starts (`resumed`, before Slint
 /// makes the windows the app showed before the loop), each window goes where it was when the app
-/// last ended, on the screens there are now ([`controller::place_window`], LAY-07); and as it
-/// ends, the app's end runs ([`controller::end_at_exit`]): on macOS the system may end the
+/// last ended, on the screens there are now ([`controller::place_window`], LAY-07); so do, as
+/// they show, the windows a start at sign-in left hidden (`about_to_wait`, before Slint makes
+/// them, [`controller::place_shown`]); and as it ends, the app's end runs ([`controller::end_at_exit`]): on macOS the system may end the
 /// process right after the loop's `exiting`, before [`run`] goes on.
 struct LoopHooks;
 
@@ -297,6 +302,14 @@ impl slint::winit_030::CustomApplicationHandler for LoopHooks {
         event_loop: &slint::winit_030::winit::event_loop::ActiveEventLoop,
     ) -> slint::winit_030::EventResult {
         controller::place_window(event_loop);
+        slint::winit_030::EventResult::Propagate
+    }
+
+    fn about_to_wait(
+        &mut self,
+        event_loop: &slint::winit_030::winit::event_loop::ActiveEventLoop,
+    ) -> slint::winit_030::EventResult {
+        controller::place_shown(event_loop);
         slint::winit_030::EventResult::Propagate
     }
 

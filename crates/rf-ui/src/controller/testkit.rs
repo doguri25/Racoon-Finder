@@ -383,17 +383,25 @@ impl fmt::Debug for Beside {
     }
 }
 
-/// The tray icon of the [`Bench`]: what the controller asked it to show, and how many times it
-/// had it take its words again.
+/// The tray icon of the [`Bench`]: what the controller asked it to show, how many times it was
+/// made, and how many times it had it take its words again.
 #[derive(Debug, Default)]
 pub struct TrayRecord {
-    shown: RefCell<Option<TrayView>>,
+    pub(super) shown: RefCell<Option<TrayView>>,
+    /// How many icons were made: the first view after none, or after one taken away.
+    pub(super) made: Cell<usize>,
+    /// What the system says of the icon: that it is there or not, or nothing.
+    pub(super) there: Cell<Option<bool>>,
+    /// The system has a tray, whatever the one the tests run on has.
+    pub(super) offered: Cell<bool>,
     rewords: Cell<usize>,
 }
 
 impl TrayHost for TrayRecord {
     fn show(&self, view: &TrayView) -> bool {
-        *self.shown.borrow_mut() = Some(view.clone());
+        if self.shown.replace(Some(view.clone())).is_none() {
+            self.made.set(self.made.get() + 1);
+        }
         true
     }
 
@@ -403,6 +411,14 @@ impl TrayHost for TrayRecord {
 
     fn reword(&self) {
         self.rewords.set(self.rewords.get() + 1);
+    }
+
+    fn offered(&self) -> bool {
+        self.offered.get() || rf_platform::desktop::TRAY
+    }
+
+    fn there(&self) -> Option<bool> {
+        self.there.get()
     }
 }
 

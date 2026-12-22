@@ -1,5 +1,5 @@
 //! The app's command line (WINX-05): `[--select <path>]… [--place home|this-pc|trash|last]
-//! [<path>]`, after the program's name, once `--cleanup` and `--cleanup-plan` are ruled out
+//! [<path>]`, `--wine` or `--resident`, after the program's name, once `--cleanup` and `--cleanup-plan` are ruled out
 //! ([`crate::cleanup`]).
 //!
 //! - `<path>` is a folder to open, or a file, whose folder opens with the file selected. With
@@ -12,16 +12,22 @@
 //! - `--wine`, alone: the Win+E key's request, which the launcher starts the app with when it
 //!   does not run. It opens what 보기 ▸ 설정's `win_e_opens` says, as the same request handed
 //!   to an app that runs does.
+//! - `--resident`, alone: the start at sign-in (WINX-04), which the system's `Run` key asks for.
+//!   The app waits behind its tray icon without a window while 보기 ▸ 설정 ▸ 로그인할 때 시작하고
+//!   트레이에 남기 is on, starts as ever while it is off, and shows nothing of an app that runs.
 //!
 //! A relative path is made whole against the folder the app was started in, before it is
 //! handed to an app that runs in another one. An argument the app does not know, a path beside
-//! `--place`, or `--wine` beside a path, `--place` or `--select` is a [`Usage`] error.
+//! `--place`, or `--wine` or `--resident` beside anything else is a [`Usage`] error.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use rf_core::Os;
 use rf_ui::{OpenTarget, StartRequest};
+
+/// The start at sign-in.
+const RESIDENT: &str = rf_ui::resident::ARGUMENT;
 
 /// The arguments are not the app's command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +39,14 @@ pub struct Usage;
 /// `C:"`, the `\"` being a quote. On macOS the `-psn_…` a start from the Finder may add is not
 /// the user's, and is left out.
 pub fn parse(args: &[OsString], current_dir: Option<&Path>, os: Os) -> Result<StartRequest, Usage> {
+    if let [argument] = args
+        && argument == RESIDENT
+    {
+        return Ok(StartRequest {
+            resident: true,
+            ..StartRequest::default()
+        });
+    }
     let mut target = None;
     let mut place = None;
     let mut select = Vec::new();
@@ -235,6 +249,11 @@ mod tests {
             &["--wine", "--place", "home"],
             &["--wine", "--select", "docs/a.txt"],
             &["--wine=1"],
+            &["--resident", "docs"],
+            &["docs", "--resident"],
+            &["--resident", "--resident"],
+            &["--resident", "--wine"],
+            &["--resident", "--place", "home"],
         ] {
             assert_eq!(read(list), Err(Usage), "{list:?}");
         }
@@ -268,6 +287,27 @@ mod tests {
         assert_eq!(
             start.into_request().map(|request| request.source),
             Some(rf_ui::Source::Start)
+        );
+    }
+
+    #[test]
+    fn resident_stands_alone_on_the_command_line() {
+        let start = read(&["--resident"]).expect("the start at sign-in");
+        assert_eq!(
+            start,
+            StartRequest {
+                resident: true,
+                ..StartRequest::default()
+            }
+        );
+        // It opens no place.
+        assert_eq!(start.into_request(), None);
+        // After `--` it is a name like any other.
+        let start = read(&["--", "--resident"]).expect("a path");
+        assert!(!start.resident);
+        assert_eq!(
+            start.target,
+            Some(OpenTarget::Path(here().join("--resident")))
         );
     }
 

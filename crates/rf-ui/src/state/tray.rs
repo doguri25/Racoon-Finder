@@ -146,12 +146,7 @@ impl AppState {
         }
         let states = self.jobs.states();
         if !self.background || (states.is_empty() && self.resident()) {
-            return Some(TrayView {
-                status: app.to_owned(),
-                label: String::new(),
-                jobs: false,
-                all_paused: false,
-            });
+            return Some(TrayView::of_app(app));
         }
         // The jobs a worker has taken up; the first one's line counts those that wait.
         let mut rows = self.jobs.rows();

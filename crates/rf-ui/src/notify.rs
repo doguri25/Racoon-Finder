@@ -12,7 +12,7 @@
 //!   only of a change, so that a redraw does not rebuild the system's menu each time.
 //!   [`SlintTray`] is the window's own: Slint's `SystemTrayIcon` (`ui/tray.slint`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::io;
 use std::rc::Rc;
@@ -28,6 +28,13 @@ use crate::ui_bridge;
 /// A job that took longer than this is told of by a notification when it ends while the window
 /// is not in front, or hidden behind the tray icon.
 pub const NOTIFY_AFTER: Duration = Duration::from_secs(10);
+
+/// How long after the tray icon was asked for the app looks whether it is there ([`Tray::look`]).
+pub const ICON_LOOK: Duration = Duration::from_secs(3);
+
+/// How many times in a row an icon that is not there is made again: with [`ICON_LOOK`], half a
+/// minute, which a taskbar that starts at sign-in has.
+pub const ICON_TRIES: u32 = 10;
 
 /// How long the app's end waits for the notifications still on their way to the system.
 pub const NOTICE_WAIT: Duration = Duration::from_secs(2);
@@ -152,6 +159,29 @@ pub struct TrayView {
     pub all_paused: bool,
 }
 
+impl TrayView {
+    /// The app `name` alone, without a job behind the icon.
+    pub fn of_app(name: &str) -> TrayView {
+        TrayView {
+            status: name.to_owned(),
+            label: String::new(),
+            jobs: false,
+            all_paused: false,
+        }
+    }
+}
+
+/// What a look at the tray icon found ([`Tray::look`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconLook {
+    /// It is there, or none is to show, or the system does not tell.
+    Settled,
+    /// It was not there, and was made again: to be looked at again.
+    MadeAgain,
+    /// It does not come, however often it is made.
+    Lost,
+}
+
 /// What shows the tray icon: the window's tray component, or a fake in tests.
 pub trait TrayHost {
     /// Shows the icon with `view`, or shows `view` on the icon that shows; `false` when it
@@ -163,6 +193,16 @@ pub trait TrayHost {
 
     /// The language changed (I18N-01): the icon's menu takes its words in the new one.
     fn reword(&self) {}
+
+    /// Whether the system has a tray at all.
+    fn offered(&self) -> bool {
+        rf_platform::desktop::TRAY
+    }
+
+    /// Whether the system has the icon that shows; `None` where it does not tell.
+    fn there(&self) -> Option<bool> {
+        None
+    }
 }
 
 /// A host the window shares with its tests.
@@ -178,6 +218,14 @@ impl<T: TrayHost + ?Sized> TrayHost for Rc<T> {
     fn reword(&self) {
         (**self).reword();
     }
+
+    fn offered(&self) -> bool {
+        (**self).offered()
+    }
+
+    fn there(&self) -> Option<bool> {
+        (**self).there()
+    }
 }
 
 /// Keeps the tray icon as the state wants it ([`Tray::follow`]), telling its host only of what
@@ -185,6 +233,10 @@ impl<T: TrayHost + ?Sized> TrayHost for Rc<T> {
 pub struct Tray {
     host: Box<dyn TrayHost>,
     shown: RefCell<Option<TrayView>>,
+    /// How many times in a row the icon was made again ([`Tray::look`]).
+    tries: Cell<u32>,
+    /// The next look at it.
+    timer: slint::Timer,
 }
 
 impl fmt::Debug for Tray {
@@ -200,7 +252,47 @@ impl Tray {
         Tray {
             host,
             shown: RefCell::new(None),
+            tries: Cell::new(0),
+            timer: slint::Timer::default(),
         }
+    }
+
+    /// Whether the system has a tray at all.
+    pub fn offered(&self) -> bool {
+        self.host.offered()
+    }
+
+    /// Looks whether the icon that shows is there, [`ICON_LOOK`] after it was asked for: the
+    /// system may not have taken it (at sign-in, before the taskbar is ready), or have lost it
+    /// (File Explorer started again). One that is not there is made again, [`ICON_TRIES`] times
+    /// in a row at most.
+    pub fn look(&self) -> IconLook {
+        if !self.showing() || self.host.there() != Some(false) {
+            self.tries.set(0);
+            return IconLook::Settled;
+        }
+        if self.tries.get() >= ICON_TRIES {
+            self.tries.set(0);
+            return IconLook::Lost;
+        }
+        self.tries.set(self.tries.get() + 1);
+        self.remake();
+        IconLook::MadeAgain
+    }
+
+    /// Makes the icon that shows again; `false` when it could not be, or when none shows.
+    pub fn remake(&self) -> bool {
+        let Some(view) = self.shown.borrow().clone() else {
+            return false;
+        };
+        self.host.hide();
+        self.host.show(&view)
+    }
+
+    /// Calls `look` in [`ICON_LOOK`]'s time, in place of any call still to come.
+    pub fn look_later(&self, look: impl FnMut() + 'static) {
+        self.timer
+            .start(slint::TimerMode::SingleShot, ICON_LOOK, look);
     }
 
     /// Shows the icon with `view`, or with `None` takes it away; nothing when that is what
@@ -338,6 +430,13 @@ impl TrayHost for SlintTray {
         if let Some(tray) = self.tray.borrow().as_ref() {
             ui_bridge::speak(tray);
         }
+    }
+
+    fn there(&self) -> Option<bool> {
+        if !self.system {
+            return None;
+        }
+        rf_platform::desktop::tray_icon_there()
     }
 }
 

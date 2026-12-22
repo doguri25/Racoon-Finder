@@ -273,7 +273,7 @@ impl Controller {
     }
 
     /// Whether the window shows its folders: its state has come.
-    fn has_state(&self) -> bool {
+    pub(super) fn has_state(&self) -> bool {
         self.state.borrow().is_some()
     }
 
