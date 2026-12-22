@@ -580,6 +580,47 @@ fn the_view_menu_opens_and_closes_windows_and_ends_the_app() {
     );
 }
 
+/// 하위 파일 모아 보기 of 보기 방식 (FIND-06), and what the menu has only while the list is one of
+/// what is below the folder.
+#[test]
+fn the_view_menu_shows_what_is_below_the_folder() {
+    let of = |facts: &ViewMenuFacts| {
+        let items = korean(facts);
+        let modes = sub(&items, "보기 방식")[9..11].to_vec();
+        let last = sub(&items, "보기 방식")[13..].to_vec();
+        let sorts = titles(sub(&items, "정렬")).contains(&"경로");
+        (modes, last, sorts)
+    };
+    let (modes, last, sorts) = of(&ViewMenuFacts::default());
+    assert_eq!(titles(&modes), ["하위 파일 모아 보기", "폴더도 보기"]);
+    assert_eq!(modes[0].id.as_str(), "command:flat-view;done");
+    assert_eq!(modes[0].shortcut, "<flat-view>");
+    assert_eq!((modes[0].enabled, modes[0].checked), (true, Some(false)));
+    assert_eq!(modes[1].id.as_str(), "view:deep-folders;done");
+    assert!(!modes[1].enabled, "only of a flat view");
+    assert_eq!(titles(&last), ["하위 폴더에 적용", "기본값으로 되돌리기"]);
+    assert!(last[0].enabled);
+    assert!(!sorts, "every item of a folder has one path");
+
+    let (modes, last, sorts) = of(&ViewMenuFacts {
+        deep: true,
+        deep_flat: true,
+        deep_folders: true,
+        ..ViewMenuFacts::default()
+    });
+    assert_eq!(modes[0].checked, Some(true));
+    assert_eq!((modes[1].enabled, modes[1].checked), (true, Some(true)));
+    assert!(!last[0].enabled, "the view of the list is not the folder's");
+    assert!(sorts);
+
+    // The trash has no folders below it.
+    let (modes, _, _) = of(&ViewMenuFacts {
+        place: 1,
+        ..ViewMenuFacts::default()
+    });
+    assert!(!modes[0].enabled && !modes[1].enabled);
+}
+
 /// The 보기 menu's items, their order, their marks and what they do, as the menu Slint drew had
 /// them.
 #[test]
@@ -627,10 +668,10 @@ fn the_view_menu_has_its_items_in_their_order() {
     assert_eq!(checked(modes), ["보통 아이콘"]);
     assert_eq!(modes[3].shortcut, "<view-medium-icons>");
     assert_eq!(modes[3].id.as_str(), "command:view-medium-icons;done");
-    assert_eq!(modes.len(), 12);
+    assert_eq!(modes.len(), 15);
     // 썸네일 크기 조절 only in 썸네일, and without giving the keys back to the panes.
-    assert!(!modes[9].enabled);
-    assert_eq!(modes[9].id.as_str(), "view:focus-size");
+    assert!(!modes[12].enabled);
+    assert_eq!(modes[12].id.as_str(), "view:focus-size");
 
     let sort = sub(&items, "정렬");
     assert_eq!(

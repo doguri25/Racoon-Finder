@@ -20,6 +20,7 @@ drop-refused-shell-place = Can't drop here: nothing can be put in the { $os ->
         [windows] Recycle Bin list or This PC
        *[other] Trash list or Computer
     }
+drop-refused-deep-list = Can't drop here: this list shows all subfolders. Drop on a folder in it
 drop-refused-foreign-to-trash = Can't drop here: move items from another app to the { $os ->
         [windows] Recycle Bin
        *[other] Trash

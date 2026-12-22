@@ -1002,7 +1002,9 @@ fn take_names(names: &mut Names, cursor: &mut Option<usize>, event: LoadEvent) {
         | LoadEvent::Rescan { .. }
         | LoadEvent::Vanished { .. }
         | LoadEvent::Space { .. }
-        | LoadEvent::TrashItems { .. } => return,
+        | LoadEvent::TrashItems { .. }
+        | LoadEvent::Found { .. }
+        | LoadEvent::Searching { .. } => return,
     };
     *cursor = kept.and_then(|name| names.rows().iter().position(|each| each.name == name));
 }

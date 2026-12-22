@@ -21,7 +21,7 @@
 //!
 //! - the item and folder menus: the name of the window's command it runs for the pane the menu
 //!   is of (`pane-menu-command`): `move`, `copy`, `cut`, `copy-files`, `paste-into`,
-//!   `paste-move-into`, `copy-path-N`, `link-N`, `share`, `new-file`, `open`, `run-as-admin`,
+//!   `paste-move-into`, `copy-path-N`, `link-N`, `share`, `new-file`, `open`, `open-location`, `run-as-admin`,
 //!   `open-with`, `quick-look`, `open-terminal`, `add-favorite`, `rename`, `delete`,
 //!   `delete-permanently`, `properties`, `system-properties`, `more-options`, in the trash
 //!   `restore`, `restore-elsewhere`, `delete-from-trash`; and `new-folder`, `paste`,
@@ -57,6 +57,11 @@ pub struct ListMenuFacts {
     pub one_dir: bool,
     /// One item: OS 속성 창 열기.
     pub one_item: bool,
+    /// The list shows what is below the folder, however deep (FIND): nothing is made in it, and
+    /// one item has 파일 위치 열기.
+    pub deep: bool,
+    /// The items chosen are in more than one folder: no menu of the system's is theirs.
+    pub scattered: bool,
     /// Items of the trash whose places the trash keeps: 복원.
     pub can_restore: bool,
     /// The system shares items through a picker of its own (macOS): 공유….
@@ -86,6 +91,8 @@ impl Default for ListMenuFacts {
             system_files: false,
             one_dir: false,
             one_item: true,
+            deep: false,
+            scattered: false,
             can_restore: false,
             shares: false,
             links: Vec::new(),
@@ -198,7 +205,10 @@ impl Maker<'_> {
             items.push(self.command("cut", "command-cut", "cut"));
         }
         items.push(self.command("copy-files", "command-copy", "copy"));
-        items.extend(self.paste("paste-into", "paste-move-into"));
+        // Into the folder chosen; into the list's own but in a list of many folders.
+        if !f.deep || f.one_dir {
+            items.extend(self.paste("paste-into", "paste-move-into"));
+        }
         items.push(self.copy_path());
         if !f.links.is_empty() {
             let links = f
@@ -214,11 +224,16 @@ impl Maker<'_> {
         if f.shares {
             items.push(self.command("share", "command-share", ""));
         }
+        if !f.deep {
+            items.push(self.new_file());
+        }
         items.extend([
-            self.new_file(),
             MenuItem::separator(),
             self.command("open", "command-open", "open"),
         ]);
+        if f.deep && f.one_item {
+            items.push(self.command("open-location", "command-open-location", "open-location"));
+        }
         if f.runnable {
             items.push(self.command("run-as-admin", "command-run-as-admin", ""));
         }
@@ -251,7 +266,7 @@ impl Maker<'_> {
         if f.one_item {
             items.push(self.command("system-properties", "command-system-properties", ""));
         }
-        if self.has("system-menu") {
+        if self.has("system-menu") && !f.scattered {
             items.extend([
                 MenuItem::separator(),
                 self.command("more-options", "command-more-options", "system-menu"),
@@ -313,7 +328,7 @@ pub fn blank_menu(
             MenuItem::separator(),
         ]);
     }
-    if folder {
+    if folder && !facts.deep {
         items.extend([
             m.command("new-folder", "command-new-folder", "new-folder"),
             m.new_file(),
@@ -340,7 +355,7 @@ pub fn blank_menu(
             MenuItem::separator(),
             m.command("folder-properties", "command-properties", ""),
         ]);
-        if m.has("system-menu") {
+        if m.has("system-menu") && !facts.deep {
             items.extend([
                 MenuItem::separator(),
                 m.command("folder-more-options", "command-more-options", "system-menu"),
@@ -437,6 +452,7 @@ pub fn list_menus_words() -> Vec<String> {
                 system_files: flipped,
                 one_dir: flipped,
                 one_item: flipped,
+                deep: flipped,
                 shares: flipped,
                 links: vec![("link".to_owned(), true)],
                 toolbar_shown: flipped,

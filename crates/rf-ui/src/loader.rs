@@ -16,6 +16,7 @@
 //! [`Loader::nearest_existing_parent`], [`Loader::inspect_target`] and [`Loader::check_copy`]
 //! block and are called on a worker thread.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Component, Path};
@@ -24,14 +25,15 @@ use std::time::SystemTime;
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, VPath};
 use rf_jobs::{CopyFound, CreatedItem};
+use rf_search::{MAX_FOUND, Step, Walked, look_again, walk};
 use rf_vfs::{
     CancelToken, Capabilities, Change, NameFolding, Provider, ShellPlace, SortSpec, TrashItem, Vfs,
-    VisibilityFilter, WatchEvent, WatchHandle, fold_name, name_text, sort_by_name, sort_entries,
-    trash_entry,
+    VisibilityFilter, WatchEvent, WatchHandle, fold_name, merge_entries, name_text, sort_by_name,
+    sort_entries, trash_entry,
 };
 
 use crate::format::shell_place_at;
-use crate::pane::OpenAction;
+use crate::pane::{DeepRequest, OpenAction, Recheck, Row, shared};
 use crate::pick::TargetFacts;
 use crate::settings::Found;
 
@@ -44,6 +46,8 @@ pub struct LoadRequest {
     pub path: VPath,
     /// The order the worker sorts the listing in.
     pub sort: SortSpec,
+    /// What to find below the folder, however deep, in place of listing it: no watch then.
+    pub deep: Option<Arc<DeepRequest>>,
 }
 
 /// What the address bar asks the [`Loader`] for ([`Loader::list_names`]): the names of the
@@ -134,6 +138,21 @@ pub enum LoadEvent {
         generation: u64,
         entries: Vec<Entry>,
     },
+    /// What a walk of the folders below the folder has found so far ([`LoadRequest::deep`]), all
+    /// of it, in the order `sort`: the request's, or the one [`LoadTicket::set_sort`] gave
+    /// since. Sent each time there is more, and once at the end with what the walk did.
+    Found {
+        generation: u64,
+        sort: SortSpec,
+        entries: Vec<Row>,
+        done: Option<Walked>,
+    },
+    /// How far such a walk is: how many folders it has read, and how many items found.
+    Searching {
+        generation: u64,
+        folders: u64,
+        found: usize,
+    },
     /// The folder could not be listed. No `Listed` or `Space` follows.
     Failed { generation: u64, kind: ErrorKind },
     /// Children of the folder changed (the watch's `WatchEvent::Changes`). It can come before
@@ -179,6 +198,8 @@ impl LoadEvent {
     pub fn generation(&self) -> u64 {
         match self {
             LoadEvent::Listed { generation, .. }
+            | LoadEvent::Found { generation, .. }
+            | LoadEvent::Searching { generation, .. }
             | LoadEvent::Failed { generation, .. }
             | LoadEvent::Changes { generation, .. }
             | LoadEvent::Rescan { generation }
@@ -210,6 +231,9 @@ impl Loader {
     /// The watch goes on sending `Changes`, `Rescan` and finally `Vanished` until the ticket
     /// is dropped or cancelled. A watch that cannot start leaves the listing without live
     /// updates.
+    ///
+    /// For a request with [`LoadRequest::deep`] the worker walks the folders below instead: it
+    /// starts no watch, and sends `Found` as it finds items and `Searching` now and then.
     ///
     /// `sink` is called one call at a time, and never after the ticket's
     /// [`LoadTicket::cancel`] has returned: on the worker thread or the watch's thread, or,
@@ -269,6 +293,7 @@ impl Loader {
             generation,
             path: folder,
             sort: SortSpec::default(),
+            deep: None,
         };
         let rule = NameRule {
             start: NameStart::new(&prefix, os),
@@ -288,6 +313,7 @@ impl Loader {
         let shared = Arc::new(Mutex::new(Shared {
             sink: Some(Box::new(sink)),
             watch: None,
+            order: None,
         }));
         let ticket = LoadTicket {
             generation: request.generation,
@@ -329,6 +355,73 @@ impl Loader {
             candidate = folder.parent();
         }
         None
+    }
+
+    /// What became of the items `asked` names, and of the rows below them, in a list of what is
+    /// below a folder: a [`Change::Upsert`] for each item a walk would find there now, and a
+    /// [`Change::Removed`] for each other one. An item that cannot be looked at stays as it is.
+    /// Blocks; call it on a worker thread. Empty once `cancel` is cancelled.
+    pub fn recheck(&self, asked: &Recheck, cancel: &CancelToken) -> Vec<Change> {
+        let Ok(provider) = self.vfs.provider(&asked.folder) else {
+            return Vec::new();
+        };
+        let touched: HashSet<&OsStr> = asked.items.iter().map(|item| &*item.name).collect();
+        // The item of `touched` that `name` is, or is below: the outermost one.
+        let under = |name: &OsStr| {
+            Path::new(name)
+                .ancestors()
+                .filter_map(|path| touched.get(path.as_os_str()).copied())
+                .last()
+        };
+        let mut rows: HashMap<&OsStr, Vec<&OsStr>> = HashMap::new();
+        for row in &asked.rows {
+            if let Some(item) = under(&row.name) {
+                rows.entry(item).or_default().push(&row.name);
+            }
+        }
+        let shown = |name: &OsStr| rows.get(name).is_some_and(|rows| rows.contains(&name));
+        let listed: HashSet<&OsStr> = asked
+            .items
+            .iter()
+            .filter_map(|item| item.was.as_deref())
+            .filter(|was| asked.rows.iter().any(|row| row.name == *was))
+            .collect();
+        let mut seen: HashSet<&OsStr> = HashSet::new();
+        let mut changes = Vec::new();
+        for item in &asked.items {
+            let name = &*item.name;
+            // The look at the folder it is in finds it too.
+            if under(name) != Some(name) || !seen.insert(name) {
+                continue;
+            }
+            let keep = shown(name) || item.was.as_deref().is_some_and(|was| listed.contains(was));
+            let found = look_again(
+                provider.as_ref(),
+                &asked.folder,
+                name,
+                keep,
+                &asked.deep.query,
+                &asked.deep.scope,
+                MAX_FOUND,
+                cancel,
+            );
+            if cancel.is_cancelled() {
+                return Vec::new();
+            }
+            let Ok(found) = found else {
+                continue;
+            };
+            let there: HashSet<&OsStr> = found.iter().map(|entry| &*entry.name).collect();
+            let below = rows.get(name).into_iter().flatten().copied();
+            let gone: Vec<Change> = std::iter::once(name)
+                .chain(below.filter(|row| *row != name))
+                .filter(|row| !there.contains(row))
+                .map(|row| Change::Removed(row.to_owned()))
+                .collect();
+            changes.extend(gone);
+            changes.extend(found.into_iter().map(Change::Upsert));
+        }
+        changes
     }
 
     /// The bytes free for writing on the drive of the folder `path`, when it can be told: what
@@ -641,6 +734,12 @@ impl LoadTicket {
         self.generation
     }
 
+    /// The rows of a walk under way ([`LoadRequest::deep`]) come in the order `sort` from now
+    /// on, those found already too. Nothing for other work, whose rows come once.
+    pub fn set_sort(&self, sort: SortSpec) {
+        lock(&self.shared).order = Some(sort);
+    }
+
     /// Stops the work: the listing stops at its next batch, the watch stops, and the sink is
     /// dropped. Once this returns the sink is not called again. Quick, so the UI thread may
     /// call it (and drop the ticket); calling it again does nothing.
@@ -681,6 +780,8 @@ struct Shared {
     sink: Option<Sink>,
     /// The folder's watch, kept here so that the ticket, not the sink, drops it.
     watch: Option<WatchHandle>,
+    /// The order a walk is to bring its rows in from now on, until it has seen it.
+    order: Option<SortSpec>,
 }
 
 fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
@@ -744,6 +845,7 @@ impl Worker {
             generation,
             path,
             sort,
+            deep,
         } = request;
         let provider = match self.vfs.provider(&path) {
             Ok(provider) => provider,
@@ -758,6 +860,9 @@ impl Worker {
         let live = self.mode == Mode::Live;
         if live && shell_place_at(&path) == Some(ShellPlace::Trash) {
             return self.send_trash(provider.as_ref(), generation, sort);
+        }
+        if let Some(deep) = deep.filter(|_| live) {
+            return self.send_found(provider.as_ref(), &path, generation, sort, &deep);
         }
         if live {
             let watchable = provider.capabilities(&path).contains(Capabilities::WATCH);
@@ -798,10 +903,17 @@ impl Worker {
             },
         );
 
-        if !live || self.cancel.is_cancelled() {
+        if live {
+            self.send_space(provider.as_ref(), &path, generation);
+        }
+    }
+
+    /// The room left on the volume of `folder`, when it can be told.
+    fn send_space(&self, provider: &dyn Provider, folder: &VPath, generation: u64) {
+        if self.cancel.is_cancelled() {
             return;
         }
-        if let Ok(Some(space)) = provider.space(&path) {
+        if let Ok(Some(space)) = provider.space(folder) {
             let available = space.available;
             emit(
                 &self.shared,
@@ -810,6 +922,84 @@ impl Worker {
                     available,
                 },
             );
+        }
+    }
+
+    /// The work of a [`Mode::Live`] request for what is below `folder` ([`LoadRequest::deep`]):
+    /// a walk, whose rows are kept in order here and sent whole each time there are more, since
+    /// the rows are shared and the tab has nothing to do but show them.
+    fn send_found(
+        &self,
+        provider: &dyn Provider,
+        folder: &VPath,
+        generation: u64,
+        mut sort: SortSpec,
+        deep: &DeepRequest,
+    ) {
+        let mut rows: Vec<Row> = Vec::new();
+        // Puts the rows in the order asked for since; whether it did.
+        let reorder = |rows: &mut Vec<Row>, sort: &mut SortSpec| {
+            let Some(order) = lock(&self.shared).order.take() else {
+                return false;
+            };
+            *sort = order;
+            sort_entries(rows, sort);
+            true
+        };
+        let found = |rows: &[Row], sort: SortSpec, done: Option<Walked>| {
+            emit(
+                &self.shared,
+                LoadEvent::Found {
+                    generation,
+                    sort,
+                    entries: rows.to_vec(),
+                    done,
+                },
+            );
+        };
+        let walked = walk(
+            provider,
+            folder,
+            &deep.query,
+            &deep.scope,
+            MAX_FOUND,
+            &self.cancel,
+            &mut |step| {
+                let reordered = reorder(&mut rows, &mut sort);
+                match step {
+                    Step::Found(entries) => {
+                        merge_entries(&mut rows, shared(entries), &sort);
+                        found(&rows, sort, None);
+                    }
+                    Step::Progress { folders } => {
+                        if reordered && !rows.is_empty() {
+                            found(&rows, sort, None);
+                        }
+                        emit(
+                            &self.shared,
+                            LoadEvent::Searching {
+                                generation,
+                                folders,
+                                found: rows.len(),
+                            },
+                        );
+                    }
+                }
+            },
+        );
+        if self.cancel.is_cancelled() {
+            return;
+        }
+        match walked {
+            Ok(walked) => {
+                reorder(&mut rows, &mut sort);
+                found(&rows, sort, Some(walked));
+                self.send_space(provider, folder, generation);
+            }
+            Err(error) => {
+                let kind = error.kind();
+                emit(&self.shared, LoadEvent::Failed { generation, kind });
+            }
         }
     }
 

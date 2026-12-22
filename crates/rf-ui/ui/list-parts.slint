@@ -130,6 +130,9 @@ export global ItemMenu {
     in property <bool> one-dir;
     // One item: OS 속성 창 열기.
     in property <bool> one-item;
+    // The items are in more than one folder (a list of what is below a folder): no menu of the
+    // system's is theirs, so 더 많은 옵션 표시 is not there.
+    in property <bool> scattered;
     // Items of the trash whose original places the trash keeps, all of them: 복원 (the trash's
     // item menu); 위치를 골라 꺼내기… shows without it.
     in property <bool> can-restore;

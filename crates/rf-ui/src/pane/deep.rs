@@ -1,0 +1,425 @@
+//! A tab that lists what is below its folder, however deep, in place of the folder's own items
+//! (PRD section FIND): everything there (the flat view, FIND-06), or what a search finds.
+//!
+//! The rows are found by a walk on a worker thread ([`Loader::request`] of a request with a
+//! [`DeepRequest`]), which keeps them in the tab's order and hands over the whole list each time
+//! it has found more ([`LoadEvent::Found`]), so the UI thread sorts nothing. A row's name is its
+//! path from the tab's folder (`보고서/3월/a.txt`) and its label the item's own name, so rows of
+//! one name in different folders stay apart in the selection and in what is done to them. Their
+//! addresses are made in one place, [`Tab::path_of`].
+//!
+//! No watch follows such a list: what a job of the app changes is looked at again
+//! ([`Tab::recheck`]), and F5 walks again.
+//!
+//! [`Loader::request`]: crate::loader::Loader::request
+//! [`LoadEvent::Found`]: crate::loader::LoadEvent::Found
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rf_core::{Entry, VPath};
+use rf_search::{Kinds, Query, Scope, Walked, item_path};
+use rf_vfs::{Change, SortSpec, VisibilityFilter, sort_entries};
+
+use super::{INLINE_SORT_ROWS, LoadStatus, Row, Tab, merge_changes};
+use crate::loader::LoadRequest;
+
+/// What a tab lists of what is below its folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// Every item however deep (the flat view): the files alone, or the folders too.
+    Flat { folders: bool },
+}
+
+impl Asked {
+    /// What the walk looks for, with the items `visibility` shows.
+    fn request(&self, visibility: VisibilityFilter) -> DeepRequest {
+        match self {
+            Asked::Flat { folders } => DeepRequest {
+                query: Query {
+                    kinds: if *folders { Kinds::All } else { Kinds::Files },
+                    ..Query::default()
+                },
+                scope: Scope {
+                    visibility,
+                    ..Scope::default()
+                },
+            },
+        }
+    }
+}
+
+/// What the worker walks the folders below a tab's folder for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeepRequest {
+    pub query: Query,
+    pub scope: Scope,
+}
+
+/// An item below a tab's folder that a job of the app changed, made or took away, by the name
+/// its row has or would have ([`Tab::name_of`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Touched {
+    pub name: OsString,
+    /// The name it had, when the job renamed it: the renamed item stays in the list that had it,
+    /// whatever the list was asked for.
+    pub was: Option<OsString>,
+}
+
+/// What a worker looks at again for a list of what is below a folder
+/// ([`Loader::recheck`](crate::loader::Loader::recheck)): the items a job touched, and the rows
+/// of the list, which tell what is no longer there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recheck {
+    /// The tab's request, which the changes found are for.
+    pub generation: u64,
+    pub folder: VPath,
+    pub deep: Arc<DeepRequest>,
+    pub items: Vec<Touched>,
+    pub rows: Vec<Row>,
+}
+
+/// Where a tab is, or was: its folder, and what it lists of what is below it when it does not
+/// list the folder itself. One place of the visit history (NAV-04).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabPlace {
+    pub folder: VPath,
+    pub asked: Option<Asked>,
+}
+
+impl From<VPath> for TabPlace {
+    fn from(folder: VPath) -> TabPlace {
+        TabPlace {
+            folder,
+            asked: None,
+        }
+    }
+}
+
+/// A place is a folder when it lists that folder itself.
+impl PartialEq<VPath> for TabPlace {
+    fn eq(&self, folder: &VPath) -> bool {
+        self.asked.is_none() && self.folder == *folder
+    }
+}
+
+/// How far the walk of a [`Deep`] list is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Walk {
+    /// On its way.
+    Going,
+    /// The user stopped it: the rows are those found by then.
+    Stopped,
+    /// It has read everything there is, but for what [`Walked`] counts.
+    Ended(Walked),
+}
+
+/// The list of a tab that shows what is below its folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Deep {
+    asked: Asked,
+    walk: Walk,
+    /// The rows are those of the walk before this one, which stay until this one ends (F5).
+    holds: bool,
+    folders: u64,
+    found: usize,
+    /// What jobs touched since the walk under way began: it may have found an item before the
+    /// job changed it and hand it over after, so they are looked at once more at its end.
+    touched: Vec<Touched>,
+}
+
+impl Deep {
+    pub(super) fn new(asked: Asked) -> Deep {
+        Deep {
+            asked,
+            walk: Walk::Going,
+            holds: false,
+            folders: 0,
+            found: 0,
+            touched: Vec::new(),
+        }
+    }
+
+    pub fn asked(&self) -> &Asked {
+        &self.asked
+    }
+
+    pub fn walk(&self) -> Walk {
+        self.walk
+    }
+
+    /// How many folders the walk has read.
+    pub fn folders(&self) -> u64 {
+        self.folders
+    }
+
+    /// How many items the walk has found.
+    pub fn found(&self) -> usize {
+        self.found
+    }
+
+    fn going(&self) -> bool {
+        self.walk == Walk::Going
+    }
+}
+
+impl Tab {
+    /// What the tab lists of what is below its folder; `None` for the folder itself.
+    pub fn deep(&self) -> Option<&Deep> {
+        self.deep.as_ref()
+    }
+
+    /// Where the tab is, as the history keeps it.
+    pub fn place(&self) -> TabPlace {
+        TabPlace {
+            folder: self.location.clone(),
+            asked: self.deep.as_ref().map(|deep| deep.asked.clone()),
+        }
+    }
+
+    /// Whether the tab's rows are the items of `folder`, whole: its listing is in, and it lists
+    /// the folder itself, not what is below it.
+    pub fn lists(&self, folder: &VPath) -> bool {
+        self.status == LoadStatus::Ready && self.deep.is_none() && self.location == *folder
+    }
+
+    /// Whether a walk of folders is on its way for the tab.
+    pub fn walking(&self) -> bool {
+        self.deep.as_ref().is_some_and(Deep::going)
+    }
+
+    /// Lists what `asked` finds below the tab's folder. The folder is behind the list in the
+    /// history; a list that shows already is replaced, and is no place of its own. The filter
+    /// box's text stays for the flat view, whose rows are the folder's too.
+    pub fn show_deep(&mut self, asked: Asked) -> LoadRequest {
+        if self.deep.is_none() {
+            self.history.visit(self.place());
+        }
+        let Asked::Flat { .. } = asked;
+        let filter = (
+            std::mem::take(&mut self.name_filter),
+            self.name_pattern.take(),
+            self.filter_problem.take(),
+        );
+        let request = self.load(TabPlace {
+            folder: self.location.clone(),
+            asked: Some(asked),
+        });
+        (self.name_filter, self.name_pattern, self.filter_problem) = filter;
+        request
+    }
+
+    /// Goes from a list of what is below the folder to the folder itself: a step back when that
+    /// is what is behind it, so that Forward lists it again. `None` when the tab lists its
+    /// folder.
+    pub fn leave_deep(&mut self) -> Option<LoadRequest> {
+        self.deep.as_ref()?;
+        let behind = self.history.list(crate::history::Way::Back).next();
+        if behind.is_some_and(|place| *place == self.location) {
+            return self.go_back();
+        }
+        self.history.visit(self.place());
+        Some(self.load(self.location.clone().into()))
+    }
+
+    /// Stops the walk on its way; the rows found stay. The tab takes a generation of its own,
+    /// so nothing the walk still reports reaches it, and its ticket goes. `false`, and no
+    /// change, when none is on its way.
+    pub fn stop_walk(&mut self) -> bool {
+        let Some(deep) = self.deep.as_mut().filter(|deep| deep.going()) else {
+            return false;
+        };
+        deep.walk = Walk::Stopped;
+        deep.holds = false;
+        deep.found = self.all.len();
+        self.generation = super::next_generation();
+        self.pending.clear();
+        self.status = LoadStatus::Ready;
+        true
+    }
+
+    /// The address of the item `entry`, a row of the tab.
+    pub fn path_of(&self, entry: &Entry) -> Option<VPath> {
+        if self.deep.is_some() {
+            item_path(&self.location, &entry.name)
+        } else {
+            self.location.join(&entry.name).ok()
+        }
+    }
+
+    /// The name a row of the tab has for the item at `path`: `None` for one the tab's list does
+    /// not reach (whether it has such a row is another matter).
+    pub fn name_of(&self, path: &VPath) -> Option<OsString> {
+        let mut names = vec![path.file_name()?.to_owned()];
+        let mut folder = path.parent()?;
+        while folder != self.location {
+            self.deep.as_ref()?;
+            names.push(folder.file_name()?.to_owned());
+            folder = folder.parent()?;
+        }
+        Some(names.iter().rev().collect::<PathBuf>().into_os_string())
+    }
+
+    /// What the request of a new walk asks for, once the tab's list is ready for it: the rows
+    /// of a walk that ended stay until the new one has (F5 in a list that is whole), and others
+    /// go, since the new walk brings them again.
+    pub(super) fn deep_request(&mut self) -> Option<Arc<DeepRequest>> {
+        let deep = self.deep.as_mut()?;
+        let holds = matches!(deep.walk, Walk::Ended(_)) && !self.all.is_empty();
+        deep.walk = Walk::Going;
+        deep.holds = holds;
+        deep.folders = 0;
+        deep.found = 0;
+        deep.touched.clear();
+        let request = Arc::new(deep.asked.request(self.filter));
+        if !holds {
+            self.all.clear();
+            self.shown_sort = self.view.sort;
+            self.refresh_visible();
+        }
+        Some(request)
+    }
+
+    /// Takes the list `entries` a walk of request `generation` has found so far, in the order
+    /// `sort`; the last one with what the walk did (`done`). The changes since the walk began go
+    /// on top of each. The rows of a walk before it stay until then. `false`, and no change, for
+    /// another request.
+    pub fn apply_found(
+        &mut self,
+        generation: u64,
+        sort: SortSpec,
+        entries: Vec<Row>,
+        done: Option<Walked>,
+    ) -> bool {
+        let walks = generation == self.generation;
+        let Some(deep) = self.deep.as_mut().filter(|deep| walks && deep.going()) else {
+            return false;
+        };
+        deep.found = entries.len();
+        match done {
+            Some(walked) => {
+                deep.folders = walked.folders;
+                deep.walk = Walk::Ended(walked);
+                deep.holds = false;
+            }
+            None if deep.holds => return true,
+            None => {}
+        }
+        self.all = entries;
+        self.shown_sort = sort;
+        let since = if done.is_some() {
+            std::mem::take(&mut self.pending)
+        } else {
+            self.pending.clone()
+        };
+        if !since.is_empty() {
+            merge_changes(&mut self.all, since, sort);
+        }
+        // The order was changed since the worker began.
+        if sort != self.view.sort && self.all.len() <= INLINE_SORT_ROWS {
+            sort_entries(&mut self.all, &self.view.sort);
+            self.shown_sort = self.view.sort;
+        }
+        self.status = LoadStatus::Ready;
+        self.refresh_visible();
+        // The cursor nobody moved stays on the first row, whatever comes before it.
+        let untouched = self.selection.user_cursor().is_none() && self.selection.is_empty();
+        if untouched && self.pending_select.is_empty() {
+            self.selection.place_cursor(0, &self.visible);
+        }
+        true
+    }
+
+    /// Takes how far the walk of request `generation` is. `false`, and no change, for another.
+    pub fn apply_searching(&mut self, generation: u64, folders: u64, found: usize) -> bool {
+        let walks = generation == self.generation;
+        let Some(deep) = self.deep.as_mut().filter(|deep| walks && deep.going()) else {
+            return false;
+        };
+        deep.folders = folders;
+        deep.found = found;
+        true
+    }
+
+    /// The walk of request `generation` failed: the folder itself could not be read, or not to
+    /// its end. What it found by then stays, as a list with a folder unread; with nothing found
+    /// the tab shows the error (`false`, and the caller does that).
+    pub(super) fn walk_failed(&mut self, generation: u64) -> bool {
+        let walks = generation == self.generation;
+        let any = !self.all.is_empty();
+        let Some(deep) = self.deep.as_mut().filter(|deep| walks && deep.going()) else {
+            return false;
+        };
+        deep.walk = Walk::Ended(Walked {
+            folders: deep.folders,
+            unread_folders: 1,
+            ..Walked::default()
+        });
+        if deep.holds || !any {
+            deep.holds = false;
+            return false;
+        }
+        self.pending.clear();
+        true
+    }
+
+    /// Takes changes that come while a walk is on its way: they change the rows there are, and
+    /// go on top of every list the walk still brings.
+    pub(super) fn change_while_walking(&mut self, changes: Vec<Change>) {
+        self.pending.extend(changes.iter().cloned());
+        merge_changes(&mut self.all, changes, self.shown_sort);
+        self.refresh_visible();
+    }
+
+    /// What a worker is to look at again now that a job touched the items at `paths`, each with
+    /// the address it had when it was renamed; `None` when none of them is below the folder, or
+    /// the tab lists its folder itself.
+    pub fn recheck(&mut self, paths: &[(VPath, Option<VPath>)]) -> Option<Recheck> {
+        self.deep.as_ref()?;
+        let items: Vec<Touched> = paths
+            .iter()
+            .filter_map(|(path, was)| {
+                Some(Touched {
+                    name: self.name_of(path)?,
+                    was: was.as_ref().and_then(|was| self.name_of(was)),
+                })
+            })
+            .collect();
+        let deep = self.deep.as_mut()?;
+        if deep.going() {
+            deep.touched.extend(items.iter().cloned());
+        }
+        self.look_again_at(items)
+    }
+
+    /// [`Tab::recheck`] of what jobs touched while the walk was on its way, once it has ended or
+    /// was stopped.
+    pub fn recheck_left(&mut self) -> Option<Recheck> {
+        let deep = self.deep.as_mut().filter(|deep| !deep.going())?;
+        let items = std::mem::take(&mut deep.touched);
+        self.look_again_at(items)
+    }
+
+    fn look_again_at(&self, items: Vec<Touched>) -> Option<Recheck> {
+        let deep = self.deep.as_ref().filter(|_| !items.is_empty())?;
+        Some(Recheck {
+            generation: self.generation,
+            folder: self.location.clone(),
+            deep: Arc::new(deep.asked.request(self.filter)),
+            items,
+            rows: self.all.clone(),
+        })
+    }
+
+    /// The order the walk on its way is to bring the rows in from now on, when the view has
+    /// another one than it was asked for.
+    pub fn take_walk_sort(&mut self) -> Option<SortSpec> {
+        let sort = self.view.sort;
+        if !self.walking() || self.requested_sort == sort {
+            return None;
+        }
+        self.requested_sort = sort;
+        Some(sort)
+    }
+}

@@ -17,7 +17,7 @@ use rf_jobs::UndoRecord;
 
 use super::{AppState, Effect};
 use crate::jobs::History;
-use crate::pane::{LoadStatus, Pane, Tab, search_key};
+use crate::pane::{Pane, Tab, search_key};
 use crate::words::{self, HISTORY_SHOWN, Stale};
 
 /// How many items of one record are looked at for [`Stale`]: a copy of thousands of files is
@@ -229,7 +229,7 @@ impl<'a> Listings<'a> {
                 .panes
                 .iter()
                 .flat_map(Pane::tabs)
-                .filter(|tab| tab.status() == LoadStatus::Ready)
+                .filter(|tab| tab.lists(tab.location()))
                 .collect(),
             indexed: HashMap::new(),
         }

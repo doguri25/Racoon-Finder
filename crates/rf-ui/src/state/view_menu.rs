@@ -49,6 +49,11 @@ pub struct ViewMenuFacts {
     pub mode: i32,
     /// Its folder has a view of its own.
     pub own_view: bool,
+    /// It lists what is below its folder, however deep (FIND), with a view that goes with the
+    /// list; as the flat view (`deep_flat`), with the folders too (`deep_folders`).
+    pub deep: bool,
+    pub deep_flat: bool,
+    pub deep_folders: bool,
     pub sort_key: i32,
     pub sort_ascending: bool,
     /// The second key of the order, −1 for none.
@@ -122,6 +127,9 @@ impl Default for ViewMenuFacts {
             place: 0,
             mode: 0,
             own_view: false,
+            deep: false,
+            deep_flat: false,
+            deep_folders: false,
             sort_key: 0,
             sort_ascending: true,
             then_key: -1,
@@ -291,7 +299,8 @@ impl Maker<'_> {
     }
 
     /// 보기 방식: the thumbnails at a size of their own (NAV-06), the icons, 목록, 자세히 and
-    /// 타일, each checked when it is the view's.
+    /// 타일, each checked when it is the view's; then everything below the folder in one list
+    /// (하위 파일 모아 보기, FIND-06), and whether its folders show there too.
     fn view_mode(&self) -> Vec<MenuItem> {
         let f = self.f;
         let modes: [(&str, i32, &str); 8] = [
@@ -314,10 +323,19 @@ impl Maker<'_> {
             .collect();
         view_mode.extend([
             MenuItem::separator(),
+            self.done("command:flat-view", "view-flat")
+                .with_shortcut((self.key)("flat-view"))
+                .checked_if(f.deep_flat)
+                .enabled_if(f.place == 0),
+            self.done("view:deep-folders", "view-flat-folders")
+                .checked_if(f.deep_folders)
+                .enabled_if(f.deep_flat),
+            MenuItem::separator(),
             // The keys to the thumbnails' size slider, once the menus have closed.
             MenuItem::item("view:focus-size", (self.word)("view-thumb-size"))
                 .enabled_if(f.mode == 6),
-            self.done("view:apply-below", "view-apply-to-subfolders"),
+            self.done("view:apply-below", "view-apply-to-subfolders")
+                .enabled_if(!f.deep),
             self.done("view:reset-view", "view-reset-to-default")
                 .enabled_if(f.own_view),
         ]);
@@ -325,7 +343,7 @@ impl Maker<'_> {
     }
 
     /// The keys of the order, as a click on a head (the folder's dates, the trash's original
-    /// place and time of deletion).
+    /// place and time of deletion, and where an item is in a list of many folders).
     fn sort_columns(&self) -> Vec<(&'static str, i32)> {
         let (folder, trash) = (self.f.place == 0, self.f.place == 1);
         [
@@ -336,6 +354,7 @@ impl Maker<'_> {
             folder.then_some(("column-accessed", 7)),
             Some(("column-kind", 3)),
             Some(("column-extension", 5)),
+            self.f.deep.then_some(("column-path", 8)),
             trash.then_some(("column-original", 9)),
             trash.then_some(("column-deleted", 10)),
         ]

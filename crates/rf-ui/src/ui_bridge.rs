@@ -41,7 +41,7 @@ use crate::history::{HISTORY_KEY_MENU, HISTORY_MENU, Way};
 use crate::i18n::{self, Localizer};
 use crate::jobs::{JobRow, RecentRow, speed_points};
 use crate::keys::{self, Command, PanelKey};
-use crate::pane::{LoadStatus, Pane, Row, ancestors};
+use crate::pane::{Asked, Deep, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
 use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, validate};
 use crate::places::{Place, PlaceKind, recent_slot};
 use crate::preview::PreviewContent;
@@ -210,47 +210,17 @@ impl PaneModels {
     pub fn view_with(&self, pane: &Pane, active: bool, drive_free: Option<u64>) -> PaneView {
         let tab = pane.active_tab();
         self.rows.set_folder(tab.location().as_local());
-        self.rows.set_parent(&tab.location().to_string());
+        let deep = tab.deep();
+        match deep {
+            // Each row tells the folder it is in by its way from the list's.
+            Some(_) => self.rows.set_parent(words::deep_here()),
+            None => self.rows.set_parent(&tab.location().to_string()),
+        }
         self.rows.sync(tab.visible(), tab.selection());
-        // The last tab that is not pinned: the menu of a tab before it can close tabs to its
-        // right, and the menu of any other tab, when there is one, can close others.
-        let unpinned: Vec<usize> = (0..pane.tabs().len())
-            .filter(|&i| !pane.tabs()[i].pinned())
-            .collect();
-        set_rows(
-            &self.tabs,
-            pane.tabs()
-                .iter()
-                .enumerate()
-                .map(|(i, each)| TabItem {
-                    title: folder_label(each.location()).into(),
-                    active: i == pane.active(),
-                    pinned: each.pinned(),
-                    can_close_others: unpinned.iter().any(|&other| other != i),
-                    can_close_right: unpinned.last().is_some_and(|&last| last > i),
-                })
-                .collect(),
-        );
+        self.sync_tabs(pane);
         set_rows(&self.crumbs, crumbs(&ancestors(tab.location())));
         let view = tab.view();
-        set_rows(
-            &self.columns,
-            view.columns
-                .iter()
-                .map(|shown| ColumnView {
-                    id: shown.column.number(),
-                    title: shown.column.title().into(),
-                    #[expect(
-                        clippy::cast_precision_loss,
-                        reason = "a column is at most a few hundred pixels wide"
-                    )]
-                    width: shown.width as f32,
-                    align_end: shown.column.align_end(),
-                    // The path is the same on every row of a folder.
-                    sortable: shown.column != Column::Path && shown.column.sort_key().is_some(),
-                })
-                .collect(),
-        );
+        self.sync_columns(tab);
         set_rows(
             &self.shows,
             std::iter::once(Column::Name)
@@ -295,6 +265,20 @@ impl PaneModels {
                     tab.status_parts(drive_free).join(STATUS_SEPARATOR).into()
                 }
             },
+            deep: deep.is_some(),
+            deep_title: deep
+                .map_or_else(String::new, |d| words::deep_title(d.asked()))
+                .into(),
+            deep_note: deep
+                .map_or_else(String::new, |d| words::deep_note(d, tab.unfiltered()))
+                .into(),
+            deep_going: tab.walking(),
+            deep_flat: deep.is_some_and(|deep| matches!(deep.asked(), Asked::Flat { .. })),
+            deep_folders: deep
+                .is_some_and(|deep| matches!(deep.asked(), Asked::Flat { folders: true })),
+            deep_empty: deep
+                .filter(|_| tab.unfiltered() == 0)
+                .map_or_else(SharedString::new, |deep| words::deep_empty(deep).into()),
             loading: tab.status() == LoadStatus::Loading,
             error: match tab.status() {
                 LoadStatus::Failed(kind) => words::error_kind(kind).into(),
@@ -311,6 +295,53 @@ impl PaneModels {
             chevron: -1,
             place: place_number(tab.location()),
         }
+    }
+
+    /// Brings the tabs of `pane` up to date.
+    fn sync_tabs(&self, pane: &Pane) {
+        // The last tab that is not pinned: the menu of a tab before it can close tabs to its
+        // right, and the menu of any other tab, when there is one, can close others.
+        let unpinned: Vec<usize> = (0..pane.tabs().len())
+            .filter(|&i| !pane.tabs()[i].pinned())
+            .collect();
+        set_rows(
+            &self.tabs,
+            pane.tabs()
+                .iter()
+                .enumerate()
+                .map(|(i, each)| TabItem {
+                    title: place_label(each.location(), each.deep().map(Deep::asked)).into(),
+                    active: i == pane.active(),
+                    pinned: each.pinned(),
+                    can_close_others: unpinned.iter().any(|&other| other != i),
+                    can_close_right: unpinned.last().is_some_and(|&last| last > i),
+                })
+                .collect(),
+        );
+    }
+
+    /// Brings the columns of the list of `tab` up to date.
+    fn sync_columns(&self, tab: &Tab) {
+        set_rows(
+            &self.columns,
+            tab.view()
+                .columns
+                .iter()
+                .map(|shown| ColumnView {
+                    id: shown.column.number(),
+                    title: shown.column.title().into(),
+                    #[expect(
+                        clippy::cast_precision_loss,
+                        reason = "a column is at most a few hundred pixels wide"
+                    )]
+                    width: shown.width as f32,
+                    align_end: shown.column.align_end(),
+                    // The path is the same on every row of a folder, but not below it.
+                    sortable: (tab.deep().is_some() || shown.column != Column::Path)
+                        && shown.column.sort_key().is_some(),
+                })
+                .collect(),
+        );
     }
 
     /// Gives `view` the address bar's part of the pane: the completion list of its path field
@@ -608,7 +639,8 @@ impl FileRows {
     }
 
     /// The rows are in the folder `parent` (as the path field shows it) from now on: what the
-    /// 경로 column shows on each row. The rows are drawn again when it changes.
+    /// 경로 column shows on each row but those of a folder below ([`FileRows::folder_of`]). The
+    /// rows are drawn again when it changes.
     pub fn set_parent(&self, parent: &str) {
         if self.parent.borrow().as_str() == parent {
             return;
@@ -618,8 +650,9 @@ impl FileRows {
     }
 
     /// Shows `image` (asked for at `size` pixels) as the thumbnail of the file at `path`, when
-    /// it is in the rows' folder, and tells the list of its row (at `row`, or found by its
-    /// name). Past [`crate::thumbs::MEMORY_THUMBS`] the one that came first is forgotten.
+    /// it is in the rows' folder or, in a list of what is below the folder, below it, and tells
+    /// the list of its row (at `row`, or found by its name). Past
+    /// [`crate::thumbs::MEMORY_THUMBS`] the one that came first is forgotten.
     pub fn set_thumb(
         &self,
         row: Option<usize>,
@@ -627,12 +660,14 @@ impl FileRows {
         stamp: ThumbStamp,
         image: slint::Image,
     ) {
-        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        let folder = self.folder.borrow();
+        let Some(name) = folder
+            .as_deref()
+            .and_then(|folder| path.strip_prefix(folder).ok())
+            .map(Path::as_os_str)
+        else {
             return;
         };
-        if self.folder.borrow().as_deref() != Some(parent) {
-            return;
-        }
         let (at, stale) = {
             let rows = self.rows.borrow();
             let at = row
@@ -726,13 +761,23 @@ impl FileRows {
             .take(count)
             .map(|shown| {
                 let mut row = file_row(&shown.entry, shown.selected, &tz, self.extensions.get());
-                row.path = self.parent.borrow().clone();
+                row.path = self.folder_of(&shown.entry);
                 cell_text(&row, column)
             })
             .collect();
         texts.sort_unstable();
         texts.dedup();
         texts.join("\n")
+    }
+
+    /// What the 경로 column shows for the row `entry`: the way from the list's folder to the one
+    /// the item is in, for an item further below, and what [`FileRows::set_parent`] said for one
+    /// in the folder itself.
+    fn folder_of(&self, entry: &Entry) -> SharedString {
+        match Path::new(&entry.name).parent() {
+            Some(below) if !below.as_os_str().is_empty() => below.display().to_string().into(),
+            _ => self.parent.borrow().clone(),
+        }
     }
 }
 
@@ -771,7 +816,7 @@ impl Model for FileRows {
             self.extensions.get(),
         );
         file.cut = shown.cut;
-        file.path = self.parent.borrow().clone();
+        file.path = self.folder_of(&shown.entry);
         if let Some((info, fill)) = self.drives.borrow().get(&shown.entry.name) {
             file.kind = SharedString::new();
             file.size = info.clone();
@@ -1681,14 +1726,14 @@ pub fn way_of(number: i32) -> Option<Way> {
 /// (checked, off), then the nearest behind, the nearest first, as File Explorer's list of
 /// recent locations has them, in no more lines than a menu of one way. Each line is the
 /// folder's name and the folder it is in.
-pub fn visit_rows(state: &AppState, way: Option<Way>) -> Vec<(VisitEntry, VPath)> {
-    let line = |path: &VPath, number: i32, index: usize| {
+pub fn visit_rows(state: &AppState, way: Option<Way>) -> Vec<(VisitEntry, TabPlace)> {
+    let line = |place: &TabPlace, number: i32, index: usize| {
         let entry = VisitEntry {
-            title: visit_title(path).into(),
+            title: visit_title(place).into(),
             way: number,
             index: i32::try_from(index).unwrap_or(i32::MAX),
         };
-        (entry, path.clone())
+        (entry, place.clone())
     };
     let lines = |way: Way, number: i32, most: usize| {
         state
@@ -1696,19 +1741,19 @@ pub fn visit_rows(state: &AppState, way: Option<Way>) -> Vec<(VisitEntry, VPath)
             .iter()
             .take(most)
             .enumerate()
-            .map(|(index, path)| line(path, number, index))
+            .map(|(index, place)| line(place, number, index))
             .collect::<Vec<_>>()
     };
     match way {
         Some(Way::Back) => lines(Way::Back, 0, HISTORY_MENU),
         Some(Way::Forward) => lines(Way::Forward, 1, HISTORY_MENU),
         None => {
-            let mut rows: Vec<(VisitEntry, VPath)> = lines(Way::Forward, 1, HISTORY_KEY_MENU)
+            let mut rows: Vec<(VisitEntry, TabPlace)> = lines(Way::Forward, 1, HISTORY_KEY_MENU)
                 .into_iter()
                 .rev()
                 .collect();
-            let current = state.panes()[state.active()].active_tab().location();
-            rows.push(line(current, -1, 0));
+            let current = state.panes()[state.active()].active_tab().place();
+            rows.push(line(&current, -1, 0));
             rows.extend(lines(Way::Back, 0, HISTORY_KEY_MENU));
             rows
         }
@@ -1719,14 +1764,26 @@ pub fn visit_rows(state: &AppState, way: Option<Way>) -> Vec<(VisitEntry, VPath)
 /// of a longer path is left out.
 const VISIT_PLACE_CHARS: usize = 48;
 
-/// The line of `path` in the visit history's menu ([`words::history_entry`]), as it is: the menu
-/// the app draws shows a folder `R&D` as `R&D`.
-pub fn visit_title(path: &VPath) -> String {
-    let place = path
+/// The line of `place` in the visit history's menu ([`words::history_entry`]), as it is: the menu
+/// the app draws shows a folder `R&D` as `R&D`. A list of what is below a folder says so after
+/// the folder's name ([`place_label`]).
+pub fn visit_title(place: &TabPlace) -> String {
+    let path = &place.folder;
+    let parent = path
         .file_name()
         .and(path.parent())
         .map(|parent| short_path(&parent.to_string(), VISIT_PLACE_CHARS));
-    words::history_entry(&folder_label(path), place.as_deref())
+    words::history_entry(&place_label(path, place.asked.as_ref()), parent.as_deref())
+}
+
+/// The name of a place on its tab and in the visit history's menu: the folder's
+/// ([`folder_label`]), and that it is what is below the folder (`asked`) after it.
+fn place_label(folder: &VPath, asked: Option<&Asked>) -> String {
+    let name = folder_label(folder);
+    match asked {
+        Some(asked) => words::deep_place(&name, asked),
+        None => name,
+    }
 }
 
 /// A property of the window's words (the `Tr` global, `ui/tr.slint`): the key of its message in
@@ -1885,6 +1942,8 @@ pub fn show_shortcuts(window: &MainWindow, os: Os) {
     shown.set_select_pattern(key(Command::SelectPattern));
     shown.set_select_same_extension(key(Command::SelectSameExtension));
     shown.set_refresh(key(Command::Refresh));
+    shown.set_flat_view(key(Command::FlatView));
+    shown.set_open_location(key(Command::OpenLocation));
     shown.set_quick_look(key(Command::QuickLook));
     shown.set_cut(key(Command::Cut));
     shown.set_copy(key(Command::Copy));
@@ -2108,6 +2167,7 @@ pub fn show_item_menu(window: &MainWindow, facts: MenuFacts) {
     menu.set_one_folder(facts.one_folder);
     menu.set_one_dir(facts.one_dir);
     menu.set_one_item(facts.one_item);
+    menu.set_scattered(facts.scattered);
     menu.set_can_restore(facts.can_restore);
 }
 
@@ -3748,6 +3808,88 @@ mod tests {
     }
 
     #[test]
+    fn a_list_of_what_is_below_a_folder_says_what_it_is_and_where_each_item_is() {
+        use rf_search::Walked;
+
+        let folder = VPath::local(std::env::temp_dir().join("사진")).expect("a local path");
+        let (mut pane, _) = Pane::new(folder.clone(), VisibilityFilter::default());
+        let models = PaneModels::default();
+        let plain = models.view(&pane, true);
+        assert!(!plain.deep && !plain.deep_going && plain.deep_title.is_empty());
+        let request = pane.tabs_mut()[0].show_deep(Asked::Flat { folders: false });
+        let view = models.view(&pane, true);
+        assert!(view.deep && view.deep_going && view.deep_flat && !view.deep_folders);
+        assert_eq!(view.deep_title, "하위 파일 모아 보기");
+        assert_eq!(view.deep_note, "0개 · 폴더 0개 확인 중…");
+        assert_eq!(view.deep_empty, "하위 폴더를 확인하는 중…");
+        let tab = |view: &PaneView| view.tabs.row_data(0).map(|tab| tab.title.to_string());
+        assert_eq!(tab(&view), Some("사진 (하위 폴더까지)".to_owned()));
+        // The folder's own path is the address still.
+        assert_eq!(view.path_text, location_text(&folder));
+
+        let deep_name: OsString = Path::new("여름").join("바다").join("a.png").into();
+        let mut deep = entry("", EntryKind::File, 1);
+        deep.name.clone_from(&deep_name);
+        deep.label = Some("a.png".into());
+        let found = |done| LoadEvent::Found {
+            generation: request.generation,
+            sort: request.sort,
+            entries: shared([entry("b.png", EntryKind::File, 1), deep.clone()]),
+            done,
+        };
+        pane.handle(found(None));
+        pane.handle(LoadEvent::Searching {
+            generation: request.generation,
+            folders: 1_200,
+            found: 2,
+        });
+        let view = models.view(&pane, true);
+        assert_eq!(view.deep_note, "2개 · 폴더 1200개 확인 중…");
+        assert_eq!(view.deep_empty, "");
+        pane.handle(found(Some(Walked {
+            folders: 1_201,
+            unread_folders: 2,
+            limited: true,
+            ..Walked::default()
+        })));
+        let view = models.view(&pane, true);
+        assert!(view.deep && !view.deep_going);
+        assert_eq!(
+            view.deep_note,
+            "2개 · 200000개까지만 보여 줍니다 · 읽지 못한 폴더 2개"
+        );
+        let below = Path::new("여름").join("바다").display().to_string();
+        let shown: Vec<(String, String)> = (0..view.rows.row_count())
+            .filter_map(|i| view.rows.row_data(i))
+            .map(|row| (row.name.to_string(), row.path.to_string()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("b.png".to_owned(), "이 폴더".to_owned()),
+                ("a.png".to_owned(), below),
+            ]
+        );
+        // A picture of an item further below is its row's.
+        let root = folder.as_local().expect("a local path").join(&deep_name);
+        let stamp = ThumbStamp {
+            size: 48,
+            len: 1,
+            mtime: None,
+        };
+        let picture = slint::Image::from_rgba8(SharedPixelBuffer::new(6, 3));
+        models.set_thumb(None, &root, stamp, picture);
+        assert_eq!(
+            view.rows.row_data(1).map(|row| row.thumb.size().width),
+            Some(6)
+        );
+        assert_eq!(
+            view.rows.row_data(0).map(|row| row.thumb.size().width),
+            Some(0)
+        );
+    }
+
+    #[test]
     fn folder_labels_name_the_last_folder() {
         let root = system_root();
         let label = folder_label(&root);
@@ -4560,16 +4702,16 @@ mod tests {
         for folder in ["c", "d", "e"] {
             state.go_to(at(folder));
         }
-        state.history_chosen(Way::Back, 1, &at("c"));
+        state.history_chosen(Way::Back, 1, &at("c").into());
         let parent = at("a").parent().expect("a folder it is in");
         let place = short_path(&parent.to_string(), VISIT_PLACE_CHARS);
         let title = |name: &str| format!("{name} — {place}");
         let lines = |state: &AppState, way| -> Vec<(String, i32, i32)> {
             visit_rows(state, way)
                 .into_iter()
-                .map(|(line, path)| {
-                    // Each line goes with the folder it names.
-                    assert_eq!(line.title.as_str(), visit_title(&path));
+                .map(|(line, place)| {
+                    // Each line goes with the place it names.
+                    assert_eq!(line.title.as_str(), visit_title(&place));
                     (line.title.to_string(), line.way, line.index)
                 })
                 .collect()

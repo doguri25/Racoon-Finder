@@ -39,7 +39,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rf_core::{ErrorKind, Os, VPath};
 use rf_jobs::{CreatedItem, JobId, JobSpec, TransferMode, UndoRecord};
 use rf_platform::dnd::DragMods;
-use rf_vfs::{SortKey, VisibilityFilter};
+use rf_vfs::{SortKey, SortSpec, VisibilityFilter};
 
 use crate::dialogs::{Failures, Modal};
 use crate::hashing::HashRequest;
@@ -47,7 +47,7 @@ use crate::jobs::{History, JobEffect, JobRows, RecentJobs, SharedReport};
 use crate::keys::{Command, Mods};
 use crate::loader::{Followed, LoadEvent, LoadRequest, NamesRequest};
 use crate::notify::Notice;
-use crate::pane::{Handled, LoadStatus, OpenAction, Pane, SortRequest, Tab, ancestors};
+use crate::pane::{Handled, LoadStatus, OpenAction, Pane, Recheck, SortRequest, Tab, ancestors};
 use crate::places::Place;
 use crate::preview::PreviewRequest;
 use crate::properties::MeasureRequest;
@@ -62,6 +62,7 @@ mod address;
 mod beside;
 mod clipboard;
 mod copies;
+mod deep;
 mod drag;
 pub mod drop_rule;
 mod favorites;
@@ -152,6 +153,13 @@ pub enum Effect {
     /// Put a tab's rows in a new order on a worker thread ([`SortRequest::run`]), then hand them
     /// to [`AppState::sorted`].
     Sort(SortRequest),
+    /// The walk that finds what is below the folder of the tab with `generation` brings its rows
+    /// in the order `sort` from now on ([`LoadTicket::set_sort`](crate::loader::LoadTicket::set_sort)).
+    SortFound { generation: u64, sort: SortSpec },
+    /// Look again, on a worker thread, at what a job touched below the folder of a tab that
+    /// lists what is there ([`Loader::recheck`](crate::loader::Loader::recheck)), and hand the
+    /// changes to [`AppState::loaded`] as the tab's.
+    Recheck(Recheck),
     /// Match the names of the pattern window's rows on a worker thread ([`MatchRequest::run`],
     /// which a newer request stops), then hand what it found to [`AppState::pattern_matched`].
     MatchNames(MatchRequest),
@@ -421,6 +429,9 @@ pub struct AppState {
     panes: [Pane; 2],
     active: usize,
     show_hidden: bool,
+    /// The flat view shows the folders below too, not the files alone ([`deep`]): kept while
+    /// the app runs.
+    flat_with_folders: bool,
     /// The names of files show their extensions (NAV-11).
     show_extensions: bool,
     /// One pane or two, how they share the room, and the side panels.
@@ -645,6 +656,7 @@ impl AppState {
             panes,
             active: session.active_pane.min(RIGHT),
             show_hidden: filter.show_hidden,
+            flat_with_folders: false,
             show_extensions: !session.hide_extensions,
             layout: session.layout,
             sync: false,
@@ -852,9 +864,12 @@ impl AppState {
             self.tab_mut(side).end_typing();
         }
         // A list of the shell (휴지통, 내 PC) does some commands its own way, and refuses those
-        // its capabilities leave out, saying why.
-        let shell = self.shell_refusal(side, &command);
-        let effects = shell.unwrap_or_else(|| self.command(side, command, mods, paging, now));
+        // its capabilities leave out, saying why; a list of what is below a folder refuses to
+        // make items, which would be in no folder the user can tell.
+        let refused = self
+            .shell_refusal(side, &command)
+            .or_else(|| self.deep_refusal(side, &command));
+        let effects = refused.unwrap_or_else(|| self.command(side, command, mods, paging, now));
         Some(effects)
     }
 
@@ -891,6 +906,8 @@ impl AppState {
             Command::Back => self.go(side, Step::Back),
             Command::Forward => self.go(side, Step::Forward),
             Command::HistoryMenu => self.history_menu(),
+            Command::FlatView => self.toggle_flat_view(side),
+            Command::OpenLocation => self.open_location(side),
             Command::CursorUp => self.step_cursor(side, KeyMove::Up, pick, paging),
             Command::CursorDown => self.step_cursor(side, KeyMove::Down, pick, paging),
             Command::CursorLeft => self.step_cursor(side, KeyMove::Left, pick, paging),
@@ -1027,9 +1044,14 @@ impl AppState {
         let tab = self.tab_mut(side);
         match tab.open_target(row) {
             Some(OpenAction::Navigate(folder)) => {
+                // A folder from a list of what is below another may be many folders down: no
+                // one move of the other pane follows it there.
+                let deep = tab.deep().is_some();
                 let name = folder.file_name().map(std::ffi::OsStr::to_os_string);
                 let mut effects = load(self.navigate_shown(side, folder));
-                if let Some(name) = name {
+                if deep {
+                    effects.extend(self.sync_lost());
+                } else if let Some(name) = name {
                     effects.extend(self.sync_open(side, &name));
                 }
                 effects
@@ -1358,18 +1380,31 @@ impl AppState {
         let Some(side) = self.side_of(event.generation()) else {
             return self.tree_loaded(event);
         };
-        let new_rows = matches!(event, LoadEvent::Listed { .. } | LoadEvent::Changes { .. });
+        let new_rows = matches!(
+            event,
+            LoadEvent::Listed { .. } | LoadEvent::Changes { .. } | LoadEvent::Found { .. }
+        );
         let generation = event.generation();
-        let finished = matches!(event, LoadEvent::Listed { .. } | LoadEvent::Failed { .. });
+        let finished = matches!(
+            event,
+            LoadEvent::Listed { .. }
+                | LoadEvent::Failed { .. }
+                | LoadEvent::Found { done: Some(_), .. }
+        );
         match self.panes[side].handle(event) {
             Handled::Stale => Vec::new(),
             // A row a job made may have come: it was selected, and shows.
             Handled::Applied { tab } => {
                 // The trees' nodes of the folder take its folders, once the listing is whole;
-                // a reveal that lacked one of them may go on.
+                // a reveal that lacked one of them may go on. The rows of a list of what is
+                // below the folder are not its folders.
                 let mut effects = Vec::new();
+                if finished {
+                    let left = self.panes[side].tabs_mut()[tab].recheck_left();
+                    effects.extend(left.map(Effect::Recheck));
+                }
                 let listed = &self.panes[side].tabs()[tab];
-                if new_rows && listed.status() == LoadStatus::Ready {
+                if new_rows && listed.status() == LoadStatus::Ready && listed.deep().is_none() {
                     let (folder, entries) = (listed.location(), listed.all());
                     let before = [LEFT, RIGHT].map(|tree| self.trees[tree].selected());
                     let picked = self.pick_tree.selected();
@@ -1565,7 +1600,9 @@ impl AppState {
                 Vec::new()
             }
             // A listing of folders sends nothing else.
-            LoadEvent::Changes { .. }
+            LoadEvent::Found { .. }
+            | LoadEvent::Searching { .. }
+            | LoadEvent::Changes { .. }
             | LoadEvent::Rescan { .. }
             | LoadEvent::Vanished { .. }
             | LoadEvent::Space { .. }
@@ -1584,7 +1621,7 @@ impl AppState {
             .panes
             .iter()
             .flat_map(Pane::tabs)
-            .find(|tab| tab.status() == LoadStatus::Ready && *tab.location() == folder)
+            .find(|tab| tab.lists(&folder))
         else {
             return effects;
         };
@@ -1660,13 +1697,17 @@ impl AppState {
 
     /// Moves the active tab of pane `side` with `step` (back, forward, up), if it can go (a
     /// pinned one stays, and a new tab beside it makes the move); with navigation sync, the
-    /// other pane makes the same move.
+    /// other pane makes the same move, but for the steps between a folder and the list of what
+    /// is below it.
     fn go(&mut self, side: usize, step: Step) -> Vec<Effect> {
+        let follows = step.between_folders(self.tab(side));
         let Some(request) = self.move_shown(side, |tab| step.run(tab)) else {
             return Vec::new();
         };
         let mut effects = vec![Effect::Load(request)];
-        effects.extend(self.sync_step(side, step));
+        if let Some(step) = follows {
+            effects.extend(self.sync_step(side, step));
+        }
         effects
     }
 
@@ -1687,7 +1728,8 @@ impl AppState {
     }
 
     /// Shows or hides the hidden items in every tab of both panes, and the hidden folders of
-    /// the trees.
+    /// the trees. A list of what is below a folder is found again: a walk enters no hidden
+    /// folder while they are hidden.
     fn toggle_hidden(&mut self) -> Vec<Effect> {
         self.show_hidden = !self.show_hidden;
         for pane in &mut self.panes {
@@ -1696,7 +1738,8 @@ impl AppState {
             }
         }
         let show = self.show_hidden;
-        let mut effects = self.with_tree(LEFT, |tree| tree.set_show_hidden(show));
+        let mut effects = self.relist(|tab| tab.deep().is_some());
+        effects.extend(self.with_tree(LEFT, |tree| tree.set_show_hidden(show)));
         effects.extend(self.with_tree(RIGHT, |tree| tree.set_show_hidden(show)));
         effects.extend(self.with_pick_tree(|tree| tree.set_show_hidden(show)));
         effects

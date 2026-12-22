@@ -17,6 +17,7 @@ import { FileList, FileRow, ColumnView } from "file-list.slint";
 import { FileGrid } from "file-grid.slint";
 import { Shortcuts } from "shortcuts.slint";
 import { ScrollCue, EdgeScroll } from "widgets.slint";
+import { DeepStrip } from "deep-strip.slint";
 import { DragPointer, DropPlace, DropAt } from "list-parts.slint";
 import { Tr } from "tr.slint";
 
@@ -247,6 +248,17 @@ export struct PaneView {
     own-view: bool,
     // The parts of the status line, the most worth first, one to a line (`StatusFit`).
     status: string,
+    // The pane lists what is below its folder, however deep (FIND): what the list is, and how
+    // many it has and how far it is, in the strip above it; the folders are being read
+    // (멈추기); it is the flat view (폴더도 보기), with the folders; and what it says in the place
+    // of its rows when it has none.
+    deep: bool,
+    deep-title: string,
+    deep-note: string,
+    deep-going: bool,
+    deep-flat: bool,
+    deep-folders: bool,
+    deep-empty: string,
     // A listing is on its way.
     loading: bool,
     // Why the folder could not be listed; empty when it could.
@@ -752,12 +764,15 @@ export component Pane inherits Rectangle {
     // items a line holds.
     out property <int> page-rows: root.view.mode == 0 ? files.page-rows : grid.page-lines;
     out property <int> line-items: root.view.mode == 0 ? 1 : grid.line-items;
-    // The pane's height besides its list's rows: its tabs, its path row, the list's column head
+    // The pane's height besides its list's rows: its tabs, its path row, the strip above a list
+    // of what is below the folder, the list's column head
     // (the theme's row height; the other views have none, and count it too), the sideways bar
     // under the rows of 자세히 while the columns are wider than the list, and its status bar. The
     // job panel under the panes leaves the panes their rows above it (LAY-09,
     // `Theme.job-panel-height`).
-    out property <length> chrome: tab-strip.height + path-row.height + Theme.row-height + (root.view.mode == 0 ? files.under-rows : 0px) + status-bar.height;
+    out property <length> chrome: tab-strip.height + path-row.height + (root.view.deep ? root.deep-strip-height : 0px) + Theme.row-height + (root.view.mode == 0 ? files.under-rows : 0px) + status-bar.height;
+    // The strip above a list of what is below the folder, while one shows.
+    private property <length> deep-strip-height: 38px;
     // The thumbnail view shows, with its size slider in the status bar.
     private property <bool> thumbs: root.view.mode == 6;
     // The size slider has the keys (as far as the pane knows: it goes with the thumbnail view).
@@ -827,6 +842,9 @@ export component Pane inherits Rectangle {
     // Esc, Tab, Shift+Tab or Enter on the slider, or the slider gone with the thumbnail view:
     // the list takes the keys again.
     callback size-left();
+    // A button of the strip above a list of what is below the folder: deep-stop, deep-folders,
+    // deep-close.
+    callback deep-command(name: string);
     callback row-activated(index: int);
     // A right click on row `index`, before its menu opens; the item menu (`item`) or the
     // folder's is wanted at the point (`x`, `y`) of the window (a right press, a key, a long
@@ -1411,6 +1429,18 @@ export component Pane inherits Rectangle {
             }
         }
 
+        if root.view.deep: DeepStrip {
+            height: root.deep-strip-height;
+            title: root.view.deep-title;
+            note: root.view.deep-note;
+            going: root.view.deep-going;
+            flat: root.view.deep-flat;
+            folders: root.view.deep-folders;
+            command(name) => {
+                root.deep-command(name);
+            }
+        }
+
         // The list, or why there is none.
         Rectangle {
             vertical-stretch: 1;
@@ -1529,7 +1559,16 @@ export component Pane inherits Rectangle {
                 }
             }
 
-            if root.view.loading && root.loading-shown && root.view.rows.length == 0 && root.view.error == "": Text {
+            if root.view.deep-empty != "" && (!root.view.deep-going || root.loading-shown) && root.view.error == "": Text {
+                y: 64px;
+                height: 24px;
+                text: root.view.deep-empty;
+                color: Theme.muted;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+
+            if !root.view.deep && root.view.loading && root.loading-shown && root.view.rows.length == 0 && root.view.error == "": Text {
                 y: 64px;
                 height: 24px;
                 text: Tr.pane-loading;

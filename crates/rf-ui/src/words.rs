@@ -28,11 +28,12 @@ use crate::format::{Rounding, format_size, format_size_rounded, short_path};
 use crate::hashing::HashFailure;
 use crate::i18n::{Arg, OS_ARG, count, number, os_arg, t, t_static};
 use crate::jobs::JobRow;
+use crate::pane::{Asked, Deep, Walk};
 use crate::pick::Validity;
 use crate::state::drop_rule::{DropChoice, Refusal};
 use crate::state::{ClipboardFailure, Column};
 use crate::update::NoInstall;
-use rf_search::{MAX_PATTERN_CHARS, PatternError};
+use rf_search::{MAX_FOUND, MAX_PATTERN_CHARS, PatternError};
 
 /// How many characters a path takes at most in a row of a recovered job, beside its buttons:
 /// the middle of a longer one is left out ([`short_path`]), so that the end of the path stays
@@ -2382,6 +2383,7 @@ pub enum Blocked {
     Share,
     Delete,
     Favorite,
+    FlatView,
 }
 
 /// The notice when a command does nothing in the trash or the computer, and what is possible
@@ -2406,6 +2408,7 @@ pub fn shell_blocked(place: ShellPlace, what: Blocked) -> String {
         Blocked::Share => "share",
         Blocked::Delete => "delete",
         Blocked::Favorite => "favorite",
+        Blocked::FlatView => "flat_view",
     };
     let place = match place {
         ShellPlace::Trash => "trash",
@@ -2415,6 +2418,86 @@ pub fn shell_blocked(place: ShellPlace, what: Blocked) -> String {
         "shell-blocked",
         &[("place", place.into()), ("what", what.into())],
     )
+}
+
+/// The notice when a command would make an item in a list of what is below a folder (the flat
+/// view, what a search found), and the way back to the folder, by its key `up`: `하위 폴더까지
+/// 모은 목록에는 새 폴더를 만들 수 없습니다. 위로(Alt+↑)를 누르면 폴더로 돌아갑니다.`
+pub fn deep_blocked(what: Blocked, up: &str) -> String {
+    let what = match what {
+        Blocked::NewFolder => "new_folder",
+        Blocked::NewFile => "new_file",
+        _ => "paste",
+    };
+    t("deep-blocked", &[("what", what.into()), ("key", up.into())])
+}
+
+/// What a list of what is below a folder is, over it and in the visit history's menu: `하위 항목
+/// 모아 보기` for the flat view, with or without the folders.
+pub fn deep_title(asked: &Asked) -> String {
+    t_static(match asked {
+        Asked::Flat { folders: false } => "deep-title-files",
+        Asked::Flat { folders: true } => "deep-title-items",
+    })
+    .to_owned()
+}
+
+/// The name of such a list of the folder `name`, on its tab and in the visit history's menu:
+/// `사진 (하위 폴더까지)`.
+pub fn deep_place(name: &str, asked: &Asked) -> String {
+    let Asked::Flat { .. } = asked;
+    t("deep-place-flat", &[("name", name.into())])
+}
+
+/// What the 경로 column of such a list says of an item in the folder itself, whose way from there
+/// is empty: `이 폴더`.
+pub fn deep_here() -> &'static str {
+    t_static("deep-here")
+}
+
+/// How far such a list is, beside its title: how many items it has (`rows`, or what the walk
+/// under way has found), the folders read while the walk is on its way or once the user stopped
+/// it, that it stopped at its most, and what could not be read.
+pub fn deep_note(deep: &Deep, rows: usize) -> String {
+    let found = |n: usize| t("deep-found", &[("count", count(n))]);
+    let folders = number(deep.folders());
+    match deep.walk() {
+        Walk::Going => {
+            [found(deep.found()), t("deep-going", &[("count", folders)])].join(STATUS_SEPARATOR)
+        }
+        Walk::Stopped => {
+            [found(rows), t("deep-stopped", &[("count", folders)])].join(STATUS_SEPARATOR)
+        }
+        Walk::Ended(walked) => {
+            let mut parts = vec![found(rows)];
+            if walked.limited {
+                parts.push(t("deep-limited", &[("count", count(MAX_FOUND))]));
+            }
+            if walked.unread_folders > 0 {
+                parts.push(t(
+                    "deep-unread-folders",
+                    &[("count", number(walked.unread_folders))],
+                ));
+            }
+            if walked.unread_files > 0 {
+                parts.push(t(
+                    "deep-unread-files",
+                    &[("count", number(walked.unread_files))],
+                ));
+            }
+            parts.join(STATUS_SEPARATOR)
+        }
+    }
+}
+
+/// What such a list says in the place of its rows when it has none: nothing found yet, or
+/// nothing there.
+pub fn deep_empty(deep: &Deep) -> &'static str {
+    t_static(match (deep.walk(), deep.asked()) {
+        (Walk::Going, _) => "deep-empty-going",
+        (_, Asked::Flat { folders: false }) => "deep-empty-files",
+        (_, Asked::Flat { folders: true }) => "deep-empty-items",
+    })
 }
 
 /// What shows beside the pointer of a drag over the 휴지통 of the sidebar: a drop there sends
@@ -2861,7 +2944,10 @@ pub fn pick_problem(validity: Validity, mode: TransferMode, at_least: bool) -> S
         Validity::IntoSource => "pick-problem-into-moved",
         Validity::SameFolder => "pick-problem-same-folder",
         Validity::NotAFolder => "pick-problem-not-a-folder",
-        Validity::ShellPlace | Validity::ForeignToTrash => "pick-problem-shell-place",
+        // The picker's targets are folders: no list of what is below one is among them.
+        Validity::ShellPlace | Validity::ForeignToTrash | Validity::DeepList => {
+            "pick-problem-shell-place"
+        }
         Validity::NotWritable => "pick-problem-not-writable",
         Validity::OtherVolume => "pick-problem-other-volume",
         Validity::NotEnoughSpace { need, available } => {
@@ -3127,6 +3213,7 @@ pub fn drop_refused(validity: Validity) -> String {
         Validity::SameFolder => "drop-refused-same-folder",
         Validity::NotAFolder => "drop-refused-not-a-folder",
         Validity::ShellPlace => "drop-refused-shell-place",
+        Validity::DeepList => "drop-refused-deep-list",
         Validity::ForeignToTrash => "drop-refused-foreign-to-trash",
         // A place that takes them with a warning is no refusal; a drop never takes items out of
         // the trash.

@@ -89,6 +89,7 @@ use rf_platform::dnd::{
 };
 use rf_platform::shell::{Owner, WindowPoint};
 use rf_platform::window::{Told, WindowError};
+use rf_vfs::CancelToken;
 use slint::language::DragAction;
 use slint::winit_030::winit::event::{
     ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent as WinitEvent,
@@ -109,6 +110,7 @@ use crate::keys::{self, Command, Mods};
 use crate::loader::{CopyChecks, LoadEvent, LoadTicket, Loader, Looked};
 use crate::notify::{NOTICE_WAIT, Notifier, OsNotifier, SlintTray, Tray};
 use crate::open::ShellNews;
+use crate::pane::{Recheck, TabPlace};
 use crate::pick::POLICIES;
 use crate::places::{self, Place};
 use crate::preview::{self, PREVIEW_DELAY};
@@ -1234,6 +1236,10 @@ fn connect_view(window: &MainWindow, id: WindowId) {
             "folders-first" => c.update(|state| state.toggle_folders_first(side)),
             "apply-below" => c.update(|state| state.apply_view_to_subfolders(side)),
             "reset-view" => c.update(|state| state.reset_view(side)),
+            // The strip above a list of what is below the folder.
+            "deep-stop" => c.update(|state| state.deep_stop(side)),
+            "deep-folders" => c.update(|state| state.deep_folders(side)),
+            "deep-close" => c.update(|state| state.deep_close(side)),
             // "focus-size" (the slider takes the keys) is the window's alone.
             _ => {}
         });
@@ -1386,6 +1392,15 @@ fn check_folders(folders: Vec<VPath>, id: WindowId) {
             .unwrap_or_default();
         post(id, move |c| {
             c.update(|state| state.folders_checked(&found));
+        });
+    });
+}
+
+/// Lists the folder `path` of the tab that shows generation `generation` again `after` a while.
+fn reload_later(id: WindowId, generation: u64, path: VPath, after: Duration) {
+    slint::Timer::single_shot(after, move || {
+        with(id, |c| {
+            c.update(|state| state.reload_due(generation, &path, Instant::now()));
         });
     });
 }
@@ -2237,11 +2252,14 @@ pub struct Controller {
     /// The lines of the visit history's menu (NAV-04), filled as it opens, and the folder each
     /// line names, by its way and its place.
     visit_rows: Rc<VecModel<VisitEntry>>,
-    visit_paths: RefCell<Vec<(i32, i32, VPath)>>,
+    visit_places: RefCell<Vec<(i32, i32, TabPlace)>>,
     /// The models of the destination picker's view.
     pick: PickModels,
     /// The running loads of the tabs and the tree, by the generation of their request.
     tickets: RefCell<HashMap<u64, LoadTicket>>,
+    /// Stops the looks at what jobs touched below a tab's folder ([`Effect::Recheck`]), by the
+    /// generation of the tab's request.
+    rechecks: RefCell<HashMap<u64, CancelToken>>,
     /// The sidebar's places, the roots of the tree, once found.
     places: RefCell<Vec<Place>>,
     /// The rows of the sidebar's two trees: the shared one (or the left pane's), then the
@@ -2250,9 +2268,9 @@ pub struct Controller {
     /// The rows of the list of folders under a `›` of a path row.
     subfolder_rows: Rc<VecModel<FolderMenuRow>>,
     panes: [PaneModels; 2],
-    /// The tab (its position) and folder each pane showed at the last redraw: a pane that
-    /// shows another folder or tab scrolls to its cursor, or its top.
-    shown: RefCell<[Option<(usize, VPath)>; 2]>,
+    /// The tab (its position) and the place each pane showed at the last redraw: a pane that
+    /// shows another place or tab scrolls to its cursor, or its top.
+    shown: RefCell<[Option<(usize, TabPlace)>; 2]>,
     /// The settings as last read or written, with the keys of a newer version: a save writes
     /// them with what the window shows then. One copy for every window ([`Shared`]).
     settings: Rc<RefCell<Settings>>,
@@ -2493,9 +2511,10 @@ impl Controller {
             name_serial: Cell::new(0),
             dialog_serial: Cell::new(0),
             visit_rows,
-            visit_paths: RefCell::new(Vec::new()),
+            visit_places: RefCell::new(Vec::new()),
             pick: PickModels::default(),
             tickets: RefCell::new(HashMap::new()),
+            rechecks: RefCell::new(HashMap::new()),
             places: RefCell::new(Vec::new()),
             tree_rows,
             subfolder_rows: Rc::new(VecModel::default()),
@@ -3789,14 +3808,14 @@ impl Controller {
             .borrow()
             .as_ref()
             .map_or_else(Vec::new, |state| ui_bridge::visit_rows(state, way));
-        let (rows, paths): (Vec<VisitEntry>, Vec<(i32, i32, VPath)>) = lines
+        let (rows, places): (Vec<VisitEntry>, Vec<_>) = lines
             .into_iter()
-            .map(|(row, path)| {
-                let place = (row.way, row.index, path);
-                (row, place)
+            .map(|(row, place)| {
+                let shown = (row.way, row.index, place);
+                (row, shown)
             })
             .unzip();
-        *self.visit_paths.borrow_mut() = paths;
+        *self.visit_places.borrow_mut() = places;
         ui_bridge::set_rows(&self.visit_rows, rows);
     }
 
@@ -3804,11 +3823,11 @@ impl Controller {
     /// apps and folders, in the same places.
     fn retitle_menu_lines(&self) {
         let lines: Vec<VisitEntry> = self
-            .visit_paths
+            .visit_places
             .borrow()
             .iter()
-            .map(|(way, index, path)| VisitEntry {
-                title: ui_bridge::visit_title(path).into(),
+            .map(|(way, index, place)| VisitEntry {
+                title: ui_bridge::visit_title(place).into(),
                 way: *way,
                 index: *index,
             })
@@ -3834,7 +3853,7 @@ impl Controller {
             return;
         };
         let shown = self
-            .visit_paths
+            .visit_places
             .borrow()
             .iter()
             .find(|(each, place, _)| *each == way && *place == index)
@@ -4022,6 +4041,8 @@ impl Controller {
             "open-with" => Command::OpenWith,
             "run-as-admin" => Command::RunAsAdmin,
             "open-terminal" => Command::OpenTerminal,
+            "flat-view" => Command::FlatView,
+            "open-location" => Command::OpenLocation,
             "system-properties" => Command::SystemProperties,
             _ => return,
         };
@@ -4094,12 +4115,14 @@ impl Controller {
                 | Effect::InspectTarget { .. }
                 | Effect::FindPlaces
                 | Effect::LookAtAsked { .. }
+                | Effect::Recheck(_)
                 | Effect::ReadSpace { .. } => self.on_worker(effect),
                 Effect::SaveLog { report, folder } => self.save_log(report, folder),
                 Effect::Quit => self.quit(),
                 Effect::Removal(_) | Effect::Update(_) => self.app_work(effect),
                 Effect::Notify(_) | Effect::ToTray | Effect::FromTray => self.desktop(effect),
                 Effect::Sort(_)
+                | Effect::SortFound { .. }
                 | Effect::MatchNames(_)
                 | Effect::Preview(_)
                 | Effect::StopPreview
@@ -4126,11 +4149,7 @@ impl Controller {
                     generation,
                     path,
                     after,
-                } => slint::Timer::single_shot(after, move || {
-                    with(id, |c| {
-                        c.update(|state| state.reload_due(generation, &path, Instant::now()));
-                    });
-                }),
+                } => reload_later(id, generation, path, after),
                 Effect::Notice(_)
                 | Effect::EditPath(_)
                 | Effect::FillPath { .. }
@@ -4278,6 +4297,7 @@ impl Controller {
                 });
             }
             Effect::ReadSpace { tabs, drives } => self.read_space(tabs, drives),
+            Effect::Recheck(asked) => self.look_again(asked),
             Effect::FindPlaces => find_places(id),
             Effect::LookAtAsked { path, select } => self.look_at_asked(path, select),
             Effect::CheckFolders(folders) => check_folders(folders, id),
@@ -4286,18 +4306,7 @@ impl Controller {
                 sources,
                 index,
             } => keep_dropped(generation, sources, index, id),
-            Effect::FindExisting { generation, path } => {
-                let loader = self.loader.clone();
-                spawn_worker(id, "rf-ui-vanished", move || {
-                    std::thread::sleep(VANISHED_SETTLE);
-                    let found = loader.nearest_existing_parent(&path);
-                    post(id, move |c| {
-                        c.update(|state| {
-                            state.found_existing(generation, &path, found, Instant::now())
-                        });
-                    });
-                });
-            }
+            Effect::FindExisting { generation, path } => self.find_existing(generation, path),
             Effect::InspectTarget {
                 generation,
                 path,
@@ -4314,6 +4323,7 @@ impl Controller {
             // `apply` carries these out itself: it hands only the ones above to this method.
             Effect::Load(_)
             | Effect::Sort(_)
+            | Effect::SortFound { .. }
             | Effect::MatchNames(_)
             | Effect::Preview(_)
             | Effect::StopPreview
@@ -4362,6 +4372,45 @@ impl Controller {
             | Effect::CloseWindow
             | Effect::AskQuit => {}
         }
+    }
+
+    /// Finds the folder nearest to `path`, which the tab of `generation` showed and which has
+    /// gone, once a folder replaced in one go has had time to come back.
+    fn find_existing(&self, generation: u64, path: VPath) {
+        let id = self.id;
+        let loader = self.loader.clone();
+        spawn_worker(id, "rf-ui-vanished", move || {
+            std::thread::sleep(VANISHED_SETTLE);
+            let found = loader.nearest_existing_parent(&path);
+            post(id, move |c| {
+                c.update(|state| state.found_existing(generation, &path, found, Instant::now()));
+            });
+        });
+    }
+
+    /// Looks again at the rows `asked` names of a list of what is below a folder, on a worker
+    /// ([`Loader::recheck`]): what has changed comes back as the changes of a watched folder do.
+    fn look_again(&self, asked: Recheck) {
+        let id = self.id;
+        let loader = self.loader.clone();
+        let generation = asked.generation;
+        let cancel = self
+            .rechecks
+            .borrow_mut()
+            .entry(generation)
+            .or_default()
+            .clone();
+        spawn_worker(id, "rf-ui-recheck", move || {
+            let changes = loader.recheck(&asked, &cancel);
+            if !changes.is_empty() {
+                post(id, move |c| {
+                    c.loaded(LoadEvent::Changes {
+                        generation,
+                        changes,
+                    });
+                });
+            }
+        });
     }
 
     /// Gives the keys to the part of the window `effect` names: the filter box, the tree, the
@@ -4470,6 +4519,8 @@ impl Controller {
             // Carried out by `apply`.
             Effect::Load(_)
             | Effect::Sort(_)
+            | Effect::SortFound { .. }
+            | Effect::Recheck(_)
             | Effect::MatchNames(_)
             | Effect::Preview(_)
             | Effect::StopPreview
@@ -4590,6 +4641,13 @@ impl Controller {
         };
         // Dropped outside the borrow: a drop waits for a sink call in progress.
         drop(stale);
+        self.rechecks.borrow_mut().retain(|generation, cancel| {
+            let wanted = live.contains(generation);
+            if !wanted {
+                cancel.cancel();
+            }
+            wanted
+        });
     }
 
     fn notice(&self, text: &str) {
@@ -4633,14 +4691,16 @@ impl Controller {
             for side in [LEFT, RIGHT] {
                 let pane = &state.panes()[side];
                 self.panes[side].set_show_extensions(state.show_extensions());
-                self.panes[side].set_cut(state.cut_names(pane.active_tab().location()));
+                self.panes[side].set_cut(state.cut_names(pane.active_tab()));
                 self.panes[side].set_drives(pane.active_tab().location(), state.places());
                 let mut view = self.panes[side].view_with(
                     pane,
                     side == state.active(),
                     state.drive_free_of(pane.active_tab().location()),
                 );
-                view.own_view = state.views().own(pane.active_tab().location()).is_some();
+                // A list of what is below the folder has a view that goes with it.
+                view.own_view = pane.active_tab().deep().is_none()
+                    && state.views().own(pane.active_tab().location()).is_some();
                 let chevron = state
                     .subfolders()
                     .filter(|list| list.side() == side)
@@ -4652,7 +4712,7 @@ impl Controller {
                     window.set_right_pane(view);
                 }
                 let tab = pane.active_tab();
-                let now_shown = Some((pane.active(), tab.location().clone()));
+                let now_shown = Some((pane.active(), tab.place()));
                 if shown[side] != now_shown {
                     shown[side] = now_shown;
                     scrolls.push((side, tab.selection().cursor().unwrap_or(0)));
@@ -4827,6 +4887,12 @@ impl Controller {
             // A sort no thread can be started for comes back failed, and the state says so.
             Effect::Sort(request) => {
                 let _ = self.sorter.submit(request);
+            }
+            // The walk sorts what it finds itself.
+            Effect::SortFound { generation, sort } => {
+                if let Some(ticket) = self.tickets.borrow().get(&generation) {
+                    ticket.set_sort(sort);
+                }
             }
             // As a sort; the pattern window says so.
             Effect::MatchNames(request) => {

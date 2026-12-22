@@ -24,13 +24,14 @@
 use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
-use rf_core::{EntryKind, VPath};
+use rf_core::EntryKind;
 
 use super::layout::Step;
 use super::long_press::Spot;
 use super::{AppState, Effect, MenuShown, load};
 use crate::dialogs::{Modal, NameDialog};
 use crate::history::{HISTORY_MENU, Way};
+use crate::pane::TabPlace;
 
 /// How far, in logical pixels, a swipe goes before it moves in the history.
 pub const SWIPE_DISTANCE: f32 = 80.0;
@@ -291,9 +292,9 @@ impl AppState {
         );
     }
 
-    /// The folders the visit history's menu lists `way` for the active pane's tab: the nearest
+    /// The places the visit history's menu lists `way` for the active pane's tab: the nearest
     /// first, [`HISTORY_MENU`] at most.
-    pub fn history_entries(&self, way: Way) -> Vec<VPath> {
+    pub fn history_entries(&self, way: Way) -> Vec<TabPlace> {
         self.tab(self.active)
             .history()
             .list(way)
@@ -314,13 +315,13 @@ impl AppState {
     }
 
     /// Entry `index` of the visit history's menu `way` was chosen (0 the nearest), which named
-    /// the folder `shown`: the active pane goes there in one move, in a new tab beside a pinned
+    /// the place `shown`: the active pane goes there in one move, in a new tab beside a pinned
     /// one, and navigation sync makes the same move in the other pane. When the history no
     /// longer has `shown` there (the pane moved while the menu showed: its folder was deleted,
-    /// a job's end), the pane goes to `shown` as to a typed path, the folder the line named,
-    /// rather than to whatever that place holds now. Nothing while a window shows over the main
+    /// a job's end), the pane goes to the folder of `shown` as to a typed path, the folder the
+    /// line named, rather than to whatever that place holds now. Nothing while a window shows over the main
     /// one, or past the entries the menu lists.
-    pub fn history_chosen(&mut self, way: Way, index: usize, shown: &VPath) -> Vec<Effect> {
+    pub fn history_chosen(&mut self, way: Way, index: usize, shown: &TabPlace) -> Vec<Effect> {
         if self.modal.is_some() || self.quitting || index >= HISTORY_MENU {
             return Vec::new();
         }
@@ -329,7 +330,7 @@ impl AppState {
         if self.history_entries(way).get(index) == Some(shown) {
             return self.go(side, Step::to(way, index));
         }
-        load(self.navigate_shown(side, shown.clone()))
+        load(self.navigate_shown(side, shown.folder.clone()))
     }
 
     /// What a left press on row `row` of pane `side` is to the slow second click, before the
@@ -374,7 +375,7 @@ impl AppState {
             return Vec::new();
         };
         let is_dir = entry.kind == EntryKind::Dir;
-        let Ok(path) = tab.location().join(&entry.name) else {
+        let Some(path) = tab.path_of(entry) else {
             return Vec::new();
         };
         if let Some(dialog) = NameDialog::rename(path, is_dir, target.side) {

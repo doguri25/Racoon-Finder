@@ -353,6 +353,9 @@ impl AppState {
         if self.trash_spot(spot) {
             return Hover::Refused(Validity::ForeignToTrash);
         }
+        if self.deep_list_at(spot) {
+            return Hover::Refused(Validity::DeepList);
+        }
         if let Some(refused) = refusal(sources, &folder) {
             return Hover::Refused(refused);
         }

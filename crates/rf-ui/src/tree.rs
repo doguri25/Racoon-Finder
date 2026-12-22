@@ -543,6 +543,7 @@ impl Tree {
             generation,
             path: node.path.clone(),
             sort: SortSpec::default(),
+            deep: None,
         }
     }
 

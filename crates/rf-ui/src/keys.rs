@@ -88,6 +88,12 @@ pub enum Command {
     /// current one, and the folders behind, as File Explorer's list of recent locations has
     /// them. A right click or a long press on either button lists that way's alone.
     HistoryMenu,
+    /// Show everything below the folder in the list, however deep, or the folder again (하위
+    /// 항목 모아 보기, FIND-06).
+    FlatView,
+    /// Open the folder of the item chosen in a list of what is below a folder, in a new tab with
+    /// the item selected (파일 위치 열기, FIND-03).
+    OpenLocation,
     /// Edit the path as text.
     EditPath,
     /// The toolbar's filter box (이 폴더에서 거르기) takes the keys.
@@ -234,6 +240,7 @@ impl Command {
             self,
             Command::SwitchPane
                 | Command::Open
+                | Command::OpenLocation
                 | Command::CursorUp
                 | Command::CursorDown
                 | Command::CursorLeft
@@ -856,6 +863,10 @@ static WINDOWS: &[(Chord, Command)] = &[
     // File Explorer has no key for its list of recent locations; Alt+↓ opens a drop-down list
     // in Windows, and goes with Alt+← and Alt+→ beside it.
     (k(Key::DownArrow, ALT), C::HistoryMenu),
+    // File Explorer has no key for either: its search's 파일 위치 열기 is a menu item, and Total
+    // Commander's flat view is Ctrl+B, the folder tree's here.
+    (c('b', CTRL_SHIFT), C::FlatView),
+    (k(Key::Return, CTRL), C::OpenLocation),
     (c('l', CTRL), C::EditPath),
     (c('d', ALT), C::EditPath),
     (k(Key::F4, NONE), C::EditPath),
@@ -1009,6 +1020,10 @@ static MACOS: &[(Chord, Command)] = &[
     // Finder lists its history only from a long press on its buttons, with no key; ⌘↓ is its
     // 열기, so ⌥⌘↓, which neither Finder nor macOS takes.
     (k(Key::DownArrow, CMD_OPT), C::HistoryMenu),
+    // Finder has no flat view, and its ⌘R (show the original, the enclosing folder in a search)
+    // is 새로 고침 here.
+    (c('b', CMD_SHIFT), C::FlatView),
+    (k(Key::Return, CMD), C::OpenLocation),
     (c('g', CMD_SHIFT), C::EditPath),
     (c('f', CMD), C::FocusFilter),
     (c('r', CMD), C::Refresh),
@@ -1262,6 +1277,9 @@ mod tests {
             (key(Key::RightArrow), ALT, C::Forward),
             // The visit history's menu: the key of a drop-down list, by Alt+← and Alt+→.
             (key(Key::DownArrow), ALT, C::HistoryMenu),
+            // Slint reports the shifted letter.
+            (text("B"), CTRL_SHIFT, C::FlatView),
+            (key(Key::Return), CTRL, C::OpenLocation),
             (text("l"), CTRL, C::EditPath),
             (text("d"), ALT, C::EditPath),
             (key(Key::F4), NONE, C::EditPath),
@@ -1359,6 +1377,8 @@ mod tests {
             (key(Key::RightArrow), CMD, C::Forward),
             // The visit history's menu, by ⌘↓ (열기).
             (key(Key::DownArrow), CMD_OPT, C::HistoryMenu),
+            (text("B"), CMD_SHIFT, C::FlatView),
+            (key(Key::Return), CMD, C::OpenLocation),
             (text("G"), CMD_SHIFT, C::EditPath),
             (text("f"), CMD, C::FocusFilter),
             (text("r"), CMD, C::Refresh),
@@ -2344,7 +2364,7 @@ mod tests {
             // Explorer goes full screen with F11.
             (key(Key::F6), SHIFT),
             (key(Key::F11), NONE),
-            (key(Key::Return), CTRL),
+            (key(Key::Return), CTRL_SHIFT),
             (key(Key::Backspace), CTRL),
             (key(Key::LeftArrow), CTRL_SHIFT),
             (key(Key::UpArrow), CTRL_ALT),

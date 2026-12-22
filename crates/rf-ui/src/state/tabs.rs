@@ -176,7 +176,7 @@ impl AppState {
         if *tab.location() == folder {
             return Some(tab.navigate(folder));
         }
-        self.go_or_fork(side, index, |tab| Some(tab.navigate(folder)))
+        self.go_or_fork(side, index, |tab| Some(tab.navigate(folder.clone())))
     }
 
     /// Moves the tab pane `side` shows with `go` (a step back, forward or up), if it can go:
@@ -184,7 +184,7 @@ impl AppState {
     pub(super) fn move_shown(
         &mut self,
         side: usize,
-        go: impl FnOnce(&mut Tab) -> Option<LoadRequest>,
+        go: impl Fn(&mut Tab) -> Option<LoadRequest>,
     ) -> Option<LoadRequest> {
         let index = self.panes[side].active();
         self.go_or_fork(side, index, go)
@@ -197,7 +197,7 @@ impl AppState {
         &mut self,
         side: usize,
         index: usize,
-        go: impl FnOnce(&mut Tab) -> Option<LoadRequest>,
+        go: impl Fn(&mut Tab) -> Option<LoadRequest>,
     ) -> Option<LoadRequest> {
         let pane = &mut self.panes[side];
         let tab = pane.tabs_mut().get_mut(index)?;
@@ -206,6 +206,10 @@ impl AppState {
         }
         let mut fork = tab.fork();
         let request = go(&mut fork)?;
+        // Between a folder and the list of what is below it, a pinned tab keeps its folder.
+        if fork.location() == tab.location() {
+            return go(tab);
+        }
         let shown = (pane.active() != index).then(|| pane.active_tab().id());
         pane.open_beside(index, fork);
         if let Some(at) = shown.and_then(|id| pane.position(id)) {

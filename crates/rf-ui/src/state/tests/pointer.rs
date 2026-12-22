@@ -3,6 +3,7 @@
 //! controller.
 
 use super::*;
+use crate::pane::TabPlace;
 use crate::settings::{LONG_PRESS_DEFAULT_MS, LONG_PRESS_MAX_MS, LONG_PRESS_MIN_MS};
 use crate::state::{SWIPE_DISTANCE, SelectState};
 
@@ -471,7 +472,7 @@ mod visits {
             .history_entries(way)
             .get(index)
             .cloned()
-            .unwrap_or_else(|| folder("없는 줄"));
+            .unwrap_or_else(|| folder("없는 줄").into());
         state.history_chosen(way, index, &shown)
     }
 
@@ -481,7 +482,7 @@ mod visits {
         let sub = folder("a").join("sub").expect("a name");
         // At b, after a and its sub: behind are sub, then a; nothing ahead.
         assert_eq!(state.history_entries(Way::Back), [sub.clone(), folder("a")]);
-        assert_eq!(state.history_entries(Way::Forward), []);
+        assert_eq!(state.history_entries(Way::Forward), [] as [TabPlace; 0]);
         // The farther one, in one move: two steps back.
         let effects = jump(&mut state, Way::Back, 1);
         assert_eq!(the_load(&effects).path, folder("a"));
@@ -491,7 +492,7 @@ mod visits {
             state.history_entries(Way::Forward),
             [sub.clone(), folder("b")]
         );
-        assert_eq!(state.history_entries(Way::Back), []);
+        assert_eq!(state.history_entries(Way::Back), [] as [TabPlace; 0]);
         let effects = jump(&mut state, Way::Forward, 1);
         assert_eq!(the_load(&effects).path, folder("b"));
         assert_eq!(state.history_entries(Way::Back), [sub, folder("a")]);
@@ -511,12 +512,12 @@ mod visits {
         // nearest behind is b now. The line still goes to sub, as a typed path goes, not to b.
         state.go_to(folder("c"));
         assert_eq!(state.history_entries(Way::Back)[0], folder("b"));
-        let effects = state.history_chosen(Way::Back, 0, &sub);
+        let effects = state.history_chosen(Way::Back, 0, &sub.clone().into());
         assert_eq!(the_load(&effects).path, sub);
         assert_eq!(shown(&state, LEFT), sub);
         // A visit of its own: c is behind it now, and nothing ahead.
         assert_eq!(state.history_entries(Way::Back)[0], folder("c"));
-        assert_eq!(state.history_entries(Way::Forward), []);
+        assert_eq!(state.history_entries(Way::Forward), [] as [TabPlace; 0]);
     }
 
     #[test]

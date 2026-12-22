@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rf_core::{Entry, ErrorKind, Os, Scheme, VPath};
 use rf_ui::loader::{FolderName, LoadEvent, LoadRequest, LoadTicket, Loader, NamesRequest};
-use rf_ui::pane::{Handled, LoadStatus, Pane};
+use rf_ui::pane::{Asked, Handled, LoadStatus, Pane, Row};
 use rf_vfs::{
     CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, LocalProvider, Provider, ReadStream,
     RenameMode, SortSpec, Vfs, VisibilityFilter, WatchHandle, WatchSink, WriteMode, WriteStream,
@@ -32,6 +32,7 @@ fn request(path: VPath) -> LoadRequest {
         generation: 1,
         path,
         sort: SortSpec::default(),
+        deep: None,
     }
 }
 
@@ -1101,4 +1102,94 @@ fn a_newer_look_at_copies_stops_the_one_before() {
     checks.stop();
     assert!(second.is_cancelled());
     assert!(checks.start().is_cancelled());
+}
+
+/// The names of the rows, `/` between the folders on every system.
+fn below(rows: &[Row]) -> Vec<String> {
+    rows.iter()
+        .map(|row| {
+            let parts: Vec<_> = Path::new(&row.name)
+                .iter()
+                .map(|part| part.to_string_lossy().into_owned())
+                .collect();
+            parts.join("/")
+        })
+        .collect()
+}
+
+/// A flat view through a real pane and loader: every file below the folder, then what a job did
+/// to some of them, looked at again by [`Loader::recheck`].
+#[test]
+fn a_flat_view_lists_every_file_below_and_follows_what_the_app_did() {
+    let t = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("1/report.txt", "one"),
+        ("2/report.txt", "two"),
+        ("x.txt", "x"),
+    ] {
+        let path = t.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let folder = local(t.path());
+    let (mut pane, _) = Pane::new(folder.clone(), VisibilityFilter::default());
+    let request = pane.tabs_mut()[0].show_deep(Asked::Flat { folders: false });
+    let generation = request.generation;
+    let (tx, rx) = mpsc::channel();
+    let loader = loader();
+    let _ticket = loader.request(request, sender(&tx));
+    let deadline = Instant::now() + WAIT;
+    while pane.active_tab().walking() {
+        let event = rx
+            .recv_timeout(left(deadline, "the end of the walk"))
+            .expect("an event");
+        pane.handle(event);
+    }
+    let shown = |pane: &Pane| below(pane.active_tab().visible());
+    assert_eq!(shown(&pane), ["1/report.txt", "2/report.txt", "x.txt"]);
+
+    // One is moved away and another renamed: the app looks at those again, and at no others (a
+    // file another app adds shows after F5).
+    std::fs::remove_file(t.path().join("1").join("report.txt")).unwrap();
+    std::fs::rename(
+        t.path().join("2").join("report.txt"),
+        t.path().join("2").join("summary.txt"),
+    )
+    .unwrap();
+    std::fs::write(t.path().join("new.txt"), "new").unwrap();
+    let at = |month: &str, name: &str| {
+        folder
+            .join(month)
+            .and_then(|path| path.join(name))
+            .expect("a name")
+    };
+    let asked = pane.tabs_mut()[0]
+        .recheck(&[
+            (at("1", "report.txt"), None),
+            (at("2", "summary.txt"), Some(at("2", "report.txt"))),
+            (at("2", "report.txt"), None),
+        ])
+        .expect("three items of the list");
+    assert_eq!(loader.recheck(&asked, &CancelToken::new()).len(), 3);
+    let stopped = CancelToken::new();
+    stopped.cancel();
+    assert_eq!(loader.recheck(&asked, &stopped), []);
+    let changes = loader.recheck(&asked, &CancelToken::new());
+    pane.handle(LoadEvent::Changes {
+        generation,
+        changes,
+    });
+    assert_eq!(shown(&pane), ["2/summary.txt", "x.txt"]);
+
+    // A whole folder goes, and its rows with it.
+    std::fs::remove_dir_all(t.path().join("2")).unwrap();
+    let asked = pane.tabs_mut()[0]
+        .recheck(&[(folder.join("2").expect("a name"), None)])
+        .expect("a folder with rows of the list");
+    let changes = loader.recheck(&asked, &CancelToken::new());
+    pane.handle(LoadEvent::Changes {
+        generation,
+        changes,
+    });
+    assert_eq!(shown(&pane), ["x.txt"]);
 }

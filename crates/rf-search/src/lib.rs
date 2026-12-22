@@ -17,4 +17,4 @@ pub use pattern::{
     MAX_PATTERN_CHARS, NamePattern, PATTERN_SIZE_LIMIT, PatternError, PatternSyntax,
 };
 pub use query::{Kinds, Query, Scope, SizeRange, TimeBy, TimeRange};
-pub use walk::{MAX_FOUND, Step, Walked, item_path, walk};
+pub use walk::{MAX_FOUND, Step, Walked, item_path, look_again, walk};

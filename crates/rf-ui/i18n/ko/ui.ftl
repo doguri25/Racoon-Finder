@@ -42,6 +42,8 @@ command-run-as-admin = 관리자 권한으로 실행
 command-open-with = 연결 프로그램으로 열기…
 command-quick-look = 빠른 보기
 command-open-terminal = 터미널에서 열기
+# 여러 폴더의 항목을 모은 목록에서: 항목이 든 폴더를 새 탭에 연다.
+command-open-location = 파일 위치 열기
 # 시스템의 파일 관리자(WINX-08). 앱이 탐색기를 대신할 때도 그것이 열린다.
 command-system-files = { $os ->
         [macos] Finder에서 열기
@@ -120,6 +122,10 @@ view-then-sort = 2차 정렬
 view-then-none = 없음
 view-folders-first = 폴더 먼저
 view-columns = 열
+# 보기 ▸ 보기 방식: 폴더 아래의 모든 파일을 한 목록에 (FIND-06).
+view-flat = 하위 파일 모아 보기
+# 모은 목록에 폴더도 함께.
+view-flat-folders = 폴더도 보기
 view-column-order = 열 순서
 view-column-left = 왼쪽으로
 view-column-right = 오른쪽으로
@@ -236,6 +242,9 @@ pane-path = 경로
 pane-loading = 불러오는 중…
 pane-cannot-open = 이 폴더를 열 수 없습니다
 pane-retry = 다시 시도
+# 여러 폴더의 항목을 모은 목록 위의 띠: 폴더 읽기를 멈추기, 목록을 닫고 폴더 보기.
+deep-stop = 멈추기
+deep-close = 폴더로 돌아가기
 # 썸네일 보기의 크기 막대.
 pane-thumb-size = 썸네일 크기
 # 경로 조각의 ›에 뜨는 도움말.

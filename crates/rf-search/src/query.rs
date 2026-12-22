@@ -134,6 +134,19 @@ pub struct Scope {
     pub visibility: VisibilityFilter,
 }
 
+impl Scope {
+    /// Whether a walk takes the item `entry` of a folder it reads for one that is there: not a
+    /// hidden one it is not to show, nor a folder that is left out.
+    pub fn lets_in(&self, entry: &Entry) -> bool {
+        let left_out = entry.kind == EntryKind::Dir
+            && self
+                .excluded
+                .as_ref()
+                .is_some_and(|names| names.matches(&entry.name));
+        self.visibility.is_visible(entry) && !left_out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};

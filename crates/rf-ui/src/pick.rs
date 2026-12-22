@@ -64,7 +64,7 @@ pub fn overwrites(policy: ConflictPolicy) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickRequest {
     pub mode: TransferMode,
-    /// The items, all in `from_dir`.
+    /// The items, all in `from_dir`, but for those of a list of what is below a folder.
     pub sources: Vec<VPath>,
     /// The bytes of the items that are no folder; what is inside a folder is not counted.
     pub file_bytes: u64,
@@ -73,17 +73,54 @@ pub struct PickRequest {
     /// How many of the items are links or other items that are neither a file nor a folder:
     /// they have no size to add.
     pub other_count: usize,
-    /// The folder the items are in.
+    /// The folder the items are in; the first one's, when they are in several.
     pub from_dir: VPath,
 }
 
 impl PickRequest {
+    /// Whether every item is in `folder` already.
+    fn all_in(&self, folder: &VPath) -> bool {
+        let in_folder = |source: &VPath, folder: &VPath| source.parent().as_ref() == Some(folder);
+        // Items of the trash are in the shell's list, not in the bin they come from, and a
+        // request without items is for the folder alone.
+        if self
+            .sources
+            .first()
+            .is_none_or(|first| !in_folder(first, &self.from_dir))
+        {
+            return *folder == self.from_dir;
+        }
+        self.sources.iter().all(|source| in_folder(source, folder))
+    }
+
+    /// The items a copy or a move into `folder` is of: a move leaves out those that are there
+    /// already (some of several folders' may be), since it would do nothing to them (DND-09).
+    fn going_to(&self, folder: &VPath) -> Vec<VPath> {
+        moving(self.mode, &self.sources, folder)
+    }
+
     /// How many of the items are files: neither a folder nor a link or the like.
     pub fn file_count(&self) -> usize {
         self.sources
             .len()
             .saturating_sub(self.folder_count)
             .saturating_sub(self.other_count)
+    }
+}
+
+/// `sources` but, for a move, those that are in `folder` already: a move there does nothing to
+/// them (DND-09), and is no error. All of them when every one is there, which is asked for
+/// nowhere ([`Validity::SameFolder`]).
+pub fn moving(mode: TransferMode, sources: &[VPath], folder: &VPath) -> Vec<VPath> {
+    let elsewhere: Vec<VPath> = sources
+        .iter()
+        .filter(|source| mode == TransferMode::Copy || source.parent().as_ref() != Some(folder))
+        .cloned()
+        .collect();
+    if elsewhere.is_empty() {
+        sources.to_vec()
+    } else {
+        elsewhere
     }
 }
 
@@ -100,6 +137,9 @@ pub enum Validity {
     /// A place of the shell (휴지통, 내 PC, NAV-16): a list that nothing is copied or moved
     /// into. (A drop on the 휴지통 of the sidebar sends the items to the trash instead.)
     ShellPlace,
+    /// The part without a folder's row of a list of what is below a folder (the flat view, what
+    /// a search found): a drop there would be in no folder the user can tell.
+    DeepList,
     /// The 휴지통 of the sidebar, under a drag of another app: it takes this window's rows alone
     /// (that app sends its own items to the trash).
     ForeignToTrash,
@@ -218,7 +258,7 @@ pub fn validate(req: &PickRequest, target: &VPath, facts: Option<&TargetFacts>) 
     if req.sources.iter().any(|source| target.starts_with(source)) {
         return Validity::IntoSource;
     }
-    if req.mode == TransferMode::Move && *target == req.from_dir {
+    if req.mode == TransferMode::Move && req.all_in(target) {
         return Validity::SameFolder;
     }
     let Some(facts) = facts else {
@@ -702,7 +742,7 @@ impl Picker {
         let target = self.target.as_ref()?;
         Some(TransferSpec::into_dir(
             self.request.mode,
-            &self.request.sources,
+            &self.request.going_to(target),
             target,
             TransferOptions {
                 conflict: self.policy,

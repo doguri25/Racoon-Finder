@@ -43,6 +43,8 @@ command-run-as-admin = Run as Administrator
 command-open-with = Open With…
 command-quick-look = Quick Look
 command-open-terminal = Open in Terminal
+# In a list of many folders: opens the folder an item is in, in a new tab.
+command-open-location = Open File Location
 # The system's own file manager (WINX-08), also while the app stands in for File Explorer.
 command-system-files = { $os ->
         [macos] Open in Finder
@@ -138,6 +140,10 @@ view-then-sort = Then By
 view-then-none = None
 view-folders-first = Folders First
 view-columns = Columns
+# View > View Mode: every file below the folder in one list (FIND-06).
+view-flat = Show Files of All Subfolders
+# The folders in that list too.
+view-flat-folders = Include Folders
 view-column-order = Column Order
 view-column-left = Move Left
 view-column-right = Move Right
@@ -257,6 +263,9 @@ pane-path = Path
 pane-loading = Loading…
 pane-cannot-open = Can't open this folder
 pane-retry = Try Again
+# The strip above a list of many folders: stop reading them; close the list and show the folder.
+deep-stop = Stop
+deep-close = Back to the Folder
 # The size slider of the thumbnails.
 pane-thumb-size = Thumbnail Size
 # The tooltip of a path piece's ›.

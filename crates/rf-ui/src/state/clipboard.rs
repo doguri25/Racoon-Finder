@@ -42,6 +42,7 @@ use rf_platform::clipboard::{ClipboardFiles, DropEffect, is_device_path};
 use super::jobs::submit;
 use super::{AppState, Effect, Paging};
 use crate::keys::{Command, Mods};
+use crate::pane::Tab;
 use crate::words::{self, Blocked};
 
 /// How the paths of items go to the clipboard as text (경로 복사, OPS-07).
@@ -324,16 +325,15 @@ impl ClipWork {
 }
 
 impl AppState {
-    /// The names of the items in `folder` that were cut and that the clipboard may still hold:
-    /// they show dimmed (DND-10). Empty when nothing is cut.
-    pub fn cut_names(&self, folder: &VPath) -> HashSet<OsString> {
+    /// The names the rows of `tab` have for the items that were cut and that the clipboard may
+    /// still hold: they show dimmed (DND-10). Empty when nothing is cut.
+    pub fn cut_names(&self, tab: &Tab) -> HashSet<OsString> {
         let Some(own) = self.clipboard.own.as_ref().filter(|own| own.cut) else {
             return HashSet::new();
         };
         own.paths
             .iter()
-            .filter(|path| path.parent().as_ref() == Some(folder))
-            .filter_map(|path| path.file_name().map(std::ffi::OsStr::to_os_string))
+            .filter_map(|path| tab.name_of(path))
             .collect()
     }
 
@@ -537,7 +537,8 @@ impl AppState {
     /// folder of that row when it is a folder, as File Explorer pastes into a folder
     /// right-clicked, and else into the pane's folder. The row is the one the menu was opened
     /// on (the cursor the user put there): a cursor the list placed is not, and the paste
-    /// goes into the pane's folder then.
+    /// goes into the pane's folder then. In a list of what is below a folder it goes into a
+    /// row's folder alone.
     pub fn paste_from_menu(&mut self, force_move: bool) -> Vec<Effect> {
         if let Some(refused) = self.blocked_in_shell(self.active, Blocked::Paste) {
             return refused;
@@ -552,7 +553,12 @@ impl AppState {
             .user_cursor()
             .and_then(|row| tab.visible().get(row))
             .filter(|entry| entry.kind == EntryKind::Dir)
-            .and_then(|entry| tab.location().join(&entry.name).ok());
+            .and_then(|entry| tab.path_of(entry));
+        if row_folder.is_none()
+            && let Some(refused) = self.blocked_in_deep(side, Blocked::Paste)
+        {
+            return refused;
+        }
         let folder = row_folder.unwrap_or_else(|| tab.location().clone());
         self.read_for_paste(side, folder, force_move)
     }
@@ -746,12 +752,13 @@ impl AppState {
     }
 
     /// 경로 복사 in `form`: the paths of the items of pane `side` (the selected rows, or the row
-    /// the user put the cursor on) go on the clipboard as text. Nothing for a pane without such
-    /// an item.
+    /// the user put the cursor on) go on the clipboard as text, those inside a folder that is
+    /// chosen too among them. Nothing for a pane without such an item.
     pub(super) fn copy_paths(&mut self, side: usize, form: PathForm) -> Vec<Effect> {
         let paths: Vec<VPath> = self
-            .targets(side)
+            .chosen_entries(side)
             .into_iter()
+            .map(|(path, _)| path)
             .filter(|path| path.as_local().is_some())
             .collect();
         if paths.is_empty() {

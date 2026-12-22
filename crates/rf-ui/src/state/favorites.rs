@@ -437,7 +437,7 @@ impl AppState {
             return refused;
         }
         let folders: Vec<VPath> = self
-            .target_entries(self.active)
+            .chosen_entries(self.active)
             .into_iter()
             .filter(|(_, entry)| entry.kind == rf_core::EntryKind::Dir)
             .map(|(path, _)| path)

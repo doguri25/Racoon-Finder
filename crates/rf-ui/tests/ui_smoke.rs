@@ -8083,6 +8083,7 @@ const ONE_FILE: MenuFacts = MenuFacts {
     one_dir: false,
     one_item: true,
     can_restore: false,
+    scattered: false,
 };
 const ONE_PROGRAM: MenuFacts = MenuFacts {
     runnable: true,
@@ -8095,6 +8096,7 @@ const ONE_FOLDER: MenuFacts = MenuFacts {
     one_dir: true,
     one_item: true,
     can_restore: false,
+    scattered: false,
 };
 const SEVERAL: MenuFacts = MenuFacts {
     one_file: false,
@@ -8103,6 +8105,7 @@ const SEVERAL: MenuFacts = MenuFacts {
     one_dir: false,
     one_item: false,
     can_restore: false,
+    scattered: false,
 };
 
 /// Sets what the item menu offers, as `AppState::item_menu` says it.
@@ -9172,6 +9175,7 @@ fn offer_everything_in(window: &MainWindow, lang: Lang) -> Localizer {
             one_dir: true,
             one_item: true,
             can_restore: true,
+            scattered: false,
         },
     );
     let menu = window.global::<ItemMenu<'_>>();
@@ -14418,4 +14422,66 @@ fn the_menu_the_app_draws_stays_inside_the_window() {
         press(&window, Key::Escape);
     }
     assert!(menu_panels(&window).is_empty());
+}
+
+/// The strip above a list of what is below the folder (FIND-04, FIND-06): what it says, its
+/// buttons and what each asks, and that the list is under it.
+#[test]
+fn a_list_of_many_folders_has_a_strip_that_stops_and_closes_it() {
+    let window = window();
+    let calls = Rc::new(RefCell::new(Vec::<String>::new()));
+    let noted = Rc::clone(&calls);
+    window.on_view_command(move |side, name| noted.borrow_mut().push(format!("{side} {name}")));
+    let rows = Rc::new(slint::VecModel::from(vec![FileRow {
+        name: "a.txt".into(),
+        ..FileRow::default()
+    }]));
+    let show = |deep: bool, going: bool, folders: bool| {
+        window.set_left_pane(PaneView {
+            rows: ModelRc::from(Rc::clone(&rows)),
+            deep,
+            deep_title: "하위 파일 모아 보기".into(),
+            deep_note: "1개 · 폴더 3개 확인 중…".into(),
+            deep_going: going,
+            deep_flat: true,
+            deep_folders: folders,
+            ..PaneView::default()
+        });
+    };
+    let row_at = || labelled(&window, "a.txt", AccessibleRole::ListItem)[0].absolute_position();
+    show(false, false, false);
+    let plain = row_at();
+    assert!(labelled(&window, "멈추기", AccessibleRole::Button).is_empty());
+    assert!(labelled(&window, "하위 파일 모아 보기", AccessibleRole::Groupbox).is_empty());
+
+    show(true, true, false);
+    let strip = labelled(&window, "하위 파일 모아 보기", AccessibleRole::Groupbox).remove(0);
+    assert_eq!(
+        strip.accessible_description(),
+        Some("1개 · 폴더 3개 확인 중…".into())
+    );
+    assert!((row_at().y - plain.y - strip.size().height).abs() < 0.5);
+    for (name, role) in [
+        ("멈추기", AccessibleRole::Button),
+        ("폴더도 보기", AccessibleRole::Checkbox),
+        ("폴더로 돌아가기", AccessibleRole::Button),
+    ] {
+        let button = labelled(&window, name, role).remove(0);
+        let (at, size) = (button.absolute_position(), button.size());
+        assert!(
+            at.y >= strip.absolute_position().y
+                && at.y + size.height <= strip.absolute_position().y + strip.size().height,
+            "{name} is within the strip"
+        );
+        button.invoke_accessible_default_action();
+    }
+    assert_eq!(
+        calls.borrow_mut().split_off(0),
+        ["0 deep-stop", "0 deep-folders", "0 deep-close"]
+    );
+    // Read to the end: nothing left to stop. With the folders, the box is checked.
+    show(true, false, true);
+    assert!(labelled(&window, "멈추기", AccessibleRole::Button).is_empty());
+    let folders = labelled(&window, "폴더도 보기", AccessibleRole::Checkbox).remove(0);
+    assert_eq!(folders.accessible_checked(), Some(true));
 }

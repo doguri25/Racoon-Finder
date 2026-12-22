@@ -7,6 +7,9 @@
 //! tree is a [`Tree`] of its own, [`AppState`]'s `pick_tree`, made anew each time a picker
 //! opens and dropped when it closes, so that the listings it waits for stop.
 
+use std::collections::HashSet;
+use std::path::Path;
+
 use rf_core::{Entry, EntryKind, ErrorKind, Os, VPath};
 use rf_jobs::{ConflictPolicy, JobReport, JobSpec, Outcome, TransferMode};
 use rf_vfs::VisibilityFilter;
@@ -554,7 +557,12 @@ impl AppState {
             file_bytes: 0,
             folder_count: 0,
             other_count: 0,
-            from_dir: self.tab(side).location().clone(),
+            // The items of a list of what is below a folder are in folders of their own.
+            from_dir: items
+                .first()
+                .filter(|_| self.tab(side).deep().is_some())
+                .and_then(|(path, _)| path.parent())
+                .unwrap_or_else(|| self.tab(side).location().clone()),
         };
         for (path, entry) in items {
             match entry.kind {
@@ -570,13 +578,35 @@ impl AppState {
         Some(request)
     }
 
-    /// The items a command acts on in pane `side`, with their rows: the selected rows, or
-    /// the cursor's row when none is selected and the user put the cursor there (not the
-    /// first row of a folder just opened, nor a row the user unselected since:
-    /// [`Selection::user_cursor`]).
+    /// The items a command acts on in pane `side`, with their rows: those chosen
+    /// ([`AppState::chosen_entries`]). In a list of what is below a folder, an item inside a
+    /// folder that is chosen too is left out: what is done to the folder is done to it, and once
+    /// the folder is moved or deleted it is not there to do it to again.
+    pub(super) fn target_entries(&self, side: usize) -> Vec<(VPath, &Entry)> {
+        let mut chosen = self.chosen_entries(side);
+        if self.tab(side).deep().is_none() {
+            return chosen;
+        }
+        let folders: HashSet<&Path> = chosen
+            .iter()
+            .filter(|(_, entry)| entry.kind == EntryKind::Dir)
+            .map(|(_, entry)| Path::new(&entry.name))
+            .collect();
+        if !folders.is_empty() {
+            chosen.retain(|(_, entry)| {
+                let mut above = Path::new(&entry.name).ancestors().skip(1);
+                !above.any(|folder| folders.contains(folder))
+            });
+        }
+        chosen
+    }
+
+    /// The items chosen in pane `side`, with their rows: the selected rows, or the cursor's row
+    /// when none is selected and the user put the cursor there (not the first row of a folder
+    /// just opened, nor a row the user unselected since: [`Selection::user_cursor`]).
     ///
     /// [`Selection::user_cursor`]: crate::selection::Selection::user_cursor
-    pub(super) fn target_entries(&self, side: usize) -> Vec<(VPath, &Entry)> {
+    pub(super) fn chosen_entries(&self, side: usize) -> Vec<(VPath, &Entry)> {
         let tab: &Tab = self.tab(side);
         let mut rows = tab.selection().indices(tab.visible());
         if rows.is_empty() {
@@ -589,7 +619,7 @@ impl AppState {
         rows.into_iter()
             .filter_map(|row| {
                 let entry: &Entry = &tab.visible()[row];
-                Some((tab.location().join(&entry.name).ok()?, entry))
+                Some((tab.path_of(entry)?, entry))
             })
             .collect()
     }

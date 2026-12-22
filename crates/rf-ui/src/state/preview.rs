@@ -34,7 +34,7 @@ use rf_vfs::VisibilityFilter;
 
 use super::{AppState, Effect};
 use crate::keys::QuickLookKey;
-use crate::pane::next_generation;
+use crate::pane::{TabPlace, next_generation};
 use crate::preview::{PreviewContent, PreviewRequest, Previewed};
 use crate::selection::Pick;
 use crate::words;
@@ -89,12 +89,12 @@ struct Target {
     online_only: bool,
 }
 
-/// The tab quick look opened in: pane `side`'s tab `tab` at `folder`.
+/// The tab quick look opened in: pane `side`'s tab `tab` at `place`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct QuickLookAt {
     side: usize,
     tab: u64,
-    folder: VPath,
+    place: TabPlace,
 }
 
 /// What the preview panel and quick look show ([`AppState::preview`]).
@@ -256,7 +256,7 @@ impl AppState {
             self.preview.quick_look = Some(QuickLookAt {
                 side,
                 tab: tab.id(),
-                folder: tab.location().clone(),
+                place: tab.place(),
             });
         }
         Vec::new()
@@ -297,7 +297,7 @@ impl AppState {
             || self.quitting
             || at.side != self.active
             || at.tab != tab.id()
-            || at.folder != *tab.location()
+            || at.place != tab.place()
     }
 
     /// The item under the active pane's cursor, and what makes it the one it is.
@@ -309,7 +309,7 @@ impl AppState {
         }
         let entry = tab.visible().get(tab.selection().cursor()?)?;
         let target = Target {
-            path: tab.location().join(&entry.name).ok()?,
+            path: tab.path_of(entry)?,
             kind: entry.kind,
             size: entry.size,
             modified: entry.modified,

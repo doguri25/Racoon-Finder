@@ -28,6 +28,7 @@
 
 use rf_core::{Attributes, EntryKind, ErrorKind};
 
+use super::deep::common_folder;
 use super::{AppState, ClipboardFailure, ClipboardWork, Effect};
 use crate::dialogs::Modal;
 use crate::hashing::{Algorithm, HashNews, HashRequest};
@@ -80,6 +81,11 @@ impl AppState {
         } else {
             Vec::new()
         };
+        // The items of a list of what is below a folder are in folders of their own: the one
+        // they are all in, else the pane's.
+        let folder = common_folder(&chosen)
+            .filter(|_| self.tab(side).deep().is_some())
+            .unwrap_or(folder);
         let own_folder = chosen.is_empty();
         let items: Vec<Item> = if own_folder {
             vec![Item {

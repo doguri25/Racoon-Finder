@@ -635,6 +635,8 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
         "undo" => shortcuts.get_undo(),
         "redo" => shortcuts.get_redo(),
         "refresh" => shortcuts.get_refresh(),
+        "flat-view" => shortcuts.get_flat_view(),
+        "open-location" => shortcuts.get_open_location(),
         _ => SharedString::new(),
     };
     key.into()
@@ -645,16 +647,18 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
 /// whether the clipboard holds files, asked as each menu shows (another app may have changed it
 /// since; Rust answers with a look that reads nothing).
 fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
-    let place = pane_view(window, side).place;
+    let view = pane_view(window, side);
     let menu = window.global::<ItemMenu<'_>>();
     ListMenuFacts {
-        place,
+        place: view.place,
         one_file: menu.get_one_file(),
         runnable: menu.get_runnable(),
         one_folder: menu.get_one_folder(),
         system_files: SYSTEM_FILES,
         one_dir: menu.get_one_dir(),
         one_item: menu.get_one_item(),
+        deep: view.deep,
+        scattered: menu.get_scattered(),
         can_restore: menu.get_can_restore(),
         shares: menu.get_shares(),
         links: menu
@@ -696,6 +700,9 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
         place: view.place,
         mode: view.mode,
         own_view: view.own_view,
+        deep: view.deep,
+        deep_flat: view.deep_flat,
+        deep_folders: view.deep_folders,
         sort_key: view.sort_key,
         sort_ascending: view.sort_ascending,
         then_key: view.then_key,

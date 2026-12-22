@@ -614,3 +614,49 @@ fn a_folder_opens_in_the_system_s_file_manager_where_there_is_one() {
     };
     assert_eq!(shown(&linux), [false, false]);
 }
+
+#[test]
+fn a_list_of_many_folders_offers_the_place_of_an_item_and_makes_nothing() {
+    let deep = |facts: ListMenuFacts| ListMenuFacts {
+        deep: true,
+        ..facts
+    };
+    // One file: its place, and neither a new file nor a paste, which would have no folder.
+    let items = row(&deep(ListMenuFacts::default()), WINDOWS);
+    let shown = ids(&items);
+    let open = shown.iter().position(|id| *id == "open").expect("열기");
+    assert_eq!(shown[open + 1], "open-location");
+    assert_eq!(
+        titled(&items, "파일 위치 열기").id.as_str(),
+        "open-location"
+    );
+    for absent in ["paste-into", "paste-move-into"] {
+        assert!(!shown.contains(&absent), "{absent} in {shown:?}");
+    }
+    assert!(!titles(&items).contains(&"새 파일"));
+    assert!(shown.contains(&"more-options"));
+    // One folder takes a paste.
+    let items = row(&deep(everything()), WINDOWS);
+    assert!(ids(&items).contains(&"paste-into"));
+    // Items of several folders: no place that is theirs, and no menu of the system's.
+    let several = ListMenuFacts {
+        one_file: false,
+        one_item: false,
+        scattered: true,
+        ..ListMenuFacts::default()
+    };
+    let shown = row(&deep(several), WINDOWS);
+    let shown = ids(&shown);
+    assert!(!shown.contains(&"open-location"));
+    assert!(!shown.contains(&"more-options"));
+    // The part without items: what is the folder's own, and nothing that makes an item.
+    let items = blank(&deep(ListMenuFacts::default()), WINDOWS);
+    let shown = ids(&items);
+    assert_eq!(shown.first(), Some(&"undo"));
+    for absent in ["new-folder", "paste", "folder-more-options"] {
+        assert!(!shown.contains(&absent), "{absent} in {shown:?}");
+    }
+    assert!(shown.contains(&"folder-properties"));
+    // A folder's own list has no 파일 위치 열기.
+    assert!(!ids(&row(&everything(), WINDOWS)).contains(&"open-location"));
+}

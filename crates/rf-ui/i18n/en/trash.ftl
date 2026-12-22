@@ -130,6 +130,7 @@ shell-blocked =
         [preview] preview
         [share] share
         [delete] delete
+        [flat_view] show everything below
        *[favorite] add to Favorites
     } in { $place ->
         [trash] the { $os ->

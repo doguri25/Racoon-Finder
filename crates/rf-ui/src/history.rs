@@ -27,28 +27,38 @@ pub enum Way {
 }
 
 /// The folders a tab can go back and forward to. The tab's current folder is in neither list:
-/// the tab keeps it and hands it in on each move.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct History {
+/// the tab keeps it and hands it in on each move. `P` is what a folder is to it: for a tab, the
+/// folder and what it lists of it ([`TabPlace`](crate::pane::TabPlace)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct History<P = VPath> {
     /// Oldest first; the last one is where Back goes.
-    back: Vec<VPath>,
+    back: Vec<P>,
     /// Farthest first; the last one is where Forward goes.
-    forward: Vec<VPath>,
+    forward: Vec<P>,
 }
 
-impl History {
+impl<P> Default for History<P> {
+    fn default() -> History<P> {
+        History {
+            back: Vec::new(),
+            forward: Vec::new(),
+        }
+    }
+}
+
+impl<P> History<P> {
     /// Records that the tab left `from` for another folder it opened: `from` is where Back
     /// goes now, and nothing is ahead any more. A move made with [`History::go_back`] or
     /// [`History::go_forward`] is recorded by those and must not be visited too, and neither
     /// must a reload of the same folder.
-    pub fn visit(&mut self, from: VPath) {
+    pub fn visit(&mut self, from: P) {
         self.forward.clear();
         push_capped(&mut self.back, from);
     }
 
     /// The folder before `current`, which becomes the first one ahead; `None`, and no change,
     /// when there is none.
-    pub fn go_back(&mut self, current: VPath) -> Option<VPath> {
+    pub fn go_back(&mut self, current: P) -> Option<P> {
         let previous = self.back.pop()?;
         push_capped(&mut self.forward, current);
         Some(previous)
@@ -56,7 +66,7 @@ impl History {
 
     /// The folder after `current`, which becomes the last one behind; `None`, and no change,
     /// when there is none.
-    pub fn go_forward(&mut self, current: VPath) -> Option<VPath> {
+    pub fn go_forward(&mut self, current: P) -> Option<P> {
         let next = self.forward.pop()?;
         push_capped(&mut self.back, current);
         Some(next)
@@ -74,7 +84,7 @@ impl History {
 
     /// The folders `way` goes to, the nearest first: where one step goes, then two steps, and
     /// so on to the end of that list.
-    pub fn list(&self, way: Way) -> impl Iterator<Item = &VPath> {
+    pub fn list(&self, way: Way) -> impl Iterator<Item = &P> {
         self.side(way).iter().rev()
     }
 
@@ -84,7 +94,7 @@ impl History {
     /// `current` among them, go to the other list in their order, so that the other way leads
     /// back through them (a browser's menu keeps the pages ahead the same way). `None`, and no
     /// change, when the list is not that long.
-    pub fn go_to(&mut self, way: Way, index: usize, current: VPath) -> Option<VPath> {
+    pub fn go_to(&mut self, way: Way, index: usize, current: P) -> Option<P> {
         let from = self.side(way);
         let at = from.len().checked_sub(index.checked_add(1)?)?;
         let (from, to) = match way {
@@ -101,7 +111,7 @@ impl History {
     }
 
     /// The list of `way`, the farthest first.
-    fn side(&self, way: Way) -> &[VPath] {
+    fn side(&self, way: Way) -> &[P] {
         match way {
             Way::Back => &self.back,
             Way::Forward => &self.forward,
@@ -110,7 +120,7 @@ impl History {
 }
 
 /// Pushes `path` onto `list`, dropping the oldest entry past [`HISTORY_LIMIT`].
-fn push_capped(list: &mut Vec<VPath>, path: VPath) {
+fn push_capped<P>(list: &mut Vec<P>, path: P) {
     if list.len() == HISTORY_LIMIT {
         list.remove(0);
     }

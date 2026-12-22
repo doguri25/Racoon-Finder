@@ -1,0 +1,103 @@
+// The strip above a list of what is below a folder (FIND-04, FIND-06): what the list is, how many
+// items it has and how far it is (`words::deep_title`, `words::deep_note`), and its buttons, 멈추기
+// while the folders are being read, 폴더도 보기 of the flat view, and 닫기, which shows the folder
+// itself. Each has another way for the keys: Esc stops, Ctrl+Shift+B (⇧⌘B) and 위로 close, and
+// 폴더도 보기 is in the 보기 menu.
+
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Shortcuts } from "shortcuts.slint";
+import { Tr } from "tr.slint";
+import { TextButton, ToolButton, CheckBox } from "widgets.slint";
+
+export component DeepStrip inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <bool> going;
+    in property <bool> flat;
+    in property <bool> folders;
+    // deep-stop, deep-folders or deep-close.
+    callback command(name: string);
+
+    background: Theme.raised;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    accessible-description: root.note;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 6px;
+        spacing: Theme.gap-s;
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Icon {
+                width: 16px;
+                height: 16px;
+                name: "search";
+                color: Theme.muted;
+            }
+        }
+        // The title keeps its room before the note does, and both are cut before a button is.
+        Text {
+            accessible-role: none;
+            text: root.title;
+            color: Theme.text;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+            min-width: 48px;
+            horizontal-stretch: 0;
+        }
+        Text {
+            accessible-role: none;
+            text: root.note;
+            font-size: Theme.font-small;
+            color: Theme.muted;
+            vertical-alignment: center;
+            overflow: elide;
+            min-width: 0px;
+            horizontal-stretch: 1;
+        }
+        if root.going: VerticalLayout {
+            alignment: center;
+
+            TextButton {
+                height: 28px;
+                text: Tr.deep-stop;
+                clicked => {
+                    root.command("deep-stop");
+                }
+            }
+        }
+        if root.flat: CheckBox {
+            text: Tr.view-flat-folders;
+            checked: root.folders;
+            toggled => {
+                root.command("deep-folders");
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+
+            ToolButton {
+                width: 28px;
+                height: 28px;
+                icon: "close";
+                label: Tr.deep-close;
+                keys: root.flat ? Shortcuts.flat-view : Shortcuts.up;
+                clicked => {
+                    root.command("deep-close");
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - self.height;
+        height: 1px;
+        background: Theme.border;
+    }
+}

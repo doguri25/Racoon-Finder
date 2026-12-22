@@ -754,3 +754,48 @@ fn a_conflict_question_is_framed_by_waiting() {
     );
     assert_eq!(read(&f.dst.join("a.txt")), "old");
 }
+
+/// Items of one name from several folders, as a list of what is below a folder hands them over:
+/// the second one meets the first at its target, and goes by the policy like any other conflict.
+#[test]
+fn two_items_of_one_name_moved_into_one_folder_go_by_the_policy() {
+    let sources = |f: &Fx| {
+        ["1", "2"].map(|month| {
+            let file = f.src.join(month).join("report.txt");
+            std::fs::create_dir(f.src.join(month)).unwrap();
+            std::fs::write(&file, month).unwrap();
+            file
+        })
+    };
+    let f = fx();
+    let files = sources(&f);
+    let r = run(&spec(
+        TransferMode::Move,
+        &files,
+        &f.dst,
+        with(ConflictPolicy::AutoRename),
+    ));
+    assert_eq!((r.outcome, r.failures.len()), (Outcome::Completed, 0));
+    let mut kept: Vec<String> = r
+        .outputs
+        .iter()
+        .map(|path| read(path.as_local().unwrap()))
+        .collect();
+    kept.sort();
+    assert_eq!(kept, ["1", "2"]);
+    assert!(files.iter().all(|file| !file.exists()));
+
+    // Left out: the second stays where it was, and is not lost.
+    let f = fx();
+    let files = sources(&f);
+    let r = run(&spec(
+        TransferMode::Move,
+        &files,
+        &f.dst,
+        with(ConflictPolicy::Skip),
+    ));
+    assert_eq!(r.skipped, 1);
+    assert_eq!(read(&f.dst.join("report.txt")), "1");
+    assert!(!files[0].exists());
+    assert_eq!(read(&files[1]), "2");
+}

@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rf_core::{Attributes, Entry, EntryKind, Error, Result, VPath};
+use rf_core::{Attributes, Entry, EntryKind, Error, ErrorKind, Result, VPath};
 use rf_vfs::{CancelToken, Provider};
 
 use crate::content::Found;
@@ -80,7 +80,18 @@ struct Reporter<'a> {
     folders: u64,
 }
 
-impl Reporter<'_> {
+impl<'a> Reporter<'a> {
+    fn new(report: &'a mut dyn FnMut(Step)) -> Reporter<'a> {
+        Reporter {
+            report,
+            found: Vec::new(),
+            count: 0,
+            last: Instant::now(),
+            told: Instant::now(),
+            folders: 0,
+        }
+    }
+
     fn take(&mut self, entry: Entry) {
         self.found.push(entry);
         self.count += 1;
@@ -130,19 +141,142 @@ pub fn walk(
     cancel: &CancelToken,
     report: &mut dyn FnMut(Step),
 ) -> Result<Walked> {
-    let mut walked = Walked::default();
-    let mut reporter = Reporter {
-        report,
-        found: Vec::new(),
-        count: 0,
-        last: Instant::now(),
-        told: Instant::now(),
-        folders: 0,
-    };
-    let mut waiting = VecDeque::from([Folder {
+    let mut reporter = Reporter::new(report);
+    let first = Folder {
         path: PathBuf::new(),
         depth: 0,
-    }]);
+    };
+    let walked = read_from(
+        provider,
+        root,
+        query,
+        scope,
+        limit,
+        cancel,
+        first,
+        &mut reporter,
+    )?;
+    cancel.check()?;
+    reporter.flush();
+    Ok(walked)
+}
+
+/// What a walk of `root` for `query` within `scope` finds at the item it calls `name`, as it is
+/// now: the item itself, and for a folder what is below it, at most `limit` items. For a list
+/// that a walk made before, once the item may have changed. `keep`: the item itself is given
+/// also when it does not meet the query (any more). Nothing when it is gone, or a walk does not
+/// come there: a folder on the way is hidden or left out, or it lies too deep.
+///
+/// `Err` when the item, or a folder on the way to it, cannot be looked at, or once `cancel` is
+/// cancelled.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a walk's own, and which item of it"
+)]
+pub fn look_again(
+    provider: &dyn Provider,
+    root: &VPath,
+    name: &OsStr,
+    keep: bool,
+    query: &Query,
+    scope: &Scope,
+    limit: usize,
+    cancel: &CancelToken,
+) -> Result<Vec<Entry>> {
+    let path = Path::new(name);
+    let parts = path.components().count();
+    let Some(parent) = path.parent() else {
+        return Ok(Vec::new());
+    };
+    let depth = u32::try_from(parts.saturating_sub(1)).unwrap_or(u32::MAX);
+    if scope.depth.is_some_and(|deepest| depth > deepest) {
+        return Ok(Vec::new());
+    }
+    // The folders on the way, from the root down: a walk enters each of them.
+    let mut on_the_way: Vec<&Path> = parent
+        .ancestors()
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect();
+    on_the_way.reverse();
+    for folder in on_the_way {
+        let entered = look_at(provider, root, folder.as_os_str())?
+            .is_some_and(|entry| entry.kind == EntryKind::Dir && scope.lets_in(&entry));
+        if !entered {
+            return Ok(Vec::new());
+        }
+    }
+    let Some(entry) = look_at(provider, root, name)?.filter(|entry| scope.lets_in(entry)) else {
+        return Ok(Vec::new());
+    };
+    let kind = entry.kind;
+    let mut found = Vec::new();
+    // No path for the root's own items.
+    let dir = item_path(root, parent.as_os_str()).unwrap_or_else(|| root.clone());
+    if keep
+        || (query.matches_entry(&entry)
+            && holds(provider, &dir, &entry, query, cancel)? == Some(true))
+    {
+        found.push(below(parent, entry));
+    }
+    if kind == EntryKind::Dir && scope.depth.is_none_or(|deepest| depth < deepest) {
+        let mut take = |step: Step| {
+            if let Step::Found(entries) = step {
+                found.extend(entries);
+            }
+        };
+        let mut reporter = Reporter::new(&mut take);
+        let first = Folder {
+            path: path.to_path_buf(),
+            depth: depth + 1,
+        };
+        read_from(
+            provider,
+            root,
+            query,
+            scope,
+            limit,
+            cancel,
+            first,
+            &mut reporter,
+        )?;
+        reporter.flush();
+    }
+    Ok(found)
+}
+
+/// The item a walk of `root` calls `name`, as it is now; `None` when nothing is there.
+fn look_at(provider: &dyn Provider, root: &VPath, name: &OsStr) -> Result<Option<Entry>> {
+    let Some(path) = item_path(root, name) else {
+        return Ok(None);
+    };
+    match provider.stat(&path) {
+        Ok(entry) => Ok(Some(entry)),
+        Err(error) => match error.kind() {
+            // A file where a folder on the way was.
+            ErrorKind::NotFound | ErrorKind::NotADirectory => Ok(None),
+            _ => Err(error),
+        },
+    }
+}
+
+/// Reads the folder `first` and those below it, for [`walk`] and [`look_again`]. `Err` when
+/// `first` is the root and cannot be read, or once `cancel` is cancelled.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a walk's own, and where it goes from"
+)]
+fn read_from(
+    provider: &dyn Provider,
+    root: &VPath,
+    query: &Query,
+    scope: &Scope,
+    limit: usize,
+    cancel: &CancelToken,
+    first: Folder,
+    reporter: &mut Reporter<'_>,
+) -> Result<Walked> {
+    let mut walked = Walked::default();
+    let mut waiting = VecDeque::from([first]);
     while let Some(folder) = waiting.pop_front() {
         cancel.check()?;
         let at_root = folder.depth == 0;
@@ -159,23 +293,14 @@ pub fn walk(
         let goes_on = scope.depth.is_none_or(|depth| folder.depth < depth);
         let listed = provider.list(&dir, cancel, &mut |batch| {
             for entry in batch {
-                if !scope.visibility.is_visible(&entry) {
+                if !scope.lets_in(&entry) {
                     continue;
                 }
-                if entry.kind == EntryKind::Dir {
-                    if scope
-                        .excluded
-                        .as_ref()
-                        .is_some_and(|names| names.matches(&entry.name))
-                    {
-                        continue;
-                    }
-                    if goes_on {
-                        waiting.push_back(Folder {
-                            path: folder.path.join(&entry.name),
-                            depth: folder.depth + 1,
-                        });
-                    }
+                if entry.kind == EntryKind::Dir && goes_on {
+                    waiting.push_back(Folder {
+                        path: folder.path.join(&entry.name),
+                        depth: folder.depth + 1,
+                    });
                 }
                 if query.matches_entry(&entry) {
                     if query.reads_content() {
@@ -217,8 +342,6 @@ pub fn walk(
         }
         reporter.tick();
     }
-    cancel.check()?;
-    reporter.flush();
     Ok(walked)
 }
 

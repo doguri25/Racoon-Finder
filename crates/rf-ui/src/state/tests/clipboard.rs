@@ -98,6 +98,12 @@ fn paste(state: &mut AppState, side: usize) -> u64 {
     }
 }
 
+/// The names that show dimmed in a tab at the folder `at`.
+fn cut_in(state: &AppState, at: &str) -> HashSet<OsString> {
+    let (pane, _) = Pane::new(folder(at), VisibilityFilter::default());
+    state.cut_names(pane.active_tab())
+}
+
 pub(super) fn files(paths: &[VPath], effect: Option<DropEffect>, change: u64) -> ClipboardFiles {
     ClipboardFiles {
         paths: paths.iter().map(local).collect(),
@@ -142,8 +148,8 @@ fn a_cut_dims_its_items_until_the_clipboard_holds_something_else() {
         }
     );
     // Dimmed at once, in the pane that shows their folder only.
-    assert_eq!(state.cut_names(&folder("a")), names(&["x.txt"]));
-    assert_eq!(state.cut_names(&folder("b")), names(&[]));
+    assert_eq!(cut_in(&state, "a"), names(&["x.txt"]));
+    assert_eq!(cut_in(&state, "b"), names(&[]));
     // Nothing to watch while the put is on its way.
     assert!(!state.clipboard_watched());
     assert_eq!(state.clipboard_put(token + 1, Ok(7)), []);
@@ -151,10 +157,10 @@ fn a_cut_dims_its_items_until_the_clipboard_holds_something_else() {
     // The same count: still dimmed. A count the system does not tell changes nothing.
     assert_eq!(state.clipboard_polled(Some(7)), None);
     assert_eq!(state.clipboard_polled(None), None);
-    assert_eq!(state.cut_names(&folder("a")), names(&["x.txt"]));
+    assert_eq!(cut_in(&state, "a"), names(&["x.txt"]));
     // Another app put something there: the dimming goes, and the watch with it.
     assert_eq!(state.clipboard_polled(Some(8)), Some(vec![]));
-    assert_eq!(state.cut_names(&folder("a")), names(&[]));
+    assert_eq!(cut_in(&state, "a"), names(&[]));
     assert!(!state.clipboard_watched());
 }
 
@@ -165,12 +171,12 @@ fn a_copy_dims_nothing_and_ends_a_cut() {
     state.clipboard_put(cut, Ok(3));
     let copy = put(&mut state, 2, false);
     assert_ne!(copy, cut);
-    assert_eq!(state.cut_names(&folder("a")), names(&[]));
+    assert_eq!(cut_in(&state, "a"), names(&[]));
     assert!(!state.clipboard_watched());
     // The late answer of the cut does not bring it back.
     assert_eq!(state.clipboard_put(cut, Ok(3)), []);
     assert_eq!(state.clipboard_put(copy, Ok(4)), []);
-    assert_eq!(state.cut_names(&folder("a")), names(&[]));
+    assert_eq!(cut_in(&state, "a"), names(&[]));
     assert!(!state.clipboard_watched());
 }
 
@@ -184,7 +190,7 @@ fn a_put_that_fails_says_why_and_dims_nothing() {
             words::clipboard_failed(ClipboardFailure::Unavailable).to_owned()
         )]
     );
-    assert_eq!(state.cut_names(&folder("a")), names(&[]));
+    assert_eq!(cut_in(&state, "a"), names(&[]));
     assert!(!state.clipboard_watched());
 }
 
@@ -262,7 +268,7 @@ fn a_cut_pastes_as_a_move_and_the_clipboard_empties_once_everything_moved() {
         transfer(TransferMode::Move, &[(in_a("x.txt"), in_b("x.txt"))])
     );
     // A cut deletes nothing itself: the items stay dimmed while their move runs.
-    assert_eq!(state.cut_names(&folder("a")), names(&["x.txt"]));
+    assert_eq!(cut_in(&state, "a"), names(&["x.txt"]));
     // A move that failed for an item leaves the clipboard and the dimming as they are.
     let effects = finish(&mut state, 1, &spec, JobWork::Move, |report| {
         report.failures.push(rf_jobs::ItemFailure {
@@ -275,7 +281,7 @@ fn a_cut_pastes_as_a_move_and_the_clipboard_empties_once_everything_moved() {
         });
     });
     assert!(!effects.iter().any(|e| matches!(e, Effect::Clipboard(_))));
-    assert_eq!(state.cut_names(&folder("a")), names(&["x.txt"]));
+    assert_eq!(cut_in(&state, "a"), names(&["x.txt"]));
     // Pasted again, it moves everything: the clipboard is emptied if it still holds the cut,
     // and nothing shows dimmed any more.
     let token = paste(&mut state, RIGHT);
@@ -292,7 +298,7 @@ fn a_cut_pastes_as_a_move_and_the_clipboard_empties_once_everything_moved() {
             .collect::<Vec<_>>(),
         [&Effect::Clipboard(ClipboardWork::ClearIf(5))]
     );
-    assert_eq!(state.cut_names(&folder("a")), names(&[]));
+    assert_eq!(cut_in(&state, "a"), names(&[]));
     assert!(!state.clipboard_watched());
 }
 
@@ -382,7 +388,7 @@ fn without_a_drop_effect_the_window_s_own_cut_moves_and_another_app_s_files_copy
     let token = paste(&mut state, RIGHT);
     let effects = state.clipboard_read(token, Ok(Some(files(&[in_a("y.txt")], None, 21))));
     assert_eq!(transfer_mode(&the_submit(&effects).0), TransferMode::Copy);
-    assert_eq!(state.cut_names(&folder("a")), names(&[]));
+    assert_eq!(cut_in(&state, "a"), names(&[]));
     // Finder's ⌥⌘V moves what it pastes, whatever the clipboard says.
     state.activate(RIGHT);
     let effects = state
@@ -541,14 +547,14 @@ fn esc_clears_the_selection_first_and_then_cancels_the_cut() {
     // The selection goes first; the items stay cut.
     assert_eq!(esc(&mut state), Some(vec![]));
     assert_eq!(selected(&state, LEFT), Vec::<usize>::new());
-    assert_eq!(state.cut_names(&folder("a")), names(&["x.txt"]));
+    assert_eq!(cut_in(&state, "a"), names(&["x.txt"]));
     // Then the cut: no longer dimmed, and the clipboard emptied if it still holds them, so
     // that no later paste moves them.
     assert_eq!(
         esc(&mut state),
         Some(vec![Effect::Clipboard(ClipboardWork::ClearIf(40))])
     );
-    assert_eq!(state.cut_names(&folder("a")), names(&[]));
+    assert_eq!(cut_in(&state, "a"), names(&[]));
     // Until the emptying is seen to work, the window watches the clipboard.
     assert!(state.clipboard_watched());
     assert_eq!(state.clipboard_cleared(40, Ok(true)), []);
@@ -578,12 +584,12 @@ fn only_esc_cancels_a_cut_not_the_menu_or_the_other_key() {
         )
     };
     assert_eq!(clear(&mut state), Some(vec![]));
-    assert_eq!(state.cut_names(&folder("a")), names(&["x.txt"]));
+    assert_eq!(cut_in(&state, "a"), names(&["x.txt"]));
     assert!(state.clipboard_watched());
     // A dialog over the window takes Esc itself; one that comes here does nothing.
     press(&mut state, "N", CTRL_SHIFT);
     assert_eq!(esc(&mut state), Some(vec![]));
-    assert_eq!(state.cut_names(&folder("a")), names(&["x.txt"]));
+    assert_eq!(cut_in(&state, "a"), names(&["x.txt"]));
 }
 
 #[test]
@@ -592,7 +598,7 @@ fn esc_before_the_cut_is_on_the_clipboard_empties_it_once_it_is() {
     let token = put(&mut state, 1, true);
     esc(&mut state);
     assert_eq!(esc(&mut state), Some(vec![]));
-    assert_eq!(state.cut_names(&folder("a")), names(&[]));
+    assert_eq!(cut_in(&state, "a"), names(&[]));
     // The put tells its count: the clipboard is emptied if nothing came since.
     assert_eq!(
         state.clipboard_put(token, Ok(50)),

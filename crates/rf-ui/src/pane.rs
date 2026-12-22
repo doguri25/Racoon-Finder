@@ -31,6 +31,10 @@ use rf_vfs::{
     sort_entries,
 };
 
+mod deep;
+
+pub use deep::{Asked, Deep, DeepRequest, Recheck, TabPlace, Touched, Walk};
+
 use crate::history::{History, Way};
 use crate::loader::{LoadEvent, LoadRequest};
 use crate::selection::Selection;
@@ -175,7 +179,9 @@ pub struct Tab {
     /// ([`Tab::take_reopened`]).
     reopened: bool,
     location: VPath,
-    history: History,
+    /// What the tab lists of what is below `location`, in place of its items.
+    deep: Option<Deep>,
+    history: History<TabPlace>,
     /// Every item of the folder, sorted by `shown_sort`.
     all: Vec<Row>,
     /// The items of `all` that `filter` shows and whose names `name_filter` finds, in the same
@@ -185,9 +191,9 @@ pub struct Tab {
     unfiltered: usize,
     /// The view mode, the columns and the order the tab shows its folder in.
     view: FolderView,
-    /// The folder whose remembered view `view` is (`AppState::settle_views`); `None` until one
-    /// is given.
-    view_for: Option<VPath>,
+    /// The folder whose remembered view `view` is (`AppState::settle_views`), and whether it is
+    /// for a list of what is below it; `None` until one is given.
+    view_for: Option<(VPath, bool)>,
     /// The order `all` is in: the order of `view`, or the one before it while a worker puts the
     /// rows in the new one.
     shown_sort: SortSpec,
@@ -252,8 +258,13 @@ impl Tab {
         view: FolderView,
         filter: VisibilityFilter,
     ) -> (Tab, LoadRequest) {
-        let mut tab = Tab::idle(location.clone(), view, filter);
-        let request = tab.load(location);
+        Tab::at(location.into(), view, filter)
+    }
+
+    /// A tab that is about to show `place` in `view`, and the request for its listing.
+    fn at(place: TabPlace, view: FolderView, filter: VisibilityFilter) -> (Tab, LoadRequest) {
+        let mut tab = Tab::idle(place.folder.clone(), view, filter);
+        let request = tab.load(place);
         (tab, request)
     }
 
@@ -265,6 +276,7 @@ impl Tab {
     pub fn fork(&self) -> Tab {
         let mut tab = Tab::idle(self.location.clone(), self.view.clone(), self.filter);
         tab.history = self.history.clone();
+        tab.deep.clone_from(&self.deep);
         tab
     }
 
@@ -277,6 +289,7 @@ impl Tab {
             pinned: false,
             reopened: false,
             location,
+            deep: None,
             history: History::default(),
             all: Vec::new(),
             visible: Vec::new(),
@@ -340,8 +353,8 @@ impl Tab {
         &self.location
     }
 
-    /// The folders Back and Forward go to.
-    pub fn history(&self) -> &History {
+    /// The places Back and Forward go to.
+    pub fn history(&self) -> &History<TabPlace> {
         &self.history
     }
 
@@ -372,16 +385,20 @@ impl Tab {
         self.resort();
     }
 
-    /// The folder whose remembered view the tab shows, once it has been given one.
-    pub fn view_for(&self) -> Option<&VPath> {
-        self.view_for.as_ref()
+    /// Whether the tab is to be given the view remembered for its folder: it has come to
+    /// another one, or goes over between its folder and a list of what is below it.
+    pub fn view_unsettled(&self) -> bool {
+        let settled = |(folder, deep): &(VPath, bool)| {
+            *folder == self.location && *deep == self.deep.is_some()
+        };
+        !self.view_for.as_ref().is_some_and(settled)
     }
 
     /// Gives the tab `view`, the view remembered for its folder. When `request` is the request
     /// for its listing, not sent yet, it asks for the listing in the view's order, which the
     /// worker that lists it sorts it in.
     pub fn settle_view(&mut self, view: FolderView, request: Option<&mut LoadRequest>) {
-        self.view_for = Some(self.location.clone());
+        self.view_for = Some((self.location.clone(), self.deep.is_some()));
         if let Some(request) = request.filter(|request| request.generation == self.generation) {
             request.sort = view.sort;
             self.requested_sort = view.sort;
@@ -400,7 +417,9 @@ impl Tab {
     pub fn take_sort_request(&mut self) -> Option<SortRequest> {
         let sort = self.view.sort;
         let asked = self.sorting.is_some_and(|(_, asked)| asked == sort);
-        if self.status != LoadStatus::Ready || self.shown_sort == sort || asked {
+        // The worker of a walk keeps the rows it brings in order itself.
+        let waits = self.status != LoadStatus::Ready || self.walking();
+        if waits || self.shown_sort == sort || asked {
             return None;
         }
         let serial = next_generation();
@@ -554,15 +573,18 @@ impl Tab {
     /// selection and the free space are cleared until the listing of `to` comes.
     ///
     /// Going to the folder the tab is at is a [`Tab::reload`] and adds nothing to the
-    /// history.
+    /// history; from a list of what is below it, it is [`Tab::leave_deep`].
     pub fn navigate(&mut self, to: VPath) -> LoadRequest {
         if to == self.location {
+            if let Some(request) = self.leave_deep() {
+                return request;
+            }
             // Chosen again: it is the folder the tab shows now, not a stand-in.
             self.stands_in_for = None;
             return self.reload();
         }
-        self.history.visit(self.location.clone());
-        self.load(to)
+        self.history.visit(self.place());
+        self.load(to.into())
     }
 
     /// Lists the folder again. The rows and the selection stay until the new listing
@@ -573,26 +595,30 @@ impl Tab {
 
     /// Goes to the folder before this one; `None` when there is none.
     pub fn go_back(&mut self) -> Option<LoadRequest> {
-        let previous = self.history.go_back(self.location.clone())?;
+        let previous = self.history.go_back(self.place())?;
         Some(self.load(previous))
     }
 
     /// Goes to the folder after this one; `None` when there is none.
     pub fn go_forward(&mut self) -> Option<LoadRequest> {
-        let next = self.history.go_forward(self.location.clone())?;
+        let next = self.history.go_forward(self.place())?;
         Some(self.load(next))
     }
 
     /// Goes to the folder `index` places along the history `way` (0 is the next one), in one
     /// move ([`History::go_to`]); `None` when the history is not that long.
     pub fn go_to(&mut self, way: Way, index: usize) -> Option<LoadRequest> {
-        let folder = self.history.go_to(way, index, self.location.clone())?;
-        Some(self.load(folder))
+        let place = self.history.go_to(way, index, self.place())?;
+        Some(self.load(place))
     }
 
     /// Goes to the parent folder, like [`Tab::navigate`]; `None` at a root. The folder it
-    /// came from is selected, with the cursor, once it shows ([`Tab::select_names`]).
+    /// came from is selected, with the cursor, once it shows ([`Tab::select_names`]). From a
+    /// list of what is below the folder it goes to the folder itself ([`Tab::leave_deep`]).
     pub fn go_up(&mut self) -> Option<LoadRequest> {
+        if self.deep.is_some() {
+            return self.leave_deep();
+        }
         let parent = self.location.parent()?;
         let came_from = self.location.file_name().map(OsStr::to_os_string);
         let request = self.navigate(parent);
@@ -616,6 +642,9 @@ impl Tab {
     /// (sorted here, on the calling thread); with `Err`, the tab shows that error and no rows.
     /// `false`, and no change, for another request or a listing that has ended already.
     pub fn finish(&mut self, generation: u64, result: Result<(), ErrorKind>) -> bool {
+        if result.is_err() && self.walk_failed(generation) {
+            return true;
+        }
         if !self.is_loading(generation) {
             return false;
         }
@@ -666,6 +695,10 @@ impl Tab {
     pub fn apply_changes(&mut self, generation: u64, changes: Vec<Change>) -> bool {
         if generation != self.generation {
             return false;
+        }
+        if self.walking() {
+            self.change_while_walking(changes);
+            return true;
         }
         match self.status {
             LoadStatus::Loading => self.pending.extend(changes),
@@ -733,12 +766,17 @@ impl Tab {
     /// anything else is opened as a file. `None` for a row past the end.
     pub fn open_target(&self, i: usize) -> Option<OpenAction> {
         let entry = self.visible.get(i)?;
-        let path = self.location.join(&entry.name).ok()?;
+        let path = self.path_of(entry)?;
         Some(match entry.kind {
             EntryKind::Dir => OpenAction::Navigate(path),
             EntryKind::Symlink => OpenAction::Follow(path),
             EntryKind::File | EntryKind::Other => OpenAction::OpenFile(path),
         })
+    }
+
+    /// How many rows the tab would show without the filter box's text.
+    pub fn unfiltered(&self) -> usize {
+        self.unfiltered
     }
 
     /// The parts of the status line ([`words::status_parts`]): the selection (its size is the
@@ -875,8 +913,9 @@ impl Tab {
 
     /// Moves to `to` without touching the history: no rows, no selection, no free space, and no
     /// folder stood in for any more.
-    fn load(&mut self, to: VPath) -> LoadRequest {
-        self.location = to;
+    fn load(&mut self, to: TabPlace) -> LoadRequest {
+        self.location = to.folder;
+        self.deep = to.asked.map(Deep::new);
         self.stands_in_for = None;
         self.all.clear();
         self.shown_sort = self.view.sort;
@@ -908,6 +947,7 @@ impl Tab {
             generation: self.generation,
             path: self.location.clone(),
             sort: self.view.sort,
+            deep: self.deep_request(),
         }
     }
 
@@ -1073,8 +1113,8 @@ pub struct Pane {
 struct ClosedTab {
     /// Its position when it was closed.
     index: usize,
-    location: VPath,
-    history: History,
+    place: TabPlace,
+    history: History<TabPlace>,
     view: FolderView,
     pinned: bool,
 }
@@ -1140,7 +1180,7 @@ impl Pane {
         }
         self.closed.push_back(ClosedTab {
             index: i,
-            location: closed.location.clone(),
+            place: closed.place(),
             history: closed.history.clone(),
             view: closed.view.clone(),
             pinned: closed.pinned,
@@ -1161,7 +1201,7 @@ impl Pane {
     pub fn reopen(&mut self) -> Option<LoadRequest> {
         let closed = self.closed.pop_back()?;
         let filter = self.active_tab().filter;
-        let (mut tab, request) = Tab::with_view(closed.location, closed.view, filter);
+        let (mut tab, request) = Tab::at(closed.place, closed.view, filter);
         tab.history = closed.history;
         tab.pinned = closed.pinned;
         tab.reopened = true;
@@ -1176,11 +1216,7 @@ impl Pane {
     /// the end.
     pub fn duplicate(&mut self, i: usize) -> Option<LoadRequest> {
         let original = self.tabs.get(i)?;
-        let (mut tab, request) = Tab::with_view(
-            original.location.clone(),
-            original.view.clone(),
-            original.filter,
-        );
+        let (mut tab, request) = Tab::at(original.place(), original.view.clone(), original.filter);
         tab.history = original.history.clone();
         self.open_beside(i, tab);
         Some(request)
@@ -1271,6 +1307,17 @@ impl Pane {
             LoadEvent::Names { .. } => return Handled::Stale,
             LoadEvent::Listed { entries, .. } => {
                 target.apply_sorted(generation, entries);
+            }
+            LoadEvent::Found {
+                sort,
+                entries,
+                done,
+                ..
+            } => {
+                target.apply_found(generation, sort, entries, done);
+            }
+            LoadEvent::Searching { folders, found, .. } => {
+                target.apply_searching(generation, folders, found);
             }
             LoadEvent::Failed { kind, .. } => {
                 target.finish(generation, Err(kind));

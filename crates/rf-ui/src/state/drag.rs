@@ -61,8 +61,8 @@ use super::links::link_job;
 use super::windows::WindowId;
 use super::{AppState, Effect, MenuShown, load};
 use crate::jobs::JobEffect;
-use crate::pane::next_generation;
-use crate::pick::{PickRequest, Validity, validate};
+use crate::pane::{Pane, next_generation};
+use crate::pick::{PickRequest, Validity, moving, validate};
 use crate::places::PlaceKind;
 use crate::settings::DragDefault;
 use crate::words;
@@ -547,7 +547,7 @@ impl AppState {
         if self.modal.is_some() || self.quitting {
             return None;
         }
-        let folder = self.spot_folder(spot);
+        let folder = self.spot_folder(spot).filter(|_| !self.deep_list_at(spot));
         let to_trash = self.trash_spot(spot);
         let drag = self.drag_mut(id)?;
         drag.shown = None;
@@ -605,7 +605,8 @@ impl AppState {
 
     /// Why the place `spot` does not take the items of the drag whose payload carries `id`,
     /// for the window to say while the drag hovers there: one of them, or a folder inside one
-    /// ([`Validity::IntoSource`]), or the folder they are in ([`Validity::SameFolder`]).
+    /// ([`Validity::IntoSource`]), or the folder they are in ([`Validity::SameFolder`]), or a
+    /// list of what is below a folder, but on the row of a folder ([`Validity::DeepList`]).
     /// `None` where they would go, for a place that is no folder (any more), for the payload of
     /// another drag, and while a window shows over the main window or the app ends.
     pub fn drop_refused(&mut self, id: u64, spot: DropSpot) -> Option<Validity> {
@@ -613,7 +614,11 @@ impl AppState {
             return None;
         }
         let folder = self.spot_folder(spot)?;
+        let deep = self.deep_list_at(spot);
         let drag = self.drag_mut(id)?;
+        if deep {
+            return Some(Validity::DeepList);
+        }
         let takes = *drag
             .takes
             .entry(folder.clone())
@@ -663,6 +668,11 @@ impl AppState {
                     .is_some_and(|folder| !crate::tree::holds_folders(&folder))
             {
                 return vec![Effect::Notice(words::drop_refused(Validity::ShellPlace))];
+            }
+            // Nor does a list of what is below a folder; a drop back where the drag began is
+            // one the user gave up.
+            if live && self.deep_list_at(spot) && self.drag_side(id) != Some(self.drop_side(spot)) {
+                return vec![Effect::Notice(words::drop_refused(Validity::DeepList))];
             }
             return Vec::new();
         };
@@ -775,7 +785,8 @@ impl AppState {
             errors: self.error_policy(),
             ..TransferOptions::default()
         };
-        match TransferSpec::into_dir(mode, sources, folder, options) {
+        let sources = moving(mode, sources, folder);
+        match TransferSpec::into_dir(mode, &sources, folder, options) {
             Ok(spec) => {
                 let spec = JobSpec::Transfer(spec);
                 if mode == TransferMode::Move {
@@ -910,6 +921,30 @@ impl AppState {
             })
     }
 
+    /// Whether `spot` is a part of a list of what is below a folder that is no folder's row: a
+    /// drop there would be in no folder the user can tell.
+    pub(super) fn deep_list_at(&self, spot: DropSpot) -> bool {
+        let DropSpot::Pane { side, row } = spot else {
+            return false;
+        };
+        self.panes
+            .get(side)
+            .map(Pane::active_tab)
+            .is_some_and(|tab| {
+                let row = row.and_then(|row| tab.visible().get(row));
+                tab.deep().is_some() && row.is_none_or(|entry| entry.kind != EntryKind::Dir)
+            })
+    }
+
+    /// The pane of this window the drag whose payload carries `id` began in; `None` for one of
+    /// another window.
+    fn drag_side(&self, id: u64) -> Option<usize> {
+        self.drag
+            .as_ref()
+            .filter(|drag| drag.id == id)
+            .map(|drag| drag.side)
+    }
+
     /// The folder a drop on `spot` puts the items into; `None` for a row or a tab that is not
     /// there (any more).
     pub(super) fn spot_folder(&self, spot: DropSpot) -> Option<VPath> {
@@ -917,9 +952,7 @@ impl AppState {
             DropSpot::Pane { side, row } => {
                 let tab = self.panes.get(side)?.active_tab();
                 match row.and_then(|row| tab.visible().get(row)) {
-                    Some(entry) if entry.kind == EntryKind::Dir => {
-                        tab.location().join(&entry.name).ok()
-                    }
+                    Some(entry) if entry.kind == EntryKind::Dir => tab.path_of(entry),
                     _ => Some(tab.location().clone()),
                 }
             }

@@ -282,7 +282,7 @@ pub struct Properties {
     pub id: u64,
     /// Changes with every change of what the window shows, which is made anew only then.
     pub revision: u64,
-    /// The folder the items are in: the pane's.
+    /// The folder the items are in: the pane's, or their own in a list of what is below it.
     pub folder: VPath,
     /// Nothing was chosen: the window is for the folder the pane shows, its one item.
     pub own_folder: bool,
@@ -500,7 +500,7 @@ impl Properties {
             return String::new();
         };
         match (&item.entry, item.path.file_name()) {
-            (Some(entry), _) => entry.name.to_string_lossy().into_owned(),
+            (Some(entry), _) => entry.shown_name().to_string_lossy().into_owned(),
             (None, Some(name)) => name.to_string_lossy().into_owned(),
             // A root: its whole path.
             (None, None) => item.path.to_string(),

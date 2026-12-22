@@ -11,7 +11,9 @@
 //! notice and at the head of its failed items, with how many items it never came to, and
 //! offers no retry: the failed items are not all it left undone ([`retry_of`]).
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::slice;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,7 +33,8 @@ use crate::dialogs::{
 };
 use crate::jobs::{Ended, JobEffect, JobRow, Started};
 use crate::loader::LoadRequest;
-use crate::pane::{LoadStatus, Pane, Tab};
+use crate::pane::{Pane, Tab};
+use crate::pick::moving;
 use crate::resolver::{Asked, Question, SKIP_ERROR};
 use crate::settings::OnError;
 use crate::words::{self, Blocked, JobWork};
@@ -51,6 +54,7 @@ impl AppState {
         if sources.is_empty() {
             return Vec::new();
         }
+        let sources = moving(mode, &sources, dest);
         match TransferSpec::into_dir(mode, &sources, dest, options) {
             Ok(spec) => vec![submit(JobSpec::Transfer(spec), Some(side))],
             Err(error) => vec![Effect::Notice(words::cannot_transfer(error.kind()))],
@@ -337,20 +341,23 @@ impl AppState {
         true
     }
 
-    /// Whether an item of pane `side`'s folder other than `item` has the name `name`, as the
-    /// file systems of this system compare names.
+    /// Whether an item of pane `side` other than `item`, in the same folder, has the name
+    /// `name`, as the file systems of this system compare names.
     fn name_taken(&self, side: usize, item: &VPath, name: &str) -> bool {
         let tab = self.tab(side);
-        if item.parent().as_ref() != Some(tab.location()) {
+        let Some(own) = tab.name_of(item) else {
             return false;
-        }
-        let own = item.file_name();
+        };
+        let folder = Path::new(&own).parent();
         let folding = NameFolding::of(Os::CURRENT);
         let wanted = fold_name(OsStr::new(name), folding);
         tab.all()
             .iter()
-            .filter(|entry| Some(entry.name.as_os_str()) != own)
-            .any(|entry| fold_name(&entry.name, folding) == wanted)
+            .filter(|entry| entry.name != own)
+            .map(|entry| Path::new(&entry.name))
+            .filter(|row| row.parent() == folder)
+            .filter_map(Path::file_name)
+            .any(|name| fold_name(name, folding) == wanted)
     }
 
     /// The walk of the rename `spec`, asked for in pane `origin`, which opens the rename of
@@ -377,10 +384,7 @@ impl AppState {
     /// before it, `backward`); `None` at that end, or when the pane no longer shows it.
     fn beside(&self, side: usize, item: &VPath, backward: bool) -> Option<OsString> {
         let tab = self.tab(side);
-        let name = item.file_name()?;
-        if item.parent().as_ref() != Some(tab.location()) {
-            return None;
-        }
+        let name = tab.name_of(item)?;
         let rows = tab.visible();
         let at = rows.iter().position(|entry| entry.name == name)?;
         let other = if backward {
@@ -399,7 +403,7 @@ impl AppState {
             return Vec::new();
         };
         let is_dir = entry.kind == EntryKind::Dir;
-        let Ok(path) = tab.location().join(name) else {
+        let Some(path) = tab.path_of(entry) else {
             return Vec::new();
         };
         let effects = tab
@@ -464,10 +468,10 @@ impl AppState {
     /// The rename of `item` in pane `side` opens again with `typed`, a name the job found
     /// taken, and why; the item becomes the selection. Nothing when the pane no longer shows it.
     fn rename_again(&mut self, side: usize, item: &VPath, typed: &str) -> Vec<Effect> {
-        let Some(name) = item.file_name().map(OsStr::to_os_string) else {
+        let tab = self.tab_mut(side);
+        let Some(name) = tab.name_of(item) else {
             return Vec::new();
         };
-        let tab = self.tab_mut(side);
         let Some(entry) = tab.visible().iter().find(|entry| entry.name == name) else {
             return Vec::new();
         };
@@ -877,7 +881,7 @@ impl AppState {
             .panes
             .iter()
             .flat_map(Pane::tabs)
-            .filter(|tab| tab.status() == LoadStatus::Ready)
+            .filter(|tab| tab.lists(tab.location()))
             .map(Tab::location)
             .collect();
         let mut requests: Vec<LoadRequest> = Vec::new();
@@ -888,6 +892,23 @@ impl AppState {
             requests.extend(self.pick_tree.relist_folder(folder));
         }
         requests.into_iter().map(Effect::LoadChildren).collect()
+    }
+
+    /// The job of `report` ended, of this window or another one: what it touched below the
+    /// folder of a tab that lists what is there is looked at again, since no watch follows such
+    /// a list.
+    pub(super) fn items_changed(&mut self, report: &JobReport) -> Vec<Effect> {
+        let deep = |tab: &Tab| tab.deep().is_some();
+        if self.quitting || !self.panes.iter().flat_map(Pane::tabs).any(deep) {
+            return Vec::new();
+        }
+        let touched = touched_items(&report.spec, &report.outputs);
+        self.panes
+            .iter_mut()
+            .flat_map(|pane| pane.tabs_mut().iter_mut())
+            .filter_map(|tab| tab.recheck(&touched))
+            .map(Effect::Recheck)
+            .collect()
     }
 
     /// Tells of the job that ended: see [`AppState::job_event`].
@@ -902,6 +923,7 @@ impl AppState {
         let dragged = self.dragged_moves.remove(&report.id);
         let touched = touched_folders(&report.spec, &report.outputs);
         let mut effects = self.folders_changed(&touched);
+        effects.extend(self.items_changed(&report));
         effects.extend(self.trash_changed(&report.spec));
         // A move a paste submitted empties the clipboard once it has moved everything.
         effects.extend(self.paste_ended(&report));
@@ -950,7 +972,7 @@ impl AppState {
         {
             let side = [self.active, RIGHT - self.active]
                 .into_iter()
-                .find(|&side| Some(self.tab(side).location().clone()) == output.parent());
+                .find(|&side| self.tab(side).name_of(output).is_some());
             if let Some(side) = side {
                 effects.extend(self.select_outputs(
                     side,
@@ -1153,7 +1175,7 @@ impl AppState {
     }
 
     /// Selects `outputs`, the items a create, a rename, an undo or a paste made, in pane `side`:
-    /// those in the folder it still shows, now if their rows are there, else as they come. Not
+    /// those its list reaches, now if their rows are there, else as they come. Not
     /// when the user has changed the selection of that tab since the job was submitted, as
     /// `marks` (the tabs' selection epochs then, if they were noted) tell, or when the tab was
     /// not there then: what the user chose stays, so that a key pressed right then (Delete) acts
@@ -1167,8 +1189,7 @@ impl AppState {
         let tab = self.tab_mut(side);
         let names: Vec<OsString> = outputs
             .iter()
-            .filter(|output| output.parent().as_ref() == Some(tab.location()))
-            .filter_map(|output| output.file_name().map(OsStr::to_os_string))
+            .filter_map(|output| tab.name_of(output))
             .collect();
         if names.is_empty() {
             return Vec::new();
@@ -1272,7 +1293,10 @@ impl AppState {
     /// numbered name when the name is taken, as it makes a new folder. No key: neither File
     /// Explorer nor Finder has one.
     pub fn new_file(&mut self) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_in_shell(self.active, Blocked::NewFile) {
+        if let Some(refused) = self
+            .blocked_in_shell(self.active, Blocked::NewFile)
+            .or_else(|| self.blocked_in_deep(self.active, Blocked::NewFile))
+        {
             return refused;
         }
         if self.quitting {
@@ -1297,7 +1321,7 @@ impl AppState {
             return Vec::new();
         };
         let is_dir = entry.kind == EntryKind::Dir;
-        let Ok(path) = tab.location().join(&entry.name) else {
+        let Some(path) = tab.path_of(entry) else {
             return Vec::new();
         };
         if let Some(dialog) = NameDialog::rename(path, is_dir, side) {
@@ -1310,10 +1334,9 @@ impl AppState {
     /// ([`Effect::CheckTrash`]).
     pub(super) fn trash(&mut self, side: usize) -> Vec<Effect> {
         let paths = self.targets(side);
-        if paths.is_empty() {
+        let Some(folder) = paths.first().and_then(VPath::parent) else {
             return Vec::new();
-        }
-        let folder = self.tab(side).location().clone();
+        };
         vec![Effect::CheckTrash { folder, paths }]
     }
 
@@ -1503,19 +1526,14 @@ fn record_paths(record: &UndoRecord) -> Vec<&VPath> {
     }
 }
 
-/// The folders a job of `spec` changed, with `outputs`, the paths it made: the folders of its
-/// sources and targets, each once, and a transfer's targets themselves, which it merged into
-/// where a folder of the same name was there (the tree lists again only the folders it has
-/// listed, so a target that is a file, or a folder the job made, costs nothing).
-pub(super) fn touched_folders(spec: &JobSpec, outputs: &[VPath]) -> Vec<VPath> {
+/// The paths of the items a job of `spec` changed, made or took away, with `outputs`, the paths
+/// it made.
+fn touched_paths<'a>(spec: &'a JobSpec, outputs: &'a [VPath]) -> Vec<&'a VPath> {
     let mut paths: Vec<&VPath> = outputs.iter().collect();
-    let mut folders: Vec<VPath> = Vec::new();
     match spec {
         JobSpec::Transfer(transfer) => {
             for item in &transfer.items {
-                paths.push(&item.source);
-                paths.push(&item.target);
-                folders.push(item.target.clone());
+                paths.extend([&item.source, &item.target]);
             }
         }
         JobSpec::Delete(delete) => paths.extend(&delete.paths),
@@ -1528,10 +1546,52 @@ pub(super) fn touched_folders(spec: &JobSpec, outputs: &[VPath]) -> Vec<VPath> {
         // has its outputs.
         _ => {}
     }
-    for folder in paths.into_iter().filter_map(VPath::parent) {
+    paths
+}
+
+/// The folders a job of `spec` changed, with `outputs`, the paths it made: the folders of its
+/// sources and targets, each once, and a transfer's targets themselves, which it merged into
+/// where a folder of the same name was there (the tree lists again only the folders it has
+/// listed, so a target that is a file, or a folder the job made, costs nothing).
+pub(super) fn touched_folders(spec: &JobSpec, outputs: &[VPath]) -> Vec<VPath> {
+    let mut folders: Vec<VPath> = match spec {
+        JobSpec::Transfer(transfer) => transfer.items.iter().map(|i| i.target.clone()).collect(),
+        _ => Vec::new(),
+    };
+    for folder in touched_paths(spec, outputs)
+        .into_iter()
+        .filter_map(VPath::parent)
+    {
         if !folders.contains(&folder) {
             folders.push(folder);
         }
     }
     folders
+}
+
+/// The items a job of `spec` touched, as [`touched_paths`] names them but for what a copy only
+/// read, each once, with the address it had when the job renamed it.
+fn touched_items(spec: &JobSpec, outputs: &[VPath]) -> Vec<(VPath, Option<VPath>)> {
+    let renamed = match spec {
+        JobSpec::Rename { from, to } => Some((to, from)),
+        JobSpec::Undo(UndoRecord::Renamed { from, to }) => Some((from, to)),
+        _ => None,
+    };
+    let was = |path: &VPath| {
+        renamed
+            .filter(|(now, _)| *now == path)
+            .map(|(_, was)| was.clone())
+    };
+    let read: HashSet<&VPath> = match spec {
+        JobSpec::Transfer(transfer) if transfer.mode == TransferMode::Copy => {
+            transfer.items.iter().map(|item| &item.source).collect()
+        }
+        _ => HashSet::new(),
+    };
+    let mut seen = HashSet::new();
+    touched_paths(spec, outputs)
+        .into_iter()
+        .filter(|path| !read.contains(path) && seen.insert(*path))
+        .map(|path| (path.clone(), was(path)))
+        .collect()
 }

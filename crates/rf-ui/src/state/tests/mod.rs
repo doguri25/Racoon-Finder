@@ -23,6 +23,7 @@ mod beside;
 mod between_windows;
 mod clipboard;
 mod copies;
+mod deep;
 mod drag;
 mod drag_out;
 mod drop_rule;

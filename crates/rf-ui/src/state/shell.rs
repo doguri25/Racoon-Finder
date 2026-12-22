@@ -37,12 +37,13 @@
 //! such menu (macOS, Linux), the keys show the app's menu. macOS shares the items through its
 //! own picker instead ([`AppState::share`], 공유… in the item menu).
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 use rf_core::{Entry, EntryKind, ErrorKind, Os, VPath};
 use rf_platform::shell::{App, AppVerb, Elevation, SystemMenuChoice, can_run_as_admin, elevation};
 
+use super::deep::common_folder;
 use super::links::{LinkFacts, link_facts};
 use super::{AppState, Effect, RIGHT};
 use crate::words::{self, Blocked, ShellAction};
@@ -158,7 +159,7 @@ struct SystemAsked {
 /// What the item menu offers for the items it is for, besides what it always has.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "six items of a menu, each shown or not"
+    reason = "seven items of a menu, each shown or not"
 )]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct MenuFacts {
@@ -176,6 +177,9 @@ pub struct MenuFacts {
     /// Items of the trash whose original places the trash keeps, all of them: 복원 (the trash's
     /// item menu, NAV-16); 위치를 골라 꺼내기… is offered without it.
     pub can_restore: bool,
+    /// Items of a list of what is below a folder that are in more than one folder: the system's
+    /// own menu, which takes the items of one, is not offered.
+    pub scattered: bool,
 }
 
 /// What the item menu offers for `items`, on a system that runs a program as administrator or
@@ -199,6 +203,7 @@ pub fn menu_facts(items: &[(VPath, &Entry)], runs_as_admin: bool) -> MenuFacts {
         one_dir: entry.kind == EntryKind::Dir,
         one_item: true,
         can_restore: false,
+        scattered: false,
     }
 }
 
@@ -252,6 +257,7 @@ impl AppState {
         let entries = self.target_entries(side);
         let mut menu = menu_facts(&entries, rf_platform::shell::RUNS_AS_ADMIN);
         menu.can_restore = self.can_restore(side);
+        menu.scattered = self.in_one_folder(side).is_none();
         let links = link_facts(
             Os::CURRENT,
             &entries,
@@ -270,12 +276,20 @@ impl AppState {
     /// Shift+F10 (Windows): the system's own menu of the items a command acts on in pane
     /// `side`, by the row the item menu opens by from the keys, scrolled to, with the commands
     /// the system keeps for Shift when it is held (`extended`); with none, the folder's own.
-    /// Where the system has no menu of its own, the app's menu ([`AppState::context_menu`]).
+    /// Where the system has no menu of its own, or none for these items (those of a list of what
+    /// is below a folder, in more than one folder), the app's menu ([`AppState::context_menu`]).
     pub(super) fn system_menu_key(&mut self, side: usize, extended: bool) -> Vec<Effect> {
         if !self.shell.system_offered {
             return self.app_menu(side);
         }
-        match self.menu_row(side) {
+        // Items of several folders, and the part without rows of a list of what is below a
+        // folder, have no menu of the system's.
+        let row = self.menu_row(side);
+        if self.in_one_folder(side).is_none() || (row.is_none() && self.tab(side).deep().is_some())
+        {
+            return self.app_menu(side);
+        }
+        match row {
             Some(row) => {
                 let mut effects = vec![Effect::ScrollTo { side, row }];
                 effects.extend(self.ask_system_menu(
@@ -305,18 +319,22 @@ impl AppState {
     pub fn right_click(&mut self, side: usize, row: Option<usize>) -> Option<Vec<Effect>> {
         let shift = self.drag_mods.shift;
         let side = side.min(RIGHT);
-        // The system's menu knows no list of the shell (휴지통, 내 PC): the app's shows there.
+        // The system's menu knows no list of the shell (휴지통, 내 PC), and the part without rows
+        // of a list of what is below a folder stands for no folder: the app's shows there.
         if self.modal.is_some()
             || self.quitting
             || self.quick_look_open()
             || !self.system_menu_now(shift)
             || self.shell_place_of(side).is_some()
+            || (row.is_none() && self.tab(side).deep().is_some())
         {
             return None;
         }
         let mut effects = vec![Effect::FocusPanes];
         if let Some(row) = row {
             self.row_menu(side, row);
+            // The system's menu takes the items of one folder; the app's shows for others.
+            self.in_one_folder(side)?;
             effects.extend(self.ask_system_menu(side, SystemMenuPlace::Shown, shift));
         } else {
             self.activate(side);
@@ -336,6 +354,11 @@ impl AppState {
             return Vec::new();
         }
         let side = self.active;
+        let deep_blank = blank && self.tab(side).deep().is_some();
+        // The menu leaves it out for such items; others may be chosen by now.
+        if deep_blank || self.in_one_folder(side).is_none() {
+            return vec![Effect::Notice(words::system_menu_moved().to_owned())];
+        }
         if blank {
             self.ask_folder_menu(side, SystemMenuPlace::Shown, false)
         } else {
@@ -346,18 +369,17 @@ impl AppState {
     /// The system's own menu of the items a command acts on in pane `side`, at `place`, with
     /// Shift's commands or not (`extended`): what it is of, copied out for the controller, which
     /// shows it; what is chosen there comes back to [`AppState::system_menu_chosen`] with its
-    /// token. With no such item, the folder's own menu.
+    /// token. With no such item, the folder's own menu; nothing for items of several folders.
     fn ask_system_menu(
         &mut self,
         side: usize,
         place: SystemMenuPlace,
         extended: bool,
     ) -> Vec<Effect> {
-        let names = self.target_names(side);
-        if names.is_empty() {
-            return self.ask_folder_menu(side, place, extended);
-        }
-        self.system_menu_of(side, names, place, extended)
+        let Some((folder, names)) = self.in_one_folder(side) else {
+            return Vec::new();
+        };
+        self.system_menu_of(side, folder, names, place, extended)
     }
 
     /// The system's own menu of the folder pane `side` shows, at `place` ([`ask_system_menu`]).
@@ -369,21 +391,22 @@ impl AppState {
         place: SystemMenuPlace,
         extended: bool,
     ) -> Vec<Effect> {
-        self.system_menu_of(side, Vec::new(), place, extended)
+        let folder = self.tab(side).location().clone();
+        self.system_menu_of(side, folder, Vec::new(), place, extended)
     }
 
-    /// The ask of the system's menu of the items `names` of pane `side`'s folder (none: the
-    /// folder's own), noted under a new token for its answer.
+    /// The ask of the system's menu of the items `names` of `folder` that pane `side` shows
+    /// (none: the folder's own), noted under a new token for its answer.
     fn system_menu_of(
         &mut self,
         side: usize,
+        folder: VPath,
         names: Vec<OsString>,
         place: SystemMenuPlace,
         extended: bool,
     ) -> Vec<Effect> {
         self.shell.token += 1;
         let token = self.shell.token;
-        let folder = self.tab(side).location().clone();
         self.shell.system = Some(SystemAsked {
             token,
             side,
@@ -399,24 +422,36 @@ impl AppState {
         })]
     }
 
-    /// The names of the items a command acts on in pane `side`, in the order of its rows.
-    fn target_names(&self, side: usize) -> Vec<OsString> {
-        self.target_entries(side)
+    /// The folder the items a command acts on in pane `side` are in, and their names there, in
+    /// the order of its rows; the pane's folder with no name for none. `None` when they are in
+    /// more than one folder, as those of a list of what is below a folder may be.
+    fn in_one_folder(&self, side: usize) -> Option<(VPath, Vec<OsString>)> {
+        let items = self.target_entries(side);
+        let tab = self.tab(side);
+        if tab.deep().is_none() || items.is_empty() {
+            let names = items.iter().map(|(_, entry)| entry.name.clone()).collect();
+            return Some((tab.location().clone(), names));
+        }
+        let folder = common_folder(&items)?;
+        let names = items
             .iter()
-            .map(|(_, entry)| entry.name.clone())
-            .collect()
+            .filter_map(|(path, _)| path.file_name().map(OsStr::to_os_string))
+            .collect();
+        Some((folder, names))
     }
 
     /// Whether pane `side` still shows the folder of the menu `asked`, and a command there still
     /// acts on the items it was of, whatever their order (none, for the folder's own menu).
     fn still_for(&self, asked: &SystemAsked) -> bool {
-        if *self.tab(asked.side).location() != asked.folder {
+        if asked.names.is_empty() {
+            return *self.tab(asked.side).location() == asked.folder;
+        }
+        let Some((folder, mut now)) = self.in_one_folder(asked.side) else {
+            return false;
+        };
+        if folder != asked.folder {
             return false;
         }
-        if asked.names.is_empty() {
-            return true;
-        }
-        let mut now = self.target_names(asked.side);
         let mut then = asked.names.clone();
         now.sort_unstable();
         then.sort_unstable();
@@ -677,12 +712,15 @@ impl AppState {
     }
 
     /// The one folder chosen in pane `side`, or the link chosen that may lead to one, or else
-    /// the folder the pane shows.
+    /// the folder the pane shows; the file's own for a file of a list of what is below that.
     fn folder_chosen(&self, side: usize) -> VPath {
-        match self.single_target(side) {
-            Some((folder, EntryKind::Dir | EntryKind::Symlink)) => folder,
-            _ => self.tab(side).location().clone(),
-        }
+        let tab = self.tab(side);
+        let folder = match self.single_target(side) {
+            Some((folder, EntryKind::Dir | EntryKind::Symlink)) => Some(folder),
+            Some((file, _)) if tab.deep().is_some() => file.parent(),
+            _ => None,
+        };
+        folder.unwrap_or_else(|| tab.location().clone())
     }
 
     /// 터미널에서 열기 in the menu of the part of a list without rows: a terminal in the

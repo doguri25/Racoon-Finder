@@ -8,7 +8,8 @@ use std::path::Path;
 
 use rf_core::{Attributes, Entry, EntryKind, Error, ErrorKind, Os, Result, Scheme, VPath};
 use rf_search::{
-    ContentPattern, Kinds, NamePattern, PatternSyntax, Query, Scope, Step, Walked, item_path, walk,
+    ContentPattern, Kinds, NamePattern, PatternSyntax, Query, Scope, Step, Walked, item_path,
+    look_again, walk,
 };
 use rf_vfs::{
     CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, LocalProvider, Provider, ReadStream,
@@ -506,4 +507,108 @@ fn a_walk_that_is_stopped_ends_at_once() {
         &mut |_| {},
     );
     assert!(matches!(result, Err(Error::Cancelled)));
+}
+
+/// What a walk of `root` finds now at its item `name` (with `/` between the folders).
+fn again(root: &VPath, name: &str, keep: bool, query: &Query, scope: &Scope) -> BTreeSet<String> {
+    let name: std::path::PathBuf = name.split('/').collect();
+    let found = look_again(
+        &LocalProvider::new(),
+        root,
+        name.as_os_str(),
+        keep,
+        query,
+        scope,
+        1_000,
+        &CancelToken::new(),
+    )
+    .expect("looked at");
+    names(&found)
+}
+
+#[test]
+fn an_item_is_looked_at_again_as_the_walk_would_find_it() {
+    let (dir, root) = tree();
+    let all = Query::default();
+    let deep = Scope::default();
+    assert_eq!(
+        again(&root, "사진/b.jpg", false, &all, &deep),
+        set(&["사진/b.jpg"])
+    );
+    assert_eq!(again(&root, "a.txt", false, &all, &deep), set(&["a.txt"]));
+    // A folder with everything below it, and only what is looked for.
+    assert_eq!(
+        again(&root, "사진/여름", false, &all, &deep),
+        set(&[
+            "사진/여름",
+            "사진/여름/c.JPG",
+            "사진/여름/바다",
+            "사진/여름/바다/d.jpg"
+        ])
+    );
+    assert_eq!(
+        again(&root, "사진", false, &named("*.jpg"), &deep),
+        set(&["사진/b.jpg", "사진/여름/c.JPG", "사진/여름/바다/d.jpg"])
+    );
+    // One that is gone, and one below a file.
+    assert_eq!(again(&root, "사진/없음", true, &all, &deep), set(&[]));
+    assert_eq!(again(&root, "a.txt/b", true, &all, &deep), set(&[]));
+    // It keeps an item that does not meet the query when it is told to, but looks no further.
+    assert_eq!(
+        again(&root, "a.txt", false, &named("*.jpg"), &deep),
+        set(&[])
+    );
+    assert_eq!(
+        again(&root, "a.txt", true, &named("*.jpg"), &deep),
+        set(&["a.txt"])
+    );
+    // The text in a file is looked for again.
+    let holding = |text: &str| Query {
+        content: ContentPattern::new(text, false, false).expect("a pattern"),
+        ..Query::default()
+    };
+    write(dir.path(), "a.txt", b"apple");
+    assert_eq!(
+        again(&root, "a.txt", false, &holding("apple"), &deep),
+        set(&["a.txt"])
+    );
+    assert_eq!(
+        again(&root, "a.txt", false, &holding("pear"), &deep),
+        set(&[])
+    );
+}
+
+#[test]
+fn an_item_the_walk_does_not_come_to_is_not_found_again() {
+    let (dir, root) = tree();
+    write(dir.path(), ".숨김/f.txt", b"f");
+    let all = Query::default();
+    let shallow = Scope {
+        depth: Some(1),
+        ..Scope::default()
+    };
+    assert_eq!(
+        again(&root, "사진", false, &all, &shallow),
+        set(&["사진", "사진/b.jpg", "사진/여름"])
+    );
+    assert_eq!(
+        again(&root, "사진/여름/c.JPG", true, &all, &shallow),
+        set(&[])
+    );
+    let without = Scope {
+        excluded: pattern("node_modules", PatternSyntax::Wildcard),
+        ..Scope::default()
+    };
+    assert_eq!(
+        again(&root, "node_modules/x/e.jpg", true, &all, &without),
+        set(&[])
+    );
+    assert_eq!(again(&root, "node_modules", true, &all, &without), set(&[]));
+    // On Windows a name with a dot in front is not hidden.
+    if cfg!(unix) {
+        assert_eq!(
+            again(&root, ".숨김/f.txt", true, &all, &Scope::default()),
+            set(&[])
+        );
+    }
 }

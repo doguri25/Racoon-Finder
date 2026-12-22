@@ -324,6 +324,15 @@ impl AppState {
         vec![Effect::Notice(text)]
     }
 
+    /// The active pane went where no one move of the other pane follows it: sync turns off, and
+    /// says so. Nothing while it is off.
+    pub(super) fn sync_lost(&mut self) -> Vec<Effect> {
+        if !self.sync {
+            return Vec::new();
+        }
+        self.stop_sync(words::sync_cannot_follow().to_owned())
+    }
+
     /// Pane `side` has just opened its folder `name`: with sync on, the other pane opens its
     /// folder of that name, or sync turns off when its rows have none. While the other pane's
     /// listing is on its way, that waits for it ([`AppState::sync_listed`]).
@@ -423,7 +432,8 @@ impl AppState {
     /// sync turns off when its rows have no such folder, or its listing failed.
     fn sync_enter(&mut self, other: usize, name: &OsStr, mut then: SyncWait) -> Vec<Effect> {
         let tab = self.tab(other);
-        if let LoadStatus::Failed(_) = tab.status() {
+        // Its rows are not its folder's own: a folder of that name may be anywhere below it.
+        if tab.deep().is_some() || matches!(tab.status(), LoadStatus::Failed(_)) {
             return self.stop_sync(words::sync_cannot_follow().to_owned());
         }
         let folder = same_folder(tab.all(), name, Os::CURRENT)
@@ -454,6 +464,10 @@ impl AppState {
             return Vec::new();
         }
         let other = RIGHT - side;
+        // A list of what is below a folder goes to that folder first, whatever the step.
+        if self.tab(other).deep().is_some() {
+            return self.sync_lost();
+        }
         let generation = self.tab(other).generation();
         // A wait for another listing is stale: that tab has moved on.
         if let Some(mut wait) = self.sync_wait.take()
@@ -509,6 +523,28 @@ impl Step {
             Step::Forward => tab.go_forward(),
             Step::Jump(way, index) => tab.go_to(way, index),
         }
+    }
+
+    /// The move as the folders of `tab`, which is to make it, see it: the places of its history
+    /// where it lists what is below a folder are that folder too, and a step between the two is
+    /// no move from folder to folder (`None`). A step from the one to the other is the move of
+    /// the other pane, whose history has no such places.
+    pub(super) fn between_folders(self, tab: &Tab) -> Option<Step> {
+        let (way, places) = match self {
+            Step::Up => return tab.deep().is_none().then_some(self),
+            Step::Back => (Way::Back, 1),
+            Step::Forward => (Way::Forward, 1),
+            Step::Jump(way, index) => (way, index + 1),
+        };
+        let mut here = tab.location();
+        let mut moves: usize = 0;
+        for place in tab.history().list(way).take(places) {
+            if place.folder != *here {
+                moves += 1;
+                here = &place.folder;
+            }
+        }
+        moves.checked_sub(1).map(|index| Step::to(way, index))
     }
 
     /// The move to the folder `index` places along the history `way`: a step for the nearest

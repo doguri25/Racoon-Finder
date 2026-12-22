@@ -25,7 +25,7 @@ use rf_vfs::{ShellPlace, SortBy, SortKey, SortOrder, SortSpec};
 
 use super::{AppState, Effect};
 use crate::dialogs::{Confirm, Modal};
-use crate::pane::Pane;
+use crate::pane::{Asked, Pane};
 use crate::selection::Pick;
 use crate::words;
 
@@ -493,6 +493,21 @@ impl FolderView {
         }
     }
 
+    /// This view, the folder's, for a list of what is below the folder: the column that tells
+    /// where each item is ([`Column::Path`]) comes right after the name unless it shows already.
+    #[must_use]
+    pub fn below(mut self, asked: &Asked) -> FolderView {
+        let Asked::Flat { .. } = asked;
+        if !self
+            .columns
+            .iter()
+            .any(|shown| shown.column == Column::Path)
+        {
+            self.columns.insert(0, ShownColumn::new(Column::Path));
+        }
+        self
+    }
+
     /// The trash's view until one is chosen for it: 자세히 with the original place, the time the
     /// item was trashed and its size after the name, by name ascending, folders first.
     pub fn trash() -> FolderView {
@@ -742,15 +757,20 @@ impl AppState {
     /// sorts that are too long for the UI thread to a worker. The controller calls this after
     /// every change, with the change's effects: the listing a tab has just asked for (a
     /// [`Effect::Load`] among them) is asked for in the order of the folder's view, so the worker
-    /// that lists it sorts it so. A sort a tab needs ([`Tab::take_sort_request`]) becomes an
-    /// [`Effect::Sort`].
+    /// that lists it sorts it so. A list of what is below the folder starts from the folder's
+    /// view too ([`FolderView::below`]). A sort a tab needs ([`Tab::take_sort_request`]) becomes
+    /// an [`Effect::Sort`], and an order chosen while such a list is still being found an
+    /// [`Effect::SortFound`].
     ///
     /// [`Tab::take_sort_request`]: crate::pane::Tab::take_sort_request
     pub fn settle_views(&mut self, effects: &mut Vec<Effect>) {
         let views = &mut self.views;
         for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
-            if tab.view_for() != Some(tab.location()) {
-                let view = views.view_for(tab.location());
+            if tab.view_unsettled() {
+                let mut view = views.view_for(tab.location());
+                if let Some(deep) = tab.deep() {
+                    view = view.below(deep.asked());
+                }
                 let generation = tab.generation();
                 let request = effects.iter_mut().find_map(|effect| match effect {
                     Effect::Load(request) if request.generation == generation => Some(request),
@@ -762,6 +782,10 @@ impl AppState {
         for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
             if let Some(request) = tab.take_sort_request() {
                 effects.push(Effect::Sort(request));
+            }
+            if let Some(sort) = tab.take_walk_sort() {
+                let generation = tab.generation();
+                effects.push(Effect::SortFound { generation, sort });
             }
         }
     }
@@ -798,6 +822,10 @@ impl AppState {
     /// which a whole view of this tab's would undo. A folder whose view cannot be kept
     /// ([`ViewStore::keeps`]) changes as its tab shows it.
     ///
+    /// A list of what is below the folder has a view of its own, which it alone shows and which
+    /// goes with it: a flat view with other columns or another order does not change how the
+    /// folder shows.
+    ///
     /// The computer (`shell://computer`) keeps its one view: nothing changes there, and the
     /// notice that says so is given back.
     fn change_view(
@@ -810,6 +838,12 @@ impl AppState {
         if ShellPlace::of(&folder) == Some(ShellPlace::Computer) {
             return Some(Effect::Notice(words::computer_view_fixed().to_owned()));
         }
+        if self.tab(side).deep().is_some() {
+            let mut view = self.tab(side).view().clone();
+            change(&mut view);
+            self.tab_mut(side).set_view(view);
+            return None;
+        }
         let mut view = if self.views.keeps(&folder) {
             self.views.view_for(&folder)
         } else {
@@ -819,7 +853,7 @@ impl AppState {
         self.views.remember_choice(&folder, view.clone(), chosen);
         let views = &self.views;
         for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
-            if views.same_folder(tab.location(), &folder) {
+            if tab.deep().is_none() && views.same_folder(tab.location(), &folder) {
                 tab.set_view(view.clone());
             }
         }
