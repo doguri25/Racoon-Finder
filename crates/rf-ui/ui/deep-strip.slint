@@ -1,8 +1,8 @@
 // The strip above a list of what is below a folder (FIND-04, FIND-06): what the list is, how many
 // items it has and how far it is (`words::deep_title`, `words::deep_note`), and its buttons, 멈추기
-// while the folders are being read, 폴더도 보기 of the flat view, and 닫기, which shows the folder
-// itself. Each has another way for the keys: Esc stops, Ctrl+Shift+B (⇧⌘B) and 위로 close, and
-// 폴더도 보기 is in the 보기 menu.
+// while the folders are being read, 폴더도 보기 of the flat view, 조건 바꾸기 of a search, and 닫기,
+// which shows the folder itself. Each has another way for the keys: Esc stops, Ctrl+Shift+B (⇧⌘B)
+// and 위로 close, 폴더도 보기 is in the 보기 menu, and Ctrl+Shift+F (⌥⌘F) opens the search again.
 
 import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
@@ -15,8 +15,10 @@ export component DeepStrip inherits Rectangle {
     in property <string> note;
     in property <bool> going;
     in property <bool> flat;
+    // What a search found.
+    in property <bool> search;
     in property <bool> folders;
-    // deep-stop, deep-folders or deep-close.
+    // deep-stop, deep-folders, deep-change or deep-close.
     callback command(name: string);
 
     background: Theme.raised;
@@ -69,6 +71,18 @@ export component DeepStrip inherits Rectangle {
                 text: Tr.deep-stop;
                 clicked => {
                     root.command("deep-stop");
+                }
+            }
+        }
+        if root.search: VerticalLayout {
+            alignment: center;
+
+            TextButton {
+                height: 28px;
+                text: Tr.deep-change;
+                keys: Shortcuts.search;
+                clicked => {
+                    root.command("deep-change");
                 }
             }
         }

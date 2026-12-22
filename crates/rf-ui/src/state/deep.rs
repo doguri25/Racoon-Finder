@@ -20,7 +20,7 @@ use rf_core::{Entry, Os, VPath};
 
 use super::{AppState, Effect, load};
 use crate::keys::{self, Command};
-use crate::pane::Asked;
+use crate::pane::{Asked, Deep};
 use crate::words::{self, Blocked};
 
 impl AppState {
@@ -63,7 +63,8 @@ impl AppState {
         }
         let folders = self.flat_with_folders;
         let tab = self.tab_mut(side);
-        if tab.deep().is_some() {
+        // What a search found gives way to the flat view.
+        if matches!(tab.deep().map(Deep::asked), Some(Asked::Flat { .. })) {
             return load(tab.leave_deep());
         }
         vec![Effect::Load(tab.show_deep(Asked::Flat { folders }))]
@@ -116,7 +117,7 @@ impl AppState {
 
     /// Gives pane `side` the keys for a button of its strip; `false` where the strip does
     /// nothing: under a window over the main one, and while the app ends.
-    fn deep_can(&mut self, side: usize) -> bool {
+    pub(super) fn deep_can(&mut self, side: usize) -> bool {
         if self.modal.is_some() || self.quitting {
             return false;
         }

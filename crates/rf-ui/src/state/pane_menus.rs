@@ -202,13 +202,23 @@ pub fn select_menu(
 }
 
 /// The menu of the filter box, under the button at its end (FIND-01): how its text is taken,
-/// `chosen` (0 wildcards, 1 the text as it is, 2 a regular expression) with its mark.
-pub fn filter_menu(chosen: i32, word: &dyn Fn(&str) -> String) -> Vec<MenuItem> {
-    ["filter-wildcards", "filter-text", "filter-regex"]
+/// `chosen` (0 wildcards, 1 the text as it is, 2 a regular expression) with its mark; then the
+/// search window, which starts with the text (FIND-02).
+pub fn filter_menu(
+    chosen: i32,
+    word: &dyn Fn(&str) -> String,
+    key: &dyn Fn(&str) -> String,
+) -> Vec<MenuItem> {
+    let mut items: Vec<MenuItem> = ["filter-wildcards", "filter-text", "filter-regex"]
         .into_iter()
         .zip(0..)
         .map(|(name, number)| MenuItem::item(name, word(name)).checked_if(number == chosen))
-        .collect()
+        .collect();
+    items.extend([
+        MenuItem::separator(),
+        MenuItem::item("search", word("command-search")).with_shortcut(key("search")),
+    ]);
+    items
 }
 
 /// The keys of `ui/tr.slint` the menus here name themselves with, for the screen readers: the
@@ -250,7 +260,7 @@ pub fn pane_menus_words() -> Vec<String> {
         let _ = tab_menu(facts, &word, &key);
     }
     let _ = select_menu(true, &word, &key);
-    let _ = filter_menu(0, &word);
+    let _ = filter_menu(0, &word, &key);
     for name in PANE_MENU_NAMES {
         let _ = word(name);
     }

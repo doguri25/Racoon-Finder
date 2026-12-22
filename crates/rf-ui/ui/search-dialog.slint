@@ -1,0 +1,630 @@
+// The search window (찾기…, FIND-02): what to look for below the folder of a pane. Its fields are
+// one line each, a condition that is left empty asks for nothing, and 찾기 is off, with the reason
+// above the buttons, while a field is wrong or nothing is asked for (Rust reads the fields as they
+// are typed). Enter searches from anywhere but the other two buttons, and Esc closes.
+//
+// Tab and Shift+Tab move the keys round its stops (KEY-02), in the order they show: the fields, the
+// rows of parts (← and → choose), the boxes (Space flips) and the buttons (Space or Enter presses).
+// While an input method is composing text in a field (a Korean syllable not yet complete), Rust does
+// not have it yet, so 찾기 is off and Tab stays.
+
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { PrimaryButton, OutlineButton, DialogFrame, Field, Segment, SegmentTrack, CheckBox } from "widgets.slint";
+import { DialogKeys } from "shortcuts.slint";
+import { Tr } from "tr.slint";
+
+export struct SearchView {
+    // Another number for each time the fields are given their texts: they take them then.
+    serial: int,
+    // Where it looks ("사진부터 그 아래 폴더까지").
+    place: string,
+    // The texts the fields start with, and which of them are wrong, in the order of
+    // `SearchField::ALL`: the name, the content, the least and the largest size, the first and the
+    // last day, the depth and the folders to leave out.
+    texts: [string],
+    wrong: [bool],
+    // How the name is written: 0 와일드카드, 1 글자 그대로, 2 정규식.
+    name-by: int,
+    content-regex: bool,
+    match-case: bool,
+    // The place of the kind in `SearchKind::ALL`.
+    kind: int,
+    // The dates are of 만든 날짜 rather than 수정한 날짜.
+    by-created: bool,
+    readonly: bool,
+    hidden: bool,
+    system: bool,
+    // Why 찾기 is off; `warns` when a field is wrong, not only everything empty.
+    problem: string,
+    warns: bool,
+    ok-enabled: bool,
+}
+
+// A line of the window: its name, and the fields of it.
+component Line inherits HorizontalLayout {
+    in property <string> label;
+
+    spacing: Theme.gap-s;
+
+    Text {
+        accessible-role: none;
+        width: 76px * max(1, Theme.font-body / 14px);
+        text: root.label;
+        color: Theme.muted;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    @children
+}
+
+// The `~` between the two ends of a range.
+component Between inherits Text {
+    accessible-role: none;
+    text: "~";
+    color: Theme.muted;
+    vertical-alignment: center;
+}
+
+export component SearchDialog inherits DialogFrame {
+    in property <SearchView> view;
+    callback edited(field: int, text: string);
+    callback chosen(name: string, value: int);
+    callback cleared();
+    callback accepted();
+    callback cancelled();
+
+    // Where the keys are: 0 the name, 1 how it is written, 2 the content, 3 정규식 and 4 대소문자
+    // of it, 5 the kind, 6 and 7 the sizes, 8 which date, 9 and 10 the days, 11 to 13 the
+    // attributes, 14 the depth, 15 the folders to leave out, 16 조건 지우기, 17 취소, 18 찾기.
+    property <int> stop: 0;
+    property <int> stops: 19;
+    property <bool> composing: name.composing || content.composing || size-min.composing || size-max.composing || from.composing || until.composing || depth.composing || excluded.composing;
+    property <bool> can-search: root.view.ok-enabled && !root.composing;
+
+    height: layout.preferred-height;
+    accessible-label: Tr.search-window;
+
+    // The fields take their texts, and the name the keys.
+    function start() {
+        name.text = root.view.texts[0];
+        content.text = root.view.texts[1];
+        size-min.text = root.view.texts[2];
+        size-max.text = root.view.texts[3];
+        from.text = root.view.texts[4];
+        until.text = root.view.texts[5];
+        depth.text = root.view.texts[6];
+        excluded.text = root.view.texts[7];
+        root.go-to(0);
+    }
+
+    init => {
+        root.start();
+    }
+
+    private property <int> serial: root.view.serial;
+    changed serial => {
+        root.start();
+    }
+
+    // The keys go to stop `at`; a field has its text selected, so that what is typed replaces it.
+    function go-to(at: int) {
+        root.stop = at;
+        if (at == 0) {
+            name.take-focus-all();
+        } else if (at == 2) {
+            content.take-focus-all();
+        } else if (at == 6) {
+            size-min.take-focus-all();
+        } else if (at == 7) {
+            size-max.take-focus-all();
+        } else if (at == 9) {
+            from.take-focus-all();
+        } else if (at == 10) {
+            until.take-focus-all();
+        } else if (at == 14) {
+            depth.take-focus-all();
+        } else if (at == 15) {
+            excluded.take-focus-all();
+        } else {
+            keys.focus();
+        }
+    }
+
+    // The keys go `step` stops on, past 찾기 while it is off.
+    function go(step: int) {
+        let next = DialogKeys.cycle(root.stop, step, root.stops);
+        root.go-to(next == 18 && !root.can-search ? DialogKeys.cycle(next, step, root.stops) : next);
+    }
+
+    function search() {
+        if (root.can-search) {
+            root.accepted();
+        }
+    }
+
+    // A key in a field: Esc and Tab are the window's.
+    function field-key(event: KeyEvent) -> EventResult {
+        if (event.text == Key.Escape) {
+            root.cancelled();
+            return EventResult.accept;
+        }
+        let step = DialogKeys.tab-step(event);
+        if (step != 0) {
+            if (!root.composing) {
+                root.go(step);
+            }
+            return EventResult.accept;
+        }
+        return EventResult.reject;
+    }
+
+    // ← or → on a row of parts: the part beside the chosen one, `step` away.
+    function choose(step: int) {
+        if (root.stop == 1) {
+            root.chosen("name-by", clamp(root.view.name-by + step, 0, 2));
+        } else if (root.stop == 5) {
+            root.chosen("kind", clamp(root.view.kind + step, 0, 7));
+        } else if (root.stop == 8) {
+            root.chosen("by-created", step > 0 ? 1 : 0);
+        }
+    }
+
+    // Space, or a click, on box `at`.
+    function flip(at: int) {
+        root.go-to(at);
+        if (at == 3) {
+            root.chosen("content-regex", root.view.content-regex ? 0 : 1);
+        } else if (at == 4) {
+            root.chosen("match-case", root.view.match-case ? 0 : 1);
+        } else if (at == 11) {
+            root.chosen("readonly", root.view.readonly ? 0 : 1);
+        } else if (at == 12) {
+            root.chosen("hidden", root.view.hidden ? 0 : 1);
+        } else if (at == 13) {
+            root.chosen("system", root.view.system ? 0 : 1);
+        }
+    }
+
+    // A click on part `value` of the row `name`, stop `at`.
+    function choose-part(at: int, name: string, value: int) {
+        root.go-to(at);
+        root.chosen(name, value);
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            let step = DialogKeys.tab-step(event);
+            if (step != 0) {
+                root.go(step);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                root.choose(event.text == Key.RightArrow ? 1 : -1);
+                return accept;
+            }
+            if (root.stop == 16 && DialogKeys.presses(event)) {
+                root.cleared();
+                return accept;
+            }
+            if (root.stop == 17 && DialogKeys.presses(event)) {
+                root.cancelled();
+                return accept;
+            }
+            if (event.text == Key.Return || (root.stop == 18 && event.text == " ")) {
+                root.search();
+                return accept;
+            }
+            if (event.text == " ") {
+                root.flip(root.stop);
+                return accept;
+            }
+            reject
+        }
+
+        layout := VerticalLayout {
+            padding: 20px;
+            spacing: Theme.gap-s;
+
+            HorizontalLayout {
+                spacing: Theme.gap-m;
+                padding-bottom: 4px;
+
+                Text {
+                    text: Tr.search-window;
+                    color: Theme.text;
+                    font-size: Theme.font-title;
+                    font-weight: 700;
+                    accessible-role: none;
+                    horizontal-stretch: 0;
+                }
+                Text {
+                    text: root.view.place;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                }
+            }
+            Line {
+                label: Tr.search-name;
+
+                name := Field {
+                    label: Tr.search-name;
+                    hint: Tr.search-name-hint;
+                    wrong: root.view.wrong[0];
+                    key(event) => {
+                        return root.field-key(event);
+                    }
+                    edited(text) => {
+                        root.edited(0, text);
+                    }
+                    accepted => {
+                        root.search();
+                    }
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.stop = 0;
+                        }
+                    }
+                }
+                SegmentTrack {
+                    label: Tr.search-name-by;
+                    focused: root.stop == 1;
+
+                    Segment {
+                        text: Tr.pattern-wildcards;
+                        chosen: root.view.name-by == 0;
+                        clicked => {
+                            root.choose-part(1, "name-by", 0);
+                        }
+                    }
+                    Segment {
+                        text: Tr.filter-text;
+                        chosen: root.view.name-by == 1;
+                        clicked => {
+                            root.choose-part(1, "name-by", 1);
+                        }
+                    }
+                    Segment {
+                        text: Tr.pattern-regex;
+                        chosen: root.view.name-by == 2;
+                        clicked => {
+                            root.choose-part(1, "name-by", 2);
+                        }
+                    }
+                }
+            }
+            Line {
+                label: Tr.search-content;
+
+                content := Field {
+                    label: Tr.search-content;
+                    hint: Tr.search-content-hint;
+                    wrong: root.view.wrong[1];
+                    key(event) => {
+                        return root.field-key(event);
+                    }
+                    edited(text) => {
+                        root.edited(1, text);
+                    }
+                    accepted => {
+                        root.search();
+                    }
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.stop = 2;
+                        }
+                    }
+                }
+            }
+            Line {
+                CheckBox {
+                    horizontal-stretch: 0;
+                    text: Tr.search-content-regex;
+                    checked: root.view.content-regex;
+                    focused: root.stop == 3;
+                    toggled => {
+                        root.flip(3);
+                    }
+                }
+                Rectangle {
+                    width: Theme.gap-m;
+                }
+                CheckBox {
+                    horizontal-stretch: 0;
+                    text: Tr.search-match-case;
+                    checked: root.view.match-case;
+                    focused: root.stop == 4;
+                    toggled => {
+                        root.flip(4);
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+            Line {
+                label: Tr.search-kind;
+
+                SegmentTrack {
+                    label: Tr.search-kind;
+                    focused: root.stop == 5;
+
+                    for title[index] in [
+                        Tr.search-kind-all, Tr.search-kind-files, Tr.search-kind-folders, Tr.search-kind-documents,
+                        Tr.search-kind-pictures, Tr.search-kind-videos, Tr.search-kind-audio, Tr.search-kind-archives
+                    ]: Segment {
+                        text: title;
+                        chosen: root.view.kind == index;
+                        clicked => {
+                            root.choose-part(5, "kind", index);
+                        }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+            Line {
+                label: Tr.search-size;
+
+                size-min := Field {
+                    label: Tr.search-size-min;
+                    hint: Tr.search-size-min-hint;
+                    wrong: root.view.wrong[2];
+                    key(event) => {
+                        return root.field-key(event);
+                    }
+                    edited(text) => {
+                        root.edited(2, text);
+                    }
+                    accepted => {
+                        root.search();
+                    }
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.stop = 6;
+                        }
+                    }
+                }
+                Between { }
+                size-max := Field {
+                    label: Tr.search-size-max;
+                    hint: Tr.search-size-max-hint;
+                    wrong: root.view.wrong[3];
+                    key(event) => {
+                        return root.field-key(event);
+                    }
+                    edited(text) => {
+                        root.edited(3, text);
+                    }
+                    accepted => {
+                        root.search();
+                    }
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.stop = 7;
+                        }
+                    }
+                }
+            }
+            Line {
+                label: Tr.search-date;
+
+                SegmentTrack {
+                    label: Tr.search-date;
+                    focused: root.stop == 8;
+
+                    Segment {
+                        text: Tr.search-by-modified;
+                        chosen: !root.view.by-created;
+                        clicked => {
+                            root.choose-part(8, "by-created", 0);
+                        }
+                    }
+                    Segment {
+                        text: Tr.search-by-created;
+                        chosen: root.view.by-created;
+                        clicked => {
+                            root.choose-part(8, "by-created", 1);
+                        }
+                    }
+                }
+                from := Field {
+                    label: Tr.search-from;
+                    hint: Tr.search-from-hint;
+                    wrong: root.view.wrong[4];
+                    key(event) => {
+                        return root.field-key(event);
+                    }
+                    edited(text) => {
+                        root.edited(4, text);
+                    }
+                    accepted => {
+                        root.search();
+                    }
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.stop = 9;
+                        }
+                    }
+                }
+                Between { }
+                until := Field {
+                    label: Tr.search-until;
+                    hint: Tr.search-until-hint;
+                    wrong: root.view.wrong[5];
+                    key(event) => {
+                        return root.field-key(event);
+                    }
+                    edited(text) => {
+                        root.edited(5, text);
+                    }
+                    accepted => {
+                        root.search();
+                    }
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.stop = 10;
+                        }
+                    }
+                }
+            }
+            Line {
+                label: Tr.search-attributes;
+
+                CheckBox {
+                    horizontal-stretch: 0;
+                    text: Tr.search-readonly;
+                    checked: root.view.readonly;
+                    focused: root.stop == 11;
+                    toggled => {
+                        root.flip(11);
+                    }
+                }
+                Rectangle {
+                    width: Theme.gap-m;
+                }
+                CheckBox {
+                    horizontal-stretch: 0;
+                    text: Tr.search-hidden;
+                    checked: root.view.hidden;
+                    focused: root.stop == 12;
+                    toggled => {
+                        root.flip(12);
+                    }
+                }
+                Rectangle {
+                    width: Theme.gap-m;
+                }
+                CheckBox {
+                    horizontal-stretch: 0;
+                    text: Tr.search-system;
+                    checked: root.view.system;
+                    focused: root.stop == 13;
+                    toggled => {
+                        root.flip(13);
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+            Line {
+                label: Tr.search-depth;
+
+                depth := Field {
+                    width: 84px;
+                    label: Tr.search-depth;
+                    hint: Tr.search-depth-hint;
+                    wrong: root.view.wrong[6];
+                    key(event) => {
+                        return root.field-key(event);
+                    }
+                    edited(text) => {
+                        root.edited(6, text);
+                    }
+                    accepted => {
+                        root.search();
+                    }
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.stop = 14;
+                        }
+                    }
+                }
+                Text {
+                    accessible-role: none;
+                    text: Tr.search-depth-levels;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    width: Theme.gap-m;
+                }
+                Text {
+                    accessible-role: none;
+                    text: Tr.search-excluded;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+                excluded := Field {
+                    label: Tr.search-excluded;
+                    hint: Tr.search-excluded-hint;
+                    wrong: root.view.wrong[7];
+                    key(event) => {
+                        return root.field-key(event);
+                    }
+                    edited(text) => {
+                        root.edited(7, text);
+                    }
+                    accepted => {
+                        root.search();
+                    }
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.stop = 15;
+                        }
+                    }
+                }
+            }
+            // Why 찾기 is off.
+            HorizontalLayout {
+                min-height: 20px;
+                spacing: Theme.gap-s;
+
+                if root.view.warns: Icon {
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    name: "warning";
+                    color: Theme.warning;
+                }
+                Text {
+                    text: root.view.problem;
+                    color: root.view.warns ? Theme.text : Theme.muted;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.gap-s;
+
+                OutlineButton {
+                    text: Tr.search-clear;
+                    focused: root.stop == 16;
+                    clicked => {
+                        root.cleared();
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                OutlineButton {
+                    text: Tr.common-cancel;
+                    focused: root.stop == 17;
+                    clicked => {
+                        root.cancelled();
+                    }
+                }
+                PrimaryButton {
+                    button-height: 36px;
+                    text: Tr.search-start;
+                    enabled: root.can-search;
+                    focused: root.stop == 18;
+                    clicked => {
+                        root.search();
+                    }
+                }
+            }
+        }
+    }
+}

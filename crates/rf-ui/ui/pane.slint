@@ -250,13 +250,14 @@ export struct PaneView {
     status: string,
     // The pane lists what is below its folder, however deep (FIND): what the list is, and how
     // many it has and how far it is, in the strip above it; the folders are being read
-    // (멈추기); it is the flat view (폴더도 보기), with the folders; and what it says in the place
+    // (멈추기); it is the flat view (폴더도 보기), with the folders, or what a search found (조건 바꾸기); and what it says in the place
     // of its rows when it has none.
     deep: bool,
     deep-title: string,
     deep-note: string,
     deep-going: bool,
     deep-flat: bool,
+    deep-search: bool,
     deep-folders: bool,
     deep-empty: string,
     // A listing is on its way.
@@ -1435,6 +1436,7 @@ export component Pane inherits Rectangle {
             note: root.view.deep-note;
             going: root.view.deep-going;
             flat: root.view.deep-flat;
+            search: root.view.deep-search;
             folders: root.view.deep-folders;
             command(name) => {
                 root.deep-command(name);

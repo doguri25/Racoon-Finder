@@ -26,6 +26,7 @@ pub mod registration;
 pub mod removal;
 pub mod resident;
 pub mod resolver;
+pub mod search;
 pub mod selection;
 pub mod settings;
 pub mod state;

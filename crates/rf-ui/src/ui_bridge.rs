@@ -30,7 +30,7 @@ use slint::{
 use crate::controller::{self, Controller};
 use crate::dialogs::{
     Confirm, ConflictChoice, ConflictQuestion, Counting, ErrorChoice, ErrorQuestion, Failures,
-    Modal, NameCheck, NameDialog, PatternDialog, PreflightQuestion, Recovery,
+    Modal, NameCheck, NameDialog, PatternDialog, PreflightQuestion, Recovery, SearchDialog,
 };
 use crate::format::{
     attribute_letters, file_extension, file_icon, folder_label, format_size, format_time_in,
@@ -46,6 +46,7 @@ use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, valida
 use crate::places::{Place, PlaceKind, recent_slot};
 use crate::preview::PreviewContent;
 use crate::properties::{self, Properties, Verdict};
+use crate::search::{SearchError, SearchField, SearchKind};
 use crate::selection::Selection;
 use crate::settings::{DragDefault, FilterBy, FontScale, OpenIn};
 use crate::state::drop_rule::DropChoice;
@@ -62,8 +63,8 @@ use crate::{
     ErrorView, FactRow, FileRow, FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView,
     ItemMenu, JobGraph, JobRowView, JobTray, JobWindow, LinkEntry, MainWindow, MessageView,
     NameView, NoticeWindow, PaneView, PatternView, PickTarget, PickView, PreflightView,
-    PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView, RowKind, SectionHead,
-    Shortcuts, TabItem, Theme, Tr, TreeRow, VisitEntry,
+    PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView, RowKind, SearchView,
+    SectionHead, Shortcuts, TabItem, Theme, Tr, TreeRow, VisitEntry,
 };
 
 /// What separates the parts of a pane's status line in `PaneView.status`:
@@ -274,6 +275,7 @@ impl PaneModels {
                 .into(),
             deep_going: tab.walking(),
             deep_flat: deep.is_some_and(|deep| matches!(deep.asked(), Asked::Flat { .. })),
+            deep_search: deep.is_some_and(|deep| matches!(deep.asked(), Asked::Search(_))),
             deep_folders: deep
                 .is_some_and(|deep| matches!(deep.asked(), Asked::Flat { folders: true })),
             deep_empty: deep
@@ -1942,6 +1944,7 @@ pub fn show_shortcuts(window: &MainWindow, os: Os) {
     shown.set_select_pattern(key(Command::SelectPattern));
     shown.set_select_same_extension(key(Command::SelectSameExtension));
     shown.set_refresh(key(Command::Refresh));
+    shown.set_search(key(Command::Search));
     shown.set_flat_view(key(Command::FlatView));
     shown.set_open_location(key(Command::OpenLocation));
     shown.set_quick_look(key(Command::QuickLook));
@@ -2407,6 +2410,7 @@ pub fn dialog_kind(modal: Option<&Modal>, quitting: bool) -> DialogKind {
         Some(Modal::Preflight(_)) => DialogKind::Preflight,
         Some(Modal::Pick(_)) => DialogKind::Pick,
         Some(Modal::Pattern(_)) => DialogKind::Pattern,
+        Some(Modal::Search(_)) => DialogKind::Search,
         Some(Modal::Properties) => DialogKind::Properties,
     }
 }
@@ -2807,6 +2811,46 @@ pub fn pattern_view(dialog: &PatternDialog) -> PatternView {
         ok_enabled: dialog.can_confirm(),
     }
 }
+
+/// The search window (찾기): the texts its fields were given (it takes them when `serial`
+/// changes), its choices, and why the fields ask for nothing, with the fields that are wrong.
+pub fn search_view(dialog: &SearchDialog) -> SearchView {
+    let form = &dialog.form;
+    let number = |at: Option<usize>| at.and_then(|at| i32::try_from(at).ok()).unwrap_or(0);
+    let texts = SearchField::ALL.map(|field| SharedString::from(dialog.initial.text(field)));
+    let wrong = SearchField::ALL.map(|field| {
+        let about = |error: &SearchError| error.fields().contains(&field);
+        dialog.errors.iter().any(about)
+    });
+    SearchView {
+        serial: dialog.serial,
+        place: words::search_place(&folder_label(&dialog.folder)).into(),
+        texts: ModelRc::from(texts),
+        wrong: ModelRc::from(wrong),
+        name_by: number(SEARCH_NAMES.iter().position(|by| *by == form.name_by)),
+        content_regex: form.content_regex,
+        match_case: form.match_case,
+        kind: number(SearchKind::ALL.iter().position(|kind| *kind == form.kind)),
+        by_created: form.by_created,
+        readonly: form.readonly,
+        hidden: form.hidden,
+        system: form.system,
+        problem: dialog
+            .errors
+            .first()
+            .map(|error| words::search_problem(*error))
+            .unwrap_or_default()
+            .into(),
+        warns: dialog
+            .errors
+            .iter()
+            .any(|error| *error != SearchError::Nothing),
+        ok_enabled: dialog.errors.is_empty(),
+    }
+}
+
+/// The ways to write the name of the search window, in the order it shows them.
+pub const SEARCH_NAMES: [FilterBy; 3] = [FilterBy::Wildcards, FilterBy::Text, FilterBy::Regex];
 
 /// The confirmation, numbered `serial` (a new number starts its keys again); its first
 /// `MEASURED_LINES` lines go in `head` too, as in [`message_view`].

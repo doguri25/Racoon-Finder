@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use rf_core::{Entry, ErrorKind, Os, Scheme, VPath};
 use rf_ui::loader::{FolderName, LoadEvent, LoadRequest, LoadTicket, Loader, NamesRequest};
 use rf_ui::pane::{Asked, Handled, LoadStatus, Pane, Row};
+use rf_ui::search::{SearchForm, SearchKind};
 use rf_vfs::{
     CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, LocalProvider, Provider, ReadStream,
     RenameMode, SortSpec, Vfs, VisibilityFilter, WatchHandle, WatchSink, WriteMode, WriteStream,
@@ -1192,4 +1193,71 @@ fn a_flat_view_lists_every_file_below_and_follows_what_the_app_did() {
         changes,
     });
     assert_eq!(shown(&pane), ["x.txt"]);
+}
+
+/// A search from the fields of its window to the rows of the list, over real files: by name, kind
+/// and content at once, without the folders left out; and a found item a job renamed stays in the
+/// list though its name is no longer one the search finds.
+#[test]
+fn a_search_finds_by_its_fields_and_keeps_what_the_app_renamed() {
+    let t = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("1/report.txt", "the MEETING of March"),
+        ("2/report.md", "nothing of it"),
+        ("2/report.jpg", "a meeting"),
+        ("3/notes.txt", "a meeting"),
+        ("skip/report.txt", "a meeting"),
+        ("4/deep/report.txt", "a meeting"),
+    ] {
+        let path = t.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let form = SearchForm {
+        name: "report".into(),
+        content: "meeting".into(),
+        kind: SearchKind::Documents,
+        // Not today: a file written right before midnight is of yesterday right after it.
+        from: "7 days ago".into(),
+        size_max: "1 KB".into(),
+        depth: "1".into(),
+        excluded: "SKIP".into(),
+        ..SearchForm::default()
+    };
+    let search = form.read(&rf_ui::search::now()).expect("a search");
+    let folder = local(t.path());
+    let (mut pane, _) = Pane::new(folder.clone(), VisibilityFilter::default());
+    let request = pane.tabs_mut()[0].show_deep(Asked::Search(Arc::new(search)));
+    let generation = request.generation;
+    let (tx, rx) = mpsc::channel();
+    let loader = loader();
+    let _ticket = loader.request(request, sender(&tx));
+    let deadline = Instant::now() + WAIT;
+    while pane.active_tab().walking() {
+        let event = rx
+            .recv_timeout(left(deadline, "the end of the walk"))
+            .expect("an event");
+        pane.handle(event);
+    }
+    assert_eq!(below(pane.active_tab().visible()), ["1/report.txt"]);
+
+    let first = folder.join("1").expect("a name");
+    std::fs::rename(
+        t.path().join("1").join("report.txt"),
+        t.path().join("1").join("march.txt"),
+    )
+    .unwrap();
+    let (was, is) = (
+        first.join("report.txt").expect("a name"),
+        first.join("march.txt").expect("a name"),
+    );
+    let asked = pane.tabs_mut()[0]
+        .recheck(&[(is, Some(was.clone())), (was, None)])
+        .expect("an item of the list");
+    let changes = loader.recheck(&asked, &CancelToken::new());
+    pane.handle(LoadEvent::Changes {
+        generation,
+        changes,
+    });
+    assert_eq!(below(pane.active_tab().visible()), ["1/march.txt"]);
 }

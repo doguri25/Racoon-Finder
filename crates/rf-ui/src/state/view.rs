@@ -25,7 +25,7 @@ use rf_vfs::{ShellPlace, SortBy, SortKey, SortOrder, SortSpec};
 
 use super::{AppState, Effect};
 use crate::dialogs::{Confirm, Modal};
-use crate::pane::{Asked, Pane};
+use crate::pane::Pane;
 use crate::selection::Pick;
 use crate::words;
 
@@ -496,8 +496,7 @@ impl FolderView {
     /// This view, the folder's, for a list of what is below the folder: the column that tells
     /// where each item is ([`Column::Path`]) comes right after the name unless it shows already.
     #[must_use]
-    pub fn below(mut self, asked: &Asked) -> FolderView {
-        let Asked::Flat { .. } = asked;
+    pub fn below(mut self) -> FolderView {
         if !self
             .columns
             .iter()
@@ -768,8 +767,8 @@ impl AppState {
         for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
             if tab.view_unsettled() {
                 let mut view = views.view_for(tab.location());
-                if let Some(deep) = tab.deep() {
-                    view = view.below(deep.asked());
+                if tab.deep().is_some() {
+                    view = view.below();
                 }
                 let generation = tab.generation();
                 let request = effects.iter_mut().find_map(|effect| match effect {

@@ -549,7 +549,7 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
         ),
         About::Filter => (
             word("filter-menu-name"),
-            filter_menu(window.get_filter_by(), &word),
+            filter_menu(window.get_filter_by(), &word, &key),
         ),
         About::Favorite { tree, index } => (
             word("favorite-menu-name"),
@@ -635,6 +635,7 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
         "undo" => shortcuts.get_undo(),
         "redo" => shortcuts.get_redo(),
         "refresh" => shortcuts.get_refresh(),
+        "search" => shortcuts.get_search(),
         "flat-view" => shortcuts.get_flat_view(),
         "open-location" => shortcuts.get_open_location(),
         _ => SharedString::new(),

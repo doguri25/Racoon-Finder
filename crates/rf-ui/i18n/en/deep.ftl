@@ -7,6 +7,7 @@ deep-title-files = Files in all subfolders
 deep-title-items = Everything below this folder
 # The name on the tab and in the history menu. $name: the folder's name.
 deep-place-flat = { $name } (with subfolders)
+deep-place-search = { $name } (search)
 # The Path column: an item right in the folder of the list.
 deep-here = This folder
 
@@ -47,6 +48,7 @@ deep-unread-files =
 deep-empty-going = Reading the subfolders…
 deep-empty-files = There are no files here or in the subfolders
 deep-empty-items = There is nothing below this folder
+deep-empty-search = Nothing here matches the search
 
 ## What is not done
 

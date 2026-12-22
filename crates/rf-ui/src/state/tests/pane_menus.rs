@@ -459,17 +459,23 @@ fn the_pane_menus_speak_the_english_window_s_words() {
 #[test]
 fn the_filter_s_menu_marks_the_way_chosen() {
     for chosen in 0..3 {
-        let items = filter_menu(chosen, &ko);
+        let items = filter_menu(chosen, &ko, &key);
         assert_eq!(
             titles(&items),
-            ["와일드카드 (*, ?)", "글자 그대로", "정규식"]
+            [
+                "와일드카드 (*, ?)",
+                "글자 그대로",
+                "정규식",
+                "-",
+                "하위 폴더에서 찾기…"
+            ]
         );
         assert_eq!(
             ids(&items),
-            ["filter-wildcards", "filter-text", "filter-regex"]
+            ["filter-wildcards", "filter-text", "filter-regex", "search"]
         );
         let marks: Vec<Option<bool>> = items.iter().map(|item| item.checked).collect();
-        assert_eq!(marks, [0, 1, 2].map(|n| Some(n == chosen)));
+        assert_eq!(marks[..3], [0, 1, 2].map(|n| Some(n == chosen)));
     }
 }
 

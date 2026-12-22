@@ -974,7 +974,7 @@ impl Tab {
 
     /// Filters `all` into `visible` again and carries the selection over.
     fn refresh_visible(&mut self) {
-        let filter = self.filter;
+        let filter = self.shown_filter();
         let wanted = self.name_pattern.as_ref();
         let old = std::mem::take(&mut self.visible);
         let mut unfiltered = 0;

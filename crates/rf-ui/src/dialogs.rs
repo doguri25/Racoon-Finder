@@ -25,6 +25,7 @@ use rf_vfs::TrashItem;
 use crate::i18n::Spoken;
 use crate::pick::Picker;
 use crate::resolver::QuestionId;
+use crate::search::{Search, SearchError, SearchForm};
 use crate::state::FolderView;
 use crate::update::NewVersion;
 use crate::words::{self, JobWork};
@@ -45,6 +46,8 @@ pub enum Modal {
     Pick(Box<Picker>),
     /// Which rows to select by a pattern of their names (NAV-15).
     Pattern(PatternDialog),
+    /// What to look for below a folder (찾기…, FIND-02).
+    Search(Box<SearchDialog>),
     /// The properties of the chosen items and the checksums of their files (OPS-06, OPS-10).
     /// What it shows is the state's (`AppState::properties`): it changes as workers report,
     /// which this window's place among the others does not.
@@ -65,6 +68,7 @@ impl Modal {
             | Modal::Preflight(_)
             | Modal::Pick(_)
             | Modal::Pattern(_)
+            | Modal::Search(_)
             | Modal::Properties => {}
         }
     }
@@ -81,6 +85,7 @@ impl Modal {
             | Modal::Recovery(_)
             | Modal::Pick(_)
             | Modal::Pattern(_)
+            | Modal::Search(_)
             | Modal::Properties => None,
         }
     }
@@ -403,6 +408,73 @@ impl PatternDialog {
     /// was not chosen already.
     pub fn can_confirm(&self) -> bool {
         self.problem.is_none() && !self.empty && !self.confirming
+    }
+}
+
+/// The search window (찾기…, FIND-02): what to look for below the folder of a tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchDialog {
+    /// The pane and the tab that list what it finds.
+    pub side: usize,
+    pub tab: u64,
+    pub folder: VPath,
+    /// The fields as the window was given them, and as they stand.
+    pub initial: SearchForm,
+    pub form: SearchForm,
+    /// What is wrong with the fields: nothing when 찾기 can search.
+    pub errors: Vec<SearchError>,
+    /// Another number for each time the window was given its fields: it takes them then.
+    pub serial: i32,
+}
+
+impl SearchDialog {
+    /// The window for tab `tab` of pane `side`, which shows `folder`, starting with `form`.
+    pub fn new(
+        side: usize,
+        tab: u64,
+        folder: VPath,
+        form: SearchForm,
+        serial: i32,
+    ) -> SearchDialog {
+        let mut dialog = SearchDialog {
+            side,
+            tab,
+            folder,
+            initial: SearchForm::default(),
+            form: SearchForm::default(),
+            errors: Vec::new(),
+            serial,
+        };
+        dialog.fill(form, serial);
+        dialog
+    }
+
+    /// Gives the window the fields of `form`, as its number `serial` says.
+    pub fn fill(&mut self, form: SearchForm, serial: i32) {
+        self.initial = form.clone();
+        self.form = form;
+        self.serial = serial;
+        self.search();
+    }
+
+    /// Changes the fields with `change`.
+    pub fn change(&mut self, change: impl FnOnce(&mut SearchForm)) {
+        change(&mut self.form);
+        self.search();
+    }
+
+    /// The search the fields ask for now; `None`, and why in `errors`, when they ask for none.
+    pub fn search(&mut self) -> Option<Search> {
+        match self.form.read(&crate::search::now()) {
+            Ok(search) => {
+                self.errors.clear();
+                Some(search)
+            }
+            Err(errors) => {
+                self.errors = errors;
+                None
+            }
+        }
     }
 }
 

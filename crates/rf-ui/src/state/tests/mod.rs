@@ -45,6 +45,7 @@ mod properties;
 mod removal;
 mod report;
 mod requests;
+mod search;
 mod select;
 mod session;
 mod shell;

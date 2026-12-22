@@ -6,6 +6,7 @@ deep-title-files = 하위 파일 모아 보기
 deep-title-items = 하위 항목 모아 보기
 # 탭과 방문 기록 메뉴의 이름. $name: 폴더 이름.
 deep-place-flat = { $name } (하위 폴더까지)
+deep-place-search = { $name } (찾기)
 # 경로 열: 목록의 폴더에 바로 든 항목.
 deep-here = 이 폴더
 
@@ -26,6 +27,7 @@ deep-unread-files = 읽지 못한 파일 { $count }개
 deep-empty-going = 하위 폴더를 확인하는 중…
 deep-empty-files = 하위 폴더에도 파일이 없습니다
 deep-empty-items = 하위 항목이 없습니다
+deep-empty-search = 조건에 맞는 항목이 없습니다
 
 ## 하지 않는 일
 

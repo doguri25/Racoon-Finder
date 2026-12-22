@@ -30,6 +30,7 @@ use crate::i18n::{Arg, OS_ARG, count, number, os_arg, t, t_static};
 use crate::jobs::JobRow;
 use crate::pane::{Asked, Deep, Walk};
 use crate::pick::Validity;
+use crate::search::{Search, SearchError, SearchField, SearchKind};
 use crate::state::drop_rule::{DropChoice, Refusal};
 use crate::state::{ClipboardFailure, Column};
 use crate::update::NoInstall;
@@ -2384,6 +2385,7 @@ pub enum Blocked {
     Delete,
     Favorite,
     FlatView,
+    Search,
 }
 
 /// The notice when a command does nothing in the trash or the computer, and what is possible
@@ -2409,6 +2411,7 @@ pub fn shell_blocked(place: ShellPlace, what: Blocked) -> String {
         Blocked::Delete => "delete",
         Blocked::Favorite => "favorite",
         Blocked::FlatView => "flat_view",
+        Blocked::Search => "search",
     };
     let place = match place {
         ShellPlace::Trash => "trash",
@@ -2435,18 +2438,176 @@ pub fn deep_blocked(what: Blocked, up: &str) -> String {
 /// What a list of what is below a folder is, over it and in the visit history's menu: `하위 항목
 /// 모아 보기` for the flat view, with or without the folders.
 pub fn deep_title(asked: &Asked) -> String {
-    t_static(match asked {
-        Asked::Flat { folders: false } => "deep-title-files",
-        Asked::Flat { folders: true } => "deep-title-items",
+    match asked {
+        Asked::Flat { folders: false } => t_static("deep-title-files").to_owned(),
+        Asked::Flat { folders: true } => t_static("deep-title-items").to_owned(),
+        Asked::Search(search) => search_title(search),
+    }
+}
+
+/// What a search looks for, in the order of the window's fields: `찾기: 보고서, 문서, 10 MB 이상,
+/// 수정한 날짜 2026-12-01부터`.
+fn search_title(search: &Search) -> String {
+    let form = &search.form;
+    let mut parts = Vec::new();
+    if search.query.name.is_some() {
+        parts.push(form.name.trim().to_owned());
+    }
+    if search.query.content.is_some() {
+        let text = form.content.as_str();
+        parts.push(t("search-part-content", &[("text", text.into())]));
+    }
+    if form.kind != SearchKind::All {
+        parts.push(search_kind(form.kind).to_owned());
+    }
+    let size = search.query.size;
+    let bytes = |bytes: u64| format_size(bytes).into();
+    match (size.min, size.max) {
+        (Some(min), Some(max)) if min != max => parts.push(t(
+            "search-part-size-between",
+            &[("min", bytes(min)), ("max", bytes(max))],
+        )),
+        (Some(min), Some(_)) => parts.push(format_size(min)),
+        (Some(min), None) => parts.push(t("search-part-size-from", &[("size", bytes(min))])),
+        (None, Some(max)) => parts.push(t("search-part-size-to", &[("size", bytes(max))])),
+        (None, None) => {}
+    }
+    if let Some(when) = search_days(search) {
+        let by = if form.by_created {
+            "created"
+        } else {
+            "modified"
+        };
+        parts.push(t(
+            "search-part-time",
+            &[("by", by.into()), ("when", when.into())],
+        ));
+    }
+    for (chosen, name) in [
+        (form.readonly, t_static("attribute-read-only")),
+        (form.hidden, t_static("attribute-hidden")),
+        (form.system, t_static("attribute-system")),
+    ] {
+        if chosen {
+            parts.push(name.to_owned());
+        }
+    }
+    if let Some(depth) = search.depth {
+        parts.push(t("search-part-depth", &[("depth", number(depth.into()))]));
+    }
+    if search.excluded.is_some() {
+        let names = form.excluded.trim();
+        parts.push(t("search-part-excluded", &[("names", names.into())]));
+    }
+    t("search-title", &[("what", parts.join(", ").into())])
+}
+
+/// The days of a search: `2026-12-01`, `2026-12-01~2026-12-22`, `2026-12-01부터`; `None` for any.
+fn search_days(search: &Search) -> Option<String> {
+    let text = |day: jiff::civil::Date| day.to_string().into();
+    Some(match search.days {
+        (Some(from), Some(until)) if from != until => t(
+            "search-part-between",
+            &[("from", text(from)), ("until", text(until))],
+        ),
+        (Some(day), Some(_)) => day.to_string(),
+        (Some(from), None) => t("search-part-from", &[("day", text(from))]),
+        (None, Some(until)) => t("search-part-until", &[("day", text(until))]),
+        (None, None) => return None,
     })
-    .to_owned()
+}
+
+/// A kind of items as the search window offers it.
+fn search_kind(kind: SearchKind) -> &'static str {
+    t_static(match kind {
+        SearchKind::All => "search-kind-all",
+        SearchKind::Files => "search-kind-files",
+        SearchKind::Folders => "search-kind-folders",
+        SearchKind::Documents => "search-kind-documents",
+        SearchKind::Pictures => "search-kind-pictures",
+        SearchKind::Videos => "search-kind-videos",
+        SearchKind::Audio => "search-kind-audio",
+        SearchKind::Archives => "search-kind-archives",
+    })
+}
+
+/// Where the search window looks, under its title: `사진부터 그 아래 폴더까지`.
+pub fn search_place(folder: &str) -> String {
+    t("search-place", &[("folder", folder.into())])
+}
+
+/// Why the fields of the search window ask for nothing it can look for.
+pub fn search_problem(error: SearchError) -> String {
+    match error {
+        SearchError::Pattern(field, problem) => {
+            let field = match field {
+                SearchField::Name => "name",
+                SearchField::Content => "content",
+                _ => "excluded",
+            };
+            let problem = pattern_problem(problem);
+            t(
+                "search-wrong-pattern",
+                &[("field", field.into()), ("problem", problem.into())],
+            )
+        }
+        SearchError::Size(_) => t_static("search-wrong-size").to_owned(),
+        SearchError::SizeOrder => t_static("search-wrong-size-order").to_owned(),
+        SearchError::Date(_) => t_static("search-wrong-date").to_owned(),
+        SearchError::DateOrder => t_static("search-wrong-date-order").to_owned(),
+        SearchError::Depth => t_static("search-wrong-depth").to_owned(),
+        SearchError::FolderAsFile => t_static("search-wrong-folder").to_owned(),
+        SearchError::Nothing => t_static("search-nothing").to_owned(),
+    }
+}
+
+/// The words of this language that the fields of the search window take beside the English ones,
+/// each a list with commas between them: the bytes of a size, 오늘 and 어제, what comes after a
+/// while ago, the units of a while, and what follows the numbers of a date.
+pub(crate) fn search_word_bytes() -> &'static str {
+    t_static("search-word-bytes")
+}
+
+pub(crate) fn search_word_today() -> &'static str {
+    t_static("search-word-today")
+}
+
+pub(crate) fn search_word_yesterday() -> &'static str {
+    t_static("search-word-yesterday")
+}
+
+pub(crate) fn search_word_ago() -> &'static str {
+    t_static("search-word-ago")
+}
+
+pub(crate) fn search_word_days() -> &'static str {
+    t_static("search-word-days")
+}
+
+pub(crate) fn search_word_weeks() -> &'static str {
+    t_static("search-word-weeks")
+}
+
+pub(crate) fn search_word_months() -> &'static str {
+    t_static("search-word-months")
+}
+
+pub(crate) fn search_word_years() -> &'static str {
+    t_static("search-word-years")
+}
+
+pub(crate) fn search_word_date_marks() -> &'static str {
+    t_static("search-word-date-marks")
 }
 
 /// The name of such a list of the folder `name`, on its tab and in the visit history's menu:
-/// `사진 (하위 폴더까지)`.
+/// `사진 (하위 폴더까지)`, `사진 (찾기)`.
 pub fn deep_place(name: &str, asked: &Asked) -> String {
-    let Asked::Flat { .. } = asked;
-    t("deep-place-flat", &[("name", name.into())])
+    let key = match asked {
+        Asked::Flat { .. } => "deep-place-flat",
+        Asked::Search(_) => "deep-place-search",
+    };
+    t(key, &[("name", name.into())])
 }
 
 /// What the 경로 column of such a list says of an item in the folder itself, whose way from there
@@ -2497,6 +2658,7 @@ pub fn deep_empty(deep: &Deep) -> &'static str {
         (Walk::Going, _) => "deep-empty-going",
         (_, Asked::Flat { folders: false }) => "deep-empty-files",
         (_, Asked::Flat { folders: true }) => "deep-empty-items",
+        (_, Asked::Search(_)) => "deep-empty-search",
     })
 }
 

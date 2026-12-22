@@ -116,6 +116,7 @@ use crate::places::{self, Place};
 use crate::preview::{self, PREVIEW_DELAY};
 use crate::properties::{MeasureNews, Tally};
 use crate::resolver::Question;
+use crate::search::{SearchField, SearchKind};
 use crate::settings::{
     FilterBy, FontScale, Look, OnError, PickStart, Saver, Session, Settings, Waiting, WindowSession,
 };
@@ -128,7 +129,7 @@ use crate::state::{
 };
 use crate::ui_bridge::{
     self, PaneModels, PickModels, PreviewModels, PropertiesModels, RecentBlock, RecentFolder,
-    RowSlot, TreeRows, post,
+    RowSlot, SEARCH_NAMES, TreeRows, post,
 };
 use crate::windows::{self, WindowId};
 use crate::{
@@ -969,6 +970,7 @@ fn connect(window: &MainWindow, id: WindowId) {
     connect_tabs(window, id);
     connect_jobs(window, id);
     connect_pattern(window, id);
+    connect_search(window, id);
     connect_report(window, id);
     connect_pick(window, id);
     connect_properties(window, id);
@@ -1130,6 +1132,45 @@ fn connect_pattern(window: &MainWindow, id: WindowId) {
     });
 }
 
+/// The callbacks of the search window (찾기…): the text of a field, a choice, 조건 지우기 and 찾기.
+fn connect_search(window: &MainWindow, id: WindowId) {
+    let change = move |change: &dyn Fn(&mut AppState)| {
+        with(id, |c| {
+            c.update(|state| {
+                change(state);
+                Vec::new()
+            });
+        });
+    };
+    window.on_search_edited(move |field, text| {
+        let field = usize::try_from(field).ok();
+        if let Some(field) = field.and_then(|at| SearchField::ALL.get(at)) {
+            change(&|state| state.search_edited(*field, &text));
+        }
+    });
+    window.on_search_chosen(move |name, value| {
+        let at = usize::try_from(value).unwrap_or(0);
+        let on = value != 0;
+        change(&|state| {
+            state.search_changed(|form| match name.as_str() {
+                "name-by" => form.name_by = SEARCH_NAMES.get(at).copied().unwrap_or_default(),
+                "content-regex" => form.content_regex = on,
+                "match-case" => form.match_case = on,
+                "kind" => form.kind = SearchKind::ALL.get(at).copied().unwrap_or_default(),
+                "by-created" => form.by_created = on,
+                "readonly" => form.readonly = on,
+                "hidden" => form.hidden = on,
+                "system" => form.system = on,
+                _ => {}
+            });
+        });
+    });
+    window.on_search_cleared(move || change(&AppState::search_cleared));
+    window.on_search_accepted(move || {
+        with(id, |c| c.update(AppState::search_confirmed));
+    });
+}
+
 /// The callbacks of the properties window: an algorithm chosen, the 중지 of the count and of
 /// the checksums, 복사 of a row's checksum, the field 비교 and OS 속성 창 열기; and the menu of
 /// the apps that can open a file.
@@ -1240,6 +1281,7 @@ fn connect_view(window: &MainWindow, id: WindowId) {
             "deep-stop" => c.update(|state| state.deep_stop(side)),
             "deep-folders" => c.update(|state| state.deep_folders(side)),
             "deep-close" => c.update(|state| state.deep_close(side)),
+            "deep-change" => c.update(|state| state.deep_change(side)),
             // "focus-size" (the slider takes the keys) is the window's alone.
             _ => {}
         });
@@ -4041,6 +4083,7 @@ impl Controller {
             "open-with" => Command::OpenWith,
             "run-as-admin" => Command::RunAsAdmin,
             "open-terminal" => Command::OpenTerminal,
+            "search" => Command::Search,
             "flat-view" => Command::FlatView,
             "open-location" => Command::OpenLocation,
             "system-properties" => Command::SystemProperties,
@@ -5594,6 +5637,9 @@ impl Controller {
             }
             Some(Modal::Pattern(dialog)) => {
                 window.set_pattern_view(ui_bridge::pattern_view(dialog));
+            }
+            Some(Modal::Search(dialog)) => {
+                window.set_search_view(ui_bridge::search_view(dialog));
             }
             // Set above.
             Some(Modal::Pick(_) | Modal::Properties) | None => {}

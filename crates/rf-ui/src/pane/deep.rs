@@ -24,12 +24,15 @@ use rf_vfs::{Change, SortSpec, VisibilityFilter, sort_entries};
 
 use super::{INLINE_SORT_ROWS, LoadStatus, Row, Tab, merge_changes};
 use crate::loader::LoadRequest;
+use crate::search::Search;
 
 /// What a tab lists of what is below its folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asked {
     /// Every item however deep (the flat view): the files alone, or the folders too.
     Flat { folders: bool },
+    /// What a search finds (FIND-02).
+    Search(Arc<Search>),
 }
 
 impl Asked {
@@ -45,6 +48,10 @@ impl Asked {
                     visibility,
                     ..Scope::default()
                 },
+            },
+            Asked::Search(search) => DeepRequest {
+                query: search.query.clone(),
+                scope: search.scope(visibility),
             },
         }
     }
@@ -189,14 +196,23 @@ impl Tab {
         self.deep.as_ref().is_some_and(Deep::going)
     }
 
+    /// Which hidden items the tab's rows show: those the window shows, and those a search asks
+    /// for.
+    pub(super) fn shown_filter(&self) -> VisibilityFilter {
+        match self.deep.as_ref().map(Deep::asked) {
+            Some(Asked::Search(search)) => search.visibility(self.filter),
+            _ => self.filter,
+        }
+    }
+
     /// Lists what `asked` finds below the tab's folder. The folder is behind the list in the
     /// history; a list that shows already is replaced, and is no place of its own. The filter
-    /// box's text stays for the flat view, whose rows are the folder's too.
+    /// box's text stays for the flat view, whose rows are the folder's too; a search has its own.
     pub fn show_deep(&mut self, asked: Asked) -> LoadRequest {
         if self.deep.is_none() {
             self.history.visit(self.place());
         }
-        let Asked::Flat { .. } = asked;
+        let keeps_filter = matches!(asked, Asked::Flat { .. });
         let filter = (
             std::mem::take(&mut self.name_filter),
             self.name_pattern.take(),
@@ -206,7 +222,9 @@ impl Tab {
             folder: self.location.clone(),
             asked: Some(asked),
         });
-        (self.name_filter, self.name_pattern, self.filter_problem) = filter;
+        if keeps_filter {
+            (self.name_filter, self.name_pattern, self.filter_problem) = filter;
+        }
         request
     }
 

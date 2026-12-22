@@ -25,7 +25,7 @@ fn at(parts: &str) -> OsString {
 }
 
 /// The address of the item at `parts` below the left folder.
-fn below_a(parts: &str) -> VPath {
+pub(super) fn below_a(parts: &str) -> VPath {
     parts
         .split('/')
         .fold(folder("a"), |path, name| path.join(name).expect("a name"))
@@ -38,7 +38,7 @@ fn row(parts: &str, kind: EntryKind) -> Row {
     Arc::new(entry)
 }
 
-fn a_file(parts: &str) -> Row {
+pub(super) fn a_file(parts: &str) -> Row {
     row(parts, EntryKind::File)
 }
 
@@ -47,7 +47,7 @@ fn a_dir(parts: &str) -> Row {
 }
 
 /// What a walk that has read everything says at its end.
-fn whole() -> Walked {
+pub(super) fn whole() -> Walked {
     Walked {
         folders: 3,
         ..Walked::default()
@@ -55,7 +55,7 @@ fn whole() -> Walked {
 }
 
 /// `rows` as the walk of `request` hands them over, in the request's order.
-fn found(request: &LoadRequest, mut rows: Vec<Row>, done: Option<Walked>) -> LoadEvent {
+pub(super) fn found(request: &LoadRequest, mut rows: Vec<Row>, done: Option<Walked>) -> LoadEvent {
     rf_vfs::sort_entries(&mut rows, &request.sort);
     LoadEvent::Found {
         generation: request.generation,
@@ -66,7 +66,7 @@ fn found(request: &LoadRequest, mut rows: Vec<Row>, done: Option<Walked>) -> Loa
 }
 
 /// Runs `command` in the active pane, and what every change ends with (the views settle).
-fn run(state: &mut AppState, command: Command) -> Vec<Effect> {
+pub(super) fn run(state: &mut AppState, command: Command) -> Vec<Effect> {
     let mut effects = state
         .key(command, NONE, Paging::rows(10), Instant::now())
         .unwrap_or_default();
@@ -75,7 +75,7 @@ fn run(state: &mut AppState, command: Command) -> Vec<Effect> {
 }
 
 /// A window whose left pane shows the flat view of `a`, the walk on its way, and its request.
-fn walking() -> (AppState, LoadRequest) {
+pub(super) fn walking() -> (AppState, LoadRequest) {
     let mut state = ready(
         vec![dir("1월"), dir("2월"), file("x.txt")],
         vec![dir("백업")],
@@ -86,7 +86,7 @@ fn walking() -> (AppState, LoadRequest) {
 }
 
 /// A window whose left pane shows the flat view of `a`, read to its end: `rows`.
-fn flat(rows: Vec<Row>) -> AppState {
+pub(super) fn flat(rows: Vec<Row>) -> AppState {
     let (mut state, request) = walking();
     assert_eq!(
         state.loaded(found(&request, rows, Some(whole()))),
@@ -96,7 +96,7 @@ fn flat(rows: Vec<Row>) -> AppState {
 }
 
 /// The three files of the tests: two of one name in two folders, and one in the folder itself.
-fn three_files() -> Vec<Row> {
+pub(super) fn three_files() -> Vec<Row> {
     vec![
         a_file("1월/보고서.txt"),
         a_file("2월/보고서.txt"),
@@ -122,7 +122,7 @@ fn index_of(state: &AppState, parts: &str) -> usize {
 }
 
 /// Selects the rows at `parts` of the left pane.
-fn choose(state: &mut AppState, parts: &[&str]) {
+pub(super) fn choose(state: &mut AppState, parts: &[&str]) {
     let indices: Vec<usize> = parts.iter().map(|parts| index_of(state, parts)).collect();
     let (selection, rows) = state.panes[LEFT].active_tab_mut().selection_mut();
     selection.clear();
@@ -131,7 +131,7 @@ fn choose(state: &mut AppState, parts: &[&str]) {
     }
 }
 
-fn notices(effects: &[Effect]) -> Vec<&str> {
+pub(super) fn notices(effects: &[Effect]) -> Vec<&str> {
     effects
         .iter()
         .filter_map(|effect| match effect {

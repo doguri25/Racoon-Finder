@@ -19,6 +19,8 @@ filter-menu-name = Filter By
 filter-wildcards = Wildcards (*, ?)
 filter-text = Plain Text
 filter-regex = Regex
+# Opens the search window (FIND-02): in the filter box's menu and in a folder's.
+command-search = Find in Subfolders…
 
 ## Commands: the toolbar and the menus of items and folders
 
@@ -265,6 +267,8 @@ pane-cannot-open = Can't open this folder
 pane-retry = Try Again
 # The strip above a list of many folders: stop reading them; close the list and show the folder.
 deep-stop = Stop
+# The list of what was found: opens the search window with its conditions again.
+deep-change = Change Search
 deep-close = Back to the Folder
 # The size slider of the thumbnails.
 pane-thumb-size = Thumbnail Size
@@ -444,6 +448,49 @@ pattern-mode = Matching Items
 pattern-replace = Replace Selection
 pattern-add = Add to Selection
 pattern-select = Select
+# The search window (FIND-02). The ways to write the name are pattern-wildcards, filter-text and
+# pattern-regex.
+search-window = Find
+search-name = Name
+search-name-hint = e.g. report, *.docx;*.pdf
+search-name-by = How the name is written
+search-content = Content
+search-content-hint = Text inside the file
+search-content-regex = Content is a regex
+search-match-case = Match case in name and content
+search-kind = Kind
+search-kind-all = All
+search-kind-files = Files
+search-kind-folders = Folders
+search-kind-documents = Documents
+search-kind-pictures = Pictures
+search-kind-videos = Videos
+search-kind-audio = Music
+search-kind-archives = Archives
+search-size = Size
+search-size-min = Smallest size
+search-size-min-hint = Smallest, e.g. 10 MB
+search-size-max = Largest size
+search-size-max-hint = Largest
+search-date = Date
+search-by-modified = Modified
+search-by-created = Created
+search-from = First date
+search-from-hint = From, e.g. 7 days ago
+search-until = Last date
+search-until-hint = To, e.g. today
+search-attributes = Attributes
+search-readonly = Read-only
+search-hidden = Hidden
+search-system = System
+search-depth = Depth
+search-depth-hint = All
+# What follows the depth field: 2 levels down.
+search-depth-levels = levels down
+search-excluded = Skip folders
+search-excluded-hint = e.g. node_modules;.git
+search-clear = Clear
+search-start = Find
 # The window of the items that failed: only those are done again (XFER-09).
 failures-retry = Retry
 # The window that asks about each failure (XFER-09).

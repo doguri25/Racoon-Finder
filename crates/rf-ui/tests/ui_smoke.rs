@@ -28,7 +28,7 @@ use rf_ui::{
     FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph,
     JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PaneView, PatternView,
     PickTarget, PickView, PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView,
-    RecoveryView, StatusFit, Theme, VisitEntry,
+    RecoveryView, SearchView, StatusFit, Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -6178,6 +6178,77 @@ fn lies_in_a_row(frame: &ElementHandle, row: &[ElementHandle], pad: f32, what: &
     }
 }
 
+/// The search window (FIND-02) in `lang`, at the size and the look the window has: every row of it
+/// lies in it side by side, and it lies in the window whole, with a long reason under the fields.
+fn the_search_window_holds_its_words(window: &MainWindow, words: &Localizer, lang: Lang) {
+    let say = |key: &str| words.text(key, &[]);
+    let one = |label: &str, role| {
+        labelled(window, label, role)
+            .pop()
+            .unwrap_or_else(|| panic!("{lang:?}: no {label:?}"))
+    };
+    window.set_search_view(SearchView {
+        problem: words.text("search-wrong-depth", &[]).into(),
+        warns: true,
+        place: words
+            .text(
+                "search-place",
+                &[("folder", "아주 긴 이름의 폴더 ".repeat(20).into())],
+            )
+            .into(),
+        ..search_view()
+    });
+    window.set_dialog(DialogKind::Search);
+    slint::platform::update_timers_and_animations();
+    let frame = one(&say("search-window"), AccessibleRole::Groupbox);
+    let (at, size) = (frame.absolute_position(), frame.size());
+    assert!(
+        at.y >= 0.0 && at.y + size.height <= 560.0,
+        "{lang:?}: the search window is {}px tall",
+        size.height
+    );
+    let radio = |key: &str| one(&say(key), AccessibleRole::RadioButton);
+    let field = |key: &str| one(&say(key), AccessibleRole::TextInput);
+    let boxed = |key: &str| one(&say(key), AccessibleRole::Checkbox);
+    let kinds = [
+        "all",
+        "files",
+        "folders",
+        "documents",
+        "pictures",
+        "videos",
+        "audio",
+        "archives",
+    ];
+    let rows: [Vec<ElementHandle>; 6] = [
+        vec![
+            field("search-name"),
+            radio("pattern-wildcards"),
+            radio("filter-text"),
+            radio("pattern-regex"),
+        ],
+        vec![boxed("search-content-regex"), boxed("search-match-case")],
+        kinds
+            .map(|kind| radio(&format!("search-kind-{kind}")))
+            .into(),
+        vec![
+            radio("search-by-modified"),
+            radio("search-by-created"),
+            field("search-from"),
+            field("search-until"),
+        ],
+        vec![
+            boxed("search-readonly"),
+            boxed("search-hidden"),
+            boxed("search-system"),
+        ],
+        vec![field("search-depth"), field("search-excluded")],
+    ];
+    for (number, row) in rows.iter().enumerate() {
+        lies_in_a_row(&frame, row, 20.0, &format!("{lang:?} search {number}"));
+    }
+}
+
 /// A coarse guard, which sees a row that grows past its dialog by far and no small overflow: the
 /// words of the dialogs in English (I18N-01), longer than the Korean ones, lie in the smallest
 /// window at the largest look (THEME-07): the choices of the pattern window, the foot
@@ -6223,6 +6294,9 @@ fn the_dialogs_hold_their_words_in_both_languages_at_the_largest_look() {
             one(&say("pattern-add"), AccessibleRole::RadioButton),
         ];
         lies_in_a_row(&frame, &row, 24.0, &format!("{lang:?} pattern mode"));
+        show(DialogKind::None);
+
+        the_search_window_holds_its_words(&window, &words, lang);
         show(DialogKind::None);
 
         let items_left = words.text("job-items-left", &[("count", rf_ui::i18n::count(12))]);
@@ -14424,6 +14498,162 @@ fn the_menu_the_app_draws_stays_inside_the_window() {
     assert!(menu_panels(&window).is_empty());
 }
 
+/// The search window as Rust shows it when it opens: nothing in it but the name.
+fn search_view() -> SearchView {
+    let texts = ["보고", "", "", "", "", "", "", ""].map(SharedString::from);
+    SearchView {
+        serial: 1,
+        place: "사진부터 그 아래 폴더까지".into(),
+        texts: ModelRc::from(texts),
+        wrong: ModelRc::from([false; 8]),
+        ok_enabled: true,
+        ..SearchView::default()
+    }
+}
+
+/// A window that shows `view` in the search window and notes each of its calls.
+fn search_window(view: SearchView) -> (MainWindow, Calls) {
+    let window = window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_search_edited(move |field, text| record.note(format!("{field}: {text}")));
+    let record = calls.clone();
+    window.on_search_chosen(move |name, value| record.note(format!("{name} {value}")));
+    let record = calls.clone();
+    window.on_search_cleared(move || record.note("cleared"));
+    let record = calls.clone();
+    window.on_search_accepted(move || record.note("accepted"));
+    let record = calls.clone();
+    window.on_dialog_cancelled(move || record.note("cancelled"));
+    window.set_search_view(view);
+    window.set_dialog(DialogKind::Search);
+    slint::platform::update_timers_and_animations();
+    (window, calls)
+}
+
+/// The search window (FIND-02) by the keys alone: Tab goes round its stops in the order they
+/// show, and each does what it says.
+#[test]
+fn the_search_window_is_filled_by_the_keys() {
+    let (window, calls) = search_window(search_view());
+    let settle = slint::platform::update_timers_and_animations;
+    let tab = || {
+        press(&window, Key::Tab);
+        settle();
+    };
+    // The name has the keys, all selected: what is typed replaces it.
+    chord(&window, &["a"]);
+    assert_eq!(calls.take(), ["0: a"]);
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["accepted"]);
+    tab();
+    press(&window, Key::RightArrow);
+    assert_eq!(calls.take(), ["name-by 1"]);
+    tab();
+    chord(&window, &["b"]);
+    tab();
+    chord(&window, &[" "]);
+    tab();
+    chord(&window, &[" "]);
+    assert_eq!(calls.take(), ["1: b", "content-regex 1", "match-case 1"]);
+    tab();
+    press(&window, Key::LeftArrow);
+    press(&window, Key::RightArrow);
+    assert_eq!(calls.take(), ["kind 0", "kind 1"]);
+    tab();
+    chord(&window, &["1"]);
+    tab();
+    chord(&window, &["2"]);
+    tab();
+    press(&window, Key::RightArrow);
+    tab();
+    chord(&window, &["3"]);
+    tab();
+    chord(&window, &["4"]);
+    assert_eq!(
+        calls.take(),
+        ["2: 1", "3: 2", "by-created 1", "4: 3", "5: 4"]
+    );
+    for name in ["readonly", "hidden", "system"] {
+        tab();
+        chord(&window, &[" "]);
+        assert_eq!(calls.take(), [format!("{name} 1")]);
+    }
+    tab();
+    chord(&window, &["5"]);
+    tab();
+    chord(&window, &["6"]);
+    assert_eq!(calls.take(), ["6: 5", "7: 6"]);
+    // Enter presses the button the keys are on; on 찾기, and in a field, it searches.
+    for call in ["cleared", "cancelled", "accepted"] {
+        tab();
+        press(&window, Key::Return);
+        assert_eq!(calls.take(), [call]);
+    }
+    // Round to the name, and back over 찾기.
+    tab();
+    chord(&window, &["c"]);
+    assert_eq!(calls.take(), ["0: c"]);
+    press_shifted(&window, Key::Tab);
+    settle();
+    chord(&window, &[" "]);
+    assert_eq!(calls.take(), ["accepted"]);
+    press(&window, Key::Escape);
+    assert_eq!(calls.take(), ["cancelled"]);
+}
+
+/// While its fields ask for nothing the search window says why, and searches nothing; new texts
+/// (조건 지우기) go to its fields.
+#[test]
+fn the_search_window_says_why_it_cannot_search_and_takes_new_texts() {
+    let mut wrong = [false; 8];
+    wrong[2] = true;
+    let (window, calls) = search_window(SearchView {
+        wrong: ModelRc::from(wrong),
+        problem: "크기는 500 KB나 10 MB처럼 적어 주세요".into(),
+        warns: true,
+        ok_enabled: false,
+        ..search_view()
+    });
+    let why = labelled(
+        &window,
+        "크기는 500 KB나 10 MB처럼 적어 주세요",
+        AccessibleRole::Text,
+    );
+    assert_eq!(why.len(), 1);
+    press(&window, Key::Return);
+    let start = || {
+        labelled(&window, "찾기", AccessibleRole::Button)
+            .pop()
+            .expect("찾기")
+    };
+    start().invoke_accessible_default_action();
+    assert_eq!(calls.take(), [] as [String; 0]);
+    // Shift+Tab from the name goes past 찾기 to 취소.
+    press_shifted(&window, Key::Tab);
+    slint::platform::update_timers_and_animations();
+    chord(&window, &[" "]);
+    assert_eq!(calls.take(), ["cancelled"]);
+
+    let name = || {
+        labelled(&window, "이름", AccessibleRole::TextInput)
+            .remove(0)
+            .accessible_value()
+    };
+    assert_eq!(name().as_deref(), Some("보고"));
+    window.set_search_view(SearchView {
+        serial: 2,
+        texts: ModelRc::from([""; 8].map(SharedString::from)),
+        ok_enabled: false,
+        ..search_view()
+    });
+    slint::platform::update_timers_and_animations();
+    assert_eq!(name().as_deref(), Some(""));
+    // The name has the keys again.
+    chord(&window, &["a"]);
+    assert_eq!(calls.take(), ["0: a"]);
+}
+
 /// The strip above a list of what is below the folder (FIND-04, FIND-06): what it says, its
 /// buttons and what each asks, and that the list is under it.
 #[test]
@@ -14484,4 +14714,17 @@ fn a_list_of_many_folders_has_a_strip_that_stops_and_closes_it() {
     assert!(labelled(&window, "멈추기", AccessibleRole::Button).is_empty());
     let folders = labelled(&window, "폴더도 보기", AccessibleRole::Checkbox).remove(0);
     assert_eq!(folders.accessible_checked(), Some(true));
+    // What a search found has its conditions to change, and no folders to add.
+    window.set_left_pane(PaneView {
+        rows: ModelRc::from(Rc::clone(&rows)),
+        deep: true,
+        deep_title: "찾기: 보고".into(),
+        deep_search: true,
+        ..PaneView::default()
+    });
+    assert!(labelled(&window, "폴더도 보기", AccessibleRole::Checkbox).is_empty());
+    labelled(&window, "조건 바꾸기", AccessibleRole::Button)
+        .remove(0)
+        .invoke_accessible_default_action();
+    assert_eq!(calls.borrow_mut().split_off(0), ["0 deep-change"]);
 }

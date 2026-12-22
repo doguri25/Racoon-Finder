@@ -82,6 +82,7 @@ mod properties;
 mod removal;
 mod report;
 mod requests;
+mod search;
 mod select;
 mod shell;
 mod sidebar;
@@ -578,6 +579,8 @@ pub struct AppState {
     views: ViewStore,
     /// What the pattern window works with (module `select`).
     pattern: select::PatternWork,
+    /// What the search window works with (module `search`).
+    search: search::SearchWork,
     /// What the preview panel and quick look show (module `preview`).
     preview: preview::PreviewWork,
     /// What the window put on the clipboard and the pastes on their way (module `clipboard`).
@@ -719,6 +722,7 @@ impl AppState {
             environment: Environment::default(),
             views: ViewStore::default(),
             pattern: select::PatternWork::default(),
+            search: search::SearchWork::default(),
             preview: preview::PreviewWork::default(),
             clipboard: clipboard::ClipWork::default(),
             properties: properties::PropertiesWork::default(),
@@ -906,6 +910,7 @@ impl AppState {
             Command::Back => self.go(side, Step::Back),
             Command::Forward => self.go(side, Step::Forward),
             Command::HistoryMenu => self.history_menu(),
+            Command::Search => self.open_search(side),
             Command::FlatView => self.toggle_flat_view(side),
             Command::OpenLocation => self.open_location(side),
             Command::CursorUp => self.step_cursor(side, KeyMove::Up, pick, paging),

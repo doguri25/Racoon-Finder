@@ -331,6 +331,7 @@ fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
             "다시 실행",
             "-",
             "새로 고침",
+            "하위 폴더에서 찾기…",
             "터미널에서 열기",
             SYSTEM_FILES,
             "-",
@@ -348,6 +349,7 @@ fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
             "undo",
             "redo",
             "refresh",
+            "search",
             "folder-terminal",
             "folder-system-files",
             "folder-properties",
@@ -360,6 +362,7 @@ fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
     assert_eq!(key("되돌리기"), "<undo>");
     assert_eq!(key("다시 실행"), "<redo>");
     assert_eq!(key("새로 고침"), "<refresh>");
+    assert_eq!(key("하위 폴더에서 찾기…"), "<search>");
     assert_eq!(key("더 많은 옵션 표시"), "<system-menu>");
     // The folder's own, without the keys that act on the chosen items.
     assert_eq!(key("터미널에서 열기"), "");

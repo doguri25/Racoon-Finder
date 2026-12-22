@@ -345,6 +345,7 @@ pub fn blank_menu(
         m.command("refresh", "command-refresh", "refresh"),
     ]);
     if folder {
+        items.push(m.command("search", "command-search", "search"));
         // The folder's, whatever is chosen: no key beside them, since their keys (Shift+F4,
         // Alt+Enter, ⌘I) act on the chosen items when there are some.
         items.push(m.command("folder-terminal", "command-open-terminal", ""));

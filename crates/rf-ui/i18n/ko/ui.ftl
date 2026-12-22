@@ -18,6 +18,8 @@ filter-menu-name = 거르는 방식
 filter-wildcards = 와일드카드 (*, ?)
 filter-text = 글자 그대로
 filter-regex = 정규식
+# 찾기 창을 연다 (FIND-02): 거르기 칸의 메뉴, 폴더의 메뉴.
+command-search = 하위 폴더에서 찾기…
 
 ## 명령: 도구 모음과 항목·폴더의 메뉴
 
@@ -244,6 +246,8 @@ pane-cannot-open = 이 폴더를 열 수 없습니다
 pane-retry = 다시 시도
 # 여러 폴더의 항목을 모은 목록 위의 띠: 폴더 읽기를 멈추기, 목록을 닫고 폴더 보기.
 deep-stop = 멈추기
+# 찾은 것의 목록: 찾기 창을 그 조건으로 다시 연다.
+deep-change = 조건 바꾸기
 deep-close = 폴더로 돌아가기
 # 썸네일 보기의 크기 막대.
 pane-thumb-size = 썸네일 크기
@@ -414,6 +418,48 @@ pattern-mode = 고른 항목
 pattern-replace = 선택 바꾸기
 pattern-add = 선택에 더하기
 pattern-select = 선택
+# 찾기 창 (FIND-02). 이름을 찾는 방식은 pattern-wildcards, filter-text, pattern-regex.
+search-window = 찾기
+search-name = 이름
+search-name-hint = 예: 보고서, *.hwp;*.docx
+search-name-by = 이름을 찾는 방식
+search-content = 내용
+search-content-hint = 파일 안에 든 글자
+search-content-regex = 내용은 정규식
+search-match-case = 이름과 내용의 대소문자 구분
+search-kind = 종류
+search-kind-all = 모두
+search-kind-files = 파일
+search-kind-folders = 폴더
+search-kind-documents = 문서
+search-kind-pictures = 사진
+search-kind-videos = 동영상
+search-kind-audio = 음악
+search-kind-archives = 압축 파일
+search-size = 크기
+search-size-min = 최소 크기
+search-size-min-hint = 최소, 예: 10 MB
+search-size-max = 최대 크기
+search-size-max-hint = 최대
+search-date = 날짜
+search-by-modified = 수정한 날짜
+search-by-created = 만든 날짜
+search-from = 처음 날짜
+search-from-hint = 처음, 예: 7일 전
+search-until = 마지막 날짜
+search-until-hint = 마지막, 예: 오늘
+search-attributes = 속성
+search-readonly = 읽기 전용
+search-hidden = 숨김
+search-system = 시스템
+search-depth = 깊이
+search-depth-hint = 끝까지
+# 깊이 칸 뒤에 이어지는 말: 2 단계 아래까지.
+search-depth-levels = 단계 아래까지
+search-excluded = 제외할 폴더
+search-excluded-hint = 예: node_modules;.git
+search-clear = 조건 지우기
+search-start = 찾기
 # 처리하지 못한 항목의 창: 실패한 항목만 다시 한다(XFER-09).
 failures-retry = 다시 시도
 # 파일마다 묻는 창(XFER-09).

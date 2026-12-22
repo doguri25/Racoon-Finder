@@ -88,6 +88,8 @@ pub enum Command {
     /// current one, and the folders behind, as File Explorer's list of recent locations has
     /// them. A right click or a long press on either button lists that way's alone.
     HistoryMenu,
+    /// The search window: what to look for below the folder (찾기…, FIND-02).
+    Search,
     /// Show everything below the folder in the list, however deep, or the folder again (하위
     /// 항목 모아 보기, FIND-06).
     FlatView,
@@ -871,6 +873,8 @@ static WINDOWS: &[(Chord, Command)] = &[
     (c('d', ALT), C::EditPath),
     (k(Key::F4, NONE), C::EditPath),
     (c('f', CTRL), C::FocusFilter),
+    // As in editors: the search everywhere is the find's key with Shift.
+    (c('f', CTRL_SHIFT), C::Search),
     (c('e', CTRL), C::FocusFilter),
     (k(Key::F3, NONE), C::FocusFilter),
     (k(Key::F5, NONE), C::Refresh),
@@ -1026,6 +1030,8 @@ static MACOS: &[(Chord, Command)] = &[
     (k(Key::Return, CMD), C::OpenLocation),
     (c('g', CMD_SHIFT), C::EditPath),
     (c('f', CMD), C::FocusFilter),
+    // Finder's key for its search field; ⇧⌘F is its 최근 사용.
+    (c('f', CMD_OPT), C::Search),
     (c('r', CMD), C::Refresh),
     (k(Key::UpArrow, NONE), C::CursorUp),
     (k(Key::UpArrow, SHIFT), C::CursorUp),
@@ -1284,6 +1290,7 @@ mod tests {
             (text("d"), ALT, C::EditPath),
             (key(Key::F4), NONE, C::EditPath),
             (text("f"), CTRL, C::FocusFilter),
+            (text("F"), CTRL_SHIFT, C::Search),
             (text("e"), CTRL, C::FocusFilter),
             (key(Key::F3), NONE, C::FocusFilter),
             (key(Key::F5), NONE, C::Refresh),
@@ -1381,6 +1388,7 @@ mod tests {
             (key(Key::Return), CMD, C::OpenLocation),
             (text("G"), CMD_SHIFT, C::EditPath),
             (text("f"), CMD, C::FocusFilter),
+            (text("f"), CMD_OPT, C::Search),
             (text("r"), CMD, C::Refresh),
             (text("a"), CMD, C::SelectAll),
             (key(Key::Escape), NONE, C::ClearSelection),
@@ -1930,6 +1938,7 @@ mod tests {
             (C::Redo, Some("Ctrl+Y"), Some("⇧⌘Z")),
             (C::ViewMenu, Some("F10"), Some("⌘J")),
             (C::FocusFilter, Some("Ctrl+F"), Some("⌘F")),
+            (C::Search, Some("Ctrl+Shift+F"), Some("⌥⌘F")),
             (C::EditPath, Some("Ctrl+L"), Some("⇧⌘G")),
             (C::SwapPanes, Some("Ctrl+U"), Some("⌘U")),
             (C::FocusTree, Some("F6"), Some("F6")),
@@ -2249,6 +2258,7 @@ mod tests {
             C::SyncNavigation,
             C::ViewMenu,
             C::FocusFilter,
+            C::Search,
             C::EditPath,
             C::NewTab,
             C::ReopenTab,

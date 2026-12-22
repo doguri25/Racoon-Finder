@@ -176,7 +176,7 @@ macro_rules! area {
 }
 
 /// The areas, each a file in every language's folder (a test holds the folders to this list).
-const AREAS: [(&str, &str, &str); 22] = [
+const AREAS: [(&str, &str, &str); 23] = [
     area!("conflict"),
     area!("deep"),
     area!("drop"),
@@ -193,6 +193,7 @@ const AREAS: [(&str, &str, &str); 22] = [
     area!("properties"),
     area!("removal"),
     area!("screen"),
+    area!("search"),
     area!("shell"),
     area!("startup"),
     area!("status"),

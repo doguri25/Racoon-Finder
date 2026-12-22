@@ -72,6 +72,7 @@ shell-blocked =
         [share] 공유할
         [delete] 삭제할
         [flat_view] 하위 항목을 모아 볼
+        [search] 하위 폴더를 찾아볼
        *[favorite] 즐겨찾기에 추가할
     } 수 없습니다. { $place ->
         [trash] 항목은 복원하거나 영구 삭제할 수 있습니다.
