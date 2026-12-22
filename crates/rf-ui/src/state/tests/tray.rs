@@ -176,6 +176,25 @@ fn the_tray_menu_pauses_resumes_opens_and_quits() {
     assert!(state.quitting());
 }
 
+/// 탐색기 열기 opens home in the system's own file manager and leaves the window hidden; without a
+/// home folder, and once the app ends, nothing happens.
+#[test]
+fn the_tray_menu_opens_home_in_the_system_s_file_manager() {
+    let mut state = with_jobs(&[1]);
+    to_tray(&mut state);
+    state.home = Some(folder("home"));
+    assert_eq!(
+        state.tray_command(TrayCommand::SystemFiles),
+        [Effect::Shell(ShellWork::SystemFiles(folder("home")))]
+    );
+    assert!(state.background());
+    state.home = None;
+    assert_eq!(state.tray_command(TrayCommand::SystemFiles), []);
+    state.home = Some(folder("home"));
+    state.quitting = true;
+    assert_eq!(state.tray_command(TrayCommand::SystemFiles), []);
+}
+
 #[test]
 fn the_last_job_behind_the_tray_is_told_of_and_the_app_ends() {
     let mut state = with_jobs(&[1, 2]);

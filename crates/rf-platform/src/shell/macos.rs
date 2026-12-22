@@ -48,13 +48,14 @@ use raw_window_handle::{RawWindowHandle, WindowHandle};
 
 use super::{
     App, Handle, Launch, OpenWith, Owner, SystemMenuChoice, WindowPoint, arrange_apps,
-    info_window_launch, open_failure, osascript_failure, view_point,
+    finder_launch, info_window_launch, open_failure, osascript_failure, view_point,
 };
 use crate::clipboard::file_url as exact_url;
 use crate::dnd::content_view;
 
 pub const OPEN_WITH: OpenWith = OpenWith::Apps;
 pub const RUNS_AS_ADMIN: bool = false;
+pub const SYSTEM_FILES: bool = true;
 pub const SYSTEM_MENU: bool = false;
 pub const SHARES: bool = true;
 
@@ -120,6 +121,10 @@ pub fn start_terminal(launches: &[Launch], _owner: Owner) -> io::Result<()> {
 
 pub fn show_properties(path: &Path, _owner: Owner) -> io::Result<()> {
     run(&info_window_launch(path)?, osascript_failure)
+}
+
+pub fn open_folder(folder: &Path, _owner: Owner) -> io::Result<()> {
+    run(&finder_launch(folder)?, open_failure)
 }
 
 /// `path` as the file URL of an `NSURL`.

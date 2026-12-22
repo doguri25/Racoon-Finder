@@ -1,7 +1,7 @@
 // The icon of the system's tray (the notification area on Windows, the menu bar on macOS)
 // while the window is hidden and its jobs go on (XFER-15): its tooltip says how far they have
 // got, the menu bar shows the first one's percent beside it, and its menu opens the window,
-// pauses or resumes every job, or ends the app. A click on the icon opens the window too.
+// opens home in the system's own file manager where there is one (WINX-08), pauses or resumes every job, or ends the app. A click on the icon opens the window too.
 // Rust makes it when the window hides and drops it when the window shows again; a resident app
 // (WINX-04) has it for as long as it runs, and its menu pauses jobs only while some go on. It has no
 // window of its own, and its globals are its own: its words (`Tr`) are filled as it is made
@@ -18,7 +18,10 @@ export component JobTray inherits SystemTrayIcon {
     in property <bool> jobs;
     // Every job is paused: the menu offers 모두 계속.
     in property <bool> all-paused;
+    // The system has a file manager of its own: the menu opens it.
+    in property <bool> system-files;
     callback open-window();
+    callback open-system-files();
     callback pause-all();
     callback resume-all();
     callback quit();
@@ -35,6 +38,12 @@ export component JobTray inherits SystemTrayIcon {
             title: Tr.tray-open-window;
             activated => {
                 root.open-window();
+            }
+        }
+        if root.system-files: MenuItem {
+            title: Tr.tray-system-files;
+            activated => {
+                root.open-system-files();
             }
         }
         if root.jobs: MenuItem {

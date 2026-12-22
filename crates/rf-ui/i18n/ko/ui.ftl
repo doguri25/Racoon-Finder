@@ -38,6 +38,11 @@ command-run-as-admin = 관리자 권한으로 실행
 command-open-with = 연결 프로그램으로 열기…
 command-quick-look = 빠른 보기
 command-open-terminal = 터미널에서 열기
+# 시스템의 파일 관리자(WINX-08). 앱이 탐색기를 대신할 때도 그것이 열린다.
+command-system-files = { $os ->
+        [macos] Finder에서 열기
+       *[other] 탐색기로 열기
+    }
 command-add-favorite = 즐겨찾기에 추가
 command-trash = 휴지통으로 보내기
 command-delete-permanently = 영구 삭제
@@ -286,6 +291,11 @@ toast-close = 알림 닫기
 ## 트레이 아이콘의 메뉴
 
 tray-open-window = 창 열기
+# 시스템의 파일 관리자로 홈 폴더를 연다.
+tray-system-files = { $os ->
+        [macos] Finder 열기
+       *[other] 탐색기 열기
+    }
 tray-resume-all = 모두 계속
 tray-pause-all = 모두 일시정지
 tray-quit = 끝내기

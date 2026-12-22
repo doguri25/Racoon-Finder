@@ -47,6 +47,7 @@ use crate::ui_bridge;
 use crate::{
     ItemMenu, MainWindow, MenuKeysView, MenuLevelView, MenuRowView, PaneView, Shortcuts, Theme,
 };
+use rf_platform::shell::SYSTEM_FILES;
 
 /// How long the pointer rests on an item before its sub-menu opens (and another one closes).
 pub const SETTLE: Duration = Duration::from_millis(400);
@@ -642,6 +643,7 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         one_file: menu.get_one_file(),
         runnable: menu.get_runnable(),
         one_folder: menu.get_one_folder(),
+        system_files: SYSTEM_FILES,
         one_dir: menu.get_one_dir(),
         one_item: menu.get_one_item(),
         can_restore: menu.get_can_restore(),
@@ -726,6 +728,7 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
         pick_from_last: window.get_pick_from_last(),
         open_in: window.get_open_in(),
         winx: crate::windows::with_active(super::Controller::winx_facts).flatten(),
+        system_files: SYSTEM_FILES,
         resident: crate::windows::with_active(super::Controller::resident_facts).flatten(),
         update: crate::windows::with_active(super::Controller::update_facts).flatten(),
         system_menu_offered: window.get_system_menu_offered(),

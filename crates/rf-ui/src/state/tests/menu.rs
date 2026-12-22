@@ -686,6 +686,36 @@ fn the_view_menu_has_its_items_in_their_order() {
     assert_eq!(paths[2].id.as_str(), "command:copy-path-2;done");
 }
 
+/// 탐색기로 열기 comes before 설정 where the system has a file manager of its own, off in the trash
+/// and 내 PC; the menu still shows whole in the smallest window.
+#[test]
+fn the_view_menu_opens_the_pane_s_folder_in_the_system_s_file_manager() {
+    let of = |place| {
+        korean(&ViewMenuFacts {
+            place,
+            system_files: true,
+            ..ViewMenuFacts::default()
+        })
+    };
+    let items = of(0);
+    let item = &items[items.len() - 2];
+    let title = if cfg!(target_os = "macos") {
+        "Finder에서 열기"
+    } else {
+        "탐색기로 열기"
+    };
+    assert_eq!(item.title, title);
+    assert_eq!(item.id.as_str(), "command:folder-system-files");
+    assert!(item.enabled && item.shortcut.is_empty());
+    for place in [1, 2] {
+        let items = of(place);
+        assert!(!items[items.len() - 2].enabled, "place {place}");
+    }
+    let metrics = normal(560.0);
+    let (height, scrolls) = menu_height(&items, metrics.row, metrics.separator, metrics.max_rows());
+    assert!(!scrolls, "{height} in {}", metrics.max_rows());
+}
+
 /// The trash sorts and shows its own columns; 내 PC has no view mode or order to choose.
 #[test]
 fn the_view_menu_follows_the_place_the_pane_shows() {

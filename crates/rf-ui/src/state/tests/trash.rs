@@ -294,6 +294,20 @@ fn what_writes_into_a_folder_is_refused_in_the_trash_with_a_notice() {
             "{command:?}"
         );
     }
+    // The system's own file manager opens folders.
+    let manager = if cfg!(target_os = "macos") {
+        "Finder에서"
+    } else {
+        "탐색기로"
+    };
+    for effects in [state.open_in_system_files(), state.folder_in_system_files()] {
+        assert_eq!(
+            notices(&effects),
+            [format!(
+                "휴지통에서는 {manager} 열 수 없습니다. 항목은 복원하거나 영구 삭제할 수 있습니다."
+            )]
+        );
+    }
     // An item of the trash is no file to open yet.
     assert_eq!(
         notices(&state.open_row(LEFT, 0)),
@@ -1274,6 +1288,8 @@ fn no_refusal_shows_under_an_open_window() {
         state.copy_paths_as(PathForm::of_key(Os::CURRENT)),
         state.folder_properties(),
         state.folder_terminal(),
+        state.open_in_system_files(),
+        state.folder_in_system_files(),
         state.favorite_add_selected(),
     ] {
         assert_eq!(effects, []);

@@ -380,7 +380,9 @@ impl SlintTray {
                 slint::Timer::single_shot(Duration::ZERO, move || on_command(command));
             }
         };
+        tray.set_system_files(rf_platform::shell::SYSTEM_FILES);
         tray.on_open_window(later(TrayCommand::Open));
+        tray.on_open_system_files(later(TrayCommand::SystemFiles));
         tray.on_pause_all(later(TrayCommand::PauseAll));
         tray.on_resume_all(later(TrayCommand::ResumeAll));
         tray.on_quit(later(TrayCommand::Quit));

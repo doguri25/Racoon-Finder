@@ -67,11 +67,19 @@ fn titled<'a>(items: &'a [MenuItem], title: &str) -> &'a MenuItem {
         .unwrap_or_else(|| panic!("an item {title}"))
 }
 
+/// 탐색기로 열기, as this system names it.
+const SYSTEM_FILES: &str = if cfg!(target_os = "macos") {
+    "Finder에서 열기"
+} else {
+    "탐색기로 열기"
+};
+
 /// One file of a folder, with every way the system offers, on Windows.
 fn everything() -> ListMenuFacts {
     ListMenuFacts {
         runnable: true,
         one_folder: true,
+        system_files: true,
         one_dir: true,
         shares: true,
         links: vec![("바로 가기".into(), true), ("심볼릭 링크".into(), false)],
@@ -102,6 +110,7 @@ fn the_item_menu_has_its_items_in_their_order_with_their_keys() {
             "연결 프로그램으로 열기…",
             "빠른 보기",
             "터미널에서 열기",
+            SYSTEM_FILES,
             "즐겨찾기에 추가",
             "이름 바꾸기",
             "-",
@@ -131,6 +140,7 @@ fn the_item_menu_has_its_items_in_their_order_with_their_keys() {
             "open-with",
             "quick-look",
             "open-terminal",
+            "open-system-files",
             "add-favorite",
             "rename",
             "delete",
@@ -162,6 +172,7 @@ fn the_item_menu_has_its_items_in_their_order_with_their_keys() {
         "공유…",
         "관리자 권한으로 실행",
         "연결 프로그램으로 열기…",
+        SYSTEM_FILES,
         "즐겨찾기에 추가",
         "OS 속성 창 열기",
     ] {
@@ -321,6 +332,7 @@ fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
             "-",
             "새로 고침",
             "터미널에서 열기",
+            SYSTEM_FILES,
             "-",
             "속성",
             "-",
@@ -337,6 +349,7 @@ fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
             "redo",
             "refresh",
             "folder-terminal",
+            "folder-system-files",
             "folder-properties",
             "folder-more-options",
         ]
@@ -350,6 +363,7 @@ fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
     assert_eq!(key("더 많은 옵션 표시"), "<system-menu>");
     // The folder's own, without the keys that act on the chosen items.
     assert_eq!(key("터미널에서 열기"), "");
+    assert_eq!(key(SYSTEM_FILES), "");
     assert_eq!(key("속성"), "");
     // Nothing to undo or to do again: off.
     assert!(!titled(&items, "되돌리기").enabled && !titled(&items, "다시 실행").enabled);
@@ -554,4 +568,49 @@ fn the_menus_of_a_list_take_the_window_s_words() {
     {
         assert!(words.iter().any(|word| word == key), "{key}");
     }
+}
+
+/// 탐색기로 열기 follows 터미널에서 열기, for one folder (or a link that may be one) and for the
+/// folder the list shows, only where the system has a file manager of its own.
+#[test]
+fn a_folder_opens_in_the_system_s_file_manager_where_there_is_one() {
+    let after_terminal = |items: &[MenuItem]| {
+        let at = items
+            .iter()
+            .position(|item| item.title == "터미널에서 열기")
+            .expect("a terminal");
+        items[at + 1].title.clone()
+    };
+    let folder = ListMenuFacts {
+        one_file: false,
+        one_folder: true,
+        system_files: true,
+        ..ListMenuFacts::default()
+    };
+    assert_eq!(after_terminal(&row(&folder, WINDOWS)), SYSTEM_FILES);
+    assert_eq!(after_terminal(&blank(&folder, WINDOWS)), SYSTEM_FILES);
+    let shown = |facts: &ListMenuFacts| {
+        [row(facts, WINDOWS), blank(facts, WINDOWS)]
+            .map(|items| items.iter().any(|item| item.title == SYSTEM_FILES))
+    };
+    // One file, or several items: only the folder's own.
+    let file = ListMenuFacts {
+        one_file: true,
+        one_folder: false,
+        ..folder.clone()
+    };
+    assert_eq!(shown(&file), [false, true]);
+    // The trash and 내 PC.
+    for place in [1, 2] {
+        let facts = ListMenuFacts {
+            place,
+            ..folder.clone()
+        };
+        assert_eq!(shown(&facts), [false, false], "place {place}");
+    }
+    let linux = ListMenuFacts {
+        system_files: false,
+        ..folder
+    };
+    assert_eq!(shown(&linux), [false, false]);
 }

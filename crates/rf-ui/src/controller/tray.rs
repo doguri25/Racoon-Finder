@@ -76,7 +76,12 @@ impl Controller {
         match command {
             TrayCommand::Quit => self.quit_app(),
             TrayCommand::Open if !self.has_state() => self.show_asked(),
-            TrayCommand::Open | TrayCommand::PauseAll | TrayCommand::ResumeAll => {
+            // Nothing happens before the window's folders are found: neither home nor a job is
+            // known yet.
+            TrayCommand::Open
+            | TrayCommand::SystemFiles
+            | TrayCommand::PauseAll
+            | TrayCommand::ResumeAll => {
                 self.update(|state| state.tray_command(command));
             }
         }

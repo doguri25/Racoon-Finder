@@ -60,6 +60,8 @@ pub enum ShellWork {
     RunAsAdmin(VPath),
     /// Open a terminal in the folder, or the folder a link there leads to.
     Terminal(VPath),
+    /// Open the folder, or the folder a link there leads to, in the system's own file manager.
+    SystemFiles(VPath),
     /// Show the system's properties window of the item.
     SystemProperties(VPath),
 }
@@ -71,6 +73,7 @@ impl ShellWork {
             ShellWork::OpenWith { .. } | ShellWork::OpenWithApp { .. } => ShellAction::OpenWith,
             ShellWork::RunAsAdmin(_) => ShellAction::RunAsAdmin,
             ShellWork::Terminal(_) => ShellAction::Terminal,
+            ShellWork::SystemFiles(_) => ShellAction::SystemFiles,
             ShellWork::SystemProperties(_) => ShellAction::SystemProperties,
         }
     }
@@ -670,11 +673,16 @@ impl AppState {
     /// folder a link chosen leads to, which the worker checks), or else in the folder the pane
     /// shows.
     pub(super) fn open_terminal(&mut self, side: usize) -> Vec<Effect> {
-        let folder = match self.single_target(side) {
+        vec![Effect::Shell(ShellWork::Terminal(self.folder_chosen(side)))]
+    }
+
+    /// The one folder chosen in pane `side`, or the link chosen that may lead to one, or else
+    /// the folder the pane shows.
+    fn folder_chosen(&self, side: usize) -> VPath {
+        match self.single_target(side) {
             Some((folder, EntryKind::Dir | EntryKind::Symlink)) => folder,
             _ => self.tab(side).location().clone(),
-        };
-        vec![Effect::Shell(ShellWork::Terminal(folder))]
+        }
     }
 
     /// 터미널에서 열기 in the menu of the part of a list without rows: a terminal in the
@@ -688,6 +696,33 @@ impl AppState {
         }
         let folder = self.tab(self.active).location().clone();
         vec![Effect::Shell(ShellWork::Terminal(folder))]
+    }
+
+    /// 탐색기로 열기 (Finder에서 열기) of the item menu: the one folder chosen in the active pane,
+    /// or the folder a link chosen leads to, in the system's own file manager (WINX-08), also
+    /// while the app stands in for it.
+    pub fn open_in_system_files(&mut self) -> Vec<Effect> {
+        let folder = self.folder_chosen(self.active);
+        self.in_system_files(folder)
+    }
+
+    /// 탐색기로 열기 in the menu of the part of a list without rows and in the 보기 menu: the
+    /// folder the active pane shows, whatever is chosen.
+    pub fn folder_in_system_files(&mut self) -> Vec<Effect> {
+        let folder = self.tab(self.active).location().clone();
+        self.in_system_files(folder)
+    }
+
+    /// `folder` of the active pane in the system's own file manager. The trash and 내 PC are no
+    /// folders: a notice says so.
+    fn in_system_files(&mut self, folder: VPath) -> Vec<Effect> {
+        if let Some(refused) = self.blocked_in_shell(self.active, Blocked::SystemFiles) {
+            return refused;
+        }
+        if self.modal.is_some() || self.quitting {
+            return Vec::new();
+        }
+        vec![Effect::Shell(ShellWork::SystemFiles(folder))]
     }
 
     /// OS 속성 창 열기: the system's properties window of the one item chosen in pane `side`.

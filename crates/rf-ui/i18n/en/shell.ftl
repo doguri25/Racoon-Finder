@@ -1,4 +1,4 @@
-# Work handed to the system (Open With, Run as Administrator, the terminal, the properties
+# Work handed to the system (Open With, Run as Administrator, the terminal, File Explorer, the properties
 # window, the Windows menu, Share) and the clipboard.
 
 ## What the system did not do (words::shell_failed). $reason: an error (error-*).
@@ -6,6 +6,7 @@
 shell-open-with-unsupported = This system doesn't support choosing an app to open with
 shell-run-as-admin-unsupported = This system can't run programs as administrator
 shell-terminal-unsupported = No terminal program was found
+shell-system-files-unsupported = This system has no file manager of its own to open
 shell-properties-unsupported = This system has no properties window of its own to open
 shell-system-menu-unsupported = This system has no Windows menu
 shell-share-unsupported = This system doesn't support sharing
@@ -14,6 +15,10 @@ shell-finder-not-allowed = Couldn't open the Get Info window: the app may not co
 shell-open-with-failed = Couldn't open with the app: { $reason }
 shell-run-as-admin-failed = Couldn't run as administrator: { $reason }
 shell-terminal-failed = Couldn't open the terminal: { $reason }
+shell-system-files-failed = { $os ->
+        [macos] Finder
+       *[other] File Explorer
+    } couldn't open the folder: { $reason }
 shell-properties-failed = Couldn't open the properties window: { $reason }
 shell-system-menu-failed = Couldn't show the Windows menu: { $reason }
 shell-share-failed = Couldn't share: { $reason }

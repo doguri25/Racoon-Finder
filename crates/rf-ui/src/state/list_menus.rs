@@ -51,6 +51,8 @@ pub struct ListMenuFacts {
     pub runnable: bool,
     /// One folder: 터미널에서 열기.
     pub one_folder: bool,
+    /// The system has a file manager of its own: 탐색기로 열기 after 터미널에서 열기.
+    pub system_files: bool,
     /// One item that is a folder itself: 즐겨찾기에 추가.
     pub one_dir: bool,
     /// One item: OS 속성 창 열기.
@@ -81,6 +83,7 @@ impl Default for ListMenuFacts {
             one_file: true,
             runnable: false,
             one_folder: false,
+            system_files: false,
             one_dir: false,
             one_item: true,
             can_restore: false,
@@ -225,6 +228,9 @@ impl Maker<'_> {
         items.push(self.command("quick-look", "command-quick-look", "quick-look"));
         if f.one_folder {
             items.push(self.command("open-terminal", "command-open-terminal", "open-terminal"));
+            if f.system_files {
+                items.push(self.command("open-system-files", "command-system-files", ""));
+            }
         }
         if f.one_dir {
             items.push(self.command("add-favorite", "command-add-favorite", ""));
@@ -326,8 +332,11 @@ pub fn blank_menu(
     if folder {
         // The folder's, whatever is chosen: no key beside them, since their keys (Shift+F4,
         // Alt+Enter, ⌘I) act on the chosen items when there are some.
+        items.push(m.command("folder-terminal", "command-open-terminal", ""));
+        if facts.system_files {
+            items.push(m.command("folder-system-files", "command-system-files", ""));
+        }
         items.extend([
-            m.command("folder-terminal", "command-open-terminal", ""),
             MenuItem::separator(),
             m.command("folder-properties", "command-properties", ""),
         ]);
@@ -425,6 +434,7 @@ pub fn list_menus_words() -> Vec<String> {
                 one_file: flipped,
                 runnable: flipped,
                 one_folder: flipped,
+                system_files: flipped,
                 one_dir: flipped,
                 one_item: flipped,
                 shares: flipped,

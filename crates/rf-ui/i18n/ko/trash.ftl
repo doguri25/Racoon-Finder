@@ -64,6 +64,10 @@ shell-blocked =
         [properties] 속성을 볼
         [open_with] 다른 프로그램으로 열
         [terminal] 터미널을 열
+        [system_files] { $os ->
+            [macos] Finder에서
+           *[other] 탐색기로
+        } 열
         [preview] 미리 볼
         [share] 공유할
         [delete] 삭제할

@@ -245,6 +245,19 @@ fn a_terminal_opens_in_the_folder_chosen_or_else_in_the_pane_s() {
     );
 }
 
+/// The one folder chosen, or a link that may lead to one, else the pane's folder; the menu of the
+/// part without rows and the 보기 menu open the pane's folder whatever is chosen.
+#[test]
+fn the_system_s_file_manager_opens_the_folder_chosen_or_the_pane_s() {
+    let mut state = listed();
+    let opens = |folder: VPath| [Effect::Shell(ShellWork::SystemFiles(folder))];
+    choose(&mut state, &[0]);
+    assert_eq!(state.open_in_system_files(), opens(in_a("docs")));
+    assert_eq!(state.folder_in_system_files(), opens(folder("a")));
+    choose(&mut state, &[1]);
+    assert_eq!(state.open_in_system_files(), opens(folder("a")));
+}
+
 #[test]
 fn only_a_program_runs_as_administrator() {
     let mut state = listed();

@@ -4,7 +4,8 @@
 //! (I18N-01, at once), the hidden items and the extensions of the names, the toolbar itself
 //! (LAY-10), the folder tree (폴더 트리 ▸, LAY-03) and the preview panel, where the job panel shows
 //! (작업 패널 ▸, LAY-09), the layout and the commands between the panes (배치 ▸), the tabs, 경로
-//! 복사 of the active pane's items, and 설정 (what a drop does, the thumbnails, the checkboxes,
+//! 복사 of the active pane's items, its folder in the system's own file manager (탐색기로 열기,
+//! WINX-08), and 설정 (what a drop does, the thumbnails, the checkboxes,
 //! the long press, the undo of a dragged move, whether a copy or a move asks about each item
 //! that fails, where the destination picker starts, where a folder from outside opens, on
 //! Windows the File Explorer replacement, the start at sign-in and the menu of a right click, the
@@ -96,6 +97,8 @@ pub struct ViewMenuFacts {
     /// The group 탐색기 대체 (실험적) of 설정 (WINX-01): `None` where the system does not offer it
     /// (all but Windows).
     pub winx: Option<WinxFacts>,
+    /// The system has a file manager of its own: 탐색기로 열기 of the active pane's folder.
+    pub system_files: bool,
     /// 로그인할 때 시작하고 트레이에 남기 of 설정 (WINX-04): `None` where the system does not offer
     /// it (all but Windows).
     pub resident: Option<ResidentFacts>,
@@ -156,6 +159,7 @@ impl Default for ViewMenuFacts {
             pick_from_last: false,
             open_in: 0,
             winx: None,
+            system_files: false,
             resident: None,
             update: None,
             system_menu_offered: false,
@@ -228,7 +232,7 @@ pub fn view_menu(
         key,
     };
     let f = facts;
-    vec![
+    let mut items = vec![
         // 내 PC shows its drives as tiles, in their order, and nothing else (NAV-16).
         MenuItem::submenu(word("view-mode"), m.view_mode()).enabled_if(f.place != 2),
         MenuItem::submenu(word("view-sort"), m.sort()).enabled_if(f.place != 2),
@@ -258,8 +262,16 @@ pub fn view_menu(
         MenuItem::separator(),
         MenuItem::submenu(word("view-tab"), m.tab()),
         MenuItem::submenu(word("command-copy-path"), m.copy_path()),
-        MenuItem::submenu(word("view-settings"), m.settings()),
-    ]
+    ];
+    if f.system_files {
+        // The trash and 내 PC are no folders.
+        items.push(
+            MenuItem::item("command:folder-system-files", word("command-system-files"))
+                .enabled_if(f.place == 0),
+        );
+    }
+    items.push(MenuItem::submenu(word("view-settings"), m.settings()));
+    items
 }
 
 /// What makes the items of the 보기 menu: the facts, the words and the keys.
@@ -761,6 +773,7 @@ pub fn view_menu_words() -> Vec<String> {
                 stacked: flipped,
                 tab_pinned: flipped,
                 system_menu_offered: true,
+                system_files: true,
                 winx: Some(WinxFacts {
                     blocked: if flipped { 2 } else { 1 },
                     ..WinxFacts::default()

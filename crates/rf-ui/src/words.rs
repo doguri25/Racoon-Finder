@@ -1662,6 +1662,8 @@ pub enum ShellAction {
     RunAsAdmin,
     /// 터미널에서 열기.
     Terminal,
+    /// 탐색기로 열기 (Finder에서 열기).
+    SystemFiles,
     /// OS 속성 창 열기.
     SystemProperties,
     /// The system's own menu of items (Windows': Shift+F10, 더 많은 옵션 표시).
@@ -1679,6 +1681,7 @@ pub fn shell_failed(action: ShellAction, kind: ErrorKind, os: Os) -> String {
         ShellAction::OpenWith => "shell-open-with-unsupported",
         ShellAction::RunAsAdmin => "shell-run-as-admin-unsupported",
         ShellAction::Terminal => "shell-terminal-unsupported",
+        ShellAction::SystemFiles => "shell-system-files-unsupported",
         ShellAction::SystemProperties => "shell-properties-unsupported",
         ShellAction::SystemMenu => "shell-system-menu-unsupported",
         ShellAction::Share => "shell-share-unsupported",
@@ -1693,6 +1696,7 @@ pub fn shell_failed(action: ShellAction, kind: ErrorKind, os: Os) -> String {
                 ShellAction::OpenWith => "shell-open-with-failed",
                 ShellAction::RunAsAdmin => "shell-run-as-admin-failed",
                 ShellAction::Terminal => "shell-terminal-failed",
+                ShellAction::SystemFiles => "shell-system-files-failed",
                 ShellAction::SystemProperties => "shell-properties-failed",
                 ShellAction::SystemMenu => "shell-system-menu-failed",
                 ShellAction::Share => "shell-share-failed",
@@ -1711,8 +1715,8 @@ pub fn batch_path_refused() -> &'static str {
     t_static("shell-batch-path-refused")
 }
 
-/// The link chosen leads elsewhere than the command wants: to no folder, for a terminal
-/// (`folder`), or to no file, for 연결 프로그램 and 관리자 권한으로 실행. A dangling link leads to
+/// The link chosen leads elsewhere than the command wants: to no folder, for a terminal or the
+/// system's file manager (`folder`), or to no file, for 연결 프로그램 and 관리자 권한으로 실행. A dangling link leads to
 /// neither.
 pub fn link_elsewhere(folder: bool) -> &'static str {
     t_static(if folder {
@@ -2350,6 +2354,7 @@ pub enum Blocked {
     Properties,
     OpenWith,
     Terminal,
+    SystemFiles,
     Preview,
     Share,
     Delete,
@@ -2373,6 +2378,7 @@ pub fn shell_blocked(place: ShellPlace, what: Blocked) -> String {
         Blocked::Properties => "properties",
         Blocked::OpenWith => "open_with",
         Blocked::Terminal => "terminal",
+        Blocked::SystemFiles => "system_files",
         Blocked::Preview => "preview",
         Blocked::Share => "share",
         Blocked::Delete => "delete",
@@ -4888,6 +4894,14 @@ mod tests {
             shell_failed(A::Terminal, ErrorKind::NotFound, Os::Windows),
             "터미널을 열지 못했습니다: 찾을 수 없습니다"
         );
+        assert_eq!(
+            shell_failed(A::SystemFiles, ErrorKind::NotFound, Os::Windows),
+            "탐색기로 열지 못했습니다: 찾을 수 없습니다"
+        );
+        assert_eq!(
+            shell_failed(A::SystemFiles, ErrorKind::NotFound, Os::MacOs),
+            "Finder에서 열지 못했습니다: 찾을 수 없습니다"
+        );
         // Only macOS asks the user to let the app control Finder.
         let refused = shell_failed(A::SystemProperties, ErrorKind::PermissionDenied, Os::MacOs);
         assert!(refused.contains("자동화"), "{refused}");
@@ -4924,6 +4938,7 @@ mod tests {
             A::OpenWith,
             A::RunAsAdmin,
             A::Terminal,
+            A::SystemFiles,
             A::SystemProperties,
             A::SystemMenu,
             A::Share,

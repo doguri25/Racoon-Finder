@@ -5,8 +5,8 @@
 //! Windows, the menu bar on macOS), the question before the window closes while jobs run also
 //! offers 트레이에서 계속 (메뉴 막대에서 계속), as its main answer, when nothing else waits for
 //! the user. Then the window hides ([`Effect::ToTray`]) and the tray icon shows how far the jobs
-//! have got ([`AppState::tray_view`]), with a menu of 창 열기, 모두 일시정지 (or 모두 계속) and
-//! 끝내기 ([`TrayCommand`]). The settings are saved as before meanwhile.
+//! have got ([`AppState::tray_view`]), with a menu of 창 열기, 탐색기 열기 (home in the system's
+//! own file manager), 모두 일시정지 (or 모두 계속) and 끝내기 ([`TrayCommand`]). The settings are saved as before meanwhile.
 //!
 //! The window is never left hidden with nothing to show it again: it comes back
 //! ([`Effect::FromTray`]) whenever something waits for the user (a question of a job, a window
@@ -37,6 +37,7 @@ use rf_core::Os;
 use rf_jobs::{JobId, JobReport, JobState};
 
 use super::jobs::top_level_count;
+use super::shell::ShellWork;
 use super::{AppState, Effect};
 use crate::dialogs::{ConfirmPurpose, Modal};
 use crate::jobs::JobEffect;
@@ -48,6 +49,8 @@ use crate::words::{self, JobWork};
 pub enum TrayCommand {
     /// 창 열기 (and a click on the icon): the window shows again.
     Open,
+    /// 탐색기 열기 (Finder 열기): home in the system's own file manager (WINX-08).
+    SystemFiles,
     /// 모두 일시정지.
     PauseAll,
     /// 모두 계속.
@@ -212,6 +215,11 @@ impl AppState {
             TrayCommand::PauseAll => control(false, JobEffect::Pause),
             TrayCommand::ResumeAll => control(true, JobEffect::Resume),
             TrayCommand::Open => self.come_back(),
+            TrayCommand::SystemFiles => self
+                .home
+                .iter()
+                .map(|home| Effect::Shell(ShellWork::SystemFiles(home.clone())))
+                .collect(),
             // With the question while jobs run, without the tray this time.
             TrayCommand::Quit => self.quit_asked(false),
         }

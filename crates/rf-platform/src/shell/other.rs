@@ -11,6 +11,7 @@ use super::{App, Launch, OpenWith, Owner, SystemMenuChoice, WindowPoint, find_pr
 
 pub const OPEN_WITH: OpenWith = OpenWith::Unsupported;
 pub const RUNS_AS_ADMIN: bool = false;
+pub const SYSTEM_FILES: bool = false;
 pub const SYSTEM_MENU: bool = false;
 pub const SHARES: bool = false;
 
@@ -87,6 +88,10 @@ pub fn open_with_app(_path: &Path, _app: &Path) -> io::Result<()> {
 
 pub fn run_as_admin(_path: &Path, _owner: Owner) -> io::Result<()> {
     Err(unsupported("running a program as administrator"))
+}
+
+pub fn open_folder(_folder: &Path, _owner: Owner) -> io::Result<()> {
+    Err(unsupported("the system's own file manager"))
 }
 
 pub fn system_menu(

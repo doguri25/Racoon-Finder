@@ -39,6 +39,11 @@ command-run-as-admin = Run as Administrator
 command-open-with = Open With…
 command-quick-look = Quick Look
 command-open-terminal = Open in Terminal
+# The system's own file manager (WINX-08), also while the app stands in for File Explorer.
+command-system-files = { $os ->
+        [macos] Open in Finder
+       *[other] Open in File Explorer
+    }
 command-add-favorite = Add to Favorites
 command-trash = { $os ->
         [windows] Move to Recycle Bin
@@ -312,6 +317,11 @@ toast-close = Dismiss
 ## The tray icon's menu
 
 tray-open-window = Open Window
+# The home folder in the system's own file manager.
+tray-system-files = { $os ->
+        [macos] Open Finder
+       *[other] Open File Explorer
+    }
 tray-resume-all = Resume All
 tray-pause-all = Pause All
 tray-quit = { $os ->

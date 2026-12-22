@@ -123,6 +123,10 @@ shell-blocked =
         [properties] show properties
         [open_with] open with another app
         [terminal] open a terminal
+        [system_files] { $os ->
+            [macos] use Finder
+           *[other] use File Explorer
+        }
         [preview] preview
         [share] share
         [delete] delete

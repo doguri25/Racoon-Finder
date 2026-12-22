@@ -3927,6 +3927,8 @@ impl Controller {
             "paste-into" => return self.update(|state| state.paste_from_menu(false)),
             "folder-properties" => return self.update(AppState::folder_properties),
             "folder-terminal" => return self.update(AppState::folder_terminal),
+            "open-system-files" => return self.update(AppState::open_in_system_files),
+            "folder-system-files" => return self.update(AppState::folder_in_system_files),
             "more-options" => return self.update(|state| state.more_options(false)),
             "folder-more-options" => return self.update(|state| state.more_options(true)),
             "share" => return self.update(AppState::share),

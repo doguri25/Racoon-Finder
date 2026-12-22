@@ -30,6 +30,36 @@ fn a_terminal_opens_in_the_folder() {
 }
 
 #[test]
+#[cfg(any(windows, target_os = "macos"))]
+#[ignore = "needs an interactive session"]
+fn the_folder_opens_in_the_system_s_file_manager() {
+    let (_dir, folder, _) = tricky();
+    shell::open_in_system_file_manager(&folder, Owner::NONE).expect("the file manager");
+    // By hand: File Explorer or Finder shows `메모 (최종);1.txt`, also while the app stands in
+    // for File Explorer (탐색기 대체).
+    std::thread::sleep(std::time::Duration::from_secs(10));
+}
+
+#[test]
+fn the_system_s_file_manager_opens_folders_only() {
+    let (_dir, folder, file) = tricky();
+    let kind = |path: &Path| {
+        shell::open_in_system_file_manager(path, Owner::NONE)
+            .expect_err("refused")
+            .kind()
+    };
+    assert_eq!(kind(&file), std::io::ErrorKind::NotADirectory);
+    assert_eq!(
+        kind(&folder.join("없는 폴더")),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(kind(Path::new("보고서")), std::io::ErrorKind::InvalidInput);
+    if !shell::SYSTEM_FILES {
+        assert_eq!(kind(&folder), std::io::ErrorKind::Unsupported);
+    }
+}
+
+#[test]
 #[ignore = "needs an interactive session"]
 fn the_properties_window_shows_the_file() {
     let (_dir, _, file) = tricky();

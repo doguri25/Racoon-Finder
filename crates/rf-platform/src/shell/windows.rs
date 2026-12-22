@@ -1,6 +1,7 @@
 #![allow(
     unsafe_code,
-    reason = "the shell's dialogs, ShellExecuteExW, and its menu of items, with COM"
+    reason = "the shell's dialogs, ShellExecuteExW, the machine's class of folders, and its menu \
+              of items, with COM"
 )]
 
 //! The Windows shell: its dialog of 연결 프로그램 (`SHOpenWithDialog`), its `runas` verb and
@@ -22,6 +23,11 @@
 //! console of its own, not the app's (a debug build has one), and no standard handles of the
 //! app. A program is given by its absolute path, found in the folders of `PATH`
 //! ([`find_program`]): the shell would look in the app's current folder first.
+//!
+//! A folder opens in File Explorer ([`open_folder`]) by the `open` verb of the machine's own class
+//! of folders, `HKLM\Software\Classes\Folder` (`SEE_MASK_CLASSKEY`): what stands in for File
+//! Explorer for this user, the app itself (WINX-01), is written in HKCU and is not asked. Without
+//! that class, `explorer.exe` of the Windows folder gets the folder.
 //!
 //! The menu of items is the one File Explorer shows (its "더 많은 옵션 표시"), on the window's
 //! own thread, which winit made a single-threaded apartment (OLE):
@@ -54,6 +60,7 @@
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString, c_void};
 use std::io;
+use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::OnceLock;
@@ -66,16 +73,19 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize, IBindCtx,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_SHIFT};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     CMF_CANRENAME, CMF_EXTENDEDVERBS, CMF_NORMAL, CMIC_MASK_CONTROL_DOWN, CMIC_MASK_PTINVOKE,
     CMIC_MASK_SHIFT_DOWN, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, GCS_VERBW, IContextMenu,
-    IContextMenu2, IContextMenu3, ILFree, IShellFolder, OAIF_EXEC, OPENASINFO, SEE_MASK_FLAG_NO_UI,
-    SEE_MASK_NO_CONSOLE, SEE_MASK_NOASYNC, SHBindToObject, SHCNE_ASSOCCHANGED, SHCNF_FLUSH,
-    SHCNF_IDLIST, SHChangeNotify, SHELLEXECUTEINFOW, SHOP_FILEPATH, SHObjectProperties,
-    SHOpenWithDialog, SHParseDisplayName, ShellExecuteExW,
+    IContextMenu2, IContextMenu3, ILFree, IShellFolder, OAIF_EXEC, OPENASINFO, SEE_MASK_CLASSKEY,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NO_CONSOLE, SEE_MASK_NOASYNC, SHBindToObject, SHCNE_ASSOCCHANGED,
+    SHCNF_FLUSH, SHCNF_IDLIST, SHChangeNotify, SHELLEXECUTEINFOW, SHOP_FILEPATH,
+    SHObjectProperties, SHOpenWithDialog, SHParseDisplayName, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, HMENU,
@@ -93,6 +103,7 @@ use crate::win_util::{to_io, wide};
 
 pub const OPEN_WITH: OpenWith = OpenWith::Dialog;
 pub const RUNS_AS_ADMIN: bool = true;
+pub const SYSTEM_FILES: bool = true;
 pub const SYSTEM_MENU: bool = true;
 pub const SHARES: bool = false;
 
@@ -154,7 +165,8 @@ fn cancelled(error: &windows::core::Error) -> bool {
 }
 
 /// What `ShellExecuteExW` is to do: its verb (`None`: the default one), the file, its
-/// parameters and the folder it starts in, as NUL-terminated UTF-16, and its mask.
+/// parameters and the folder it starts in, as NUL-terminated UTF-16, and its mask. With
+/// `folder_class` the verb is the one of the machine's class of folders ([`FolderClass`]).
 struct Execute {
     verb: Option<Vec<u16>>,
     file: Vec<u16>,
@@ -162,6 +174,39 @@ struct Execute {
     directory: Option<Vec<u16>>,
     mask: u32,
     owner: Owner,
+    folder_class: bool,
+}
+
+/// The key `HKLM\Software\Classes\Folder`, open to read until dropped.
+struct FolderClass(HKEY);
+
+impl FolderClass {
+    fn open() -> io::Result<FolderClass> {
+        let mut key = HKEY::default();
+        // SAFETY: the subkey is a NUL-terminated literal and `key` a place for the handle, which
+        // the guard closes.
+        let opened = unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                w!(r"Software\Classes\Folder"),
+                None,
+                KEY_READ,
+                &raw mut key,
+            )
+        };
+        if opened.is_ok() {
+            Ok(FolderClass(key))
+        } else {
+            Err(io::Error::from_raw_os_error(opened.0.cast_signed()))
+        }
+    }
+}
+
+impl Drop for FolderClass {
+    fn drop(&mut self) {
+        // SAFETY: the key was opened by `RegOpenKeyExW` and is closed once, here.
+        let _ = unsafe { RegCloseKey(self.0) };
+    }
 }
 
 fn shell_execute(execute: Execute) -> io::Result<()> {
@@ -171,19 +216,27 @@ fn shell_execute(execute: Execute) -> io::Result<()> {
                 .as_ref()
                 .map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr()))
         };
+        let class = execute.folder_class.then(FolderClass::open).transpose()?;
+        let class_mask = if class.is_some() {
+            SEE_MASK_CLASSKEY
+        } else {
+            0
+        };
         let mut info = SHELLEXECUTEINFOW {
             cbSize: u32::try_from(size_of::<SHELLEXECUTEINFOW>()).unwrap_or(u32::MAX),
-            fMask: execute.mask,
+            fMask: execute.mask | class_mask,
             lpVerb: text(&execute.verb),
             lpFile: PCWSTR(execute.file.as_ptr()),
             lpParameters: text(&execute.parameters),
             lpDirectory: text(&execute.directory),
             nShow: SW_SHOWNORMAL.0,
             hwnd: owner_window(execute.owner).unwrap_or_default(),
+            hkeyClass: class.as_ref().map_or_else(HKEY::default, |class| class.0),
             ..Default::default()
         };
         // SAFETY: `info` is a whole `SHELLEXECUTEINFOW` with its size set; every string in it
-        // is NUL-terminated and owned by `execute`, which outlives the call; the window, if
+        // is NUL-terminated and owned by `execute`, which outlives the call, and so does the
+        // class's key, if any, which `class` closes after it; the window, if
         // any, is only a handle the call reads (it may have been destroyed at the app's end, and
         // user32 checks a handle before using it: a stale one is no owner); no item ID list is
         // passed, and the mask asks for no process handle back.
@@ -229,6 +282,7 @@ pub fn start_terminal(launches: &[Launch], owner: Owner) -> io::Result<()> {
             directory: launch.cwd.as_deref().map(|cwd| wide(cwd.as_os_str())),
             mask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_NO_CONSOLE,
             owner,
+            folder_class: false,
         };
         match shell_execute(execute) {
             Ok(()) => return Ok(()),
@@ -253,7 +307,50 @@ pub fn run_as_admin(path: &Path, owner: Owner) -> io::Result<()> {
         directory,
         mask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         owner,
+        folder_class: false,
     })
+}
+
+/// The mark the launcher leaves for whatever its own fallback starts (`rf-open`): a launcher
+/// that finds it goes straight to File Explorer, without asking the app.
+const FALLBACK_ENV: &str = "RF_OPEN_FALLBACK";
+
+pub fn open_folder(folder: &Path, owner: Owner) -> io::Result<()> {
+    let windows = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let opened = shell_execute(Execute {
+        verb: Some(wide(OsStr::new("open"))),
+        file: wide(folder.as_os_str()),
+        parameters: None,
+        // The folder the shell starts File Explorer in, if it starts a process: never the folder
+        // that opens, which it would hold.
+        directory: windows.as_deref().map(|folder| wide(folder.as_os_str())),
+        mask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        owner,
+        folder_class: true,
+    });
+    let Err(error) = opened else {
+        return Ok(());
+    };
+    // Never one looked for along `PATH`, nor beside the app.
+    let Some(windows) = windows.filter(|folder| folder.is_absolute()) else {
+        return Err(error);
+    };
+    // `explorer.exe` reads its own command line, where a comma parts arguments: the folder is
+    // quoted whatever it holds. A path of Windows holds no quote.
+    let mut quoted = OsString::from("\"");
+    quoted.push(folder);
+    quoted.push("\"");
+    std::process::Command::new(windows.join("explorer.exe"))
+        .raw_arg(quoted)
+        .current_dir(&windows)
+        .env(FALLBACK_ENV, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(drop)
+        // The shell's own answer says more than that of the way around it.
+        .map_err(|_| error)
 }
 
 pub fn open_with_dialog(path: &Path, owner: Owner) -> io::Result<()> {

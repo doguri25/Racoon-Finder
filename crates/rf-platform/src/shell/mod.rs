@@ -1,6 +1,7 @@
 //! The system's own ways to open an item (PRD OPS-04, OPS-06's system window, OPS-11): the app
 //! that opens a file chosen by the user, a program run as administrator, a terminal in a folder,
-//! and the system's properties window of an item.
+//! the system's properties window of an item, and a folder in the system's own file manager
+//! (WINX-08).
 //!
 //! - **Windows:** 연결 프로그램 is the shell's dialog (`SHOpenWithDialog`, which opens the file
 //!   with the app chosen, `OAIF_EXEC`, and leaves "always use this app" off: a change of the
@@ -9,15 +10,17 @@
 //!   system's), but for a batch file at a path that `cmd.exe` would read as a command
 //!   ([`elevation`]); the terminal is Windows Terminal (`wt.exe -d .`), or else PowerShell
 //!   (`powershell.exe -NoExit`), each started in the folder; the properties window is the
-//!   shell's (`SHObjectProperties`). Every call runs on a thread of its own that initializes
+//!   shell's (`SHObjectProperties`); a folder opens in File Explorer through the machine's own
+//!   class of folders, whatever stands in for it for this user
+//!   ([`open_in_system_file_manager`]). Every call runs on a thread of its own that initializes
 //!   COM, as the trash does, so the caller's apartment is left alone, and gives the shell the
 //!   app's window ([`Owner`]), so that the dialogs and the consent prompt come in front of it.
 //! - **macOS:** the apps that can open a file come from `NSWorkspace`
 //!   (`URLsForApplicationsToOpenURL:`, the default one first), for the app to show in a menu of
 //!   its own, and the one chosen opens it (`openURLs:withApplicationAtURL:…`); the terminal is
 //!   Terminal (`open -a Terminal <folder>`); the properties window is Finder's 정보 가져오기, by
-//!   a fixed `AppleScript` that gets the path as its argument (`osascript`). No program runs as
-//!   administrator there.
+//!   a fixed `AppleScript` that gets the path as its argument (`osascript`); a folder opens in
+//!   Finder (`open -a Finder <folder>`). No program runs as administrator there.
 //! - **Elsewhere** (Linux, which is for development): the terminal is `$TERMINAL`, or else
 //!   `x-terminal-emulator`, started in the folder; the rest is `io::ErrorKind::Unsupported`.
 //!
@@ -81,6 +84,10 @@ pub const OPEN_WITH: OpenWith = imp::OPEN_WITH;
 
 /// Whether this system runs a program as administrator ([`run_as_admin`]): Windows alone.
 pub const RUNS_AS_ADMIN: bool = imp::RUNS_AS_ADMIN;
+
+/// Whether this system has a file manager of its own that opens a folder
+/// ([`open_in_system_file_manager`]): File Explorer on Windows, Finder on macOS.
+pub const SYSTEM_FILES: bool = imp::SYSTEM_FILES;
 
 /// Whether this system has a menu of its own of items that the app shows ([`system_menu`]):
 /// Windows alone, its shell's.
@@ -383,7 +390,7 @@ pub fn osascript_failure(stderr: &str) -> io::ErrorKind {
     }
 }
 
-/// What a failure of `open -a Terminal` was, from what it wrote: no app named Terminal
+/// What a failure of `open -a Terminal` (or Finder) was, from what it wrote: no app of that name
 /// (`Unsupported`, as when no terminal program is there), a folder that is gone, or anything
 /// else.
 pub fn open_failure(stderr: &str) -> io::ErrorKind {
@@ -487,6 +494,37 @@ pub fn open_terminal(folder: &Path, owner: Owner) -> io::Result<()> {
     let terminal = std::env::var_os("TERMINAL");
     let launches = terminal_launches(Os::CURRENT, folder, terminal.as_deref())?;
     imp::start_terminal(&launches, owner)
+}
+
+/// The program that opens `folder` in Finder (macOS): `open`, with the folder as an argument of
+/// its own. `io::ErrorKind::InvalidInput` for a folder that is not an absolute path, or that
+/// holds a NUL.
+pub fn finder_launch(folder: &Path) -> io::Result<Launch> {
+    check_path(Os::MacOs, folder)?;
+    Ok(Launch {
+        program: OsString::from("/usr/bin/open"),
+        args: vec![
+            OsString::from("-a"),
+            OsString::from("Finder"),
+            folder.as_os_str().to_owned(),
+        ],
+        cwd: None,
+    })
+}
+
+/// Opens `folder` in the system's own file manager (WINX-08), File Explorer or Finder, also
+/// while the app stands in for File Explorer: it never comes back to the app. `NotADirectory`
+/// when `folder` is not a folder (`NotFound` when it is gone), and `Unsupported` where
+/// [`SYSTEM_FILES`] is off. A link to a folder is that folder.
+pub fn open_in_system_file_manager(folder: &Path, owner: Owner) -> io::Result<()> {
+    check_path(Os::CURRENT, folder)?;
+    if !std::fs::metadata(folder)?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "the system's file manager opens a folder",
+        ));
+    }
+    imp::open_folder(folder, owner)
 }
 
 /// Tells the system that the classes that open folders changed (WINX-01): on Windows
@@ -755,6 +793,22 @@ mod tests {
             );
             // Absolute: it starts with `/`, never with `-`, so `open` takes no option from it.
             assert!(launches[0].args[2].as_encoded_bytes().starts_with(b"/"));
+        }
+    }
+
+    #[test]
+    fn finder_gets_the_folder_as_an_argument_of_its_own() {
+        let folder = unix("a;b $HOME `x` -a 보고서");
+        let launch = finder_launch(&folder).expect("a launch");
+        assert_eq!(launch.program, os("/usr/bin/open"));
+        assert_eq!(launch.args[..2], plain(&["-a", "Finder"]));
+        assert_eq!(launch.args[2..], [folder.as_os_str().to_owned()]);
+        assert_eq!(launch.cwd, None);
+        for refused in [Path::new("보고서"), Path::new("/a\0b")] {
+            assert_eq!(
+                finder_launch(refused).expect_err("refused").kind(),
+                io::ErrorKind::InvalidInput
+            );
         }
     }
 

@@ -62,7 +62,8 @@ pub enum ShellNews {
     },
     /// The system did not do what was asked.
     Failed(ShellAction, ErrorKind),
-    /// The item is a link that leads to no folder (`folder`: a terminal was asked for) or to
+    /// The item is a link that leads to no folder (`folder`: a terminal or the
+    /// system's file manager was asked for) or to
     /// no file (연결 프로그램, 관리자 권한으로 실행): nothing was asked of the system.
     LinkElsewhere { folder: bool },
 }
@@ -126,15 +127,16 @@ fn ask_system(work: ShellWork, owner: Owner) -> Option<ShellNews> {
         ShellWork::OpenWith { file, .. } | ShellWork::OpenWithApp { file, .. } => local(file),
         ShellWork::RunAsAdmin(path)
         | ShellWork::Terminal(path)
+        | ShellWork::SystemFiles(path)
         | ShellWork::SystemProperties(path) => local(path),
     }) else {
         return Some(ShellNews::Failed(action, ErrorKind::Unsupported));
     };
     // A link the menu offered both ways: the system follows it, once it leads where the
-    // command wants (a file to open or run, a folder for a terminal).
+    // command wants (a file to open or run, a folder for a terminal or the system's file manager).
     let wants_folder = match &work {
         ShellWork::OpenWith { .. } | ShellWork::RunAsAdmin(_) => Some(false),
-        ShellWork::Terminal(_) => Some(true),
+        ShellWork::Terminal(_) | ShellWork::SystemFiles(_) => Some(true),
         ShellWork::OpenWithApp { .. } | ShellWork::SystemProperties(_) => None,
     };
     if let Some(folder) = wants_folder {
@@ -156,6 +158,9 @@ fn ask_system(work: ShellWork, owner: Owner) -> Option<ShellNews> {
         ShellWork::OpenWithApp { file, app } => done(system::open_with_app(&path, &app), &file),
         ShellWork::RunAsAdmin(file) => done(system::run_as_admin(&path, owner), &file),
         ShellWork::Terminal(folder) => done(system::open_terminal(&path, owner), &folder),
+        ShellWork::SystemFiles(folder) => {
+            done(system::open_in_system_file_manager(&path, owner), &folder)
+        }
         ShellWork::SystemProperties(item) => done(system::show_properties(&path, owner), &item),
     }
 }
@@ -193,7 +198,7 @@ mod tests {
             .expect("news comes back")
     }
 
-    // Linux opens a terminal and nothing else: the rest says it is not supported here.
+    // Linux opens a terminal and nothing else of these: the rest says it is not supported here.
     #[test]
     fn linux_says_what_it_does_not_support() {
         let dir = tempfile::tempdir().expect("a temporary folder");
@@ -214,6 +219,10 @@ mod tests {
             (
                 ShellWork::RunAsAdmin(program.clone()),
                 ShellAction::RunAsAdmin,
+            ),
+            (
+                ShellWork::SystemFiles(VPath::local(dir.path()).expect("a local path")),
+                ShellAction::SystemFiles,
             ),
         ] {
             match news_of(work) {
