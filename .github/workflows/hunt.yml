@@ -1,0 +1,104 @@
+# Temporary: finds out why the installer check of demo.yml sometimes stops its whole runner.
+name: Hunt
+on:
+  push:
+    branches: ["feat/**"]
+    paths: [".github/workflows/hunt.yml"]
+permissions:
+  contents: read
+  actions: read
+  checks: write
+jobs:
+  hunt:
+    name: hunt (${{ matrix.variant }} ${{ matrix.copy }})
+    runs-on: windows-latest
+    timeout-minutes: 7
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [full, nowindow]
+        copy: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v7
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Invoke-WebRequest -Uri "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/17505740399/zip" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -OutFile raw.bin
+          $head = [System.IO.File]::OpenRead((Resolve-Path raw.bin)); $two = [byte[]]::new(2); $null = $head.Read($two, 0, 2); $head.Dispose()
+          if ($two[0] -eq 0x50) { Expand-Archive raw.bin -DestinationPath dist } else { Move-Item raw.bin 'dist/RaccoonFinder-setup-0.7.3-windows-x64.exe' }
+          Get-ChildItem dist | Format-Table Name, Length
+          pip install --quiet pyyaml
+          python -c "import yaml; s=[s for s in yaml.safe_load(open('.github/workflows/demo.yml',encoding='utf-8'))['jobs']['installer']['steps'] if s.get('name','').startswith('Smoke')][0]; open('smoke.ps1','w',encoding='utf-8').write(s['run'])"
+          if ('${{ matrix.variant }}' -eq 'nowindow') {
+            $lines = Get-Content smoke.ps1 | Where-Object { $_ -notmatch "Run-App 'the second start'" -and $_ -notmatch 'after a second start the resident app shows' -and $_ -notmatch '\$i -lt 20 -and \[Shown\]' }
+            Set-Content smoke.ps1 $lines
+          }
+          (Select-String smoke.ps1 -Pattern 'second start').Count
+      - name: Watch
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WHO: ${{ matrix.variant }}-${{ matrix.copy }}
+        run: |
+          Set-Content watch.ps1 @'
+          $ErrorActionPreference = 'Continue'
+          Start-Transcript watch.out
+          Add-Type -TypeDefinition @"
+          using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+          public static class W {
+            delegate bool Each(IntPtr w, IntPtr s);
+            [DllImport("user32.dll")] static extern bool EnumWindows(Each e, IntPtr s);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+            [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr w);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint p);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr w, StringBuilder t, int n);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr w, StringBuilder t, int n);
+            [StructLayout(LayoutKind.Sequential)] public struct Gui { public int size, flags; public IntPtr active, focus, capture, menu, move, caret; public int l,t,r,b; }
+            [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref Gui g);
+            public static string One(IntPtr w) {
+              uint p; uint thread = GetWindowThreadProcessId(w, out p);
+              var t = new StringBuilder(200); GetWindowTextW(w, t, 200); var c = new StringBuilder(200); GetClassNameW(w, c, 200);
+              var g = new Gui(); g.size = Marshal.SizeOf(g); GetGUIThreadInfo(thread, ref g);
+              return w + " pid " + p + " " + c + " '" + t + "'" + (IsHungAppWindow(w) ? " HUNG" : "") + " guiflags 0x" + g.flags.ToString("x");
+            }
+            public static List<string> All() { var l = new List<string>(); EnumWindows((w, s) => { if (IsWindowVisible(w)) l.Add(One(w)); return true; }, IntPtr.Zero); return l; }
+          }
+          "@
+          function Post($title, $text) {
+            if ($text.Length -gt 60000) { $text = $text.Substring(0, 60000) }
+            $body = @{ name = "hunt $env:WHO $title"; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = $title; summary = "$env:WHO"; text = $text } } | ConvertTo-Json -Depth 5
+            Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/check-runs" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType 'application/json' -TimeoutSec 30 | Out-Null
+          }
+          $trace = [System.Collections.Generic.List[string]]::new()
+          $until = (Get-Date).AddSeconds(170); $last = ''
+          while ((Get-Date) -lt $until) {
+            if (Test-Path finished) { $trace; Stop-Transcript; exit }
+            $now = [W]::One([W]::GetForegroundWindow())
+            if ($now -ne $last) { $trace.Add("$(Get-Date -Format 'HH:mm:ss.fff') front: $now"); $last = $now }
+            Start-Sleep -Milliseconds 100
+          }
+          Post 'trace' ("```````n" + ($trace -join "`n") + "`n--- windows`n" + ([W]::All() -join "`n") + "`n--- log`n" + ((Get-Content smoke.log -ErrorAction SilentlyContinue | Select-Object -Last 120) -join "`n") + "`n``````")
+          $all = Get-CimInstance Win32_Process
+          Post 'processes' ("```````n" + (($all | ForEach-Object { "$($_.ProcessId) <- $($_.ParentProcessId) s$($_.SessionId) $($_.Name) $($_.CommandLine)" }) -join "`n") + "`n``````")
+          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          if (Test-Path $cdb) {
+            foreach ($p in $all | Where-Object { $_.Name -in 'raccoon-finder.exe', 'pwsh.exe', 'conhost.exe', 'Runner.Worker.exe', 'Runner.Listener.exe', 'explorer.exe' -and $_.ProcessId -ne $PID }) {
+              $job = Start-Job { & $using:cdb -pv -p $using:p.ProcessId -c '~*k 30; qd' 2>&1 | Out-String }
+              $null = Wait-Job $job -Timeout 40
+              Post "stacks $($p.Name) $($p.ProcessId)" ("```````n" + (Receive-Job $job | Out-String) + "`n``````")
+            }
+          } else { Post 'nocdb' 'no cdb' }
+          '@
+          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', 'watch.ps1' -WorkingDirectory $PWD
+      - name: Smoke
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          Start-Transcript smoke.log | Out-Null
+          try { . ./smoke.ps1 } finally { Set-Content finished yes; Stop-Transcript | Out-Null }
+      - if: always()
+        shell: pwsh
+        run: Start-Sleep 2; Get-Content watch.out -ErrorAction SilentlyContinue
