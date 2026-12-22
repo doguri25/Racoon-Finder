@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::io::{self, Read, Seek, SeekFrom};
 
 use crate::codec::Codec;
-use crate::{rar, sevenz, tar};
+use crate::{cab, disc, parts, rar, sevenz, tar};
 
 /// What an archive is, by its first bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -17,11 +17,17 @@ pub enum Format {
     Packed(Codec),
     SevenZ,
     Rar,
+    /// An image of a disc.
+    Disc,
+    Cab,
 }
 
 /// The extensions of archives that open as folders. Other files that are zips inside (`docx`,
 /// `jar`, `apk` …) belong to their own apps.
-const EXTENSIONS: [&str; 4] = ["zip", "tar", "7z", "rar"];
+const EXTENSIONS: [&str; 7] = ["zip", "tar", "7z", "rar", "iso", "cab", FIRST_PART];
+/// The one of the first part of an archive that was cut in pieces. The other parts do not open by
+/// their names: many programs number files that are something else.
+const FIRST_PART: &str = "001";
 /// The ones of a file that is packed as a whole, and what is left of the name inside.
 const PACKED: [(&str, &str); 11] = [
     ("gz", ""),
@@ -37,14 +43,15 @@ const PACKED: [(&str, &str); 11] = [
     ("tlz4", ".tar"),
 ];
 
-/// Whether `extension` is the one of a later volume of a RAR in the old way: `r00` up to `s99`.
+/// Whether `extension` is the one of a volume of a RAR in the old way, `r00` up to `s99`, or of a
+/// zip: `z01`.
 fn is_volume(extension: &str) -> bool {
-    matches!(extension.as_bytes(), [b'r' | b's', first, second]
+    matches!(extension.as_bytes(), [b'r' | b's' | b'z', first, second]
         if first.is_ascii_digit() && second.is_ascii_digit())
 }
 
 /// `name` in two at its last dot: what is in front of it, and the extension in small letters.
-fn split_name(name: &str) -> Option<(&str, String)> {
+pub(crate) fn split_name(name: &str) -> Option<(&str, String)> {
     name.rsplit_once('.')
         .filter(|(stem, _)| !stem.is_empty())
         .map(|(stem, extension)| (stem, extension.to_lowercase()))
@@ -91,6 +98,9 @@ impl Format {
         if rar::STARTS.iter().any(|start| head.starts_with(start)) {
             return Ok(Some(Format::Rar));
         }
+        if head.starts_with(&cab::START) {
+            return Ok(Some(Format::Cab));
+        }
         if let Some(codec) = Codec::of(&head) {
             return Ok(Some(Format::Packed(codec)));
         }
@@ -99,6 +109,9 @@ impl Format {
             if tar::is_header(block) || (named_tar && *block == [0; 512]) {
                 return Ok(Some(Format::Tar));
             }
+        }
+        if disc::is_disc(file)? {
+            return Ok(Some(Format::Disc));
         }
         Ok(ends_as_zip(file)?.then_some(Format::Zip))
     }
@@ -129,6 +142,14 @@ pub fn unpacked_name(name: &str) -> &str {
     let Some((stem, extension)) = split_name(name) else {
         return name;
     };
+    if parts::number_of(&extension).is_some() {
+        let is_archive = Format::is_archive_name(OsStr::new(stem));
+        return if is_archive {
+            unpacked_name(stem)
+        } else {
+            stem
+        };
+    }
     match split_name(stem) {
         Some((inner, tar)) if tar == "tar" && PACKED.contains(&(&*extension, "")) => inner,
         Some((inner, part)) if extension == "rar" && is_part(&part) => inner,
@@ -152,6 +173,11 @@ mod tests {
             "a.7z",
             "a.part2.rar",
             "a.R00",
+            "a.iso",
+            "a.Cab",
+            "a.7z.001",
+            "a.001",
+            "a.z01",
         ] {
             assert!(Format::is_archive_name(OsStr::new(name)), "{name}");
         }
@@ -164,6 +190,9 @@ mod tests {
             ".gz",
             "a.rs1",
             "a.r1",
+            "a.002",
+            "a.01",
+            "a.z1",
         ] {
             assert!(!Format::is_archive_name(OsStr::new(name)), "{name}");
         }
@@ -186,6 +215,10 @@ mod tests {
             ("a.party.rar", "a.party"),
             ("a.part1.zip", "a.part1"),
             ("a.r00", "a"),
+            ("a.z01", "a"),
+            ("a.7z.001", "a"),
+            ("a.tar.gz.003", "a"),
+            ("a.b.001", "a.b"),
         ] {
             assert_eq!(unpacked_name(name), folder);
         }

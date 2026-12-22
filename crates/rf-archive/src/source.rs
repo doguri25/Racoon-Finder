@@ -85,6 +85,12 @@ impl Parts {
         Parts(parts.into())
     }
 
+    /// The bytes of `all`, one after the other.
+    pub(crate) fn joined(all: &[Parts]) -> Parts {
+        let parts = all.iter().flat_map(|parts| parts.0.iter().cloned());
+        Parts(parts.collect())
+    }
+
     pub(crate) fn len(&self) -> u64 {
         self.0.iter().map(Part::len).sum()
     }

@@ -661,7 +661,7 @@ Everything처럼 전체 드라이브의 파일 이름을 미리 색인해 두고
 | Windows API | windows-rs |
 | macOS API | objc2 계열 크레이트 |
 | 원격 저장소 | Apache OpenDAL(FTP, SFTP, WebDAV, Google Drive, OneDrive, Dropbox). SMB는 OS 기본 기능 |
-| 압축 | 순수 Rust 크레이트만 쓴다: `zip`(ZIP), `sevenz-rust2`(7z), `rars`(RAR 해제)와 압축 방식별 크레이트. ZIP의 목록, TAR, ISO 9660, CAB의 틀은 `rf-archive`가 직접 읽는다 |
+| 압축 | 순수 Rust 크레이트만 쓴다: `zip`(ZIP), `sevenz-rust2`(7z), `rars`(RAR 해제)와 압축 방식별 크레이트. ZIP의 목록, TAR, 디스크 이미지(ISO 9660, UDF), CAB의 틀은 `rf-archive`가 직접 읽는다 |
 | PDF | PDFium |
 | 이미지 | OS 코덱(WIC, ImageIO) 우선, 부족한 형식은 Rust `image` 크레이트와 libavif·dav1d로 보완 |
 | 미디어 재생 | Windows Media Foundation, macOS AVFoundation |

@@ -23,6 +23,7 @@ use zip::read::{ZipFile, read_zipfile_from_stream_with_options};
 use zip::result::ZipError;
 
 use crate::codec::Zstd;
+use crate::fields::Fields;
 use crate::index::{Item, Items, RawName};
 use crate::source::{Parts, Source};
 use crate::stream::{Backend, damaged, unlocked};
@@ -50,35 +51,6 @@ const SIZES_FOLLOW: u16 = 1 << 3;
 /// Locked by `PKWARE`'s own way, which nothing but its programs reads.
 const STRONGLY_ENCRYPTED: u16 = 1 << 6;
 const NAME_IS_UTF8: u16 = 1 << 11;
-
-/// Reads the numbers of a record one after the other. Past its end each is 0.
-struct Fields<'a>(&'a [u8]);
-
-impl<'a> Fields<'a> {
-    fn take<const N: usize>(&mut self) -> [u8; N] {
-        let (taken, rest) = self.0.split_first_chunk().unwrap_or((&[0; N], &[]));
-        self.0 = rest;
-        *taken
-    }
-
-    fn u16(&mut self) -> u16 {
-        u16::from_le_bytes(self.take())
-    }
-
-    fn u32(&mut self) -> u32 {
-        u32::from_le_bytes(self.take())
-    }
-
-    fn u64(&mut self) -> u64 {
-        u64::from_le_bytes(self.take())
-    }
-
-    fn bytes(&mut self, len: usize) -> &'a [u8] {
-        let (taken, rest) = self.0.split_at(len.min(self.0.len()));
-        self.0 = rest;
-        taken
-    }
-}
 
 /// Where the list is.
 #[derive(Debug)]
@@ -182,15 +154,15 @@ pub(crate) fn open(parts: Parts, cancel: &CancelToken) -> io::Result<(Items, Arc
     Ok((list, Arc::new(Zip { parts, items })))
 }
 
-/// Finds the list by the record at the end of the file.
-fn find_directory(source: &mut Source, len: u64, starts: &[u64]) -> io::Result<Directory> {
+/// Finds the record at the end of the file: where it is, and its bytes with all behind it.
+fn find_end(source: &mut Source, len: u64) -> io::Result<(u64, Vec<u8>)> {
     let tail_at = len.saturating_sub(END_LEN + u64::from(u16::MAX));
     let mut tail = Vec::new();
     source.seek(SeekFrom::Start(tail_at))?;
     source.read_to_end(&mut tail).map_err(damaged)?;
     // From the back, and first the one whose comment ends the file: a comment can have the bytes
     // of such a record in it.
-    let comment = |at: usize| Fields(tail.get(at + 20..).unwrap_or_default()).u16();
+    let comment = |at: usize| Fields::at(&tail, at + 20).u16();
     let ends = || {
         (0..=tail.len().saturating_sub(22))
             .rev()
@@ -200,14 +172,41 @@ fn find_directory(source: &mut Source, len: u64, starts: &[u64]) -> io::Result<D
         .find(|&at| at + 22 + usize::from(comment(at)) == tail.len())
         .or_else(|| ends().find(|&at| at + 22 + usize::from(comment(at)) < tail.len()))
         .ok_or_else(broken)?;
-    let mut record = Fields(&tail[end + 4..]);
+    let at = tail_at + u64::try_from(end).unwrap_or(0);
+    Ok((at, tail.split_off(end)))
+}
+
+/// How many parts a zip has in front of `last`, its last one.
+pub(crate) fn parts_in_front(last: &Parts) -> io::Result<u32> {
+    let mut source = last.reader();
+    let (end, record) = match find_end(&mut source, last.len()) {
+        // The reader of its list says what is wrong.
+        Err(error) if ArchiveProblem::of(&error) == Some(ArchiveProblem::Damaged) => return Ok(0),
+        found => found?,
+    };
+    let part = Fields::at(&record, 4).u16();
+    if part < u16::MAX {
+        return Ok(part.into());
+    }
+    let Some(pointer_at) = end.checked_sub(END_64_AT_LEN) else {
+        return Ok(0);
+    };
+    let pointer: [u8; 20] = read_at(&mut source, pointer_at)?;
+    let all = Fields::at(&pointer, 16).u32();
+    let is_pointer = pointer.starts_with(&END_64_AT);
+    Ok(if is_pointer { all.saturating_sub(1) } else { 0 })
+}
+
+/// Finds the list by the record at the end of the file.
+fn find_directory(source: &mut Source, len: u64, starts: &[u64]) -> io::Result<Directory> {
+    let (mut end, record) = find_end(source, len)?;
+    let mut record = Fields::at(&record, 4);
     let this_part = record.u16();
     let mut part = u32::from(record.u16());
     record.u16();
     let mut entries = u64::from(record.u16());
     let mut size = u64::from(record.u32());
     let mut from = u64::from(record.u32());
-    let mut end = tail_at + u64::try_from(end).unwrap_or(0);
     let start_of = |part: u32| {
         starts
             .get(usize::try_from(part).unwrap_or(usize::MAX))

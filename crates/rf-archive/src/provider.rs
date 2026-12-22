@@ -21,10 +21,11 @@ use rf_vfs::{
 use crate::format::Format;
 use crate::index::{Items, NodeId, ROOT, RawName, Shape, Tree};
 use crate::names::NameEncoding;
+use crate::parts::Beside;
 use crate::pass::{self, Pass, Way};
 use crate::source::{Part, Parts, Spool};
 use crate::stream::{Backend, ItemStream, Stoppable};
-use crate::{packed, rar, sevenz, tar, zip};
+use crate::{cab, disc, packed, parts, rar, sevenz, tar, zip};
 
 /// How many archives stay open: the list of one is in memory until it is the longest unused.
 const OPEN: usize = 8;
@@ -158,6 +159,38 @@ impl Drop for Turn<'_> {
 /// Nothing here is left half changed by a panic: each lock guards one value that is put in whole.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Opens the archive that the file `name` with the bytes of `file` is, or is a part of; `None` when
+/// it is none this app reads.
+fn open_any(
+    file: &Parts,
+    name: &OsStr,
+    beside: &mut Beside<'_>,
+    passwords: &[Password],
+    cancel: &CancelToken,
+) -> io::Result<Option<(Items, Arc<dyn Backend>)>> {
+    let whole = parts::joined(file, name, beside)?;
+    let (parts, name) = (whole.parts, whole.name);
+    let text = name.to_string_lossy();
+    let opened = match Format::of(&mut parts.reader(), &text)? {
+        Some(Format::Zip) => zip::open(parts, cancel),
+        Some(Format::Tar) => tar::open(parts, cancel),
+        Some(Format::Packed(codec)) => packed::open(parts, codec, &text, cancel),
+        Some(Format::SevenZ) => sevenz::open(parts, passwords, cancel),
+        Some(Format::Rar) => rar::open(&parts, &name, beside, passwords, cancel),
+        Some(Format::Disc) => disc::open(parts, cancel),
+        Some(Format::Cab) => cab::open(parts, cancel),
+        None => return Ok(None),
+    };
+    match opened {
+        Err(error)
+            if whole.may_go_on && ArchiveProblem::of(&error) == Some(ArchiveProblem::Damaged) =>
+        {
+            Err(ArchiveProblem::PartMissing.into())
+        }
+        opened => opened.map(Some),
+    }
 }
 
 impl ArchiveProvider {
@@ -366,9 +399,8 @@ impl ArchiveProvider {
                 Error::io("open", file.clone(), error)
             }
         };
-        let parts = Parts::new(vec![self.part(file, &stamp, cancel, deep)?]);
+        let first = Parts::new(vec![self.part(file, &stamp, cancel, deep)?]);
         let name = file.file_name().unwrap_or_default();
-        let text = name.to_string_lossy();
         let passwords = self.passwords(file);
         let mut volumes = Vec::new();
         // Why the file of a volume was not opened.
@@ -397,18 +429,14 @@ impl ArchiveProvider {
                 }
             }
         };
-        let opened = match Format::of(&mut parts.reader(), &text).map_err(failed)? {
-            Some(Format::Zip) => zip::open(parts, cancel),
-            Some(Format::Tar) => tar::open(parts, cancel),
-            Some(Format::Packed(codec)) => packed::open(parts, codec, &text, cancel),
-            Some(Format::SevenZ) => sevenz::open(parts, &passwords, cancel),
-            Some(Format::Rar) => rar::open(&parts, name, &mut beside, &passwords, cancel),
-            None => return Err(Error::Unsupported(format!("{file} is no archive"))),
-        };
-        let (items, backend) = opened.map_err(|error| match ArchiveProblem::of(&error) {
+        let opened = open_any(&first, name, &mut beside, &passwords, cancel);
+        let opened = opened.map_err(|error| match ArchiveProblem::of(&error) {
             Some(ArchiveProblem::PartMissing) => refused.unwrap_or_else(|| failed(error)),
             _ => failed(error),
         })?;
+        let Some((items, backend)) = opened else {
+            return Err(Error::Unsupported(format!("{file} is no archive")));
+        };
         Ok(Archive {
             stamp,
             volumes,

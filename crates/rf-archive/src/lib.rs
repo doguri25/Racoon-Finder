@@ -1,5 +1,5 @@
-//! Archives as folders (PRD ARC): what is in a zip, a 7z or a tar is listed, looked at, searched
-//! and unpacked through the same [`Provider`](rf_vfs::Provider) as a folder of a disk.
+//! Archives as folders (PRD ARC): what is in a zip, a 7z, a disc image or a tar is listed, looked
+//! at, searched and unpacked through the same [`Provider`](rf_vfs::Provider) as a folder of a disk.
 //!
 //! - **The addresses** are `archive://<the file>/<names…>` ([`rf_core::VPath::archive`]). The file
 //!   can be in another archive.
@@ -12,11 +12,15 @@
 //!   folder tree ([`names`]), so no item can say it lies elsewhere; an item gives no more bytes than
 //!   it says ([`stream`]); a list has limits ([`index`]). Every reader is safe Rust.
 
+mod cab;
 mod codec;
+mod disc;
+mod fields;
 mod format;
 mod index;
 mod names;
 mod packed;
+mod parts;
 mod pass;
 mod provider;
 mod rar;

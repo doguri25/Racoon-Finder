@@ -23,6 +23,9 @@ hashbrown = "0.17.1"
 jiff = "0.2.38"
 lz4_flex = "0.14.2"
 lzma-rust2 = "0.26.1"
+# The two ways a CAB packs: LZX, and deflate with what came before, which zlib-rs does not give.
+lzxd = "0.2.7"
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 # RAR of every version, for reading alone.
 rars = { version = "0.13.5", default-features = false, features = ["encryption", "parallel"] }
 rf-core = { version = "0.9.0", path = "../rf-core" }

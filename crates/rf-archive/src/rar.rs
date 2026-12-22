@@ -25,6 +25,7 @@ use rf_core::{ArchiveProblem, Attributes, EntryKind};
 use rf_vfs::{CancelToken, Password};
 
 use crate::index::{Item, Items, MAX_ITEMS, RawName};
+use crate::parts::Beside;
 use crate::pass::{Run, Way};
 use crate::relay::Relay;
 use crate::source::{Parts, Source};
@@ -40,9 +41,6 @@ const MEMORY: u64 = 2 << 30;
 const LIST_BYTES: u64 = 1 << 30;
 /// How much of a locked item is read to see whether a password is right.
 const FIRST: u64 = 64 << 10;
-
-/// Opens the file of this name that lies beside the archive; `None` when it is not there.
-pub(crate) type Beside<'a> = dyn FnMut(&OsStr) -> io::Result<Option<Parts>> + 'a;
 
 /// The list of the RAR in `parts` and in the other volumes `beside` it, and what opens its items.
 /// `name` is the name of the file, and `passwords` are for a list that is locked itself.
