@@ -16,7 +16,8 @@
 //!   a cut when nothing is selected, as File Explorer's does (the item itself only clears the
 //!   selection). 체크박스로 선택 is a switch, saved with the settings: the rows of 자세히, 목록
 //!   and the icons then start with a checkbox. It has no key: it is turned on and off rarely,
-//!   and a key would have to be free in the tables of every system, so the menu is its way.
+//!   and a key would have to be free in the tables of every system, so the menu is its way;
+//! - [`filter_menu`], the menu of the filter box (FIND-01): how its text is taken.
 //!
 //! Each makes its items from what the window shows as the menu opens, in the window's words
 //! (`word`, a key of `ui/tr.slint`) and with the keys the window shows (`key`, a property of the
@@ -32,7 +33,9 @@
 //!   keys go to the panes then;
 //! - the 선택 menu's: the name of the window's command (`command`): `select-all`,
 //!   `clear-selection`, `invert-selection`, `select-pattern`, `select-same-extension`,
-//!   `toggle-checkboxes`.
+//!   `toggle-checkboxes`;
+//! - the filter box's: `filter-wildcards`, `filter-text`, `filter-regex` (`command`); the keys go
+//!   back to the box.
 
 use super::menu::MenuItem;
 
@@ -198,12 +201,27 @@ pub fn select_menu(
     ]
 }
 
+/// The menu of the filter box, under the button at its end (FIND-01): how its text is taken,
+/// `chosen` (0 wildcards, 1 the text as it is, 2 a regular expression) with its mark.
+pub fn filter_menu(chosen: i32, word: &dyn Fn(&str) -> String) -> Vec<MenuItem> {
+    ["filter-wildcards", "filter-text", "filter-regex"]
+        .into_iter()
+        .zip(0..)
+        .map(|(name, number)| MenuItem::item(name, word(name)).checked_if(number == chosen))
+        .collect()
+}
+
 /// The keys of `ui/tr.slint` the menus here name themselves with, for the screen readers: the
-/// heads', a tab's and the 선택 menu's.
-pub const PANE_MENU_NAMES: [&str; 3] = ["head-menu-name", "tab-menu-name", "select-menu-name"];
+/// heads', a tab's, the 선택 menu's and the filter box's.
+pub const PANE_MENU_NAMES: [&str; 4] = [
+    "head-menu-name",
+    "tab-menu-name",
+    "select-menu-name",
+    "filter-menu-name",
+];
 
 /// The keys of `ui/tr.slint` that the menus here show ([`head_menu`], [`tab_menu`],
-/// [`select_menu`] and their names, [`PANE_MENU_NAMES`]), each once, in the order they are first
+/// [`select_menu`], [`filter_menu`] and their names, [`PANE_MENU_NAMES`]), each once, in the order they are first
 /// asked for, with every fact on and off (for the tests of the words: each is a word some screen
 /// shows, and the menus' words are in title case in English).
 pub fn pane_menus_words() -> Vec<String> {
@@ -232,6 +250,7 @@ pub fn pane_menus_words() -> Vec<String> {
         let _ = tab_menu(facts, &word, &key);
     }
     let _ = select_menu(true, &word, &key);
+    let _ = filter_menu(0, &word);
     for name in PANE_MENU_NAMES {
         let _ = word(name);
     }

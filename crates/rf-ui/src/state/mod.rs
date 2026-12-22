@@ -53,7 +53,7 @@ use crate::preview::PreviewRequest;
 use crate::properties::MeasureRequest;
 use crate::selection::Pick;
 use crate::settings::{
-    DragDefault, Found, OnError, OpenIn, PickStart, Session, SessionPane, Waiting,
+    DragDefault, FilterBy, Found, OnError, OpenIn, PickStart, Session, SessionPane, Waiting,
 };
 use crate::tree::{NodeId, Tree};
 use crate::words;
@@ -537,6 +537,8 @@ pub struct AppState {
     long_press_ms: u16,
     /// The rows show a checkbox that selects them (선택 ▸ 체크박스로 선택, NAV-15).
     checkbox_select: bool,
+    /// How the filter box takes its text (FIND-01).
+    filter_by: FilterBy,
     /// What decides whether the mouse's buttons and a trackpad's swipe act, and the swipe under
     /// way (module `pointer`).
     pointer: pointer::PointerContext,
@@ -692,6 +694,7 @@ impl AppState {
             long_press: true,
             long_press_ms: crate::settings::LONG_PRESS_DEFAULT_MS,
             checkbox_select: false,
+            filter_by: FilterBy::default(),
             pointer: pointer::PointerContext::default(),
             swipe: pointer::Swipe::default(),
             asked_drop: None,
@@ -1078,14 +1081,15 @@ impl AppState {
     }
 
     /// The toolbar's filter box (이 폴더에서 거르기) changed to `text`: the active pane shows
-    /// only the rows whose names hold it (all of them for an empty one), and scrolls to its
-    /// cursor.
+    /// only the rows whose names it finds, in the way chosen ([`AppState::filter_by`]; all of
+    /// them for an empty one, and for one that is no pattern), and scrolls to its cursor.
     pub fn filter_edited(&mut self, text: &str) -> Vec<Effect> {
         // A rename the name window applied opens no other window over the filter.
         self.rename_walk = None;
         let side = self.active;
+        let syntax = self.filter_by.syntax();
         let tab = self.tab_mut(side);
-        tab.set_name_filter(text);
+        tab.set_name_filter(text, syntax);
         let row = tab.selection().cursor().unwrap_or(0);
         vec![Effect::ScrollTo { side, row }]
     }
@@ -1093,6 +1097,31 @@ impl AppState {
     /// What the filter box shows: the filter of the active pane's tab.
     pub fn filter_text(&self) -> &str {
         self.tab(self.active).name_filter()
+    }
+
+    /// The text of the filter box is no pattern, and hides no row (the status line says why).
+    pub fn filter_wrong(&self) -> bool {
+        self.tab(self.active).filter_problem().is_some()
+    }
+
+    /// How the filter box takes its text (FIND-01).
+    pub fn filter_by(&self) -> FilterBy {
+        self.filter_by
+    }
+
+    /// The menu of the filter box chose `by`, or another window did: every tab with a filter
+    /// filters its rows again in that way.
+    pub fn set_filter_by(&mut self, by: FilterBy) {
+        if self.filter_by == by {
+            return;
+        }
+        self.filter_by = by;
+        for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
+            if !tab.name_filter().is_empty() {
+                let text = tab.name_filter().to_owned();
+                tab.set_name_filter(&text, by.syntax());
+            }
+        }
     }
 
     /// Lists the folder of pane `side` again ("다시 시도"), as F5 does: the rows stay until

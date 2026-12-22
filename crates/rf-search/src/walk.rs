@@ -1,0 +1,261 @@
+//! The walk over the folders below one, which reports what it finds as it goes.
+
+use std::collections::VecDeque;
+use std::ffi::OsStr;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use rf_core::{Attributes, Entry, EntryKind, Error, Result, VPath};
+use rf_vfs::{CancelToken, Provider};
+
+use crate::content::Found;
+use crate::query::{Query, Scope};
+
+/// The most items a search gives a list: it stops there and says so ([`Walked::limited`]), so
+/// that a search of a whole drive cannot fill the memory.
+pub const MAX_FOUND: usize = 200_000;
+
+/// How long what was found waits at first to be reported, so that a few items show at once.
+const FIRST_WAIT: Duration = Duration::from_millis(50);
+/// How long it waits later on, and how long at most between two [`Step::Progress`].
+const WAIT: Duration = Duration::from_millis(200);
+/// The wait grows by this for every thousand items reported: the longer a list is, the more it
+/// costs to put new rows in.
+const WAIT_PER_THOUSAND: Duration = Duration::from_millis(5);
+
+/// What the walk reports while it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Items found, never none. Each one's `name` is its path from the folder the walk started
+    /// in (`보고서/3월/a.txt`), which [`item_path`] turns into its address, and its `label` its
+    /// own name when that is another.
+    Found(Vec<Entry>),
+    /// How many folders have been read.
+    Progress { folders: u64 },
+}
+
+/// What a walk that ended did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Walked {
+    /// How many folders were read, the one it started in too.
+    pub folders: u64,
+    /// How many folders could not be read, or not to their end.
+    pub unread_folders: u64,
+    /// How many files whose content was looked for could not be read, or are kept online only
+    /// ([`Attributes::OFFLINE`]): reading one would download it.
+    pub unread_files: u64,
+    /// It stopped at the most items it may give.
+    pub limited: bool,
+}
+
+/// The address of the item whose name in a walk's report is `name`, below `root`. `None` for a
+/// name that is no path down from there (an absolute one, one with `..`), which no walk gives.
+pub fn item_path(root: &VPath, name: &OsStr) -> Option<VPath> {
+    let mut path = None;
+    for part in Path::new(name).components() {
+        let Component::Normal(part) = part else {
+            return None;
+        };
+        path = Some(path.as_ref().unwrap_or(root).join(part).ok()?);
+    }
+    path
+}
+
+/// A folder the walk is still to read: its path from the root, and how deep it lies (0 the
+/// root).
+struct Folder {
+    path: PathBuf,
+    depth: u32,
+}
+
+/// What was found and is not reported yet, and when it is.
+struct Reporter<'a> {
+    report: &'a mut dyn FnMut(Step),
+    found: Vec<Entry>,
+    /// How many items were reported or wait to be.
+    count: usize,
+    last: Instant,
+    told: Instant,
+    folders: u64,
+}
+
+impl Reporter<'_> {
+    fn take(&mut self, entry: Entry) {
+        self.found.push(entry);
+        self.count += 1;
+    }
+
+    /// Reports what waited long enough.
+    fn tick(&mut self) {
+        let reported = self.count - self.found.len();
+        let wait = if reported == 0 {
+            FIRST_WAIT
+        } else {
+            WAIT + WAIT_PER_THOUSAND * u32::try_from(reported / 1_000).unwrap_or(u32::MAX)
+        };
+        if !self.found.is_empty() && self.last.elapsed() >= wait {
+            self.flush();
+        }
+        if self.told.elapsed() >= WAIT {
+            self.told = Instant::now();
+            (self.report)(Step::Progress {
+                folders: self.folders,
+            });
+        }
+    }
+
+    fn flush(&mut self) {
+        if !self.found.is_empty() {
+            (self.report)(Step::Found(std::mem::take(&mut self.found)));
+        }
+        self.last = Instant::now();
+    }
+}
+
+/// Reads the folders below `root` that `scope` lets it into, nearest first, and reports the
+/// items that meet `query`, at most `limit` of them, as it finds them (in no order), and now and
+/// then how far it is.
+///
+/// It enters folders alone (`EntryKind::Dir`), never what a link leads to, so it ends whatever
+/// the links do; a link is an item like any other. A folder below that cannot be read is counted
+/// and passed by. `Err` is for `root` itself, or [`Error::Cancelled`] once `cancel` is: what was
+/// found and not reported yet is dropped then.
+pub fn walk(
+    provider: &dyn Provider,
+    root: &VPath,
+    query: &Query,
+    scope: &Scope,
+    limit: usize,
+    cancel: &CancelToken,
+    report: &mut dyn FnMut(Step),
+) -> Result<Walked> {
+    let mut walked = Walked::default();
+    let mut reporter = Reporter {
+        report,
+        found: Vec::new(),
+        count: 0,
+        last: Instant::now(),
+        told: Instant::now(),
+        folders: 0,
+    };
+    let mut waiting = VecDeque::from([Folder {
+        path: PathBuf::new(),
+        depth: 0,
+    }]);
+    while let Some(folder) = waiting.pop_front() {
+        cancel.check()?;
+        let at_root = folder.depth == 0;
+        let dir = if at_root {
+            root.clone()
+        } else if let Some(dir) = item_path(root, folder.path.as_os_str()) {
+            dir
+        } else {
+            walked.unread_folders += 1;
+            continue;
+        };
+        // The files to read once the folder is closed: reading takes long.
+        let mut unread: Vec<Entry> = Vec::new();
+        let goes_on = scope.depth.is_none_or(|depth| folder.depth < depth);
+        let listed = provider.list(&dir, cancel, &mut |batch| {
+            for entry in batch {
+                if !scope.visibility.is_visible(&entry) {
+                    continue;
+                }
+                if entry.kind == EntryKind::Dir {
+                    if scope
+                        .excluded
+                        .as_ref()
+                        .is_some_and(|names| names.matches(&entry.name))
+                    {
+                        continue;
+                    }
+                    if goes_on {
+                        waiting.push_back(Folder {
+                            path: folder.path.join(&entry.name),
+                            depth: folder.depth + 1,
+                        });
+                    }
+                }
+                if query.matches_entry(&entry) {
+                    if query.reads_content() {
+                        unread.push(entry);
+                    } else if reporter.count < limit {
+                        reporter.take(below(&folder.path, entry));
+                    } else {
+                        walked.limited = true;
+                    }
+                }
+            }
+            reporter.tick();
+        });
+        match listed {
+            Ok(()) => {}
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(error) if at_root => return Err(error),
+            Err(_) => walked.unread_folders += 1,
+        }
+        walked.folders += 1;
+        reporter.folders = walked.folders;
+        for entry in unread {
+            cancel.check()?;
+            match holds(provider, &dir, &entry, query, cancel)? {
+                Some(false) => {}
+                Some(true) if reporter.count < limit => {
+                    reporter.take(below(&folder.path, entry));
+                }
+                Some(true) => walked.limited = true,
+                None => walked.unread_files += 1,
+            }
+            if walked.limited {
+                break;
+            }
+            reporter.tick();
+        }
+        if walked.limited {
+            break;
+        }
+        reporter.tick();
+    }
+    cancel.check()?;
+    reporter.flush();
+    Ok(walked)
+}
+
+/// `entry` of the folder at `path` below the root, as the walk reports it.
+fn below(path: &Path, mut entry: Entry) -> Entry {
+    if !path.as_os_str().is_empty() {
+        let name = path.join(&entry.name).into_os_string();
+        entry.label = Some(std::mem::replace(&mut entry.name, name));
+    }
+    entry
+}
+
+/// Whether the file `entry` of `dir` holds what `query` looks for in it; `None` when it cannot be
+/// read, or not without downloading it.
+fn holds(
+    provider: &dyn Provider,
+    dir: &VPath,
+    entry: &Entry,
+    query: &Query,
+    cancel: &CancelToken,
+) -> Result<Option<bool>> {
+    let Some(content) = &query.content else {
+        return Ok(Some(true));
+    };
+    if entry.attributes.contains(Attributes::OFFLINE) {
+        return Ok(None);
+    }
+    let Ok(mut file) = dir
+        .join(&entry.name)
+        .map_err(Error::from)
+        .and_then(|path| provider.open_read(&path))
+    else {
+        return Ok(None);
+    };
+    match content.found_in(&mut file, cancel) {
+        Ok(found) => Ok(Some(found == Found::Yes)),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Err(Error::Cancelled),
+        Err(_) => Ok(None),
+    }
+}

@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::{Duration, Instant};
 
 use rf_core::{Entry, EntryKind, ErrorKind, Os, VPath};
+use rf_search::{NamePattern, PatternError, PatternSyntax};
 use rf_vfs::{
     Change, NameFolding, SortKey, SortSpec, TrashItem, VisibilityFilter, compare_entries,
     fold_name, sort_entries,
@@ -168,7 +169,7 @@ pub struct Tab {
     history: History,
     /// Every item of the folder, sorted by `shown_sort`.
     all: Vec<Entry>,
-    /// The items of `all` that `filter` shows and whose names hold `name_filter`, in the same
+    /// The items of `all` that `filter` shows and whose names `name_filter` finds, in the same
     /// order: the rows on screen.
     visible: Vec<Entry>,
     /// How many items of `all` `filter` shows, whatever their names.
@@ -187,9 +188,14 @@ pub struct Tab {
     /// what it gives back.
     since_sort: Vec<Change>,
     filter: VisibilityFilter,
-    /// What the rows' names must hold, ignoring case, while it is not empty (the toolbar's
-    /// "이 폴더에서 거르기"): it filters this folder, and goes when the tab goes elsewhere.
+    /// What finds the rows' names, as it was typed, while it is not empty (the toolbar's "이
+    /// 폴더에서 거르기"): it filters this folder, and goes when the tab goes elsewhere.
     name_filter: String,
+    /// `name_filter` as the pattern the rows are matched against; none without a filter, and
+    /// for a text that is no pattern, which hides no row.
+    name_pattern: Option<NamePattern>,
+    /// Why `name_filter` is no pattern.
+    filter_problem: Option<PatternError>,
     selection: Selection,
     generation: u64,
     status: LoadStatus,
@@ -273,6 +279,8 @@ impl Tab {
             since_sort: Vec::new(),
             filter,
             name_filter: String::new(),
+            name_pattern: None,
+            filter_problem: None,
             selection: Selection::default(),
             generation: 0,
             status: LoadStatus::Loading,
@@ -462,17 +470,29 @@ impl Tab {
         self.filter
     }
 
-    /// What the rows' names must hold, ignoring case; empty for no filter.
+    /// The filter of the rows' names as it was typed; empty for none.
     pub fn name_filter(&self) -> &str {
         &self.name_filter
     }
 
-    /// Shows only the rows whose names hold `text`, ignoring case, and on macOS the Unicode form
-    /// ([`search_key`]), or every row for an empty one. The selection keeps the rows that still
-    /// show.
-    pub fn set_name_filter(&mut self, text: &str) {
-        if self.name_filter != text {
-            text.clone_into(&mut self.name_filter);
+    /// Why the filter is no pattern, and hides no row; `None` for one that is, and for none.
+    pub fn filter_problem(&self) -> Option<PatternError> {
+        self.filter_problem
+    }
+
+    /// Shows only the rows whose names `text` finds, written in `syntax`, ignoring case, and on
+    /// macOS the Unicode form ([`NamePattern`]); every row for an empty one, and for
+    /// one that is no pattern ([`Tab::filter_problem`]): it is most often one half typed. The
+    /// selection keeps the rows that still show.
+    pub fn set_name_filter(&mut self, text: &str, syntax: PatternSyntax) {
+        let (pattern, problem) = match NamePattern::new(text, syntax, true, Os::CURRENT) {
+            Ok(pattern) => (pattern, None),
+            Err(problem) => (None, Some(problem)),
+        };
+        text.clone_into(&mut self.name_filter);
+        self.filter_problem = problem;
+        if self.name_pattern != pattern {
+            self.name_pattern = pattern;
             self.refresh_visible();
         }
     }
@@ -725,6 +745,7 @@ impl Tab {
             .collect();
         let filter = (!self.name_filter.is_empty()).then(|| words::StatusFilter {
             text: &self.name_filter,
+            problem: self.filter_problem,
             shown: self.visible.len(),
             of: self.unfiltered,
         });
@@ -853,6 +874,8 @@ impl Tab {
         self.visible.clear();
         self.unfiltered = 0;
         self.name_filter.clear();
+        self.name_pattern = None;
+        self.filter_problem = None;
         self.selection = Selection::default();
         self.free = None;
         self.pending_select.clear();
@@ -903,7 +926,7 @@ impl Tab {
     /// Filters `all` into `visible` again and carries the selection over.
     fn refresh_visible(&mut self) {
         let filter = self.filter;
-        let wanted = search_key(OsStr::new(&self.name_filter), Os::CURRENT);
+        let wanted = self.name_pattern.as_ref();
         let old = std::mem::take(&mut self.visible);
         let mut unfiltered = 0;
         self.visible = self
@@ -911,9 +934,7 @@ impl Tab {
             .iter()
             .filter(|entry| filter.is_visible(entry))
             .inspect(|_| unfiltered += 1)
-            .filter(|entry| {
-                wanted.is_empty() || search_key(entry.shown_name(), Os::CURRENT).contains(&wanted)
-            })
+            .filter(|entry| wanted.is_none_or(|pattern| pattern.matches(entry.shown_name())))
             .cloned()
             .collect();
         self.unfiltered = unfiltered;
@@ -1309,7 +1330,7 @@ pub fn ancestors(path: &VPath) -> Vec<VPath> {
 }
 
 /// The key a name is found by when the user types to find it, on `os`: type to select
-/// (NAV-14), the name filter, and the folder tree's filter. Case never counts, on any system;
+/// (NAV-14), and the folder tree's filter. Case never counts, on any system;
 /// where `os` takes the two Unicode forms of a name for one (macOS), they fold alike too, so the
 /// composed text an input method types finds a decomposed name. See `rf_vfs::fold_name`.
 pub fn search_key(text: &OsStr, os: Os) -> String {
@@ -1870,7 +1891,7 @@ mod tests {
             selection.toggle(3, rows);
         }
         // Any part of the name, in any case; hidden items stay hidden.
-        tab.set_name_filter("TxT");
+        tab.set_name_filter("TxT", PatternSyntax::Loose);
         assert_eq!(tab.name_filter(), "TxT");
         assert_eq!(names(tab.visible()), ["Alpha.txt", "beta.TXT"]);
         assert_eq!(names(tab.all()).len(), 5);
@@ -1899,13 +1920,13 @@ mod tests {
         assert_eq!(names(tab.visible()), ["Alpha.txt", "beta.TXT", "delta.txt"]);
         // A reload keeps it; nothing matches: no rows, and the count says why.
         tab.reload();
-        tab.set_name_filter("zzz");
+        tab.set_name_filter("zzz", PatternSyntax::Loose);
         assert_eq!(names(tab.visible()), NONE);
         let parts = tab.status_parts(None);
         assert!(parts.contains(&"항목 0개".to_owned()), "{parts:?}");
         assert!(parts.contains(&"거르기: zzz · 0/6".to_owned()), "{parts:?}");
         // Cleared, every row shows again, and the line is as before.
-        tab.set_name_filter("");
+        tab.set_name_filter("", PatternSyntax::Loose);
         assert_eq!(tab.visible().len(), 6);
         let parts = tab.status_parts(None);
         assert!(parts.contains(&"항목 6개".to_owned()), "{parts:?}");
@@ -1914,9 +1935,60 @@ mod tests {
             "{parts:?}"
         );
         // It filters this folder only: another folder starts without it.
-        tab.set_name_filter("txt");
+        tab.set_name_filter("txt", PatternSyntax::Loose);
         tab.navigate(folder("b"));
         assert_eq!(tab.name_filter(), "");
+    }
+
+    #[test]
+    fn the_filter_takes_wildcards_a_text_and_regular_expressions() {
+        let mut tab = ready_tab(
+            "a",
+            vec![
+                file("a.txt", 1),
+                file("b.TXT.bak", 1),
+                file("note 12", 1),
+                file("note x", 1),
+            ],
+        );
+        let mut show = |text: &str, syntax| {
+            tab.set_name_filter(text, syntax);
+            assert_eq!(tab.filter_problem(), None);
+            names(tab.visible())
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(show("*.txt", PatternSyntax::Loose), ["a.txt"]);
+        assert_eq!(show(".txt", PatternSyntax::Loose), ["a.txt", "b.TXT.bak"]);
+        // The same text in another way filters again.
+        assert_eq!(show(".txt", PatternSyntax::Regex), ["a.txt", "b.TXT.bak"]);
+        assert_eq!(show("*.txt", PatternSyntax::Text), Vec::<String>::new());
+        assert_eq!(show(r"\d+$", PatternSyntax::Regex), ["note 12"]);
+    }
+
+    #[test]
+    fn a_filter_that_is_no_expression_hides_no_row_and_says_why() {
+        let mut tab = ready_tab("a", vec![file("a.txt", 1), file("b.md", 1)]);
+        tab.set_name_filter("txt", PatternSyntax::Regex);
+        assert_eq!(names(tab.visible()), ["a.txt"]);
+        // Half typed: every row shows, the text stays, and the line says why.
+        tab.set_name_filter("txt(", PatternSyntax::Regex);
+        assert_eq!(names(tab.visible()), ["a.txt", "b.md"]);
+        assert_eq!(tab.name_filter(), "txt(");
+        assert_eq!(tab.filter_problem(), Some(PatternError::Invalid));
+        let parts = tab.status_parts(None);
+        assert!(
+            parts.contains(&"거르기: txt( · 올바른 정규식이 아닙니다".to_owned()),
+            "{parts:?}"
+        );
+        // Written to its end, or gone, it is no problem any more.
+        tab.set_name_filter("txt()", PatternSyntax::Regex);
+        assert_eq!(tab.filter_problem(), None);
+        assert_eq!(names(tab.visible()), ["a.txt"]);
+        tab.set_name_filter("(", PatternSyntax::Regex);
+        tab.navigate(folder("b"));
+        assert_eq!((tab.name_filter(), tab.filter_problem()), ("", None));
     }
 
     /// 한글 composed (NFC) and decomposed (NFD).
@@ -1945,7 +2017,7 @@ mod tests {
         let decomposed = format!("{NFD}.txt");
         let mut tab = ready_tab("a", vec![file("a.txt", 1), file(&decomposed, 1)]);
         assert_eq!(tab.type_to_select(NFC, at(0)), Some(1));
-        tab.set_name_filter(NFC);
+        tab.set_name_filter(NFC, PatternSyntax::Loose);
         assert_eq!(names(tab.visible()), [decomposed.as_str()]);
     }
 

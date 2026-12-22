@@ -620,6 +620,10 @@ export component Field inherits Rectangle {
     in property <string> hint;
     in property <string> icon;
     in property <string> label;
+    // The text is not what the field takes (no regular expression): its frame warns.
+    in property <bool> wrong;
+    // Room kept at the end of the field for what its owner lays over it (a button).
+    in property <length> trailing;
     in-out property <string> text <=> input.text;
     // An input method is composing text in the field (a Korean syllable not yet complete): it
     // shows at the cursor but is not in `text`, and `edited` comes only once it is committed.
@@ -649,13 +653,13 @@ export component Field inherits Rectangle {
     height: 36px;
     horizontal-stretch: 1;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : Theme.border;
+    border-color: root.wrong ? Theme.warning : input.has-focus ? Theme.accent : Theme.border;
     border-radius: Theme.radius;
     background: Theme.bg;
 
     HorizontalLayout {
         padding-left: 10px;
-        padding-right: 10px;
+        padding-right: 10px + root.trailing;
         spacing: 8px;
 
         if root.icon != "": Icon {

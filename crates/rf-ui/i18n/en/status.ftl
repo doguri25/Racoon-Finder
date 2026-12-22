@@ -20,5 +20,7 @@ status-items = { $count ->
     }
 # $filter: the filter's text (its end may be cut), $shown / $of: the items shown / all items.
 status-filter = Filter: { $filter } · { $shown }/{ $of }
+# The text of the filter box is no pattern, so nothing is filtered. why is a pattern-* of notices.ftl.
+status-filter-wrong = Filter: { $filter } · { $why }
 # $free: a size (rounded down).
 status-free = { $free } free

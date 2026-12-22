@@ -1,0 +1,22 @@
+[package]
+name = "rf-search"
+description = "Search below a folder: name patterns, conditions, content matching and the walk that reports what it finds."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chardetng = "1.0.0"
+encoding_rs = "0.8.42"
+regex = "1.13.1"
+rf-core = { version = "0.8.0", path = "../rf-core" }
+rf-vfs = { version = "0.8.0", path = "../rf-vfs" }
+
+[dev-dependencies]
+tempfile = "3.27.0"

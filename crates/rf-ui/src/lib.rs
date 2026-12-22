@@ -18,7 +18,6 @@ pub mod loader;
 pub mod notify;
 pub mod open;
 pub mod pane;
-pub mod pattern;
 pub mod pick;
 pub mod places;
 pub mod preview;

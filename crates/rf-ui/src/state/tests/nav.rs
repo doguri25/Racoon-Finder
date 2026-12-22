@@ -876,6 +876,29 @@ fn the_filter_box_filters_the_active_pane() {
 }
 
 #[test]
+fn changing_the_way_of_the_filter_filters_every_tab_again() {
+    let names = || vec![file("a.txt"), file("b.txt.bak"), file("c.md")];
+    let mut state = ready(names(), names());
+    assert_eq!(state.filter_by(), FilterBy::Wildcards);
+    state.filter_edited("*.txt");
+    state.activate(RIGHT);
+    state.filter_edited("t.b");
+    assert_eq!(rows(&state, LEFT), ["a.txt"]);
+    assert_eq!(rows(&state, RIGHT), ["b.txt.bak"]);
+    state.set_filter_by(FilterBy::Text);
+    assert_eq!(rows(&state, LEFT), Vec::<String>::new());
+    assert_eq!(rows(&state, RIGHT), ["b.txt.bak"]);
+    // `*.txt` is no regular expression: the left pane hides nothing, and the box of the right
+    // one, which is active, is fine.
+    state.set_filter_by(FilterBy::Regex);
+    assert_eq!(rows(&state, LEFT).len(), 3);
+    assert!(!state.filter_wrong());
+    state.activate(LEFT);
+    assert!(state.filter_wrong());
+    assert_eq!(state.filter_text(), "*.txt");
+}
+
+#[test]
 fn up_puts_the_cursor_on_the_folder_it_came_from_and_a_new_folder_starts_at_its_top() {
     let mut state = ready(vec![dir("x"), dir("y")], vec![]);
     // Into `y`: its rows come with the cursor on the first one, nothing selected.

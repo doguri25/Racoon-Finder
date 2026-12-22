@@ -4524,6 +4524,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-search"
+version = "0.8.0"
+dependencies = [
+ "chardetng",
+ "encoding_rs",
+ "regex",
+ "rf-core",
+ "rf-vfs",
+ "tempfile",
+]
+
+[[package]]
 name = "rf-ui"
 version = "0.8.0"
 dependencies = [
@@ -4544,6 +4556,7 @@ dependencies = [
  "rf-jobs",
  "rf-ledger",
  "rf-platform",
+ "rf-search",
  "rf-update",
  "rf-vfs",
  "serde",

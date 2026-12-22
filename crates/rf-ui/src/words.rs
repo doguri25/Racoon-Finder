@@ -28,11 +28,11 @@ use crate::format::{Rounding, format_size, format_size_rounded, short_path};
 use crate::hashing::HashFailure;
 use crate::i18n::{Arg, OS_ARG, count, number, os_arg, t, t_static};
 use crate::jobs::JobRow;
-use crate::pattern::{MAX_PATTERN_CHARS, PatternError};
 use crate::pick::Validity;
 use crate::state::drop_rule::{DropChoice, Refusal};
 use crate::state::{ClipboardFailure, Column};
 use crate::update::NoInstall;
+use rf_search::{MAX_PATTERN_CHARS, PatternError};
 
 /// How many characters a path takes at most in a row of a recovered job, beside its buttons:
 /// the middle of a longer one is left out ([`short_path`]), so that the end of the path stays
@@ -469,6 +469,9 @@ pub struct StatusFacts<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct StatusFilter<'a> {
     pub text: &'a str,
+    /// Why the text is no pattern: it hides no row then, and the line says so in the place of
+    /// how many show.
+    pub problem: Option<PatternError>,
     /// How many rows show, of `of`.
     pub shown: usize,
     pub of: usize,
@@ -499,14 +502,24 @@ pub fn status_parts(facts: &StatusFacts<'_>) -> Vec<String> {
     }
     parts.push(t("status-items", &[("count", count(facts.items))]));
     if let Some(filter) = facts.filter {
-        parts.push(t(
-            "status-filter",
-            &[
-                ("filter", clip_end(filter.text, STATUS_FILTER_CELLS).into()),
-                ("shown", count(filter.shown)),
-                ("of", count(filter.of)),
-            ],
-        ));
+        let text = clip_end(filter.text, STATUS_FILTER_CELLS);
+        parts.push(match filter.problem {
+            Some(problem) => t(
+                "status-filter-wrong",
+                &[
+                    ("filter", text.into()),
+                    ("why", pattern_problem(problem).into()),
+                ],
+            ),
+            None => t(
+                "status-filter",
+                &[
+                    ("filter", text.into()),
+                    ("shown", count(filter.shown)),
+                    ("of", count(filter.of)),
+                ],
+            ),
+        });
     }
     if let Some(free) = facts.free {
         parts.push(t(
@@ -3541,12 +3554,23 @@ mod tests {
         // A filter comes after the count and says how many rows show of how many.
         let filter = Some(StatusFilter {
             text: "*.jpg",
+            problem: None,
             shown: 4,
             of: 9,
         });
         assert_eq!(
             status_parts(&facts(0, None, 0, filter, Some(212 * GB))),
             ["항목 9개", "거르기: *.jpg · 4/9", "남은 공간 212 GB"]
+        );
+        // One that is no pattern says why instead.
+        let wrong = filter.map(|filter| StatusFilter {
+            text: "[a-",
+            problem: Some(PatternError::Invalid),
+            ..filter
+        });
+        assert_eq!(
+            status_parts(&facts(0, None, 0, wrong, None)),
+            ["항목 9개", "거르기: [a- · 올바른 정규식이 아닙니다"]
         );
         // Every part at once, in order.
         assert_eq!(
@@ -3585,6 +3609,7 @@ mod tests {
             selected_folders: 0,
             filter: Some(StatusFilter {
                 text,
+                problem: None,
                 shown: 1,
                 of: 3,
             }),
@@ -3643,6 +3668,7 @@ mod tests {
             selected_folders: 0,
             filter: Some(StatusFilter {
                 text: "*.jpg",
+                problem: None,
                 shown: 4,
                 of: 9,
             }),

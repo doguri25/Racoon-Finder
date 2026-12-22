@@ -15,7 +15,7 @@
 //! whether a right click shows Windows' menu first (`system_menu_first`, OPS-05) and whether the
 //! icon views show thumbnails (`show_thumbnails`, VIEW-09), whether a long press opens the menu
 //! (`long_press`, with its delay `long_press_ms`, PICK-02), whether the rows show checkboxes
-//! (`checkbox_select`, NAV-15), what a copy or a move does about an item that fails
+//! (`checkbox_select`, NAV-15), how the filter box takes its text (`filter_by`, FIND-01), what a copy or a move does about an item that fails
 //! (`on_error`, XFER-09), where the destination picker starts (`pick_start`, PICK-05) and where
 //! a folder another program asks the app to open goes (`open_in`, WINX-05), and on Windows
 //! whether the app stands in for File Explorer (`replace_explorer`, WINX-01), Win+E too
@@ -73,6 +73,7 @@ use std::sync::{Arc, Mutex, PoisonError, TryLockError, mpsc};
 use std::time::{Duration, Instant};
 
 use rf_core::{Os, VPath};
+use rf_search::PatternSyntax;
 use rf_vfs::{SortBy, SortOrder, SortSpec};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -283,6 +284,32 @@ pub enum PickStart {
     /// The folder a copy or a move was sent to last, when it can take the items; else the
     /// other pane's.
     Last,
+}
+
+/// How the text of the filter box is taken (its menu, FIND-01): `filter_by = "wildcards"`,
+/// `"text"` or `"regex"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FilterBy {
+    /// `*` and `?` stand for other characters and `;` goes between patterns; a text without
+    /// `*` and `?` is found anywhere in a name.
+    #[default]
+    Wildcards,
+    /// The text as it is, found anywhere in a name.
+    Text,
+    /// A regular expression, found anywhere in a name.
+    Regex,
+}
+
+impl FilterBy {
+    /// How the pattern of the filter is written.
+    pub fn syntax(self) -> PatternSyntax {
+        match self {
+            FilterBy::Wildcards => PatternSyntax::Loose,
+            FilterBy::Text => PatternSyntax::Text,
+            FilterBy::Regex => PatternSyntax::Regex,
+        }
+    }
 }
 
 /// Where a folder that another program asks the app to open goes (보기 ▸ 설정 ▸ 밖에서 연 폴더,
@@ -555,6 +582,12 @@ pub struct Settings {
     /// The rows of 자세히, 목록 and 아이콘 start with a checkbox that selects them (NAV-15).
     #[serde(deserialize_with = "or_default")]
     pub checkbox_select: bool,
+    /// How the filter box takes its text (FIND-01): wildcards unless the file says `"text"` or
+    /// `"regex"`. A file without the key (0.8.0 and before), or with a value this version cannot
+    /// read, takes wildcards; not written while it does. A key added beside the others: the
+    /// version stays.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub filter_by: FilterBy,
     /// What a copy or a move does when one of its items fails (XFER-09): it carries on unless
     /// the file says `"ask"`. A file without the key (0.4.0 and before), or with a value this
     /// version cannot read, carries on.
@@ -662,6 +695,7 @@ impl Default for Settings {
             long_press: true,
             long_press_ms: LONG_PRESS_DEFAULT_MS,
             checkbox_select: false,
+            filter_by: FilterBy::default(),
             on_error: OnError::default(),
             pick_start: PickStart::default(),
             open_in: OpenIn::default(),
@@ -1619,6 +1653,7 @@ impl Settings {
             long_press: self.long_press,
             long_press_ms: self.long_press_ms,
             checkbox_select: self.checkbox_select,
+            filter_by: self.filter_by,
             on_error: self.on_error,
             pick_start: self.pick_start,
             open_in: self.open_in,
@@ -2046,6 +2081,7 @@ mod tests {
             long_press: false,
             long_press_ms: 800,
             checkbox_select: true,
+            filter_by: FilterBy::Regex,
             on_error: OnError::Ask,
             pick_start: PickStart::Last,
             open_in: OpenIn::Window,
@@ -2321,6 +2357,38 @@ mod tests {
         .expect("written");
         let loaded = load(dir.path()).settings;
         assert_eq!(drag(&loaded), (DragDefault::Move, true, false));
+        assert_eq!(loaded.theme, ThemeChoice::Dark);
+    }
+
+    #[test]
+    fn the_way_of_the_filter_is_kept_and_an_unknown_one_is_the_default() {
+        assert_eq!(Settings::default().filter_by, FilterBy::Wildcards);
+        assert_eq!(FilterBy::Wildcards.syntax(), PatternSyntax::Loose);
+        assert_eq!(FilterBy::Text.syntax(), PatternSyntax::Text);
+        assert_eq!(FilterBy::Regex.syntax(), PatternSyntax::Regex);
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(FILE_NAME);
+        for (choice, line) in [
+            (FilterBy::Wildcards, None),
+            (FilterBy::Text, Some("filter_by = \"text\"")),
+            (FilterBy::Regex, Some("filter_by = \"regex\"")),
+        ] {
+            let settings = Settings {
+                filter_by: choice,
+                ..Settings::default()
+            };
+            settings.save(dir.path()).expect("saved");
+            let text = std::fs::read_to_string(&file).expect("read");
+            match line {
+                Some(line) => assert!(text.contains(line), "{text}"),
+                // The default is not written: a 0.8.0 file saves as it did.
+                None => assert!(!text.contains("filter_by"), "{text}"),
+            }
+            assert_eq!(load(dir.path()), writable(settings));
+        }
+        std::fs::write(&file, "filter_by = \"smell\"\ntheme = \"dark\"\n").expect("written");
+        let loaded = load(dir.path()).settings;
+        assert_eq!(loaded.filter_by, FilterBy::Wildcards);
         assert_eq!(loaded.theme, ThemeChoice::Dark);
     }
 

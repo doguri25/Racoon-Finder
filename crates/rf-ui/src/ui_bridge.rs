@@ -46,7 +46,7 @@ use crate::places::{Place, PlaceKind, recent_slot};
 use crate::preview::PreviewContent;
 use crate::properties::{self, Properties, Verdict};
 use crate::selection::Selection;
-use crate::settings::{DragDefault, FontScale, OpenIn};
+use crate::settings::{DragDefault, FilterBy, FontScale, OpenIn};
 use crate::state::drop_rule::DropChoice;
 use crate::state::{
     AppState, Column, Completion, DropSpot, HistoryView, LEFT, LinkFacts, MenuFacts, Names,
@@ -1590,6 +1590,16 @@ pub fn drag_default_of(number: i32) -> Option<DragDefault> {
     }
 }
 
+/// The number of the item of the filter box's menu that `by` is (the window's `filter-by`,
+/// `state::pane_menus::filter_menu`).
+pub fn filter_by_number(by: FilterBy) -> i32 {
+    match by {
+        FilterBy::Wildcards => 0,
+        FilterBy::Text => 1,
+        FilterBy::Regex => 2,
+    }
+}
+
 /// The number of the item of 보기 ▸ 설정 ▸ 밖에서 연 폴더 that `open_in` is (the window's
 /// `open-in`): 0 새 탭, 1 새 창, 2 활성 패널.
 pub fn open_in_number(open_in: OpenIn) -> i32 {
@@ -2680,7 +2690,7 @@ pub fn pattern_view(dialog: &PatternDialog) -> PatternView {
     };
     PatternView {
         initial: dialog.initial.as_str().into(),
-        regex: dialog.choice.syntax == crate::pattern::PatternSyntax::Regex,
+        regex: dialog.choice.syntax == rf_search::PatternSyntax::Regex,
         ignore_case: !dialog.choice.match_case,
         add: dialog.choice.add,
         count,

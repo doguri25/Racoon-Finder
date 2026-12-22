@@ -23,12 +23,12 @@ use rf_jobs::{
 use rf_vfs::TrashItem;
 
 use crate::i18n::Spoken;
-use crate::pattern::{NamePattern, PatternError, PatternSyntax};
 use crate::pick::Picker;
 use crate::resolver::QuestionId;
 use crate::state::FolderView;
 use crate::update::NewVersion;
 use crate::words::{self, JobWork};
+use rf_search::{NamePattern, PatternError, PatternSyntax};
 
 /// A window over the main window. While one shows, the main window takes no keys or clicks.
 #[derive(Clone, Debug, PartialEq, Eq)]

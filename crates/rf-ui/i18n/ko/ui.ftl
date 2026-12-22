@@ -14,6 +14,10 @@ toolbar-delete = 삭제
 toolbar-select = 선택
 toolbar-view = 보기
 toolbar-filter = 이 폴더에서 거르기
+filter-menu-name = 거르는 방식
+filter-wildcards = 와일드카드 (*, ?)
+filter-text = 글자 그대로
+filter-regex = 정규식
 
 ## 명령: 도구 모음과 항목·폴더의 메뉴
 

@@ -1,6 +1,6 @@
-//! Patterns that choose rows by their names (NAV-15 패턴으로 선택): wildcards or a regular
-//! expression, ignoring case or not. The UI thread only builds a pattern (and says why a text is
-//! none); a worker matches the names (`state::MatchRequest`).
+//! Patterns that choose items by their names: wildcards, a text as it is, or a regular
+//! expression, ignoring case or not. The filter box (FIND-01), 찾기 (FIND-02) and 패턴으로 선택
+//! (NAV-15) take them.
 
 use std::ffi::OsStr;
 
@@ -16,6 +16,12 @@ pub enum PatternSyntax {
     /// `?` or a `*` in its place (`a?b.txt` for `a;b.txt`): a `;` always ends a pattern.
     #[default]
     Wildcard,
+    /// Wildcards as the filter box and 찾기 take them: a pattern with a `*` or a `?` matches a
+    /// whole name, as [`PatternSyntax::Wildcard`] does, and one with neither is found anywhere
+    /// in a name, so that `보고` finds `3월 보고서.txt` and `*.jpg` finds the pictures.
+    Loose,
+    /// The text as it is, its signs and spaces too, found anywhere in a name.
+    Text,
     /// A regular expression (the syntax of the `regex` crate), found anywhere in a name.
     Regex,
 }
@@ -36,11 +42,13 @@ pub enum PatternError {
 pub const MAX_PATTERN_CHARS: usize = 1_000;
 
 /// The most memory, in bytes, a pattern compiles to, and its lazy DFA may take: the `regex`
-/// crate matches in time linear in the name, and this keeps the factor of the pattern small.
+/// crate matches in time linear in the name, and this keeps the factor of the pattern small. The
+/// filter box matches every row on the UI thread at each key; patterns of about this size took
+/// 25 ms or less there for 100,000 names (measured on the development container).
 pub const PATTERN_SIZE_LIMIT: usize = 1 << 20;
 
-/// A pattern the names of rows are matched against (NAV-15 패턴 선택): wildcards or a regular
-/// expression ([`PatternSyntax`]), ignoring case or not. A name that is not Unicode is matched
+/// A pattern the names of items are matched against: wildcards, a text or a regular expression
+/// ([`PatternSyntax`]), ignoring case or not. A name that is not Unicode is matched
 /// as the screen shows it, its bytes that are no text replaced.
 ///
 /// On macOS, whose volumes take the two Unicode forms of a name (NFC and NFD) for one name, the
@@ -80,19 +88,26 @@ impl NamePattern {
         let text = name_text(OsStr::new(text), folding);
         let text = text.as_ref();
         let body = match syntax {
-            PatternSyntax::Wildcard => {
+            PatternSyntax::Wildcard | PatternSyntax::Loose => {
                 let parts: Vec<String> = text
                     .split(';')
                     .map(str::trim)
                     .filter(|part| !part.is_empty())
-                    .map(wildcard_regex)
+                    .map(|part| {
+                        if syntax == PatternSyntax::Loose && !part.contains(['*', '?']) {
+                            regex::escape(part)
+                        } else {
+                            format!("^{}$", wildcard_regex(part))
+                        }
+                    })
                     .collect();
                 if parts.is_empty() {
                     return Ok(None);
                 }
-                format!("^(?:{})$", parts.join("|"))
+                parts.join("|")
             }
-            PatternSyntax::Regex if text.is_empty() => return Ok(None),
+            _ if text.is_empty() => return Ok(None),
+            PatternSyntax::Text => regex::escape(text),
             PatternSyntax::Regex => text.to_owned(),
         };
         // `s`: a `.` and a `*` stand for a line break too, which a name may have on Unix.
@@ -151,9 +166,10 @@ mod tests {
         let nfd = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.txt";
         let nfc = "한글.txt";
         for syntax in [PatternSyntax::Wildcard, PatternSyntax::Regex] {
-            let two = match syntax {
-                PatternSyntax::Wildcard => "??.txt",
-                PatternSyntax::Regex => "^..\\.txt$",
+            let two = if syntax == PatternSyntax::Regex {
+                "^..\\.txt$"
+            } else {
+                "??.txt"
             };
             // `?` (or `.`) is a whole syllable on macOS, whichever form the name has.
             let mac = pattern_on(two, syntax, true, Os::MacOs);
@@ -239,8 +255,43 @@ mod tests {
     }
 
     #[test]
+    fn loose_wildcards_find_a_plain_text_anywhere_and_a_wildcard_as_a_whole_name() {
+        let names = ["3월 보고서.txt", "보고.jpg", "a.JPG", "jpg", "보a고"];
+        let find = |text| matching(&pattern(text, PatternSyntax::Loose, true), &names);
+        assert_eq!(find("보고"), ["3월 보고서.txt", "보고.jpg"]);
+        assert_eq!(find("jpg"), ["보고.jpg", "a.JPG", "jpg"]);
+        assert_eq!(find("*.jpg"), ["보고.jpg", "a.JPG"]);
+        assert_eq!(find("보?고"), ["보a고"]);
+        // Each pattern between `;` in its own way, the spaces around it no part of it.
+        assert_eq!(find("보고서 ; ?.jpg"), ["3월 보고서.txt", "a.JPG"]);
+        // Other signs are themselves.
+        assert_eq!(
+            matching(
+                &pattern("(1).", PatternSyntax::Loose, true),
+                &["a(1).b", "a1b"]
+            ),
+            ["a(1).b"]
+        );
+    }
+
+    #[test]
+    fn a_text_is_found_anywhere_with_its_signs_as_they_are() {
+        let names = ["a*b", "ab", "axb", "a b;c", "A*B.txt"];
+        let find = |text, ignore| matching(&pattern(text, PatternSyntax::Text, ignore), &names);
+        assert_eq!(find("a*b", true), ["a*b", "A*B.txt"]);
+        assert_eq!(find("a*b", false), ["a*b"]);
+        assert_eq!(find(" b;", true), ["a b;c"]);
+        assert_eq!(find("?", true), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_text_that_is_no_pattern_says_why() {
-        for syntax in [PatternSyntax::Wildcard, PatternSyntax::Regex] {
+        for syntax in [
+            PatternSyntax::Wildcard,
+            PatternSyntax::Loose,
+            PatternSyntax::Text,
+            PatternSyntax::Regex,
+        ] {
             assert_eq!(NamePattern::new("", syntax, true, Os::Other), Ok(None));
             let long = "a".repeat(MAX_PATTERN_CHARS + 1);
             assert_eq!(

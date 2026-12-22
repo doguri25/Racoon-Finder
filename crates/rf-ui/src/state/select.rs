@@ -25,8 +25,8 @@ use crate::dialogs::{Counting, Modal, PatternChoice, PatternDialog};
 use crate::format::file_extension;
 use crate::keys::Command;
 use crate::pane::{next_generation, search_key};
-use crate::pattern::{NamePattern, PatternSyntax};
 use crate::words;
+use rf_search::{NamePattern, PatternSyntax};
 
 /// The names of a pane's rows for a worker to match against a pattern
 /// ([`MatchRequest::run`]), with the generation of the request.

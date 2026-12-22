@@ -115,7 +115,7 @@ use crate::preview::{self, PREVIEW_DELAY};
 use crate::properties::{MeasureNews, Tally};
 use crate::resolver::Question;
 use crate::settings::{
-    FontScale, Look, OnError, PickStart, Saver, Session, Settings, Waiting, WindowSession,
+    FilterBy, FontScale, Look, OnError, PickStart, Saver, Session, Settings, Waiting, WindowSession,
 };
 use crate::state::long_press::Spot;
 use crate::state::{
@@ -2628,6 +2628,7 @@ impl Controller {
             state.set_long_press(settings.long_press);
             state.set_long_press_ms(settings.long_press_ms);
             state.set_checkbox_select(settings.checkbox_select);
+            state.set_filter_by(settings.filter_by);
         }
         state.offer_system_menu(rf_platform::shell::SYSTEM_MENU);
         state.set_removal_offer(self.removal.borrow().as_ref().and_then(|c| c.offer));
@@ -3855,7 +3856,17 @@ impl Controller {
         });
     }
 
-    /// The toggles of 보기 ▸ 설정, 선택 and 보기 ▸ 작업 패널: true when `name` was one of them.
+    /// The menu of the filter box chose `by`: the rows are filtered in that way, and the box
+    /// takes the keys again, to go on typing.
+    fn filter_by(&self, by: FilterBy) {
+        self.update(|state| {
+            state.set_filter_by(by);
+            vec![Effect::FocusFilter]
+        });
+    }
+
+    /// The toggles of 보기 ▸ 설정, 선택 and 보기 ▸ 작업 패널, and the ways of the filter box: true
+    /// when `name` was one of them.
     fn toggle_command(&self, name: &str) -> bool {
         match name {
             "toggle-move-undo-toast" => {
@@ -3900,6 +3911,9 @@ impl Controller {
                     Vec::new()
                 });
             }
+            "filter-wildcards" => self.filter_by(FilterBy::Wildcards),
+            "filter-text" => self.filter_by(FilterBy::Text),
+            "filter-regex" => self.filter_by(FilterBy::Regex),
             "toggle-thumbnails" => {
                 self.update(|state| {
                     state.set_show_thumbnails(!state.show_thumbnails());
@@ -4659,6 +4673,8 @@ impl Controller {
             window.set_long_press(state.long_press());
             window.set_long_press_ms(i32::from(state.long_press_ms()));
             window.set_checkbox_select(state.checkbox_select());
+            window.set_filter_by(ui_bridge::filter_by_number(state.filter_by()));
+            window.set_filter_wrong(state.filter_wrong());
             window.set_system_menu_first(state.system_menu_first());
             show_layout(&window, state.layout(), state.syncing());
             window.set_preview_fits(!state.preview_cramped());

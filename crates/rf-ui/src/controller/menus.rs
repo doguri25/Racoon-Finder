@@ -38,7 +38,9 @@ use crate::state::list_menus::{
 use crate::state::menu::{
     MAX_DEPTH, MenuId, MenuItem, MenuMetrics, MenuModel, MenuOutcome, ShownLevel,
 };
-use crate::state::pane_menus::{HeadMenuFacts, TabMenuFacts, head_menu, select_menu, tab_menu};
+use crate::state::pane_menus::{
+    HeadMenuFacts, TabMenuFacts, filter_menu, head_menu, select_menu, tab_menu,
+};
 use crate::state::sidebar_menus::{
     FavoriteMenuFacts, favorite_menu, favorites_blank_menu, row_add_menu,
 };
@@ -77,6 +79,8 @@ enum About {
     Tab { side: i32, index: i32 },
     /// `select`: the 선택 menu of the toolbar, of the active pane.
     Select,
+    /// `filter`: the menu of the filter box.
+    Filter,
     /// `favorite:TREE:INDEX`: the menu of favorite `index` in tree `tree`'s sidebar (0 the shared
     /// tree or the left pane's, 1 the right pane's).
     Favorite { tree: i32, index: i32 },
@@ -119,6 +123,7 @@ impl About {
             "head" => side().map(|side| About::Heads { side }),
             "tab" => side_and().map(|(side, index)| About::Tab { side, index }),
             "select" => Some(About::Select),
+            "filter" => Some(About::Filter),
             "favorite" => side_and().map(|(tree, index)| About::Favorite { tree, index }),
             "favorites" => side().map(|tree| About::FavoritesBlank { tree }),
             "add-folder" => side_and().map(|(tree, row)| About::AddFolder { tree, row }),
@@ -542,6 +547,10 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
             word("select-menu-name"),
             select_menu(window.get_checkbox_select(), &word, &key),
         ),
+        About::Filter => (
+            word("filter-menu-name"),
+            filter_menu(window.get_filter_by(), &word),
+        ),
         About::Favorite { tree, index } => (
             word("favorite-menu-name"),
             favorite_menu(favorite_facts(window, tree, index), &word, &key),
@@ -775,7 +784,7 @@ fn carry_out(window: &MainWindow, about: About, id: &MenuId) {
             window.invoke_tab_command(side, index, id.as_str().into());
             window.invoke_focus_panes();
         }
-        About::Select => window.invoke_command(id.as_str().into()),
+        About::Select | About::Filter => window.invoke_command(id.as_str().into()),
         About::Favorite { tree, index } => {
             window.invoke_favorite_command(tree, index, id.as_str().into());
         }

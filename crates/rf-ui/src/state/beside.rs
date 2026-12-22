@@ -65,6 +65,7 @@ impl AppState {
         self.set_long_press(settings.long_press);
         self.set_long_press_ms(settings.long_press_ms);
         self.set_checkbox_select(settings.checkbox_select);
+        self.set_filter_by(settings.filter_by);
         effects
     }
 

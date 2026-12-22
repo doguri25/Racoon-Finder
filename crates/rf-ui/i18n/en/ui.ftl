@@ -15,6 +15,10 @@ toolbar-delete = Delete
 toolbar-select = Select
 toolbar-view = View
 toolbar-filter = Filter
+filter-menu-name = Filter By
+filter-wildcards = Wildcards (*, ?)
+filter-text = Plain Text
+filter-regex = Regex
 
 ## Commands: the toolbar and the menus of items and folders
 

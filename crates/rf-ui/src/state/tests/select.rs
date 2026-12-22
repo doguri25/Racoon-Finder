@@ -4,7 +4,7 @@
 use super::*;
 use crate::dialogs::{Counting, PatternDialog};
 use crate::pane::INLINE_SORT_ROWS;
-use crate::pattern::{PatternError, PatternSyntax};
+use rf_search::{PatternError, PatternSyntax};
 
 fn hidden(mut entry: Entry) -> Entry {
     entry.attributes |= Attributes::HIDDEN;
@@ -308,7 +308,7 @@ fn a_text_that_is_no_pattern_says_why_and_selects_nothing() {
     state.pattern_matched(request.run(&|| true).expect("not stopped"));
     assert_eq!(pattern_dialog(&state).count, Some(2));
     // Too long: said, and nothing asked.
-    let long = "a".repeat(crate::pattern::MAX_PATTERN_CHARS + 1);
+    let long = "a".repeat(rf_search::MAX_PATTERN_CHARS + 1);
     assert_eq!(state.pattern_edited(&long), []);
     assert_eq!(pattern_dialog(&state).problem, Some(PatternError::TooLong));
     // Esc closes it, selecting nothing.

@@ -45,7 +45,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::pattern::{NamePattern, PatternSyntax};
+    use rf_search::{NamePattern, PatternSyntax};
 
     fn request(generation: u64, rows: usize) -> MatchRequest {
         let names: Arc<[OsString]> = (0..rows)

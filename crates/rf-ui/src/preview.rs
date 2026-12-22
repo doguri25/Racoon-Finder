@@ -16,8 +16,8 @@
 //!   [`MAX_PIXELS`] in all, and the decoder may allocate [`MAX_DECODE_BYTES`] at most, so that a
 //!   small file that declares a huge image (a decompression bomb) costs nothing.
 //! - Any other file is read for its first [`TEXT_BYTES`]: a byte order mark (UTF-8, UTF-16)
-//!   names the encoding, or `chardetng` guesses it (UTF-8, EUC-KR, `Shift_JIS`, `windows-1252` …), and
-//!   `encoding_rs` decodes it. Bytes that are not text (a NUL, or many control characters) make
+//!   names the encoding, or it is guessed (UTF-8, EUC-KR, `Shift_JIS`, `windows-1252` …;
+//!   [`rf_search::text_encoding`]), and `encoding_rs` decodes it. Bytes that are not text (a NUL, or many control characters) make
 //!   it [`PreviewContent::Plain`]: its icon, kind, size and date.
 //! - A folder shows how many items it has, counted on the worker up to [`MAX_ITEMS_COUNTED`].
 //! - Every decoder runs inside `catch_unwind`: a file that makes one fail or panic shows "미리 볼
@@ -30,8 +30,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::time::Duration;
 
-use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
-use encoding_rs::Encoding;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
 use rf_core::{Attributes, EntryKind, ErrorKind, VPath};
@@ -446,17 +444,10 @@ fn refusal(error: &ImageError) -> ImageRefused {
 
 /// Reads `bytes`, the first part of a file (`whole` when it is all of it), as text.
 pub fn read_text(bytes: &[u8], whole: bool) -> TextRead {
-    let (encoding, body) = if let Some((encoding, mark)) = Encoding::for_bom(bytes) {
-        (encoding, &bytes[mark..])
-    } else {
-        // Text without a mark has no NUL; UTF-16 without one is not told (it is rare).
-        if bytes.contains(&0) {
-            return TextRead::Binary;
-        }
-        let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
-        detector.feed(bytes, whole);
-        (detector.guess(None, Utf8Detection::Allow), bytes)
+    let Some((encoding, mark)) = rf_search::text_encoding(bytes, whole) else {
+        return TextRead::Binary;
     };
+    let body = &bytes[mark..];
     let mut decoder = encoding.new_decoder_without_bom_handling();
     let room = decoder
         .max_utf8_buffer_length(body.len())

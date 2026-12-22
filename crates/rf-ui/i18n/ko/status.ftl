@@ -10,5 +10,7 @@ status-plus-folders = +폴더 { $count }개
 status-items = 항목 { $count }개
 # $filter: 거르기 글(끝을 줄였을 수 있다), $shown / $of: 보이는 항목 / 모든 항목.
 status-filter = 거르기: { $filter } · { $shown }/{ $of }
+# 거르기 칸의 글이 올바른 패턴이 아니어서 아무것도 거르지 않을 때. why는 notices.ftl의 pattern-*.
+status-filter-wrong = 거르기: { $filter } · { $why }
 # $free: 크기(내림).
 status-free = 남은 공간 { $free }

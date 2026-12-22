@@ -241,6 +241,10 @@ export component MainWindow inherits Window {
     in property <int> long-press-ms: 500;
     // 선택 ▸ 체크박스로 선택 (NAV-15): the rows of both panes start with a checkbox.
     in-out property <bool> checkbox-select;
+    // The menu of the filter box (FIND-01): how its text is taken, 0 wildcards, 1 the text as it
+    // is, 2 a regular expression; and whether the text is none, which hides no row.
+    in property <int> filter-by;
+    in property <bool> filter-wrong;
     // The payload of a drag of a tab, made by Rust as a left press shows the tab.
     in property <data-transfer> tab-drag-data;
     // The layout (Rust sets it from its state; the 보기 menu's marks are bound to it): two panes
@@ -910,6 +914,11 @@ export component MainWindow inherits Window {
         }
     }
 
+    // The menu of the filter box, under it and ending where it ends.
+    function open-filter-menu() {
+        root.open-app-menu("filter", filter-button.absolute-position.x, filter-box.absolute-position.y + filter-box.height + 4px, filter-button.width);
+    }
+
     // Shows pane `side`'s path as text to edit.
     public function edit-path(side: int) {
         if (side == 0) {
@@ -1438,40 +1447,70 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // The active pane shows only the rows whose names hold what is typed here.
-                    // Esc clears it, Enter and ↓ go back to the list.
-                    filter-box := Field {
+                    // The active pane shows only the rows whose names what is typed here finds. Esc
+                    // clears it, Enter and ↓ go back to the list, and Alt+↓, the key of a
+                    // drop-down list, opens the menu of the button at its end: how the text is
+                    // taken (FIND-01).
+                    Rectangle {
                         min-width: 120px;
                         preferred-width: 260px;
                         max-width: 260px;
                         height: 32px;
                         horizontal-stretch: 0;
-                        icon: "search";
-                        hint: Shortcuts.tip(Tr.toolbar-filter, Shortcuts.filter);
-                        label: Tr.toolbar-filter;
-                        edited(text) => {
-                            root.filter-edited(text);
-                        }
-                        accepted => {
-                            keys.focus();
-                        }
-                        key(event) => {
-                            if (event.text == Key.Escape) {
-                                self.text = "";
-                                root.filter-edited("");
+
+                        filter-box := Field {
+                            width: 100%;
+                            height: 100%;
+                            icon: "search";
+                            hint: Shortcuts.tip(Tr.toolbar-filter, Shortcuts.filter);
+                            label: Tr.toolbar-filter;
+                            wrong: root.filter-wrong;
+                            trailing: 20px;
+                            edited(text) => {
+                                root.filter-edited(text);
+                            }
+                            accepted => {
                                 keys.focus();
-                                return accept;
                             }
-                            if (event.text == Key.DownArrow) {
-                                keys.focus();
-                                return accept;
+                            key(event) => {
+                                if (event.text == Key.Escape) {
+                                    self.text = "";
+                                    root.filter-edited("");
+                                    keys.focus();
+                                    return accept;
+                                }
+                                if (event.text == Key.DownArrow) {
+                                    if (event.modifiers.alt) {
+                                        // Not while an input method composes: the menu would
+                                        // take the focus, and the syllable with it.
+                                        if (!self.composing) {
+                                            root.open-filter-menu();
+                                        }
+                                    } else {
+                                        keys.focus();
+                                    }
+                                    return accept;
+                                }
+                                // F6 leaves the field (the window's keys), but not while an input
+                                // method composes: the syllable would be lost with the focus.
+                                if (event.text == Key.F6 && self.composing) {
+                                    return accept;
+                                }
+                                reject
                             }
-                            // F6 leaves the field (the window's keys), but not while an input
-                            // method composes: the syllable would be lost with the focus.
-                            if (event.text == Key.F6 && self.composing) {
-                                return accept;
+                        }
+
+                        filter-button := ToolButton {
+                            x: parent.width - self.width - 4px;
+                            y: (parent.height - self.height) / 2;
+                            width: 24px;
+                            height: 24px;
+                            icon: "chevron-down";
+                            label: Tr.filter-menu-name;
+                            note: root.filter-by == 1 ? Tr.filter-text : root.filter-by == 2 ? Tr.filter-regex : Tr.filter-wildcards;
+                            clicked => {
+                                root.open-filter-menu();
                             }
-                            reject
                         }
                     }
                 }
