@@ -89,7 +89,7 @@ impl AppState {
         if self.quitting {
             return Vec::new();
         }
-        let mode = if self.in_archive(side) {
+        let mode = if self.in_archive(side) && !self.changes(self.tab(side).location()) {
             TransferMode::Copy
         } else {
             mode
@@ -581,6 +581,7 @@ impl AppState {
                 .filter(|_| self.tab(side).deep().is_some())
                 .and_then(|(path, _)| path.parent())
                 .unwrap_or_else(|| self.tab(side).location().clone()),
+            archives: Some(self.changeable().clone()),
         };
         for (path, entry) in items {
             match entry.kind {
@@ -676,6 +677,10 @@ impl AppState {
 
     /// Puts `target` first among the recent targets.
     fn remember_target(&mut self, target: VPath) {
+        // The recent places are folders of the disk.
+        if target.holder().is_some() {
+            return;
+        }
         self.recent.retain(|recent| *recent != target);
         self.recent.insert(0, target);
         self.recent.truncate(RECENT_TARGETS);

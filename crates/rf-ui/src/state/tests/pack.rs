@@ -348,7 +348,7 @@ fn a_folder_that_cannot_be_written_to_refuses() {
     choose(&mut state, &["a.jpg"]);
     refused(
         &mut state,
-        "압축 파일 안에서는 압축할 수 없습니다. 먼저 폴더로 복사하세요.",
+        "이 압축 파일 안에서는 압축할 수 없습니다. 먼저 폴더로 복사하세요.",
     );
     let mut state = trash::in_trash(&[]);
     refused(

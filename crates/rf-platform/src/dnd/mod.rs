@@ -90,6 +90,12 @@ impl Effects {
         };
         self.0 & one.0 != 0
     }
+
+    /// These but for `others`.
+    #[must_use]
+    pub const fn without(self, others: Effects) -> Effects {
+        Effects(self.0 & !others.0)
+    }
 }
 
 impl BitOr for Effects {

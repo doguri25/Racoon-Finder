@@ -1375,6 +1375,8 @@ impl Pane {
             LoadEvent::TrashItems { items, .. } => {
                 target.apply_trash_items(generation, items);
             }
+            // It is of the archive, not of this tab: the state keeps it.
+            LoadEvent::Archive { .. } => {}
             LoadEvent::Rescan { .. } => {
                 return Handled::Reload {
                     tab,

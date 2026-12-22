@@ -2621,21 +2621,21 @@ pub enum Blocked {
 }
 
 impl Blocked {
-    /// Whether it cannot be done in an archive either: it would change it, or needs a file of the
-    /// disk.
-    pub fn in_archive(self) -> bool {
+    /// Whether it cannot be done in an archive either: it needs a file of the disk, or would change
+    /// the archive and that takes no changes (`changes`).
+    pub fn in_archive(self, changes: bool) -> bool {
         match self {
             Blocked::NewFolder
             | Blocked::NewFile
             | Blocked::Paste
             | Blocked::Rename
-            | Blocked::Link
             | Blocked::Cut
+            | Blocked::Delete => !changes,
+            Blocked::Link
             | Blocked::OpenWith
             | Blocked::Terminal
             | Blocked::SystemFiles
             | Blocked::Share
-            | Blocked::Delete
             | Blocked::Pack
             | Blocked::Favorite => true,
             Blocked::Copy
@@ -2659,8 +2659,8 @@ pub fn shell_blocked(place: ShellPlace, what: Blocked) -> String {
     blocked(place, what)
 }
 
-/// The notice when a command does nothing in an archive: `압축 파일 안에서는 이름을 바꿀 수
-/// 없습니다. 압축 파일 안은 읽기만 됩니다.`
+/// The notice when a command does nothing in an archive: `이 압축 파일 안에서는 이름을 바꿀 수
+/// 없습니다. 폴더에 있는 ZIP과 7z(나뉜 것 제외)만 안을 고칠 수 있습니다.`
 pub fn archive_blocked(what: Blocked) -> String {
     blocked("archive", what)
 }
@@ -2964,6 +2964,11 @@ pub fn trash_unavailable(n: usize) -> String {
 /// would go for good.
 pub fn trash_refused(n: usize) -> String {
     t("trash-refused", &[("count", count(n))])
+}
+
+/// The question before items of an archive are deleted: no trash keeps them.
+pub fn delete_in_archive(n: usize) -> String {
+    t("delete-in-archive", &[("count", count(n))])
 }
 
 /// What the confirmation after an undo of a copy says first, once a worker has found every
@@ -3393,9 +3398,10 @@ pub fn pick_problem(validity: Validity, mode: TransferMode, at_least: bool) -> S
         Validity::SameFolder => "pick-problem-same-folder",
         Validity::NotAFolder => "pick-problem-not-a-folder",
         // The picker's targets are folders: no list of what is below one is among them.
-        Validity::ShellPlace | Validity::ForeignToTrash | Validity::DeepList => {
-            "pick-problem-shell-place"
-        }
+        Validity::ShellPlace
+        | Validity::ForeignToTrash
+        | Validity::DeepList
+        | Validity::FromArchive => "pick-problem-shell-place",
         Validity::InArchive => "pick-problem-in-archive",
         Validity::NotWritable => "pick-problem-not-writable",
         Validity::OtherVolume => "pick-problem-other-volume",
@@ -3688,6 +3694,7 @@ pub fn drop_refused(validity: Validity) -> String {
         Validity::NotAFolder => "drop-refused-not-a-folder",
         Validity::ShellPlace => "drop-refused-shell-place",
         Validity::InArchive => "drop-refused-in-archive",
+        Validity::FromArchive => "drop-refused-from-archive",
         Validity::DeepList => "drop-refused-deep-list",
         Validity::ForeignToTrash => "drop-refused-foreign-to-trash",
         // A place that takes them with a warning is no refusal; a drop never takes items out of

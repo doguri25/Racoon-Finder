@@ -16,7 +16,9 @@ drop-refused-into-source = 여기에 놓을 수 없습니다: 끌고 있는 폴�
 drop-refused-same-folder = 여기에 놓을 수 없습니다: 항목이 이미 이 폴더에 있습니다
 drop-refused-not-a-folder = 여기에 놓을 수 없습니다: 폴더가 아닙니다
 drop-refused-shell-place = 여기에 놓을 수 없습니다: 휴지통 목록과 내 PC에는 항목을 넣을 수 없습니다
-drop-refused-in-archive = 여기에 놓을 수 없습니다: 압축 파일 안은 읽기만 됩니다
+drop-refused-in-archive = 여기에 놓을 수 없습니다: 이 압축 파일은 읽기만 됩니다
+# 즐겨찾기나 휴지통 위로 압축 파일 안의 항목을 끌 때.
+drop-refused-from-archive = 여기에 놓을 수 없습니다: 압축 파일 안의 항목은 폴더에만 놓을 수 있습니다
 drop-refused-deep-list = 여기에 놓을 수 없습니다: 하위 폴더까지 모은 목록입니다. 폴더 위에 놓으세요
 drop-refused-foreign-to-trash = 여기에 놓을 수 없습니다: 다른 앱에서 끌어 온 항목은 그 앱에서 휴지통으로 보내세요
 

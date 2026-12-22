@@ -563,6 +563,8 @@ pub enum DeleteWhy {
     NoTrash,
     /// The trash refused the items.
     TrashRefused,
+    /// The items are in an archive, which keeps nothing it loses.
+    InArchive,
 }
 
 /// What a confirmation is for.
@@ -736,6 +738,7 @@ impl Confirm {
                     DeleteWhy::Asked => words::delete_permanently(count),
                     DeleteWhy::NoTrash => words::trash_unavailable(count),
                     DeleteWhy::TrashRefused => words::trash_refused(count),
+                    DeleteWhy::InArchive => words::delete_in_archive(count),
                 },
                 detail: words::names_line(&paths),
                 ok: words::delete_permanently_button().to_owned(),

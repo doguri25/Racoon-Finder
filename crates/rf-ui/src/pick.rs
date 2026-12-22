@@ -75,9 +75,22 @@ pub struct PickRequest {
     pub other_count: usize,
     /// The folder the items are in; the first one's, when they are in several.
     pub from_dir: VPath,
+    /// The archives known to take changes, by their files: the items go into them, and move out
+    /// of them. `None` for what never goes into an archive (a log, links, what is unpacked).
+    pub archives: Option<HashSet<VPath>>,
 }
 
 impl PickRequest {
+    /// Whether the folder `target`, which is in the archive `file`, takes the items, with what a
+    /// worker found there once it has.
+    fn goes_into(&self, file: &VPath, facts: Option<&TargetFacts>) -> bool {
+        self.archives.as_ref().is_some_and(|known| match facts {
+            // One that could not be looked at tells why itself.
+            Some(facts) => facts.writable || facts.folder.is_err(),
+            None => known.contains(file),
+        })
+    }
+
     /// Whether every item is in `folder` already.
     fn all_in(&self, folder: &VPath) -> bool {
         let in_folder = |source: &VPath, folder: &VPath| source.parent().as_ref() == Some(folder);
@@ -137,8 +150,10 @@ pub enum Validity {
     /// A place of the shell (휴지통, 내 PC, NAV-16): a list that nothing is copied or moved
     /// into. (A drop on the 휴지통 of the sidebar sends the items to the trash instead.)
     ShellPlace,
-    /// The inside of an archive, which nothing is put into: it can only be read.
+    /// The inside of an archive that takes no changes, or a place in one for what never goes there.
     InArchive,
+    /// No folder, for what is in an archive: only a folder takes that.
+    FromArchive,
     /// The part without a folder's row of a list of what is below a folder (the flat view, what
     /// a search found): a drop there would be in no folder the user can tell.
     DeepList,
@@ -257,10 +272,16 @@ pub fn validate(req: &PickRequest, target: &VPath, facts: Option<&TargetFacts>) 
     if !crate::tree::holds_folders(target) {
         return Validity::ShellPlace;
     }
-    if target.holder().is_some() {
+    if let Some(file) = target.holder()
+        && !req.goes_into(&file, facts)
+    {
         return Validity::InArchive;
     }
-    if req.sources.iter().any(|source| target.starts_with(source)) {
+    if req
+        .sources
+        .iter()
+        .any(|source| goes_into_itself(source, target))
+    {
         return Validity::IntoSource;
     }
     if req.mode == TransferMode::Move && req.all_in(target) {
@@ -284,6 +305,11 @@ pub fn validate(req: &PickRequest, target: &VPath, facts: Option<&TargetFacts>) 
         },
         _ => Validity::Ok,
     }
+}
+
+/// Whether the folder `target` is `source` or in it: an archive is where its file is.
+pub(crate) fn goes_into_itself(source: &VPath, target: &VPath) -> bool {
+    target.starts_with(source) || target.outermost().starts_with(source)
 }
 
 /// The folders the picker offers for `req`, under their heads: the folder of the other pane
@@ -338,6 +364,7 @@ pub fn log_request(log_dir: VPath) -> PickRequest {
         folder_count: 0,
         other_count: 0,
         from_dir: log_dir,
+        archives: None,
     }
 }
 
@@ -591,10 +618,12 @@ impl Picker {
         self.purpose != PickPurpose::Transfer
     }
 
-    /// Whether it can move the items as well as copy them: what is in an archive comes out as a
-    /// copy.
+    /// Whether it can move the items as well as copy them: what is in an archive that takes no
+    /// changes comes out as a copy.
     pub fn offers_move(&self) -> bool {
-        !self.without_options() && self.request.from_dir.holder().is_none()
+        let known = self.request.archives.as_ref();
+        let stays = |file: &VPath| !known.is_some_and(|known| known.contains(file));
+        !self.without_options() && !self.request.from_dir.holder().as_ref().is_some_and(stays)
     }
 
     /// Whether 링크는 가리키는 것을 복사 shows: for a copy of items alone. A move takes the
@@ -801,6 +830,7 @@ mod tests {
             folder_count: 1,
             other_count: 0,
             from_dir: a,
+            archives: None,
         }
     }
 
@@ -1141,6 +1171,7 @@ mod tests {
             folder_count: 0,
             other_count: 0,
             from_dir: a.clone(),
+            archives: None,
         };
         assert_eq!(summary(&files), "항목 3개 · 1.2 GB");
         let mixed = PickRequest {

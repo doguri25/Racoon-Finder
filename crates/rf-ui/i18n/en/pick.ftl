@@ -34,7 +34,7 @@ pick-problem-into-moved = Inside an item being moved, so it can't be chosen
 pick-problem-into-linked = Inside an item being linked to, so it can't be chosen
 pick-problem-same-folder = The folder the items are in, so it can't be chosen
 pick-problem-not-a-folder = The folder can't be found, so it can't be chosen
-pick-problem-in-archive = Nothing can be put in an archive
+pick-problem-in-archive = Nothing can be put in this archive
 pick-problem-shell-place = Nothing can be put in the { $os ->
         [windows] Recycle Bin or This PC
        *[other] Trash or Computer

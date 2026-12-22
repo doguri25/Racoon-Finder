@@ -952,6 +952,7 @@ impl AppState {
         let touched = touched_folders(&report.spec, &report.outputs);
         let mut effects = self.folders_changed(&touched);
         effects.extend(self.items_changed(&report));
+        effects.extend(self.archives_changed(&report));
         effects.extend(self.trash_changed(&report.spec));
         // A move a paste submitted empties the clipboard once it has moved everything.
         effects.extend(self.paste_ended(&report));
@@ -1397,8 +1398,11 @@ impl AppState {
     }
 
     /// Delete: the items go to the trash once a worker has found that there is one where they
-    /// are ([`Effect::CheckTrash`]).
+    /// are ([`Effect::CheckTrash`]). An archive has none: the user is asked at once.
     pub(super) fn trash(&mut self, side: usize) -> Vec<Effect> {
+        if self.in_archive(side) {
+            return self.delete_permanently(side);
+        }
         let paths = self.targets(side);
         if paths.first().and_then(VPath::parent).is_none() {
             return Vec::new();
@@ -1409,11 +1413,13 @@ impl AppState {
     /// Shift+Delete: a confirmation before the items are deleted for good.
     pub(super) fn delete_permanently(&mut self, side: usize) -> Vec<Effect> {
         let paths = self.targets(side);
+        let why = if self.in_archive(side) {
+            DeleteWhy::InArchive
+        } else {
+            DeleteWhy::Asked
+        };
         if !paths.is_empty() {
-            self.open(Modal::Confirm(Confirm::delete_permanently(
-                paths,
-                DeleteWhy::Asked,
-            )));
+            self.open(Modal::Confirm(Confirm::delete_permanently(paths, why)));
         }
         Vec::new()
     }
@@ -1665,7 +1671,7 @@ pub(super) fn touched_folders(spec: &JobSpec, outputs: &[VPath]) -> Vec<VPath> {
 
 /// The items a job of `spec` touched, as [`touched_paths`] names them but for what a copy only
 /// read, each once, with the address it had when the job renamed it.
-fn touched_items(spec: &JobSpec, outputs: &[VPath]) -> Vec<(VPath, Option<VPath>)> {
+pub(super) fn touched_items(spec: &JobSpec, outputs: &[VPath]) -> Vec<(VPath, Option<VPath>)> {
     let renamed = match spec {
         JobSpec::Rename { from, to } => Some((to, from)),
         JobSpec::Undo(UndoRecord::Renamed { from, to }) => Some((from, to)),

@@ -1009,6 +1009,7 @@ fn take_names(names: &mut Names, cursor: &mut Option<usize>, event: LoadEvent) {
         | LoadEvent::Vanished { .. }
         | LoadEvent::Space { .. }
         | LoadEvent::TrashItems { .. }
+        | LoadEvent::Archive { .. }
         | LoadEvent::Found { .. }
         | LoadEvent::Inside { .. }
         | LoadEvent::Locked { .. }

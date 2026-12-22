@@ -4,7 +4,7 @@
 //!
 //! - **Opening goes by the name alone** ([`AppState::open_file`]): no look at the file on this
 //!   thread. When its bytes turn out to be no archive the app reads, the tab goes back and the file
-//!   opens in its own app ([`AppState::not_an_archive`]).
+//!   opens in its own app ([`AppState::archive_event`]).
 //! - **A locked list asks for its password** ([`AppState::list_locked`]) over the pane that shows
 //!   it. The password goes to a worker ([`ArchiveWork::Unlock`]) and from there to the provider alone:
 //!   no state, log or setting keeps it. One that 기억 was off for is forgotten when no tab shows
@@ -16,10 +16,14 @@
 //!   ([`AppState::archive_refusal`]), and so is one that needs a file of the disk. A file opens in
 //!   its app from a copy (module `open_inside`).
 
+use std::collections::HashSet;
+
 use rf_archive::{Format, NameEncoding, Options};
 use rf_core::{Entry, EntryKind, ErrorKind, VPath};
+use rf_jobs::JobReport;
 use rf_vfs::Password;
 
+use super::jobs::touched_items;
 use super::menu::MenuItem;
 use super::{AppState, Effect, LEFT, RIGHT, load};
 use crate::dialogs::{Modal, PasswordDialog, PasswordFor};
@@ -120,6 +124,8 @@ pub struct ArchiveWays {
 pub(super) struct Archives {
     /// The tabs sent into a file by its name, until their listing says what the file is.
     opening: Vec<Opening>,
+    /// The files of the archives that jobs can change, as their last listing found.
+    changeable: HashSet<VPath>,
     /// The archives whose passwords are to be forgotten.
     lent: Vec<VPath>,
     /// Whether 기억 is on in the next window that asks for a password.
@@ -137,6 +143,7 @@ impl Default for Archives {
     fn default() -> Archives {
         Archives {
             opening: Vec::new(),
+            changeable: HashSet::new(),
             lent: Vec::new(),
             keep: true,
             looks: 0,
@@ -194,6 +201,47 @@ impl AppState {
     /// Whether pane `side` shows the inside of an archive.
     pub(super) fn in_archive(&self, side: usize) -> bool {
         self.archive_of(side).is_some()
+    }
+
+    /// The files of the archives whose insides take changes, as far as this window has listed them.
+    pub(super) fn changeable(&self) -> &HashSet<VPath> {
+        &self.archives.changeable
+    }
+
+    /// Whether `place` is in an archive that takes changes.
+    pub(super) fn changes(&self, place: &VPath) -> bool {
+        place
+            .holder()
+            .is_some_and(|file| self.archives.changeable.contains(&file))
+    }
+
+    /// Whether items can be put into the folder `folder`: one of a disk, or in an archive that
+    /// takes changes.
+    pub(super) fn takes_items(&self, folder: &VPath) -> bool {
+        folder.as_local().is_some() || self.changes(folder)
+    }
+
+    /// The job of `report` ended, of this window or another one: every tab in an archive it put
+    /// something into or took something out of lists its folder again, for no watch follows what is
+    /// in an archive. A list of what is below a folder looks at the items themselves
+    /// ([`AppState::items_changed`]).
+    pub(super) fn archives_changed(&mut self, report: &JobReport) -> Vec<Effect> {
+        if self.quitting {
+            return Vec::new();
+        }
+        let changed: HashSet<VPath> = touched_items(&report.spec, &report.outputs)
+            .into_iter()
+            .filter(|(path, _)| path.holder().is_some())
+            .map(|(path, _)| path.outermost())
+            .collect();
+        if changed.is_empty() {
+            return Vec::new();
+        }
+        self.relist(|tab| {
+            let place = tab.location();
+            let is_in = place.holder().is_some() && changed.contains(&place.outermost());
+            is_in && tab.deep().is_none()
+        })
     }
 
     /// How archives open and what shows of them (보기 ▸ 설정 ▸ 압축 파일).
@@ -331,10 +379,19 @@ impl AppState {
         effects
     }
 
-    /// Takes the end of a tab's first listing of a file it was sent into: when that is no archive
-    /// the app can read, the tab goes back to where it was, and the file opens in its own app
-    /// unless its inside was asked for. `None` for any other event.
-    pub(super) fn not_an_archive(&mut self, event: &LoadEvent) -> Option<Vec<Effect>> {
+    /// Takes what the listing of a folder in an archive tells of that, and the end of a tab's first
+    /// listing of a file it was sent into: when that is no archive the app can read, the tab goes
+    /// back to where it was, and the file opens in its own app unless its inside was asked for.
+    /// `None` for any other event.
+    pub(super) fn archive_event(&mut self, event: &LoadEvent) -> Option<Vec<Effect>> {
+        if let LoadEvent::Archive { file, changes, .. } = event {
+            if *changes {
+                self.archives.changeable.insert(file.clone());
+            } else {
+                self.archives.changeable.remove(file);
+            }
+            return Some(Vec::new());
+        }
         if !matches!(
             event,
             LoadEvent::Failed { .. }
@@ -605,6 +662,7 @@ impl AppState {
         if !self.in_archive(side) {
             return None;
         }
+        let changes = self.changes(self.tab(side).location());
         let what = match command {
             Command::NewFolder => Blocked::NewFolder,
             Command::Rename => Blocked::Rename,
@@ -618,7 +676,8 @@ impl AppState {
             Command::SystemMenu | Command::ContextMenu => return Some(self.app_menu(side)),
             _ => return None,
         };
-        Some(vec![Effect::Notice(words::archive_blocked(what))])
+        what.in_archive(changes)
+            .then(|| vec![Effect::Notice(words::archive_blocked(what))])
     }
 }
 

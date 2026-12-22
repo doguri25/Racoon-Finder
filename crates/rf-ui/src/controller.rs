@@ -4335,11 +4335,7 @@ impl Controller {
             Done::Read { token, result } => {
                 self.update(|state| state.clipboard_read(token, result));
             }
-            Done::Inside {
-                token,
-                items,
-                change,
-            } => self.update(|state| state.inside_read(token, items, change)),
+            Done::Inside { token, items } => self.update(|state| state.inside_read(token, items)),
             Done::Paths(result) => self.update(|state| state.paths_copied(result)),
             Done::Text { token, result } => {
                 self.update(|state| state.checksum_copied(token, result));

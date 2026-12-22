@@ -14,6 +14,16 @@ delete-permanently =
         [windows] Recycle Bin
        *[other] Trash
     } and can't be undone.
+# In an archive.
+delete-in-archive =
+    Permanently delete { $count ->
+        [one] 1 item
+       *[other] { $count } items
+    } from the archive?
+    This skips the { $os ->
+        [windows] Recycle Bin
+       *[other] Trash
+    } and can't be undone.
 
 ## Deleting items of the Recycle Bin or Trash, and emptying it. $size: the size of all the
 ## items, when it is known.
@@ -139,7 +149,7 @@ shell-blocked =
             [windows] Recycle Bin
            *[other] Trash
         }. Items there can be restored or deleted permanently.
-        [archive] an archive. { $what ->
+        [archive] this archive. { $what ->
             [favorite] The folder it is in can be added.
             [open_with] Copy it to a folder first.
             [terminal] Copy it to a folder first.
@@ -147,7 +157,7 @@ shell-blocked =
             [share] Copy it to a folder first.
             [link] Copy it to a folder first.
             [pack] Copy it to a folder first.
-           *[other] What is inside can only be read.
+           *[other] Only the inside of a ZIP or 7z in a folder, not split, can be changed.
         }
        *[computer] { $os ->
             [windows] This PC

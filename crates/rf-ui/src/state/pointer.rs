@@ -367,6 +367,10 @@ impl AppState {
             return Vec::new();
         }
         let tab = self.tab(target.side);
+        // An archive that takes no changes says so for the key, not for a click.
+        if !self.takes_items(tab.location()) {
+            return Vec::new();
+        }
         let selection = tab.selection();
         if selection.len() != 1 || !selection.is_selected(&target.name) {
             return Vec::new();

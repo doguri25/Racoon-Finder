@@ -108,7 +108,8 @@ pub use address::{
 pub use archive::{ArchiveWays, ArchiveWork, name_encoding_of};
 pub use beside::JobSeed;
 pub use clipboard::{
-    CLEAR_TRIES, ClipboardFailure, ClipboardWork, CutLeft, PathForm, file_url, path_text,
+    CLEAR_TRIES, ClipboardFailure, ClipboardWork, CutLeft, InsideItems, PathForm, file_url,
+    path_text,
 };
 pub use copies::copy_origins;
 pub use drag::{
@@ -1398,7 +1399,7 @@ impl AppState {
             Ok(effects) => return effects,
             Err(event) => event,
         };
-        if let Some(effects) = self.not_an_archive(&event) {
+        if let Some(effects) = self.archive_event(&event) {
             return effects;
         }
         // A tab reopened at a folder that is gone by now goes where the tab of a vanished
@@ -1664,6 +1665,7 @@ impl AppState {
             | LoadEvent::Vanished { .. }
             | LoadEvent::Space { .. }
             | LoadEvent::TrashItems { .. }
+            | LoadEvent::Archive { .. }
             | LoadEvent::Inside { .. }
             | LoadEvent::Locked { .. }
             | LoadEvent::Names { .. } => Vec::new(),

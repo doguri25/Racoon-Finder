@@ -4475,6 +4475,7 @@ mod tests {
             folder_count: 1,
             other_count: 0,
             from_dir: a.clone(),
+            archives: None,
         };
         let groups = crate::pick::quick_targets(&pick, &temp("b"), &[], &[], &[]);
         let place = Place {

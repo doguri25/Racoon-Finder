@@ -158,6 +158,7 @@ impl AppState {
             folder_count: 0,
             other_count: 0,
             from_dir: draft.folder.clone(),
+            archives: None,
         };
         let opposite = self.tab(RIGHT - side).location().clone();
         let tabs = self.open_tab_folders();

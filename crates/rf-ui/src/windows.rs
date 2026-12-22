@@ -372,6 +372,7 @@ mod tests {
                 folder_count: 0,
                 other_count: 0,
                 from_dir: folder,
+                archives: None,
             },
         });
         let (once, again) = (flight().expect("in flight"), flight().expect("in flight"));

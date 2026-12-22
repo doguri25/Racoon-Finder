@@ -249,7 +249,11 @@ impl AppState {
     pub(super) fn blocked_here(&self, side: usize, what: Blocked) -> Option<Vec<Effect>> {
         let text = match self.shell_place_of(side) {
             Some(place) => words::shell_blocked(place, what),
-            None if self.in_archive(side) && what.in_archive() => words::archive_blocked(what),
+            None if self.in_archive(side)
+                && what.in_archive(self.changes(self.tab(side).location())) =>
+            {
+                words::archive_blocked(what)
+            }
             None => return None,
         };
         if self.modal.is_some() || self.quitting {
@@ -383,6 +387,7 @@ impl AppState {
             folder_count: items.iter().filter(|item| item.is_dir).count(),
             other_count: 0,
             from_dir: bin.unwrap_or_else(|| trash.clone()),
+            archives: None,
         };
         let opposite = self.tab(super::RIGHT - side).location().clone();
         let tabs = self.open_tab_folders();

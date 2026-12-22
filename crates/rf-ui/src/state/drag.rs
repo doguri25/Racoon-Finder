@@ -186,9 +186,11 @@ pub(super) struct AskedDrop {
 }
 
 impl AskedDrop {
-    /// Whether the menu offers 압축해서 넣기: an archive is made of copies, and of files on a disk.
+    /// Whether the menu offers 압축해서 넣기: an archive is made of copies, of files on a disk, and
+    /// goes into a folder there.
     pub(super) fn can_pack(&self) -> bool {
         self.allowed.contains(DropEffect::Copy)
+            && self.folder.as_local().is_some()
             && self.sources.iter().all(|path| path.as_local().is_some())
     }
 }
@@ -292,6 +294,17 @@ pub(super) struct PendingClick {
     /// The row's item, which the click finds by its name: rows may come and go meanwhile.
     name: OsString,
     ctrl: bool,
+}
+
+/// What a drag that `allowed` these can do with items of `from` (`None`: of another app) in
+/// `folder`: no link leads to an item of an archive, and none is made in one.
+pub(super) fn allowed_at(from: Option<&VPath>, folder: &VPath, allowed: Effects) -> Effects {
+    let is_inside = |place: &VPath| place.holder().is_some();
+    if is_inside(folder) || from.is_some_and(is_inside) {
+        allowed.without(Effects::LINK)
+    } else {
+        allowed
+    }
 }
 
 impl AppState {
@@ -499,12 +512,15 @@ impl AppState {
         {
             return;
         }
+        // The folders it passes over here are of the archives this window knows.
+        let mut request = flight.request.clone();
+        request.archives = Some(self.changeable().clone());
         self.beside_drag = Some(BesideDrag {
             window: flight.window,
             drag: Drag {
                 id: flight.id,
                 side: self.active,
-                request: flight.request.clone(),
+                request,
                 takes: HashMap::new(),
                 shown: None,
                 out: true,
@@ -628,8 +644,10 @@ impl AppState {
     /// What a drop of items from `from` (their folder, or one of them) into `folder` does, with
     /// the keys `mods`, the setting, and a drag that `allowed` these (a drag of this window's
     /// allows a copy, a move and a link). The drives are those of the sidebar, which a worker found (none
-    /// known yet: another drive), looked at only for the system's way. What is in an archive comes
-    /// out as a copy, whatever the keys and the setting: the archive stays as it is.
+    /// known yet: another drive), looked at only for the system's way. An archive counts as a drive
+    /// of its own, and what goes into one or out of it is copied unless the keys say otherwise, also
+    /// where drops move: the originals stay. What is in one that takes no changes comes out as a
+    /// copy, whatever the keys and the setting.
     pub(super) fn drop_choice(
         &self,
         from: &VPath,
@@ -637,10 +655,19 @@ impl AppState {
         mods: DragMods,
         allowed: Effects,
     ) -> DropChoice {
-        if from.holder().is_some() {
+        if self.stays(from) {
             return drop_rule::only_copy(allowed);
         }
+        let allowed = allowed_at(Some(from), folder, allowed);
+        let crosses = from.holder() != folder.holder();
+        let default = match self.drag_default {
+            DragDefault::Move if crosses => DragDefault::Copy,
+            default => default,
+        };
         let same_volume = || {
+            if crosses || from.holder().is_some() {
+                return !crosses;
+            }
             let drives: Vec<PathBuf> = self
                 .places
                 .iter()
@@ -652,7 +679,13 @@ impl AppState {
                 _ => false,
             }
         };
-        drop_rule::choose(Os::CURRENT, self.drag_default, mods, allowed, same_volume)
+        drop_rule::choose(Os::CURRENT, default, mods, allowed, same_volume)
+    }
+
+    /// Whether the items of `from` stay where they are whatever is done with them: it is in an
+    /// archive that takes no changes.
+    fn stays(&self, from: &VPath) -> bool {
+        from.holder().is_some() && !self.changes(from)
     }
 
     /// Why the place `spot` does not take the items of the drag whose payload carries `id`,
@@ -668,9 +701,13 @@ impl AppState {
         let folder = self.spot_folder(spot)?;
         let deep = self.deep_list_at(spot);
         let to_trash = self.trash_spot(spot);
+        let changes = self.takes_items(&folder);
         let drag = self.drag_mut(id)?;
         let from_archive = drag.request.from_dir.holder().is_some();
-        if (to_trash && from_archive) || (deep && folder.holder().is_some()) {
+        if to_trash && from_archive {
+            return Some(Validity::FromArchive);
+        }
+        if deep && !changes && folder.holder().is_some() {
             return Some(Validity::InArchive);
         }
         if deep {
@@ -724,7 +761,11 @@ impl AppState {
                 matches!(spot, DropSpot::Pane { side, .. } if self.drag_side(id) == Some(side));
             return match self.drop_refused(id, spot) {
                 Some(why @ Validity::ShellPlace) => Some(why),
-                Some(why @ (Validity::DeepList | Validity::InArchive)) if !gave_up => Some(why),
+                Some(why @ (Validity::DeepList | Validity::InArchive | Validity::FromArchive))
+                    if !gave_up =>
+                {
+                    Some(why)
+                }
                 _ => None,
             }
             .map(|why| Effect::Notice(words::drop_refused(why)))
@@ -744,10 +785,10 @@ impl AppState {
                 paths: drag.request.sources,
             }];
         }
-        let from_archive = self
-            .drag_ref(id)
-            .is_some_and(|drag| drag.request.from_dir.holder().is_some());
-        let choice = if ask && !from_archive {
+        let from = self.drag_ref(id).map(|drag| drag.request.from_dir.clone());
+        let stays = from.as_ref().is_some_and(|from| self.stays(from));
+        let allowed = allowed_at(from.as_ref(), &offer.folder, allowed);
+        let choice = if ask && !stays {
             asked(allowed)
         } else {
             offer.choice

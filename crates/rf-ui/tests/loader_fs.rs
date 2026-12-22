@@ -1400,6 +1400,60 @@ fn a_typed_path_into_an_archive_opens_it() {
     );
 }
 
+/// Whether the archive that `path` is in was told to take changes, before its list came.
+fn changes_at(loader: &Loader, path: &VPath) -> (VPath, bool) {
+    let (tx, rx) = mpsc::channel();
+    let _ticket = loader.request(request(path.clone()), sender(&tx));
+    let told = recv_until(&rx, "what is known of the archive", |event| {
+        matches!(
+            event,
+            LoadEvent::Archive { .. } | LoadEvent::Listed { .. } | LoadEvent::Failed { .. }
+        )
+    });
+    let LoadEvent::Archive { file, changes, .. } = told else {
+        panic!("{path}: {told:?}");
+    };
+    (file, changes)
+}
+
+#[test]
+fn a_listing_tells_whether_its_archive_takes_changes() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let photos = zip_of(&[("여름/바다.jpg", b"1")], None);
+    let zip = zip_of(&[("안/사진.zip", &photos), ("a.txt", b"3")], None);
+    std::fs::write(dir.path().join("모음.zip"), zip).expect("written");
+    let mut tar = vec![0; 1024];
+    tar[..5].copy_from_slice(b"a.txt");
+    tar[100..107].copy_from_slice(b"0000644");
+    tar[124..135].copy_from_slice(b"00000000000");
+    tar[136..147].copy_from_slice(b"00000000000");
+    tar[148..156].copy_from_slice(b"        ");
+    let sum: u32 = tar[..512].iter().map(|byte| u32::from(*byte)).sum();
+    tar[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    tar.extend([0; 1024]);
+    std::fs::write(dir.path().join("b.tar"), tar).expect("written");
+    let loader = Loader::new(Files::new(&dir.path().join("temp")).all());
+
+    let file = |name: &str| local(dir.path()).join(name).expect("a name");
+    let zip = file("모음.zip");
+    let inner = VPath::archive(&zip).join("안").expect("a name");
+    assert_eq!(changes_at(&loader, &inner), (zip.clone(), true));
+    // One in another archive is only read, and so is a format this app does not change.
+    let nested = inner.join("사진.zip").expect("a name");
+    let place = VPath::archive(&nested);
+    assert_eq!(changes_at(&loader, &place), (nested, false));
+    let tar = file("b.tar");
+    assert_eq!(changes_at(&loader, &VPath::archive(&tar)), (tar, false));
+
+    // A folder of the disk tells nothing of the kind.
+    let (tx, rx) = mpsc::channel();
+    let _ticket = loader.request(request(local(dir.path())), sender(&tx));
+    let first = recv_until(&rx, "the list", |event| {
+        matches!(event, LoadEvent::Archive { .. } | LoadEvent::Listed { .. })
+    });
+    assert!(matches!(first, LoadEvent::Listed { .. }), "{first:?}");
+}
+
 #[test]
 fn a_file_of_an_archive_is_copied_out_to_be_opened() {
     let dir = tempfile::tempdir().expect("a folder");

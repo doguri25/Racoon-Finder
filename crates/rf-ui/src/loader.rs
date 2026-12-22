@@ -165,6 +165,13 @@ pub enum LoadEvent {
     /// The folder is in an archive that needs a password before it can be listed, in place of
     /// `Failed`: `path` is what the password unlocks (`Provider::unlock`).
     Locked { generation: u64, path: VPath },
+    /// The folder is in the archive `file`, and whether a job can change that
+    /// (`Capabilities::WRITE`). Sent each time such a folder is listed, right before `Listed`.
+    Archive {
+        generation: u64,
+        file: VPath,
+        changes: bool,
+    },
     /// Children of the folder changed (the watch's `WatchEvent::Changes`). It can come before
     /// `Listed`, and can repeat what the listing already shows.
     Changes {
@@ -225,6 +232,7 @@ impl LoadEvent {
             | LoadEvent::Vanished { generation }
             | LoadEvent::Space { generation, .. }
             | LoadEvent::TrashItems { generation, .. }
+            | LoadEvent::Archive { generation, .. }
             | LoadEvent::Names { generation, .. } => *generation,
         }
     }
@@ -1000,8 +1008,20 @@ impl Worker {
         }
         listed?;
         sort_entries(&mut entries, &sort);
+        // The list above opened the archive: this only looks at what is known of it.
+        let archive = path.holder().filter(|_| live).map(|file| {
+            let changes = provider.capabilities(path).contains(Capabilities::WRITE);
+            LoadEvent::Archive {
+                generation,
+                file,
+                changes,
+            }
+        });
         if self.cancel.is_cancelled() {
             return Ok(());
+        }
+        if let Some(archive) = archive {
+            emit(&self.shared, archive);
         }
         emit(
             &self.shared,

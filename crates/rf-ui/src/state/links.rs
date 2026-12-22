@@ -137,6 +137,7 @@ impl AppState {
             return Vec::new();
         };
         request.file_bytes = 0;
+        request.archives = None;
         let opposite = self.tab(RIGHT - side).location().clone();
         let tabs = self.open_tab_folders();
         let groups = quick_targets(&request, &opposite, &tabs, &self.recent, &self.places);

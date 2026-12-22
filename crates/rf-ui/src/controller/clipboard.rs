@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use rf_core::{Os, VPath};
 use rf_platform::clipboard::{self, ClipboardFiles, DropEffect};
 
-use crate::state::{ClipboardFailure, ClipboardWork, CutLeft, PathForm, path_text};
+use crate::state::{ClipboardFailure, ClipboardWork, CutLeft, InsideItems, PathForm, path_text};
 
 /// The clipboard, as the worker uses it: the functions of `rf_platform::clipboard`.
 pub trait SystemClipboard: Send + Sync {
@@ -33,19 +33,19 @@ pub trait SystemClipboard: Send + Sync {
     fn inside(&self) -> &Inside;
 }
 
-/// The items of archives that were put on a clipboard last, with its change count after that.
+/// The items of archives that were put on a clipboard last.
 #[derive(Debug, Default)]
-pub struct Inside(Mutex<Option<(u64, Vec<VPath>)>>);
+pub struct Inside(Mutex<Option<InsideItems>>);
 
 impl Inside {
-    fn keep(&self, change: u64, items: Vec<VPath>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((change, items));
+    fn keep(&self, items: InsideItems) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(items);
     }
 
     /// The items, if the clipboard, whose change count is `change` now, still holds them.
-    fn at(&self, change: Option<u64>) -> Option<(u64, Vec<VPath>)> {
+    fn at(&self, change: Option<u64>) -> Option<InsideItems> {
         let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.clone().filter(|(put, _)| Some(*put) == change)
+        kept.clone().filter(|items| Some(items.change) == change)
     }
 }
 
@@ -106,13 +106,9 @@ pub enum Done {
         token: u64,
         result: Result<Option<ClipboardFiles>, ClipboardFailure>,
     },
-    /// The items of archives the clipboard holds, for the paste `token`, and its change count
+    /// The items of archives the clipboard holds, for the paste `token`
     /// ([`AppState::inside_read`](crate::state::AppState::inside_read)).
-    Inside {
-        token: u64,
-        items: Vec<VPath>,
-        change: u64,
-    },
+    Inside { token: u64, items: InsideItems },
     /// The paths are on the clipboard as text, or why not
     /// ([`AppState::paths_copied`](crate::state::AppState::paths_copied)).
     Paths(Result<(), ClipboardFailure>),
@@ -139,10 +135,10 @@ pub enum Done {
 pub fn carry_out(work: ClipboardWork, clipboard: &dyn SystemClipboard, os: Os) -> Done {
     let failure = |error: io::Error| ClipboardFailure::from(&error);
     match work {
-        ClipboardWork::PutFiles { token, paths, .. }
+        ClipboardWork::PutFiles { token, paths, cut }
             if paths.iter().any(|path| path.as_local().is_none()) =>
         {
-            let result = put_inside(paths, clipboard, os).map_err(failure);
+            let result = put_inside(paths, cut, clipboard, os).map_err(failure);
             Done::Put { token, result }
         }
         ClipboardWork::PutFiles { token, paths, cut } => {
@@ -159,12 +155,8 @@ pub fn carry_out(work: ClipboardWork, clipboard: &dyn SystemClipboard, os: Os) -
             Done::Put { token, result }
         }
         ClipboardWork::ReadFiles { token } => {
-            if let Some((change, items)) = clipboard.inside().at(clipboard.change_count()) {
-                return Done::Inside {
-                    token,
-                    items,
-                    change,
-                };
+            if let Some(items) = clipboard.inside().at(clipboard.change_count()) {
+                return Done::Inside { token, items };
             }
             let result = clipboard.get_files().map_err(failure);
             Done::Read { token, result }
@@ -189,10 +181,16 @@ pub fn carry_out(work: ClipboardWork, clipboard: &dyn SystemClipboard, os: Os) -
     }
 }
 
-/// Puts `items`, which are in archives, on `clipboard`: their paths as text for other apps, and the
-/// items for this one. Gives the clipboard's change count after it.
-fn put_inside(items: Vec<VPath>, clipboard: &dyn SystemClipboard, os: Os) -> io::Result<u64> {
-    let shown: Vec<String> = items.iter().map(ToString::to_string).collect();
+/// Puts the items `paths`, which are in archives, on `clipboard`: their paths as text for other
+/// apps, and the items for this one, to be moved when `cut`. Gives the clipboard's change count
+/// after it.
+fn put_inside(
+    paths: Vec<VPath>,
+    cut: bool,
+    clipboard: &dyn SystemClipboard,
+    os: Os,
+) -> io::Result<u64> {
+    let shown: Vec<String> = paths.iter().map(ToString::to_string).collect();
     let change = match clipboard.put_text(&path_text(&shown, PathForm::Full, os)) {
         // A clipboard of this app alone (Linux) takes no text: it is emptied for the items.
         Err(error) if error.kind() == io::ErrorKind::Unsupported => {
@@ -203,7 +201,7 @@ fn put_inside(items: Vec<VPath>, clipboard: &dyn SystemClipboard, os: Os) -> io:
         }
         put => put?,
     };
-    clipboard.inside().keep(change, items);
+    clipboard.inside().keep(InsideItems { paths, cut, change });
     Ok(change)
 }
 
@@ -614,12 +612,8 @@ mod tests {
                 ..Fake::default()
             };
             let items = vec![in_zip("보고서.txt"), in_zip("b")];
-            let put = |token, paths| ClipboardWork::PutFiles {
-                token,
-                paths,
-                cut: false,
-            };
-            let done = carry_out(put(3, items.clone()), &fake, Os::CURRENT);
+            let put = |token, paths, cut| ClipboardWork::PutFiles { token, paths, cut };
+            let done = carry_out(put(3, items.clone(), no_text), &fake, Os::CURRENT);
             let result = Ok(1);
             assert_eq!(done, Done::Put { token: 3, result });
             if !no_text {
@@ -630,13 +624,16 @@ mod tests {
             let read = ClipboardWork::ReadFiles { token: 4 };
             let there = Done::Inside {
                 token: 4,
-                items,
-                change: 1,
+                items: InsideItems {
+                    paths: items,
+                    cut: no_text,
+                    change: 1,
+                },
             };
             assert_eq!(carry_out(read.clone(), &fake, Os::CURRENT), there);
 
             // What comes after them is what a paste finds.
-            carry_out(put(5, vec![temp("c")]), &fake, Os::CURRENT);
+            carry_out(put(5, vec![temp("c")], false), &fake, Os::CURRENT);
             let done = carry_out(read, &fake, Os::CURRENT);
             assert!(
                 matches!(&done, Done::Read { result: Ok(Some(files)), .. } if files.change == 2),

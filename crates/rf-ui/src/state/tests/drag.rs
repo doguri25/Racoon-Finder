@@ -865,6 +865,15 @@ pub(super) fn copy_keys() -> DragMods {
     }
 }
 
+/// The key that asks a drop for a move on this system: Shift, or ⌘ on macOS.
+pub(super) fn move_keys() -> DragMods {
+    DragMods {
+        shift: Os::CURRENT != Os::MacOs,
+        logo: Os::CURRENT == Os::MacOs,
+        ..DragMods::default()
+    }
+}
+
 /// The keys that ask a drop for a link on this system: Ctrl+Shift, or ⌥⌘ on macOS.
 pub(super) fn link_keys() -> DragMods {
     if Os::CURRENT == Os::MacOs {

@@ -27,8 +27,9 @@
 //! does), if it still holds what the paste read. What a paste made is selected in the pane it
 //! was asked in, as it shows there.
 //!
-//! Items of an archive are copied too, never cut: a paste in this app, in any of its windows,
-//! copies them out ([`AppState::inside_read`]), and other apps find their paths as text.
+//! Items of an archive are copied too, and cut where a job can change the archive: a paste in this
+//! app, in any of its windows, copies or moves them out ([`AppState::inside_read`]), and other apps
+//! find their paths as text.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -46,6 +47,7 @@ use super::jobs::submit;
 use super::{AppState, Effect, Paging};
 use crate::keys::{Command, Mods};
 use crate::pane::Tab;
+use crate::pick::goes_into_itself;
 use crate::words::{self, Blocked};
 
 /// How the paths of items go to the clipboard as text (경로 복사, OPS-07).
@@ -235,6 +237,16 @@ pub struct CutLeft {
     /// The change count of a cut cancelled once its put had told it, whose emptying has not
     /// been seen to work.
     pub change: Option<u64>,
+}
+
+/// Items of archives on the clipboard, which this app's windows alone can paste.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InsideItems {
+    pub paths: Vec<VPath>,
+    /// They were cut, to be moved.
+    pub cut: bool,
+    /// The clipboard's change count after they were put there.
+    pub change: u64,
 }
 
 /// Why the clipboard did not do what it was asked.
@@ -579,7 +591,7 @@ impl AppState {
     /// Asks the worker for the clipboard's files, for a paste into `folder` asked in pane
     /// `side`.
     fn read_for_paste(&mut self, side: usize, folder: VPath, force_move: bool) -> Vec<Effect> {
-        if folder.as_local().is_none() {
+        if !self.takes_items(&folder) {
             return Vec::new();
         }
         let token = self.clipboard.next_token();
@@ -670,20 +682,33 @@ impl AppState {
         effects
     }
 
-    /// The clipboard holds the items `items` of an archive for the paste `token`, with the change
-    /// count `change`: they are copied into the paste's folder. Nothing moves out of an archive.
-    pub fn inside_read(&mut self, token: u64, items: Vec<VPath>, change: u64) -> Vec<Effect> {
+    /// The clipboard holds the items `items` of an archive for the paste `token`: they are copied
+    /// into the paste's folder, or moved there when they were cut, or when ⌥⌘V asks for it and the
+    /// archive is known to take changes.
+    pub fn inside_read(&mut self, token: u64, items: InsideItems) -> Vec<Effect> {
+        let InsideItems { paths, cut, change } = items;
         let Some(to) = self.clipboard.pastes.remove(&token) else {
             return Vec::new();
         };
         if self.quitting {
             return Vec::new();
         }
+        if self.clipboard.cancelled_change == Some(change) && !to.force_move {
+            let mut effects = vec![Effect::Notice(words::cut_cancelled().to_owned())];
+            effects.extend(self.drop_cancelled(change));
+            return effects;
+        }
         // What this window put there before is gone from it.
         self.clipboard
             .own
             .take_if(|own| own.change.is_some_and(|own| own != change));
-        self.paste_spec(&to, items, TransferMode::Copy, change)
+        let moves = cut || to.force_move && paths.iter().all(|path| self.changes(path));
+        let mode = if moves {
+            TransferMode::Move
+        } else {
+            TransferMode::Copy
+        };
+        self.paste_spec(&to, paths, mode, change)
     }
 
     /// The paste of `sources` into `to`, to `mode` them, of the clipboard content with the
@@ -697,7 +722,10 @@ impl AppState {
     ) -> Vec<Effect> {
         // Never a folder into itself or a folder inside it; the job would refuse that item, and
         // the paste is refused whole, as one that cannot be what was meant.
-        if sources.iter().any(|source| to.folder.starts_with(source)) {
+        if sources
+            .iter()
+            .any(|source| goes_into_itself(source, &to.folder))
+        {
             return vec![Effect::Notice(words::paste_into_itself().to_owned())];
         }
         if mode == TransferMode::Move {

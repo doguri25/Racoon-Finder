@@ -42,11 +42,11 @@ use rf_jobs::TransferMode;
 use rf_platform::dnd::{DragMods, DropEffect, DroppedItems, Effects};
 
 use super::clipboard::local_paths;
-use super::drag::{AskedDrop, DropOffer, Hover, ask_menu, asked, dropped_effect};
+use super::drag::{AskedDrop, DropOffer, Hover, allowed_at, ask_menu, asked, dropped_effect};
 use super::drop_rule::DropChoice;
 use super::{AppState, DropSource, DropSpot, Effect};
 use crate::dialogs::stem_end;
-use crate::pick::Validity;
+use crate::pick::{Validity, goes_into_itself};
 use crate::words;
 
 /// Whether `path`, of which another app told no more, has the name of a folder: one that ends in
@@ -213,13 +213,10 @@ impl AppState {
             }
             _ => return (None, Vec::new()),
         };
-        let choice = if right_button {
-            asked(allowed)
-        } else {
-            offer.choice
-        };
         let side = self.drop_side(spot);
-        let DropOffer { folder, .. } = offer;
+        let DropOffer { folder, choice } = offer;
+        let allowed = allowed_at(None, &folder, allowed);
+        let choice = if right_button { asked(allowed) } else { choice };
         // The items already there stay where they are (DND-09).
         let sources: Vec<VPath> = sources
             .into_iter()
@@ -372,7 +369,7 @@ impl AppState {
         if self.deep_list_at(spot) {
             return Hover::Refused(Validity::DeepList);
         }
-        if let Some(refused) = refusal(sources, &folder) {
+        if let Some(refused) = refusal(sources, &folder, self.takes_items(&folder)) {
             return Hover::Refused(refused);
         }
         let choice = self.drop_choice(first, &folder, mods, allowed);
@@ -382,16 +379,19 @@ impl AppState {
 
 /// Why `folder` does not take `sources`: it is a place of the shell (the files of another app go
 /// to no list of the shell, not even to 휴지통: that app's own way deletes its files) or in an
-/// archive, one of them is it or holds it, or all of them are in it already (DND-09: a drop back where they are
-/// does nothing).
-fn refusal(sources: &[VPath], folder: &VPath) -> Option<Validity> {
+/// archive that takes no changes (`takes`), one of them is it or holds it, or all of them are in it
+/// already (DND-09: a drop back where they are does nothing).
+fn refusal(sources: &[VPath], folder: &VPath, takes: bool) -> Option<Validity> {
     if !crate::tree::holds_folders(folder) {
         return Some(Validity::ShellPlace);
     }
-    if folder.holder().is_some() {
+    if !takes {
         return Some(Validity::InArchive);
     }
-    if sources.iter().any(|source| folder.starts_with(source)) {
+    if sources
+        .iter()
+        .any(|source| goes_into_itself(source, folder))
+    {
         return Some(Validity::IntoSource);
     }
     sources

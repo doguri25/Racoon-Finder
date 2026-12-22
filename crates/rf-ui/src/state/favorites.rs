@@ -545,7 +545,7 @@ impl AppState {
         drag.shown = None;
         let count = drag.request.sources.len();
         if drag.request.from_dir.holder().is_some() {
-            return Hover::Refused(Validity::InArchive);
+            return Hover::Refused(Validity::FromArchive);
         }
         let only_folders = drag.request.folder_count == count;
         Self::keep_verdict(only_folders, count, index, mods)

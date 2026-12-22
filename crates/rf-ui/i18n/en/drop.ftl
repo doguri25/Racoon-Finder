@@ -20,7 +20,9 @@ drop-refused-shell-place = Can't drop here: nothing can be put in the { $os ->
         [windows] Recycle Bin list or This PC
        *[other] Trash list or Computer
     }
-drop-refused-in-archive = Can't drop here: what is in an archive can only be read
+drop-refused-in-archive = Can't drop here: this archive can only be read
+# While items of an archive are dragged over the favorites or the Recycle Bin or Trash.
+drop-refused-from-archive = Can't drop here: items of an archive only go into a folder
 drop-refused-deep-list = Can't drop here: this list shows all subfolders. Drop on a folder in it
 drop-refused-foreign-to-trash = Can't drop here: move items from another app to the { $os ->
         [windows] Recycle Bin

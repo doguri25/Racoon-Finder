@@ -3,14 +3,17 @@
 
 use rf_archive::NameEncoding;
 use rf_jobs::{
-    ItemFailure, JobEvent, JobId, JobReport, JobSpec, Outcome, PasswordAsk, Stage, TransferMode,
+    DeleteMethod, DeleteSpec, ErrorPolicy, ItemFailure, JobEvent, JobId, JobReport, JobSpec,
+    Outcome, PasswordAsk, Stage, TransferMode, TransferOptions, TransferSpec,
 };
-use rf_platform::dnd::{DragMods, DropEffect};
+use rf_platform::clipboard::ClipboardFiles;
+use rf_platform::dnd::{DragMods, DropEffect, Effects};
 use rf_vfs::Password;
 
 use super::deep::{notices, run};
-use super::drag::the_submit;
+use super::drag::{link_keys, move_keys, the_submit};
 use super::jobs::finish;
+use super::outside::{both, items, plain};
 use super::*;
 use crate::dialogs::{ConfirmPurpose, PasswordDialog, PasswordFor};
 use crate::history::Way;
@@ -19,7 +22,7 @@ use crate::jobs::{JobEffect, Started};
 use crate::loader::LoadEvent;
 use crate::pick::Validity;
 use crate::resolver::{Asked, Question};
-use crate::settings::ArchiveSettings;
+use crate::settings::{ArchiveSettings, DragDefault};
 use crate::state::archive::{encoding_menu, name_encoding_of};
 use crate::state::drop_rule::DropChoice;
 use crate::words::{Blocked, JobWork};
@@ -82,6 +85,40 @@ fn in_archive() -> AppState {
     let entries = vec![dir("여름"), file("a.jpg"), file("읽어.txt")];
     assert_eq!(state.loaded(listed(&request, entries)), []);
     state
+}
+
+/// Lists the archive for `request`, and tells that it takes changes.
+fn list_changeable(state: &mut AppState, request: &LoadRequest, entries: Vec<Entry>) {
+    let told = LoadEvent::Archive {
+        generation: request.generation,
+        file: zip("사진.zip"),
+        changes: true,
+    };
+    assert_eq!(state.loaded(told), []);
+    assert_eq!(state.loaded(listed(request, entries)), []);
+}
+
+/// [`in_archive`], where the archive takes changes.
+fn in_changeable() -> AppState {
+    let mut state = window();
+    let request = open(&mut state, "사진.zip");
+    let entries = vec![dir("여름"), file("a.jpg"), file("읽어.txt")];
+    list_changeable(&mut state, &request, entries);
+    state
+}
+
+/// What a paste finds of the item `path`, put on the clipboard with the change count 7.
+fn on_clipboard(path: &VPath, cut: bool) -> InsideItems {
+    InsideItems {
+        paths: vec![path.clone()],
+        cut,
+        change: 7,
+    }
+}
+
+/// `name` at the top of the archive.
+fn item(name: &str) -> VPath {
+    inside("사진.zip").join(name).expect("a name")
 }
 
 fn dialog(state: &AppState) -> &PasswordDialog {
@@ -516,7 +553,7 @@ fn what_is_copied_in_an_archive_is_pasted_as_a_copy() {
         let [Effect::Clipboard(ClipboardWork::ReadFiles { token })] = effects.as_slice() else {
             panic!("a read, got {effects:?}");
         };
-        let effects = state.inside_read(*token, vec![jpg.clone()], 7);
+        let effects = state.inside_read(*token, on_clipboard(&jpg, false));
         let (spec, origin) = the_submit(&effects);
         let JobSpec::Transfer(transfer) = spec else {
             panic!("a copy, got {spec:?}");
@@ -525,7 +562,7 @@ fn what_is_copied_in_an_archive_is_pasted_as_a_copy() {
         assert_eq!(transfer.items[0].source, jpg);
         assert_eq!(transfer.items[0].target.parent(), Some(folder("b")));
         // One answer for one paste.
-        assert_eq!(state.inside_read(*token, vec![jpg.clone()], 7), []);
+        assert_eq!(state.inside_read(*token, on_clipboard(&jpg, false)), []);
     }
 
     // Its path goes as text.
@@ -568,7 +605,7 @@ fn items_of_an_archive_dragged_out_say_once_that_they_stay() {
 }
 
 #[test]
-fn what_an_archive_cannot_do_says_so() {
+fn a_rar_still_says_it_is_read_only() {
     let mut state = in_archive();
     state.click_row(LEFT, row_of(&state, LEFT, "a.jpg"), false, false);
     for (command, what) in [
@@ -769,6 +806,320 @@ fn nothing_drops_into_an_archive() {
         .targets()
         .find(|item| item.path == inside("사진.zip"));
     assert!(target.is_some_and(|item| !item.validity.can_choose()));
+}
+
+#[test]
+fn a_paste_and_a_drop_go_into_a_zip() {
+    // What was copied in the right folder is pasted into the archive.
+    let mut state = in_changeable();
+    let effects = run(&mut state, Command::Paste);
+    let [Effect::Clipboard(ClipboardWork::ReadFiles { token })] = effects.as_slice() else {
+        panic!("a read, got {effects:?}");
+    };
+    let there = folder("b").join("백업").expect("a name");
+    let files = ClipboardFiles {
+        paths: vec![there.as_local().expect("local").to_path_buf()],
+        effect: None,
+        change: 3,
+        skipped: 0,
+    };
+    let effects = state.clipboard_read(*token, Ok(Some(files)));
+    let (JobSpec::Transfer(spec), Some(LEFT)) = the_submit(&effects) else {
+        panic!("a transfer for the left pane, got {effects:?}");
+    };
+    assert_eq!(spec.mode, TransferMode::Copy);
+    assert_eq!(spec.items[0].target, item("백업"));
+
+    // A drop copies, also where drops move, and moves with the key for it. No key makes a link.
+    let list = DropSpot::Pane {
+        side: LEFT,
+        row: None,
+    };
+    let row = DropSpot::Pane {
+        side: LEFT,
+        row: Some(row_of(&state, LEFT, "여름")),
+    };
+    let summer = item("여름").join("백업").expect("a name");
+    for (keys, spot, mode, target) in [
+        (DragMods::default(), list, TransferMode::Copy, item("백업")),
+        (move_keys(), row, TransferMode::Move, summer),
+    ] {
+        for default in [DragDefault::Move, DragDefault::System] {
+            state.set_drag_default(default);
+            state.press_row(RIGHT, 0, false, false);
+            state.modifiers_changed(keys);
+            let effects = state.drop_items(state.drag_id(), spot);
+            let (JobSpec::Transfer(spec), _) = the_submit(&effects) else {
+                panic!("a transfer, got {effects:?}");
+            };
+            assert_eq!((spec.mode, &spec.items[0].target), (mode, &target));
+        }
+    }
+    state.press_row(RIGHT, 0, false, false);
+    state.modifiers_changed(link_keys());
+    assert_eq!(state.drop_items(state.drag_id(), list), []);
+
+    // Another app's files go in as well, and its drag asks without a link and without an archive
+    // in the archive.
+    let dragged = items(&[there]);
+    let hover = state.outside_hover(Some(list), &dragged, plain(), both());
+    assert!(matches!(hover, Hover::Takes(_)), "{hover:?}");
+    let (_, effects) = state.outside_drop(Some(list), dragged, plain(), Effects::ALL, true);
+    let asked = Effect::ShowMenu(MenuShown::AskDrop {
+        moves: true,
+        copies: true,
+        links: false,
+        packs: false,
+    });
+    assert_eq!(effects, [asked]);
+
+    // F7 and F8 of the other pane have it as their target.
+    state.modifiers_changed(DragMods::default());
+    state.activate(RIGHT);
+    for (command, mode) in [
+        (Command::CopyTo, TransferMode::Copy),
+        (Command::MoveTo, TransferMode::Move),
+    ] {
+        run(&mut state, command);
+        let picker = state.shown_picker().expect("the picker");
+        assert_eq!(picker.target, Some(inside("사진.zip")));
+        assert_eq!(picker.request.mode, mode);
+        assert_eq!(picker.validity(), Some(Validity::Ok));
+        let (JobSpec::Transfer(spec), _) = the_submit(&state.pick_confirmed()) else {
+            panic!("a transfer");
+        };
+        assert_eq!(
+            (spec.mode, spec.items[0].target.clone()),
+            (mode, item("백업"))
+        );
+    }
+    assert_eq!(state.recent_targets(), []);
+}
+
+/// Neither an archive nor a folder it is in goes into it.
+#[test]
+fn an_archive_does_not_go_into_itself() {
+    let mut state = in_changeable();
+    let list = DropSpot::Pane {
+        side: LEFT,
+        row: None,
+    };
+    for source in [zip("사진.zip"), folder("a")] {
+        let dragged = items(&[source]);
+        let hover = state.outside_hover(Some(list), &dragged, plain(), both());
+        assert_eq!(hover, Hover::Refused(Validity::IntoSource));
+    }
+}
+
+#[test]
+fn what_is_in_a_zip_moves_out_when_asked_to() {
+    let mut state = in_changeable();
+    let there = DropSpot::Pane {
+        side: RIGHT,
+        row: None,
+    };
+    let jpg = row_of(&state, LEFT, "a.jpg");
+    for (keys, mode) in [
+        (DragMods::default(), TransferMode::Copy),
+        (move_keys(), TransferMode::Move),
+    ] {
+        state.press_row(LEFT, jpg, false, false);
+        state.modifiers_changed(keys);
+        let effects = state.drop_items(state.drag_id(), there);
+        let (JobSpec::Transfer(spec), _) = the_submit(&effects) else {
+            panic!("a transfer, got {effects:?}");
+        };
+        assert_eq!((spec.mode, &spec.items[0].source), (mode, &item("a.jpg")));
+    }
+    // Within it, a drop moves.
+    state.modifiers_changed(DragMods::default());
+    state.press_row(LEFT, jpg, false, false);
+    let summer = DropSpot::Pane {
+        side: LEFT,
+        row: Some(row_of(&state, LEFT, "여름")),
+    };
+    let effects = state.drop_items(state.drag_id(), summer);
+    let (JobSpec::Transfer(spec), _) = the_submit(&effects) else {
+        panic!("a transfer, got {effects:?}");
+    };
+    assert_eq!(spec.mode, TransferMode::Move);
+
+    // F8 moves out, and so does a paste of what was cut.
+    run(&mut state, Command::MoveTo);
+    let picker = state.shown_picker().expect("the picker");
+    assert!(picker.offers_move() && picker.request.mode == TransferMode::Move);
+    state.dialog_cancelled();
+    let effects = run(&mut state, Command::Cut);
+    let [Effect::Clipboard(ClipboardWork::PutFiles { token, cut, .. })] = effects.as_slice() else {
+        panic!("a put, got {effects:?}");
+    };
+    assert!(*cut);
+    state.clipboard_put(*token, Ok(7));
+    let shown = state.panes()[LEFT].active_tab();
+    assert_eq!(state.cut_names(shown), ["a.jpg".into()].into());
+    state.activate(RIGHT);
+    let effects = run(&mut state, Command::Paste);
+    let [Effect::Clipboard(ClipboardWork::ReadFiles { token })] = effects.as_slice() else {
+        panic!("a read, got {effects:?}");
+    };
+    let effects = state.inside_read(*token, on_clipboard(&item("a.jpg"), true));
+    let (JobSpec::Transfer(spec), _) = the_submit(&effects) else {
+        panic!("a transfer, got {effects:?}");
+    };
+    assert_eq!(spec.mode, TransferMode::Move);
+
+    // The favorites and the trash take none of it.
+    state.activate(LEFT);
+    state.press_row(LEFT, jpg, false, false);
+    let keep = DropSpot::Favorites { index: None };
+    let refused = Hover::Refused(Validity::FromArchive);
+    assert_eq!(state.drop_hover(state.drag_id(), keep), refused);
+}
+
+#[test]
+fn delete_inside_asks_for_good() {
+    for command in [Command::Trash, Command::DeletePermanently] {
+        let mut state = in_changeable();
+        state.click_row(LEFT, row_of(&state, LEFT, "a.jpg"), false, false);
+        assert_eq!(run(&mut state, command), []);
+        let Some(Modal::Confirm(confirm)) = state.modal() else {
+            panic!("a question: {:?}", state.modal());
+        };
+        assert_eq!(confirm.message, words::delete_in_archive(1));
+        assert_eq!(confirm.ok, words::delete_permanently_button());
+        assert!(confirm.detail.contains("a.jpg"), "{}", confirm.detail);
+        let (JobSpec::Delete(delete), _) = the_submit(&state.confirm_accepted()) else {
+            panic!("a delete");
+        };
+        assert_eq!(delete.method, DeleteMethod::Permanent);
+        assert_eq!(delete.paths, [item("a.jpg")]);
+    }
+}
+
+#[test]
+fn a_rename_inside_keeps_the_cursor_on_it() {
+    let mut state = in_changeable();
+    state.click_row(LEFT, row_of(&state, LEFT, "a.jpg"), false, false);
+    assert_eq!(run(&mut state, Command::Rename), []);
+    let (spec, origin) = the_submit(&state.name_confirmed("z.jpg"));
+    let to = item("z.jpg");
+    assert_eq!(
+        (&spec, origin),
+        (
+            &JobSpec::Rename {
+                from: item("a.jpg"),
+                to: to.clone()
+            },
+            Some(LEFT)
+        )
+    );
+    let effects = finish(&mut state, 1, &spec, JobWork::Rename, |report| {
+        report.outcome = Outcome::Completed;
+        report.outputs = vec![to];
+    });
+    // The list of the archive is asked for again, and the item is chosen once it shows.
+    let request = the_load(&effects);
+    assert_eq!(request.path, inside("사진.zip"));
+    let entries = vec![dir("여름"), file("z.jpg"), file("읽어.txt")];
+    state.loaded(listed(&request, entries));
+    let tab = state.panes()[LEFT].active_tab();
+    let cursor = tab.selection().cursor().expect("a cursor");
+    assert_eq!(rows(&state, LEFT)[cursor], "z.jpg");
+    assert_eq!(tab.selection().len(), 1);
+}
+
+#[test]
+fn a_new_folder_and_a_new_file_are_made_inside() {
+    let mut state = in_changeable();
+    assert_eq!(run(&mut state, Command::NewFolder), []);
+    let (JobSpec::Create { parent, .. }, _) = the_submit(&state.name_confirmed("겨울")) else {
+        panic!("a create");
+    };
+    assert_eq!(parent, inside("사진.zip"));
+    assert_eq!(state.new_file(), []);
+    assert!(matches!(state.modal(), Some(Modal::Name(_))));
+}
+
+#[test]
+fn the_list_shows_the_change_and_the_other_pane_too() {
+    // Both panes in the archive, the right one in a folder of it.
+    let mut state = in_changeable();
+    let summer = item("여름");
+    let request = the_load(&load(state.navigate_shown(RIGHT, summer.clone())));
+    list_changeable(&mut state, &request, vec![file("b.jpg")]);
+    let deleted = JobSpec::Delete(DeleteSpec {
+        paths: vec![item("a.jpg")],
+        method: DeleteMethod::Permanent,
+        errors: ErrorPolicy::Continue,
+        retried: false,
+    });
+    let effects = finish(&mut state, 1, &deleted, JobWork::Delete, |report| {
+        report.outcome = Outcome::Completed;
+    });
+    let places: Vec<VPath> = loads(&effects)
+        .into_iter()
+        .map(|load| load.path.clone())
+        .collect();
+    assert_eq!(places, [inside("사진.zip"), summer]);
+
+    // A copy out of it changes nothing there.
+    let out = TransferSpec::into_dir(
+        TransferMode::Copy,
+        &[item("a.jpg")],
+        &folder("b"),
+        TransferOptions::default(),
+    );
+    let out = JobSpec::Transfer(out.expect("a transfer"));
+    let effects = finish(&mut state, 2, &out, JobWork::Copy, |report| {
+        report.outcome = Outcome::Completed;
+        report.outputs = vec![folder("b").join("a.jpg").expect("a name")];
+    });
+    assert!(loads(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn a_tab_deep_inside_stays_where_it_was() {
+    let mut state = in_changeable();
+    let request = open(&mut state, "여름");
+    list_changeable(&mut state, &request, vec![file("b.jpg"), file("c.jpg")]);
+    state.click_row(LEFT, row_of(&state, LEFT, "c.jpg"), false, false);
+    let summer = item("여름");
+    let spec = JobSpec::Rename {
+        from: item("a.jpg"),
+        to: item("z.jpg"),
+    };
+    let done = |report: &mut JobReport| report.outcome = Outcome::Completed;
+    let effects = finish(&mut state, 1, &spec, JobWork::Rename, done);
+    let request = the_load(&effects);
+    assert_eq!(request.path, summer);
+    list_changeable(&mut state, &request, vec![file("b.jpg"), file("c.jpg")]);
+    let tab = state.panes()[LEFT].active_tab();
+    assert_eq!((tab.location(), tab.selection().len()), (&summer, 1));
+
+    // The folder it is in went: it goes to the nearest one that is left.
+    let effects = finish(&mut state, 2, &spec, JobWork::Rename, done);
+    let request = the_load(&effects);
+    let effects = state.loaded(failed(&request, ErrorKind::NotFound));
+    let find = Effect::FindExisting {
+        generation: request.generation,
+        path: summer,
+    };
+    assert_eq!(effects, [find]);
+}
+
+/// An archive that turns out to take no changes (another one in its place) says so again.
+#[test]
+fn what_is_known_of_an_archive_follows_its_last_listing() {
+    let mut state = in_changeable();
+    let request = the_load(&run(&mut state, Command::Refresh));
+    state.loaded(LoadEvent::Archive {
+        generation: request.generation,
+        file: zip("사진.zip"),
+        changes: false,
+    });
+    let effects = run(&mut state, Command::NewFolder);
+    let told = words::archive_blocked(Blocked::NewFolder);
+    assert_eq!(notices(&effects), [told]);
 }
 
 #[test]

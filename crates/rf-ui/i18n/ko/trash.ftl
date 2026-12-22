@@ -7,6 +7,10 @@ delete-permanently-button = 영구 삭제
 delete-permanently =
     항목 { $count }개를 영구 삭제할까요?
     휴지통을 거치지 않으며 되돌릴 수 없습니다.
+# 압축 파일 안에서.
+delete-in-archive =
+    압축 파일에서 항목 { $count }개를 영구 삭제할까요?
+    휴지통을 거치지 않으며 되돌릴 수 없습니다.
 
 ## 휴지통의 항목을 영구 삭제하기, 휴지통 비우기. $size: 모든 항목의 크기를 알 때 그 합.
 
@@ -50,7 +54,7 @@ computer-drive-gone = 드라이브를 찾을 수 없습니다. 새로 고침({ $
 shell-blocked =
     { $place ->
         [trash] 휴지통에서는
-        [archive] 압축 파일 안에서는
+        [archive] 이 압축 파일 안에서는
        *[computer] 내 PC에서는
     } { $what ->
         [new_folder] 새 폴더를 만들
@@ -86,7 +90,7 @@ shell-blocked =
             [share] 먼저 폴더로 복사하세요.
             [link] 먼저 폴더로 복사하세요.
             [pack] 먼저 폴더로 복사하세요.
-           *[other] 압축 파일 안은 읽기만 됩니다.
+           *[other] 폴더에 있는 ZIP과 7z(나뉜 것 제외)만 안을 고칠 수 있습니다.
         }
        *[computer] 드라이브를 열면 그 안에서 할 수 있습니다.
     }

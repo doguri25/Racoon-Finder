@@ -153,6 +153,7 @@ impl AppState {
         let touched = super::jobs::touched_folders(&report.spec, &report.outputs);
         let mut effects = self.folders_changed(&touched);
         effects.extend(self.items_changed(report));
+        effects.extend(self.archives_changed(report));
         effects.extend(self.trash_changed(&report.spec));
         if !self.quitting {
             effects.push(self.space_to_read(&touched));

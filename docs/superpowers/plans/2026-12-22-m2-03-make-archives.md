@@ -167,9 +167,16 @@
 
 **Interfaces:** Consumes: Task 7의 `Capabilities`. Produces: 고칠 수 있는 압축 파일 안에서 붙여넣기·놓기·F7·F8(반대편이 압축 파일일 때)·Delete·F2·새 폴더가 된다. 새 파일(OPS)은 폴더만 만든다.
 
-- [ ] 실패하는 테스트: `a_paste_and_a_drop_go_into_a_zip`, `delete_inside_asks_for_good`(확인 창의 글과 버튼), `a_rename_inside_keeps_the_cursor_on_it`, `a_rar_still_says_it_is_read_only`, `the_list_shows_the_change_and_the_other_pane_too`, `a_tab_deep_inside_stays_where_it_was`
-- [ ] 화면: 확인 창, 충돌 창, 읽기만 되는 압축 파일의 안내를 찍어 본다.
-- [ ] 구현하고 커밋: `feat: archives can be changed in the panes`
+- [x] 실패하는 테스트: `a_paste_and_a_drop_go_into_a_zip`, `delete_inside_asks_for_good`(확인 창의 글과 버튼), `a_rename_inside_keeps_the_cursor_on_it`, `a_rar_still_says_it_is_read_only`, `the_list_shows_the_change_and_the_other_pane_too`, `a_tab_deep_inside_stays_where_it_was`
+- [x] 화면: 확인 창, 충돌 창, 읽기만 되는 압축 파일의 안내를 찍어 본다.
+- [x] 구현하고 커밋: `feat: archives can be changed in the panes`
+
+계획과 달라진 것:
+
+- 빈 새 파일과 잘라내기도 된다(작업이 이미 한다). 잘라낸 항목은 다른 창에 붙여넣어도 옮겨진다.
+- 고칠 수 있는지는 목록을 읽는 작업자가 알려 준다(`LoadEvent::Archive`): 화면 스레드는 압축 파일을 보지 않는다.
+- 압축 파일로 들어가거나 나오는 끌어 놓기는 "이동"이 기본이어도 복사다. 옮기려면 Shift(macOS ⌘).
+- `questions.ftl`은 없다: 확인 창의 글은 `trash.ftl`에 있다. `removal.rs`는 고칠 것이 없었다.
 
 ### Task 9: 마무리
 
