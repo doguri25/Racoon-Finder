@@ -41,6 +41,7 @@ use crate::dialogs::{Confirm, Modal};
 use crate::format::{folder_label, shell_place_at};
 use crate::keys::Command;
 use crate::loader::{LoadEvent, LoadRequest};
+use crate::pane::Tab;
 use crate::pick::{PickPurpose, PickRequest, Picker, quick_targets};
 use crate::places::{Place, PlaceKind};
 use crate::words::{self, Blocked};
@@ -141,14 +142,19 @@ impl AppState {
             .collect()
     }
 
-    /// Every tab that shows `place` lists it again, keeping its rows meanwhile; what waits for
-    /// one of their listings waits for the new one ([`AppState::relisted`]).
+    /// Every tab that shows `place` lists it again ([`AppState::relist`]).
     pub(super) fn relist_shell(&mut self, place: ShellPlace) -> Vec<Effect> {
+        self.relist(|tab| shell_place_at(tab.location()) == Some(place))
+    }
+
+    /// Every tab `which` picks lists its folder again, keeping its rows meanwhile; what waits for
+    /// one of their listings waits for the new one ([`AppState::relisted`]).
+    pub(super) fn relist(&mut self, which: impl Fn(&Tab) -> bool) -> Vec<Effect> {
         let moves: Vec<(u64, LoadRequest)> = self
             .panes
             .iter_mut()
             .flat_map(crate::pane::Pane::tabs_mut)
-            .filter(|tab| shell_place_at(tab.location()) == Some(place))
+            .filter(|tab| which(tab))
             .map(|tab| (tab.generation(), tab.reload()))
             .collect();
         moves

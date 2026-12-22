@@ -69,6 +69,24 @@ impl Controller {
         }
     }
 
+    /// The close button of a resident app's last window before its folders are found: it hides
+    /// behind the tray icon, and waits there once they are, as after a start at sign-in. `false`
+    /// when there is no icon to hide behind, or the app is not resident, or ends already.
+    pub(super) fn close_to_tray(&self) -> bool {
+        if !resident::is_on(&self.settings.borrow())
+            || !self.tray.offered()
+            || self.quitting.borrow().is_some()
+        {
+            return false;
+        }
+        self.wait_in_tray();
+        let hides = resident::start_hidden();
+        if hides && let Some(window) = self.window.upgrade() {
+            let _ = window.hide();
+        }
+        hides
+    }
+
     /// An item of the tray icon's menu, chosen while this window was the one active last. 끝내기
     /// ends the app with every window ([`Controller::quit_app`]): a resident app has its icon
     /// while several show.
@@ -397,6 +415,119 @@ mod tests {
         }
         assert_eq!(start.shown(), (true, true));
         start.end();
+    }
+
+    /// The tabs that show in the panes of window `id` with a load, and so a watch of the
+    /// folder, under way.
+    fn held(id: WindowId) -> usize {
+        with(id, |c| {
+            let state = c.state.borrow();
+            let state = state.as_ref().expect("its state");
+            let tickets = c.tickets.borrow();
+            [0, 1]
+                .iter()
+                .filter(|side| tickets.contains_key(&state.tab(**side).generation()))
+                .count()
+        })
+        .expect("the window")
+    }
+
+    /// A folder that is watched is in use: a drive could not be taken out while its app only
+    /// waits behind the tray icon.
+    #[test]
+    fn a_window_behind_the_icon_holds_none_of_its_folders() {
+        i_slint_backend_testing::init_no_event_loop();
+        let start = Start::new();
+        start.find_folders();
+        assert_eq!((held(start.active), held(start.other)), (0, 0));
+        with(start.active, |c| c.tray_chosen(TrayCommand::Open));
+        assert_eq!((held(start.active), held(start.other)), (2, 2));
+
+        with(start.other, Controller::close_requested);
+        with(start.active, Controller::close_requested);
+        assert_eq!(with(start.active, Controller::behind_tray), Some(true));
+        assert_eq!(held(start.active), 0);
+        with(start.active, Controller::show_asked);
+        assert_eq!(held(start.active), 2);
+        start.end();
+    }
+
+    #[test]
+    fn the_last_window_closed_before_its_folders_are_found_waits_behind_the_icon() {
+        i_slint_backend_testing::init_no_event_loop();
+        let start = Start::new();
+        with(start.active, |c| c.tray_chosen(TrayCommand::Open));
+        with(start.other, Controller::close_requested);
+        assert_eq!(windows::count(), 1);
+        with(start.active, Controller::close_requested);
+        assert!(!is_ending(start.active));
+        assert!(!start.shown().0);
+        // It stays there as its folders are found, until the user opens it.
+        start.find_folders();
+        assert!(!start.shown().0);
+        assert_eq!(with(start.active, Controller::behind_tray), Some(true));
+        with(start.active, |c| c.tray_chosen(TrayCommand::Open));
+        assert!(start.shown().0);
+        start.end();
+    }
+
+    /// The change of the setting comes back from its worker after the window has closed.
+    #[test]
+    fn a_window_that_hid_as_the_mode_went_off_ends_the_app() {
+        i_slint_backend_testing::init_no_event_loop();
+        let start = Start::new();
+        start.find_folders();
+        with(start.active, |c| c.tray_chosen(TrayCommand::Open));
+        with(start.other, Controller::close_requested);
+        with(start.active, Controller::close_requested);
+        assert_eq!(with(start.active, Controller::behind_tray), Some(true));
+        resident::turned_off();
+        assert!(is_ending(start.active));
+        assert_eq!(*start.tray.shown.borrow(), None);
+        let worker = with(start.active, |c| c.quitting.borrow_mut().take()).flatten();
+        worker.expect("the app ends").join().expect("its end");
+        start.end();
+    }
+
+    /// With 밖에서 연 폴더 at 새 창, the window a start at sign-in left hidden is the new one,
+    /// whether its folders were found before the request or not.
+    #[test]
+    fn a_place_asked_of_a_hidden_start_opens_in_its_window() {
+        i_slint_backend_testing::init_no_event_loop();
+        for early in [false, true] {
+            let start = Start::new();
+            let ask = || {
+                with(start.active, |c| {
+                    c.open_request(OpenRequest {
+                        target: OpenTarget::ThisPc,
+                        select: Vec::new(),
+                        source: Source::Launcher,
+                    });
+                });
+            };
+            with(start.active, |c| {
+                c.settings.borrow_mut().open_in = crate::settings::OpenIn::Window;
+            });
+            if early {
+                ask();
+                start.find_folders();
+            } else {
+                start.find_folders();
+                ask();
+            }
+            windows::run_posted();
+            assert_eq!(windows::count(), 2, "asked before the folders: {early}");
+            assert_eq!(start.shown(), (true, true));
+            // The next one opens as the setting says.
+            ask();
+            windows::run_posted();
+            assert_eq!(windows::count(), 3, "asked before the folders: {early}");
+            start.end();
+        }
+    }
+
+    fn is_ending(id: WindowId) -> bool {
+        with(id, |c| c.quitting.borrow().is_some()).expect("the window")
     }
 
     /// The installer's request to end finds an app whose windows have no folders yet.

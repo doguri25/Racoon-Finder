@@ -1651,6 +1651,19 @@ impl Settings {
     pub fn save(&self, config_dir: &Path) -> io::Result<()> {
         write_text(config_dir, &self.to_text()?)
     }
+
+    /// Whether [`Settings::save`] can write to `config_dir`, for a change that must not be made
+    /// without it: the settings there are written as they are, and where there are none yet,
+    /// only a file that goes at once. Blocks on the disk.
+    pub fn try_save(&self, config_dir: &Path) -> io::Result<()> {
+        if config_dir.join(FILE_NAME).exists() {
+            return self.save(config_dir);
+        }
+        std::fs::create_dir_all(config_dir)?;
+        let temp = config_dir.join(TEMP_FILE_NAME);
+        let written = write_synced(&temp, self.to_text()?.as_bytes());
+        written.and(std::fs::remove_file(&temp))
+    }
 }
 
 /// The text of `views` as `[[folder_views]]` tables ([`Settings::to_text`]): made once for each

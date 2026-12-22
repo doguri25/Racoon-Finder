@@ -112,6 +112,18 @@ pub fn make(ledger: &mut Ledger, group: &str, table: Vec<Change>) -> Result<(), 
     Ok(())
 }
 
+/// Has the next [`make`] make the whole table of `group` again when the system does not hold all
+/// of it any more: what is left of it is put back, and the ledger drops it. Of a value another
+/// program wrote over the app's, `make` then takes the place. For a switch the user throws
+/// (`--winx on`, `--resident-setting on`): the app's own start leaves alone what was changed
+/// outside it, a registration removed by hand above all.
+pub fn drop_lost(ledger: &mut Ledger, group: &str) -> Result<(), RegistrationError> {
+    if ledger.in_place(group)? {
+        return Ok(());
+    }
+    put_back(ledger, group)
+}
+
 /// Puts back what `group` replaced and drops it from the ledger; an entry that could not be put
 /// back is [`RegistrationError::Revert`]. A portable copy has nothing to put back.
 pub fn put_back(ledger: &mut Ledger, group: &str) -> Result<(), RegistrationError> {

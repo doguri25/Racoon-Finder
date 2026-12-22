@@ -64,8 +64,11 @@ impl Controller {
     /// at sign-in left behind the tray icon shows meanwhile. Nothing while the app ends.
     pub fn open_request(&self, request: OpenRequest) {
         if self.state.borrow().is_none() {
-            self.early.borrow_mut().push(Early::Asked(request));
-            if resident::start_hidden() {
+            let showed = resident::start_hidden();
+            self.early
+                .borrow_mut()
+                .push(Early::Asked { request, showed });
+            if showed {
                 self.show_in_front();
             }
             return;

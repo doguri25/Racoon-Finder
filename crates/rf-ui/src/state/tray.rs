@@ -32,6 +32,12 @@
 //! user still brings the window back. Two things wait for the next time the window shows
 //! instead: a newer version found meanwhile, which a notification tells of, and the offer of the
 //! jobs the last run left, when the user closed the window over it. 끝내기 ends the app.
+//!
+//! The folders of a resident app's hidden window rest ([`AppState::folders_rest`]): a folder that
+//! is watched is in use, and its drive could not be taken out for as long as the app waits, days
+//! perhaps. The window lists them again as it shows; one that is gone by then is left for the
+//! nearest folder above it, as if the watch had told. A window hidden only while jobs run keeps
+//! its watches: it is there for the jobs' time.
 
 use rf_core::Os;
 use rf_jobs::{JobId, JobReport, JobState};
@@ -42,6 +48,7 @@ use super::{AppState, Effect};
 use crate::dialogs::{ConfirmPurpose, Modal};
 use crate::jobs::JobEffect;
 use crate::notify::{Notice, TrayView};
+use crate::pane::Tab;
 use crate::words::{self, JobWork};
 
 /// An item of the tray icon's menu.
@@ -82,6 +89,28 @@ impl AppState {
         self.resident && self.tray
     }
 
+    /// The setting went on or off while the app runs. A window that hid behind the icon before
+    /// the setting went off has nothing to wait for any more: the app ends as it does at the
+    /// close button of one that is not resident. Jobs go on behind the icon first, and paused
+    /// ones, which nothing there would end, bring the window back.
+    pub fn resident_changed(&mut self, resident: bool) -> Vec<Effect> {
+        self.set_resident(resident);
+        if resident || !self.background || self.quitting || self.jobs_go_on() {
+            return Vec::new();
+        }
+        if self.jobs.active() == 0 {
+            self.begin_quit()
+        } else {
+            self.come_back()
+        }
+    }
+
+    /// Whether the tabs' folders are neither listed nor watched: the window waits behind a
+    /// resident app's icon.
+    pub fn folders_rest(&self) -> bool {
+        self.folders_rest
+    }
+
     /// The start at sign-in (`--resident`): the window, which has not shown, waits behind the
     /// tray icon. It shows after all when something waits for the user already, or when the app
     /// is not resident.
@@ -93,6 +122,7 @@ impl AppState {
             return self.come_back();
         }
         self.background = true;
+        self.folders_rest = true;
         vec![Effect::ToTray]
     }
 
@@ -109,6 +139,7 @@ impl AppState {
         self.drop_closed_picker();
         self.drop_closed_pattern();
         self.background = true;
+        self.folders_rest = true;
         vec![Effect::ToTray]
     }
 
@@ -305,6 +336,20 @@ impl AppState {
         effects
     }
 
+    /// The folders of the tabs, which rested while the window was hidden
+    /// ([`AppState::folders_rest`]), are listed and watched again; the rows stay until the new
+    /// listings come.
+    pub(super) fn wake_folders(&mut self) -> Vec<Effect> {
+        if !std::mem::take(&mut self.folders_rest) {
+            return Vec::new();
+        }
+        let effects = self.relist(|_| true);
+        for pane in &mut self.panes {
+            pane.tabs_mut().iter_mut().for_each(Tab::leave_when_gone);
+        }
+        effects
+    }
+
     /// The window shows again, from behind the tray icon or to the front, and so does what
     /// waited for that ([`AppState::wait_behind`]).
     pub(super) fn come_back(&mut self) -> Vec<Effect> {
@@ -313,7 +358,9 @@ impl AppState {
         for modal in std::mem::take(&mut self.behind) {
             self.open(modal);
         }
-        vec![Effect::FromTray]
+        let mut effects = vec![Effect::FromTray];
+        effects.extend(self.wake_folders());
+        effects
     }
 
     /// After a job ended as `work` with `report`, of which `notice` tells, if anything: while

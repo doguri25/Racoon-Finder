@@ -11,8 +11,7 @@ use std::path::Path;
 
 use rf_core::AppPaths;
 use rf_ledger::SystemBackend;
-use rf_ui::winx;
-use rf_ui::words;
+use rf_ui::{registration, winx, words};
 
 use crate::switch::{self, Exit, Switch, say};
 
@@ -73,8 +72,18 @@ pub fn switch_with(
                 ))
             }
         };
-        let (result, changed) = winx::turn(ledger, options.as_ref());
-        if changed {
+        // What the call before left, should another program have taken some of it.
+        let (dropped, lost) = registration::watch(ledger, winx::GROUP, |ledger| {
+            if switch == Switch::On {
+                registration::drop_lost(ledger, winx::GROUP)?;
+            }
+            Ok::<_, registration::RegistrationError>(())
+        });
+        let (result, changed) = match dropped {
+            Ok(()) => winx::turn(ledger, options.as_ref()),
+            Err(error) => (Err(error.into()), false),
+        };
+        if lost || changed {
             notify();
         }
         result.map_err(|error| words::winx_failed(&error.to_string()))?;
@@ -155,6 +164,12 @@ mod tests {
         // Again: nothing changes, so the shell is not told.
         let again = call(&paths, Switch::On, Some(&launcher), &fake);
         assert_eq!((again.exit, again.notified), (Exit::Done, 0));
+        // Another program took one of the values: all are made again, and the shell is told.
+        let lost = winx::changes(&options).remove(0);
+        fake.set(&lost.target, None);
+        let again = call(&paths, Switch::On, Some(&launcher), &fake);
+        assert_eq!((again.exit, again.notified), (Exit::Done, 1));
+        assert_eq!(fake.get(&lost.target), lost.value);
 
         let off = call(&paths, Switch::Off, Some(&launcher), &fake);
         assert_eq!(

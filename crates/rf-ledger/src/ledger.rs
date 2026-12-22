@@ -477,6 +477,21 @@ impl Ledger {
         Ok(ApplyOutcome::Recorded(id))
     }
 
+    /// Whether the system holds every change recorded for `group` right now: another program, or
+    /// the user, may have changed or removed one since. In portable mode nothing is recorded and
+    /// the system is not asked.
+    pub fn in_place(&mut self, group: &str) -> Result<bool, LedgerError> {
+        if self.portable {
+            return Ok(true);
+        }
+        for entry in self.entries.iter().filter(|entry| entry.group == group) {
+            if !self.backend.is_applied(&entry.change)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Puts the system back to what it was before the changes of `group`, newest first, and
     /// drops them from the ledger. See [`Ledger::revert_all`] for the rules.
     pub fn revert_group(&mut self, group: &str) -> RevertReport {

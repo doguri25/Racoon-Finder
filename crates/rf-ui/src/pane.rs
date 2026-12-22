@@ -159,9 +159,10 @@ pub struct Tab {
     /// A pinned tab stays at its folder: a move to another one opens in a new tab beside it
     /// (NAV-01, [`Tab::fork`]).
     pinned: bool,
-    /// The tab came back after it was closed ([`Pane::reopen`]) and its first listing has not
-    /// come: a folder that is gone by now is not shown as an error, but left for the nearest
-    /// folder above it ([`Tab::take_reopened`]).
+    /// The tab came back after it was closed ([`Pane::reopen`]) or after its folder rested
+    /// ([`Tab::leave_when_gone`]), and its first listing has not come: a folder that is gone by
+    /// now is not shown as an error, but left for the nearest folder above it
+    /// ([`Tab::take_reopened`]).
     reopened: bool,
     location: VPath,
     history: History,
@@ -309,6 +310,12 @@ impl Tab {
     /// after this. Any other request of the tab ends the wait too.
     pub fn take_reopened(&mut self) -> bool {
         std::mem::take(&mut self.reopened)
+    }
+
+    /// The listing the tab waits for is the first in a while: a folder that went meanwhile is
+    /// left as a reopened tab leaves it.
+    pub fn leave_when_gone(&mut self) {
+        self.reopened = true;
     }
 
     /// The folder the tab shows, or is loading.

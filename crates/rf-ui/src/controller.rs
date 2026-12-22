@@ -2440,7 +2440,11 @@ enum Early {
     Inherit(Box<beside::Inheritance>),
     /// Another program asked the app to open a place in this window
     /// ([`Controller::open_request`]): it opens once the window shows its folders.
-    Asked(OpenRequest),
+    Asked {
+        request: OpenRequest,
+        /// The window, which a start at sign-in left hidden, shows for it.
+        showed: bool,
+    },
     /// The items to select in the folder this window opened at ([`AppState::select_asked`]): a
     /// place another program asked the app to open in a new window, or the command line's.
     Select(Vec<PathBuf>),
@@ -2667,8 +2671,8 @@ impl Controller {
                     Vec::new()
                 }
                 Early::Inherit(inheritance) => inheritance.hand_to(&mut state),
-                Early::Asked(request) => {
-                    asked.push(request);
+                Early::Asked { request, showed } => {
+                    asked.push((request, showed));
                     Vec::new()
                 }
                 Early::Select(select) => state.select_asked(&select),
@@ -2683,7 +2687,10 @@ impl Controller {
         self.apply(effects);
         self.fit_preview();
         // In the order they came, now that the window shows its folders.
-        for request in asked {
+        for (request, showed) in asked {
+            if showed && let Some(state) = self.state.borrow_mut().as_mut() {
+                state.show_for_asked();
+            }
             self.open_request(request);
         }
     }
@@ -5354,6 +5361,13 @@ impl Controller {
         });
     }
 
+    fn folders_rest(&self) -> bool {
+        self.state
+            .borrow()
+            .as_ref()
+            .is_some_and(AppState::folders_rest)
+    }
+
     /// Starts the listing `effect` asks for (a tab's folder, the folders of a folder of a tree,
     /// or the names of a list of the address bar) on the loader; it comes back to
     /// [`Controller::loaded`].
@@ -5372,6 +5386,8 @@ impl Controller {
                 });
                 return;
             }
+            // The window waits behind the tray icon: the folder is listed as it shows again.
+            Effect::Load(_) if self.folders_rest() => return,
             Effect::Load(request) => (request.generation, self.loader.request(request, loaded)),
             Effect::LoadChildren(request) => (
                 request.generation,

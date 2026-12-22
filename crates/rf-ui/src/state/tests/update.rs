@@ -500,7 +500,7 @@ fn a_newer_version_found_behind_a_resident_app_s_icon_waits_for_the_window() {
     assert_eq!(state.new_version_found(new.clone()), []);
     assert!(state.background());
     // Its window shows with the main one, once.
-    assert_eq!(state.show_asked(), [Effect::FromTray]);
+    assert!(state.show_asked().contains(&Effect::FromTray));
     assert_eq!(
         the_confirm(&state).purpose,
         ConfirmPurpose::NewVersion(Box::new(new))

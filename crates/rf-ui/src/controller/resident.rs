@@ -163,6 +163,12 @@ fn answered(want: bool, why: Why, result: Result<(), String>) {
     }
 }
 
+/// The answer of a worker that turned the mode off, for the tests of the windows.
+#[cfg(test)]
+pub(super) fn turned_off() {
+    answered(false, Why::Asked, Ok(()));
+}
+
 impl Controller {
     /// What the item shows now; `None` where the system does not offer the mode.
     pub(super) fn resident_facts(&self) -> Option<ResidentFacts> {
@@ -202,10 +208,7 @@ impl Controller {
     pub(super) fn follow_resident(&self) {
         let on = is_on(&self.settings.borrow());
         if self.state.borrow().is_some() {
-            self.update(|state| {
-                state.set_resident(on);
-                Vec::new()
-            });
+            self.update(|state| state.resident_changed(on));
         }
     }
 

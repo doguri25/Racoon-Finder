@@ -210,7 +210,7 @@ impl Controller {
 
     /// 창 닫기, and the window's close button. With other windows open, only this one closes
     /// ([`Controller::close_beside`]); the last one ends the app as the close button always has:
-    /// it asks first while jobs run, and offers the tray where it may.
+    /// it asks first while jobs run, and offers the tray where it may. A resident app's hides.
     pub(super) fn close_requested(&self) {
         if windows::count() > 1 && windows::others(self.id).len() + 1 == windows::count() {
             self.close_beside();
@@ -218,7 +218,9 @@ impl Controller {
         }
         if self.state.borrow().is_none() {
             // Nothing shows yet, so nothing can be under way.
-            self.quit();
+            if !self.close_to_tray() {
+                self.quit();
+            }
             return;
         }
         self.update(AppState::request_close);
@@ -240,7 +242,7 @@ impl Controller {
             match early {
                 Early::Question(question) => inheritance.early.push(question),
                 Early::Inherit(earlier) => inheritance.take(*earlier),
-                Early::Asked(request) => asked.push(request),
+                Early::Asked { request, .. } => asked.push(request),
                 Early::Event(_) | Early::Seed(_) | Early::Started(_) | Early::Select(_) => {}
             }
         }

@@ -9,7 +9,7 @@ use std::path::Path;
 
 use rf_core::AppPaths;
 use rf_ledger::SystemBackend;
-use rf_ui::{resident, words};
+use rf_ui::{registration, resident, words};
 
 use crate::switch::{self, Exit, Switch, say};
 
@@ -53,6 +53,10 @@ pub fn switch_with(
         failed: words::resident_failed,
     };
     switch::change(paths, backend, said, out, |settings, ledger| {
+        if switch == Switch::On {
+            registration::drop_lost(ledger, resident::GROUP)
+                .map_err(|error| words::resident_failed(&error.to_string()))?;
+        }
         resident::turn(ledger, (switch == Switch::On).then_some(exe))
             .map_err(|error| words::resident_failed(&error.to_string()))?;
         settings.resident = switch == Switch::On;
@@ -137,6 +141,47 @@ mod tests {
             assert_ne!(said, "");
         }
         assert_eq!(fake.calls(), []);
+    }
+
+    /// Another program took the value away: the ledger still has it, and the user (or the
+    /// installer) asks for it again.
+    #[test]
+    fn on_makes_what_was_deleted_outside_the_app_again() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let paths = layout(root.path(), false);
+        paths.ensure_dirs().expect("folders");
+        let fake = FakeBackend::new();
+        let slot = resident::change(Path::new(EXE)).expect("a change").target;
+        let made = Some(Value::Str(format!("\"{EXE}\" --resident")));
+        assert_eq!(call(&paths, Switch::On, &fake).0, Exit::Done);
+        for outside in [None, Some(Value::Str("other.exe".to_owned()))] {
+            fake.set(&slot, outside);
+            assert_eq!(call(&paths, Switch::On, &fake), (Exit::Done, String::new()));
+            assert_eq!(fake.get(&slot), made);
+        }
+    }
+
+    /// The settings cannot be written: the system is left as it was.
+    #[test]
+    fn a_setting_that_cannot_be_saved_changes_nothing() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let paths = layout(root.path(), false);
+        paths.ensure_dirs().expect("folders");
+        let fake = FakeBackend::new();
+        let slot = resident::change(Path::new(EXE)).expect("a change").target;
+        let in_the_way = paths.config_dir().join(settings::TEMP_FILE_NAME);
+        std::fs::create_dir_all(&in_the_way).expect("a folder");
+        let (exit, said) = call(&paths, Switch::On, &fake);
+        assert_eq!(exit, Exit::Failed);
+        assert_ne!(said, "");
+        assert_eq!(fake.get(&slot), None);
+
+        std::fs::remove_dir(&in_the_way).expect("gone");
+        assert_eq!(call(&paths, Switch::On, &fake).0, Exit::Done);
+        std::fs::create_dir(&in_the_way).expect("a folder");
+        assert_eq!(call(&paths, Switch::Off, &fake).0, Exit::Failed);
+        assert!(is_on(&paths));
+        assert_ne!(fake.get(&slot), None);
     }
 
     #[test]

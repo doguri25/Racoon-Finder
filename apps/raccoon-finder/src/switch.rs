@@ -22,7 +22,9 @@ use rf_ui::words;
 pub enum Exit {
     /// The system and the setting are as asked.
     Done = 0,
-    /// Something failed: the line said what. What the run had changed was put back.
+    /// Something failed: the line said what. The system and the setting are as they were, but
+    /// for a disk that fails at the very end: then the app's next start puts right what the
+    /// setting does not ask for.
     Failed = 1,
     /// Not here: a portable copy, a system other than Windows, or arguments not understood.
     /// Nothing was changed.
@@ -105,6 +107,10 @@ pub fn change(
         return failed(out, words::winx_settings_unreadable());
     }
     let mut settings = loaded.settings;
+    // Before anything changes: settings that cannot be saved would not tell of the change.
+    if let Err(error) = settings.try_save(paths.config_dir()) {
+        return failed(out, &(said.failed)(&error.to_string()));
+    }
     let mut ledger = match Ledger::open(paths, backend) {
         Ok((ledger, _)) => ledger,
         Err(error) => return failed(out, &(said.failed)(&error.to_string())),

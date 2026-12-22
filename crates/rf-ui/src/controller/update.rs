@@ -9,8 +9,10 @@
 //! [`Fetch`], which only the app makes real ([`System::real`]: the system's curl); the tests give
 //! their own, so that none of them reaches the network, opens a page or starts a program.
 //!
-//! - The automatic check runs once, [`FIRST_CHECK`](update::FIRST_CHECK) after the start, when
-//!   자동으로 확인 is on and the last check is a day old (the stamp, read on the worker).
+//! - The automatic check runs [`FIRST_CHECK`](update::FIRST_CHECK) after the start, when
+//!   자동으로 확인 is on and the last check is a day old (the stamp, read on the worker). A
+//!   resident app, which no start checks for again, looks every
+//!   [`LOOK_AGAIN`](update::LOOK_AGAIN) too.
 //! - 지금 확인 checks at once, whatever the stamp says; it waits while a check or a download is
 //!   under way.
 //! - What a check found goes to the window that is active when it ends ([`update::told`]): the
@@ -40,7 +42,7 @@ use rf_core::AppPaths;
 use rf_core::identity::VERSION;
 use rf_update::{Curl, Fetch, Found, Target, UpdateError, Version};
 
-use super::Controller;
+use super::{Controller, resident};
 use crate::state::view_menu::UpdateFacts;
 use crate::state::{AppState, UpdateWork};
 use crate::update::{self, Asked, Told, UpdateWay};
@@ -204,7 +206,7 @@ pub(super) fn start(paths: &AppPaths, way: UpdateWay) {
     };
     let temp_dir = app.temp_dir.clone();
     set_app(Some(app));
-    slint::Timer::single_shot(update::FIRST_CHECK, auto_check);
+    plan_checks();
     // Not waited for: what it does not remove now goes at a later start.
     let _ = std::thread::Builder::new()
         .name("rf-ui-update-clean".to_owned())
@@ -240,6 +242,29 @@ fn auto_check() {
     if windows::with_active(|c| c.settings.borrow().check_updates) == Some(true) {
         check(Asked::Auto);
     }
+}
+
+/// The automatic check in [`FIRST_CHECK`](update::FIRST_CHECK)'s time, and [`look_again`] from
+/// then on.
+fn plan_checks() {
+    slint::Timer::single_shot(update::FIRST_CHECK, || {
+        auto_check();
+        look_again();
+    });
+}
+
+/// The automatic check again in [`LOOK_AGAIN`](update::LOOK_AGAIN)'s time, and so on for as long
+/// as the app runs: of a resident app only. Any other checks once a start.
+fn look_again() {
+    slint::Timer::single_shot(update::LOOK_AGAIN, || {
+        if app().is_none() {
+            return;
+        }
+        if windows::with_active(|c| resident::is_on(&c.settings.borrow())) == Some(true) {
+            auto_check();
+        }
+        look_again();
+    });
 }
 
 /// Starts a check that `asked` for on a worker, unless a check or a download is under way or
@@ -564,6 +589,7 @@ impl Controller {
 mod tests {
     use std::collections::HashMap;
     use std::fs;
+    use std::rc::Rc;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
 
@@ -1002,6 +1028,48 @@ mod tests {
         slint::platform::update_timers_and_animations();
         assert!(shown(&bench.window, &failed) > 0, "{failed}");
         assert!(update::read_stamp(&dir.path().join("data")).is_none());
+        set_app(None);
+        bench.finish();
+    }
+
+    /// A resident app may run for weeks: it goes on looking whether the check is due. Any other
+    /// checks once a start.
+    #[test]
+    fn a_resident_app_checks_again_while_it_runs() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let bench = bench(dir.path());
+        let pass = |time: Duration| {
+            i_slint_backend_testing::mock_elapsed_time(time);
+            windows::run_posted();
+        };
+        // The network fails, so that each check is still due after the one before.
+        let (app, asked) = test_app(dir.path(), UpdateWay::PageOnly, None, false);
+        let checks = || asked.networks.load(Ordering::SeqCst);
+        set_app(Some(app));
+        plan_checks();
+        pass(update::FIRST_CHECK);
+        assert_eq!(checks(), 1);
+        pass(update::LOOK_AGAIN);
+        assert_eq!(checks(), 1);
+
+        let settings = windows::with_active(|c| Rc::clone(&c.settings)).expect("a window");
+        settings.borrow_mut().resident = true;
+        let offer = crate::resident::Offer::Ready(PathBuf::from("app.exe"));
+        let saver = crate::settings::Saver::new(PathBuf::new(), false);
+        resident::set_run(Some(offer), Rc::clone(&settings), saver.clone());
+        pass(update::LOOK_AGAIN);
+        pass(update::LOOK_AGAIN);
+        assert_eq!(checks(), 3);
+
+        // One that read the list is good for a day.
+        let served = Served::new(&[(&rf_update::releases_url(), b"[]")]);
+        let (app, asked) = test_app(dir.path(), UpdateWay::PageOnly, Some(served), false);
+        set_app(Some(app));
+        pass(update::LOOK_AGAIN);
+        pass(update::LOOK_AGAIN);
+        assert_eq!(asked.networks.load(Ordering::SeqCst), 1);
+
+        resident::set_run(None, settings, saver);
         set_app(None);
         bench.finish();
     }

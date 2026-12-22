@@ -10,9 +10,10 @@
 //!   (portable, a build folder, an unpacked tar.gz) is told of the new version and opens its
 //!   page. The two that write beside the app look first whether they can, once a check has
 //!   found a version to install ([`way_now`]).
-//! - **When:** the automatic check runs once a little after the start ([`FIRST_CHECK`]), and
-//!   only when the last check that read the release list is a day old ([`due`], with the stamp
-//!   [`STAMP_NAME`] in the data folder).
+//! - **When:** the automatic check runs once a little after the start ([`FIRST_CHECK`]), and in a
+//!   resident app every hour from then on ([`LOOK_AGAIN`]), but only when the last check that
+//!   read the release list is a day old ([`due`], with the stamp [`STAMP_NAME`] in the data
+//!   folder).
 //! - **What is told** at the end of a check ([`told`]): the window of a newer version, whoever
 //!   asked; for 지금 확인 also that there is none, or why the check failed; the automatic check
 //!   only logs a failure.
@@ -52,6 +53,10 @@ pub mod script;
 /// How long after the start the automatic check runs: the window is up, and the folders it
 /// shows are listed, before the network is asked anything.
 pub const FIRST_CHECK: Duration = Duration::from_secs(30);
+
+/// How often a resident app, which may run for weeks, looks whether the automatic check is due
+/// again: [`due`] keeps the checks a day apart.
+pub const LOOK_AGAIN: Duration = Duration::from_hours(1);
 
 /// How old the last check must be before the automatic one runs again.
 pub const CHECK_EVERY: Duration = Duration::from_hours(24);
@@ -347,8 +352,8 @@ impl NewVersion {
 /// Who asked for a check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asked {
-    /// The check a little after the start ([`FIRST_CHECK`]), once a day: it says nothing unless
-    /// it finds a newer version.
+    /// The check a little after the start ([`FIRST_CHECK`], and [`LOOK_AGAIN`]), once a day: it
+    /// says nothing unless it finds a newer version.
     Auto,
     /// 지금 확인: it says what it found, or why it found nothing.
     Now,

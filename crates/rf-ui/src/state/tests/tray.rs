@@ -541,6 +541,90 @@ fn resident(ids: &[u64]) -> AppState {
     state
 }
 
+/// The folders `effects` list again as the window shows, one for each tab, and the rest of
+/// `effects`.
+fn woken(effects: Vec<Effect>) -> (Vec<VPath>, Vec<Effect>) {
+    let mut folders = Vec::new();
+    let mut rest = Vec::new();
+    for effect in effects {
+        match effect {
+            Effect::Load(request) => folders.push(request.path),
+            other => rest.push(other),
+        }
+    }
+    (folders, rest)
+}
+
+/// A folder that is watched is in use: a window that only waits behind the icon, for days
+/// perhaps, holds none, and shows them again as they are by then.
+#[test]
+fn the_folders_of_a_resident_window_rest_while_it_is_hidden() {
+    let mut state = resident(&[]);
+    state.panes[LEFT].add_tab(folder("c"));
+    let watched: Vec<u64> = state
+        .panes
+        .iter()
+        .flat_map(Pane::tabs)
+        .map(Tab::generation)
+        .collect();
+    assert_eq!(watched.len(), 3);
+    assert!(watched.iter().all(|tab| state.generations().contains(tab)));
+    state.request_close();
+    assert!(state.folders_rest());
+    assert!(!watched.iter().any(|tab| state.generations().contains(tab)));
+
+    let (folders, rest) = woken(state.show_asked());
+    assert_eq!(rest, [Effect::FromTray]);
+    assert_eq!(folders, [folder("a"), folder("c"), folder("b")]);
+    assert!(!state.folders_rest());
+    // A folder that went meanwhile is left for the nearest one above it, as when it is watched.
+    let gone = state.panes[RIGHT].active_tab().generation();
+    let effects = state.loaded(LoadEvent::Failed {
+        generation: gone,
+        kind: ErrorKind::NotFound,
+    });
+    assert_eq!(
+        effects,
+        [Effect::FindExisting {
+            generation: gone,
+            path: folder("b")
+        }]
+    );
+    // A window that shows already lists nothing again.
+    assert_eq!(state.show_asked(), [Effect::FromTray]);
+
+    // An app that hides only while its jobs run keeps its watches.
+    let mut state = with_jobs(&[1]);
+    state.request_close();
+    assert_eq!(state.confirm_alternative(), [Effect::ToTray]);
+    assert!(!state.folders_rest());
+}
+
+#[test]
+fn a_hidden_window_whose_mode_goes_off_waits_for_its_jobs_alone() {
+    // Nothing is under way: the app ends, as at the close button of one that is not resident.
+    let mut state = resident(&[]);
+    state.request_close();
+    assert_eq!(state.resident_changed(false), [Effect::Quit]);
+    // A job goes on, and its end is the app's.
+    let mut state = resident(&[1]);
+    state.request_close();
+    assert_eq!(state.resident_changed(false), []);
+    let effects = finish(&mut state, 1, &trash(&["x1"]), JobWork::Trash, |_| {});
+    assert!(effects.contains(&Effect::Quit), "{effects:?}");
+    // A paused one would wait for ever.
+    let mut state = resident(&[1]);
+    set_state(&mut state, 1, JobState::Paused);
+    state.request_close();
+    let (_, rest) = woken(state.resident_changed(false));
+    assert_eq!(rest, [Effect::FromTray]);
+    // A window that shows only learns of it.
+    let mut state = resident(&[]);
+    assert_eq!(state.resident_changed(false), []);
+    assert_eq!(state.resident_changed(true), []);
+    assert!(state.resident() && !state.quitting());
+}
+
 fn asks_for(target: OpenTarget) -> OpenRequest {
     OpenRequest {
         target,
@@ -660,7 +744,8 @@ fn a_question_of_a_job_keeps_a_resident_window() {
     // Behind the icon, a question brings the window back.
     let mut state = resident(&[1]);
     state.request_close();
-    assert_eq!(state.question(question(7, 1)), [Effect::FromTray]);
+    let (_, rest) = woken(state.question(question(7, 1)));
+    assert_eq!(rest, [Effect::FromTray]);
     assert!(!state.background());
 }
 
@@ -674,7 +759,7 @@ fn what_shows_over_a_resident_window_closes_with_it_but_the_offer_of_the_last_ru
     assert_eq!(state.modal(), None);
     // It does not bring the window straight back, and shows with it later.
     assert_eq!(state.follow_background(), []);
-    assert_eq!(state.show_asked(), [Effect::FromTray]);
+    assert_eq!(woken(state.show_asked()).1, [Effect::FromTray]);
     assert_eq!(state.modal(), Some(&left));
 }
 
@@ -726,8 +811,10 @@ fn a_start_at_sign_in_shows_no_window() {
     assert_eq!(state.start_hidden(), [Effect::ToTray]);
     assert!(state.background());
     // The icon could not be made: the window shows, with why.
+    let (folders, rest) = woken(state.tray_unavailable());
+    assert_eq!(folders.len(), 2);
     assert_eq!(
-        state.tray_unavailable(),
+        rest,
         [
             Effect::FromTray,
             Effect::Notice(words::tray_unavailable().to_owned())

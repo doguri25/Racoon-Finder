@@ -596,6 +596,12 @@ pub struct AppState {
     /// back.
     resident: bool,
     behind: Vec<Modal>,
+    /// The window waits behind a resident app's icon: its tabs' folders are neither listed nor
+    /// watched until it shows again ([`AppState::folders_rest`]).
+    folders_rest: bool,
+    /// The next place asked for opens in this window whatever [`OpenIn`](crate::settings::OpenIn)
+    /// says (module `requests`): it shows for that place.
+    shows_for_asked: bool,
     /// A job that ended while the window was hidden left items it could not process: once the
     /// last one has ended, the window comes back rather than the app ending (module `tray`).
     background_failed: bool,
@@ -712,6 +718,8 @@ impl AppState {
             background: false,
             resident: false,
             behind: Vec::new(),
+            folders_rest: false,
+            shows_for_asked: false,
             background_failed: false,
             pending_empty: None,
         };
@@ -790,10 +798,12 @@ impl AppState {
     }
 
     /// The generation of every tab's last request, of every listing the trees wait for and of
-    /// the listings of the address bar's lists: the loads still worth running.
+    /// the listings of the address bar's lists: the loads still worth running. Those of the tabs
+    /// are not while their folders rest ([`AppState::folders_rest`]).
     pub fn generations(&self) -> HashSet<u64> {
         self.panes
             .iter()
+            .filter(|_| !self.folders_rest)
             .flat_map(Pane::tabs)
             .map(Tab::generation)
             .chain(self.trees.iter().flat_map(Tree::generations))
@@ -1591,7 +1601,7 @@ impl AppState {
         effects
     }
 
-    fn tab(&self, side: usize) -> &Tab {
+    pub(crate) fn tab(&self, side: usize) -> &Tab {
         self.panes[side].active_tab()
     }
 
