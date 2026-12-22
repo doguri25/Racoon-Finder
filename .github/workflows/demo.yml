@@ -427,7 +427,9 @@ jobs:
       #    were;
       # 2. once both are turned off, a silent upgrade without /TASKS leaves them off
       #    (UsePreviousTasks=no).
+      # It takes about a minute. The limit is the step's own: one that hits the job's limit leaves no log.
       - name: Smoke-test the x64 installer
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -508,7 +510,22 @@ jobs:
             [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
             [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
             [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr window, int index);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr window, System.Text.StringBuilder text, int length);
             const int ExtendedStyle = -20, ToolWindow = 0x80;
+            public static List<string> Titles(int process) {
+              var titles = new List<string>();
+              EnumWindows((window, state) => {
+                uint owner;
+                GetWindowThreadProcessId(window, out owner);
+                if (owner == (uint)process) {
+                  var text = new System.Text.StringBuilder(200);
+                  GetWindowTextW(window, text, 200);
+                  titles.Add((IsWindowVisible(window) ? "visible" : "hidden") + " '" + text + "'");
+                }
+                return true;
+              }, IntPtr.Zero);
+              return titles;
+            }
             public static int Count(int process) {
               int count = 0;
               EnumWindows((window, state) => {
@@ -535,7 +552,7 @@ jobs:
             return $app
           }
           function Assert-Ended($label, $app) {
-            if (-not $app.WaitForExit(15000)) { $app.Kill(); throw "${label}: the app still runs" }
+            if (-not $app.WaitForExit(15000)) { throw "${label}: the app still runs" }
             if ($app.ExitCode -ne 0) { throw "${label}: the app ended with exit code $($app.ExitCode)" }
           }
           function Install($name, [string[]] $more) {
@@ -575,9 +592,27 @@ jobs:
               throw "${name}: --cleanup did not end cleanly (see its log below)"
             }
           }
+          # What a process that does not end waits for: its command line, its windows, and the stacks
+          # of its threads where the runner has a debugger.
+          function Show-Stuck($p) {
+            Write-Host "::group::What process $($p.Id) waits for"
+            Write-Host (Get-CimInstance Win32_Process -Filter "ProcessId = $($p.Id)").CommandLine
+            [Shown]::Titles($p.Id) | ForEach-Object { Write-Host "window: $_" }
+            $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+            if (Test-Path $cdb) {
+              & $cdb -pv -p $p.Id -c '.symopt- 0x100; ~*k 40; qd' 2>&1 | Select-Object -First 400 | ForEach-Object { Write-Host $_ }
+            } else { Write-Host "no $cdb" }
+            Write-Host '::endgroup::'
+          }
+          # Each of these ends by itself, well within a minute. One that does not is left running for
+          # the look at it below (Show-Stuck), and stopped at the end.
           function Run-App($name, [string[]] $arguments) {
-            $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait -NoNewWindow
+            $since = Get-Date
+            $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -NoNewWindow
+            $null = $p.Handle
+            if (-not $p.WaitForExit(60000)) { throw "${name}: raccoon-finder.exe $arguments did not end in 60 s" }
             if ($p.ExitCode -ne 0) { throw "${name}: raccoon-finder.exe $arguments exit code $($p.ExitCode)" }
+            Write-Host "${name}: ended after $([int]((Get-Date) - $since).TotalMilliseconds) ms"
           }
 
           $before = Read-Keys
@@ -660,6 +695,8 @@ jobs:
             Assert-Run 'after the second uninstall' $null
           }
           catch {
+            Write-Host "failed: $_"
+            Get-Process -Name 'raccoon-finder' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | ForEach-Object { Show-Stuck $_ }
             Write-Host '::group::The keys under HKCU\Software\Classes\Directory\shell'
             $shell = 'HKCU:\Software\Classes\Directory\shell'
             if (Test-Path -LiteralPath $shell) {
