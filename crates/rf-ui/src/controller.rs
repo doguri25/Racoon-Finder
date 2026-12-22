@@ -121,8 +121,8 @@ use crate::state::long_press::Spot;
 use crate::state::{
     AppState, ClipboardFailure, Column, DropSpot, Effect, Flight, Hover, JobSeed, LEFT, Layout,
     LinkFacts, MenuShown, Paging, PathForm, RIGHT, SavedPlace, Screen, ShellWork, Subfolders,
-    TRASH_COMMANDS, TreeMode, Unkept, asked_target, dropped_effect, preview_width, start_folders,
-    start_place,
+    TRASH_COMMANDS, TrayCommand, TreeMode, Unkept, asked_target, dropped_effect, preview_width,
+    start_folders, start_place,
 };
 use crate::ui_bridge::{
     self, PaneModels, PickModels, PreviewModels, PropertiesModels, RecentBlock, RecentFolder,
@@ -2316,7 +2316,7 @@ pub struct Controller {
     log_dir: RefCell<Option<VPath>>,
     /// Shows the notifications of the system.
     notifier: OsNotifier,
-    /// The tray icon while the window is hidden.
+    /// The tray icon while the window is hidden, and for as long as a resident app runs.
     tray: Rc<Tray>,
     /// Stops the look for a second start's requests to show the window, as the app ends.
     request_stop: Rc<RefCell<Option<RequestStop>>>,
@@ -2373,7 +2373,7 @@ impl Shared {
             save_failure_told: Rc::new(Cell::new(false)),
             notifier: OsNotifier::system(None),
             tray: Rc::new(Tray::new(Box::new(SlintTray::new(|command| {
-                windows::with_active(|c| c.update(|state| state.tray_command(command)));
+                windows::with_active(|c| c.tray_chosen(command));
             })))),
             request_stop: Rc::new(RefCell::new(None)),
             quitting: Rc::new(RefCell::new(None)),
@@ -5252,6 +5252,18 @@ impl Controller {
         }
     }
 
+    /// An item of the tray icon's menu, chosen while this window was the one active last. 끝내기
+    /// ends the app with every window ([`Controller::quit_app`]): a resident app has its icon
+    /// while several show.
+    fn tray_chosen(&self, command: TrayCommand) {
+        match command {
+            TrayCommand::Quit => self.quit_app(),
+            TrayCommand::Open | TrayCommand::PauseAll | TrayCommand::ResumeAll => {
+                self.update(|state| state.tray_command(command));
+            }
+        }
+    }
+
     /// A second start of the app asked for its window ([`show_requested`]): this one, the one
     /// active last, shows in front, from behind the tray icon too.
     fn show_asked(&self) {
@@ -5292,8 +5304,9 @@ impl Controller {
     }
 
     /// Carries out what the window asks of the desktop outside it: a notification of the
-    /// system; the window hiding while the jobs go on behind the tray icon, once it shows; or
-    /// the window showing again, in front, the redraw taking the icon away.
+    /// system; the window hiding while the app goes on behind the tray icon, once that shows; or
+    /// the window showing again, in front (the redraw takes the icon away, unless the app is
+    /// resident).
     fn desktop(&self, effect: Effect) {
         let id = self.id;
         let window = self.window.upgrade();

@@ -33,6 +33,7 @@ use rf_update::UpdateError;
 
 use super::{AppState, Effect};
 use crate::dialogs::{Confirm, ConfirmPurpose, Modal, UpdateStep};
+use crate::notify::Notice;
 use crate::update::NewVersion;
 use crate::words;
 
@@ -51,9 +52,21 @@ pub enum UpdateWork {
 }
 
 impl AppState {
-    /// A check found a newer version, `new`: its window shows, after any that shows now. Nothing
-    /// as the app ends.
+    /// A check found a newer version, `new`: its window shows, after any that shows now. Behind a
+    /// resident app's tray icon it does not bring the window up: a notification tells of it, and
+    /// its window shows with the main one. Nothing as the app ends.
     pub fn new_version_found(&mut self, new: NewVersion) -> Vec<Effect> {
+        if self.background && self.resident() {
+            let notice = Notice {
+                title: words::update_title().to_owned(),
+                body: words::update_message(&new.release.version, &new.current),
+            };
+            let waits = self.wait_behind(Modal::Confirm(Confirm::new_version(new)));
+            return waits
+                .then_some(Effect::Notify(notice))
+                .into_iter()
+                .collect();
+        }
         self.open(Modal::Confirm(Confirm::new_version(new)));
         Vec::new()
     }

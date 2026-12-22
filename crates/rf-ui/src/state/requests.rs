@@ -3,9 +3,9 @@
 //! [`AppState`].
 //!
 //! Where it opens is the setting 보기 ▸ 설정 ▸ 밖에서 연 폴더 ([`OpenIn`]): a new tab in the
-//! active pane (the default), a new window, or the active pane's tab that shows. The window
-//! comes to the front, from behind the tray icon too, and a window over it (a dialog) stays as
-//! it is: with one open, the place opens in a new tab rather than in the tab under it. The
+//! active pane (the default), a new window (a new tab of the one a resident app hides behind its
+//! tray icon), or the active pane's tab that shows. The window comes to the front, from behind
+//! the tray icon too, and a window over it (a dialog) stays as it is: with one open, the place opens in a new tab rather than in the tab under it. The
 //! items the request names are selected once the folder's listing is in.
 //!
 //! A path is looked at on a worker ([`Effect::LookAtAsked`], [`Loader::look_at_asked`]): a
@@ -121,13 +121,15 @@ impl AppState {
     /// they show, and brings the window to the front. A new window is the controller's to open
     /// ([`Effect::OpenWindow`]), after this one has come back: a window hidden behind the tray
     /// icon would otherwise still count as hidden, and the app's end after its last job
-    /// (`after_job`) would close the new window under the user. The active pane's tab goes to
-    /// `folder` only while no window is over this one: a dialog stays as it is, so the folder
-    /// opens in a new tab under it.
+    /// (`after_job`) would close the new window under the user. Behind a resident app's icon this
+    /// window is the new one: the folder opens in a new tab of it, rather than two windows
+    /// showing at once. The active pane's tab goes to `folder` only while no window is over this
+    /// one: a dialog stays as it is, so the folder opens in a new tab under it.
     fn open_found(&mut self, folder: VPath, select: &[PathBuf], open_in: OpenIn) -> Vec<Effect> {
         let side = self.active;
+        let hidden = self.background && self.resident();
         let request = match open_in {
-            OpenIn::Window => {
+            OpenIn::Window if !hidden => {
                 let mut effects = self.come_back();
                 effects.push(Effect::OpenWindow {
                     folder,
@@ -136,7 +138,7 @@ impl AppState {
                 return effects;
             }
             OpenIn::Pane if self.modal.is_none() => self.navigate_shown(side, folder),
-            OpenIn::Tab | OpenIn::Pane => Some(self.panes[side].add_tab(folder)),
+            OpenIn::Tab | OpenIn::Pane | OpenIn::Window => Some(self.panes[side].add_tab(folder)),
         };
         let mut effects = load(request);
         effects.extend(self.select_asked(select));

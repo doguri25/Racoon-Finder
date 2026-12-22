@@ -2,7 +2,8 @@
 // while the window is hidden and its jobs go on (XFER-15): its tooltip says how far they have
 // got, the menu bar shows the first one's percent beside it, and its menu opens the window,
 // pauses or resumes every job, or ends the app. A click on the icon opens the window too.
-// Rust makes it when the window hides and drops it when the window shows again; it has no
+// Rust makes it when the window hides and drops it when the window shows again; a resident app
+// (WINX-04) has it for as long as it runs, and its menu pauses jobs only while some go on. It has no
 // window of its own, and its globals are its own: its words (`Tr`) are filled as it is made
 // (`ui_bridge::new_job_tray`).
 
@@ -13,6 +14,8 @@ export component JobTray inherits SystemTrayIcon {
     // The tooltip, and the text beside the icon in the macOS menu bar.
     in property <string> status;
     in property <string> label;
+    // Jobs go on behind the icon: the menu offers to pause them.
+    in property <bool> jobs;
     // Every job is paused: the menu offers 모두 계속.
     in property <bool> all-paused;
     callback open-window();
@@ -34,7 +37,7 @@ export component JobTray inherits SystemTrayIcon {
                 root.open-window();
             }
         }
-        MenuItem {
+        if root.jobs: MenuItem {
             title: root.all-paused ? Tr.tray-resume-all : Tr.tray-pause-all;
             activated => {
                 if (root.all-paused) {

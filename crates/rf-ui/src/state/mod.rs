@@ -323,10 +323,10 @@ pub enum Effect {
     Quit,
     /// Show a notification of the system ([`crate::notify::Notifier`]), without waiting for it.
     Notify(Notice),
-    /// Hide the window: the jobs go on behind the tray icon, which shows
-    /// [`AppState::tray_view`] from now on (XFER-15).
+    /// Hide the window: the jobs go on, or a resident app waits, behind the tray icon, which
+    /// shows [`AppState::tray_view`] from now on (XFER-15, WINX-04).
     ToTray,
-    /// Show the window again, in front, and take the tray icon away.
+    /// Show the window again, in front; the tray icon goes, but a resident app's.
     FromTray,
     /// 새 창: open another main window beside this one, at the active pane's folder, with this
     /// window's layout (LAY-07).
@@ -591,6 +591,11 @@ pub struct AppState {
     /// and whether they do now.
     tray: bool,
     background: bool,
+    /// Whether the app stays behind its tray icon when its last window closes (WINX-04, module
+    /// `tray`), and the windows that wait for the next time this one shows, without bringing it
+    /// back.
+    resident: bool,
+    behind: Vec<Modal>,
     /// A job that ended while the window was hidden left items it could not process: once the
     /// last one has ended, the window comes back rather than the app ending (module `tray`).
     background_failed: bool,
@@ -705,6 +710,8 @@ impl AppState {
             window_active: true,
             tray: false,
             background: false,
+            resident: false,
+            behind: Vec::new(),
             background_failed: false,
             pending_empty: None,
         };

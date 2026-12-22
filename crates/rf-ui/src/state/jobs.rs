@@ -774,8 +774,12 @@ impl AppState {
 
     /// The window's close button: with jobs under way, a confirmation first (over any window
     /// that shows, which comes back if the user stays), which may offer to go on behind the
-    /// tray icon (module `tray`); without, the app ends.
+    /// tray icon (module `tray`); without, the app ends. A resident app's window hides behind
+    /// that icon instead, with or without jobs (WINX-04).
     pub fn request_close(&mut self) -> Vec<Effect> {
+        if self.closes_to_tray() {
+            return self.wait_in_tray();
+        }
         self.ask_to_end(true)
     }
 
@@ -833,6 +837,7 @@ impl AppState {
         self.quitting = true;
         self.modal = None;
         self.later.clear();
+        self.behind.clear();
         self.drop_closed_picker();
         self.drop_closed_pattern();
         self.toast = None;

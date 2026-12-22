@@ -23,13 +23,22 @@
 //! so the jobs stop and the next start offers them again. A second start of the app shows the
 //! window too ([`AppState::show_asked`], module `instance`), and so does a tray icon the window
 //! could not make ([`AppState::tray_unavailable`]), which the window then never hides behind.
+//!
+//! A resident app (WINX-04, [`AppState::set_resident`]) keeps its icon while its windows show
+//! too, and stays when they do not: its last window hides at its close button, with or without
+//! jobs, without a question ([`AppState::request_close`]), and at a start at sign-in the windows
+//! do not show at all ([`AppState::start_hidden`]). The end of the last job does not end it, and
+//! jobs that are paused wait behind the icon, whose menu goes on with them; what waits for the
+//! user still brings the window back. Two things wait for the next time the window shows
+//! instead: a newer version found meanwhile, which a notification tells of, and the offer of the
+//! jobs the last run left, when the user closed the window over it. 끝내기 ends the app.
 
 use rf_core::Os;
 use rf_jobs::{JobId, JobReport, JobState};
 
 use super::jobs::top_level_count;
 use super::{AppState, Effect};
-use crate::dialogs::{Confirm, ConfirmPurpose, Modal};
+use crate::dialogs::{ConfirmPurpose, Modal};
 use crate::jobs::JobEffect;
 use crate::notify::{Notice, TrayView};
 use crate::words::{self, JobWork};
@@ -53,27 +62,107 @@ impl AppState {
         self.tray = supported;
     }
 
-    /// Whether the window is hidden and the jobs go on behind the tray icon.
+    /// Whether the window is hidden, and the jobs go on behind the tray icon.
     pub fn background(&self) -> bool {
         self.background
     }
 
-    /// What the tray icon shows, while the jobs go on behind it: its tooltip names `app` and
-    /// how far each job has got. `None` while the window shows, and as the app ends.
+    /// Takes whether the app is resident (WINX-04): it stays behind its tray icon when its last
+    /// window closes.
+    pub fn set_resident(&mut self, resident: bool) {
+        self.resident = resident;
+    }
+
+    /// Whether the app stays behind its tray icon when its last window closes: the setting is
+    /// on, and there is a tray to stay in.
+    pub fn resident(&self) -> bool {
+        self.resident && self.tray
+    }
+
+    /// The start at sign-in (`--resident`): the window, which has not shown, waits behind the
+    /// tray icon. It shows after all when something waits for the user already, or when the app
+    /// is not resident.
+    pub fn start_hidden(&mut self) -> Vec<Effect> {
+        if self.quitting {
+            return Vec::new();
+        }
+        if !self.resident() || self.waits_for_user() {
+            return self.come_back();
+        }
+        self.background = true;
+        vec![Effect::ToTray]
+    }
+
+    /// The close button of a resident app's last window: it hides behind the tray icon, and what
+    /// showed over it closes as it does at the app's end. The offer of the jobs the last run left
+    /// comes again when the window does.
+    pub(super) fn wait_in_tray(&mut self) -> Vec<Effect> {
+        if self.background {
+            return Vec::new();
+        }
+        let over = self.modal.take().into_iter().chain(self.later.drain(..));
+        self.behind
+            .extend(over.filter(|modal| matches!(modal, Modal::Recovery(_))));
+        self.drop_closed_picker();
+        self.drop_closed_pattern();
+        self.background = true;
+        vec![Effect::ToTray]
+    }
+
+    /// Whether the last window hides at its close button instead of ending the app: in a
+    /// resident app, unless a job's question shows or waits, which hiding would leave
+    /// unanswered.
+    pub(super) fn closes_to_tray(&self) -> bool {
+        let asks = |modal: &Modal| modal.question().is_some();
+        self.resident() && !self.quitting && !self.modal.iter().chain(&self.later).any(asks)
+    }
+
+    /// `modal` waits for the next time the window shows, without bringing it back, in place of
+    /// one that waits for the same reason: a newer version found while a resident app's windows
+    /// are hidden. `false` when that very one waits already.
+    pub(super) fn wait_behind(&mut self, modal: Modal) -> bool {
+        if self.behind.contains(&modal) {
+            return false;
+        }
+        let newer = |modal: &Modal| {
+            matches!(
+                modal,
+                Modal::Confirm(confirm) if matches!(confirm.purpose, ConfirmPurpose::NewVersion(_))
+            )
+        };
+        if newer(&modal) {
+            self.behind.retain(|waits| !newer(waits));
+        }
+        self.behind.push(modal);
+        true
+    }
+
+    /// What the tray icon shows, `app` first in its tooltip: while the window is hidden, how far
+    /// each job has got; while a resident app's windows show, whose job panels tell that, the app
+    /// alone. `None` while the window of an app that is not resident shows, and as the app ends.
     pub fn tray_view(&self, app: &str) -> Option<TrayView> {
-        if !self.background || self.quitting {
+        if self.quitting || !(self.background || self.resident()) {
             return None;
+        }
+        let states = self.jobs.states();
+        if !self.background || (states.is_empty() && self.resident()) {
+            return Some(TrayView {
+                status: app.to_owned(),
+                label: String::new(),
+                jobs: false,
+                all_paused: false,
+            });
         }
         // The jobs a worker has taken up; the first one's line counts those that wait.
         let mut rows = self.jobs.rows();
         rows.retain(|row| row.queued.is_none());
-        let states = self.jobs.states();
         Some(TrayView {
             status: words::tray_status(app, &rows),
             label: rows
                 .first()
                 .map(|row| words::percent(row.fraction))
                 .unwrap_or_default(),
+            jobs: true,
             all_paused: !states.is_empty()
                 && states.iter().all(|(_, state)| *state == JobState::Paused),
         })
@@ -110,9 +199,10 @@ impl AppState {
         vec![Effect::ToTray]
     }
 
-    /// An item of the tray icon's menu.
+    /// An item of the tray icon's menu. A resident app's icon takes them while its windows show
+    /// too.
     pub fn tray_command(&mut self, command: TrayCommand) -> Vec<Effect> {
-        if !self.background || self.quitting {
+        if self.quitting || !(self.background || self.resident()) {
             return Vec::new();
         }
         let states = self.jobs.states();
@@ -127,14 +217,8 @@ impl AppState {
             TrayCommand::PauseAll => control(false, JobEffect::Pause),
             TrayCommand::ResumeAll => control(true, JobEffect::Resume),
             TrayCommand::Open => self.come_back(),
-            TrayCommand::Quit => {
-                let running = self.jobs.active();
-                if running == 0 {
-                    return self.begin_quit();
-                }
-                self.open(Modal::Confirm(Confirm::quit(running, None)));
-                self.come_back()
-            }
+            // With the question while jobs run, without the tray this time.
+            TrayCommand::Quit => self.quit_asked(false),
         }
     }
 
@@ -142,10 +226,15 @@ impl AppState {
     /// tray, while the window shows, nothing else waits for the user (a window, or a look at
     /// copies that may end in one, which would bring the window straight back), and a job goes
     /// on (not when every job is paused, or waits behind a paused one, which nothing behind the
-    /// tray would end).
+    /// tray would end). Never in a resident app: its close button is the way there, and 끝내기
+    /// means the end.
     pub(super) fn tray_offer(&self) -> Option<Os> {
-        (self.tray && !self.background && !self.waits_for_user() && self.jobs_go_on())
-            .then_some(Os::CURRENT)
+        (self.tray
+            && !self.resident()
+            && !self.background
+            && !self.waits_for_user()
+            && self.jobs_go_on())
+        .then_some(Os::CURRENT)
     }
 
     /// Whether a job is under way that will end by itself: one that is not paused, and not
@@ -157,9 +246,12 @@ impl AppState {
     }
 
     /// Whether something waits for the user: a window over the main window, or one waiting to
-    /// show, or a look at copies an undo could not trash, which may end in a question.
+    /// show, or a look at copies an undo could not trash, which may end in a question (a resident
+    /// app waits for that end first: nothing ends it meanwhile).
     fn waits_for_user(&self) -> bool {
-        self.modal.is_some() || !self.later.is_empty() || self.checking_copies()
+        self.modal.is_some()
+            || !self.later.is_empty()
+            || (self.checking_copies() && !self.resident())
     }
 
     /// The window comes back from behind the tray icon, if it is there, when something waits
@@ -195,18 +287,29 @@ impl AppState {
     }
 
     /// The window could not make the tray icon: it stays shown, and the tray is not offered
-    /// any more.
+    /// any more. The window of a resident app, which may not have shown yet
+    /// ([`AppState::start_hidden`]), shows.
     pub fn tray_unavailable(&mut self) -> Vec<Effect> {
+        let resident = self.resident();
         self.tray = false;
         self.background = false;
         self.background_failed = false;
-        vec![Effect::Notice(words::tray_unavailable().to_owned())]
+        let mut effects = Vec::new();
+        if resident {
+            effects.extend(self.come_back());
+        }
+        effects.push(Effect::Notice(words::tray_unavailable().to_owned()));
+        effects
     }
 
-    /// The window shows again, from behind the tray icon or to the front.
+    /// The window shows again, from behind the tray icon or to the front, and so does what
+    /// waited for that ([`AppState::wait_behind`]).
     pub(super) fn come_back(&mut self) -> Vec<Effect> {
         self.background = false;
         self.background_failed = false;
+        for modal in std::mem::take(&mut self.behind) {
+            self.open(modal);
+        }
         vec![Effect::FromTray]
     }
 
@@ -215,7 +318,8 @@ impl AppState {
     /// that is not paused is left and nothing waits for the user; otherwise the window comes
     /// back. Once the last job has ended, one notification tells of it, whatever time it took,
     /// and the app ends, unless a job that ended out of sight left items it could not process:
-    /// then the window comes back to show them.
+    /// then the window comes back to show them. A resident app stays: paused jobs wait behind the
+    /// icon too, and the last one that did all of it is told of as any other.
     pub(super) fn after_job(
         &mut self,
         work: JobWork,
@@ -231,11 +335,16 @@ impl AppState {
             self.background_failed = true;
         }
         let ended = self.jobs.active() == 0;
+        let stays = self.resident();
         if !ended || self.waits_for_user() {
             effects.extend(notice.map(Effect::Notify));
-            if self.waits_for_user() || !self.jobs_go_on() {
+            if self.waits_for_user() || !(stays || self.jobs_go_on()) {
                 effects.extend(self.come_back());
             }
+            return effects;
+        }
+        if stays && !self.background_failed {
+            effects.extend(notice.map(Effect::Notify));
             return effects;
         }
         let title = words::job_notice(

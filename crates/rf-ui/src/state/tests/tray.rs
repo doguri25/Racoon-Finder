@@ -512,3 +512,217 @@ fn a_look_at_copies_under_way_offers_no_tray() {
     assert_eq!(state.confirm_alternative(), []);
     assert!(!state.background());
 }
+
+// The resident app (WINX-04).
+
+/// A resident app's state with jobs `ids` running.
+fn resident(ids: &[u64]) -> AppState {
+    let mut state = with_jobs(ids);
+    state.set_resident(true);
+    state
+}
+
+fn asks_for(target: OpenTarget) -> OpenRequest {
+    OpenRequest {
+        target,
+        select: Vec::new(),
+        source: Source::Start,
+    }
+}
+
+#[test]
+fn a_resident_app_hides_its_last_window_and_opens_requests_in_it() {
+    let mut state = resident(&[]);
+    // No question, and not the end: the window waits behind the icon.
+    assert_eq!(state.request_close(), [Effect::ToTray]);
+    assert!(state.background() && !state.quitting());
+    // The close button of a window that is hidden already (the installer's) changes nothing.
+    assert_eq!(state.request_close(), []);
+    // A folder opened elsewhere shows in the hidden window, even where a new window is asked
+    // for: the hidden one is it.
+    state.set_open_in(OpenIn::Window);
+    let tabs = state.panes[state.active].tabs().len();
+    let effects = state.open_asked(asks_for(OpenTarget::Home), WinEOpens::Home);
+    assert!(effects.contains(&Effect::FromTray), "{effects:?}");
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::OpenWindow { .. })),
+        "{effects:?}"
+    );
+    assert_eq!(state.panes[state.active].tabs().len(), tabs + 1);
+    assert_eq!(state.tab(state.active).location(), &folder("home"));
+    assert!(!state.background());
+    // With the window there, the setting is as it was.
+    let effects = state.open_asked(asks_for(OpenTarget::Home), WinEOpens::Home);
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::OpenWindow { .. })),
+        "{effects:?}"
+    );
+
+    // Without a tray there is nowhere to wait: the app ends as ever.
+    let mut state = resident(&[]);
+    state.set_tray(false);
+    assert!(!state.resident());
+    assert_eq!(state.request_close(), [Effect::Quit]);
+}
+
+#[test]
+fn a_resident_app_hides_while_jobs_run_and_stays_when_they_end() {
+    let mut state = resident(&[1, 2]);
+    assert_eq!(state.request_close(), [Effect::ToTray]);
+    let view = state.tray_view("앱").expect("behind the icon");
+    assert!(view.jobs && view.status.starts_with("앱\n"), "{view:?}");
+    // A paused job waits behind the icon, whose menu goes on with it.
+    set_state(&mut state, 2, JobState::Paused);
+    let effects = finish(&mut state, 1, &trash(&["x1"]), JobWork::Trash, |_| {});
+    assert!(!effects.contains(&Effect::FromTray), "{effects:?}");
+    assert!(state.background());
+    // The last one ends: the app stays, and only a job that took long is told of.
+    let effects = finish(&mut state, 2, &trash(&["x2"]), JobWork::Trash, |report| {
+        report.elapsed = Duration::from_secs(11);
+    });
+    assert!(!effects.contains(&Effect::Quit), "{effects:?}");
+    assert!(!effects.contains(&Effect::FromTray), "{effects:?}");
+    let told: Vec<&Notice> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Notify(notice) => Some(notice),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{effects:?}");
+    assert!(!told[0].body.contains(words::all_jobs_done()), "{told:?}");
+    assert!(state.background() && !state.quitting());
+    let view = state.tray_view("앱").expect("behind the icon");
+    assert_eq!((view.status.as_str(), view.jobs), ("앱", false));
+
+    // One that ended quickly is not told of.
+    running(&mut state, 3, "x3");
+    let effects = finish(&mut state, 3, &trash(&["x3"]), JobWork::Trash, |report| {
+        report.elapsed = Duration::from_secs(1);
+    });
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Notify(_) | Effect::Quit | Effect::FromTray)),
+        "{effects:?}"
+    );
+
+    // One that left items it could not process brings the window back.
+    running(&mut state, 4, "x4");
+    let effects = finish(&mut state, 4, &trash(&["x4"]), JobWork::Trash, |report| {
+        report.outcome = rf_jobs::Outcome::CompletedWithErrors;
+        report.failures.push(ItemFailure {
+            source: Some(folder("a").join("x4").expect("a name")),
+            target: None,
+            stage: Stage::Delete,
+            kind: ErrorKind::PermissionDenied,
+            message: String::new(),
+            reason: None,
+        });
+    });
+    assert!(effects.contains(&Effect::FromTray), "{effects:?}");
+    assert!(!state.background() && !state.quitting());
+}
+
+#[test]
+fn a_question_of_a_job_keeps_a_resident_window() {
+    let mut state = resident(&[1]);
+    state.question(question(7, 1));
+    // Hidden, it would stay unanswered: the question before the end, without the tray.
+    assert_eq!(state.request_close(), []);
+    let confirm = the_confirm(&state);
+    assert_eq!(confirm.purpose, ConfirmPurpose::Quit);
+    assert_eq!(confirm.alt, "");
+    assert!(!state.background());
+    // Behind the icon, a question brings the window back.
+    let mut state = resident(&[1]);
+    state.request_close();
+    assert_eq!(state.question(question(7, 1)), [Effect::FromTray]);
+    assert!(!state.background());
+}
+
+#[test]
+fn what_shows_over_a_resident_window_closes_with_it_but_the_offer_of_the_last_run_s_jobs() {
+    let mut state = resident(&[]);
+    state.open(Modal::Confirm(crate::dialogs::Confirm::quit(1, None)));
+    let left = Modal::Recovery(crate::dialogs::Recovery { jobs: Vec::new() });
+    state.open(left.clone());
+    assert_eq!(state.request_close(), [Effect::ToTray]);
+    assert_eq!(state.modal(), None);
+    // It does not bring the window straight back, and shows with it later.
+    assert_eq!(state.follow_background(), []);
+    assert_eq!(state.show_asked(), [Effect::FromTray]);
+    assert_eq!(state.modal(), Some(&left));
+}
+
+#[test]
+fn a_resident_app_shows_its_icon_with_its_window() {
+    let mut state = resident(&[1]);
+    // The window shows, and its job panel tells how far the job is: the icon names the app.
+    let view = state.tray_view("앱").expect("the icon");
+    assert_eq!(
+        (view.status.as_str(), view.label.as_str(), view.jobs),
+        ("앱", "", false)
+    );
+    // Its menu works all the same: 창 열기 brings the window to the front.
+    assert_eq!(state.tray_command(TrayCommand::Open), [Effect::FromTray]);
+    // Not resident any more: the icon goes.
+    state.set_resident(false);
+    assert_eq!(state.tray_view("앱"), None);
+    assert_eq!(state.tray_command(TrayCommand::Open), []);
+}
+
+#[test]
+fn quitting_a_resident_app_ends_it() {
+    for hidden in [false, true] {
+        let mut state = resident(&[]);
+        if hidden {
+            state.request_close();
+        }
+        assert_eq!(state.tray_command(TrayCommand::Quit), [Effect::Quit]);
+        assert!(state.quitting());
+        assert_eq!(state.tray_view("앱"), None);
+    }
+    let mut state = resident(&[]);
+    assert_eq!(state.quit_asked(true), [Effect::Quit]);
+    // While jobs run it asks, without the tray: the close button is the way there.
+    let mut state = resident(&[1]);
+    assert_eq!(state.quit_asked(true), [Effect::FromTray]);
+    let confirm = the_confirm(&state);
+    assert_eq!(confirm.purpose, ConfirmPurpose::Quit);
+    assert_eq!((confirm.question.as_str(), confirm.alt.as_str()), ("", ""));
+    // The window's close button over that question hides it, and the job goes on.
+    assert_eq!(state.request_close(), [Effect::ToTray]);
+    assert_eq!(state.modal(), None);
+    assert!(state.background());
+}
+
+#[test]
+fn a_start_at_sign_in_shows_no_window() {
+    let mut state = resident(&[]);
+    assert_eq!(state.start_hidden(), [Effect::ToTray]);
+    assert!(state.background());
+    // The icon could not be made: the window shows, with why.
+    assert_eq!(
+        state.tray_unavailable(),
+        [
+            Effect::FromTray,
+            Effect::Notice(words::tray_unavailable().to_owned())
+        ]
+    );
+    assert!(!state.background());
+
+    // Something waits for the user already, or the app is not resident: the window shows.
+    let mut state = resident(&[]);
+    state.open(Modal::Recovery(crate::dialogs::Recovery {
+        jobs: Vec::new(),
+    }));
+    assert_eq!(state.start_hidden(), [Effect::FromTray]);
+    let mut state = with_jobs(&[]);
+    assert_eq!(state.start_hidden(), [Effect::FromTray]);
+    assert!(!state.background());
+}

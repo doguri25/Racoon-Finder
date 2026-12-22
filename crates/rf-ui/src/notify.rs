@@ -138,13 +138,16 @@ fn log_failure(error: &io::Error) {
     }
 }
 
-/// What the tray icon shows while the window is hidden and its jobs go on.
+/// What the tray icon shows while the window is hidden and its jobs go on, and while a resident
+/// app runs (WINX-04).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrayView {
     /// The tooltip: the app, and how far the jobs have got ([`crate::words::tray_status`]).
     pub status: String,
     /// The text beside the icon in the macOS menu bar: the first job's percent.
     pub label: String,
+    /// Jobs go on behind the icon: the menu offers to pause them, or to go on.
+    pub jobs: bool,
     /// Every job is paused: the menu offers 모두 계속 instead of 모두 일시정지.
     pub all_paused: bool,
 }
@@ -310,6 +313,7 @@ impl TrayHost for SlintTray {
         };
         shown.set_status(view.status.as_str().into());
         shown.set_label(view.label.as_str().into());
+        shown.set_jobs(view.jobs);
         shown.set_all_paused(view.all_paused);
         let shown_there = if self.system { shown.show() } else { Ok(()) };
         if let Err(error) = shown_there {
@@ -450,6 +454,7 @@ mod tests {
         let view = TrayView {
             status: "앱\n복사 중 25%".to_owned(),
             label: "25%".to_owned(),
+            jobs: true,
             all_paused: false,
         };
         assert!(tray.follow(Some(view)));
@@ -492,6 +497,7 @@ mod tests {
         let view = |label: &str| TrayView {
             status: "앱\n복사 중 25%".to_owned(),
             label: label.to_owned(),
+            jobs: true,
             all_paused: false,
         };
         tray.follow(None);
@@ -513,6 +519,7 @@ mod tests {
         let view = TrayView {
             status: "앱\n복사 중 25%".to_owned(),
             label: "25%".to_owned(),
+            jobs: true,
             all_paused: false,
         };
         // Not made: the caller hears it, nothing is noted, and the next call tries again.

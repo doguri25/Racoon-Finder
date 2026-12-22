@@ -482,3 +482,29 @@ fn a_window_waits_while_another_starts_the_installer_and_gets_its_dialogs_back()
     assert_eq!(state.install_elsewhere(), []);
     assert!(!state.installing());
 }
+
+#[test]
+fn a_newer_version_found_behind_a_resident_app_s_icon_waits_for_the_window() {
+    let mut state = ready(vec![], vec![]);
+    state.set_tray(true);
+    state.set_resident(true);
+    assert_eq!(state.request_close(), [Effect::ToTray]);
+    // A notification tells of it, once, and the window stays where it is.
+    let new = new_version(Ok(()));
+    let told = state.new_version_found(new.clone());
+    assert!(
+        matches!(&told[..], [Effect::Notify(notice)] if notice.body.contains(&NEWER.to_string())),
+        "{told:?}"
+    );
+    assert_eq!(state.follow_background(), []);
+    assert_eq!(state.new_version_found(new.clone()), []);
+    assert!(state.background());
+    // Its window shows with the main one, once.
+    assert_eq!(state.show_asked(), [Effect::FromTray]);
+    assert_eq!(
+        the_confirm(&state).purpose,
+        ConfirmPurpose::NewVersion(Box::new(new))
+    );
+    state.dialog_cancelled();
+    assert_eq!(state.modal(), None);
+}

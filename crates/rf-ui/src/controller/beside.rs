@@ -191,7 +191,19 @@ impl Controller {
     /// when it is the last window open ([`AppState::quit_asked`]). The end keeps every window
     /// open then ([`Controller::final_settings`], LAY-07), where closing them one by one keeps
     /// only the last.
+    ///
+    /// A window that does not show its folders yet cannot ask: one that does asks in its place,
+    /// and with none nothing can be under way, so the app ends.
     pub(super) fn quit_app(&self) {
+        if !self.has_state() {
+            match ready_window() {
+                Some(id) => {
+                    with(id, Controller::quit_app);
+                }
+                None => self.quit(),
+            }
+            return;
+        }
         let alone = windows::count() <= 1;
         self.update(|state| state.quit_asked(alone));
     }
