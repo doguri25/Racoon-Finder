@@ -153,6 +153,12 @@ pub enum FailureReason {
     /// `Read`, `Other`: the source ended before the data it was found with (another program cut
     /// it short), so no copy of it is committed.
     SourceCutShort,
+    /// `Plan`, `Unsupported`: the archive that a transfer changes was to go into itself.
+    ArchiveInItself,
+    /// `Plan`, or the stage of a job on one item (`Rename`, `Create`, `Delete`, `DeleteSource`,
+    /// `Undo`), `ReadOnly`: what is in the archive cannot be changed, for its format is only read,
+    /// it is in pieces or in another archive, or nobody may write to its file or its folder.
+    ArchiveReadOnly,
     /// `Conflict`, `AlreadyExists`: the name is taken by an item of the other kind; a file and a
     /// folder never replace each other.
     KindMismatch,
@@ -258,6 +264,8 @@ impl FailureReason {
             Self::LinkChanged => "link_changed",
             Self::AbsoluteLink => "absolute_link",
             Self::UnsafeLink => "unsafe_link",
+            Self::ArchiveInItself => "archive_in_itself",
+            Self::ArchiveReadOnly => "archive_read_only",
             Self::NotARegularFile => "not_a_regular_file",
             Self::SourceCutShort => "source_cut_short",
             Self::KindMismatch => "kind_mismatch",
@@ -600,6 +608,8 @@ fn retry_links(links: &[(VPath, VPath, LinkKind)], failed: &[ItemFailure]) -> Op
 ///
 /// - `IntoItself`: a folder that goes into itself.
 /// - `NotARegularFile`: a pipe, a socket or a device, which is never opened for its data.
+/// - `ArchiveInItself`: the archive that is to go into itself.
+/// - `ArchiveReadOnly`: an item of an archive that cannot be changed.
 fn retry_helps(failure: &ItemFailure, symlinks: SymlinkMode, takes_away: bool) -> bool {
     match failure.reason {
         Some(
@@ -607,6 +617,8 @@ fn retry_helps(failure: &ItemFailure, symlinks: SymlinkMode, takes_away: bool) -
             | FailureReason::OtherVolume
             | FailureReason::IntoItself
             | FailureReason::UnsafeLink
+            | FailureReason::ArchiveInItself
+            | FailureReason::ArchiveReadOnly
             | FailureReason::NotARegularFile,
         ) => false,
         Some(FailureReason::TooDeep) => !takes_away && symlinks != SymlinkMode::Follow,
@@ -630,6 +642,14 @@ fn retry_transfer(spec: &TransferSpec, failed: &[ItemFailure]) -> Option<JobSpec
         let moving = spec.mode == TransferMode::Move;
         if !before_the_copy_was_in_place || !retry_helps(failure, spec.options.symlinks, moving) {
             continue;
+        }
+        if spec
+            .items
+            .iter()
+            .any(|item| is_of_archive(failure, &item.target))
+        {
+            // The archive that the items were to go into could not be written: none is in it.
+            return Some(JobSpec::Transfer(spec.clone()));
         }
         let (Some(source), Some(target)) = (&failure.source, &failure.target) else {
             continue;
@@ -660,6 +680,9 @@ fn retry_transfer(spec: &TransferSpec, failed: &[ItemFailure]) -> Option<JobSpec
 /// refused before its volume is looked at, so it may be such a mount point. Nor is a path that
 /// was not there (`NotFound`): an item made at that name since is not one the user chose, and
 /// the retry would delete it.
+///
+/// A failure that names no path is one of an archive (see [`is_of_archive`]): it is for all the paths
+/// in that.
 fn retry_delete(spec: &DeleteSpec, failed: &[ItemFailure]) -> Option<JobSpec> {
     let mut seen = HashSet::new();
     let paths: Vec<VPath> = failed
@@ -667,7 +690,13 @@ fn retry_delete(spec: &DeleteSpec, failed: &[ItemFailure]) -> Option<JobSpec> {
         .filter(|failure| {
             failure.kind != ErrorKind::NotFound && retry_helps(failure, SymlinkMode::CopyLink, true)
         })
-        .filter_map(|failure| failure.source.as_ref())
+        .flat_map(|failure| {
+            let packed = spec
+                .paths
+                .iter()
+                .filter(|path| is_of_archive(failure, path));
+            failure.source.iter().chain(packed)
+        })
         .filter(|path| seen.insert(*path))
         .cloned()
         .collect();
@@ -680,16 +709,23 @@ fn retry_delete(spec: &DeleteSpec, failed: &[ItemFailure]) -> Option<JobSpec> {
     }))
 }
 
+/// Whether `failure` is one of a whole archive, which could not be changed, and `path` is in that.
+/// Such a failure names no item, and the file of the archive as the target.
+fn is_of_archive(failure: &ItemFailure, path: &VPath) -> bool {
+    failure.source.is_none() && failure.target.is_some() && path.holder() == failure.target
+}
+
 fn retry_delete_copies(spec: &DeleteCopiesSpec, failed: &[ItemFailure]) -> Option<JobSpec> {
     let copies: Vec<_> = spec
         .copies
         .iter()
         .filter(|copy| {
             failed.iter().any(|failure| {
-                failure
-                    .source
-                    .as_ref()
-                    .is_some_and(|source| source.starts_with(&copy.made.path))
+                is_of_archive(failure, &copy.made.path)
+                    || failure
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.starts_with(&copy.made.path))
             })
         })
         .cloned()
@@ -929,6 +965,8 @@ mod tests {
             (FailureReason::IntoItself, "into_itself"),
             (FailureReason::ChangedWhileMoved, "changed_while_moved"),
             (FailureReason::OtherVolume, "other_volume"),
+            (FailureReason::ArchiveInItself, "archive_in_itself"),
+            (FailureReason::ArchiveReadOnly, "archive_read_only"),
             (FailureReason::TrashRefused, "trash_refused"),
             (FailureReason::TempLeftBehind, "temp_left_behind"),
             (FailureReason::CopyKept(CopyFound::SAME), "copy_kept"),

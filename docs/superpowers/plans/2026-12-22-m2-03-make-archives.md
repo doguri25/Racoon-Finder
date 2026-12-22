@@ -149,8 +149,16 @@
 - Consumes: `Provider::{repack, repacks}`
 - Produces: 대상이 압축 파일 안인 `TransferSpec`·`DeleteSpec(Permanent)`·`Rename`·`Create(Dir)`가 그 압축 파일을 한 번 고쳐 쓴다. `ArchiveProvider::capabilities`는 고칠 수 있는 압축 파일에서 `WRITE`를 준다(`TRASH`는 없다). `FailureReason::{ArchiveInItself, ArchiveReadOnly}`
 
-- [ ] 실패하는 테스트: `a_copy_into_an_archive_puts_the_files_there`, `a_taken_name_inside_asks_as_a_folder_does`(건너뛰기, 덮어쓰기, 번호), `a_move_in_deletes_the_sources_after_the_archive_is_in_place`, `a_move_within_an_archive_is_a_rename`, `a_delete_a_rename_and_a_new_folder_inside`, `an_archive_does_not_go_into_itself`, `a_stop_leaves_the_archive_as_it_was`, `an_archive_changed_meanwhile_is_left_alone`, `a_locked_archive_asks_and_locks_what_is_added`, `the_undo_takes_out_what_was_put_in_and_renames_back`, `the_mark_and_the_times_of_the_archive`(만든 시각과 인터넷 표시가 남는다)
-- [ ] 구현하고 커밋: `feat: jobs change what is in an archive`
+- [x] 실패하는 테스트: `a_copy_into_an_archive_puts_the_files_there`, `a_taken_name_inside_asks_as_a_folder_does`(건너뛰기, 덮어쓰기, 번호), `a_move_in_deletes_the_sources_after_the_archive_is_in_place`, `a_move_within_an_archive_is_a_rename`, `a_delete_a_rename_and_a_new_folder_inside`, `an_archive_does_not_go_into_itself`, `a_stop_leaves_the_archive_as_it_was`, `an_archive_changed_meanwhile_is_left_alone`, `a_locked_archive_asks_and_locks_what_is_added`, `the_undo_takes_out_what_was_put_in_and_renames_back`, `the_mark_and_the_times_of_the_archive`(만든 시각과 인터넷 표시가 남는다)
+- [x] 구현하고 커밋: `feat: jobs change what is in an archive`
+
+계획과 다르게 한 것:
+
+- 압축 파일에 넣는 일은 `exec/transfer/put.rs`, 옮긴 뒤 원래 자리에서 빼는 일은 `exec/transfer/carried.rs`에 있다. `scan.rs`와 `preflight.rs`는 바꿀 것이 없었다.
+- **복사해 넣은 것의 되돌리기는 바로 지우지 않는다.** 되돌리기는 영구 삭제를 하지 않는데(OPS-12) 압축 파일 안에는 휴지통이 없다. USB에서와 같이 작업은 `TrashRefused`로 남기고, 창이 물어본 뒤 `DeleteCopies`가 한 번에 빼낸다. 옮기기·이름 바꾸기·새 폴더는 그대로 되돌린다.
+- 읽지 못한 파일은 압축 파일 안의 같은 이름 항목을 밀어내지 않는다. 그 파일을 빼고 압축 파일을 처음부터 다시 쓴다.
+- 폴더 안의 `.DS_Store`는 넣지 않는다. 폴더를 옮길 때는 폴더와 함께 지운다.
+- 압축 파일을 바꾸는 이름 바꾸기와 새 폴더는 오래 걸릴 수 있어 빠른 줄이 아니라 큰 줄(`LaneId::MAIN`)에서 돈다.
 
 ### Task 8: 패널에서 압축 파일 안을 고치기
 

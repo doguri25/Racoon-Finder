@@ -4,6 +4,7 @@ mod delete;
 mod file;
 mod link;
 mod pack;
+mod repack;
 mod scan;
 mod simple;
 #[cfg(all(test, unix))]
@@ -1056,6 +1057,16 @@ impl<'e> Ctx<'e> {
             totals,
             issues: self.report.issues.len(),
         });
+    }
+
+    /// Counts all the items of `totals` as done, which one step was done with.
+    pub(crate) fn all_done(&mut self, totals: Totals) {
+        for _ in 0..totals.files {
+            self.item_done(true, false);
+        }
+        for _ in 0..totals.dirs {
+            self.item_done(false, true);
+        }
     }
 
     /// Counts `n` more bytes written from `current`. Sends a progress event right away for the

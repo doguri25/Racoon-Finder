@@ -867,13 +867,14 @@ fn a_zip_with_large_numbers_opens() {
     assert_eq!(read(&p, &at(&root, "6/69999")).expect("read"), b"69999");
 }
 
+/// Only as a whole is it changed: no single call writes it anew.
 #[test]
-fn an_archive_is_only_read() {
+fn no_call_changes_an_item() {
     let dir = tempfile::tempdir().expect("a folder");
     let p = provider(dir.path());
     let root = put(dir.path(), "a.zip", &zip_of(&[raw("a", b"1")]));
     let (a, b) = (at(&root, "a"), at(&root, "b"));
-    assert_eq!(p.capabilities(&root), Capabilities::empty());
+    assert_eq!(p.capabilities(&root), Capabilities::WRITE);
     assert_eq!(kind(p.create_dir(&b)), ErrorKind::ReadOnly);
     assert_eq!(kind(p.create_file(&b)), ErrorKind::ReadOnly);
     assert_eq!(
@@ -883,6 +884,10 @@ fn an_archive_is_only_read() {
     assert_eq!(
         kind(p.delete(&a, DeleteMode::Permanent)),
         ErrorKind::ReadOnly
+    );
+    assert_eq!(
+        kind(p.delete(&a, DeleteMode::Trash)),
+        ErrorKind::Unsupported
     );
     assert_eq!(
         kind(p.open_write(&b, WriteMode::CreateNew)),

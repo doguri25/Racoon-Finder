@@ -19,7 +19,7 @@ use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath};
 use rf_vfs::{Deleted, Provider, TrashStamp};
 
 use super::delete::{deleted_not_trashed, sent_stamp, trash_one};
-use super::{At, Attempt, Ctx, Failed, Stopped, link, simple, transfer};
+use super::{At, Attempt, Ctx, Failed, Stopped, link, repack, simple, transfer};
 use crate::copies::{self, Compared};
 use crate::report::{FailureReason, Stage, Totals};
 use crate::spec::{
@@ -242,6 +242,9 @@ fn trash_item<'e>(
 /// turned into a copy (DND-06: the folder the items are in now cannot be written to) leaves
 /// them in both places; its copies are in no record. Each file the move replaced is a
 /// `Stage::Undo` warning, given before this runs.
+///
+/// The folders of steps 1 and 3 that are in an archive are made and removed all at once, as each
+/// change of an archive writes it anew; a failure is one of all of them.
 fn undo_move(
     ctx: &mut Ctx<'_>,
     moves: &[MovedItem],
@@ -250,7 +253,25 @@ fn undo_move(
     copied_dirs: &[MovedItem],
 ) {
     let mut made = Vec::new();
-    for dir in removed_dirs.iter().rev() {
+    let done = ctx.report.done;
+    for (file, dirs) in repack::by_archive(removed_dirs.iter().rev()) {
+        let again = |ctx: &mut Ctx<'_>| repack::make_again(ctx, &dirs, CreateKind::Dir);
+        if let Attempt::Done(again) = ctx.attempt(ERRORS, None, Some(&file), again) {
+            let again = dirs.iter().zip(again).filter(|(_, made)| *made);
+            made.extend(again.map(|(dir, _)| dir.clone()));
+        }
+        if ctx.stopped != Stopped::No {
+            ctx.report.undo = moved_record(Vec::new(), made, Vec::new(), Vec::new());
+            return;
+        }
+    }
+    // The plan of the move back does not count this.
+    ctx.report.done = done;
+    let on_disks = removed_dirs
+        .iter()
+        .rev()
+        .filter(|dir| dir.holder().is_none());
+    for dir in on_disks {
         match ctx.attempt(ERRORS, None, Some(dir), |ctx| make_dir_back(ctx, dir)) {
             Attempt::Done(true) => made.push(dir.clone()),
             Attempt::Done(false) | Attempt::Skipped => {}
@@ -343,7 +364,18 @@ fn make_dir_back(ctx: &Ctx<'_>, dir: &VPath) -> Result<bool, Failed> {
 /// gives those it removed, in that order. A cancel stops it between two folders.
 fn remove_made_dirs(ctx: &mut Ctx<'_>, dirs: &[VPath]) -> Vec<VPath> {
     let mut removed = Vec::new();
-    for dir in dirs.iter().rev() {
+    let done = ctx.report.done;
+    for (file, dirs) in repack::by_archive(dirs) {
+        match ctx.attempt(ERRORS, None, Some(&file), |ctx| {
+            repack::remove_empty(ctx, &dirs)
+        }) {
+            Attempt::Done(gone) => removed.extend(gone),
+            Attempt::Skipped => {}
+            Attempt::Stop => return removed,
+        }
+    }
+    ctx.report.done = done;
+    for dir in dirs.iter().rev().filter(|dir| dir.holder().is_none()) {
         if ctx.check().is_err() {
             ctx.stop(Stopped::Cancelled);
             break;
@@ -389,6 +421,8 @@ fn remove_created(ctx: &mut Ctx<'_>, path: &VPath, kind: CreateKind) {
     let is_dir = kind == CreateKind::Dir;
     let mut totals = Totals::default();
     count(&mut totals, is_dir);
+    totals.bytes = repack::weight(ctx, path);
+    let packed = path.holder().is_some();
     ctx.planned(totals);
     let removed = ctx.attempt(ERRORS, Some(path), None, |ctx| {
         ctx.check().at(Stage::Undo)?;
@@ -400,6 +434,15 @@ fn remove_created(ctx: &mut Ctx<'_>, path: &VPath, kind: CreateKind) {
         };
         ctx.working_on(path);
         match (kind, now.kind) {
+            (CreateKind::Dir, EntryKind::Dir) if packed => {
+                if !ctx.list(&*provider, path).at(Stage::Undo)?.is_empty() {
+                    return Err(repack::not_empty(path));
+                }
+                repack::take_out(ctx, vec![path.clone()], Stage::Undo)?;
+            }
+            (CreateKind::File, EntryKind::File) if packed && now.size == 0 => {
+                repack::take_out(ctx, vec![path.clone()], Stage::Undo)?;
+            }
             (CreateKind::Dir, EntryKind::Dir) => provider.remove_dir(path).at(Stage::Undo)?,
             (CreateKind::File, EntryKind::File) if now.size == 0 => {
                 provider.delete_leaf(path).at(Stage::Undo)?;
@@ -434,9 +477,19 @@ fn make_again(ctx: &mut Ctx<'_>, path: &VPath, kind: CreateKind) {
     let is_dir = kind == CreateKind::Dir;
     let mut totals = Totals::default();
     count(&mut totals, is_dir);
+    totals.bytes = repack::weight(ctx, path);
     ctx.planned(totals);
     let made = ctx.attempt(ERRORS, None, Some(path), |ctx| {
         ctx.check().at(Stage::Undo)?;
+        if path.holder().is_some() {
+            let made = repack::make_again(ctx, std::slice::from_ref(path), kind)?;
+            if made.contains(&true) {
+                return Ok(());
+            }
+            let taken = std::io::ErrorKind::AlreadyExists.into();
+            let error = Error::io("create", path.clone(), taken);
+            return Err(Failed::new(Stage::Undo, error));
+        }
         let provider = ctx.provider(path).at(Stage::Undo)?;
         ctx.working_on(path);
         if is_dir {

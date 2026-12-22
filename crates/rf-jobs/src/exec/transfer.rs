@@ -1,6 +1,12 @@
 //! Running a copy or a move: plan it, then transfer the planned items one by one, each folder
 //! with everything in it. A move renames where it can, and where it cannot it copies, then
 //! deletes the source. Either leaves the record that undoes it.
+//!
+//! An archive is changed once for a whole job: what goes into one is in `put`, and what a move
+//! takes out of one goes from it at the end (`carried`).
+
+mod carried;
+mod put;
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
@@ -11,7 +17,9 @@ use std::time::SystemTime;
 use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, Scheme, VPath};
 use rf_vfs::{MetadataPatch, Provider, Reading, RenameMode};
 
+use self::carried::Load;
 use super::file::{Source, check_link, copy_file, give_extras};
+use super::repack;
 use super::scan::{Planned, follow_link, follows_links, scan_transfer};
 use super::{
     At, Attempt, Ctx, Failed, Identity, Level, Parent, TempGuard, Walking, check_parent, fold_path,
@@ -45,7 +53,13 @@ use crate::undo::{CopiedBy, CreatedItem, MovedItem, UndoRecord};
 /// A retried move ([`TransferSpec::retried`]) checks each item against the folder it is in
 /// (see [`folder_of`]), as a walk checks an item below an item of the job: a folder on another
 /// volume (a mount point) fails as `OtherVolume` and is not moved.
+///
+/// What a move takes out of an archive is copied first, all of it, and goes from the archive at the
+/// end: see [`Load`]. A transfer into an archive is another thing: see [`put::run`].
 pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
+    if spec.items.iter().any(|item| item.target.holder().is_some()) {
+        return put::run(ctx, spec);
+    }
     let Some(plan) = scan_transfer(ctx, spec) else {
         return;
     };
@@ -54,12 +68,24 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
     if spec.repeats_a_name() {
         ctx.watch_own_items();
     }
-    let _reading = if moving {
-        Vec::new()
-    } else {
-        let sources = plan.items.iter().map(|planned| &planned.item.source);
-        announce(ctx, sources, follows_links(spec))
-    };
+    let is_packed = |planned: &&Planned| planned.item.source.holder().is_some();
+    if moving {
+        let packed = plan.items.iter().filter(is_packed);
+        let archives = repack::by_archive(packed.map(|planned| &planned.item.source));
+        if !archives.is_empty() {
+            log.load = Some(Load::default());
+            let mut totals = ctx.report.planned;
+            for sources in archives.values() {
+                let weight = repack::weight(ctx, &sources[0]);
+                totals.bytes = totals.bytes.saturating_add(weight);
+            }
+            ctx.planned(totals);
+        }
+    }
+    let read = plan.items.iter();
+    let read = read.filter(|planned| !moving || is_packed(planned));
+    let sources = read.map(|planned| &planned.item.source);
+    let reading = announce(ctx, sources, follows_links(spec));
     for planned in &plan.items {
         let walk = Walk {
             conflict: spec.options.conflict,
@@ -81,7 +107,7 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
             planned: target,
             folder: Folder::Existing,
         };
-        let stopped = if moving {
+        let stopped = if moving && !is_packed(&planned) {
             let folder = if spec.retried {
                 match folder_of(ctx, walk.errors, source, target) {
                     Attempt::Done(folder) => folder,
@@ -101,6 +127,11 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
         if stopped {
             break;
         }
+    }
+    if let Some(load) = log.load.take() {
+        // The archive gives up its name only when nobody reads it.
+        drop(reading);
+        load.take_away(ctx, spec.options.errors, &mut log);
     }
     // What was copied to be opened is no result to take back.
     ctx.report.undo = log
@@ -224,6 +255,10 @@ struct Log {
     copied_dirs: Vec<MovedItem>,
     /// The source folders a move removed, in the order it removed them: children first.
     removed_dirs: Vec<VPath>,
+    /// What a move has copied out of archives, which it is still in.
+    load: Option<Load>,
+    /// Whether a move has copied and taken nothing away: what undoes it is what undoes a copy.
+    only_copied: bool,
 }
 
 impl Log {
@@ -259,8 +294,10 @@ impl Log {
             created_dirs,
             copied_dirs,
             removed_dirs,
+            load: _,
+            only_copied,
         } = self;
-        if moving {
+        if moving && !only_copied {
             let changed = !(moves.is_empty() && created_dirs.is_empty() && removed_dirs.is_empty());
             changed.then_some(UndoRecord::Moved {
                 moves,
@@ -433,7 +470,12 @@ fn transfer_file(
                 ctx.report.outputs.push(path.clone());
             }
             ctx.note_own_item(&path, walk.fs);
-            log.copied(ctx, &path, commit == RenameMode::Replace, to.folder);
+            let replaced = commit == RenameMode::Replace;
+            if let Some(load) = &mut log.load {
+                load.file(source, entry, &path, !replaced);
+            } else {
+                log.copied(ctx, &path, replaced, to.folder);
+            }
             ctx.item_done(true, false);
         }
         Attempt::Done(None) => ctx.report.skipped += 1,
@@ -482,6 +524,11 @@ fn transfer_dir(
     }
     let folder = if opened.made { Folder::Made } else { to.folder };
     let here = level.enter(opened.identity);
+    let held = opened.children.len();
+    let outer = log
+        .load
+        .as_mut()
+        .map(|load| load.enter(source, entry, &opened.path, opened.made, held));
     for child in opened.children {
         let Some((child_source, child_target, child_planned)) = child_paths(
             ctx,
@@ -503,6 +550,10 @@ fn transfer_dir(
     }
     if opened.made {
         finish_dir(ctx, source, entry, &opened.path);
+    }
+    if let (Some(load), Some(outer)) = (&mut log.load, outer) {
+        load.leave(outer);
+    } else if opened.made {
         log.copied(ctx, &opened.path, false, to.folder);
     }
     ctx.item_done(false, true);
@@ -1398,11 +1449,33 @@ fn settle(
     if is_dir && existing.kind == EntryKind::Dir {
         return Ok(Place::Merge);
     }
+    match decide_at(ctx, walk, from.path, incoming, target, existing)? {
+        Decision::Overwrite => Ok(Place::At {
+            path: target.clone(),
+            commit: RenameMode::Replace,
+        }),
+        Decision::Skip => Ok(Place::Skip),
+        Decision::Rename => numbered(dst, target, is_dir, ctx.env.naming_os),
+        // An `Ask` is answered by now; one that is not fails closed like a refusal.
+        Decision::Refuse | Decision::Ask => Err(kind_taken(target, existing.kind)),
+    }
+}
+
+/// What the policy of the job says about the item `incoming` at `source`, whose name `target` is
+/// taken by `existing`, or the user where it is to ask (see [`settle`]).
+fn decide_at(
+    ctx: &mut Ctx<'_>,
+    walk: &Walk<'_>,
+    source: &VPath,
+    incoming: &Entry,
+    target: &VPath,
+    existing: &Entry,
+) -> Result<Decision, Failed> {
     let policy = ctx.policy_at(target, walk.fs, walk.conflict);
-    let decision = match decide(policy, incoming, existing) {
+    Ok(match decide(policy, incoming, existing) {
         Decision::Ask => {
             let conflict = Conflict {
-                source: from.path.clone(),
+                source: source.clone(),
                 target: target.clone(),
                 incoming: incoming.clone(),
                 existing: existing.clone(),
@@ -1426,17 +1499,7 @@ fn settle(
             }
         }
         decided => decided,
-    };
-    match decision {
-        Decision::Overwrite => Ok(Place::At {
-            path: target.clone(),
-            commit: RenameMode::Replace,
-        }),
-        Decision::Skip => Ok(Place::Skip),
-        Decision::Rename => numbered(dst, target, is_dir, ctx.env.naming_os),
-        // An `Ask` is answered by now; one that is not fails closed like a refusal.
-        Decision::Refuse | Decision::Ask => Err(kind_taken(target, existing.kind)),
-    }
+    })
 }
 
 /// Whether the item `existing` at `target` is the source `from` itself.

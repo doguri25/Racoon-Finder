@@ -136,13 +136,21 @@ pub trait LanePolicy: Send + Sync + fmt::Debug {
 /// Renames, creates and links in [`LaneId::QUICK`], and so the undos of one step: of a rename,
 /// of a create, of links and of that undo. A copy made for an app to open
 /// ([`TransferSpec::to_open`](crate::TransferSpec::to_open)) in [`LaneId::OPENING`]. Everything
-/// else, the other undos and the jobs on the trash included, in [`LaneId::MAIN`].
+/// else, the other undos and the jobs on the trash included, in [`LaneId::MAIN`]; and so is
+/// whatever changes an archive, which takes as long as a copy of it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DefaultLanes;
 
 impl LanePolicy for DefaultLanes {
     fn lane(&self, spec: &JobSpec) -> LaneId {
         match spec {
+            JobSpec::Rename { from: path, .. }
+            | JobSpec::Create { parent: path, .. }
+            | JobSpec::Undo(
+                UndoRecord::Renamed { from: path, .. }
+                | UndoRecord::Created { path, .. }
+                | UndoRecord::Removed { path, .. },
+            ) if path.holder().is_some() => LaneId::MAIN,
             JobSpec::Rename { .. }
             | JobSpec::Create { .. }
             | JobSpec::MakeLink { .. }

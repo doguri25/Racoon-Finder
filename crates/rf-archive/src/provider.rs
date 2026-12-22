@@ -978,8 +978,15 @@ impl Provider for ArchiveProvider {
         Scheme::Archive
     }
 
-    fn capabilities(&self, _: &VPath) -> Capabilities {
-        Capabilities::empty()
+    /// `WRITE` where a job can change the archive. No single call does: every one of them would write
+    /// the archive anew (see [`Provider::repack`]).
+    fn capabilities(&self, path: &VPath) -> Capabilities {
+        let root = path.holder().map(|file| VPath::archive(&file));
+        if root.is_some_and(|root| self.repacks(&root)) {
+            Capabilities::WRITE
+        } else {
+            Capabilities::empty()
+        }
     }
 
     fn list(
@@ -1202,7 +1209,10 @@ impl Provider for ArchiveProvider {
         Err(read_only("rename", from))
     }
 
-    fn delete(&self, path: &VPath, _: DeleteMode) -> Result<Deleted> {
+    fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<Deleted> {
+        if mode == DeleteMode::Trash {
+            return Err(Error::Unsupported(format!("no trash for {path}")));
+        }
         Err(read_only("delete", path))
     }
 

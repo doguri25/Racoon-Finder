@@ -25,7 +25,7 @@ use crate::spec::{ConflictPolicy, PackSpec};
 use crate::undo::{CopiedBy, CreatedItem, UndoRecord};
 
 /// What the Finder keeps in each folder about how it shows it: nothing anybody packs.
-const FINDER_FILE: &str = ".DS_Store";
+pub(crate) const FINDER_FILE: &str = ".DS_Store";
 
 /// Makes the archive `spec` asks for.
 ///
@@ -615,7 +615,8 @@ impl Packer<'_> {
         // An error of the archive is no failure of the item, and nothing can be done about it.
         let put = ctx.attempt(errors, Some(source), to, |ctx| {
             ctx.check().at(Stage::Read)?;
-            match self.one(ctx, item) {
+            let to = item.to.clone().at_read()?;
+            match pack_one(ctx, self.to, item.source(), &to) {
                 Ok(()) => Ok(Ok(())),
                 Err(Stuck::Archive(error)) => Ok(Err(error)),
                 Err(Stuck::Item(failed)) => Err(failed),
@@ -646,48 +647,61 @@ impl Packer<'_> {
         }
         Ok(())
     }
+}
 
-    fn one(&mut self, ctx: &mut Ctx<'_>, item: &Item) -> Result<(), Stuck> {
-        let (entry, provider) = (&item.entry, &item.provider);
-        let to = item.to.clone().at_read()?;
-        let name = to.segments().unwrap_or_default();
-        let done = match entry.kind {
-            EntryKind::Dir => self.to.dir(name, entry),
-            EntryKind::Symlink => {
-                let target = provider.read_link(&item.path).at(Stage::Read)?;
-                self.to.link(name, entry, &target)
+/// Puts `from` alone into the archive `into`, at the path `to` in it: of a folder, what is in it
+/// comes later.
+pub(crate) fn pack_one(
+    ctx: &mut Ctx<'_>,
+    into: &mut dyn Packing,
+    from: Source<'_>,
+    to: &VPath,
+) -> Result<(), Stuck> {
+    let Source {
+        provider,
+        path,
+        entry,
+    } = from;
+    let name = to.segments().unwrap_or_default();
+    let done = match entry.kind {
+        EntryKind::Dir => into.dir(name, entry),
+        EntryKind::Symlink => {
+            let target = provider.read_link(path).at(Stage::Read)?;
+            into.link(name, entry, &target)
+        }
+        EntryKind::Other => return Err(no_regular_file(path).into()),
+        EntryKind::File => {
+            let mut file = provider.open_read(path).map_err(open_failed)?;
+            let mode = provider.extras(path).mode;
+            let mut counted = Counted {
+                ctx,
+                from: &mut *file,
+                path,
+                large: entry.size > super::COPY_CHUNK as u64,
+                started: false,
+            };
+            into.file(name, entry, mode, &mut counted)
+        }
+    };
+    done.map_err(|error| match error {
+        PackError::Archive(error) => Stuck::Archive(error),
+        PackError::Item(error) => {
+            if ctx.check_cancelled().is_err() {
+                return Failed::new(Stage::Read, Error::Cancelled).into();
             }
-            EntryKind::Other => {
-                let error = Error::Unsupported(format!("not a regular file: {}", item.path));
-                let reason = FailureReason::NotARegularFile;
-                return Err(Failed::refused(Stage::Plan, error, reason).into());
-            }
-            EntryKind::File => {
-                let mut from = provider.open_read(&item.path).map_err(open_failed)?;
-                let mode = provider.extras(&item.path).mode;
-                let mut from = Counted {
-                    ctx,
-                    from: &mut *from,
-                    item,
-                    started: false,
-                };
-                self.to.file(name, entry, mode, &mut from)
-            }
-        };
-        done.map_err(|error| match error {
-            PackError::Archive(error) => Stuck::Archive(error),
-            PackError::Item(error) => {
-                if ctx.check_cancelled().is_err() {
-                    return Failed::new(Stage::Read, Error::Cancelled).into();
-                }
-                Failed::new(Stage::Read, Error::io("read", item.path.clone(), error)).into()
-            }
-        })
-    }
+            Failed::new(Stage::Read, Error::io("read", path.clone(), error)).into()
+        }
+    })
+}
+
+/// The failure of a pipe, a socket or a device, which is never opened.
+pub(crate) fn no_regular_file(path: &VPath) -> Failed {
+    let error = Error::Unsupported(format!("not a regular file: {path}"));
+    Failed::refused(Stage::Plan, error, FailureReason::NotARegularFile)
 }
 
 /// Why an item is not in the archive.
-enum Stuck {
+pub(crate) enum Stuck {
     Item(Failed),
     Archive(io::Error),
 }
@@ -703,7 +717,8 @@ impl From<Failed> for Stuck {
 struct Counted<'a, 'e> {
     ctx: &'a mut Ctx<'e>,
     from: &'a mut dyn ReadStream,
-    item: &'a Item,
+    path: &'a VPath,
+    large: bool,
     started: bool,
 }
 
@@ -713,15 +728,14 @@ impl Read for Counted<'_, '_> {
             return Err(io::Error::other("cancelled"));
         }
         let len = self.from.read(buf)?;
-        let large = self.item.entry.size > super::COPY_CHUNK as u64;
         let first = !std::mem::replace(&mut self.started, true);
         self.ctx
-            .add_bytes(len as u64, &self.item.path, large && first);
+            .add_bytes(len as u64, self.path, self.large && first);
         Ok(len)
     }
 }
 
-fn no_free_name(path: &VPath) -> Failed {
+pub(crate) fn no_free_name(path: &VPath) -> Failed {
     let error = Error::io("pack", path.clone(), io::ErrorKind::AlreadyExists.into());
     Failed::refused(Stage::Conflict, error, FailureReason::NoFreeName)
 }

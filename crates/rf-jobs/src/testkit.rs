@@ -428,6 +428,9 @@ pub enum Fault {
     /// `injected seek failure`, as on a stream that cannot seek (a pipe-like FUSE file, a
     /// remote stream). Its `ReadStream::data_ranges` still answers.
     FailSeek { name: OsString },
+    /// Every `read` of a stream that reads an item called `name` fails with
+    /// `injected read failure`, as on a disk with a bad spot. It is opened all the same.
+    FailRead { name: OsString },
     /// `delete` with `DeleteMode::Trash` sends the item to the freedesktop trash in the folder
     /// `root` (`rf_platform::FreedesktopTrash`) instead of the system's, and every path has
     /// `Capabilities::TRASH`: a trash of the test's own, which the user's never sees.
@@ -886,11 +889,16 @@ impl Provider for FaultyProvider {
             .faults
             .iter()
             .any(|fault| matches!(fault, Fault::FailSeek { name } if named(name)));
+        let fail_read = self
+            .faults
+            .iter()
+            .any(|fault| matches!(fault, Fault::FailRead { name } if named(name)));
         Ok(Box::new(FaultyReader {
             inner,
             path: path.clone(),
             ranges,
             fail_seek,
+            fail_read,
         }))
     }
 
@@ -1004,18 +1012,22 @@ impl Provider for FaultyProvider {
 }
 
 /// A file a [`FaultyProvider`] reads: the inner stream, the ranges of the
-/// [`Fault::DataRanges`] for its item, if there is one, and whether a [`Fault::FailSeek`]
-/// names it.
+/// [`Fault::DataRanges`] for its item, if there is one, and whether a [`Fault::FailSeek`] or a
+/// [`Fault::FailRead`] names it.
 #[derive(Debug)]
 struct FaultyReader {
     inner: Box<dyn ReadStream>,
     path: VPath,
     ranges: Option<Vec<Range<u64>>>,
     fail_seek: bool,
+    fail_read: bool,
 }
 
 impl Read for FaultyReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.fail_read {
+            return Err(io::Error::other("injected read failure"));
+        }
         self.inner.read(buf)
     }
 }
@@ -1668,6 +1680,7 @@ mod tests {
             path: local(dir.path()),
             ranges: Some(vec![1..2, 3..4]),
             fail_seek: false,
+            fail_read: false,
         };
         let found = reader.data_ranges().unwrap();
         assert_eq!(

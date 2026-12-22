@@ -25,21 +25,24 @@
 //! again before the next check, can still redirect one call that names its item by path, to one
 //! other file or one empty folder. Closing that needs a walk relative to open folder handles
 //! (`openat`, `unlinkat`), the follow-up for this.
+//!
+//! What is in an archive goes by another way: the archive is written anew without it, once for all
+//! that the job takes out of it (see [`repack`]), and nothing in it can be swapped meanwhile.
 
 use std::cell::Cell;
 use std::ops::ControlFlow;
 use std::time::SystemTime;
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath, VolumeId};
-use rf_vfs::{DeleteMode, Deleted, Provider, TrashStamp};
+use rf_vfs::{Changes, DeleteMode, Deleted, Provider, TrashStamp};
 
 use super::{
     At, Attempt, Ctx, Failed, Level, MAX_DEPTH, Parent, Stopped, Walking, folder_to_check,
-    on_another_volume, other_volume, too_deep, volume_of,
+    on_another_volume, other_volume, repack, too_deep, volume_of,
 };
 use crate::copies::{self, Compared, CopyFound};
 use crate::report::{FailureReason, Stage, Totals};
-use crate::spec::{DeleteCopiesSpec, DeleteMethod, DeleteSpec, ErrorPolicy};
+use crate::spec::{CopyOf, DeleteCopiesSpec, DeleteMethod, DeleteSpec, ErrorPolicy};
 use crate::undo::{TrashedItem, UndoRecord};
 
 /// Plans `spec` (see [`plan`]) and deletes each planned path by its method, under its error
@@ -61,7 +64,12 @@ pub(crate) fn run_delete(ctx: &mut Ctx<'_>, spec: &DeleteSpec) {
     match spec.method {
         DeleteMethod::Trash => trash(ctx, spec.errors, &items),
         DeleteMethod::Permanent => {
-            for item in &items {
+            let (packed, items): (Vec<_>, Vec<_>) =
+                items.iter().partition(|item| item.path.holder().is_some());
+            if delete_packed(ctx, spec.errors, &packed).is_break() {
+                return;
+            }
+            for item in items {
                 let walk = Walk {
                     errors: spec.errors,
                     guard: None,
@@ -75,6 +83,47 @@ pub(crate) fn run_delete(ctx: &mut Ctx<'_>, spec: &DeleteSpec) {
             }
         }
     }
+}
+
+/// Takes `items`, which are in archives, out of them, each archive once. Of one archive all go or
+/// none: it stays as it was when one of them is no longer what the plan found.
+fn delete_packed(ctx: &mut Ctx<'_>, errors: ErrorPolicy, items: &[&Planned]) -> ControlFlow<()> {
+    for (file, paths) in repack::by_archive(items.iter().map(|item| &item.path)) {
+        // What is in another path of the job goes with that.
+        let covered = |path: &VPath| {
+            let mut others = paths.iter();
+            others.any(|other| other != path && path.starts_with(other))
+        };
+        let mut tops: Vec<_> = paths.iter().filter(|path| !covered(path)).collect();
+        tops.sort();
+        tops.dedup();
+        let (source, target) = match &*tops {
+            [path] => (Some(*path), None),
+            _ => (None, Some(&file)),
+        };
+        let deleted = ctx.attempt(errors, source, target, |ctx| {
+            ctx.check().at(Stage::Delete)?;
+            let mut gone = Totals::default();
+            for path in &tops {
+                let provider = ctx.provider(path).at(Stage::Delete)?;
+                for item in items.iter().filter(|item| item.path == **path) {
+                    restat(&*provider, path, &item.entry)?;
+                }
+                let entry = provider.stat(path).at(Stage::Delete)?;
+                count_tree(ctx, &*provider, path, &entry, Level::TOP, None, &mut gone)
+                    .at(Stage::Delete)?;
+            }
+            let tops = tops.iter().copied().cloned().collect();
+            repack::take_out(ctx, tops, Stage::Delete)?;
+            Ok(gone)
+        });
+        match deleted {
+            Attempt::Done(gone) => ctx.all_done(gone),
+            Attempt::Skipped => {}
+            Attempt::Stop => return ControlFlow::Break(()),
+        }
+    }
+    ControlFlow::Continue(())
 }
 
 /// A path of a delete as its plan found it.
@@ -127,6 +176,8 @@ impl Planned {
 /// paused in, only the copy is held to the look. No step waits for a pause between its last
 /// look and its delete: a pause takes hold at the next step's checkpoint, before that step's
 /// looks.
+///
+/// The copies in an archive go first, all of one archive at once: see [`delete_packed_copies`].
 pub(crate) fn run_delete_copies(ctx: &mut Ctx<'_>, spec: &DeleteCopiesSpec) {
     let mut totals = Totals::default();
     for copy in &spec.copies {
@@ -143,46 +194,20 @@ pub(crate) fn run_delete_copies(ctx: &mut Ctx<'_>, spec: &DeleteCopiesSpec) {
             return;
         }
     }
+    let packed = repack::by_archive(spec.copies.iter().map(|copy| &copy.made.path));
+    for paths in packed.values() {
+        totals.bytes = totals.bytes.saturating_add(repack::weight(ctx, &paths[0]));
+    }
     ctx.planned(totals);
-    for copy in &spec.copies {
+    for file in packed.keys() {
+        if delete_packed_copies(ctx, spec, file).is_break() {
+            return;
+        }
+    }
+    let on_disks = |copy: &&CopyOf| copy.made.path.holder().is_none();
+    for copy in spec.copies.iter().filter(on_disks) {
         let path = &copy.made.path;
-        let looked = ctx.attempt(ErrorPolicy::Continue, Some(path), None, |ctx| {
-            // The pauses so far, read before anything of the look: a pause asked for from here
-            // on invites a change of the original, even one asked for while the copy is looked
-            // at (the count goes up as it is asked for, and the job waits only at the next
-            // checkpoint). One asked for before the checkpoint below makes the job wait there and
-            // costs one more look at the original, no more.
-            let pauses = ctx.env.control.pauses();
-            ctx.check().at(Stage::Delete)?;
-            let provider = ctx.provider(path).at(Stage::Delete)?;
-            let now = match provider.stat(path) {
-                Ok(now) => now,
-                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-                Err(error) => return Err(Failed::new(Stage::Delete, error)),
-            };
-            ctx.working_on(path);
-            let cancel = ctx.env.control.cancel_token();
-            let found = copies::check_found(
-                ctx.env.vfs,
-                &*provider,
-                &copy.made,
-                &now,
-                spec.at,
-                &copy.original,
-                &cancel,
-            );
-            // A look that a cancel cut short stops the job, rather than keep the copy for it. No
-            // wait for a pause here: the delete's own step looks again after its checkpoint.
-            ctx.check_cancelled().at(Stage::Delete)?;
-            if found == CopyFound::SAME {
-                Ok(Some((now, pauses)))
-            } else if spec.resumed && copy.made.is_dir && found.copy != Compared::Same {
-                Err(partly_deleted(path))
-            } else {
-                Err(copy_kept(path, found))
-            }
-        });
-        let flow = match looked {
+        let flow = match look_at_copy(ctx, spec, copy) {
             Attempt::Done(Some((now, pauses))) => {
                 let recheck = Recheck {
                     pauses,
@@ -210,6 +235,148 @@ pub(crate) fn run_delete_copies(ctx: &mut Ctx<'_>, spec: &DeleteCopiesSpec) {
             break;
         }
     }
+}
+
+/// The step of a delete of copies that looks at `copy` right before it goes (see
+/// [`run_delete_copies`]). Gives what it is now, and how often the job had been paused before;
+/// `None` for one that is gone.
+fn look_at_copy(
+    ctx: &mut Ctx<'_>,
+    spec: &DeleteCopiesSpec,
+    copy: &CopyOf,
+) -> Attempt<Option<(Entry, u64)>> {
+    let path = &copy.made.path;
+    ctx.attempt(ErrorPolicy::Continue, Some(path), None, |ctx| {
+        // The pauses so far, read before anything of the look: a pause asked for from here
+        // on invites a change of the original, even one asked for while the copy is looked
+        // at (the count goes up as it is asked for, and the job waits only at the next
+        // checkpoint). One asked for before the checkpoint below makes the job wait there and
+        // costs one more look at the original, no more.
+        let pauses = ctx.env.control.pauses();
+        ctx.check().at(Stage::Delete)?;
+        let provider = ctx.provider(path).at(Stage::Delete)?;
+        let now = match provider.stat(path) {
+            Ok(now) => now,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(Failed::new(Stage::Delete, error)),
+        };
+        ctx.working_on(path);
+        let cancel = ctx.env.control.cancel_token();
+        let found = copies::check_found(
+            ctx.env.vfs,
+            &*provider,
+            &copy.made,
+            &now,
+            spec.at,
+            &copy.original,
+            &cancel,
+        );
+        // A look that a cancel cut short stops the job, rather than keep the copy for it. No
+        // wait for a pause here: the delete's own step looks again after its checkpoint.
+        ctx.check_cancelled().at(Stage::Delete)?;
+        if found == CopyFound::SAME {
+            Ok(Some((now, pauses)))
+        } else if spec.resumed && copy.made.is_dir && found.copy != Compared::Same {
+            Err(partly_deleted(path))
+        } else {
+            Err(copy_kept(path, found))
+        }
+    })
+}
+
+/// Takes the copies of `spec` that are in the archive in `file` out of it, all at once. Each is
+/// looked at first as any other copy is. Writing the archive anew takes a while, so the originals
+/// are looked at again right before the new one takes its place: a copy whose original does not
+/// hold it any more stays, and the archive is written again for the others.
+fn delete_packed_copies(
+    ctx: &mut Ctx<'_>,
+    spec: &DeleteCopiesSpec,
+    file: &VPath,
+) -> ControlFlow<()> {
+    let mut going = Vec::new();
+    for copy in &spec.copies {
+        if copy.made.path.holder().as_ref() != Some(file) {
+            continue;
+        }
+        match look_at_copy(ctx, spec, copy) {
+            Attempt::Done(Some((now, _))) => going.push((copy, now)),
+            Attempt::Done(None) => ctx.report.skipped += 1,
+            Attempt::Skipped => {}
+            Attempt::Stop => return ControlFlow::Break(()),
+        }
+    }
+    let before = ctx.report.done;
+    while !going.is_empty() {
+        ctx.report.done = before;
+        let (source, target) = match &*going {
+            [(copy, _)] => (Some(&copy.made.path), None),
+            _ => (None, Some(file)),
+        };
+        let lost = Cell::new(None);
+        let deleted = ctx.attempt(ErrorPolicy::Continue, source, target, |ctx| {
+            lost.set(None);
+            ctx.check().at(Stage::Delete)?;
+            let archive = repack::Archive::open(ctx, &going[0].0.made.path, Stage::Delete)?;
+            let mut gone = Totals::default();
+            for (copy, was) in &going {
+                let path = &copy.made.path;
+                restat(&*archive.provider, path, was)?;
+                count_tree(
+                    ctx,
+                    &*archive.provider,
+                    path,
+                    was,
+                    Level::TOP,
+                    None,
+                    &mut gone,
+                )
+                .at(Stage::Delete)?;
+            }
+            let changes = Changes {
+                gone: going
+                    .iter()
+                    .map(|(copy, _)| copy.made.path.clone())
+                    .collect(),
+                ..Changes::default()
+            };
+            let still_held = |ctx: &Ctx<'_>| {
+                let cancel = ctx.env.control.cancel_token();
+                for (at, (copy, was)) in going.iter().enumerate() {
+                    let (path, vfs) = (&copy.made.path, ctx.env.vfs);
+                    let provider = &*archive.provider;
+                    let twin = &copy.original;
+                    let original = copies::original_beside(vfs, provider, path, was, twin, &cancel);
+                    ctx.check_cancelled().at(Stage::Delete)?;
+                    if original != Compared::Same {
+                        lost.set(Some((at, original)));
+                        let copy = Compared::Same;
+                        return Err(copy_kept(path, CopyFound { copy, original }));
+                    }
+                }
+                Ok(())
+            };
+            match repack::change(ctx, &archive, &changes, &[], Some(&still_held)) {
+                Err(_) if lost.get().is_some() => Ok(None),
+                changed => changed.map(|()| Some(gone)),
+            }
+        });
+        match (deleted, lost.get()) {
+            (Attempt::Done(None), Some((at, original))) => {
+                let path = &going[at].0.made.path;
+                let copy = Compared::Same;
+                let failed = copy_kept(path, CopyFound { copy, original });
+                ctx.report.failures.push(failed.record(Some(path), None));
+                going.remove(at);
+            }
+            (Attempt::Done(gone), _) => {
+                ctx.all_done(gone.unwrap_or_default());
+                break;
+            }
+            (Attempt::Skipped, _) => break,
+            (Attempt::Stop, _) => return ControlFlow::Break(()),
+        }
+    }
+    ControlFlow::Continue(())
 }
 
 /// The failure of the copy `path` that a delete of copies leaves, found as `found`.
@@ -372,7 +539,8 @@ impl Guard {
 /// it is not deleted without that folder to check it against. A path whose folder is a link to
 /// one is checked against nothing, as in any other delete (see [`folder_to_check`]).
 ///
-/// The totals count items, never bytes, since a delete reads no file. A trash counts each path
+/// The totals count items, and no bytes, since a delete reads no file; but for a permanent delete
+/// those of each archive that something is taken out of, which is gone through. A trash counts each path
 /// alone, as one file or one folder. A permanent delete counts everything it will meet (see
 /// [`count_tree`]), and for a retry nothing on another volume than the folder a path is in.
 /// `None` when the job was cancelled or aborted.
@@ -423,6 +591,12 @@ fn plan(ctx: &mut Ctx<'_>, spec: &DeleteSpec) -> Option<Vec<Planned>> {
             entry,
             folder,
         });
+    }
+    if spec.method == DeleteMethod::Permanent {
+        for paths in repack::by_archive(items.iter().map(|item| &item.path)).values() {
+            let archive = repack::weight(ctx, &paths[0]);
+            totals.bytes = totals.bytes.saturating_add(archive);
+        }
     }
     ctx.planned(totals);
     Some(items)

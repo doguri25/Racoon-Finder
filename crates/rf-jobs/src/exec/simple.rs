@@ -7,7 +7,7 @@ use std::io;
 use rf_core::{EntryKind, Error, ErrorKind, Os, VPath};
 use rf_vfs::RenameMode;
 
-use super::{At, Attempt, Ctx, Failed};
+use super::{At, Attempt, Ctx, Failed, repack};
 use crate::naming::{MAX_NUMBERED, numbered_name};
 use crate::preflight::{FsKind, IssueKind, check_name, check_path_len};
 use crate::report::{FailureReason, Stage, Totals};
@@ -16,7 +16,7 @@ use crate::undo::UndoRecord;
 
 /// The error policy of a job of one step: its failure is recorded and ends it, without a
 /// question.
-const ERRORS: ErrorPolicy = ErrorPolicy::Continue;
+pub(super) const ERRORS: ErrorPolicy = ErrorPolicy::Continue;
 
 /// The first thing wrong with `name` as the name of the new item `path` on the file system
 /// `fs` and under the path limit of `os` (see [`check_name`] and [`check_path_len`]), or
@@ -32,7 +32,7 @@ pub(super) fn name_issue(name: &OsStr, path: &VPath, fs: FsKind, os: Os) -> Opti
 }
 
 /// One folder (`is_dir`) or one file, as a plan of one step counts it.
-fn one(is_dir: bool) -> Totals {
+pub(super) fn one(is_dir: bool) -> Totals {
     Totals {
         files: u64::from(!is_dir),
         dirs: u64::from(is_dir),
@@ -56,7 +56,12 @@ fn one(is_dir: bool) -> Totals {
 ///
 /// Once renamed, `to` is the output and the record that undoes the job is
 /// `UndoRecord::Renamed`.
+///
+/// An item of an archive is renamed by writing the archive anew: see [`repack::run_rename`].
 pub(crate) fn run_rename(ctx: &mut Ctx<'_>, from: &VPath, to: &VPath) {
+    if from.holder().is_some() && from.scheme() == to.scheme() {
+        return repack::run_rename(ctx, from, to);
+    }
     let planned = ctx.attempt(ERRORS, Some(from), Some(to), |ctx| {
         ctx.check().at(Stage::Plan)?;
         let provider = ctx.provider(from).at(Stage::Plan)?;
@@ -113,9 +118,17 @@ pub(crate) fn run_rename(ctx: &mut Ctx<'_>, from: &VPath, to: &VPath) {
 /// `UndoRecord::Created`.
 pub(crate) fn run_create(ctx: &mut Ctx<'_>, parent: &VPath, name: &OsStr, kind: CreateKind) {
     let is_dir = kind == CreateKind::Dir;
-    ctx.planned(one(is_dir));
+    let packed = parent.holder().is_some();
+    ctx.planned(Totals {
+        bytes: repack::weight(ctx, parent),
+        ..one(is_dir)
+    });
     let made = ctx.attempt(ERRORS, None, Some(parent), |ctx| {
-        make_new(ctx, parent, name, is_dir)
+        if packed {
+            repack::make_new(ctx, parent, name, is_dir)
+        } else {
+            make_new(ctx, parent, name, is_dir)
+        }
     });
     if let Attempt::Done(path) = made {
         ctx.report.outputs.push(path.clone());
