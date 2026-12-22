@@ -6196,6 +6196,7 @@ fn the_search_window_holds_its_words(window: &MainWindow, words: &Localizer, lan
                 &[("folder", "아주 긴 이름의 폴더 ".repeat(20).into())],
             )
             .into(),
+        has_system: true,
         ..search_view()
     });
     window.set_dialog(DialogKind::Search);
@@ -6237,12 +6238,12 @@ fn the_search_window_holds_its_words(window: &MainWindow, words: &Localizer, lan
             field("search-from"),
             field("search-until"),
         ],
-        // Only Windows has the attribute 시스템.
-        ["search-readonly", "search-hidden", "search-system"]
-            .into_iter()
-            .filter(|key| *key != "search-system" || Os::CURRENT == Os::Windows)
-            .map(boxed)
-            .collect(),
+        // The longest row of them, as on Windows, which has the attribute 시스템.
+        vec![
+            boxed("search-readonly"),
+            boxed("search-hidden"),
+            boxed("search-system"),
+        ],
         vec![field("search-depth"), field("search-excluded")],
     ];
     for (number, row) in rows.iter().enumerate() {
