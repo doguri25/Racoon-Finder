@@ -131,6 +131,7 @@ mod once {
     };
 
     use super::*;
+    use crate::common::take;
 
     /// An [`ArchiveProvider`] that calls `opened` with the number of items opened so far.
     struct Watched<F> {
@@ -200,14 +201,11 @@ mod once {
         }
     }
 
-    /// After the first item the archive has other bytes, with the size and the time it had: whoever
-    /// opens it again gets nothing. A packed tar is gone through once for all its items.
-    #[test]
-    fn a_job_goes_through_a_packed_tar_once() {
-        let dir = tempfile::tempdir().expect("a folder");
-        let (tar, expected) = mixed();
-        let root = put(dir.path(), "a.tgz", &gzip(&tar));
-        let archive = dir.path().join("a.tgz");
+    /// Copies `items` of the archive `name` in `dir`. After the first item the archive has other
+    /// bytes, with the size and the time it had: whoever opens it again gets nothing.
+    fn check_once(dir: &Path, name: &str, items: &[&str], expected: &BTreeMap<String, Vec<u8>>) {
+        let archive = dir.join(name);
+        let root = VPath::archive(&VPath::local(&archive).expect("a path"));
         let opened = move |count| {
             if count == 1 {
                 let was = std::fs::metadata(&archive).expect("there");
@@ -227,11 +225,50 @@ mod once {
             opened,
         });
         let out = tempfile::tempdir().expect("a folder");
-        let report = unpack(archives.clone(), &[at(&root, "d")], out.path());
+        let items: Vec<VPath> = items.iter().map(|item| at(&root, item)).collect();
+        let report = unpack(archives.clone(), &items, out.path());
         assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
-        check(out.path(), &expected);
+        check(out.path(), expected);
         assert_eq!(archives.count.load(Ordering::Relaxed), expected.len());
         // Nothing is left of what was kept for its turn.
         assert_eq!(std::fs::read_dir(kept.path()).expect("there").count(), 0);
+    }
+
+    #[test]
+    fn a_job_goes_through_a_packed_tar_once() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let (tar, expected) = mixed();
+        put(dir.path(), "a.tgz", &gzip(&tar));
+        check_once(dir.path(), "a.tgz", &["d"], &expected);
+    }
+
+    /// What is in the archive that comes with the tests, read one by one.
+    fn expected(root: &VPath, items: &[&str]) -> BTreeMap<String, Vec<u8>> {
+        let kept = tempfile::tempdir().expect("a folder");
+        let p = provider(kept.path());
+        items
+            .iter()
+            .map(|&item| (item.to_owned(), read(&p, &at(root, item)).expect("read")))
+            .collect()
+    }
+
+    #[test]
+    fn a_solid_7z_is_unpacked_once() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let root = take(dir.path(), "7z/solid.7z");
+        let mut files = expected(&root, &["calls.exe", "docs/text.txt", "one.txt"]);
+        files.insert("docs/none.txt".to_owned(), Vec::new());
+        // Not in the order they are packed in.
+        let items = ["calls.exe", "one.txt", "docs"];
+        check_once(dir.path(), "solid.7z", &items, &files);
+    }
+
+    #[test]
+    fn a_solid_rar_is_unpacked_once() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let root = take(dir.path(), "rar/rar5_solid.rar");
+        let items = ["test5.bin", "test.bin", "test3.bin", "test2.bin"];
+        let files = expected(&root, &items);
+        check_once(dir.path(), "rar5_solid.rar", &items, &files);
     }
 }

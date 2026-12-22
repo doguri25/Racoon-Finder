@@ -46,6 +46,30 @@ impl<R: Read> Read for Stoppable<R> {
     }
 }
 
+impl<R: Seek> Seek for Stoppable<R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
+/// What `open` gives for the first of `passwords` that is right. Without any it is
+/// [`ArchiveProblem::PasswordNeeded`], and [`ArchiveProblem::PasswordWrong`] when none is.
+pub(crate) fn unlocked<P, T>(
+    passwords: impl IntoIterator<Item = P>,
+    mut open: impl FnMut(P) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut problem = ArchiveProblem::PasswordNeeded;
+    for password in passwords {
+        match open(password) {
+            Err(error) if ArchiveProblem::of(&error) == Some(ArchiveProblem::PasswordWrong) => {
+                problem = ArchiveProblem::PasswordWrong;
+            }
+            opened => return opened,
+        }
+    }
+    Err(problem.into())
+}
+
 /// An error of a decoder, as what it tells of the archive. An error of the file it reads (the
 /// drive is gone, the archive changed) stays what it is.
 pub(crate) fn damaged(error: io::Error) -> io::Error {

@@ -2,10 +2,10 @@
 #![allow(dead_code, reason = "each test program uses a part of it")]
 
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rf_archive::ArchiveProvider;
-use rf_core::{Entry, EntryKind, Result, VPath};
+use rf_core::{Entry, EntryKind, ErrorKind, Result, VPath};
 use rf_vfs::{CancelToken, Provider};
 
 /// A provider that keeps its files in `dir`.
@@ -58,6 +58,25 @@ pub fn read(p: &ArchiveProvider, path: &VPath) -> Result<Vec<u8>> {
         .read_to_end(&mut bytes)
         .map_err(|error| rf_core::Error::io("read", path.clone(), error))?;
     Ok(bytes)
+}
+
+/// What kind of error `result` is.
+pub fn kind<T: std::fmt::Debug>(result: Result<T>) -> ErrorKind {
+    result.expect_err("refused").kind()
+}
+
+/// The file `name` of the ones the tests come with.
+pub fn data(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    dir.join(name)
+}
+
+/// The file `name` of the ones the tests come with, copied into `dir`, and the root of the archive
+/// it is.
+pub fn take(dir: &Path, name: &str) -> VPath {
+    let bytes = std::fs::read(data(name)).expect("it comes with the tests");
+    let name = name.rsplit('/').next().expect("a name");
+    put(dir, name, &bytes)
 }
 
 /// Bytes that no packing makes small, the same each time.

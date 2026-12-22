@@ -1,6 +1,7 @@
 //! [`ArchiveProvider`]: the archives that are open, and the provider's calls on them.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -8,7 +9,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant, SystemTime};
 
-use rf_core::{Attributes, Entry, EntryKind, Error, ErrorKind, Os, Result, Scheme, VPath};
+use rf_core::{
+    ArchiveProblem, Attributes, Entry, EntryKind, Error, ErrorKind, Os, Result, Scheme, VPath,
+};
 use rf_vfs::{
     CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, LIST_BATCH_SIZE, LinkTarget,
     LocalProvider, Password, Provider, ReadStream, Reading, RenameMode, WatchHandle, WatchSink,
@@ -18,10 +21,10 @@ use rf_vfs::{
 use crate::format::Format;
 use crate::index::{Items, NodeId, ROOT, RawName, Shape, Tree};
 use crate::names::NameEncoding;
-use crate::pass::{self, Pass};
+use crate::pass::{self, Pass, Way};
 use crate::source::{Part, Parts, Spool};
 use crate::stream::{Backend, ItemStream, Stoppable};
-use crate::{packed, tar, zip};
+use crate::{packed, rar, sevenz, tar, zip};
 
 /// How many archives stay open: the list of one is in memory until it is the longest unused.
 const OPEN: usize = 8;
@@ -116,6 +119,8 @@ struct State {
 /// An archive as it was read.
 struct Archive {
     stamp: Stamp,
+    /// Its other files, when it is in volumes, as they were.
+    volumes: Vec<(VPath, Stamp)>,
     items: Items,
     backend: Arc<dyn Backend>,
     /// What its names are most likely in.
@@ -268,7 +273,14 @@ impl ArchiveProvider {
         let turn = Turn(&book);
 
         let stamp = self.stamp(file, fresh, cancel, deep)?;
-        let same = known.filter(|archive| archive.stamp == stamp);
+        let same = known.filter(|archive| {
+            let mut volumes = archive.volumes.iter();
+            archive.stamp == stamp
+                && volumes.all(|(file, stamp)| {
+                    let now = self.stamp(file, fresh, cancel, deep);
+                    now.is_ok_and(|now| now == *stamp)
+                })
+        });
         let (archive, known_tree) = match same {
             Some(archive) => (archive, known_tree),
             None => (Arc::new(self.read(file, stamp, cancel, deep)?), None),
@@ -343,40 +355,86 @@ impl ArchiveProvider {
         deep: usize,
     ) -> Result<Archive> {
         let failed = |error: io::Error| {
+            let locked = [ErrorKind::PasswordNeeded, ErrorKind::PasswordWrong];
+            let problem = ArchiveProblem::of(&error).map(ArchiveProblem::kind);
             if cancel.is_cancelled() {
                 Error::Cancelled
+            } else if problem.is_some_and(|problem| locked.contains(&problem)) {
+                // Of what is in the file: a password is for that.
+                Error::io("list", VPath::archive(file), error)
             } else {
                 Error::io("open", file.clone(), error)
             }
         };
-        let part = if file.scheme() == Scheme::Local {
-            Part::File {
-                path: file.clone(),
-                len: stamp.len,
-                modified: stamp.modified,
-            }
-        } else {
-            let place = self.place(file, false, cancel, deep + 1)?;
-            let inner = self.open_item(place, file)?;
-            let spool = Spool::fill(&mut Stoppable(inner, cancel.clone()), &self.temp);
-            Part::Spooled(Arc::new(spool.map_err(failed)?))
-        };
-        let parts = Parts::new(vec![part]);
+        let parts = Parts::new(vec![self.part(file, &stamp, cancel, deep)?]);
         let name = file.file_name().unwrap_or_default();
-        let name = name.to_string_lossy();
-        let (items, backend) = match Format::of(&mut parts.reader(), &name).map_err(failed)? {
+        let text = name.to_string_lossy();
+        let passwords = self.passwords(file);
+        let mut volumes = Vec::new();
+        // Why the file of a volume was not opened.
+        let mut refused = None;
+        let mut beside = |name: &OsStr| {
+            let path = file.parent().and_then(|dir| dir.join(name).ok());
+            let Some(path) = path else {
+                return Ok(None);
+            };
+            let opened = self
+                .stamp(&path, false, cancel, deep)
+                .and_then(|stamp| Ok((self.part(&path, &stamp, cancel, deep)?, stamp)));
+            match opened {
+                Ok((part, stamp)) => {
+                    volumes.push((path, stamp));
+                    Ok(Some(Parts::new(vec![part])))
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    let missing = ArchiveProblem::PartMissing.into();
+                    refused = Some(Error::io("open", path, missing));
+                    Ok(None)
+                }
+                Err(error) => {
+                    refused = Some(error);
+                    Err(ArchiveProblem::PartMissing.into())
+                }
+            }
+        };
+        let opened = match Format::of(&mut parts.reader(), &text).map_err(failed)? {
             Some(Format::Zip) => zip::open(parts, cancel),
             Some(Format::Tar) => tar::open(parts, cancel),
-            Some(Format::Packed(codec)) => packed::open(parts, codec, &name, cancel),
+            Some(Format::Packed(codec)) => packed::open(parts, codec, &text, cancel),
+            Some(Format::SevenZ) => sevenz::open(parts, &passwords, cancel),
+            Some(Format::Rar) => rar::open(&parts, name, &mut beside, &passwords, cancel),
             None => return Err(Error::Unsupported(format!("{file} is no archive"))),
-        }
-        .map_err(failed)?;
+        };
+        let (items, backend) = opened.map_err(|error| match ArchiveProblem::of(&error) {
+            Some(ArchiveProblem::PartMissing) => refused.unwrap_or_else(|| failed(error)),
+            _ => failed(error),
+        })?;
         Ok(Archive {
             stamp,
+            volumes,
             guessed: items.encoding(),
             items,
             backend,
         })
+    }
+
+    /// The bytes of the file `file`, which is what `stamp` says. One in another archive is unpacked
+    /// first: its reader has to jump about.
+    fn part(&self, file: &VPath, stamp: &Stamp, cancel: &CancelToken, deep: usize) -> Result<Part> {
+        if file.scheme() == Scheme::Local {
+            return Ok(Part::File {
+                path: file.clone(),
+                len: stamp.len,
+                modified: stamp.modified,
+            });
+        }
+        let place = self.place(file, false, cancel, deep + 1)?;
+        let inner = self.open_item(place, file)?;
+        match Spool::fill(&mut Stoppable(inner, cancel.clone()), &self.temp) {
+            Ok(spool) => Ok(Part::Spooled(Arc::new(spool))),
+            Err(_) if cancel.is_cancelled() => Err(Error::Cancelled),
+            Err(error) => Err(Error::io("open", file.clone(), error)),
+        }
     }
 
     /// Opens the item at `place`, which is at `path`, following a link.
@@ -439,7 +497,7 @@ impl ArchiveProvider {
             None => {}
         }
         if item.size > MAX_LINK {
-            return Err(failed(rf_core::ArchiveProblem::Damaged.into()));
+            return Err(failed(ArchiveProblem::Damaged.into()));
         }
         let mut text = Vec::new();
         let file = path.holder().unwrap_or_else(|| path.clone());
@@ -478,6 +536,31 @@ impl ArchiveProvider {
                     .ok_or_else(|| missing("follow", path))?,
             };
         }
+    }
+
+    /// Makes `password` the first to try on the archive in `file`.
+    fn remember(&self, file: VPath, password: &Password) {
+        let mut passwords = lock(&self.passwords);
+        let known = passwords.entry(file).or_default();
+        known.retain(|known| known != password);
+        known.insert(0, password.clone());
+    }
+
+    /// Reads the list of an archive that needs a password for that, as `locked` says of it.
+    fn unlock_list(&self, locked: Error, password: &Password) -> Result<()> {
+        let file = match &locked {
+            Error::Io { path, .. } => path.holder(),
+            _ => None,
+        };
+        let Some(file) = file else {
+            return Err(locked);
+        };
+        self.remember(file.clone(), password);
+        let read = self.archive(&file, false, &CancelToken::new(), 0);
+        if read.is_err() {
+            lock(&self.passwords).remove(&file);
+        }
+        read.map(drop)
     }
 
     /// A locked item to try a password on: the one at `place`, or the smallest in the folder
@@ -673,22 +756,35 @@ impl Provider for ArchiveProvider {
     }
 
     fn unlock(&self, path: &VPath, password: &Password) -> Result<()> {
-        let place = self.place(path, false, &CancelToken::new(), 0)?;
+        let cancel = CancelToken::new();
+        let place = match self.place(path, false, &cancel, 0) {
+            Err(error) if error.kind() == ErrorKind::PasswordNeeded => {
+                return self.unlock_list(error, password);
+            }
+            place => place?,
+        };
         let Some(at) = ArchiveProvider::locked_item(&place) else {
             return Ok(());
         };
-        let failed = |error| Error::io("unlock", path.clone(), error);
-        let mut stream = self
-            .open_at(&place, at, vec![password.clone()], None)
-            .map_err(failed)?;
-        if place.archive.items.as_slice()[at].size <= PROVED {
-            io::copy(&mut stream, &mut io::sink()).map_err(failed)?;
-        }
+        let passwords = vec![password.clone()];
+        let backend = &place.archive.backend;
+        let tried = match backend.way(at) {
+            // What is first there tells as well, and is there at once.
+            Way::In { run, .. } => backend.start(run, &passwords).and_then(|mut run| {
+                run.advance()?;
+                io::copy(&mut run.take(PROVED), &mut io::sink()).map(drop)
+            }),
+            Way::Alone => self
+                .open_at(&place, at, passwords, None)
+                .and_then(|stream| {
+                    let all = place.archive.items.as_slice()[at].size <= PROVED;
+                    let read = if all { u64::MAX } else { 0 };
+                    io::copy(&mut stream.take(read), &mut io::sink()).map(drop)
+                }),
+        };
+        tried.map_err(|error| Error::io("unlock", path.clone(), error))?;
         if let Some(file) = path.holder() {
-            let mut passwords = lock(&self.passwords);
-            let known = passwords.entry(file).or_default();
-            known.retain(|known| known != password);
-            known.insert(0, password.clone());
+            self.remember(file, password);
         }
         Ok(())
     }

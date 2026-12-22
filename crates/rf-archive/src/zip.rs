@@ -12,11 +12,9 @@
 use std::io::{self, Chain, Cursor, Read, Seek, SeekFrom, Take};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use encoding_rs::EUC_KR;
-use jiff::civil;
-use jiff::tz::TimeZone;
 use rf_core::{ArchiveProblem, Attributes, EntryKind};
 use rf_vfs::{CancelToken, Password};
 use self_cell::{MutBorrow, self_cell};
@@ -27,7 +25,8 @@ use zip::result::ZipError;
 use crate::codec::Zstd;
 use crate::index::{Item, Items, RawName};
 use crate::source::{Parts, Source};
-use crate::stream::{Backend, damaged};
+use crate::stream::{Backend, damaged, unlocked};
+use crate::times::{dos_time, unix_time, windows_time};
 
 const ITEM: [u8; 4] = *b"PK\x03\x04";
 const LISTED: [u8; 4] = *b"PK\x01\x02";
@@ -367,44 +366,6 @@ impl Extra {
     }
 }
 
-fn unix_time(seconds: i64) -> Option<SystemTime> {
-    let by = Duration::from_secs(seconds.unsigned_abs());
-    if seconds < 0 {
-        SystemTime::UNIX_EPOCH.checked_sub(by)
-    } else {
-        SystemTime::UNIX_EPOCH.checked_add(by)
-    }
-}
-
-/// `ticks` of 100 ns since 1601; `None` for none.
-fn windows_time(ticks: u64) -> Option<SystemTime> {
-    const TO_1970: u64 = 11_644_473_600;
-    if ticks == 0 {
-        return None;
-    }
-    let seconds = i64::try_from(ticks / 10_000_000).ok()? - i64::try_from(TO_1970).ok()?;
-    let rest = u32::try_from(ticks % 10_000_000).ok()? * 100;
-    unix_time(seconds)?.checked_add(Duration::from_nanos(rest.into()))
-}
-
-/// The time of the system of a zip: the wall clock where it was made, taken for the one here.
-fn dos_time(date: u16, time: u16) -> Option<SystemTime> {
-    let part =
-        |number: u16, shift: u32, bits: u32| i8::try_from(number >> shift & ((1 << bits) - 1));
-    let year = i16::try_from(1980 + (date >> 9)).ok()?;
-    let when = civil::DateTime::new(
-        year,
-        part(date, 5, 4).ok()?,
-        part(date, 0, 5).ok()?,
-        part(time, 11, 5).ok()?,
-        part(time, 5, 6).ok()?,
-        (part(time, 0, 5).ok()? * 2).min(59),
-        0,
-    )
-    .ok()?;
-    Some(when.to_zoned(TimeZone::system()).ok()?.timestamp().into())
-}
-
 /// The systems whose programs write a Unix mode: Unix and macOS.
 const UNIX_MADE: [u16; 2] = [3, 19];
 
@@ -440,14 +401,7 @@ fn item_of(name: &[u8], made_by: u16, attributes: u32, packed: &Body, extra: Ext
         .or_else(|| dos_time(packed.date, packed.time));
     item.created = extra.created;
     item.accessed = extra.accessed;
-    for (bit, attribute) in [
-        (0x01, Attributes::READONLY),
-        (0x02, Attributes::HIDDEN),
-        (0x04, Attributes::SYSTEM),
-        (0x20, Attributes::ARCHIVE),
-    ] {
-        item.attributes.set(attribute, dos & bit != 0);
-    }
+    item.set_dos_attributes(dos);
     if unix {
         item.set_unix_mode(mode);
     }
@@ -677,21 +631,9 @@ impl Backend for Zip {
         if item.flags & ENCRYPTED == 0 {
             return item.unpacked(&self.parts, None);
         }
-        let mut problem = ArchiveProblem::PasswordNeeded;
-        for password in passwords {
-            for bytes in spellings(password) {
-                match item.unpacked(&self.parts, Some(bytes)) {
-                    Ok(unpacked) => return Ok(unpacked),
-                    Err(error)
-                        if ArchiveProblem::of(&error) == Some(ArchiveProblem::PasswordWrong) =>
-                    {
-                        problem = ArchiveProblem::PasswordWrong;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-        Err(problem.into())
+        unlocked(passwords.iter().flat_map(spellings), |bytes| {
+            item.unpacked(&self.parts, Some(bytes))
+        })
     }
 }
 
@@ -710,29 +652,6 @@ fn spellings(password: &Password) -> Vec<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn times_are_what_they_were() {
-        assert_eq!(unix_time(0), Some(SystemTime::UNIX_EPOCH));
-        assert_eq!(
-            unix_time(-1),
-            SystemTime::UNIX_EPOCH.checked_sub(Duration::from_secs(1))
-        );
-        assert_eq!(windows_time(0), None);
-        assert_eq!(
-            windows_time(116_444_736_000_000_010),
-            SystemTime::UNIX_EPOCH.checked_add(Duration::from_micros(1))
-        );
-        // 2024-03-05 13:14:16
-        let (date, time) = ((44 << 9) | (3 << 5) | 5, (13 << 11) | (14 << 5) | 8);
-        let when = civil::date(2024, 3, 5)
-            .at(13, 14, 16, 0)
-            .to_zoned(TimeZone::system())
-            .expect("a time");
-        assert_eq!(dos_time(date, time), Some(when.timestamp().into()));
-        assert_eq!(dos_time(0, 0), None, "no month 0");
-        assert_eq!(dos_time(u16::MAX, u16::MAX), None);
-    }
 
     #[test]
     fn a_korean_password_has_two_spellings() {

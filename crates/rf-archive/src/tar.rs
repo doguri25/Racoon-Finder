@@ -599,52 +599,12 @@ fn list<R: Skip>(walker: &mut Walker<R>, cancel: &CancelToken) -> io::Result<Lis
         items.push(item)?;
         bodies.push(body);
     }
-    let same = second_names(&mut items, &links);
+    let same = items.second_names(&links);
     Ok(Listed {
         items,
         bodies,
         same,
     })
-}
-
-/// Finds the item each of `links` is another name of, and makes it one: with its size, and as a
-/// link when that is one.
-fn second_names(items: &mut Items, links: &HashMap<usize, RawName>) -> HashMap<usize, usize> {
-    fn plain(name: &RawName) -> &[u8] {
-        let mut name = name.as_bytes();
-        while let Some(rest) = name.strip_prefix(b"./") {
-            name = rest;
-        }
-        name
-    }
-    let mut same = HashMap::new();
-    if links.is_empty() {
-        return same;
-    }
-    // Of two items with one name the last one in front of the link is meant.
-    let mut named: HashMap<&[u8], usize> = HashMap::new();
-    for (at, item) in items.as_slice().iter().enumerate() {
-        let target = links.get(&at).and_then(|link| named.get(plain(link)));
-        let first = target.map_or(at, |target| *same.get(target).unwrap_or(target));
-        if first != at {
-            same.insert(at, first);
-        }
-        named.insert(plain(&item.name), at);
-    }
-    for &at in links.keys() {
-        let first = same.get(&at).map(|&first| items.as_slice()[first].clone());
-        let item = items.get_mut(at);
-        match first {
-            Some(first) => {
-                item.kind = first.kind;
-                item.size = first.size;
-                item.link = first.link;
-            }
-            // Of nothing that is in here: there are no bytes to give.
-            None => item.kind = EntryKind::Other,
-        }
-    }
-    same
 }
 
 /// A tar that is a file as it is: each item opens where it lies.

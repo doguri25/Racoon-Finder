@@ -1,6 +1,6 @@
 //! What is in an archive: the items as it lists them, and the folder tree they make.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::time::SystemTime;
 
@@ -65,6 +65,18 @@ impl Item {
         }
     }
 
+    /// Gives the item what the attributes of DOS and Windows in `bits` say of it.
+    pub(crate) fn set_dos_attributes(&mut self, bits: u32) {
+        for (bit, attribute) in [
+            (0x01, Attributes::READONLY),
+            (0x02, Attributes::HIDDEN),
+            (0x04, Attributes::SYSTEM),
+            (0x20, Attributes::ARCHIVE),
+        ] {
+            self.attributes.set(attribute, bits & bit != 0);
+        }
+    }
+
     /// Gives the item what the mode of a Unix system says of it.
     pub(crate) fn set_unix_mode(&mut self, mode: Option<u32>) {
         if self.kind != EntryKind::File {
@@ -103,6 +115,49 @@ impl Items {
     /// The item `at`, which must be there.
     pub(crate) fn get_mut(&mut self, at: usize) -> &mut Item {
         &mut self.list[at]
+    }
+
+    /// Finds the item each of `links` is another name of, and makes it one: with its size, and as a
+    /// link when that is one.
+    pub(crate) fn second_names(
+        &mut self,
+        links: &HashMap<usize, RawName>,
+    ) -> HashMap<usize, usize> {
+        fn plain(name: &RawName) -> &[u8] {
+            let mut name = name.as_bytes();
+            while let Some(rest) = name.strip_prefix(b"./") {
+                name = rest;
+            }
+            name
+        }
+        let mut same = HashMap::new();
+        if links.is_empty() {
+            return same;
+        }
+        // Of two items with one name the last one in front of the link is meant.
+        let mut named: HashMap<&[u8], usize> = HashMap::new();
+        for (at, item) in self.as_slice().iter().enumerate() {
+            let target = links.get(&at).and_then(|link| named.get(plain(link)));
+            let first = target.map_or(at, |target| *same.get(target).unwrap_or(target));
+            if first != at {
+                same.insert(at, first);
+            }
+            named.insert(plain(&item.name), at);
+        }
+        for &at in links.keys() {
+            let first = same.get(&at).map(|&first| self.as_slice()[first].clone());
+            let item = self.get_mut(at);
+            match first {
+                Some(first) => {
+                    item.kind = first.kind;
+                    item.size = first.size;
+                    item.link = first.link;
+                }
+                // Of nothing that is in here: there are no bytes to give.
+                None => item.kind = EntryKind::Other,
+            }
+        }
+        same
     }
 
     /// What the names that are bytes are most likely in.

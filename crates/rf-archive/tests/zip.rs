@@ -5,7 +5,7 @@ mod common;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::time::{Duration, SystemTime};
 
-use common::{at, list, noise, provider, put, read, tree};
+use common::{at, kind, list, noise, provider, put, read, tree};
 use rf_archive::{NameEncoding, Options};
 use rf_core::{Attributes, EntryKind, ErrorKind, VPath};
 use rf_vfs::{CancelToken, Capabilities, DeleteMode, Password, Provider, RenameMode, WriteMode};
@@ -100,10 +100,6 @@ fn written(add: impl FnOnce(&mut ZipWriter<Cursor<Vec<u8>>>)) -> Vec<u8> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     add(&mut zip);
     zip.finish().expect("made").into_inner()
-}
-
-fn kind<T: std::fmt::Debug>(result: rf_core::Result<T>) -> ErrorKind {
-    result.expect_err("refused").kind()
 }
 
 fn korean(name: &str) -> Vec<u8> {
@@ -201,17 +197,16 @@ fn a_korean_zip_without_the_flag_reads_in_korean() {
     let mut other = raw(korean("원래이름.txt"), b"2");
     // Its name again, in UTF-8.
     other.extra = [
-        &[0x75, 0x70, 5 + 10, 0, 1][..],
+        &[0x75, 0x70, 5 + 11, 0, 1][..],
         &crc32fast::hash(&other.name).to_le_bytes(),
         "이름이.x".as_bytes(),
     ]
     .concat();
     let zip = zip_of(&[raw(korean("보고서/3월.txt"), b"1"), other]);
     let root = put(dir.path(), "a.zip", &zip);
-    let (month, named) = ("보고서/3월.txt", "이름이.");
+    let month = "보고서/3월.txt";
     let names = tree(&p, &root);
-    assert_eq!(names[..2], ["보고서/", month]);
-    assert!(names[2].starts_with(named), "{names:?}");
+    assert_eq!(names, ["보고서/", month, "이름이.x"]);
     assert_eq!(read(&p, &at(&root, month)).expect("read"), b"1");
 
     // Another encoding, and back.

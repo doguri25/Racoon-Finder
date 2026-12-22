@@ -19,9 +19,13 @@ mod names;
 mod packed;
 mod pass;
 mod provider;
+mod rar;
+mod relay;
+mod sevenz;
 mod source;
 mod stream;
 mod tar;
+mod times;
 mod zip;
 
 pub use format::{Format, unpacked_name};

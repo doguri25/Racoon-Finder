@@ -131,6 +131,12 @@ pub(crate) struct Source {
 }
 
 impl Source {
+    /// Closes the file. The next read opens it again.
+    pub(crate) fn close(&mut self) {
+        self.open = None;
+        self.ahead = Vec::new();
+    }
+
     /// Reads at `self.at` straight from its part: up to the end of that part at most.
     fn read_part(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.at >= self.len || buf.is_empty() {
