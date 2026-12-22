@@ -77,14 +77,16 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; A log of every run in the user's %TEMP% ("Setup Log <date> #<n>.txt"): an update runs Setup
 ; silently, so the log is the only trace of one that did not finish ([Code] logs its own steps).
 SetupLogging=yes
-; An upgrade closes the running app first and does not start it again by itself.
+; An upgrade closes the running app first and does not start it again by itself. An installed copy
+; is asked to end before ([Code], EndRunningApp): one that waits in the tray (the resident mode) has
+; no window the Restart Manager could close.
 CloseApplications=yes
 RestartApplications=no
 ; The tasks start as [Tasks] says on every run, never as the install before chose them. With the
 ; default (yes) Setup restores the last install's choices before the wizard and /TASKS, whatever
 ; the flags say, so an upgrade or a silent update would run `--winx on` again after the person had
 ; turned the replacement off in the app. The replacement is turned on only when this run asks for
-; it: the box ticked, or /TASKS (/MERGETASKS) naming winx. A desktop shortcut made before stays
+; it: the box ticked, or /TASKS (/MERGETASKS) naming winx; and so is the resident mode. A desktop shortcut made before stays
 ; when its box is left unticked: Setup does not delete it, and the uninstaller still does. The one
 ; of an install under the app's earlier names is made again under this name: see [InstallDelete].
 UsePreviousTasks=no
@@ -126,6 +128,22 @@ english.RfWinxNotHere=This copy of Raccoon Finder can't replace File Explorer (e
 korean.RfWinxNotHere=이 Raccoon Finder로는 탐색기를 대체할 수 없습니다 (종료 코드 2). Raccoon Finder는 설치했고, 폴더는 그대로 탐색기에서 열립니다.
 english.RfWinxRunning=File Explorer was not replaced because Raccoon Finder is running (exit code 3). Raccoon Finder is installed.%nTurn it on in the app: View ▸ Settings ▸ Replace File Explorer (Experimental) ▸ On.
 korean.RfWinxRunning=Raccoon Finder가 실행 중이라 탐색기 대체를 켜지 않았습니다 (종료 코드 3). Raccoon Finder는 설치했습니다.%n앱에서 켜 주세요: 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기
+; The task resident, and what is said when `raccoon-finder.exe --resident-setting on` fails: the
+; same, for View ▸ Settings ▸ Start at Sign-In and Stay in Tray (view-resident).
+english.RfResident=Start at sign-in and stay in the tray, so that folders open right away
+korean.RfResident=로그인할 때 시작하고 트레이에 남기: 폴더가 바로 열립니다
+english.RfResidentNotStarted=Raccoon Finder was not set to start at sign-in: the app couldn't be started to do it. Raccoon Finder is installed.%nTurn it on later in the app: View ▸ Settings ▸ Start at Sign-In and Stay in Tray.
+korean.RfResidentNotStarted=로그인할 때 시작하도록 앱을 실행하지 못해 켜지 않았습니다. Raccoon Finder는 설치했습니다.%n나중에 앱에서 켜 주세요: 보기 ▸ 설정 ▸ 로그인할 때 시작하고 트레이에 남기
+english.RfResidentFailed=Raccoon Finder couldn't be set to start at sign-in (exit code [code]). Raccoon Finder is installed.%nTurn it on later in the app: View ▸ Settings ▸ Start at Sign-In and Stay in Tray.
+korean.RfResidentFailed=로그인할 때 시작하도록 하지 못했습니다 (종료 코드 [code]). Raccoon Finder는 설치했습니다.%n나중에 앱에서 켜 주세요: 보기 ▸ 설정 ▸ 로그인할 때 시작하고 트레이에 남기
+english.RfResidentNotHere=This copy of Raccoon Finder can't start at sign-in (exit code 2). Raccoon Finder is installed.
+korean.RfResidentNotHere=이 Raccoon Finder는 로그인할 때 시작할 수 없습니다 (종료 코드 2). Raccoon Finder는 설치했습니다.
+english.RfResidentRunning=Raccoon Finder was not set to start at sign-in because it is running (exit code 3). Raccoon Finder is installed.%nTurn it on in the app: View ▸ Settings ▸ Start at Sign-In and Stay in Tray.
+korean.RfResidentRunning=Raccoon Finder가 실행 중이라 로그인할 때 시작하도록 하지 않았습니다 (종료 코드 3). Raccoon Finder는 설치했습니다.%n앱에서 켜 주세요: 보기 ▸ 설정 ▸ 로그인할 때 시작하고 트레이에 남기
+; Exit code 3 of --quit, before anything is installed: the Preparing page shows it, and Install can
+; be tried again from there.
+english.RfQuitRunning=Raccoon Finder is still running, so nothing was installed. If it asks about unfinished jobs, answer it; then quit Raccoon Finder (also from its tray icon) and install again.
+korean.RfQuitRunning=Raccoon Finder가 아직 실행 중이라 아무것도 설치하지 않았습니다. 끝나지 않은 작업을 묻고 있으면 답한 뒤, Raccoon Finder를 끝내고(트레이 아이콘에서도 끝낼 수 있습니다) 다시 설치하세요.
 english.RfBackupAsk=Back up the settings before uninstalling?%n%nYes copies the settings file to RaccoonFinder-settings-backup.toml in your Documents folder.
 korean.RfBackupAsk=삭제하기 전에 설정을 백업할까요?%n%n"예"를 누르면 설정 파일을 문서 폴더의 RaccoonFinder-settings-backup.toml로 복사합니다.
 english.RfCleanupNotStarted=The program that cleans up the app's data couldn't be started. Uninstalling goes on.%nIf the folders %APPDATA%\RaccoonFinder and %LOCALAPPDATA%\RaccoonFinder are still there, delete them yourself.
@@ -168,6 +186,8 @@ Name: "desktopicon"; Description: "{cm:RfDesktopIcon}"; Flags: unchecked
 ; Off unless ticked in this run or named in /TASKS: see UsePreviousTasks above. [Code] runs
 ; `--winx on` for it once the files are in place.
 Name: "winx"; Description: "{cm:RfWinx}"; Flags: unchecked
+; The same, by `--resident-setting on`.
+Name: "resident"; Description: "{cm:RfResident}"; Flags: unchecked
 
 [Files]
 ; The program and the launcher the File Explorer replacement registers (apps/rf-open), which must
@@ -188,8 +208,8 @@ Filename: "{app}\raccoon-finder.exe"; Description: "{cm:RfLaunch}"; Flags: nowai
 ; The restart after an update: the app's updater runs this installer with /SILENT ... /RFRESTART=1
 ; and quits, and the app starts again once it is installed. Only in a silent run (skipifnotsilent;
 ; an interactive run has the box above), and postinstall so that it comes after ssPostInstall,
-; where [Code] runs `--winx on`: an entry without postinstall runs before it, and the running app
-; would make `--winx on` end with 3. As postinstall, it runs as the user who started Setup.
+; where [Code] runs `--winx on` and `--resident-setting on`: an entry without postinstall runs before
+; it, and the running app would make them end with 3. As postinstall, it runs as the user who started Setup.
 Filename: "{app}\raccoon-finder.exe"; Flags: nowait postinstall skipifnotsilent; Check: RestartAsked
 
 ; No [UninstallRun]: `raccoon-finder.exe --cleanup` is run from [Code] below, because its
@@ -263,64 +283,107 @@ end;
 // copy the Restart Manager can't close makes Setup abort without a word. So with /RFRESTART=1 it
 // waits, up to 30 s, while the app's mutex (rf_core::identity::RUNNING_MUTEX, held by the
 // installed copy for its whole life) exists, or the one of a copy under the app's earlier names.
-// PrepareToInstall runs before that look. A copy still running after the wait is left to
-// CloseApplications as before (closed, never forced).
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+// PrepareToInstall runs before that look. A copy still running after the wait is asked to end
+// (EndRunningApp).
+procedure WaitForRunningApp(Longest: Integer);
 var
   Waited: Integer;
 begin
-  Result := '';
-  if RestartAsked() then
+  Waited := 0;
+  while CheckForMutexes('{#RunningMutex},{#EarlierRunningMutex}') and (Waited < Longest) do
   begin
-    Waited := 0;
-    while CheckForMutexes('{#RunningMutex},{#EarlierRunningMutex}') and (Waited < 30000) do
-    begin
-      Sleep(250);
-      Waited := Waited + 250;
-    end;
-    if Waited > 0 then
-      Log(Format('waited %d ms for the running app to end', [Waited]));
+    Sleep(250);
+    Waited := Waited + 250;
+  end;
+  if Waited > 0 then
+    Log(Format('waited %d ms for the running app to end', [Waited]));
+end;
+
+// Asks an installed copy that runs to end, and waits for it (`raccoon-finder.exe --quit`, up to
+// 30 s): a resident app waits in the tray, where CloseApplications finds no window to close. Exit
+// code 3, the app still runs (it asks about its jobs, say), stops the install before anything is
+// removed: the message is this function's result, and a silent run ends with Inno's exit code 7.
+// After any other failure, which is only logged, the copy is left to CloseApplications (closed,
+// never forced): a version that does not know --quit yet (0.7.3 and before: exit code 2) is never
+// resident.
+function EndRunningApp(): String;
+var
+  Exe: String;
+  Code: Integer;
+begin
+  Result := '';
+  Exe := ExpandConstant('{app}\raccoon-finder.exe');
+  if not CheckForMutexes('{#RunningMutex}') or not FileExists(Exe) then Exit;
+  if not Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Log('--quit failed: could not start ' + Exe + ': ' + SysErrorMessage(Code))
+  else if Code = 3 then
+  begin
+    Log('--quit exit code 3: the app still runs, so nothing is installed');
+    Result := CustomMessage('RfQuitRunning');
+  end
+  else if Code <> 0 then
+    Log('--quit failed: exit code ' + IntToStr(Code))
+  else
+  begin
+    Log('--quit done');
+    // The app lets its lock go a moment before its process, which holds the mutex, ends.
+    WaitForRunningApp(10000);
   end;
 end;
 
-// The task winx: `raccoon-finder.exe --winx on`, hidden, waited for. ssPostInstall comes after the
-// files are in place and before the postinstall [Run] entries that start the app (the last page's
-// box, or the restart an update asks for), whose instance lock would make it end with 3. A failure
-// is logged (CI looks for '--winx on failed') and said unless silent, and never stops the install:
-// the app is installed either way.
-procedure CurStepChanged(CurStep: TSetupStep);
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  if RestartAsked() then
+    WaitForRunningApp(30000);
+  Result := EndRunningApp();
+end;
+
+// A task the app itself carries out: `raccoon-finder.exe <Params>`, hidden, waited for. A failure is
+// logged (CI looks for '<Params> failed') and said unless silent, in the messages whose names start
+// with Prefix, and never stops the install: the app is installed either way.
+procedure TurnOn(const Params, Prefix: String);
 var
   Exe, Note: String;
   Code: Integer;
 begin
-  if CurStep <> ssPostInstall then Exit;
-  if not WizardIsTaskSelected('winx') then Exit;
   Exe := ExpandConstant('{app}\raccoon-finder.exe');
-  if not Exec(Exe, '--winx on', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+  if not Exec(Exe, Params, '', SW_HIDE, ewWaitUntilTerminated, Code) then
   begin
-    Log('--winx on failed: could not start ' + Exe + ': ' + SysErrorMessage(Code));
-    Note := CustomMessage('RfWinxNotStarted');
+    Log(Params + ' failed: could not start ' + Exe + ': ' + SysErrorMessage(Code));
+    Note := CustomMessage(Prefix + 'NotStarted');
   end
   else
   begin
     if Code = 0 then
     begin
-      Log('--winx on done');
+      Log(Params + ' done');
       Exit;
     end;
-    Log('--winx on failed: exit code ' + IntToStr(Code));
+    Log(Params + ' failed: exit code ' + IntToStr(Code));
     // 1 failed (what it had changed is put back), 2 not here, 3 the app runs; any other code is
     // said as a failure with its number.
     if Code = 2 then
-      Note := CustomMessage('RfWinxNotHere')
+      Note := CustomMessage(Prefix + 'NotHere')
     else if Code = 3 then
-      Note := CustomMessage('RfWinxRunning')
+      Note := CustomMessage(Prefix + 'Running')
     else
-      Note := CustomMessage('RfWinxFailed');
+      Note := CustomMessage(Prefix + 'Failed');
     StringChangeEx(Note, '[code]', IntToStr(Code), True);
   end;
   if not WizardSilent then
     SuppressibleMsgBox(Note, mbError, MB_OK, IDOK);
+end;
+
+// The tasks winx and resident. ssPostInstall comes after the files are in place and before the
+// postinstall [Run] entries that start the app (the last page's box, or the restart an update asks
+// for), whose instance lock would make them end with 3.
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep <> ssPostInstall then Exit;
+  if WizardIsTaskSelected('winx') then
+    TurnOn('--winx on', 'RfWinx');
+  if WizardIsTaskSelected('resident') then
+    TurnOn('--resident-setting on', 'RfResident');
 end;
 
 // Asked once, before anything is removed. No answer (silent uninstall) means no backup.
@@ -379,10 +442,10 @@ end;
 
 // Runs before the files are deleted (usUninstall comes before the uninstall log is processed),
 // while raccoon-finder.exe and rf-open.exe are still there. --cleanup asks a running app to quit,
-// puts back what the app changed (the File Explorer replacement too), and deletes its settings,
-// cache and logs. The uninstall stops, removing nothing, when the user can fix the cause and run
-// the uninstaller again: the app still runs (3) or the backup failed (4), which both leave the
-// replacement in place; or the replacement still runs this rf-open.exe once --cleanup is over,
+// puts back what the app changed (the File Explorer replacement and the start at sign-in too), and
+// deletes its settings, cache and logs. The uninstall stops, removing nothing, when the user can fix
+// the cause and run the uninstaller again: the app still runs (3) or the backup failed (4), which
+// both leave the replacement in place; or the replacement still runs this rf-open.exe once --cleanup is over,
 // however it ended, and deleting the launcher would leave folders that no longer open. In that
 // last case after a --cleanup that finished (0), the app's data is already gone and only the
 // program is kept (RfWinxNoRecord). Any other failure is reported (unless silent) and the

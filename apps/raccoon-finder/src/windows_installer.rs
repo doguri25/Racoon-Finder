@@ -2,7 +2,9 @@
 //! uninstaller deletes the launcher, it reads the File Explorer replacement's keys, which must be
 //! the ones [`rf_ui::winx::changes`] writes; during an update, Setup waits for the mutex the
 //! installed app holds, which must be [`RUNNING_MUTEX`], or the one an install under the app's
-//! earlier names holds, [`EARLIER_RUNNING_MUTEX`]; and it names the app as
+//! earlier names holds, [`EARLIER_RUNNING_MUTEX`]; it has a running app end, and turns its tasks on,
+//! by the app's own options ([`crate::quit`], [`crate::winx`], [`crate::resident`]), and says each
+//! of their failures; and it names the app as
 //! [`rf_core::identity`] does, and the earlier install's leftovers it removes as they were named,
 //! its desktop shortcut made again under the app's name.
 //! These tests hold the script to the app.
@@ -301,4 +303,98 @@ fn a_previous_folder_that_is_gone_is_not_used_again() {
             && there.contains("Result := False;"),
         "{there}"
     );
+}
+
+/// Every message the script says is there in English and in Korean, those of a task's failures
+/// too, whose names `[Code]` puts together from the task's prefix; its other names stand whole in
+/// quotes.
+#[test]
+fn every_message_is_there_in_both_languages() {
+    let script = script();
+    let messages = section(&script, "CustomMessages");
+    let prefixes = ["RfWinx", "RfResident"];
+    let mut used: BTreeSet<String> = script
+        .split("'Rf")
+        .skip(1)
+        .map(|rest| format!("Rf{}", &rest[..rest.find('\'').expect("the quote ends")]))
+        .filter(|name| !prefixes.contains(&name.as_str()))
+        .collect();
+    used.extend(
+        script
+            .split("{cm:")
+            .skip(1)
+            .map(|rest| rest[..rest.find('}').expect("the constant ends")].to_owned()),
+    );
+    for prefix in prefixes {
+        for failure in ["NotStarted", "NotHere", "Running", "Failed"] {
+            assert!(script.contains(&format!("CustomMessage(Prefix + '{failure}')")));
+            used.insert(format!("{prefix}{failure}"));
+        }
+    }
+    for name in &used {
+        for language in ["english", "korean"] {
+            let line = format!("{language}.{name}=");
+            assert_eq!(
+                messages
+                    .iter()
+                    .filter(|said| said.starts_with(&line))
+                    .count(),
+                1,
+                "{line}"
+            );
+        }
+    }
+    assert_eq!(messages.len(), 2 * used.len(), "a message nothing says");
+}
+
+/// The tasks winx and resident are off unless the run asks for them, and the app itself turns
+/// them on once its files are in place.
+#[test]
+fn the_app_turns_the_tasks_on() {
+    let script = script();
+    let tasks = section(&script, "Tasks");
+    let code = routine(&script, "procedure CurStepChanged(CurStep: TSetupStep);");
+    assert!(code.contains("if CurStep <> ssPostInstall then Exit;"));
+    for (task, option, prefix) in [
+        ("winx", crate::winx::OPTION, "RfWinx"),
+        ("resident", crate::resident::OPTION, "RfResident"),
+    ] {
+        let line = format!(r#"Name: "{task}"; Description: "{{cm:{prefix}}}"; Flags: unchecked"#);
+        assert!(tasks.contains(&line.as_str()), "{line}");
+        let on = format!(
+            "  if WizardIsTaskSelected('{task}') then\n    TurnOn('{option} on', '{prefix}');"
+        );
+        assert!(code.contains(&on), "{on}");
+    }
+    let turn_on = routine(&script, "procedure TurnOn(const Params, Prefix: String);");
+    assert!(turn_on.contains("Exec(Exe, Params, '', SW_HIDE, ewWaitUntilTerminated, Code)"));
+}
+
+/// Before anything is installed, an installed copy that runs is asked to end, by the app's own
+/// option; one that still runs stops the install.
+#[test]
+fn setup_ends_a_running_app_first() {
+    let script = script();
+    let prepare = routine(
+        &script,
+        "function PrepareToInstall(var NeedsRestart: Boolean): String;",
+    );
+    assert!(prepare.contains("Result := EndRunningApp();"), "{prepare}");
+    let end = routine(&script, "function EndRunningApp(): String;");
+    let exec = format!(
+        "Exec(Exe, '{}', '', SW_HIDE, ewWaitUntilTerminated, Code)",
+        crate::quit::OPTION
+    );
+    let still_running = format!(
+        "else if Code = {} then",
+        crate::cleanup::Exit::StillRunning.code()
+    );
+    for part in [
+        "if not CheckForMutexes('{#RunningMutex}') or not FileExists(Exe) then Exit;",
+        exec.as_str(),
+        still_running.as_str(),
+        "Result := CustomMessage('RfQuitRunning');",
+    ] {
+        assert!(end.contains(part), "{part} in {end}");
+    }
 }

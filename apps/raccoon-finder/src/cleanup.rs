@@ -196,25 +196,16 @@ pub fn cleanup(
         say(out, &words::cleanup_runs_from_owned(&folder));
         return Exit::Failed;
     }
-    // The app that runs is asked to end, and the lock of its job journal says when it has. A
-    // data folder that is not there has no app running from it.
-    let lock = if paths.data_dir().is_dir() {
-        let ask = |dir: &Path| {
-            instance::ask_to_quit(dir, instance::SHOW_WAIT);
-        };
-        match instance::take_after_quit(paths.data_dir(), ask, wait) {
-            Ok(instance::Quit::Lock(lock)) => Some(lock),
-            Ok(instance::Quit::Running) => {
-                say(out, words::cleanup_still_running());
-                return Exit::StillRunning;
-            }
-            Err(error) => {
-                say(out, &words::cleanup_failed(&error.to_string()));
-                return Exit::Failed;
-            }
+    let lock = match end_running(paths, wait) {
+        Ok(Some(instance::Quit::Running)) => {
+            say(out, words::cleanup_still_running());
+            return Exit::StillRunning;
         }
-    } else {
-        None
+        Ok(lock) => lock,
+        Err(error) => {
+            say(out, &words::cleanup_failed(&error.to_string()));
+            return Exit::Failed;
+        }
     };
     if let Some(to) = backup {
         let from = paths.config_dir().join(settings::FILE_NAME);
@@ -237,6 +228,22 @@ pub fn cleanup(
             Exit::Failed
         }
     }
+}
+
+/// Asks the app that runs with the folders `paths` to end, and waits up to `wait` for it: the
+/// lock of its job journal says when it has. `None` when its data folder is not there: no app
+/// runs from it, and none is made.
+pub fn end_running(
+    paths: &AppPaths,
+    wait: Duration,
+) -> Result<Option<instance::Quit>, instance::InstanceError> {
+    if !paths.data_dir().is_dir() {
+        return Ok(None);
+    }
+    let ask = |dir: &Path| {
+        instance::ask_to_quit(dir, instance::SHOW_WAIT);
+    };
+    instance::take_after_quit(paths.data_dir(), ask, wait).map(Some)
 }
 
 /// The owned folder that holds `exe` (or is it), if one does: deleting it would delete the
@@ -774,6 +781,58 @@ mod tests {
         }
         for file in &kept {
             assert!(file.is_file(), "{file:?}");
+        }
+    }
+
+    /// Both of what the app changes in the system, the File Explorer replacement and the start at
+    /// sign-in, are put back before anything is deleted.
+    #[test]
+    fn the_replacement_and_the_start_at_sign_in_are_both_put_back() {
+        use crate::switch::{Exit as Turned, Switch};
+
+        let root = tempfile::tempdir().expect("a temp dir");
+        // The Windows layout, on every host.
+        let paths = crate::switch::tests::layout(root.path(), false);
+        paths.ensure_dirs().expect("folders");
+        let exe = root.path().join("bin").join("app.exe");
+        let launcher = rf_ui::winx::launcher_beside(&exe);
+        std::fs::write(&launcher, b"").expect("made");
+        let fake = FakeBackend::new();
+        let mut out = Vec::new();
+        let backend = || Box::new(fake.clone());
+        assert_eq!(
+            crate::winx::switch_with(
+                &paths,
+                Switch::On,
+                Some(&launcher),
+                backend(),
+                &|| {},
+                &mut out
+            ),
+            Turned::Done
+        );
+        assert_eq!(
+            crate::resident::switch_with(&paths, Switch::On, &exe, backend(), &mut out),
+            Turned::Done
+        );
+        let options = rf_ui::winx::Options::new(launcher, false, settings::EscapeKey::default());
+        let targets: Vec<_> = rf_ui::winx::changes(&options)
+            .into_iter()
+            .chain(rf_ui::resident::change(&exe))
+            .map(|change| change.target)
+            .collect();
+        for target in &targets {
+            assert!(fake.get(target).is_some(), "{target:?}");
+        }
+
+        let exit = cleanup(&paths, None, backend(), Duration::from_secs(5), &mut out);
+
+        assert_eq!(exit, Exit::Done, "{}", text(&out));
+        for target in &targets {
+            assert_eq!(fake.get(target), None, "{target:?}");
+        }
+        for owned in paths.owned_paths() {
+            assert!(!owned.exists(), "{owned:?} is deleted");
         }
     }
 

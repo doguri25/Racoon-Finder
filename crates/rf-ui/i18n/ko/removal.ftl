@@ -29,6 +29,12 @@ cleanup-complete = 정리를 마쳤습니다.
 cleanup-partial = 일부를 정리하지 못했습니다.
 cleanup-usage = 사용법: --cleanup [--backup-settings <파일>] | --cleanup-plan [--backup-settings <파일>]
 
+## 실행 중인 앱 끝내기: --quit (설치 프로그램이 쓴다). 아직 실행 중이면 cleanup-still-running.
+
+# $reason: 영어로 된 오류 한 줄.
+quit-failed = 앱을 끝내지 못했습니다: { $reason }
+quit-usage = 사용법: --quit (종료 코드: 0 끝났거나 실행 중이 아님, 1 실패, 2 인자 오류, 3 아직 실행 중)
+
 ## 완전 삭제… (macOS, 보기 ▸ 설정). $app: 앱의 이름.
 
 removal-blocked-not-in-bundle = 이 앱은 앱 번들로 실행 중이 아니라 휴지통으로 옮길 수 없어 아무것도 지우지 않았습니다.

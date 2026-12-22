@@ -30,6 +30,12 @@ cleanup-complete = Cleanup complete.
 cleanup-partial = Part of the cleanup couldn't be done.
 cleanup-usage = Usage: --cleanup [--backup-settings <file>] | --cleanup-plan [--backup-settings <file>]
 
+## Ending the app that runs: --quit (for the installer). While it still runs: cleanup-still-running.
+
+# $reason: an error, one line in English.
+quit-failed = Couldn't end the app: { $reason }
+quit-usage = Usage: --quit (exit codes: 0 ended or not running, 1 failed, 2 bad arguments, 3 still running)
+
 ## Remove Completely… (macOS, View ▸ Settings). $app: the name of the app.
 
 removal-blocked-not-in-bundle = Nothing was deleted: the app doesn't run as an app bundle, so it can't be moved to the Trash.

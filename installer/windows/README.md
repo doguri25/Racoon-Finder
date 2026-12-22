@@ -55,7 +55,8 @@ app (View ▸ Theme, `docs/i18n.md`), not the installer's.
 
 ## The File Explorer replacement (task `winx`)
 
-The page of additional tasks has two boxes, both unticked: the desktop shortcut (`desktopicon`) and
+The page of additional tasks has three boxes, all unticked: the desktop shortcut (`desktopicon`), the
+resident mode (`resident`, below) and
 "Replace File Explorer (Experimental): open folders in Raccoon Finder" / "탐색기 대체 (실험적): 폴더를
 탐색기 대신 Raccoon Finder에서 열기" (`winx`), named after the app's own setting, View ▸ Settings ▸
 Replace File Explorer (Experimental) ▸ On (보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기).
@@ -75,6 +76,34 @@ Replace File Explorer (Experimental) ▸ On (보기 ▸ 설정 ▸ 탐색기 대
   before any file is deleted (`usUninstall` comes before the uninstall log is processed), so
   `rf-open.exe` and `raccoon-finder.exe` are still there while it runs. The uninstaller never deletes
   `rf-open.exe` while the replacement still runs it: it stops first (see below).
+
+## The resident mode (task `resident`)
+
+"Start at sign-in and stay in the tray, so that folders open right away" / "로그인할 때 시작하고 트레이에
+남기: 폴더가 바로 열립니다", named after the app's own setting, View ▸ Settings ▸ Start at Sign-In and Stay in
+Tray (보기 ▸ 설정 ▸ 로그인할 때 시작하고 트레이에 남기). It works as `winx` does: with it ticked, `[Code]` runs
+`{app}\raccoon-finder.exe --resident-setting on` (`TurnOn`, shared by both tasks) at `ssPostInstall`. The
+exit codes, the log lines (`--resident-setting on done`, `… failed: …`) and the messages follow the same
+rules. The app writes the value `RaccoonFinder` = `"<install folder>\raccoon-finder.exe" --resident` of
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` through its ledger, and the uninstaller's `--cleanup`
+puts it back (`crates/rf-ui/src/resident.rs`).
+
+## Ending the app that runs (`--quit`)
+
+`CloseApplications=yes` has the Restart Manager close the copies that use Setup's files. That works by
+closing their windows, so a resident app, which waits in the tray without one, would stay (and one
+whose last window it closed would only hide). So `PrepareToInstall` in `[Code]`, which runs before
+Setup looks for such copies, first runs `{app}\raccoon-finder.exe --quit` hidden when the app's mutex
+exists and the exe is there (`EndRunningApp`). `--quit` asks the app that runs to end, as `--cleanup`
+does, waits up to 30 s, and changes nothing else (`apps/raccoon-finder/src/quit.rs`). Its exit code:
+
+- 0: it ended (the log says `--quit done`). Setup waits up to 10 s more for the mutex, which the
+  process holds until its very end.
+- 3: it still runs, because it asks about its jobs, say. **Setup stops and installs nothing**; the page
+  says so, in English or Korean, and Install can be tried again from there. A silent install ends with
+  Inno's exit code for this, nonzero.
+- Anything else is logged (`--quit failed: …`) and the copy is left to the Restart Manager as before.
+  0.7.3 and older versions don't know `--quit` (they answer 2) and are never resident.
 
 **`UsePreviousTasks=no`.** By default (`yes`) Setup reads the tasks the last install chose from the
 registry (`Inno Setup: Selected Tasks`) and ticks them again before the wizard and `/TASKS` apply,
@@ -137,9 +166,9 @@ the app on the runner) the entry does nothing.
   `io.github.doguri25.RaccoonFinder.running` exists (`RunningMutex` at the top of the script, the same
   text as `rf_core::identity::RUNNING_MUTEX`; the installed app holds it for its whole life, a portable
   copy doesn't). The log says `waited … ms for the running app to end`. A copy still running after
-  that is closed as before (`CloseApplications=yes`, never forced).
-- An update passes no `/TASKS`, and `UsePreviousTasks=no` (above), so it never runs `--winx on`: the
-  replacement stays as the person left it in the app.
+  that is asked to end (`--quit`, above), then closed as before (`CloseApplications=yes`, never forced).
+- An update passes no `/TASKS`, and `UsePreviousTasks=no` (above), so it never runs `--winx on` or
+  `--resident-setting on`: both stay as the person left them in the app.
 
 ## The AppId rule
 
@@ -232,7 +261,7 @@ It touches nothing else. A portable install (a `portable` file next to the exe) 
 ## Test
 
 ```bat
-RaccoonFinder-setup-0.7.3-windows-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /TASKS="winx" /DIR=C:\Temp\rfinst /LOG=install.log
+RaccoonFinder-setup-0.7.3-windows-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /TASKS="winx,resident" /DIR=C:\Temp\rfinst /LOG=install.log
 C:\Temp\rfinst\unins000.exe /VERYSILENT /SUPPRESSMSGBOXES /LOG=uninstall.log
 ```
 
@@ -243,24 +272,30 @@ replacement sets under `HKCU\Software\Classes` (`Directory` and `Drive`, `shell\
 `shell\explore`; This PC and the Recycle Bin, `CLSID\{…}\shell\open`; each `\command`) before
 the first install, then:
 
-1. installs with `/TASKS="winx"`: `rf-open.exe` is in the folder, the log has `--winx on done` and no
-   `--winx on failed`, and all six run `<install folder>\rf-open.exe` (compared without case);
-2. holds the app's instance lock (`%LOCALAPPDATA%\RaccoonFinder\state\instance.lock`) as a running
+1. installs with `/TASKS="winx,resident"`: `rf-open.exe` is in the folder, the log has `--winx on done`
+   and `--resident-setting on done`, all six run `<install folder>\rf-open.exe` (compared without case),
+   and the `Run` value starts the app with `--resident`;
+2. starts the app with `--resident`: 8 s later it still runs and has no window; `--quit` ends it (both
+   exit with 0). Then it starts it again and installs over it without `/TASKS`: the log has `--quit done`,
+   the app has ended, and the six keys and the `Run` value are as they were;
+3. holds the app's instance lock (`%LOCALAPPDATA%\RaccoonFinder\state\instance.lock`) as a running
    app would and uninstalls: `--cleanup` ends with 3, the uninstaller stops with a nonzero exit code,
    and the files and the six keys are still there;
-3. lets the lock go and uninstalls again: the log has `--cleanup done`, the folder goes, and each key
-   is as it was before the first install (absent if it was absent, else the same value);
-4. installs with `/TASKS="winx"` again, turns the replacement off with `raccoon-finder.exe --winx off`,
-   and runs the installer again without `/TASKS`, as an update does: its log has no `--winx on`, and
-   the keys stay as they were before; then uninstalls.
+4. lets the lock go and uninstalls again: the log has `--cleanup done`, the folder goes, each key is as
+   it was before the first install (absent if it was absent, else the same value), and the `Run` value
+   is gone;
+5. installs with both tasks again, turns them off with `raccoon-finder.exe --winx off` and
+   `--resident-setting off`, and runs the installer again without `/TASKS`, as an update does: its log
+   has neither `--winx on` nor `--resident-setting on`, and the keys and the `Run` value stay as they
+   were before; then uninstalls.
 
 On a failure it prints the keys under `HKCU\Software\Classes\Directory\shell` and every log. The manual list is in the root `README.md`, "실제 PC에서 손으로 확인할 것".
 
 ## Known limits
 
 - Not code-signed: SmartScreen warns ("Windows의 PC 보호").
-- No option yet to start resident at sign-in (M1-12).
 - The script could not be compiled by the author's tooling; CI is its first compile. That holds for
   the languages too: the English pages and messages have not been seen on a real Windows yet, nor
-  have the task `winx`, its messages and the uninstaller's (CI runs them silently), nor the restart
+  have the tasks `winx` and `resident`, their messages, the page that says the app still runs, and the
+  uninstaller's messages (CI runs them silently), nor the restart
   with `/RFRESTART=1` (CI does not pass it).

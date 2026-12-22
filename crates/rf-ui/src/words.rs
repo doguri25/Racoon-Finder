@@ -1039,6 +1039,16 @@ pub fn cleanup_usage() -> &'static str {
     t_static("cleanup-usage")
 }
 
+/// `--quit` could not find out whether the app runs, or have it end, for the reason given.
+pub fn quit_failed(reason: &str) -> String {
+    t("quit-failed", &[("reason", reason.into())])
+}
+
+/// How `--quit` is used.
+pub fn quit_usage() -> &'static str {
+    t_static("quit-usage")
+}
+
 /// The registration that puts the app in File Explorer's place was made (WINX-01).
 pub fn winx_on() -> &'static str {
     t_static("winx-on")

@@ -6,13 +6,14 @@
 //! does `--winx on|off`, which puts the app in File Explorer's place for folders or takes it out,
 //! and `--resident-setting on|off`, which has it start at sign-in and stay in the tray or no
 //! more, for the installer ([`winx`], [`resident`]: exit codes 0 done, 1 failed, 2 not here, 3
-//! the app runs). Before any of them, the data of an install under the app's earlier names moves
+//! the app runs), and `--quit`, which ends the app that runs ([`quit`]). Before any of them, the data of an install under the app's earlier names moves
 //! to the current ones ([`earlier`]).
 
 mod cleanup;
 mod earlier;
 #[cfg(test)]
 mod install_scripts;
+mod quit;
 mod resident;
 mod start;
 mod switch;
@@ -69,6 +70,18 @@ fn main() -> ExitCode {
         Ok(None) => {}
         Err(cleanup::Usage) => {
             eprintln!("{}", rf_ui::words::cleanup_usage());
+            return ExitCode::from(cleanup::Exit::Usage.code());
+        }
+    }
+    // So does this, and nothing more.
+    match quit::parse(&args) {
+        Ok(true) => {
+            let exit = quit::run(&mut std::io::stderr().lock());
+            return ExitCode::from(exit.code());
+        }
+        Ok(false) => {}
+        Err(quit::Usage) => {
+            eprintln!("{}", rf_ui::words::quit_usage());
             return ExitCode::from(cleanup::Exit::Usage.code());
         }
     }
