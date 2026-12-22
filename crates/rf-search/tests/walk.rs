@@ -12,7 +12,7 @@ use rf_search::{
 };
 use rf_vfs::{
     CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, LocalProvider, Provider, ReadStream,
-    RenameMode, VisibilityFilter, WatchHandle, WatchSink, WriteMode, WriteStream,
+    RenameMode, WatchHandle, WatchSink, WriteMode, WriteStream,
 };
 
 fn write(root: &Path, path: &str, bytes: &[u8]) {
@@ -67,7 +67,7 @@ fn find(
         &CancelToken::new(),
         &mut |step| {
             if let Step::Found(entries) = step {
-                assert!(!entries.is_empty());
+                assert_ne!(entries, [], "a step without rows");
                 found.extend(entries);
             }
         },
@@ -223,7 +223,7 @@ fn hidden_folders_are_entered_only_when_hidden_items_show() {
     let hidden = find(&local, &root, &Query::default(), &Scope::default()).0;
     assert_eq!(names(&hidden), set(&["src", "src/main.rs"]));
     let all = Scope {
-        visibility: VisibilityFilter {
+        visibility: rf_vfs::VisibilityFilter {
             show_hidden: true,
             show_system: false,
         },
