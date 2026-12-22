@@ -79,7 +79,9 @@ ArchitecturesInstallIn64BitMode=x64compatible
 SetupLogging=yes
 ; An upgrade closes the running app first and does not start it again by itself. An installed copy
 ; is asked to end before ([Code], EndRunningApp): one that waits in the tray (the resident mode) has
-; no window the Restart Manager could close.
+; no window the Restart Manager could close. This closes every program that has one of the files open,
+; if only to read it: an interactive run lists them and asks, a silent one closes them at once. So the
+; app's updater, and CI, whose runner looks at each new program, pass /NOCLOSEAPPLICATIONS.
 CloseApplications=yes
 RestartApplications=no
 ; The tasks start as [Tasks] says on every run, never as the install before chose them. With the

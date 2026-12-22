@@ -73,10 +73,21 @@ pub const STAMP_TEMP_NAME: &str = "update-checked.tmp";
 pub const KEEP_DOWNLOADS: Duration = Duration::from_hours(24);
 
 /// What the installer is started with: no question and no message box (`/SILENT
-/// /SUPPRESSMSGBOXES`), no restart of the system (`/NORESTART`), and the app started again once
-/// it is done (`/RFRESTART=1`, the installer's own switch).
-pub const INSTALLER_ARGS: [&str; 4] =
-    ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RFRESTART=1"];
+/// /SUPPRESSMSGBOXES`), no restart of the system (`/NORESTART`), no other program closed
+/// (`/NOCLOSEAPPLICATIONS`), and the app started again once it is done (`/RFRESTART=1`, the
+/// installer's own switch).
+///
+/// The app has ended by then, so what still has one of its files open is another program that only
+/// reads it for a moment (a virus scanner, a backup, File Explorer after its icon): without the
+/// switch a silent run closes that program without asking. The installer tries a file in use again
+/// for some seconds.
+pub const INSTALLER_ARGS: [&str; 5] = [
+    "/SILENT",
+    "/SUPPRESSMSGBOXES",
+    "/NORESTART",
+    "/NOCLOSEAPPLICATIONS",
+    "/RFRESTART=1",
+];
 
 /// How this copy of the app replaces itself with a newer version.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1194,7 +1205,13 @@ mod tests {
     fn the_installer_runs_silently_from_its_folder_and_restarts_the_app() {
         assert_eq!(
             INSTALLER_ARGS,
-            ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RFRESTART=1"]
+            [
+                "/SILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                "/NOCLOSEAPPLICATIONS",
+                "/RFRESTART=1"
+            ]
         );
         let dir = tempfile::tempdir().expect("a temp dir");
         let file = dir.path().join("setup.exe");

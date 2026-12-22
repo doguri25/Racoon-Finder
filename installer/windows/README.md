@@ -129,7 +129,7 @@ The app's one-step update, on an installed copy (not a portable one), downloads 
 new release, checks it against the release's signed list `update.json` (`crates/rf-update`), runs it as
 
 ```bat
-RaccoonFinder-setup-<version>-windows-<arch>.exe /SILENT /SUPPRESSMSGBOXES /NORESTART /RFRESTART=1
+RaccoonFinder-setup-<version>-windows-<arch>.exe /SILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /RFRESTART=1
 ```
 
 and quits. `/RFRESTART=1` asks Setup to start the app again once the install is done: the `[Run]`
@@ -159,14 +159,18 @@ the app on the runner) the entry does nothing.
   only be replaced at the restart), Setup runs no `postinstall` entry (Inno's help, flag `postinstall`).
   With `/NORESTART` Setup does not restart Windows either; the app is installed and the person starts it.
 - **Setup waits for the app to end.** The app starts Setup and only then ends, which can take some
-  seconds while it stops running jobs. Setup does not wait for that by itself: on the Preparing page it
-  asks the Restart Manager to close the copies that use its files, and in a silent run a copy that
-  can't be closed makes it abort without a word (`/SUPPRESSMSGBOXES` takes the box's default, Abort).
+  seconds while it stops running jobs. Setup does not wait for that by itself, and in a silent run a
+  file that stays in use makes it abort without a word (`/SUPPRESSMSGBOXES` takes the box's default, Abort).
   So with `/RFRESTART=1`, `PrepareToInstall` in `[Code]` first waits, up to 30 s, while the named mutex
   `io.github.doguri25.RaccoonFinder.running` exists (`RunningMutex` at the top of the script, the same
   text as `rf_core::identity::RUNNING_MUTEX`; the installed app holds it for its whole life, a portable
   copy doesn't). The log says `waited … ms for the running app to end`. A copy still running after
-  that is asked to end (`--quit`, above), then closed as before (`CloseApplications=yes`, never forced).
+  that is asked to end (`--quit`, above).
+- **Why `/NOCLOSEAPPLICATIONS`.** Without it a silent run has the Restart Manager close, without asking,
+  every program that has one of Setup's files open, even one that only reads it for a moment: a virus
+  scanner, a backup, File Explorer after an icon. The app itself has ended by then. Setup tries to replace
+  a file in use again for some seconds, which such a reader does not outlast. (0.7.3 and before run the
+  installer without it.) An interactive run lists the programs and asks.
 - An update passes no `/TASKS`, and `UsePreviousTasks=no` (above), so it never runs `--winx on` or
   `--resident-setting on`: both stay as the person left them in the app.
 
@@ -261,7 +265,7 @@ It touches nothing else. A portable install (a `portable` file next to the exe) 
 ## Test
 
 ```bat
-RaccoonFinder-setup-0.7.3-windows-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /TASKS="winx,resident" /DIR=C:\Temp\rfinst /LOG=install.log
+RaccoonFinder-setup-0.7.3-windows-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /CURRENTUSER /TASKS="winx,resident" /DIR=C:\Temp\rfinst /LOG=install.log
 C:\Temp\rfinst\unins000.exe /VERYSILENT /SUPPRESSMSGBOXES /LOG=uninstall.log
 ```
 
@@ -288,6 +292,10 @@ the first install, then:
    `--resident-setting off`, and runs the installer again without `/TASKS`, as an update does: its log
    has neither `--winx on` nor `--resident-setting on`, and the keys and the `Run` value stay as they
    were before; then uninstalls.
+
+Every install passes `/NOCLOSEAPPLICATIONS`: a program of GitHub's runner opens each new executable for a
+moment, and an install that closed it took the whole runner down (a job that stops until its time limit,
+with no log).
 
 On a failure it prints the keys under `HKCU\Software\Classes\Directory\shell` and every log. The manual list is in the root `README.md`, "실제 PC에서 손으로 확인할 것".
 
