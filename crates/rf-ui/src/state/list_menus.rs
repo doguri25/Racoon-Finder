@@ -226,6 +226,9 @@ impl Maker<'_> {
         let mut items = vec![
             self.command("copy", "command-copy-to", "copy-to"),
             MenuItem::separator(),
+            self.command("copy-files", "command-copy", "copy"),
+            self.copy_path(),
+            MenuItem::separator(),
             self.command("open", "command-open", "open"),
         ];
         items.extend(self.archive_ways());

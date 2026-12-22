@@ -198,6 +198,11 @@ pub fn did_not_open(failure: &ItemFailure) -> String {
     )
 }
 
+/// The notice when items of an archive are dragged out of the window.
+pub fn archive_items_stay() -> &'static str {
+    t_static("archive-items-stay")
+}
+
 /// The title of the question before a file of an archive that runs as it opens is opened.
 pub fn open_program_title() -> &'static str {
     t_static("open-program-title")

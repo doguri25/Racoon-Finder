@@ -2513,7 +2513,7 @@ impl PropertiesModels {
             algorithm: hashing.algorithm.map_or(-1, Algorithm::number),
             hash_note: properties::hash_note(properties).into(),
             several: hashing.rows.len() > 1,
-            system: properties.single().is_some(),
+            system: properties.for_system().is_some(),
             hashes: ModelRc::from(Rc::clone(&self.hashes)),
             verdict: verdict_text.into(),
             matched: matches!(verdict, Verdict::Match(..)),

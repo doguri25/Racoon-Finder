@@ -495,6 +495,77 @@ fn a_typed_path_into_an_archive_stays_one_tab() {
 }
 
 #[test]
+fn what_is_copied_in_an_archive_is_pasted_as_a_copy() {
+    let mut state = in_archive();
+    let jpg = inside("사진.zip").join("a.jpg").expect("a name");
+    state.click_row(LEFT, row_of(&state, LEFT, "a.jpg"), false, false);
+    let effects = run(&mut state, Command::Copy);
+    let [Effect::Clipboard(ClipboardWork::PutFiles { token, paths, cut })] = effects.as_slice()
+    else {
+        panic!("a put, got {effects:?}");
+    };
+    assert_eq!((paths.as_slice(), *cut), (&[jpg.clone()][..], false));
+    assert_eq!(state.clipboard_put(*token, Ok(7)), []);
+
+    // In a folder it is copied out, also when a move was asked for.
+    for command in [Command::Paste, Command::PasteMove] {
+        state.activate(RIGHT);
+        let effects = run(&mut state, command);
+        let [Effect::Clipboard(ClipboardWork::ReadFiles { token })] = effects.as_slice() else {
+            panic!("a read, got {effects:?}");
+        };
+        let effects = state.inside_read(*token, vec![jpg.clone()], 7);
+        let (spec, origin) = the_submit(&effects);
+        let JobSpec::Transfer(transfer) = spec else {
+            panic!("a copy, got {spec:?}");
+        };
+        assert_eq!((transfer.mode, origin), (TransferMode::Copy, Some(RIGHT)));
+        assert_eq!(transfer.items[0].source, jpg);
+        assert_eq!(transfer.items[0].target.parent(), Some(folder("b")));
+        // One answer for one paste.
+        assert_eq!(state.inside_read(*token, vec![jpg.clone()], 7), []);
+    }
+
+    // Its path goes as text.
+    state.activate(LEFT);
+    let effects = run(&mut state, Command::CopyPath);
+    let [Effect::Clipboard(ClipboardWork::PutPaths { paths, .. })] = effects.as_slice() else {
+        panic!("a text, got {effects:?}");
+    };
+    assert_eq!(paths.as_slice(), [jpg]);
+}
+
+#[test]
+fn an_item_of_an_archive_has_no_properties_window_of_the_system() {
+    let mut state = in_archive();
+    state.click_row(LEFT, row_of(&state, LEFT, "a.jpg"), false, false);
+    run(&mut state, Command::Properties);
+    let window = state.properties().expect("the properties window");
+    assert!(window.single().is_some() && window.for_system().is_none());
+    assert_eq!(state.system_properties_of_window(), []);
+    assert!(state.modal().is_some());
+}
+
+#[test]
+fn items_of_an_archive_dragged_out_say_once_that_they_stay() {
+    let mut state = in_archive();
+    let row = row_of(&state, LEFT, "a.jpg");
+    state.press_row(LEFT, row, false, false);
+    assert_eq!(state.drag_leaves_window(), None);
+    let effects = state.drag_stays();
+    assert_eq!(notices(&effects), [words::archive_items_stay()]);
+    assert_eq!(state.drag_stays(), []);
+    // The next drag says it again.
+    state.press_row(LEFT, row, false, false);
+    assert_eq!(state.drag_stays().len(), 1);
+
+    // One of a folder's items goes out, and says nothing.
+    let mut state = window();
+    state.press_row(LEFT, 0, false, false);
+    assert_eq!(state.drag_stays(), []);
+}
+
+#[test]
 fn what_an_archive_cannot_do_says_so() {
     let mut state = in_archive();
     state.click_row(LEFT, row_of(&state, LEFT, "a.jpg"), false, false);

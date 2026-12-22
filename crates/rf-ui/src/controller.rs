@@ -2202,10 +2202,10 @@ fn connect_jobs(window: &MainWindow, id: WindowId) {
         });
     });
     // Each menu asks as it shows, on the UI thread: the look reads nothing and waits neither
-    // for an app that holds the clipboard nor for the clipboard's worker (`has_files`).
+    // for an app that holds the clipboard nor for the clipboard's worker.
     window
         .global::<ItemMenu<'_>>()
-        .on_no_files_to_paste(move || !rf_platform::clipboard::has_files());
+        .on_no_files_to_paste(move || !clipboard::holds_items());
     window.on_name_edited(move |text| {
         with(id, |c| {
             c.update(|state| {
@@ -3672,6 +3672,7 @@ impl Controller {
             Some((out, state.flight(id)))
         });
         let Some((out, flight)) = leaves else {
+            self.update(AppState::drag_stays);
             return;
         };
         self.end_drag_of_rows(&window);
@@ -4325,6 +4326,11 @@ impl Controller {
             Done::Read { token, result } => {
                 self.update(|state| state.clipboard_read(token, result));
             }
+            Done::Inside {
+                token,
+                items,
+                change,
+            } => self.update(|state| state.inside_read(token, items, change)),
             Done::Paths(result) => self.update(|state| state.paths_copied(result)),
             Done::Text { token, result } => {
                 self.update(|state| state.checksum_copied(token, result));

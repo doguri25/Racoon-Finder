@@ -93,6 +93,8 @@ pub struct Drag {
     /// The drag went on out of the window as the system's drag
     /// ([`AppState::drag_leaves_window`]).
     out: bool,
+    /// The notice said that its items do not leave the window ([`AppState::drag_stays`]).
+    told: bool,
 }
 
 /// A drag of rows that goes on out of the window as the system's drag (DND-05 보내기,
@@ -328,6 +330,7 @@ impl AppState {
                 takes: HashMap::new(),
                 shown: None,
                 out: false,
+                told: false,
             });
         effects
     }
@@ -493,6 +496,7 @@ impl AppState {
                 takes: HashMap::new(),
                 shown: None,
                 out: true,
+                told: false,
             },
         });
     }
@@ -927,6 +931,20 @@ impl AppState {
         let ours = drag.id;
         self.pending_click = None;
         Some(DragOut { paths, ours })
+    }
+
+    /// The drag of rows under way left the window and does not go on to other apps. When its items
+    /// are in an archive, a notice says so, once: they are no files another app could take.
+    pub fn drag_stays(&mut self) -> Vec<Effect> {
+        if self.modal.is_some() || self.quitting {
+            return Vec::new();
+        }
+        let inside = |drag: &Drag| drag.request.sources.iter().any(|at| at.holder().is_some());
+        let Some(drag) = self.drag.as_mut().filter(|drag| inside(drag) && !drag.told) else {
+            return Vec::new();
+        };
+        drag.told = true;
+        vec![Effect::Notice(words::archive_items_stay().to_owned())]
     }
 
     /// The system's drag that the drag of rows `ours` went on as

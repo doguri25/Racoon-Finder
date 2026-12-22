@@ -26,6 +26,9 @@
 //! item by item, and once it has moved everything the clipboard is emptied (as File Explorer
 //! does), if it still holds what the paste read. What a paste made is selected in the pane it
 //! was asked in, as it shows there.
+//!
+//! Items of an archive are copied too, never cut: a paste in this app, in any of its windows,
+//! copies them out ([`AppState::inside_read`]), and other apps find their paths as text.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -200,14 +203,16 @@ fn encode_name(url: &mut String, name: &str) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClipboardWork {
     /// Put the items `paths` on the clipboard, to be copied, or moved when `cut`; then hand the
-    /// clipboard's change count (or why not) to [`AppState::clipboard_put`] with `token`.
+    /// clipboard's change count (or why not) to [`AppState::clipboard_put`] with `token`. Items of
+    /// an archive go there for this app, and as text for the others.
     PutFiles {
         token: u64,
         paths: Vec<VPath>,
         cut: bool,
     },
     /// Read the files on the clipboard for a paste, then hand them to
-    /// [`AppState::clipboard_read`] with `token`.
+    /// [`AppState::clipboard_read`] with `token`; the items of an archive it holds to
+    /// [`AppState::inside_read`].
     ReadFiles { token: u64 },
     /// Put the paths of `paths` on the clipboard as text in `form` ([`path_text`]); tell
     /// [`AppState::paths_copied`] how it went.
@@ -366,7 +371,7 @@ impl AppState {
         let paths: Vec<VPath> = self
             .targets(side)
             .into_iter()
-            .filter(|path| path.as_local().is_some())
+            .filter(on_disk_or_inside)
             .collect();
         if paths.is_empty() {
             return Vec::new();
@@ -665,6 +670,22 @@ impl AppState {
         effects
     }
 
+    /// The clipboard holds the items `items` of an archive for the paste `token`, with the change
+    /// count `change`: they are copied into the paste's folder. Nothing moves out of an archive.
+    pub fn inside_read(&mut self, token: u64, items: Vec<VPath>, change: u64) -> Vec<Effect> {
+        let Some(to) = self.clipboard.pastes.remove(&token) else {
+            return Vec::new();
+        };
+        if self.quitting {
+            return Vec::new();
+        }
+        // What this window put there before is gone from it.
+        self.clipboard
+            .own
+            .take_if(|own| own.change.is_some_and(|own| own != change));
+        self.paste_spec(&to, items, TransferMode::Copy, change)
+    }
+
     /// The paste of `sources` into `to`, to `mode` them, of the clipboard content with the
     /// change count `change`: checked, then submitted.
     fn paste_spec(
@@ -767,7 +788,7 @@ impl AppState {
             .chosen_entries(side)
             .into_iter()
             .map(|(path, _)| path)
-            .filter(|path| path.as_local().is_some())
+            .filter(on_disk_or_inside)
             .collect();
         if paths.is_empty() {
             return Vec::new();
@@ -793,6 +814,11 @@ impl AppState {
             Err(failure) => vec![Effect::Notice(words::clipboard_failed(failure).to_owned())],
         }
     }
+}
+
+/// Whether `path` is a file or folder of the disk, or one in an archive: what can be copied.
+fn on_disk_or_inside(path: &VPath) -> bool {
+    path.as_local().is_some() || path.holder().is_some()
 }
 
 /// `paths` as local addresses, and how many were left out: a path that is not one (relative,

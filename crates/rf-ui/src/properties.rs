@@ -494,6 +494,13 @@ impl Properties {
         }
     }
 
+    /// The path of its one item, when the system has a properties window for it: what is in an
+    /// archive is no file of the system's.
+    pub fn for_system(&self) -> Option<&VPath> {
+        let path = &self.single()?.path;
+        path.as_local().map(|_| path)
+    }
+
     /// The name of item `index`.
     pub fn name(&self, index: usize) -> String {
         let Some(item) = self.items.get(index) else {

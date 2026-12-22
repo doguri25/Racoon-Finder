@@ -4,15 +4,19 @@
 //! app that holds the clipboard. It reaches the clipboard through a [`SystemClipboard`] (the
 //! system's, [`OsClipboard`], or the tests' own) and hands every answer to a function it was
 //! given, as a [`Done`].
+//!
+//! What is copied in an archive is no file another app can take: the clipboard gets its paths as
+//! text, and the app remembers the items themselves ([`Inside`]) for a paste in any of its windows,
+//! for as long as nothing else comes on the clipboard.
 
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use rf_core::Os;
+use rf_core::{Os, VPath};
 use rf_platform::clipboard::{self, ClipboardFiles, DropEffect};
 
 use crate::state::{ClipboardFailure, ClipboardWork, CutLeft, PathForm, path_text};
@@ -25,6 +29,32 @@ pub trait SystemClipboard: Send + Sync {
     fn change_count(&self) -> Option<u64>;
     fn clear_if_unchanged(&self, change: u64) -> io::Result<bool>;
     fn universal_path(&self, path: &Path) -> Option<PathBuf>;
+    /// The items of archives it was given last.
+    fn inside(&self) -> &Inside;
+}
+
+/// The items of archives that were put on a clipboard last, with its change count after that.
+#[derive(Debug, Default)]
+pub struct Inside(Mutex<Option<(u64, Vec<VPath>)>>);
+
+impl Inside {
+    fn keep(&self, change: u64, items: Vec<VPath>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((change, items));
+    }
+
+    /// The items, if the clipboard, whose change count is `change` now, still holds them.
+    fn at(&self, change: Option<u64>) -> Option<(u64, Vec<VPath>)> {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.clone().filter(|(put, _)| Some(*put) == change)
+    }
+}
+
+/// The items of archives on the system's clipboard, which the app has one of.
+static INSIDE: Inside = Inside(Mutex::new(None));
+
+/// Whether a paste would find items on the system's clipboard. Quick: a menu asks as it shows.
+pub fn holds_items() -> bool {
+    clipboard::has_files() || INSIDE.at(clipboard::change_count()).is_some()
 }
 
 /// The system's clipboard.
@@ -55,6 +85,10 @@ impl SystemClipboard for OsClipboard {
     fn universal_path(&self, path: &Path) -> Option<PathBuf> {
         clipboard::universal_path(path)
     }
+
+    fn inside(&self) -> &Inside {
+        &INSIDE
+    }
 }
 
 /// What the worker did, for the window.
@@ -71,6 +105,13 @@ pub enum Done {
     Read {
         token: u64,
         result: Result<Option<ClipboardFiles>, ClipboardFailure>,
+    },
+    /// The items of archives the clipboard holds, for the paste `token`, and its change count
+    /// ([`AppState::inside_read`](crate::state::AppState::inside_read)).
+    Inside {
+        token: u64,
+        items: Vec<VPath>,
+        change: u64,
     },
     /// The paths are on the clipboard as text, or why not
     /// ([`AppState::paths_copied`](crate::state::AppState::paths_copied)).
@@ -98,6 +139,12 @@ pub enum Done {
 pub fn carry_out(work: ClipboardWork, clipboard: &dyn SystemClipboard, os: Os) -> Done {
     let failure = |error: io::Error| ClipboardFailure::from(&error);
     match work {
+        ClipboardWork::PutFiles { token, paths, .. }
+            if paths.iter().any(|path| path.as_local().is_none()) =>
+        {
+            let result = put_inside(paths, clipboard, os).map_err(failure);
+            Done::Put { token, result }
+        }
         ClipboardWork::PutFiles { token, paths, cut } => {
             let paths: Vec<PathBuf> = paths
                 .iter()
@@ -112,22 +159,20 @@ pub fn carry_out(work: ClipboardWork, clipboard: &dyn SystemClipboard, os: Os) -
             Done::Put { token, result }
         }
         ClipboardWork::ReadFiles { token } => {
+            if let Some((change, items)) = clipboard.inside().at(clipboard.change_count()) {
+                return Done::Inside {
+                    token,
+                    items,
+                    change,
+                };
+            }
             let result = clipboard.get_files().map_err(failure);
             Done::Read { token, result }
         }
         ClipboardWork::PutPaths { paths, form } => {
             let shown: Vec<String> = paths
                 .iter()
-                .filter_map(|path| path.as_local())
-                .map(|local| {
-                    let unc = (form == PathForm::Unc)
-                        .then(|| clipboard.universal_path(local))
-                        .flatten();
-                    unc.as_deref()
-                        .unwrap_or(local)
-                        .to_string_lossy()
-                        .into_owned()
-                })
+                .map(|path| shown_path(path, form == PathForm::Unc, clipboard))
                 .collect();
             let text = path_text(&shown, form, os);
             let result = clipboard.put_text(&text).map(drop).map_err(failure);
@@ -142,6 +187,38 @@ pub fn carry_out(work: ClipboardWork, clipboard: &dyn SystemClipboard, os: Os) -
             Done::Cleared { change, result }
         }
     }
+}
+
+/// Puts `items`, which are in archives, on `clipboard`: their paths as text for other apps, and the
+/// items for this one. Gives the clipboard's change count after it.
+fn put_inside(items: Vec<VPath>, clipboard: &dyn SystemClipboard, os: Os) -> io::Result<u64> {
+    let shown: Vec<String> = items.iter().map(ToString::to_string).collect();
+    let change = match clipboard.put_text(&path_text(&shown, PathForm::Full, os)) {
+        // A clipboard of this app alone (Linux) takes no text: it is emptied for the items.
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            if let Some(change) = clipboard.change_count() {
+                clipboard.clear_if_unchanged(change)?;
+            }
+            clipboard.change_count().ok_or(error)?
+        }
+        put => put?,
+    };
+    clipboard.inside().keep(change, items);
+    Ok(change)
+}
+
+/// `path` as text, through the share of its mapped drive when `universal`. One in an archive reads
+/// as if the archive were a folder.
+fn shown_path(path: &VPath, universal: bool, clipboard: &dyn SystemClipboard) -> String {
+    let text = path.to_string();
+    // The file of the disk that it is, or that holds it.
+    let on_disk = std::iter::successors(Some(path.clone()), VPath::holder).last();
+    let through_share = on_disk.filter(|_| universal).and_then(|file| {
+        let share = clipboard.universal_path(file.as_local()?)?;
+        let inside = text.strip_prefix(&file.to_string())?;
+        Some(format!("{}{inside}", share.to_string_lossy()))
+    });
+    through_share.unwrap_or(text)
 }
 
 /// Empties `clipboard` of `cut` if it still holds it, `last_put` being the request and the
@@ -276,6 +353,9 @@ mod tests {
         shares: Vec<(PathBuf, PathBuf)>,
         /// Every call fails as another app holding the clipboard would make it.
         busy: bool,
+        /// It takes files alone, as the one of Linux here.
+        no_text: bool,
+        inside: Inside,
     }
 
     impl Fake {
@@ -296,6 +376,9 @@ mod tests {
     impl SystemClipboard for Fake {
         fn put_files(&self, paths: &[PathBuf], effect: DropEffect) -> io::Result<u64> {
             self.check()?;
+            if paths.is_empty() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
             let change = self.bump();
             *self.files.lock().expect("the lock") = Some(ClipboardFiles {
                 paths: paths.to_vec(),
@@ -314,6 +397,9 @@ mod tests {
 
         fn put_text(&self, text: &str) -> io::Result<u64> {
             self.check()?;
+            if self.no_text {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
             let change = self.bump();
             *self.files.lock().expect("the lock") = None;
             *self.text.lock().expect("the lock") = Some(text.to_owned());
@@ -339,6 +425,10 @@ mod tests {
                 .iter()
                 .find(|(local, _)| local == path)
                 .map(|(_, share)| share.clone())
+        }
+
+        fn inside(&self) -> &Inside {
+            &self.inside
         }
     }
 
@@ -508,6 +598,71 @@ mod tests {
                 "{form:?}"
             );
         }
+    }
+
+    /// `name` in the archive `a.zip`.
+    fn in_zip(name: &str) -> VPath {
+        VPath::archive(&temp("a.zip")).join(name).expect("a name")
+    }
+
+    #[test]
+    fn items_of_an_archive_go_as_text_and_the_app_pastes_them() {
+        let sep = std::path::MAIN_SEPARATOR;
+        for no_text in [false, true] {
+            let fake = Fake {
+                no_text,
+                ..Fake::default()
+            };
+            let items = vec![in_zip("보고서.txt"), in_zip("b")];
+            let put = |token, paths| ClipboardWork::PutFiles {
+                token,
+                paths,
+                cut: false,
+            };
+            let done = carry_out(put(3, items.clone()), &fake, Os::CURRENT);
+            let result = Ok(1);
+            assert_eq!(done, Done::Put { token: 3, result });
+            if !no_text {
+                let text = fake.text.lock().expect("the lock").clone();
+                let text = text.expect("the paths as text");
+                assert!(text.contains(&format!("a.zip{sep}보고서.txt")), "{text}");
+            }
+            let read = ClipboardWork::ReadFiles { token: 4 };
+            let there = Done::Inside {
+                token: 4,
+                items,
+                change: 1,
+            };
+            assert_eq!(carry_out(read.clone(), &fake, Os::CURRENT), there);
+
+            // What comes after them is what a paste finds.
+            carry_out(put(5, vec![temp("c")]), &fake, Os::CURRENT);
+            let done = carry_out(read, &fake, Os::CURRENT);
+            assert!(
+                matches!(&done, Done::Read { result: Ok(Some(files)), .. } if files.change == 2),
+                "{done:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_in_an_archive_reads_as_in_a_folder() {
+        let share = PathBuf::from("\\\\server\\share\\a.zip");
+        let fake = Fake {
+            shares: vec![(local(&temp("a.zip")), share.clone())],
+            ..Fake::default()
+        };
+        let sep = std::path::MAIN_SEPARATOR;
+        let there = |form| {
+            let paths = vec![in_zip("b.txt")];
+            carry_out(ClipboardWork::PutPaths { paths, form }, &fake, Os::CURRENT);
+            fake.text.lock().expect("the lock").clone()
+        };
+        let whole = format!("{}{sep}b.txt", local(&temp("a.zip")).display());
+        assert_eq!(there(PathForm::Full), Some(whole));
+        assert_eq!(there(PathForm::Name).as_deref(), Some("b.txt"));
+        let through = format!("{}{sep}b.txt", share.display());
+        assert_eq!(there(PathForm::Unc), Some(through));
     }
 
     #[test]

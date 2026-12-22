@@ -314,7 +314,17 @@ fn an_archive_has_its_own_menus() {
     };
     assert_eq!(
         titles(&row(&facts, WINDOWS)),
-        ["복사…", "-", "열기", "빠른 보기", "-", "속성"]
+        [
+            "복사…",
+            "-",
+            "복사",
+            "경로 복사",
+            "-",
+            "열기",
+            "빠른 보기",
+            "-",
+            "속성"
+        ]
     );
     let deep = ListMenuFacts {
         deep: true,
@@ -326,6 +336,8 @@ fn an_archive_has_its_own_menus() {
         ids(&row(&deep, WINDOWS)),
         [
             "copy",
+            "copy-files",
+            "",
             "open",
             "open-as-archive",
             "open-location",

@@ -778,12 +778,12 @@ impl AppState {
 
     /// OS 속성 창 열기 in the properties window: the system's window of its one item (the
     /// folder, when it is for the pane's folder) takes the place of the app's, which closes.
-    /// Nothing for a window of several items.
+    /// Nothing for a window of several items, or of one in an archive.
     pub fn system_properties_of_window(&mut self) -> Vec<Effect> {
         let Some(path) = self
             .properties()
-            .and_then(|properties| properties.single())
-            .map(|item| item.path.clone())
+            .and_then(|properties| properties.for_system())
+            .cloned()
         else {
             return Vec::new();
         };
