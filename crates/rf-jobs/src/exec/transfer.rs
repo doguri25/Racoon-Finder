@@ -31,7 +31,8 @@ use crate::undo::{CreatedItem, MovedItem, UndoRecord};
 /// A target name that is free gets the file with a commit that never replaces. A taken one
 /// is settled by [`place`] first: the item is skipped, written under a numbered name, or
 /// written over the existing file, which is replaced only by the commit of the finished
-/// temporary file, so the old content survives every failure before it. The conflict is
+/// temporary file, so the old content survives every failure before it. A policy to overwrite
+/// never replaces what the job itself has put there (see `Ctx::policy_at`). The conflict is
 /// settled again each time the item is tried again, since the target may have changed. A
 /// target that appears between that check and the commit fails the item as `Stage::Commit`;
 /// it is never replaced.
@@ -50,6 +51,9 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
     };
     let moving = spec.mode == TransferMode::Move && !plan.moved_as_copy;
     let mut log = Log::default();
+    if spec.repeats_a_name() {
+        ctx.watch_own_items();
+    }
     for planned in &plan.items {
         let walk = Walk {
             conflict: spec.options.conflict,
@@ -365,7 +369,7 @@ fn transfer_file(
             entry,
         };
         let (path, commit) = if matches!(entry.kind, EntryKind::File | EntryKind::Symlink) {
-            match place(ctx, walk.conflict, from, &*dst, target, walk.fs)? {
+            match place(ctx, walk, from, &*dst, target)? {
                 Place::Skip => return Ok(None),
                 Place::At { path, commit } => (path, commit),
                 // Only two folders merge; a file is never written into one.
@@ -384,6 +388,7 @@ fn transfer_file(
             if top {
                 ctx.report.outputs.push(path.clone());
             }
+            ctx.note_own_item(&path, walk.fs);
             log.copied(ctx, &path, commit == RenameMode::Replace, to.folder);
             ctx.item_done(true, false);
         }
@@ -425,8 +430,11 @@ fn transfer_dir(
         }
         other => return flow(&other),
     };
-    if opened.made && level.depth() == 0 {
-        ctx.report.outputs.push(opened.path.clone());
+    if opened.made {
+        ctx.note_own_item(&opened.path, walk.fs);
+        if level.depth() == 0 {
+            ctx.report.outputs.push(opened.path.clone());
+        }
     }
     let folder = if opened.made { Folder::Made } else { to.folder };
     let here = level.enter(opened.identity);
@@ -527,7 +535,7 @@ fn open_dir(
         path: source,
         entry,
     };
-    let (path, made) = match place(ctx, walk.conflict, from, &*dst, target, walk.fs)? {
+    let (path, made) = match place(ctx, walk, from, &*dst, target)? {
         Place::Skip => return Ok(None),
         Place::Merge => (target.clone(), false),
         Place::At { path, .. } => {
@@ -726,6 +734,7 @@ fn move_file(
     if top {
         ctx.report.outputs.push(placed.path.clone());
     }
+    ctx.note_own_item(&placed.path, walk.fs);
     if placed.commit == RenameMode::Replace {
         log.overwritten += 1;
     }
@@ -845,6 +854,7 @@ fn move_dir(
             if top {
                 ctx.report.outputs.push(path.clone());
             }
+            ctx.note_own_item(&path, walk.fs);
             log.moves.push(MovedItem {
                 from: source.clone(),
                 to: path,
@@ -863,6 +873,7 @@ fn move_dir(
         if top {
             ctx.report.outputs.push(opened.path.clone());
         }
+        ctx.note_own_item(&opened.path, walk.fs);
         log.created_dirs.push(opened.path.clone());
         log.copied_dirs.push(MovedItem {
             from: source.clone(),
@@ -1181,7 +1192,7 @@ fn settle_move(
     let (path, commit) = match existing_at(dst, target)? {
         None => (target.clone(), RenameMode::NoReplace),
         Some(existing) => match same_item(from, target, &existing, walk.fs) {
-            Same::Other => match settle(ctx, walk.conflict, from, dst, target, &existing)? {
+            Same::Other => match settle(ctx, walk, from, dst, target, &existing)? {
                 Place::Skip => return Ok(Way::Stay),
                 Place::Merge => return Ok(Way::Merge(target.clone())),
                 Place::At { path, commit } => (path, commit),
@@ -1288,7 +1299,7 @@ enum Place {
 }
 
 /// Decides where the item `from` is written: what happens when `target` is taken by something
-/// already. `fs` is the kind of file system of the target.
+/// already.
 ///
 /// 1. `stat` says `NotFound`: the name is free. Any other `stat` error fails the item, since a
 ///    target that cannot be examined may well exist.
@@ -1298,11 +1309,10 @@ enum Place {
 /// 3. Another item: see [`settle`].
 fn place(
     ctx: &mut Ctx<'_>,
-    policy: ConflictPolicy,
+    walk: &Walk<'_>,
     from: Source<'_>,
     dst: &dyn Provider,
     target: &VPath,
-    fs: FsKind,
 ) -> Result<Place, Failed> {
     let Some(existing) = existing_at(dst, target)? else {
         return Ok(Place::At {
@@ -1310,11 +1320,11 @@ fn place(
             commit: RenameMode::NoReplace,
         });
     };
-    if is_same_item(from, target, &existing, fs) {
+    if is_same_item(from, target, &existing, walk.fs) {
         let is_dir = from.entry.kind == EntryKind::Dir;
         return numbered(dst, target, is_dir, ctx.env.naming_os);
     }
-    settle(ctx, policy, from, dst, target, &existing)
+    settle(ctx, walk, from, dst, target, &existing)
 }
 
 /// What is at `target` of `dst`, or `None` when `stat` says `NotFound`. Any other error fails
@@ -1330,7 +1340,8 @@ fn existing_at(dst: &dyn Provider, target: &VPath) -> Result<Option<Entry>, Fail
 /// Where the item `from` goes when `target` is taken by `existing`, another item.
 ///
 /// 1. A folder meets a folder (not a link to one): they merge, without a question.
-/// 2. Otherwise the policy decides. [`Decision::Ask`] goes to the resolver, and its
+/// 2. Otherwise the policy decides, one that overwrites keeping both when `existing` is what the
+///    job itself has put there (see `Ctx::policy_at`). [`Decision::Ask`] goes to the resolver, and its
 ///    `Overwrite` answer (or a conditional one, `OverwriteIfNewer` or
 ///    `OverwriteIfSizeDiffers`, which is decided for this pair as the policy of the same name
 ///    would) is refused when either side is a folder, as it would be for the
@@ -1339,7 +1350,7 @@ fn existing_at(dst: &dyn Provider, target: &VPath) -> Result<Option<Entry>, Fail
 ///    [`kind_taken`]) and touches neither side.
 fn settle(
     ctx: &mut Ctx<'_>,
-    policy: ConflictPolicy,
+    walk: &Walk<'_>,
     from: Source<'_>,
     dst: &dyn Provider,
     target: &VPath,
@@ -1350,6 +1361,7 @@ fn settle(
     if is_dir && existing.kind == EntryKind::Dir {
         return Ok(Place::Merge);
     }
+    let policy = ctx.policy_at(target, walk.fs, walk.conflict);
     let decision = match decide(policy, incoming, existing) {
         Decision::Ask => {
             let conflict = Conflict {

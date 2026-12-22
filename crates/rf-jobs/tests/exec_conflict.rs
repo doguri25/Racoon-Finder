@@ -759,16 +759,8 @@ fn a_conflict_question_is_framed_by_waiting() {
 /// the second one meets the first at its target, and goes by the policy like any other conflict.
 #[test]
 fn two_items_of_one_name_moved_into_one_folder_go_by_the_policy() {
-    let sources = |f: &Fx| {
-        ["1", "2"].map(|month| {
-            let file = f.src.join(month).join("report.txt");
-            std::fs::create_dir(f.src.join(month)).unwrap();
-            std::fs::write(&file, month).unwrap();
-            file
-        })
-    };
     let f = fx();
-    let files = sources(&f);
+    let files = two_reports(&f);
     let r = run(&spec(
         TransferMode::Move,
         &files,
@@ -787,7 +779,7 @@ fn two_items_of_one_name_moved_into_one_folder_go_by_the_policy() {
 
     // Left out: the second stays where it was, and is not lost.
     let f = fx();
-    let files = sources(&f);
+    let files = two_reports(&f);
     let r = run(&spec(
         TransferMode::Move,
         &files,
@@ -798,4 +790,155 @@ fn two_items_of_one_name_moved_into_one_folder_go_by_the_policy() {
     assert_eq!(read(&f.dst.join("report.txt")), "1");
     assert!(!files[0].exists());
     assert_eq!(read(&files[1]), "2");
+}
+
+/// Two files of one name from two folders, `1` and `2`, each holding the name of its folder.
+fn two_reports(f: &Fx) -> [PathBuf; 2] {
+    ["1", "2"].map(|month| {
+        let file = f.src.join(month).join("report.txt");
+        std::fs::create_dir(f.src.join(month)).unwrap();
+        std::fs::write(&file, month).unwrap();
+        file
+    })
+}
+
+const OVERWRITING: [ConflictPolicy; 3] = [
+    ConflictPolicy::Overwrite,
+    ConflictPolicy::OverwriteIfNewer,
+    ConflictPolicy::OverwriteIfSizeDiffers,
+];
+
+/// To overwrite is about what was there before the job: the first of two items of one name takes
+/// the place of an old one, and the second never takes the place of the first, which a move would
+/// destroy.
+#[test]
+fn an_item_never_overwrites_another_of_the_same_job() {
+    for mode in [TransferMode::Move, TransferMode::Copy] {
+        for policy in OVERWRITING {
+            for old in [false, true] {
+                let f = fx();
+                let files = two_reports(&f);
+                if old {
+                    let path = f.dst.join("report.txt");
+                    std::fs::write(&path, "older").unwrap();
+                    set_mtime(&path, 1_000_000_000);
+                }
+                let r = run_os(&spec(mode, &files, &f.dst, with(policy)), Os::Windows);
+                let what = format!("{mode:?} {policy:?}, an old one: {old}");
+                assert_eq!(
+                    (r.outcome, r.failures.len()),
+                    (Outcome::Completed, 0),
+                    "{what}"
+                );
+                assert_eq!(read(&f.dst.join("report.txt")), "1", "{what}");
+                assert_eq!(read(&f.dst.join("report (2).txt")), "2", "{what}");
+                assert_eq!(files[1].exists(), mode == TransferMode::Copy, "{what}");
+            }
+        }
+    }
+}
+
+/// The same for what is in two folders of one name, which merge: whether the first one was renamed
+/// to its target whole, or merged into a folder that was there.
+#[test]
+fn folders_of_one_name_keep_both_of_the_files_they_share() {
+    for mode in [TransferMode::Move, TransferMode::Copy] {
+        for old in [false, true] {
+            let f = fx();
+            let folders = ["1", "2"].map(|month| {
+                let folder = f.src.join(month).join("photos");
+                std::fs::create_dir_all(folder.join("deep")).unwrap();
+                std::fs::write(folder.join("a.jpg"), month).unwrap();
+                std::fs::write(folder.join("deep").join("b.jpg"), month).unwrap();
+                folder
+            });
+            let photos = f.dst.join("photos");
+            if old {
+                std::fs::create_dir(&photos).unwrap();
+                std::fs::write(photos.join("a.jpg"), "old").unwrap();
+            }
+            let job = spec(mode, &folders, &f.dst, with(ConflictPolicy::Overwrite));
+            let r = run_os(&job, Os::Windows);
+            let what = format!("{mode:?}, an old one: {old}");
+            assert_eq!(
+                (r.outcome, r.failures.len()),
+                (Outcome::Completed, 0),
+                "{what}"
+            );
+            for (first, second) in [("a.jpg", "a (2).jpg"), ("deep/b.jpg", "deep/b (2).jpg")] {
+                assert_eq!(read(&photos.join(first)), "1", "{what}");
+                assert_eq!(read(&photos.join(second)), "2", "{what}");
+            }
+        }
+    }
+}
+
+/// An answer for all the conflicts was given about an item that was there before; a question about
+/// the two items themselves is answered for them.
+#[test]
+fn an_overwrite_for_all_does_not_reach_the_items_of_the_job() {
+    let moved = |f: &Fx| {
+        let files = two_reports(f);
+        spec(
+            TransferMode::Move,
+            &files,
+            &f.dst,
+            with(ConflictPolicy::Ask),
+        )
+    };
+    let f = fx();
+    let job = moved(&f);
+    std::fs::write(f.dst.join("report.txt"), "old").unwrap();
+    let all = ScriptedResolver::new().on_conflict(ConflictAnswer::all(ConflictAction::Overwrite));
+    let r = run_on(&job, &Vfs::with_local(), &all);
+    assert_eq!((r.outcome, all.calls().len()), (Outcome::Completed, 1));
+    assert_eq!(read(&f.dst.join("report.txt")), "1");
+    assert_eq!(r.outputs.len(), 2);
+    assert_eq!(read(r.outputs[1].as_local().unwrap()), "2");
+
+    let f = fx();
+    let job = moved(&f);
+    let this = ScriptedResolver::new().on_conflict(ConflictAnswer::once(ConflictAction::Overwrite));
+    let r = run_on(&job, &Vfs::with_local(), &this);
+    assert_eq!((r.outcome, this.calls().len()), (Outcome::Completed, 1));
+    assert_eq!(read(&f.dst.join("report.txt")), "2");
+}
+
+/// A job that does part of such a job again cannot tell what that one put at the target from what
+/// was there before: it asks.
+#[test]
+fn a_retry_of_two_items_of_one_name_asks_before_it_overwrites() {
+    let f = fx();
+    let files = two_reports(&f);
+    let policy_of = |job: Option<JobSpec>| match job {
+        Some(JobSpec::Transfer(spec)) => spec.options.conflict,
+        other => panic!("{other:?}"),
+    };
+    let retried = |job: &JobSpec| {
+        let JobSpec::Transfer(transfer) = job else {
+            panic!("{job:?}")
+        };
+        let item = transfer.items.last().unwrap();
+        let failed = ItemFailure {
+            source: Some(item.source.clone()),
+            target: Some(item.target.clone()),
+            stage: Stage::Read,
+            kind: ErrorKind::PermissionDenied,
+            message: String::new(),
+            reason: None,
+        };
+        policy_of(rf_jobs::retry_spec(job, &[failed]))
+    };
+    let of = |files: &[PathBuf], policy| spec(TransferMode::Move, files, &f.dst, with(policy));
+    for policy in OVERWRITING {
+        let two = of(&files, policy);
+        assert_eq!(retried(&two), ConflictPolicy::Ask);
+        assert_eq!(policy_of(Some(two.resumed())), ConflictPolicy::Ask);
+        // One item of a name: the policy stays.
+        let one = of(&files[..1], policy);
+        assert_eq!(retried(&one), policy);
+        assert_eq!(policy_of(Some(one.resumed())), policy);
+    }
+    let skip = of(&files, ConflictPolicy::Skip);
+    assert_eq!(policy_of(Some(skip.resumed())), ConflictPolicy::Skip);
 }

@@ -640,7 +640,7 @@ fn retry_transfer(spec: &TransferSpec, failed: &[ItemFailure]) -> Option<JobSpec
     (!items.is_empty()).then_some(JobSpec::Transfer(TransferSpec {
         mode: spec.mode,
         items,
-        options: spec.options,
+        options: spec.options_again(),
         retried: true,
     }))
 }

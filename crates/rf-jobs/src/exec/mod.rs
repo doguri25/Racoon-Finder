@@ -33,7 +33,7 @@ use crate::preflight::{FsKind, IssueKind, fold_name};
 use crate::progress::{PROGRESS_INTERVAL, Progress, SPEED_WINDOW, SpeedMeter};
 use crate::report::{FailureReason, ItemFailure, JobReport, Outcome, Stage, Totals};
 use crate::resolver::{ErrorAction, Resolver};
-use crate::spec::{ErrorPolicy, JobKind, JobSpec};
+use crate::spec::{ConflictPolicy, ErrorPolicy, JobKind, JobSpec};
 
 /// The size of the buffer a file is copied through, and so of one progress step.
 pub(crate) const COPY_CHUNK: usize = 1 << 20;
@@ -631,6 +631,9 @@ pub(crate) struct Ctx<'e> {
     /// Whether a metadata step has failed with `Unsupported` before, which is warned about
     /// once per job (see [`warn_metadata`](Self::warn_metadata)).
     metadata_unsupported: bool,
+    /// What a transfer put at its targets, by [`fold_path`], when two of its items go to one name
+    /// (see [`watch_own_items`](Self::watch_own_items)); `None` when no two do.
+    own_items: Option<HashSet<Vec<String>>>,
 }
 
 /// The temporary files and markers of a job that their guards could not remove, as warnings
@@ -722,6 +725,7 @@ impl<'e> Ctx<'e> {
             temp_dirs: HashSet::new(),
             leftovers: Leftovers::default(),
             metadata_unsupported: false,
+            own_items: None,
         }
     }
 
@@ -819,6 +823,55 @@ impl<'e> Ctx<'e> {
                     return Attempt::Stop;
                 }
             }
+        }
+    }
+
+    /// From now on the transfer keeps track of what it puts at its targets: two of its items go
+    /// to one name (`a/report.txt` and `b/report.txt`, chosen in a list of what is below a
+    /// folder), so an item can find there what the job itself has just put there.
+    pub(crate) fn watch_own_items(&mut self) {
+        self.own_items = Some(HashSet::new());
+    }
+
+    /// Notes that the job has put an item at `path`, on a file system `fs`: a file, or a folder
+    /// it made or renamed there, with everything in it.
+    pub(crate) fn note_own_item(&mut self, path: &VPath, fs: FsKind) {
+        if let Some(own) = &mut self.own_items {
+            own.insert(fold_path(path, fs));
+        }
+    }
+
+    /// The policy for an item whose target `path` is taken, `policy` being the job's. To
+    /// overwrite is about what was there before the job: said in the policy, or for all the
+    /// conflicts in an earlier answer, it never goes for an item the job has put there itself,
+    /// which was as much chosen as the one that comes now, and which a move has taken away from
+    /// where it was. Both are kept then. An answer to a question about these two is another
+    /// matter, and does what it says.
+    pub(crate) fn policy_at(
+        &self,
+        path: &VPath,
+        fs: FsKind,
+        policy: ConflictPolicy,
+    ) -> ConflictPolicy {
+        let overwrites = match policy {
+            ConflictPolicy::Ask => matches!(
+                self.conflict_for_all,
+                Some(
+                    ConflictAction::Overwrite
+                        | ConflictAction::OverwriteIfNewer
+                        | ConflictAction::OverwriteIfSizeDiffers
+                )
+            ),
+            _ => policy.overwrites(),
+        };
+        let own = self.own_items.as_ref().is_some_and(|own| {
+            let keys = fold_path(path, fs);
+            (1..=keys.len()).any(|end| own.contains(&keys[..end]))
+        });
+        if overwrites && own {
+            ConflictPolicy::AutoRename
+        } else {
+            policy
         }
     }
 

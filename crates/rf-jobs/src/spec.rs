@@ -1,11 +1,13 @@
 //! What a job is asked to do: the data the UI hands to the engine, before any file is touched.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 use rf_core::{Error, Result, VPath};
 use rf_platform::{LinkKind, TrashItem};
+use rf_vfs::{NameFolding, fold_name};
 use serde::{Deserialize, Serialize};
 
 use crate::undo::{CreatedItem, UndoRecord};
@@ -31,6 +33,18 @@ pub enum ConflictPolicy {
     OverwriteIfSizeDiffers,
     /// Keep both: the new item gets a numbered name.
     AutoRename,
+}
+
+impl ConflictPolicy {
+    /// Whether it may replace the item at the target.
+    pub fn overwrites(self) -> bool {
+        match self {
+            ConflictPolicy::Overwrite
+            | ConflictPolicy::OverwriteIfNewer
+            | ConflictPolicy::OverwriteIfSizeDiffers => true,
+            ConflictPolicy::Ask | ConflictPolicy::Skip | ConflictPolicy::AutoRename => false,
+        }
+    }
 }
 
 /// What to do when one item fails.
@@ -144,6 +158,31 @@ impl TransferSpec {
             options,
             retried: false,
         })
+    }
+
+    /// Whether two of the items go to one name, as items of several folders can
+    /// (`a/report.txt` and `b/report.txt`, chosen in a list of what is below a folder). Names
+    /// that some file system takes for one are one here, whatever the target is on.
+    pub(crate) fn repeats_a_name(&self) -> bool {
+        let mut seen = HashSet::with_capacity(self.items.len());
+        self.items.iter().any(|item| {
+            let name = item
+                .target
+                .file_name()
+                .map(|name| fold_name(name, NameFolding::CaseAndForm));
+            !seen.insert((item.target.parent(), name))
+        })
+    }
+
+    /// The options of a job that does part of this one again. This one may have put one item at
+    /// a name that another goes to, and the new job cannot tell it from an item that was there
+    /// before: where the policy would overwrite it, the new job asks.
+    pub(crate) fn options_again(&self) -> TransferOptions {
+        let mut options = self.options;
+        if options.conflict.overwrites() && self.repeats_a_name() {
+            options.conflict = ConflictPolicy::Ask;
+        }
+        options
     }
 }
 
@@ -354,12 +393,17 @@ impl JobSpec {
     }
 
     /// This spec for a run after one that a crash cut off once it had started: a delete of
-    /// copies is [`DeleteCopiesSpec::resumed`]; any other spec is as it is.
+    /// copies is [`DeleteCopiesSpec::resumed`], and a transfer asks where it would overwrite what
+    /// that run may have put there (`TransferSpec::options_again`); any other spec is as it is.
     #[must_use]
     pub fn resumed(self) -> JobSpec {
         match self {
             Self::DeleteCopies(spec) => Self::DeleteCopies(DeleteCopiesSpec {
                 resumed: true,
+                ..spec
+            }),
+            Self::Transfer(spec) => Self::Transfer(TransferSpec {
+                options: spec.options_again(),
                 ..spec
             }),
             other => other,
