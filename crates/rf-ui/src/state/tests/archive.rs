@@ -2,24 +2,28 @@
 //! passwords and what cannot be done inside.
 
 use rf_archive::NameEncoding;
-use rf_jobs::{JobSpec, PasswordAnswer, PasswordAsk, TransferMode};
+use rf_jobs::{
+    ItemFailure, JobEvent, JobId, JobReport, JobSpec, Outcome, PasswordAnswer, PasswordAsk, Stage,
+    TransferMode,
+};
 use rf_platform::dnd::{DragMods, DropEffect};
 use rf_vfs::Password;
 
 use super::deep::{notices, run};
 use super::drag::the_submit;
+use super::jobs::finish;
 use super::*;
-use crate::dialogs::{PasswordDialog, PasswordFor};
+use crate::dialogs::{ConfirmPurpose, PasswordDialog, PasswordFor};
 use crate::history::Way;
 use crate::i18n::{Lang, Localizer};
-use crate::jobs::JobEffect;
+use crate::jobs::{JobEffect, Started};
 use crate::loader::LoadEvent;
 use crate::pick::Validity;
 use crate::resolver::{Asked, Question};
 use crate::settings::ArchiveSettings;
 use crate::state::archive::{encoding_menu, name_encoding_of};
 use crate::state::drop_rule::DropChoice;
-use crate::words::Blocked;
+use crate::words::{Blocked, JobWork};
 
 /// The file of the archive `name` in the left folder.
 fn zip(name: &str) -> VPath {
@@ -508,8 +512,6 @@ fn what_an_archive_cannot_do_says_so() {
         assert_eq!(notices(&effects), [words::archive_blocked(what)]);
         assert_eq!(effects.len(), 1, "{what:?} does nothing else");
     }
-    let effects = state.open_row(LEFT, row_of(&state, LEFT, "a.jpg"));
-    assert_eq!(notices(&effects), [words::archive_blocked(Blocked::Open)]);
     // Nothing of it is a favorite or a recent folder.
     state.note_visits();
     assert!(
@@ -518,6 +520,117 @@ fn what_an_archive_cannot_do_says_so() {
             .iter()
             .all(|at| at.holder().is_none())
     );
+}
+
+/// `a.jpg` of the archive, the folder it is copied into, and the job that does it, which
+/// [`super::jobs::finish`] ends.
+fn copied_to_open(state: &mut AppState) -> (VPath, VPath, JobSpec) {
+    let jpg = inside("사진.zip").join("a.jpg").expect("a name");
+    let effects = state.open_row(LEFT, row_of(state, LEFT, "a.jpg"));
+    let asked = ArchiveWork::FolderForCopy(jpg.clone());
+    assert_eq!(effects, [Effect::Archive(asked)]);
+    let place = folder("copies");
+    let (spec, origin) = the_submit(&state.copy_to_open(&jpg, Ok(place.clone())));
+    assert_eq!(origin, None);
+    (jpg, place.join("a.jpg").expect("a name"), spec)
+}
+
+#[test]
+fn a_file_inside_opens_from_a_read_only_copy() {
+    let mut state = in_archive();
+    let (jpg, copy, spec) = copied_to_open(&mut state);
+    let JobSpec::Transfer(transfer) = &spec else {
+        panic!("a copy: {spec:?}");
+    };
+    assert!(transfer.to_open && transfer.mode == TransferMode::Copy);
+    assert_eq!(transfer.items[0].source, jpg);
+    assert_eq!(transfer.items[0].target, copy);
+
+    // It opens, and nothing is told of the copy.
+    let effects = finish(&mut state, 5, &spec, JobWork::Open, |report| {
+        report.outcome = Outcome::Completed;
+        report.outputs = vec![copy.clone()];
+    });
+    assert_eq!(effects, [Effect::Archive(ArchiveWork::OpenCopy(copy))]);
+    assert_eq!(state.recent_rows(), []);
+    assert_eq!(state.job_rows(), []);
+
+    // Another window that hears of it does nothing.
+    let mut other = window();
+    other.track_other(Started {
+        id: JobId(6),
+        spec: Some(Arc::new(spec.clone())),
+        work: JobWork::Open,
+        origin: None,
+        via_history: false,
+    });
+    let mut report = JobReport::new(JobId(6), &spec);
+    report.outcome = Outcome::Completed;
+    let report = Arc::new(report);
+    let id = JobId(6);
+    assert_eq!(other.job_event(JobEvent::Finished { id, report }), []);
+}
+
+#[test]
+fn a_file_inside_that_does_not_open_says_why() {
+    let mut state = in_archive();
+    let (jpg, _, spec) = copied_to_open(&mut state);
+    let ends = |state: &mut AppState, kind: ErrorKind| {
+        finish(state, 5, &spec, JobWork::Open, |report| {
+            report.outcome = Outcome::CompletedWithErrors;
+            report.failures.push(ItemFailure {
+                source: Some(jpg.clone()),
+                target: None,
+                stage: Stage::Read,
+                kind,
+                message: String::new(),
+                reason: None,
+            });
+        })
+    };
+    let effects = ends(&mut state, ErrorKind::Damaged);
+    let why = words::cannot_open(ErrorKind::Damaged);
+    assert_eq!(effects, [Effect::Notice(why)]);
+    // The user gave no password, or stopped it.
+    assert_eq!(ends(&mut state, ErrorKind::PasswordNeeded), []);
+    let effects = finish(&mut state, 5, &spec, JobWork::Open, |report| {
+        report.outcome = Outcome::Cancelled;
+    });
+    assert_eq!(effects, []);
+    // No folder could be made for it.
+    let full = words::cannot_open(ErrorKind::StorageFull);
+    let effects = state.copy_to_open(&jpg, Err(ErrorKind::StorageFull));
+    assert_eq!(effects, [Effect::Notice(full)]);
+}
+
+#[test]
+fn a_program_inside_asks_first() {
+    let open_setup = || {
+        let mut state = window();
+        let request = open(&mut state, "사진.zip");
+        state.loaded(listed(&request, vec![file("Setup.EXE")]));
+        assert_eq!(state.open_row(LEFT, 0), []);
+        state
+    };
+    let setup = inside("사진.zip").join("Setup.EXE").expect("a name");
+    let mut state = open_setup();
+    let Some(Modal::Confirm(confirm)) = state.modal() else {
+        panic!("a question, got {:?}", state.modal());
+    };
+    assert_eq!(confirm.purpose, ConfirmPurpose::OpenProgram(setup.clone()));
+    assert!(confirm.danger && confirm.message.contains("Setup.EXE"));
+    let asked = ArchiveWork::FolderForCopy(setup);
+    assert_eq!(state.confirm_accepted(), [Effect::Archive(asked)]);
+    assert_eq!(state.modal(), None);
+
+    let mut state = open_setup();
+    assert_eq!(state.dialog_cancelled(), []);
+    assert_eq!(state.modal(), None);
+
+    // One on the disk opens as ever.
+    let mut state = ready(vec![file("Setup.EXE")], vec![]);
+    let there = folder("a").join("Setup.EXE").expect("a name");
+    assert_eq!(state.open_row(LEFT, 0), [Effect::OpenFile(there)]);
 }
 
 #[test]

@@ -221,10 +221,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     let saver = settings::Saver::new(paths.config_dir().to_owned(), loaded.writable);
     let window = ui_bridge::new_main_window()?;
     window.set_app_title(rf_core::identity::DISPLAY_NAME.into());
-    let files = files::Files::new(paths.cache_dir().join("archives"));
-    files
-        .archives()
-        .set_options(loaded.settings.archives.options());
+    let files = files_of(&paths, &loaded.settings);
     let jobs = jobs::Jobs::start(
         files.all(),
         paths.data_dir(),
@@ -238,7 +235,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
         hidden,
         settings: loaded.settings,
         saver: saver.clone(),
-        files,
+        files: files.clone(),
         log_dir: rf_core::VPath::local(paths.log_dir()).ok(),
         cache_dir: paths.cache_dir().to_owned(),
         settings_backup: loaded.backup,
@@ -277,14 +274,15 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
         // The event loop ended some other way than the window's close button: write the
         // settings and end the engine here, on a thread of its own as everywhere, and wait.
         let (closing, saving, writing) = (jobs.clone(), saver.clone(), last.clone());
+        let copied = files.clone();
         match std::thread::Builder::new()
             .name("rf-ui-quit".to_owned())
-            .spawn(move || finish(&closing, &saving, writing))
+            .spawn(move || finish(&closing, &saving, writing, &copied))
         {
             Ok(thread) => {
                 let _ = thread.join();
             }
-            Err(_) => finish(&jobs, &saver, last),
+            Err(_) => finish(&jobs, &saver, last, &files),
         }
     }
     // The server lives as long as the lock: until then a second start is told that the app
@@ -293,6 +291,16 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     drop(lock);
     result?;
     Ok(())
+}
+
+/// How the app reaches files, with what `settings` say of archives. What an earlier run took out of
+/// archives and could not delete goes, on a worker thread.
+fn files_of(paths: &rf_core::AppPaths, settings: &settings::Settings) -> files::Files {
+    let inside = paths.cache_dir().join("inside");
+    files::sweep(&inside);
+    let files = files::Files::new(&inside);
+    files.archives().set_options(settings.archives.options());
+    files
 }
 
 /// What the app does at three turns of the event loop: as it starts (`resumed`, before Slint
@@ -331,14 +339,16 @@ impl slint::winit_030::CustomApplicationHandler for LoopHooks {
 
 /// The end of the app after the event loop, when the close button did not end it: `last`, the
 /// text of the settings, is written (waiting [`controller::FINAL_SAVE_WAIT`] at most), then the
-/// engine shuts down, unless it has. Blocks.
-fn finish(jobs: &jobs::Jobs, saver: &settings::Saver, last: Option<String>) {
+/// engine shuts down, unless it has, and the copies `files` made to open files of archives are
+/// deleted. Blocks.
+fn finish(jobs: &jobs::Jobs, saver: &settings::Saver, last: Option<String>, files: &files::Files) {
     if let Some(text) = last {
         let _ = saver.save_within(text, controller::FINAL_SAVE_WAIT);
     }
     if !jobs.is_closed() {
         jobs.close_down(jobs::QUIT_TIMEOUT);
     }
+    files.delete_copies();
 }
 
 /// Tells the user that the app could not start, when `error` says so: in a small window, or,

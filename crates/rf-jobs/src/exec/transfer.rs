@@ -101,7 +101,8 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
             break;
         }
     }
-    ctx.report.undo = log.into_record(moving);
+    // What was copied to be opened is no result to take back.
+    ctx.report.undo = log.into_record(moving).filter(|_| !spec.to_open);
 }
 
 /// Says to the providers of `items` that they are about to be read (see [`Provider::reading`]), and

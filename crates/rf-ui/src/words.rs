@@ -51,6 +51,8 @@ const NOTICE_PLACE_CHARS: usize = 60;
 pub enum JobWork {
     Copy,
     Move,
+    /// A copy of a file of an archive made for its app to open (`TransferSpec::to_open`).
+    Open,
     /// A delete that sends the items to the trash.
     Trash,
     /// A delete for good.
@@ -75,6 +77,11 @@ impl JobWork {
     /// caller that called `JobEngine::redo` keeps the job's id and sets [`JobWork::Redo`] for
     /// it itself.
     pub fn of(spec: &JobSpec) -> JobWork {
+        if let JobSpec::Transfer(transfer) = spec
+            && transfer.to_open
+        {
+            return JobWork::Open;
+        }
         if let JobSpec::Delete(delete) = spec {
             return match delete.method {
                 DeleteMethod::Trash => JobWork::Trash,
@@ -94,12 +101,13 @@ impl JobWork {
         }
     }
 
-    /// The work as the messages' `$work` selects it: `copy`, `move`, `trash`, `delete`,
+    /// The work as the messages' `$work` selects it: `copy`, `move`, `open`, `trash`, `delete`,
     /// `rename`, `create`, `link`, `restore`, `undo`, `redo`, `other`.
     fn arg(self) -> FluentValue<'static> {
         FluentValue::from(match self {
             JobWork::Copy => "copy",
             JobWork::Move => "move",
+            JobWork::Open => "open",
             JobWork::Trash => "trash",
             JobWork::Delete => "delete",
             JobWork::Rename => "rename",
@@ -126,6 +134,7 @@ impl JobWork {
         t_static(match self {
             JobWork::Copy => "job-noun-copy",
             JobWork::Move => "job-noun-move",
+            JobWork::Open => "job-noun-open",
             JobWork::Trash => "job-noun-trash",
             JobWork::Delete => "job-noun-delete",
             JobWork::Rename => "job-noun-rename",
@@ -179,6 +188,34 @@ fn with_reason(key: &str, kind: ErrorKind) -> String {
 /// `열 수 없습니다: 권한이 없습니다`.
 pub fn cannot_open(kind: ErrorKind) -> String {
     with_reason("error-cannot-open", kind)
+}
+
+/// The notice when a file of an archive did not open, for `failure` of its copy.
+pub fn did_not_open(failure: &ItemFailure) -> String {
+    t(
+        "error-cannot-open",
+        &[("reason", item_failure(failure).into())],
+    )
+}
+
+/// The title of the question before a file of an archive that runs as it opens is opened.
+pub fn open_program_title() -> &'static str {
+    t_static("open-program-title")
+}
+
+/// That question, about `file`.
+pub fn open_program(file: &VPath) -> String {
+    t("open-program", &[("name", name_of(file).into())])
+}
+
+/// What that question warns of.
+pub fn open_program_detail() -> &'static str {
+    t_static("open-program-detail")
+}
+
+/// The label of its button that opens the file.
+pub fn open_program_button() -> &'static str {
+    t_static("open-program-button")
 }
 
 /// The notice for the address of a remote place typed into a path field (`sftp://…`): the app
@@ -1611,6 +1648,14 @@ pub fn job_detail(spec: &JobSpec) -> String {
 /// [`job_detail`] with each folder shown by `folder`.
 fn detail(spec: &JobSpec, folder: impl Fn(&VPath) -> String) -> String {
     match spec {
+        // Where it is copied to is the app's own affair.
+        JobSpec::Transfer(transfer) if transfer.to_open => items_named(
+            &transfer
+                .items
+                .iter()
+                .map(|item| &item.source)
+                .collect::<Vec<_>>(),
+        ),
         JobSpec::Transfer(transfer) => {
             let names: Vec<&VPath> = transfer.items.iter().map(|item| &item.source).collect();
             let target = transfer
@@ -2423,8 +2468,6 @@ pub enum Blocked {
     Favorite,
     FlatView,
     Search,
-    /// Opening a file with its app.
-    Open,
 }
 
 impl Blocked {
@@ -2443,8 +2486,7 @@ impl Blocked {
             | Blocked::SystemFiles
             | Blocked::Share
             | Blocked::Delete
-            | Blocked::Favorite
-            | Blocked::Open => true,
+            | Blocked::Favorite => true,
             Blocked::Copy
             | Blocked::Transfer
             | Blocked::CopyPath
@@ -2494,7 +2536,6 @@ fn blocked(place: &'static str, what: Blocked) -> String {
         Blocked::Favorite => "favorite",
         Blocked::FlatView => "flat_view",
         Blocked::Search => "search",
-        Blocked::Open => "open",
     };
     t(
         "shell-blocked",
@@ -4515,6 +4556,7 @@ mod tests {
                 items: Vec::new(),
                 options: TransferOptions::default(),
                 retried: false,
+                to_open: false,
             })
         };
         let delete = |method| {
@@ -4527,6 +4569,13 @@ mod tests {
         };
         assert_eq!(JobWork::of(&transfer(TransferMode::Copy)), JobWork::Copy);
         assert_eq!(JobWork::of(&transfer(TransferMode::Move)), JobWork::Move);
+        let file = VPath::archive(&path("a.zip"))
+            .join("b.txt")
+            .expect("a name");
+        let open = TransferSpec::copy_to_open(&file, &path("cache")).expect("a copy");
+        let open = JobSpec::Transfer(open);
+        assert_eq!(JobWork::of(&open), JobWork::Open);
+        assert_eq!(job_detail(&open), "b.txt");
         assert_eq!(JobWork::of(&delete(DeleteMethod::Trash)), JobWork::Trash);
         assert_eq!(
             JobWork::of(&delete(DeleteMethod::Permanent)),

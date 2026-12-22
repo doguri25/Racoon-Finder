@@ -142,6 +142,7 @@ fn kinds_and_journaling() {
         items: vec![],
         options: TransferOptions::default(),
         retried: false,
+        to_open: false,
     });
     assert_eq!(
         [del.kind(), ren.kind(), mk.kind(), copy.kind()],
@@ -161,6 +162,21 @@ fn kinds_and_journaling() {
         ],
         [true, false, false, true]
     );
+}
+
+#[test]
+fn a_copy_to_open_follows_links_and_is_not_journaled() {
+    let spec = TransferSpec::copy_to_open(&at(&["a", "x.txt"]), &at(&["dst"])).unwrap();
+    assert_eq!(spec.items[0].target, at(&["dst", "x.txt"]));
+    assert_eq!(
+        (spec.mode, spec.options.symlinks, spec.to_open),
+        (TransferMode::Copy, SymlinkMode::Follow, true)
+    );
+    let job = JobSpec::Transfer(spec);
+    assert_eq!((job.kind(), job.journaled()), (JobKind::Copy, false));
+    let json = serde_json::to_string(&job).unwrap();
+    assert!(json.contains(r#""to_open":true"#), "{json}");
+    assert_eq!(serde_json::from_str::<JobSpec>(&json).unwrap(), job);
 }
 
 #[test]

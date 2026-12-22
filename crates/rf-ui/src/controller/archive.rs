@@ -1,15 +1,21 @@
 //! What the window does with archives outside its state: a password is tried on a worker, the
-//! provider forgets one, and the menus offer the encodings of the names and the choices of 보기 ▸
-//! 설정 ▸ 압축 파일.
+//! provider forgets one, a file in one opens from a copy, and the menus offer the encodings of the
+//! names and the choices of 보기 ▸ 설정 ▸ 압축 파일.
+
+use std::time::Duration;
 
 use rf_archive::NameEncoding;
-use rf_core::VPath;
+use rf_core::{Error, VPath};
+use rf_jobs::JobId;
 use rf_vfs::{Password, Provider as _};
 
 use super::{Controller, post, spawn_worker};
 use crate::settings::ArchiveSettings;
 use crate::state::{AppState, ArchiveWork, name_encoding_of};
-use crate::windows;
+use crate::{open, windows, words};
+
+/// How long a file of an archive may take to open before the job panel shows it.
+const OPENING_SHOWS_AFTER: Duration = Duration::from_millis(600);
 
 impl Controller {
     /// Carries out `work` ([`Effect::Archive`](crate::state::Effect::Archive)).
@@ -22,7 +28,48 @@ impl Controller {
                 archives.set_encoding(&file, encoding);
             }
             ArchiveWork::SetOptions(options) => archives.set_options(options),
+            ArchiveWork::FolderForCopy(file) => self.folder_for_copy(file),
+            ArchiveWork::OpenCopy(copy) => {
+                let id = self.id;
+                open::open_copy(copy, move |kind| {
+                    post(id, move |c| c.notice(&words::cannot_open(kind)));
+                });
+            }
         }
+    }
+
+    /// Makes the folder `file` is copied into to be opened, on a worker
+    /// ([`ArchiveWork::FolderForCopy`]).
+    fn folder_for_copy(&self, file: VPath) {
+        let (files, id) = (self.files.clone(), self.id);
+        spawn_worker(id, "rf-ui-copy-folder", move || {
+            let folder = match files.folder_for_copy() {
+                Ok(folder) => VPath::local(&folder).map_err(|error| Error::from(error).kind()),
+                Err(error) => {
+                    Err(Error::io("make a folder for a copy", file.clone(), error).kind())
+                }
+            };
+            post(id, move |c| {
+                c.update(|state| state.copy_to_open(&file, folder));
+            });
+        });
+    }
+
+    /// Shows the row of the job `id`, which opens a file, in every window once it has taken a
+    /// while ([`AppState::show_job`]).
+    pub(super) fn show_job_later(id: JobId) {
+        slint::Timer::single_shot(OPENING_SHOWS_AFTER, move || {
+            windows::for_each(|c| {
+                let shows = c
+                    .state
+                    .borrow_mut()
+                    .as_mut()
+                    .map(|state| state.show_job(id));
+                if shows == Some(true) {
+                    c.redraw_jobs(false);
+                }
+            });
+        });
     }
 
     /// Tries `password` on the archive at `path` on a worker, since the right one may take a while

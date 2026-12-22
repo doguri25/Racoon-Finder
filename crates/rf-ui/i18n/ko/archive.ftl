@@ -6,3 +6,10 @@ archive-password = 압축 파일 ‘{ $name }’의 암호를 입력하세요.
 archive-not-read = ‘{ $name }’은(는) 여기서 열 수 없는 파일이라 연결된 프로그램으로 엽니다
 # 압축 파일로 열어 달라고 했는데 그렇게 읽을 수 없는 파일. $name: 파일 이름.
 archive-not-one = ‘{ $name }’은(는) 여기서 열 수 있는 압축 파일이 아닙니다
+
+## 압축 파일 안의 파일이 열면 실행되는 것일 때 먼저 묻는 창 (words::open_program). $name: 파일 이름.
+
+open-program-title = 실행되는 파일
+open-program = ‘{ $name }’을(를) 열까요?
+open-program-detail = 열면 프로그램이 실행됩니다. 믿을 수 있는 곳에서 받은 파일만 여세요. 다른 파일이 함께 필요한 프로그램이면 먼저 모두 폴더로 복사하세요.
+open-program-button = 열기

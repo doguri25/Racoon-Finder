@@ -556,6 +556,11 @@ impl AppState {
                 self.close();
                 self.apply_view_below(&folder, view)
             }
+            ConfirmPurpose::OpenProgram(file) => {
+                let file = file.clone();
+                self.close();
+                AppState::copy_out(file)
+            }
             ConfirmPurpose::RemoveApp => {
                 let backup = confirm.checked;
                 self.removal_confirmed(backup)

@@ -132,6 +132,7 @@ fn transfer(mode: TransferMode, items: &[(VPath, VPath)]) -> JobSpec {
             .collect(),
         options: auto_rename(),
         retried: false,
+        to_open: false,
     })
 }
 

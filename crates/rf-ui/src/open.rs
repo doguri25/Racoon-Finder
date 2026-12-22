@@ -21,12 +21,38 @@ use crate::words::ShellAction;
 /// `on_error` is called there with what went wrong, if anything did (or here, when no thread
 /// could be started).
 pub fn open_file(path: VPath, on_error: impl Fn(ErrorKind) + Send + Sync + 'static) {
+    open_after(path, |_| {}, on_error);
+}
+
+/// [`open_file`] for `copy`, a copy of a file of an archive, which is made read-only first: what an
+/// app would write there is lost with it, and most apps then offer to save elsewhere.
+pub fn open_copy(copy: VPath, on_error: impl Fn(ErrorKind) + Send + Sync + 'static) {
+    open_after(copy, make_read_only, on_error);
+}
+
+/// Makes the file at `path` read-only, where that can be done.
+fn make_read_only(path: &VPath) {
+    let Some(local) = path.as_local() else { return };
+    if let Ok(about) = std::fs::metadata(local) {
+        let mut access = about.permissions();
+        access.set_readonly(true);
+        let _ = std::fs::set_permissions(local, access);
+    }
+}
+
+/// Opens the file at `path` on a worker thread that has done `first` with it.
+fn open_after(
+    path: VPath,
+    first: fn(&VPath),
+    on_error: impl Fn(ErrorKind) + Send + Sync + 'static,
+) {
     let on_error = Arc::new(on_error);
     let worker_error = Arc::clone(&on_error);
     let worker_path = path.clone();
     let spawned = std::thread::Builder::new()
         .name("rf-ui-open".into())
         .spawn(move || {
+            first(&worker_path);
             if let Err(kind) = open_now(&worker_path) {
                 worker_error(kind);
             }

@@ -647,6 +647,7 @@ fn retry_transfer(spec: &TransferSpec, failed: &[ItemFailure]) -> Option<JobSpec
         items,
         options: spec.options_again(),
         retried: true,
+        to_open: spec.to_open,
     }))
 }
 
@@ -859,6 +860,7 @@ mod tests {
             items: Vec::new(),
             options: transfer_options(),
             retried: false,
+            to_open: false,
         }))
     }
 

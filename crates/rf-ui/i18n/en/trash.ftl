@@ -132,7 +132,6 @@ shell-blocked =
         [delete] delete
         [flat_view] show everything below
         [search] search
-        [open] open a file
        *[favorite] add to Favorites
     } in { $place ->
         [trash] the { $os ->
@@ -142,7 +141,6 @@ shell-blocked =
         [archive] an archive. { $what ->
             [favorite] The folder it is in can be added.
             [open_with] Copy it to a folder first.
-            [open] Copy it to a folder first.
             [terminal] Copy it to a folder first.
             [system_files] Copy it to a folder first.
             [share] Copy it to a folder first.

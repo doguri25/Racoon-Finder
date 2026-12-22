@@ -1,12 +1,13 @@
 # 작업: 작업 패널의 줄, 끝난 작업의 알림, 트레이.
 #
-# $work는 작업이 하는 일이다: copy, move, trash(휴지통으로), delete(영구 삭제), rename, create,
-# link(링크 만들기), restore(휴지통에서 복원), undo, redo, other(이 판이 이름을 모르는 일).
+# $work는 작업이 하는 일이다: copy, move, open(압축 파일 안의 파일을 열기), trash(휴지통으로),
+# delete(영구 삭제), rename, create, link(링크 만들기), restore(휴지통에서 복원), undo, redo, other(이 판이 이름을 모르는 일).
 
 ## 작업의 이름 (words::JobWork::noun)
 
 job-noun-copy = 복사
 job-noun-move = 이동
+job-noun-open = 열기
 job-noun-trash = 휴지통으로 보내기
 job-noun-delete = 영구 삭제
 job-noun-rename = 이름 바꾸기
@@ -25,6 +26,7 @@ job-doing =
     { $work ->
         [copy] 복사 중
         [move] 이동 중
+        [open] 여는 중
         [trash] 휴지통으로 보내는 중
         [delete] 삭제 중
         [rename] 이름 바꾸는 중

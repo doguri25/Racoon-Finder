@@ -1,13 +1,14 @@
 # Jobs: the rows of the job panel, the notices of jobs that ended, the tray.
 #
-# $work is what a job does: copy, move, trash (to the Recycle Bin or Trash), delete (for good),
-# rename, create, link (making links), restore (from the Recycle Bin or Trash), undo, redo, other
-# (work this version has no name for).
+# $work is what a job does: copy, move, open (opening a file of an archive), trash (to the Recycle
+# Bin or Trash), delete (for good), rename, create, link (making links), restore (from the Recycle
+# Bin or Trash), undo, redo, other (work this version has no name for).
 
 ## The name of the work (words::JobWork::noun)
 
 job-noun-copy = Copy
 job-noun-move = Move
+job-noun-open = Open
 job-noun-trash = { $os ->
         [windows] Move to Recycle Bin
        *[other] Move to Trash
@@ -32,6 +33,7 @@ job-doing =
     { $work ->
         [copy] Copying
         [move] Moving
+        [open] Opening
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
            *[other] Moving to the Trash

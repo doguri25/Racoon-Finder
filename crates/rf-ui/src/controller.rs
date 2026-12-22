@@ -693,7 +693,8 @@ pub const END_WAIT: Duration = CLEAR_AT_END
 /// that stays is noted in the log), `last`, the text of the settings, is written (waiting
 /// [`FINAL_SAVE_WAIT`] at most), the update's check or download, told to stop, ends (waiting
 /// [`update::STOP_WAIT`] at most: curl does not outlive the app, nor what it wrote), then the
-/// engine shuts down and the jobs' questions are released ([`Jobs::close_down`]), and the last
+/// engine shuts down and the jobs' questions are released ([`Jobs::close_down`]), the copies made
+/// of files in archives to open them are deleted ([`Files::delete_copies`]), and the last
 /// notification, of the jobs that ended behind the tray icon, is waited for ([`NOTICE_WAIT`] at
 /// most). Blocks: a worker's.
 fn end_work(end: End) {
@@ -704,6 +705,7 @@ fn end_work(end: End) {
         last,
         cleared,
         update,
+        files,
     } = end;
     // One wait for all the windows' cuts: the clipboard is one.
     let until = Instant::now() + CLEAR_AT_END;
@@ -721,6 +723,8 @@ fn end_work(end: End) {
     }
     update.wait(update::STOP_WAIT);
     jobs.close_down(QUIT_TIMEOUT);
+    // After the jobs, which may be making one.
+    files.delete_copies();
     // The last notification is not cut off by the end of the app.
     notifier.wait_idle(NOTICE_WAIT);
 }
@@ -772,6 +776,7 @@ struct End {
     cleared: Vec<Receiver<Result<bool, ClipboardFailure>>>,
     /// The update's check or download, told to stop ([`update::stop`]).
     update: update::Stopping,
+    files: Files,
 }
 
 /// Notes that a cut cancelled with Esc may still be on the clipboard as the app ends, and why:
@@ -2548,7 +2553,7 @@ impl Controller {
     fn new(window: &MainWindow, jobs: Jobs, settings: Settings, saver: Saver) -> Controller {
         let (mut parts, active) = settings.window_list();
         let part = parts.swap_remove(active);
-        let files = Files::new(std::env::temp_dir());
+        let files = Files::new(&std::env::temp_dir());
         let shared = Shared::new(jobs, files, settings, saver);
         Controller::with_shared(window, windows::reserve(), &part, shared)
     }
@@ -2903,6 +2908,7 @@ impl Controller {
             last,
             cleared,
             update,
+            files: self.files.clone(),
         }
     }
 
@@ -4135,6 +4141,21 @@ impl Controller {
         });
     }
 
+    /// Carries out `effect` on the job engine, and follows the job it started, if any, in every
+    /// window.
+    fn job_work(&self, effect: jobs::JobEffect) {
+        let Some(started) = self.jobs.carry_out(effect) else {
+            return;
+        };
+        self.tell_started(&started);
+        if started.work == words::JobWork::Open {
+            Controller::show_job_later(started.id);
+        }
+        if let Some(state) = self.state.borrow_mut().as_mut() {
+            state.track(started);
+        }
+    }
+
     /// Changes the state with `f`, drops the address bar's lists that the change left behind,
     /// lets the tree follow the active pane, gives each tab that came to another folder the view
     /// remembered for that folder and hands the sorts too long for this thread to a worker
@@ -4180,12 +4201,7 @@ impl Controller {
             match effect {
                 Effect::Job(effect) => {
                     job_asked = true;
-                    if let Some(started) = self.jobs.carry_out(effect) {
-                        self.tell_started(&started);
-                        if let Some(state) = self.state.borrow_mut().as_mut() {
-                            state.track(started);
-                        }
-                    }
+                    self.job_work(effect);
                 }
                 Effect::NewWindow | Effect::OpenWindow { .. } => self.open_window(effect),
                 Effect::CloseWindow => self.close_later(),
@@ -5915,6 +5931,9 @@ mod tests {
             body: String::new(),
         });
         assert!(!jobs.is_closed());
+        // A file of an archive was opened from its copy.
+        let files = Files::new(&dir.path().join("inside"));
+        let copied = files.folder_for_copy().expect("a folder");
         // The clipboard's worker answers the emptying of a cancelled cut late, but within the
         // wait.
         let (answer, cleared) = std::sync::mpsc::channel();
@@ -5929,9 +5948,11 @@ mod tests {
             last: Some("theme = \"dark\"\n".to_owned()),
             cleared: vec![cleared],
             update: update::Stopping::default(),
+            files: files.clone(),
         });
         answering.join().expect("the answer");
         assert!(jobs.is_closed());
+        assert!(!copied.exists());
         // Shown, however long the system took (the end waits for it a while, `NOTICE_WAIT`).
         assert_eq!(
             shown.recv_timeout(Duration::from_secs(30)).as_deref(),
@@ -5953,6 +5974,7 @@ mod tests {
             last: None,
             cleared: vec![unanswered, unanswered_too],
             update: update::Stopping::default(),
+            files,
         });
         assert!(started.elapsed() >= CLEAR_AT_END);
         assert!(jobs.is_closed());
@@ -6065,7 +6087,7 @@ mod tests {
         };
         let shared = Shared::new(
             jobs.clone(),
-            Files::new(root.join("archives")),
+            Files::new(&root.join("inside")),
             settings.clone(),
             Saver::new(root.join("config"), true),
         );

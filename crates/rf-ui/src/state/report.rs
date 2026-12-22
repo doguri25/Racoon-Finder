@@ -139,9 +139,12 @@ impl AppState {
 
     /// A job ended: it goes into 최근 완료, it is told of as the window would have it
     /// ([`AppState::job_ended`]), and, while the window is hidden, the app ends once the last
-    /// one has (module `tray`).
+    /// one has (module `tray`). A copy made to be opened only opens (module `open_inside`).
     pub(super) fn finished(&mut self, ended: Ended) -> Vec<Effect> {
         let work = ended.work;
+        if work == JobWork::Open {
+            return self.copied_to_open(&ended);
+        }
         let report = Arc::clone(&ended.report);
         if !self.quitting && !matches!(work, JobWork::Create | JobWork::Rename) {
             self.recent_jobs.add(work, Arc::clone(&report));

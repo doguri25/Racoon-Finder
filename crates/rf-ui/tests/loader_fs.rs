@@ -10,6 +10,8 @@ use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use rf_core::{Entry, ErrorKind, Os, Scheme, VPath};
+use rf_jobs::testkit::wait_finished;
+use rf_jobs::{EngineConfig, JobEngine, JobSpec, NonInteractive, Outcome, TransferSpec};
 use rf_ui::files::Files;
 use rf_ui::loader::{FolderName, LoadEvent, LoadRequest, LoadTicket, Loader, NamesRequest};
 use rf_ui::pane::{Asked, Handled, LoadStatus, Pane, Row};
@@ -1331,7 +1333,7 @@ fn a_typed_path_into_an_archive_opens_it() {
     let photos = zip_of(&[("여름/바다.jpg", b"1"), ("읽어.txt", b"2")], None);
     let both = zip_of(&[("안/사진.zip", &photos), ("a.txt", b"3")], None);
     std::fs::write(dir.path().join("모음.zip"), both).expect("written");
-    let loader = Loader::new(Files::new(dir.path().join("temp")).all());
+    let loader = Loader::new(Files::new(&dir.path().join("temp")).all());
 
     let file = local(dir.path()).join("모음.zip").expect("a name");
     let typed = |rest: &[&str]| {
@@ -1390,7 +1392,7 @@ fn a_typed_path_into_an_archive_opens_it() {
     assert_eq!(loader.nearest_existing_parent(&lost), Some(summer.clone()));
     std::fs::remove_file(dir.path().join("모음.zip")).expect("removed");
     // One provider takes a file it has just looked at for the same for a moment.
-    let loader = Loader::new(Files::new(dir.path().join("temp")).all());
+    let loader = Loader::new(Files::new(&dir.path().join("temp")).all());
     assert_eq!(loader.look_at(&summer), Found::Gone);
     assert_eq!(
         loader.nearest_existing_parent(&summer),
@@ -1399,12 +1401,44 @@ fn a_typed_path_into_an_archive_opens_it() {
 }
 
 #[test]
+fn a_file_of_an_archive_is_copied_out_to_be_opened() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let photos = zip_of(&[("여름/읽어.txt", b"text")], None);
+    let both = zip_of(&[("안/사진.zip", &photos)], None);
+    std::fs::write(dir.path().join("모음.zip"), both).expect("written");
+    let files = Files::new(&dir.path().join("temp"));
+    let folder = files.folder_for_copy().expect("a folder");
+    let below = |at: VPath, names: &[&str]| {
+        names
+            .iter()
+            .fold(at, |at, name| at.join(name).expect("a name"))
+    };
+    let zip = VPath::archive(&below(local(dir.path()), &["모음.zip"]));
+    let inner = VPath::archive(&below(zip, &["안", "사진.zip"]));
+    let file = below(inner, &["여름", "읽어.txt"]);
+
+    let (engine, events) =
+        JobEngine::start(EngineConfig::new(files.all(), Arc::new(NonInteractive)));
+    let spec = TransferSpec::copy_to_open(&file, &local(&folder)).expect("a copy");
+    let id = engine.submit(JobSpec::Transfer(spec));
+    let report = wait_finished(&events, id, WAIT);
+    assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
+    let copy = folder.join("읽어.txt");
+    assert_eq!(report.outputs, [local(&copy)]);
+    assert_eq!(std::fs::read(&copy).expect("the copy"), b"text");
+    assert_eq!(report.undo, None);
+    assert!(engine.shutdown(WAIT));
+    files.delete_copies();
+    assert!(!folder.exists());
+}
+
+#[test]
 fn a_locked_archive_says_what_its_password_unlocks() {
     // The list itself is locked, with the password `secret`.
     let dir = tempfile::tempdir().expect("a folder");
     let bytes = include_bytes!("../../rf-archive/tests/data/7z/hidden.7z");
     std::fs::write(dir.path().join("a.7z"), bytes).expect("written");
-    let files = Files::new(dir.path().join("temp"));
+    let files = Files::new(&dir.path().join("temp"));
     let loader = Loader::new(files.all());
     let file = local(dir.path()).join("a.7z").expect("a name");
 

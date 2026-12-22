@@ -47,6 +47,7 @@ fn mv_to(source: &Path, target: &Path, options: TransferOptions) -> JobSpec {
         }],
         options,
         retried: false,
+        to_open: false,
     })
 }
 

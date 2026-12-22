@@ -573,6 +573,8 @@ pub enum ConfirmPurpose {
     /// 하위 폴더에 적용: `view` for `folder` and the folders below it, which forget their own
     /// views.
     ApplyViewBelow { folder: VPath, view: FolderView },
+    /// Open this file of an archive, which runs as it opens.
+    OpenProgram(VPath),
     /// 완전 삭제…: the list of what goes was shown. Its checkbox, [`Confirm::checked`], is 설정
     /// 백업.
     RemoveApp,
@@ -734,6 +736,18 @@ impl Confirm {
         };
         let words = Spoken::new(words);
         Confirm::spoken(ConfirmPurpose::DeletePermanently(paths), true, words)
+    }
+
+    /// The question before `file`, which is in an archive and runs as it opens, is opened.
+    pub fn open_program(file: VPath) -> Confirm {
+        let words = Spoken::new(|| ConfirmWords {
+            title: words::open_program_title().to_owned(),
+            message: words::open_program(&file),
+            detail: words::open_program_detail().to_owned(),
+            ok: words::open_program_button().to_owned(),
+            ..ConfirmWords::default()
+        });
+        Confirm::spoken(ConfirmPurpose::OpenProgram(file), true, words)
     }
 
     /// The question before the copies of `spec` are deleted for good: the copies an undo of
@@ -956,6 +970,7 @@ impl Confirm {
             }),
             ConfirmPurpose::Quit
             | ConfirmPurpose::ApplyViewBelow { .. }
+            | ConfirmPurpose::OpenProgram(_)
             | ConfirmPurpose::RemoveApp
             | ConfirmPurpose::RemoveAppWithJobs { .. }
             | ConfirmPurpose::NewVersion(_)

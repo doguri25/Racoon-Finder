@@ -768,6 +768,9 @@ struct Tracked {
     speeds: SpeedSamples,
     /// Another window started it, and tells of its end ([`JobRows::track_other`]).
     other: bool,
+    /// It opens a file, which is over in a moment for most: its row waits for
+    /// [`JobRows::show`].
+    brief: bool,
 }
 
 /// The jobs that have not ended, as the job panel shows them: one row for each job a worker
@@ -832,8 +835,16 @@ impl JobRows {
                 progress: Progress::default(),
                 speeds: SpeedSamples::default(),
                 other: false,
+                brief: work == JobWork::Open,
             }),
         }
+    }
+
+    /// The job `id` has not been over in a moment: its row shows from now on. True when it was
+    /// held back.
+    pub fn show(&mut self, id: JobId) -> bool {
+        self.find_mut(id)
+            .is_some_and(|job| std::mem::take(&mut job.brief))
     }
 
     /// Follows the job `started`, which another window submitted (LAY-07): its row shows here
@@ -938,15 +949,11 @@ impl JobRows {
         }
     }
 
-    /// The rows of the panel: the jobs a worker has taken up, then those that wait.
+    /// The rows of the panel: the jobs a worker has taken up, then those that wait. One that
+    /// opens a file is left out until [`JobRows::show`].
     pub fn rows(&self) -> Vec<JobRow> {
         let waiting = self.waiting();
-        let mut started: Vec<&Tracked> = self
-            .jobs
-            .iter()
-            .filter(|job| job.started.is_some())
-            .collect();
-        started.sort_by_key(|job| job.started);
+        let started = self.started();
         let started = started
             .into_iter()
             .enumerate()
@@ -961,13 +968,24 @@ impl JobRows {
         started.chain(queued).collect()
     }
 
+    /// The jobs a worker has taken up that have rows, in the order they started.
+    fn started(&self) -> Vec<&Tracked> {
+        let mut started: Vec<&Tracked> = self
+            .jobs
+            .iter()
+            .filter(|job| job.started.is_some() && !job.brief)
+            .collect();
+        started.sort_by_key(|job| job.started);
+        started
+    }
+
     /// The jobs no worker has taken up, in the order they wait in: as the engine told the
     /// queue, and after them, as they were submitted, those it has not told of yet.
     fn waiting(&self) -> Vec<&Tracked> {
         let mut waiting: Vec<&Tracked> = self
             .jobs
             .iter()
-            .filter(|job| job.started.is_none())
+            .filter(|job| job.started.is_none() && !job.brief)
             .collect();
         // Stable: the jobs the queue does not name keep their order, after the others.
         waiting.sort_by_key(|job| {
@@ -993,7 +1011,7 @@ impl JobRows {
     /// in the queue as it was told would be one too far down, or no move at all going up.
     pub fn move_target(&self, row: usize, up: bool) -> Option<(JobId, usize)> {
         let waiting = self.waiting();
-        let at = row.checked_sub(self.jobs.len() - waiting.len())?;
+        let at = row.checked_sub(self.started().len())?;
         self.target(&waiting, at, up)
     }
 
@@ -1119,6 +1137,7 @@ impl JobRows {
                 progress: Progress::default(),
                 speeds: SpeedSamples::default(),
                 other: false,
+                brief: false,
             });
             self.jobs.len() - 1
         };
@@ -1784,6 +1803,27 @@ mod tests {
             })
             .expect("the job ended");
         assert_eq!((ended.work, ended.origin), (JobWork::Copy, None));
+    }
+
+    #[test]
+    fn a_job_that_opens_a_file_shows_once_it_takes_a_while() {
+        let mut rows = JobRows::default();
+        let open = TransferSpec::copy_to_open(&path("a.txt"), &path("cache")).expect("a copy");
+        rows.track(started(7, JobSpec::Transfer(open)));
+        assert_eq!(rows.rows(), []);
+        rows.track(started(8, copy_spec()));
+        rows.track(started(9, copy_spec()));
+        rows.apply(state(7, JobState::Running));
+        rows.apply(state(8, JobState::Running));
+        let ids = |rows: &JobRows| rows.rows().iter().map(|row| row.id).collect::<Vec<_>>();
+        assert_eq!(ids(&rows), [JobId(8), JobId(9)]);
+        assert_eq!(rows.row_id(0), Some(JobId(8)));
+        // It counts as a job under way all the same.
+        assert_eq!(rows.active(), 3);
+        assert!(rows.show(JobId(7)));
+        assert_eq!(ids(&rows), [JobId(7), JobId(8), JobId(9)]);
+        assert_eq!(rows.rows()[0].detail, "a.txt");
+        assert!(!rows.show(JobId(7)) && !rows.show(JobId(8)) && !rows.show(JobId(1)));
     }
 
     /// Every job in one lane.

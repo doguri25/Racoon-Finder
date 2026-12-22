@@ -21,7 +21,7 @@ use rf_jobs::{
     ConflictPolicy, CreateKind, DefaultLanes, DeleteMethod, DeleteSpec, EngineConfig, ErrorAction,
     ErrorAnswer, ErrorPolicy, IncompleteJob, JobEngine, JobEvent, JobId, JobSnapshot, JobSpec,
     JobState, LaneId, LanePolicy, NonInteractive, Outcome, Stage, TransferItem, TransferMode,
-    TransferOptions, UndoRecord, retry_spec,
+    TransferOptions, TransferSpec, UndoRecord, retry_spec,
 };
 use rf_vfs::Vfs;
 
@@ -377,6 +377,32 @@ fn default_lanes_keep_quick_jobs_off_the_main_lane() {
         retried: false,
     });
     assert_eq!(DefaultLanes.lane(&del), LaneId::MAIN);
+    let open = TransferSpec::copy_to_open(&v(f.src.join("a.txt")), &v(&f.dst)).unwrap();
+    assert_eq!(DefaultLanes.lane(&JobSpec::Transfer(open)), LaneId::OPENING);
+}
+
+#[test]
+fn a_copy_to_open_leaves_nothing_to_undo_or_to_recover() {
+    let f = fx();
+    std::fs::write(f.src.join("a.txt"), "a").unwrap();
+    let journal = f.root.join("journal");
+    let config = EngineConfig::new(Vfs::with_local(), Arc::new(ScriptedResolver::new()))
+        .with_journal(&journal);
+    let (e, rx) = JobEngine::start(config);
+    let spec = TransferSpec::copy_to_open(&v(f.src.join("a.txt")), &v(&f.dst)).unwrap();
+    let id = e.submit(JobSpec::Transfer(spec));
+    let rep = wait_finished(&rx, id, WAIT);
+    assert_eq!(rep.outcome, Outcome::Completed, "{:?}", rep.failures);
+    assert_eq!(rep.outputs, [v(f.dst.join("a.txt"))]);
+    assert_eq!((rep.undo.as_ref(), e.undo_history().len()), (None, 0));
+    assert!(e.shutdown(WAIT));
+    // The journal knows nothing of it.
+    let written: Vec<String> = std::fs::read_dir(&journal)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| std::fs::read_to_string(entry.unwrap().path()).ok())
+        .collect();
+    assert!(!written.concat().contains("a.txt"), "{written:?}");
 }
 
 #[derive(Debug)]

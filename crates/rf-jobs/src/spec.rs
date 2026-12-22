@@ -118,6 +118,14 @@ pub struct TransferSpec {
     /// this was kept reads as one.
     #[serde(default, skip_serializing_if = "is_false")]
     pub retried: bool,
+    /// Whether the copy is made for an app to open ([`TransferSpec::copy_to_open`]): what is
+    /// copied is no result the user asked for, and goes into a folder that whoever submits this
+    /// deletes. Such a copy leaves no record to undo, is not journaled, so a crash leaves no job
+    /// to run again, and runs in a lane of its own ([`LaneId::OPENING`](crate::LaneId::OPENING)):
+    /// a file opens while a long copy goes on. `false`, and not written, for every other
+    /// transfer.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub to_open: bool,
 }
 
 /// Whether `value` is `false`: a flag that is not written then, so that a spec without it is
@@ -157,6 +165,24 @@ impl TransferSpec {
             items,
             options,
             retried: false,
+            to_open: false,
+        })
+    }
+
+    /// The copy of `file` into the folder `folder`, which holds nothing, for an app to open: an app
+    /// opens files of the disk alone, and `file` may be in an archive. A link gives the file it
+    /// leads to.
+    ///
+    /// Fails as [`TransferSpec::into_dir`] does.
+    pub fn copy_to_open(file: &VPath, folder: &VPath) -> Result<Self> {
+        let options = TransferOptions {
+            symlinks: SymlinkMode::Follow,
+            ..TransferOptions::default()
+        };
+        let sources = std::slice::from_ref(file);
+        Ok(Self {
+            to_open: true,
+            ..Self::into_dir(TransferMode::Copy, sources, folder, options)?
         })
     }
 
@@ -417,15 +443,12 @@ impl JobSpec {
     /// the next start say that it was cut off. Run again, it numbers the links that were made
     /// already, as a copy under `ConflictPolicy::AutoRename` does. The jobs on the trash keep
     /// none: each item is one rename or one delete, and what a crash cut off is seen in the trash
-    /// itself.
+    /// itself. Nor does a copy made to be opened ([`TransferSpec::to_open`]).
     pub fn journaled(&self) -> bool {
-        matches!(
-            self,
-            Self::Transfer(_)
-                | Self::Delete(_)
-                | Self::DeleteCopies(_)
-                | Self::MakeLink { .. }
-                | Self::Undo(_)
-        )
+        match self {
+            Self::Transfer(spec) => !spec.to_open,
+            Self::Delete(_) | Self::DeleteCopies(_) | Self::MakeLink { .. } | Self::Undo(_) => true,
+            _ => false,
+        }
     }
 }

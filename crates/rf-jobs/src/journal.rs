@@ -1128,6 +1128,7 @@ mod tests {
                 symlinks: SymlinkMode::Follow,
             },
             retried: false,
+            to_open: false,
         })
     }
 

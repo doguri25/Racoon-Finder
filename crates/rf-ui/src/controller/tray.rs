@@ -246,7 +246,7 @@ mod tests {
                 ..Settings::default()
             };
             let saver = Saver::new(root.join("config"), true);
-            let files = crate::files::Files::new(root.join("archives"));
+            let files = crate::files::Files::new(&root.join("inside"));
             let mut shared = Shared::new(jobs.clone(), files, settings.clone(), saver.clone());
             let tray = Rc::new(TrayRecord::default());
             tray.offered.set(true);

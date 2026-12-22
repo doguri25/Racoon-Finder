@@ -1198,6 +1198,7 @@ mod tests {
             items: Vec::new(),
             options: TransferOptions::default(),
             retried: false,
+            to_open: false,
         })
     }
 

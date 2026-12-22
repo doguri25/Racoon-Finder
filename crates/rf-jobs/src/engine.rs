@@ -118,6 +118,8 @@ impl LaneId {
     pub const MAIN: LaneId = LaneId(0);
     /// The lane of the one-step jobs, renames and creates, which should not wait behind a copy.
     pub const QUICK: LaneId = LaneId(1);
+    /// The lane of the copies made for an app to open, which the user waits for.
+    pub const OPENING: LaneId = LaneId(2);
 }
 
 /// Which lane a job runs in.
@@ -132,8 +134,9 @@ pub trait LanePolicy: Send + Sync + fmt::Debug {
 }
 
 /// Renames, creates and links in [`LaneId::QUICK`], and so the undos of one step: of a rename,
-/// of a create, of links and of that undo. Everything else, the other undos and the jobs on the
-/// trash included, in [`LaneId::MAIN`].
+/// of a create, of links and of that undo. A copy made for an app to open
+/// ([`TransferSpec::to_open`](crate::TransferSpec::to_open)) in [`LaneId::OPENING`]. Everything
+/// else, the other undos and the jobs on the trash included, in [`LaneId::MAIN`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DefaultLanes;
 
@@ -150,6 +153,7 @@ impl LanePolicy for DefaultLanes {
                 | UndoRecord::LinksMade { .. }
                 | UndoRecord::LinksRemoved { .. },
             ) => LaneId::QUICK,
+            JobSpec::Transfer(spec) if spec.to_open => LaneId::OPENING,
             JobSpec::Transfer(_)
             | JobSpec::Delete(_)
             | JobSpec::DeleteCopies(_)
@@ -1373,6 +1377,7 @@ mod tests {
             items: Vec::new(),
             options: TransferOptions::default(),
             retried: false,
+            to_open: false,
         });
         let control = Control::new();
         let job = RunningJob::new(id, Arc::new(spec), LaneId::MAIN, control);

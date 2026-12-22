@@ -13,7 +13,8 @@
 //!   ([`AppState::set_name_encoding`], for a zip that does not say), and for every archive whether
 //!   macOS's own files show and names in pieces are put together ([`ArchiveSettings`]).
 //! - **Nothing in an archive is changed**: a command that would is refused with a notice
-//!   ([`AppState::archive_refusal`]), and so is one that needs a file of the disk.
+//!   ([`AppState::archive_refusal`]), and so is one that needs a file of the disk. A file opens in
+//!   its app from a copy (module `open_inside`).
 
 use rf_archive::{Format, NameEncoding, Options};
 use rf_core::{Entry, EntryKind, ErrorKind, VPath};
@@ -45,6 +46,11 @@ pub enum ArchiveWork {
     SetNameEncoding { file: VPath, encoding: NameEncoding },
     /// The listings of archives follow these from now on (`ArchiveProvider::set_options`).
     SetOptions(Options),
+    /// Make a folder on a worker thread that this file, which is in an archive, is copied into to
+    /// be opened (`Files::folder_for_copy`), then call [`AppState::copy_to_open`] with it.
+    FolderForCopy(VPath),
+    /// Open this copy of a file of an archive in its app, read-only (`crate::open::open_copy`).
+    OpenCopy(VPath),
 }
 
 /// The encodings 이름 인코딩 ▸ offers: the name of the command that chooses each, and the key of its
@@ -251,9 +257,10 @@ impl AppState {
 
     /// 기본 프로그램으로 열기 of the item menu: the one file chosen in its app, an archive too.
     pub fn open_in_app(&mut self) -> Vec<Effect> {
-        self.chosen_file(self.active)
-            .map(open_outside)
-            .unwrap_or_default()
+        match self.chosen_file(self.active) {
+            Some(file) => self.open_outside(file),
+            None => Vec::new(),
+        }
     }
 
     /// The one file chosen in pane `side`.
@@ -274,7 +281,7 @@ impl AppState {
         if is_archive && self.archives.settings.open_here {
             self.go_into(side, index, file, false)
         } else {
-            open_outside(file)
+            self.open_outside(file)
         }
     }
 
@@ -350,7 +357,7 @@ impl AppState {
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         effects.push(Effect::Notice(words::archive_not_read(&name, !asked)));
         if !asked {
-            effects.extend(open_outside(file));
+            effects.extend(self.open_outside(file));
         }
         Some(effects)
     }
@@ -552,12 +559,4 @@ impl AppState {
 /// Whether `tab` could not list its folder for want of a password.
 fn waits_for_password(tab: &Tab) -> bool {
     matches!(tab.status(), LoadStatus::Failed(kind) if is_locked(kind))
-}
-
-/// Opens `file` in its app. One in an archive is no file an app can open.
-fn open_outside(file: VPath) -> Vec<Effect> {
-    if file.holder().is_some() {
-        return vec![Effect::Notice(words::archive_blocked(Blocked::Open))];
-    }
-    vec![Effect::OpenFile(file)]
 }
