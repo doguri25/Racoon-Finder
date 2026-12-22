@@ -363,13 +363,13 @@ fn a_locked_archive_asks_and_asks_again() {
     state.loaded(listed(&request, vec![file("a.jpg")]));
 
     // 기억 was off: it is forgotten once no tab shows the archive.
-    assert_eq!(state.forget_passwords(), []);
+    assert_eq!(state.forget_passwords(&[]), []);
     run(&mut state, Command::Up);
     let forget = [Effect::Archive(ArchiveWork::ForgetPassword(zip(
         "사진.zip",
     )))];
-    assert_eq!(state.forget_passwords(), forget);
-    assert_eq!(state.forget_passwords(), []);
+    assert_eq!(state.forget_passwords(&[]), forget);
+    assert_eq!(state.forget_passwords(&[]), []);
 }
 
 #[test]
@@ -378,7 +378,7 @@ fn a_password_that_is_kept_is_not_forgotten() {
     state.password_given("y", true);
     state.unlocked(&inside("사진.zip"), Ok(()));
     run(&mut state, Command::Up);
-    assert_eq!(state.forget_passwords(), []);
+    assert_eq!(state.forget_passwords(&[]), []);
 }
 
 #[test]

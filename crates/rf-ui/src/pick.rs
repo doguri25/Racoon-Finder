@@ -409,6 +409,10 @@ pub enum PickPurpose {
     /// restore never replaces anything, so the picker has no move/copy toggle and no conflict
     /// policy: a name that is taken asks.
     Restore { items: Vec<rf_vfs::TrashItem> },
+    /// The archives its request names, by their insides, are unpacked there (압축 풀기 ▸ 위치를 골라
+    /// 풀기…, ARC-05), each as 알아서 풀기 does it. That never goes over an item, so the picker has no
+    /// move/copy toggle and no conflict policy.
+    Unpack,
 }
 
 /// The picker while it shows.
@@ -578,9 +582,10 @@ impl Picker {
     }
 
     /// Whether it has no move/copy toggle and no conflict policy: a log never goes over a file,
-    /// a link is numbered when its name is taken, and a restore never replaces anything.
+    /// a link and what is unpacked are numbered when their name is taken, and a restore never
+    /// replaces anything.
     pub fn without_options(&self) -> bool {
-        self.for_a_log() || self.for_links() || self.for_restore()
+        self.purpose != PickPurpose::Transfer
     }
 
     /// Whether it can move the items as well as copy them: what is in an archive comes out as a

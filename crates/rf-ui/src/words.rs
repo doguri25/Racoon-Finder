@@ -51,6 +51,8 @@ const NOTICE_PLACE_CHARS: usize = 60;
 pub enum JobWork {
     Copy,
     Move,
+    /// A copy of items out of archives.
+    Unpack,
     /// A copy of a file of an archive made for its app to open (`TransferSpec::to_open`).
     Open,
     /// A delete that sends the items to the trash.
@@ -77,10 +79,17 @@ impl JobWork {
     /// caller that called `JobEngine::redo` keeps the job's id and sets [`JobWork::Redo`] for
     /// it itself.
     pub fn of(spec: &JobSpec) -> JobWork {
-        if let JobSpec::Transfer(transfer) = spec
-            && transfer.to_open
-        {
-            return JobWork::Open;
+        if let JobSpec::Transfer(transfer) = spec {
+            let mut items = transfer.items.iter();
+            if transfer.to_open {
+                return JobWork::Open;
+            }
+            if !transfer.items.is_empty()
+                && transfer.mode == TransferMode::Copy
+                && items.all(|item| item.source.holder().is_some())
+            {
+                return JobWork::Unpack;
+            }
         }
         if let JobSpec::Delete(delete) = spec {
             return match delete.method {
@@ -101,12 +110,13 @@ impl JobWork {
         }
     }
 
-    /// The work as the messages' `$work` selects it: `copy`, `move`, `open`, `trash`, `delete`,
+    /// The work as the messages' `$work` selects it: `copy`, `move`, `unpack`, `open`, `trash`, `delete`,
     /// `rename`, `create`, `link`, `restore`, `undo`, `redo`, `other`.
     fn arg(self) -> FluentValue<'static> {
         FluentValue::from(match self {
             JobWork::Copy => "copy",
             JobWork::Move => "move",
+            JobWork::Unpack => "unpack",
             JobWork::Open => "open",
             JobWork::Trash => "trash",
             JobWork::Delete => "delete",
@@ -134,6 +144,7 @@ impl JobWork {
         t_static(match self {
             JobWork::Copy => "job-noun-copy",
             JobWork::Move => "job-noun-move",
+            JobWork::Unpack => "job-noun-unpack",
             JobWork::Open => "job-noun-open",
             JobWork::Trash => "job-noun-trash",
             JobWork::Delete => "job-noun-delete",
@@ -201,6 +212,32 @@ pub fn did_not_open(failure: &ItemFailure) -> String {
 /// The notice when items of an archive are dragged out of the window.
 pub fn archive_items_stay() -> &'static str {
     t_static("archive-items-stay")
+}
+
+/// The title of 압축 풀기 ▸'s way into a folder of its own for the one archive whose folder gets
+/// `name`.
+pub fn unpack_into(name: &str) -> String {
+    t("unpack-into", &[("name", name.into())])
+}
+
+/// [`unpack_into`] for more than one archive.
+pub fn unpack_into_each() -> &'static str {
+    t_static("unpack-into-each")
+}
+
+/// The notice while a worker looks into the archives to unpack.
+pub fn unpack_looking() -> &'static str {
+    t_static("unpack-looking")
+}
+
+/// The notice when what is chosen is not archives alone.
+pub fn no_archive_chosen() -> &'static str {
+    t_static("unpack-no-archive")
+}
+
+/// The notice when there is nothing in the archive to unpack.
+pub fn nothing_to_unpack() -> &'static str {
+    t_static("unpack-nothing")
 }
 
 /// The title of the question before a file of an archive that runs as it opens is opened.
@@ -1999,11 +2036,24 @@ pub fn name_refused(spec: &JobSpec, failure: &ItemFailure) -> String {
 }
 
 /// Why one item failed: its [`failure_reason`] when the job refused it, else the
-/// [`error_kind`] of the error.
+/// [`error_kind`] of the error. What cannot be done with an archive is to read it, or to unpack an
+/// item in it.
 pub fn item_failure(failure: &ItemFailure) -> String {
-    match &failure.reason {
-        Some(reason) => failure_reason(reason),
-        None => error_kind(failure.kind).to_owned(),
+    if let Some(reason) = &failure.reason {
+        return failure_reason(reason);
+    }
+    let source = failure.source.as_ref();
+    match source.and_then(VPath::holder) {
+        Some(archive) if failure.kind == ErrorKind::Unsupported => {
+            let whole = source == Some(&VPath::archive(&archive));
+            t_static(if whole {
+                "failure-no-archive"
+            } else {
+                "failure-compressed-unknown"
+            })
+            .to_owned()
+        }
+        _ => error_kind(failure.kind).to_owned(),
     }
 }
 
@@ -3440,6 +3490,21 @@ pub fn pick_restore_confirm() -> &'static str {
     t_static("pick-restore-confirm")
 }
 
+/// The title of the picker that finds where archives are unpacked (위치를 골라 풀기…).
+pub fn pick_unpack_title() -> &'static str {
+    t_static("pick-unpack-title")
+}
+
+/// The picker's line under its title when it finds where `n` archives are unpacked.
+pub fn pick_unpack_summary(n: usize) -> String {
+    t("pick-unpack-summary", &[("count", count(n))])
+}
+
+/// The confirm button of the picker that finds where archives are unpacked.
+pub fn pick_unpack_confirm() -> &'static str {
+    t_static("pick-unpack-confirm")
+}
+
 /// The picker's line under its title when it finds where `n` links of `kind` go.
 pub fn pick_link_summary(kind: LinkKind, n: usize, os: Os) -> String {
     t(
@@ -3851,7 +3916,8 @@ mod tests {
 
     use rf_core::VPath;
     use rf_jobs::{
-        CreateKind, DeleteSpec, ErrorPolicy, TransferMode, TransferOptions, TransferSpec,
+        CreateKind, DeleteSpec, ErrorPolicy, TransferItem, TransferMode, TransferOptions,
+        TransferSpec,
     };
 
     use super::*;
@@ -4573,6 +4639,22 @@ mod tests {
             })
         };
         assert_eq!(JobWork::of(&transfer(TransferMode::Copy)), JobWork::Copy);
+        // What is in archives is unpacked, unless something else is copied with it.
+        let inside = |name: &str| VPath::archive(&path("a.zip")).join(name).expect("a name");
+        let item = |source: VPath| TransferItem {
+            source,
+            target: path("b"),
+        };
+        let options = TransferOptions::default();
+        let copies = |items| JobSpec::Transfer(TransferSpec::copies(items, options));
+        let unpack = copies(vec![
+            item(inside("x")),
+            item(VPath::archive(&path("a.zip"))),
+        ]);
+        assert_eq!(JobWork::of(&unpack), JobWork::Unpack);
+        let both = copies(vec![item(inside("x")), item(path("x"))]);
+        assert_eq!(JobWork::of(&both), JobWork::Copy);
+        assert_eq!(JobWork::of(&copies(Vec::new())), JobWork::Copy);
         assert_eq!(JobWork::of(&transfer(TransferMode::Move)), JobWork::Move);
         let file = VPath::archive(&path("a.zip"))
             .join("b.txt")
@@ -4602,9 +4684,10 @@ mod tests {
         assert_eq!(JobWork::of(&undo), JobWork::Undo);
     }
 
-    const WORKS: [JobWork; 10] = [
+    const WORKS: [JobWork; 11] = [
         JobWork::Copy,
         JobWork::Move,
+        JobWork::Unpack,
         JobWork::Trash,
         JobWork::Delete,
         JobWork::Rename,
@@ -4614,6 +4697,38 @@ mod tests {
         JobWork::Redo,
         JobWork::Other,
     ];
+
+    #[test]
+    fn what_cannot_be_unpacked_says_so() {
+        let archive = VPath::archive(&path("a.zip"));
+        let why = |source: VPath, kind| {
+            item_failure(&ItemFailure {
+                source: Some(source),
+                target: None,
+                stage: rf_jobs::Stage::Read,
+                kind,
+                message: String::new(),
+                reason: None,
+            })
+        };
+        assert_eq!(
+            why(archive.clone(), ErrorKind::Unsupported),
+            "압축 파일이 아니거나 이 앱이 읽을 수 없는 형식입니다"
+        );
+        let item = archive.join("x").expect("a name");
+        assert_eq!(
+            why(item.clone(), ErrorKind::Unsupported),
+            "이 앱이 풀 수 없는 방식으로 압축되어 있습니다"
+        );
+        assert_eq!(
+            why(path("a.zip"), ErrorKind::Unsupported),
+            error_kind(ErrorKind::Unsupported)
+        );
+        assert_eq!(
+            why(item, ErrorKind::Damaged),
+            error_kind(ErrorKind::Damaged)
+        );
+    }
 
     #[test]
     fn a_job_s_row_names_its_file_and_a_waiting_one_what_it_will_do() {
@@ -5226,6 +5341,10 @@ mod tests {
     #[test]
     fn outcomes_name_the_work() {
         assert_eq!(outcome(Outcome::Completed, JobWork::Copy), "복사했습니다");
+        assert_eq!(
+            outcome(Outcome::Completed, JobWork::Unpack),
+            "압축을 풀었습니다"
+        );
         assert_eq!(outcome(Outcome::Completed, JobWork::Move), "이동했습니다");
         assert_eq!(
             outcome(Outcome::Completed, JobWork::Trash),

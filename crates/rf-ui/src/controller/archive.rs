@@ -7,22 +7,24 @@ use std::time::Duration;
 use rf_archive::NameEncoding;
 use rf_core::{Error, VPath};
 use rf_jobs::JobId;
-use rf_vfs::{Password, Provider as _};
+use rf_vfs::{CancelToken, Password, Provider as _};
 
 use super::{Controller, post, spawn_worker};
 use crate::settings::ArchiveSettings;
-use crate::state::{AppState, ArchiveWork, name_encoding_of};
+use crate::state::{AppState, ArchiveWork, Effect, name_encoding_of};
+use crate::unpack::{self, Unpack, UnpackWay};
 use crate::{open, windows, words};
 
 /// How long a file of an archive may take to open before the job panel shows it.
 const OPENING_SHOWS_AFTER: Duration = Duration::from_millis(600);
 
 impl Controller {
-    /// Carries out `work` ([`Effect::Archive`](crate::state::Effect::Archive)).
+    /// Carries out `work` ([`Effect::Archive`]).
     pub(super) fn archive_work(&self, work: ArchiveWork) {
         let archives = self.files.archives();
         match work {
             ArchiveWork::Unlock { path, password } => self.unlock(path, password),
+            ArchiveWork::Plan { asked, note } => self.plan_unpack(asked, note),
             ArchiveWork::ForgetPassword(archive) => archives.forget(&archive),
             ArchiveWork::SetNameEncoding { file, encoding } => {
                 archives.set_encoding(&file, encoding);
@@ -87,6 +89,23 @@ impl Controller {
         });
     }
 
+    /// Looks into the archives of `asked` on a worker, for how they are unpacked
+    /// ([`ArchiveWork::Plan`]).
+    fn plan_unpack(&self, asked: Unpack, note: u64) {
+        let (vfs, id) = (self.files.all(), self.id);
+        spawn_worker(id, "rf-ui-unpack", move || {
+            let planned = unpack::plan(&vfs, &asked, &CancelToken::new());
+            post(id, move |c| {
+                c.update(|state| state.unpack_planned(asked, note, planned));
+            });
+        });
+    }
+
+    /// The title of ‘이름’ 폴더에 풀기 in pane `side`; `None` when nothing is to unpack there.
+    pub(super) fn unpack_title(&self, side: usize) -> Option<String> {
+        self.state.borrow().as_ref()?.unpack_title(side)
+    }
+
     /// The encoding chosen for the names of the archive that pane `side` shows the inside of;
     /// `None` in any other folder.
     pub(super) fn name_encoding(&self, side: usize) -> Option<NameEncoding> {
@@ -120,11 +139,21 @@ impl Controller {
         }
     }
 
-    /// The commands of the menus for archives: an encoding of the names, and the choices of 보기 ▸
-    /// 설정 ▸ 압축 파일. True when `name` was one of them.
+    /// The commands of the menus for archives: the ways to unpack them but 알아서 풀기, an encoding
+    /// of the names, and the choices of 보기 ▸ 설정 ▸ 압축 파일. True when `name` was one of them.
     pub(super) fn archive_command(&self, name: &str) -> bool {
         if let Some(encoding) = name_encoding_of(name) {
             self.set_name_encoding(encoding);
+            return true;
+        }
+        let unpack: Option<fn(&mut AppState) -> Vec<Effect>> = match name {
+            "unpack-here" => Some(|state| state.unpack_by(UnpackWay::Here)),
+            "unpack-named" => Some(|state| state.unpack_by(UnpackWay::Named)),
+            "unpack-to" => Some(AppState::unpack_to),
+            _ => None,
+        };
+        if let Some(unpack) = unpack {
+            self.update(unpack);
             return true;
         }
         let flip: fn(&mut ArchiveSettings) = match name {

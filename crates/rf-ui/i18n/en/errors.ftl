@@ -75,6 +75,9 @@ failure-link-needs-privilege = To make symbolic links, turn on Developer Mode or
 failure-link-target-missing = What the link points to is missing
 failure-changed-since-linked = Not undone: the link changed or another item took its place
 failure-temp-left-behind = A temporary file couldn't be deleted and is left behind
+# A file to unpack is no archive, and an item in an archive cannot be unpacked.
+failure-no-archive = It isn't an archive or is in a format that can't be read here
+failure-compressed-unknown = It is compressed in a way that can't be unpacked here
 failure-trash-item-changed = The { $os ->
         [windows] Recycle Bin
        *[other] Trash

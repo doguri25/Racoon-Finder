@@ -157,6 +157,33 @@ pub fn unpacked_name(name: &str) -> &str {
     }
 }
 
+/// The name that all the files of one archive have in common, for the name of any of them, in small
+/// letters: `a.7z.001` for `a.7z.003`, `a.part1.rar` for `a.part2.rar`, `a.rar` for `a.r00` and
+/// `a.zip` for `a.z01`. For any other name, the name.
+pub fn whole_name(name: &str) -> String {
+    let name = name.to_lowercase();
+    let Some((stem, extension)) = split_name(&name) else {
+        return name;
+    };
+    if parts::number_of(&extension).is_some() {
+        return format!("{stem}.{FIRST_PART}");
+    }
+    if is_volume(&extension) {
+        let last = if extension.starts_with('z') {
+            "zip"
+        } else {
+            "rar"
+        };
+        return format!("{stem}.{last}");
+    }
+    match split_name(stem) {
+        Some((inner, part)) if extension == "rar" && is_part(&part) => {
+            format!("{inner}.part1.rar")
+        }
+        _ => name,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +248,26 @@ mod tests {
             ("a.b.001", "a.b"),
         ] {
             assert_eq!(unpacked_name(name), folder);
+        }
+    }
+
+    #[test]
+    fn the_files_of_one_archive_have_one_name() {
+        for (name, whole) in [
+            ("a.7z.001", "a.7z.001"),
+            ("A.7z.012", "a.7z.001"),
+            ("a.part1.rar", "a.part1.rar"),
+            ("a.part07.rar", "a.part1.rar"),
+            ("a.rar", "a.rar"),
+            ("a.r00", "a.rar"),
+            ("a.S01", "a.rar"),
+            ("a.z01", "a.zip"),
+            ("a.zip", "a.zip"),
+            ("a.part1.zip", "a.part1.zip"),
+            ("a.txt", "a.txt"),
+            ("a", "a"),
+        ] {
+            assert_eq!(whole_name(name), whole);
         }
     }
 

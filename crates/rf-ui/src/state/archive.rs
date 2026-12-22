@@ -31,6 +31,7 @@ use crate::loader::{LoadEvent, is_locked};
 use crate::pane::{LoadStatus, Pane, Tab};
 use crate::resolver::QuestionId;
 use crate::settings::ArchiveSettings;
+use crate::unpack::Unpack;
 use crate::words::{self, Blocked};
 
 /// What the state asks of the provider of archives, or of a worker, with [`Effect::Archive`].
@@ -39,6 +40,9 @@ pub enum ArchiveWork {
     /// Try `password` on the archive at `path` on a worker thread (`Provider::unlock`), then call
     /// [`AppState::unlocked`] with `path` and what came of it.
     Unlock { path: VPath, password: Password },
+    /// Look into the archives of `asked` on a worker thread (`crate::unpack::plan`), then call
+    /// [`AppState::unpack_planned`] with what it found; `note` is the notice that shows meanwhile.
+    Plan { asked: Unpack, note: u64 },
     /// The password of this archive is no longer to be kept (`Provider::forget`).
     ForgetPassword(VPath),
     /// The names of the archive in `file` are read in `encoding` from now on
@@ -121,6 +125,8 @@ pub(super) struct Archives {
     lent: Vec<VPath>,
     /// Whether 기억 is on in the next window that asks for a password.
     keep: bool,
+    /// How many looks into archives to unpack are under way, which read with the passwords.
+    looks: usize,
     /// [`PasswordDialog::serial`] of the last one.
     serial: i32,
     settings: ArchiveSettings,
@@ -132,9 +138,20 @@ impl Default for Archives {
             opening: Vec::new(),
             lent: Vec::new(),
             keep: true,
+            looks: 0,
             serial: 0,
             settings: ArchiveSettings::default(),
         }
+    }
+}
+
+impl Archives {
+    pub(super) fn look_begins(&mut self) {
+        self.looks += 1;
+    }
+
+    pub(super) fn look_ends(&mut self) {
+        self.looks = self.looks.saturating_sub(1);
     }
 }
 
@@ -407,7 +424,7 @@ impl AppState {
         dialog.keep = keep;
         let password = Password::new(text);
         match &dialog.asks {
-            PasswordFor::List(path) => {
+            PasswordFor::List(path) | PasswordFor::Unpack { path, .. } => {
                 let path = path.clone();
                 dialog.trying = true;
                 vec![Effect::Archive(ArchiveWork::Unlock { path, password })]
@@ -422,15 +439,16 @@ impl AppState {
     }
 
     /// What the worker found of the password given for the list at `path`
-    /// ([`ArchiveWork::Unlock`]): the tabs that wait for it list their folders, or the window asks
-    /// again.
+    /// ([`ArchiveWork::Unlock`]): the tabs that wait for it list their folders and an unpack goes on,
+    /// or the window asks again.
     pub fn unlocked(&mut self, path: &VPath, result: Result<(), ErrorKind>) -> Vec<Effect> {
         let Some(archive) = path.holder() else {
             return Vec::new();
         };
         let waits = |modal: &Modal| {
-            matches!(modal, Modal::Password(dialog)
-                if dialog.trying && matches!(&dialog.asks, PasswordFor::List(at) if at == path))
+            matches!(modal, Modal::Password(dialog) if dialog.trying
+                && matches!(&dialog.asks,
+                    PasswordFor::List(at) | PasswordFor::Unpack { path: at, .. } if at == path))
         };
         let shown = self.modal.as_ref().is_some_and(waits);
         let Some(at) = self
@@ -458,7 +476,7 @@ impl AppState {
             self.archives.serial = serial;
             return Vec::new();
         }
-        let keep = dialog.keep;
+        let (keep, asks) = (dialog.keep, dialog.asks.clone());
         if shown {
             self.close();
         } else {
@@ -472,7 +490,12 @@ impl AppState {
         if !keep {
             lent.push(archive.clone());
         }
-        self.relist(|tab| waits_for_password(tab) && is_inside(tab.location(), &archive))
+        let mut effects =
+            self.relist(|tab| waits_for_password(tab) && is_inside(tab.location(), &archive));
+        if let PasswordFor::Unpack { asked, .. } = asks {
+            effects.extend(self.look_into(asked));
+        }
+        effects
     }
 
     /// The window that asks for the password of a list closed without one: each pane that shows it
@@ -509,10 +532,16 @@ impl AppState {
         vec![Effect::Job(JobEffect::AnswerPassword(id, None))]
     }
 
-    /// The passwords given with 기억 off go once no tab shows their archives and no job runs, which
-    /// may read from them. The controller calls this after every change.
-    pub fn forget_passwords(&mut self) -> Vec<Effect> {
-        if self.archives.lent.is_empty() || self.jobs.active() > 0 {
+    /// The passwords given with 기억 off go once no tab shows their archives, nothing looks into any
+    /// to unpack it, and no job, which may read from them, runs or is about to start with
+    /// `effects`. The controller calls this after every change.
+    pub fn forget_passwords(&mut self, effects: &[Effect]) -> Vec<Effect> {
+        let starts = |effect: &Effect| matches!(effect, Effect::Job(JobEffect::Submit { .. }));
+        if self.archives.lent.is_empty()
+            || self.archives.looks > 0
+            || self.jobs.active() > 0
+            || effects.iter().any(starts)
+        {
             return Vec::new();
         }
         let shows = |archive: &VPath| {

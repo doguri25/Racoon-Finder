@@ -23,7 +23,7 @@
 //! - the item and folder menus: the name of the window's command it runs for the pane the menu
 //!   is of (`pane-menu-command`): `move`, `copy`, `cut`, `copy-files`, `paste-into`,
 //!   `paste-move-into`, `copy-path-N`, `link-N`, `share`, `new-file`, `open`, `open-location`, `run-as-admin`,
-//!   `open-with`, `open-as-archive`, `open-in-app`, `quick-look`, `open-terminal`, `add-favorite`, `rename`, `delete`,
+//!   `open-with`, `open-as-archive`, `open-in-app`, `unpack`, `unpack-here`, `unpack-named`, `unpack-to`, `quick-look`, `open-terminal`, `add-favorite`, `rename`, `delete`,
 //!   `delete-permanently`, `properties`, `system-properties`, `more-options`, in the trash
 //!   `restore`, `restore-elsewhere`, `delete-from-trash`; and `new-folder`, `paste`,
 //!   `paste-move`, `undo`, `redo`, `refresh`, `folder-terminal`, `folder-properties`,
@@ -74,6 +74,8 @@ pub struct ListMenuFacts {
     pub as_archive: bool,
     /// One archive that opens as a folder otherwise: 기본 프로그램으로 열기.
     pub in_app: bool,
+    /// Archives to unpack: 알아서 풀기 and 압축 풀기 ▸, with the title of ‘이름’ 폴더에 풀기.
+    pub unpack: Option<String>,
     /// The system shares items through a picker of its own (macOS): 공유….
     pub shares: bool,
     /// The kinds of link 링크 만들기 ▸ offers, each its title and whether it can be made now;
@@ -107,6 +109,7 @@ impl Default for ListMenuFacts {
             encoding: None,
             as_archive: false,
             in_app: false,
+            unpack: None,
             shares: false,
             links: Vec::new(),
             can_undo: false,
@@ -219,11 +222,28 @@ impl Maker<'_> {
             .collect()
     }
 
+    /// 알아서 풀기 and 압축 풀기 ▸, with the other ways, for archives.
+    fn unpack(&self) -> Vec<MenuItem> {
+        let Some(named) = &self.f.unpack else {
+            return Vec::new();
+        };
+        let ways = vec![
+            self.command("unpack-here", "command-unpack-here", ""),
+            MenuItem::item("unpack-named", named.as_str()),
+            self.command("unpack-to", "command-unpack-to", ""),
+        ];
+        vec![
+            self.command("unpack", "command-unpack", "unpack"),
+            MenuItem::submenu((self.word)("command-unpack-ways"), ways),
+        ]
+    }
+
     /// The menu of items in an archive, which are only read: nothing that changes them, or that
     /// takes a file of the disk.
     fn archive_items(&self) -> Vec<MenuItem> {
         let f = self.f;
         let mut items = vec![
+            self.command("unpack", "command-unpack-beside", "unpack"),
             self.command("copy", "command-copy-to", "copy-to"),
             MenuItem::separator(),
             self.command("copy-files", "command-copy", "copy"),
@@ -288,6 +308,7 @@ impl Maker<'_> {
             items.push(self.command("run-as-admin", "command-run-as-admin", ""));
         }
         items.extend(self.archive_ways());
+        items.extend(self.unpack());
         if f.one_file {
             items.push(self.command("open-with", "command-open-with", ""));
         }
@@ -388,6 +409,11 @@ pub fn blank_menu(
             MenuItem::separator(),
         ]);
         items.extend(m.paste("paste", "paste-move"));
+    }
+    // The whole archive the list is in.
+    if folder && facts.encoding.is_some() && facts.unpack.is_some() {
+        items.extend(m.unpack());
+        items.push(MenuItem::separator());
     }
     items.extend([
         m.command("undo", "command-undo", "undo")
@@ -514,6 +540,7 @@ pub fn list_menus_words() -> Vec<String> {
                 deep: flipped,
                 as_archive: flipped,
                 in_app: flipped,
+                unpack: flipped.then(|| "unpack".to_owned()),
                 shares: flipped,
                 links: vec![("link".to_owned(), true)],
                 toolbar_shown: flipped,
@@ -525,6 +552,7 @@ pub fn list_menus_words() -> Vec<String> {
                 encoding: Some(NameEncoding::Auto),
                 ..facts
             };
+            let _ = row_menu(&archive, &word, &key);
             let _ = blank_menu(&archive, &word, &key);
         }
     }

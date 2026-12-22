@@ -638,6 +638,7 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
         "search" => shortcuts.get_search(),
         "flat-view" => shortcuts.get_flat_view(),
         "open-location" => shortcuts.get_open_location(),
+        "unpack" => shortcuts.get_unpack(),
         _ => SharedString::new(),
     };
     key.into()
@@ -662,6 +663,7 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         scattered: menu.get_scattered(),
         can_restore: menu.get_can_restore(),
         encoding: name_encoding(side),
+        unpack: unpack_title(side),
         as_archive: menu.get_as_archive(),
         in_app: menu.get_in_app(),
         shares: menu.get_shares(),
@@ -682,6 +684,12 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
 fn name_encoding(side: i32) -> Option<rf_archive::NameEncoding> {
     let side = usize::from(side == 1);
     crate::windows::with_active(|c| c.name_encoding(side)).flatten()
+}
+
+/// The title of ‘이름’ 폴더에 풀기 in pane `side`; `None` when nothing is to unpack there.
+fn unpack_title(side: i32) -> Option<String> {
+    let side = usize::from(side == 1);
+    crate::windows::with_active(|c| c.unpack_title(side)).flatten()
 }
 
 /// The pane that has the keys: 0 the left one, 1 the right one.

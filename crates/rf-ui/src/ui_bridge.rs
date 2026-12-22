@@ -1949,6 +1949,7 @@ pub fn show_shortcuts(window: &MainWindow, os: Os) {
     shown.set_search(key(Command::Search));
     shown.set_flat_view(key(Command::FlatView));
     shown.set_open_location(key(Command::OpenLocation));
+    shown.set_unpack(key(Command::Unpack));
     shown.set_quick_look(key(Command::QuickLook));
     shown.set_cut(key(Command::Cut));
     shown.set_copy(key(Command::Copy));
@@ -2694,6 +2695,11 @@ fn pick_words(picker: &Picker) -> (String, String, String) {
             words::pick_restore_title().to_owned(),
             words::pick_restore_summary(items.len()),
             words::pick_restore_confirm().to_owned(),
+        ),
+        PickPurpose::Unpack => (
+            words::pick_unpack_title().to_owned(),
+            words::pick_unpack_summary(request.sources.len()),
+            words::pick_unpack_confirm().to_owned(),
         ),
     }
 }

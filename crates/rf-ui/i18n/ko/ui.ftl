@@ -45,6 +45,14 @@ command-open-with = 연결 프로그램으로 열기…
 # 압축 파일이기도 한 문서나 앱 파일(docx, jar), 그리고 폴더처럼 열리는 압축 파일.
 command-open-as-archive = 압축 파일로 열기
 command-open-in-app = 기본 프로그램으로 열기
+# 압축 파일의 메뉴 (ARC-05): 맨 위에 하나만 들었으면 그대로, 여럿이면 새 폴더에 푼다.
+command-unpack = 알아서 풀기
+# 나머지 방법의 하위 메뉴와, 압축 파일 안일 때 툴바의 단추.
+command-unpack-ways = 압축 풀기
+command-unpack-here = 여기에 풀기
+command-unpack-to = 위치를 골라 풀기…
+# 압축 파일 안에서 고른 항목을 그 압축 파일이 있는 폴더에.
+command-unpack-beside = 압축 파일 옆에 풀기
 command-quick-look = 빠른 보기
 command-open-terminal = 터미널에서 열기
 # 여러 폴더의 항목을 모은 목록에서: 항목이 든 폴더를 새 탭에 연다.

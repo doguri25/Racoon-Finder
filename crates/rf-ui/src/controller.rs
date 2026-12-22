@@ -4086,6 +4086,7 @@ impl Controller {
             "new-folder" => Command::NewFolder,
             "copy" => Command::CopyTo,
             "move" => Command::MoveTo,
+            "unpack" => Command::Unpack,
             "delete" => Command::Trash,
             "delete-permanently" => Command::DeletePermanently,
             "rename" => Command::Rename,
@@ -4176,7 +4177,8 @@ impl Controller {
             effects.extend(state.follow_properties());
             // Nothing that asks the user stays behind a hidden window.
             effects.extend(state.follow_background());
-            effects.extend(state.forget_passwords());
+            let forgets = state.forget_passwords(&effects);
+            effects.extend(forgets);
             effects.extend(state.check_folders_due(Instant::now()));
             effects
         };
@@ -4849,6 +4851,7 @@ impl Controller {
             window.set_can_back(tab.history().can_back());
             window.set_can_forward(tab.history().can_forward());
             window.set_can_up(tab.location().above().is_some());
+            window.set_in_archive(tab.location().holder().is_some());
             window.set_show_hidden(state.show_hidden());
             window.set_show_extensions(state.show_extensions());
             window.set_drag_default(ui_bridge::drag_default_number(state.drag_default()));

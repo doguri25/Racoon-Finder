@@ -315,6 +315,7 @@ fn an_archive_has_its_own_menus() {
     assert_eq!(
         titles(&row(&facts, WINDOWS)),
         [
+            "압축 파일 옆에 풀기",
             "복사…",
             "-",
             "복사",
@@ -335,6 +336,7 @@ fn an_archive_has_its_own_menus() {
     assert_eq!(
         ids(&row(&deep, WINDOWS)),
         [
+            "unpack",
             "copy",
             "copy-files",
             "",
@@ -359,6 +361,14 @@ fn an_archive_has_its_own_menus() {
             "속성",
         ]
     );
+    // The whole archive is unpacked from the empty part of the list.
+    let whole = ListMenuFacts {
+        unpack: Some("‘사진’ 폴더에 풀기".to_owned()),
+        ..facts.clone()
+    };
+    let shown = blank(&whole, WINDOWS);
+    assert_eq!(titles(&shown)[..3], ["알아서 풀기", "압축 풀기", "-"]);
+    assert_eq!(titles(&shown)[3..], titles(&folder));
     let encodings = titled(&folder, "이름 인코딩").children().expect("them");
     assert_eq!(encodings[0].id.as_str(), "encoding-auto");
     assert_eq!(encodings[0].checked, Some(true));
@@ -379,6 +389,35 @@ fn the_item_menu_opens_an_archive_the_other_way_too() {
     };
     assert_eq!(menu(true, false), "압축 파일로 열기");
     assert_eq!(menu(false, true), "기본 프로그램으로 열기");
+}
+
+#[test]
+fn archives_have_the_ways_to_unpack_them() {
+    let facts = ListMenuFacts {
+        unpack: Some("‘사진’ 폴더에 풀기".to_owned()),
+        in_app: true,
+        ..ListMenuFacts::default()
+    };
+    let items = row(&facts, WINDOWS);
+    let open = items.iter().position(|item| item.title == "열기");
+    let after = &items[open.expect("열기")..][..4];
+    assert_eq!(
+        titles(after),
+        ["열기", "기본 프로그램으로 열기", "알아서 풀기", "압축 풀기"]
+    );
+    assert_eq!(
+        (after[2].id.as_str(), after[2].shortcut.as_str()),
+        ("unpack", "<unpack>")
+    );
+    let ways = after[3].children().expect("the ways");
+    assert_eq!(
+        titles(ways),
+        ["여기에 풀기", "‘사진’ 폴더에 풀기", "위치를 골라 풀기…"]
+    );
+    assert_eq!(ids(ways), ["unpack-here", "unpack-named", "unpack-to"]);
+    // The folder's menu has none: its items are chosen for that.
+    let folder = blank(&facts, WINDOWS);
+    assert!(folder.iter().all(|item| item.title != "압축 풀기"));
 }
 
 #[test]

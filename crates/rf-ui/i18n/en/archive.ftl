@@ -9,6 +9,16 @@ archive-not-one = “{ $name }” isn't an archive that can be opened here
 # Items of an archive were dragged out of the window. Shown once a drag.
 archive-items-stay = Items in an archive can't be dragged out of the window. Copy them to a folder first.
 
+## Unpacking (ARC-05)
+
+# A menu item. $name: the new folder's name, from the archive's.
+unpack-into = Unpack into “{ $name }” Folder
+# For more than one archive.
+unpack-into-each = Unpack Each into Its Own Folder
+unpack-looking = Looking into the archives…
+unpack-no-archive = Select the archives to unpack first
+unpack-nothing = There is nothing in the archive
+
 ## The question before a file of an archive that runs as it opens (words::open_program). $name: the
 ## file's name.
 

@@ -13,8 +13,8 @@ use rf_core::{ErrorKind, VPath};
 use rf_jobs::testkit::{ResolverCall, ScriptedResolver, temp_files, tree};
 use rf_jobs::{
     ConflictPolicy, ErrorPolicy, ExecEnv, FailureReason, IssueKind, JobId, JobReport, JobSpec,
-    NonInteractive, Outcome, PasswordAsk, PreflightAnswer, Resolver, TransferMode, TransferOptions,
-    TransferSpec, execute,
+    NonInteractive, Outcome, PasswordAsk, PreflightAnswer, Resolver, TransferItem, TransferMode,
+    TransferOptions, TransferSpec, execute,
 };
 use rf_vfs::Vfs;
 use tar::{Builder, EntryType, Header};
@@ -54,18 +54,30 @@ impl Bench {
         JobSpec::Transfer(spec.expect("a job"))
     }
 
+    /// All of the archive into the folder `name`.
+    fn whole(&self, name: &str) -> JobSpec {
+        let item = TransferItem {
+            source: self.root.clone(),
+            target: VPath::local(self.out.path().join(name)).expect("a path"),
+        };
+        JobSpec::Transfer(TransferSpec::copies(vec![item], TransferOptions::default()))
+    }
+
+    fn run(&self, spec: &JobSpec, resolver: &dyn Resolver) -> JobReport {
+        execute(
+            JobId::generate(),
+            spec,
+            &ExecEnv::new(&self.vfs(), resolver),
+        )
+    }
+
     fn unpack_with(
         &self,
         items: &[&str],
         options: TransferOptions,
         resolver: &dyn Resolver,
     ) -> JobReport {
-        let spec = self.spec(items, self.out.path(), options);
-        execute(
-            JobId::generate(),
-            &spec,
-            &ExecEnv::new(&self.vfs(), resolver),
-        )
+        self.run(&self.spec(items, self.out.path(), options), resolver)
     }
 
     fn unpack(&self, items: &[&str], resolver: &dyn Resolver) -> JobReport {
@@ -244,6 +256,26 @@ fn an_archive_in_an_archive_asks_for_the_one_that_is_locked() {
     }
 }
 
+/// A whole archive is a folder without a name of its own.
+#[test]
+fn a_whole_archive_goes_into_a_new_folder() {
+    let bench = locked();
+    let resolver = ScriptedResolver::new().on_password(Some("가나다"), false);
+    let report = bench.run(&bench.whole("새 폴더"), &resolver);
+    assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
+    let made = ["", "/c", "/docs", "/docs/a", "/docs/b", "/open"];
+    assert_eq!(bench.out(), made.map(|name| format!("새 폴더{name}")));
+    assert_eq!(bench.read("새 폴더/docs/b"), b"b");
+    let folder = VPath::local(bench.out.path().join("새 폴더")).expect("a path");
+    assert_eq!(report.outputs, [folder]);
+
+    // One that is no archive says so, and leaves no folder.
+    let bench = Bench::new("a.zip", b"no zip at all");
+    let report = bench.run(&bench.whole("b"), &NonInteractive);
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert_eq!(bench.out(), Vec::<String>::new());
+}
+
 /// The archive says of its items that they are larger than they are: what is asked is what it says.
 #[test]
 fn an_archive_that_swells_asks_before_it_starts() {
@@ -265,20 +297,26 @@ fn an_archive_that_swells_asks_before_it_starts() {
     };
     // Together they are over a gigabyte, neither is alone.
     let bench = item(600 << 20);
-    let resolver = ScriptedResolver::new().on_preflight(PreflightAnswer::Cancel);
-    let report = bench.unpack(&["large"], &resolver);
-    assert_eq!(report.outcome, Outcome::Cancelled);
-    let issue = swells(&report).expect("it swells");
-    let len = std::fs::metadata(bench.archives.path().join("a.zip")).expect("there");
-    assert_eq!(issue.target, bench.file());
-    assert_eq!(
-        issue.kind,
-        IssueKind::Inflates {
-            packed: len.len(),
-            size: 1200 << 20
-        }
-    );
-    assert_eq!(bench.out(), Vec::<String>::new());
+    let options = TransferOptions::default();
+    for spec in [
+        bench.spec(&["large"], bench.out.path(), options),
+        bench.whole("a"),
+    ] {
+        let resolver = ScriptedResolver::new().on_preflight(PreflightAnswer::Cancel);
+        let report = bench.run(&spec, &resolver);
+        assert_eq!(report.outcome, Outcome::Cancelled);
+        let issue = swells(&report).expect("it swells");
+        let len = std::fs::metadata(bench.archives.path().join("a.zip")).expect("there");
+        assert_eq!(issue.target, bench.file());
+        assert_eq!(
+            issue.kind,
+            IssueKind::Inflates {
+                packed: len.len(),
+                size: 1200 << 20
+            }
+        );
+        assert_eq!(bench.out(), Vec::<String>::new());
+    }
 
     let bench = item(500 << 20);
     let report = bench.unpack(&["large"], &NonInteractive);
@@ -556,14 +594,22 @@ fn an_undo_takes_back_what_was_unpacked() {
     let config = EngineConfig::new(vfs, Arc::new(NonInteractive));
     let (engine, events) = JobEngine::start(config);
     let options = TransferOptions::default();
-    let id = engine.submit(bench.spec(&["docs", "c"], bench.out.path(), options));
-    let report = wait_finished(&events, id, WAIT);
-    assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
-    assert_eq!(bench.read("docs/a"), noise);
-    let undone = engine.undo().expect("something to undo");
-    let report = wait_finished(&events, undone, WAIT);
-    assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
-    assert_eq!(bench.out(), Vec::<String>::new());
+    for (spec, name) in [
+        (
+            bench.spec(&["docs", "c"], bench.out.path(), options),
+            "docs/a",
+        ),
+        (bench.whole("새 폴더"), "새 폴더/docs/a"),
+    ] {
+        let id = engine.submit(spec);
+        let report = wait_finished(&events, id, WAIT);
+        assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
+        assert_eq!(bench.read(name), noise);
+        let undone = engine.undo().expect("something to undo");
+        let report = wait_finished(&events, undone, WAIT);
+        assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
+        assert_eq!(bench.out(), Vec::<String>::new());
+    }
     let archive = bench.archives.path().join("a.zip");
     assert_eq!(std::fs::read(archive).expect("there"), bytes);
     assert!(engine.shutdown(WAIT));

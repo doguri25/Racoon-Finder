@@ -101,3 +101,9 @@ pick-restore-summary = { $count ->
        *[other] Trash
     }
 pick-restore-confirm = Restore Here
+pick-unpack-title = Unpack To
+pick-unpack-summary = { $count ->
+        [one] 1 archive
+       *[other] { $count } archives
+    }
+pick-unpack-confirm = Unpack Here

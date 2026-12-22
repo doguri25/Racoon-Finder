@@ -8,6 +8,7 @@
 
 job-noun-copy = Copy
 job-noun-move = Move
+job-noun-unpack = Unpack
 job-noun-open = Open
 job-noun-trash = { $os ->
         [windows] Move to Recycle Bin
@@ -32,6 +33,7 @@ job-paused = Paused
 job-doing =
     { $work ->
         [copy] Copying
+        [unpack] Unpacking
         [move] Moving
         [open] Opening
         [trash] { $os ->
@@ -50,6 +52,7 @@ job-doing =
 job-done =
     { $work ->
         [copy] Copied
+        [unpack] Unpacked
         [move] Moved
         [trash] { $os ->
             [windows] Moved to the Recycle Bin
@@ -67,6 +70,7 @@ job-done =
 job-done-with-errors =
     { $work ->
         [copy] Copied
+        [unpack] Unpacked
         [move] Moved
         [trash] { $os ->
             [windows] Moved to the Recycle Bin
@@ -84,6 +88,7 @@ job-done-with-errors =
 job-cancelled =
     { $work ->
         [copy] Copying
+        [unpack] Unpacking
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -101,6 +106,7 @@ job-cancelled =
 job-aborted =
     { $work ->
         [copy] Copying
+        [unpack] Unpacking
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -119,6 +125,7 @@ job-aborted =
 job-ended =
     { $work ->
         [copy] Copying
+        [unpack] Unpacking
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -161,6 +168,7 @@ job-window-failed = Couldn't open the job panel's window, so the panel is back u
 job-report-done =
     { $work ->
         [copy] { $count } copied
+        [unpack] { $count } unpacked
         [move] { $count } moved
         [trash] { $count } moved to the { $os ->
             [windows] Recycle Bin
@@ -200,6 +208,7 @@ job-journal-error = Couldn't save the job journal. The jobs go on, but if the ap
 job-notice-done =
     { $work ->
         [copy] Copying
+        [unpack] Unpacking
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -220,6 +229,7 @@ job-notice-done =
 job-notice-done-with-errors =
     { $work ->
         [copy] Copying
+        [unpack] Unpacking
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -265,6 +275,7 @@ job-items-done =
            *[other] { $count } items
         } { $work ->
             [copy] copied
+            [unpack] unpacked
             [move] moved
             [trash] moved to the { $os ->
                 [windows] Recycle Bin
@@ -292,6 +303,7 @@ job-items-partly-done =
        *[other] { $count } items
     } { $work ->
         [copy] copied
+        [unpack] unpacked
         [move] moved
         [trash] moved to the { $os ->
             [windows] Recycle Bin
@@ -372,6 +384,7 @@ job-failures-title = Items Not Processed
 job-stopped =
     { $work ->
         [copy] Copying
+        [unpack] Unpacking
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -396,6 +409,7 @@ job-stopped-left-unknown = the items left weren't processed
 job-stopped-note-last =
     { $work ->
         [copy] Copying
+        [unpack] Unpacking
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -414,6 +428,7 @@ job-stopped-note-last =
 job-stopped-note-left =
     { $work ->
         [copy] Copying
+        [unpack] Unpacking
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -432,6 +447,7 @@ job-stopped-note-left =
        *[other] the { $count } items after them were
     } not processed. To finish, start { $work ->
         [copy] copying
+        [unpack] unpacking
         [move] moving
         [trash] moving to the { $os ->
             [windows] Recycle Bin
@@ -450,6 +466,7 @@ job-stopped-note-left =
 job-stopped-note =
     { $work ->
         [copy] Copying
+        [unpack] Unpacking
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -465,6 +482,7 @@ job-stopped-note =
        *[other] The job
     } stopped at the items below, and the items after them were not processed. To finish, start { $work ->
         [copy] copying
+        [unpack] unpacking
         [move] moving
         [trash] moving to the { $os ->
             [windows] Recycle Bin
@@ -485,6 +503,7 @@ job-stopped-note =
 error-ask-title =
     An error occurred while { $work ->
         [copy] copying
+        [unpack] unpacking
         [move] moving
         [trash] moving to the { $os ->
             [windows] Recycle Bin

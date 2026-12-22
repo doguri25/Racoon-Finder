@@ -65,6 +65,9 @@ failure-link-needs-privilege = 심볼릭 링크를 만들려면 개발자 모드
 failure-link-target-missing = 링크가 가리키는 대상이 없습니다
 failure-changed-since-linked = 링크가 바뀌었거나 다른 항목으로 대체되어 되돌리지 않았습니다
 failure-temp-left-behind = 임시 파일을 지우지 못해 남아 있습니다
+# 풀려던 파일이 압축 파일이 아닐 때와, 압축 파일 안의 한 항목을 풀 수 없을 때.
+failure-no-archive = 압축 파일이 아니거나 이 앱이 읽을 수 없는 형식입니다
+failure-compressed-unknown = 이 앱이 풀 수 없는 방식으로 압축되어 있습니다
 failure-trash-item-changed = 휴지통이 바뀌었습니다. 목록을 새로 고친 뒤 다시 해 주세요.
 failure-original-folder-gone = 원래 폴더가 없습니다. 위치를 골라 꺼내기…로 다른 폴더에 꺼낼 수 있습니다.
 failure-left-the-trash = 휴지통에 더 이상 없습니다(다른 앱이 꺼냈거나 지웠습니다). 목록을 새로 고쳐 보세요.

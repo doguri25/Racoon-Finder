@@ -73,3 +73,6 @@ pick-link-summary = 항목 { $count }개의 { $kind }
 pick-restore-title = 위치를 골라 꺼내기
 pick-restore-summary = 휴지통의 항목 { $count }개
 pick-restore-confirm = 여기로 꺼내기
+pick-unpack-title = 어디에 풀까요?
+pick-unpack-summary = 압축 파일 { $count }개
+pick-unpack-confirm = 여기에 풀기

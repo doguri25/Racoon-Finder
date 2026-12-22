@@ -46,6 +46,14 @@ command-open-with = Open With…
 # A document or app file that is an archive too (docx, jar), and an archive that opens as a folder.
 command-open-as-archive = Open as Archive
 command-open-in-app = Open in Default App
+# The menu of archives (ARC-05): one item at the top comes out as it is, more into a new folder.
+command-unpack = Unpack Automatically
+# The submenu of the other ways, and the toolbar's button in an archive.
+command-unpack-ways = Unpack
+command-unpack-here = Unpack Here
+command-unpack-to = Unpack To…
+# What is chosen in an archive, into the folder the archive is in.
+command-unpack-beside = Unpack Beside Archive
 command-quick-look = Quick Look
 command-open-terminal = Open in Terminal
 # In a list of many folders: opens the folder an item is in, in a new tab.

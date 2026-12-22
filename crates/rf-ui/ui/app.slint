@@ -104,6 +104,8 @@ export component MainWindow inherits Window {
     in property <bool> can-back;
     in property <bool> can-forward;
     in property <bool> can-up;
+    // The active pane shows the inside of an archive: 압축 풀기 in the place of 새 폴더.
+    in property <bool> in-archive;
     // The lines of the visit history's menu (NAV-04), which Rust fills as it opens
     // (`visits-asked`).
     in property <[VisitEntry]> visit-entries;
@@ -1377,13 +1379,14 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         spacing: Theme.gap-xs;
 
+                        // Nothing is made in an archive: it is unpacked there.
                         TextButton {
                             compact: root.compact;
-                            icon: "new-folder";
-                            keys: Shortcuts.new-folder;
-                            text: Tr.command-new-folder;
+                            icon: root.in-archive ? "unpack" : "new-folder";
+                            keys: root.in-archive ? Shortcuts.unpack : Shortcuts.new-folder;
+                            text: root.in-archive ? Tr.command-unpack-ways : Tr.command-new-folder;
                             clicked => {
-                                root.command("new-folder");
+                                root.command(root.in-archive ? "unpack" : "new-folder");
                             }
                         }
                         TextButton {

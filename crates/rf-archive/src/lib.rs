@@ -32,6 +32,6 @@ mod tar;
 mod times;
 mod zip;
 
-pub use format::{Format, unpacked_name};
+pub use format::{Format, unpacked_name, whole_name};
 pub use names::NameEncoding;
 pub use provider::{ArchiveProvider, Options};

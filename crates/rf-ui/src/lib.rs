@@ -35,6 +35,7 @@ pub mod theme;
 pub mod thumbs;
 pub mod tree;
 pub mod ui_bridge;
+pub mod unpack;
 pub mod update;
 pub mod windows;
 pub mod winx;

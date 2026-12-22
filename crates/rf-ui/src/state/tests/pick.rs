@@ -82,7 +82,7 @@ fn the_submit(effects: &[Effect]) -> (JobSpec, Option<usize>) {
     }
 }
 
-fn folder_facts() -> TargetFacts {
+pub(super) fn folder_facts() -> TargetFacts {
     TargetFacts {
         folder: Ok(()),
         writable: true,

@@ -28,6 +28,7 @@ use crate::pick::Picker;
 use crate::resolver::QuestionId;
 use crate::search::{Search, SearchError, SearchForm};
 use crate::state::FolderView;
+use crate::unpack::Unpack;
 use crate::update::NewVersion;
 use crate::words::{self, JobWork};
 use rf_search::{NamePattern, PatternError, PatternSyntax};
@@ -85,7 +86,7 @@ impl Modal {
             Modal::Preflight(question) => Some(question.id),
             Modal::Password(dialog) => match dialog.asks {
                 PasswordFor::Job(id) => Some(id),
-                PasswordFor::List(_) => None,
+                PasswordFor::List(_) | PasswordFor::Unpack { .. } => None,
             },
             Modal::Name(_)
             | Modal::Confirm(_)
@@ -123,6 +124,8 @@ pub enum PasswordFor {
     List(VPath),
     /// A job, with this question.
     Job(QuestionId),
+    /// The look into archives to unpack, `asked` for, before the job: the list at `path` is locked.
+    Unpack { path: VPath, asked: Unpack },
 }
 
 /// What a name window names.

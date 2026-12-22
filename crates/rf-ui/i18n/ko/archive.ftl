@@ -9,6 +9,16 @@ archive-not-one = ‘{ $name }’은(는) 여기서 열 수 있는 압축 파일
 # 압축 파일 안의 항목을 창 밖으로 끌고 나갔을 때 한 번 뜬다.
 archive-items-stay = 압축 파일 안의 항목은 창 밖으로 끌 수 없습니다. 먼저 폴더로 복사하세요.
 
+## 압축 풀기 (ARC-05)
+
+# 메뉴의 항목. $name: 새 폴더의 이름(압축 파일 이름에서).
+unpack-into = ‘{ $name }’ 폴더에 풀기
+# 압축 파일을 여럿 골랐을 때.
+unpack-into-each = 압축 파일마다 새 폴더에 풀기
+unpack-looking = 압축 파일을 살펴보는 중…
+unpack-no-archive = 풀 압축 파일을 먼저 선택하세요
+unpack-nothing = 압축 파일이 비어 있습니다
+
 ## 압축 파일 안의 파일이 열면 실행되는 것일 때 먼저 묻는 창 (words::open_program). $name: 파일 이름.
 
 open-program-title = 실행되는 파일

@@ -94,6 +94,7 @@ mod tabs;
 mod trash;
 mod tray;
 mod undo_list;
+mod unpack;
 mod update;
 mod view;
 pub mod view_menu;
@@ -966,6 +967,7 @@ impl AppState {
             Command::Redo => self.redo(),
             Command::CopyTo => self.open_picker(side, TransferMode::Copy),
             Command::MoveTo => self.open_picker(side, TransferMode::Move),
+            Command::Unpack => self.unpack(side),
             Command::ToggleDualPane => self.toggle_dual(),
             Command::ToggleSplit => self.toggle_split(),
             Command::ToggleTree => self.toggle_tree(),

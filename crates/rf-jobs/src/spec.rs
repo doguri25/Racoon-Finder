@@ -169,6 +169,18 @@ impl TransferSpec {
         })
     }
 
+    /// The copies `items`, each under the name its target has. A source may be the inside of an
+    /// archive (`VPath::archive`), which has no name: all of it goes into a folder.
+    pub fn copies(items: Vec<TransferItem>, options: TransferOptions) -> Self {
+        Self {
+            mode: TransferMode::Copy,
+            items,
+            options,
+            retried: false,
+            to_open: false,
+        }
+    }
+
     /// The copy of `file` into the folder `folder`, which holds nothing, for an app to open: an app
     /// opens files of the disk alone, and `file` may be in an archive. A link gives the file it
     /// leads to.

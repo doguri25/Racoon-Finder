@@ -502,6 +502,7 @@ impl AppState {
             Some(Modal::Password(dialog)) => match dialog.asks.clone() {
                 PasswordFor::Job(id) => AppState::job_password_refused(id),
                 PasswordFor::List(path) => self.password_refused(&path),
+                PasswordFor::Unpack { .. } => Vec::new(),
             },
             Some(Modal::Conflict(question)) => vec![Effect::Job(JobEffect::AnswerConflict(
                 question.id,
@@ -975,6 +976,7 @@ impl AppState {
             effects.extend(self.select_outputs(side, slice::from_ref(output), marks.as_deref()));
         }
         effects.extend(self.select_made_links(work, origin, &report, marks.as_deref()));
+        effects.extend(self.select_unpacked(work, origin, &report, marks.as_deref()));
         let asked_again = self.walk_on(walk.as_ref(), &report, &mut effects);
         // What a paste made is selected in the pane it was asked in, as File Explorer does;
         // what it could not make (a failure) is not among its outputs.
@@ -1123,7 +1125,7 @@ impl AppState {
     /// instead.
     fn done_toast(&mut self, work: JobWork, report: &JobReport) -> Option<Effect> {
         let (text, action) = match (report.outcome, work) {
-            (Outcome::Completed, JobWork::Copy | JobWork::Move) => {
+            (Outcome::Completed, JobWork::Copy | JobWork::Move | JobWork::Unpack) => {
                 let work = if report.copied_instead_of_moved {
                     JobWork::Copy
                 } else {
@@ -1170,6 +1172,24 @@ impl AppState {
         let action = report.undo.clone().map(ToastAction::Undo);
         let gone = deleted_for_good(report).count();
         Some(self.toast_for(words::and_gone(text, gone), action, Some(MOVE_TOAST_TIME)))
+    }
+
+    /// What came out of archives is selected in the pane it was asked in, when that shows it.
+    fn select_unpacked(
+        &mut self,
+        work: JobWork,
+        origin: Option<usize>,
+        report: &JobReport,
+        marks: Option<&[(u64, u64)]>,
+    ) -> Vec<Effect> {
+        let ended = matches!(
+            report.outcome,
+            Outcome::Completed | Outcome::CompletedWithErrors
+        );
+        match origin.filter(|_| work == JobWork::Unpack && ended) {
+            Some(side) => self.select_outputs(side, &report.outputs, marks),
+            None => Vec::new(),
+        }
     }
 
     /// What a link job made is selected in the pane it was asked in, so that the new links are

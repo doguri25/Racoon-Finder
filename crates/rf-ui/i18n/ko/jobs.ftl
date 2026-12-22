@@ -1,12 +1,13 @@
 # 작업: 작업 패널의 줄, 끝난 작업의 알림, 트레이.
 #
-# $work는 작업이 하는 일이다: copy, move, open(압축 파일 안의 파일을 열기), trash(휴지통으로),
+# $work는 작업이 하는 일이다: copy, move, unpack(압축 풀기), open(압축 파일 안의 파일을 열기), trash(휴지통으로),
 # delete(영구 삭제), rename, create, link(링크 만들기), restore(휴지통에서 복원), undo, redo, other(이 판이 이름을 모르는 일).
 
 ## 작업의 이름 (words::JobWork::noun)
 
 job-noun-copy = 복사
 job-noun-move = 이동
+job-noun-unpack = 압축 풀기
 job-noun-open = 열기
 job-noun-trash = 휴지통으로 보내기
 job-noun-delete = 영구 삭제
@@ -25,6 +26,7 @@ job-paused = 일시정지됨
 job-doing =
     { $work ->
         [copy] 복사 중
+        [unpack] 압축 푸는 중
         [move] 이동 중
         [open] 여는 중
         [trash] 휴지통으로 보내는 중
@@ -40,6 +42,7 @@ job-doing =
 job-done =
     { $work ->
         [copy] 복사했습니다
+        [unpack] 압축을 풀었습니다
         [move] 이동했습니다
         [trash] 휴지통으로 보냈습니다
         [delete] 삭제했습니다
@@ -54,6 +57,7 @@ job-done =
 job-done-with-errors =
     { $work ->
         [copy] 복사했지만 일부 항목을 처리하지 못했습니다
+        [unpack] 압축을 풀었지만 일부 항목을 처리하지 못했습니다
         [move] 이동했지만 일부 항목을 처리하지 못했습니다
         [trash] 휴지통으로 보냈지만 일부 항목을 처리하지 못했습니다
         [delete] 삭제했지만 일부 항목을 처리하지 못했습니다
@@ -68,6 +72,7 @@ job-done-with-errors =
 job-cancelled =
     { $work ->
         [copy] 복사를 취소했습니다
+        [unpack] 압축 풀기를 취소했습니다
         [move] 이동을 취소했습니다
         [trash] 휴지통으로 보내기를 취소했습니다
         [delete] 삭제를 취소했습니다
@@ -82,6 +87,7 @@ job-cancelled =
 job-aborted =
     { $work ->
         [copy] 문제가 생겨 복사를 중단했습니다
+        [unpack] 문제가 생겨 압축 풀기를 중단했습니다
         [move] 문제가 생겨 이동을 중단했습니다
         [trash] 문제가 생겨 휴지통으로 보내기를 중단했습니다
         [delete] 문제가 생겨 삭제를 중단했습니다
@@ -97,6 +103,7 @@ job-aborted =
 job-ended =
     { $work ->
         [copy] 복사를 끝냈습니다
+        [unpack] 압축 풀기를 끝냈습니다
         [move] 이동을 끝냈습니다
         [trash] 휴지통으로 보내기를 끝냈습니다
         [delete] 삭제를 끝냈습니다
@@ -130,6 +137,7 @@ job-window-failed = 작업 패널 창을 열지 못해 창 아래에 다시 붙�
 job-report-done =
     { $work ->
         [copy] 복사
+        [unpack] 압축 풀기
         [move] 이동
         [trash] 휴지통
         [delete] 삭제
@@ -160,6 +168,7 @@ job-journal-error = 작업 기록을 저장하지 못했습니다. 작업은 계
 job-notice-done =
     { $work ->
         [copy] 복사를 마쳤습니다 · 항목 { $count }개
+        [unpack] 압축 풀기를 마쳤습니다 · 항목 { $count }개
         [move] 이동을 마쳤습니다 · 항목 { $count }개
         [trash] 휴지통으로 보내기를 마쳤습니다 · 항목 { $count }개
         [delete] 삭제를 마쳤습니다 · 항목 { $count }개
@@ -174,6 +183,7 @@ job-notice-done =
 job-notice-done-with-errors =
     { $work ->
         [copy] 복사를 마쳤지만 항목 { $failed }개를 처리하지 못했습니다
+        [unpack] 압축 풀기를 마쳤지만 항목 { $failed }개를 처리하지 못했습니다
         [move] 이동을 마쳤지만 항목 { $failed }개를 처리하지 못했습니다
         [trash] 휴지통으로 보내기를 마쳤지만 항목 { $failed }개를 처리하지 못했습니다
         [delete] 삭제를 마쳤지만 항목 { $failed }개를 처리하지 못했습니다
@@ -203,6 +213,7 @@ tray-ask-menu-bar = 작업이 끝날 때까지 메뉴 막대에서 계속할까�
 job-items-done =
     항목 { $count }개를 { $work ->
         [copy] 복사했습니다
+        [unpack] 풀었습니다
         [move] 이동했습니다
         [trash] 휴지통으로 보냈습니다
         [delete] 삭제했습니다
@@ -220,6 +231,7 @@ job-items-skipped = 항목 { $count }개를 건너뛰었습니다
 job-items-partly-done =
     항목 { $count }개 중 { $done }개를 { $work ->
         [copy] 복사했습니다
+        [unpack] 풀었습니다
         [move] 이동했습니다
         [trash] 휴지통으로 보냈습니다
         [delete] 삭제했습니다
@@ -265,6 +277,7 @@ job-failures-title = 처리하지 못한 항목
 job-stopped =
     { $work ->
         [copy] 복사를 중단했습니다
+        [unpack] 압축 풀기를 중단했습니다
         [move] 이동을 중단했습니다
         [trash] 휴지통으로 보내기를 중단했습니다
         [delete] 삭제를 중단했습니다
@@ -283,6 +296,7 @@ job-stopped-left-unknown = 남은 항목은 처리하지 않았습니다
 job-stopped-note-last =
     { $work ->
         [copy] 복사를 중단했습니다. 아래 항목에서 멈췄습니다.
+        [unpack] 압축 풀기를 중단했습니다. 아래 항목에서 멈췄습니다.
         [move] 이동을 중단했습니다. 아래 항목에서 멈췄습니다.
         [trash] 휴지통으로 보내기를 중단했습니다. 아래 항목에서 멈췄습니다.
         [delete] 삭제를 중단했습니다. 아래 항목에서 멈췄습니다.
@@ -298,6 +312,7 @@ job-stopped-note-last =
 job-stopped-note-left =
     { $work ->
         [copy] 복사를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목 { $count }개는 처리하지 않았습니다. 마저 하려면 복사를 다시 시작하세요.
+        [unpack] 압축 풀기를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목 { $count }개는 처리하지 않았습니다. 마저 하려면 압축 풀기를 다시 시작하세요.
         [move] 이동을 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목 { $count }개는 처리하지 않았습니다. 마저 하려면 이동을 다시 시작하세요.
         [trash] 휴지통으로 보내기를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목 { $count }개는 처리하지 않았습니다. 마저 하려면 휴지통으로 보내기를 다시 시작하세요.
         [delete] 삭제를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목 { $count }개는 처리하지 않았습니다. 마저 하려면 삭제를 다시 시작하세요.
@@ -313,6 +328,7 @@ job-stopped-note-left =
 job-stopped-note =
     { $work ->
         [copy] 복사를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목은 처리하지 않았습니다. 마저 하려면 복사를 다시 시작하세요.
+        [unpack] 압축 풀기를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목은 처리하지 않았습니다. 마저 하려면 압축 풀기를 다시 시작하세요.
         [move] 이동을 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목은 처리하지 않았습니다. 마저 하려면 이동을 다시 시작하세요.
         [trash] 휴지통으로 보내기를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목은 처리하지 않았습니다. 마저 하려면 휴지통으로 보내기를 다시 시작하세요.
         [delete] 삭제를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목은 처리하지 않았습니다. 마저 하려면 삭제를 다시 시작하세요.
@@ -330,6 +346,7 @@ job-stopped-note =
 error-ask-title =
     { $work ->
         [copy] 복사
+        [unpack] 압축 풀기
         [move] 이동
         [trash] 휴지통으로 보내기
         [delete] 영구 삭제

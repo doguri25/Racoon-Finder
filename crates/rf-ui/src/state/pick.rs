@@ -247,6 +247,12 @@ impl AppState {
             self.remember_target(folder.clone());
             return super::trash::restore_into(items, &folder, origin);
         }
+        if let (PickPurpose::Unpack, Some(folder)) = (&picker.purpose, picker.target.clone()) {
+            let (archives, origin) = (picker.request.sources.clone(), picker.origin);
+            self.close();
+            self.remember_target(folder.clone());
+            return self.unpack_into(archives, &folder, origin);
+        }
         if let (PickPurpose::Link { kind }, Some(folder)) = (&picker.purpose, picker.target.clone())
         {
             let (kind, origin) = (*kind, picker.origin);

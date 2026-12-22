@@ -57,6 +57,7 @@ mod trash;
 mod tray;
 mod trees;
 mod undo_list;
+mod unpack;
 mod update;
 mod view;
 mod windows;

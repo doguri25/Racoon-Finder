@@ -11924,6 +11924,32 @@ fn f6_takes_the_keys_to_the_tree_rust_names_and_one_that_goes_gives_them_to_the_
     assert_eq!(calls.take(), ["tree 0"]);
 }
 
+/// In an archive, where no folder is made, 압축 풀기 takes the place of 새 폴더 with its key.
+#[test]
+fn the_toolbar_unpacks_in_an_archive() {
+    let window = window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_command(move |name| record.note(name.to_string()));
+    ui_bridge::show_shortcuts(&window, Os::Windows);
+    let there = |label: &str| labelled(&window, label, AccessibleRole::Button);
+    assert!(there("압축 풀기").is_empty());
+    let place = centre_of(&window, "새 폴더", AccessibleRole::Button);
+
+    window.set_in_archive(true);
+    assert!(there("새 폴더").is_empty());
+    let keys = there("압축 풀기")[0].accessible_description();
+    assert_eq!(keys.as_deref(), Some("Ctrl+Shift+X"));
+    let unpack = centre_of(&window, "압축 풀기", AccessibleRole::Button);
+    assert!((unpack.y - place.y).abs() < 1.0);
+    click_at(&window, unpack.x, unpack.y);
+    assert_eq!(calls.take(), ["unpack"]);
+
+    window.set_in_archive(false);
+    click_at(&window, place.x, place.y);
+    assert_eq!(calls.take(), ["new-folder"]);
+}
+
 #[test]
 fn a_hidden_toolbar_leaves_the_panes_their_path_rows_and_the_view_menu_its_key() {
     let window = window();
