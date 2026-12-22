@@ -12,12 +12,12 @@ jobs:
   hunt:
     name: hunt (${{ matrix.variant }} ${{ matrix.copy }})
     runs-on: windows-latest
-    timeout-minutes: 7
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
-        variant: [full]
-        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
+        variant: [full, nowindow]
+        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@v7
       - shell: pwsh
@@ -34,13 +34,8 @@ jobs:
           }
           Get-ChildItem pkg | Format-Table Name, Length
           pip install --quiet pyyaml
-          python -c "import yaml; s=[s for s in yaml.safe_load(open('.github/workflows/demo.yml',encoding='utf-8'))['jobs']['installer']['steps'] if s.get('name','').startswith('Smoke')][0]; open('smoke.ps1','w',encoding='utf-8').write(s['run']); b=[s for s in yaml.safe_load(open('.github/workflows/demo.yml',encoding='utf-8'))['jobs']['installer']['steps'] if s.get('name','').startswith('Build')][0]; open('build.ps1','w',encoding='utf-8').write(b['run'])"
+          python -c "import yaml; t=[s for s in yaml.safe_load(open('.github/workflows/demo.yml',encoding='utf-8'))['jobs']['installer']['steps']]; r=lambda n:[s for s in t if s.get('name','').startswith(n)][0]['run']; open('build.ps1','w',encoding='utf-8').write(r('Build')); h=r('Smoke'); open('head.ps1','w',encoding='utf-8').write(h[:h.index('$'+'before = Read-Keys')])"
           . ./build.ps1
-          if ('${{ matrix.variant }}' -eq 'nowindow') {
-            $lines = Get-Content smoke.ps1 | Where-Object { $_ -notmatch "Run-App 'the second start'" -and $_ -notmatch 'after a second start the resident app shows' -and $_ -notmatch '\$i -lt 20 -and \[Shown\]' }
-            Set-Content smoke.ps1 $lines
-          }
-          (Select-String smoke.ps1 -Pattern 'second start').Count
       - name: Watch
         shell: pwsh
         env:
@@ -72,47 +67,174 @@ jobs:
             public static List<string> All() { var l = new List<string>(); EnumWindows((w, s) => { if (IsWindowVisible(w)) l.Add(One(w)); return true; }, IntPtr.Zero); return l; }
           }
           "@
-          function Post($title, $text) {
+          $api = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/check-runs"; $id = $null
+          function Post($text) {
             if ($text.Length -gt 60000) { $text = $text.Substring(0, 60000) }
-            $body = @{ name = "hunt $env:WHO $title"; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = $title; summary = "$env:WHO"; text = $text } } | ConvertTo-Json -Depth 5
-            Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/check-runs" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType 'application/json' -TimeoutSec 30 | Out-Null
+            $body = @{ name = "hunt $env:WHO"; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = 'beat'; summary = "$(Get-Date -Format 'HH:mm:ss')"; text = $text } } | ConvertTo-Json -Depth 5
+            $to = if ($script:id) { @{ Method = 'Patch'; Uri = "$api/$script:id" } } else { @{ Method = 'Post'; Uri = $api } }
+            $made = Invoke-RestMethod @to -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType 'application/json' -TimeoutSec 20
+            $script:id = $made.id
           }
           $trace = [System.Collections.Generic.List[string]]::new()
-          $until = (Get-Date).AddSeconds(170); $last = ''
-          while ((Get-Date) -lt $until) {
-            if (Test-Path finished) { $trace; Stop-Transcript; exit }
+          $began = Get-Date; $last = ''; $beat = $began
+          while ((Get-Date) -lt $began.AddSeconds(280)) {
+            $done = Test-Path finished
             $now = [W]::One([W]::GetForegroundWindow())
             if ($now -ne $last) { $trace.Add("$(Get-Date -Format 'HH:mm:ss.fff') front: $now"); $last = $now }
+            if ($done -or (Get-Date) -ge $beat) {
+              $beat = (Get-Date).AddSeconds(15)
+              $events = Get-WinEvent -FilterHashtable @{ LogName = 'Application', 'System'; Level = 1, 2, 3; StartTime = $began.AddSeconds(-60) } -ErrorAction SilentlyContinue | Select-Object -First 25 | ForEach-Object { "$($_.TimeCreated.ToString('HH:mm:ss')) $($_.ProviderName) $($_.Id) $(($_.Message -replace '\s+', ' ') | ForEach-Object { $_.Substring(0, [Math]::Min(400, $_.Length)) })" }
+              $running = Get-Process | Where-Object { $_.ProcessName -match 'raccoon|unins|setup|_unins|Terminal|hosted|Runner|pwsh|explorer|WerFault' } | ForEach-Object { "$($_.Id) $($_.ProcessName)" }
+              Post ("```````n" + ($trace -join "`n") + "`n--- windows`n" + ([W]::All() -join "`n") + "`n--- running`n" + ($running -join "`n") + "`n--- events`n" + ($events -join "`n") + "`n``````")
+            }
+            if ($done) { break }
             Start-Sleep -Milliseconds 100
           }
-          Post 'trace' ("```````n" + ($trace -join "`n") + "`n--- windows`n" + ([W]::All() -join "`n") + "`n--- log`n" + ((Get-Content smoke.log -ErrorAction SilentlyContinue | Select-Object -Last 120) -join "`n") + "`n``````")
-          try {
-            Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-            $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
-            $full = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
-            [System.Drawing.Graphics]::FromImage($full).CopyFromScreen($area.X, $area.Y, 0, 0, $full.Size)
-            $small = [System.Drawing.Bitmap]::new($full, 800, [int](800 * $area.Height / $area.Width))
-            $jpeg = [System.IO.MemoryStream]::new(); $small.Save($jpeg, [System.Drawing.Imaging.ImageFormat]::Jpeg)
-            Post 'screen' ([Convert]::ToBase64String($jpeg.ToArray()))
-          } catch { Post 'noscreen' "$_" }
-          $all = Get-CimInstance Win32_Process
-          Post 'processes' ("```````n" + (($all | ForEach-Object { "$($_.ProcessId) <- $($_.ParentProcessId) s$($_.SessionId) $($_.Name) $($_.CommandLine)" }) -join "`n") + "`n``````")
-          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
-          if (Test-Path $cdb) {
-            foreach ($p in $all | Where-Object { $_.Name -in 'raccoon-finder.exe', 'pwsh.exe', 'conhost.exe', 'Runner.Worker.exe', 'Runner.Listener.exe', 'explorer.exe', 'WindowsTerminal.exe', 'OpenConsole.exe', 'hosted-compute-agent.exe' -and $_.ProcessId -ne $PID }) {
-              $job = Start-Job { & $using:cdb -pv -p $using:p.ProcessId -c '~*k 30; qd' 2>&1 | Out-String }
-              $null = Wait-Job $job -Timeout 40
-              Post "stacks $($p.Name) $($p.ProcessId)" ("```````n" + (Receive-Job $job | Out-String) + "`n``````")
-            }
-          } else { Post 'nocdb' 'no cdb' }
+          $trace; Stop-Transcript
           '@
           Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', 'watch.ps1' -WorkingDirectory $PWD
-      - name: Smoke
-        timeout-minutes: 4
+      - name: install
         shell: pwsh
         run: |
-          Start-Transcript smoke.log | Out-Null
-          try { . ./smoke.ps1 } finally { Set-Content finished yes; Stop-Transcript | Out-Null }
+          . ./head.ps1
+          $before = Read-Keys
+          $before | Export-Clixml before.xml
+          $resident = "`"$exe`" --resident"
+          # 1. The install with the replacement and the start at sign-in, then its removal.
+          Assert-Run 'before the first install' $null
+          $log = Install 'install' '/TASKS="winx,resident"'
+          # The installer goes on when --winx on fails and only logs it: the job must not.
+          if ($log -match '--winx on failed') { throw 'the installer could not turn the replacement on (see the log below)' }
+          if ($log -notmatch '--winx on done') { throw 'the installer did not run --winx on for the task winx (see the log below)' }
+          if ($log -notmatch '--resident-setting on done') { throw 'the installer did not run --resident-setting on for the task resident (see the log below)' }
+          Assert-Replaced 'after the install'
+          Assert-Run 'after the install' $resident
+          # The installed program starts on this runner (a missing DLL or a crash at start would
+          # show here); --cleanup-plan lists what --cleanup would do and changes nothing.
+      - name: plan
+        shell: pwsh
+        run: |
+          . ./head.ps1
+          $before = Import-Clixml before.xml
+          $resident = "`"$exe`" --resident"
+          Run-App 'plan' '--cleanup-plan'
+
+          # Started as at sign-in, the app waits without a window and ends when it is asked to; an
+          # install over it ends it too, and leaves the start at sign-in as it is.
+      - name: resident
+        shell: pwsh
+        run: |
+          . ./head.ps1
+          $before = Import-Clixml before.xml
+          $resident = "`"$exe`" --resident"
+          $app = Start-Resident 'at sign-in'
+      - name: second start
+        if: matrix.variant != 'nowindow'
+        shell: pwsh
+        run: |
+          . ./head.ps1
+          $before = Import-Clixml before.xml
+          $resident = "`"$exe`" --resident"
+          $app = Get-Process -Name 'raccoon-finder' | Where-Object Path -eq $exe | Select-Object -First 1; $null = $app.Handle
+          # A second start has it show its window, which the count of windows must find.
+          Run-App 'the second start' @('--place', 'home')
+          for ($i = 0; $i -lt 20 -and [Shown]::Count($app.Id) -eq 0; $i++) { Start-Sleep -Milliseconds 500 }
+          if ([Shown]::Count($app.Id) -ne 1) { throw "after a second start the resident app shows $([Shown]::Count($app.Id)) windows, not 1" }
+      - name: quit
+        shell: pwsh
+        run: |
+          . ./head.ps1
+          $before = Import-Clixml before.xml
+          $resident = "`"$exe`" --resident"
+          $app = Get-Process -Name 'raccoon-finder' | Where-Object Path -eq $exe | Select-Object -First 1; $null = $app.Handle
+          Run-App 'quit' '--quit'
+          Assert-Ended 'after --quit' $app
+          Run-App 'quit again' '--quit'
+      - name: resident again
+        shell: pwsh
+        run: |
+          . ./head.ps1
+          $before = Import-Clixml before.xml
+          $resident = "`"$exe`" --resident"
+          $app = Start-Resident 'before the install over it'
+      - name: install over
+        shell: pwsh
+        run: |
+          . ./head.ps1
+          $before = Import-Clixml before.xml
+          $resident = "`"$exe`" --resident"
+          $app = Get-Process -Name 'raccoon-finder' | Where-Object Path -eq $exe | Select-Object -First 1; $null = $app.Handle
+          $log = Install 'install-over-resident'
+          Assert-Ended 'after the install over it' $app
+          if ($log -notmatch '--quit done') { throw 'the install over the resident app did not end it by --quit (see the log below)' }
+          if ($log -match '--resident-setting on|--winx on') { throw 'the install without /TASKS turned a task on (see the log below)' }
+          Assert-Replaced 'after the install over the resident app'
+          Assert-Run 'after the install over the resident app' $resident
+
+      - name: stopped uninstall
+        shell: pwsh
+        run: |
+          . ./head.ps1
+          $before = Import-Clixml before.xml
+          $resident = "`"$exe`" --resident"
+          # The app "runs": its instance lock (state\instance.lock in the local data folder, a
+          # file lock, rf_ui::instance) is held here. --cleanup asks it to quit, waits 30 s and
+          # ends with 3, and the uninstall stops before removing anything.
+          $lockFile = Join-Path $env:LOCALAPPDATA 'RaccoonFinder\state\instance.lock'
+          New-Item -ItemType Directory -Force -Path (Split-Path $lockFile) | Out-Null
+          $held = [System.IO.File]::Open($lockFile, 'OpenOrCreate', 'ReadWrite', 'ReadWrite')
+          try {
+            $held.Lock(0, 1)
+            $result = Uninstall 'uninstall-while-running'
+          } finally {
+            $held.Dispose()
+          }
+          if ($result.Code -eq 0) { throw 'the uninstall while the app runs did not stop (exit code 0)' }
+          $log = Get-Content $result.LogFile -Raw
+          if ($log -notmatch '--cleanup exit code 3') { throw 'the uninstall while the app runs did not see --cleanup end with 3 (see its log below)' }
+          if ($log -notmatch 'stopping the uninstall') { throw 'the uninstall while the app runs did not stop (see its log below)' }
+          foreach ($file in $exe, $launcher, (Join-Path $dir 'unins000.exe')) {
+            if (-not (Test-Path $file)) { throw "the stopped uninstall removed $file" }
+          }
+          Assert-Replaced 'after the stopped uninstall'
+          Assert-Run 'after the stopped uninstall' $resident
+
+      - name: uninstall
+        shell: pwsh
+        run: |
+          . ./head.ps1
+          $before = Import-Clixml before.xml
+          $resident = "`"$exe`" --resident"
+          Uninstall-All 'uninstall'
+          Assert-AsBefore 'after the uninstall'
+          Assert-Run 'after the uninstall' $null
+
+      - name: again
+        shell: pwsh
+        run: |
+          . ./head.ps1
+          $before = Import-Clixml before.xml
+          $resident = "`"$exe`" --resident"
+          # 2. An upgrade does not turn either on again once it was turned off.
+          $log = Install 'install-again' '/TASKS="winx,resident"'
+          if ($log -notmatch '--winx on done') { throw 'the second install did not run --winx on (see the log below)' }
+          Assert-Replaced 'after the second install'
+          Assert-Run 'after the second install' $resident
+          Run-App 'winx off' @('--winx', 'off')
+          Assert-AsBefore 'after --winx off'
+          Assert-Run 'after --winx off' $resident
+          Run-App 'resident off' @('--resident-setting', 'off')
+          Assert-Run 'after --resident-setting off' $null
+          $log = Install 'upgrade'
+          if ($log -match '--winx on|--resident-setting on') { throw 'the upgrade without /TASKS turned a task on (see the log below)' }
+          Assert-AsBefore 'after the upgrade'
+          Assert-Run 'after the upgrade' $null
+          Uninstall-All 'uninstall-again'
+          Assert-AsBefore 'after the second uninstall'
+          Assert-Run 'after the second uninstall' $null
+      - name: finished
+        shell: pwsh
+        run: Set-Content finished yes; Start-Sleep 4
       - if: always()
         shell: pwsh
         run: Start-Sleep 2; Get-Content watch.out -ErrorAction SilentlyContinue
