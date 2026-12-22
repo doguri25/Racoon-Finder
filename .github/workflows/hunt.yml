@@ -16,8 +16,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [full, nowindow]
+        variant: [close, noclose]
         copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        include:
+          - { variant: list, copy: 1 }
+          - { variant: list, copy: 2 }
+          - { variant: list, copy: 3 }
+          - { variant: list, copy: 4 }
     steps:
       - uses: actions/checkout@v7
       - shell: pwsh
@@ -80,6 +85,8 @@ jobs:
           while ((Get-Date) -lt $began.AddSeconds(280)) {
             $done = Test-Path finished
             $now = [W]::One([W]::GetForegroundWindow())
+            $over = Get-Content (Join-Path $env:RUNNER_TEMP 'install-over-resident.log') -ErrorAction SilentlyContinue
+            if ($over -match 'RmGetList' -and $over.Count -ne $sent) { $sent = $over.Count; Post ("```````n" + ($over -join "`n") + "`n--- windows`n" + ([W]::All() -join "`n") + "`n``````"); if ($over -match 'Log closed') { break }; continue }
             if ($now -ne $last) { $trace.Add("$(Get-Date -Format 'HH:mm:ss.fff') front: $now"); $last = $now }
             if ($done -or (Get-Date) -ge $beat) {
               $beat = (Get-Date).AddSeconds(15)
@@ -88,7 +95,7 @@ jobs:
               Post ("```````n" + ($trace -join "`n") + "`n--- windows`n" + ([W]::All() -join "`n") + "`n--- running`n" + ($running -join "`n") + "`n--- events`n" + ($events -join "`n") + "`n``````")
             }
             if ($done) { break }
-            Start-Sleep -Milliseconds 100
+            Start-Sleep -Milliseconds 20
           }
           $trace; Stop-Transcript
           '@
@@ -129,7 +136,7 @@ jobs:
           $resident = "`"$exe`" --resident"
           $app = Start-Resident 'at sign-in'
       - name: second start
-        if: matrix.variant != 'nowindow'
+        if: matrix.variant == 'never'
         shell: pwsh
         run: |
           . ./head.ps1
@@ -141,6 +148,7 @@ jobs:
           for ($i = 0; $i -lt 20 -and [Shown]::Count($app.Id) -eq 0; $i++) { Start-Sleep -Milliseconds 500 }
           if ([Shown]::Count($app.Id) -ne 1) { throw "after a second start the resident app shows $([Shown]::Count($app.Id)) windows, not 1" }
       - name: quit
+        if: matrix.variant != 'list'
         shell: pwsh
         run: |
           . ./head.ps1
@@ -151,6 +159,7 @@ jobs:
           Assert-Ended 'after --quit' $app
           Run-App 'quit again' '--quit'
       - name: resident again
+        if: matrix.variant != 'list'
         shell: pwsh
         run: |
           . ./head.ps1
@@ -158,80 +167,60 @@ jobs:
           $resident = "`"$exe`" --resident"
           $app = Start-Resident 'before the install over it'
       - name: install over
+        if: matrix.variant != 'list'
         shell: pwsh
         run: |
           . ./head.ps1
           $before = Import-Clixml before.xml
           $resident = "`"$exe`" --resident"
           $app = Get-Process -Name 'raccoon-finder' | Where-Object Path -eq $exe | Select-Object -First 1; $null = $app.Handle
-          $log = Install 'install-over-resident'
+          $log = Install 'install-over-resident' $(if ('${{ matrix.variant }}' -eq 'noclose') { '/NOCLOSEAPPLICATIONS' } else { '/LOGCLOSEAPPLICATIONS' })
           Assert-Ended 'after the install over it' $app
           if ($log -notmatch '--quit done') { throw 'the install over the resident app did not end it by --quit (see the log below)' }
           if ($log -match '--resident-setting on|--winx on') { throw 'the install without /TASKS turned a task on (see the log below)' }
           Assert-Replaced 'after the install over the resident app'
           Assert-Run 'after the install over the resident app' $resident
 
-      - name: stopped uninstall
+      - name: list
+        if: matrix.variant == 'list'
         shell: pwsh
         run: |
           . ./head.ps1
-          $before = Import-Clixml before.xml
-          $resident = "`"$exe`" --resident"
-          # The app "runs": its instance lock (state\instance.lock in the local data folder, a
-          # file lock, rf_ui::instance) is held here. --cleanup asks it to quit, waits 30 s and
-          # ends with 3, and the uninstall stops before removing anything.
-          $lockFile = Join-Path $env:LOCALAPPDATA 'RaccoonFinder\state\instance.lock'
-          New-Item -ItemType Directory -Force -Path (Split-Path $lockFile) | Out-Null
-          $held = [System.IO.File]::Open($lockFile, 'OpenOrCreate', 'ReadWrite', 'ReadWrite')
-          try {
-            $held.Lock(0, 1)
-            $result = Uninstall 'uninstall-while-running'
-          } finally {
-            $held.Dispose()
+          Add-Type -TypeDefinition @'
+          using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; using System.Threading;
+          public static class Rm {
+            [StructLayout(LayoutKind.Sequential)] struct Unique { public int pid; public System.Runtime.InteropServices.ComTypes.FILETIME start; }
+            [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct Info { public Unique p; [MarshalAs(UnmanagedType.ByValTStr, SizeConst=256)] public string app; [MarshalAs(UnmanagedType.ByValTStr, SizeConst=64)] public string service; public int type; public uint status; public uint session; [MarshalAs(UnmanagedType.Bool)] public bool restartable; }
+            [DllImport("rstrtmgr.dll", CharSet=CharSet.Unicode)] static extern int RmStartSession(out uint h, int f, StringBuilder key);
+            [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint h);
+            [DllImport("rstrtmgr.dll", CharSet=CharSet.Unicode)] static extern int RmRegisterResources(uint h, uint n, string[] files, uint a, Unique[] ps, uint s, string[] ss);
+            [DllImport("rstrtmgr.dll")] static extern int RmGetList(uint h, out uint need, ref uint n, [In, Out] Info[] infos, ref uint reasons);
+            public static string List(string[] files) {
+              uint h; var key = new StringBuilder(64); var o = new StringBuilder();
+              int e = RmStartSession(out h, 0, key); if (e != 0) return "start " + e;
+              e = RmRegisterResources(h, (uint)files.Length, files, 0, null, 0, null); if (e != 0) o.Append("register " + e);
+              uint need, n = 20, why = 0; var infos = new Info[20]; e = RmGetList(h, out need, ref n, infos, ref why);
+              o.Append("result " + e + " reboot " + why + " count " + n);
+              for (int i = 0; i < n; i++) { string name; try { name = Process.GetProcessById(infos[i].p.pid).ProcessName; } catch (Exception x) { name = "gone"; } o.Append(" | " + infos[i].p.pid + " '" + infos[i].app + "' type " + infos[i].type + " status " + infos[i].status + " process " + name); }
+              RmEndSession(h); return o.ToString();
+            }
+            public static string QuitAndList(string exe, string mutex, string[] files) {
+              var q = Process.Start(new ProcessStartInfo(exe, "--quit") { UseShellExecute = false, CreateNoWindow = true }); q.WaitForExit(); int code = q.ExitCode; q.Dispose();
+              int waited = 0; Mutex m; while (Mutex.TryOpenExisting(mutex, out m)) { m.Dispose(); Thread.Sleep(250); waited += 250; }
+              return "quit " + code + " waited " + waited + " " + List(files);
+            }
           }
-          if ($result.Code -eq 0) { throw 'the uninstall while the app runs did not stop (exit code 0)' }
-          $log = Get-Content $result.LogFile -Raw
-          if ($log -notmatch '--cleanup exit code 3') { throw 'the uninstall while the app runs did not see --cleanup end with 3 (see its log below)' }
-          if ($log -notmatch 'stopping the uninstall') { throw 'the uninstall while the app runs did not stop (see its log below)' }
-          foreach ($file in $exe, $launcher, (Join-Path $dir 'unins000.exe')) {
-            if (-not (Test-Path $file)) { throw "the stopped uninstall removed $file" }
+          '@
+          $files = [string[]]@($exe, $launcher)
+          "no app: $([Rm]::List($files))"
+          Get-Process raccoon-finder -ErrorAction SilentlyContinue | ForEach-Object { "running $($_.Id)" }
+          for ($i = 1; $i -le 40; $i++) {
+            $live = if ($i -le 2) { [Rm]::List($files) }
+            "$i $live => $([Rm]::QuitAndList($exe, 'io.github.doguri25.RaccoonFinder.running', $files))"
+            Start-Process -FilePath $exe -ArgumentList '--resident'
+            Start-Sleep -Seconds 3
           }
-          Assert-Replaced 'after the stopped uninstall'
-          Assert-Run 'after the stopped uninstall' $resident
-
-      - name: uninstall
-        shell: pwsh
-        run: |
-          . ./head.ps1
-          $before = Import-Clixml before.xml
-          $resident = "`"$exe`" --resident"
-          Uninstall-All 'uninstall'
-          Assert-AsBefore 'after the uninstall'
-          Assert-Run 'after the uninstall' $null
-
-      - name: again
-        shell: pwsh
-        run: |
-          . ./head.ps1
-          $before = Import-Clixml before.xml
-          $resident = "`"$exe`" --resident"
-          # 2. An upgrade does not turn either on again once it was turned off.
-          $log = Install 'install-again' '/TASKS="winx,resident"'
-          if ($log -notmatch '--winx on done') { throw 'the second install did not run --winx on (see the log below)' }
-          Assert-Replaced 'after the second install'
-          Assert-Run 'after the second install' $resident
-          Run-App 'winx off' @('--winx', 'off')
-          Assert-AsBefore 'after --winx off'
-          Assert-Run 'after --winx off' $resident
-          Run-App 'resident off' @('--resident-setting', 'off')
-          Assert-Run 'after --resident-setting off' $null
-          $log = Install 'upgrade'
-          if ($log -match '--winx on|--resident-setting on') { throw 'the upgrade without /TASKS turned a task on (see the log below)' }
-          Assert-AsBefore 'after the upgrade'
-          Assert-Run 'after the upgrade' $null
-          Uninstall-All 'uninstall-again'
-          Assert-AsBefore 'after the second uninstall'
-          Assert-Run 'after the second uninstall' $null
+          Run-App 'quit' '--quit'
       - name: finished
         shell: pwsh
         run: Set-Content finished yes; Start-Sleep 4
