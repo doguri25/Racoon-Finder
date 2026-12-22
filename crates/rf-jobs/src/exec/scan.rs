@@ -10,6 +10,7 @@ use std::sync::Arc;
 use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, VPath};
 use rf_vfs::{Capabilities, Provider};
 
+use super::repack::written_anew;
 use super::{At, Attempt, Ctx, Failed, Level, MAX_DEPTH, Stopped, fold_path, folder_identity};
 use crate::preflight::{
     CaseIndex, FsKind, Issue, IssueKind, Severity, check_inflation, check_name, check_path_len,
@@ -497,22 +498,37 @@ impl Survey {
 
     /// Adds [`IssueKind::NotEnoughSpace`] for each top-level target folder that has less space
     /// available than the job copies into it. A folder whose space cannot be told is not
-    /// checked.
+    /// checked. An archive is written anew where it is, with all that is in it now: a job changes
+    /// one.
     fn check_space(&mut self, ctx: &Ctx<'_>) {
-        for folder in &self.folders {
-            if folder.needed == 0 {
+        let (packed, plain): (Vec<_>, Vec<_>) = self
+            .folders
+            .iter()
+            .partition(|folder| folder.path.holder().is_some());
+        let mut needs: Vec<(&VPath, VPath, u64)> = plain
+            .into_iter()
+            .map(|folder| (&folder.path, folder.path.clone(), folder.needed))
+            .collect();
+        if let Some(first) = packed.first()
+            && let Some((place, size)) = written_anew(ctx, &first.path)
+        {
+            let needed = packed
+                .iter()
+                .fold(size, |all, folder| all.saturating_add(folder.needed));
+            needs.push((&first.path, place, needed));
+        }
+        for (target, place, needed) in needs {
+            if needed == 0 {
                 continue;
             }
-            let space = ctx
-                .provider(&folder.path)
-                .and_then(|dst| dst.space(&folder.path));
+            let space = ctx.provider(&place).and_then(|dst| dst.space(&place));
             if let Ok(Some(space)) = space
-                && folder.needed > space.available
+                && needed > space.available
             {
                 self.issues.push(Issue {
-                    target: folder.path.clone(),
+                    target: target.clone(),
                     kind: IssueKind::NotEnoughSpace {
-                        needed: folder.needed,
+                        needed,
                         available: space.available,
                     },
                 });

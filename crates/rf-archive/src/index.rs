@@ -319,8 +319,7 @@ impl Tree {
             let Node {
                 name, parent, dir, ..
             } = &self.nodes[at_index(node)];
-            let of = name.strip_prefix("._");
-            !dir && of.is_some_and(|name| self.child(*parent, name).is_some())
+            !dir && is_double(name, |name| self.child(*parent, name).is_some())
         };
         let len = u32::try_from(self.nodes.len()).unwrap_or(NO_ITEM);
         let doubles: HashSet<NodeId> = (1..len).filter(is_double).collect();
@@ -548,6 +547,12 @@ fn called(item: &Item) -> Vec<u8> {
 
 fn at_index(id: u32) -> usize {
     usize::try_from(id).unwrap_or(usize::MAX)
+}
+
+/// Whether `name` is what a tar of macOS calls that which only macOS has of an item: `._name` next to
+/// `name`, `beside` telling what else is in the folder.
+pub(crate) fn is_double(name: &str, beside: impl Fn(&str) -> bool) -> bool {
+    name.strip_prefix("._").is_some_and(beside)
 }
 
 /// Whether macOS put this in an archive for itself: the folder of resource forks its zips have,

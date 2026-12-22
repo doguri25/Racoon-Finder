@@ -41,6 +41,7 @@ use crate::undo::MovedItem;
 /// - What an item replaces stays when the item cannot be read, for which the archive is started
 ///   again.
 /// - What the Finder keeps about a folder stays out, and goes with a folder that is moved.
+/// - A move leaves what the archive would not show where it is.
 pub(super) fn run(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
     let Some(first) = spec.items.first() else {
         ctx.planned(Totals::default());
@@ -75,7 +76,7 @@ pub(super) fn run(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
     let sources = plan.items.iter().map(|planned| &planned.item.source);
     let reading = announce(ctx, sources, follows_links(spec));
     let mut layout = Layout::new(spec, &plan, &archive, moving);
-    if layout.lay_all(ctx, spec, &plan).is_break() {
+    if layout.lay_all(ctx, spec, &plan).is_break() || layout.leave_unseen(ctx).is_break() {
         return;
     }
     ctx.planned(layout.totals(ctx));
@@ -277,6 +278,46 @@ impl<'a> Layout<'a> {
                 entry: planned.entry.clone(),
             };
             self.lay(ctx, &from, target, target, Level::TOP, None, above)?;
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Leaves what a move would put where no listing shows it: neither the user nor an undo would find
+    /// it there.
+    fn leave_unseen(&mut self, ctx: &mut Ctx<'_>) -> Flow {
+        if !self.moving {
+            return ControlFlow::Continue(());
+        }
+        let (provider, fs) = (Arc::clone(&self.archive.provider), self.walk.fs);
+        for at in 0..self.adds.len() {
+            let add = &self.adds[at];
+            if add.state != State::Waits {
+                continue;
+            }
+            let is_out = |folder: usize| self.adds[folder].state == State::Out;
+            if add.folder.is_some_and(is_out) {
+                self.adds[at].state = State::Out;
+                continue;
+            }
+            let (path, to, kind) = (add.path.clone(), add.to.clone(), add.entry.kind);
+            let folder = to.parent();
+            let inside = folder.and_then(|folder| self.open(ctx, &folder).ok());
+            let beside = |name: &str| {
+                let key = key(OsStr::new(name), fs);
+                inside
+                    .as_ref()
+                    .is_some_and(|inside| inside.contains_key(&key))
+            };
+            if !provider.leaves_out(&to, kind, &beside) {
+                continue;
+            }
+            self.adds[at].state = State::Out;
+            let left: Attempt<()> = ctx.attempt(self.walk.errors, Some(&path), Some(&to), |_| {
+                let error = Error::Unsupported(format!("it would not show there: {to}"));
+                let reason = FailureReason::UnseenThere;
+                Err(Failed::refused(Stage::Plan, error, reason))
+            });
+            flow(&left)?;
         }
         ControlFlow::Continue(())
     }
@@ -748,6 +789,7 @@ impl<'a> Layout<'a> {
             gone: self.gone.clone(),
             renamed: self.renamed.clone(),
             adds: coming().any(|add| add.kind == Way::New),
+            ..Changes::default()
         };
         changes
             .gone

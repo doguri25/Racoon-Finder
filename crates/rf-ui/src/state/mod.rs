@@ -284,9 +284,9 @@ pub enum Effect {
     /// [`AppState::loaded`].
     ListNames(NamesRequest),
     /// Find out on a worker thread what is at `path`, the destination picker's target or a
-    /// path typed into it ([`Loader::inspect_target`](crate::loader::Loader::inspect_target),
+    /// path typed into it ([`Loader::inspect_typed`](crate::loader::Loader::inspect_typed),
     /// with `from_dir`, the folder the items are in), and hand it to
-    /// [`AppState::target_inspected`] with `generation`.
+    /// [`AppState::target_inspected`] with `generation` and the path it was found at.
     InspectTarget {
         generation: u64,
         path: VPath,

@@ -44,7 +44,7 @@
 //! ([`AppState::drag_in_flight`], [`DropSource::ThisApp`]), by the rule between panes. No window
 //! reads another's state for it: the record is an owned copy, which the other windows only read.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -477,6 +477,16 @@ impl AppState {
                 window: beside.window,
             },
             _ => DropSource::Other,
+        }
+    }
+
+    /// The archives that take changes are `known` now: what the folders hovered so far make of the
+    /// drags is asked again.
+    pub(super) fn drags_know(&mut self, known: &HashSet<VPath>) {
+        let beside = self.beside_drag.as_mut().map(|beside| &mut beside.drag);
+        for drag in self.drag.iter_mut().chain(beside) {
+            drag.request.archives = Some(known.clone());
+            drag.takes.clear();
         }
     }
 

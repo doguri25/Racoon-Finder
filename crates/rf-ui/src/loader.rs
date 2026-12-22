@@ -548,6 +548,27 @@ impl Loader {
         }
     }
 
+    /// What is at `typed`, a path typed into the destination picker, and where that is: a path that
+    /// goes on into an archive, as people write it, is of a place in it. See
+    /// [`Loader::inspect_target`].
+    ///
+    /// Blocks; call it on a worker thread.
+    pub fn inspect_typed(&self, typed: VPath, from_dir: &VPath) -> (VPath, TargetFacts) {
+        let facts = self.inspect_target(&typed, from_dir);
+        let goes_on = typed.as_local().is_some()
+            && matches!(
+                facts.folder,
+                Err(ErrorKind::NotFound | ErrorKind::NotADirectory)
+            );
+        match goes_on.then(|| into_archive(&self.vfs, &typed)).flatten() {
+            Some(inside) => {
+                let facts = self.inspect_target(&inside, from_dir);
+                (inside, facts)
+            }
+            None => (typed, facts),
+        }
+    }
+
     /// What is at `target`, a folder the destination picker may copy or move items to that
     /// are in the folder `from_dir`: whether it is a folder (following links), whether its
     /// location takes changes, the room free there, and whether it is on the volume of
@@ -1008,20 +1029,11 @@ impl Worker {
         }
         listed?;
         sort_entries(&mut entries, &sort);
-        // The list above opened the archive: this only looks at what is known of it.
-        let archive = path.holder().filter(|_| live).map(|file| {
-            let changes = provider.capabilities(path).contains(Capabilities::WRITE);
-            LoadEvent::Archive {
-                generation,
-                file,
-                changes,
-            }
-        });
+        if live {
+            self.send_archive(provider.as_ref(), path, generation);
+        }
         if self.cancel.is_cancelled() {
             return Ok(());
-        }
-        if let Some(archive) = archive {
-            emit(&self.shared, archive);
         }
         emit(
             &self.shared,
@@ -1049,6 +1061,26 @@ impl Worker {
                 LoadEvent::Space {
                     generation,
                     available,
+                },
+            );
+        }
+    }
+
+    /// Tells whether the archive `folder` is in takes changes ([`LoadEvent::Archive`]); nothing for
+    /// a folder of a disk. The folder was listed before, which opened the archive: this only looks
+    /// at what is known of it.
+    fn send_archive(&self, provider: &dyn Provider, folder: &VPath, generation: u64) {
+        let Some(file) = folder.holder() else {
+            return;
+        };
+        let changes = provider.capabilities(folder).contains(Capabilities::WRITE);
+        if !self.cancel.is_cancelled() {
+            emit(
+                &self.shared,
+                LoadEvent::Archive {
+                    generation,
+                    file,
+                    changes,
                 },
             );
         }
@@ -1086,6 +1118,7 @@ impl Worker {
                 },
             );
         };
+        let mut told = false;
         let walked = walk(
             provider,
             folder,
@@ -1095,6 +1128,9 @@ impl Worker {
             &self.cancel,
             &mut |step| {
                 let reordered = reorder(&mut rows, &mut sort);
+                if !std::mem::replace(&mut told, true) {
+                    self.send_archive(provider, folder, generation);
+                }
                 match step {
                     Step::Found(entries) => {
                         merge_entries(&mut rows, shared(entries), &sort);
@@ -1120,6 +1156,10 @@ impl Worker {
             return Ok(());
         }
         let walked = walked?;
+        // A walk that found nothing had nothing to tell on the way.
+        if !told {
+            self.send_archive(provider, folder, generation);
+        }
         reorder(&mut rows, &mut sort);
         found(&rows, sort, Some(walked));
         self.send_space(provider, folder, generation);

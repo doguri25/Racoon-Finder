@@ -401,6 +401,43 @@ fn a_split_archive_is_called_by_its_pieces() {
     assert_eq!(bench.made(), ["a.zip"]);
 }
 
+/// The old one is whole again when the new one cannot have all of its names.
+#[test]
+fn a_split_archive_that_cannot_be_replaced_is_there_again() {
+    let bench = Bench::new(&[]);
+    let put = |len: usize| std::fs::write(bench.from.path().join("a"), noise(len));
+    put(25_000).expect("written");
+    let mut spec = bench.spec(&["a"], "a.zip");
+    spec.piece = Some(10_000);
+    spec.conflict = ConflictPolicy::Overwrite;
+    bench.pack(&spec);
+    let pieces = ["a.zip.001", "a.zip.002", "a.zip.003"];
+    let all = || pieces.map(|name| std::fs::read(bench.to.path().join(name)).expect("there"));
+    let before = all();
+    // Somebody's file has the first name an old piece would get meanwhile.
+    std::fs::write(bench.to.path().join("a.zip.002.old"), "mine").expect("written");
+    let names = [&pieces[..2], &["a.zip.002.old"], &pieces[2..]].concat();
+    put(26_000).expect("written");
+    // Three old ones go aside, and three new ones get their names; one rename more is for the name
+    // that is taken.
+    for call in 0..7 {
+        let disk = FaultyProvider::local(vec![Fault::FailRename { call }]);
+        let mut vfs = disk.vfs();
+        vfs.register(Arc::new(bench.archives()));
+        let report = run_in(&vfs, &spec, &NonInteractive);
+        assert_eq!(report.failures.len(), 1, "{call}");
+        assert_eq!(report.warnings, [], "{call}");
+        assert_eq!(bench.made(), names, "{call}");
+        assert!(all() == before, "{call}");
+    }
+    bench.pack(&spec);
+    assert_eq!(bench.made(), names);
+    let first = at(&bench.root("a.zip.001"), "a");
+    assert!(read(&bench.archives(), &first).expect("read") == noise(26_000));
+    let mine = std::fs::read(bench.to.path().join("a.zip.002.old")).expect("there");
+    assert_eq!(mine, b"mine");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_is_packed_as_a_link() {

@@ -30,6 +30,9 @@ pub trait MakeStream: Read + Write + Seek + Send + Debug {
 pub enum MakeMode {
     /// Makes the file; one that is there already is never touched.
     New,
+    /// The same, and nobody else may read the file until it is told who may: it is to take the
+    /// place of one that may be private.
+    Private,
     /// Goes on with a file that was made so before, from its start.
     Again,
 }
@@ -174,6 +177,9 @@ pub struct Changes {
     /// Whether more is put in then. An archive that is locked takes it locked, and needs its
     /// password for that.
     pub adds: bool,
+    /// What no listing shows of the archive stays when the items it belongs to go: they are taken out
+    /// to be somewhere else, and it is not there.
+    pub unseen_stays: bool,
 }
 
 /// Why an item did not go into the archive.

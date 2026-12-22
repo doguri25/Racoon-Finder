@@ -139,6 +139,16 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl TransferSpec {
+    /// Whether it unpacks: it copies nothing but items of archives, and none of them into an archive.
+    pub fn unpacks(&self) -> bool {
+        self.mode == TransferMode::Copy
+            && !self.items.is_empty()
+            && self
+                .items
+                .iter()
+                .all(|item| item.source.holder().is_some() && item.target.holder().is_none())
+    }
+
     /// A transfer of `sources` into the folder `dest_dir`, each keeping its own name.
     ///
     /// Fails with `Unsupported` for a source without a name (a volume root), and with the

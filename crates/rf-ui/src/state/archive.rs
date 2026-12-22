@@ -12,9 +12,10 @@
 //! - **What shows of an archive is a choice**: the encoding of its names
 //!   ([`AppState::set_name_encoding`], for a zip that does not say), and for every archive whether
 //!   macOS's own files show and names in pieces are put together ([`ArchiveSettings`]).
-//! - **Nothing in an archive is changed**: a command that would is refused with a notice
-//!   ([`AppState::archive_refusal`]), and so is one that needs a file of the disk. A file opens in
-//!   its app from a copy (module `open_inside`).
+//! - **Only some archives take changes** (ARC-04): the listing of one tells ([`LoadEvent::Archive`]).
+//!   In another a command that would change it is refused with a notice
+//!   ([`AppState::archive_refusal`]), and in every one so is a command that needs a file of the disk.
+//!   A file opens in its app from a copy (module `open_inside`).
 
 use std::collections::HashSet;
 
@@ -126,6 +127,8 @@ pub(super) struct Archives {
     opening: Vec<Opening>,
     /// The files of the archives that jobs can change, as their last listing found.
     changeable: HashSet<VPath>,
+    /// Those of the archives that no job can change, likewise.
+    fixed: HashSet<VPath>,
     /// The archives whose passwords are to be forgotten.
     lent: Vec<VPath>,
     /// Whether 기억 is on in the next window that asks for a password.
@@ -144,6 +147,7 @@ impl Default for Archives {
         Archives {
             opening: Vec::new(),
             changeable: HashSet::new(),
+            fixed: HashSet::new(),
             lent: Vec::new(),
             keep: true,
             looks: 0,
@@ -215,6 +219,22 @@ impl AppState {
             .is_some_and(|file| self.archives.changeable.contains(&file))
     }
 
+    /// Why `what` cannot be done in pane `side` when it shows the inside of an archive; `None` when
+    /// it can, and for a folder of the disk.
+    pub(super) fn archive_blocks(&self, side: usize, what: Blocked) -> Option<String> {
+        let file = self.archive_of(side)?;
+        if !what.in_archive(self.archives.changeable.contains(&file)) {
+            return None;
+        }
+        // It is not listed yet: whether it takes changes is still to come.
+        let told = what.in_archive(true) || self.archives.fixed.contains(&file);
+        Some(if told {
+            words::archive_blocked(what)
+        } else {
+            words::archive_still_read()
+        })
+    }
+
     /// Whether items can be put into the folder `folder`: one of a disk, or in an archive that
     /// takes changes.
     pub(super) fn takes_items(&self, folder: &VPath) -> bool {
@@ -224,23 +244,26 @@ impl AppState {
     /// The job of `report` ended, of this window or another one: every tab in an archive it put
     /// something into or took something out of lists its folder again, for no watch follows what is
     /// in an archive. A list of what is below a folder looks at the items themselves
-    /// ([`AppState::items_changed`]).
+    /// ([`AppState::items_changed`]). When the job did something to the file of the archive itself
+    /// (or to a folder it is in), both kinds list again: another archive may be there now, or none.
     pub(super) fn archives_changed(&mut self, report: &JobReport) -> Vec<Effect> {
         if self.quitting {
             return Vec::new();
         }
-        let changed: HashSet<VPath> = touched_items(&report.spec, &report.outputs)
-            .into_iter()
-            .filter(|(path, _)| path.holder().is_some())
-            .map(|(path, _)| path.outermost())
-            .collect();
-        if changed.is_empty() {
-            return Vec::new();
-        }
+        let (inside, files): (Vec<VPath>, Vec<VPath>) =
+            touched_items(&report.spec, &report.outputs)
+                .into_iter()
+                .flat_map(|(path, was)| std::iter::once(path).chain(was))
+                .partition(|path| path.holder().is_some());
+        let inside: HashSet<VPath> = inside.iter().map(VPath::outermost).collect();
         self.relist(|tab| {
             let place = tab.location();
-            let is_in = place.holder().is_some() && changed.contains(&place.outermost());
-            is_in && tab.deep().is_none()
+            if place.holder().is_none() {
+                return false;
+            }
+            let file = place.outermost();
+            (inside.contains(&file) && tab.deep().is_none())
+                || files.iter().any(|touched| file.starts_with(touched))
         })
     }
 
@@ -385,10 +408,15 @@ impl AppState {
     /// `None` for any other event.
     pub(super) fn archive_event(&mut self, event: &LoadEvent) -> Option<Vec<Effect>> {
         if let LoadEvent::Archive { file, changes, .. } = event {
-            if *changes {
-                self.archives.changeable.insert(file.clone());
+            let archives = &mut self.archives;
+            let (now, before) = if *changes {
+                (&mut archives.changeable, &mut archives.fixed)
             } else {
-                self.archives.changeable.remove(file);
+                (&mut archives.fixed, &mut archives.changeable)
+            };
+            before.remove(file);
+            if now.insert(file.clone()) {
+                self.archives_known();
             }
             return Some(Vec::new());
         }
@@ -436,6 +464,16 @@ impl AppState {
             effects.extend(self.open_outside(file));
         }
         Some(effects)
+    }
+
+    /// Another archive takes changes than was known, or takes none: a drag of rows and an open
+    /// picker go by it from now on.
+    fn archives_known(&mut self) {
+        let known = self.archives.changeable.clone();
+        self.drags_know(&known);
+        if let Some(picker) = self.picker_mut() {
+            picker.set_archives(known);
+        }
     }
 
     /// The list of the archive that the tab whose request was `generation` shows is locked, and
@@ -662,7 +700,6 @@ impl AppState {
         if !self.in_archive(side) {
             return None;
         }
-        let changes = self.changes(self.tab(side).location());
         let what = match command {
             Command::NewFolder => Blocked::NewFolder,
             Command::Rename => Blocked::Rename,
@@ -676,8 +713,8 @@ impl AppState {
             Command::SystemMenu | Command::ContextMenu => return Some(self.app_menu(side)),
             _ => return None,
         };
-        what.in_archive(changes)
-            .then(|| vec![Effect::Notice(words::archive_blocked(what))])
+        self.archive_blocks(side, what)
+            .map(|why| vec![Effect::Notice(why)])
     }
 }
 

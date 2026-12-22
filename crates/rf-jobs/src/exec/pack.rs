@@ -466,7 +466,7 @@ fn make(ctx: &mut Ctx<'_>, spec: &PackSpec, sources: &[Item], place: &Place) -> 
         Box::new(move |number, mode| {
             let number = number as u64;
             let file = provider.open_make(&temp_path(&folder, job, first + number)?, mode)?;
-            if mode == MakeMode::New {
+            if mode != MakeMode::Again {
                 made.fetch_max(number + 1, Ordering::Relaxed);
             }
             Ok(file)
@@ -512,8 +512,62 @@ fn make(ctx: &mut Ctx<'_>, spec: &PackSpec, sources: &[Item], place: &Place) -> 
     commit(ctx, place, &mut temps, count.get(), spec.piece.is_some())
 }
 
+/// The files of the archive that is replaced by one of several pieces, under names of their own until
+/// all of those have theirs: one file takes the place of another in one step, and several do not. The
+/// names say what they are to who finds them after a crash.
+struct Aside {
+    provider: Arc<dyn Provider>,
+    /// What each is called, and its own name.
+    moved: Vec<(VPath, VPath)>,
+}
+
+impl Aside {
+    fn put(&mut self, path: &VPath) -> Result<(), Failed> {
+        let name = path.file_name().unwrap_or_default();
+        let folder = path.parent().unwrap_or_else(|| path.clone());
+        for number in 1..=MAX_NUMBERED {
+            let mut aside = name.to_owned();
+            aside.push(".old");
+            if number > 1 {
+                aside.push(number.to_string());
+            }
+            let aside = folder
+                .join(&aside)
+                .map_err(|error| Failed::new(Stage::Commit, error.into()))?;
+            let moved = self.provider.rename(path, &aside, RenameMode::NoReplace);
+            match moved {
+                Ok(()) => {
+                    self.moved.push((aside, path.clone()));
+                    return Ok(());
+                }
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(Failed::new(Stage::Commit, error).writing(path)),
+            }
+        }
+        Err(no_free_name(path).writing(path))
+    }
+
+    /// Gives them their names again.
+    fn back(self, ctx: &mut Ctx<'_>) {
+        for (aside, path) in self.moved {
+            let back = self.provider.rename(&aside, &path, RenameMode::NoReplace);
+            if let Err(error) = back {
+                ctx.warn(Failed::new(Stage::Commit, error), Some(&aside), Some(&path));
+            }
+        }
+    }
+
+    fn delete(self, ctx: &mut Ctx<'_>) {
+        for (aside, _) in self.moved {
+            if let Err(error) = self.provider.delete_leaf(&aside) {
+                ctx.warn(Failed::new(Stage::Commit, error), None, Some(&aside));
+            }
+        }
+    }
+}
+
 /// Gives the finished files their names, the last thing that can fail. When one cannot have its name
-/// the others go too: a part of an archive is none.
+/// the others go too, for a part of an archive is none, and what they were to replace is there again.
 fn commit(
     ctx: &mut Ctx<'_>,
     place: &Place,
@@ -539,11 +593,23 @@ fn commit(
             .iter()
             .find(|(_, entry)| Some(fold_name(&entry.name, place.fs)) == name)
     };
+    let mut aside = Aside {
+        provider: Arc::clone(&place.provider),
+        moved: Vec::new(),
+    };
+    if names.len() > 1 {
+        for (path, _) in names.iter().filter_map(old) {
+            if let Err(failed) = aside.put(path) {
+                aside.back(ctx);
+                return Err(failed);
+            }
+        }
+    }
     let mut created = Vec::new();
     for path in &names {
         let mode = match old(path) {
-            Some(_) => RenameMode::Replace,
-            None => RenameMode::NoReplace,
+            Some(_) if names.len() == 1 => RenameMode::Replace,
+            _ => RenameMode::NoReplace,
         };
         let temp = temps.path(temps.named).at(Stage::Commit)?;
         if let Err(error) = place.provider.rename(&temp, path, mode) {
@@ -552,11 +618,13 @@ fn commit(
                     ctx.warn(Failed::new(Stage::Commit, error), None, Some(path));
                 }
             }
+            aside.back(ctx);
             return Err(Failed::new(Stage::Commit, error).writing(path));
         }
         temps.named += 1;
         created.push(old(path).is_none());
     }
+    aside.delete(ctx);
     // What is left of the one that was replaced would be taken for a part of this.
     for (path, entry) in &place.replaces {
         let gone = names.iter().any(|name| {

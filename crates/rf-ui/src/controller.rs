@@ -4425,7 +4425,7 @@ impl Controller {
             } => {
                 let loader = self.loader.clone();
                 spawn_worker(id, "rf-ui-pick", move || {
-                    let facts = loader.inspect_target(&path, &from_dir);
+                    let (path, facts) = loader.inspect_typed(path, &from_dir);
                     post(id, move |c| {
                         c.update(|state| state.target_inspected(generation, &path, facts));
                     });

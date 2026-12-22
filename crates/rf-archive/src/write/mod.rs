@@ -3,7 +3,7 @@
 use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 
-use rf_core::{ArchiveProblem, Attributes, Entry};
+use rf_core::Entry;
 use rf_vfs::{
     CancelToken, LinkTarget, Lock, MakeStream, PackError, PackFormat, PackHow, Packing, Password,
     Strength,
@@ -93,8 +93,8 @@ pub(crate) struct Anew<'a> {
     pub(crate) fates: &'a Fates,
     /// The passwords that were right, the likeliest first.
     pub(crate) passwords: &'a [Password],
-    /// Whether new items come.
-    pub(crate) adds: bool,
+    /// The one new items are locked with: it has opened what is locked in this archive.
+    pub(crate) key: Option<Password>,
     pub(crate) cancel: &'a CancelToken,
     /// Told of the bytes that are done with.
     pub(crate) moved: &'a mut dyn FnMut(u64),
@@ -102,17 +102,14 @@ pub(crate) struct Anew<'a> {
 
 impl Anew<'_> {
     /// The lock for new items: the one the archive has on others.
-    fn lock(&self) -> io::Result<Lock> {
-        let locked = |item: &Item| item.attributes.contains(Attributes::ENCRYPTED);
-        if !self.adds || !self.items.iter().any(locked) {
-            return Ok(Lock::None);
+    fn lock(&self) -> Lock {
+        match self.key.clone() {
+            Some(password) => Lock::With {
+                password,
+                names: false,
+            },
+            None => Lock::None,
         }
-        let password = self.passwords.first().cloned();
-        let password = password.ok_or(ArchiveProblem::PasswordNeeded)?;
-        Ok(Lock::With {
-            password,
-            names: false,
-        })
     }
 }
 
@@ -123,7 +120,7 @@ pub(crate) fn again_as_zip(
     anew: &mut Anew<'_>,
 ) -> io::Result<Box<dyn Packing>> {
     let how = PackHow {
-        lock: anew.lock()?,
+        lock: anew.lock(),
         ..PackHow::default()
     };
     let (into, kept) = rezip::start(zip, into, anew)?;

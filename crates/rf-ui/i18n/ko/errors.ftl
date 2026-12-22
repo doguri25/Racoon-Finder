@@ -43,6 +43,7 @@ failure-link-changed = 따라가는 동안 바로 가기가 바뀌었습니다
 failure-absolute-link = 이 위치의 바로 가기는 따라갈 수 없습니다
 failure-unsafe-link = 압축을 푸는 폴더 밖을 가리키는 바로 가기라 만들지 않았습니다
 failure-archive-in-itself = 압축 파일을 자기 안에 넣을 수 없습니다
+failure-unseen-there = 압축 파일 안에서는 보이지 않는 macOS용 숨은 파일이라 옮기지 않았습니다
 failure-archive-read-only = 이 압축 파일은 안의 내용을 바꿀 수 없습니다
 failure-not-a-regular-file = 장치나 파이프 같은 특수 파일이라 건너뛰었습니다
 failure-source-cut-short = 복사하는 동안 원본 파일이 줄어들어 사본을 만들지 않았습니다

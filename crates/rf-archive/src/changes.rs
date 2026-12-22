@@ -9,7 +9,7 @@ use std::io;
 
 use rf_vfs::{CancelToken, Changes};
 
-use crate::index::{Item, NodeId, ROOT, Shape, Tree, is_mac_file};
+use crate::index::{Item, NodeId, ROOT, Shape, Tree, is_double, is_mac_file};
 
 /// The folder in which a zip of macOS keeps what only macOS has of its items.
 const MAC: &str = "__MACOSX";
@@ -64,10 +64,17 @@ impl Fates {
             }
             of.push(match node {
                 None => Fate::Stays,
-                Some(node) => match changing.fate(node) {
-                    Fate::Stays if shape.hide_mac_files => changing.with_its_item(node),
-                    fate => fate,
-                },
+                Some(node) => {
+                    let fate = match changing.fate(node) {
+                        Fate::Stays if shape.hide_mac_files => changing.with_its_item(node),
+                        fate => fate,
+                    };
+                    let stays = changes.unseen_stays
+                        && shape.hide_mac_files
+                        && fate == Fate::Goes
+                        && changing.is_unseen(node);
+                    if stays { Fate::Stays } else { fate }
+                }
             });
         }
         let bare = changing.bare(&nodes, &of, shape.hide_mac_files);
@@ -128,6 +135,15 @@ impl<'a> Changing<'a> {
         }
         way.reverse();
         way
+    }
+
+    /// Whether `node` is what only macOS has of another item. What the Finder remembers of a window is
+    /// of no use to anyone and is not meant.
+    fn is_unseen(&self, node: NodeId) -> bool {
+        let folder = self.tree.parent(node);
+        let beside = |name: &str| self.tree.child(folder, name).is_some();
+        let is_double = !self.tree.is_dir(node) && is_double(self.tree.name(node), beside);
+        is_double || self.way(node).first() == Some(&MAC)
     }
 
     /// What becomes of `node` when it is what only macOS has of another item, which nobody sees:

@@ -347,7 +347,8 @@ pub trait Provider: Send + Sync + Debug {
     fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>>;
 
     /// Opens the file `path` to be written, read again and gone back in: what an archive is made
-    /// in. With [`MakeMode::New`], something that is there already fails it with `AlreadyExists`.
+    /// in. With [`MakeMode::New`] and [`MakeMode::Private`], something that is there already fails it
+    /// with `AlreadyExists`.
     /// The default implementation is `Unsupported`.
     fn open_make(&self, path: &VPath, mode: MakeMode) -> Result<Box<dyn MakeStream>> {
         let _ = mode;
@@ -394,6 +395,14 @@ pub trait Provider: Send + Sync + Debug {
     ) -> Result<Box<dyn Packing>> {
         let _ = (into, changes, cancel, moved);
         Err(unsupported("repack", archive))
+    }
+
+    /// Whether no listing would show an item of the kind `kind` that is put at `path`, for it is taken
+    /// for something only another system has a use for. `beside` tells whether an item of a name is in
+    /// the same folder. The default implementation shows everything.
+    fn leaves_out(&self, path: &VPath, kind: EntryKind, beside: &dyn Fn(&str) -> bool) -> bool {
+        let _ = (path, kind, beside);
+        false
     }
 
     /// Says that the caller has put another file in the place of the one with the root `archive`,

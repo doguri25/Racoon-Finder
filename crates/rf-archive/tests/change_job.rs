@@ -7,18 +7,19 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use common::{at, list, noise, provider, read, tree};
-use rf_archive::ArchiveProvider;
+use rf_archive::{ArchiveProvider, Options};
 use rf_core::{Entry, EntryKind, ErrorKind, Os, VPath};
 use rf_jobs::testkit::{
     Fault, FaultyProvider, ResolverCall, ScriptedResolver, temp_files, write_tree,
 };
 use rf_jobs::{
     ConflictAction, ConflictAnswer, ConflictPolicy, Control, CopyOf, CreateKind, DefaultLanes,
-    DeleteCopiesSpec, DeleteMethod, DeleteSpec, ErrorPolicy, ExecEnv, FailureReason, JobId,
-    JobReport, JobSpec, LaneId, LanePolicy, NonInteractive, Outcome, PackSpec, Resolver, Stage,
-    TransferItem, TransferMode, TransferOptions, TransferSpec, UndoRecord, execute, numbered_name,
+    DeleteCopiesSpec, DeleteMethod, DeleteSpec, ErrorPolicy, ExecEnv, FailureReason, IssueKind,
+    JobId, JobReport, JobSpec, LaneId, LanePolicy, NonInteractive, Outcome, PackSpec, Resolver,
+    Stage, TransferItem, TransferMode, TransferOptions, TransferSpec, UndoRecord, execute,
+    numbered_name,
 };
-use rf_vfs::{Capabilities, Lock, PackFormat, PackHow, Password, Provider, Vfs};
+use rf_vfs::{Capabilities, DiskSpace, Lock, PackFormat, PackHow, Password, Provider, Vfs};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -266,9 +267,9 @@ fn names_go_in_whole_and_what_the_finder_keeps_does_not() {
     let spec = bench.copy(&[(decomposed, &target), ("d", "z.zip!d")]);
     bench.well(&JobSpec::Transfer(spec));
     let archives = bench.archives();
-    archives.set_options(rf_archive::Options {
+    archives.set_options(Options {
         hide_mac_files: false,
-        ..rf_archive::Options::default()
+        ..Options::default()
     });
     let mut names = tree(&archives, &bench.path("z.zip!"));
     names.sort();
@@ -453,6 +454,95 @@ fn a_move_out_leaves_what_was_skipped() {
     bench.well(&undo(&report));
     assert_eq!(bench.holds("z.zip"), ["d/", "d/a", "d/b"]);
     assert_eq!(bench.on_disk(), ["out/", "out/d/", "out/d/b", "z.zip"]);
+}
+
+/// Nobody saw it, and it is nowhere else.
+#[test]
+fn a_move_out_leaves_what_only_macos_has_of_an_item() {
+    let mac = ["d/a.txt", "d/._a.txt", "d/k", "b", "__MACOSX/._b"];
+    let bench = Bench::new(&mac.map(|name| (name, name)));
+    let seen = |bench: &Bench| {
+        let archives = bench.archives();
+        archives.set_options(Options {
+            hide_mac_files: false,
+            ..Options::default()
+        });
+        let mut names = tree(&archives, &bench.path("z.zip!"));
+        names.sort();
+        names
+    };
+    bench.pack(&["d", "b", "__MACOSX"], "z.zip", how(PackFormat::Zip));
+    assert_eq!(bench.holds("z.zip"), ["b", "d/", "d/a.txt", "d/k"]);
+    let moved = bench.moved(&[("z.zip!d", "d"), ("z.zip!b", "b")]);
+    bench.well(&JobSpec::Transfer(moved));
+    assert_eq!(bench.on_disk(), ["b", "d/", "d/a.txt", "d/k", "z.zip"]);
+    assert_eq!(
+        seen(&bench),
+        ["__MACOSX/", "__MACOSX/._b", "d/", "d/._a.txt"]
+    );
+    // Nothing hides it now.
+    assert_eq!(bench.holds("z.zip"), ["d/", "d/._a.txt"]);
+}
+
+/// What the archive would not show stays where it can be seen, and the undo brings back the rest.
+#[test]
+fn a_move_in_leaves_what_would_not_show() {
+    let bench = Bench::new(&[
+        ("x", "x"),
+        ("e/n", "n"),
+        ("e/._n", "of the user"),
+        ("e/._alone", "alone"),
+        ("__MACOSX/k", "k"),
+        ("._x", "of x"),
+    ]);
+    bench.pack(&["x"], "z.zip", how(PackFormat::Zip));
+    let items = [
+        ("e", "z.zip!e"),
+        ("__MACOSX", "z.zip!__MACOSX"),
+        ("._x", "z.zip!._x"),
+    ];
+    let spec = JobSpec::Transfer(bench.moved(&items));
+    let report = bench.run(&spec, &NonInteractive);
+    assert_eq!(report.outcome, Outcome::CompletedWithErrors);
+    let mut left: Vec<_> = report
+        .failures
+        .iter()
+        .map(|failure| {
+            assert_eq!(failure.reason, Some(FailureReason::UnseenThere));
+            failure.source.clone().expect("a source")
+        })
+        .collect();
+    left.sort_by_key(ToString::to_string);
+    let mut there = ["e/._n", "__MACOSX", "._x"].map(|path| bench.path(path));
+    there.sort_by_key(ToString::to_string);
+    assert_eq!(left, there);
+    assert_eq!(
+        bench.on_disk(),
+        ["._x", "__MACOSX/", "__MACOSX/k", "e/", "e/._n", "z.zip"]
+    );
+    assert_eq!(bench.holds("z.zip"), ["e/", "e/._alone", "e/n", "x"]);
+    // Trying again is no use.
+    assert_eq!(report.retry_spec(), None);
+
+    bench.in_part(&undo(&report));
+    assert_eq!(
+        bench.on_disk(),
+        [
+            "._x",
+            "__MACOSX/",
+            "__MACOSX/k",
+            "e/",
+            "e/._alone",
+            "e/._n",
+            "e/n",
+            "z.zip"
+        ]
+    );
+    assert_eq!(bench.holds("z.zip"), ["x"]);
+
+    // A copy takes all of it: nothing is lost.
+    let copied = bench.in_part(&JobSpec::Transfer(bench.copy(&items)));
+    assert_eq!(copied.failures, []);
 }
 
 #[test]
@@ -704,6 +794,70 @@ fn a_full_disk_leaves_the_archive_as_it_was() {
     assert_eq!(report.retry_spec(), Some(spec));
 }
 
+/// All of the archive is written anew beside it.
+#[test]
+fn the_space_an_archive_takes_again_is_counted() {
+    let bench = Bench::new(&[("a", "aaaa")]);
+    std::fs::write(bench.disk("x"), noise(100_000)).expect("written");
+    bench.pack(&["x"], "z.zip", how(PackFormat::Zip));
+    let size = || bench.bytes("z.zip").len() as u64;
+    let run = |to: &str, available: u64| {
+        let space = DiskSpace {
+            total: 1 << 30,
+            available,
+            free: available,
+        };
+        let disk = FaultyProvider::local(vec![Fault::Space(space)]);
+        let mut vfs = disk.vfs();
+        vfs.register(Arc::new(bench.archives()));
+        let spec = JobSpec::Transfer(bench.copy(&[("a", to)]));
+        run_in(&vfs, &spec, &NonInteractive)
+    };
+    // What comes in may pack well, so that it is tried.
+    let short = IssueKind::NotEnoughSpace {
+        needed: size() + 4,
+        available: size() + 3,
+    };
+    let report = run("z.zip!a", size() + 3);
+    let issues: Vec<_> = report.issues.iter().map(|issue| &issue.kind).collect();
+    assert_eq!(issues, [&short]);
+    assert_eq!(bench.holds("z.zip"), ["a", "x"]);
+    // But not when what is there does not fit.
+    let before = bench.bytes("z.zip");
+    let report = run("z.zip!b", size() - 1);
+    assert_eq!(report.failures[0].kind, ErrorKind::StorageFull);
+    assert_eq!(bench.bytes("z.zip"), before);
+    assert_eq!(run("z.zip!b", size() + 4).issues, []);
+}
+
+/// While it is written, the new archive is as private as the one it replaces.
+#[cfg(unix)]
+#[test]
+fn nobody_else_can_read_an_archive_that_is_written_anew() {
+    use std::os::unix::fs::PermissionsExt;
+    let bench = Bench::new(&[("x", "x"), ("a", "a")]);
+    bench.pack(&["x"], "z.zip", how(PackFormat::Zip));
+    let mode = |path: &Path| {
+        let there = std::fs::metadata(path).expect("there");
+        there.permissions().mode() & 0o777
+    };
+    let set = std::fs::Permissions::from_mode(0o640);
+    std::fs::set_permissions(bench.disk("z.zip"), set).expect("set");
+    let disk = FaultyProvider::local(vec![Fault::Hold { file: 0 }]);
+    let mut vfs = disk.vfs();
+    vfs.register(Arc::new(bench.archives()));
+    let spec = JobSpec::Transfer(bench.copy(&[("a", "z.zip!a")]));
+    let job = std::thread::spawn(move || run_in(&vfs, &spec, &NonInteractive));
+    assert!(disk.wait_held(WAIT));
+    let temps = temp_files(bench.dir.path());
+    let modes: Vec<_> = temps.iter().map(|name| mode(&bench.disk(name))).collect();
+    disk.release();
+    let report = job.join().expect("ended");
+    assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
+    assert_eq!(modes, [0o600]);
+    assert_eq!(mode(&bench.disk("z.zip")), 0o640);
+}
+
 #[test]
 fn an_archive_changed_meanwhile_is_left_alone() {
     let bench = Bench::new(&[("x", "x"), ("a", "aaaa"), ("b", "b")]);
@@ -757,6 +911,49 @@ fn a_locked_archive_asks_and_locks_what_is_added() {
                 read(&archives, &bench.path(path)).expect("read"),
                 text.as_bytes()
             );
+        }
+    }
+}
+
+/// The password that is known is of an archive that had the name before.
+#[test]
+fn what_is_added_gets_the_password_of_what_is_there() {
+    for format in CHANGED {
+        let bench = Bench::new(&[("x", "x"), ("a", "added")]);
+        let with = |word: &str| PackHow {
+            lock: Lock::With {
+                password: Password::new(word),
+                names: false,
+            },
+            ..how(format)
+        };
+        bench.pack(&["x"], "z", with("one"));
+        let archives = Arc::new(bench.archives());
+        let mut vfs = Vfs::with_local();
+        vfs.register(archives.clone());
+        archives
+            .unlock(&bench.path("z!"), &Password::new("one"))
+            .expect("right");
+        std::fs::remove_file(bench.disk("z")).expect("removed");
+        write_tree(bench.dir.path(), &[("x", "another")]);
+        bench.pack(&["x"], "z", with("two"));
+
+        let spec = JobSpec::Transfer(bench.moved(&[("a", "z!a")]));
+        let report = run_in(&vfs, &spec, &NonInteractive);
+        assert_eq!(report.failures.len(), 1, "{format:?}");
+        assert_eq!(bench.on_disk(), ["a", "z"], "{format:?}");
+        let resolver = ScriptedResolver::new().on_password(Some("two"));
+        let report = run_in(&vfs, &spec, &resolver);
+        assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
+        assert_eq!(resolver.calls().len(), 1, "{format:?}");
+        assert_eq!(bench.on_disk(), ["z"]);
+        for (path, text) in [("z!x", "another"), ("z!a", "added")] {
+            let archives = bench.archives();
+            archives
+                .unlock(&bench.path(path), &Password::new("two"))
+                .expect("the one password");
+            let bytes = read(&archives, &bench.path(path)).expect("read");
+            assert_eq!(bytes, text.as_bytes(), "{format:?}");
         }
     }
 }

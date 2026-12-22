@@ -320,8 +320,7 @@ impl Log {
 
 /// What a copy is called: one of nothing but items of archives unpacks them.
 fn copied_by(spec: &TransferSpec) -> CopiedBy {
-    let mut items = spec.items.iter();
-    if !spec.items.is_empty() && items.all(|item| item.source.holder().is_some()) {
+    if spec.unpacks() {
         CopiedBy::Unpack
     } else {
         CopiedBy::Copy

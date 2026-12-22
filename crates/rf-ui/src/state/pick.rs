@@ -23,7 +23,7 @@ use crate::keys::Command;
 use crate::loader::LoadRequest;
 use crate::pane::{Pane, Tab};
 use crate::pick::{
-    Looked, PickPurpose, PickRequest, Picker, RECENT_TARGETS, TargetFacts, TargetGroup,
+    Looked, PickPurpose, PickRequest, Picker, RECENT_TARGETS, TargetFacts, TargetGroup, Validity,
     log_targets, overwrites, quick_targets, validate,
 };
 use crate::places::Place;
@@ -399,7 +399,12 @@ impl AppState {
         if text.is_empty() {
             return Vec::new();
         }
-        let Ok(path) = VPath::parse(text) else {
+        // A place in an archive is written as a path of the disk, and is not read as what it is.
+        let shown = picker
+            .target
+            .clone()
+            .filter(|target| target.to_string() == text);
+        let Some(path) = shown.or_else(|| VPath::parse(text).ok()) else {
             picker.path_error = Some(ErrorKind::InvalidPath);
             return Vec::new();
         };
@@ -453,11 +458,13 @@ impl AppState {
 
     /// The picker's 새 폴더: the name window for a new folder in the target shows over the
     /// picker, which takes the folder as its target once the job has made it (PICK-03).
-    /// Nothing while the path field says another folder than the target.
+    /// Nothing while the path field says another folder than the target, and for a target that does
+    /// not take the items.
     pub fn pick_new_folder(&mut self) -> Vec<Effect> {
         let Some(parent) = self
             .active_picker()
             .filter(|picker| !picker.path_edited && picker.typed.is_none())
+            .filter(|picker| picker.validity().is_some_and(makes_folders))
             .and_then(|picker| picker.target.clone())
         else {
             return Vec::new();
@@ -702,7 +709,7 @@ impl AppState {
     }
 
     /// The picker in the queue of windows, shown or waiting.
-    fn picker_mut(&mut self) -> Option<&mut Picker> {
+    pub(super) fn picker_mut(&mut self) -> Option<&mut Picker> {
         self.modal
             .iter_mut()
             .chain(self.later.iter_mut())
@@ -711,6 +718,12 @@ impl AppState {
                 _ => None,
             })
     }
+}
+
+/// Whether a new folder can be made in a target of this validity: also where the items are already,
+/// for they can go into the new one.
+fn makes_folders(validity: Validity) -> bool {
+    validity.can_choose() || matches!(validity, Validity::SameFolder | Validity::OtherVolume)
 }
 
 /// Whether `path`, the target of `picker`, can take its items, with what a worker found there.

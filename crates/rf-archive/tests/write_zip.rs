@@ -5,6 +5,7 @@ mod make;
 
 use std::io;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use common::{at, kind, list, noise, provider, read, tree};
 use make::{Breaks, begin, dir, end, entry, file, path};
@@ -51,6 +52,30 @@ fn a_zip_holds_what_was_put_in() {
     let mode = |name: &str| p.extras(&at(&root, name)).mode;
     assert_eq!(mode("run.sh"), Some(0o755));
     assert_eq!(mode("사진/여름.txt"), Some(0o644));
+}
+
+/// The seconds a zip has beside the old time end in January 2038.
+#[test]
+fn a_time_after_2038_is_not_one_before_1970() {
+    let work = tempfile::tempdir().expect("a folder");
+    let p = provider(work.path());
+    let (mut to, root) = begin(work.path(), "a.zip", &PackHow::default());
+    let times = [i32::MAX.unsigned_abs().into(), 2_147_483_648, 4_000_000_000];
+    for seconds in times {
+        let mut entry = entry("a", EntryKind::File, 1);
+        entry.modified = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds));
+        to.file(&path(&seconds.to_string()), &entry, None, &mut &b"1"[..])
+            .expect("written");
+    }
+    end(to);
+    for seconds in times {
+        let there = p.stat(&at(&root, &seconds.to_string())).expect("there");
+        let modified = there.modified.expect("a time");
+        let since = modified.duration_since(SystemTime::UNIX_EPOCH);
+        let off = since.expect("after 1970").as_secs().abs_diff(seconds);
+        // The old time is that of a clock on the wall, in steps of two seconds.
+        assert!(off <= 24 * 3600, "{seconds}: {off}");
+    }
 }
 
 /// macOS gives the letters of a name in pieces.

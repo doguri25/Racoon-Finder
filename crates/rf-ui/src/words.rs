@@ -84,14 +84,10 @@ impl JobWork {
     /// it itself.
     pub fn of(spec: &JobSpec) -> JobWork {
         if let JobSpec::Transfer(transfer) = spec {
-            let mut items = transfer.items.iter();
             if transfer.to_open {
                 return JobWork::Open;
             }
-            if !transfer.items.is_empty()
-                && transfer.mode == TransferMode::Copy
-                && items.all(|item| item.source.holder().is_some())
-            {
+            if transfer.unpacks() {
                 return JobWork::Unpack;
             }
         }
@@ -406,6 +402,12 @@ pub fn archive_vanished(name: &str, to_parent: bool) -> String {
 /// What the window that asks for the password of the archive `name` is about.
 pub fn archive_password(name: &str) -> String {
     t("archive-password", &[("name", name.into())])
+}
+
+/// The notice when a command would change an archive whose list is still being read: whether it
+/// takes changes is not known yet.
+pub fn archive_still_read() -> String {
+    t_static("archive-still-read").to_owned()
 }
 
 /// The notice when the file `name` did not open as a folder, since it is no archive or one the app
@@ -803,6 +805,7 @@ pub fn failure_reason(reason: &FailureReason) -> String {
         FailureReason::AbsoluteLink => "failure-absolute-link",
         FailureReason::UnsafeLink => "failure-unsafe-link",
         FailureReason::ArchiveInItself => "failure-archive-in-itself",
+        FailureReason::UnseenThere => "failure-unseen-there",
         FailureReason::ArchiveReadOnly => "failure-archive-read-only",
         FailureReason::NotARegularFile => "failure-not-a-regular-file",
         FailureReason::SourceCutShort => "failure-source-cut-short",
@@ -4510,6 +4513,7 @@ mod tests {
             FailureReason::AbsoluteLink,
             FailureReason::UnsafeLink,
             FailureReason::ArchiveInItself,
+            FailureReason::UnseenThere,
             FailureReason::ArchiveReadOnly,
             FailureReason::NotARegularFile,
             FailureReason::SourceCutShort,
@@ -4779,6 +4783,12 @@ mod tests {
         assert_eq!(JobWork::of(&unpack), JobWork::Unpack);
         let both = copies(vec![item(inside("x")), item(path("x"))]);
         assert_eq!(JobWork::of(&both), JobWork::Copy);
+        // From one archive into another it is a copy.
+        let across = TransferItem {
+            source: inside("x"),
+            target: VPath::archive(&path("b.zip")),
+        };
+        assert_eq!(JobWork::of(&copies(vec![across])), JobWork::Copy);
         assert_eq!(JobWork::of(&copies(Vec::new())), JobWork::Copy);
         let pack = JobSpec::Pack(PackSpec {
             sources: vec![path("x"), path("y")],

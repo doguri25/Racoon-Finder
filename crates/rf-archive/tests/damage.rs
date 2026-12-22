@@ -5,14 +5,19 @@
 //! everywhere. `DAMAGE_ROUNDS` sets how many rounds each format gets, for a longer look.
 
 mod common;
+mod make;
 
 use std::io::Read;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{data, gzip, list, noise, provider, put};
+use common::{at, data, gzip, list, noise, provider, put, read};
 use rf_archive::ArchiveProvider;
 use rf_core::{EntryKind, VPath};
-use rf_vfs::{CancelToken, Password, Provider};
+use rf_vfs::{
+    CancelToken, Changes, LocalProvider, Lock, MakeMode, PackFormat, PackHow, Password, Provider,
+    Strength,
+};
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipWriter};
 
@@ -115,6 +120,104 @@ fn some_of(p: &ArchiveProvider, path: &VPath) {
     }
 }
 
+/// Changes the archive `root`, in the folder `dir`, as a job would: its first item goes, the next one
+/// gets another name, and one comes in. That is refused, or what stays reads as it did.
+fn change(p: &ArchiveProvider, dir: &Path, root: &VPath) {
+    let Ok(entries) = list(p, root) else {
+        return;
+    };
+    let mut items = entries.iter().map(|entry| {
+        let path = root.join(&entry.name).expect("a listed name is a name");
+        (path, entry.kind)
+    });
+    let mut next = || items.next().map(|(path, _)| path);
+    let changes = Changes {
+        gone: next().into_iter().collect(),
+        renamed: next()
+            .map(|from| (from, at(root, "renamed")))
+            .into_iter()
+            .collect(),
+        adds: true,
+        ..Changes::default()
+    };
+    // Their names may be others after it: two that were the same are told apart.
+    let small = |bytes: &Vec<u8>| bytes.len() < usize::try_from(BYTES).expect("small");
+    let read_all = |paths: Vec<VPath>| -> Vec<Vec<u8>> {
+        let read = |path| {
+            let mut bytes = Vec::new();
+            let file = p.open_read(path).ok()?;
+            file.take(BYTES).read_to_end(&mut bytes).ok()?;
+            Some(bytes)
+        };
+        paths
+            .iter()
+            .take(ITEMS)
+            .filter_map(read)
+            .filter(small)
+            .collect()
+    };
+    let is_file = |(path, kind): (VPath, EntryKind)| (kind == EntryKind::File).then_some(path);
+    let stays = read_all(items.filter_map(is_file).collect());
+
+    let new = dir.join("new");
+    let _ = std::fs::remove_file(&new);
+    let to = VPath::local(&new).expect("a path");
+    let into = LocalProvider::new().open_make(&to, MakeMode::New);
+    let into = into.expect("a new file");
+    let Ok(mut packing) = p.repack(root, into, &changes, &CancelToken::new(), &mut |_| {}) else {
+        return;
+    };
+    make::file(&mut *packing, "new.txt", b"it came in");
+    make::end(packing);
+    make::replace(p, dir, root);
+    let entries = list(p, root).expect("what is made is whole");
+    assert_eq!(read(p, &at(root, "new.txt")).expect("read"), b"it came in");
+    let path = |entry: &rf_core::Entry| {
+        let path = root.join(&entry.name).expect("a listed name is a name");
+        (path, entry.kind)
+    };
+    let now = read_all(entries.iter().map(path).filter_map(is_file).collect());
+    for bytes in &stays {
+        assert!(now.contains(bytes), "{} bytes are gone", bytes.len());
+    }
+}
+
+/// Archives of `format` as this app makes them, not locked and locked with one of [`PASSWORDS`].
+fn made(format: PackFormat, end: &str) -> [Vec<(String, Vec<u8>)>; 2] {
+    let dir = tempfile::tempdir().expect("a folder");
+    let how = |strength, names: Option<bool>| PackHow {
+        format,
+        strength,
+        lock: names.map_or(Lock::None, |names| Lock::With {
+            password: Password::new(PASSWORDS[0]),
+            names,
+        }),
+    };
+    let pack = |name: &str, how: PackHow| {
+        let name = format!("{name}.{end}");
+        let (mut to, _) = make::begin(dir.path(), &name, &how);
+        make::dir(&mut *to, "d");
+        make::file(&mut *to, "d/one.txt", b"some text, some text, some text");
+        make::file(&mut *to, "d/noise", &noise(700));
+        make::file(&mut *to, "가나다.txt", &b"x".repeat(5000));
+        make::file(&mut *to, "none", b"");
+        make::file(&mut *to, "two.txt", &b"another text ".repeat(9));
+        make::end(to);
+        let bytes = std::fs::read(dir.path().join(&name)).expect("made");
+        (name, bytes)
+    };
+    let open = Strength::ALL.map(|each| pack(&format!("made-{each:?}"), how(each, None)));
+    let locked = match format {
+        PackFormat::Zip => vec![pack("made-locked", how(Strength::Fast, Some(false)))],
+        PackFormat::SevenZ => vec![
+            pack("made-locked", how(Strength::Fast, Some(false))),
+            pack("made-hidden", how(Strength::Fast, Some(true))),
+        ],
+        _ => Vec::new(),
+    };
+    [open.into(), locked]
+}
+
 /// Reads changed ones of `seeds`, which are named for what they are, in `rounds` rounds. `mend` puts the sums right that would only say that something was changed.
 fn try_out(seeds: &[(&str, Vec<u8>)], rounds: usize, mend: fn(&mut [u8])) {
     let rounds = std::env::var("DAMAGE_ROUNDS")
@@ -151,6 +254,10 @@ fn try_out(seeds: &[(&str, Vec<u8>)], rounds: usize, mend: fn(&mut [u8])) {
                 assert_ne!(list(&p, &root).expect("it is whole"), []);
             }
             look(&p, &root);
+            // It takes longer than the look.
+            if p.repacks(&root) && (round < seeds.len() || dice.below(4) == 0) {
+                change(&p, dir.path(), &root);
+            }
         }));
         assert!(looked.is_ok(), "round {round} of {name}");
         let took = started.elapsed();
@@ -219,6 +326,9 @@ fn a_changed_zip() {
     ];
     try_out(&seeds, 2000, nothing);
     try_out(&[("aes.zip", zipped(aes))], LOCKED, nothing);
+    let [open, locked] = made(PackFormat::Zip, "zip");
+    try_out(&named(&open), 500, nothing);
+    try_out(&named(&locked), LOCKED, nothing);
 }
 
 #[test]
@@ -244,6 +354,9 @@ fn a_changed_7z() {
         .into_iter()
         .partition(|(name, _)| ["locked.7z", "hidden.7z"].contains(&name.as_str()));
     try_out(&named(&open), 2000, mend);
+    try_out(&named(&locked), LOCKED, mend);
+    let [open, locked] = made(PackFormat::SevenZ, "7z");
+    try_out(&named(&open), 500, mend);
     try_out(&named(&locked), LOCKED, mend);
 }
 
@@ -351,6 +464,8 @@ fn a_changed_tar() {
     tar.append_link(&mut header, "link", "d/one.txt")
         .expect("added");
     seeds.push(("long.tar".into(), tar.into_inner().expect("a tar")));
+    let [mut ours, _] = made(PackFormat::Tar, "tar");
+    seeds.extend(ours.pop());
     try_out(&named(&seeds), 2000, mend);
 }
 

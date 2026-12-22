@@ -249,12 +249,7 @@ impl AppState {
     pub(super) fn blocked_here(&self, side: usize, what: Blocked) -> Option<Vec<Effect>> {
         let text = match self.shell_place_of(side) {
             Some(place) => words::shell_blocked(place, what),
-            None if self.in_archive(side)
-                && what.in_archive(self.changes(self.tab(side).location())) =>
-            {
-                words::archive_blocked(what)
-            }
-            None => return None,
+            None => self.archive_blocks(side, what)?,
         };
         if self.modal.is_some() || self.quitting {
             return Some(Vec::new());

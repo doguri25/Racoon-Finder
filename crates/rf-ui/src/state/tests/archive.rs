@@ -14,6 +14,7 @@ use super::deep::{notices, run};
 use super::drag::{link_keys, move_keys, the_submit};
 use super::jobs::finish;
 use super::outside::{both, items, plain};
+use super::pick::folder_facts;
 use super::*;
 use crate::dialogs::{ConfirmPurpose, PasswordDialog, PasswordFor};
 use crate::history::Way;
@@ -78,23 +79,28 @@ fn locked(request: &LoadRequest) -> LoadEvent {
     }
 }
 
-/// [`window`] with the inside of the archive in its left pane.
+/// [`window`] with the inside of the archive in its left pane, which takes no changes.
 fn in_archive() -> AppState {
     let mut state = window();
     let request = open(&mut state, "사진.zip");
     let entries = vec![dir("여름"), file("a.jpg"), file("읽어.txt")];
+    assert_eq!(state.loaded(told(&request, false)), []);
     assert_eq!(state.loaded(listed(&request, entries)), []);
     state
 }
 
-/// Lists the archive for `request`, and tells that it takes changes.
-fn list_changeable(state: &mut AppState, request: &LoadRequest, entries: Vec<Entry>) {
-    let told = LoadEvent::Archive {
+/// What the listing of the archive for `request` tells of that: whether it takes changes.
+fn told(request: &LoadRequest, changes: bool) -> LoadEvent {
+    LoadEvent::Archive {
         generation: request.generation,
         file: zip("사진.zip"),
-        changes: true,
-    };
-    assert_eq!(state.loaded(told), []);
+        changes,
+    }
+}
+
+/// Lists the archive for `request`, and tells that it takes changes.
+fn list_changeable(state: &mut AppState, request: &LoadRequest, entries: Vec<Entry>) {
+    assert_eq!(state.loaded(told(request, true)), []);
     assert_eq!(state.loaded(listed(request, entries)), []);
 }
 
@@ -1112,14 +1118,217 @@ fn a_tab_deep_inside_stays_where_it_was() {
 fn what_is_known_of_an_archive_follows_its_last_listing() {
     let mut state = in_changeable();
     let request = the_load(&run(&mut state, Command::Refresh));
-    state.loaded(LoadEvent::Archive {
-        generation: request.generation,
-        file: zip("사진.zip"),
-        changes: false,
-    });
+    state.loaded(told(&request, false));
     let effects = run(&mut state, Command::NewFolder);
-    let told = words::archive_blocked(Blocked::NewFolder);
-    assert_eq!(notices(&effects), [told]);
+    let blocked = words::archive_blocked(Blocked::NewFolder);
+    assert_eq!(notices(&effects), [blocked]);
+}
+
+/// Before the list of an archive has come nobody knows whether it takes changes: nothing says that it
+/// does not.
+#[test]
+fn an_archive_that_is_still_read_is_not_called_read_only() {
+    let mut state = window();
+    let request = open(&mut state, "사진.zip");
+    for command in [Command::NewFolder, Command::Paste] {
+        let effects = run(&mut state, command);
+        assert_eq!(notices(&effects), [words::archive_still_read()]);
+    }
+    let effects = state.new_file();
+    assert_eq!(notices(&effects), [words::archive_still_read()]);
+    // What no archive takes is known at once.
+    let effects = run(&mut state, Command::OpenTerminal);
+    let blocked = words::archive_blocked(Blocked::Terminal);
+    assert_eq!(notices(&effects), [blocked]);
+    list_changeable(&mut state, &request, vec![file("a.jpg")]);
+    run(&mut state, Command::NewFolder);
+    assert!(matches!(state.modal(), Some(Modal::Name(_))));
+}
+
+/// A list of what is below the archive's top, whose walk tells of the archive as a listing does.
+#[test]
+fn what_a_flat_view_shows_of_an_archive_can_be_deleted() {
+    let mut state = window();
+    open(&mut state, "사진.zip");
+    let request = the_load(&run(&mut state, Command::FlatView));
+    assert!(request.deep.is_some());
+    assert_eq!(state.loaded(told(&request, true)), []);
+    let rows = vec![Arc::new(file("a.jpg"))];
+    state.loaded(deep::found(&request, rows, Some(deep::whole())));
+    state.click_row(LEFT, 0, false, false);
+    let effects = run(&mut state, Command::DeletePermanently);
+    assert_eq!(notices(&effects), [""; 0], "{effects:?}");
+    assert!(matches!(state.modal(), Some(Modal::Confirm(_))));
+}
+
+/// No watch follows an archive: what a job does to its file, or to a folder that is in, lists what
+/// shows of it again. Another archive may be there now, or none.
+#[test]
+fn what_a_job_does_to_the_file_lists_what_is_in_it_again() {
+    let delete = |path: VPath| {
+        JobSpec::Delete(DeleteSpec {
+            paths: vec![path],
+            method: DeleteMethod::Trash,
+            errors: ErrorPolicy::Continue,
+            retried: false,
+        })
+    };
+    let there = |mode| {
+        let source = folder("b").join("사진.zip").expect("a name");
+        let options = TransferOptions::default();
+        let spec = TransferSpec::into_dir(mode, &[source], &folder("a"), options);
+        JobSpec::Transfer(spec.expect("a transfer"))
+    };
+    let renamed = JobSpec::Rename {
+        from: zip("사진.zip"),
+        to: zip("옛 사진.zip"),
+    };
+    for (spec, work) in [
+        (there(TransferMode::Copy), JobWork::Copy),
+        (there(TransferMode::Move), JobWork::Move),
+        (renamed, JobWork::Rename),
+        (delete(zip("사진.zip")), JobWork::Trash),
+        (delete(folder("a")), JobWork::Trash),
+    ] {
+        for flat in [false, true] {
+            let mut state = in_changeable();
+            if flat {
+                let request = the_load(&run(&mut state, Command::FlatView));
+                let rows = vec![Arc::new(file("a.jpg"))];
+                state.loaded(deep::found(&request, rows, Some(deep::whole())));
+            }
+            let effects = finish(&mut state, 1, &spec, work, |report| {
+                report.outcome = Outcome::Completed;
+                report.outputs = vec![zip("사진.zip")];
+            });
+            let inside = inside("사진.zip");
+            let again = loads(&effects)
+                .iter()
+                .filter(|load| load.path == inside)
+                .count();
+            assert_eq!(again, 1, "{work:?} {flat}: {effects:?}");
+        }
+    }
+    // What becomes of another file there changes nothing.
+    let mut state = in_changeable();
+    let effects = finish(
+        &mut state,
+        1,
+        &delete(zip("메모.txt")),
+        JobWork::Trash,
+        |report| {
+            report.outcome = Outcome::Completed;
+        },
+    );
+    assert!(loads(&effects).is_empty(), "{effects:?}");
+}
+
+/// A job of another window changes what this one shows as its own does.
+#[test]
+fn what_another_window_changes_in_an_archive_shows() {
+    let mut state = in_changeable();
+    let deleted = JobSpec::Delete(DeleteSpec {
+        paths: vec![item("a.jpg")],
+        method: DeleteMethod::Permanent,
+        errors: ErrorPolicy::Continue,
+        retried: false,
+    });
+    let mut report = JobReport::new(JobId(9), &deleted);
+    report.outcome = Outcome::Completed;
+    let effects = state.other_job_ended(&report);
+    assert_eq!(the_load(&effects).path, inside("사진.zip"));
+}
+
+/// What the archive under a drag or an open picker takes becomes known while they are open.
+#[test]
+fn an_archive_that_is_listed_meanwhile_takes_a_drop_and_is_a_target() {
+    let mut state = window();
+    let request = open(&mut state, "사진.zip");
+    state.press_row(RIGHT, 0, false, false);
+    let list = DropSpot::Pane {
+        side: LEFT,
+        row: None,
+    };
+    let refused = Hover::Refused(Validity::InArchive);
+    assert_eq!(state.drop_hover(state.drag_id(), list), refused);
+    list_changeable(&mut state, &request, vec![dir("여름")]);
+    let hover = state.drop_hover(state.drag_id(), list);
+    assert!(matches!(hover, Hover::Takes(_)), "{hover:?}");
+
+    let mut state = window();
+    let request = open(&mut state, "사진.zip");
+    state.activate(RIGHT);
+    state.click_row(RIGHT, 0, false, false);
+    run(&mut state, Command::CopyTo);
+    let takes = |state: &AppState| {
+        let picker = state.shown_picker().expect("the picker");
+        let mut targets = picker.targets();
+        let target = targets.find(|item| item.path == inside("사진.zip"));
+        target.is_some_and(|item| item.validity.can_choose())
+    };
+    assert!(!takes(&state));
+    list_changeable(&mut state, &request, vec![dir("여름")]);
+    assert!(takes(&state));
+}
+
+/// The path field shows a place in an archive as a path of the disk: Enter on what it shows confirms.
+#[test]
+fn enter_on_the_path_of_a_target_in_an_archive_confirms() {
+    let mut state = in_changeable();
+    state.activate(RIGHT);
+    state.click_row(RIGHT, 0, false, false);
+    run(&mut state, Command::CopyTo);
+    let root = inside("사진.zip");
+    let picker = state.shown_picker().expect("the picker");
+    assert_eq!(picker.target, Some(root.clone()));
+    let effects = state.pick_path_entered(&root.to_string());
+    let (JobSpec::Transfer(spec), _) = the_submit(&effects) else {
+        panic!("a transfer, got {effects:?}");
+    };
+    assert_eq!(spec.items[0].target, item("백업"));
+}
+
+/// A path typed into the picker that goes on into an archive is found to be a place in it.
+#[test]
+fn a_path_typed_into_the_picker_goes_into_an_archive() {
+    let mut state = window();
+    state.click_row(LEFT, row_of(&state, LEFT, "메모.txt"), false, false);
+    run(&mut state, Command::CopyTo);
+    let summer = item("여름");
+    let effects = state.pick_path_entered(&summer.to_string());
+    let look = effects.iter().find_map(|effect| match effect {
+        Effect::InspectTarget { generation, .. } => Some(*generation),
+        _ => None,
+    });
+    state.target_inspected(look.expect("a look"), &summer, folder_facts());
+    let picker = state.shown_picker().expect("the picker");
+    assert_eq!(picker.target, Some(summer.clone()));
+    assert_eq!(picker.validity(), Some(Validity::Ok));
+    let (JobSpec::Transfer(spec), _) = the_submit(&state.pick_confirmed()) else {
+        panic!("a transfer");
+    };
+    let there = summer.join("메모.txt").expect("a name");
+    assert_eq!(spec.items[0].target, there);
+}
+
+/// No folder is made for a new archive in another one, which never goes there.
+#[test]
+fn the_picker_makes_no_folder_where_nothing_can_go() {
+    let mut state = window();
+    state.click_row(LEFT, row_of(&state, LEFT, "메모.txt"), false, false);
+    run(&mut state, Command::Pack);
+    state.pack_elsewhere();
+    let there = inside("사진.zip");
+    let effects = state.pick_path_entered(&there.to_uri());
+    let look = effects.iter().find_map(|effect| match effect {
+        Effect::InspectTarget { generation, .. } => Some(*generation),
+        _ => None,
+    });
+    state.target_inspected(look.expect("a look"), &there, folder_facts());
+    let picker = state.shown_picker().expect("the picker");
+    assert_eq!(picker.validity(), Some(Validity::InArchive));
+    assert_eq!(state.pick_new_folder(), []);
+    assert!(matches!(state.modal(), Some(Modal::Pick(_))));
 }
 
 #[test]

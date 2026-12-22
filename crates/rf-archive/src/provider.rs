@@ -22,12 +22,14 @@ use rf_vfs::{
 
 use crate::changes::Fates;
 use crate::format::Format;
-use crate::index::{Items, MAX_ITEMS, MAX_LINK, NodeId, ROOT, RawName, Shape, Tree};
+use crate::index::{
+    Items, MAX_ITEMS, MAX_LINK, NodeId, ROOT, RawName, Shape, Tree, is_double, is_mac_file,
+};
 use crate::names::NameEncoding;
 use crate::parts::Beside;
 use crate::pass::{self, Pass, Way};
 use crate::source::{Part, Parts, Spool};
-use crate::stream::{Backend, ItemStream, Stoppable};
+use crate::stream::{Backend, ItemStream, Stoppable, unlocked};
 use crate::write::Anew;
 use crate::{cab, disc, packed, parts, rar, sevenz, tar, write, zip};
 
@@ -48,7 +50,7 @@ const MAX_NESTING: usize = 16;
 const MAX_LINKS: usize = 40;
 /// How many bytes of the targets of links that were read are kept for each archive.
 const MAX_LINKS_KEPT: usize = 16 << 20;
-/// Up to this size an item is unpacked whole to see whether a password is right.
+/// How much of an item is unpacked at most to see whether a password that is given is right.
 const PROVED: u64 = 16 << 20;
 
 /// What a listing of an archive shows, for every archive.
@@ -770,6 +772,50 @@ impl ArchiveProvider {
         of_a_disk && place.archive.volumes.is_empty() && place.archive.backend.repacks()
     }
 
+    /// Reads up to `most` bytes of the locked item `at` of the archive at `place` with `password`. Only
+    /// the end of an item tells for certain that it was right.
+    fn try_on(
+        &self,
+        place: &Place,
+        at: usize,
+        password: &Password,
+        most: u64,
+        cancel: &CancelToken,
+    ) -> io::Result<()> {
+        let passwords = vec![password.clone()];
+        let backend = &place.archive.backend;
+        let from: Box<dyn Read> = match backend.way(at) {
+            // What is first there tells as well, and is there at once.
+            Way::In { run, .. } => {
+                let mut run = backend.start(run, &passwords)?;
+                run.advance()?;
+                Box::new(run)
+            }
+            Way::Alone => Box::new(self.open_at(place, at, passwords, None)?),
+        };
+        let mut from = Stoppable(from, cancel.clone()).take(most);
+        io::copy(&mut from, &mut io::sink()).map(drop)
+    }
+
+    /// The password of what is locked in the archive in `file`, the root of which is at `root`; `None`
+    /// when nothing is. It is one that is known and has opened an item to its end: those that are
+    /// known may be of an archive that was there before, and an old lock lets one in 256 wrong ones
+    /// through at first. What is locked with a wrong one is lost.
+    fn proven(
+        &self,
+        root: &Place,
+        file: &VPath,
+        cancel: &CancelToken,
+    ) -> io::Result<Option<Password>> {
+        let Some(at) = ArchiveProvider::locked_item(root) else {
+            return Ok(None);
+        };
+        unlocked(self.passwords(file), |password| {
+            self.try_on(root, at, &password, u64::MAX, cancel)?;
+            Ok(Some(password))
+        })
+    }
+
     /// A locked item to try a password on: the one at `place`, or the smallest in the folder
     /// there.
     fn locked_item(place: &Place) -> Option<usize> {
@@ -925,6 +971,15 @@ impl Provider for ArchiveProvider {
         place.is_ok_and(|place| Self::can_repack(archive, &place))
     }
 
+    fn leaves_out(&self, path: &VPath, kind: EntryKind, beside: &dyn Fn(&str) -> bool) -> bool {
+        let way = path.segments().unwrap_or_default();
+        let is_double = || {
+            let name = way.last().filter(|_| kind != EntryKind::Dir);
+            name.is_some_and(|name| is_double(name, beside))
+        };
+        self.options().hide_mac_files && (is_mac_file(way) || is_double())
+    }
+
     fn repacked(&self, archive: &VPath) {
         // The archives in it are others as well.
         let file = archive.outermost();
@@ -954,11 +1009,16 @@ impl Provider for ArchiveProvider {
         let Archive { items, backend, .. } = &*place.archive;
         let shape = self.shape(&file, &place.archive);
         let fates = Fates::of(items.as_slice(), shape, changes, cancel).map_err(failed)?;
+        let key = if changes.adds {
+            self.proven(&place, &file, cancel).map_err(failed)?
+        } else {
+            None
+        };
         let mut anew = Anew {
             items: items.as_slice(),
             fates: &fates,
             passwords: &self.passwords(&file),
-            adds: changes.adds,
+            key,
             cancel,
             moved,
         };
@@ -1174,23 +1234,8 @@ impl Provider for ArchiveProvider {
         let Some(at) = ArchiveProvider::locked_item(&place) else {
             return Ok(());
         };
-        let passwords = vec![password.clone()];
-        let backend = &place.archive.backend;
-        let tried = match backend.way(at) {
-            // What is first there tells as well, and is there at once.
-            Way::In { run, .. } => backend.start(run, &passwords).and_then(|mut run| {
-                run.advance()?;
-                io::copy(&mut run.take(PROVED), &mut io::sink()).map(drop)
-            }),
-            Way::Alone => self
-                .open_at(&place, at, passwords, None)
-                .and_then(|stream| {
-                    let all = place.archive.items.as_slice()[at].size <= PROVED;
-                    let read = if all { u64::MAX } else { 0 };
-                    io::copy(&mut stream.take(read), &mut io::sink()).map(drop)
-                }),
-        };
-        tried.map_err(|error| Error::io("unlock", path.clone(), error))?;
+        self.try_on(&place, at, password, PROVED, &cancel)
+            .map_err(|error| Error::io("unlock", path.clone(), error))?;
         if let Some(file) = path.holder() {
             self.remember(file, password);
         }

@@ -1445,6 +1445,32 @@ fn a_listing_tells_whether_its_archive_takes_changes() {
     let tar = file("b.tar");
     assert_eq!(changes_at(&loader, &VPath::archive(&tar)), (tar, false));
 
+    // A list of what is below a folder tells it as well, also when nothing is there.
+    let walked = |path: &VPath, text: &str| {
+        let (mut pane, _) = Pane::new(path.clone(), VisibilityFilter::default());
+        let form = SearchForm {
+            name: text.into(),
+            ..SearchForm::default()
+        };
+        let search = form
+            .read(&rf_ui::search::now(&jiff::tz::TimeZone::UTC))
+            .expect("a search");
+        let asked = pane.tabs_mut()[0].show_deep(Asked::Search(Arc::new(search)));
+        let (tx, rx) = mpsc::channel();
+        let _ticket = loader.request(asked, sender(&tx));
+        recv_until(&rx, "what is known of the archive", |event| {
+            let ends = matches!(event, LoadEvent::Found { done: Some(_), .. });
+            ends || matches!(event, LoadEvent::Archive { .. } | LoadEvent::Failed { .. })
+        })
+    };
+    for text in ["사진", "없는 이름"] {
+        let told = walked(&VPath::archive(&zip), text);
+        let LoadEvent::Archive { file, changes, .. } = &told else {
+            panic!("{text}: {told:?}");
+        };
+        assert_eq!((file, *changes), (&zip, true));
+    }
+
     // A folder of the disk tells nothing of the kind.
     let (tx, rx) = mpsc::channel();
     let _ticket = loader.request(request(local(dir.path())), sender(&tx));
@@ -1452,6 +1478,31 @@ fn a_listing_tells_whether_its_archive_takes_changes() {
         matches!(event, LoadEvent::Archive { .. } | LoadEvent::Listed { .. })
     });
     assert!(matches!(first, LoadEvent::Listed { .. }), "{first:?}");
+}
+
+/// The picker takes a path that goes on into an archive, as it shows one itself.
+#[test]
+fn a_typed_path_that_goes_on_into_an_archive_is_looked_at_there() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let zip = zip_of(&[("안/a.txt", b"3")], None);
+    std::fs::write(dir.path().join("모음.zip"), zip).expect("written");
+    let loader = Loader::new(Files::new(&dir.path().join("temp")).all());
+    let here = local(dir.path());
+    let file = here.join("모음.zip").expect("a name");
+    let root = VPath::archive(&file);
+    for (typed, there, folder) in [
+        ("모음.zip", root.clone(), Ok(())),
+        ("모음.zip/안", root.join("안").expect("a name"), Ok(())),
+    ] {
+        let typed = local(&dir.path().join(typed));
+        let (path, facts) = loader.inspect_typed(typed, &here);
+        assert_eq!((path, facts.folder), (there, folder));
+        assert!(facts.writable);
+    }
+    // What is nowhere is not there under the path that was typed.
+    let gone = here.join("없음").expect("a name");
+    let (path, facts) = loader.inspect_typed(gone.clone(), &here);
+    assert_eq!((path, facts.folder), (gone, Err(ErrorKind::NotFound)));
 }
 
 #[test]

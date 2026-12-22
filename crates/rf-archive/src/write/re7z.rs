@@ -35,7 +35,7 @@ pub(super) fn start(
             password: password.clone(),
             names: true,
         },
-        None => anew.lock()?,
+        None => anew.lock(),
     };
     let how = PackHow {
         format: PackFormat::SevenZ,

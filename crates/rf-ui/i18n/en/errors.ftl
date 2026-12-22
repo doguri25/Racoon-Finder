@@ -44,6 +44,7 @@ failure-link-changed = The link changed while it was followed
 failure-absolute-link = Links in this location can't be followed
 failure-unsafe-link = The link leads out of the folder it is unpacked to, so it wasn't made
 failure-archive-in-itself = An archive can't be put into itself
+failure-unseen-there = Not moved: it is a hidden macOS file that wouldn't show in the archive
 failure-archive-read-only = What is in this archive can't be changed
 failure-not-a-regular-file = Skipped: it is a special file, such as a device or a pipe
 failure-source-cut-short = The original file got shorter while it was copied, so no copy was made

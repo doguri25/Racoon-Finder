@@ -66,7 +66,9 @@ impl ZipPacking {
                 options = options.last_modified_time(time);
             }
             let seconds = modified.duration_since(UNIX_EPOCH).ok();
-            if let Some(seconds) = seconds.and_then(|since| u32::try_from(since.as_secs()).ok()) {
+            // It has a sign: a time after January 2038 would read as one before 1970.
+            let seconds = seconds.and_then(|since| i32::try_from(since.as_secs()).ok());
+            if let Some(seconds) = seconds.map(i32::cast_unsigned) {
                 options = options
                     .with_extended_timestamp(Some(seconds), None, None)
                     .map_err(item)?;

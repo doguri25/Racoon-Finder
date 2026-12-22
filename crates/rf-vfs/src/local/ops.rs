@@ -314,10 +314,15 @@ pub(super) fn open_write(path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteS
 
 /// Opens the file `path`, to be written and read.
 pub(super) fn open_make(path: &VPath, mode: MakeMode) -> Result<Box<dyn MakeStream>> {
-    let file = OpenOptions::new()
-        .read(true)
+    let mut how = OpenOptions::new();
+    how.read(true)
         .write(true)
-        .create_new(mode == MakeMode::New)
+        .create_new(mode != MakeMode::Again);
+    #[cfg(unix)]
+    if mode == MakeMode::Private {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
+    }
+    let file = how
         .open(native(path)?)
         .map_err(|e| Error::io("open_make", path.clone(), e))?;
     Ok(Box::new(LocalMaker {

@@ -701,6 +701,19 @@ impl Picker {
     /// Copies or moves from now on, as `mode` says: the quick targets are checked again.
     pub fn set_mode(&mut self, mode: TransferMode) {
         self.request.mode = mode;
+        self.check_targets();
+    }
+
+    /// The archives that take changes are `known` now: the quick targets are checked again. Nothing
+    /// for a picker whose items never go into one.
+    pub fn set_archives(&mut self, known: HashSet<VPath>) {
+        if self.request.archives.is_some() {
+            self.request.archives = Some(known);
+            self.check_targets();
+        }
+    }
+
+    fn check_targets(&mut self) {
         for group in &mut self.groups {
             for item in &mut group.items {
                 item.validity = validate(&self.request, &item.path, None);
@@ -757,15 +770,18 @@ impl Picker {
     }
 
     /// Takes what a worker found at `path` for the look `generation`: at the target, or at a
-    /// typed path, which becomes the target if it is a folder.
+    /// typed path, which becomes the target if it is a folder. That one may be another than was
+    /// typed: a path that goes on into an archive is a place in it.
     pub fn looked(&mut self, generation: u64, path: &VPath, facts: TargetFacts) -> Looked {
-        if generation == self.typing && self.typed.as_ref() == Some(path) {
+        if generation == self.typing && self.typed.is_some() {
             self.typed = None;
             return match facts.folder {
                 Ok(()) => {
                     self.from_last = false;
                     self.target = Some(path.clone());
                     self.facts = Some(facts);
+                    // A look at the target before is of no use any more.
+                    self.looking = generation;
                     self.path_edited = false;
                     self.filter_fresh = false;
                     Looked::Chosen
@@ -776,9 +792,10 @@ impl Picker {
                 }
             };
         }
-        if generation != self.looking || self.target.as_ref() != Some(path) {
+        if generation != self.looking || self.target.is_none() {
             return Looked::Stale;
         }
+        self.target = Some(path.clone());
         self.facts = Some(facts);
         Looked::Facts
     }

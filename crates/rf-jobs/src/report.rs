@@ -155,6 +155,9 @@ pub enum FailureReason {
     SourceCutShort,
     /// `Plan`, `Unsupported`: the archive that a transfer changes was to go into itself.
     ArchiveInItself,
+    /// `Plan`, `Unsupported`: a move was to put into an archive what no listing of it shows, for it
+    /// is what only macOS has of another item. It stays where it is.
+    UnseenThere,
     /// `Plan`, or the stage of a job on one item (`Rename`, `Create`, `Delete`, `DeleteSource`,
     /// `Undo`), `ReadOnly`: what is in the archive cannot be changed, for its format is only read,
     /// it is in pieces or in another archive, or nobody may write to its file or its folder.
@@ -265,6 +268,7 @@ impl FailureReason {
             Self::AbsoluteLink => "absolute_link",
             Self::UnsafeLink => "unsafe_link",
             Self::ArchiveInItself => "archive_in_itself",
+            Self::UnseenThere => "unseen_there",
             Self::ArchiveReadOnly => "archive_read_only",
             Self::NotARegularFile => "not_a_regular_file",
             Self::SourceCutShort => "source_cut_short",
@@ -609,6 +613,7 @@ fn retry_links(links: &[(VPath, VPath, LinkKind)], failed: &[ItemFailure]) -> Op
 /// - `IntoItself`: a folder that goes into itself.
 /// - `NotARegularFile`: a pipe, a socket or a device, which is never opened for its data.
 /// - `ArchiveInItself`: the archive that is to go into itself.
+/// - `UnseenThere`: what would not show in the archive.
 /// - `ArchiveReadOnly`: an item of an archive that cannot be changed.
 fn retry_helps(failure: &ItemFailure, symlinks: SymlinkMode, takes_away: bool) -> bool {
     match failure.reason {
@@ -618,6 +623,7 @@ fn retry_helps(failure: &ItemFailure, symlinks: SymlinkMode, takes_away: bool) -
             | FailureReason::IntoItself
             | FailureReason::UnsafeLink
             | FailureReason::ArchiveInItself
+            | FailureReason::UnseenThere
             | FailureReason::ArchiveReadOnly
             | FailureReason::NotARegularFile,
         ) => false,
@@ -966,6 +972,7 @@ mod tests {
             (FailureReason::ChangedWhileMoved, "changed_while_moved"),
             (FailureReason::OtherVolume, "other_volume"),
             (FailureReason::ArchiveInItself, "archive_in_itself"),
+            (FailureReason::UnseenThere, "unseen_there"),
             (FailureReason::ArchiveReadOnly, "archive_read_only"),
             (FailureReason::TrashRefused, "trash_refused"),
             (FailureReason::TempLeftBehind, "temp_left_behind"),

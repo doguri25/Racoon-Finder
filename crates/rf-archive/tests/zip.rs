@@ -8,7 +8,10 @@ use std::time::{Duration, Instant, SystemTime};
 use common::{at, kind, list, noise, provider, put, read, tree};
 use rf_archive::{NameEncoding, Options};
 use rf_core::{Attributes, EntryKind, ErrorKind, VPath};
-use rf_vfs::{CancelToken, Capabilities, DeleteMode, Password, Provider, RenameMode, WriteMode};
+use rf_vfs::{
+    CancelToken, Capabilities, Changes, DeleteMode, LocalProvider, MakeMode, Password, Provider,
+    RenameMode, WriteMode,
+};
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipWriter};
 
@@ -603,6 +606,37 @@ fn a_password_that_only_seems_right_is_wrong() {
         let wrong = Password::new(wrong.to_string());
         assert_eq!(kind(p.unlock(&root, &wrong)), ErrorKind::PasswordWrong);
     }
+}
+
+/// Only a part of a large item is read to see whether a password is right, and all of it before
+/// something is locked with that.
+#[test]
+fn nothing_is_locked_with_a_password_that_only_seems_right() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let p = provider(dir.path());
+    let zip = old_locked("a", &noise((16 << 20) + 5_000), b"right");
+    let root = put(dir.path(), "a.zip", &zip);
+    let seems = (0..5_000)
+        .map(|word| Password::new(word.to_string()))
+        .find(|word| p.unlock(&root, word).is_ok())
+        .expect("one of 256 does");
+    let adds = Changes {
+        adds: true,
+        ..Changes::default()
+    };
+    let repack = |adds: &Changes| {
+        let new = VPath::local(dir.path().join("new")).expect("a path");
+        let into = LocalProvider::new().open_make(&new, MakeMode::New);
+        let cancel = CancelToken::new();
+        let made = p.repack(&root, into.expect("made"), adds, &cancel, &mut |_| {});
+        std::fs::remove_file(dir.path().join("new")).expect("removed");
+        made.map(drop)
+    };
+    assert_eq!(kind(repack(&adds)), ErrorKind::PasswordWrong);
+    repack(&Changes::default()).expect("nothing is locked");
+    p.unlock(&root, &Password::new("right")).expect("right");
+    repack(&adds).expect("one of the two is right");
+    drop(seems);
 }
 
 /// With a right password, and one that was right for another archive: of 256 items one seems to

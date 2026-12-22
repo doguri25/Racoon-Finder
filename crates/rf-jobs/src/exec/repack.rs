@@ -36,6 +36,16 @@ pub(crate) fn weight(ctx: &Ctx<'_>, path: &VPath) -> u64 {
         .unwrap_or(0)
 }
 
+/// Where the archive that `path` is in is written anew, and how many bytes what is in it takes there.
+pub(crate) fn written_anew(ctx: &Ctx<'_>, path: &VPath) -> Option<(VPath, u64)> {
+    let mut file = path.holder()?;
+    let disk = ctx.provider(&file).ok()?;
+    if disk.stat(&file).ok()?.kind == EntryKind::Symlink {
+        (file, _) = follow_link(&*disk, &file).ok()?;
+    }
+    Some((file.parent()?, weight(ctx, path)))
+}
+
 /// `name` as it is written in an archive: composed (macOS decomposes the names of its files).
 pub(crate) fn composed(name: &OsStr) -> OsString {
     if name.to_str().is_none() {
@@ -132,7 +142,20 @@ impl Archive {
         changes: &Changes,
     ) -> Result<Anew<'a>, Failed> {
         ctx.check().at(Stage::Write)?;
-        let into = self.disk.open_make(temp, MakeMode::New).at(Stage::Write)?;
+        // All of the old one is in the new one, which can take minutes to find out that it does not
+        // fit.
+        if changes.gone.is_empty()
+            && let Ok(Some(space)) = self.disk.space(&self.folder)
+            && space.available < self.before.size
+        {
+            let full = io::ErrorKind::StorageFull.into();
+            let error = Error::io("change", self.file.clone(), full);
+            return Err(Failed::new(Stage::Write, error));
+        }
+        let into = self
+            .disk
+            .open_make(temp, MakeMode::Private)
+            .at(Stage::Write)?;
         let guard = TempGuard::new(ctx, &*self.disk, temp, None);
         ctx.working_on(&self.file);
         let cancel = ctx.env.control.cancel_token();
@@ -248,7 +271,8 @@ pub(crate) fn change(
     archive.commit(ctx, anew, &temp)
 }
 
-/// Takes the items `gone` out of the archive they are all in.
+/// Takes the items `gone` out of the archive they are all in. What only another system has of them, and
+/// no listing shows, stays there when they are moved out: it did not come along.
 pub(crate) fn take_out(ctx: &mut Ctx<'_>, gone: Vec<VPath>, stage: Stage) -> Result<(), Failed> {
     let Some(first) = gone.first() else {
         return Ok(());
@@ -256,6 +280,7 @@ pub(crate) fn take_out(ctx: &mut Ctx<'_>, gone: Vec<VPath>, stage: Stage) -> Res
     let archive = Archive::open(ctx, first, stage)?;
     let changes = Changes {
         gone,
+        unseen_stays: stage == Stage::DeleteSource,
         ..Changes::default()
     };
     change(ctx, &archive, &changes, &[], None)
