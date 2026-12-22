@@ -30,7 +30,7 @@ mod escape;
 mod local;
 mod scheme;
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -253,6 +253,46 @@ impl VPath {
         }
     }
 
+    /// The root of the archive in the file `file`: the address of what is in it, as in a folder.
+    /// The file can itself be in an archive.
+    pub fn archive(file: &VPath) -> VPath {
+        VPath {
+            repr: Repr::Other {
+                scheme: Scheme::Archive,
+                authority: file.to_uri(),
+                segments: Vec::new(),
+            },
+        }
+    }
+
+    /// The file of the archive this address is in; `None` for an address that is in none.
+    pub fn holder(&self) -> Option<VPath> {
+        match &self.repr {
+            Repr::Other {
+                scheme: Scheme::Archive,
+                authority,
+                ..
+            } => Self::parse(authority).ok(),
+            Repr::Local(_) | Repr::Other { .. } => None,
+        }
+    }
+
+    /// The folder a person goes up to from here: the [`VPath::parent`], and from the root of an
+    /// archive the folder that holds its file. `None` for any other root.
+    pub fn above(&self) -> Option<VPath> {
+        self.parent()
+            .or_else(|| self.holder().and_then(|file| file.parent()))
+    }
+
+    /// The name a person knows this place by: the [`VPath::file_name`], and for the root of an
+    /// archive the name of its file. `None` for any other root.
+    pub fn shown_name(&self) -> Option<OsString> {
+        match self.file_name() {
+            Some(name) => Some(name.to_os_string()),
+            None => self.holder()?.file_name().map(OsStr::to_os_string),
+        }
+    }
+
     /// Appends one name. A name that is empty, `.`, `..`, or contains a separator or NUL
     /// (on Windows also `\` or `:` for a local address) is rejected, so a join can never
     /// leave the folder. A non-local address takes only names that are valid UTF-8.
@@ -330,12 +370,23 @@ impl VPath {
 
 /// The human-readable form: for a local address the host path as the OS would show it, which
 /// can replace invalid text with `U+FFFD`, so use [`VPath::to_uri`] when the value must
-/// survive; for any other address it is [`VPath::to_uri`].
+/// survive; for one in an archive the archive's file with the names in it after it
+/// (`C:\a.zip\docs\b.txt`), as one path; for any other address it is [`VPath::to_uri`].
 impl fmt::Display for VPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.repr {
             Repr::Local(path) => f.pad(&path.to_string_lossy()),
-            Repr::Other { .. } => f.pad(&self.to_uri()),
+            Repr::Other { segments, .. } => match self.holder() {
+                Some(file) => {
+                    let mut text = file.to_string();
+                    for segment in segments {
+                        text.push(std::path::MAIN_SEPARATOR);
+                        text.push_str(segment);
+                    }
+                    f.pad(&text)
+                }
+                None => f.pad(&self.to_uri()),
+            },
         }
     }
 }

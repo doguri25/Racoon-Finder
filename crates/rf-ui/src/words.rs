@@ -159,6 +159,12 @@ pub fn error_kind(kind: ErrorKind) -> &'static str {
         ErrorKind::FileTooLarge => "error-file-too-large",
         ErrorKind::Unsupported => "error-unsupported",
         ErrorKind::Cancelled => "error-cancelled",
+        ErrorKind::PasswordNeeded => "error-password-needed",
+        ErrorKind::PasswordWrong => "error-password-wrong",
+        ErrorKind::Damaged => "error-damaged",
+        ErrorKind::Swells => "error-swells",
+        ErrorKind::ArchiveChanged => "error-archive-changed",
+        ErrorKind::PartMissing => "error-part-missing",
         // `Other`, and any kind added after this was written.
         _ => "error-other",
     })
@@ -3735,7 +3741,7 @@ mod tests {
         text.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c))
     }
 
-    const ERROR_KINDS: [ErrorKind; 17] = [
+    const ERROR_KINDS: [ErrorKind; 23] = [
         ErrorKind::NotFound,
         ErrorKind::PermissionDenied,
         ErrorKind::AlreadyExists,
@@ -3752,6 +3758,12 @@ mod tests {
         ErrorKind::FileTooLarge,
         ErrorKind::Unsupported,
         ErrorKind::Cancelled,
+        ErrorKind::PasswordNeeded,
+        ErrorKind::PasswordWrong,
+        ErrorKind::Damaged,
+        ErrorKind::Swells,
+        ErrorKind::ArchiveChanged,
+        ErrorKind::PartMissing,
         ErrorKind::Other,
     ];
 

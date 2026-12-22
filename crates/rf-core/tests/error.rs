@@ -1,6 +1,6 @@
 use std::io;
 
-use rf_core::{Error, ErrorKind, PathError, Result, VPath};
+use rf_core::{ArchiveProblem, Error, ErrorKind, PathError, Result, VPath};
 
 fn here() -> VPath {
     VPath::local(std::env::temp_dir()).unwrap()
@@ -115,4 +115,23 @@ fn shared_types_cross_threads() {
     fn assert_send_sync<T: Send + Sync + 'static>() {}
     assert_send_sync::<Error>();
     assert_send_sync::<VPath>();
+}
+
+#[test]
+fn an_archive_problem_comes_through_a_stream() {
+    let path = VPath::parse("shell://thispc").unwrap();
+    for (problem, kind) in [
+        (ArchiveProblem::PasswordNeeded, ErrorKind::PasswordNeeded),
+        (ArchiveProblem::PasswordWrong, ErrorKind::PasswordWrong),
+        (ArchiveProblem::Damaged, ErrorKind::Damaged),
+        (ArchiveProblem::Swells, ErrorKind::Swells),
+        (ArchiveProblem::Changed, ErrorKind::ArchiveChanged),
+        (ArchiveProblem::PartMissing, ErrorKind::PartMissing),
+    ] {
+        let source = io::Error::from(problem);
+        assert_eq!(ArchiveProblem::of(&source), Some(problem));
+        assert_eq!(Error::io("read", path.clone(), source).kind(), kind);
+    }
+    let other = io::Error::other("something else");
+    assert_eq!(ArchiveProblem::of(&other), None);
 }

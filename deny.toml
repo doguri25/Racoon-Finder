@@ -36,6 +36,8 @@ allow = [
     "Unicode-3.0",
     "Unlicense",
     "Zlib",
+    # The licence of bzip2, which its translation to Rust keeps: BSD-like.
+    "bzip2-1.0.6",
 ]
 confidence-threshold = 0.93
 unused-allowed-license = "allow"

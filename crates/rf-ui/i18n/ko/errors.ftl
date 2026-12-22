@@ -18,6 +18,12 @@ error-interrupted = 작업이 중간에 끊겼으니 다시 해 보세요
 error-file-too-large = 파일이 너무 커서 이 위치에 둘 수 없습니다
 error-unsupported = 이 항목이나 위치에서는 할 수 없는 작업입니다
 error-cancelled = 취소되었습니다
+error-password-needed = 암호가 필요합니다
+error-password-wrong = 암호가 맞지 않습니다
+error-damaged = 압축 파일이 손상되었거나 읽을 수 없는 형식입니다
+error-swells = 적힌 크기보다 훨씬 크게 풀려서 멈췄습니다
+error-archive-changed = 연 뒤에 압축 파일이 바뀌었으니 새로 고쳐 주세요
+error-part-missing = 나눠 담은 압축 파일의 한 조각이 없습니다
 error-other = 알 수 없는 오류가 났습니다
 
 # $reason: 위의 오류 하나.

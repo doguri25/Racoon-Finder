@@ -127,3 +127,40 @@ proptest::proptest! {
         proptest::prop_assert_eq!(VPath::parse(&p.to_uri()), Ok(p));
     }
 }
+
+#[test]
+fn an_archive_is_a_folder_in_its_file() {
+    let folder = VPath::local(if cfg!(windows) { r"C:\docs" } else { "/docs" }).unwrap();
+    let file = folder.join("사진 #1.zip").unwrap();
+    let root = VPath::archive(&file);
+    assert_eq!(root.scheme(), Scheme::Archive);
+    assert_eq!(root.holder(), Some(file.clone()));
+    assert_eq!(root.parent(), None, "it is a root of its own");
+    assert_eq!(root.above(), Some(folder.clone()));
+    assert_eq!(root.shown_name(), Some("사진 #1.zip".into()));
+
+    let inside = root.join("2024").unwrap().join("a.jpg").unwrap();
+    assert_eq!(inside.above(), Some(root.join("2024").unwrap()));
+    assert_eq!(inside.holder(), Some(file.clone()));
+    let sep = std::path::MAIN_SEPARATOR;
+    assert_eq!(inside.to_string(), format!("{file}{sep}2024{sep}a.jpg"));
+    assert_eq!(VPath::parse(&inside.to_uri()), Ok(inside));
+
+    // An archive in an archive.
+    let nested = VPath::archive(&root.join("old.7z").unwrap());
+    assert_eq!(nested.above(), Some(root));
+    assert_eq!(
+        nested.join("b").unwrap().to_string(),
+        format!("{file}{sep}old.7z{sep}b")
+    );
+    assert_eq!(VPath::parse(&nested.to_uri()), Ok(nested));
+
+    // A place that is in no archive.
+    assert_eq!(folder.holder(), None);
+    assert_eq!(folder.above(), folder.parent());
+    let shell = VPath::parse("shell://thispc").unwrap();
+    assert_eq!(
+        (shell.holder(), shell.above(), shell.shown_name()),
+        (None, None, None)
+    );
+}

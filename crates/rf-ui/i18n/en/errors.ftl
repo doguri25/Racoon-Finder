@@ -19,6 +19,12 @@ error-interrupted = The work was cut off; try again
 error-file-too-large = The file is too large for this location
 error-unsupported = This can't be done with this item or location
 error-cancelled = Cancelled
+error-password-needed = A password is needed
+error-password-wrong = The password is wrong
+error-damaged = The archive is damaged or in a format that cannot be read
+error-swells = It unpacks to far more than it says, so it was stopped
+error-archive-changed = The archive has changed since it was opened; refresh the list
+error-part-missing = A part of the split archive is missing
 error-other = An unknown error occurred
 
 # $reason: one of the errors above.

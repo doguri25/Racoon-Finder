@@ -10,6 +10,6 @@ pub mod winpath;
 
 pub use app_paths::{AppPaths, BaseDirs, EarlierMove, EarlierPlace, InstallMode};
 pub use entry::{Attributes, Entry, EntryKind, FileId, VolumeId};
-pub use error::{Error, ErrorKind, PathError, Result};
+pub use error::{ArchiveProblem, Error, ErrorKind, PathError, Result};
 pub use os::Os;
 pub use vpath::{Scheme, VPath};

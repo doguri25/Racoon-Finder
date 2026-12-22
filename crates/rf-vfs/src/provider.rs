@@ -1,6 +1,6 @@
 //! The `Provider` trait every kind of location implements, and the types its methods use.
 
-use std::fmt::Debug;
+use std::fmt::{self, Debug};
 use std::io::{Read, Seek, Write};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -140,6 +140,27 @@ pub struct LinkTarget {
     /// Whether the link leads to a folder. Windows makes a folder link and a file link in
     /// different ways, so a copy of a link needs it there; elsewhere it is only information.
     pub is_dir: bool,
+}
+
+/// What a person typed to open something that is locked, for `Provider::unlock`. No log and no
+/// error shows it: its `Debug` leaves the text out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Password(String);
+
+impl Password {
+    pub fn new(text: impl Into<String>) -> Password {
+        Password(text.into())
+    }
+
+    pub fn text(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Password(..)")
+    }
 }
 
 /// Times and attributes for `Provider::set_metadata` to put on an item. A field that is `None`
@@ -318,6 +339,16 @@ pub trait Provider: Send + Sync + Debug {
     /// both identities are `Some` and equal; a caller never takes two `None` for one item.
     fn stat_target(&self, path: &VPath) -> Result<Entry> {
         Err(unsupported("stat_target", path))
+    }
+
+    /// Tries `password` on what is locked at `path` (an item of an archive, a folder in one, the
+    /// archive itself), and remembers it for that archive when it is right.
+    ///
+    /// An error of kind `ErrorKind::PasswordWrong` means that it is not. The default
+    /// implementation gives `Error::Unsupported`: nothing is locked here.
+    fn unlock(&self, path: &VPath, password: &Password) -> Result<()> {
+        let _ = password;
+        Err(unsupported("unlock", path))
     }
 
     /// What the link at `path` leads to, exactly as it is stored; a relative target stays

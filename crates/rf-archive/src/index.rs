@@ -1,0 +1,447 @@
+//! What is in an archive: the items as it lists them, and the folder tree they make.
+
+use std::hash::{BuildHasher, RandomState};
+use std::time::SystemTime;
+
+use hashbrown::HashTable;
+use rf_core::{ArchiveProblem, Attributes, Entry, EntryKind, Os};
+
+use crate::names::{NameEncoding, Rules, path_in};
+
+/// How many items a list can have. A list that has more is a trick, or no use in a window.
+pub(crate) const MAX_ITEMS: usize = 2_000_000;
+/// How many bytes of names a list can have.
+const MAX_NAME_BYTES: usize = 256 << 20;
+/// How many files and folders a tree can have: a folder no item names counts as well.
+const MAX_NODES: usize = 4_000_000;
+
+/// The name of an item as the archive keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RawName {
+    /// In an encoding the archive does not name.
+    Bytes(Box<[u8]>),
+    Text(Box<str>),
+}
+
+impl RawName {
+    fn len(&self) -> usize {
+        match self {
+            RawName::Bytes(bytes) => bytes.len(),
+            RawName::Text(text) => text.len(),
+        }
+    }
+}
+
+/// One item as an archive lists it. Its place in the list is what a [`Backend`](crate::stream::Backend)
+/// opens it by.
+#[derive(Clone, Debug)]
+pub(crate) struct Item {
+    pub(crate) name: RawName,
+    /// Whether `\` parts folders in the name: a program of Windows wrote it.
+    pub(crate) backslash: bool,
+    pub(crate) kind: EntryKind,
+    pub(crate) size: u64,
+    pub(crate) modified: Option<SystemTime>,
+    pub(crate) created: Option<SystemTime>,
+    pub(crate) accessed: Option<SystemTime>,
+    pub(crate) attributes: Attributes,
+}
+
+impl Item {
+    pub(crate) fn new(name: RawName, kind: EntryKind) -> Item {
+        Item {
+            name,
+            backslash: false,
+            kind,
+            size: 0,
+            modified: None,
+            created: None,
+            accessed: None,
+            attributes: Attributes::empty(),
+        }
+    }
+}
+
+/// The items of an archive, as they are read one after the other.
+#[derive(Debug, Default)]
+pub(crate) struct Items {
+    list: Vec<Item>,
+    name_bytes: usize,
+}
+
+impl Items {
+    /// Adds the next item. Fails when the list has more than any archive a person made.
+    pub(crate) fn push(&mut self, item: Item) -> Result<(), ArchiveProblem> {
+        self.name_bytes += item.name.len();
+        if self.list.len() >= MAX_ITEMS || self.name_bytes > MAX_NAME_BYTES {
+            return Err(ArchiveProblem::Swells);
+        }
+        self.list.push(item);
+        Ok(())
+    }
+
+    pub(crate) fn as_slice(&self) -> &[Item] {
+        &self.list
+    }
+
+    /// What the names that are bytes are most likely in.
+    pub(crate) fn encoding(&self) -> NameEncoding {
+        NameEncoding::guess(self.list.iter().filter_map(|item| match &item.name {
+            RawName::Bytes(bytes) => Some(&**bytes),
+            RawName::Text(_) => None,
+        }))
+    }
+}
+
+/// How a tree is made of the items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Shape {
+    pub(crate) os: Os,
+    /// Not [`NameEncoding::Auto`].
+    pub(crate) encoding: NameEncoding,
+    pub(crate) hide_mac_files: bool,
+    pub(crate) compose: bool,
+}
+
+/// No item: the root, and a folder that is only in the names of what is in it.
+const NO_ITEM: u32 = u32::MAX;
+
+#[derive(Debug)]
+struct Node {
+    name: Box<str>,
+    parent: u32,
+    item: u32,
+    dir: bool,
+    /// In the order the archive first names them.
+    children: Vec<u32>,
+}
+
+/// The items of an archive as folders and files, each under one name.
+///
+/// - A folder is there when anything in it is, whether or not the archive lists it.
+/// - Of two files with one name the last one counts, as when they are unpacked one after the
+///   other.
+/// - When a name is a file's and a folder's, the file's gets a `_`, so that both are there.
+#[derive(Debug)]
+pub(crate) struct Tree {
+    nodes: Vec<Node>,
+    by_name: HashTable<u32>,
+    hasher: RandomState,
+}
+
+/// A node of a [`Tree`].
+pub(crate) type NodeId = u32;
+
+pub(crate) const ROOT: NodeId = 0;
+
+impl Tree {
+    pub(crate) fn of(items: &[Item], shape: Shape) -> Result<Tree, ArchiveProblem> {
+        let mut tree = Tree {
+            nodes: Vec::with_capacity(items.len() + 1),
+            by_name: HashTable::with_capacity(items.len()),
+            hasher: RandomState::new(),
+        };
+        tree.nodes.push(Node {
+            name: "".into(),
+            parent: ROOT,
+            item: NO_ITEM,
+            dir: true,
+            children: Vec::new(),
+        });
+        for (at, item) in items.iter().enumerate() {
+            let text = match &item.name {
+                RawName::Bytes(bytes) => shape.encoding.read(bytes),
+                RawName::Text(text) => text.to_string(),
+            };
+            let mut path = path_in(
+                &text,
+                Rules {
+                    os: shape.os,
+                    backslash: item.backslash,
+                    compose: shape.compose,
+                },
+            );
+            if shape.hide_mac_files && is_mac_file(&path) {
+                continue;
+            }
+            let dir = item.kind == EntryKind::Dir;
+            let name = match path.pop() {
+                Some(name) => name,
+                // The root itself.
+                None if dir => continue,
+                None => "_".to_owned(),
+            };
+            let mut folder = ROOT;
+            for part in path {
+                folder = tree.folder(folder, part)?;
+            }
+            let node = if dir {
+                tree.folder(folder, name)?
+            } else {
+                tree.file(folder, name)?
+            };
+            tree.nodes[at_index(node)].item = u32::try_from(at).unwrap_or(NO_ITEM);
+        }
+        Ok(tree)
+    }
+
+    fn hash(&self, parent: NodeId, name: &str) -> u64 {
+        self.hasher.hash_one((parent, name))
+    }
+
+    /// The child of `parent` with this name.
+    pub(crate) fn child(&self, parent: NodeId, name: &str) -> Option<NodeId> {
+        self.by_name
+            .find(self.hash(parent, name), |&node| {
+                let node = &self.nodes[at_index(node)];
+                node.parent == parent && *node.name == *name
+            })
+            .copied()
+    }
+
+    /// The node at `path` from the root.
+    pub(crate) fn find<'a>(&self, path: impl IntoIterator<Item = &'a str>) -> Option<NodeId> {
+        path.into_iter()
+            .try_fold(ROOT, |node, name| self.child(node, name))
+    }
+
+    /// The folder `name` in `parent`, made when it is not there.
+    fn folder(&mut self, parent: NodeId, name: String) -> Result<NodeId, ArchiveProblem> {
+        match self.child(parent, &name) {
+            Some(node) if self.nodes[at_index(node)].dir => Ok(node),
+            Some(file) => {
+                let free = self.free_file_name(parent, &name);
+                self.rename(file, free);
+                self.add(parent, name, true)
+            }
+            None => self.add(parent, name, true),
+        }
+    }
+
+    /// The file `name` in `parent`, made when it is not there.
+    fn file(&mut self, parent: NodeId, mut name: String) -> Result<NodeId, ArchiveProblem> {
+        while let Some(node) = self.child(parent, &name) {
+            if !self.nodes[at_index(node)].dir {
+                return Ok(node);
+            }
+            name.push('_');
+        }
+        self.add(parent, name, false)
+    }
+
+    fn free_file_name(&self, parent: NodeId, name: &str) -> String {
+        let mut name = format!("{name}_");
+        while self.child(parent, &name).is_some() {
+            name.push('_');
+        }
+        name
+    }
+
+    fn rename(&mut self, node: NodeId, name: String) {
+        let parent = self.nodes[at_index(node)].parent;
+        let old = self.hash(parent, &self.nodes[at_index(node)].name);
+        if let Ok(entry) = self.by_name.find_entry(old, |&other| other == node) {
+            entry.remove();
+        }
+        self.nodes[at_index(node)].name = name.into();
+        self.put(node);
+    }
+
+    fn add(&mut self, parent: NodeId, name: String, dir: bool) -> Result<NodeId, ArchiveProblem> {
+        if self.nodes.len() >= MAX_NODES {
+            return Err(ArchiveProblem::Swells);
+        }
+        let node = u32::try_from(self.nodes.len()).map_err(|_| ArchiveProblem::Swells)?;
+        self.nodes.push(Node {
+            name: name.into(),
+            parent,
+            item: NO_ITEM,
+            dir,
+            children: Vec::new(),
+        });
+        self.nodes[at_index(parent)].children.push(node);
+        self.put(node);
+        Ok(node)
+    }
+
+    /// Makes `node` findable by its name.
+    fn put(&mut self, node: NodeId) {
+        let Tree {
+            nodes,
+            by_name,
+            hasher,
+        } = self;
+        let hash_of = |&node: &NodeId| {
+            let node = &nodes[at_index(node)];
+            hasher.hash_one((node.parent, &*node.name))
+        };
+        by_name.insert_unique(hash_of(&node), node, hash_of);
+    }
+
+    pub(crate) fn is_dir(&self, node: NodeId) -> bool {
+        self.nodes[at_index(node)].dir
+    }
+
+    pub(crate) fn parent(&self, node: NodeId) -> NodeId {
+        self.nodes[at_index(node)].parent
+    }
+
+    pub(crate) fn children(&self, node: NodeId) -> &[NodeId] {
+        &self.nodes[at_index(node)].children
+    }
+
+    /// Where the item of `node` is in the list; `None` for a folder the list does not name.
+    pub(crate) fn item(&self, node: NodeId) -> Option<usize> {
+        let item = self.nodes[at_index(node)].item;
+        (item != NO_ITEM).then(|| at_index(item))
+    }
+
+    /// What a listing shows of `node`.
+    pub(crate) fn entry(&self, node: NodeId, items: &[Item], os: Os) -> Entry {
+        let Node { name, dir, .. } = &self.nodes[at_index(node)];
+        let item = self.item(node).and_then(|at| items.get(at));
+        let kind = match item {
+            _ if *dir => EntryKind::Dir,
+            Some(item) => item.kind,
+            None => EntryKind::Other,
+        };
+        let mut entry = Entry::new(&**name, kind);
+        if let Some(item) = item {
+            entry.size = if *dir { 0 } else { item.size };
+            entry.modified = item.modified;
+            entry.created = item.created;
+            entry.accessed = item.accessed;
+            entry.attributes = item.attributes;
+        }
+        // What a disk says of a dot file there.
+        if os != Os::Windows && name.starts_with('.') {
+            entry.attributes |= Attributes::HIDDEN;
+        }
+        entry
+    }
+}
+
+fn at_index(id: u32) -> usize {
+    usize::try_from(id).unwrap_or(usize::MAX)
+}
+
+/// Whether macOS put this in an archive for itself: the folder of resource forks its zips have,
+/// and what the Finder remembers of a folder's window.
+fn is_mac_file(path: &[String]) -> bool {
+    path.first().is_some_and(|first| first == "__MACOSX")
+        || path.last().is_some_and(|last| last == ".DS_Store")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHAPE: Shape = Shape {
+        os: Os::Other,
+        encoding: NameEncoding::Utf8,
+        hide_mac_files: true,
+        compose: false,
+    };
+
+    fn tree(names: &[&str], shape: Shape) -> Tree {
+        let items: Vec<Item> = names
+            .iter()
+            .map(|name| {
+                let kind = if name.ends_with('/') {
+                    EntryKind::Dir
+                } else {
+                    EntryKind::File
+                };
+                Item::new(RawName::Text((*name).into()), kind)
+            })
+            .collect();
+        Tree::of(&items, shape).expect("a tree")
+    }
+
+    /// Every path of `tree`, a folder's with a `/`, and the item it is.
+    fn paths(tree: &Tree) -> Vec<(String, Option<usize>)> {
+        fn walk(tree: &Tree, node: NodeId, at: &str, out: &mut Vec<(String, Option<usize>)>) {
+            for &child in tree.children(node) {
+                let name = &tree.nodes[at_index(child)].name;
+                let dir = tree.is_dir(child);
+                let path = format!("{at}{name}{}", if dir { "/" } else { "" });
+                assert_eq!(tree.child(node, name), Some(child), "{path}");
+                assert_eq!(tree.parent(child), node);
+                out.push((path.clone(), tree.item(child)));
+                walk(tree, child, &path, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(tree, ROOT, "", &mut out);
+        out
+    }
+
+    fn named(tree: &Tree) -> Vec<String> {
+        paths(tree).into_iter().map(|(path, _)| path).collect()
+    }
+
+    #[test]
+    fn folders_no_item_names_are_there() {
+        let tree = tree(&["a/b/c.txt", "a/", "a/d.txt", "./", "/"], SHAPE);
+        assert_eq!(
+            paths(&tree),
+            [
+                ("a/".to_owned(), Some(1)),
+                ("a/b/".to_owned(), None),
+                ("a/b/c.txt".to_owned(), Some(0)),
+                ("a/d.txt".to_owned(), Some(2)),
+            ]
+        );
+        assert_eq!(tree.find(["a", "b", "x"]), None);
+        assert_eq!(tree.find([]), Some(ROOT));
+    }
+
+    #[test]
+    fn the_last_of_one_name_counts() {
+        let tree = tree(&["a.txt", "b.txt", "a.txt"], SHAPE);
+        assert_eq!(
+            paths(&tree),
+            [("a.txt".to_owned(), Some(2)), ("b.txt".to_owned(), Some(1))]
+        );
+    }
+
+    #[test]
+    fn a_file_and_a_folder_of_one_name_are_both_there() {
+        assert_eq!(named(&tree(&["a", "a/b"], SHAPE)), ["a_", "a/", "a/b"]);
+        assert_eq!(named(&tree(&["a/b", "a"], SHAPE)), ["a/", "a/b", "a_"]);
+        assert_eq!(
+            named(&tree(&["a_", "a", "a/b", "a/"], SHAPE)),
+            ["a_", "a__", "a/", "a/b"]
+        );
+    }
+
+    #[test]
+    fn what_macos_adds_is_left_out() {
+        let names = ["a/x.txt", "a/.DS_Store", "__MACOSX/a/._x.txt", ".DS_Store"];
+        assert_eq!(named(&tree(&names, SHAPE)), ["a/", "a/x.txt"]);
+        let all = Shape {
+            hide_mac_files: false,
+            ..SHAPE
+        };
+        assert_eq!(named(&tree(&names, all)).len(), 7);
+    }
+
+    #[test]
+    fn a_name_with_nothing_in_it_is_a_file_still() {
+        assert_eq!(named(&tree(&["", ".."], SHAPE)), ["_"]);
+    }
+
+    #[test]
+    fn a_list_has_an_end() {
+        let mut items = Items::default();
+        let long: Box<str> = "x".repeat(65_000).into();
+        let mut pushed = 0_usize;
+        while items
+            .push(Item::new(RawName::Text(long.clone()), EntryKind::File))
+            .is_ok()
+        {
+            pushed += 1;
+            assert!(pushed * 65_000 <= MAX_NAME_BYTES);
+        }
+    }
+}

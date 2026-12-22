@@ -54,6 +54,56 @@ pub enum Error {
     Cancelled,
 }
 
+/// What is wrong with an archive, or with an item in it. A reader of an archive gives it as an
+/// [`std::io::Error`] (`problem.into()`), so that it comes through a stream that is read, and
+/// [`Error::kind`] finds it there again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum ArchiveProblem {
+    #[error("a password is needed")]
+    PasswordNeeded,
+    #[error("the password is wrong")]
+    PasswordWrong,
+    /// The bytes are not what the format says they are: cut off, changed, or never an archive.
+    #[error("the archive is damaged")]
+    Damaged,
+    /// An item gives more bytes than it says, or than its packed bytes can mean in earnest.
+    #[error("the item unpacks to far more than it should")]
+    Swells,
+    /// The archive's file is not the one that was listed any more.
+    #[error("the archive has changed since it was read")]
+    Changed,
+    /// A part of an archive that is in several files is not there. The path of the error is the
+    /// part's.
+    #[error("a part of the archive is missing")]
+    PartMissing,
+}
+
+impl ArchiveProblem {
+    /// The category of this problem.
+    pub const fn kind(self) -> ErrorKind {
+        match self {
+            Self::PasswordNeeded => ErrorKind::PasswordNeeded,
+            Self::PasswordWrong => ErrorKind::PasswordWrong,
+            Self::Damaged => ErrorKind::Damaged,
+            Self::Swells => ErrorKind::Swells,
+            Self::Changed => ErrorKind::ArchiveChanged,
+            Self::PartMissing => ErrorKind::PartMissing,
+        }
+    }
+
+    /// The problem an I/O error carries, if it is one of an archive.
+    pub fn of(error: &std::io::Error) -> Option<ArchiveProblem> {
+        error.get_ref()?.downcast_ref::<ArchiveProblem>().copied()
+    }
+}
+
+impl From<ArchiveProblem> for std::io::Error {
+    fn from(problem: ArchiveProblem) -> Self {
+        std::io::Error::other(problem)
+    }
+}
+
 /// The coarse category callers branch on, without matching every [`Error`] variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -90,6 +140,18 @@ pub enum ErrorKind {
     Unsupported,
     /// The operation was cancelled.
     Cancelled,
+    /// The archive's list or the item is locked, and no password was given for it.
+    PasswordNeeded,
+    /// The password given for the archive does not open it.
+    PasswordWrong,
+    /// The archive is damaged ([`ArchiveProblem::Damaged`]).
+    Damaged,
+    /// An item of an archive unpacks to far more than it should ([`ArchiveProblem::Swells`]).
+    Swells,
+    /// The archive has changed since it was read ([`ArchiveProblem::Changed`]).
+    ArchiveChanged,
+    /// A part of an archive in several files is missing ([`ArchiveProblem::PartMissing`]).
+    PartMissing,
     /// Anything else: [`Error::MissingEnv`] and I/O errors no variant above covers.
     Other,
 }
@@ -104,6 +166,9 @@ impl Error {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Io { source, .. } => {
+                if let Some(problem) = ArchiveProblem::of(source) {
+                    return problem.kind();
+                }
                 #[cfg(windows)]
                 if let Some(kind) = windows_code_kind(source) {
                     return kind;

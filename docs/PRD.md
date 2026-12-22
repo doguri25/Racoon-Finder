@@ -146,7 +146,7 @@ Raccoon Finder는 Windows 탐색기와 macOS Finder를 대체하는 오픈소스
 ### 4.4 라이선스
 
 - 프로젝트 코드는 GPL-3.0이다. 의존성 라이선스는 8.5에서 관리한다.
-- unRAR 소스는 GPL과 호환되지 않으므로 쓰지 않는다. RAR 해제는 libarchive를 사용한다.
+- unRAR 소스는 GPL과 호환되지 않으므로 쓰지 않는다. RAR 해제는 순수 Rust 크레이트 `rars`를 사용한다.
 
 ---
 
@@ -661,7 +661,7 @@ Everything처럼 전체 드라이브의 파일 이름을 미리 색인해 두고
 | Windows API | windows-rs |
 | macOS API | objc2 계열 크레이트 |
 | 원격 저장소 | Apache OpenDAL(FTP, SFTP, WebDAV, Google Drive, OneDrive, Dropbox). SMB는 OS 기본 기능 |
-| 압축 | libarchive(해제 전반, TAR 계열 압축). ZIP(AES)과 7z 쓰기 라이브러리는 M0에서 비교 후 결정 |
+| 압축 | 순수 Rust 크레이트만 쓴다: `zip`(ZIP), `sevenz-rust2`(7z), `rars`(RAR 해제)와 압축 방식별 크레이트. ZIP의 목록, TAR, ISO 9660, CAB의 틀은 `rf-archive`가 직접 읽는다 |
 | PDF | PDFium |
 | 이미지 | OS 코덱(WIC, ImageIO) 우선, 부족한 형식은 Rust `image` 크레이트와 libavif·dav1d로 보완 |
 | 미디어 재생 | Windows Media Foundation, macOS AVFoundation |
@@ -736,7 +736,7 @@ Racoon-Finder/         저장소(이름은 Q1 이전 철자 그대로)
 |---|---|---|---|
 | UI 프레임워크 | Slint | 네이티브 단일 바이너리(WebView 없음), 한 벌의 UI 코드, 선언형 테마 토큰. 1.17(2026-06)에서 드래그 앤 드롭 추가 | OS별 네이티브 UI(작업량 2배), Qt 6(C++, 큰 배포 크기, M0 탈락 시 대안), Tauri(WebView 메모리·시작 시간) |
 | 원격 저장소 | Apache OpenDAL | Rust 네이티브, Apache-2.0, 필요한 서비스 6종을 인터페이스 하나로 다룸 | rclone(Go 바이너리 수십 MB), 프로토콜별 직접 구현(작업량) |
-| RAR 해제 | libarchive | BSD 라이선스로 GPL과 호환 | unRAR(GPL과 호환되지 않는 라이선스) |
+| 압축 라이브러리 | 순수 Rust 크레이트 | 남이 만든 파일을 읽는 코드가 메모리 안전하다(SEC-04). 세 OS·네 아키텍처에 C 라이브러리를 빌드해 넣지 않는다. 파일명 인코딩을 직접 정할 수 있다(ARC-06) | libarchive(C, 7z·RAR의 암호와 RAR5 다중 볼륨 미지원), 7-Zip DLL(Windows 전용), unRAR(GPL과 호환되지 않는 라이선스) |
 | FFmpeg | 선택 다운로드 + 별도 프로세스 | 본체를 가볍게 유지, LGPL 경계 명확, 충돌 격리 | 본체 내장(크기 증가) |
 | 썸네일 | OS 공급자 우선 | OS가 지원하는 모든 형식을 추가 작업 없이 지원, OS 캐시 재사용 | 전부 자체 디코딩 |
 | 설정 저장 | TOML + SQLite | 설정은 사람이 읽고 비교할 수 있게, 대량 메타데이터는 DB로 | 전부 SQLite, 전부 JSON |
@@ -751,7 +751,7 @@ Racoon-Finder/         저장소(이름은 Q1 이전 철자 그대로)
 | windows-rs | MIT / Apache-2.0 | 예 | 내장 |
 | objc2 | MIT | 예 | 내장 |
 | Apache OpenDAL | Apache-2.0 | 예(GPLv3와 호환) | 내장 |
-| libarchive | BSD | 예 | 내장 |
+| 압축 크레이트(`zip`, `sevenz-rust2`, `rars`, `flate2`, `ruzstd`, `libbz2-rs`, `lzma-rust2`, `lz4_flex`, `lzxd`) | MIT / Apache-2.0, `libbz2-rs`는 bzip2-1.0.6 | 예 | 내장 |
 | PDFium | BSD-3 / Apache-2.0 | 예 | 내장 |
 | SQLite | 퍼블릭 도메인 | 예 | 내장 |
 | Project Fluent(fluent-rs) | Apache-2.0 / MIT | 예 | 내장 |
