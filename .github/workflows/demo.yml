@@ -496,6 +496,31 @@ jobs:
             Write-Host "${label}: the start at sign-in = $(if ($null -eq $value) { 'absent' } else { "'$value'" })"
             if (-not ($value -ceq $expected)) { throw "${label}: the start at sign-in is not as expected ($expected)" }
           }
+          # The windows of a process a person can see. MainWindowHandle would not do: the app's event
+          # loop has a helper window, never drawn, that Windows calls visible, a tool window.
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          public static class Shown {
+            delegate bool Each(IntPtr window, IntPtr state);
+            [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr state);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+            [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr window, int index);
+            const int ExtendedStyle = -20, ToolWindow = 0x80;
+            public static int Count(int process) {
+              int count = 0;
+              EnumWindows((window, state) => {
+                uint owner;
+                GetWindowThreadProcessId(window, out owner);
+                if (owner == (uint)process && IsWindowVisible(window) && (GetWindowLongW(window, ExtendedStyle) & ToolWindow) == 0) count++;
+                return true;
+              }, IntPtr.Zero);
+              return count;
+            }
+          }
+          '@
           # Starts the app as the sign-in does. It must still run some seconds later, and have no
           # window that shows: it waits behind its tray icon.
           function Start-Resident($label) {
@@ -503,9 +528,10 @@ jobs:
             # Read once while it runs: without its handle, ExitCode stays empty after its end.
             $null = $app.Handle
             Start-Sleep -Seconds 8
-            $app.Refresh()
             if ($app.HasExited) { throw "${label}: the app started with --resident ended (exit code $($app.ExitCode))" }
-            if ($app.MainWindowHandle -ne [IntPtr]::Zero) { throw "${label}: the app started with --resident shows a window" }
+            $shown = [Shown]::Count($app.Id)
+            if ($shown -ne 0) { throw "${label}: the app started with --resident shows $shown window(s)" }
+            Write-Host "${label}: the app started with --resident runs without a window"
             return $app
           }
           function Assert-Ended($label, $app) {
@@ -574,6 +600,10 @@ jobs:
             # Started as at sign-in, the app waits without a window and ends when it is asked to; an
             # install over it ends it too, and leaves the start at sign-in as it is.
             $app = Start-Resident 'at sign-in'
+            # A second start has it show its window, which the count of windows must find.
+            Run-App 'the second start' @('--place', 'home')
+            for ($i = 0; $i -lt 20 -and [Shown]::Count($app.Id) -eq 0; $i++) { Start-Sleep -Milliseconds 500 }
+            if ([Shown]::Count($app.Id) -ne 1) { throw "after a second start the resident app shows $([Shown]::Count($app.Id)) windows, not 1" }
             Run-App 'quit' '--quit'
             Assert-Ended 'after --quit' $app
             Run-App 'quit again' '--quit'

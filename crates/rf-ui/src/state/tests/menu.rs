@@ -686,34 +686,37 @@ fn the_view_menu_has_its_items_in_their_order() {
     assert_eq!(paths[2].id.as_str(), "command:copy-path-2;done");
 }
 
-/// 탐색기로 열기 comes before 설정 where the system has a file manager of its own, off in the trash
-/// and 내 PC; the menu still shows whole in the smallest window.
+/// 탐색기로 열기 is the last of 탭 where the system has a file manager of its own, off in the trash
+/// and 내 PC. The menu itself is as long as without it: another line would not fit the smallest
+/// window (`the_view_menu_fits_the_smallest_window_in_both_languages` in `tests/ui_smoke.rs`).
 #[test]
 fn the_view_menu_opens_the_pane_s_folder_in_the_system_s_file_manager() {
-    let of = |place| {
+    let of = |place, system_files| {
         korean(&ViewMenuFacts {
             place,
-            system_files: true,
+            system_files,
             ..ViewMenuFacts::default()
         })
     };
-    let items = of(0);
-    let item = &items[items.len() - 2];
+    let last = |place| {
+        let tab = sub(&of(place, true), "탭").to_vec();
+        tab.last().expect("an item").clone()
+    };
+    let item = last(0);
     let title = if cfg!(target_os = "macos") {
         "Finder에서 열기"
     } else {
         "탐색기로 열기"
     };
     assert_eq!(item.title, title);
-    assert_eq!(item.id.as_str(), "command:folder-system-files");
+    assert_eq!(item.id.as_str(), "command:folder-system-files;done");
     assert!(item.enabled && item.shortcut.is_empty());
     for place in [1, 2] {
-        let items = of(place);
-        assert!(!items[items.len() - 2].enabled, "place {place}");
+        assert!(!last(place).enabled, "place {place}");
     }
-    let metrics = normal(560.0);
-    let (height, scrolls) = menu_height(&items, metrics.row, metrics.separator, metrics.max_rows());
-    assert!(!scrolls, "{height} in {}", metrics.max_rows());
+    let without = of(0, false);
+    assert_eq!(of(0, true).len(), without.len());
+    assert!(sub(&without, "탭").iter().all(|item| item.title != title));
 }
 
 /// The trash sorts and shows its own columns; 내 PC has no view mode or order to choose.

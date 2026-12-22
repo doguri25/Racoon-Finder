@@ -232,7 +232,7 @@ pub fn view_menu(
         key,
     };
     let f = facts;
-    let mut items = vec![
+    vec![
         // 내 PC shows its drives as tiles, in their order, and nothing else (NAV-16).
         MenuItem::submenu(word("view-mode"), m.view_mode()).enabled_if(f.place != 2),
         MenuItem::submenu(word("view-sort"), m.sort()).enabled_if(f.place != 2),
@@ -262,16 +262,8 @@ pub fn view_menu(
         MenuItem::separator(),
         MenuItem::submenu(word("view-tab"), m.tab()),
         MenuItem::submenu(word("command-copy-path"), m.copy_path()),
-    ];
-    if f.system_files {
-        // The trash and 내 PC are no folders.
-        items.push(
-            MenuItem::item("command:folder-system-files", word("command-system-files"))
-                .enabled_if(f.place == 0),
-        );
-    }
-    items.push(MenuItem::submenu(word("view-settings"), m.settings()));
-    items
+        MenuItem::submenu(word("view-settings"), m.settings()),
+    ]
 }
 
 /// What makes the items of the 보기 menu: the facts, the words and the keys.
@@ -528,11 +520,12 @@ impl Maker<'_> {
         ]
     }
 
-    /// The tab the active pane shows.
+    /// The tab the active pane shows, and its folder in the system's own file manager (WINX-08):
+    /// here, as another line of the menu itself would not fit the smallest window.
     fn tab(&self) -> Vec<MenuItem> {
         let f = self.f;
         let key = self.key;
-        vec![
+        let mut tab = vec![
             self.done("tab:duplicate", "view-tab-duplicate"),
             self.done(
                 "tab:pin",
@@ -558,7 +551,16 @@ impl Maker<'_> {
                 .enabled_if(f.can_close_others),
             self.done("tab:close-right", "tab-close-right")
                 .enabled_if(f.can_close_right),
-        ]
+        ];
+        if f.system_files {
+            tab.push(MenuItem::separator());
+            // The trash and 내 PC are no folders.
+            tab.push(
+                self.done("command:folder-system-files", "command-system-files")
+                    .enabled_if(f.place == 0),
+            );
+        }
+        tab
     }
 
     /// 경로 복사 of the active pane's items, the key beside the form it copies.
