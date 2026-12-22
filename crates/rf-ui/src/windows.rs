@@ -16,6 +16,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use slint::ComponentHandle as _;
+
 use crate::MainWindow;
 use crate::controller::Controller;
 use crate::state::Flight;
@@ -45,7 +47,7 @@ struct Open {
     id: WindowId,
     /// Keeps the window alive: its controller holds it weakly. `None` for a window that someone
     /// else holds (the tests' benches).
-    _window: Option<MainWindow>,
+    window: Option<MainWindow>,
     controller: Rc<Controller>,
 }
 
@@ -61,7 +63,7 @@ pub fn insert(id: WindowId, window: Option<&MainWindow>, controller: Rc<Controll
     WINDOWS.with(|windows| {
         windows.open.borrow_mut().push(Open {
             id,
-            _window: window.map(slint::ComponentHandle::clone_strong),
+            window: window.map(slint::ComponentHandle::clone_strong),
             controller,
         });
     });
@@ -91,6 +93,22 @@ pub fn weak(id: WindowId) -> Option<std::rc::Weak<Controller>> {
 /// not borrowed while `f` runs, so that `f` may open or close windows.
 pub fn with<R>(id: WindowId, f: impl FnOnce(&Controller) -> R) -> Option<R> {
     let controller = controller(id)?;
+    Some(f(&controller))
+}
+
+/// Calls `f` with the controller of `window`; `None`, without calling it, when that window is not
+/// open.
+pub fn with_window<R>(window: &MainWindow, f: impl FnOnce(&Controller) -> R) -> Option<R> {
+    let controller = WINDOWS.with(|windows| {
+        let is_it = |open: &&Open| {
+            let shown = open.window.as_ref();
+            shown.is_some_and(|shown| std::ptr::eq(shown.window(), window.window()))
+        };
+        let open = windows.open.borrow();
+        open.iter()
+            .find(is_it)
+            .map(|open| Rc::clone(&open.controller))
+    })?;
     Some(f(&controller))
 }
 

@@ -152,6 +152,8 @@ pub enum ErrorKind {
     ArchiveChanged,
     /// A part of an archive in several files is missing ([`ArchiveProblem::PartMissing`]).
     PartMissing,
+    /// There is not enough memory, or an item asks for more than it may have.
+    OutOfMemory,
     /// Anything else: [`Error::MissingEnv`] and I/O errors no variant above covers.
     Other,
 }
@@ -203,6 +205,7 @@ fn io_kind(kind: std::io::ErrorKind) -> ErrorKind {
         Io::TimedOut => ErrorKind::TimedOut,
         Io::Interrupted => ErrorKind::Interrupted,
         Io::FileTooLarge => ErrorKind::FileTooLarge,
+        Io::OutOfMemory => ErrorKind::OutOfMemory,
         Io::Unsupported => ErrorKind::Unsupported,
         _ => ErrorKind::Other,
     }

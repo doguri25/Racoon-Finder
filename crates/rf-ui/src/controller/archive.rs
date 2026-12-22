@@ -25,7 +25,7 @@ impl Controller {
         match work {
             ArchiveWork::Unlock { path, password } => self.unlock(path, password),
             ArchiveWork::Plan { asked, note } => self.plan_unpack(asked, note),
-            ArchiveWork::ForgetPassword(archive) => archives.forget(&archive),
+            ArchiveWork::ForgetPassword(archive) => self.forget_password(&archive),
             ArchiveWork::SetNameEncoding { file, encoding } => {
                 archives.set_encoding(&file, encoding);
             }
@@ -74,6 +74,23 @@ impl Controller {
         });
     }
 
+    /// The provider forgets the password of `archive`, a file ([`ArchiveWork::ForgetPassword`]);
+    /// another window that shows what is in it has it forgotten in its turn.
+    fn forget_password(&self, archive: &VPath) {
+        let taken = windows::others(self.id).into_iter().any(|other| {
+            let takes = |c: &Controller| {
+                let mut state = c.state.borrow_mut();
+                state
+                    .as_mut()
+                    .is_some_and(|state| state.takes_lent(archive))
+            };
+            windows::with(other, takes) == Some(true)
+        });
+        if !taken {
+            self.files.archives().forget(&VPath::archive(archive));
+        }
+    }
+
     /// Tries `password` on the archive at `path` on a worker, since the right one may take a while
     /// to tell from a wrong one ([`ArchiveWork::Unlock`]).
     fn unlock(&self, path: VPath, password: Password) {
@@ -83,7 +100,8 @@ impl Controller {
             let result = archives.unlock(&path, &password);
             drop(password);
             let result = result.map_err(|error| error.kind());
-            post(id, move |c| {
+            // Without its window nobody waits for it: another one has it forgotten.
+            windows::post_or_active(id, move |c| {
                 c.update(|state| state.unlocked(&path, result));
             });
         });
@@ -139,14 +157,15 @@ impl Controller {
         }
     }
 
-    /// The commands of the menus for archives: the ways to unpack them but 알아서 풀기, an encoding
-    /// of the names, and the choices of 보기 ▸ 설정 ▸ 압축 파일. True when `name` was one of them.
+    /// The commands of the menus for archives: the ways to unpack them but the key's, an encoding of
+    /// the names, and the choices of 보기 ▸ 설정 ▸ 압축 파일. True when `name` was one of them.
     pub(super) fn archive_command(&self, name: &str) -> bool {
         if let Some(encoding) = name_encoding_of(name) {
             self.set_name_encoding(encoding);
             return true;
         }
         let unpack: Option<fn(&mut AppState) -> Vec<Effect>> = match name {
+            "unpack-all" => Some(|state| state.unpack_by(UnpackWay::Auto)),
             "unpack-here" => Some(|state| state.unpack_by(UnpackWay::Here)),
             "unpack-named" => Some(|state| state.unpack_by(UnpackWay::Named)),
             "unpack-to" => Some(AppState::unpack_to),

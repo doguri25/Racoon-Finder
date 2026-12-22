@@ -16,7 +16,7 @@ unpack-into = ‘{ $name }’ 폴더에 풀기
 # 압축 파일을 여럿 골랐을 때.
 unpack-into-each = 압축 파일마다 새 폴더에 풀기
 unpack-looking = 압축 파일을 살펴보는 중…
-unpack-no-archive = 풀 압축 파일을 먼저 선택하세요
+unpack-no-archive = 풀 수 있는 압축 파일만 선택해 주세요
 unpack-nothing = 압축 파일이 비어 있습니다
 
 ## 압축 파일 안의 파일이 열면 실행되는 것일 때 먼저 묻는 창 (words::open_program). $name: 파일 이름.

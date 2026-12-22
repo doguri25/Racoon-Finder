@@ -16,7 +16,7 @@ unpack-into = Unpack into “{ $name }” Folder
 # For more than one archive.
 unpack-into-each = Unpack Each into Its Own Folder
 unpack-looking = Looking into the archives…
-unpack-no-archive = Select the archives to unpack first
+unpack-no-archive = Select only archives to unpack
 unpack-nothing = There is nothing in the archive
 
 ## The question before a file of an archive that runs as it opens (words::open_program). $name: the

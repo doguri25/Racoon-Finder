@@ -221,6 +221,12 @@ mod tests {
         }
     }
 
+    /// `name` with the number `n`, as the system writes it: `a (2).txt`, and `a 2.txt` on macOS.
+    fn numbered(name: &str, n: u32, is_dir: bool) -> String {
+        let name = numbered_name(OsStr::new(name), n, is_dir, Os::CURRENT);
+        name.into_string().expect("text")
+    }
+
     fn named(copies: &[(VPath, String)]) -> Vec<&str> {
         copies.iter().map(|(_, name)| name.as_str()).collect()
     }
@@ -272,9 +278,12 @@ mod tests {
         taken("c.txt").expect("written");
         assert_eq!(
             named(&bench.plan(&[many.clone(), one.clone()], UnpackWay::Auto)),
-            ["many (2)", "c (2).txt"]
+            [numbered("many", 2, true), numbered("c.txt", 2, false)]
         );
-        assert_eq!(named(&bench.plan(&[many], UnpackWay::Named)), ["many (2)"]);
+        assert_eq!(
+            named(&bench.plan(&[many], UnpackWay::Named)),
+            [numbered("many", 2, true)]
+        );
         // What comes out as it is keeps its name: the job asks.
         assert_eq!(named(&bench.plan(&[one], UnpackWay::Here)), ["c.txt"]);
     }
@@ -293,7 +302,12 @@ mod tests {
         let sources: Vec<&VPath> = copies.iter().map(|(source, _)| source).collect();
         let folder = single.join("a").expect("a name");
         assert_eq!(sources, [&zip, &other, &folder]);
-        assert_eq!(named(&copies), ["a", "A (2)", "a (3)"]);
+        let names = [
+            "a".to_owned(),
+            numbered("A", 2, true),
+            numbered("a", 3, true),
+        ];
+        assert_eq!(named(&copies), names);
     }
 
     /// The job says what is wrong with it, among the others.

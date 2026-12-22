@@ -6,10 +6,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use common::{at, data, kind, list, provider, put, read, take, tree};
+use common::{at, data, kind, list, noise, provider, put, read, take, tree};
 use rf_archive::ArchiveProvider;
 use rf_core::{Attributes, EntryKind, ErrorKind, VPath};
-use rf_vfs::{Password, Provider};
+use rf_vfs::{CancelToken, Password, Provider};
 
 /// The files that are in each of them.
 fn files() -> [(&'static str, Vec<u8>); 5] {
@@ -144,6 +144,36 @@ fn a_damaged_item_behind_a_right_one_is_not_a_wrong_password() {
     assert!(!kinds.is_empty());
     for error in kinds {
         assert_eq!(error.kind(), ErrorKind::Damaged);
+    }
+}
+
+/// Files that are packed as one: a wrong byte of one makes nothing behind it wrong, when what is
+/// packed there does not look back at it.
+#[test]
+fn what_is_packed_behind_a_damaged_item_is_right() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let whole = std::fs::read(data("7z/noise.7z")).expect("it comes with the tests");
+    let all = noise(3_000);
+    let files = ["a", "b", "c"].into_iter().zip(all.chunks(1_000));
+    for (damaged, bytes) in files.clone() {
+        let from = whole.windows(800).position(|there| *there == bytes[..800]);
+        let mut whole = whole.clone();
+        whole[from.expect("as it is") + 500] ^= 1;
+        let root = put(dir.path(), "damaged.7z", &whole);
+        let p = provider(dir.path());
+        // One by one, and as a job reads them.
+        for as_job in [false, true] {
+            let held = as_job.then(|| p.reading(&[&root], false, &CancelToken::new()));
+            for (name, bytes) in files.clone() {
+                let read = read(&p, &at(&root, name));
+                if name == damaged {
+                    assert_eq!(kind(read), ErrorKind::Damaged, "{name}");
+                } else {
+                    assert!(read.expect("read") == bytes, "{name} with {damaged}");
+                }
+            }
+            drop(held);
+        }
     }
 }
 

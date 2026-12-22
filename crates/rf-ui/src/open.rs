@@ -14,6 +14,8 @@ use rf_core::{Error, ErrorKind, VPath};
 use rf_platform::shell::{self as system, App, OpenWith, Owner};
 
 use crate::state::ShellWork;
+#[cfg(unix)]
+use crate::state::open_inside::runs_when_opened;
 use crate::words::ShellAction;
 
 /// Opens the file at `path` with the system's default app and returns at once. The system
@@ -30,12 +32,18 @@ pub fn open_copy(copy: VPath, on_error: impl Fn(ErrorKind) + Send + Sync + 'stat
     open_after(copy, make_read_only, on_error);
 }
 
-/// Makes the file at `path` read-only, where that can be done.
+/// Makes the file at `path` read-only, where that can be done. One that the user was not told runs as
+/// it opens does not run either: macOS runs a program without an extension by the mode it has.
 fn make_read_only(path: &VPath) {
     let Some(local) = path.as_local() else { return };
     if let Ok(about) = std::fs::metadata(local) {
         let mut access = about.permissions();
         access.set_readonly(true);
+        #[cfg(unix)]
+        if !path.file_name().is_some_and(runs_when_opened) {
+            use std::os::unix::fs::PermissionsExt as _;
+            access.set_mode(access.mode() & !0o111);
+        }
         let _ = std::fs::set_permissions(local, access);
     }
 }
@@ -266,7 +274,7 @@ mod tests {
 }
 
 #[cfg(all(test, unix))]
-mod link_tests {
+mod unix_tests {
     use super::*;
 
     /// A folder, a file, and links to each and to nothing, under `dir`.
@@ -333,6 +341,22 @@ mod link_tests {
                 Some(ShellNews::LinkElsewhere { folder: true }) => {}
                 other => panic!("{not_a_folder:?}: {other:?}"),
             }
+        }
+    }
+
+    /// Only one the user was asked about keeps the mode that lets it run.
+    #[test]
+    fn a_copy_to_open_does_not_run_unasked() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        for (name, mode) in [("tool", 0o444), ("a.txt", 0o444), ("a.sh", 0o555)] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"#!/bin/sh\n").expect("written");
+            let all = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&path, all).expect("set");
+            make_read_only(&VPath::local(&path).expect("a local path"));
+            let about = std::fs::metadata(&path).expect("there");
+            assert_eq!(about.permissions().mode() & 0o777, mode, "{name}");
         }
     }
 }

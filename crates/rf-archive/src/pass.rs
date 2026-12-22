@@ -180,11 +180,6 @@ impl Pass {
         self.cancel.is_cancelled()
     }
 
-    /// Whether it goes through the archive of `backend`.
-    pub(crate) fn is_of(&self, backend: &Arc<dyn Backend>) -> bool {
-        Arc::ptr_eq(&self.backend, backend)
-    }
-
     fn state(&self) -> MutexGuard<'_, State> {
         // Each item is noted when it is whole.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -264,8 +259,13 @@ impl Pass {
             };
         }
         if state.now.as_ref().is_some_and(|now| now.number != number) {
-            // The rest of the run it is in, so that no run is gone through twice.
-            self.finish(state)?;
+            // The rest of the run it is in, so that no run is gone through twice. What is wrong
+            // with that one is for its own items.
+            self.finish(state)
+                .or_else(|error| match ArchiveProblem::of(&error) {
+                    Some(_) => Ok(()),
+                    None => Err(error),
+                })?;
         }
         if state.now.is_none() {
             state.now = Some(Now {
@@ -746,6 +746,21 @@ mod tests {
         assert_eq!(read(&pass, 1), Got::Bytes(bytes(1, None)));
         assert_eq!(read(&pass, 11), Got::Bytes(bytes(11, None)));
         assert_eq!(runs.started.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_run_is_not_wrong_with_the_next() {
+        let runs = Runs {
+            all: vec![0..3, 3..5],
+            bad: Some(1),
+            ..Runs::default()
+        };
+        // To come to 3 it leaves the run of 0, which breaks on the way to 2.
+        let (pass, _, _dir) = pass(runs, &[0, 3, 2, 4]);
+        assert_eq!(read(&pass, 0), Got::Bytes(bytes(0, None)));
+        assert_eq!(read(&pass, 3), Got::Bytes(bytes(3, None)));
+        assert_eq!(read(&pass, 2), Got::Error);
+        assert_eq!(read(&pass, 4), Got::Bytes(bytes(4, None)));
     }
 
     #[test]

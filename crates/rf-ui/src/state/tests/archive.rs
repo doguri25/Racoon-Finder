@@ -3,8 +3,7 @@
 
 use rf_archive::NameEncoding;
 use rf_jobs::{
-    ItemFailure, JobEvent, JobId, JobReport, JobSpec, Outcome, PasswordAnswer, PasswordAsk, Stage,
-    TransferMode,
+    ItemFailure, JobEvent, JobId, JobReport, JobSpec, Outcome, PasswordAsk, Stage, TransferMode,
 };
 use rf_platform::dnd::{DragMods, DropEffect};
 use rf_vfs::Password;
@@ -444,12 +443,15 @@ fn a_job_gets_its_password_or_goes_on_without() {
     assert!(shown.wrong);
     assert_eq!(shown.asks, PasswordFor::Job(5));
     let answer = |answer| [Effect::Job(JobEffect::AnswerPassword(5, answer))];
-    let given = PasswordAnswer {
-        password: Password::new("y"),
-        keep: false,
-    };
-    assert_eq!(state.password_given("y", false), answer(Some(given)));
+    let given = answer(Some(Password::new("y")));
+    assert_eq!(state.password_given("y", false), given);
     assert_eq!(state.modal(), None);
+    // 기억 was off, and no tab shows the archive.
+    let forget = Effect::Archive(ArchiveWork::ForgetPassword(zip("사진.zip")));
+    assert_eq!(state.forget_passwords(&[]), [forget]);
+    state.question(question.clone());
+    assert_eq!(state.password_given("y", true), given);
+    assert_eq!(state.forget_passwords(&[]), []);
     state.question(question);
     assert_eq!(state.dialog_cancelled(), answer(None));
 }
@@ -781,4 +783,47 @@ fn the_tree_shows_the_folder_an_archive_is_in() {
     state.loaded(listed(&request, Vec::new()));
     state.follow_active();
     assert_eq!(state.trees()[LEFT].target(), Some(&folder("a")));
+}
+
+/// The system's own menu knows nothing of what is in an archive, asked for with Shift or set to come
+/// first: the app's shows.
+#[test]
+fn the_apps_menu_shows_in_an_archive() {
+    for (shift, first) in [(true, false), (false, true)] {
+        let mut state = in_archive();
+        state.offer_system_menu(true);
+        state.set_system_menu_first(first);
+        state.modifiers_changed(rf_platform::dnd::DragMods {
+            shift,
+            ..Default::default()
+        });
+        for row in [Some(1), None] {
+            assert_eq!(state.right_click(LEFT, row), None, "{shift} {row:?}");
+        }
+        state.click_row(LEFT, 1, false, false);
+        for command in [Command::ContextMenu, Command::SystemMenu] {
+            let effects = run(&mut state, command.clone());
+            let shows = |effect: &Effect| matches!(effect, Effect::ShowMenu(_));
+            assert!(effects.iter().any(shows), "{command:?}: {effects:?}");
+        }
+    }
+}
+
+/// Another window's password with 기억 off goes on to the window that shows the archive too.
+#[test]
+fn a_password_waits_for_the_other_window() {
+    let mut state = window();
+    let archive = zip("사진.zip");
+    assert!(!state.takes_lent(&archive), "nothing here shows it");
+    assert_eq!(state.forget_passwords(&[]), []);
+    let mut state = in_archive();
+    let (archive, other) = (state.archive_of(LEFT).expect("in it"), zip("다른.zip"));
+    assert!(state.takes_lent(&archive));
+    assert_eq!(state.forget_passwords(&[]), []);
+    // What a window that closed left goes at once when nothing here shows it.
+    state.inherit_lent(vec![other.clone()]);
+    let forget = |archive| [Effect::Archive(ArchiveWork::ForgetPassword(archive))];
+    assert_eq!(state.forget_passwords(&[]), forget(other));
+    run(&mut state, Command::Up);
+    assert_eq!(state.forget_passwords(&[]), forget(archive));
 }

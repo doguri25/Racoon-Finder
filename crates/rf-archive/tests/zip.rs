@@ -3,7 +3,7 @@
 mod common;
 
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use common::{at, kind, list, noise, provider, put, read, tree};
 use rf_archive::{NameEncoding, Options};
@@ -309,6 +309,36 @@ fn an_item_reads_and_seeks_however_it_is_packed() {
     }
 }
 
+/// An item may say that it needs more memory than there is: it is refused before that is taken.
+#[test]
+fn an_item_that_asks_for_too_much_memory_is_refused() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let p = provider(dir.path());
+    let mut lzma = vec![9, 20, 5, 0, 0x5d];
+    lzma.extend(0xf000_0000_u32.to_le_bytes());
+    lzma.resize(200, 0);
+    let mut xz = Vec::new();
+    let options = lzma_rust2::XzOptions::with_preset(1);
+    let mut to = lzma_rust2::XzWriter::new(&mut xz, options).expect("options");
+    to.write_all(b"some text").expect("packed");
+    to.finish().expect("packed");
+    // The header of its first block: how long it is, what is in it, the way 0x21 with one byte that
+    // says how much memory it takes, and a sum at its end.
+    assert_eq!(xz[14..16], [0x21, 1]);
+    xz[16] = 39;
+    let end = 12 + usize::from(xz[12]) * 4;
+    let sum = crc32fast::hash(&xz[12..end]).to_le_bytes();
+    xz[end..end + 4].copy_from_slice(&sum);
+    for (method, packed) in [(14, &lzma), (95, &xz)] {
+        let mut item = raw("x", packed);
+        item.method = method;
+        item.size = Some(0xf000_0000);
+        let root = put(dir.path(), &format!("{method}.zip"), &zip_of(&[item]));
+        let refused = kind(read(&p, &at(&root, "x")));
+        assert_eq!(refused, ErrorKind::OutOfMemory, "{method}");
+    }
+}
+
 /// Two ways the crate only reads: LZMA (made by Python's `zipfile`) and Deflate64, which reads
 /// what Deflate packs as long as it uses no longest match.
 #[test]
@@ -319,6 +349,18 @@ fn an_item_packed_in_an_old_way_reads() {
     let root = put(dir.path(), "lzma.zip", lzma);
     let text = read(&p, &at(&root, "lzma.txt")).expect("read");
     assert!(text == b"the quick brown fox ".repeat(200));
+
+    // Its sum is looked at.
+    let mut lzma = lzma.to_vec();
+    let sum = crc32fast::hash(&text).to_le_bytes();
+    let places: Vec<usize> = (0..lzma.len() - 3)
+        .filter(|&at| lzma[at..at + 4] == sum)
+        .collect();
+    for at in places {
+        lzma[at] ^= 1;
+    }
+    let root = put(dir.path(), "changed.zip", &lzma);
+    assert_eq!(kind(read(&p, &at(&root, "lzma.txt"))), ErrorKind::Damaged);
 
     let text = b"0123456789 abcdefghijk 0123456789 lmnopqrst";
     let deflated = written(|zip| {
@@ -468,7 +510,12 @@ fn old_locked(name: &str, bytes: &[u8], password: &[u8]) -> Vec<u8> {
 }
 
 /// `item` with its bytes locked.
-fn locked(mut item: Raw, password: &[u8]) -> Raw {
+fn locked(item: Raw, password: &[u8]) -> Raw {
+    locked_behind(item, password, &noise(12))
+}
+
+/// `item` with its bytes locked, behind the ones of `head`.
+fn locked_behind(mut item: Raw, password: &[u8], head: &[u8]) -> Raw {
     struct Keys(u32, u32, u32);
     impl Keys {
         fn step(sum: u32, byte: u8) -> u32 {
@@ -501,7 +548,7 @@ fn locked(mut item: Raw, password: &[u8]) -> Raw {
         keys.feed(byte);
     }
     // The last byte in front is the high one of the item's time, as its sizes follow it.
-    let mut head = noise(12);
+    let mut head = head.to_vec();
     head[11] = ((13_u16 << 11) | (14 << 5) | 8).to_le_bytes()[1];
     let len = u32::try_from(item.bytes.len()).expect("small");
     item.flags = 1;
@@ -555,6 +602,100 @@ fn a_password_that_only_seems_right_is_wrong() {
     for wrong in 0..1_000 {
         let wrong = Password::new(wrong.to_string());
         assert_eq!(kind(p.unlock(&root, &wrong)), ErrorKind::PasswordWrong);
+    }
+}
+
+/// With a right password, and one that was right for another archive: of 256 items one seems to
+/// open with the wrong one as well.
+#[test]
+fn each_of_many_locked_items_opens_with_the_password_it_has() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let p = provider(dir.path());
+    let text = |n: usize| format!("text {n}").repeat(20).into_bytes();
+    let heads = noise(12 * 1_000);
+    let mut items: Vec<Raw> = (0..1_000)
+        .map(|n| {
+            let item = raw(format!("f{n}"), &text(n));
+            // It is one password, in two ways to write it.
+            let password = korean("\u{ac00}\u{b098}\u{b2e4}");
+            locked_behind(item, &password, &heads[12 * n..][..12])
+        })
+        .collect();
+    let mut damaged = locked(
+        raw("damaged", &noise(500)),
+        &korean("\u{ac00}\u{b098}\u{b2e4}"),
+    );
+    damaged.bytes[40] ^= 1;
+    items.push(damaged);
+    let root = put(dir.path(), "a.zip", &zip_of(&items));
+    let password = Password::new("\u{ac00}\u{b098}\u{b2e4}");
+    p.unlock(&root, &password).expect("right");
+    for n in 0..1_000 {
+        let there = read(&p, &at(&root, &format!("f{n}"))).expect("read");
+        assert_eq!(there, text(n), "{n}");
+    }
+    // The password was right for others: it is the item that is wrong, and asking again is no use.
+    let damaged = at(&root, "damaged");
+    assert_eq!(kind(read(&p, &damaged)), ErrorKind::Damaged);
+    assert_eq!(kind(p.unlock(&damaged, &password)), ErrorKind::Damaged);
+}
+
+/// Numbers that lead past the end of all numbers.
+#[test]
+fn a_list_at_the_end_of_all_numbers_is_damaged() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let p = provider(dir.path());
+    let mut zip = zip_of(&[raw("a", b"a")]);
+    let mut end = zip.split_off(zip.len() - 22);
+    let large_at = zip.len() as u64;
+    zip.extend(b"PK\x06\x06");
+    zip.extend(44_u64.to_le_bytes());
+    zip.extend([45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    for number in [1, 1, 47, u64::MAX - 10] {
+        zip.extend(number.to_le_bytes());
+    }
+    zip.extend(b"PK\x06\x07\0\0\0\0");
+    zip.extend(large_at.to_le_bytes());
+    zip.extend(1_u32.to_le_bytes());
+    end[16..20].fill(0xff);
+    zip.extend(end);
+    let root = put(dir.path(), "a.zip", &zip);
+    assert_eq!(kind(list(&p, &root)), ErrorKind::Damaged);
+}
+
+/// A program that only writes the short numbers says 0 of 65,536 items.
+#[test]
+fn a_list_is_not_empty_because_its_count_is_0() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let p = provider(dir.path());
+    let mut zip = zip_of(&[raw("a", b"a")]);
+    let end = zip.len() - 22;
+    zip[end + 8..end + 12].fill(0);
+    let root = put(dir.path(), "a.zip", &zip);
+    assert_eq!(tree(&p, &root), ["a"]);
+}
+
+/// Each of many small archives is read once, however often a job comes to it. Without a look at its
+/// file for a moment, one that was read has its list, and one that was not has nothing to read.
+#[test]
+fn many_small_archives_stay_open() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let p = provider(dir.path());
+    let roots: Vec<_> = (0..40)
+        .map(|n| put(dir.path(), &format!("{n}.zip"), &zip_of(&[raw("a", b"a")])))
+        .collect();
+    let started = Instant::now();
+    for root in &roots {
+        p.stat(&at(root, "a")).expect("there");
+    }
+    for n in 0..roots.len() {
+        std::fs::remove_file(dir.path().join(format!("{n}.zip"))).expect("removed");
+    }
+    let there = roots.iter().filter(|root| p.stat(&at(root, "a")).is_ok());
+    let there = there.count();
+    // On a machine that is this slow it had to look.
+    if started.elapsed() < Duration::from_secs(1) {
+        assert_eq!(there, roots.len());
     }
 }
 

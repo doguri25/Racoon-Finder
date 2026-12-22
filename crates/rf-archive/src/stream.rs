@@ -52,6 +52,37 @@ impl<R: Seek> Seek for Stoppable<R> {
     }
 }
 
+/// How much can come out of a file that does not say how much it holds, whatever its size.
+const LARGE: u64 = 10 << 30;
+/// How many times its size can come out of it past that.
+const TIMES: u64 = 1000;
+
+/// The bytes that come out of a file that is packed as a whole, which nothing says the number of. It
+/// fails as [`ArchiveProblem::Swells`] past what a file somebody packed holds.
+pub(crate) struct Bounded<R> {
+    from: R,
+    left: u64,
+}
+
+impl<R> Bounded<R> {
+    /// The bytes `from` gives, which come out of `packed` bytes.
+    pub(crate) fn new(from: R, packed: u64) -> Bounded<R> {
+        Bounded {
+            from,
+            left: packed.saturating_mul(TIMES).max(LARGE),
+        }
+    }
+}
+
+impl<R: Read> Read for Bounded<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.from.read(buf)?;
+        let left = self.left.checked_sub(u64::try_from(read).unwrap_or(0));
+        self.left = left.ok_or(ArchiveProblem::Swells)?;
+        Ok(read)
+    }
+}
+
 /// What `open` gives for the first of `passwords` that is right. Without any it is
 /// [`ArchiveProblem::PasswordNeeded`], and [`ArchiveProblem::PasswordWrong`] when none is.
 pub(crate) fn unlocked<P, T>(
@@ -305,6 +336,19 @@ mod tests {
             assert_eq!(u64::from(four[0] - b'0'), at);
         }
         assert_eq!(opened.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn what_does_not_say_its_size_has_a_limit() {
+        let mut bounded = Bounded {
+            from: io::repeat(0).take(20),
+            left: 16,
+        };
+        bounded.read_exact(&mut [0; 16]).expect("read");
+        let error = bounded.read(&mut [0; 1]).expect_err("too much");
+        assert_eq!(ArchiveProblem::of(&error), Some(ArchiveProblem::Swells));
+        assert_eq!(Bounded::new(io::empty(), 5).left, 10 << 30);
+        assert_eq!(Bounded::new(io::empty(), 1 << 30).left, 1000 << 30);
     }
 
     #[test]

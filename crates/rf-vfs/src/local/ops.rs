@@ -2,6 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::time::SystemTime;
 
 use rf_core::{Error, ErrorKind, Result, VPath};
 
@@ -275,6 +276,14 @@ impl Seek for LocalReader {
 }
 
 impl ReadStream for LocalReader {
+    fn size_and_time(&self) -> Result<Option<(u64, Option<SystemTime>)>> {
+        let now = self
+            .file
+            .metadata()
+            .map_err(|e| Error::io("stat", self.path.clone(), e))?;
+        Ok(Some((now.len(), now.modified().ok())))
+    }
+
     /// `rf_platform::file_data_ranges` of the open file, so the length and the ranges are those
     /// of the bytes this stream reads. It never moves the stream's position.
     fn data_ranges(&mut self) -> Result<Option<DataRanges>> {

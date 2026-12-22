@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -10,7 +11,8 @@ use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant, SystemTime};
 
 use rf_core::{
-    ArchiveProblem, Attributes, Entry, EntryKind, Error, ErrorKind, Os, Result, Scheme, VPath,
+    ArchiveProblem, Attributes, Entry, EntryKind, Error, ErrorKind, FileId, Os, Result, Scheme,
+    VPath, VolumeId,
 };
 use rf_vfs::{
     CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, Extras, LIST_BATCH_SIZE, LinkTarget,
@@ -19,7 +21,7 @@ use rf_vfs::{
 };
 
 use crate::format::Format;
-use crate::index::{Items, NodeId, ROOT, RawName, Shape, Tree};
+use crate::index::{Items, MAX_ITEMS, MAX_LINK, NodeId, ROOT, RawName, Shape, Tree};
 use crate::names::NameEncoding;
 use crate::parts::Beside;
 use crate::pass::{self, Pass, Way};
@@ -27,8 +29,13 @@ use crate::source::{Part, Parts, Spool};
 use crate::stream::{Backend, ItemStream, Stoppable};
 use crate::{cab, disc, packed, parts, rar, sevenz, tar, zip};
 
-/// How many archives stay open: the list of one is in memory until it is the longest unused.
+/// How many archives stay open, whatever they weigh: the list of one is in memory until it is the
+/// longest unused.
 const OPEN: usize = 8;
+/// How many more stay open for as long as all of them weigh little ([`Book::weight`]): a job on many
+/// comes to each more than once.
+const OPEN_IF_LIGHT: usize = 64;
+const LIGHT: usize = 200_000;
 /// How long an archive's file is taken for unchanged without a look at it. A listing always looks.
 const TRUSTED: Duration = Duration::from_secs(1);
 /// How often a wait for another thread's reading looks whether it is cancelled.
@@ -37,8 +44,6 @@ const LOOK_UP: Duration = Duration::from_millis(50);
 const MAX_NESTING: usize = 16;
 /// How many links are followed to reach an item.
 const MAX_LINKS: usize = 40;
-/// The longest target of a link.
-const MAX_LINK: u64 = 32 << 10;
 /// How many bytes of the targets of links that were read are kept for each archive.
 const MAX_LINKS_KEPT: usize = 16 << 20;
 /// Up to this size an item is unpacked whole to see whether a password is right.
@@ -76,27 +81,55 @@ pub struct ArchiveProvider {
     passwords: Mutex<HashMap<VPath, Vec<Password>>>,
     /// The archives that are open, the latest used last.
     open: Mutex<Vec<Arc<Book>>>,
-    /// The jobs that read many items, each by its thread.
-    passes: Passes,
+    /// What threads said they read ([`Provider::reading`]).
+    jobs: Jobs,
 }
 
 /// Files of an archive: their places in its list, and their sizes.
 type Files = Vec<(usize, u64)>;
-type Passes = Arc<Mutex<Vec<(ThreadId, Arc<Pass>)>>>;
+type Jobs = Arc<Mutex<Vec<Arc<Job>>>>;
 
-/// What a job holds while it reads: its passes end with it.
-#[derive(Debug)]
-struct Held {
-    all: Passes,
-    mine: Vec<Arc<Pass>>,
+/// What a thread said it is about to read.
+struct Job {
+    thread: ThreadId,
+    cancel: CancelToken,
+    archives: Vec<Held>,
 }
 
-impl Reading for Held {}
+/// An archive a job reads. The job has it to its end as it was at the start: were it read anew, it
+/// might be another one by then, and what the job has of it already would not fit the rest.
+struct Held {
+    file: VPath,
+    /// Its root.
+    place: Place,
+    /// When its file was last seen to be the one that was read.
+    checked: Mutex<Instant>,
+    /// The passwords that were right for it, the latest first. Who else had them may have them
+    /// forgotten before the job is done.
+    passwords: Mutex<Vec<Password>>,
+    pass: Option<Arc<Pass>>,
+}
 
-impl Drop for Held {
+/// What a job holds while it reads.
+struct Lease {
+    jobs: Jobs,
+    mine: Arc<Job>,
+}
+
+impl Reading for Lease {}
+
+impl Drop for Lease {
     fn drop(&mut self) {
-        let is_mine = |pass: &Arc<Pass>| self.mine.iter().any(|mine| Arc::ptr_eq(mine, pass));
-        lock(&self.all).retain(|(_, pass)| !is_mine(pass));
+        lock(&self.jobs).retain(|job| !Arc::ptr_eq(job, &self.mine));
+    }
+}
+
+impl fmt::Debug for Lease {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let files = self.mine.archives.iter().map(|held| &held.file);
+        f.debug_struct("Lease")
+            .field("archives", &files.collect::<Vec<_>>())
+            .finish_non_exhaustive()
     }
 }
 
@@ -107,6 +140,20 @@ struct Book {
     state: Mutex<State>,
     /// Told when a reading ends.
     read: Condvar,
+}
+
+impl Book {
+    /// What it costs to keep it, in items of a list. One that is in another archive is unpacked in
+    /// a file for as long.
+    fn weight(&self) -> usize {
+        let state = lock(&self.state);
+        let items = state.archive.as_ref();
+        let items = items.map_or(0, |archive| archive.items.as_slice().len());
+        match self.file.scheme() {
+            Scheme::Local => items,
+            _ => items + LIGHT / OPEN,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -121,6 +168,8 @@ struct State {
 
 /// An archive as it was read.
 struct Archive {
+    /// Tells it from other archives, and from a disk.
+    volume: VolumeId,
     stamp: Stamp,
     /// Its other files, when it is in volumes, as they were.
     volumes: Vec<(VPath, Stamp)>,
@@ -140,7 +189,7 @@ struct Links {
 }
 
 /// What tells an archive's file from another one in its place.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Stamp {
     len: u64,
     modified: Option<SystemTime>,
@@ -216,7 +265,7 @@ impl ArchiveProvider {
             encodings: Mutex::default(),
             passwords: Mutex::default(),
             open: Mutex::default(),
-            passes: Arc::default(),
+            jobs: Arc::default(),
         }
     }
 
@@ -245,8 +294,76 @@ impl ArchiveProvider {
         lock(&self.encodings).get(file).copied().unwrap_or_default()
     }
 
+    /// The passwords for the archive in `file`, the likeliest first.
     fn passwords(&self, file: &VPath) -> Vec<Password> {
-        lock(&self.passwords).get(file).cloned().unwrap_or_default()
+        let mut passwords = lock(&self.passwords).get(file).cloned().unwrap_or_default();
+        self.with_held(file, |held| {
+            for password in &*lock(&held.passwords) {
+                if !passwords.contains(password) {
+                    passwords.push(password.clone());
+                }
+            }
+        });
+        passwords
+    }
+
+    /// The jobs of the thread that calls, the latest last.
+    fn jobs(&self) -> Vec<Arc<Job>> {
+        let me = thread::current().id();
+        let jobs = lock(&self.jobs);
+        jobs.iter()
+            .filter(|job| job.thread == me)
+            .cloned()
+            .collect()
+    }
+
+    /// What stops the job of the thread that calls, when it has one.
+    fn cancel(&self) -> CancelToken {
+        self.jobs()
+            .last()
+            .map_or_else(CancelToken::new, |job| job.cancel.clone())
+    }
+
+    /// Gives `with` the archive in `file` as the job of the thread that calls has it.
+    fn with_held<T>(&self, file: &VPath, with: impl FnOnce(&Held) -> T) -> Option<T> {
+        let jobs = self.jobs();
+        let mut held = jobs.iter().rev().flat_map(|job| &job.archives);
+        held.find(|held| held.file == *file).map(with)
+    }
+
+    /// The archive a job has, which must still be the one in its file.
+    fn still(&self, held: &Held, fresh: bool, cancel: &CancelToken, deep: usize) -> Result<Place> {
+        let Held { file, place, .. } = held;
+        let trusted = lock(&held.checked).elapsed() < TRUSTED && !fresh;
+        if !trusted {
+            let now = self.stamp(file, fresh, cancel, deep)?;
+            if !self.is_as_it_was(&place.archive, &now, fresh, cancel, deep) {
+                return Err(Error::io(
+                    "open",
+                    file.clone(),
+                    ArchiveProblem::Changed.into(),
+                ));
+            }
+            *lock(&held.checked) = Instant::now();
+        }
+        Ok(place.clone())
+    }
+
+    /// Whether `archive` is still the one in its files, the first of which is `now`.
+    fn is_as_it_was(
+        &self,
+        archive: &Archive,
+        now: &Stamp,
+        fresh: bool,
+        cancel: &CancelToken,
+        deep: usize,
+    ) -> bool {
+        let mut volumes = archive.volumes.iter();
+        archive.stamp == *now
+            && volumes.all(|(file, stamp)| {
+                let now = self.stamp(file, fresh, cancel, deep);
+                now.is_ok_and(|now| now == *stamp)
+            })
     }
 
     /// The book of the archive in `file`, now the latest used.
@@ -261,8 +378,9 @@ impl ArchiveProvider {
             }),
         };
         open.push(Arc::clone(&book));
-        if open.len() > OPEN {
-            open.remove(0);
+        let mut weight: usize = open.iter().map(|book| book.weight()).sum();
+        while open.len() > OPEN && (open.len() > OPEN_IF_LIGHT || weight > LIGHT) {
+            weight = weight.saturating_sub(open.remove(0).weight());
         }
         book
     }
@@ -288,7 +406,8 @@ impl ArchiveProvider {
     }
 
     /// The archive in `file`, at its root: as it was read before when it is still the same, and
-    /// read now when it is not. A second thread that asks for it meanwhile waits.
+    /// read now when it is not. A second thread that asks for it meanwhile waits. A job keeps the
+    /// one it has.
     fn archive(
         &self,
         file: &VPath,
@@ -296,6 +415,9 @@ impl ArchiveProvider {
         cancel: &CancelToken,
         deep: usize,
     ) -> Result<Place> {
+        if let Some(held) = self.with_held(file, |held| self.still(held, fresh, cancel, deep)) {
+            return held;
+        }
         let book = self.book(file);
         let mut state = lock(&book.state);
         while state.reading {
@@ -321,20 +443,15 @@ impl ArchiveProvider {
             });
         }
         state.reading = true;
+        // Unless this comes to its end, nobody has seen that it is still the same.
+        state.checked = None;
         let known = state.archive.clone();
         let known_tree = state.tree.clone();
         drop(state);
         let turn = Turn(&book);
 
         let stamp = self.stamp(file, fresh, cancel, deep)?;
-        let same = known.filter(|archive| {
-            let mut volumes = archive.volumes.iter();
-            archive.stamp == stamp
-                && volumes.all(|(file, stamp)| {
-                    let now = self.stamp(file, fresh, cancel, deep);
-                    now.is_ok_and(|now| now == *stamp)
-                })
-        });
+        let same = known.filter(|archive| self.is_as_it_was(archive, &stamp, fresh, cancel, deep));
         let (archive, known_tree) = match same {
             Some(archive) => (archive, known_tree),
             None => (Arc::new(self.read(file, stamp, cancel, deep)?), None),
@@ -342,9 +459,15 @@ impl ArchiveProvider {
         let shape = shape_of(&archive);
         let tree = match known_tree {
             Some((known, tree)) if known == shape => tree,
-            _ => Tree::of(archive.items.as_slice(), shape)
+            _ => Tree::of(archive.items.as_slice(), shape, cancel)
                 .map(Arc::new)
-                .map_err(|problem| Error::io("list", file.clone(), problem.into()))?,
+                .map_err(|error| {
+                    if cancel.is_cancelled() {
+                        Error::Cancelled
+                    } else {
+                        Error::io("list", file.clone(), error)
+                    }
+                })?,
         };
         let mut state = lock(&book.state);
         state.checked = Some(Instant::now());
@@ -462,7 +585,11 @@ impl ArchiveProvider {
         let Some((items, backend)) = opened else {
             return Err(Error::Unsupported(format!("{file} is no archive")));
         };
+        // The same each time, so that an item is the same one when the archive is read again.
+        let mut volume = DefaultHasher::new();
+        (file, &stamp).hash(&mut volume);
         Ok(Archive {
+            volume: VolumeId(volume.finish()),
             stamp,
             volumes,
             guessed: items.encoding(),
@@ -511,11 +638,10 @@ impl ArchiveProvider {
 
     /// The pass this thread has said it reads the archive of `place` with.
     fn pass(&self, place: &Place) -> Option<Arc<Pass>> {
-        let me = thread::current().id();
-        lock(&self.passes)
-            .iter()
-            .find(|(thread, pass)| *thread == me && pass.is_of(&place.archive.backend))
-            .map(|(_, pass)| Arc::clone(pass))
+        let jobs = self.jobs();
+        let mut held = jobs.iter().rev().flat_map(|job| &job.archives);
+        held.find(|held| Arc::ptr_eq(&held.place.archive, &place.archive))
+            .and_then(|held| held.pass.clone())
     }
 
     fn open_at(
@@ -550,7 +676,7 @@ impl ArchiveProvider {
             }
             None => {}
         }
-        if item.size > MAX_LINK {
+        if usize::try_from(item.size).map_or(true, |size| size > MAX_LINK) {
             return Err(failed(ArchiveProblem::Damaged.into()));
         }
         let known = lock(&place.archive.links).texts.get(&at).cloned();
@@ -604,14 +730,16 @@ impl ArchiveProvider {
 
     /// Makes `password` the first to try on the archive in `file`.
     fn remember(&self, file: VPath, password: &Password) {
-        let mut passwords = lock(&self.passwords);
-        let known = passwords.entry(file).or_default();
-        known.retain(|known| known != password);
-        known.insert(0, password.clone());
+        fn first(known: &mut Vec<Password>, password: &Password) {
+            known.retain(|known| known != password);
+            known.insert(0, password.clone());
+        }
+        self.with_held(&file, |held| first(&mut lock(&held.passwords), password));
+        first(lock(&self.passwords).entry(file).or_default(), password);
     }
 
     /// Reads the list of an archive that needs a password for that, as `locked` says of it.
-    fn unlock_list(&self, locked: Error, password: &Password) -> Result<()> {
+    fn unlock_list(&self, locked: Error, password: &Password, cancel: &CancelToken) -> Result<()> {
         let file = match &locked {
             Error::Io { path, .. } => path.holder(),
             _ => None,
@@ -619,10 +747,15 @@ impl ArchiveProvider {
         let Some(file) = file else {
             return Err(locked);
         };
+        let known = self.passwords(&file).contains(password);
         self.remember(file.clone(), password);
-        let read = self.archive(&file, false, &CancelToken::new(), 0);
-        if read.is_err() {
-            lock(&self.passwords).remove(&file);
+        let read = self.archive(&file, false, cancel, 0);
+        if read.is_err() && !known {
+            // Others may be right, for what was in the file before or comes back to it.
+            let mut passwords = lock(&self.passwords);
+            if let Some(passwords) = passwords.get_mut(&file) {
+                passwords.retain(|known| known != password);
+            }
         }
         read.map(drop)
     }
@@ -669,32 +802,79 @@ fn link_in(text: Vec<u8>, encoding: NameEncoding) -> String {
 }
 
 impl Place {
-    /// Every file at the node and below it with its size, and every link with its target in its
-    /// bytes, in the order a job comes to them: as the lists have them, what is in a folder before
-    /// what is after it.
-    fn files(&self) -> Files {
+    /// Adds to `files` every file at the node and below it with its size, and every link with its
+    /// target in its bytes, in the order a job comes to them: as the lists have them, what is in a
+    /// folder before what is after it. When the job is to `follow` links, it has what they lead to
+    /// in their place, which `followed` gives.
+    fn add_files(
+        &self,
+        files: &mut Files,
+        followed: Option<&dyn Fn(NodeId) -> Option<NodeId>>,
+        cancel: &CancelToken,
+    ) {
+        enum Step {
+            To(NodeId),
+            /// All in the last of the folders above was come to.
+            Up,
+        }
         let items = self.archive.items.as_slice();
-        let mut files = Vec::new();
-        let mut nodes = vec![self.node];
-        while let Some(node) = nodes.pop() {
-            nodes.extend(self.tree.children(node).iter().rev());
-            if let Some(at) = self.tree.item(node)
-                && !self.tree.is_dir(node)
-                && match items[at].kind {
-                    EntryKind::File => true,
-                    EntryKind::Symlink => items[at].link.is_none(),
-                    EntryKind::Dir | EntryKind::Other => false,
+        let mut above = Vec::new();
+        let mut steps = vec![Step::To(self.node)];
+        while let Some(step) = steps.pop() {
+            let Step::To(mut node) = step else {
+                above.pop();
+                continue;
+            };
+            // Links can lead to one folder again and again.
+            if files.len() >= MAX_ITEMS || cancel.is_cancelled() {
+                return;
+            }
+            let kind_of = |node| {
+                let item = self.tree.item(node).map(|at| (at, &items[at]));
+                match item {
+                    _ if self.tree.is_dir(node) => (EntryKind::Dir, item),
+                    Some((_, listed)) => (listed.kind, item),
+                    None => (EntryKind::Other, item),
                 }
+            };
+            let (mut kind, mut item) = kind_of(node);
+            if kind == EntryKind::Symlink
+                && let Some(followed) = followed
             {
-                files.push((at, items[at].size));
+                let Some(target) = followed(node) else {
+                    continue;
+                };
+                node = target;
+                (kind, item) = kind_of(node);
+            }
+            match (kind, item) {
+                (EntryKind::Dir, _) if above.contains(&node) => {}
+                (EntryKind::Dir, _) => {
+                    above.push(node);
+                    steps.push(Step::Up);
+                    let children = self.tree.children(node).iter().rev();
+                    steps.extend(children.map(|&child| Step::To(child)));
+                }
+                (EntryKind::File, Some((at, item))) => files.push((at, item.size)),
+                (EntryKind::Symlink, Some((at, item))) if item.link.is_none() => {
+                    files.push((at, item.size));
+                }
+                _ => {}
             }
         }
-        files
     }
 
     fn entry(&self) -> Entry {
-        self.tree
-            .entry(self.node, self.archive.items.as_slice(), Os::CURRENT)
+        self.entry_of(self.node)
+    }
+
+    /// What a listing shows of `node`.
+    fn entry_of(&self, node: NodeId) -> Entry {
+        let items = self.archive.items.as_slice();
+        let mut entry = self.tree.entry(node, items, Os::CURRENT);
+        entry.volume_id = Some(self.archive.volume);
+        entry.file_id = Some(FileId(node.into()));
+        entry
     }
 }
 
@@ -743,7 +923,6 @@ impl Provider for ArchiveProvider {
             let refused = io::ErrorKind::NotADirectory.into();
             return Err(Error::io("list", dir.clone(), refused));
         }
-        let items = place.archive.items.as_slice();
         for children in place.tree.children(place.node).chunks(LIST_BATCH_SIZE) {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
@@ -751,7 +930,7 @@ impl Provider for ArchiveProvider {
             sink(
                 children
                     .iter()
-                    .map(|&child| place.tree.entry(child, items, Os::CURRENT))
+                    .map(|&child| place.entry_of(child))
                     .collect(),
             );
         }
@@ -759,7 +938,7 @@ impl Provider for ArchiveProvider {
     }
 
     fn stat(&self, path: &VPath) -> Result<Entry> {
-        let place = self.place(path, false, &CancelToken::new(), 0)?;
+        let place = self.place(path, false, &self.cancel(), 0)?;
         let mut entry = place.entry();
         if place.node == ROOT {
             entry.name = path.shown_name().unwrap_or_default();
@@ -773,14 +952,14 @@ impl Provider for ArchiveProvider {
         if entry.kind != EntryKind::Symlink {
             return Ok(entry);
         }
-        let place = self.place(path, false, &CancelToken::new(), 0)?;
+        let place = self.place(path, false, &self.cancel(), 0)?;
         let mut target = self.followed(place, path)?.entry();
         target.name = entry.name;
         Ok(target)
     }
 
     fn read_link(&self, path: &VPath) -> Result<LinkTarget> {
-        let place = self.place(path, false, &CancelToken::new(), 0)?;
+        let place = self.place(path, false, &self.cancel(), 0)?;
         if place.entry().kind != EntryKind::Symlink {
             let refused = io::Error::from(io::ErrorKind::InvalidInput);
             return Err(Error::io("read the link", path.clone(), refused));
@@ -803,7 +982,7 @@ impl Provider for ArchiveProvider {
 
     fn extras(&self, path: &VPath) -> Extras {
         let mut extras = Extras::default();
-        if let Ok(place) = self.place(path, false, &CancelToken::new(), 0) {
+        if let Ok(place) = self.place(path, false, &self.cancel(), 0) {
             let item = place.tree.item(place.node);
             let mode = item.and_then(|at| place.archive.items.as_slice()[at].mode);
             extras.mode = mode.map(u32::from);
@@ -813,7 +992,7 @@ impl Provider for ArchiveProvider {
     }
 
     fn packed_size(&self, path: &VPath) -> Option<u64> {
-        let place = self.place(path, false, &CancelToken::new(), 0).ok()?;
+        let place = self.place(path, false, &self.cancel(), 0).ok()?;
         let volumes = place.archive.volumes.iter();
         Some(
             volumes.fold(place.archive.stamp.packed(), |all, (_, volume)| {
@@ -836,49 +1015,79 @@ impl Provider for ArchiveProvider {
     }
 
     fn open_read(&self, path: &VPath) -> Result<Box<dyn ReadStream>> {
-        let place = self.place(path, false, &CancelToken::new(), 0)?;
+        let place = self.place(path, false, &self.cancel(), 0)?;
         Ok(Box::new(self.open_item(place, path)?))
     }
 
-    fn reading(&self, items: &[&VPath], cancel: &CancelToken) -> Option<Box<dyn Reading>> {
-        let mut wanted: Vec<(Arc<Archive>, Files)> = Vec::new();
+    fn reading(
+        &self,
+        items: &[&VPath],
+        follow: bool,
+        cancel: &CancelToken,
+    ) -> Option<Box<dyn Reading>> {
+        let mut found: Vec<(VPath, Place, Files)> = Vec::new();
         for path in items {
             // What is wrong with it is for the open to say.
-            let Ok(place) = self.place(path, false, cancel, 0) else {
+            let (Some(file), Ok(place)) = (path.holder(), self.place(path, false, cancel, 0))
+            else {
                 continue;
             };
-            let files = place.files();
-            match wanted
-                .iter_mut()
-                .find(|(archive, _)| Arc::ptr_eq(archive, &place.archive))
-            {
-                Some((_, all)) => all.extend(files),
-                None => wanted.push((place.archive, files)),
+            let at = found.iter().position(|(known, ..)| *known == file);
+            let at = at.unwrap_or_else(|| {
+                let root = Place {
+                    node: ROOT,
+                    ..place.clone()
+                };
+                found.push((file, root, Vec::new()));
+                found.len() - 1
+            });
+            let (_, root, files) = &mut found[at];
+            if !Arc::ptr_eq(&root.tree, &place.tree) {
+                // It changed between the two, which the open says as well.
+                continue;
             }
+            let followed = |node| {
+                let link = Place {
+                    node,
+                    ..place.clone()
+                };
+                self.followed(link, path).ok().map(|target| target.node)
+            };
+            let followed: &dyn Fn(NodeId) -> Option<NodeId> = &followed;
+            place.add_files(files, follow.then_some(followed), cancel);
         }
-        let mine: Vec<Arc<Pass>> = wanted
-            .into_iter()
-            .filter_map(|(archive, files)| {
-                let backend = Arc::clone(&archive.backend);
-                Pass::new(backend, files, cancel.clone(), self.temp()).map(Arc::new)
-            })
-            .collect();
-        if mine.is_empty() {
-            return None;
-        }
-        let me = thread::current().id();
-        lock(&self.passes).extend(mine.iter().map(|pass| (me, Arc::clone(pass))));
-        Some(Box::new(Held {
-            all: Arc::clone(&self.passes),
+        let archives = found.into_iter().map(|(file, place, files)| {
+            let backend = Arc::clone(&place.archive.backend);
+            let pass = Pass::new(backend, files, cancel.clone(), self.temp());
+            Held {
+                checked: Mutex::new(Instant::now()),
+                passwords: Mutex::new(self.passwords(&file)),
+                pass: pass.map(Arc::new),
+                file,
+                place,
+            }
+        });
+        let mine = Arc::new(Job {
+            thread: thread::current().id(),
+            cancel: cancel.clone(),
+            archives: archives.collect(),
+        });
+        lock(&self.jobs).push(Arc::clone(&mine));
+        Some(Box::new(Lease {
+            jobs: Arc::clone(&self.jobs),
             mine,
         }))
     }
 
     fn unlock(&self, path: &VPath, password: &Password) -> Result<()> {
-        let cancel = CancelToken::new();
+        let cancel = self.cancel();
         let place = match self.place(path, false, &cancel, 0) {
-            Err(error) if error.kind() == ErrorKind::PasswordNeeded => {
-                return self.unlock_list(error, password);
+            // Wrong are the ones it has: what they were for may have had another list in its place.
+            Err(error)
+                if [ErrorKind::PasswordNeeded, ErrorKind::PasswordWrong]
+                    .contains(&error.kind()) =>
+            {
+                return self.unlock_list(error, password, &cancel);
             }
             place => place?,
         };

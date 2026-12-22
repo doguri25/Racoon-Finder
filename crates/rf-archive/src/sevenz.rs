@@ -38,7 +38,7 @@ pub(crate) fn open(
         let mut source = Stoppable(parts.reader(), cancel.clone());
         Archive::read_with_memory_limit(&mut source, password, LIST_MEMORY)
     };
-    let archive = match read(&sevenz_rust2::Password::empty()) {
+    let mut archive = match read(&sevenz_rust2::Password::empty()) {
         Err(Error::PasswordRequired) => unlocked(passwords, |password| {
             read(&password.text().into()).map_err(|error| problem(error, true))
         })?,
@@ -56,12 +56,20 @@ pub(crate) fn open(
         }
         items.push(item)?;
     }
+    // The library ends a block at the first wrong sum. What is packed there after that item is
+    // right all the same, so the sums are looked at here.
+    let sum_of = |file: &mut ArchiveEntry| {
+        let has_one = std::mem::take(&mut file.has_crc);
+        u32::try_from(file.crc).ok().filter(|_| has_one)
+    };
+    let sums = archive.files.iter_mut().map(sum_of).collect();
     let archive = Arc::new(archive);
     Ok((
         items,
         Arc::new(SevenZ {
             parts,
             archive,
+            sums,
             locked,
         }),
     ))
@@ -127,6 +135,8 @@ fn problem(error: Error, locked: bool) -> io::Error {
 struct SevenZ {
     parts: Parts,
     archive: Arc<Archive>,
+    /// The sum of the bytes of each file that has one.
+    sums: Arc<[Option<u32>]>,
     /// The blocks that need a password.
     locked: Vec<bool>,
 }
@@ -144,12 +154,12 @@ impl SevenZ {
     fn go(&self, block: usize, password: sevenz_rust2::Password) -> io::Result<Relay> {
         let mut source = self.parts.reader();
         let archive = Arc::clone(&self.archive);
+        let sums = Arc::clone(&self.sums);
         let locked = self.locked[block];
         Relay::start(move |feed| {
             let mut next = archive.stream_map.block_first_file_index[block];
             // Whether the bytes of an item were the ones that were packed, by their sum.
             let mut right = false;
-            let mut going = false;
             let done = BlockDecoder::new_with_memory_limit(
                 1,
                 MEMORY,
@@ -159,12 +169,23 @@ impl SevenZ {
                 &mut source,
             )
             .for_each_entries(&mut |file, bytes| {
-                // It is here when the item before was checked.
-                right |= going;
-                going = file.has_stream && file.has_crc;
                 feed.item(next)?;
+                let sum = sums[next].filter(|_| file.has_stream);
                 next += 1;
-                feed.all_of(bytes)?;
+                let mut found = crc32fast::Hasher::new();
+                let mut left = file.size;
+                let whole = feed.all_right(bytes, |piece| {
+                    found.update(piece);
+                    left = left.saturating_sub(u64::try_from(piece.len()).unwrap_or(0));
+                    left > 0 || sum.is_none_or(|sum| sum == found.clone().finalize())
+                })?;
+                if whole {
+                    right |= sum.is_some();
+                } else if locked && !right {
+                    return Err(io::Error::from(ArchiveProblem::Damaged).into());
+                } else {
+                    feed.bad()?;
+                }
                 Ok(true)
             });
             done.map(drop)

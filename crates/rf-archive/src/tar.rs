@@ -139,6 +139,15 @@ struct Holes {
 }
 
 impl Notes {
+    /// Takes over what the notes for `all` items say, but for what can only be of one: a name for
+    /// all of them, or a size, is a trick, and may be long.
+    fn take(&mut self, all: &Notes) {
+        self.modified = all.modified;
+        self.accessed = all.accessed;
+        self.created = all.created;
+        self.binary = all.binary;
+    }
+
     fn name(&self, value: &[u8]) -> Option<RawName> {
         if value.is_empty() {
             return None;
@@ -328,9 +337,10 @@ impl<R: Skip> Walker<R> {
                 b'x' | b'X' => notes.read(&self.note(len)?)?,
                 b'g' => {
                     let note = self.note(len)?;
-                    self.notes.read(&note)?;
-                    self.notes.pax = false;
-                    notes.read(&note)?;
+                    let mut all = self.notes.clone();
+                    all.read(&note)?;
+                    self.notes.take(&all);
+                    notes.take(&all);
                 }
                 b'L' => notes.name = notes.name(text(&self.note(len)?)),
                 b'K' => notes.link = notes.name(text(&self.note(len)?)),
@@ -425,7 +435,7 @@ impl<R: Skip> Walker<R> {
         let same_as = if second_name {
             Some(link)
         } else {
-            item.link = (kind == EntryKind::Symlink).then(|| Box::new(link));
+            item.link = (kind == EntryKind::Symlink).then(|| Arc::new(link));
             None
         };
         Ok(Head {
@@ -583,7 +593,6 @@ struct Listed {
 fn list<R: Skip>(walker: &mut Walker<R>, cancel: &CancelToken) -> io::Result<Listed> {
     let mut items = Items::default();
     let mut bodies: Vec<Body> = Vec::new();
-    let mut links: HashMap<usize, RawName> = HashMap::new();
     while let Some(Head {
         item,
         body,
@@ -593,13 +602,15 @@ fn list<R: Skip>(walker: &mut Walker<R>, cancel: &CancelToken) -> io::Result<Lis
         if bodies.len().is_multiple_of(1024) && cancel.is_cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        if let Some(target) = same_as {
-            links.insert(bodies.len(), target);
+        match same_as {
+            Some(first) => items.push_second(item, first)?,
+            None => items.push(item)?,
         }
-        items.push(item)?;
+        let pieces = body.pieces.as_ref().map_or(0, |pieces| pieces.len());
+        items.count(pieces * size_of::<Piece>())?;
         bodies.push(body);
     }
-    let same = items.second_names(&links);
+    let same = items.second_names();
     Ok(Listed {
         items,
         bodies,

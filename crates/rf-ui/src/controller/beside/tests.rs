@@ -18,7 +18,7 @@ use rf_ipc::{Endpoint, OpenRequest, OpenTarget, Reply, Request, Source, serve};
 use rf_jobs::{JobEvent, JobReport, JobSpec, TransferMode, TransferOptions, TransferSpec};
 use rf_platform::dnd::{DragMods, DropEffect, DropHandler, DroppedItems, Effects};
 use rf_platform::shell::{Owner, WindowPoint};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model as _};
 
 use super::super::drops::WindowDrops;
 use super::super::{Controller, Early, connect, testkit, window_focused};
@@ -93,7 +93,7 @@ impl Pair {
             saver,
         ));
         let a_id = controller.id();
-        windows::insert(a_id, None, Rc::clone(&controller));
+        windows::insert(a_id, Some(&a), Rc::clone(&controller));
         connect(&a, a_id);
         testkit::leave_the_clipboard(&a);
         let local = |path: &Path| VPath::local(path).expect("a local path");
@@ -1462,5 +1462,131 @@ fn a_drag_of_rows_onto_another_window_moves_and_that_window_undoes_it() {
     assert!(!p.right.join("x.txt").exists());
     assert_eq!(Pair::state_of(b_id, |s| s.modal().cloned()), None);
     ONTO.set(None);
+    p.end();
+}
+
+/// The titles of the menu that shows in `window`.
+fn menu_titles(window: &MainWindow) -> Vec<String> {
+    let level = window.get_app_menu_levels().row_data(0).expect("the menu");
+    let titles = level.rows.iter().map(|row| row.title.to_string());
+    titles.filter(|title| !title.is_empty()).collect()
+}
+
+/// The left pane of the window `id` shows `top`, an archive with three pictures in it.
+fn enter_archive(id: WindowId, top: &VPath) {
+    with(id, |c| {
+        c.update(|s| s.go_to(top.clone()));
+        let state = c.state.borrow();
+        let generation = state.as_ref().expect("a state").panes()[LEFT]
+            .active_tab()
+            .generation();
+        drop(state);
+        let picture = |name| Entry::new(name, EntryKind::File);
+        c.update(|s| {
+            s.loaded(LoadEvent::Listed {
+                generation,
+                entries: ["a.jpg", "b.jpg", "c.jpg"].map(picture).to_vec(),
+            })
+        });
+    });
+    slint::platform::update_timers_and_animations();
+}
+
+/// The menu of a window is of what that window shows, whichever window was active last.
+#[test]
+fn the_menu_of_a_window_that_is_not_active_is_its_own() {
+    let mut p = Pair::new();
+    p.open_b();
+    let file = VPath::local(p.left.join("사진.zip")).expect("a local path");
+    enter_archive(p.a_id, &VPath::archive(&file));
+    windows::activate(p.a_id);
+    assert!(p.b().invoke_app_menu_wanted("row:0".into()));
+    let of_folder = menu_titles(p.b());
+    p.b().invoke_app_menu_closed();
+    windows::activate(p.b_id());
+    assert!(p.a.invoke_app_menu_wanted("row:0".into()));
+    let of_archive = menu_titles(&p.a);
+    p.end();
+    let has = |titles: &[String], title: &str| titles.iter().any(|name| name == title);
+    assert!(has(&of_folder, "휴지통으로 보내기"), "{of_folder:?}");
+    assert!(!has(&of_folder, "압축 파일 옆에 풀기"), "{of_folder:?}");
+    assert!(has(&of_archive, "압축 파일 옆에 풀기"), "{of_archive:?}");
+    assert!(!has(&of_archive, "휴지통으로 보내기"), "{of_archive:?}");
+}
+
+/// 알아서 풀기 of the part of an archive's list without rows is of the whole archive, whatever is
+/// chosen in it.
+#[test]
+fn the_empty_part_of_an_archive_unpacks_all_of_it() {
+    let p = Pair::new();
+    let file = VPath::local(p.left.join("사진.zip")).expect("a local path");
+    enter_archive(p.a_id, &VPath::archive(&file));
+    p.controller.update(|s| s.click_row(LEFT, 1, false, false));
+    assert!(p.a.invoke_app_menu_wanted("blank:0".into()));
+    assert_eq!(menu_titles(&p.a)[0], "알아서 풀기");
+    p.a.invoke_app_menu_clicked(0, 0);
+    // The look into the archive comes first. Only the items chosen go at once.
+    let next = || p.events.recv_timeout(Duration::from_millis(300)).ok();
+    let mut events = std::iter::from_fn(next);
+    let job = events.find(|event| !matches!(event, JobEvent::Recovered { .. }));
+    p.end();
+    assert!(job.is_none(), "{job:?}");
+}
+
+/// A password given with 기억 off goes when its window leaves the archive or closes, unless the
+/// other window shows the archive.
+#[test]
+fn a_password_goes_with_the_last_window_that_shows_the_archive() {
+    use rf_vfs::{CancelToken, Password, Provider as _};
+    const HIDDEN: &str = "/../rf-archive/tests/data/7z/hidden.7z";
+    let mut p = Pair::new();
+    p.open_b();
+    let b_id = p.b_id();
+    let disk = p.left.join("hidden.7z");
+    let from = format!("{}{HIDDEN}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::copy(from, &disk).expect("copied");
+    let top = VPath::archive(&VPath::local(&disk).expect("a local path"));
+    let archives = std::sync::Arc::clone(p.controller.files.archives());
+    let opens = || {
+        let listed = archives.list(&top, &CancelToken::new(), &mut |_| {});
+        listed.is_ok()
+    };
+    assert!(!opens(), "it is locked");
+    let enter = |id| {
+        with(id, |c| {
+            c.update(|s| s.go_to(top.clone()));
+            let generation = Pair::state_of(id, |s| s.panes()[LEFT].active_tab().generation());
+            let path = top.clone();
+            c.update(|s| s.loaded(LoadEvent::Locked { generation, path }));
+            // The worker's part comes here at once.
+            c.update(|s| {
+                s.password_given("secret", false);
+                Vec::new()
+            });
+            let result = archives.unlock(&top, &Password::new("secret"));
+            c.update(|s| s.unlocked(&top, result.map_err(|error| error.kind())));
+        });
+    };
+    let leave = |id| {
+        let other = VPath::local(&p.right).expect("a local path");
+        with(id, |c| c.update(|s| s.go_to(other)));
+    };
+    enter(b_id);
+    assert!(opens());
+    leave(b_id);
+    assert!(!opens(), "B left it");
+
+    enter(b_id);
+    enter_archive(p.a_id, &top);
+    leave(b_id);
+    assert!(opens(), "A shows it still");
+    leave(p.a_id);
+    assert!(!opens(), "A left it too");
+
+    enter(b_id);
+    with(b_id, Controller::close_requested);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(windows::count(), 1);
+    assert!(!opens(), "B is gone");
     p.end();
 }

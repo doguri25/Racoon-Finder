@@ -10,7 +10,7 @@ use crate::codec::Codec;
 use crate::format::packed_name;
 use crate::index::{Item, Items, RawName};
 use crate::source::Parts;
-use crate::stream::{Backend, Stoppable, damaged};
+use crate::stream::{Backend, Bounded, Stoppable, damaged};
 use crate::tar;
 
 /// The list of what is in `parts`, which `codec` packed, and what opens it. `name` is the name of
@@ -23,7 +23,7 @@ pub(crate) fn open(
     name: &str,
     cancel: &CancelToken,
 ) -> io::Result<(Items, Arc<dyn Backend>)> {
-    let mut unpacked = codec.reader(parts.reader());
+    let mut unpacked = Bounded::new(codec.reader(parts.reader()), parts.len());
     let mut first = Vec::new();
     (&mut unpacked)
         .take(512)

@@ -496,13 +496,14 @@ impl AppState {
     /// button): a job question is answered with its cancelling choice, which stops the job;
     /// the question about an item that failed with the skip of that item, after which the job
     /// goes on (XFER-09); one for a password with none, after which the job leaves out what is
-    /// locked. Without the password of a locked list, its panes go back (module `archive`).
+    /// locked. Without the password of a locked list, its panes go back (module `archive`), and an
+    /// unpack goes on with the other archives.
     pub fn dialog_cancelled(&mut self) -> Vec<Effect> {
         let effects = match &self.modal {
             Some(Modal::Password(dialog)) => match dialog.asks.clone() {
                 PasswordFor::Job(id) => AppState::job_password_refused(id),
                 PasswordFor::List(path) => self.password_refused(&path),
-                PasswordFor::Unpack { .. } => Vec::new(),
+                PasswordFor::Unpack { path, asked } => self.unpack_others(&path, asked),
             },
             Some(Modal::Conflict(question)) => vec![Effect::Job(JobEffect::AnswerConflict(
                 question.id,

@@ -32,7 +32,7 @@ use crate::naming::temp_name;
 use crate::preflight::{FsKind, IssueKind, fold_name};
 use crate::progress::{PROGRESS_INTERVAL, Progress, SPEED_WINDOW, SpeedMeter};
 use crate::report::{FailureReason, ItemFailure, JobReport, Outcome, Stage, Totals};
-use crate::resolver::{ErrorAction, PasswordAnswer, PasswordAsk, Resolver};
+use crate::resolver::{ErrorAction, PasswordAsk, Resolver};
 use crate::spec::{ConflictPolicy, ErrorPolicy, JobKind, JobSpec};
 
 /// The size of the buffer a file is copied through, and so of one progress step.
@@ -645,8 +645,6 @@ pub(crate) struct Ctx<'e> {
     metadata_unsupported: bool,
     /// The archives nobody gave the password of: what is locked in them fails without a question.
     locked: HashSet<VPath>,
-    /// The archives whose passwords are forgotten when the job ends.
-    unlocked: HashSet<VPath>,
     /// What a transfer put at its targets, by [`fold_path`], when two of its items go to one name
     /// (see [`watch_own_items`](Self::watch_own_items)); `None` when no two do.
     own_items: Option<HashSet<Vec<String>>>,
@@ -742,7 +740,6 @@ impl<'e> Ctx<'e> {
             leftovers: Leftovers::default(),
             metadata_unsupported: false,
             locked: HashSet::new(),
-            unlocked: HashSet::new(),
             own_items: None,
         }
     }
@@ -873,16 +870,11 @@ impl<'e> Ctx<'e> {
                 wrong: *tried,
             };
             let answer = self.waiting(|| self.env.resolver.password(self.id, &ask));
-            let Some(PasswordAnswer { password, keep }) = answer else {
+            let Some(password) = answer else {
                 self.locked.insert(archive.clone());
                 return Ok(false);
             };
             *tried = true;
-            if keep {
-                self.unlocked.remove(archive);
-            } else {
-                self.unlocked.insert(archive.clone());
-            }
             match self.provider(item)?.unlock(item, &password) {
                 Ok(()) => return Ok(true),
                 Err(error)
@@ -1140,12 +1132,6 @@ impl<'e> Ctx<'e> {
     /// The report of the finished job, with its outcome and the time since `started`. The
     /// temporary files the job could not remove go to its warnings.
     fn finish(mut self, started: Instant) -> JobReport {
-        for archive in &self.unlocked {
-            let inside = VPath::archive(archive);
-            if let Ok(provider) = self.provider(&inside) {
-                provider.forget(&inside);
-            }
-        }
         let leftovers = self.leftovers.take();
         self.report.warnings.extend(leftovers);
         if self.env.control.is_cancelled() {

@@ -662,8 +662,8 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         deep: view.deep,
         scattered: menu.get_scattered(),
         can_restore: menu.get_can_restore(),
-        encoding: name_encoding(side),
-        unpack: unpack_title(side),
+        encoding: name_encoding(window, side),
+        unpack: unpack_title(window, side),
         as_archive: menu.get_as_archive(),
         in_app: menu.get_in_app(),
         shares: menu.get_shares(),
@@ -681,15 +681,15 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
 }
 
 /// The encoding of the names in the archive that pane `side` shows; `None` in a folder.
-fn name_encoding(side: i32) -> Option<rf_archive::NameEncoding> {
+fn name_encoding(window: &MainWindow, side: i32) -> Option<rf_archive::NameEncoding> {
     let side = usize::from(side == 1);
-    crate::windows::with_active(|c| c.name_encoding(side)).flatten()
+    crate::windows::with_window(window, |c| c.name_encoding(side)).flatten()
 }
 
 /// The title of ‘이름’ 폴더에 풀기 in pane `side`; `None` when nothing is to unpack there.
-fn unpack_title(side: i32) -> Option<String> {
+fn unpack_title(window: &MainWindow, side: i32) -> Option<String> {
     let side = usize::from(side == 1);
-    crate::windows::with_active(|c| c.unpack_title(side)).flatten()
+    crate::windows::with_window(window, |c| c.unpack_title(side)).flatten()
 }
 
 /// The pane that has the keys: 0 the left one, 1 the right one.
@@ -721,7 +721,7 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
         deep: view.deep,
         deep_flat: view.deep_flat,
         deep_folders: view.deep_folders,
-        encoding: name_encoding(active_side(window)),
+        encoding: name_encoding(window, active_side(window)),
         sort_key: view.sort_key,
         sort_ascending: view.sort_ascending,
         then_key: view.then_key,

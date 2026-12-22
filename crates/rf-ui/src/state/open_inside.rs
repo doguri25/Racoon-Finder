@@ -94,7 +94,7 @@ const RUN_WHEN_OPENED: [&str; 64] = [
 
 /// Whether a file called `name` runs something as it opens. Windows leaves dots and spaces at the
 /// end of a name out.
-fn runs_when_opened(name: &OsStr) -> bool {
+pub(crate) fn runs_when_opened(name: &OsStr) -> bool {
     let name = name.to_string_lossy().to_lowercase();
     name.trim_end_matches(['.', ' '])
         .rsplit_once('.')

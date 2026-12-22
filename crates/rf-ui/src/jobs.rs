@@ -34,10 +34,9 @@ use std::time::{Duration, Instant, SystemTime};
 use jiff::tz::TimeZone;
 use rf_jobs::{
     ConflictAnswer, DefaultLanes, EngineConfig, ErrorAnswer, JobEngine, JobEvent, JobId, JobReport,
-    JobSpec, JobState, LaneId, LanePolicy, Outcome, PasswordAnswer, PreflightAnswer, Progress,
-    Totals, UndoRecord,
+    JobSpec, JobState, LaneId, LanePolicy, Outcome, PreflightAnswer, Progress, Totals, UndoRecord,
 };
-use rf_vfs::Vfs;
+use rf_vfs::{Password, Vfs};
 
 use crate::resolver::{Question, QuestionId, UiResolver};
 use crate::words::{self, JobWork};
@@ -100,7 +99,7 @@ pub enum JobEffect {
     /// The answer to a pre-flight question.
     AnswerPreflight(QuestionId, PreflightAnswer),
     /// The answer to a question for a password: none leaves out what is locked (ARC-08).
-    AnswerPassword(QuestionId, Option<PasswordAnswer>),
+    AnswerPassword(QuestionId, Option<Password>),
 }
 
 /// A job [`Jobs::carry_out`] started, for the window to follow ([`JobRows::track`]).

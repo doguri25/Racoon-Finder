@@ -124,7 +124,8 @@ impl Parts {
 /// Reads [`Parts`] as one file. Nothing is open until the first read, and a drop closes what is.
 ///
 /// A file that is not the one that was listed any more (another size or time) is refused as
-/// [`ArchiveProblem::Changed`] when it is opened: its list would name the wrong bytes.
+/// [`ArchiveProblem::Changed`]: its list would name the wrong bytes. Each read looks, once it has
+/// its bytes, for another program may write in the file while it is open here.
 pub(crate) struct Source {
     parts: Parts,
     len: u64,
@@ -179,6 +180,7 @@ impl Source {
                 }
                 let read = file.read(buf)?;
                 *at += u64::try_from(read).unwrap_or(0);
+                must_be(&**file, *len, *modified)?;
                 read
             }
         };
@@ -196,13 +198,19 @@ fn open_same(
     len: u64,
     modified: Option<SystemTime>,
 ) -> io::Result<Box<dyn ReadStream>> {
-    let disk = LocalProvider::new();
-    let file = disk.open_read(path).map_err(into_io)?;
-    let now = disk.stat_target(path).map_err(into_io)?;
-    if now.size != len || now.modified != modified {
-        return Err(ArchiveProblem::Changed.into());
-    }
+    let file = LocalProvider::new().open_read(path).map_err(into_io)?;
+    must_be(&*file, len, modified)?;
     Ok(file)
+}
+
+/// Fails when the open `file` is not as long and as old as it was.
+fn must_be(file: &dyn ReadStream, len: u64, modified: Option<SystemTime>) -> io::Result<()> {
+    let now = file.size_and_time().map_err(into_io)?;
+    if now == Some((len, modified)) {
+        Ok(())
+    } else {
+        Err(ArchiveProblem::Changed.into())
+    }
 }
 
 /// The I/O error in `error`, or one that says what it says.
@@ -264,6 +272,8 @@ impl Seek for Source {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
 
     fn part(dir: &Path, name: &str, bytes: &[u8]) -> Part {
@@ -313,6 +323,24 @@ mod tests {
         let parts = Parts::new(vec![part(dir.path(), "a", b"first")]);
         std::fs::write(dir.path().join("a"), b"second!").expect("written");
         let error = parts.reader().read(&mut [0; 4]).expect_err("changed");
+        assert_eq!(ArchiveProblem::of(&error), Some(ArchiveProblem::Changed));
+    }
+
+    #[test]
+    fn a_file_that_changes_while_it_is_read_is_not_read_on() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let old = vec![b'a'; 3 * BUFFER];
+        let mut source = Parts::new(vec![part(dir.path(), "a", &old)]).reader();
+        source.read_exact(&mut vec![0; BUFFER]).expect("read");
+        // As long as before, in the same file.
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.path().join("a"))
+            .expect("there");
+        (&file).write_all(&vec![b'b'; 3 * BUFFER]).expect("written");
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        file.set_modified(later).expect("a time");
+        let error = source.read_to_end(&mut Vec::new()).expect_err("changed");
         assert_eq!(ArchiveProblem::of(&error), Some(ArchiveProblem::Changed));
     }
 }

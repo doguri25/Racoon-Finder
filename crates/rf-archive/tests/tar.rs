@@ -4,12 +4,12 @@
 mod common;
 
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-use common::{at, gzip, list, noise, provider, put, read, tree};
+use common::{at, gzip, kind, list, noise, provider, put, read, tree};
 use rf_archive::{NameEncoding, Options};
 use rf_core::{Attributes, EntryKind, ErrorKind, VPath};
-use rf_vfs::Provider;
+use rf_vfs::{CancelToken, Provider};
 use tar::{Builder, EntryType, Header};
 
 fn header(kind: EntryType, size: usize) -> Header {
@@ -231,6 +231,105 @@ fn old_names_read_in_their_encoding() {
     let file = root.holder().expect("a file");
     p.set_encoding(&file, NameEncoding::Japanese);
     assert_ne!(tree(&p, &root)[0], "보고서 모음/");
+}
+
+/// A target of a link that is as long as the note it is in can be, which may be of one item or, by a
+/// trick, of all: a few bytes when it is packed, and as many as it says for each link here.
+#[test]
+fn a_link_with_an_endless_target_is_refused() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let p = provider(dir.path());
+    let endless = vec![b'a'; 1 << 20];
+    let note = |tar: &mut Builder<Vec<u8>>, kind, bytes: &[u8]| {
+        let mut header = header(kind, bytes.len());
+        header.set_path("note").expect("a path");
+        header.set_cksum();
+        tar.append(&header, bytes).expect("added");
+    };
+    let mut own = Builder::new(Vec::new());
+    note(&mut own, EntryType::GNULongLink, &endless);
+    link(&mut own, EntryType::Symlink, "link", "x");
+    link(&mut own, EntryType::Link, "again", "link");
+    let root = put(dir.path(), "own.tar", &own.into_inner().expect("a tar"));
+    assert_eq!(kind(list(&p, &root)), ErrorKind::Swells);
+
+    let line = [b" linkpath=".as_slice(), &endless, b"\n"].concat();
+    let len = line.len() + 7;
+    let line = [len.to_string().into_bytes(), line].concat();
+    assert_eq!(line.len(), len);
+    let mut all = Builder::new(Vec::new());
+    note(&mut all, EntryType::XGlobalHeader, &line);
+    link(&mut all, EntryType::Symlink, "link", "x");
+    let root = put(dir.path(), "all.tar", &all.into_inner().expect("a tar"));
+    let target = p.read_link(&at(&root, "link")).expect("a link").target;
+    assert_eq!(target.to_str(), Some("x"));
+}
+
+/// Names that are one only here: each of the files is there.
+#[test]
+fn no_file_goes_missing_when_names_become_one() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let p = provider(dir.path());
+    p.set_options(Options {
+        compose_names: true,
+        ..p.options()
+    });
+    let mut tar = Builder::new(Vec::new());
+    add(&mut tar, "\u{ac00}.txt", b"composed");
+    add(&mut tar, "\u{1100}\u{1161}.txt", b"in letters");
+    // Again: the last of the ones that have one name in the archive.
+    add(&mut tar, "\u{1100}\u{1161}.txt", b"in letters 2");
+    add(&mut tar, "./\u{ac00}.txt", b"composed 2");
+    let root = put(dir.path(), "a.tar", &tar.into_inner().expect("a tar"));
+    assert_eq!(tree(&p, &root), ["\u{ac00}.txt", "\u{ac00}_.txt"]);
+    let text = |name: &str| read(&p, &at(&root, name)).expect("read");
+    assert_eq!(text("\u{ac00}.txt"), b"composed 2");
+    assert_eq!(text("\u{ac00}_.txt"), b"in letters 2");
+
+    // In the wrong encoding, names that differ can look the same.
+    let mut tar = Builder::new(Vec::new());
+    for name in ["\u{ac00}.txt", "\u{b098}.txt", "\u{b2e4}.txt"] {
+        let (name, ..) = encoding_rs::EUC_KR.encode(name);
+        let mut header = header(EntryType::Regular, 1);
+        header.as_mut_bytes()[..name.len()].copy_from_slice(&name);
+        header.set_cksum();
+        tar.append(&header, &b"x"[..]).expect("added");
+    }
+    let root = put(dir.path(), "b.tar", &tar.into_inner().expect("a tar"));
+    p.set_encoding(&root.holder().expect("a file"), NameEncoding::Utf8);
+    assert_eq!(tree(&p, &root).len(), 3);
+}
+
+/// Folders that take the names a file could have, and very many files of that name.
+#[test]
+fn names_that_are_taken_do_not_take_forever() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let p = provider(dir.path());
+    let mut tar = Builder::new(Vec::new());
+    let mut folder = |name: &str| {
+        let mut header = header(EntryType::Directory, 0);
+        tar.append_data(&mut header, name, &b""[..]).expect("added");
+    };
+    folder("a/");
+    folder("a_/");
+    for n in 2..3_000 {
+        folder(&format!("a_{n}/"));
+    }
+    for n in 0..3_000 {
+        // Each is another name in the archive.
+        add(&mut tar, &format!("a{}", "\u{200b}".repeat(n % 20)), b"");
+        add(&mut tar, "a", b"");
+    }
+    let root = put(dir.path(), "a.tar", &tar.into_inner().expect("a tar"));
+    let started = Instant::now();
+    let listed = list(&p, &root).expect("listed");
+    assert!(started.elapsed() < Duration::from_secs(5), "{started:?}");
+    assert!(listed.iter().any(|entry| entry.name == "a_3000"));
+    let stopped = CancelToken::new();
+    stopped.cancel();
+    let fresh = provider(dir.path());
+    let error = fresh.list(&root, &stopped, &mut |_| {});
+    assert_eq!(kind(error), ErrorKind::Cancelled);
 }
 
 #[test]

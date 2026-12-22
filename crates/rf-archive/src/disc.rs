@@ -47,7 +47,8 @@ pub(crate) fn open(parts: Parts, cancel: &CancelToken) -> io::Result<(Items, Arc
     let newer = udf::list(&mut disc);
     let list = match newer {
         Ok(Some(list)) => list,
-        Err(error) if !says_of_the_bytes(&error) => return Err(error),
+        // The older list of a disc that has a newer one may only say that one is there.
+        Err(error) if !is_damage(&error) => return Err(error),
         newer => match (iso::list(&mut disc)?, newer) {
             (Some(list), _) => list,
             (None, Err(error)) => return Err(error),
@@ -66,10 +67,8 @@ fn broken() -> io::Error {
     ArchiveProblem::Damaged.into()
 }
 
-/// Whether `error` is about what the bytes say, and not about reading them.
-fn says_of_the_bytes(error: &io::Error) -> bool {
+fn is_damage(error: &io::Error) -> bool {
     ArchiveProblem::of(error) == Some(ArchiveProblem::Damaged)
-        || error.kind() == io::ErrorKind::Unsupported
 }
 
 /// Reads the list of a disc.

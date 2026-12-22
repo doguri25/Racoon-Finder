@@ -9,12 +9,15 @@
 //! item: that one is often incomplete (its sizes follow the item), and a trick zip says there what
 //! its list does not.
 
+use std::collections::HashSet;
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Chain, Cursor, Read, Seek, SeekFrom, Take};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use encoding_rs::EUC_KR;
+use lzma_rust2::{LzmaReader, XzReader, lzma_get_memory_usage_by_props};
 use rf_core::{ArchiveProblem, Attributes, EntryKind};
 use rf_vfs::{CancelToken, Password};
 use self_cell::{MutBorrow, self_cell};
@@ -22,7 +25,7 @@ use zip::ZipReadOptions;
 use zip::read::{ZipFile, read_zipfile_from_stream_with_options};
 use zip::result::ZipError;
 
-use crate::codec::Zstd;
+use crate::codec::{MEMORY, Zstd};
 use crate::fields::Fields;
 use crate::index::{Item, Items, RawName};
 use crate::source::{Parts, Source};
@@ -44,7 +47,10 @@ const END_64_LEN: u64 = 56;
 const AES: u16 = 99;
 
 /// Zstandard, by its number and by the one it had first.
-const ZSTD: [u16; 2] = [93, 20];
+const ZSTD: u16 = 93;
+const ZSTD_FIRST: u16 = 20;
+const LZMA: u16 = 14;
+const XZ: u16 = 95;
 
 const ENCRYPTED: u16 = 1;
 const SIZES_FOLLOW: u16 = 1 << 3;
@@ -83,6 +89,28 @@ struct Body {
 struct Zip {
     parts: Parts,
     items: Vec<Body>,
+    proved: Arc<Proved>,
+}
+
+/// The passwords an item locked in the old way came out whole with. Of each only a sum, which tells
+/// nothing of it.
+#[derive(Debug, Default)]
+struct Proved {
+    hasher: RandomState,
+    sums: Mutex<HashSet<u64>>,
+}
+
+impl Proved {
+    fn has(&self, password: &[u8]) -> bool {
+        // A sum is put in whole.
+        let sums = self.sums.lock().unwrap_or_else(PoisonError::into_inner);
+        sums.contains(&self.hasher.hash_one(password))
+    }
+
+    fn add(&self, sum: u64) {
+        let mut sums = self.sums.lock().unwrap_or_else(PoisonError::into_inner);
+        sums.insert(sum);
+    }
 }
 
 fn broken() -> io::Error {
@@ -151,7 +179,15 @@ pub(crate) fn open(parts: Parts, cancel: &CancelToken) -> io::Result<(Items, Arc
     if u64::try_from(items.len()).unwrap_or(0) < directory.entries {
         return Err(broken());
     }
-    Ok((list, Arc::new(Zip { parts, items })))
+    let proved = Arc::default();
+    Ok((
+        list,
+        Arc::new(Zip {
+            parts,
+            items,
+            proved,
+        }),
+    ))
 }
 
 /// Finds the record at the end of the file: where it is, and its bytes with all behind it.
@@ -224,7 +260,8 @@ fn find_directory(source: &mut Source, len: u64, starts: &[u64]) -> io::Result<D
     } else if this_part != u16::MAX {
         start_of(this_part.into())?;
     }
-    if entries == 0 {
+    // The count of 65,536 items is 0 as well, where a program writes no larger one.
+    if entries == 0 && size == 0 {
         return Ok(Directory {
             entries,
             at: end,
@@ -246,7 +283,8 @@ fn find_directory(source: &mut Source, len: u64, starts: &[u64]) -> io::Result<D
         let (Some(at), Some(shift)) = (at, shift) else {
             continue;
         };
-        if at + 46 <= end && read_at::<4>(source, at)? == LISTED {
+        let first = at.checked_add(46).is_some_and(|first| first <= end);
+        if first && read_at::<4>(source, at)? == LISTED {
             return Ok(Directory {
                 entries,
                 at,
@@ -468,7 +506,9 @@ impl Body {
         parts: &Parts,
         password: Option<Vec<u8>>,
     ) -> io::Result<Box<dyn Read + Send>> {
-        if !ZSTD.contains(&self.method()) {
+        // Zstandard is not in the crate, and LZMA is there without a limit on the memory it takes.
+        let method = self.method();
+        if !matches!(method, ZSTD | ZSTD_FIRST | LZMA | XZ) {
             return Ok(Box::new(self.by_the_crate(parts, password, true)?));
         }
         // The crate gives the packed bytes, unlocked: an item that is only stored.
@@ -479,9 +519,13 @@ impl Body {
             None => stored.method = 0,
         }
         let packed = stored.by_the_crate(parts, password, false)?;
+        let from: Box<dyn Read + Send> = match method {
+            LZMA => Box::new(lzma(packed, self.size).map_err(damaged)?),
+            XZ => Box::new(XzReader::new_mem_limit(packed, false, MEMORY)),
+            _ => Box::new(Zstd::new(packed)),
+        };
         Ok(Box::new(Summed {
-            guessed: packed.guessed,
-            from: Zstd::new(packed),
+            from,
             sum: crc32fast::Hasher::new(),
             // The second way AES locks an item has no sum: it checks the locked bytes.
             said: (self.aes.is_none_or(|aes| aes[0] != 2)).then_some(self.sum),
@@ -504,8 +548,6 @@ impl Body {
         if self.flags & SIZES_FOLLOW != 0 {
             options = options.override_crc(self.sum);
         }
-        // The old way to lock an item tells one wrong password of 256 only by its bytes.
-        let guessed = password.is_some() && self.aes.is_none();
         let owner = Locked {
             valve: MutBorrow::new(valve),
             password,
@@ -516,12 +558,28 @@ impl Body {
                 .map_err(zip_error)?
                 .ok_or_else(broken)
         })?;
-        Ok(Unpacked {
-            file,
-            shut,
-            guessed,
-        })
+        Ok(Unpacked { file, shut })
     }
+}
+
+/// The `size` bytes that an item packed with LZMA is, which says first how it is packed.
+fn lzma<R: Read>(mut packed: R, size: u64) -> io::Result<LzmaReader<R>> {
+    let mut head = [0; 9];
+    packed.read_exact(&mut head)?;
+    let mut head = Fields(&head);
+    // The version of what packed it.
+    head.u16();
+    if head.u16() != 5 {
+        return Err(broken());
+    }
+    let how = head.u8();
+    let before = head.u32();
+    // No more is kept of what came before than there is.
+    let kept = before.min(u32::try_from(size).unwrap_or(u32::MAX));
+    if lzma_get_memory_usage_by_props(kept, how)? > MEMORY {
+        return Err(io::ErrorKind::OutOfMemory.into());
+    }
+    LzmaReader::new_with_props(packed, size, how, before, None)
 }
 
 fn zip_error(error: ZipError) -> io::Error {
@@ -571,24 +629,44 @@ self_cell!(
 struct Unpacked {
     file: Opened,
     shut: Arc<AtomicBool>,
-    guessed: bool,
 }
 
 impl Read for Unpacked {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.file
             .with_dependent_mut(|_, file| file.read(buf))
-            .map_err(|error| judged(error, self.guessed))
+            .map_err(damaged)
     }
 }
 
-/// What an error of an item's bytes tells. When its password was only `guessed` to be right, it was
-/// not.
-fn judged(error: io::Error, guessed: bool) -> io::Error {
-    let error = damaged(error);
-    match ArchiveProblem::of(&error) {
-        Some(ArchiveProblem::Damaged) if guessed => ArchiveProblem::PasswordWrong.into(),
-        _ => error,
+/// An item locked in the old way, with a password that passed the check in front of its bytes. One
+/// wrong password of 256 does as well: whether it is right is only known at the end.
+struct Guessed {
+    from: Box<dyn Read + Send>,
+    /// Whether it is known to be right.
+    known: bool,
+    /// The sum of the password, and where it goes when the item came out whole.
+    proves: Option<(u64, Arc<Proved>)>,
+}
+
+impl Read for Guessed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.from.read(buf).map_err(|error| {
+            let error = damaged(error);
+            match ArchiveProblem::of(&error) {
+                Some(ArchiveProblem::Damaged) if !self.known => {
+                    ArchiveProblem::PasswordWrong.into()
+                }
+                _ => error,
+            }
+        })?;
+        if read == 0
+            && !buf.is_empty()
+            && let Some((sum, proved)) = self.proves.take()
+        {
+            proved.add(sum);
+        }
+        Ok(read)
     }
 }
 
@@ -597,19 +675,15 @@ struct Summed<R> {
     from: R,
     sum: crc32fast::Hasher,
     said: Option<u32>,
-    guessed: bool,
 }
 
 impl<R: Read> Read for Summed<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read = self
-            .from
-            .read(buf)
-            .map_err(|error| judged(error, self.guessed))?;
+        let read = self.from.read(buf).map_err(damaged)?;
         self.sum.update(&buf[..read]);
         let wrong = |said| said != self.sum.clone().finalize();
         if read == 0 && !buf.is_empty() && self.said.is_some_and(wrong) {
-            return Err(judged(broken(), self.guessed));
+            return Err(broken());
         }
         Ok(read)
     }
@@ -618,6 +692,70 @@ impl<R: Read> Read for Summed<R> {
 impl Drop for Unpacked {
     fn drop(&mut self) {
         self.shut.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Zip {
+    /// Opens `item`, which is locked in the old way, with the one of `passwords` that is right.
+    fn guess(
+        &self,
+        item: &Body,
+        passwords: impl Iterator<Item = Vec<u8>>,
+    ) -> io::Result<Box<dyn Read + Send>> {
+        let (known, others): (Vec<_>, Vec<_>) =
+            passwords.partition(|password| self.proved.has(password));
+        let mut problem = ArchiveProblem::PasswordNeeded;
+        for passwords in [known, others] {
+            let mut fits: Vec<Vec<u8>> = Vec::new();
+            let mut first = None;
+            for password in passwords {
+                match self.with(item, &password) {
+                    Ok(opened) => {
+                        first.get_or_insert(opened);
+                        fits.push(password);
+                    }
+                    Err(error) => match ArchiveProblem::of(&error) {
+                        Some(ArchiveProblem::PasswordWrong) => {
+                            problem = ArchiveProblem::PasswordWrong;
+                        }
+                        _ => return Err(error),
+                    },
+                }
+            }
+            if fits.len() > 1 {
+                // Seldom: all but one of them only seem right, and the bytes tell which.
+                for password in &fits {
+                    let whole = io::copy(&mut self.with(item, password)?, &mut io::sink());
+                    if whole.is_ok() {
+                        return self.with(item, password);
+                    }
+                }
+            }
+            if let Some(opened) = first {
+                return Ok(opened);
+            }
+        }
+        Err(problem.into())
+    }
+
+    /// Opens `item`, which is locked in the old way, when `password` seems to be right.
+    fn with(&self, item: &Body, password: &[u8]) -> io::Result<Box<dyn Read + Send>> {
+        let known = self.proved.has(password);
+        let wrong = |error| match ArchiveProblem::of(&error) {
+            Some(ArchiveProblem::Damaged) if !known => ArchiveProblem::PasswordWrong.into(),
+            _ => error,
+        };
+        Ok(Box::new(Guessed {
+            from: item
+                .unpacked(&self.parts, Some(password.to_vec()))
+                .map_err(wrong)?,
+            known,
+            // Nothing is learnt from an item without bytes.
+            proves: (!known && item.size > 0).then(|| {
+                let sum = self.proved.hasher.hash_one(password);
+                (sum, Arc::clone(&self.proved))
+            }),
+        }))
     }
 }
 
@@ -630,9 +768,11 @@ impl Backend for Zip {
         if item.flags & ENCRYPTED == 0 {
             return item.unpacked(&self.parts, None);
         }
-        unlocked(passwords.iter().flat_map(spellings), |bytes| {
-            item.unpacked(&self.parts, Some(bytes))
-        })
+        let passwords = passwords.iter().flat_map(spellings);
+        if item.aes.is_none() {
+            return self.guess(item, passwords);
+        }
+        unlocked(passwords, |bytes| item.unpacked(&self.parts, Some(bytes)))
     }
 }
 

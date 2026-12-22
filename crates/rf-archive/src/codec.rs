@@ -13,8 +13,8 @@ use crate::stream::damaged;
 
 /// How much is read at once of what is packed.
 const BUFFER: usize = 64 << 10;
-/// The most memory an `xz` may ask for, in KiB. Its strongest usual setting asks for 65 MiB.
-const XZ_MEMORY: u32 = 1 << 20;
+/// The most memory LZMA may ask for, in KiB. Its strongest usual setting asks for 65 MiB.
+pub(crate) const MEMORY: u32 = 1 << 20;
 
 /// How a file that is packed as a whole is packed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -51,7 +51,7 @@ impl Codec {
             Codec::Gzip => Box::new(Joined::<GzDecoder<Input>>::new(packed)),
             Codec::Bzip2 => Box::new(Joined::<BzDecoder<Input>>::new(packed)),
             Codec::Lz4 => Box::new(Joined::<Lz4Decoder<UntilEnd>>::new(packed)),
-            Codec::Xz => Box::new(XzReader::new_mem_limit(packed, true, XZ_MEMORY)),
+            Codec::Xz => Box::new(XzReader::new_mem_limit(packed, true, MEMORY)),
             Codec::Zstd => Box::new(Zstd::new(packed)),
         };
         Box::new(Lasting { from, broken: None })

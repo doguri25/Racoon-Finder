@@ -21,6 +21,8 @@ enum Message {
     /// The item that starts: its place in the list.
     Item(usize),
     Bytes(Vec<u8>),
+    /// The bytes of the item it is at are not the ones that were packed. The next one may be right.
+    Bad,
     End(io::Result<()>),
 }
 
@@ -42,18 +44,36 @@ impl Feed {
     /// Hands over all of `from`. The piece in which it fails is not: what is damaged gives no byte
     /// that may be wrong, as far as that is known by then.
     pub(crate) fn all_of(&self, from: &mut dyn Read) -> io::Result<()> {
+        self.all_right(from, |_| true).map(drop)
+    }
+
+    /// Hands over the pieces of `from` for as long as `is_right` says that they are; `false` when
+    /// it did not of one, which is not handed over.
+    pub(crate) fn all_right(
+        &self,
+        from: &mut dyn Read,
+        mut is_right: impl FnMut(&[u8]) -> bool,
+    ) -> io::Result<bool> {
         loop {
             let mut piece = Vec::with_capacity(PIECE);
             let read = from
                 .take(PIECE.try_into().unwrap_or(u64::MAX))
                 .read_to_end(&mut piece)?;
+            if !is_right(&piece) {
+                return Ok(false);
+            }
             if read > 0 {
                 self.send(Message::Bytes(piece))?;
             }
             if read < PIECE {
-                return Ok(());
+                return Ok(true);
             }
         }
+    }
+
+    /// The item it is at is damaged, and only that one.
+    pub(crate) fn bad(&self) -> io::Result<()> {
+        self.send(Message::Bad)
     }
 
     /// Takes the bytes of the item it is at. The last of them go on their way with a flush.
@@ -107,6 +127,8 @@ pub(crate) struct Relay {
     /// The piece it is in, and how much of it was read.
     piece: Vec<u8>,
     read: usize,
+    /// Whether the item it is at is damaged.
+    bad: bool,
     end: Option<End>,
 }
 
@@ -132,6 +154,7 @@ impl Relay {
             ahead: VecDeque::new(),
             piece: Vec::new(),
             read: 0,
+            bad: false,
             end: None,
         };
         relay.begun()
@@ -183,7 +206,11 @@ impl Relay {
 impl Read for Relay {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         while self.read == self.piece.len() && !buf.is_empty() {
+            if self.bad {
+                return Err(ArchiveProblem::Damaged.into());
+            }
             match self.next()? {
+                Some(Message::Bad) => self.bad = true,
                 Some(Message::Bytes(piece)) => {
                     self.piece = piece;
                     self.read = 0;
@@ -207,6 +234,7 @@ impl Run for Relay {
     fn advance(&mut self) -> io::Result<Option<usize>> {
         self.piece.clear();
         self.read = 0;
+        self.bad = false;
         loop {
             match self.next()? {
                 Some(Message::Item(at)) => return Ok(Some(at)),
@@ -294,6 +322,30 @@ mod tests {
             ArchiveProblem::of(&late.advance().expect_err("again")),
             wrong
         );
+    }
+
+    #[test]
+    fn the_items_behind_a_damaged_one_are_right() {
+        let mut relay = Relay::start(|feed| {
+            feed.item(0)?;
+            let whole = feed.all_right(&mut io::repeat(1).take(PIECE as u64 + 5), |piece| {
+                piece.len() == PIECE
+            })?;
+            assert!(!whole);
+            feed.bad()?;
+            feed.item(1)?;
+            feed.all_of(&mut &b"right"[..])
+        })
+        .expect("started");
+        assert_eq!(relay.advance().expect("read"), Some(0));
+        let mut bytes = Vec::new();
+        for _ in 0..2 {
+            let error = relay.read_to_end(&mut bytes).expect_err("damaged");
+            assert_eq!(ArchiveProblem::of(&error), Some(ArchiveProblem::Damaged));
+        }
+        assert_eq!(bytes.len(), PIECE);
+        assert_eq!(relay.advance().expect("read"), Some(1));
+        assert_eq!(text(&mut relay), "right");
     }
 
     #[test]

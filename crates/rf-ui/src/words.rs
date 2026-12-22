@@ -185,6 +185,7 @@ pub fn error_kind(kind: ErrorKind) -> &'static str {
         ErrorKind::Swells => "error-swells",
         ErrorKind::ArchiveChanged => "error-archive-changed",
         ErrorKind::PartMissing => "error-part-missing",
+        ErrorKind::OutOfMemory => "error-out-of-memory",
         // `Other`, and any kind added after this was written.
         _ => "error-other",
     })
@@ -3655,6 +3656,11 @@ pub fn preview_online_only() -> &'static str {
     t_static("preview-online-only")
 }
 
+/// What the preview says of a file of an archive that a password locks.
+pub fn preview_locked() -> &'static str {
+    t_static("preview-locked")
+}
+
 /// The notice when the preview panel is hidden because the window is too narrow for it; it
 /// comes back when the window is wide enough.
 pub fn preview_no_room() -> &'static str {
@@ -3928,7 +3934,7 @@ mod tests {
         text.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c))
     }
 
-    const ERROR_KINDS: [ErrorKind; 23] = [
+    const ERROR_KINDS: [ErrorKind; 24] = [
         ErrorKind::NotFound,
         ErrorKind::PermissionDenied,
         ErrorKind::AlreadyExists,
@@ -3951,6 +3957,7 @@ mod tests {
         ErrorKind::Swells,
         ErrorKind::ArchiveChanged,
         ErrorKind::PartMissing,
+        ErrorKind::OutOfMemory,
         ErrorKind::Other,
     ];
 

@@ -38,8 +38,7 @@ pub use report::{
     FailureReason, ItemFailure, JobReport, Outcome, Stage, Totals, one_line, retry_spec,
 };
 pub use resolver::{
-    ErrorAction, ErrorAnswer, NonInteractive, PasswordAnswer, PasswordAsk, PreflightAnswer,
-    Resolver,
+    ErrorAction, ErrorAnswer, NonInteractive, PasswordAsk, PreflightAnswer, Resolver,
 };
 pub use rf_platform::LinkKind;
 pub use spec::{

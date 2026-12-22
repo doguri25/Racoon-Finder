@@ -7,4 +7,5 @@ preview-items-at-least = { $count } items or more
 # After the encoding of a text, with " · ". $size: the size of the first part shown (256 KB).
 preview-text-first = only the first { $size } shown
 preview-online-only = Online-only files are not previewed
+preview-locked = Password-protected files are not previewed
 preview-no-room = The window is too narrow, so the preview panel is hidden. It comes back when the window is wider

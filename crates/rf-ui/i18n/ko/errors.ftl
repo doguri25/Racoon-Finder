@@ -24,6 +24,7 @@ error-damaged = 압축 파일이 손상되었거나 읽을 수 없는 형식입�
 error-swells = 적힌 크기보다 훨씬 크게 풀려서 멈췄습니다
 error-archive-changed = 연 뒤에 압축 파일이 바뀌었으니 새로 고쳐 주세요
 error-part-missing = 나눠 담은 압축 파일의 한 조각이 없습니다
+error-out-of-memory = 메모리가 모자라거나, 필요한 메모리가 너무 커서 할 수 없습니다
 error-other = 알 수 없는 오류가 났습니다
 
 # $reason: 위의 오류 하나.

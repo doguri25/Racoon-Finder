@@ -18,7 +18,6 @@
 
 use rf_archive::{Format, NameEncoding, Options};
 use rf_core::{Entry, EntryKind, ErrorKind, VPath};
-use rf_jobs::PasswordAnswer;
 use rf_vfs::Password;
 
 use super::menu::MenuItem;
@@ -168,7 +167,7 @@ struct Opening {
 }
 
 /// Whether `place` is in the archive `file`, or in one that is in it.
-fn is_inside(place: &VPath, file: &VPath) -> bool {
+pub(super) fn is_inside(place: &VPath, file: &VPath) -> bool {
     std::iter::successors(place.holder(), VPath::holder).any(|holder| holder == *file)
 }
 
@@ -430,12 +429,48 @@ impl AppState {
                 vec![Effect::Archive(ArchiveWork::Unlock { path, password })]
             }
             PasswordFor::Job(id) => {
-                let id = *id;
+                let (id, archive) = (*id, dialog.archive.clone());
                 self.close();
-                let answer = Some(PasswordAnswer { password, keep });
-                vec![Effect::Job(JobEffect::AnswerPassword(id, answer))]
+                self.note_lent(archive, keep);
+                vec![Effect::Job(JobEffect::AnswerPassword(id, Some(password)))]
             }
         }
+    }
+
+    /// The password of `archive` was given with 기억 on (`keep`) or off.
+    fn note_lent(&mut self, archive: VPath, keep: bool) {
+        self.archives.lent.retain(|lent| *lent != archive);
+        if !keep {
+            self.archives.lent.push(archive);
+        }
+    }
+
+    /// Another window is done with the password of `archive`, which was given with 기억 off. When a
+    /// tab shows the archive here, this window has it forgotten in its turn; `false` for none.
+    pub fn takes_lent(&mut self, archive: &VPath) -> bool {
+        let shows = self.shows_archive(archive);
+        if shows {
+            self.note_lent(archive.clone(), false);
+        }
+        shows
+    }
+
+    /// The archives whose passwords this window would have forgotten: it closes, and hands them to
+    /// another one ([`AppState::inherit_lent`]).
+    pub fn take_lent(&mut self) -> Vec<VPath> {
+        std::mem::take(&mut self.archives.lent)
+    }
+
+    /// Takes over what a window that closed left ([`AppState::take_lent`]).
+    pub fn inherit_lent(&mut self, archives: Vec<VPath>) {
+        for archive in archives {
+            self.note_lent(archive, false);
+        }
+    }
+
+    fn shows_archive(&self, archive: &VPath) -> bool {
+        let mut tabs = self.panes.iter().flat_map(Pane::tabs);
+        tabs.any(|tab| is_inside(tab.location(), archive))
     }
 
     /// What the worker found of the password given for the list at `path`
@@ -485,11 +520,7 @@ impl AppState {
         if let Err(kind) = result {
             return vec![Effect::Notice(words::cannot_open(kind))];
         }
-        let lent = &mut self.archives.lent;
-        lent.retain(|lent| *lent != archive);
-        if !keep {
-            lent.push(archive.clone());
-        }
+        self.note_lent(archive.clone(), keep);
         let mut effects =
             self.relist(|tab| waits_for_password(tab) && is_inside(tab.location(), &archive));
         if let PasswordFor::Unpack { asked, .. } = asks {
@@ -533,24 +564,27 @@ impl AppState {
     }
 
     /// The passwords given with 기억 off go once no tab shows their archives, nothing looks into any
-    /// to unpack it, and no job, which may read from them, runs or is about to start with
-    /// `effects`. The controller calls this after every change.
+    /// to unpack it or waits for the password of another one to do so, and no job, which may read
+    /// from them, runs or is about to start with `effects`. The controller calls this after every
+    /// change.
     pub fn forget_passwords(&mut self, effects: &[Effect]) -> Vec<Effect> {
         let starts = |effect: &Effect| matches!(effect, Effect::Job(JobEffect::Submit { .. }));
+        let unpacks = |modal: &Modal| {
+            matches!(modal, Modal::Password(dialog)
+                if matches!(dialog.asks, PasswordFor::Unpack { .. }))
+        };
         if self.archives.lent.is_empty()
             || self.archives.looks > 0
             || self.jobs.active() > 0
             || effects.iter().any(starts)
+            || self.modal.iter().chain(&self.later).any(unpacks)
         {
             return Vec::new();
         }
-        let shows = |archive: &VPath| {
-            let mut tabs = self.panes.iter().flat_map(Pane::tabs);
-            tabs.any(|tab| is_inside(tab.location(), archive))
-        };
-        let (kept, gone) = std::mem::take(&mut self.archives.lent)
+        let (kept, gone) = self
+            .take_lent()
             .into_iter()
-            .partition(shows);
+            .partition(|archive| self.shows_archive(archive));
         self.archives.lent = kept;
         gone.into_iter()
             .map(|archive| Effect::Archive(ArchiveWork::ForgetPassword(archive)))
@@ -578,7 +612,7 @@ impl AppState {
             Command::OpenTerminal => Blocked::Terminal,
             // The system knows no item in an archive: the app's own window and menu show.
             Command::SystemProperties => return Some(self.open_properties(side)),
-            Command::SystemMenu => return Some(self.app_menu(side)),
+            Command::SystemMenu | Command::ContextMenu => return Some(self.app_menu(side)),
             _ => return None,
         };
         Some(vec![Effect::Notice(words::archive_blocked(what))])

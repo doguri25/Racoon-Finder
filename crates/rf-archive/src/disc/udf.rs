@@ -49,7 +49,7 @@ pub(super) fn list(disc: &mut Disc) -> io::Result<Option<List>> {
     for block in BLOCKS {
         let anchor = match disc.bytes(ANCHOR * block, 512) {
             Ok(anchor) => anchor,
-            Err(error) if super::says_of_the_bytes(&error) => continue,
+            Err(error) if super::is_damage(&error) => continue,
             Err(error) => return Err(error),
         };
         if tag(&anchor) == Some(ANCHOR_TAG) {

@@ -85,6 +85,14 @@ pub enum WriteMode {
 /// A file opened for reading. `std::fs::File` and `std::io::Cursor` are streams as they are,
 /// without data ranges.
 pub trait ReadStream: Read + Seek + Send + Debug {
+    /// How long the open file is now and when it was last changed, as `Provider::stat` gives both
+    /// for its path. They are taken from the open file itself, so that a reader that finds them the
+    /// same after a read knows that no other program had changed the bytes it read. The default
+    /// implementation gives `None`: the stream cannot tell.
+    fn size_and_time(&self) -> Result<Option<(u64, Option<SystemTime>)>> {
+        Ok(None)
+    }
+
     /// The length of the open file and its ranges that hold data, in ascending order and not
     /// overlapping, so that a copy can leave the gaps between them as holes
     /// (`WriteStream::write_hole`, XFER-11). They are taken from the open file itself, so they
@@ -375,14 +383,21 @@ pub trait Provider: Send + Sync + Debug {
 
     /// Says that the thread that calls is about to read the files at and below `items`: one after
     /// the other as `list` gives them, what is in a folder before what comes after it. It may
-    /// leave out some. It holds what comes back until it is done.
+    /// leave out some. With `follow` it reads what a link leads to in the place of the link. It
+    /// holds what comes back until it is done.
     ///
-    /// It changes nothing but how long that takes: an archive that packs its files as one stream
-    /// goes through it once, and keeps for a while what comes before it is asked for. `cancel`
-    /// ends that too: an open then fails with `Error::Cancelled`. The default implementation
-    /// gives `None`: each file opens as fast by itself.
-    fn reading(&self, items: &[&VPath], cancel: &CancelToken) -> Option<Box<dyn Reading>> {
-        let _ = (items, cancel);
+    /// An archive that packs its files as one stream then goes through it once, and keeps for a
+    /// while what comes before it is asked for; and one that changes meanwhile is no longer read,
+    /// rather than half of the old and half of the new. `cancel` ends what the calls of this thread
+    /// do until then: they fail with `Error::Cancelled`. The default implementation gives `None`:
+    /// each file opens as fast by itself.
+    fn reading(
+        &self,
+        items: &[&VPath],
+        follow: bool,
+        cancel: &CancelToken,
+    ) -> Option<Box<dyn Reading>> {
+        let _ = (items, follow, cancel);
         None
     }
 

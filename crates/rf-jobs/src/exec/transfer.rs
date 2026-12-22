@@ -57,7 +57,7 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
     let _reading = if moving {
         Vec::new()
     } else {
-        announce(ctx, &plan.items)
+        announce(ctx, &plan.items, follows_links(spec))
     };
     for planned in &plan.items {
         let walk = Walk {
@@ -106,8 +106,8 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
 }
 
 /// Says to the providers of `items` that they are about to be read (see [`Provider::reading`]), and
-/// gives what the job holds until it ends.
-fn announce(ctx: &Ctx<'_>, items: &[Planned]) -> Vec<Box<dyn Reading>> {
+/// gives what the job holds until it ends. `follow` is whether it reads what a link leads to.
+fn announce(ctx: &Ctx<'_>, items: &[Planned], follow: bool) -> Vec<Box<dyn Reading>> {
     let mut by_scheme: BTreeMap<Scheme, Vec<&VPath>> = BTreeMap::new();
     for Planned { item, .. } in items {
         let source = &item.source;
@@ -119,7 +119,7 @@ fn announce(ctx: &Ctx<'_>, items: &[Planned]) -> Vec<Box<dyn Reading>> {
         .filter_map(|sources| {
             // One that serves no provider fails where it is read.
             let provider = ctx.provider(sources.first()?).ok()?;
-            provider.reading(&sources, &cancel)
+            provider.reading(&sources, follow, &cancel)
         })
         .collect()
 }

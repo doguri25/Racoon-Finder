@@ -146,6 +146,28 @@ fn a_locked_rar_asks_for_its_password() {
     assert_eq!(read(&p, &foo).expect("read"), b"data of foo.txt\n");
 }
 
+/// Another archive in the place of one whose list was locked too. The password of the first is no
+/// reason to refuse the one of the second, and stays for when the first comes back.
+#[test]
+fn a_locked_rar_in_the_place_of_another_opens_with_its_own_password() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let p = provider(dir.path());
+    let replace = |name: &str| {
+        let bytes = std::fs::read(data(name)).expect("it comes with the tests");
+        put(dir.path(), "backup.rar", &bytes)
+    };
+    let root = replace("rar/rar5_encrypted_filenames.rar");
+    p.unlock(&root, &Password::new("password")).expect("right");
+    replace("rar/rar_encryption_header.rar");
+    assert_eq!(kind(list(&p, &root)), ErrorKind::PasswordWrong);
+    let unlock = |word: &str| p.unlock(&root, &Password::new(word));
+    assert_eq!(kind(unlock("neither")), ErrorKind::PasswordWrong);
+    unlock("12345678").expect("right");
+    assert_ne!(list(&p, &root).expect("listed"), []);
+    replace("rar/rar5_encrypted_filenames.rar");
+    assert_ne!(list(&p, &root).expect("listed"), []);
+}
+
 fn take_volumes(dir: &Path, name: &str, count: usize) -> Vec<VPath> {
     (1..=count)
         .map(|part| take(dir, &format!("rar/{name}.part{part:02}.rar")))

@@ -25,6 +25,7 @@ error-damaged = The archive is damaged or in a format that cannot be read
 error-swells = It unpacks to far more than it says, so it was stopped
 error-archive-changed = The archive has changed since it was opened; refresh the list
 error-part-missing = A part of the split archive is missing
+error-out-of-memory = There is not enough memory, or it asks for too much
 error-other = An unknown error occurred
 
 # $reason: one of the errors above.

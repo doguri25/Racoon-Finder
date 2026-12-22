@@ -63,12 +63,8 @@ pub(crate) fn open(
     set.volumes.rest();
     let mut items = Items::default();
     let mut members = Vec::with_capacity(set.members.members().len());
-    let mut links = HashMap::new();
     for (member, place) in set.members.members().iter().zip(set.members.places()) {
         let (item, same_as) = item_of(member);
-        if let Some(target) = same_as {
-            links.insert(members.len(), target);
-        }
         members.push(Member {
             name: sum(&member.meta.name),
             volume: place.first_volume,
@@ -77,9 +73,12 @@ pub(crate) fn open(
             has_bytes: member.meta.has_payload(),
             locked: member.meta.is_encrypted,
         });
-        items.push(item)?;
+        match same_as {
+            Some(first) => items.push_second(item, first)?,
+            None => items.push(item)?,
+        }
     }
-    let same = items.second_names(&links);
+    let same = items.second_names();
     let backend = Rar {
         solid: set.archives.iter().any(rars::Archive::is_solid),
         archives: set.archives.into(),
@@ -283,7 +282,7 @@ fn item_of(member: &ArchiveMember) -> (Item, Option<RawName>) {
     }
     let mut item = Item::new(raw(&meta.name, member.name_is_unicode()), kind);
     item.backslash = meta.family != ArchiveFamily::Rar50Plus;
-    item.link = link.map(Box::new);
+    item.link = link.map(Arc::new);
     item.size = meta.unpacked_size;
     let times = member.times().unwrap_or_default();
     let time = |time: Option<rars::Timestamp>| SystemTime::try_from(time?).ok();

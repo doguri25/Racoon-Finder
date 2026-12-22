@@ -42,6 +42,7 @@ fn file_system_io_kinds_have_their_own_category() {
         (io::ErrorKind::TimedOut, ErrorKind::TimedOut),
         (io::ErrorKind::Interrupted, ErrorKind::Interrupted),
         (io::ErrorKind::FileTooLarge, ErrorKind::FileTooLarge),
+        (io::ErrorKind::OutOfMemory, ErrorKind::OutOfMemory),
     ];
     for (io_kind, kind) in cases {
         assert_eq!(kind_of(io::Error::from(io_kind)), kind, "{io_kind:?}");

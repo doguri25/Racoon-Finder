@@ -1,18 +1,24 @@
 //! What is in an archive: the items as it lists them, and the folder tree they make.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
+use std::io;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use hashbrown::HashTable;
 use rf_core::{ArchiveProblem, Attributes, Entry, EntryKind, Os};
+use rf_vfs::CancelToken;
 
 use crate::names::{NameEncoding, Rules, path_in};
 
 /// How many items a list can have. A list that has more is a trick, or no use in a window.
 pub(crate) const MAX_ITEMS: usize = 2_000_000;
-/// How many bytes of names a list can have.
-const MAX_NAME_BYTES: usize = 256 << 20;
+/// How many bytes a list can take for its names, for where its links lead, and for what else its
+/// items say of themselves.
+const MAX_BYTES: usize = 256 << 20;
+/// The longest target of a link.
+pub(crate) const MAX_LINK: usize = 32 << 10;
 /// How many files and folders a tree can have: a folder no item names counts as well.
 const MAX_NODES: usize = 4_000_000;
 
@@ -49,7 +55,7 @@ pub(crate) struct Item {
     /// Who may read, write and run it: `rwxrwxrwx` of Unix.
     pub(crate) mode: Option<u16>,
     /// Where a link leads, when the list says it and not the bytes of the item.
-    pub(crate) link: Option<Box<RawName>>,
+    pub(crate) link: Option<Arc<RawName>>,
 }
 
 impl Item {
@@ -66,6 +72,16 @@ impl Item {
             mode: None,
             link: None,
         }
+    }
+
+    /// The names on the way to it, as the archive has them, without what leads nowhere: `./a` is
+    /// `a`.
+    fn way(&self) -> impl Iterator<Item = &[u8]> {
+        let backslash = self.backslash;
+        self.name
+            .as_bytes()
+            .split(move |&byte| byte == b'/' || (backslash && byte == b'\\'))
+            .filter(|name| !name.is_empty() && *name != b".")
     }
 
     /// Gives the item what the attributes of DOS and Windows in `bits` say of it.
@@ -100,17 +116,37 @@ impl Item {
 #[derive(Debug, Default)]
 pub(crate) struct Items {
     list: Vec<Item>,
-    name_bytes: usize,
+    bytes: usize,
+    /// The items that are second names of others, by their place, and what each calls that one.
+    second: BTreeMap<usize, RawName>,
 }
 
 impl Items {
     /// Adds the next item. Fails when the list has more than any archive a person made.
     pub(crate) fn push(&mut self, item: Item) -> Result<(), ArchiveProblem> {
-        self.name_bytes += item.name.as_bytes().len();
-        if self.list.len() >= MAX_ITEMS || self.name_bytes > MAX_NAME_BYTES {
+        let link = item.link.as_ref().map_or(0, |link| link.as_bytes().len());
+        if self.list.len() >= MAX_ITEMS || link > MAX_LINK {
             return Err(ArchiveProblem::Swells);
         }
+        self.count(item.name.as_bytes().len() + link)?;
         self.list.push(item);
+        Ok(())
+    }
+
+    /// Adds the next item, which is a second name of the one in front of it that is called `first`:
+    /// see [`second_names`](Self::second_names).
+    pub(crate) fn push_second(&mut self, item: Item, first: RawName) -> Result<(), ArchiveProblem> {
+        self.count(first.as_bytes().len())?;
+        self.second.insert(self.list.len(), first);
+        self.push(item)
+    }
+
+    /// Notes that something of the list takes `bytes` more.
+    pub(crate) fn count(&mut self, bytes: usize) -> Result<(), ArchiveProblem> {
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.bytes > MAX_BYTES {
+            return Err(ArchiveProblem::Swells);
+        }
         Ok(())
     }
 
@@ -123,12 +159,9 @@ impl Items {
         &mut self.list[at]
     }
 
-    /// Finds the item each of `links` is another name of, and makes it one: with its size, and as a
-    /// link when that is one.
-    pub(crate) fn second_names(
-        &mut self,
-        links: &HashMap<usize, RawName>,
-    ) -> HashMap<usize, usize> {
+    /// Finds for each second name the item it is one of, which it gives, and makes it one: with its
+    /// size, and as a link when that is one. Called once the list is whole.
+    pub(crate) fn second_names(&mut self) -> HashMap<usize, usize> {
         fn plain(name: &RawName) -> &[u8] {
             let mut name = name.as_bytes();
             while let Some(rest) = name.strip_prefix(b"./") {
@@ -137,6 +170,7 @@ impl Items {
             name
         }
         let mut same = HashMap::new();
+        let links = std::mem::take(&mut self.second);
         if links.is_empty() {
             return same;
         }
@@ -150,6 +184,7 @@ impl Items {
             }
             named.insert(plain(&item.name), at);
         }
+        // From the front: the first of the names may be of nothing itself.
         for &at in links.keys() {
             let first = same.get(&at).map(|&first| self.as_slice()[first].clone());
             let item = self.get_mut(at);
@@ -201,9 +236,11 @@ struct Node {
 /// The items of an archive as folders and files, each under one name.
 ///
 /// - A folder is there when anything in it is, whether or not the archive lists it.
-/// - Of two files with one name the last one counts, as when they are unpacked one after the
-///   other.
-/// - When a name is a file's and a folder's, the file's gets a `_`, so that both are there.
+/// - Of two files the archive gives one name the last one counts, as when they are unpacked one
+///   after the other.
+/// - When a name is a file's and a folder's, the file's gets a `_`, so that both are there. So does
+///   the name of a file that only here is the one of another: in letters of its own, with bytes
+///   that mean nothing in the encoding, with a character no name can have.
 #[derive(Debug)]
 pub(crate) struct Tree {
     nodes: Vec<Node>,
@@ -217,20 +254,12 @@ pub(crate) type NodeId = u32;
 pub(crate) const ROOT: NodeId = 0;
 
 impl Tree {
-    pub(crate) fn of(items: &[Item], shape: Shape) -> Result<Tree, ArchiveProblem> {
-        let mut tree = Tree {
-            nodes: Vec::with_capacity(items.len() + 1),
-            by_name: HashTable::with_capacity(items.len()),
-            hasher: RandomState::new(),
-        };
-        tree.nodes.push(Node {
-            name: "".into(),
-            parent: ROOT,
-            item: NO_ITEM,
-            dir: true,
-            children: Vec::new(),
-        });
+    pub(crate) fn of(items: &[Item], shape: Shape, cancel: &CancelToken) -> io::Result<Tree> {
+        let mut growing = Growing::new(items);
         for (at, item) in items.iter().enumerate() {
+            if at.is_multiple_of(1024) && cancel.is_cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             let text = match &item.name {
                 RawName::Bytes(bytes) => shape.encoding.read(bytes),
                 RawName::Text(text) => text.to_string(),
@@ -255,15 +284,16 @@ impl Tree {
             };
             let mut folder = ROOT;
             for part in path {
-                folder = tree.folder(folder, part)?;
+                folder = growing.folder(folder, part)?;
             }
             let node = if dir {
-                tree.folder(folder, name)?
+                growing.folder(folder, name)?
             } else {
-                tree.file(folder, name)?
+                growing.file(folder, name, item)?
             };
-            tree.nodes[at_index(node)].item = u32::try_from(at).unwrap_or(NO_ITEM);
+            growing.tree.nodes[at_index(node)].item = u32::try_from(at).unwrap_or(NO_ITEM);
         }
+        let mut tree = growing.tree;
         if shape.hide_mac_files {
             tree.hide_doubles();
         }
@@ -310,38 +340,6 @@ impl Tree {
     pub(crate) fn find<'a>(&self, path: impl IntoIterator<Item = &'a str>) -> Option<NodeId> {
         path.into_iter()
             .try_fold(ROOT, |node, name| self.child(node, name))
-    }
-
-    /// The folder `name` in `parent`, made when it is not there.
-    fn folder(&mut self, parent: NodeId, name: String) -> Result<NodeId, ArchiveProblem> {
-        match self.child(parent, &name) {
-            Some(node) if self.nodes[at_index(node)].dir => Ok(node),
-            Some(file) => {
-                let free = self.free_file_name(parent, &name);
-                self.rename(file, free);
-                self.add(parent, name, true)
-            }
-            None => self.add(parent, name, true),
-        }
-    }
-
-    /// The file `name` in `parent`, made when it is not there.
-    fn file(&mut self, parent: NodeId, mut name: String) -> Result<NodeId, ArchiveProblem> {
-        while let Some(node) = self.child(parent, &name) {
-            if !self.nodes[at_index(node)].dir {
-                return Ok(node);
-            }
-            name.push('_');
-        }
-        self.add(parent, name, false)
-    }
-
-    fn free_file_name(&self, parent: NodeId, name: &str) -> String {
-        let mut name = format!("{name}_");
-        while self.child(parent, &name).is_some() {
-            name.push('_');
-        }
-        name
     }
 
     fn rename(&mut self, node: NodeId, name: String) {
@@ -433,6 +431,105 @@ impl Tree {
     }
 }
 
+/// A [`Tree`] that gets its items one after the other.
+struct Growing<'a> {
+    tree: Tree,
+    items: &'a [Item],
+    /// The files that have another name than their own, by what the archive calls them.
+    moved: HashMap<Vec<u8>, NodeId>,
+    /// How many other names were tried for a name that was taken.
+    tried: HashMap<(NodeId, String), u32>,
+}
+
+impl<'a> Growing<'a> {
+    fn new(items: &'a [Item]) -> Growing<'a> {
+        let mut tree = Tree {
+            nodes: Vec::with_capacity(items.len() + 1),
+            by_name: HashTable::with_capacity(items.len()),
+            hasher: RandomState::new(),
+        };
+        tree.nodes.push(Node {
+            name: "".into(),
+            parent: ROOT,
+            item: NO_ITEM,
+            dir: true,
+            children: Vec::new(),
+        });
+        Growing {
+            tree,
+            items,
+            moved: HashMap::new(),
+            tried: HashMap::new(),
+        }
+    }
+
+    /// The folder `name` in `parent`, made when it is not there.
+    fn folder(&mut self, parent: NodeId, name: String) -> Result<NodeId, ArchiveProblem> {
+        match self.tree.child(parent, &name) {
+            Some(node) if self.tree.is_dir(node) => return Ok(node),
+            Some(file) => {
+                let free = self.free_name(parent, &name);
+                self.tree.rename(file, free);
+                if let Some(item) = self.tree.item(file) {
+                    self.moved.insert(called(&self.items[item]), file);
+                }
+            }
+            None => {}
+        }
+        self.tree.add(parent, name, true)
+    }
+
+    /// The file `name` in `parent` that `item` is, made when it is not there.
+    fn file(
+        &mut self,
+        parent: NodeId,
+        name: String,
+        item: &Item,
+    ) -> Result<NodeId, ArchiveProblem> {
+        let Some(there) = self.tree.child(parent, &name) else {
+            return self.tree.add(parent, name, false);
+        };
+        if !self.tree.is_dir(there)
+            && let Some(before) = self.tree.item(there)
+            && self.items[before].way().eq(item.way())
+        {
+            return Ok(there);
+        }
+        let called = called(item);
+        if let Some(&node) = self.moved.get(&called) {
+            return Ok(node);
+        }
+        let free = self.free_name(parent, &name);
+        let node = self.tree.add(parent, free, false)?;
+        self.moved.insert(called, node);
+        Ok(node)
+    }
+
+    /// `name` with a `_` in front of its ending, and with a number after that when need be, so that
+    /// nothing in `parent` has it.
+    fn free_name(&mut self, parent: NodeId, name: &str) -> String {
+        let end = name.rfind('.').filter(|&at| at > 0).unwrap_or(name.len());
+        let (stem, ending) = name.split_at(end);
+        // Goes on where the last search ended: a list can have thousands of one name.
+        let tried = self.tried.entry((parent, name.to_owned())).or_insert(0);
+        loop {
+            *tried += 1;
+            let free = match *tried {
+                1 => format!("{stem}_{ending}"),
+                number => format!("{stem}_{number}{ending}"),
+            };
+            if self.tree.child(parent, &free).is_none() {
+                return free;
+            }
+        }
+    }
+}
+
+/// What the archive calls `item`, whole.
+fn called(item: &Item) -> Vec<u8> {
+    item.way().collect::<Vec<_>>().join(&b'/')
+}
+
 fn at_index(id: u32) -> usize {
     usize::try_from(id).unwrap_or(usize::MAX)
 }
@@ -467,7 +564,7 @@ mod tests {
                 Item::new(RawName::Text((*name).into()), kind)
             })
             .collect();
-        Tree::of(&items, shape).expect("a tree")
+        Tree::of(&items, shape, &CancelToken::new()).expect("a tree")
     }
 
     /// Every path of `tree`, a folder's with a `/`, and the item it is.
@@ -523,7 +620,7 @@ mod tests {
         assert_eq!(named(&tree(&["a/b", "a"], SHAPE)), ["a/", "a/b", "a_"]);
         assert_eq!(
             named(&tree(&["a_", "a", "a/b", "a/"], SHAPE)),
-            ["a_", "a__", "a/", "a/b"]
+            ["a_", "a_2", "a/", "a/b"]
         );
     }
 
@@ -540,7 +637,8 @@ mod tests {
 
     #[test]
     fn a_name_with_nothing_in_it_is_a_file_still() {
-        assert_eq!(named(&tree(&["", ".."], SHAPE)), ["_"]);
+        assert_eq!(named(&tree(&["", "."], SHAPE)), ["_"]);
+        assert_eq!(named(&tree(&["", ".."], SHAPE)), ["_", "__"]);
     }
 
     #[test]
@@ -553,7 +651,7 @@ mod tests {
             .is_ok()
         {
             pushed += 1;
-            assert!(pushed * 65_000 <= MAX_NAME_BYTES);
+            assert!(pushed * 65_000 <= MAX_BYTES);
         }
     }
 }

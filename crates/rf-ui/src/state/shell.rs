@@ -324,13 +324,15 @@ impl AppState {
     pub fn right_click(&mut self, side: usize, row: Option<usize>) -> Option<Vec<Effect>> {
         let shift = self.drag_mods.shift;
         let side = side.min(RIGHT);
-        // The system's menu knows no list of the shell (휴지통, 내 PC), and the part without rows
-        // of a list of what is below a folder stands for no folder: the app's shows there.
+        // The system's menu knows no list of the shell (휴지통, 내 PC) and nothing in an archive, and
+        // the part without rows of a list of what is below a folder stands for no folder: the app's
+        // shows there.
         if self.modal.is_some()
             || self.quitting
             || self.quick_look_open()
             || !self.system_menu_now(shift)
             || self.shell_place_of(side).is_some()
+            || self.in_archive(side)
             || (row.is_none() && self.tab(side).deep().is_some())
         {
             return None;

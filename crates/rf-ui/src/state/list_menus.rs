@@ -23,7 +23,7 @@
 //! - the item and folder menus: the name of the window's command it runs for the pane the menu
 //!   is of (`pane-menu-command`): `move`, `copy`, `cut`, `copy-files`, `paste-into`,
 //!   `paste-move-into`, `copy-path-N`, `link-N`, `share`, `new-file`, `open`, `open-location`, `run-as-admin`,
-//!   `open-with`, `open-as-archive`, `open-in-app`, `unpack`, `unpack-here`, `unpack-named`, `unpack-to`, `quick-look`, `open-terminal`, `add-favorite`, `rename`, `delete`,
+//!   `open-with`, `open-as-archive`, `open-in-app`, `unpack`, `unpack-all`, `unpack-here`, `unpack-named`, `unpack-to`, `quick-look`, `open-terminal`, `add-favorite`, `rename`, `delete`,
 //!   `delete-permanently`, `properties`, `system-properties`, `more-options`, in the trash
 //!   `restore`, `restore-elsewhere`, `delete-from-trash`; and `new-folder`, `paste`,
 //!   `paste-move`, `undo`, `redo`, `refresh`, `folder-terminal`, `folder-properties`,
@@ -222,8 +222,8 @@ impl Maker<'_> {
             .collect()
     }
 
-    /// 알아서 풀기 and 압축 풀기 ▸, with the other ways, for archives.
-    fn unpack(&self) -> Vec<MenuItem> {
+    /// 알아서 풀기, which is `auto`, and 압축 풀기 ▸, with the other ways, for archives.
+    fn unpack(&self, auto: MenuItem) -> Vec<MenuItem> {
         let Some(named) = &self.f.unpack else {
             return Vec::new();
         };
@@ -233,7 +233,7 @@ impl Maker<'_> {
             self.command("unpack-to", "command-unpack-to", ""),
         ];
         vec![
-            self.command("unpack", "command-unpack", "unpack"),
+            auto,
             MenuItem::submenu((self.word)("command-unpack-ways"), ways),
         ]
     }
@@ -308,7 +308,7 @@ impl Maker<'_> {
             items.push(self.command("run-as-admin", "command-run-as-admin", ""));
         }
         items.extend(self.archive_ways());
-        items.extend(self.unpack());
+        items.extend(self.unpack(self.command("unpack", "command-unpack", "unpack")));
         if f.one_file {
             items.push(self.command("open-with", "command-open-with", ""));
         }
@@ -410,9 +410,10 @@ pub fn blank_menu(
         ]);
         items.extend(m.paste("paste", "paste-move"));
     }
-    // The whole archive the list is in.
+    // The whole archive the list is in, whatever is chosen: no key beside it, since its key takes
+    // the chosen items when there are some.
     if folder && facts.encoding.is_some() && facts.unpack.is_some() {
-        items.extend(m.unpack());
+        items.extend(m.unpack(m.command("unpack-all", "command-unpack", "")));
         items.push(MenuItem::separator());
     }
     items.extend([

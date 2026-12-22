@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::io;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use jiff::civil;
@@ -276,7 +277,7 @@ impl Walk<'_> {
         item.created = said.created;
         item.accessed = said.accessed;
         item.link = (kind == EntryKind::Symlink)
-            .then(|| Box::new(RawName::Bytes(said.link.as_slice().into())));
+            .then(|| Arc::new(RawName::Bytes(said.link.as_slice().into())));
         if let Some(folder) = folder {
             // Where Rock Ridge puts the folders that are too deep: they are shown where they were.
             let store = path.is_empty() && name.eq_ignore_ascii_case(b"rr_moved");

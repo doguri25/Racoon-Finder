@@ -36,6 +36,8 @@ use rf_core::{Attributes, EntryKind, ErrorKind, VPath};
 use rf_vfs::{CancelToken, Provider, Vfs, VisibilityFilter};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
+use crate::loader::is_locked;
+
 /// How long the cursor rests on an item before its preview is made: moving on within it asks for
 /// nothing.
 pub const PREVIEW_DELAY: Duration = Duration::from_millis(100);
@@ -92,6 +94,8 @@ pub enum PreviewContent {
     /// A file stored online only (`Attributes::OFFLINE`: a cloud drive's placeholder), which
     /// opening would download: its facts show, and it is not opened.
     OnlineOnly,
+    /// A file of an archive that is locked, and the password is not known: opening it asks for it.
+    Locked,
     /// It cannot be read, or its content is broken: "미리 볼 수 없습니다".
     Unavailable,
 }
@@ -231,8 +235,13 @@ fn file_preview(
     {
         return Some(PreviewContent::OnlineOnly);
     }
-    let Ok(mut stream) = provider.open_read(path) else {
-        return Some(PreviewContent::Unavailable);
+    // In an archive the file may come after much that is unpacked first: that stops with `cancel`.
+    let _reading = provider.reading(&[path], false, cancel);
+    let mut stream = match provider.open_read(path) {
+        Ok(stream) => stream,
+        Err(_) if cancel.is_cancelled() => return None,
+        Err(error) if is_locked(error.kind()) => return Some(PreviewContent::Locked),
+        Err(_) => return Some(PreviewContent::Unavailable),
     };
     let Ok(length) = stream.seek(SeekFrom::End(0)) else {
         return Some(PreviewContent::Unavailable);
@@ -1076,6 +1085,31 @@ mod tests {
                 "{path:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_locked_file_says_so_until_its_password_is_known() {
+        const LOCKED: &str = "/../rf-archive/tests/data/7z/locked.7z";
+        let dir = scratch();
+        let file = dir.path().join("locked.7z");
+        let from = format!("{}{LOCKED}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::copy(from, &file).expect("copied");
+        let files = crate::files::Files::new(&dir.path().join("inside"));
+        let top = VPath::archive(&VPath::local(&file).expect("a path"));
+        let path = top.join("docs").and_then(|docs| docs.join("text.txt"));
+        let wanted = PreviewRequest {
+            path: path.expect("a name"),
+            ..request(&file, EntryKind::File)
+        };
+        let made = |cancel| make_preview(&wanted, &files.readable(), &cancel);
+        assert_eq!(made(CancelToken::new()), Some(PreviewContent::Locked));
+        let password = rf_vfs::Password::new("secret");
+        files
+            .archives()
+            .unlock(&wanted.path, &password)
+            .expect("right");
+        let shown = made(CancelToken::new());
+        assert!(matches!(shown, Some(PreviewContent::Text(_))), "{shown:?}");
     }
 
     #[test]

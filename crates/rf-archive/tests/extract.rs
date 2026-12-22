@@ -16,7 +16,7 @@ use rf_jobs::{
     NonInteractive, Outcome, PasswordAsk, PreflightAnswer, Resolver, TransferItem, TransferMode,
     TransferOptions, TransferSpec, execute,
 };
-use rf_vfs::Vfs;
+use rf_vfs::{Provider as _, Vfs};
 use tar::{Builder, EntryType, Header};
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -88,6 +88,10 @@ impl Bench {
         self.root.holder().expect("the archive")
     }
 
+    fn forget(&self) {
+        self.provider.forget(&self.root);
+    }
+
     fn asks(&self, wrong: bool) -> ResolverCall {
         ResolverCall::Password(PasswordAsk {
             archive: self.file(),
@@ -134,9 +138,9 @@ const LOCKED: [&str; 3] = ["docs", "open", "c"];
 fn a_wrong_password_asks_again_and_a_right_one_goes_on() {
     let bench = locked();
     let resolver = ScriptedResolver::new()
-        .on_password(Some("x"), false)
-        .on_password(Some(""), false)
-        .on_password(Some("가나다"), false);
+        .on_password(Some("x"))
+        .on_password(Some(""))
+        .on_password(Some("가나다"));
     let report = bench.unpack(&LOCKED, &resolver);
     assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
     let asked = [bench.asks(false), bench.asks(true), bench.asks(true)];
@@ -161,8 +165,8 @@ fn no_password_fails_the_locked_items_and_asks_once() {
     ] {
         // One that is wrong before none comes is no other failure.
         let resolver = ScriptedResolver::new()
-            .on_password(Some("x"), false)
-            .on_password(None, false);
+            .on_password(Some("x"))
+            .on_password(None);
         let options = TransferOptions {
             errors,
             conflict: ConflictPolicy::Overwrite,
@@ -181,27 +185,25 @@ fn no_password_fails_the_locked_items_and_asks_once() {
     }
 }
 
+/// The archive's provider knows it from then on, until it is told to forget.
 #[test]
-fn a_kept_password_is_not_asked_again() {
-    for keep in [true, false] {
-        let bench = locked();
-        let resolver = ScriptedResolver::new().on_password(Some("가나다"), keep);
-        let report = bench.unpack(&["c"], &resolver);
-        assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
+fn a_right_password_is_not_asked_for_again() {
+    let bench = locked();
+    let resolver = ScriptedResolver::new().on_password(Some("가나다"));
+    let report = bench.unpack(&["c"], &resolver);
+    assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
+    let report = bench.unpack(&["docs"], &ScriptedResolver::new());
+    assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
 
-        let resolver = ScriptedResolver::new().on_password(None, false);
-        let report = bench.unpack(&["docs"], &resolver);
-        let (outcome, asked) = if keep {
-            (Outcome::Completed, Vec::new())
-        } else {
-            (Outcome::CompletedWithErrors, vec![bench.asks(false)])
-        };
-        assert_eq!(
-            (report.outcome, resolver.calls()),
-            (outcome, asked),
-            "{keep}"
-        );
-    }
+    let options = TransferOptions {
+        conflict: ConflictPolicy::Overwrite,
+        ..TransferOptions::default()
+    };
+    bench.forget();
+    let resolver = ScriptedResolver::new().on_password(None);
+    let report = bench.unpack_with(&["docs"], options, &resolver);
+    assert_eq!(report.outcome, Outcome::CompletedWithErrors);
+    assert_eq!(resolver.calls(), [bench.asks(false)]);
 }
 
 /// Of one stream, where the job is already on its way through it when the password comes.
@@ -217,8 +219,8 @@ fn a_solid_archive_goes_on_with_the_password_it_was_given() {
         let bytes = std::fs::read(data(name)).expect("it comes with the tests");
         let bench = Bench::new(name.rsplit('/').next().expect("a name"), &bytes);
         let resolver = ScriptedResolver::new()
-            .on_password(Some("other"), false)
-            .on_password(Some(word), false);
+            .on_password(Some("other"))
+            .on_password(Some(word));
         let report = bench.unpack(items, &resolver);
         assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
         assert_eq!(resolver.calls(), [bench.asks(false), bench.asks(true)]);
@@ -243,8 +245,8 @@ fn an_archive_in_an_archive_asks_for_the_one_that_is_locked() {
             ..bench
         };
         let resolver = ScriptedResolver::new()
-            .on_password(Some("x"), false)
-            .on_password(Some("가나다"), false);
+            .on_password(Some("x"))
+            .on_password(Some("가나다"));
         let report = inside.unpack(&["a"], &resolver);
         assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
         let ask = |wrong| {
@@ -260,7 +262,7 @@ fn an_archive_in_an_archive_asks_for_the_one_that_is_locked() {
 #[test]
 fn a_whole_archive_goes_into_a_new_folder() {
     let bench = locked();
-    let resolver = ScriptedResolver::new().on_password(Some("가나다"), false);
+    let resolver = ScriptedResolver::new().on_password(Some("가나다"));
     let report = bench.run(&bench.whole("새 폴더"), &resolver);
     assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
     let made = ["", "/c", "/docs", "/docs/a", "/docs/b", "/open"];

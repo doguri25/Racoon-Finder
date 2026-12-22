@@ -2265,6 +2265,9 @@ impl PreviewModels {
             Some(PreviewContent::OnlineOnly) => {
                 (PreviewKind::Plain, words::preview_online_only().to_owned())
             }
+            Some(PreviewContent::Locked) => {
+                (PreviewKind::Plain, words::preview_locked().to_owned())
+            }
             Some(PreviewContent::TooLarge) => {
                 (PreviewKind::Large, words::preview_too_large().to_owned())
             }

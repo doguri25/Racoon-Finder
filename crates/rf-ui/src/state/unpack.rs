@@ -13,7 +13,7 @@ use rf_archive::{Format, whole_name};
 use rf_core::{EntryKind, VPath};
 use rf_jobs::{JobSpec, TransferMode, TransferOptions, TransferSpec};
 
-use super::archive::ArchiveWork;
+use super::archive::{ArchiveWork, is_inside};
 use super::jobs::submit;
 use super::{AppState, Effect, RIGHT};
 use crate::dialogs::{Modal, PasswordFor};
@@ -33,6 +33,8 @@ impl AppState {
         // An archive that was cut in pieces is one, however many of them are chosen. Those after the
         // first have names that many files have, which are no archives by themselves.
         let (mut wholes, mut pieces) = (HashSet::new(), Vec::new());
+        // Two names that differ in case alone are two files, on a disk that has both.
+        let mut names = HashSet::new();
         for (path, entry) in self.target_entries(side) {
             path.as_local()?;
             if entry.kind != EntryKind::File {
@@ -42,7 +44,10 @@ impl AppState {
             let whole = (folder.clone(), whole_name(&name.to_string_lossy()));
             if !Format::is_archive_name(name) {
                 pieces.push(whole);
-            } else if wholes.insert(whole) {
+                continue;
+            }
+            let is_new = names.insert((folder.clone(), name.to_string_lossy().to_lowercase()));
+            if wholes.insert(whole) || !is_new {
                 archives.push((VPath::archive(&path), folder));
             }
         }
@@ -153,6 +158,20 @@ impl AppState {
             }
         }
         effects
+    }
+
+    /// The window that asked for what unlocks `path` closed without it: the archives of `asked` but
+    /// that one are unpacked.
+    pub(super) fn unpack_others(&mut self, path: &VPath, mut asked: Unpack) -> Vec<Effect> {
+        if let Some(locked) = path.holder() {
+            asked
+                .archives
+                .retain(|(archive, _)| !is_inside(archive, &locked));
+        }
+        if asked.archives.is_empty() || path.holder().is_none() {
+            return Vec::new();
+        }
+        self.look_into(asked)
     }
 
     /// 위치를 골라 풀기…: the picker finds the folder the archives of the active pane are unpacked

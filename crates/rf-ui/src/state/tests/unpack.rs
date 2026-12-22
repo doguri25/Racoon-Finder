@@ -307,3 +307,46 @@ fn the_new_items_are_selected_at_the_end() {
         .collect();
     assert_eq!(chosen, ["사진"]);
 }
+
+/// Two locked lists: the password of the first stays while the window asks for the second one's.
+#[test]
+fn each_locked_archive_asks_once() {
+    let mut state = ready(vec![file("하나.7z"), file("둘.7z")], vec![]);
+    choose(&mut state, &["하나.7z", "둘.7z"]);
+    let mut effects = run(&mut state, Command::Unpack);
+    for name in ["하나.7z", "둘.7z"] {
+        let (asked, note) = the_look(&effects);
+        let effects_now = state.unpack_planned(asked, note, Planned::Locked(inside(name)));
+        assert_eq!(state.forget_passwords(&effects_now), [], "{name}");
+        state.password_given("y", false);
+        assert_eq!(state.forget_passwords(&[]), [], "{name}");
+        effects = state.unlocked(&inside(name), Ok(()));
+        assert_eq!(state.forget_passwords(&effects), [], "{name}");
+    }
+    // Nothing to unpack after all: both go.
+    let (asked, note) = the_look(&effects);
+    let effects = state.unpack_planned(asked, note, Planned::Copies(Vec::new()));
+    assert_eq!(state.forget_passwords(&effects).len(), 2);
+}
+
+#[test]
+fn without_a_password_the_other_archives_are_unpacked() {
+    let mut state = ready(vec![file("보통.zip"), file("잠김.7z")], vec![]);
+    choose(&mut state, &["보통.zip", "잠김.7z"]);
+    let (asked, note) = the_look(&run(&mut state, Command::Unpack));
+    state.unpack_planned(asked, note, Planned::Locked(inside("잠김.7z")));
+    let (again, _) = the_look(&state.dialog_cancelled());
+    assert_eq!(again.archives, [(inside("보통.zip"), folder("a"))]);
+    assert_eq!(state.modal(), None);
+}
+
+/// Where a disk has both.
+#[test]
+fn names_that_differ_in_case_are_two_archives() {
+    let names = ["A.zip", "a.zip", "b.7z.001", "b.7z.002"];
+    let mut state = ready(names.map(file).to_vec(), vec![]);
+    choose(&mut state, &names);
+    let (asked, _) = the_look(&run(&mut state, Command::Unpack));
+    let archives: Vec<VPath> = asked.archives.into_iter().map(|(at, _)| at).collect();
+    assert_eq!(archives, ["A.zip", "a.zip", "b.7z.001"].map(inside));
+}

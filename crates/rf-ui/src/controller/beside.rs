@@ -23,13 +23,15 @@ use crate::windows::{self, CloseOutcome, WindowId};
 use crate::{ui_bridge, words};
 
 /// What a window that closes hands to the one that stays (LAY-07): its jobs, which that window
-/// tells of from now on, and their questions, which it asks.
+/// tells of from now on, their questions, which it asks, and the passwords it has forgotten.
 #[derive(Debug, Default)]
 pub(super) struct Inheritance {
     jobs: Vec<rf_jobs::JobId>,
     questions: Vec<Modal>,
     /// The questions that came before the window's state did.
     early: Vec<Question>,
+    /// The archives whose passwords were given with 기억 off.
+    lent: Vec<VPath>,
 }
 
 impl Inheritance {
@@ -40,8 +42,10 @@ impl Inheritance {
             jobs,
             questions,
             early,
+            lent,
         } = self;
         state.adopt_jobs(&jobs);
+        state.inherit_lent(lent);
         let mut effects = state.adopt_questions(questions);
         for question in early {
             effects.extend(state.question(question));
@@ -55,6 +59,7 @@ impl Inheritance {
         self.jobs.extend(earlier.jobs);
         self.questions.extend(earlier.questions);
         self.early.extend(earlier.early);
+        self.lent.extend(earlier.lent);
     }
 }
 
@@ -249,6 +254,7 @@ impl Controller {
         if let Some(state) = self.state.borrow_mut().as_mut() {
             inheritance.jobs.extend(state.own_jobs());
             inheritance.questions.extend(state.take_questions());
+            inheritance.lent.extend(state.take_lent());
         }
         let had_job_window = self.shows_job_window();
         self.hide_job_window();

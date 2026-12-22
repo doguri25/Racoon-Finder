@@ -27,8 +27,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rf_jobs::{
     Conflict, ConflictAction, ConflictAnswer, ErrorAction, ErrorAnswer, Issue, ItemFailure, JobId,
-    PasswordAnswer, PasswordAsk, PreflightAnswer, Resolver,
+    PasswordAsk, PreflightAnswer, Resolver,
 };
+use rf_vfs::Password;
 
 /// The number of one question, unique for one [`UiResolver`].
 pub type QuestionId = u64;
@@ -62,7 +63,7 @@ enum Waiting {
     Conflict(Sender<ConflictAnswer>),
     Error(Sender<ErrorAnswer>),
     Preflight(Sender<PreflightAnswer>),
-    Password(Sender<Option<PasswordAnswer>>),
+    Password(Sender<Option<Password>>),
 }
 
 impl Waiting {
@@ -164,7 +165,7 @@ impl UiResolver {
 
     /// Answers the question for a password `id`, with none to leave out what is locked; `false`
     /// when it is not open.
-    pub fn answer_password(&self, id: QuestionId, answer: Option<PasswordAnswer>) -> bool {
+    pub fn answer_password(&self, id: QuestionId, answer: Option<Password>) -> bool {
         let waiting = self.take(id, |waiting| matches!(waiting, Waiting::Password(_)));
         match waiting {
             Some(Waiting::Password(channel)) => channel.send(answer).is_ok(),
@@ -266,7 +267,7 @@ impl Resolver for UiResolver {
         )
     }
 
-    fn password(&self, job: JobId, ask: &PasswordAsk) -> Option<PasswordAnswer> {
+    fn password(&self, job: JobId, ask: &PasswordAsk) -> Option<Password> {
         self.ask(job, Asked::Password(ask.clone()), Waiting::Password, None)
     }
 }
@@ -368,10 +369,7 @@ mod tests {
             archive: VPath::local(std::env::temp_dir().join("a.zip")).expect("a local path"),
             wrong: false,
         };
-        let answer = PasswordAnswer {
-            password: rf_vfs::Password::new("secret"),
-            keep: true,
-        };
+        let answer = Password::new("secret");
         for given in [Some(answer), None] {
             let worker = {
                 let (resolver, ask) = (Arc::clone(&resolver), ask.clone());
