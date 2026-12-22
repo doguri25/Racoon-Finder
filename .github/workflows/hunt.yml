@@ -16,21 +16,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [full, nowindow]
-        copy: [1, 2, 3, 4, 5, 6, 7, 8]
+        variant: [full]
+        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
     steps:
       - uses: actions/checkout@v7
       - shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          New-Item -ItemType Directory dist | Out-Null
-          Invoke-WebRequest -Uri "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/17505740399/zip" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -OutFile raw.bin
-          $head = [System.IO.File]::OpenRead((Resolve-Path raw.bin)); $two = [byte[]]::new(2); $null = $head.Read($two, 0, 2); $head.Dispose()
-          if ($two[0] -eq 0x50) { Expand-Archive raw.bin -DestinationPath dist } else { Move-Item raw.bin 'dist/RaccoonFinder-setup-0.7.3-windows-x64.exe' }
-          Get-ChildItem dist | Format-Table Name, Length
+          New-Item -ItemType Directory pkg | Out-Null
+          foreach ($one in @(@('x64', 17504419335), @('arm64', 17504197366))) {
+            $to = "pkg/RaccoonFinder-demo-windows-$($one[0]).zip"
+            Invoke-WebRequest -Uri "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$($one[1])/zip" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -OutFile $to
+            Expand-Archive $to -DestinationPath "look-$($one[0])"
+            $inner = Get-ChildItem "look-$($one[0])" -Filter '*.zip'
+            if ($inner) { Move-Item $inner.FullName $to -Force }
+          }
+          Get-ChildItem pkg | Format-Table Name, Length
           pip install --quiet pyyaml
-          python -c "import yaml; s=[s for s in yaml.safe_load(open('.github/workflows/demo.yml',encoding='utf-8'))['jobs']['installer']['steps'] if s.get('name','').startswith('Smoke')][0]; open('smoke.ps1','w',encoding='utf-8').write(s['run'])"
+          python -c "import yaml; s=[s for s in yaml.safe_load(open('.github/workflows/demo.yml',encoding='utf-8'))['jobs']['installer']['steps'] if s.get('name','').startswith('Smoke')][0]; open('smoke.ps1','w',encoding='utf-8').write(s['run']); b=[s for s in yaml.safe_load(open('.github/workflows/demo.yml',encoding='utf-8'))['jobs']['installer']['steps'] if s.get('name','').startswith('Build')][0]; open('build.ps1','w',encoding='utf-8').write(b['run'])"
+          . ./build.ps1
           if ('${{ matrix.variant }}' -eq 'nowindow') {
             $lines = Get-Content smoke.ps1 | Where-Object { $_ -notmatch "Run-App 'the second start'" -and $_ -notmatch 'after a second start the resident app shows' -and $_ -notmatch '\$i -lt 20 -and \[Shown\]' }
             Set-Content smoke.ps1 $lines
@@ -81,11 +86,20 @@ jobs:
             Start-Sleep -Milliseconds 100
           }
           Post 'trace' ("```````n" + ($trace -join "`n") + "`n--- windows`n" + ([W]::All() -join "`n") + "`n--- log`n" + ((Get-Content smoke.log -ErrorAction SilentlyContinue | Select-Object -Last 120) -join "`n") + "`n``````")
+          try {
+            Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+            $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $full = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
+            [System.Drawing.Graphics]::FromImage($full).CopyFromScreen($area.X, $area.Y, 0, 0, $full.Size)
+            $small = [System.Drawing.Bitmap]::new($full, 800, [int](800 * $area.Height / $area.Width))
+            $jpeg = [System.IO.MemoryStream]::new(); $small.Save($jpeg, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            Post 'screen' ([Convert]::ToBase64String($jpeg.ToArray()))
+          } catch { Post 'noscreen' "$_" }
           $all = Get-CimInstance Win32_Process
           Post 'processes' ("```````n" + (($all | ForEach-Object { "$($_.ProcessId) <- $($_.ParentProcessId) s$($_.SessionId) $($_.Name) $($_.CommandLine)" }) -join "`n") + "`n``````")
           $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
           if (Test-Path $cdb) {
-            foreach ($p in $all | Where-Object { $_.Name -in 'raccoon-finder.exe', 'pwsh.exe', 'conhost.exe', 'Runner.Worker.exe', 'Runner.Listener.exe', 'explorer.exe' -and $_.ProcessId -ne $PID }) {
+            foreach ($p in $all | Where-Object { $_.Name -in 'raccoon-finder.exe', 'pwsh.exe', 'conhost.exe', 'Runner.Worker.exe', 'Runner.Listener.exe', 'explorer.exe', 'WindowsTerminal.exe', 'OpenConsole.exe', 'hosted-compute-agent.exe' -and $_.ProcessId -ne $PID }) {
               $job = Start-Job { & $using:cdb -pv -p $using:p.ProcessId -c '~*k 30; qd' 2>&1 | Out-String }
               $null = Wait-Job $job -Timeout 40
               Post "stacks $($p.Name) $($p.ProcessId)" ("```````n" + (Receive-Job $job | Out-String) + "`n``````")
