@@ -136,8 +136,8 @@
 
 - 지우는 것이 없는 덩어리는 `push_raw_block`으로 옮긴다. 일부만 지우는 솔리드 덩어리는 풀면서 남는 것만 다시 묶는다. 모두 지우는 덩어리는 옮기지 않는다. 이름이 잠긴 압축 파일은 고친 뒤에도 이름이 잠겨 있다.
 
-- [ ] 실패하는 테스트: `a_block_with_nothing_gone_is_not_packed_again`(묶인 바이트가 같다), `one_item_goes_out_of_a_solid_block`, `a_rename_changes_the_list_alone`, `a_locked_7z_stays_locked`(이름 잠금까지), `empty_files_and_folders_stay`
-- [ ] 구현하고 커밋: `feat: 7z archives can be changed`
+- [x] 실패하는 테스트: `a_block_with_nothing_gone_is_not_packed_again`(묶인 바이트가 같다), `one_item_goes_out_of_a_solid_block`, `a_rename_changes_the_list_alone`, `a_locked_7z_stays_locked`(이름 잠금까지), `empty_files_and_folders_stay`
+- [x] 구현하고 커밋: `feat: 7z archives can be changed`
 
 ### Task 7: 압축 파일 안을 고치는 작업
 

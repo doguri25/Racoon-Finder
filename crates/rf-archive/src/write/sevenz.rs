@@ -7,7 +7,9 @@
 use std::io::{self, BufWriter, Cursor, Read, Seek, SeekFrom};
 
 use rf_core::{Attributes, Entry, EntryKind};
-use rf_vfs::{CancelToken, LinkTarget, Lock, MakeStream, PackError, PackHow, Packing, Strength};
+use rf_vfs::{
+    CancelToken, LinkTarget, Lock, MakeStream, PackError, PackHow, Packing, Password, Strength,
+};
 use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
 use sevenz_rust2::{
     ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod, NtTime, SourceReader,
@@ -27,7 +29,7 @@ const HEAD: usize = 32;
 type Out = BufWriter<Box<dyn MakeStream>>;
 
 pub(super) struct SevenZPacking {
-    to: ArchiveWriter<Out>,
+    pub(super) to: ArchiveWriter<Out>,
     strength: Strength,
     lock: Option<AesEncoderOptions>,
     cancel: CancelToken,
@@ -60,11 +62,7 @@ impl SevenZPacking {
         let mut to = ArchiveWriter::new(BufWriter::with_capacity(CHUNK, into)).map_err(plain)?;
         let names = matches!(how.lock, Lock::With { names: true, .. });
         to.set_encrypt_header(names);
-        let lock = how.lock.password().map(|password| {
-            let mut options = AesEncoderOptions::new(password.text().into());
-            options.num_cycles_power = ROUNDS;
-            options
-        });
+        let lock = how.lock.password().map(lock_of);
         Ok(SevenZPacking {
             to,
             strength: how.strength,
@@ -74,11 +72,17 @@ impl SevenZPacking {
         })
     }
 
-    /// Says how the next block is packed. Each is locked from a start of its own, or two that begin
-    /// alike would look alike; the key is the same, which takes long to make.
+    /// Says how the next block of new files is packed.
     fn prepare(&mut self, stored: bool) {
+        let lock = self.lock.clone();
+        self.prepare_with(stored, lock.as_ref());
+    }
+
+    /// Says how the next block is packed, and locked by `lock`. Each is locked from a start of its
+    /// own, or two that begin alike would look alike; the key is the same, which takes long to make.
+    pub(super) fn prepare_with(&mut self, stored: bool, lock: Option<&AesEncoderOptions>) {
         let mut methods = Vec::new();
-        if let Some(lock) = &self.lock {
+        if let Some(lock) = lock {
             let mut lock = lock.clone();
             lock.iv = AesEncoderOptions::new(lock.password.clone()).iv;
             methods.push(
@@ -129,12 +133,19 @@ impl SevenZPacking {
         Ok(())
     }
 
-    fn put_empty(&mut self, entry: ArchiveEntry) -> Result<(), PackError> {
+    pub(super) fn put_empty(&mut self, entry: ArchiveEntry) -> Result<(), PackError> {
         self.to
             .push_archive_entry(entry, None::<&[u8]>)
             .map(drop)
             .map_err(archive)
     }
+}
+
+/// What locks a block with `password`.
+pub(super) fn lock_of(password: &Password) -> AesEncoderOptions {
+    let mut options = AesEncoderOptions::new(password.text().into());
+    options.num_cycles_power = ROUNDS;
+    options
 }
 
 fn lzma2(strength: Strength, cancel: &CancelToken) -> Lzma2Options {
@@ -190,7 +201,7 @@ fn archive(error: sevenz_rust2::Error) -> PackError {
     PackError::Archive(plain(error))
 }
 
-fn plain(error: sevenz_rust2::Error) -> io::Error {
+pub(super) fn plain(error: sevenz_rust2::Error) -> io::Error {
     match error {
         sevenz_rust2::Error::Io(error, _) | sevenz_rust2::Error::FileOpen(error, _) => error,
         other => io::Error::other(other.to_string()),

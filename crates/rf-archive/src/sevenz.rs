@@ -8,7 +8,7 @@ use std::io::{self, Read};
 use std::sync::Arc;
 
 use rf_core::{ArchiveProblem, Attributes, EntryKind};
-use rf_vfs::{CancelToken, Password};
+use rf_vfs::{CancelToken, MakeStream, Packing, Password};
 use sevenz_rust2::{Archive, ArchiveEntry, BlockDecoder, Error, NtTime};
 
 use crate::index::{Item, Items, RawName};
@@ -17,6 +17,7 @@ use crate::relay::Relay;
 use crate::source::Parts;
 use crate::stream::{Backend, Stoppable, damaged, unlocked};
 use crate::times::windows_time;
+use crate::write::{self, Anew};
 
 /// What a file starts with.
 pub(crate) const START: [u8; 6] = *b"7z\xbc\xaf\x27\x1c";
@@ -38,11 +39,12 @@ pub(crate) fn open(
         let mut source = Stoppable(parts.reader(), cancel.clone());
         Archive::read_with_memory_limit(&mut source, password, LIST_MEMORY)
     };
-    let mut archive = match read(&sevenz_rust2::Password::empty()) {
+    let (mut archive, names) = match read(&sevenz_rust2::Password::empty()) {
         Err(Error::PasswordRequired) => unlocked(passwords, |password| {
-            read(&password.text().into()).map_err(|error| problem(error, true))
+            let archive = read(&password.text().into()).map_err(|error| problem(error, true))?;
+            Ok((archive, Some(password.clone())))
         })?,
-        read => read.map_err(|error| problem(error, false))?,
+        read => (read.map_err(|error| problem(error, false))?, None),
     };
     let mut items = Items::default();
     let mut locked = vec![false; archive.blocks.len()];
@@ -71,12 +73,13 @@ pub(crate) fn open(
             archive,
             sums,
             locked,
+            names,
         }),
     ))
 }
 
 /// The block with the bytes of the file `at`; `None` for a file without any.
-fn block_of(archive: &Archive, at: usize) -> Option<usize> {
+pub(crate) fn block_of(archive: &Archive, at: usize) -> Option<usize> {
     archive.stream_map.file_block_index.get(at).copied()?
 }
 
@@ -132,13 +135,15 @@ fn problem(error: Error, locked: bool) -> io::Error {
     error
 }
 
-struct SevenZ {
-    parts: Parts,
-    archive: Arc<Archive>,
+pub(crate) struct SevenZ {
+    pub(crate) parts: Parts,
+    pub(crate) archive: Arc<Archive>,
     /// The sum of the bytes of each file that has one.
-    sums: Arc<[Option<u32>]>,
+    pub(crate) sums: Arc<[Option<u32>]>,
     /// The blocks that need a password.
-    locked: Vec<bool>,
+    pub(crate) locked: Vec<bool>,
+    /// The password of the list, when that is locked.
+    pub(crate) names: Option<Password>,
 }
 
 impl fmt::Debug for SevenZ {
@@ -151,7 +156,16 @@ impl fmt::Debug for SevenZ {
 }
 
 impl SevenZ {
-    fn go(&self, block: usize, password: sevenz_rust2::Password) -> io::Result<Relay> {
+    /// How many bytes of the file the block `block` takes.
+    pub(crate) fn packed_size(&self, block: usize) -> u64 {
+        let first = self.archive.stream_map.block_first_pack_stream_index()[block];
+        let count = self.archive.blocks[block].packed_streams().len();
+        let streams = self.archive.pack_sizes().iter().skip(first).take(count);
+        streams.fold(0, |all, &size| all.saturating_add(size))
+    }
+
+    /// Starts to unpack the block `block`.
+    pub(crate) fn go(&self, block: usize, password: sevenz_rust2::Password) -> io::Result<Relay> {
         let mut source = self.parts.reader();
         let archive = Arc::clone(&self.archive);
         let sums = Arc::clone(&self.sums);
@@ -214,5 +228,17 @@ impl Backend for SevenZ {
             self.go(run, sevenz_rust2::Password::empty())?
         };
         Ok(Box::new(relay))
+    }
+
+    fn repacks(&self) -> bool {
+        true
+    }
+
+    fn repack(
+        &self,
+        into: Box<dyn MakeStream>,
+        anew: &mut Anew<'_>,
+    ) -> io::Result<Box<dyn Packing>> {
+        write::again_as_7z(self, into, anew)
     }
 }

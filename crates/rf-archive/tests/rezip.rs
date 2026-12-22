@@ -4,15 +4,12 @@ mod common;
 mod make;
 
 use std::io::{Cursor, Write};
-use std::path::Path;
 
 use common::{at, kind, noise, provider, put, read, tree};
-use make::{dir, end, file, path};
-use rf_archive::{ArchiveProvider, NameEncoding, Options};
-use rf_core::{Attributes, ErrorKind, Result, VPath};
-use rf_vfs::{
-    CancelToken, Changes, LocalProvider, MakeMode, PackError, Packing, Password, Provider,
-};
+use make::{adding, again, change, dir, end, file, gone, path, renamed, replace};
+use rf_archive::{NameEncoding, Options};
+use rf_core::{Attributes, ErrorKind, VPath};
+use rf_vfs::{Changes, PackError, Password, Provider};
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipWriter};
 
@@ -96,63 +93,6 @@ fn korean(name: &str) -> Vec<u8> {
     let (bytes, _, lost) = encoding_rs::EUC_KR.encode(name);
     assert!(!lost, "{name}");
     bytes.into_owned()
-}
-
-fn gone(root: &VPath, names: &[&str]) -> Changes {
-    Changes {
-        gone: names.iter().map(|name| at(root, name)).collect(),
-        ..Changes::default()
-    }
-}
-
-fn renamed(root: &VPath, names: &[(&str, &str)]) -> Changes {
-    let renamed = names
-        .iter()
-        .map(|(from, to)| (at(root, from), at(root, to)));
-    Changes {
-        renamed: renamed.collect(),
-        ..Changes::default()
-    }
-}
-
-fn adding() -> Changes {
-    Changes {
-        adds: true,
-        ..Changes::default()
-    }
-}
-
-/// Starts the change of the archive with the root `root`, in the file `new` of `dir`.
-fn begin(
-    p: &ArchiveProvider,
-    dir: &Path,
-    root: &VPath,
-    changes: &Changes,
-) -> Result<Box<dyn Packing>> {
-    let new = VPath::local(dir.join("new")).expect("a path");
-    let _ = std::fs::remove_file(dir.join("new"));
-    let into = LocalProvider::new().open_make(&new, MakeMode::New)?;
-    let mut moved = 0;
-    let packing = p.repack(root, into, changes, &CancelToken::new(), &mut |bytes| {
-        moved += bytes;
-    });
-    let size = p.packed_size(root).expect("known");
-    assert!(moved <= size, "{moved} of {size}");
-    packing
-}
-
-/// Changes the archive with the root `root` and nothing more, and gives the bytes of the new one,
-/// which goes in its place.
-fn change(p: &ArchiveProvider, dir: &Path, root: &VPath, changes: &Changes) -> Vec<u8> {
-    end(begin(p, dir, root, changes).expect("begun"));
-    replace(p, dir, root)
-}
-
-fn replace(p: &ArchiveProvider, dir: &Path, root: &VPath) -> Vec<u8> {
-    let file = root.holder().expect("a file");
-    std::fs::rename(dir.join("new"), file.as_local().expect("of a disk")).expect("in place");
-    p.repacked(root);
-    std::fs::read(file.as_local().expect("of a disk")).expect("there")
 }
 
 #[test]
@@ -449,7 +389,7 @@ fn items_added_read_back_beside_the_old_ones() {
         gone: vec![at(&root, "b")],
         ..adding()
     };
-    let mut to = begin(&p, work.path(), &root, &changes).expect("begun");
+    let mut to = again(&p, work.path(), &root, &changes).expect("begun");
     dir(&mut *to, "새 폴더");
     file(&mut *to, "새 폴더/한글.txt", b"new");
     let bad = make::entry("bad", rf_core::EntryKind::File, 1 << 20);
@@ -477,7 +417,7 @@ fn items_added_read_back_beside_the_old_ones() {
 
     // The library reads its list as well, and so more than once.
     for round in 0..3 {
-        let mut to = begin(&p, work.path(), &root, &adding()).expect("begun");
+        let mut to = again(&p, work.path(), &root, &adding()).expect("begun");
         file(&mut *to, &format!("r{round}"), b"again");
         end(to);
         replace(&p, work.path(), &root);
@@ -554,10 +494,10 @@ fn a_locked_zip_takes_more_with_its_password() {
     change(&p, work.path(), &root, &changes);
     assert_eq!(tree(&p, &root), ["c"]);
 
-    let refused = begin(&p, work.path(), &root, &adding()).map(drop);
+    let refused = again(&p, work.path(), &root, &adding()).map(drop);
     assert_eq!(kind(refused), ErrorKind::PasswordNeeded);
     p.unlock(&root, &Password::new("비밀")).expect("right");
-    let mut to = begin(&p, work.path(), &root, &adding()).expect("begun");
+    let mut to = again(&p, work.path(), &root, &adding()).expect("begun");
     file(&mut *to, "new", b"new");
     end(to);
     replace(&p, work.path(), &root);
@@ -584,7 +524,7 @@ fn many_items_come_and_go() {
         "a.zip",
         &zip.finish().expect("made").into_inner(),
     );
-    let mut to = begin(&p, work.path(), &root, &adding()).expect("begun");
+    let mut to = again(&p, work.path(), &root, &adding()).expect("begun");
     for n in 0..10 {
         file(&mut *to, &format!("new{n}"), b"x");
     }
@@ -649,7 +589,7 @@ fn what_cannot_be_changed_says_so() {
     let zip = zip_of(b"", &[raw("a", b"1")], b"");
     let root = put(work.path(), "a.zip", &zip);
     assert!(p.repacks(&root));
-    let missing = begin(&p, work.path(), &root, &gone(&root, &["b"])).map(drop);
+    let missing = again(&p, work.path(), &root, &gone(&root, &["b"])).map(drop);
     assert_eq!(kind(missing), ErrorKind::NotFound);
 
     // Two items in the same bytes, which would become more with each change.
@@ -664,7 +604,7 @@ fn what_cannot_be_changed_says_so() {
     twice.extend(numbers.map(u32::to_le_bytes).concat());
     twice.extend([0, 0]);
     let trick = put(work.path(), "trick.zip", &twice);
-    let refused = begin(&p, work.path(), &trick, &Changes::default()).map(drop);
+    let refused = again(&p, work.path(), &trick, &Changes::default()).map(drop);
     assert_eq!(kind(refused), ErrorKind::Damaged);
 
     // One in another archive, one in parts, and a format that is only read.
@@ -683,7 +623,7 @@ fn what_cannot_be_changed_says_so() {
     let packed = put(work.path(), "a.txt.gz", &common::gzip(b"text"));
     for root in [inner, parted, packed] {
         assert!(!p.repacks(&root), "{root}");
-        let refused = begin(&p, work.path(), &root, &Changes::default()).map(drop);
+        let refused = again(&p, work.path(), &root, &Changes::default()).map(drop);
         assert_eq!(kind(refused), ErrorKind::ReadOnly, "{root}");
     }
 }

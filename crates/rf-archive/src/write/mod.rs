@@ -12,9 +12,11 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::changes::Fates;
 use crate::index::Item;
+use crate::sevenz::SevenZ;
 use crate::zip::Zip;
 
 mod packed;
+mod re7z;
 mod rezip;
 mod sevenz;
 mod tar;
@@ -126,6 +128,15 @@ pub(crate) fn again_as_zip(
     };
     let (into, kept) = rezip::start(zip, into, anew)?;
     Ok(Box::new(zip::ZipPacking::behind(kept, into, &how)))
+}
+
+/// The 7z `old` made again in `into`.
+pub(crate) fn again_as_7z(
+    old: &SevenZ,
+    into: Box<dyn MakeStream>,
+    anew: &mut Anew<'_>,
+) -> io::Result<Box<dyn Packing>> {
+    Ok(Box::new(re7z::start(old, into, anew)?))
 }
 
 /// What was read of a file before anything of it is written.
