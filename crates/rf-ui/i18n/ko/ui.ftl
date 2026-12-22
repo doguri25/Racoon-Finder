@@ -194,6 +194,9 @@ view-winx-win-e-this-pc = 내 PC
 view-winx-win-e-last = 마지막 폴더
 view-winx-portable = 포터블 실행에서는 쓸 수 없음
 view-winx-no-launcher = 앱 옆에 rf-open.exe가 없어 쓸 수 없음
+# 상주 모드 (Windows에만 있다, WINX-04): 로그인할 때 창 없이 시작하고, 마지막 창을 닫아도 트레이에 남는다.
+view-resident = 로그인할 때 시작하고 트레이에 남기
+view-resident-portable = 로그인할 때 시작 (포터블 실행에서는 쓸 수 없음)
 # Windows에만 있다.
 view-system-menu-first = 오른쪽 클릭에 Windows 메뉴 바로 띄우기
 # 새 버전 확인. 지금 확인은 확인이나 내려받기가 진행되는 동안 꺼진다.

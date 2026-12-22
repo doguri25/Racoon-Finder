@@ -1,70 +1,23 @@
 //! `--winx on|off` (WINX-01): puts the app in File Explorer's place for folders, or takes it out
-//! of it, with no window. The installer runs it for its task `winx` ("탐색기 대체 (실험적)"),
-//! hidden, and reads the exit code ([`Exit`]).
+//! of it, with no window ([`crate::switch`]). The installer runs it for its task `winx`
+//! ("탐색기 대체 (실험적)").
 //!
 //! It reads the settings (Win+E도 and the escape key are theirs), makes or puts back the
 //! registration through the ledger ([`rf_ui::winx`]), tells the shell, and saves
-//! `replace_explorer` once the ledger has the change. It says nothing when it is done; a failure
-//! is said in a line, in the language of the app. It takes the app's instance lock first and
-//! keeps it to the end: while the app runs, which owns the settings, nothing is changed.
+//! `replace_explorer` once the ledger has the change.
 
-use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 
-use rf_core::{AppPaths, InstallMode};
-use rf_ledger::{Ledger, SystemBackend};
-use rf_ui::instance::{InstanceError, InstanceLock};
-use rf_ui::winx::{self, WinxError};
-use rf_ui::{settings, words};
+use rf_core::AppPaths;
+use rf_ledger::SystemBackend;
+use rf_ui::winx;
+use rf_ui::words;
 
-/// How a run of `--winx` ended, as the process's exit code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Exit {
-    /// The registration and the setting are as asked.
-    Done = 0,
-    /// Something failed: the line said what. What the run had changed was put back.
-    Failed = 1,
-    /// Not here: a portable copy, a system other than Windows, or arguments not understood.
-    /// Nothing was changed.
-    NotHere = 2,
-    /// The app runs (it holds the instance lock): nothing was changed.
-    Running = 3,
-}
+use crate::switch::{self, Exit, Switch, say};
 
-impl Exit {
-    /// The process's exit code.
-    pub fn code(self) -> u8 {
-        self as u8
-    }
-}
-
-/// What `--winx` asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Switch {
-    On,
-    Off,
-}
-
-/// The arguments are `--winx` followed by something other than exactly `on` or `off`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Usage;
-
-/// Reads the arguments after the program's name. `Ok(None)` when the first one is not `--winx`.
-pub fn parse(args: &[OsString]) -> Result<Option<Switch>, Usage> {
-    let Some((first, rest)) = args.split_first() else {
-        return Ok(None);
-    };
-    if first != "--winx" {
-        return Ok(None);
-    }
-    match rest {
-        [on] if on == "on" => Ok(Some(Switch::On)),
-        [off] if off == "off" => Ok(Some(Switch::Off)),
-        _ => Err(Usage),
-    }
-}
+/// The option, followed by `on` or `off`.
+pub const OPTION: &str = "--winx";
 
 /// Runs `switch` for the app on this machine, saying a failure to `out`.
 pub fn run(switch: Switch, out: &mut dyn Write) -> Exit {
@@ -102,76 +55,32 @@ pub fn switch_with(
     notify: &dyn Fn(),
     out: &mut dyn Write,
 ) -> Exit {
-    if paths.mode() == InstallMode::Portable {
-        say(out, words::winx_portable());
-        return Exit::NotHere;
-    }
-    // Held to the end: the app does not start, and save its settings over these, meanwhile.
-    let lock = match InstanceLock::acquire(paths.data_dir()) {
-        Ok(lock) => lock,
-        Err(InstanceError::AlreadyRunning(_)) => {
-            say(out, words::winx_app_running());
-            return Exit::Running;
-        }
-        Err(error) => {
-            say(out, &words::winx_failed(&error.to_string()));
-            return Exit::Failed;
-        }
+    let said = switch::Words {
+        portable: words::winx_portable,
+        failed: words::winx_failed,
     };
-    let loaded = settings::load(paths.config_dir());
-    if !loaded.writable {
-        say(out, words::winx_settings_unreadable());
-        return Exit::Failed;
-    }
-    let mut settings = loaded.settings;
-    let mut ledger = match Ledger::open(paths, backend) {
-        Ok((ledger, _)) => ledger,
-        Err(error) => {
-            say(out, &words::winx_failed(&error.to_string()));
-            return Exit::Failed;
+    switch::change(paths, backend, said, out, |settings, ledger| {
+        let options = match switch {
+            Switch::Off => None,
+            Switch::On => {
+                let launcher = launcher
+                    .filter(|launcher| launcher.is_file())
+                    .ok_or_else(|| words::winx_no_launcher().to_owned())?;
+                Some(winx::Options::new(
+                    launcher.to_owned(),
+                    settings.win_e,
+                    settings.escape_key,
+                ))
+            }
+        };
+        let (result, changed) = winx::turn(ledger, options.as_ref());
+        if changed {
+            notify();
         }
-    };
-    let options = match switch {
-        Switch::Off => None,
-        Switch::On => {
-            let Some(launcher) = launcher.filter(|launcher| launcher.is_file()) else {
-                say(out, words::winx_no_launcher());
-                return Exit::Failed;
-            };
-            Some(winx::Options::new(
-                launcher.to_owned(),
-                settings.win_e,
-                settings.escape_key,
-            ))
-        }
-    };
-    let (result, changed) = winx::turn(&mut ledger, options.as_ref());
-    if changed {
-        notify();
-    }
-    match result {
-        Ok(()) => {}
-        Err(WinxError::Portable) => {
-            say(out, words::winx_portable());
-            return Exit::NotHere;
-        }
-        Err(error) => {
-            say(out, &words::winx_failed(&error.to_string()));
-            return Exit::Failed;
-        }
-    }
-    settings.replace_explorer = switch == Switch::On;
-    if let Err(error) = settings.save(paths.config_dir()) {
-        say(out, &words::winx_failed(&error.to_string()));
-        return Exit::Failed;
-    }
-    drop(lock);
-    Exit::Done
-}
-
-/// Writes a line. A closed output (no console, as in a Windows release build) is no failure.
-fn say(out: &mut dyn Write, line: &str) {
-    let _ = writeln!(out, "{line}");
+        result.map_err(|error| words::winx_failed(&error.to_string()))?;
+        settings.replace_explorer = switch == Switch::On;
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -179,57 +88,12 @@ mod tests {
     use std::cell::Cell;
     use std::path::PathBuf;
 
-    use rf_core::{BaseDirs, Os};
-    use rf_ledger::FakeBackend;
-    use rf_ui::settings::{EscapeKey, Settings};
+    use rf_ledger::{FakeBackend, Ledger};
+    use rf_ui::instance::InstanceLock;
+    use rf_ui::settings::{self, EscapeKey, Settings};
 
     use super::*;
-
-    fn args(list: &[&str]) -> Vec<OsString> {
-        list.iter().map(OsString::from).collect()
-    }
-
-    #[test]
-    fn the_command_line_is_read() {
-        assert_eq!(parse(&[]), Ok(None));
-        assert_eq!(parse(&args(&["--cleanup"])), Ok(None));
-        assert_eq!(parse(&args(&["/tmp"])), Ok(None));
-        assert_eq!(parse(&args(&["--winx", "on"])), Ok(Some(Switch::On)));
-        assert_eq!(parse(&args(&["--winx", "off"])), Ok(Some(Switch::Off)));
-        for odd in [
-            &["--winx"][..],
-            &["--winx", "ON"],
-            &["--winx", "yes"],
-            &["--winx", "on", "off"],
-            &["--winx", "off", "--cleanup"],
-            &["--winx", ""],
-        ] {
-            assert_eq!(parse(&args(odd)), Err(Usage), "{odd:?}");
-        }
-        assert_eq!(
-            [Exit::Done, Exit::Failed, Exit::NotHere, Exit::Running].map(Exit::code),
-            [0, 1, 2, 3]
-        );
-    }
-
-    /// The Windows layout of an app under `root`, installed or portable: pure path logic on
-    /// every host. Nothing is read from or written to the real home.
-    fn layout(root: &Path, portable: bool) -> AppPaths {
-        let exe = root.join("bin").join("app.exe");
-        std::fs::create_dir_all(exe.parent().expect("a folder")).expect("made");
-        if portable {
-            std::fs::write(exe.with_file_name(rf_core::identity::PORTABLE_MARKER), b"")
-                .expect("marker");
-        }
-        let home = root.join("home");
-        let base = BaseDirs {
-            app_data: Some(home.join("AppData").join("Roaming")),
-            local_app_data: Some(home.join("AppData").join("Local")),
-            home: Some(home),
-            temp: root.join("tmp"),
-        };
-        AppPaths::resolve(Os::Windows, &exe, &base).expect("the layout")
-    }
+    use crate::switch::tests::layout;
 
     struct Run {
         exit: Exit,

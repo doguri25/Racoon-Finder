@@ -4,15 +4,18 @@
 //! the Win+E key (WINX-07), which a second start hands to the app that runs. `--cleanup` and
 //! `--cleanup-plan` come first: they run the clean removal without a window ([`cleanup`]). So
 //! does `--winx on|off`, which puts the app in File Explorer's place for folders or takes it out,
-//! for the installer ([`winx`], exit codes 0 done, 1 failed, 2 not here, 3 the app runs). Before
-//! any of them, the data of an install under the app's earlier names moves to the current ones
-//! ([`earlier`]).
+//! and `--resident-setting on|off`, which has it start at sign-in and stay in the tray or no
+//! more, for the installer ([`winx`], [`resident`]: exit codes 0 done, 1 failed, 2 not here, 3
+//! the app runs). Before any of them, the data of an install under the app's earlier names moves
+//! to the current ones ([`earlier`]).
 
 mod cleanup;
 mod earlier;
 #[cfg(test)]
 mod install_scripts;
+mod resident;
 mod start;
+mod switch;
 #[cfg(test)]
 mod windows_installer;
 mod winx;
@@ -21,6 +24,28 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use rf_core::Os;
+
+/// A setting the installer turns on and off ([`switch`]).
+struct Setting {
+    option: &'static str,
+    /// Carries it out, saying a failure to the writer.
+    run: fn(switch::Switch, &mut dyn std::io::Write) -> switch::Exit,
+    /// What is said of arguments it does not understand.
+    usage: fn() -> &'static str,
+}
+
+const SETTINGS: [Setting; 2] = [
+    Setting {
+        option: winx::OPTION,
+        run: winx::run,
+        usage: rf_ui::words::winx_usage,
+    },
+    Setting {
+        option: resident::OPTION,
+        run: resident::run,
+        usage: rf_ui::words::resident_usage,
+    },
+];
 
 #[expect(
     clippy::print_stderr,
@@ -47,17 +72,19 @@ fn main() -> ExitCode {
             return ExitCode::from(cleanup::Exit::Usage.code());
         }
     }
-    // No window either, and before the app's lock: it takes the lock itself, to change nothing
+    // No window either, and before the app's lock: each takes the lock itself, to change nothing
     // while the app runs.
-    match winx::parse(&args) {
-        Ok(Some(switch)) => {
-            let exit = winx::run(switch, &mut std::io::stderr().lock());
-            return ExitCode::from(exit.code());
-        }
-        Ok(None) => {}
-        Err(winx::Usage) => {
-            eprintln!("{}", rf_ui::words::winx_usage());
-            return ExitCode::from(winx::Exit::NotHere.code());
+    for Setting { option, run, usage } in SETTINGS {
+        match switch::parse(option, &args) {
+            Ok(Some(switch)) => {
+                let exit = run(switch, &mut std::io::stderr().lock());
+                return ExitCode::from(exit.code());
+            }
+            Ok(None) => {}
+            Err(switch::Usage) => {
+                eprintln!("{}", usage());
+                return ExitCode::from(switch::Exit::NotHere.code());
+            }
         }
     }
     // Made whole here: the app that runs, which a second start hands the place to, runs in

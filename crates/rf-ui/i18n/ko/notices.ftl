@@ -82,3 +82,14 @@ winx-app-running = 앱이 실행 중이라 아무것도 바꾸지 않았습니�
 winx-settings-unreadable = 설정 파일을 읽을 수 없어 아무것도 바꾸지 않았습니다
 # 알 수 없는 인자. 인자 이름과 종료 코드의 숫자는 옮기지 않는다.
 winx-usage = 사용법: --winx on|off (종료 코드: 0 완료, 1 실패, 2 포터블·Windows 아님·인자 오류, 3 앱 실행 중)
+
+## 상주 모드 (Windows): 설정에서 켜고 끌 때와 --resident-setting on|off
+
+resident-on = 이제 로그인할 때 창 없이 시작하고, 마지막 창을 닫아도 트레이에 남습니다. 끝내려면 트레이 아이콘에서 끝내기를 고르세요
+resident-off = 이제 로그인할 때 시작하지 않고, 마지막 창을 닫으면 앱이 끝납니다
+# $reason: 영어로 된 오류 한 줄.
+resident-failed = 로그인할 때 시작하는 설정을 바꾸지 못했습니다: { $reason }
+resident-portable = 포터블 실행에서는 로그인할 때 시작할 수 없습니다
+resident-not-here = 로그인할 때 시작하는 설정은 Windows에서만 쓸 수 있습니다
+# 알 수 없는 인자. 인자 이름과 종료 코드의 숫자는 옮기지 않는다.
+resident-usage = 사용법: --resident-setting on|off (종료 코드: 0 완료, 1 실패, 2 포터블·Windows 아님·인자 오류, 3 앱 실행 중)

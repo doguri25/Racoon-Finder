@@ -1075,6 +1075,37 @@ pub fn winx_no_launcher_off() -> &'static str {
     t_static("winx-no-launcher-off")
 }
 
+/// The resident mode is on: the app starts at sign-in and stays in the tray (WINX-04).
+pub fn resident_on() -> &'static str {
+    t_static("resident-on")
+}
+
+/// The resident mode is off again.
+pub fn resident_off() -> &'static str {
+    t_static("resident-off")
+}
+
+/// The start at sign-in could not be changed, for `reason` (an error's line, in English).
+pub fn resident_failed(reason: &str) -> String {
+    t("resident-failed", &[("reason", reason.into())])
+}
+
+/// What a portable copy, which never changes the system (INST-06), says of the resident mode.
+pub fn resident_portable() -> &'static str {
+    t_static("resident-portable")
+}
+
+/// What `--resident-setting` says on a system other than Windows (exit code 2).
+pub fn resident_not_here() -> &'static str {
+    t_static("resident-not-here")
+}
+
+/// What is said of `--resident-setting` with arguments other than `on` or `off` (exit code 2),
+/// with its exit codes.
+pub fn resident_usage() -> &'static str {
+    t_static("resident-usage")
+}
+
 /// What `--winx` says on a system other than Windows (exit code 2).
 pub fn winx_not_here() -> &'static str {
     t_static("winx-not-here")
@@ -1193,12 +1224,13 @@ pub fn update_starting() -> &'static str {
     t_static("update-starting")
 }
 
-/// What `--winx` says while the app runs (exit code 3).
+/// What `--winx` and `--resident-setting` say while the app runs (exit code 3).
 pub fn winx_app_running() -> &'static str {
     t_static("winx-app-running")
 }
 
-/// What `--winx` says when the settings file cannot be read (exit code 1).
+/// What `--winx` and `--resident-setting` say when the settings file cannot be read (exit code
+/// 1).
 pub fn winx_settings_unreadable() -> &'static str {
     t_static("winx-settings-unreadable")
 }

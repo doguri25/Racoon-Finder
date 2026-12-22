@@ -8,7 +8,7 @@ use crate::state::menu::{
     menu_height, starts_with,
 };
 use crate::state::view_menu::{
-    PATH_FORMS, UpdateFacts, ViewMenuFacts, WinxFacts, view_menu, view_menu_words,
+    PATH_FORMS, ResidentFacts, UpdateFacts, ViewMenuFacts, WinxFacts, view_menu, view_menu_words,
 };
 use crate::theme;
 
@@ -448,15 +448,16 @@ fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
     let windows = ViewMenuFacts {
         system_menu_offered: true,
         winx: Some(WinxFacts::default()),
+        resident: Some(ResidentFacts::default()),
         removal_offer: 2,
         ..ViewMenuFacts::default()
     };
     let items = korean(&windows);
     let rows = sub(&items, &title);
     let separators = rows.iter().filter(|item| item.is_separator()).count();
-    assert_eq!((rows.len() - separators, separators), (18, 4));
-    let whole = 18.0 * metrics.row + 4.0 * metrics.separator;
-    assert_eq!(whole, 612.0, "{metrics:?}");
+    assert_eq!((rows.len() - separators, separators), (19, 4));
+    let whole = 19.0 * metrics.row + 4.0 * metrics.separator;
+    assert_eq!(whole, 644.0, "{metrics:?}");
     let (height, scrolls) = menu_height(rows, metrics.row, metrics.separator, metrics.max_rows());
     assert!(scrolls);
     assert_eq!(height, metrics.max_rows());
@@ -831,6 +832,55 @@ fn the_explorer_replacement_is_offered_where_it_can_be() {
     });
     assert_eq!(busy.len(), 4);
     assert!(busy.iter().all(|item| !item.enabled));
+}
+
+/// 로그인할 때 시작하고 트레이에 남기 is in 설정 only where the system offers it (Windows, WINX-04),
+/// checked as the setting is. A portable copy shows it off with the reason in its title, and a
+/// change under way has it wait.
+#[test]
+fn the_start_at_sign_in_is_offered_where_it_can_be() {
+    let ko = Localizer::new(Lang::Ko);
+    let word = |key: &str| ko.text(key, &[]);
+    let settings_title = word("view-settings");
+    let shown = |resident: Option<ResidentFacts>| {
+        let facts = ViewMenuFacts {
+            resident,
+            ..ViewMenuFacts::default()
+        };
+        sub(&korean(&facts), &settings_title)
+            .iter()
+            .find(|item| item.id.as_str().starts_with("resident"))
+            .cloned()
+    };
+    assert_eq!(shown(None), None);
+    let on = shown(Some(ResidentFacts {
+        on: true,
+        ..ResidentFacts::default()
+    }))
+    .expect("the item");
+    assert_eq!(
+        (on.id.as_str(), on.title.as_str(), on.checked, on.enabled),
+        (
+            "resident;done",
+            "로그인할 때 시작하고 트레이에 남기",
+            Some(true),
+            true
+        )
+    );
+    let busy = shown(Some(ResidentFacts {
+        busy: true,
+        ..ResidentFacts::default()
+    }))
+    .expect("the item");
+    assert_eq!((busy.checked, busy.enabled), (Some(false), false));
+    let portable = shown(Some(ResidentFacts {
+        blocked: true,
+        on: true,
+        ..ResidentFacts::default()
+    }))
+    .expect("the item");
+    assert_eq!(portable.title, word("view-resident-portable"));
+    assert_eq!((portable.checked, portable.enabled), (Some(false), false));
 }
 
 /// 업데이트 is in 설정 wherever the app checks for a newer version (PRD 4.3): 자동으로 확인 as

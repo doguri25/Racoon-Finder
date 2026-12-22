@@ -146,6 +146,7 @@ mod previewer;
 mod properties;
 mod removal;
 mod requests;
+mod resident;
 mod sorter;
 mod spring;
 mod system_menu;
@@ -327,6 +328,9 @@ pub struct Startup {
     /// What 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) can offer ([`crate::winx::detect`]); `None` where
     /// the system does not offer it.
     pub winx: Option<crate::winx::Offer>,
+    /// What 보기 ▸ 설정 ▸ 로그인할 때 시작하고 트레이에 남기 can offer
+    /// ([`crate::resident::detect`]); `None` where the system does not offer it.
+    pub resident: Option<crate::resident::Offer>,
     /// How this copy replaces itself with a newer version ([`crate::update::detect`]).
     pub update: crate::update::UpdateWay,
 }
@@ -351,11 +355,17 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         exe,
         removal_offer,
         winx: winx_offer,
+        resident: resident_offer,
         update: update_way,
     } = startup;
     let mut shared = Shared::new(jobs, settings.clone(), saver);
     winx::set_run(
         winx_offer,
+        Rc::clone(&shared.settings),
+        shared.saver.clone(),
+    );
+    resident::set_run(
+        resident_offer,
         Rc::clone(&shared.settings),
         shared.saver.clone(),
     );
@@ -389,6 +399,8 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     // in place, or put back where they do not ask for it (WINX-01), on a worker, from whatever
     // window is active then.
     windows::post_active(Controller::check_winx_at_start);
+    // So is the start at sign-in (WINX-04).
+    windows::post_active(Controller::check_resident_at_start);
     find_places_for(ids);
     id
 }
@@ -2621,6 +2633,7 @@ impl Controller {
             state.set_log_dir(dir);
         }
         state.set_tray(rf_platform::desktop::TRAY);
+        state.set_resident(resident::is_on(&self.settings.borrow()));
         // The window closes for the end as its folders show, as the windows that showed theirs
         // did, before it takes the engine's news that came before its state: the end's guards
         // drop here what they drop there (a question, the journal's error, a job's toast).

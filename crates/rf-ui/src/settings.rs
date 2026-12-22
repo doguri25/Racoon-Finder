@@ -20,10 +20,10 @@
 //! a folder another program asks the app to open goes (`open_in`, WINX-05), and on Windows
 //! whether the app stands in for File Explorer (`replace_explorer`, WINX-01), Win+E too
 //! (`win_e`, WINX-07), with the key that escapes to File Explorer (`escape_key`, WINX-08), and
-//! what Win+E opens (`win_e_opens`, WINX-07), and whether the app looks for a newer version by
-//! itself (`check_updates`); the
-//! language the app speaks (`language`, I18N-01), which takes effect at the next start; and
-//! the sidebar's favorites the user
+//! what Win+E opens (`win_e_opens`, WINX-07), whether the app starts at sign-in and waits in the
+//! tray (`resident`, WINX-04), and whether it looks for a newer version by itself
+//! (`check_updates`); the language the app speaks (`language`, I18N-01), which takes effect at
+//! the next start; and the sidebar's favorites the user
 //! keeps (`[[favorites]]`, NAV-05: none until the user first edits the list, then the whole list),
 //! the last ten folders visited (`recent_folders`) and whether their group is folded
 //! (`recent_folded`).
@@ -590,6 +590,12 @@ pub struct Settings {
     /// Not written while it is Shift.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub escape_key: EscapeKey,
+    /// The app starts at sign-in and waits behind its tray icon, where its last window hides as
+    /// it closes (WINX-04, Windows only): off unless the file says `true`. The user's `Run` key
+    /// holds the start (`crate::resident`, through the ledger); this says that it should, and is
+    /// saved only once the ledger has it. Not written while off.
+    #[serde(skip_serializing_if = "is_false", deserialize_with = "or_default")]
+    pub resident: bool,
     /// The app looks for a newer version once a day, a little after the start (보기 ▸ 설정 ▸
     /// 업데이트 ▸ 자동으로 확인): on unless the file says `false`. Not written while on, so a
     /// 0.6.0 file saves as it did. A key added beside the others: the version stays.
@@ -663,6 +669,7 @@ impl Default for Settings {
             replace_explorer: false,
             win_e: false,
             escape_key: EscapeKey::default(),
+            resident: false,
             check_updates: true,
             favorites: Vec::new(),
             favorites_emptied: false,
@@ -1619,6 +1626,7 @@ impl Settings {
             replace_explorer: self.replace_explorer,
             win_e: self.win_e,
             escape_key: self.escape_key,
+            resident: self.resident,
             check_updates: self.check_updates,
             favorites: self.favorites.clone(),
             favorites_emptied: self.favorites_emptied,
@@ -2527,6 +2535,35 @@ mod tests {
             (false, false, EscapeKey::Shift)
         );
         assert_eq!(loaded.theme, ThemeChoice::Dark);
+    }
+
+    #[test]
+    fn the_resident_mode_round_trips_and_an_older_file_has_it_off() {
+        // Off unless the file says otherwise (WINX-04), and not written while off.
+        let defaults = Settings::default();
+        assert!(!defaults.resident);
+        let text = defaults.to_text().expect("the text");
+        assert!(!text.contains("resident"), "{text}");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let settings = Settings {
+            resident: true,
+            ..Settings::default()
+        };
+        settings.save(dir.path()).expect("saved");
+        let file = dir.path().join(FILE_NAME);
+        let text = std::fs::read_to_string(&file).expect("read");
+        assert!(text.contains("resident = true"), "{text}");
+        assert_eq!(load(dir.path()), writable(settings));
+        // A 0.7.3 file has no such key; a value this version cannot read is off, and costs no
+        // other key.
+        for line in ["", "resident = \"yes\"\n"] {
+            std::fs::write(&file, format!("version = 3\n{line}theme = \"dark\"\n"))
+                .expect("written");
+            let loaded = load(dir.path());
+            assert!(loaded.backup.is_none() && loaded.writable);
+            assert!(!loaded.settings.resident);
+            assert_eq!(loaded.settings.theme, ThemeChoice::Dark);
+        }
     }
 
     #[test]

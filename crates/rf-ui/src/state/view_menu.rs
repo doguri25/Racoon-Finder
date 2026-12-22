@@ -7,8 +7,8 @@
 //! 복사 of the active pane's items, and 설정 (what a drop does, the thumbnails, the checkboxes,
 //! the long press, the undo of a dragged move, whether a copy or a move asks about each item
 //! that fails, where the destination picker starts, where a folder from outside opens, on
-//! Windows the File Explorer replacement and the menu of a right click, the check for a newer
-//! version, and the way out of the app where the system offers one).
+//! Windows the File Explorer replacement, the start at sign-in and the menu of a right click, the
+//! check for a newer version, and the way out of the app where the system offers one).
 //!
 //! [`view_menu`] makes its items from what the window shows ([`ViewMenuFacts`]), in the
 //! window's words (`word`, a key of `ui/tr.slint`) and with the keys the window shows (`key`, a
@@ -21,6 +21,7 @@
 //!   theme, a density, a size of text, a language, what a drop does, how long a press is held;
 //! - `winx:toggle`, `winx:win-e`, `escape:N` and `win-e-opens:N`: the File Explorer
 //!   replacement, Win+E with it, its escape key and what Win+E opens (Windows);
+//! - `resident`: the app starts at sign-in and stays in the tray, or no more (Windows);
 //! - `update:auto` and `update:now`: whether the app looks for a newer version by itself, and a
 //!   look now;
 //! - `sort:N`, `then:N` (−1 for none), `ascending`, `descending`, `then-ascending` and
@@ -95,6 +96,9 @@ pub struct ViewMenuFacts {
     /// The group 탐색기 대체 (실험적) of 설정 (WINX-01): `None` where the system does not offer it
     /// (all but Windows).
     pub winx: Option<WinxFacts>,
+    /// 로그인할 때 시작하고 트레이에 남기 of 설정 (WINX-04): `None` where the system does not offer
+    /// it (all but Windows).
+    pub resident: Option<ResidentFacts>,
     /// The group 업데이트 of 설정: `None` where the app has no check for updates (a window
     /// without the app's controller, in the tests).
     pub update: Option<UpdateFacts>,
@@ -152,6 +156,7 @@ impl Default for ViewMenuFacts {
             pick_from_last: false,
             open_in: 0,
             winx: None,
+            resident: None,
             update: None,
             system_menu_offered: false,
             system_menu_first: false,
@@ -160,6 +165,17 @@ impl Default for ViewMenuFacts {
             copy_path_form: -1,
         }
     }
+}
+
+/// What 로그인할 때 시작하고 트레이에 남기 of 설정 shows (WINX-04).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResidentFacts {
+    /// A portable copy, which never changes the system: it cannot be turned on.
+    pub blocked: bool,
+    /// A change is under way: the item waits for it.
+    pub busy: bool,
+    /// The app starts at sign-in and stays in the tray.
+    pub on: bool,
 }
 
 /// What the group 탐색기 대체 (실험적) of 설정 shows (WINX-01, WINX-07, WINX-08).
@@ -611,6 +627,19 @@ impl Maker<'_> {
         if let Some(winx) = &f.winx {
             settings.push(MenuItem::submenu((self.word)("view-winx"), self.winx(winx)));
         }
+        if let Some(resident) = &f.resident {
+            // One line, which says why where it cannot be turned on.
+            let title = if resident.blocked {
+                "view-resident-portable"
+            } else {
+                "view-resident"
+            };
+            settings.push(
+                self.done("resident", title)
+                    .checked_if(resident.on && !resident.blocked)
+                    .enabled_if(!resident.blocked && !resident.busy),
+            );
+        }
         if f.system_menu_offered {
             settings.push(
                 self.done("command:toggle-system-menu-first", "view-system-menu-first")
@@ -735,6 +764,10 @@ pub fn view_menu_words() -> Vec<String> {
                 winx: Some(WinxFacts {
                     blocked: if flipped { 2 } else { 1 },
                     ..WinxFacts::default()
+                }),
+                resident: Some(ResidentFacts {
+                    blocked: flipped,
+                    ..ResidentFacts::default()
                 }),
                 update: Some(UpdateFacts {
                     auto: flipped,

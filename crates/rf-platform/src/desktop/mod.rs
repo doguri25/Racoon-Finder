@@ -59,6 +59,10 @@ pub const TRAY: bool = imp::TRAY;
 /// user's registry. Elsewhere the settings do not show it.
 pub const REPLACE_EXPLORER: bool = cfg!(windows);
 
+/// Whether the app offers to start at sign-in and wait behind its tray icon (WINX-04): Windows
+/// for now. Elsewhere the settings do not show it.
+pub const RESIDENT: bool = cfg!(windows);
+
 /// How long [`notify()`] waits on macOS for the user's answer to whether the app may notify, the
 /// first time it asks, and then for the system to take the notification. Past it nothing shows.
 pub const ASK_WAIT: Duration = Duration::from_secs(60);

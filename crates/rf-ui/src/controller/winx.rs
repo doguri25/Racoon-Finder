@@ -69,11 +69,13 @@ enum Why {
     NoLauncher,
 }
 
-/// What the start does about the registration, from whether the setting is `on` and what the
-/// start found ([`winx::detect`]): whether the registration is to be on, and why; `None` for
-/// nothing (the system does not offer it, or a portable copy, which never changes the system).
-fn at_start(on: bool, offer: Option<&Offer>) -> Option<(bool, Why)> {
-    match (offer?, on) {
+/// What the start does about the registration, from whether the setting is on (`asked`) and what
+/// the start found ([`winx::detect`]): whether the registration is to be on, and why; `None` for
+/// nothing (the system does not offer it, a portable copy, which never changes the system, or
+/// settings that could not be read, `asked` being `None`: they do not tell what the user wants,
+/// and what is in place stays).
+fn at_start(asked: Option<bool>, offer: Option<&Offer>) -> Option<(bool, Why)> {
+    match (offer?, asked?) {
         (Offer::Portable, _) => None,
         (Offer::Ready(_), true) => Some((true, Why::Remake)),
         (Offer::NoLauncher, true) => Some((false, Why::NoLauncher)),
@@ -138,7 +140,7 @@ fn put(settings: &RefCell<Settings>, want: Want) {
 }
 
 /// Writes `settings` at once, on a worker: no window plans the save any more (the app ends).
-fn write_now(settings: &RefCell<Settings>, saver: &Saver) {
+pub(super) fn write_now(settings: &RefCell<Settings>, saver: &Saver) {
     if let Ok(text) = settings.borrow().to_text() {
         let _ = saver.save_in_background(text, |_| {});
     }
@@ -273,7 +275,7 @@ impl Controller {
     pub(super) fn check_winx_at_start(&self) {
         let now = self.winx_want();
         let offer = RUN.with(|run| run.borrow().offer.clone());
-        if let Some((on, why)) = at_start(now.on, offer.as_ref()) {
+        if let Some((on, why)) = at_start(self.saver.writable().then_some(now.on), offer.as_ref()) {
             self.turn_winx(now, Want { on, ..now }, why);
         }
     }
@@ -364,20 +366,36 @@ mod tests {
     #[test]
     fn the_start_puts_back_what_the_setting_does_not_ask_for() {
         let ready = Offer::Ready(PathBuf::from("rf-open.exe"));
-        assert_eq!(at_start(true, Some(&ready)), Some((true, Why::Remake)));
+        assert_eq!(
+            at_start(Some(true), Some(&ready)),
+            Some((true, Why::Remake))
+        );
         // On with the launcher gone: put back, and the setting turns off.
         assert_eq!(
-            at_start(true, Some(&Offer::NoLauncher)),
+            at_start(Some(true), Some(&Offer::NoLauncher)),
             Some((false, Why::NoLauncher))
         );
         // Off: whatever the ledger still holds goes back, quietly, launcher or not.
-        assert_eq!(at_start(false, Some(&ready)), Some((false, Why::Tidy)));
         assert_eq!(
-            at_start(false, Some(&Offer::NoLauncher)),
+            at_start(Some(false), Some(&ready)),
             Some((false, Why::Tidy))
         );
-        assert_eq!(at_start(true, Some(&Offer::Portable)), None);
-        assert_eq!(at_start(true, None), None);
+        assert_eq!(
+            at_start(Some(false), Some(&Offer::NoLauncher)),
+            Some((false, Why::Tidy))
+        );
+        assert_eq!(at_start(Some(true), Some(&Offer::Portable)), None);
+        assert_eq!(at_start(Some(true), None), None);
+    }
+
+    /// Settings that could not be read are the defaults for this run: they say nothing of what
+    /// the user wants, and what is in place stays, there to be put back by the next start.
+    #[test]
+    fn the_start_leaves_the_registration_when_the_settings_cannot_be_read() {
+        let ready = Offer::Ready(PathBuf::from("rf-open.exe"));
+        for offer in [&ready, &Offer::NoLauncher, &Offer::Portable] {
+            assert_eq!(at_start(None, Some(offer)), None);
+        }
     }
 
     #[test]

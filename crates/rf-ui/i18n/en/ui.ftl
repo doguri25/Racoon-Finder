@@ -215,6 +215,9 @@ view-winx-win-e-this-pc = This PC
 view-winx-win-e-last = Last Folder
 view-winx-portable = Unavailable in a Portable Copy
 view-winx-no-launcher = Unavailable Without the Launcher
+# The resident mode (Windows only, WINX-04): the app starts at sign-in without a window, and stays in the tray when its last window closes.
+view-resident = Start at Sign-In and Stay in Tray
+view-resident-portable = Start at Sign-In (Unavailable in a Portable Copy)
 # Windows only.
 view-system-menu-first = Right-Click Shows Windows Menu
 # Looking for a newer version. Check Now is off while a check or a download is under way.

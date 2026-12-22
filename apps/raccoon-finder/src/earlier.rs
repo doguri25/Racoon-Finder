@@ -44,7 +44,7 @@ mod tests {
             "args_os()",
             "i18n::init",
             "cleanup::parse",
-            "winx::parse",
+            "switch::parse",
             "start::parse",
             "rf_ui::run",
         ] {

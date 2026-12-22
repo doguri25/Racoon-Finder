@@ -23,7 +23,9 @@ pub mod pick;
 pub mod places;
 pub mod preview;
 pub mod properties;
+pub mod registration;
 pub mod removal;
+pub mod resident;
 pub mod resolver;
 pub mod selection;
 pub mod settings;
@@ -230,6 +232,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
         notification_app_id: rf_platform::desktop::notification_app_id(paths.mode()),
         removal_offer: removal::detect(&paths, exe.as_deref()),
         winx: winx::detect(&paths, exe.as_deref()),
+        resident: resident::detect(&paths, exe.as_deref()),
         update: update::detect(&paths, exe.as_deref()),
         exe,
         paths: paths.clone(),

@@ -15,14 +15,12 @@
 //! removal (`--cleanup`) does the same with the whole ledger.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 
 use rf_core::{AppPaths, InstallMode};
-use rf_ledger::{
-    Change, EntryId, EntryState, Ledger, LedgerError, RevertReport, SystemBackend, Value,
-};
+use rf_ledger::{Change, Ledger, LedgerError, RevertReport, SystemBackend, Value};
 pub use rf_platform::shell::associations_changed;
 
+use crate::registration::{self, RegistrationError};
 use crate::settings::EscapeKey;
 
 /// The ledger's change group of the registration.
@@ -95,11 +93,12 @@ pub enum WinxError {
     NoLauncher(PathBuf),
 }
 
-impl From<LedgerError> for WinxError {
-    fn from(error: LedgerError) -> WinxError {
+impl From<RegistrationError> for WinxError {
+    fn from(error: RegistrationError) -> WinxError {
         match error {
-            LedgerError::PortableMode => WinxError::Portable,
-            other => WinxError::Ledger(other),
+            RegistrationError::Portable => WinxError::Portable,
+            RegistrationError::Ledger(error) => WinxError::Ledger(error),
+            RegistrationError::Revert(what) => WinxError::Revert(what),
         }
     }
 }
@@ -149,51 +148,24 @@ fn offer(mode: InstallMode, launcher: Option<PathBuf>) -> Offer {
     }
 }
 
-/// What a worker's [`settle`] came to.
-#[derive(Debug)]
-pub struct Settled {
-    /// How the change went.
-    pub result: Result<(), WinxError>,
-    /// The ledger's group changed: the shell should hear of it ([`associations_changed`]),
-    /// even when the result is an error.
-    pub changed: bool,
-    /// The group still has entries afterwards: some of a registration is in place. True, too,
-    /// when the ledger could not be opened to tell.
-    pub held: bool,
-}
+/// What a worker's [`settle`] came to: when the group changed, the shell should hear of it
+/// ([`associations_changed`]), even when the result is an error.
+pub type Settled = registration::Settled<WinxError>;
 
-/// [`turn`] on the ledger of `paths` with `backend`, for a worker thread of the app: one at a
-/// time in the process, so that two never write the ledger file at once. A launcher that is
-/// not there any more (deleted since the start) is not registered: [`WinxError::NoLauncher`],
-/// and nothing changes.
+/// [`turn`] on the ledger of `paths` with `backend`, for a worker thread of the app, one change
+/// of the ledger at a time ([`registration::settle`]). A launcher that is not there any more
+/// (deleted since the start) is not registered: [`WinxError::NoLauncher`], and nothing changes.
 pub fn settle(
     paths: &AppPaths,
     backend: Box<dyn SystemBackend>,
     options: Option<&Options>,
 ) -> Settled {
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut ledger = match Ledger::open(paths, backend) {
-        Ok((ledger, _)) => ledger,
-        Err(error) => {
-            return Settled {
-                result: Err(error.into()),
-                changed: false,
-                held: true,
-            };
-        }
-    };
-    let (result, changed) = match options {
+    registration::settle(paths, backend, GROUP, |ledger| match options {
         Some(options) if !options.launcher.is_file() => {
-            (Err(WinxError::NoLauncher(options.launcher.clone())), false)
+            Err(WinxError::NoLauncher(options.launcher.clone()))
         }
-        _ => turn(&mut ledger, options),
-    };
-    Settled {
-        result,
-        changed,
-        held: !group_ids(&ledger).is_empty(),
-    }
+        _ => turn(ledger, options).0,
+    })
 }
 
 /// The launcher beside the app's executable `exe`: `rf-open.exe` on Windows.
@@ -264,13 +236,10 @@ fn registry(key: &str, name: &str, value: String) -> Change {
 
 /// Makes the registration of `options` the one in place, through the ledger.
 ///
-/// - The registration of these very options already in place changes nothing: the ledger
-///   gains no entry.
-/// - Another one (Win+E on before and off now, a launcher that moved) is put back first, whole,
-///   and then the new one is made: what both have ends up as the new one says, and only what
-///   the new one leaves out is back as it was before the first.
-/// - A change that fails part-way puts back what this call made, and the error says why.
-/// - A portable copy is refused ([`WinxError::Portable`]) and nothing is touched.
+/// Whole or not at all ([`registration::make`]): the registration of these very options already
+/// in place changes nothing, another one (Win+E on before and off now, a launcher that moved) is
+/// put back first, and one that fails part-way is put back. A portable copy is refused
+/// ([`WinxError::Portable`]) and nothing is touched.
 pub fn enable(ledger: &mut Ledger, options: &Options) -> Result<(), WinxError> {
     enable_under(ledger, CLASSES, options)
 }
@@ -285,27 +254,7 @@ fn enable_under(ledger: &mut Ledger, base: &str, options: &Options) -> Result<()
         return Err(WinxError::LauncherPath(options.launcher.clone()));
     }
     let table = changes_under(base, options);
-    if holds(ledger, &table) {
-        return Ok(());
-    }
-    if ledger.entries().iter().any(|entry| entry.group == GROUP) {
-        let report = ledger.revert_group(GROUP);
-        if let Some(failure) = report.failed.first() {
-            return Err(WinxError::Revert(format!(
-                "{}: {}",
-                failure.change, failure.error
-            )));
-        }
-    }
-    // The group holds nothing now: every entry it gains is this call's.
-    for change in table {
-        if let Err(error) = ledger.apply(GROUP, change) {
-            // What could not be put back stays recorded, for the next try or `--cleanup`.
-            let _ = ledger.revert_group(GROUP);
-            return Err(error.into());
-        }
-    }
-    Ok(())
+    Ok(registration::make(ledger, GROUP, table)?)
 }
 
 /// Puts back what the registration replaced, whatever its options, and drops it from the
@@ -319,50 +268,17 @@ pub fn disable(ledger: &mut Ledger) -> RevertReport {
 /// Also says whether the ledger's group changed: then the shell should hear of it
 /// ([`associations_changed`]), even when the result is an error.
 pub fn turn(ledger: &mut Ledger, options: Option<&Options>) -> (Result<(), WinxError>, bool) {
-    let before = group_ids(ledger);
-    let result = if let Some(options) = options {
-        enable(ledger, options)
-    } else {
-        disable(ledger).failed.first().map_or(Ok(()), |failure| {
-            Err(WinxError::Revert(format!(
-                "{}: {}",
-                failure.change, failure.error
-            )))
-        })
-    };
-    let changed = group_ids(ledger) != before;
-    (result, changed)
-}
-
-/// The ids of the group's entries: a change of the group makes or drops one.
-fn group_ids(ledger: &Ledger) -> Vec<EntryId> {
-    ledger
-        .entries()
-        .iter()
-        .filter(|entry| entry.group == GROUP)
-        .map(|entry| entry.id)
-        .collect()
+    registration::watch(ledger, GROUP, |ledger| match options {
+        Some(options) => enable(ledger, options),
+        None => Ok(registration::put_back(ledger, GROUP)?),
+    })
 }
 
 /// Whether the ledger holds the registration of `options` and nothing else in its group: each
 /// change of [`changes`] made, and no other. False for the same table with another launcher (the
 /// app moved) or other options.
 pub fn is_current(ledger: &Ledger, options: &Options) -> bool {
-    holds(ledger, &changes(options))
-}
-
-/// Whether the group's entries are `table` exactly, each one made.
-fn holds(ledger: &Ledger, table: &[Change]) -> bool {
-    let ours: Vec<_> = ledger
-        .entries()
-        .iter()
-        .filter(|entry| entry.group == GROUP)
-        .collect();
-    ours.iter()
-        .all(|entry| entry.state == EntryState::Applied && table.contains(&entry.change))
-        && table
-            .iter()
-            .all(|change| ours.iter().any(|entry| entry.change == *change))
+    registration::holds(ledger, GROUP, &changes(options))
 }
 
 #[cfg(test)]
