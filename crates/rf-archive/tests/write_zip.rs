@@ -4,6 +4,7 @@ mod common;
 mod make;
 
 use std::io;
+use std::path::Path;
 
 use common::{at, kind, list, noise, provider, read, tree};
 use make::{Breaks, begin, dir, end, entry, file, path};
@@ -42,7 +43,7 @@ fn a_zip_holds_what_was_put_in() {
     );
     assert_eq!(read(&p, &at(&root, "link")).expect("read"), b"summer");
     let link = p.read_link(&at(&root, "link")).expect("a link");
-    assert_eq!(link.target.to_str(), Some("사진/여름.txt"));
+    assert_eq!(link.target, Path::new("사진/여름.txt"));
     for name in ["사진", "사진/여름.txt", "run.sh", "link"] {
         let there = p.stat(&at(&root, name)).expect("there");
         assert_eq!(there.modified, run.modified, "{name}");

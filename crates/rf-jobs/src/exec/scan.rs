@@ -212,7 +212,7 @@ fn source_folder_writable(ctx: &Ctx<'_>, source: &VPath, known: &mut HashMap<VPa
 /// whose folder does not exist with `NotFound`; a link to a folder counts as a folder (macOS
 /// `/tmp`, a Windows junction), and the entry is then that of the folder it leads to. A folder
 /// that turns out to be no folder fails with `NotFound` too (`TargetNotAFolder`).
-fn check_target_folder(ctx: &Ctx<'_>, target: &VPath) -> Result<(VPath, Entry), Failed> {
+pub(crate) fn check_target_folder(ctx: &Ctx<'_>, target: &VPath) -> Result<(VPath, Entry), Failed> {
     let Some(parent) = target.parent() else {
         let error = Error::Unsupported(format!("no folder to copy into: {target}"));
         return Err(Failed::refused(

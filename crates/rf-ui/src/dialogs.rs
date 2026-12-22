@@ -1501,6 +1501,7 @@ mod tests {
             created: Vec::new(),
             overwritten: 0,
             at: None,
+            by: rf_jobs::CopiedBy::Copy,
         };
         let spec = DeleteCopiesSpec {
             copies: vec![CopyOf {

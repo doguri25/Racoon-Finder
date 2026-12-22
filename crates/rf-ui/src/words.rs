@@ -15,8 +15,9 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rf_core::{EntryKind, ErrorKind, Os, VPath};
 use rf_jobs::{
-    Compared, ConflictPolicy, CopyFound, CreateKind, DeleteMethod, FailureReason, IssueKind,
-    ItemFailure, JobKind, JobSpec, JobState, Outcome, Severity, TransferMode, UndoRecord,
+    Compared, ConflictPolicy, CopiedBy, CopyFound, CreateKind, DeleteMethod, FailureReason,
+    IssueKind, ItemFailure, JobKind, JobSpec, JobState, Outcome, Severity, TransferMode,
+    UndoRecord,
 };
 use rf_platform::dnd::DropEffect;
 use rf_platform::shell::App;
@@ -53,6 +54,8 @@ pub enum JobWork {
     Move,
     /// A copy of items out of archives.
     Unpack,
+    /// Making an archive (`JobSpec::Pack`).
+    Pack,
     /// A copy of a file of an archive made for its app to open (`TransferSpec::to_open`).
     Open,
     /// A delete that sends the items to the trash.
@@ -104,19 +107,21 @@ impl JobWork {
             JobKind::Rename => JobWork::Rename,
             JobKind::Create => JobWork::Create,
             JobKind::Link => JobWork::Link,
+            JobKind::Pack => JobWork::Pack,
             JobKind::Undo => JobWork::Undo,
             JobKind::Restore => JobWork::Restore,
             _ => JobWork::Other,
         }
     }
 
-    /// The work as the messages' `$work` selects it: `copy`, `move`, `unpack`, `open`, `trash`, `delete`,
-    /// `rename`, `create`, `link`, `restore`, `undo`, `redo`, `other`.
+    /// The work as the messages' `$work` selects it: `copy`, `move`, `unpack`, `pack`, `open`, `trash`,
+    /// `delete`, `rename`, `create`, `link`, `restore`, `undo`, `redo`, `other`.
     fn arg(self) -> FluentValue<'static> {
         FluentValue::from(match self {
             JobWork::Copy => "copy",
             JobWork::Move => "move",
             JobWork::Unpack => "unpack",
+            JobWork::Pack => "pack",
             JobWork::Open => "open",
             JobWork::Trash => "trash",
             JobWork::Delete => "delete",
@@ -145,6 +150,7 @@ impl JobWork {
             JobWork::Copy => "job-noun-copy",
             JobWork::Move => "job-noun-move",
             JobWork::Unpack => "job-noun-unpack",
+            JobWork::Pack => "job-noun-pack",
             JobWork::Open => "job-noun-open",
             JobWork::Trash => "job-noun-trash",
             JobWork::Delete => "job-noun-delete",
@@ -1723,6 +1729,11 @@ fn detail(spec: &JobSpec, folder: impl Fn(&VPath) -> String) -> String {
         JobSpec::Create { parent, name, .. } => {
             format!("{} → {}", name.to_string_lossy(), folder(parent))
         }
+        // The archive with its folder, as a target of a copy.
+        JobSpec::Pack(pack) => {
+            let names: Vec<&VPath> = pack.sources.iter().collect();
+            format!("{} → {}", items_named(&names), folder(&pack.target))
+        }
         JobSpec::Undo(record) => item_count(record.item_count()),
         // The items of the trash by the names they had (NAV-16).
         JobSpec::RestoreFromTrash { items } => {
@@ -2007,7 +2018,11 @@ pub fn and_gone(text: String, gone: usize) -> String {
 /// `이동을 되돌렸습니다`.
 pub fn undone(record: &UndoRecord) -> String {
     let work = match record {
-        UndoRecord::Copied { .. } => JobWork::Copy,
+        UndoRecord::Copied { by, .. } => match by {
+            CopiedBy::Copy => JobWork::Copy,
+            CopiedBy::Unpack => JobWork::Unpack,
+            CopiedBy::Pack => JobWork::Pack,
+        },
         UndoRecord::Moved { .. } => JobWork::Move,
         UndoRecord::Trashed { .. } => JobWork::Trash,
         UndoRecord::Renamed { .. } => JobWork::Rename,
@@ -2068,6 +2083,28 @@ pub fn failure_line(failure: &ItemFailure) -> String {
         Some(path) => format!("{path}: {why}"),
         None => why,
     }
+}
+
+/// The notice of an archive that a job made: its name, and how many items are not in it.
+pub fn packed(outputs: &[VPath], left_out: usize) -> String {
+    let name = (
+        "name",
+        outputs.first().map(name_of).unwrap_or_default().into(),
+    );
+    match outputs.len() {
+        _ if left_out > 0 => t("job-packed-without", &[("count", count(left_out)), name]),
+        0 | 1 => t("job-packed", &[name]),
+        pieces => t("job-packed-pieces", &[("count", count(pieces)), name]),
+    }
+}
+
+/// The notice of an archive that could not be made, with why: `압축 파일을 만들지 못했습니다:
+/// 디스크에 빈 공간이 부족합니다`.
+pub fn pack_refused(failure: &ItemFailure) -> String {
+    t(
+        "job-pack-refused",
+        &[("reason", item_failure(failure).into())],
+    )
 }
 
 /// The title of the window of failed items.
@@ -2198,16 +2235,18 @@ pub fn history_action(record: &UndoRecord, redo: bool) -> String {
                 format!("{} → {into}", items(&moved)),
             )
         }
-        (UndoRecord::Copied { created, .. }, false) => {
+        (UndoRecord::Copied { created, by, .. }, false) => {
             let made: Vec<&VPath> = created.iter().map(|item| &item.path).collect();
             let into = created
                 .first()
                 .map(|item| folder_of(&item.path))
                 .unwrap_or_default();
-            put(
-                t_static("history-copy"),
-                format!("{} → {into}", items(&made)),
-            )
+            let head = t_static(match by {
+                CopiedBy::Copy => "history-copy",
+                CopiedBy::Unpack => "history-unpack",
+                CopiedBy::Pack => "history-pack",
+            });
+            put(head, format!("{} → {into}", items(&made)))
         }
         (UndoRecord::Copied { created, .. }, true) => put(
             t_static("history-to-trash"),
@@ -3922,9 +3961,11 @@ mod tests {
 
     use rf_core::VPath;
     use rf_jobs::{
-        CreateKind, DeleteSpec, ErrorPolicy, TransferItem, TransferMode, TransferOptions,
+        CreateKind, DeleteSpec, ErrorPolicy, PackSpec, TransferItem, TransferMode, TransferOptions,
         TransferSpec,
     };
+
+    use rf_vfs::PackHow;
 
     use super::*;
     use crate::i18n::{Lang, Localizer};
@@ -4191,6 +4232,7 @@ mod tests {
             }],
             overwritten: 0,
             at: None,
+            by: CopiedBy::Copy,
         };
         assert_eq!(history_action(&copied, false), "복사: c.txt → dest");
         // Doing a copy's undo again takes the copy out of the trash.
@@ -4662,6 +4704,16 @@ mod tests {
         let both = copies(vec![item(inside("x")), item(path("x"))]);
         assert_eq!(JobWork::of(&both), JobWork::Copy);
         assert_eq!(JobWork::of(&copies(Vec::new())), JobWork::Copy);
+        let pack = JobSpec::Pack(PackSpec {
+            sources: vec![path("x"), path("y")],
+            target: path("모음.zip"),
+            how: PackHow::default(),
+            piece: None,
+            conflict: ConflictPolicy::Ask,
+            errors: ErrorPolicy::Continue,
+        });
+        assert_eq!(JobWork::of(&pack), JobWork::Pack);
+        assert_eq!(job_detail(&pack), "항목 2개 → 모음.zip");
         assert_eq!(JobWork::of(&transfer(TransferMode::Move)), JobWork::Move);
         let file = VPath::archive(&path("a.zip"))
             .join("b.txt")
@@ -4691,10 +4743,12 @@ mod tests {
         assert_eq!(JobWork::of(&undo), JobWork::Undo);
     }
 
-    const WORKS: [JobWork; 11] = [
+    const WORKS: [JobWork; 13] = [
         JobWork::Copy,
         JobWork::Move,
         JobWork::Unpack,
+        JobWork::Pack,
+        JobWork::Link,
         JobWork::Trash,
         JobWork::Delete,
         JobWork::Rename,
@@ -5077,6 +5131,16 @@ mod tests {
             copied_dirs: Vec::new(),
         };
         assert_eq!(undone(&moved), "이동을 되돌렸습니다");
+        let copied = |by| UndoRecord::Copied {
+            created: Vec::new(),
+            overwritten: 0,
+            at: None,
+            by,
+        };
+        assert_eq!(undone(&copied(CopiedBy::Copy)), "복사를 되돌렸습니다");
+        let unpacked = undone(&copied(CopiedBy::Unpack));
+        assert_eq!(unpacked, "압축 풀기를 되돌렸습니다");
+        assert_eq!(undone(&copied(CopiedBy::Pack)), "압축을 되돌렸습니다");
         assert_eq!(
             undone(&UndoRecord::Trashed { items: Vec::new() }),
             "휴지통으로 보내기를 되돌렸습니다"
@@ -5352,6 +5416,7 @@ mod tests {
             outcome(Outcome::Completed, JobWork::Unpack),
             "압축을 풀었습니다"
         );
+        assert_eq!(outcome(Outcome::Completed, JobWork::Pack), "압축했습니다");
         assert_eq!(outcome(Outcome::Completed, JobWork::Move), "이동했습니다");
         assert_eq!(
             outcome(Outcome::Completed, JobWork::Trash),

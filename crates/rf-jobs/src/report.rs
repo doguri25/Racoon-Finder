@@ -502,7 +502,8 @@ impl JobReport {
 ///   in, with what its copy job left: it is looked at again before it goes. The retry is
 ///   `DeleteCopiesSpec::resumed`, since this run may have deleted part of a copied folder.
 /// - Links retry each link that failed, as asked.
-/// - A rename, a create or an undo is retried as it was asked, when it has any failure.
+/// - A rename, a create, an archive or an undo is retried as it was asked, when it has any failure.
+///   An archive that was made without some of its items is there then, and the retry asks about it.
 /// - A restore from the trash and a delete from it retry each item that failed, with the stamp
 ///   it was listed with, but not one that failed for being no longer the item listed
 ///   (`TrashItemChanged`). An emptying of the trash is such a delete, of the items its question
@@ -533,7 +534,7 @@ pub fn retry_spec(original: &JobSpec, failed: &[ItemFailure]) -> Option<JobSpec>
                 .collect();
             (!items.is_empty()).then_some(JobSpec::DeleteFromTrash { items })
         }
-        JobSpec::Rename { .. } | JobSpec::Create { .. } | JobSpec::Undo(_) => {
+        JobSpec::Rename { .. } | JobSpec::Create { .. } | JobSpec::Pack(_) | JobSpec::Undo(_) => {
             (!failed.is_empty()).then(|| original.clone())
         }
     }

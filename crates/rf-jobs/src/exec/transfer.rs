@@ -22,7 +22,7 @@ use crate::naming::{MAX_NUMBERED, numbered_name};
 use crate::preflight::{FsKind, IssueKind, check_name, check_path_len, fold_name};
 use crate::report::{FailureReason, Stage};
 use crate::spec::{ConflictPolicy, ErrorPolicy, TransferMode, TransferSpec};
-use crate::undo::{CreatedItem, MovedItem, UndoRecord};
+use crate::undo::{CopiedBy, CreatedItem, MovedItem, UndoRecord};
 
 /// Plans `spec` and transfers each planned item to its target under the job's conflict and
 /// error policies; a folder goes with everything in it. A copy, and a move that the plan
@@ -57,7 +57,8 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
     let _reading = if moving {
         Vec::new()
     } else {
-        announce(ctx, &plan.items, follows_links(spec))
+        let sources = plan.items.iter().map(|planned| &planned.item.source);
+        announce(ctx, sources, follows_links(spec))
     };
     for planned in &plan.items {
         let walk = Walk {
@@ -102,15 +103,20 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
         }
     }
     // What was copied to be opened is no result to take back.
-    ctx.report.undo = log.into_record(moving).filter(|_| !spec.to_open);
+    ctx.report.undo = log
+        .into_record(moving, copied_by(spec))
+        .filter(|_| !spec.to_open);
 }
 
-/// Says to the providers of `items` that they are about to be read (see [`Provider::reading`]), and
-/// gives what the job holds until it ends. `follow` is whether it reads what a link leads to.
-fn announce(ctx: &Ctx<'_>, items: &[Planned], follow: bool) -> Vec<Box<dyn Reading>> {
+/// Says to the providers of `sources` that they are about to be read (see [`Provider::reading`]),
+/// and gives what the job holds until it ends. `follow` is whether it reads what a link leads to.
+pub(crate) fn announce<'a>(
+    ctx: &Ctx<'_>,
+    sources: impl Iterator<Item = &'a VPath>,
+    follow: bool,
+) -> Vec<Box<dyn Reading>> {
     let mut by_scheme: BTreeMap<Scheme, Vec<&VPath>> = BTreeMap::new();
-    for Planned { item, .. } in items {
-        let source = &item.source;
+    for source in sources {
         by_scheme.entry(source.scheme()).or_default().push(source);
     }
     let cancel = ctx.env.control.cancel_token();
@@ -245,7 +251,7 @@ impl Log {
     /// something: an empty folder moved across volumes. A copy's record notes the time it is
     /// made, after the job wrote its last item, so that an undo can tell what changed since; a
     /// clock before 1970, which the journal cannot store, is left out as for an item's time.
-    fn into_record(self, moving: bool) -> Option<UndoRecord> {
+    fn into_record(self, moving: bool, by: CopiedBy) -> Option<UndoRecord> {
         let Log {
             created,
             overwritten,
@@ -269,8 +275,19 @@ impl Log {
                 created,
                 overwritten,
                 at: Some(SystemTime::now()).filter(|now| *now >= SystemTime::UNIX_EPOCH),
+                by,
             })
         }
+    }
+}
+
+/// What a copy is called: one of nothing but items of archives unpacks them.
+fn copied_by(spec: &TransferSpec) -> CopiedBy {
+    let mut items = spec.items.iter();
+    if !spec.items.is_empty() && items.all(|item| item.source.holder().is_some()) {
+        CopiedBy::Unpack
+    } else {
+        CopiedBy::Copy
     }
 }
 
@@ -1429,7 +1446,7 @@ fn settle(
 /// same file. A source listed without an identity (a Windows listing) is `stat`ed for it.
 /// Without both identities, a target file system `fs` that ignores case takes two paths that
 /// differ only in case for one item, as it would open them.
-fn is_same_item(from: Source<'_>, target: &VPath, existing: &Entry, fs: FsKind) -> bool {
+pub(crate) fn is_same_item(from: Source<'_>, target: &VPath, existing: &Entry, fs: FsKind) -> bool {
     if from.path == target {
         return true;
     }
@@ -1445,7 +1462,13 @@ fn is_same_item(from: Source<'_>, target: &VPath, existing: &Entry, fs: FsKind) 
 
 /// Whether the item `existing` at `target` is the archive that `from` is in, or one that archive is
 /// in.
-fn holds(ctx: &Ctx<'_>, target: &VPath, existing: &Entry, from: Source<'_>, fs: FsKind) -> bool {
+pub(crate) fn holds(
+    ctx: &Ctx<'_>,
+    target: &VPath,
+    existing: &Entry,
+    from: Source<'_>,
+    fs: FsKind,
+) -> bool {
     let mut inside = from.path.holder();
     while let Some(archive) = inside {
         let provider = ctx.provider(&archive);
@@ -1479,7 +1502,7 @@ fn numbered(dst: &dyn Provider, target: &VPath, is_dir: bool, os: Os) -> Result<
 /// The failure of an item whose target name is taken by an item of the kind `existing` that
 /// it may not replace, nor be written into: a file and a folder never replace each other.
 /// `Stage::Conflict` with `AlreadyExists` and the reason `KindMismatch` (see [`taken`]).
-fn kind_taken(target: &VPath, existing: EntryKind) -> Failed {
+pub(crate) fn kind_taken(target: &VPath, existing: EntryKind) -> Failed {
     let what = match existing {
         EntryKind::Dir => "a folder",
         EntryKind::File => "a file",

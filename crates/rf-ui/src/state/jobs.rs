@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 
 use rf_core::{EntryKind, ErrorKind, Os, VPath};
 use rf_jobs::{
-    DeleteMethod, DeleteSpec, ErrorPolicy, FailureReason, ItemFailure, JobEvent, JobReport,
-    JobSpec, LanePolicy, Outcome, Stage, TransferMode, TransferOptions, TransferSpec, UndoRecord,
+    CopiedBy, DeleteMethod, DeleteSpec, ErrorPolicy, FailureReason, ItemFailure, JobEvent,
+    JobReport, JobSpec, LanePolicy, Outcome, Stage, TransferMode, TransferOptions, TransferSpec,
+    UndoRecord,
 };
 use rf_vfs::{NameFolding, fold_name};
 
@@ -989,30 +990,18 @@ impl AppState {
             // Only while the selection is as it was when the paste was asked, before its read.
             effects.extend(self.select_outputs(side, &report.outputs, Some(&[mark])));
         }
-        // What an undo or a redo brought back (a name, a folder, an item from the trash) is
-        // selected where a pane shows its folder, the active one first.
-        if matches!(work, JobWork::Undo | JobWork::Redo)
-            && let Some(output) = report.outputs.first()
-        {
-            let side = [self.active, RIGHT - self.active]
-                .into_iter()
-                .find(|&side| self.tab(side).name_of(output).is_some());
-            if let Some(side) = side {
-                effects.extend(self.select_outputs(
-                    side,
-                    slice::from_ref(output),
-                    marks.as_deref(),
-                ));
-            }
-        }
+        effects.extend(self.select_brought_back(work, &report, marks.as_deref()));
 
         // A trash job offers to delete for good what its trash refused, and so does the undo of
         // a copy, for the copies it could not trash, once their originals are found as they
         // were ([`AppState::copies_refused`]). No other undo does: an undo never deletes
         // anything for good itself (the undo contract of rf-jobs), and the refusals of an undo
-        // of another record are failures like any other.
+        // of another record are failures like any other: of an archive that was made there is no
+        // original to look at.
         let copied = match &report.spec {
-            JobSpec::Undo(record @ UndoRecord::Copied { .. }) => Some(record),
+            JobSpec::Undo(record @ UndoRecord::Copied { by, .. }) if *by != CopiedBy::Pack => {
+                Some(record)
+            }
             _ => None,
         };
         let refusal = |failure: &&ItemFailure| {
@@ -1092,7 +1081,11 @@ impl AppState {
                 .collect();
             (words::failures_title().to_owned(), lines)
         });
-        let text = if report.outcome == Outcome::Aborted {
+        let text = if let Some(whole) = pack_failure(report) {
+            words::pack_refused(whole)
+        } else if work == JobWork::Pack && !report.outputs.is_empty() {
+            words::packed(&report.outputs, failures.len())
+        } else if report.outcome == Outcome::Aborted {
             words::job_stopped(work, failures.len(), not_reached(report))
         } else {
             words::items_failed(failures.len())
@@ -1150,6 +1143,10 @@ impl AppState {
                 let text = words::links_made(report.done.files, dangling);
                 (text, report.undo.clone().map(ToastAction::Undo))
             }
+            (Outcome::Completed, JobWork::Pack) if !report.outputs.is_empty() => {
+                let undo = report.undo.clone().map(ToastAction::Undo);
+                (words::packed(&report.outputs, 0), undo)
+            }
             (Outcome::Completed, JobWork::Redo) => (words::outcome(Outcome::Completed, work), None),
             // Where the items went, with the undo that sends them back to the trash.
             (Outcome::Completed, JobWork::Restore) => return self.restore_toast(report),
@@ -1175,7 +1172,30 @@ impl AppState {
         Some(self.toast_for(words::and_gone(text, gone), action, Some(MOVE_TOAST_TIME)))
     }
 
-    /// What came out of archives is selected in the pane it was asked in, when that shows it.
+    /// What an undo or a redo brought back (a name, a folder, an item from the trash) is selected
+    /// where a pane shows its folder, the active one first.
+    fn select_brought_back(
+        &mut self,
+        work: JobWork,
+        report: &JobReport,
+        marks: Option<&[(u64, u64)]>,
+    ) -> Vec<Effect> {
+        let Some(output) = report
+            .outputs
+            .first()
+            .filter(|_| matches!(work, JobWork::Undo | JobWork::Redo))
+        else {
+            return Vec::new();
+        };
+        let shows = |side: &usize| self.tab(*side).name_of(output).is_some();
+        match [self.active, RIGHT - self.active].into_iter().find(shows) {
+            Some(side) => self.select_outputs(side, slice::from_ref(output), marks),
+            None => Vec::new(),
+        }
+    }
+
+    /// What came out of archives, or the archive that was made, is selected in the pane it was asked
+    /// in, when that shows it.
     fn select_unpacked(
         &mut self,
         work: JobWork,
@@ -1187,7 +1207,7 @@ impl AppState {
             report.outcome,
             Outcome::Completed | Outcome::CompletedWithErrors
         );
-        match origin.filter(|_| work == JobWork::Unpack && ended) {
+        match origin.filter(|_| matches!(work, JobWork::Unpack | JobWork::Pack) && ended) {
             Some(side) => self.select_outputs(side, &report.outputs, marks),
             None => Vec::new(),
         }
@@ -1537,14 +1557,23 @@ pub(super) fn deleted_for_good(report: &JobReport) -> impl Iterator<Item = &Item
         .filter(|warning| warning.reason == Some(FailureReason::DeletedNotTrashed))
 }
 
+/// What went wrong with the archive itself that a job of `report` was to make: the archive is not
+/// there then. An item that could not go into it is another matter.
+fn pack_failure(report: &JobReport) -> Option<&ItemFailure> {
+    let failed = report.failures.last()?;
+    let packs = matches!(report.spec, JobSpec::Pack(_)) && report.outputs.is_empty();
+    (packs && failed.source.is_none()).then_some(failed)
+}
+
 /// The number of items a job was asked to act on at its top level: the items of a transfer,
-/// the paths of a delete, and one for the others.
+/// the items that go into an archive, the paths of a delete, and one for the others.
 pub(super) fn top_level_count(spec: &JobSpec) -> usize {
     match spec {
         JobSpec::Transfer(transfer) => transfer.items.len(),
         JobSpec::Delete(delete) => delete.paths.len(),
         JobSpec::DeleteCopies(delete) => delete.copies.len(),
         JobSpec::MakeLink { links } => links.len(),
+        JobSpec::Pack(pack) => pack.sources.len(),
         JobSpec::Undo(record) => record.item_count(),
         _ => 1,
     }

@@ -2485,6 +2485,7 @@ fn the_copies_an_undo_could_not_trash_are_listed_by_their_whole_paths() {
         created: Vec::new(),
         overwritten: 0,
         at: None,
+        by: rf_jobs::CopiedBy::Copy,
     };
     let originals = [in_backup("원본 a.txt"), in_backup("원본 docs")];
     let spec = rf_jobs::DeleteCopiesSpec {

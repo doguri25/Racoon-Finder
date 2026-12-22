@@ -3,6 +3,7 @@
 mod delete;
 mod file;
 mod link;
+mod pack;
 mod scan;
 mod simple;
 #[cfg(all(test, unix))]
@@ -175,6 +176,7 @@ fn run(ctx: &mut Ctx<'_>, spec: &JobSpec) {
         JobSpec::Rename { from, to } => simple::run_rename(ctx, from, to),
         JobSpec::Create { parent, name, kind } => simple::run_create(ctx, parent, name, *kind),
         JobSpec::MakeLink { links } => link::run_make_links(ctx, links),
+        JobSpec::Pack(pack) => pack::run_pack(ctx, pack),
         JobSpec::Undo(record) => undo::run_undo(ctx, record),
         JobSpec::RestoreFromTrash { items } => trash::run_restore(ctx, items),
         JobSpec::DeleteFromTrash { items } => trash::run_delete(ctx, items),

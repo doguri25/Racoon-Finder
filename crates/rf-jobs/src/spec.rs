@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use rf_core::{Error, Result, VPath};
 use rf_platform::{LinkKind, TrashItem};
-use rf_vfs::{NameFolding, fold_name};
+use rf_vfs::{Lock, NameFolding, PackHow, fold_name};
 use serde::{Deserialize, Serialize};
 
 use crate::undo::{CreatedItem, UndoRecord};
@@ -278,6 +278,22 @@ pub struct DeleteCopiesSpec {
     pub resumed: bool,
 }
 
+/// Making an archive of `sources` in the file `target`. The items keep their names, at the root of
+/// the archive. The report's undo record is that of a copy, whose copy the archive is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackSpec {
+    pub sources: Vec<VPath>,
+    /// The archive, its ending included.
+    pub target: VPath,
+    pub how: PackHow,
+    /// How large each file is at most, for an archive in several: `a.zip.001` and on. One that
+    /// fits into a single file is called as `target` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<u64>,
+    pub conflict: ConflictPolicy,
+    pub errors: ErrorPolicy,
+}
+
 /// A request to the engine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -303,6 +319,8 @@ pub enum JobSpec {
     MakeLink {
         links: Vec<(VPath, VPath, LinkKind)>,
     },
+    /// Makes an archive (ARC-03).
+    Pack(PackSpec),
     /// Reverses an earlier job as its record says (OPS-12). The report's undo record reverses
     /// this job in turn, which is how a redo is done.
     Undo(UndoRecord),
@@ -374,6 +392,8 @@ pub enum JobKind {
     Create,
     /// Making links (`JobSpec::MakeLink`).
     Link,
+    /// Making an archive (`JobSpec::Pack`).
+    Pack,
     Undo,
     /// Putting items back from the trash (`JobSpec::RestoreFromTrash`).
     Restore,
@@ -381,7 +401,7 @@ pub enum JobKind {
 
 impl JobKind {
     /// The word the log writes for this kind: `copy`, `move`, `delete`, `rename`, `create`,
-    /// `link`, `undo` or `restore`. It is English whatever language the UI shows, so logs can be
+    /// `link`, `pack`, `undo` or `restore`. It is English whatever language the UI shows, so logs can be
     /// compared.
     pub const fn name(self) -> &'static str {
         match self {
@@ -391,6 +411,7 @@ impl JobKind {
             Self::Rename => "rename",
             Self::Create => "create",
             Self::Link => "link",
+            Self::Pack => "pack",
             Self::Undo => "undo",
             Self::Restore => "restore",
         }
@@ -410,6 +431,7 @@ impl JobSpec {
             Self::Rename { .. } => JobKind::Rename,
             Self::Create { .. } => JobKind::Create,
             Self::MakeLink { .. } => JobKind::Link,
+            Self::Pack(_) => JobKind::Pack,
             Self::Undo(_) => JobKind::Undo,
             Self::RestoreFromTrash { .. } => JobKind::Restore,
         }
@@ -448,6 +470,12 @@ impl JobSpec {
         }
     }
 
+    /// Whether the job can run again as this spec says, after a crash cut it off. It cannot when it
+    /// was to lock an archive: the journal has no password, and the archive would be an open one.
+    pub fn can_run_again(&self) -> bool {
+        !matches!(self, Self::Pack(spec) if spec.how.lock == Lock::Forgotten)
+    }
+
     /// Whether the job writes a journal. A rename or a create is one atomic step and needs
     /// none; a transfer or a delete works through many items one by one and keeps one, and so
     /// does an undo, which may move, copy or trash as many, and a job that makes several
@@ -459,7 +487,11 @@ impl JobSpec {
     pub fn journaled(&self) -> bool {
         match self {
             Self::Transfer(spec) => !spec.to_open,
-            Self::Delete(_) | Self::DeleteCopies(_) | Self::MakeLink { .. } | Self::Undo(_) => true,
+            Self::Delete(_)
+            | Self::DeleteCopies(_)
+            | Self::MakeLink { .. }
+            | Self::Pack(_)
+            | Self::Undo(_) => true,
             _ => false,
         }
     }

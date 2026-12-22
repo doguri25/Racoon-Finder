@@ -4,9 +4,9 @@
 
 use rf_core::Os;
 use rf_jobs::{
-    Compared, CopyFound, CopyOf, CreatedItem, DeleteCopiesSpec, FailureReason, ItemFailure,
-    JobEvent, JobSpec, Outcome, TransferItem, TransferMode, TransferOptions, TransferSpec,
-    UndoRecord, numbered_name,
+    Compared, CopiedBy, CopyFound, CopyOf, CreatedItem, DeleteCopiesSpec, FailureReason,
+    ItemFailure, JobEvent, JobSpec, Outcome, TransferItem, TransferMode, TransferOptions,
+    TransferSpec, UndoRecord, numbered_name,
 };
 
 use super::*;
@@ -47,6 +47,7 @@ pub(super) fn copy_of(names: &[&str]) -> (JobSpec, UndoRecord) {
         created: names.iter().map(|name| made(in_b(name), false)).collect(),
         overwritten: 0,
         at: None,
+        by: CopiedBy::Copy,
     };
     (JobSpec::Transfer(spec), record)
 }

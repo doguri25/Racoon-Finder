@@ -18,6 +18,8 @@ history-redo-section = Can Be Redone ({ $count })
 history-rename = Rename
 history-move = Move
 history-copy = Copy
+history-unpack = Unpack
+history-pack = Pack
 history-to-trash = { $os ->
         [windows] Move to Recycle Bin
        *[other] Move to Trash

@@ -37,6 +37,7 @@ mod long_press;
 mod menu;
 mod nav;
 mod outside;
+mod pack;
 mod pane_menus;
 mod panel;
 mod pick;

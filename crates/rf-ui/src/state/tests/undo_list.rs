@@ -252,6 +252,7 @@ fn history_dims_a_copy_that_changed_and_a_move_that_is_gone() {
         }],
         overwritten: 0,
         at: None,
+        by: rf_jobs::CopiedBy::Copy,
     };
     let mut changed = file("c.txt");
     changed.size = 7;

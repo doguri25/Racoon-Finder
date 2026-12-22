@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use rf_core::{Entry, EntryKind, ErrorKind, FileId, VPath, VolumeId};
 use rf_jobs::{
-    Control, CreatedItem, ItemFailure, MovedItem, SpeedMeter, Stage, TrashedItem, UndoRecord,
+    Control, CopiedBy, CreatedItem, ItemFailure, MovedItem, SpeedMeter, Stage, TrashedItem,
+    UndoRecord,
 };
 
 #[test]
@@ -266,6 +267,7 @@ fn undo_identity_survives_json_at_full_width() {
         created: vec![CreatedItem::from_entry(p, &e)],
         overwritten: 2,
         at: Some(std::time::SystemTime::now()),
+        by: CopiedBy::Copy,
     };
     let json = serde_json::to_string(&rec).unwrap();
     assert_eq!(serde_json::from_str::<UndoRecord>(&json).unwrap(), rec);

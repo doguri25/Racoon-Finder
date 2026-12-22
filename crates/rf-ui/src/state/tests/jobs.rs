@@ -1,9 +1,9 @@
 //! The file commands, the jobs, the toasts and the dialogs.
 
 use rf_jobs::{
-    ConflictPolicy, DeleteMethod, DeleteSpec, ErrorAction, ErrorAnswer, ErrorPolicy, FailureReason,
-    ItemFailure, JobEvent, JobSpec, Outcome, Stage, SymlinkMode, TransferItem, TransferMode,
-    TransferOptions, TransferSpec, UndoRecord,
+    ConflictPolicy, CopiedBy, DeleteMethod, DeleteSpec, ErrorAction, ErrorAnswer, ErrorPolicy,
+    FailureReason, ItemFailure, JobEvent, JobSpec, Outcome, Stage, SymlinkMode, TransferItem,
+    TransferMode, TransferOptions, TransferSpec, UndoRecord,
 };
 
 use super::*;
@@ -942,6 +942,7 @@ fn an_undo_never_offers_a_permanent_delete_by_itself() {
         created: Vec::new(),
         overwritten: 0,
         at: None,
+        by: CopiedBy::Copy,
     });
     let effects = finish(&mut state, 1, &spec, JobWork::Undo, |report| {
         report.outcome = Outcome::CompletedWithErrors;
@@ -1096,6 +1097,7 @@ fn an_undo_tells_what_it_deleted_for_good() {
         created: Vec::new(),
         overwritten: 0,
         at: None,
+        by: CopiedBy::Copy,
     });
     let effects = finish(&mut state, 1, &spec, JobWork::Undo, |report| {
         report

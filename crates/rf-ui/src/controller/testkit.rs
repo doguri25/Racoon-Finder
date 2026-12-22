@@ -16,8 +16,9 @@ use std::time::Duration;
 
 use rf_core::{Entry, ErrorKind, Os, VPath};
 use rf_jobs::{
-    CreatedItem, FailureReason, ItemFailure, JobEvent, JobId, JobReport, JobSpec, JobState,
-    Outcome, Progress, Stage, Totals, TransferMode, TransferOptions, TransferSpec, UndoRecord,
+    CopiedBy, CreatedItem, FailureReason, ItemFailure, JobEvent, JobId, JobReport, JobSpec,
+    JobState, Outcome, Progress, Stage, Totals, TransferMode, TransferOptions, TransferSpec,
+    UndoRecord,
 };
 use rf_vfs::ShellPlace;
 use slint::ComponentHandle;
@@ -285,6 +286,7 @@ impl Bench {
             }],
             overwritten: 0,
             at: None,
+            by: CopiedBy::Copy,
         };
         let mut report = JobReport::new(JobId(11), &copied);
         report.undo = Some(record.clone());

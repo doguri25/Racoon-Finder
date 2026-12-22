@@ -90,10 +90,12 @@
 
 **Interfaces:**
 - Consumes: `Provider::{pack, open_make}`, `Pieces`
-- Produces: `JobSpec::Pack(PackSpec { sources: Vec<VPath>, target: VPath, how: PackHow, piece: Option<u64>, conflict: ConflictPolicy, errors: ErrorPolicy })`, `JobKind::Pack`(`"pack"`), `PackSpec::may_run_again(&self) -> bool`(암호를 걸었으면 거짓), `UndoRecord::Copied`(만든 파일들)
+- Produces: `JobSpec::Pack(PackSpec { sources: Vec<VPath>, target: VPath, how: PackHow, piece: Option<u64>, conflict: ConflictPolicy, errors: ErrorPolicy })`, `JobKind::Pack`(`"pack"`), `JobSpec::can_run_again(&self) -> bool`(일지에서 되찾은 작업이 암호를 건 압축이면 거짓: 암호는 일지에 없다), `UndoRecord::Copied { by: CopiedBy::{Copy, Unpack, Pack} }`(만든 파일들. `by`는 되돌리기의 이름에만 쓴다)
 
-- [ ] 실패하는 테스트: `a_job_packs_a_folder`, `the_archive_has_its_name_only_when_it_is_whole`, `an_archive_in_the_packed_folder_is_not_in_itself`, `a_file_that_cannot_be_read_is_told_and_left_out`, `a_stopped_pack_leaves_nothing`, `a_taken_name_asks_or_gets_a_number`(조각이 하나라도 있으면 있는 것이다), `a_link_is_packed_as_a_link`, `mac_folder_settings_stay_out`(`.DS_Store`), `items_of_an_archive_can_be_packed`, `the_journal_holds_no_password`, `a_locked_pack_does_not_run_again_after_a_crash`, `the_undo_sends_the_archive_to_the_trash`
-- [ ] 구현하고 커밋: `feat: a job packs files into an archive`
+- [x] 실패하는 테스트: `a_job_packs_a_folder`, `the_archive_has_its_name_only_when_it_is_whole`, `an_archive_in_the_packed_folder_is_not_in_itself`, `a_file_that_cannot_be_read_is_told_and_left_out`, `a_stopped_pack_leaves_nothing`, `a_taken_name_asks_or_gets_a_number`(조각이 하나라도 있으면 있는 것이다), `a_link_is_packed_as_a_link`, `mac_folder_settings_stay_out`(`.DS_Store`), `items_of_an_archive_can_be_packed`, `the_journal_holds_no_password`, `a_locked_pack_does_not_run_again_after_a_crash`, `the_undo_sends_the_archive_to_the_trash`
+- [x] 구현하고 커밋: `feat: a job packs files into an archive`
+- 하나에 다 들어간 나누기는 조각 이름을 쓰지 않는다. 덮어쓰면서 조각이 줄면 남은 옛 조각을 지운다(새 압축 파일의 조각으로 읽히므로). 묶는 폴더 안에 있던 같은 이름의 압축 파일은 덮어쓰기일 때만 빠진다. 고른 것이 모두 실패하면 압축 파일을 만들지 않는다.
+- 되찾은 작업이 암호를 건 압축이면 '다시 실행'은 압축하기 창을 연다(Task 4): 암호만 다시 넣으면 된다.
 
 ### Task 4: 압축하기 창과 명령
 

@@ -55,6 +55,7 @@ pub(crate) fn run_undo(ctx: &mut Ctx<'_>, record: &UndoRecord) {
             created,
             overwritten,
             at,
+            by: _,
         } => undo_copy(ctx, created, *overwritten, *at),
         UndoRecord::Moved {
             moves,

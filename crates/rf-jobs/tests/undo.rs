@@ -15,8 +15,9 @@ use rf_jobs::testkit::{
     Fault, FaultyProvider, shutdown_with_grace, tree, wait_finished, write_tree,
 };
 use rf_jobs::{
-    CreateKind, DefaultLanes, EngineConfig, JobEngine, JobEvent, JobSpec, LaneId, LanePolicy,
-    NonInteractive, Outcome, Stage, TransferMode, TransferOptions, UndoHistory, UndoRecord,
+    CopiedBy, CreateKind, DefaultLanes, EngineConfig, JobEngine, JobEvent, JobSpec, LaneId,
+    LanePolicy, NonInteractive, Outcome, Stage, TransferMode, TransferOptions, UndoHistory,
+    UndoRecord,
 };
 use rf_vfs::Vfs;
 
@@ -950,6 +951,7 @@ mod beyond {
             created,
             overwritten: 0,
             at: None,
+            by: CopiedBy::Copy,
         };
         let rep = run_on(&JobSpec::Undo(record), &b.vfs(), &NonInteractive);
         let left: Vec<VPath> = names[..3].iter().map(|name| v(f.dst.join(name))).collect();

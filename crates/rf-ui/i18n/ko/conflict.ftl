@@ -18,6 +18,7 @@ conflict-card-incoming =
     { $work ->
         [copy] 복사해 올
         [unpack] 압축에서 꺼낼
+        [pack] 압축할
         [move] 옮겨 올
         [restore] 복원할
        *[other] 가져올
@@ -43,6 +44,7 @@ conflict-skip =
     } { $work ->
         [copy] 복사하지 않습니다
         [unpack] 꺼내지 않습니다
+        [pack] 압축하지 않습니다
         [move] 옮기지 않습니다
         [restore] 휴지통에 그대로 둡니다
        *[other] 가져오지 않습니다
@@ -51,6 +53,7 @@ conflict-overwrite =
     있던 파일을 { $work ->
         [copy] 복사해 올
         [unpack] 압축에서 꺼낼
+        [pack] 압축할
         [move] 옮겨 올
         [restore] 복원할
        *[other] 가져올
@@ -64,6 +67,7 @@ conflict-newer-overwrites =
     { $work ->
         [copy] 복사해 올
         [unpack] 압축에서 꺼낼
+        [pack] 압축할
         [move] 옮겨 올
         [restore] 복원할
        *[other] 가져올
@@ -72,6 +76,7 @@ conflict-newer-skips =
     { $work ->
         [copy] 복사해 올
         [unpack] 압축에서 꺼낼
+        [pack] 압축할
         [move] 옮겨 올
         [restore] 복원할
        *[other] 가져올

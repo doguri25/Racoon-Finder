@@ -18,6 +18,7 @@ conflict-card-incoming =
     } { $work ->
         [copy] to copy
         [unpack] to unpack
+        [pack] to pack
         [move] to move
         [restore] to restore
        *[other] coming in
@@ -39,6 +40,7 @@ conflict-skip =
     } { $work ->
         [copy] won't be copied
         [unpack] won't be unpacked
+        [pack] won't be packed
         [move] won't be moved
         [restore] stays in the { $os ->
             [windows] Recycle Bin
@@ -50,6 +52,7 @@ conflict-overwrite =
     Replaces the existing file with the one { $work ->
         [copy] to copy
         [unpack] to unpack
+        [pack] to pack
         [move] to move
         [restore] to restore
        *[other] coming in
@@ -63,6 +66,7 @@ conflict-newer-overwrites =
     The file { $work ->
         [copy] to copy
         [unpack] to unpack
+        [pack] to pack
         [move] to move
         [restore] to restore
        *[other] coming in
@@ -71,6 +75,7 @@ conflict-newer-skips =
     The file { $work ->
         [copy] to copy
         [unpack] to unpack
+        [pack] to pack
         [move] to move
         [restore] to restore
        *[other] coming in

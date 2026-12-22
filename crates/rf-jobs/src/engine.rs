@@ -114,7 +114,7 @@ where
 pub struct LaneId(pub u32);
 
 impl LaneId {
-    /// The lane of the long jobs: transfers and deletes.
+    /// The lane of the long jobs: transfers, deletes and archives.
     pub const MAIN: LaneId = LaneId(0);
     /// The lane of the one-step jobs, renames and creates, which should not wait behind a copy.
     pub const QUICK: LaneId = LaneId(1);
@@ -157,6 +157,7 @@ impl LanePolicy for DefaultLanes {
             JobSpec::Transfer(_)
             | JobSpec::Delete(_)
             | JobSpec::DeleteCopies(_)
+            | JobSpec::Pack(_)
             | JobSpec::RestoreFromTrash { .. }
             | JobSpec::DeleteFromTrash { .. }
             | JobSpec::Undo(_) => LaneId::MAIN,

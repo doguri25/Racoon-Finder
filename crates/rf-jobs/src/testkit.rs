@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use rf_core::{Entry, Error, Result, Scheme, VPath, VolumeId};
 use rf_vfs::{
     CancelToken, Capabilities, DataRanges, DeleteMode, Deleted, DiskSpace, LinkTarget,
-    LocalProvider, MetadataPatch, Password, Provider, ReadStream, RenameMode, TrashItem, Vfs,
-    WatchHandle, WatchSink, WriteMode, WriteStream,
+    LocalProvider, MakeMode, MakeStream, MetadataPatch, Password, Provider, ReadStream, RenameMode,
+    TrashItem, Vfs, WatchHandle, WatchSink, WriteMode, WriteStream,
 };
 
 use crate::conflict::{Conflict, ConflictAnswer};
@@ -312,7 +312,7 @@ pub fn shutdown_with_grace(engine: &JobEngine, timeout: Duration, grace: Duratio
 
 /// A fault for a [`FaultyProvider`] to inject.
 ///
-/// `file` counts the provider's `open_write` calls from 0, in the order they were made, failed
+/// `file` counts the provider's `open_write` and `open_make` calls from 0, in the order they were made, failed
 /// ones included; `call` counts its `rename` calls the same way.
 ///
 /// The faults with `after` (`FailWrite`, `DiskFull`, `Crash`) strike on the first `write`
@@ -564,7 +564,32 @@ impl FaultyProvider {
         vfs
     }
 
-    /// How many times `open_write` was called.
+    /// The number of the file that is opened now.
+    fn next_write(&self) -> usize {
+        let mut counters = self.counters();
+        counters.opened_writes += 1;
+        counters.opened_writes - 1
+    }
+
+    /// `inner`, which writes the file number `file` at `path`, with the faults of that file.
+    fn faulty<S: ?Sized>(&self, inner: Box<S>, path: &VPath, file: usize) -> FaultyWriter<S> {
+        let faults = self.faults.iter();
+        FaultyWriter {
+            inner: Some(inner),
+            path: path.clone(),
+            faults: faults
+                .filter(|fault| fault.file() == Some(file))
+                .cloned()
+                .collect(),
+            no_holes: self.faults.contains(&Fault::NoHoles),
+            written: 0,
+            started: false,
+            struck: None,
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// How many times `open_write` and `open_make` were called.
     pub fn opened_writes(&self) -> usize {
         self.counters().opened_writes
     }
@@ -870,28 +895,15 @@ impl Provider for FaultyProvider {
     }
 
     fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>> {
-        let file = {
-            let mut counters = self.counters();
-            counters.opened_writes += 1;
-            counters.opened_writes - 1
-        };
+        let file = self.next_write();
         let inner = self.inner.open_write(path, mode)?;
-        let faults = self
-            .faults
-            .iter()
-            .filter(|fault| fault.file() == Some(file))
-            .cloned()
-            .collect();
-        Ok(Box::new(FaultyWriter {
-            inner: Some(inner),
-            path: path.clone(),
-            faults,
-            no_holes: self.faults.contains(&Fault::NoHoles),
-            written: 0,
-            started: false,
-            struck: None,
-            shared: Arc::clone(&self.shared),
-        }))
+        Ok(Box::new(self.faulty(inner, path, file)))
+    }
+
+    fn open_make(&self, path: &VPath, mode: MakeMode) -> Result<Box<dyn MakeStream>> {
+        let file = self.next_write();
+        let inner = self.inner.open_make(path, mode)?;
+        Ok(Box::new(self.faulty(inner, path, file)))
     }
 
     fn space(&self, path: &VPath) -> Result<Option<DiskSpace>> {
@@ -1045,9 +1057,9 @@ impl ReadStream for FaultyReader {
 
 /// A file a [`FaultyProvider`] writes, with the faults of its `open_write` number.
 #[derive(Debug)]
-struct FaultyWriter {
+struct FaultyWriter<S: ?Sized> {
     /// `None` once a crash has closed it.
-    inner: Option<Box<dyn WriteStream>>,
+    inner: Option<Box<S>>,
     path: VPath,
     faults: Vec<Fault>,
     /// Whether the provider has [`Fault::NoHoles`].
@@ -1061,7 +1073,7 @@ struct FaultyWriter {
     shared: Arc<Shared>,
 }
 
-impl FaultyWriter {
+impl<S: Write + ?Sized> FaultyWriter<S> {
     fn has(&self, wanted: impl Fn(&Fault) -> bool) -> bool {
         self.faults.iter().any(wanted)
     }
@@ -1095,10 +1107,24 @@ impl FaultyWriter {
         }
     }
 
-    fn stream(&mut self) -> io::Result<&mut Box<dyn WriteStream>> {
+    fn stream(&mut self) -> io::Result<&mut Box<S>> {
         self.inner
             .as_mut()
             .ok_or_else(|| io::Error::other("the stream is closed"))
+    }
+
+    /// The inner stream, to be finished.
+    fn last(&mut self) -> Result<Box<S>> {
+        let inner = self.inner.take();
+        let error = if self.has(|fault| matches!(fault, Fault::FailFinish { .. })) {
+            // The inner stream is dropped, so the file is closed without a sync.
+            io::Error::other("injected fsync failure")
+        } else if let Some(stream) = inner {
+            return Ok(stream);
+        } else {
+            io::Error::other("the stream is closed")
+        };
+        Err(Error::io("finish", self.path.clone(), error))
     }
 
     /// Flushes and closes the inner stream, says so, and stops this thread for good.
@@ -1113,7 +1139,7 @@ impl FaultyWriter {
     }
 }
 
-impl Write for FaultyWriter {
+impl<S: Write + ?Sized> Write for FaultyWriter<S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.start();
         let len = u64::try_from(buf.len()).unwrap_or(u64::MAX);
@@ -1146,20 +1172,9 @@ impl Write for FaultyWriter {
     }
 }
 
-impl WriteStream for FaultyWriter {
+impl WriteStream for FaultyWriter<dyn WriteStream> {
     fn finish(mut self: Box<Self>) -> Result<()> {
-        let inner = self.inner.take();
-        if self.has(|fault| matches!(fault, Fault::FailFinish { .. })) {
-            // The inner stream is dropped, so the file is closed without a sync.
-            drop(inner);
-            let error = io::Error::other("injected fsync failure");
-            return Err(Error::io("finish", self.path.clone(), error));
-        }
-        let Some(stream) = inner else {
-            let error = io::Error::other("the stream is closed");
-            return Err(Error::io("finish", self.path.clone(), error));
-        };
-        stream.finish()
+        self.last()?.finish()
     }
 
     /// Passed on, without counting toward the byte count of a fault, unless a fault with a byte
@@ -1175,6 +1190,28 @@ impl WriteStream for FaultyWriter {
             },
         };
         Err(Error::io("write_hole", self.path.clone(), error))
+    }
+}
+
+impl Read for FaultyWriter<dyn MakeStream> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream()?.read(buf)
+    }
+}
+
+impl Seek for FaultyWriter<dyn MakeStream> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.stream()?.seek(to)
+    }
+}
+
+impl MakeStream for FaultyWriter<dyn MakeStream> {
+    fn cut(&mut self) -> io::Result<()> {
+        self.stream()?.cut()
+    }
+
+    fn finish(mut self: Box<Self>) -> Result<()> {
+        self.last()?.finish()
     }
 }
 

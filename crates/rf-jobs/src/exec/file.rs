@@ -447,7 +447,7 @@ impl Content<'_, '_> {
 /// open's refusal of an item that is no regular file (`rf_platform::is_not_a_regular_file`)
 /// has the reason `NotARegularFile`; any other error, an `Unsupported` of a provider that
 /// cannot read at all among them, has none.
-fn open_failed(error: Error) -> Failed {
+pub(crate) fn open_failed(error: Error) -> Failed {
     let not_a_file = matches!(
         &error,
         Error::Io { source, .. } if rf_platform::is_not_a_regular_file(source)

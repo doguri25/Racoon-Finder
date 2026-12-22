@@ -45,6 +45,9 @@ pub use resolver::{
 pub use rf_platform::LinkKind;
 pub use spec::{
     ConflictPolicy, CopyOf, CreateKind, DeleteCopiesSpec, DeleteMethod, DeleteSpec, ErrorPolicy,
-    JobKind, JobSpec, SymlinkMode, TransferItem, TransferMode, TransferOptions, TransferSpec,
+    JobKind, JobSpec, PackSpec, SymlinkMode, TransferItem, TransferMode, TransferOptions,
+    TransferSpec,
 };
-pub use undo::{CreatedItem, MovedItem, TrashedItem, UNDO_LIMIT, UndoHistory, UndoRecord};
+pub use undo::{
+    CopiedBy, CreatedItem, MovedItem, TrashedItem, UNDO_LIMIT, UndoHistory, UndoRecord,
+};

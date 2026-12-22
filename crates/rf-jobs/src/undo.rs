@@ -61,6 +61,27 @@ pub struct TrashedItem {
     pub stamp: Option<TrashStamp>,
 }
 
+/// What a job that left [`UndoRecord::Copied`] did: each is undone as a copy is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CopiedBy {
+    #[default]
+    Copy,
+    /// It took items out of archives.
+    Unpack,
+    /// It made an archive.
+    Pack,
+}
+
+impl CopiedBy {
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde gives what it asks about by reference"
+    )]
+    fn is_copy(&self) -> bool {
+        *self == CopiedBy::Copy
+    }
+}
+
 /// How to reverse one finished job.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -84,6 +105,9 @@ pub enum UndoRecord {
         /// it can still be got back.
         #[serde(default)]
         at: Option<SystemTime>,
+        /// What kind of job it was, for its name alone.
+        #[serde(default, skip_serializing_if = "CopiedBy::is_copy")]
+        by: CopiedBy,
     },
     Moved {
         moves: Vec<MovedItem>,

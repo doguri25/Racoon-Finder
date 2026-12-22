@@ -1,6 +1,7 @@
 # Jobs: the rows of the job panel, the notices of jobs that ended, the tray.
 #
-# $work is what a job does: copy, move, open (opening a file of an archive), trash (to the Recycle
+# $work is what a job does: copy, move, unpack, pack (making an archive), open (opening a file of an
+# archive), trash (to the Recycle
 # Bin or Trash), delete (for good), rename, create, link (making links), restore (from the Recycle
 # Bin or Trash), undo, redo, other (work this version has no name for).
 
@@ -9,6 +10,7 @@
 job-noun-copy = Copy
 job-noun-move = Move
 job-noun-unpack = Unpack
+job-noun-pack = Pack
 job-noun-open = Open
 job-noun-trash = { $os ->
         [windows] Move to Recycle Bin
@@ -34,6 +36,7 @@ job-doing =
     { $work ->
         [copy] Copying
         [unpack] Unpacking
+        [pack] Packing
         [move] Moving
         [open] Opening
         [trash] { $os ->
@@ -53,6 +56,7 @@ job-done =
     { $work ->
         [copy] Copied
         [unpack] Unpacked
+        [pack] Packed
         [move] Moved
         [trash] { $os ->
             [windows] Moved to the Recycle Bin
@@ -71,6 +75,7 @@ job-done-with-errors =
     { $work ->
         [copy] Copied
         [unpack] Unpacked
+        [pack] Packed
         [move] Moved
         [trash] { $os ->
             [windows] Moved to the Recycle Bin
@@ -89,6 +94,7 @@ job-cancelled =
     { $work ->
         [copy] Copying
         [unpack] Unpacking
+        [pack] Packing
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -107,6 +113,7 @@ job-aborted =
     { $work ->
         [copy] Copying
         [unpack] Unpacking
+        [pack] Packing
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -126,6 +133,7 @@ job-ended =
     { $work ->
         [copy] Copying
         [unpack] Unpacking
+        [pack] Packing
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -169,6 +177,7 @@ job-report-done =
     { $work ->
         [copy] { $count } copied
         [unpack] { $count } unpacked
+        [pack] { $count } packed
         [move] { $count } moved
         [trash] { $count } moved to the { $os ->
             [windows] Recycle Bin
@@ -209,6 +218,7 @@ job-notice-done =
     { $work ->
         [copy] Copying
         [unpack] Unpacking
+        [pack] Packing
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -230,6 +240,7 @@ job-notice-done-with-errors =
     { $work ->
         [copy] Copying
         [unpack] Unpacking
+        [pack] Packing
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -276,6 +287,7 @@ job-items-done =
         } { $work ->
             [copy] copied
             [unpack] unpacked
+            [pack] packed
             [move] moved
             [trash] moved to the { $os ->
                 [windows] Recycle Bin
@@ -304,6 +316,7 @@ job-items-partly-done =
     } { $work ->
         [copy] copied
         [unpack] unpacked
+        [pack] packed
         [move] moved
         [trash] moved to the { $os ->
             [windows] Recycle Bin
@@ -355,6 +368,8 @@ job-gone-instead =
 job-undone =
     Undid { $work ->
         [copy] the copy
+        [unpack] unpacking
+        [pack] packing
         [move] the move
         [trash] moving to the { $os ->
             [windows] Recycle Bin
@@ -377,6 +392,14 @@ job-create-refused = Couldn't create the new { $kind ->
     }: { $reason }
 job-rename-refused = Couldn't rename: { $reason }
 job-failures-title = Items Not Processed
+# An archive that was made. $name: its name, that of the first part when it is split.
+job-packed = Archive created: { $name }
+job-packed-pieces = Archive created in { $count } parts: { $name }
+job-packed-without = Archive created without { $count ->
+        [one] one item
+       *[other] { $count } items
+    } that couldn't be added: { $name }
+job-pack-refused = Couldn't create the archive: { $reason }
 
 ## A job that was stopped (words::job_stopped: the parts are joined with " · ",
 ## words::job_stopped_note)
@@ -385,6 +408,7 @@ job-stopped =
     { $work ->
         [copy] Copying
         [unpack] Unpacking
+        [pack] Packing
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -410,6 +434,7 @@ job-stopped-note-last =
     { $work ->
         [copy] Copying
         [unpack] Unpacking
+        [pack] Packing
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -429,6 +454,7 @@ job-stopped-note-left =
     { $work ->
         [copy] Copying
         [unpack] Unpacking
+        [pack] Packing
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -448,6 +474,7 @@ job-stopped-note-left =
     } not processed. To finish, start { $work ->
         [copy] copying
         [unpack] unpacking
+        [pack] packing
         [move] moving
         [trash] moving to the { $os ->
             [windows] Recycle Bin
@@ -467,6 +494,7 @@ job-stopped-note =
     { $work ->
         [copy] Copying
         [unpack] Unpacking
+        [pack] Packing
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -483,6 +511,7 @@ job-stopped-note =
     } stopped at the items below, and the items after them were not processed. To finish, start { $work ->
         [copy] copying
         [unpack] unpacking
+        [pack] packing
         [move] moving
         [trash] moving to the { $os ->
             [windows] Recycle Bin
@@ -504,6 +533,7 @@ error-ask-title =
     An error occurred while { $work ->
         [copy] copying
         [unpack] unpacking
+        [pack] packing
         [move] moving
         [trash] moving to the { $os ->
             [windows] Recycle Bin

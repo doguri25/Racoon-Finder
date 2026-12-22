@@ -696,7 +696,7 @@ mod tests {
         TransferMode, TransferOptions, TransferSpec,
     };
     use crate::testkit::{Fault, FaultyProvider, temp_files};
-    use crate::undo::{CreatedItem, MovedItem, TrashedItem, UndoRecord};
+    use crate::undo::{CopiedBy, CreatedItem, MovedItem, TrashedItem, UndoRecord};
     use rf_platform::LinkKind;
 
     const A: JobId = JobId(1);
@@ -1270,6 +1270,7 @@ mod tests {
             }],
             overwritten: 2,
             at: None,
+            by: CopiedBy::Copy,
         };
         assert_eq!(serde_json::from_str::<UndoRecord>(older).unwrap(), without);
         // A move's record from before the files it replaced and the folders it made for the
@@ -1464,6 +1465,7 @@ mod tests {
                     created: copied,
                     overwritten: 2,
                     at: Some(golden_time()),
+                    by: CopiedBy::Copy,
                 },
                 r#"{"Copied":{"created":[{"path":"remote://p/d/a.txt","is_dir":false,"size":3,"modified":{"secs_since_epoch":1000000000,"nanos_since_epoch":500},"identity":[1,7]},{"path":"remote://p/d","is_dir":true,"size":0,"modified":null,"identity":null}],"overwritten":2,"at":{"secs_since_epoch":1000000000,"nanos_since_epoch":500}}}"#,
             ),
