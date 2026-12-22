@@ -13,6 +13,7 @@ use rf_core::{Attributes, EntryKind};
 use super::{Area, Disc, List, SECTOR, broken};
 use crate::fields::Fields;
 use crate::index::{Item, RawName};
+use crate::times::system_time;
 
 /// [`SECTOR`], for what is in memory.
 const SECTOR_LEN: usize = 2048;
@@ -498,6 +499,6 @@ fn at(when: [i16; 6], hundredths: i16, east: u8) -> Option<SystemTime> {
     let date = civil::Date::new(year, small(month)?, small(day)?).ok()?;
     let time = civil::Time::new(small(hour)?, small(minute)?, small(second)?, 0).ok()?;
     let offset = Offset::from_seconds(i32::from(east.cast_signed()) * 15 * 60).ok()?;
-    let time = SystemTime::from(offset.to_timestamp(date.to_datetime(time)).ok()?);
+    let time = system_time(offset.to_timestamp(date.to_datetime(time)).ok()?)?;
     time.checked_add(Duration::from_millis(u64::try_from(hundredths).ok()? * 10))
 }

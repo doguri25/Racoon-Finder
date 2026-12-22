@@ -2,13 +2,24 @@
 
 use std::time::{Duration, SystemTime};
 
-use jiff::civil;
 use jiff::tz::TimeZone;
+use jiff::{Timestamp, civil};
 
 /// `seconds` since 1970.
 pub(crate) fn unix_time(seconds: i64) -> Option<SystemTime> {
     let by = Duration::from_secs(seconds.unsigned_abs());
     if seconds < 0 {
+        SystemTime::UNIX_EPOCH.checked_sub(by)
+    } else {
+        SystemTime::UNIX_EPOCH.checked_add(by)
+    }
+}
+
+/// The time of the system at `at`. Windows has none before 1601, and an archive can say one: that
+/// of the library itself would panic there.
+pub(crate) fn system_time(at: Timestamp) -> Option<SystemTime> {
+    let by = at.as_duration().unsigned_abs();
+    if at < Timestamp::UNIX_EPOCH {
         SystemTime::UNIX_EPOCH.checked_sub(by)
     } else {
         SystemTime::UNIX_EPOCH.checked_add(by)
@@ -42,7 +53,7 @@ pub(crate) fn dos_time(date: u16, time: u16) -> Option<SystemTime> {
         0,
     )
     .ok()?;
-    Some(when.to_zoned(TimeZone::system()).ok()?.timestamp().into())
+    system_time(when.to_zoned(TimeZone::system()).ok()?.timestamp())
 }
 
 #[cfg(test)]
@@ -68,6 +79,12 @@ mod tests {
             .to_zoned(TimeZone::system())
             .expect("a time");
         assert_eq!(dos_time(date, time), Some(when.timestamp().into()));
+        assert_eq!(system_time(when.timestamp()), Some(when.timestamp().into()));
+        let half: Timestamp = "1969-12-31T23:59:59.5Z".parse().expect("a time");
+        let before = SystemTime::UNIX_EPOCH.checked_sub(Duration::from_millis(500));
+        assert_eq!(system_time(half), before);
+        let old: Timestamp = "1500-01-01T00:00:00Z".parse().expect("a time");
+        assert_eq!(system_time(old).is_none(), cfg!(windows));
         assert_eq!(dos_time(0, 0), None, "no month 0");
         assert_eq!(dos_time(u16::MAX, u16::MAX), None);
     }

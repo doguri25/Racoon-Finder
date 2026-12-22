@@ -12,6 +12,7 @@ use rf_core::{Attributes, EntryKind};
 use super::{Area, Disc, List, broken};
 use crate::fields::Fields;
 use crate::index::{Item, RawName};
+use crate::times::system_time;
 
 /// The sizes a block has, the one of discs first.
 const BLOCKS: [u64; 4] = [2048, 512, 4096, 1024];
@@ -317,5 +318,5 @@ fn time(said: &[u8]) -> Option<SystemTime> {
         time.to_zoned(TimeZone::system()).ok()?.timestamp()
     };
     let rest = small[0] * 10_000 + small[1] * 100 + small[2];
-    SystemTime::from(time).checked_add(Duration::from_micros(rest))
+    system_time(time)?.checked_add(Duration::from_micros(rest))
 }
