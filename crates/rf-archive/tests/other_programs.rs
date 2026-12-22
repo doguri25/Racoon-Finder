@@ -12,17 +12,20 @@ use std::process::Command;
 use common::{at, noise, provider};
 use make::{adding, again, begin, dir, end, file, replace};
 use rf_vfs::{Changes, Lock, PackFormat, PackHow, Password, Provider};
+use unicode_normalization::UnicodeNormalization;
 
 const WORD: &str = "a secret 1";
 
 /// What 7-Zip unpacks from `archive`: the files, each with its bytes, and the folders, which have
-/// none. `None` when there is no 7-Zip here.
+/// none. `None` when there is no 7-Zip here. On macOS it takes the letters of a name apart, which are
+/// put together here.
 fn unpacked(archive: &Path) -> Option<BTreeMap<String, Option<Vec<u8>>>> {
     fn walk(dir: &Path, above: &str, found: &mut BTreeMap<String, Option<Vec<u8>>>) {
         for entry in std::fs::read_dir(dir).expect("listed") {
             let path = entry.expect("listed").path();
             let name = path.file_name().and_then(|name| name.to_str());
-            let name = format!("{above}{}", name.expect("text"));
+            let name: String = name.expect("text").nfc().collect();
+            let name = format!("{above}{name}");
             if path.is_dir() {
                 walk(&path, &format!("{name}/"), found);
                 found.insert(name, None);
@@ -75,7 +78,7 @@ fn seven_zip_reads_what_this_app_makes_and_changes() {
             lock,
             ..PackHow::default()
         };
-        let name = format!("{number}{}", format.ending());
+        let name = format!("{number}.{}", format.ending());
         let (mut to, root) = begin(work.path(), &name, &how);
         dir(&mut *to, "사진");
         dir(&mut *to, "사진/빈 폴더");
