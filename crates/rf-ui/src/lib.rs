@@ -7,6 +7,7 @@ use slint::ComponentHandle;
 
 pub mod controller;
 pub mod dialogs;
+pub mod files;
 pub mod format;
 pub mod hashing;
 pub mod history;
@@ -220,7 +221,9 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     let saver = settings::Saver::new(paths.config_dir().to_owned(), loaded.writable);
     let window = ui_bridge::new_main_window()?;
     window.set_app_title(rf_core::identity::DISPLAY_NAME.into());
+    let files = files::Files::new(paths.cache_dir().join("archives"));
     let jobs = jobs::Jobs::start(
+        files.all(),
         paths.data_dir(),
         controller::job_event,
         controller::post_question,
@@ -232,6 +235,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
         hidden,
         settings: loaded.settings,
         saver: saver.clone(),
+        files,
         log_dir: rf_core::VPath::local(paths.log_dir()).ok(),
         cache_dir: paths.cache_dir().to_owned(),
         settings_backup: loaded.backup,

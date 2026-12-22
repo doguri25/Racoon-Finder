@@ -232,8 +232,13 @@ mod tests {
             windows::clear();
             let dir = tempfile::tempdir().expect("a temporary folder");
             let root = dir.path().canonicalize().expect("the folder's real path");
-            let jobs =
-                Jobs::start(&root.join("journal"), |_| {}, |_| false).expect("the job engine");
+            let jobs = Jobs::start(
+                rf_vfs::Vfs::with_local_and_shell(),
+                &root.join("journal"),
+                |_| {},
+                |_| false,
+            )
+            .expect("the job engine");
             let settings = Settings {
                 windows: vec![WindowSession::default(), WindowSession::default()],
                 active_window: 1,
@@ -241,7 +246,8 @@ mod tests {
                 ..Settings::default()
             };
             let saver = Saver::new(root.join("config"), true);
-            let mut shared = Shared::new(jobs.clone(), settings.clone(), saver.clone());
+            let files = crate::files::Files::new(root.join("archives"));
+            let mut shared = Shared::new(jobs.clone(), files, settings.clone(), saver.clone());
             let tray = Rc::new(TrayRecord::default());
             tray.offered.set(true);
             shared.tray = Rc::new(Tray::new(Box::new(Rc::clone(&tray))));

@@ -277,6 +277,17 @@ impl VPath {
         }
     }
 
+    /// The file or folder of a disk this address is in: for one in an archive the archive's file,
+    /// or the file of the outermost one, and for any other address itself.
+    #[must_use]
+    pub fn outermost(&self) -> VPath {
+        let mut at = self.clone();
+        while let Some(file) = at.holder() {
+            at = file;
+        }
+        at
+    }
+
     /// The folder a person goes up to from here: the [`VPath::parent`], and from the root of an
     /// archive the folder that holds its file. `None` for any other root.
     pub fn above(&self) -> Option<VPath> {

@@ -85,6 +85,8 @@ export struct PickView {
     can-confirm: bool,
     // It chooses where a job's log goes (PICK-09): no move/copy toggle and no conflict policy.
     for-log: bool,
+    // The items can be moved as well as copied; else there is no toggle.
+    can-move: bool,
 }
 
 // The name of one of the items.
@@ -272,13 +274,16 @@ export component PickDialog inherits DialogFrame {
     }
 
     // Whether stop `at` takes the keys now: a button that is off does not, nor the move/copy
-    // toggle and the conflict policy of the picker of a log, which has none, nor the box of the
-    // links, which a copy alone has.
+    // toggle and the conflict policy where there is none (a log, the items of an archive), nor the
+    // box of the links, which a copy alone has.
     pure function can-stop(at: int) -> bool {
         if (at == 2) {
             return root.view.can-make-folder && !path.composing;
         }
-        if (at == 3 || at == 4) {
+        if (at == 3) {
+            return root.view.can-move;
+        }
+        if (at == 4) {
             return !root.view.for-log;
         }
         if (at == 5) {
@@ -489,7 +494,7 @@ export component PickDialog inherits DialogFrame {
                         }
                     }
                 }
-                if !root.view.for-log: VerticalLayout {
+                if root.view.can-move: VerticalLayout {
                     alignment: start;
 
                     SegmentTrack {

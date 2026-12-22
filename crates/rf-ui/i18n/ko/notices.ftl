@@ -17,6 +17,11 @@ notice-folder-gone =
         [parent] 상위 폴더
        *[home] 홈 폴더
     }로 옮겼습니다
+notice-archive-gone =
+    압축 파일 ‘{ $name }’이(가) 없어져 { $to ->
+        [parent] 들어 있던 폴더
+       *[home] 홈 폴더
+    }로 옮겼습니다
 notice-folder-gone-sync-off =
     ‘{ $name }’ 폴더가 없어져 { $to ->
         [parent] 상위 폴더

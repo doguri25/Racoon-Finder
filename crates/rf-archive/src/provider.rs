@@ -207,7 +207,8 @@ fn open_any(
 }
 
 impl ArchiveProvider {
-    /// A provider that keeps what it must keep for a while in files of the folder `temp`.
+    /// A provider that keeps what it must keep for a while in files of the folder `temp`, which it
+    /// makes when it is not there.
     pub fn new(temp: PathBuf) -> ArchiveProvider {
         ArchiveProvider {
             temp,
@@ -217,6 +218,13 @@ impl ArchiveProvider {
             open: Mutex::default(),
             passes: Arc::default(),
         }
+    }
+
+    /// The folder for what is kept for a while, there by now. Without it, what does not fit in
+    /// memory fails then with its reason.
+    fn temp(&self) -> PathBuf {
+        let _ = std::fs::create_dir_all(&self.temp);
+        self.temp.clone()
     }
 
     pub fn options(&self) -> Options {
@@ -476,7 +484,7 @@ impl ArchiveProvider {
         }
         let place = self.place(file, false, cancel, deep + 1)?;
         let inner = self.open_item(place, file)?;
-        match Spool::fill(&mut Stoppable(inner, cancel.clone()), &self.temp) {
+        match Spool::fill(&mut Stoppable(inner, cancel.clone()), &self.temp()) {
             Ok(spool) => Ok(Part::Spooled(Arc::new(spool))),
             Err(_) if cancel.is_cancelled() => Err(Error::Cancelled),
             Err(error) => Err(Error::io("open", file.clone(), error)),
@@ -524,7 +532,7 @@ impl ArchiveProvider {
                 .and_then(|pass| pass.open(at, &passwords))
                 .unwrap_or_else(|| pass::open(&*backend, at, &passwords))
         });
-        ItemStream::open(reopen, size, self.temp.clone())
+        ItemStream::open(reopen, size, self.temp())
     }
 
     /// The text of the link at `place`.
@@ -852,7 +860,7 @@ impl Provider for ArchiveProvider {
             .into_iter()
             .filter_map(|(archive, files)| {
                 let backend = Arc::clone(&archive.backend);
-                Pass::new(backend, files, cancel.clone(), self.temp.clone()).map(Arc::new)
+                Pass::new(backend, files, cancel.clone(), self.temp()).map(Arc::new)
             })
             .collect();
         if mine.is_empty() {

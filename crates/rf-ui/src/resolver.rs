@@ -3,8 +3,8 @@
 //! A job asks on its own worker thread and waits for the answer, which stops its lane (and only
 //! its lane) meanwhile. [`UiResolver`] hands the question to the UI thread as a [`Question`],
 //! through the `post` function it was made with, and waits on a channel until the window calls
-//! [`UiResolver::answer_conflict`], [`UiResolver::answer_error`] or
-//! [`UiResolver::answer_preflight`] with the question's id. No lock is held while it waits, and
+//! [`UiResolver::answer_conflict`], [`UiResolver::answer_error`], [`UiResolver::answer_preflight`]
+//! or [`UiResolver::answer_password`] with the question's id. No lock is held while it waits, and
 //! the window holds nothing of its own for the question but the window that shows it: the
 //! answer comes back as a call of its own, from another turn of the event loop.
 //!
@@ -27,7 +27,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rf_jobs::{
     Conflict, ConflictAction, ConflictAnswer, ErrorAction, ErrorAnswer, Issue, ItemFailure, JobId,
-    PreflightAnswer, Resolver,
+    PasswordAnswer, PasswordAsk, PreflightAnswer, Resolver,
 };
 
 /// The number of one question, unique for one [`UiResolver`].
@@ -36,8 +36,8 @@ pub type QuestionId = u64;
 /// A question of a job for the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
-    /// What [`UiResolver::answer_conflict`], [`UiResolver::answer_error`] or
-    /// [`UiResolver::answer_preflight`] answers.
+    /// What [`UiResolver::answer_conflict`], [`UiResolver::answer_error`],
+    /// [`UiResolver::answer_preflight`] or [`UiResolver::answer_password`] answers.
     pub id: QuestionId,
     /// The job that asks.
     pub job: JobId,
@@ -53,6 +53,8 @@ pub enum Asked {
     Error(Box<ItemFailure>),
     /// The pre-flight check found problems on the target before anything was written.
     Preflight(Vec<Issue>),
+    /// The items are locked with a password (ARC-08).
+    Password(PasswordAsk),
 }
 
 /// The channel an open question waits on.
@@ -60,6 +62,7 @@ enum Waiting {
     Conflict(Sender<ConflictAnswer>),
     Error(Sender<ErrorAnswer>),
     Preflight(Sender<PreflightAnswer>),
+    Password(Sender<Option<PasswordAnswer>>),
 }
 
 impl Waiting {
@@ -74,6 +77,9 @@ impl Waiting {
             }
             Waiting::Preflight(answer) => {
                 let _ = answer.send(PreflightAnswer::Cancel);
+            }
+            Waiting::Password(answer) => {
+                let _ = answer.send(None);
             }
         }
     }
@@ -156,9 +162,19 @@ impl UiResolver {
         }
     }
 
+    /// Answers the question for a password `id`, with none to leave out what is locked; `false`
+    /// when it is not open.
+    pub fn answer_password(&self, id: QuestionId, answer: Option<PasswordAnswer>) -> bool {
+        let waiting = self.take(id, |waiting| matches!(waiting, Waiting::Password(_)));
+        match waiting {
+            Some(Waiting::Password(channel)) => channel.send(answer).is_ok(),
+            _ => false,
+        }
+    }
+
     /// Answers every open question with its cancelling choice (`ConflictAction::Cancel`,
-    /// `PreflightAnswer::Cancel`, and [`SKIP_ERROR`] for an item that failed), and every later
-    /// question at once. For the app's end, after `JobEngine::shutdown` (see the
+    /// `PreflightAnswer::Cancel`, no password, and [`SKIP_ERROR`] for an item that failed), and
+    /// every later question at once. For the app's end, after `JobEngine::shutdown` (see the
     /// [module](self) documentation).
     pub fn release_all(&self) {
         let released: Vec<Waiting> = {
@@ -248,6 +264,10 @@ impl Resolver for UiResolver {
             Waiting::Preflight,
             PreflightAnswer::Cancel,
         )
+    }
+
+    fn password(&self, job: JobId, ask: &PasswordAsk) -> Option<PasswordAnswer> {
+        self.ask(job, Asked::Password(ask.clone()), Waiting::Password, None)
     }
 }
 
@@ -339,6 +359,32 @@ mod tests {
             assert!(!resolver.answer_error(question.id, answer));
             assert_eq!(resolver.open_questions(), 0);
         }
+    }
+
+    #[test]
+    fn a_password_reaches_the_job_that_asks() {
+        let (resolver, questions) = resolver();
+        let ask = PasswordAsk {
+            archive: VPath::local(std::env::temp_dir().join("a.zip")).expect("a local path"),
+            wrong: false,
+        };
+        let answer = PasswordAnswer {
+            password: rf_vfs::Password::new("secret"),
+            keep: true,
+        };
+        for given in [Some(answer), None] {
+            let worker = {
+                let (resolver, ask) = (Arc::clone(&resolver), ask.clone());
+                std::thread::spawn(move || resolver.password(JobId(3), &ask))
+            };
+            let question = questions.recv_timeout(WAIT).expect("the job asks");
+            assert_eq!(question.asked, Asked::Password(ask.clone()));
+            assert!(!resolver.answer_preflight(question.id, PreflightAnswer::Cancel));
+            assert!(resolver.answer_password(question.id, given.clone()));
+            assert_eq!(worker.join().expect("it ends"), given);
+        }
+        resolver.release_all();
+        assert_eq!(resolver.password(JobId(3), &ask), None);
     }
 
     #[test]

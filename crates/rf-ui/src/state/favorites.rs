@@ -36,6 +36,7 @@ use super::drop_rule;
 use super::{AppState, Effect, Hover, load};
 use crate::dialogs::{Modal, NameDialog};
 use crate::format::folder_label;
+use crate::pick::Validity;
 use crate::places::{Place, PlaceKind, recent_slot};
 use crate::settings::{Favorite, Settings};
 use crate::words::{self, Blocked};
@@ -433,7 +434,7 @@ impl AppState {
     /// 즐겨찾기에 추가 in the menu of the folder item of the active pane: the folders of the
     /// items the menu is of are kept as favorites (one that is a favorite already says so).
     pub fn favorite_add_selected(&mut self) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_in_shell(self.active, Blocked::Favorite) {
+        if let Some(refused) = self.blocked_here(self.active, Blocked::Favorite) {
             return refused;
         }
         let folders: Vec<VPath> = self
@@ -543,6 +544,9 @@ impl AppState {
         // Nothing here opens by a rest.
         drag.shown = None;
         let count = drag.request.sources.len();
+        if drag.request.from_dir.holder().is_some() {
+            return Hover::Refused(Validity::InArchive);
+        }
         let only_folders = drag.request.folder_count == count;
         Self::keep_verdict(only_folders, count, index, mods)
     }
@@ -728,8 +732,9 @@ impl AppState {
     }
 
     fn visit(&mut self, folder: &VPath) {
-        // 휴지통 and 내 PC are in the sidebar always: no recent folders of theirs.
-        if !crate::tree::holds_folders(folder) {
+        // 휴지통 and 내 PC are in the sidebar always: no recent folders of theirs. An archive is a
+        // file.
+        if !crate::tree::holds_folders(folder) || folder.holder().is_some() {
             return;
         }
         self.kept.recent.retain(|recent| recent != folder);

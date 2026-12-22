@@ -580,8 +580,12 @@ impl AppState {
         let drag = self.drag_mut(id)?;
         drag.shown = None;
         let folder = folder?;
-        // The 휴지통 of the sidebar takes the items into the trash, as Delete does.
+        // The 휴지통 of the sidebar takes the items into the trash, as Delete does; those of an
+        // archive stay in it.
         if to_trash {
+            if drag.request.from_dir.holder().is_some() {
+                return None;
+            }
             drag.shown = Some(folder.clone());
             return Some(DropOffer {
                 folder,
@@ -608,7 +612,8 @@ impl AppState {
     /// What a drop of items from `from` (their folder, or one of them) into `folder` does, with
     /// the keys `mods`, the setting, and a drag that `allowed` these (a drag of this window's
     /// allows a copy, a move and a link). The drives are those of the sidebar, which a worker found (none
-    /// known yet: another drive), looked at only for the system's way.
+    /// known yet: another drive), looked at only for the system's way. What is in an archive comes
+    /// out as a copy, whatever the keys and the setting: the archive stays as it is.
     pub(super) fn drop_choice(
         &self,
         from: &VPath,
@@ -616,6 +621,9 @@ impl AppState {
         mods: DragMods,
         allowed: Effects,
     ) -> DropChoice {
+        if from.holder().is_some() {
+            return drop_rule::only_copy(allowed);
+        }
         let same_volume = || {
             let drives: Vec<PathBuf> = self
                 .places
@@ -643,7 +651,12 @@ impl AppState {
         }
         let folder = self.spot_folder(spot)?;
         let deep = self.deep_list_at(spot);
+        let to_trash = self.trash_spot(spot);
         let drag = self.drag_mut(id)?;
+        let from_archive = drag.request.from_dir.holder().is_some();
+        if (to_trash && from_archive) || (deep && folder.holder().is_some()) {
+            return Some(Validity::InArchive);
+        }
         if deep {
             return Some(Validity::DeepList);
         }
@@ -688,21 +701,19 @@ impl AppState {
             if shown.is_some() && live {
                 return vec![Effect::Notice(words::drop_moved().to_owned())];
             }
-            // A list of the shell takes nothing; the drop says why, as the hover did.
-            if live
-                && self.drag_ref(id).is_some()
-                && self
-                    .spot_folder(spot)
-                    .is_some_and(|folder| !crate::tree::holds_folders(&folder))
-            {
-                return vec![Effect::Notice(words::drop_refused(Validity::ShellPlace))];
+            // A list of the shell, one of what is below a folder and the inside of an archive
+            // take nothing; the drop says why, as the hover did. A drop back where the drag began
+            // is one the user gave up.
+            let gave_up =
+                matches!(spot, DropSpot::Pane { side, .. } if self.drag_side(id) == Some(side));
+            return match self.drop_refused(id, spot) {
+                Some(why @ Validity::ShellPlace) => Some(why),
+                Some(why @ (Validity::DeepList | Validity::InArchive)) if !gave_up => Some(why),
+                _ => None,
             }
-            // Nor does a list of what is below a folder; a drop back where the drag began is
-            // one the user gave up.
-            if live && self.deep_list_at(spot) && self.drag_side(id) != Some(self.drop_side(spot)) {
-                return vec![Effect::Notice(words::drop_refused(Validity::DeepList))];
-            }
-            return Vec::new();
+            .map(|why| Effect::Notice(words::drop_refused(why)))
+            .into_iter()
+            .collect();
         };
         if shown.is_some_and(|shown| shown != offer.folder) {
             return vec![Effect::Notice(words::drop_moved().to_owned())];
@@ -717,7 +728,14 @@ impl AppState {
                 paths: drag.request.sources,
             }];
         }
-        let choice = if ask { asked(allowed) } else { offer.choice };
+        let from_archive = self
+            .drag_ref(id)
+            .is_some_and(|drag| drag.request.from_dir.holder().is_some());
+        let choice = if ask && !from_archive {
+            asked(allowed)
+        } else {
+            offer.choice
+        };
         let mode = match choice {
             DropChoice::Do(DropEffect::Copy) => Some(TransferMode::Copy),
             DropChoice::Do(DropEffect::Move) => Some(TransferMode::Move),

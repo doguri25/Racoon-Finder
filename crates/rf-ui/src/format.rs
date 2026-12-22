@@ -139,14 +139,14 @@ pub fn short_path(path: &str, max: usize) -> String {
     format!("{head}{sep}{}", kept.join(&sep))
 }
 
-/// The name of a folder in a tab or the path row: its own name, or for a root the path
-/// without its last separator (`/`, `C:`, `\\server\share`); a place of the shell by its
+/// The name of a folder in a tab or the path row: its own name (the archive's for its inside), or
+/// for a root the path without its last separator (`/`, `C:`, `\\server\share`); a place of the shell by its
 /// name (`휴지통`, `내 PC`), never its `shell://` address.
 pub fn folder_label(path: &VPath) -> String {
     if let Some(place) = shell_place_at(path) {
         return crate::words::shell_place(place).to_owned();
     }
-    if let Some(name) = path.file_name() {
+    if let Some(name) = path.shown_name() {
         return name.to_string_lossy().into_owned();
     }
     let text = path.to_string();

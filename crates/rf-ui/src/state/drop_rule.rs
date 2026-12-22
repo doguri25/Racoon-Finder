@@ -78,6 +78,15 @@ pub fn choose(
         .map_or(DropChoice::Refuse(Refusal::NotAllowed), DropChoice::Do)
 }
 
+/// What a drop of items that can only be copied does, with a drag that `allowed` these.
+pub fn only_copy(allowed: Effects) -> DropChoice {
+    if allowed.contains(DropEffect::Copy) {
+        DropChoice::Do(DropEffect::Copy)
+    } else {
+        DropChoice::Refuse(Refusal::NotAllowed)
+    }
+}
+
 /// Whether the keys `mods` ask for a link on `os` (Alt or Ctrl+Shift on Windows, ⌥⌘ on macOS,
 /// Ctrl+Shift on Linux), whatever the drag allows: a place that takes no links (the list of
 /// favorites) says so.

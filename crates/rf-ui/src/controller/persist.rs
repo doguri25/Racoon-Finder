@@ -135,6 +135,8 @@ fn volume_of(folder: &VPath) -> (bool, VPath) {
 ///   tell a network share mounted at a folder (`/srv/nas`) from a folder, so each counts as a
 ///   volume of its own.
 fn volume_in(folder: &VPath, user: Option<&str>, system_drive: Option<&str>) -> (bool, VPath) {
+    // A place in an archive is on the volume its file is on.
+    let folder = &folder.outermost();
     let chain = ancestors(folder);
     let root = chain.first().unwrap_or(folder);
     let Some(path) = folder.as_local() else {

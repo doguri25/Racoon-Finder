@@ -58,7 +58,7 @@ impl AppState {
     /// below its folder, or the folder again when it does already. The trash and 내 PC are no
     /// folders: a notice says so.
     pub(super) fn toggle_flat_view(&mut self, side: usize) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_in_shell(side, Blocked::FlatView) {
+        if let Some(refused) = self.blocked_here(side, Blocked::FlatView) {
             return refused;
         }
         let folders = self.flat_with_folders;

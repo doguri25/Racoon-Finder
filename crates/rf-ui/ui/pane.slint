@@ -200,6 +200,8 @@ export struct TabItem {
     // A pinned tab stays at its folder (another folder opens in a new tab); it has no close
     // button.
     pinned: bool,
+    // It shows what is in an archive.
+    in-archive: bool,
     // The tab's menu can close other tabs, or tabs to its right: there are some that are not
     // pinned.
     can-close-others: bool,
@@ -401,7 +403,7 @@ component TabButton inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 16px;
             height: 16px;
-            name: root.tab.pinned ? "pin" : "folder";
+            name: root.tab.pinned ? "pin" : root.tab.in-archive ? "archive" : "folder";
             color: root.tab.pinned ? Theme.accent : Theme.folder;
         }
         Text {

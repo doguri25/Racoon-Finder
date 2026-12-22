@@ -499,7 +499,7 @@ impl Properties {
         let Some(item) = self.items.get(index) else {
             return String::new();
         };
-        match (&item.entry, item.path.file_name()) {
+        match (&item.entry, item.path.shown_name()) {
             (Some(entry), _) => entry.shown_name().to_string_lossy().into_owned(),
             (None, Some(name)) => name.to_string_lossy().into_owned(),
             // A root: its whole path.
@@ -570,7 +570,7 @@ pub fn facts(properties: &Properties, tz: &TimeZone) -> Vec<Fact> {
         kind_label,
     );
     facts.push(fact(words::fact_kind(), kind_name));
-    if let Some(parent) = item.path.parent() {
+    if let Some(parent) = item.path.above() {
         facts.push(place_fact(words::fact_place(), &parent.to_string()));
     }
     // A folder that could not be read or listed says why, not that it is empty.

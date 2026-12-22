@@ -181,7 +181,7 @@ fn jobs_with(vfs: Vfs, journal: &Path) -> (Jobs, Receiver<JobEvent>, Receiver<Qu
     let (event_tx, events) = mpsc::channel();
     let (question_tx, questions) = mpsc::channel();
     let question_tx = Mutex::new(question_tx);
-    let jobs = Jobs::start_with(
+    let jobs = Jobs::start(
         vfs,
         journal,
         move |event| {

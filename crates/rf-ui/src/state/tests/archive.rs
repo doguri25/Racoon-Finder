@@ -1,0 +1,442 @@
+//! Archives in the panes, from the state's side: what opens as a folder, the way out of it, the
+//! passwords and what cannot be done inside.
+
+use rf_jobs::{JobSpec, PasswordAnswer, PasswordAsk, TransferMode};
+use rf_platform::dnd::{DragMods, DropEffect};
+use rf_vfs::Password;
+
+use super::deep::{notices, run};
+use super::drag::the_submit;
+use super::*;
+use crate::dialogs::{PasswordDialog, PasswordFor};
+use crate::history::Way;
+use crate::jobs::JobEffect;
+use crate::loader::LoadEvent;
+use crate::pick::Validity;
+use crate::resolver::{Asked, Question};
+use crate::state::drop_rule::DropChoice;
+use crate::words::Blocked;
+
+/// The file of the archive `name` in the left folder.
+fn zip(name: &str) -> VPath {
+    folder("a").join(name).expect("a name")
+}
+
+/// Its inside.
+fn inside(name: &str) -> VPath {
+    VPath::archive(&zip(name))
+}
+
+/// A window whose left pane at `a` shows a folder, the archive `사진.zip` and a text file.
+fn window() -> AppState {
+    ready(
+        vec![dir("문서"), file("사진.zip"), file("메모.txt")],
+        vec![dir("백업")],
+    )
+}
+
+fn row_of(state: &AppState, side: usize, name: &str) -> usize {
+    rows(state, side)
+        .iter()
+        .position(|row| *row == name)
+        .unwrap_or_else(|| panic!("{name} is among {:?}", rows(state, side)))
+}
+
+fn open(state: &mut AppState, name: &str) -> LoadRequest {
+    let row = row_of(state, LEFT, name);
+    the_load(&state.open_row(LEFT, row))
+}
+
+fn listed(request: &LoadRequest, entries: Vec<Entry>) -> LoadEvent {
+    LoadEvent::Listed {
+        generation: request.generation,
+        entries,
+    }
+}
+
+fn failed(request: &LoadRequest, kind: ErrorKind) -> LoadEvent {
+    LoadEvent::Failed {
+        generation: request.generation,
+        kind,
+    }
+}
+
+fn locked(request: &LoadRequest) -> LoadEvent {
+    LoadEvent::Locked {
+        generation: request.generation,
+        path: inside("사진.zip"),
+    }
+}
+
+/// [`window`] with the inside of the archive in its left pane.
+fn in_archive() -> AppState {
+    let mut state = window();
+    let request = open(&mut state, "사진.zip");
+    let entries = vec![dir("여름"), file("a.jpg"), file("읽어.txt")];
+    assert_eq!(state.loaded(listed(&request, entries)), []);
+    state
+}
+
+fn dialog(state: &AppState) -> &PasswordDialog {
+    match state.modal() {
+        Some(Modal::Password(dialog)) => dialog,
+        other => panic!("the window that asks for a password, got {other:?}"),
+    }
+}
+
+/// [`window`] with the archive's list locked, and the window that asks for its password.
+fn asking() -> AppState {
+    let mut state = window();
+    let request = open(&mut state, "사진.zip");
+    assert_eq!(state.loaded(locked(&request)), []);
+    state
+}
+
+#[test]
+fn an_archive_opens_as_a_folder_and_other_files_in_their_app() {
+    let mut state = window();
+    let row = row_of(&state, LEFT, "메모.txt");
+    assert_eq!(
+        state.open_row(LEFT, row),
+        [Effect::OpenFile(zip("메모.txt"))]
+    );
+    let request = open(&mut state, "사진.zip");
+    assert_eq!(request.path, inside("사진.zip"));
+    let location = state.panes()[LEFT].active_tab().location().clone();
+    assert_eq!(location, inside("사진.zip"));
+    // A folder in it opens as any folder does.
+    state.loaded(listed(&request, vec![dir("여름")]));
+    let sub = inside("사진.zip").join("여름").expect("a name");
+    assert_eq!(open(&mut state, "여름").path, sub);
+}
+
+#[test]
+fn an_archive_reads_as_one_path_with_its_folders() {
+    let mut state = in_archive();
+    let request = open(&mut state, "여름");
+    let text = crate::format::location_text(&request.path);
+    let expected = std::env::temp_dir().join("a").join("사진.zip").join("여름");
+    assert_eq!(text, expected.to_string_lossy());
+    let names: Vec<String> = ancestors(&request.path)
+        .iter()
+        .map(crate::format::folder_label)
+        .collect();
+    assert_eq!(names[names.len() - 3..], ["a", "사진.zip", "여름"]);
+}
+
+#[test]
+fn up_from_an_archive_goes_to_its_folder_and_selects_it() {
+    let mut state = in_archive();
+    let request = the_load(&run(&mut state, Command::Up));
+    assert_eq!(request.path, folder("a"));
+    let rows = vec![dir("문서"), file("메모.txt"), file("사진.zip")];
+    state.loaded(listed(&request, rows));
+    let row = row_of(&state, LEFT, "사진.zip");
+    assert_eq!(selected(&state, LEFT), [row]);
+    assert_eq!(cursor(&state, LEFT), Some(row));
+}
+
+#[test]
+fn a_file_that_is_no_archive_opens_in_its_app_and_the_tab_goes_back() {
+    let mut state = window();
+    let request = open(&mut state, "사진.zip");
+    let effects = state.loaded(failed(&request, ErrorKind::Unsupported));
+    assert_eq!(the_load(&effects).path, folder("a"));
+    assert!(effects.contains(&Effect::OpenFile(zip("사진.zip"))));
+    assert_eq!(notices(&effects), [words::archive_not_read("사진.zip")]);
+    assert_eq!(
+        state.panes()[LEFT].active_tab().location(),
+        &folder("a"),
+        "the tab shows its folder again"
+    );
+    let again = vec![file("사진.zip")];
+    state.loaded(listed(&the_load(&effects), again));
+    // A damaged archive is one: its message stays, and no app opens.
+    let request = open(&mut state, "사진.zip");
+    let effects = state.loaded(failed(&request, ErrorKind::Damaged));
+    assert_eq!(effects, []);
+    let tab = state.panes()[LEFT].active_tab();
+    assert_eq!(tab.status(), LoadStatus::Failed(ErrorKind::Damaged));
+}
+
+#[test]
+fn beside_a_pinned_tab_a_file_that_is_no_archive_leaves_no_tab() {
+    let mut state = window();
+    state.toggle_pin(LEFT, 0);
+    let request = open(&mut state, "사진.zip");
+    assert_eq!(state.panes()[LEFT].tabs().len(), 2);
+    let effects = state.loaded(failed(&request, ErrorKind::Unsupported));
+    assert!(effects.contains(&Effect::OpenFile(zip("사진.zip"))));
+    let pane = &state.panes()[LEFT];
+    assert_eq!((pane.tabs().len(), pane.active()), (1, 0));
+    assert_eq!(pane.active_tab().location(), &folder("a"));
+}
+
+#[test]
+fn a_locked_archive_asks_and_asks_again() {
+    let mut state = asking();
+    let first = dialog(&state).clone();
+    assert_eq!(first.archive, zip("사진.zip"));
+    assert_eq!(first.asks, PasswordFor::List(inside("사진.zip")));
+    assert!(first.keep && !first.wrong && !first.trying);
+    // Nothing without a password.
+    assert_eq!(state.password_given("", true), []);
+
+    let unlock = |text: &str| {
+        [Effect::Unlock {
+            path: inside("사진.zip"),
+            password: Password::new(text),
+        }]
+    };
+    assert_eq!(state.password_given("x", false), unlock("x"));
+    assert!(dialog(&state).trying);
+    assert_eq!(state.password_given("y", false), [], "one at a time");
+    let wrong = Err(ErrorKind::PasswordWrong);
+    assert_eq!(state.unlocked(&inside("사진.zip"), wrong), []);
+    let again = dialog(&state).clone();
+    assert!(again.wrong && !again.trying && !again.keep);
+    assert_ne!(again.serial, first.serial, "the field is empty again");
+
+    assert_eq!(state.password_given("y", false), unlock("y"));
+    let effects = state.unlocked(&inside("사진.zip"), Ok(()));
+    let request = the_load(&effects);
+    assert_eq!(request.path, inside("사진.zip"));
+    assert_eq!(state.modal(), None);
+    state.loaded(listed(&request, vec![file("a.jpg")]));
+
+    // 기억 was off: it is forgotten once no tab shows the archive.
+    assert_eq!(state.forget_passwords(), []);
+    run(&mut state, Command::Up);
+    let forget = [Effect::ForgetPassword(zip("사진.zip"))];
+    assert_eq!(state.forget_passwords(), forget);
+    assert_eq!(state.forget_passwords(), []);
+}
+
+#[test]
+fn a_password_that_is_kept_is_not_forgotten() {
+    let mut state = asking();
+    state.password_given("y", true);
+    state.unlocked(&inside("사진.zip"), Ok(()));
+    run(&mut state, Command::Up);
+    assert_eq!(state.forget_passwords(), []);
+}
+
+#[test]
+fn cancelling_the_password_goes_back() {
+    let mut state = asking();
+    let effects = state.dialog_cancelled();
+    assert_eq!(the_load(&effects).path, folder("a"));
+    assert_eq!(state.modal(), None);
+    let tab = state.panes()[LEFT].active_tab();
+    assert_eq!(tab.location(), &folder("a"));
+    let forward = tab.history().list(Way::Forward).next();
+    assert_eq!(
+        forward.map(|place| &place.folder),
+        Some(&inside("사진.zip"))
+    );
+    state.loaded(listed(
+        &the_load(&effects),
+        vec![file("메모.txt"), file("사진.zip")],
+    ));
+    assert_eq!(selected(&state, LEFT), [row_of(&state, LEFT, "사진.zip")]);
+
+    // One that was right after all is not kept by a window that is gone.
+    let mut state = asking();
+    state.password_given("y", true);
+    state.dialog_cancelled();
+    assert_eq!(
+        state.unlocked(&inside("사진.zip"), Ok(())),
+        [Effect::ForgetPassword(zip("사진.zip"))]
+    );
+}
+
+#[test]
+fn a_locked_list_out_of_sight_asks_when_it_is_tried_again() {
+    let mut state = window();
+    let request = open(&mut state, "사진.zip");
+    // The user is in another tab by then.
+    run(&mut state, Command::NewTab);
+    state.loaded(locked(&request));
+    assert_eq!(state.modal(), None);
+    state.panes[LEFT].select_tab(0);
+    let tab = state.panes()[LEFT].active_tab();
+    assert_eq!(tab.status(), LoadStatus::Failed(ErrorKind::PasswordNeeded));
+    let request = the_load(&run(&mut state, Command::Refresh));
+    state.loaded(locked(&request));
+    assert_eq!(dialog(&state).archive, zip("사진.zip"));
+}
+
+#[test]
+fn a_job_gets_its_password_or_goes_on_without() {
+    let mut state = window();
+    let question = Question {
+        id: 5,
+        job: JobId(3),
+        asked: Asked::Password(PasswordAsk {
+            archive: zip("사진.zip"),
+            wrong: true,
+        }),
+    };
+    state.question(question.clone());
+    let shown = dialog(&state);
+    assert!(shown.wrong);
+    assert_eq!(shown.asks, PasswordFor::Job(5));
+    let answer = |answer| [Effect::Job(JobEffect::AnswerPassword(5, answer))];
+    let given = PasswordAnswer {
+        password: Password::new("y"),
+        keep: false,
+    };
+    assert_eq!(state.password_given("y", false), answer(Some(given)));
+    assert_eq!(state.modal(), None);
+    state.question(question);
+    assert_eq!(state.dialog_cancelled(), answer(None));
+}
+
+#[test]
+fn an_archive_tab_that_is_gone_goes_to_its_folder() {
+    let mut state = in_archive();
+    let sub = open(&mut state, "여름");
+    state.loaded(listed(&sub, vec![file("b.jpg")]));
+    let request = the_load(&run(&mut state, Command::Refresh));
+    let effects = state.loaded(failed(&request, ErrorKind::NotFound));
+    let [Effect::FindExisting { generation, path }] = effects.as_slice() else {
+        panic!("a look for the folder that is left, got {effects:?}");
+    };
+    assert_eq!(path, &sub.path);
+    // The archive is gone, its folder is there.
+    let found = Some(folder("a"));
+    let effects = state.found_existing(*generation, path, found, Instant::now());
+    assert_eq!(the_load(&effects).path, folder("a"));
+    assert_eq!(notices(&effects), [words::folder_vanished("여름", true)]);
+
+    // One that was never listed says that it is not there.
+    let mut state = window();
+    let request = open(&mut state, "사진.zip");
+    assert_eq!(state.loaded(failed(&request, ErrorKind::NotFound)), []);
+}
+
+#[test]
+fn a_typed_path_into_an_archive_stays_one_tab() {
+    let mut state = window();
+    let typed = zip("사진.zip").join("여름").expect("a name");
+    let request = the_load(&state.enter_path(LEFT, &typed.to_string()));
+    assert_eq!(request.path, typed);
+    let there = inside("사진.zip").join("여름").expect("a name");
+    state.loaded(LoadEvent::Inside {
+        generation: request.generation,
+        path: there.clone(),
+    });
+    state.loaded(listed(&request, vec![file("b.jpg")]));
+    let tab = state.panes()[LEFT].active_tab();
+    assert_eq!(tab.location(), &there);
+    assert_eq!(rows(&state, LEFT), ["b.jpg"]);
+}
+
+#[test]
+fn what_an_archive_cannot_do_says_so() {
+    let mut state = in_archive();
+    state.click_row(LEFT, row_of(&state, LEFT, "a.jpg"), false, false);
+    for (command, what) in [
+        (Command::NewFolder, Blocked::NewFolder),
+        (Command::Rename, Blocked::Rename),
+        (Command::Trash, Blocked::Delete),
+        (Command::DeletePermanently, Blocked::Delete),
+        (Command::Paste, Blocked::Paste),
+        (Command::Cut, Blocked::Cut),
+        (Command::OpenWith, Blocked::OpenWith),
+        (Command::OpenTerminal, Blocked::Terminal),
+    ] {
+        let effects = run(&mut state, command);
+        assert_eq!(notices(&effects), [words::archive_blocked(what)]);
+        assert_eq!(effects.len(), 1, "{what:?} does nothing else");
+    }
+    let effects = state.open_row(LEFT, row_of(&state, LEFT, "a.jpg"));
+    assert_eq!(notices(&effects), [words::archive_blocked(Blocked::Open)]);
+    // Nothing of it is a favorite or a recent folder.
+    state.note_visits();
+    assert!(
+        state
+            .recent_folders()
+            .iter()
+            .all(|at| at.holder().is_none())
+    );
+}
+
+#[test]
+fn what_is_in_an_archive_comes_out_as_a_copy() {
+    // By a drag, whatever the keys.
+    let mut state = in_archive();
+    let row = row_of(&state, LEFT, "a.jpg");
+    state.press_row(LEFT, row, false, false);
+    let id = state.drag_id();
+    let there = DropSpot::Pane {
+        side: RIGHT,
+        row: None,
+    };
+    state.modifiers_changed(DragMods {
+        shift: true,
+        logo: true,
+        ..DragMods::default()
+    });
+    let Hover::Takes(offer) = state.drop_hover(id, there) else {
+        panic!("the other pane takes it");
+    };
+    assert_eq!(offer.choice, DropChoice::Do(DropEffect::Copy));
+    let effects = state.drop_items(id, there);
+    let (JobSpec::Transfer(spec), _) = the_submit(&effects) else {
+        panic!("a transfer, got {effects:?}");
+    };
+    assert_eq!(spec.mode, TransferMode::Copy);
+    assert_eq!(
+        spec.items[0].source,
+        inside("사진.zip").join("a.jpg").expect("a name")
+    );
+
+    // By the picker of 이동….
+    run(&mut state, Command::MoveTo);
+    let picker = state.shown_picker().expect("the picker");
+    assert_eq!(picker.request.mode, TransferMode::Copy);
+    assert!(!picker.offers_move());
+    state.pick_mode(TransferMode::Move);
+    let picker = state.shown_picker().expect("the picker");
+    assert_eq!(picker.request.mode, TransferMode::Copy);
+}
+
+#[test]
+fn nothing_drops_into_an_archive() {
+    let mut state = in_archive();
+    state.press_row(RIGHT, 0, false, false);
+    let id = state.drag_id();
+    let there = DropSpot::Pane {
+        side: LEFT,
+        row: None,
+    };
+    let refused = Hover::Refused(Validity::InArchive);
+    assert_eq!(state.drop_hover(id, there), refused);
+    let effects = state.drop_items(id, there);
+    assert_eq!(
+        notices(&effects),
+        [words::drop_refused(Validity::InArchive)]
+    );
+    // Nor is it among the targets of the picker.
+    run(&mut state, Command::CopyTo);
+    let picker = state.shown_picker().expect("the picker");
+    let target = picker
+        .targets()
+        .find(|item| item.path == inside("사진.zip"));
+    assert!(target.is_some_and(|item| !item.validity.can_choose()));
+}
+
+#[test]
+fn the_tree_shows_the_folder_an_archive_is_in() {
+    let mut state = window();
+    state.set_places(&[nav::drive(
+        "임시",
+        &VPath::local(std::env::temp_dir()).expect("local"),
+    )]);
+    state.follow_active();
+    let request = open(&mut state, "사진.zip");
+    state.loaded(listed(&request, Vec::new()));
+    state.follow_active();
+    assert_eq!(state.trees()[LEFT].target(), Some(&folder("a")));
+}

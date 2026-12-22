@@ -165,6 +165,10 @@ pub enum OpenAction {
 ///
 /// It is not `Clone`: a copy would share the tab's generation and take its events too
 /// ([`Pane::duplicate`] makes a copy with a request of its own).
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a separate fact of the tab, not states of one machine"
+)]
 #[derive(Debug)]
 pub struct Tab {
     /// Names the tab for as long as it is open, wherever it moves and whatever it lists: a
@@ -214,6 +218,8 @@ pub struct Tab {
     selection: Selection,
     generation: u64,
     status: LoadStatus,
+    /// The folder has been listed since the tab came to it.
+    was_listed: bool,
     /// The bytes the user can still write on the folder's volume, once known.
     free: Option<u64>,
     /// The type-to-select prefix and when its last key came.
@@ -306,6 +312,7 @@ impl Tab {
             selection: Selection::default(),
             generation: 0,
             status: LoadStatus::Loading,
+            was_listed: false,
             free: None,
             type_buffer: (String::new(), Instant::now()),
             incoming: Vec::new(),
@@ -612,19 +619,36 @@ impl Tab {
         Some(self.load(place))
     }
 
-    /// Goes to the parent folder, like [`Tab::navigate`]; `None` at a root. The folder it
-    /// came from is selected, with the cursor, once it shows ([`Tab::select_names`]). From a
-    /// list of what is below the folder it goes to the folder itself ([`Tab::leave_deep`]).
+    /// Goes to the parent folder, like [`Tab::navigate`], from an archive to the folder its file
+    /// is in; `None` at a root. The folder or the archive it came from is selected, with the
+    /// cursor, once it shows ([`Tab::select_names`]). From a list of what is below the folder it
+    /// goes to the folder itself ([`Tab::leave_deep`]).
     pub fn go_up(&mut self) -> Option<LoadRequest> {
         if self.deep.is_some() {
             return self.leave_deep();
         }
-        let parent = self.location.parent()?;
-        let came_from = self.location.file_name().map(OsStr::to_os_string);
+        let parent = self.location.above()?;
+        let came_from = self.location.shown_name();
         let request = self.navigate(parent);
         self.pending_select = came_from.into_iter().collect();
         self.pending_joins = false;
         Some(request)
+    }
+
+    /// The folder that request `generation` asked for is `to`, an address in an archive that the
+    /// path asked for goes on into ([`LoadEvent::Inside`]): the tab is there now, and has been
+    /// nowhere else on the way. `false`, and no change, for another request.
+    pub fn move_inside(&mut self, generation: u64, to: VPath) -> bool {
+        if !self.is_loading(generation) {
+            return false;
+        }
+        self.location = to;
+        true
+    }
+
+    /// Whether the folder has been listed since the tab came to it.
+    pub fn was_listed(&self) -> bool {
+        self.was_listed
     }
 
     /// Takes one batch of the listing of request `generation`, unsorted. The rows change only
@@ -925,6 +949,7 @@ impl Tab {
         self.name_pattern = None;
         self.filter_problem = None;
         self.selection = Selection::default();
+        self.was_listed = false;
         self.free = None;
         self.pending_select.clear();
         self.revealed = None;
@@ -966,6 +991,7 @@ impl Tab {
             merge_changes(&mut self.all, pending, self.shown_sort);
         }
         self.status = LoadStatus::Ready;
+        self.was_listed = true;
         self.refresh_visible();
         if self.selection.cursor().is_none() && self.pending_select.is_empty() {
             self.selection.place_cursor(0, &self.visible);
@@ -1322,6 +1348,12 @@ impl Pane {
             LoadEvent::Failed { kind, .. } => {
                 target.finish(generation, Err(kind));
             }
+            LoadEvent::Inside { path, .. } => {
+                target.move_inside(generation, path);
+            }
+            LoadEvent::Locked { .. } => {
+                target.finish(generation, Err(ErrorKind::PasswordNeeded));
+            }
             LoadEvent::Changes { changes, .. } => {
                 target.apply_changes(generation, changes);
             }
@@ -1355,10 +1387,11 @@ impl Pane {
     }
 }
 
-/// `path` and the folders above it, the root first: the pieces of a tab's path row.
+/// `path` and the folders above it, the root first: the pieces of a tab's path row. An archive is
+/// one of them, in the folder its file is in.
 pub fn ancestors(path: &VPath) -> Vec<VPath> {
     let mut chain = vec![path.clone()];
-    while let Some(parent) = chain.last().and_then(VPath::parent) {
+    while let Some(parent) = chain.last().and_then(VPath::above) {
         chain.push(parent);
     }
     chain.reverse();

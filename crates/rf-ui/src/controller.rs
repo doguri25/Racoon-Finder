@@ -100,6 +100,7 @@ use slint::{
 };
 
 use crate::dialogs::Modal;
+use crate::files::Files;
 use crate::format::folder_label;
 use crate::hashing::{self, HASH_CHUNK, HashNews, PROGRESS_GAP};
 use crate::history::Way;
@@ -137,6 +138,7 @@ use crate::{
     JobWindow, MainWindow, RecentRowView, StatusFit, TabDrop, VisitEntry, open, words,
 };
 
+mod archive;
 mod beside;
 pub mod clipboard;
 mod drops;
@@ -319,6 +321,8 @@ pub struct Startup {
     pub settings: Settings,
     /// Writes them back (or, when the file there could not be read, writes nothing).
     pub saver: Saver,
+    /// How the app reaches files, its jobs among it.
+    pub files: Files,
     /// The app's folder for logs, where a job's log goes unless the user chooses another.
     pub log_dir: Option<VPath>,
     /// The app's cache folder, which the thumbnails' disk cache is under.
@@ -360,6 +364,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         hidden,
         settings,
         saver,
+        files,
         log_dir,
         cache_dir,
         settings_backup,
@@ -371,7 +376,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         resident: resident_offer,
         update: update_way,
     } = startup;
-    let mut shared = Shared::new(jobs, settings.clone(), saver);
+    let mut shared = Shared::new(jobs, files, settings.clone(), saver);
     winx::set_run(
         winx_offer,
         Rc::clone(&shared.settings),
@@ -2239,6 +2244,9 @@ fn connect_jobs(window: &MainWindow, id: WindowId) {
     window.on_message_retried(move || {
         with(id, |c| c.update(AppState::failures_retried));
     });
+    window.on_password_given(move |text, keep| {
+        with(id, |c| c.update(|state| state.password_given(&text, keep)));
+    });
     window.on_preflight_answered(move |choice| {
         with(id, |c| c.update(|state| state.preflight_answered(choice)));
     });
@@ -2428,6 +2436,8 @@ pub struct Controller {
     /// Where the app runs from, for removing it; `None` until [`begin`] knows (and in the tests
     /// of the controller).
     removal: Rc<RefCell<Option<removal::Context>>>,
+    /// How the window reaches files.
+    files: Files,
     /// The thumbnails' disk cache folder, which a new window's thumbnails use too.
     cache_dir: Option<PathBuf>,
     /// The text of what the windows share of the settings as this window last told the others
@@ -2451,6 +2461,8 @@ struct Shared {
     request_stop: Rc<RefCell<Option<RequestStop>>>,
     quitting: Rc<RefCell<Option<JoinHandle<()>>>>,
     removal: Rc<RefCell<Option<removal::Context>>>,
+    /// How the app reaches files.
+    files: Files,
     /// The app's folder for logs: each window's state takes it as it opens.
     log_dir: Option<VPath>,
     /// The thumbnails' disk cache folder.
@@ -2460,9 +2472,9 @@ struct Shared {
 }
 
 impl Shared {
-    /// The windows' share of a start with the job engine `jobs` and `settings`, written back
-    /// by `saver`.
-    fn new(jobs: Jobs, settings: Settings, saver: Saver) -> Shared {
+    /// The windows' share of a start with the job engine `jobs`, which reaches files as `files`
+    /// does, and `settings`, written back by `saver`.
+    fn new(jobs: Jobs, files: Files, settings: Settings, saver: Saver) -> Shared {
         Shared {
             jobs,
             job_kept: Rc::new(RefCell::new(WindowKept::job(&settings))),
@@ -2481,6 +2493,7 @@ impl Shared {
             request_stop: Rc::new(RefCell::new(None)),
             quitting: Rc::new(RefCell::new(None)),
             removal: Rc::new(RefCell::new(None)),
+            files,
             log_dir: None,
             cache_dir: None,
         }
@@ -2535,7 +2548,8 @@ impl Controller {
     fn new(window: &MainWindow, jobs: Jobs, settings: Settings, saver: Saver) -> Controller {
         let (mut parts, active) = settings.window_list();
         let part = parts.swap_remove(active);
-        let shared = Shared::new(jobs, settings, saver);
+        let files = Files::new(std::env::temp_dir());
+        let shared = Shared::new(jobs, files, settings, saver);
         Controller::with_shared(window, windows::reserve(), &part, shared)
     }
 
@@ -2561,7 +2575,7 @@ impl Controller {
         Controller {
             id,
             window: window.as_weak(),
-            loader: Loader::new(rf_vfs::Vfs::with_local_and_shell()),
+            loader: Loader::new(shared.files.all()),
             jobs: shared.jobs,
             state: RefCell::new(None),
             early: RefCell::new(Vec::new()),
@@ -2612,7 +2626,7 @@ impl Controller {
             sorter: sorter_for(id),
             matcher: matcher_for(id),
             previewer: {
-                let vfs = rf_vfs::Vfs::with_local();
+                let vfs = shared.files.readable();
                 Previewer::new(
                     PREVIEW_DELAY,
                     move |request, cancel| preview::make_preview(request, &vfs, cancel),
@@ -2623,8 +2637,8 @@ impl Controller {
             },
             preview: PreviewModels::default(),
             thumber,
-            measurer: measurer(id),
-            hasher: hasher(id),
+            measurer: measurer(id, shared.files.readable()),
+            hasher: hasher(id, shared.files.readable()),
             properties: PropertiesModels::default(),
             clipper: Clipper::start(Arc::new(OsClipboard), Os::CURRENT, move |done| {
                 post(id, move |c| c.clipboard_done(done));
@@ -2637,6 +2651,7 @@ impl Controller {
             request_stop: shared.request_stop,
             quitting: shared.quitting,
             removal: shared.removal,
+            files: shared.files,
             cache_dir: shared.cache_dir,
             shared_sent: RefCell::new(None),
         }
@@ -2656,6 +2671,7 @@ impl Controller {
             request_stop: Rc::clone(&self.request_stop),
             quitting: Rc::clone(&self.quitting),
             removal: Rc::clone(&self.removal),
+            files: self.files.clone(),
             log_dir: self.log_dir.borrow().clone().or_else(|| {
                 self.state
                     .borrow()
@@ -4135,6 +4151,7 @@ impl Controller {
             effects.extend(state.follow_properties());
             // Nothing that asks the user stays behind a hidden window.
             effects.extend(state.follow_background());
+            effects.extend(state.forget_passwords());
             effects.extend(state.check_folders_due(Instant::now()));
             effects
         };
@@ -4207,6 +4224,8 @@ impl Controller {
                     });
                 }
                 Effect::OpenFile(file) => open_file(id, file),
+                Effect::Unlock { path, password } => self.unlock(path, password),
+                Effect::ForgetPassword(archive) => self.forget_password(&archive),
                 Effect::Shell(work) => ask_system(id, work, self.owner()),
                 Effect::ReloadLater {
                     generation,
@@ -4399,6 +4418,8 @@ impl Controller {
             | Effect::ListNames(_)
             | Effect::Follow { .. }
             | Effect::OpenFile(_)
+            | Effect::Unlock { .. }
+            | Effect::ForgetPassword(_)
             | Effect::Shell(_)
             | Effect::ShowMenu(_)
             | Effect::SystemMenu(_)
@@ -4602,6 +4623,8 @@ impl Controller {
             | Effect::Follow { .. }
             | Effect::ReloadLater { .. }
             | Effect::OpenFile(_)
+            | Effect::Unlock { .. }
+            | Effect::ForgetPassword(_)
             | Effect::Shell(_)
             | Effect::Job(_)
             | Effect::CheckTrash { .. }
@@ -4803,7 +4826,7 @@ impl Controller {
             let tab = state.panes()[state.active()].active_tab();
             window.set_can_back(tab.history().can_back());
             window.set_can_forward(tab.history().can_forward());
-            window.set_can_up(tab.location().parent().is_some());
+            window.set_can_up(tab.location().above().is_some());
             window.set_show_hidden(state.show_hidden());
             window.set_show_extensions(state.show_extensions());
             window.set_drag_default(ui_bridge::drag_default_number(state.drag_default()));
@@ -5674,6 +5697,9 @@ impl Controller {
             Some(Modal::Preflight(question)) => {
                 window.set_preflight_view(ui_bridge::preflight_view(question, serial));
             }
+            Some(Modal::Password(dialog)) => {
+                window.set_password_view(ui_bridge::password_view(dialog));
+            }
             Some(Modal::Pattern(dialog)) => {
                 window.set_pattern_view(ui_bridge::pattern_view(dialog));
             }
@@ -5746,10 +5772,9 @@ fn matcher_for(id: WindowId) -> Matcher {
     })
 }
 
-/// The measure worker of the properties window: it reads through the local provider and hands
-/// what it finds to the controller, from its thread.
-fn measurer(id: WindowId) -> Measurer {
-    let vfs = rf_vfs::Vfs::with_local();
+/// The measure worker of the properties window: it reads through `vfs` and hands what it finds to
+/// the controller, from its thread.
+fn measurer(id: WindowId, vfs: rf_vfs::Vfs) -> Measurer {
     properties::measurer(
         move |request, cancel| {
             crate::properties::measure(request, &vfs, cancel, PROGRESS_GAP, &mut |news| {
@@ -5766,8 +5791,7 @@ fn measurer(id: WindowId) -> Measurer {
 }
 
 /// The worker of the checksums of the properties window, as [`measurer`].
-fn hasher(id: WindowId) -> Hasher {
-    let vfs = rf_vfs::Vfs::with_local();
+fn hasher(id: WindowId, vfs: rf_vfs::Vfs) -> Hasher {
     properties::hasher(
         move |request, cancel| {
             hashing::hash_files(
@@ -5830,6 +5854,17 @@ mod tests {
     /// ([`Jobs::close_down_with_grace`]).
     const ENGINE_END: Duration = Duration::from_secs(10);
 
+    /// The engine of the jobs, with its journal below `folder`; it tells of nothing.
+    fn engine_in(folder: &std::path::Path) -> Jobs {
+        Jobs::start(
+            rf_vfs::Vfs::with_local_and_shell(),
+            &folder.join("journal"),
+            |_| {},
+            |_| false,
+        )
+        .expect("the engine")
+    }
+
     #[test]
     fn a_menu_choice_trusts_the_system_s_keys_where_it_tells_them() {
         // A Shift the window heard pressed and never heard released is no Shift on Windows and
@@ -5866,7 +5901,7 @@ mod tests {
         // The end of the window's close button and the end when the system ends the event
         // loop under the app (macOS ⌘Q, the Dock's 종료) do the same work.
         let dir = tempfile::tempdir().expect("a temporary folder");
-        let jobs = Jobs::start(&dir.path().join("journal"), |_| {}, |_| false).expect("the engine");
+        let jobs = engine_in(dir.path());
         let config = dir.path().join("config");
         let saver = Saver::new(config.clone(), true);
         // A notification on its way to the system.
@@ -5996,7 +6031,7 @@ mod tests {
         windows::clear();
         let dir = tempfile::tempdir().expect("a temporary folder");
         let root = dir.path().canonicalize().expect("the folder's real path");
-        let jobs = Jobs::start(&root.join("journal"), |_| {}, |_| false).expect("the engine");
+        let jobs = engine_in(&root);
         let tab = |name: &str| VPath::local(root.join(name)).expect("a local path");
         let part = |x: i32, dual: bool, name: &str| {
             let mut part = WindowSession {
@@ -6030,6 +6065,7 @@ mod tests {
         };
         let shared = Shared::new(
             jobs.clone(),
+            Files::new(root.join("archives")),
             settings.clone(),
             Saver::new(root.join("config"), true),
         );
@@ -6102,7 +6138,7 @@ mod tests {
             .set_size(slint::LogicalSize::new(1280.0, 800.0));
         window.show().expect("it shows");
         let dir = tempfile::tempdir().expect("a temporary folder");
-        let jobs = Jobs::start(&dir.path().join("journal"), |_| {}, |_| false).expect("the engine");
+        let jobs = engine_in(dir.path());
         let saver = Saver::new(dir.path().join("config"), true);
         let controller = Controller::new(&window, jobs.clone(), Settings::default(), saver);
         // A toast keeps its time while the pointer is over it: what Slint thinks is under the
@@ -6147,7 +6183,7 @@ mod tests {
         let window = ui_bridge::new_main_window().expect("the window");
         window.show().expect("it shows");
         let dir = tempfile::tempdir().expect("a temporary folder");
-        let jobs = Jobs::start(&dir.path().join("journal"), |_| {}, |_| false).expect("the engine");
+        let jobs = engine_in(dir.path());
         let saver = Saver::new(dir.path().join("config"), true);
         let settings = Settings {
             theme: ThemeChoice::Dark,
@@ -7026,7 +7062,7 @@ mod tests {
         let window = ui_bridge::new_main_window().expect("the window");
         window.show().expect("it shows");
         let dir = tempfile::tempdir().expect("a temporary folder");
-        let jobs = Jobs::start(&dir.path().join("journal"), |_| {}, |_| false).expect("the engine");
+        let jobs = engine_in(dir.path());
         let saver = Saver::new(dir.path().join("config"), true);
         let controller = Controller::new(&window, jobs.clone(), Settings::default(), saver);
         // What the last hover of a drag of another app left: the place it took, the list that
@@ -7097,8 +7133,7 @@ mod tests {
             std::fs::create_dir(&left).expect("a folder");
             std::fs::create_dir(&right).expect("a folder");
             std::fs::write(left.join("x.txt"), b"x").expect("a file");
-            let jobs =
-                Jobs::start(&dir.path().join("journal"), |_| {}, |_| false).expect("the engine");
+            let jobs = engine_in(dir.path());
             let saver = Saver::new(dir.path().join("config"), true);
             let controller = Rc::new(Controller::new(
                 &window,

@@ -347,7 +347,7 @@ impl AppState {
     /// items (`blank`): the system's own menu of the same items (or folder), where that menu
     /// showed, in the active pane, which its choice has made active.
     pub fn more_options(&mut self, blank: bool) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_in_shell(self.active, Blocked::Properties) {
+        if let Some(refused) = self.blocked_here(self.active, Blocked::Properties) {
             return refused;
         }
         if self.modal.is_some() || self.quitting || !self.shell.system_offered {
@@ -532,7 +532,7 @@ impl AppState {
     /// 공유… in the item menu (macOS): the system's picker of the ways to share the items a
     /// command acts on in the active pane, where the menu showed.
     pub fn share(&mut self) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_in_shell(self.active, Blocked::Share) {
+        if let Some(refused) = self.blocked_here(self.active, Blocked::Share) {
             return refused;
         }
         if self.modal.is_some() || self.quitting {
@@ -726,7 +726,7 @@ impl AppState {
     /// 터미널에서 열기 in the menu of the part of a list without rows: a terminal in the
     /// folder the active pane shows, whatever is chosen.
     pub fn folder_terminal(&mut self) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_in_shell(self.active, Blocked::Terminal) {
+        if let Some(refused) = self.blocked_here(self.active, Blocked::Terminal) {
             return refused;
         }
         if self.modal.is_some() || self.quitting {
@@ -754,7 +754,7 @@ impl AppState {
     /// `folder` of the active pane in the system's own file manager. The trash and 내 PC are no
     /// folders: a notice says so.
     fn in_system_files(&mut self, folder: VPath) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_in_shell(self.active, Blocked::SystemFiles) {
+        if let Some(refused) = self.blocked_here(self.active, Blocked::SystemFiles) {
             return refused;
         }
         if self.modal.is_some() || self.quitting {

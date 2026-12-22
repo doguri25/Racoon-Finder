@@ -356,6 +356,7 @@ impl Tab {
             self.shown_sort = self.view.sort;
         }
         self.status = LoadStatus::Ready;
+        self.was_listed = true;
         self.refresh_visible();
         // The cursor nobody moved stays on the first row, whatever comes before it.
         let untouched = self.selection.user_cursor().is_none() && self.selection.is_empty();

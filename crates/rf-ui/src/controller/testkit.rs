@@ -77,7 +77,13 @@ impl Bench {
         ui_bridge::show_shortcuts(&window, Os::CURRENT);
         window.set_remove_app_title(words::remove_app_menu().into());
         window.show().expect("the window shows");
-        let jobs = Jobs::start(&data.join("journal"), |_| {}, |_| false).expect("the engine");
+        let jobs = Jobs::start(
+            rf_vfs::Vfs::with_local_and_shell(),
+            &data.join("journal"),
+            |_| {},
+            |_| false,
+        )
+        .expect("the engine");
         let saver = Saver::new(data.join("config"), true);
         // A bench of its own: the windows of an earlier bench of the thread leave the list.
         windows::clear();

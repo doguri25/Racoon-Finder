@@ -26,9 +26,9 @@ use rf_ui::ui_bridge::{self, FileRows, PaneModels, RecentBlock, RecentFolder, Ro
 use rf_ui::{
     ConfirmView, ConflictView, DialogKind, DragPointer, DropPlace, ErrorView, FactRow, FileRow,
     FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph,
-    JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PaneView, PatternView,
-    PickTarget, PickView, PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView,
-    RecoveryView, SearchView, StatusFit, Theme, VisitEntry,
+    JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PaneView, PasswordView,
+    PatternView, PickTarget, PickView, PreflightView, PreviewKind, PreviewView, PropertiesView,
+    RecentRowView, RecoveryView, SearchView, StatusFit, Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -2429,6 +2429,7 @@ fn the_picker_of_a_log_has_no_toggle_and_no_conflict_policy() {
         chips: ModelRc::default(),
         confirm_text: "여기에 저장".into(),
         for_log: true,
+        can_move: false,
         ..pick_view()
     });
     window.set_dialog(DialogKind::Pick);
@@ -2669,6 +2670,77 @@ fn the_name_dialog_replaces_the_stem() {
     // OK is off until Rust says the name can be used.
     let ok = labelled(&window, "확인", AccessibleRole::Button);
     assert_eq!(ok[0].accessible_enabled(), Some(false));
+}
+
+#[test]
+fn the_password_window_gives_what_was_typed_and_whether_to_keep_it() {
+    let window = window();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&calls);
+    window.on_password_given(move |text, keep| {
+        record.borrow_mut().push(format!("{text} {keep}"));
+    });
+    let record = Rc::clone(&calls);
+    window.on_dialog_cancelled(move || record.borrow_mut().push("cancelled".to_owned()));
+    let show = |serial: i32, warning: &str, trying: bool| {
+        window.set_password_view(PasswordView {
+            serial,
+            message: "사진.zip은 암호가 있어야 열립니다.".into(),
+            warning: warning.into(),
+            trying,
+            keep: true,
+        });
+        window.set_dialog(DialogKind::Password);
+        slint::platform::update_timers_and_animations();
+    };
+    let key = |key: Key| char::from(key).to_string();
+    let (tab, enter, escape) = (key(Key::Tab), key(Key::Return), key(Key::Escape));
+    let field = |window: &MainWindow| labelled(window, "암호", AccessibleRole::TextInput).remove(0);
+    let box_of = |window: &MainWindow, label: &str| {
+        labelled(window, label, AccessibleRole::Checkbox)
+            .remove(0)
+            .accessible_checked()
+    };
+
+    show(1, "", false);
+    // Nothing to give yet.
+    chord(&window, &[&enter]);
+    assert_eq!(calls.take(), [""; 0]);
+    let ok = labelled(&window, "확인", AccessibleRole::Button);
+    assert_eq!(ok[0].accessible_enabled(), Some(false));
+    // What is typed is not for others to read, until 암호 표시 is on.
+    for each in ["p", "w"] {
+        chord(&window, &[each]);
+    }
+    let value = |window: &MainWindow| field(window).accessible_value().map(String::from);
+    assert_eq!(value(&window).as_deref(), Some("●●●●●●"));
+    chord(&window, &[&tab]);
+    chord(&window, &[" "]);
+    assert_eq!(value(&window).as_deref(), Some("pw"));
+    assert_eq!(box_of(&window, "암호 표시"), Some(true));
+    // The next stop keeps it for as long as the app runs, or not.
+    assert_eq!(box_of(&window, "앱을 끝낼 때까지 기억"), Some(true));
+    chord(&window, &[&tab]);
+    chord(&window, &[" "]);
+    assert_eq!(box_of(&window, "앱을 끝낼 때까지 기억"), Some(false));
+    chord(&window, &[&enter]);
+    assert_eq!(calls.take(), ["pw false"]);
+
+    // While a worker tries it there is nothing to give; Esc still closes.
+    show(1, "", true);
+    chord(&window, &[&enter]);
+    assert_eq!(calls.take(), [""; 0]);
+    // It was wrong: the window asks again with an empty field that has the keys.
+    show(2, "암호가 맞지 않습니다", false);
+    let warning = labelled(&window, "암호가 맞지 않습니다", AccessibleRole::Text);
+    assert_eq!(warning.len(), 1);
+    chord(&window, &[&enter]);
+    assert_eq!(calls.take(), [""; 0]);
+    chord(&window, &["x"]);
+    chord(&window, &[&enter]);
+    assert_eq!(calls.take(), ["x true"]);
+    chord(&window, &[&escape]);
+    assert_eq!(calls.take(), ["cancelled"]);
 }
 
 #[test]
@@ -3005,6 +3077,7 @@ fn pick_view() -> PickView {
         summary: "항목 2개 · 파일 1.2 MB와 폴더 1개".into(),
         chips: ModelRc::new(slint::VecModel::from(chips)),
         is_move: true,
+        can_move: true,
         target_path: "/home/me/작업/백업".into(),
         can_make_folder: true,
         targets: ModelRc::new(slint::VecModel::from(targets)),
@@ -5832,6 +5905,20 @@ fn the_picker_tabs_round_its_parts() {
     }
     press(&window, Key::RightArrow);
     assert_eq!(calls.take(), ["move false"]);
+
+    // The items of an archive are only copied: no 이동/복사, and Tab goes on to 이름이 겹치면.
+    let toggle = || labelled(&window, "이동", AccessibleRole::RadioButton).len();
+    assert_eq!(toggle(), 1);
+    window.set_pick_view(PickView {
+        is_move: false,
+        can_move: false,
+        ..pick_view()
+    });
+    assert_eq!(toggle(), 0);
+    press_shifted(&window, Key::Tab);
+    press(&window, Key::Tab);
+    press(&window, Key::RightArrow);
+    assert_eq!(calls.take(), ["policy 1"]);
 }
 
 /// The place and the size of the pane called `label`; `None` while it does not show.

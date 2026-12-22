@@ -18,6 +18,11 @@ notice-folder-gone =
         [parent] the folder above it
        *[home] the home folder
     }
+notice-archive-gone =
+    The archive “{ $name }” is gone, so the pane went to { $to ->
+        [parent] the folder it was in
+       *[home] the home folder
+    }
 notice-folder-gone-sync-off =
     The folder “{ $name }” is gone, so the pane went to { $to ->
         [parent] the folder above it

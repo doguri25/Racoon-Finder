@@ -63,7 +63,7 @@ impl AppState {
     /// 속성 in the menu of the part of a list without rows: the properties window for the
     /// folder the active pane shows, whatever is chosen in it, as File Explorer's.
     pub fn folder_properties(&mut self) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_in_shell(self.active, Blocked::Properties) {
+        if let Some(refused) = self.blocked_here(self.active, Blocked::Properties) {
             return refused;
         }
         if self.modal.is_some() || self.quitting {

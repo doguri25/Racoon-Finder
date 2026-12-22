@@ -149,6 +149,8 @@ fn an_archive_is_a_folder_in_its_file() {
     // An archive in an archive.
     let nested = VPath::archive(&root.join("old.7z").unwrap());
     assert_eq!(nested.above(), Some(root));
+    assert_eq!(nested.outermost(), file);
+    assert_eq!(file.outermost(), file);
     assert_eq!(
         nested.join("b").unwrap().to_string(),
         format!("{file}{sep}old.7z{sep}b")

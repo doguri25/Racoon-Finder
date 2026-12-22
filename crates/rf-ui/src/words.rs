@@ -257,6 +257,25 @@ pub fn folder_vanished(name: &str, to_parent: bool) -> String {
     )
 }
 
+/// [`folder_vanished`] for an archive a pane showed the inside of.
+pub fn archive_vanished(name: &str, to_parent: bool) -> String {
+    t(
+        "notice-archive-gone",
+        &[("name", name.into()), ("to", went_to(to_parent))],
+    )
+}
+
+/// What the window that asks for the password of the archive `name` is about.
+pub fn archive_password(name: &str) -> String {
+    t("archive-password", &[("name", name.into())])
+}
+
+/// The notice when the file `name`, which has an archive's name, opens in its own app: it is no
+/// archive, or one the app does not read.
+pub fn archive_not_read(name: &str) -> String {
+    t("archive-not-read", &[("name", name.into())])
+}
+
 /// What the head of `column` of 자세히 says (the 보기 menu's 열 and 정렬 say it too).
 pub fn column_title(column: Column) -> &'static str {
     t_static(match column {
@@ -1790,9 +1809,10 @@ fn items_named(paths: &[&VPath]) -> String {
     }
 }
 
-/// The last part of `path`, or the whole path for a root.
+/// The last part of `path` (the name of the file for an archive), or the whole path for another
+/// root.
 fn name_of(path: &VPath) -> String {
-    path.file_name().map_or_else(
+    path.shown_name().map_or_else(
         || path.to_string(),
         |name| name.to_string_lossy().into_owned(),
     )
@@ -2398,12 +2418,57 @@ pub enum Blocked {
     Favorite,
     FlatView,
     Search,
+    /// Opening a file with its app.
+    Open,
+}
+
+impl Blocked {
+    /// Whether it cannot be done in an archive either: it would change it, or needs a file of the
+    /// disk.
+    pub fn in_archive(self) -> bool {
+        match self {
+            Blocked::NewFolder
+            | Blocked::NewFile
+            | Blocked::Paste
+            | Blocked::Rename
+            | Blocked::Link
+            | Blocked::Cut
+            | Blocked::OpenWith
+            | Blocked::Terminal
+            | Blocked::SystemFiles
+            | Blocked::Share
+            | Blocked::Delete
+            | Blocked::Favorite
+            | Blocked::Open => true,
+            Blocked::Copy
+            | Blocked::Transfer
+            | Blocked::CopyPath
+            | Blocked::Properties
+            | Blocked::Preview
+            | Blocked::FlatView
+            | Blocked::Search => false,
+        }
+    }
 }
 
 /// The notice when a command does nothing in the trash or the computer, and what is possible
 /// there: `휴지통에서는 새 폴더를 만들 수 없습니다. 항목은 복원하거나 영구 삭제할 수 있습니다.`
 pub fn shell_blocked(place: ShellPlace, what: Blocked) -> String {
-    // What could not be done, as the message's `$what` selects it.
+    let place = match place {
+        ShellPlace::Trash => "trash",
+        ShellPlace::Computer => "computer",
+    };
+    blocked(place, what)
+}
+
+/// The notice when a command does nothing in an archive: `압축 파일 안에서는 이름을 바꿀 수
+/// 없습니다. 압축 파일 안은 읽기만 됩니다.`
+pub fn archive_blocked(what: Blocked) -> String {
+    blocked("archive", what)
+}
+
+/// The notice when `what` cannot be done at `place`, as the message's `$place` selects it.
+fn blocked(place: &'static str, what: Blocked) -> String {
     let what = match what {
         Blocked::NewFolder => "new_folder",
         Blocked::NewFile => "new_file",
@@ -2424,10 +2489,7 @@ pub fn shell_blocked(place: ShellPlace, what: Blocked) -> String {
         Blocked::Favorite => "favorite",
         Blocked::FlatView => "flat_view",
         Blocked::Search => "search",
-    };
-    let place = match place {
-        ShellPlace::Trash => "trash",
-        ShellPlace::Computer => "computer",
+        Blocked::Open => "open",
     };
     t(
         "shell-blocked",
@@ -3136,6 +3198,7 @@ pub fn pick_problem(validity: Validity, mode: TransferMode, at_least: bool) -> S
         Validity::ShellPlace | Validity::ForeignToTrash | Validity::DeepList => {
             "pick-problem-shell-place"
         }
+        Validity::InArchive => "pick-problem-in-archive",
         Validity::NotWritable => "pick-problem-not-writable",
         Validity::OtherVolume => "pick-problem-other-volume",
         Validity::NotEnoughSpace { need, available } => {
@@ -3401,6 +3464,7 @@ pub fn drop_refused(validity: Validity) -> String {
         Validity::SameFolder => "drop-refused-same-folder",
         Validity::NotAFolder => "drop-refused-not-a-folder",
         Validity::ShellPlace => "drop-refused-shell-place",
+        Validity::InArchive => "drop-refused-in-archive",
         Validity::DeepList => "drop-refused-deep-list",
         Validity::ForeignToTrash => "drop-refused-foreign-to-trash",
         // A place that takes them with a warning is no refusal; a drop never takes items out of

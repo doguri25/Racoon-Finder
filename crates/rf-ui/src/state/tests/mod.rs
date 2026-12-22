@@ -19,6 +19,7 @@ use slint::platform::Key;
 use std::sync::Arc;
 
 mod address;
+mod archive;
 mod beside;
 mod between_windows;
 mod clipboard;

@@ -137,6 +137,8 @@ pub enum Validity {
     /// A place of the shell (휴지통, 내 PC, NAV-16): a list that nothing is copied or moved
     /// into. (A drop on the 휴지통 of the sidebar sends the items to the trash instead.)
     ShellPlace,
+    /// The inside of an archive, which nothing is put into: it can only be read.
+    InArchive,
     /// The part without a folder's row of a list of what is below a folder (the flat view, what
     /// a search found): a drop there would be in no folder the user can tell.
     DeepList,
@@ -254,6 +256,9 @@ pub fn summary(req: &PickRequest) -> String {
 pub fn validate(req: &PickRequest, target: &VPath, facts: Option<&TargetFacts>) -> Validity {
     if !crate::tree::holds_folders(target) {
         return Validity::ShellPlace;
+    }
+    if target.holder().is_some() {
+        return Validity::InArchive;
     }
     if req.sources.iter().any(|source| target.starts_with(source)) {
         return Validity::IntoSource;
@@ -576,6 +581,12 @@ impl Picker {
     /// a link is numbered when its name is taken, and a restore never replaces anything.
     pub fn without_options(&self) -> bool {
         self.for_a_log() || self.for_links() || self.for_restore()
+    }
+
+    /// Whether it can move the items as well as copy them: what is in an archive comes out as a
+    /// copy.
+    pub fn offers_move(&self) -> bool {
+        !self.without_options() && self.request.from_dir.holder().is_none()
     }
 
     /// Whether 링크는 가리키는 것을 복사 shows: for a copy of items alone. A move takes the

@@ -50,6 +50,7 @@ computer-drive-gone = 드라이브를 찾을 수 없습니다. 새로 고침({ $
 shell-blocked =
     { $place ->
         [trash] 휴지통에서는
+        [archive] 압축 파일 안에서는
        *[computer] 내 PC에서는
     } { $what ->
         [new_folder] 새 폴더를 만들
@@ -73,9 +74,20 @@ shell-blocked =
         [delete] 삭제할
         [flat_view] 하위 항목을 모아 볼
         [search] 하위 폴더를 찾아볼
+        [open] 파일을 열
        *[favorite] 즐겨찾기에 추가할
     } 수 없습니다. { $place ->
         [trash] 항목은 복원하거나 영구 삭제할 수 있습니다.
+        [archive] { $what ->
+            [favorite] 압축 파일이 든 폴더는 추가할 수 있습니다.
+            [open_with] 먼저 폴더로 복사하세요.
+            [open] 먼저 폴더로 복사하세요.
+            [terminal] 먼저 폴더로 복사하세요.
+            [system_files] 먼저 폴더로 복사하세요.
+            [share] 먼저 폴더로 복사하세요.
+            [link] 먼저 폴더로 복사하세요.
+           *[other] 압축 파일 안은 읽기만 됩니다.
+        }
        *[computer] 드라이브를 열면 그 안에서 할 수 있습니다.
     }
 

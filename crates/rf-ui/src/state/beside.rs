@@ -117,12 +117,8 @@ impl AppState {
     /// jobs the last run left, which a window that closes hands to the one that stays
     /// ([`AppState::adopt_questions`]): unanswered, a job would wait for ever.
     pub fn take_questions(&mut self) -> Vec<Modal> {
-        let asks = |modal: &Modal| {
-            matches!(
-                modal,
-                Modal::Conflict(_) | Modal::Error(_) | Modal::Preflight(_) | Modal::Recovery(_)
-            )
-        };
+        let asks =
+            |modal: &Modal| modal.question().is_some() || matches!(modal, Modal::Recovery(_));
         let (asked, kept): (Vec<Modal>, Vec<Modal>) = std::mem::take(&mut self.later)
             .into_iter()
             .partition(|modal| asks(modal));

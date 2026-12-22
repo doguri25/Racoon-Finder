@@ -914,6 +914,11 @@ impl AppState {
     /// `event` back (`Err`) when no list waits for it.
     pub(super) fn address_loaded(&mut self, event: LoadEvent) -> Result<Vec<Effect>, LoadEvent> {
         let generation = event.generation();
+        let is_ours = self.address_generations().any(|ours| ours == generation);
+        if matches!(event, LoadEvent::Inside { .. }) && is_ours {
+            // The names follow, and a name chosen is found there again.
+            return Ok(Vec::new());
+        }
         if let Some(list) = self
             .subfolders
             .as_mut()
@@ -1005,6 +1010,8 @@ fn take_names(names: &mut Names, cursor: &mut Option<usize>, event: LoadEvent) {
         | LoadEvent::Space { .. }
         | LoadEvent::TrashItems { .. }
         | LoadEvent::Found { .. }
+        | LoadEvent::Inside { .. }
+        | LoadEvent::Locked { .. }
         | LoadEvent::Searching { .. } => return,
     };
     *cursor = kept.and_then(|name| names.rows().iter().position(|each| each.name == name));

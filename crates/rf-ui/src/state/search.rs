@@ -36,7 +36,7 @@ impl AppState {
     /// 찾기… (Ctrl+Shift+F, ⌥⌘F): the search window for the folder of pane `side`. The trash and
     /// 내 PC are no folders: a notice says so.
     pub(super) fn open_search(&mut self, side: usize) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_in_shell(side, Blocked::Search) {
+        if let Some(refused) = self.blocked_here(side, Blocked::Search) {
             return refused;
         }
         let tab = self.tab(side);

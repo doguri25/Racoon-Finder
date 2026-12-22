@@ -548,7 +548,7 @@ impl AppState {
     /// goes into the pane's folder then. In a list of what is below a folder it goes into a
     /// row's folder alone.
     pub fn paste_from_menu(&mut self, force_move: bool) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_in_shell(self.active, Blocked::Paste) {
+        if let Some(refused) = self.blocked_here(self.active, Blocked::Paste) {
             return refused;
         }
         if self.modal.is_some() || self.quitting {
@@ -777,7 +777,7 @@ impl AppState {
 
     /// 경로 복사 in `form` from a menu: the items of the active pane.
     pub fn copy_paths_as(&mut self, form: PathForm) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_in_shell(self.active, Blocked::CopyPath) {
+        if let Some(refused) = self.blocked_here(self.active, Blocked::CopyPath) {
             return refused;
         }
         if self.modal.is_some() || self.quitting {

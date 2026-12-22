@@ -28,8 +28,8 @@ use rf_vfs::{NameFolding, fold_name};
 use super::{AppState, Effect, MOVE_TOAST_TIME, RIGHT, ToastAction, UpdateWork};
 use crate::dialogs::{
     Confirm, ConfirmPurpose, ConflictChoice, ConflictQuestion, DeleteWhy, ErrorChoice,
-    ErrorQuestion, Failures, Modal, NameCheck, NameDialog, NamePurpose, PreflightQuestion,
-    Recovery, Retry,
+    ErrorQuestion, Failures, Modal, NameCheck, NameDialog, NamePurpose, PasswordFor,
+    PreflightQuestion, Recovery, Retry,
 };
 use crate::jobs::{Ended, JobEffect, JobRow, Started};
 use crate::loader::LoadRequest;
@@ -201,6 +201,10 @@ impl AppState {
                 work: self.jobs.work(job).unwrap_or(JobWork::Other),
             }),
             Asked::Preflight(issues) => Modal::Preflight(PreflightQuestion { id, job, issues }),
+            Asked::Password(ask) => {
+                let asks = PasswordFor::Job(id);
+                Modal::Password(self.password_dialog(ask.archive, asks, ask.wrong))
+            }
         };
         if self.removing {
             self.removal_stash.push(modal);
@@ -491,9 +495,14 @@ impl AppState {
     /// The window that shows was closed without its main button (Esc, Cancel, the close
     /// button): a job question is answered with its cancelling choice, which stops the job;
     /// the question about an item that failed with the skip of that item, after which the job
-    /// goes on (XFER-09).
+    /// goes on (XFER-09); one for a password with none, after which the job leaves out what is
+    /// locked. Without the password of a locked list, its panes go back (module `archive`).
     pub fn dialog_cancelled(&mut self) -> Vec<Effect> {
         let effects = match &self.modal {
+            Some(Modal::Password(dialog)) => match dialog.asks.clone() {
+                PasswordFor::Job(id) => AppState::job_password_refused(id),
+                PasswordFor::List(path) => self.password_refused(&path),
+            },
             Some(Modal::Conflict(question)) => vec![Effect::Job(JobEffect::AnswerConflict(
                 question.id,
                 rf_jobs::ConflictAnswer::once(rf_jobs::ConflictAction::Cancel),
@@ -1301,7 +1310,7 @@ impl AppState {
     /// Explorer nor Finder has one.
     pub fn new_file(&mut self) -> Vec<Effect> {
         if let Some(refused) = self
-            .blocked_in_shell(self.active, Blocked::NewFile)
+            .blocked_here(self.active, Blocked::NewFile)
             .or_else(|| self.blocked_in_deep(self.active, Blocked::NewFile))
         {
             return refused;

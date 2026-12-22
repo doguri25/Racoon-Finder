@@ -1,4 +1,7 @@
 //! Lists and watches a tab's folder on a worker thread, and finds where to go when it is gone.
+//! The inside of an archive is a folder as any other here, but that nothing watches it; a path as
+//! a person writes it, which goes on into an archive (`C:\자료\사진.zip\2024`), is found there
+//! ([`LoadEvent::Inside`]).
 //!
 //! Every [`Provider`] call blocks, so none of them runs on the UI thread: [`Loader::request`]
 //! starts a worker thread and returns at once. The worker starts the folder's watch first and
@@ -23,6 +26,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
+use rf_archive::Format;
 use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, VPath};
 use rf_jobs::{CopyFound, CreatedItem};
 use rf_search::{LookedAgain, MAX_FOUND, Step, Walked, look_again, walk};
@@ -155,6 +159,12 @@ pub enum LoadEvent {
     },
     /// The folder could not be listed. No `Listed` or `Space` follows.
     Failed { generation: u64, kind: ErrorKind },
+    /// The path asked for goes on into an archive, which is a file: what follows is of `path`,
+    /// the same place as an address in that archive.
+    Inside { generation: u64, path: VPath },
+    /// The folder is in an archive that needs a password before it can be listed, in place of
+    /// `Failed`: `path` is what the password unlocks (`Provider::unlock`).
+    Locked { generation: u64, path: VPath },
     /// Children of the folder changed (the watch's `WatchEvent::Changes`). It can come before
     /// `Listed`, and can repeat what the listing already shows.
     Changes {
@@ -207,6 +217,8 @@ impl LoadEvent {
             | LoadEvent::Found { generation, .. }
             | LoadEvent::Searching { generation, .. }
             | LoadEvent::Failed { generation, .. }
+            | LoadEvent::Inside { generation, .. }
+            | LoadEvent::Locked { generation, .. }
             | LoadEvent::Changes { generation, .. }
             | LoadEvent::Rechecked { generation, .. }
             | LoadEvent::Rescan { generation }
@@ -347,19 +359,19 @@ impl Loader {
 
     /// Where a tab goes once the watch of its folder `path` has ended ([`LoadEvent::Vanished`]):
     /// `path` itself when it is a folder (it was replaced by a new one, or only its watch
-    /// failed), which the tab then lists again; else the nearest parent that is a folder; or
-    /// `None` when none is left (a removed drive).
+    /// failed), which the tab then lists again; else the nearest folder above it that is there
+    /// (for a place in an archive that is gone, the folder that held it); or `None` when none is
+    /// left (a removed drive).
     ///
     /// Blocks; call it on a worker thread, a moment after the event, so that a folder replaced
     /// in one go (`rm -rf dist && mkdir dist`) is back by then.
     pub fn nearest_existing_parent(&self, path: &VPath) -> Option<VPath> {
-        let provider = self.vfs.provider(path).ok()?;
         let mut candidate = Some(path.clone());
         while let Some(folder) = candidate {
-            if is_folder(provider.as_ref(), &folder) {
+            if is_folder(&self.vfs, &folder) {
                 return Some(folder);
             }
-            candidate = folder.parent();
+            candidate = folder.above();
         }
         None
     }
@@ -489,22 +501,23 @@ impl Loader {
     ///
     /// Blocks (a slow or sleeping drive, a network folder); call it on a worker thread.
     pub fn look_at(&self, path: &VPath) -> Found {
-        let Ok(provider) = self.vfs.provider(path) else {
+        if self.vfs.provider(path).is_err() {
             return Found::Offline;
-        };
-        if is_folder(provider.as_ref(), path) {
+        }
+        if is_folder(&self.vfs, path) {
             return Found::Folder;
         }
-        let mut above = path.parent();
+        let on_disk = path.outermost();
+        let mut above = path.above();
         while let Some(folder) = above {
-            if is_folder(provider.as_ref(), &folder) {
-                let mounts = match (path.as_local(), folder.as_local()) {
+            if is_folder(&self.vfs, &folder) {
+                let mounts = match (on_disk.as_local(), folder.as_local()) {
                     (Some(path), Some(nearest)) => volume_not_there(path, nearest),
                     _ => false,
                 };
                 return if mounts { Found::Offline } else { Found::Gone };
             }
-            above = folder.parent();
+            above = folder.above();
         }
         Found::Offline
     }
@@ -682,15 +695,54 @@ impl From<Found> for Looked {
     }
 }
 
-/// Whether `path` is a folder, or a link to one.
-fn is_folder(provider: &dyn Provider, path: &VPath) -> bool {
+/// Whether `path` is a folder, or a link to one. A place in an archive whose list is locked is
+/// taken for one: only its password tells.
+fn is_folder(vfs: &Vfs, path: &VPath) -> bool {
+    let Ok(provider) = vfs.provider(path) else {
+        return false;
+    };
     match provider.stat(path) {
         Ok(entry) if entry.kind == EntryKind::Dir => true,
         Ok(entry) if entry.kind == EntryKind::Symlink => provider
             .stat_target(path)
             .is_ok_and(|target| target.kind == EntryKind::Dir),
-        _ => false,
+        Ok(_) => false,
+        Err(error) => is_locked(error.kind()),
     }
+}
+
+/// Whether what failed with `kind` needs a password.
+pub fn is_locked(kind: ErrorKind) -> bool {
+    matches!(kind, ErrorKind::PasswordNeeded | ErrorKind::PasswordWrong)
+}
+
+/// The address of `path` in the archive that one of the names in it is the file of: the way
+/// people write a place in an archive reads as a path of the disk ([`VPath`]'s `Display`). `None`
+/// for a path with no archive in it. Blocks.
+fn into_archive(vfs: &Vfs, path: &VPath) -> Option<VPath> {
+    let provider = vfs.provider(path).ok()?;
+    let mut after: Vec<OsString> = Vec::new();
+    let mut file = path.clone();
+    loop {
+        let name = file.file_name()?.to_os_string();
+        let is_file = |file: &VPath| {
+            provider
+                .stat_target(file)
+                .is_ok_and(|entry| entry.kind == EntryKind::File)
+        };
+        if Format::is_archive_name(&name) && is_file(&file) {
+            break;
+        }
+        after.push(name);
+        file = file.parent()?;
+    }
+    let mut inside = VPath::archive(&file);
+    for name in after.iter().rev() {
+        inside = inside.join(name).ok()?;
+    }
+    // Another archive may be in it.
+    let deeper = (!is_folder(vfs, &inside)).then(|| into_archive(vfs, &inside));
+    Some(deeper.flatten().unwrap_or(inside))
 }
 
 /// The cancel tokens of the workers' looks at copies and their originals
@@ -870,42 +922,71 @@ struct Worker {
 }
 
 impl Worker {
-    fn run(self, request: LoadRequest) {
+    fn run(self, mut request: LoadRequest) {
+        let generation = request.generation;
+        let mut done = self.work(&request);
+        // The path may go on into an archive, which no folder of the disk does.
+        if let Err(error) = &done
+            && request.path.as_local().is_some()
+            && matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+            && !self.cancel.is_cancelled()
+            && let Some(path) = into_archive(&self.vfs, &request.path)
+        {
+            // It is of the file, if it started. Dropped after the lock.
+            let watch = lock(&self.shared).watch.take();
+            drop(watch);
+            request.path = path.clone();
+            emit(&self.shared, LoadEvent::Inside { generation, path });
+            done = self.work(&request);
+        }
+        let Err(error) = done else {
+            return;
+        };
+        if self.cancel.is_cancelled() {
+            return;
+        }
+        let kind = error.kind();
+        let event = match error {
+            Error::Io { path, .. } if self.mode == Mode::Live && is_locked(kind) => {
+                LoadEvent::Locked { generation, path }
+            }
+            _ => LoadEvent::Failed { generation, kind },
+        };
+        emit(&self.shared, event);
+    }
+
+    /// Does what `request` asks, once, for its path as it is, and sends all of it but why it
+    /// failed. What was cancelled did not fail.
+    fn work(&self, request: &LoadRequest) -> rf_core::Result<()> {
         let LoadRequest {
             generation,
-            path,
+            ref path,
             sort,
-            deep,
-        } = request;
-        let provider = match self.vfs.provider(&path) {
-            Ok(provider) => provider,
-            Err(error) => {
-                let kind = error.kind();
-                return emit(&self.shared, LoadEvent::Failed { generation, kind });
-            }
-        };
+            ref deep,
+        } = *request;
+        let provider = self.vfs.provider(path)?;
         if let Mode::Names(rule) = &self.mode {
-            return self.send_names(provider.as_ref(), &path, generation, rule);
+            return self.send_names(provider.as_ref(), path, generation, rule);
         }
         let live = self.mode == Mode::Live;
-        if live && shell_place_at(&path) == Some(ShellPlace::Trash) {
+        if live && shell_place_at(path) == Some(ShellPlace::Trash) {
             return self.send_trash(provider.as_ref(), generation, sort);
         }
-        if let Some(deep) = deep.filter(|_| live) {
-            return self.send_found(provider.as_ref(), &path, generation, sort, &deep);
+        if let Some(deep) = deep.as_ref().filter(|_| live) {
+            return self.send_found(provider.as_ref(), path, generation, sort, deep);
         }
         if live {
-            let watchable = provider.capabilities(&path).contains(Capabilities::WATCH);
+            let watchable = provider.capabilities(path).contains(Capabilities::WATCH);
             if self.cancel.is_cancelled() {
-                return;
+                return Ok(());
             }
             if watchable {
-                self.start_watch(provider.as_ref(), &path, generation);
+                self.start_watch(provider.as_ref(), path, generation);
             }
         }
 
         let mut entries = Vec::new();
-        let listed = provider.list(&path, &self.cancel, &mut |batch| match &self.mode {
+        let listed = provider.list(path, &self.cancel, &mut |batch| match &self.mode {
             Mode::Live => entries.extend(batch),
             // A listing of names went to `send_names`.
             Mode::Folders | Mode::Names(_) => entries.extend(
@@ -915,15 +996,12 @@ impl Worker {
             ),
         });
         if self.cancel.is_cancelled() {
-            return;
+            return Ok(());
         }
-        if let Err(error) = listed {
-            let kind = error.kind();
-            return emit(&self.shared, LoadEvent::Failed { generation, kind });
-        }
+        listed?;
         sort_entries(&mut entries, &sort);
         if self.cancel.is_cancelled() {
-            return;
+            return Ok(());
         }
         emit(
             &self.shared,
@@ -934,8 +1012,9 @@ impl Worker {
         );
 
         if live {
-            self.send_space(provider.as_ref(), &path, generation);
+            self.send_space(provider.as_ref(), path, generation);
         }
+        Ok(())
     }
 
     /// The room left on the volume of `folder`, when it can be told.
@@ -965,7 +1044,7 @@ impl Worker {
         generation: u64,
         mut sort: SortSpec,
         deep: &DeepRequest,
-    ) {
+    ) -> rf_core::Result<()> {
         let mut rows: Vec<Row> = Vec::new();
         // Puts the rows in the order asked for since; whether it did.
         let reorder = |rows: &mut Vec<Row>, sort: &mut SortSpec| {
@@ -1018,41 +1097,34 @@ impl Worker {
             },
         );
         if self.cancel.is_cancelled() {
-            return;
+            return Ok(());
         }
-        match walked {
-            Ok(walked) => {
-                reorder(&mut rows, &mut sort);
-                found(&rows, sort, Some(walked));
-                self.send_space(provider, folder, generation);
-            }
-            Err(error) => {
-                let kind = error.kind();
-                emit(&self.shared, LoadEvent::Failed { generation, kind });
-            }
-        }
+        let walked = walked?;
+        reorder(&mut rows, &mut sort);
+        found(&rows, sort, Some(walked));
+        self.send_space(provider, folder, generation);
+        Ok(())
     }
 
     /// The work of a [`Mode::Live`] request for the trash: its items, as one listing of the
     /// trash finds them ([`Provider::trash_items`]), sent as [`LoadEvent::TrashItems`] and then as
     /// their rows ([`rf_vfs::trash_entry`]) sorted by `sort`. No watch (the trash has none) and
     /// no free space.
-    fn send_trash(&self, provider: &dyn Provider, generation: u64, sort: SortSpec) {
+    fn send_trash(
+        &self,
+        provider: &dyn Provider,
+        generation: u64,
+        sort: SortSpec,
+    ) -> rf_core::Result<()> {
         let listed = provider.trash_items();
         if self.cancel.is_cancelled() {
-            return;
+            return Ok(());
         }
-        let items = match listed {
-            Ok(items) => items,
-            Err(error) => {
-                let kind = error.kind();
-                return emit(&self.shared, LoadEvent::Failed { generation, kind });
-            }
-        };
+        let items = listed?;
         let mut entries: Vec<Entry> = items.iter().map(trash_entry).collect();
         sort_entries(&mut entries, &sort);
         if self.cancel.is_cancelled() {
-            return;
+            return Ok(());
         }
         emit(&self.shared, LoadEvent::TrashItems { generation, items });
         emit(
@@ -1062,6 +1134,7 @@ impl Worker {
                 entries,
             },
         );
+        Ok(())
     }
 
     /// The work of a [`Mode::Names`] request for `folder`: the names that `rule` keeps, sorted,
@@ -1072,18 +1145,15 @@ impl Worker {
         folder: &VPath,
         generation: u64,
         rule: &NameRule,
-    ) {
+    ) -> rf_core::Result<()> {
         let mut found = Vec::new();
         let listed = provider.list(folder, &self.cancel, &mut |batch| {
             found.extend(batch.into_iter().filter_map(|entry| rule.candidate(entry)));
         });
         if self.cancel.is_cancelled() {
-            return;
+            return Ok(());
         }
-        if let Err(error) = listed {
-            let kind = error.kind();
-            return emit(&self.shared, LoadEvent::Failed { generation, kind });
-        }
+        listed?;
         sort_by_name(&mut found, |each| each.name.as_os_str());
         let mut names = Vec::with_capacity(found.len().min(rule.limit));
         let (mut more, mut links_left, mut followed) = (0, false, 0);
@@ -1101,7 +1171,7 @@ impl Worker {
                 links_left = true;
             } else {
                 if self.cancel.is_cancelled() {
-                    return;
+                    return Ok(());
                 }
                 followed += 1;
                 if leads_to_folder(provider, folder, &each.name) {
@@ -1110,7 +1180,7 @@ impl Worker {
             }
         }
         if self.cancel.is_cancelled() {
-            return;
+            return Ok(());
         }
         emit(
             &self.shared,
@@ -1121,6 +1191,7 @@ impl Worker {
                 links_left,
             },
         );
+        Ok(())
     }
 
     /// Starts the watch and hands it to the ticket; a watch that fails to start is left out.

@@ -43,6 +43,8 @@ pub enum Modal {
     /// An item of a job failed, and the job asks what to do about it (XFER-09, 파일마다 묻기).
     Error(ErrorQuestion),
     Preflight(PreflightQuestion),
+    /// The password of an archive (ARC-08).
+    Password(PasswordDialog),
     /// Where to copy or move the items to (PICK).
     Pick(Box<Picker>),
     /// Which rows to select by a pattern of their names (NAV-15).
@@ -67,6 +69,7 @@ impl Modal {
             | Modal::Conflict(_)
             | Modal::Error(_)
             | Modal::Preflight(_)
+            | Modal::Password(_)
             | Modal::Pick(_)
             | Modal::Pattern(_)
             | Modal::Search(_)
@@ -80,6 +83,10 @@ impl Modal {
             Modal::Conflict(question) => Some(question.id),
             Modal::Error(question) => Some(question.id),
             Modal::Preflight(question) => Some(question.id),
+            Modal::Password(dialog) => match dialog.asks {
+                PasswordFor::Job(id) => Some(id),
+                PasswordFor::List(_) => None,
+            },
             Modal::Name(_)
             | Modal::Confirm(_)
             | Modal::Failures(_)
@@ -90,6 +97,32 @@ impl Modal {
             | Modal::Properties => None,
         }
     }
+}
+
+/// The window that asks for the password of an archive (ARC-08). What is typed stays in its field:
+/// it is told once, with 확인.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasswordDialog {
+    /// The archive's file.
+    pub archive: VPath,
+    pub asks: PasswordFor,
+    /// The one given just before was wrong.
+    pub wrong: bool,
+    /// A worker tries the one given.
+    pub trying: bool,
+    /// Whether 기억 is on as the window opens.
+    pub keep: bool,
+    /// Another number for each time the window asks: its field is empty again then.
+    pub serial: i32,
+}
+
+/// Who needs a password.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PasswordFor {
+    /// The tabs that show this archive, whose list is locked: what `Provider::unlock` takes.
+    List(VPath),
+    /// A job, with this question.
+    Job(QuestionId),
 }
 
 /// What a name window names.

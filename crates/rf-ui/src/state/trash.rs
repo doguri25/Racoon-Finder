@@ -241,16 +241,21 @@ impl AppState {
         Some(vec![Effect::Notice(words::shell_blocked(place, blocked))])
     }
 
-    /// The notice of `what` in pane `side` when it shows a place of the shell, for a command
+    /// The notice of `what` in pane `side` when it shows a place of the shell, or the inside of an
+    /// archive where `what` needs a folder of the disk ([`Blocked::in_archive`]), for a command
     /// that does not go through the keys (a menu's, a toolbar's); `None` for a folder. While a
     /// window shows over the main one, or the app ends, the command does nothing there, and says
     /// nothing under the window (as the keys do then).
-    pub(super) fn blocked_in_shell(&self, side: usize, what: Blocked) -> Option<Vec<Effect>> {
-        let place = self.shell_place_of(side)?;
+    pub(super) fn blocked_here(&self, side: usize, what: Blocked) -> Option<Vec<Effect>> {
+        let text = match self.shell_place_of(side) {
+            Some(place) => words::shell_blocked(place, what),
+            None if self.in_archive(side) && what.in_archive() => words::archive_blocked(what),
+            None => return None,
+        };
         if self.modal.is_some() || self.quitting {
             return Some(Vec::new());
         }
-        Some(vec![Effect::Notice(words::shell_blocked(place, what))])
+        Some(vec![Effect::Notice(text)])
     }
 
     /// Enter, or the menu's 열기, in pane `side` that shows `place`: a drive of the computer

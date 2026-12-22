@@ -448,6 +448,12 @@ pattern-mode = Matching Items
 pattern-replace = Replace Selection
 pattern-add = Add to Selection
 pattern-select = Select
+# The window that asks for the password of an archive.
+password-title = Enter Password
+password-field = Password
+password-show = Show password
+password-keep = Remember until the app quits
+password-trying = Checking the password…
 # The search window (FIND-02). The ways to write the name are pattern-wildcards, filter-text and
 # pattern-regex.
 search-window = Find

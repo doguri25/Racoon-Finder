@@ -132,12 +132,23 @@ shell-blocked =
         [delete] delete
         [flat_view] show everything below
         [search] search
+        [open] open a file
        *[favorite] add to Favorites
     } in { $place ->
         [trash] the { $os ->
             [windows] Recycle Bin
            *[other] Trash
         }. Items there can be restored or deleted permanently.
+        [archive] an archive. { $what ->
+            [favorite] The folder it is in can be added.
+            [open_with] Copy it to a folder first.
+            [open] Copy it to a folder first.
+            [terminal] Copy it to a folder first.
+            [system_files] Copy it to a folder first.
+            [share] Copy it to a folder first.
+            [link] Copy it to a folder first.
+           *[other] What is inside can only be read.
+        }
        *[computer] { $os ->
             [windows] This PC
            *[other] Computer

@@ -89,6 +89,11 @@ impl AppState {
         if self.quitting {
             return Vec::new();
         }
+        let mode = if self.in_archive(side) {
+            TransferMode::Copy
+        } else {
+            mode
+        };
         let Some(request) = self.pick_request(side, mode) else {
             return Vec::new();
         };
@@ -269,11 +274,12 @@ impl AppState {
         }
     }
 
-    /// The picker's 이동/복사 toggle. A log or a link has none.
+    /// The picker's 이동/복사 toggle. A log or a link has none, and neither have the items of an
+    /// archive.
     pub fn pick_mode(&mut self, mode: TransferMode) {
         if let Some(picker) = self
             .active_picker_mut()
-            .filter(|picker| !picker.without_options())
+            .filter(|picker| picker.offers_move())
         {
             picker.set_mode(mode);
         }

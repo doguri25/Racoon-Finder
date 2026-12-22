@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use jiff::tz::TimeZone;
-use rf_core::{Attributes, Entry, EntryKind, Os, VPath};
+use rf_core::{Attributes, Entry, EntryKind, ErrorKind, Os, VPath};
 use rf_jobs::TransferMode;
 use rf_platform::dnd::{DragMods, DropEffect};
 use rf_platform::shell::{Owner, WindowPoint};
@@ -30,7 +30,8 @@ use slint::{
 use crate::controller::{self, Controller};
 use crate::dialogs::{
     Confirm, ConflictChoice, ConflictQuestion, Counting, ErrorChoice, ErrorQuestion, Failures,
-    Modal, NameCheck, NameDialog, PatternDialog, PreflightQuestion, Recovery, SearchDialog,
+    Modal, NameCheck, NameDialog, PasswordDialog, PatternDialog, PreflightQuestion, Recovery,
+    SearchDialog,
 };
 use crate::format::{
     attribute_letters, file_extension, file_icon, folder_label, format_size, format_time_in,
@@ -62,9 +63,9 @@ use crate::{
     ColumnView, ConfirmView, ConflictView, Crumb, DialogKind, DragPointer, DropAt, DropPlace,
     ErrorView, FactRow, FileRow, FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView,
     ItemMenu, JobGraph, JobRowView, JobTray, JobWindow, LinkEntry, MainWindow, MessageView,
-    NameView, NoticeWindow, PaneView, PatternView, PickTarget, PickView, PreflightView,
-    PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView, RowKind, SearchView,
-    SectionHead, Shortcuts, TabItem, Theme, Tr, TreeRow, VisitEntry,
+    NameView, NoticeWindow, PaneView, PasswordView, PatternView, PickTarget, PickView,
+    PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView, RowKind,
+    SearchView, SectionHead, Shortcuts, TabItem, Theme, Tr, TreeRow, VisitEntry,
 };
 
 /// What separates the parts of a pane's status line in `PaneView.status`:
@@ -315,6 +316,7 @@ impl PaneModels {
                     title: place_label(each.location(), each.deep().map(Deep::asked)).into(),
                     active: i == pane.active(),
                     pinned: each.pinned(),
+                    in_archive: each.location().holder().is_some(),
                     can_close_others: unpinned.iter().any(|&other| other != i),
                     can_close_right: unpinned.last().is_some_and(|&last| last > i),
                 })
@@ -1772,8 +1774,8 @@ const VISIT_PLACE_CHARS: usize = 48;
 pub fn visit_title(place: &TabPlace) -> String {
     let path = &place.folder;
     let parent = path
-        .file_name()
-        .and(path.parent())
+        .shown_name()
+        .and(path.above())
         .map(|parent| short_path(&parent.to_string(), VISIT_PLACE_CHARS));
     words::history_entry(&place_label(path, place.asked.as_ref()), parent.as_deref())
 }
@@ -2408,6 +2410,7 @@ pub fn dialog_kind(modal: Option<&Modal>, quitting: bool) -> DialogKind {
         Some(Modal::Conflict(_)) => DialogKind::Conflict,
         Some(Modal::Error(_)) => DialogKind::Error,
         Some(Modal::Preflight(_)) => DialogKind::Preflight,
+        Some(Modal::Password(_)) => DialogKind::Password,
         Some(Modal::Pick(_)) => DialogKind::Pick,
         Some(Modal::Pattern(_)) => DialogKind::Pattern,
         Some(Modal::Search(_)) => DialogKind::Search,
@@ -2660,6 +2663,7 @@ impl PickModels {
             confirm_text: confirm_text.into(),
             can_confirm: picker.can_confirm(),
             for_log: picker.without_options(),
+            can_move: picker.offers_move(),
         }
     }
 }
@@ -2788,6 +2792,22 @@ pub fn name_view(dialog: &NameDialog, serial: i32) -> NameView {
 /// The pattern window (패턴으로 선택): its choices, how many rows match (the last count while a
 /// worker matches again, "세는 중…" before the first, or that the worker could not count them),
 /// or why the text is no pattern.
+/// The window that asks for the password of an archive (ARC-08). What is typed is not in it.
+pub fn password_view(dialog: &PasswordDialog) -> PasswordView {
+    let name = dialog.archive.file_name().unwrap_or_default();
+    PasswordView {
+        serial: dialog.serial,
+        message: words::archive_password(&name.to_string_lossy()).into(),
+        warning: if dialog.wrong {
+            words::error_kind(ErrorKind::PasswordWrong).into()
+        } else {
+            SharedString::new()
+        },
+        trying: dialog.trying,
+        keep: dialog.keep,
+    }
+}
+
 pub fn pattern_view(dialog: &PatternDialog) -> PatternView {
     let count = match (dialog.problem, dialog.count) {
         (Some(_), _) => SharedString::new(),
@@ -3850,6 +3870,41 @@ mod tests {
         assert_eq!(view.error, "찾을 수 없습니다");
         assert_eq!(view.status, "");
         assert!(!view.loading);
+    }
+
+    #[test]
+    fn an_archive_s_tab_has_its_name_its_icon_and_one_path() {
+        let file = std::env::temp_dir().join("자료").join("사진.zip");
+        let inside = VPath::archive(&VPath::local(&file).expect("a local path"));
+        let folder = inside.join("여름").expect("a name");
+        for (place, name) in [(&inside, "사진.zip"), (&folder, "여름")] {
+            let (pane, _) = Pane::new(place.clone(), VisibilityFilter::default());
+            let models = PaneModels::default();
+            let view = models.view(&pane, true);
+            let tab = view.tabs.row_data(0).expect("one tab");
+            assert_eq!(tab.title, name);
+            assert!(tab.in_archive);
+            assert_eq!(view.path_text, place.to_string());
+        }
+        let shown = file.join("여름").display().to_string();
+        assert_eq!(folder.to_string(), shown);
+        let labels: Vec<String> = crumbs(&ancestors(&folder))
+            .iter()
+            .map(|crumb| crumb.label.to_string())
+            .collect();
+        assert_eq!(labels[labels.len() - 3..], ["자료", "사진.zip", "여름"]);
+        let visit = TabPlace {
+            folder: inside,
+            asked: None,
+        };
+        let above = short_path(
+            &std::env::temp_dir().join("자료").display().to_string(),
+            VISIT_PLACE_CHARS,
+        );
+        assert_eq!(
+            visit_title(&visit),
+            words::history_entry("사진.zip", Some(&above))
+        );
     }
 
     #[test]

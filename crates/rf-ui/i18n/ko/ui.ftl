@@ -418,6 +418,12 @@ pattern-mode = 고른 항목
 pattern-replace = 선택 바꾸기
 pattern-add = 선택에 더하기
 pattern-select = 선택
+# 압축 파일의 암호를 묻는 창.
+password-title = 암호 입력
+password-field = 암호
+password-show = 암호 표시
+password-keep = 앱을 끝낼 때까지 기억
+password-trying = 암호를 확인하는 중…
 # 찾기 창 (FIND-02). 이름을 찾는 방식은 pattern-wildcards, filter-text, pattern-regex.
 search-window = 찾기
 search-name = 이름

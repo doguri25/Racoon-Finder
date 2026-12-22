@@ -40,7 +40,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rf_core::{ErrorKind, Os, VPath};
 use rf_jobs::{CreatedItem, JobId, JobSpec, TransferMode, UndoRecord};
 use rf_platform::dnd::DragMods;
-use rf_vfs::{SortKey, SortSpec, VisibilityFilter};
+use rf_vfs::{Password, SortKey, SortSpec, VisibilityFilter};
 
 use crate::dialogs::{Failures, Modal};
 use crate::hashing::HashRequest;
@@ -60,6 +60,7 @@ use crate::tree::{NodeId, Tree};
 use crate::words;
 
 mod address;
+mod archive;
 mod beside;
 mod clipboard;
 mod copies;
@@ -198,6 +199,11 @@ pub enum Effect {
     Follow { generation: u64, link: VPath },
     /// Open the file with the system's default app.
     OpenFile(VPath),
+    /// Try `password` on the archive at `path` on a worker thread (`Provider::unlock`), then call
+    /// [`AppState::unlocked`] with `path` and what came of it.
+    Unlock { path: VPath, password: Password },
+    /// The password of this archive is no longer to be kept (`Provider::forget`).
+    ForgetPassword(VPath),
     /// The folder of the tab with `generation` came back after its watch ended, within
     /// [`AUTO_RELOAD_GAP`] of its last automatic reload: call [`AppState::reload_due`] after
     /// `after` (a one-shot timer on the UI thread).
@@ -578,6 +584,8 @@ pub struct AppState {
     completion: Option<Completion>,
     /// Where `~` and the variables of a typed path come from.
     environment: Environment,
+    /// The archives the panes opened (module `archive`).
+    archives: archive::ArchiveWork,
     /// The views remembered per folder (module `view`).
     views: ViewStore,
     /// What the pattern window works with (module `select`).
@@ -726,6 +734,7 @@ impl AppState {
             subfolders: None,
             completion: None,
             environment: Environment::default(),
+            archives: archive::ArchiveWork::default(),
             views: ViewStore::default(),
             pattern: select::PatternWork::default(),
             search: search::SearchWork::default(),
@@ -875,10 +884,11 @@ impl AppState {
             self.tab_mut(side).end_typing();
         }
         // A list of the shell (휴지통, 내 PC) does some commands its own way, and refuses those
-        // its capabilities leave out, saying why; a list of what is below a folder refuses to
-        // make items, which would be in no folder the user can tell.
+        // its capabilities leave out, saying why; so does the inside of an archive; a list of what
+        // is below a folder refuses to make items, which would be in no folder the user can tell.
         let refused = self
             .shell_refusal(side, &command)
+            .or_else(|| self.archive_refusal(side, &command))
             .or_else(|| self.deep_refusal(side, &command));
         let effects = refused.unwrap_or_else(|| self.command(side, command, mods, paging, now));
         Some(effects)
@@ -1047,7 +1057,7 @@ impl AppState {
 
     /// Opens row `row` of pane `side` (Enter or a double click): a folder shows in the tab, or
     /// in a new tab beside a pinned one (and in the other pane with navigation sync), a file
-    /// opens in its app, and a link is followed first.
+    /// opens in its app (an archive as a folder), and a link is followed first.
     pub fn open_row(&mut self, side: usize, row: usize) -> Vec<Effect> {
         self.activate(side);
         if let Some(place) = self.shell_place_of(side) {
@@ -1068,7 +1078,10 @@ impl AppState {
                 }
                 effects
             }
-            Some(OpenAction::OpenFile(file)) => vec![Effect::OpenFile(file)],
+            Some(OpenAction::OpenFile(file)) => {
+                let index = self.panes[side].active();
+                self.open_file(side, index, file)
+            }
             Some(OpenAction::Follow(link)) => vec![Effect::Follow {
                 generation: tab.generation(),
                 link,
@@ -1261,6 +1274,7 @@ impl AppState {
     /// places, once a worker has read it: what a pane's status line shows until the pane has
     /// read the room of its own folder (NAV-12). Nothing looks at the disk here.
     pub fn drive_free_of(&self, path: &VPath) -> Option<u64> {
+        let path = path.outermost();
         self.places
             .iter()
             .filter(|place| {
@@ -1358,10 +1372,14 @@ impl AppState {
         let mut effects = Vec::new();
         for tree in self.layout.shown_trees(self.active) {
             let location = self.tab(self.tree_pane(tree)).location();
-            if self.trees[tree].target() == Some(location) {
+            // The tree has the folders of the disks: for an archive, the one its file is in.
+            let location = match location.outermost() {
+                file if location.holder().is_some() => file.parent().unwrap_or(file),
+                folder => folder,
+            };
+            if self.trees[tree].target() == Some(&location) {
                 continue;
             }
-            let location = location.clone();
             effects.extend(self.with_tree(tree, |shown| shown.reveal(&location)));
         }
         effects
@@ -1377,14 +1395,18 @@ impl AppState {
             Ok(effects) => return effects,
             Err(event) => event,
         };
+        if let Some(effects) = self.not_an_archive(&event) {
+            return effects;
+        }
         // A tab reopened at a folder that is gone by now goes where the tab of a vanished
-        // folder goes, the nearest folder above it that is left, rather than to the error.
+        // folder goes, the nearest folder above it that is left, rather than to the error. So does
+        // one whose archive is gone, which no watch tells of.
         if let LoadEvent::Failed {
             generation,
-            kind: ErrorKind::NotFound,
+            kind: ErrorKind::NotFound | ErrorKind::NotADirectory,
         } = event
             && let Some(tab) = self.tab_by_generation(generation)
-            && tab.take_reopened()
+            && (tab.take_reopened() || (tab.was_listed() && tab.location().holder().is_some()))
         {
             let path = tab.location().clone();
             return vec![Effect::FindExisting { generation, path }];
@@ -1405,8 +1427,13 @@ impl AppState {
             event,
             LoadEvent::Listed { .. }
                 | LoadEvent::Failed { .. }
+                | LoadEvent::Locked { .. }
                 | LoadEvent::Found { done: Some(_), .. }
         );
+        let locked = match &event {
+            LoadEvent::Locked { path, .. } => Some(path.clone()),
+            _ => None,
+        };
         match self.panes[side].handle(event) {
             Handled::Stale => Vec::new(),
             // A row a job made may have come: it was selected, and shows.
@@ -1456,6 +1483,9 @@ impl AppState {
                 // The pattern window may select among its rows.
                 if new_rows {
                     effects.extend(self.pattern_rows_changed(side, tab));
+                }
+                if let Some(path) = locked {
+                    self.list_locked(generation, path);
                 }
                 effects
             }
@@ -1516,7 +1546,7 @@ impl AppState {
         let Some(tab) = self.tab_by_generation(generation) else {
             return Vec::new();
         };
-        let to_parent = path.starts_with(&target);
+        let to_parent = ancestors(path).contains(&target);
         let mut effects = vec![Effect::Load(tab.navigate(target))];
         // Navigation sync cannot open in it the folders it waited to open there: it turns off
         // when the tab shows.
@@ -1526,12 +1556,14 @@ impl AppState {
         }
         // The pane that shows it moves: the user is told why, in one notice.
         if shown {
-            let name = path.file_name().map_or_else(
+            let name = path.shown_name().map_or_else(
                 || path.to_string(),
                 |name| name.to_string_lossy().into_owned(),
             );
             let text = if sync_lost {
                 words::folder_vanished_sync_off(&name, to_parent)
+            } else if path.holder().is_some() && path.parent().is_none() {
+                words::archive_vanished(&name, to_parent)
             } else {
                 words::folder_vanished(&name, to_parent)
             };
@@ -1576,7 +1608,7 @@ impl AppState {
         };
         match result {
             Ok(OpenAction::Navigate(folder)) => load(self.navigate_tab(side, index, folder)),
-            Ok(OpenAction::OpenFile(file)) => vec![Effect::OpenFile(file)],
+            Ok(OpenAction::OpenFile(file)) => self.open_file(side, index, file),
             // Following never gives another link to follow.
             Ok(OpenAction::Follow(_)) => Vec::new(),
             Err(kind) => vec![Effect::Notice(words::cannot_open(kind))],
@@ -1629,6 +1661,8 @@ impl AppState {
             | LoadEvent::Vanished { .. }
             | LoadEvent::Space { .. }
             | LoadEvent::TrashItems { .. }
+            | LoadEvent::Inside { .. }
+            | LoadEvent::Locked { .. }
             | LoadEvent::Names { .. } => Vec::new(),
         };
         let mut effects = if in_picker {

@@ -72,6 +72,7 @@ impl Pair {
         let (asked, questions) = mpsc::channel();
         let asked = Mutex::new(asked);
         let jobs = Jobs::start(
+            rf_vfs::Vfs::with_local_and_shell(),
             &root.join("journal"),
             move |event| {
                 let _ = sent.send(event);

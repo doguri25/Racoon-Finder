@@ -1105,9 +1105,10 @@ impl AppState {
     }
 }
 
-/// The name a notice gives `folder`: its last part, or the whole path at a root.
+/// The name a notice gives `folder`: its last part (the name of the file for an archive), or the
+/// whole path at another root.
 fn folder_name(folder: &VPath) -> String {
-    folder.file_name().map_or_else(
+    folder.shown_name().map_or_else(
         || folder.to_string(),
         |name| name.to_string_lossy().into_owned(),
     )

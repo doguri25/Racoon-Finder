@@ -34,7 +34,8 @@ use std::time::{Duration, Instant, SystemTime};
 use jiff::tz::TimeZone;
 use rf_jobs::{
     ConflictAnswer, DefaultLanes, EngineConfig, ErrorAnswer, JobEngine, JobEvent, JobId, JobReport,
-    JobSpec, JobState, LaneId, LanePolicy, Outcome, PreflightAnswer, Progress, Totals, UndoRecord,
+    JobSpec, JobState, LaneId, LanePolicy, Outcome, PasswordAnswer, PreflightAnswer, Progress,
+    Totals, UndoRecord,
 };
 use rf_vfs::Vfs;
 
@@ -98,6 +99,8 @@ pub enum JobEffect {
     AnswerError(QuestionId, ErrorAnswer),
     /// The answer to a pre-flight question.
     AnswerPreflight(QuestionId, PreflightAnswer),
+    /// The answer to a question for a password: none leaves out what is locked (ARC-08).
+    AnswerPassword(QuestionId, Option<PasswordAnswer>),
 }
 
 /// A job [`Jobs::carry_out`] started, for the window to follow ([`JobRows::track`]).
@@ -146,30 +149,14 @@ impl Default for History {
 }
 
 impl Jobs {
-    /// Starts the engine with its journal in `journal_dir`, and the bridge thread that hands
-    /// every event of the engine to `on_event`. The engine's questions go to `on_question`
+    /// Starts the engine, which reaches the files through `vfs`, with its journal in
+    /// `journal_dir`, and the bridge thread that hands every event of the engine to `on_event`. The engine's questions go to `on_question`
     /// (see [`UiResolver::new`]). Both are called on threads of their own and must not block.
     ///
     /// The bridge thread starts first and waits for the engine's receiver, so a bridge that
     /// cannot start fails this before any engine runs: there is nothing to shut down then, and
     /// nothing here waits for the engine.
     pub fn start(
-        journal_dir: &Path,
-        on_event: impl Fn(JobEvent) + Send + 'static,
-        on_question: impl Fn(Question) -> bool + Send + Sync + 'static,
-    ) -> io::Result<Jobs> {
-        Jobs::start_with(
-            Vfs::with_local_and_shell(),
-            journal_dir,
-            on_event,
-            on_question,
-        )
-    }
-
-    /// [`Jobs::start`] with the engine reaching the files through `vfs`: the app's are the local
-    /// provider and the places of the shell (`Vfs::with_local_and_shell`), a test's a trash of
-    /// its own.
-    pub fn start_with(
         vfs: Vfs,
         journal_dir: &Path,
         on_event: impl Fn(JobEvent) + Send + 'static,
@@ -277,6 +264,10 @@ impl Jobs {
             }
             JobEffect::AnswerPreflight(question, answer) => {
                 self.resolver.answer_preflight(question, answer);
+                None
+            }
+            JobEffect::AnswerPassword(question, answer) => {
+                self.resolver.answer_password(question, answer);
                 None
             }
         }

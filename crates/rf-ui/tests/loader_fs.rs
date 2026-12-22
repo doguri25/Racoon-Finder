@@ -2,6 +2,7 @@
 //! folder that disappears or is replaced, and links.
 
 use std::ffi::OsStr;
+use std::io::Write;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -9,12 +10,15 @@ use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use rf_core::{Entry, ErrorKind, Os, Scheme, VPath};
+use rf_ui::files::Files;
 use rf_ui::loader::{FolderName, LoadEvent, LoadRequest, LoadTicket, Loader, NamesRequest};
 use rf_ui::pane::{Asked, Handled, LoadStatus, Pane, Row};
 use rf_ui::search::{SearchForm, SearchKind};
+use rf_ui::settings::Found;
 use rf_vfs::{
-    CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, LocalProvider, Provider, ReadStream,
-    RenameMode, SortSpec, Vfs, VisibilityFilter, WatchHandle, WatchSink, WriteMode, WriteStream,
+    CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, LocalProvider, Password, Provider,
+    ReadStream, RenameMode, SortSpec, Vfs, VisibilityFilter, WatchHandle, WatchSink, WriteMode,
+    WriteStream,
 };
 
 /// The longest any test waits for an event.
@@ -1282,4 +1286,152 @@ fn a_search_finds_by_its_fields_and_keeps_what_the_app_renamed() {
         changes,
     });
     assert_eq!(below(pane.active_tab().visible()), ["1/march.txt"]);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Archives.
+
+/// A ZIP of `items`, each locked with `password` if there is one.
+fn zip_of(items: &[(&str, &[u8])], password: Option<&str>) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in items {
+        let plain = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let options = match password {
+            Some(password) => plain.with_aes_encryption(zip::AesMode::Aes256, password),
+            None => plain,
+        };
+        zip.start_file(*name, options).expect("a name");
+        zip.write_all(bytes).expect("written");
+    }
+    zip.finish().expect("a zip").into_inner()
+}
+
+/// The names a listing of `path` gives, and the address it was of where that is another one.
+fn names_at(loader: &Loader, path: VPath) -> (Vec<String>, Option<VPath>) {
+    let (tx, rx) = mpsc::channel();
+    let _ticket = loader.request(request(path), sender(&tx));
+    let mut inside = None;
+    loop {
+        match rx.recv_timeout(WAIT).expect("a listing") {
+            LoadEvent::Inside { path, .. } => inside = Some(path),
+            LoadEvent::Listed { entries, .. } => {
+                let name = |entry: &Entry| entry.name.to_string_lossy().into_owned();
+                return (entries.iter().map(name).collect(), inside);
+            }
+            LoadEvent::Failed { kind, .. } => panic!("not listed: {kind:?}"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_typed_path_into_an_archive_opens_it() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let photos = zip_of(&[("여름/바다.jpg", b"1"), ("읽어.txt", b"2")], None);
+    let both = zip_of(&[("안/사진.zip", &photos), ("a.txt", b"3")], None);
+    std::fs::write(dir.path().join("모음.zip"), both).expect("written");
+    let loader = Loader::new(Files::new(dir.path().join("temp")).all());
+
+    let file = local(dir.path()).join("모음.zip").expect("a name");
+    let typed = |rest: &[&str]| {
+        rest.iter()
+            .fold(file.clone(), |at, name| at.join(name).expect("a name"))
+    };
+    let root = VPath::archive(&file);
+    let (names, inside) = names_at(&loader, typed(&[]));
+    assert_eq!(
+        (names, inside),
+        (vec!["안".into(), "a.txt".into()], Some(root.clone()))
+    );
+    let folder = root.join("안").expect("a name");
+    let (names, inside) = names_at(&loader, typed(&["안"]));
+    assert_eq!(
+        (names, inside),
+        (vec!["사진.zip".into()], Some(folder.clone()))
+    );
+    // On into the archive in it.
+    let deeper = VPath::archive(&folder.join("사진.zip").expect("a name"));
+    let summer = deeper.join("여름").expect("a name");
+    let (names, inside) = names_at(&loader, typed(&["안", "사진.zip", "여름"]));
+    assert_eq!(
+        (names, inside),
+        (vec!["바다.jpg".into()], Some(summer.clone()))
+    );
+    // Its own address needs no finding.
+    assert_eq!(
+        names_at(&loader, summer.clone()),
+        (vec!["바다.jpg".into()], None)
+    );
+
+    // What is not there is not, in or out of an archive.
+    for rest in [&["없음"][..], &["안", "없음.zip", "a"][..]] {
+        let (tx, rx) = mpsc::channel();
+        let _ticket = loader.request(request(typed(rest)), sender(&tx));
+        let end = recv_until(&rx, "the failure", |event| {
+            matches!(event, LoadEvent::Failed { .. })
+        });
+        assert!(
+            matches!(
+                end,
+                LoadEvent::Failed {
+                    kind: ErrorKind::NotFound,
+                    ..
+                }
+            ),
+            "{rest:?}: {end:?}"
+        );
+    }
+
+    // Where a tab goes from a place in it: the nearest that is there, out of the archive too.
+    assert_eq!(loader.look_at(&summer), Found::Folder);
+    let lost = summer.join("2024").expect("a name");
+    assert_eq!(loader.look_at(&lost), Found::Gone);
+    assert_eq!(loader.nearest_existing_parent(&lost), Some(summer.clone()));
+    std::fs::remove_file(dir.path().join("모음.zip")).expect("removed");
+    // One provider takes a file it has just looked at for the same for a moment.
+    let loader = Loader::new(Files::new(dir.path().join("temp")).all());
+    assert_eq!(loader.look_at(&summer), Found::Gone);
+    assert_eq!(
+        loader.nearest_existing_parent(&summer),
+        Some(local(dir.path()))
+    );
+}
+
+#[test]
+fn a_locked_archive_says_what_its_password_unlocks() {
+    // The list itself is locked, with the password `secret`.
+    let dir = tempfile::tempdir().expect("a folder");
+    let bytes = include_bytes!("../../rf-archive/tests/data/7z/hidden.7z");
+    std::fs::write(dir.path().join("a.7z"), bytes).expect("written");
+    let files = Files::new(dir.path().join("temp"));
+    let loader = Loader::new(files.all());
+    let file = local(dir.path()).join("a.7z").expect("a name");
+
+    let (tx, rx) = mpsc::channel();
+    let ticket = loader.request(request(file.clone()), sender(&tx));
+    let end = recv_until(&rx, "the locked list", |event| {
+        matches!(event, LoadEvent::Failed { .. } | LoadEvent::Locked { .. })
+    });
+    let LoadEvent::Locked { path, .. } = end else {
+        panic!("a locked list, got {end:?}");
+    };
+    assert_eq!(path, VPath::archive(&file));
+    drop(ticket);
+    assert_eq!(
+        loader.look_at(&path),
+        Found::Folder,
+        "only its password tells"
+    );
+
+    let wrong = files.archives().unlock(&path, &Password::new("x"));
+    assert_eq!(
+        wrong.map_err(|error| error.kind()),
+        Err(ErrorKind::PasswordWrong)
+    );
+    files
+        .archives()
+        .unlock(&path, &Password::new("secret"))
+        .expect("the right one");
+    assert_ne!(names_at(&loader, path).0, Vec::<String>::new());
 }

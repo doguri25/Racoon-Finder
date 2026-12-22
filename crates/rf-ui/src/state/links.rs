@@ -98,7 +98,7 @@ impl AppState {
     /// picker finds, as always in a list of what is below a folder, whose items are in folders
     /// of their own. An entry that is off says why and makes nothing.
     pub fn make_links(&mut self, index: usize, pick: bool) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_in_shell(self.active, Blocked::Link) {
+        if let Some(refused) = self.blocked_here(self.active, Blocked::Link) {
             return refused;
         }
         if self.modal.is_some() || self.quitting {
