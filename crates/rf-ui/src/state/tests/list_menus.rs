@@ -421,6 +421,23 @@ fn archives_have_the_ways_to_unpack_them() {
 }
 
 #[test]
+fn items_have_the_ways_to_pack_them() {
+    let facts = ListMenuFacts {
+        pack: Some("‘사진.zip’으로 압축".to_owned()),
+        ..ListMenuFacts::default()
+    };
+    let items = row(&facts, WINDOWS);
+    let rename = items.iter().position(|item| item.title == "이름 바꾸기");
+    let before = &items[rename.expect("이름 바꾸기") - 2..][..2];
+    assert_eq!(titles(before), ["압축하기…", "‘사진.zip’으로 압축"]);
+    assert_eq!(ids(before), ["pack", "pack-here"]);
+    assert_eq!(before[0].shortcut, "<pack>");
+    // The folder's menu has none: its items are chosen for that.
+    let folder = blank(&facts, WINDOWS);
+    assert!(folder.iter().all(|item| item.title != "압축하기…"));
+}
+
+#[test]
 fn a_list_of_no_known_place_has_no_item_menu() {
     for place in [-1, 3] {
         let items = row(
@@ -561,6 +578,7 @@ fn the_drop_s_menu_offers_what_the_drag_allows_and_cancels() {
             moves: true,
             copies: true,
             links: true,
+            packs: true,
         },
         &word,
     );
@@ -570,11 +588,12 @@ fn the_drop_s_menu_offers_what_the_drag_allows_and_cancels() {
             "여기로 이동",
             "여기로 복사",
             "여기에 링크 만들기",
+            "압축해서 넣기",
             "-",
             "취소"
         ]
     );
-    assert_eq!(ids(&all), ["move", "copy", "link", "cancel"]);
+    assert_eq!(ids(&all), ["move", "copy", "link", "pack", "cancel"]);
     assert!(
         all.iter()
             .all(|item| item.enabled && item.shortcut.is_empty())
@@ -590,6 +609,7 @@ fn the_drop_s_menu_offers_what_the_drag_allows_and_cancels() {
                 moves,
                 copies,
                 links,
+                packs: false,
             },
             &word,
         );
@@ -644,6 +664,7 @@ fn the_menus_of_a_list_are_no_deeper_than_the_drawn_menu() {
                 moves: true,
                 copies: true,
                 links: true,
+                packs: true,
             },
             &word,
         ),

@@ -779,6 +779,7 @@ fn the_view_menu_has_the_encodings_in_an_archive_and_how_archives_open() {
         open_here: false,
         hide_mac_files: true,
         compose_names: false,
+        ..ArchiveSettings::default()
     };
     assert_eq!(
         archives(settings),

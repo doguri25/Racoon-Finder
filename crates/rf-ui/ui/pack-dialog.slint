@@ -1,0 +1,524 @@
+// The window that makes an archive (압축하기…, ARC-03): its name and folder, what it is made as, how
+// small, locked with which password and cut into which pieces. 압축하기 is off, with the reason above
+// the buttons, while a field is wrong or missing (Rust reads the fields as they are typed). Enter
+// makes the archive from anywhere but 바꾸기… and 취소, and Esc closes.
+//
+// Tab and Shift+Tab move the keys round its stops (KEY-02), in the order they show: the name, 바꾸기…,
+// the rows of parts (← and → choose), the password and once more, the boxes (Space flips) and the
+// buttons. What the format has no use for is passed over, and a line says so in its place. While an
+// input method is composing text in a field (a Korean syllable not yet complete), Rust does not have
+// it yet, so 압축하기 is off and Tab stays.
+
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { PrimaryButton, OutlineButton, DialogFrame, Field, FormLine, Segment, SegmentTrack, CheckBox } from "widgets.slint";
+import { DialogKeys } from "shortcuts.slint";
+import { Tr } from "tr.slint";
+
+export struct PackView {
+    // Another number for each time the window opens: the fields take their texts then.
+    serial: int,
+    // What is packed: the name of the one item, or how many.
+    items: string,
+    // The texts of the fields, and which of them are wrong, in the order of `PackField::ALL`: the
+    // name, the password, the password once more and the size of a piece.
+    texts: [string],
+    wrong: [bool],
+    // What the name ends in, with its dot.
+    ending: string,
+    folder: string,
+    formats: [string],
+    // The place of the format in `formats`.
+    format: int,
+    // Why there is no choice of how small; empty when there is.
+    no-strength: string,
+    // 0 묶기만, 1 빠르게, 2 보통, 3 최대.
+    strength: int,
+    takes-password: bool,
+    // The password can lock the names too.
+    hides-names: bool,
+    // 암호 표시 and 파일 이름도 암호화 are on.
+    shown: bool,
+    names: bool,
+    // The place in `Split::ALL`: 0 안 함, the last one 직접.
+    split: int,
+    // 직접 is chosen: the size of a piece is asked.
+    own-piece: bool,
+    // Why 압축하기 is off; `warns` when a field is wrong, not only missing.
+    problem: string,
+    warns: bool,
+    ok-enabled: bool,
+}
+
+// What stands where the format has no choice.
+component Note inherits Text {
+    accessible-role: none;
+    height: 36px;
+    color: Theme.muted;
+    vertical-alignment: center;
+    overflow: elide;
+    horizontal-stretch: 1;
+    min-width: 0px;
+}
+
+export component PackDialog inherits DialogFrame {
+    in property <PackView> view;
+    callback edited(field: int, text: string);
+    callback chosen(name: string, value: int);
+    callback elsewhere();
+    callback accepted();
+    callback cancelled();
+
+    // Where the keys are: 0 the name, 1 바꾸기…, 2 the format, 3 the strength, 4 the password, 5 once
+    // more, 6 암호 표시, 7 파일 이름도 암호화, 8 the pieces, 9 the size of one, 10 취소, 11 압축하기.
+    property <int> stop: 0;
+    property <int> stops: 12;
+    property <length> labels: 88px;
+    property <bool> composing: name.composing || password.composing || again.composing || piece.composing;
+    property <bool> can-pack: root.view.ok-enabled && !root.composing;
+
+    height: layout.preferred-height;
+    accessible-label: Tr.pack-window;
+
+    // The fields take their texts, and the name the keys.
+    function start() {
+        name.text = root.view.texts[0];
+        password.text = root.view.texts[1];
+        again.text = root.view.texts[2];
+        piece.text = root.view.texts[3];
+        root.go-to(0);
+    }
+
+    init => {
+        root.start();
+    }
+
+    private property <int> serial: root.view.serial;
+    changed serial => {
+        root.start();
+    }
+
+    // The keys go to stop `at`; a field has its text selected, so that what is typed replaces it.
+    function go-to(at: int) {
+        root.stop = at;
+        if (at == 0) {
+            name.take-focus-all();
+        } else if (at == 4) {
+            password.take-focus-all();
+        } else if (at == 5) {
+            again.take-focus-all();
+        } else if (at == 9) {
+            piece.take-focus-all();
+        } else {
+            keys.focus();
+        }
+    }
+
+    // Whether stop `at` does not show, or is off.
+    pure function passed-over(at: int) -> bool {
+        (at == 3 && root.view.no-strength != "") || (at >= 4 && at <= 6 && !root.view.takes-password) || (at == 7 && !root.view.hides-names) || (at == 9 && !root.view.own-piece) || (at == 11 && !root.can-pack)
+    }
+
+    // Stop `at`, or the one `step` after it when it is passed over.
+    pure function past(at: int, step: int) -> int {
+        root.passed-over(at) ? DialogKeys.cycle(at, step, root.stops) : at
+    }
+
+    // The keys go `step` stops on: past the strength and the four of the password at most.
+    function go(step: int) {
+        let next = DialogKeys.cycle(root.stop, step, root.stops);
+        root.go-to(root.past(root.past(root.past(root.past(root.past(next, step), step), step), step), step));
+    }
+
+    function pack() {
+        if (root.can-pack) {
+            root.accepted();
+        }
+    }
+
+    // A key in a field: Esc and Tab are the window's.
+    function field-key(event: KeyEvent) -> EventResult {
+        if (event.text == Key.Escape) {
+            root.cancelled();
+            return EventResult.accept;
+        }
+        let step = DialogKeys.tab-step(event);
+        if (step != 0) {
+            if (!root.composing) {
+                root.go(step);
+            }
+            return EventResult.accept;
+        }
+        return EventResult.reject;
+    }
+
+    // ← or → on a row of parts: the part beside the chosen one, `step` away.
+    function choose(step: int) {
+        if (root.stop == 2) {
+            root.chosen("format", clamp(root.view.format + step, 0, root.view.formats.length - 1));
+        } else if (root.stop == 3) {
+            root.chosen("strength", clamp(root.view.strength + step, 0, 3));
+        } else if (root.stop == 8) {
+            root.chosen("split", clamp(root.view.split + step, 0, 6));
+        }
+    }
+
+    // Space, or a click, on box `at`.
+    function flip(at: int) {
+        root.go-to(at);
+        if (at == 6) {
+            root.chosen("shown", root.view.shown ? 0 : 1);
+        } else if (at == 7) {
+            root.chosen("names", root.view.names ? 0 : 1);
+        }
+    }
+
+    // A click on part `value` of the row `name`, stop `at`.
+    function choose-part(at: int, name: string, value: int) {
+        root.go-to(at);
+        root.chosen(name, value);
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            let step = DialogKeys.tab-step(event);
+            if (step != 0) {
+                root.go(step);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                root.choose(event.text == Key.RightArrow ? 1 : -1);
+                return accept;
+            }
+            if (root.stop == 1 && DialogKeys.presses(event)) {
+                root.elsewhere();
+                return accept;
+            }
+            if (root.stop == 10 && DialogKeys.presses(event)) {
+                root.cancelled();
+                return accept;
+            }
+            if (event.text == Key.Return || (root.stop == 11 && event.text == " ")) {
+                root.pack();
+                return accept;
+            }
+            if (event.text == " ") {
+                root.flip(root.stop);
+                return accept;
+            }
+            reject
+        }
+
+        layout := VerticalLayout {
+            padding: 20px;
+            spacing: Theme.gap-s;
+
+            HorizontalLayout {
+                spacing: Theme.gap-m;
+                padding-bottom: 4px;
+
+                Text {
+                    text: Tr.pack-window;
+                    color: Theme.text;
+                    font-size: Theme.font-title;
+                    font-weight: 700;
+                    accessible-role: none;
+                    horizontal-stretch: 0;
+                }
+                Text {
+                    text: root.view.items;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                }
+            }
+            FormLine {
+                label: Tr.pack-name;
+                label-width: root.labels;
+
+                name := Field {
+                    label: Tr.pack-name;
+                    wrong: root.view.wrong[0];
+                    key(event) => {
+                        return root.field-key(event);
+                    }
+                    edited(text) => {
+                        root.edited(0, text);
+                    }
+                    accepted => {
+                        root.pack();
+                    }
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.stop = 0;
+                        }
+                    }
+                }
+                Text {
+                    text: root.view.ending;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+            }
+            FormLine {
+                label: Tr.pack-folder;
+                label-width: root.labels;
+
+                Text {
+                    text: root.view.folder;
+                    accessible-label: Tr.pack-folder + " " + root.view.folder;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                }
+                OutlineButton {
+                    text: Tr.pack-elsewhere;
+                    focused: root.stop == 1;
+                    clicked => {
+                        root.stop = 1;
+                        root.elsewhere();
+                    }
+                }
+            }
+            FormLine {
+                label: Tr.pack-format;
+                label-width: root.labels;
+
+                SegmentTrack {
+                    label: Tr.pack-format;
+                    focused: root.stop == 2;
+
+                    for title[index] in root.view.formats: Segment {
+                        text: title;
+                        margin: 9px;
+                        chosen: root.view.format == index;
+                        clicked => {
+                            root.choose-part(2, "format", index);
+                        }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+            FormLine {
+                label: Tr.pack-strength;
+                label-width: root.labels;
+
+                if root.view.no-strength != "": Note {
+                    text: root.view.no-strength;
+                }
+                if root.view.no-strength == "": SegmentTrack {
+                    label: Tr.pack-strength;
+                    focused: root.stop == 3;
+
+                    for title[index] in [Tr.pack-store, Tr.pack-fast, Tr.pack-normal, Tr.pack-best]: Segment {
+                        text: title;
+                        chosen: root.view.strength == index;
+                        clicked => {
+                            root.choose-part(3, "strength", index);
+                        }
+                    }
+                }
+                if root.view.no-strength == "": Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+            FormLine {
+                label: Tr.pack-password;
+                label-width: root.labels;
+
+                Rectangle {
+                    height: 36px;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+
+                    if !root.view.takes-password: Note {
+                        width: 100%;
+                        text: Tr.pack-no-password;
+                    }
+                    HorizontalLayout {
+                        visible: root.view.takes-password;
+                        spacing: Theme.gap-s;
+
+                        password := Field {
+                            label: Tr.pack-password;
+                            hint: Tr.pack-password-hint;
+                            secret: !root.view.shown;
+                            wrong: root.view.wrong[1];
+                            key(event) => {
+                                return root.field-key(event);
+                            }
+                            edited(text) => {
+                                root.edited(1, text);
+                            }
+                            accepted => {
+                                root.pack();
+                            }
+                            changed has-focus => {
+                                if (self.has-focus) {
+                                    root.stop = 4;
+                                }
+                            }
+                        }
+                        again := Field {
+                            label: Tr.pack-password-again;
+                            hint: Tr.pack-password-again-hint;
+                            secret: !root.view.shown;
+                            wrong: root.view.wrong[2];
+                            key(event) => {
+                                return root.field-key(event);
+                            }
+                            edited(text) => {
+                                root.edited(2, text);
+                            }
+                            accepted => {
+                                root.pack();
+                            }
+                            changed has-focus => {
+                                if (self.has-focus) {
+                                    root.stop = 5;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.view.takes-password: FormLine {
+                label-width: root.labels;
+
+                CheckBox {
+                    horizontal-stretch: 0;
+                    text: Tr.password-show;
+                    checked: root.view.shown;
+                    focused: root.stop == 6;
+                    toggled => {
+                        root.flip(6);
+                    }
+                }
+                Rectangle {
+                    width: Theme.gap-m;
+                }
+                if root.view.hides-names: CheckBox {
+                    horizontal-stretch: 0;
+                    text: Tr.pack-hide-names;
+                    checked: root.view.names;
+                    focused: root.stop == 7;
+                    toggled => {
+                        root.flip(7);
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+            FormLine {
+                label: Tr.pack-split;
+                label-width: root.labels;
+
+                SegmentTrack {
+                    label: Tr.pack-split;
+                    focused: root.stop == 8;
+
+                    for title[index] in [Tr.pack-whole, "10 MB", "25 MB", "100 MB", "700 MB", "4 GB", Tr.pack-own-piece]: Segment {
+                        text: title;
+                        // Seven of them, and the field beside them, fit the smallest window.
+                        margin: 7px;
+                        chosen: root.view.split == index;
+                        clicked => {
+                            root.choose-part(8, "split", index);
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 36px;
+                    min-width: 72px;
+                    horizontal-stretch: 1;
+
+                    HorizontalLayout {
+                        visible: root.view.own-piece;
+                        spacing: 6px;
+
+                        piece := Field {
+                            label: Tr.pack-piece;
+                            hint: Tr.pack-piece-hint;
+                            wrong: root.view.wrong[3];
+                            key(event) => {
+                                return root.field-key(event);
+                            }
+                            edited(text) => {
+                                root.edited(3, text);
+                            }
+                            accepted => {
+                                root.pack();
+                            }
+                            changed has-focus => {
+                                if (self.has-focus) {
+                                    root.stop = 9;
+                                }
+                            }
+                        }
+                        Text {
+                            accessible-role: none;
+                            text: "MB";
+                            color: Theme.muted;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            // Why 압축하기 is off.
+            HorizontalLayout {
+                min-height: 20px;
+                spacing: Theme.gap-s;
+
+                if root.view.warns: Icon {
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    name: "warning";
+                    color: Theme.warning;
+                }
+                Text {
+                    text: root.view.problem;
+                    color: root.view.warns ? Theme.text : Theme.muted;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.gap-s;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                OutlineButton {
+                    text: Tr.common-cancel;
+                    focused: root.stop == 10;
+                    clicked => {
+                        root.cancelled();
+                    }
+                }
+                PrimaryButton {
+                    button-height: 36px;
+                    text: Tr.pack-start;
+                    enabled: root.can-pack;
+                    focused: root.stop == 11;
+                    clicked => {
+                        root.pack();
+                    }
+                }
+            }
+        }
+    }
+}

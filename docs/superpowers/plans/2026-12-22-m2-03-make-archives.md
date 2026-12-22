@@ -105,11 +105,11 @@
 
 **Interfaces:**
 - Consumes: `JobSpec::Pack`
-- Produces: `Command::Pack`(Alt+F5, macOS ⌥F5), `AppState::{pack_here, open_pack, pack_asked}`, `PackDraft`(창에 적힌 것과 그 잘못: `PackProblem::{NoName, BadName, PasswordsDiffer, BadPiece}`), `ArchiveSettings.{pack_format, pack_strength}`, 놓기 메뉴의 "압축해서 넣기"(`drop-menu-pack`)
+- Produces: `Command::Pack`(Alt+F5, macOS ⌥F5), `AppState::{pack_here, open_pack, pack_confirmed}`, `PackDraft`(창에 적힌 것과 그 잘못: `PackProblem::{NoName, BadName, PasswordsDiffer, BadPiece}`), `ArchiveSettings.{pack_format, pack_strength}`, 놓기 메뉴의 "압축해서 넣기"(`drop-menu-pack`)
 
-- [ ] 실패하는 테스트: `one_item_names_the_archive_and_many_take_the_folders_name`, `the_dialog_says_what_is_wrong`, `a_format_without_a_password_hides_the_field`, `the_format_and_the_strength_are_kept_and_the_password_is_not`, `packing_at_once_uses_the_last_format`, `the_drop_menu_packs_into_the_folder`, `a_folder_that_cannot_be_written_to_refuses`, `the_new_archive_is_selected_at_the_end`
-- [ ] 화면: 창을 밝게·어둡게·좁게·넓은 글꼴·영어로 찍어 본다. 키보드만으로 끝까지 간다.
-- [ ] 구현하고 커밋: `feat: pack from the menu, the key and a drop`
+- [x] 실패하는 테스트: `one_item_names_the_archive_and_many_take_the_folders_name`, `the_dialog_says_what_is_wrong`, `a_format_without_a_password_hides_the_field`, `the_format_and_the_strength_are_kept_and_the_password_is_not`, `packing_at_once_uses_the_last_format`, `the_drop_menu_packs_into_the_folder`, `a_folder_that_cannot_be_written_to_refuses`, `the_new_archive_is_selected_at_the_end`
+- [x] 화면: 창을 밝게·어둡게·좁게·넓은 글꼴·영어로 찍어 본다. 키보드만으로 끝까지 간다.
+- [x] 구현하고 커밋: `feat: pack from the menu, the key and a drop`
 
 ### Task 5: ZIP 고쳐 쓰기
 

@@ -39,6 +39,7 @@ import {
     PatternView, ErrorDialog, ErrorView
 } from "dialogs.slint";
 import { ConflictDialog, ConflictView } from "conflict-dialog.slint";
+import { PackDialog, PackView } from "pack-dialog.slint";
 import { SearchDialog, SearchView } from "search-dialog.slint";
 import { PasswordDialog, PasswordView } from "password.slint";
 import { PickDialog, PickView, PickTarget } from "pick-dialog.slint";
@@ -68,6 +69,8 @@ export enum DialogKind {
     preflight,
     // The password of an archive.
     password,
+    // What to make an archive as.
+    pack,
     // Where to copy or move the items to.
     pick,
     // Which rows to select by a pattern of their names.
@@ -186,6 +189,7 @@ export component MainWindow inherits Window {
     in property <ErrorView> error-view;
     in property <PickView> pick-view;
     in property <PasswordView> password-view;
+    in property <PackView> pack-view;
     in property <PatternView> pattern-view;
     in property <SearchView> search-view;
     in property <PropertiesView> properties-view;
@@ -462,6 +466,13 @@ export component MainWindow inherits Window {
     // 확인 of the window that asks for a password, with 앱을 끝낼 때까지 기억.
     callback password-given(text: string, keep: bool);
     callback recovery-chosen(index: int, run-again: bool);
+    // The window that makes an archive (압축하기…): the text of field `field` (`PackField::ALL`)
+    // changed, the choice `name` took a value (the number of a part, or 0 and 1 for a box), 바꾸기…
+    // beside its folder and 압축하기.
+    callback pack-edited(field: int, text: string);
+    callback pack-chosen(name: string, value: int);
+    callback pack-elsewhere();
+    callback pack-accepted();
     // The pattern window (패턴으로 선택): its field changed, 와일드카드 or 정규식 was chosen, 대소문자
     // 무시 turned on or off, 선택 바꾸기 or 선택에 더하기 chosen, 선택 (or Enter) with the field's text.
     callback pattern-edited(text: string);
@@ -536,8 +547,8 @@ export component MainWindow inherits Window {
     // window): Rust fills its levels (`app-menu-levels`) as the menu `name` is about to show
     // (`app-menu-wanted`, `false` for a menu that has no items, which does not show: "view" for
     // the 보기 menu, "row:SIDE" and "blank:SIDE" for the item menu and the folder's of pane SIDE,
-    // 0 or 1, "drop:MCL" for the menu of 놓을 때 묻기 with what the drag allows, `1` or `0` for a
-    // move, a copy and a link, "open-with" for the apps', "visits:WAY" for the visit history's,
+    // 0 or 1, "drop:MCLP" for the menu of 놓을 때 묻기 with what the drag allows, `1` or `0` for a
+    // move, a copy, a link and a pack, "open-with" for the apps', "visits:WAY" for the visit history's,
     // "head:SIDE" for pane SIDE's column heads, "tab:SIDE:N" for its tab N, "select" for the 선택
     // menu, "favorite:TREE:N" for favorite N in tree TREE's sidebar, 0 or 1, "favorites:TREE" for
     // its empty part, "add-folder:TREE:N" for row N of its list, a folder that is no favorite),
@@ -1007,13 +1018,13 @@ export component MainWindow inherits Window {
     }
 
     // The menu of 놓을 때 묻기, where the drop was, with 여기로 이동 where the drag allows a move
-    // (`moves`), 여기로 복사 where it allows a copy (`copies`) and 여기에 링크 만들기 where it
-    // allows a link (`links`). The drop waits for it: closed with no choice (Esc, a press beside
+    // (`moves`), 여기로 복사 where it allows a copy (`copies`), 여기에 링크 만들기 where it allows a
+    // link (`links`) and 압축해서 넣기 for files of a disk (`packs`). The drop waits for it: closed with no choice (Esc, a press beside
     // it), it says 취소 and the drop is never made (Rust, `app-menu-closed`). The keys go back to
     // the panes' part of the window first, so that the menu gives them back there as it closes.
-    public function show-drop-menu(moves: bool, copies: bool, links: bool) {
+    public function show-drop-menu(moves: bool, copies: bool, links: bool, packs: bool) {
         root.give-keys-back();
-        root.open-app-menu("drop:\{moves ? 1 : 0}\{copies ? 1 : 0}\{links ? 1 : 0}", DragPointer.x, DragPointer.y, 0px);
+        root.open-app-menu("drop:\{moves ? 1 : 0}\{copies ? 1 : 0}\{links ? 1 : 0}\{packs ? 1 : 0}", DragPointer.x, DragPointer.y, 0px);
     }
 
     private property <string> hint;
@@ -2634,6 +2645,28 @@ export component MainWindow inherits Window {
             view: root.password-view;
             accepted(text, keep) => {
                 root.password-given(text, keep);
+            }
+            cancelled => {
+                root.dialog-cancelled();
+            }
+        }
+        if root.dialog == DialogKind.pack: PackDialog {
+            // Wider with a larger size of text, for its row of sizes (THEME-07).
+            width: min(max(640px, 640px * Theme.font-body / 14px), parent.width - 48px);
+            x: (parent.width - self.width) / 2;
+            y: max(0px, (parent.height - self.height) / 2);
+            view: root.pack-view;
+            edited(field, text) => {
+                root.pack-edited(field, text);
+            }
+            chosen(name, value) => {
+                root.pack-chosen(name, value);
+            }
+            elsewhere => {
+                root.pack-elsewhere();
+            }
+            accepted => {
+                root.pack-accepted();
             }
             cancelled => {
                 root.dialog-cancelled();

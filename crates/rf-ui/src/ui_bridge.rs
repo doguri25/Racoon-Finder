@@ -18,7 +18,7 @@ use rf_core::{Attributes, Entry, EntryKind, ErrorKind, Os, VPath};
 use rf_jobs::TransferMode;
 use rf_platform::dnd::{DragMods, DropEffect};
 use rf_platform::shell::{Owner, WindowPoint};
-use rf_vfs::{SortKey, SortOrder};
+use rf_vfs::{PackFormat, SortKey, SortOrder, Strength};
 use slint::language::DragAction;
 use slint::winit_030::winit::dpi::PhysicalPosition;
 use slint::winit_030::winit::keyboard::ModifiersState;
@@ -42,6 +42,7 @@ use crate::history::{HISTORY_KEY_MENU, HISTORY_MENU, Way};
 use crate::i18n::{self, Localizer};
 use crate::jobs::{JobRow, RecentRow, speed_points};
 use crate::keys::{self, Command, PanelKey};
+use crate::pack::{PackDraft, PackField, Split};
 use crate::pane::{Asked, Deep, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
 use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, validate};
 use crate::places::{Place, PlaceKind, recent_slot};
@@ -63,7 +64,7 @@ use crate::{
     ColumnView, ConfirmView, ConflictView, Crumb, DialogKind, DragPointer, DropAt, DropPlace,
     ErrorView, FactRow, FileRow, FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView,
     ItemMenu, JobGraph, JobRowView, JobTray, JobWindow, LinkEntry, MainWindow, MessageView,
-    NameView, NoticeWindow, PaneView, PasswordView, PatternView, PickTarget, PickView,
+    NameView, NoticeWindow, PackView, PaneView, PasswordView, PatternView, PickTarget, PickView,
     PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView, RowKind,
     SearchView, SectionHead, Shortcuts, TabItem, Theme, Tr, TreeRow, VisitEntry,
 };
@@ -1950,6 +1951,7 @@ pub fn show_shortcuts(window: &MainWindow, os: Os) {
     shown.set_flat_view(key(Command::FlatView));
     shown.set_open_location(key(Command::OpenLocation));
     shown.set_unpack(key(Command::Unpack));
+    shown.set_pack(key(Command::Pack));
     shown.set_quick_look(key(Command::QuickLook));
     shown.set_cut(key(Command::Cut));
     shown.set_copy(key(Command::Copy));
@@ -2417,6 +2419,7 @@ pub fn dialog_kind(modal: Option<&Modal>, quitting: bool) -> DialogKind {
         Some(Modal::Error(_)) => DialogKind::Error,
         Some(Modal::Preflight(_)) => DialogKind::Preflight,
         Some(Modal::Password(_)) => DialogKind::Password,
+        Some(Modal::Pack(_)) => DialogKind::Pack,
         Some(Modal::Pick(_)) => DialogKind::Pick,
         Some(Modal::Pattern(_)) => DialogKind::Pattern,
         Some(Modal::Search(_)) => DialogKind::Search,
@@ -2699,6 +2702,11 @@ fn pick_words(picker: &Picker) -> (String, String, String) {
             words::pick_restore_summary(items.len()),
             words::pick_restore_confirm().to_owned(),
         ),
+        PickPurpose::Pack => (
+            words::pick_pack_title().to_owned(),
+            String::new(),
+            words::pick_pack_confirm().to_owned(),
+        ),
         PickPurpose::Unpack => (
             words::pick_unpack_title().to_owned(),
             words::pick_unpack_summary(request.sources.len()),
@@ -2878,6 +2886,55 @@ pub fn search_view(dialog: &SearchDialog) -> SearchView {
             .iter()
             .any(|error| *error != SearchError::Nothing),
         ok_enabled: dialog.errors.is_empty(),
+    }
+}
+
+/// The window that makes an archive (압축하기…): the texts of its fields (it takes them when `serial`
+/// changes), its choices, and why it cannot make the archive yet.
+pub fn pack_view(draft: &PackDraft) -> PackView {
+    let form = &draft.form;
+    let problem = draft.problem();
+    let wrong = problem.as_ref().filter(|problem| problem.warns());
+    let place = |at: Option<usize>| at.and_then(|at| i32::try_from(at).ok()).unwrap_or(0);
+    PackView {
+        serial: draft.serial,
+        items: words::pack_items(&draft.sources).into(),
+        texts: ModelRc::from(PackField::ALL.map(|field| SharedString::from(draft.text(field)))),
+        wrong: ModelRc::from(
+            PackField::ALL.map(|field| wrong.is_some_and(|wrong| wrong.field() == field)),
+        ),
+        ending: slint::format!(".{}", form.format.ending()),
+        folder: draft.folder.to_string().into(),
+        formats: ModelRc::from(
+            PackFormat::ALL.map(|format| SharedString::from(format_title(format))),
+        ),
+        format: place(PackFormat::ALL.iter().position(|one| *one == form.format)),
+        no_strength: words::pack_no_strength(form.format).into(),
+        strength: place(Strength::ALL.iter().position(|one| *one == form.strength)),
+        takes_password: form.format.takes_password(),
+        hides_names: form.format.hides_names(),
+        shown: form.shown,
+        names: form.names,
+        split: place(Split::ALL.iter().position(|one| *one == form.split)),
+        own_piece: form.split == Split::Own,
+        warns: wrong.is_some(),
+        ok_enabled: problem.is_none(),
+        problem: problem
+            .map(|problem| words::pack_problem(&problem))
+            .unwrap_or_default()
+            .into(),
+    }
+}
+
+/// How the window writes `format`: as such archives are called.
+fn format_title(format: PackFormat) -> &'static str {
+    match format {
+        PackFormat::Zip => "ZIP",
+        PackFormat::SevenZ => "7z",
+        PackFormat::Tar => "TAR",
+        PackFormat::TarGz => "TAR.GZ",
+        PackFormat::TarXz => "TAR.XZ",
+        PackFormat::TarZst => "TAR.ZST",
     }
 }
 

@@ -23,13 +23,13 @@
 //! - the item and folder menus: the name of the window's command it runs for the pane the menu
 //!   is of (`pane-menu-command`): `move`, `copy`, `cut`, `copy-files`, `paste-into`,
 //!   `paste-move-into`, `copy-path-N`, `link-N`, `share`, `new-file`, `open`, `open-location`, `run-as-admin`,
-//!   `open-with`, `open-as-archive`, `open-in-app`, `unpack`, `unpack-all`, `unpack-here`, `unpack-named`, `unpack-to`, `quick-look`, `open-terminal`, `add-favorite`, `rename`, `delete`,
+//!   `open-with`, `open-as-archive`, `open-in-app`, `unpack`, `unpack-all`, `unpack-here`, `unpack-named`, `unpack-to`, `pack`, `pack-here`, `quick-look`, `open-terminal`, `add-favorite`, `rename`, `delete`,
 //!   `delete-permanently`, `properties`, `system-properties`, `more-options`, in the trash
 //!   `restore`, `restore-elsewhere`, `delete-from-trash`; and `new-folder`, `paste`,
 //!   `paste-move`, `undo`, `redo`, `refresh`, `folder-terminal`, `folder-properties`,
 //!   `folder-more-options`, `toggle-toolbar`, in the trash `empty-trash`. Each gives the keys to
 //!   the panes once the menu has closed, as the menus Slint drew did;
-//! - the drop's: `move`, `copy`, `link` or `cancel` (`drop-menu-chosen`);
+//! - the drop's: `move`, `copy`, `link`, `pack` or `cancel` (`drop-menu-chosen`);
 //! - the apps': `app:N` (`open-with-chosen`);
 //! - the visits': `visit:WAY:N` (`visit-chosen`).
 
@@ -76,6 +76,8 @@ pub struct ListMenuFacts {
     pub in_app: bool,
     /// Archives to unpack: 알아서 풀기 and 압축 풀기 ▸, with the title of ‘이름’ 폴더에 풀기.
     pub unpack: Option<String>,
+    /// Items to pack: 압축하기… and the title of ‘이름’.zip으로 압축.
+    pub pack: Option<String>,
     /// The system shares items through a picker of its own (macOS): 공유….
     pub shares: bool,
     /// The kinds of link 링크 만들기 ▸ offers, each its title and whether it can be made now;
@@ -110,6 +112,7 @@ impl Default for ListMenuFacts {
             as_archive: false,
             in_app: false,
             unpack: None,
+            pack: None,
             shares: false,
             links: Vec::new(),
             can_undo: false,
@@ -123,11 +126,17 @@ impl Default for ListMenuFacts {
 
 /// What the menu of a drop that asks offers: what the drag allows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is one item of the menu, and they do not depend on each other"
+)]
 pub struct DropMenuFacts {
     /// 여기로 이동, 여기로 복사 and 여기에 링크 만들기.
     pub moves: bool,
     pub copies: bool,
     pub links: bool,
+    /// 압축해서 넣기.
+    pub packs: bool,
 }
 
 /// One line of the visit history's menu, as Rust made it (`ui_bridge::visit_rows`).
@@ -220,6 +229,17 @@ impl Maker<'_> {
             .filter(|(offered, ..)| *offered)
             .map(|(_, id, title)| self.command(id, title, ""))
             .collect()
+    }
+
+    /// 압축하기… and ‘이름’.zip으로 압축, for items that can be packed.
+    fn pack(&self) -> Vec<MenuItem> {
+        let Some(here) = &self.f.pack else {
+            return Vec::new();
+        };
+        vec![
+            self.command("pack", "command-pack", "pack"),
+            MenuItem::item("pack-here", here.as_str()),
+        ]
     }
 
     /// 알아서 풀기, which is `auto`, and 압축 풀기 ▸, with the other ways, for archives.
@@ -322,6 +342,7 @@ impl Maker<'_> {
         if f.one_dir {
             items.push(self.command("add-favorite", "command-add-favorite", ""));
         }
+        items.extend(self.pack());
         items.extend([
             self.command("rename", "command-rename", "rename"),
             MenuItem::separator(),
@@ -467,6 +488,7 @@ pub fn drop_menu(facts: DropMenuFacts, word: &dyn Fn(&str) -> String) -> Vec<Men
         (facts.moves, "move", "drop-menu-move"),
         (facts.copies, "copy", "drop-menu-copy"),
         (facts.links, "link", "drop-menu-link"),
+        (facts.packs, "pack", "drop-menu-pack"),
     ] {
         if allowed {
             items.push(MenuItem::item(id, word(title)));
@@ -542,6 +564,7 @@ pub fn list_menus_words() -> Vec<String> {
                 as_archive: flipped,
                 in_app: flipped,
                 unpack: flipped.then(|| "unpack".to_owned()),
+                pack: flipped.then(|| "pack".to_owned()),
                 shares: flipped,
                 links: vec![("link".to_owned(), true)],
                 toolbar_shown: flipped,
@@ -562,6 +585,7 @@ pub fn list_menus_words() -> Vec<String> {
             moves: true,
             copies: true,
             links: true,
+            packs: true,
         },
         &word,
     );

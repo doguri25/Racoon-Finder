@@ -10,7 +10,7 @@
 
 import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
-import { PrimaryButton, OutlineButton, DialogFrame, Field, Segment, SegmentTrack, CheckBox } from "widgets.slint";
+import { PrimaryButton, OutlineButton, DialogFrame, Field, Segment, SegmentTrack, CheckBox, FormLine } from "widgets.slint";
 import { DialogKeys } from "shortcuts.slint";
 import { Tr } from "tr.slint";
 
@@ -41,23 +41,6 @@ export struct SearchView {
     problem: string,
     warns: bool,
     ok-enabled: bool,
-}
-
-// A line of the window: its name, and the fields of it.
-component Line inherits HorizontalLayout {
-    in property <string> label;
-
-    spacing: Theme.gap-s;
-
-    Text {
-        accessible-role: none;
-        width: 76px * max(1, Theme.font-body / 14px);
-        text: root.label;
-        color: Theme.muted;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    @children
 }
 
 // The `~` between the two ends of a range.
@@ -256,7 +239,7 @@ export component SearchDialog inherits DialogFrame {
                     horizontal-stretch: 1;
                 }
             }
-            Line {
+            FormLine {
                 label: Tr.search-name;
 
                 name := Field {
@@ -305,7 +288,7 @@ export component SearchDialog inherits DialogFrame {
                     }
                 }
             }
-            Line {
+            FormLine {
                 label: Tr.search-content;
 
                 content := Field {
@@ -328,7 +311,7 @@ export component SearchDialog inherits DialogFrame {
                     }
                 }
             }
-            Line {
+            FormLine {
                 CheckBox {
                     horizontal-stretch: 0;
                     text: Tr.search-content-regex;
@@ -354,7 +337,7 @@ export component SearchDialog inherits DialogFrame {
                     horizontal-stretch: 1;
                 }
             }
-            Line {
+            FormLine {
                 label: Tr.search-kind;
 
                 SegmentTrack {
@@ -378,7 +361,7 @@ export component SearchDialog inherits DialogFrame {
                     horizontal-stretch: 1;
                 }
             }
-            Line {
+            FormLine {
                 label: Tr.search-size;
 
                 size-min := Field {
@@ -421,7 +404,7 @@ export component SearchDialog inherits DialogFrame {
                     }
                 }
             }
-            Line {
+            FormLine {
                 label: Tr.search-date;
 
                 SegmentTrack {
@@ -483,7 +466,7 @@ export component SearchDialog inherits DialogFrame {
                     }
                 }
             }
-            Line {
+            FormLine {
                 label: Tr.search-attributes;
 
                 CheckBox {
@@ -523,7 +506,7 @@ export component SearchDialog inherits DialogFrame {
                     horizontal-stretch: 1;
                 }
             }
-            Line {
+            FormLine {
                 label: Tr.search-depth;
 
                 depth := Field {

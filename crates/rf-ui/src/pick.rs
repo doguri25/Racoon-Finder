@@ -413,6 +413,9 @@ pub enum PickPurpose {
     /// 풀기…, ARC-05), each as 알아서 풀기 does it. That never goes over an item, so the picker has no
     /// move/copy toggle and no conflict policy.
     Unpack,
+    /// The archive that the window under the picker makes goes there (압축하기…, ARC-03). The request
+    /// has no items, and the window's job asks about a name that is taken.
+    Pack,
 }
 
 /// The picker while it shows.

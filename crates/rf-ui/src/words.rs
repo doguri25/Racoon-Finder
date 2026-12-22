@@ -23,12 +23,13 @@ use rf_platform::dnd::DropEffect;
 use rf_platform::shell::App;
 use rf_platform::{KnownFolder, LinkKind};
 use rf_update::{UpdateError, Version};
-use rf_vfs::ShellPlace;
+use rf_vfs::{PackFormat, ShellPlace};
 
 use crate::format::{Rounding, format_size, format_size_rounded, short_path};
 use crate::hashing::HashFailure;
 use crate::i18n::{Arg, OS_ARG, count, number, os_arg, t, t_static};
 use crate::jobs::JobRow;
+use crate::pack::PackProblem;
 use crate::pane::{Asked, Deep, Walk};
 use crate::pick::Validity;
 use crate::search::{Search, SearchError, SearchField, SearchKind};
@@ -245,6 +246,57 @@ pub fn no_archive_chosen() -> &'static str {
 /// The notice when there is nothing in the archive to unpack.
 pub fn nothing_to_unpack() -> &'static str {
     t_static("unpack-nothing")
+}
+
+/// The title of the menu's item that packs what is chosen into `name`, without its ending, as
+/// `format`: `‘문서.zip’으로 압축`.
+pub fn pack_into(name: &str, format: PackFormat) -> String {
+    let ending = format.ending();
+    t(
+        "pack-into",
+        &[
+            ("name", format!("{name}.{ending}").into()),
+            ("format", ending.into()),
+        ],
+    )
+}
+
+/// The name of an archive, without its ending, whose items are in a place that has none.
+pub fn pack_no_name() -> &'static str {
+    t_static("pack-no-name")
+}
+
+/// The notice when nothing is chosen to pack.
+pub fn nothing_to_pack() -> &'static str {
+    t_static("pack-nothing")
+}
+
+/// What the window that makes an archive says of its items: the name of the one, or how many.
+pub fn pack_items(sources: &[VPath]) -> String {
+    items_named(&sources.iter().collect::<Vec<_>>())
+}
+
+/// Why that window cannot make its archive yet.
+pub fn pack_problem(problem: &PackProblem) -> String {
+    let words = match problem {
+        PackProblem::BadName(why) => return why.clone(),
+        PackProblem::NoName => t_static("pack-wrong-no-name"),
+        PackProblem::NoPassword => t_static("pack-wrong-no-password"),
+        PackProblem::PasswordOnce => t_static("pack-wrong-password-once"),
+        PackProblem::PasswordsDiffer => t_static("pack-wrong-passwords-differ"),
+        PackProblem::NoPiece => t_static("pack-wrong-no-piece"),
+        PackProblem::BadPiece => t_static("pack-wrong-piece"),
+    };
+    words.to_owned()
+}
+
+/// Why that window offers no choice of how small for `format`; empty when it does.
+pub fn pack_no_strength(format: PackFormat) -> &'static str {
+    match format {
+        PackFormat::Tar => t_static("pack-only-stores"),
+        PackFormat::TarZst => t_static("pack-one-strength"),
+        PackFormat::Zip | PackFormat::SevenZ | PackFormat::TarGz | PackFormat::TarXz => "",
+    }
 }
 
 /// The title of the question before a file of an archive that runs as it opens is opened.
@@ -2563,6 +2615,7 @@ pub enum Blocked {
     Favorite,
     FlatView,
     Search,
+    Pack,
 }
 
 impl Blocked {
@@ -2581,6 +2634,7 @@ impl Blocked {
             | Blocked::SystemFiles
             | Blocked::Share
             | Blocked::Delete
+            | Blocked::Pack
             | Blocked::Favorite => true,
             Blocked::Copy
             | Blocked::Transfer
@@ -2631,6 +2685,7 @@ fn blocked(place: &'static str, what: Blocked) -> String {
         Blocked::Favorite => "favorite",
         Blocked::FlatView => "flat_view",
         Blocked::Search => "search",
+        Blocked::Pack => "pack",
     };
     t(
         "shell-blocked",
@@ -3543,6 +3598,16 @@ pub fn pick_unpack_summary(n: usize) -> String {
 /// The confirm button of the picker that finds where archives are unpacked.
 pub fn pick_unpack_confirm() -> &'static str {
     t_static("pick-unpack-confirm")
+}
+
+/// The title of the picker that finds where the archive of the window under it goes.
+pub fn pick_pack_title() -> &'static str {
+    t_static("pick-pack-title")
+}
+
+/// The confirm button of that picker.
+pub fn pick_pack_confirm() -> &'static str {
+    t_static("pick-pack-confirm")
 }
 
 /// The picker's line under its title when it finds where `n` links of `kind` go.

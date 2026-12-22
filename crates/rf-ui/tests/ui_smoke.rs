@@ -26,9 +26,9 @@ use rf_ui::ui_bridge::{self, FileRows, PaneModels, RecentBlock, RecentFolder, Ro
 use rf_ui::{
     ConfirmView, ConflictView, DialogKind, DragPointer, DropPlace, ErrorView, FactRow, FileRow,
     FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph,
-    JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PaneView, PasswordView,
-    PatternView, PickTarget, PickView, PreflightView, PreviewKind, PreviewView, PropertiesView,
-    RecentRowView, RecoveryView, SearchView, StatusFit, Theme, VisitEntry,
+    JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PackView, PaneView,
+    PasswordView, PatternView, PickTarget, PickView, PreflightView, PreviewKind, PreviewView,
+    PropertiesView, RecentRowView, RecoveryView, SearchView, StatusFit, Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -3959,7 +3959,7 @@ fn a_drop_that_asks_shows_its_menu_until_a_choice_or_esc() {
     // As Rust shows it for a drop that asks, after the drop: where the drop was, the menu's
     // panel from the drop's place (the menu the app draws lies where it shows, in the window),
     // and a click on its first item chooses that item.
-    window.invoke_show_drop_menu(true, true, true);
+    window.invoke_show_drop_menu(true, true, true, true);
     let panel = menu_panels(&window)
         .into_iter()
         .next()
@@ -3980,16 +3980,17 @@ fn a_drop_that_asks_shows_its_menu_until_a_choice_or_esc() {
     for (item, name) in [
         ("여기로 이동", "move"),
         ("여기로 복사", "copy"),
+        ("압축해서 넣기", "pack"),
         ("취소", "cancel"),
     ] {
-        window.invoke_show_drop_menu(true, true, true);
+        window.invoke_show_drop_menu(true, true, true, true);
         choose_item(&window, item);
         // Said once: the menu's close after a choice says nothing more.
         run_for(300);
         assert_eq!(chosen.take(), [name], "{item}");
     }
     // Esc closes it, choosing nothing, which the window tells as 취소 once it sees it closed.
-    window.invoke_show_drop_menu(true, true, true);
+    window.invoke_show_drop_menu(true, true, true, true);
     assert!(
         ElementHandle::find_by_accessible_label(&window, "여기로 이동")
             .next()
@@ -4004,7 +4005,7 @@ fn a_drop_that_asks_shows_its_menu_until_a_choice_or_esc() {
     run_for(300);
     assert_eq!(chosen.take(), ["cancel"]);
     // So does a click beside it.
-    window.invoke_show_drop_menu(true, true, true);
+    window.invoke_show_drop_menu(true, true, true, true);
     let beside = LogicalPosition::new(backup.x, backup.y + 300.0);
     pointer(&window, "press", beside);
     pointer(&window, "release", beside);
@@ -4023,9 +4024,10 @@ fn a_drop_that_asks_shows_its_menu_until_a_choice_or_esc() {
             .is_some()
     };
     for (moves, copies) in [(false, true), (true, false)] {
-        window.invoke_show_drop_menu(moves, copies, true);
+        window.invoke_show_drop_menu(moves, copies, true, copies);
         assert_eq!(shows("여기로 이동"), moves);
         assert_eq!(shows("여기로 복사"), copies);
+        assert_eq!(shows("압축해서 넣기"), copies);
         assert!(shows("취소"));
         press(&window, Key::Escape);
         run_for(300);
@@ -9499,7 +9501,7 @@ fn the_drop_s_menu_fits_the_smallest_window_in_both_languages() {
         for (x, y) in [(300.0, 200.0), (890.0, 550.0)] {
             pointer.set_x(x);
             pointer.set_y(y);
-            window.invoke_show_drop_menu(true, true, true);
+            window.invoke_show_drop_menu(true, true, true, true);
             assert!(menu_shows(&window, &words.text("drop-menu-link", &[])));
             menus_fit(&window, &format!("{lang:?} the drop's menu at {x}, {y}"), 1);
             press(&window, Key::Escape);
@@ -10428,7 +10430,7 @@ fn spot_at_finds_where_a_drag_of_rows_would_drop() {
     window.set_quick_look(true);
     assert_eq!(spot(backup), None);
     window.set_quick_look(false);
-    window.invoke_show_drop_menu(true, true, true);
+    window.invoke_show_drop_menu(true, true, true, true);
     assert_eq!(spot(backup), None);
     press(&window, Key::Escape);
     assert_eq!(
@@ -10846,7 +10848,7 @@ fn drops_are_refused_while_a_window_or_a_list_shows_over_the_panes() {
     window.set_subfolders(folder_menu(&["docs", "src"], -1, ""));
     assert_eq!(refused(&window), (true, None));
     window.set_subfolders(FolderMenuView::default());
-    window.invoke_show_drop_menu(true, true, true);
+    window.invoke_show_drop_menu(true, true, true, true);
     assert_eq!(refused(&window), (true, None));
     press(&window, Key::Escape);
     assert_eq!(refused(&window), (false, taken));
@@ -14656,6 +14658,180 @@ fn the_menu_the_app_draws_stays_inside_the_window() {
         press(&window, Key::Escape);
     }
     assert!(menu_panels(&window).is_empty());
+}
+
+/// The window that makes an archive as Rust shows it when it opens for `사진`.
+fn pack_view() -> PackView {
+    let formats = ["ZIP", "7z", "TAR", "TAR.GZ", "TAR.XZ", "TAR.ZST"].map(SharedString::from);
+    PackView {
+        serial: 1,
+        items: "사진".into(),
+        texts: ModelRc::from(["사진", "", "", ""].map(SharedString::from)),
+        wrong: ModelRc::from([false; 4]),
+        ending: ".zip".into(),
+        folder: "/home".into(),
+        formats: ModelRc::from(formats),
+        strength: 2,
+        takes_password: true,
+        ok_enabled: true,
+        ..PackView::default()
+    }
+}
+
+/// A window that shows `view` in the window that makes an archive and notes each of its calls.
+fn pack_window(view: PackView) -> (MainWindow, Calls) {
+    let window = window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_pack_edited(move |field, text| record.note(format!("{field}: {text}")));
+    let record = calls.clone();
+    window.on_pack_chosen(move |name, value| record.note(format!("{name} {value}")));
+    let record = calls.clone();
+    window.on_pack_elsewhere(move || record.note("elsewhere"));
+    let record = calls.clone();
+    window.on_pack_accepted(move || record.note("accepted"));
+    let record = calls.clone();
+    window.on_dialog_cancelled(move || record.note("cancelled"));
+    window.set_pack_view(view);
+    window.set_dialog(DialogKind::Pack);
+    slint::platform::update_timers_and_animations();
+    (window, calls)
+}
+
+/// The window that makes an archive (ARC-03) by the keys alone: Tab goes round its stops in the
+/// order they show, and each does what it says.
+#[test]
+fn the_pack_window_is_filled_by_the_keys() {
+    let (window, calls) = pack_window(PackView {
+        format: 1,
+        hides_names: true,
+        own_piece: true,
+        split: 6,
+        ..pack_view()
+    });
+    let tab = || {
+        press(&window, Key::Tab);
+        slint::platform::update_timers_and_animations();
+    };
+    // The name has the keys, all selected: what is typed replaces it.
+    chord(&window, &["a"]);
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["0: a", "accepted"]);
+    tab();
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["elsewhere"]);
+    for part in ["format", "strength"] {
+        tab();
+        press(&window, Key::RightArrow);
+        press(&window, Key::LeftArrow);
+        let at = if part == "format" { 1 } else { 2 };
+        let steps = [at + 1, at - 1].map(|step| format!("{part} {step}"));
+        assert_eq!(calls.take(), steps);
+    }
+    for field in [1, 2] {
+        tab();
+        chord(&window, &["b"]);
+        assert_eq!(calls.take(), [format!("{field}: b")]);
+    }
+    for name in ["shown", "names"] {
+        tab();
+        chord(&window, &[" "]);
+        assert_eq!(calls.take(), [format!("{name} 1")]);
+    }
+    tab();
+    press(&window, Key::RightArrow);
+    press(&window, Key::LeftArrow);
+    assert_eq!(calls.take(), ["split 6", "split 5"]);
+    tab();
+    chord(&window, &["7"]);
+    assert_eq!(calls.take(), ["3: 7"]);
+    for call in ["cancelled", "accepted"] {
+        tab();
+        press(&window, Key::Return);
+        assert_eq!(calls.take(), [call]);
+    }
+    // Round to the name; Esc closes.
+    tab();
+    chord(&window, &["c"]);
+    press(&window, Key::Escape);
+    assert_eq!(calls.take(), ["0: c", "cancelled"]);
+}
+
+/// A TAR has no strength and no password: a line says so where the choices are otherwise, and the
+/// keys pass by.
+#[test]
+fn the_pack_window_passes_by_what_the_format_lacks() {
+    let why = "TAR는 줄이지 않고 하나로 묶기만 합니다";
+    let (window, calls) = pack_window(PackView {
+        format: 2,
+        ending: ".tar".into(),
+        no_strength: why.into(),
+        takes_password: false,
+        ..pack_view()
+    });
+    let shown = |text: &str| {
+        ElementHandle::find_by_accessible_label(&window, text)
+            .next()
+            .is_some()
+    };
+    assert!(!shown("보통"), "no choice of how small");
+    assert!(!shown("암호 표시"));
+    for _ in 0..3 {
+        press(&window, Key::Tab);
+        slint::platform::update_timers_and_animations();
+    }
+    // Past the format come the pieces.
+    press(&window, Key::RightArrow);
+    assert_eq!(calls.take(), ["split 1"]);
+}
+
+/// A password shows as dots, to a screen reader too, until 암호 표시.
+#[test]
+fn the_pack_window_hides_its_password() {
+    let texts = ["사진", "secret", "secret", ""].map(SharedString::from);
+    let view = PackView {
+        texts: ModelRc::from(texts),
+        ..pack_view()
+    };
+    let (window, _calls) = pack_window(view.clone());
+    let said = |label: &str| {
+        ElementHandle::find_by_accessible_label(&window, label)
+            .find(|field| field.accessible_role() == Some(AccessibleRole::TextInput))
+            .and_then(|field| field.accessible_value())
+            .map(|value| value.to_string())
+    };
+    for label in ["암호", "암호 확인"] {
+        let value = said(label).expect("a value");
+        assert!(!value.contains("secret"), "{label}: {value}");
+    }
+    window.set_pack_view(PackView {
+        shown: true,
+        ..view
+    });
+    slint::platform::update_timers_and_animations();
+    for label in ["암호", "암호 확인"] {
+        assert_eq!(said(label).as_deref(), Some("secret"), "{label}");
+    }
+}
+
+/// While something is wrong the window says so, and makes nothing.
+#[test]
+fn the_pack_window_says_why_it_cannot_pack() {
+    let (window, calls) = pack_window(PackView {
+        problem: "두 암호가 서로 다릅니다".into(),
+        warns: true,
+        ok_enabled: false,
+        ..pack_view()
+    });
+    let why = labelled(&window, "두 암호가 서로 다릅니다", AccessibleRole::Text);
+    assert_eq!(why.len(), 1);
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), [""; 0]);
+    // 압축하기 is off: Shift+Tab from the name goes to 취소.
+    press_shifted(&window, Key::Tab);
+    slint::platform::update_timers_and_animations();
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["cancelled"]);
 }
 
 /// The search window as Rust shows it when it opens: nothing in it but the name.

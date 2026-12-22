@@ -45,8 +45,21 @@ use super::clipboard::local_paths;
 use super::drag::{AskedDrop, DropOffer, Hover, ask_menu, asked, dropped_effect};
 use super::drop_rule::DropChoice;
 use super::{AppState, DropSource, DropSpot, Effect};
+use crate::dialogs::stem_end;
 use crate::pick::Validity;
 use crate::words;
+
+/// Whether `path`, of which another app told no more, has the name of a folder: one that ends in
+/// no kind of file (`여행`, `2026.12`). It only names an archive of the item.
+fn named_as_a_folder(path: &VPath) -> bool {
+    let Some(name) = path.file_name() else {
+        return true;
+    };
+    let name = name.to_string_lossy();
+    let kind = &name[stem_end(&name, false)..];
+    !(kind.chars().skip(1).all(|c| c.is_ascii_alphanumeric())
+        && kind.contains(|c: char| c.is_ascii_alphabetic()))
+}
 
 /// A drag of another app over the window, as the system told of it last.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,13 +233,16 @@ impl AppState {
                 self.drop_transfer(TransferMode::Move, &sources, &folder, side)
             }
             DropChoice::Ask => {
-                self.asked_drop = Some(AskedDrop {
+                let asked = AskedDrop {
+                    one_is_dir: matches!(sources.as_slice(), [one] if named_as_a_folder(one)),
                     sources,
                     folder,
                     side,
                     allowed,
-                });
-                vec![ask_menu(allowed)]
+                };
+                let menu = ask_menu(&asked);
+                self.asked_drop = Some(asked);
+                vec![menu]
             }
             DropChoice::Do(DropEffect::Link) => Self::drop_links(&sources, &folder, side),
             // The keys refuse it, or the drag allows nothing it would do.

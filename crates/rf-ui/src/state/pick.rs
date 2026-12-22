@@ -253,6 +253,12 @@ impl AppState {
             self.remember_target(folder.clone());
             return self.unpack_into(archives, &folder, origin);
         }
+        if let (PickPurpose::Pack, Some(folder)) = (&picker.purpose, picker.target.clone()) {
+            self.close();
+            self.remember_target(folder.clone());
+            self.pack_found(folder);
+            return Vec::new();
+        }
         if let (PickPurpose::Link { kind }, Some(folder)) = (&picker.purpose, picker.target.clone())
         {
             let (kind, origin) = (*kind, picker.origin);

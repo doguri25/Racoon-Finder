@@ -26,7 +26,7 @@ fn path_of(path: &VPath) -> PathBuf {
 }
 
 /// What another app drags: the items at `paths`.
-fn items(paths: &[VPath]) -> DroppedItems {
+pub(super) fn items(paths: &[VPath]) -> DroppedItems {
     DroppedItems {
         paths: paths.iter().map(path_of).collect(),
         ..DroppedItems::default()
@@ -34,11 +34,11 @@ fn items(paths: &[VPath]) -> DroppedItems {
 }
 
 /// A drag that allows a copy and a move, as File Explorer's and Finder's do.
-fn both() -> Effects {
+pub(super) fn both() -> Effects {
     Effects::COPY | Effects::MOVE
 }
 
-fn plain() -> DragMods {
+pub(super) fn plain() -> DragMods {
     DragMods::default()
 }
 

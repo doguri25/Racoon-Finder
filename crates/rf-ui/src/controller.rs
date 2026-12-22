@@ -145,6 +145,7 @@ mod drops;
 mod matcher;
 pub mod menus;
 mod newest;
+mod pack;
 mod persist;
 mod pointer;
 mod previewer;
@@ -995,6 +996,7 @@ fn connect(window: &MainWindow, id: WindowId) {
     connect_tabs(window, id);
     connect_jobs(window, id);
     connect_pattern(window, id);
+    pack::connect(window, id);
     connect_search(window, id);
     connect_report(window, id);
     connect_pick(window, id);
@@ -1082,11 +1084,15 @@ fn connect_visits(window: &MainWindow, id: WindowId) {
     });
 }
 
-/// What the menu of 놓을 때 묻기 chose (`drop-menu-chosen`): `move`, `copy`, `link`, or `cancel`
+/// What the menu of 놓을 때 묻기 chose (`drop-menu-chosen`): `move`, `copy`, `link`, `pack`, or `cancel`
 /// (and anything else), which makes no drop.
 fn drop_menu_chosen(name: &str, id: WindowId) {
     if name == "link" {
         with(id, |c| c.update(AppState::drop_menu_link));
+        return;
+    }
+    if name == "pack" {
+        with(id, |c| c.update(AppState::drop_menu_pack));
         return;
     }
     let mode = match name {
@@ -4087,6 +4093,7 @@ impl Controller {
             "copy" => Command::CopyTo,
             "move" => Command::MoveTo,
             "unpack" => Command::Unpack,
+            "pack" => Command::Pack,
             "delete" => Command::Trash,
             "delete-permanently" => Command::DeletePermanently,
             "rename" => Command::Rename,
@@ -4715,7 +4722,8 @@ impl Controller {
                 moves,
                 copies,
                 links,
-            } => window.invoke_show_drop_menu(moves, copies, links),
+                packs,
+            } => window.invoke_show_drop_menu(moves, copies, links, packs),
             MenuShown::Favorite { index } => {
                 let (tree, row) = self.state.borrow().as_ref().map_or((LEFT, None), |state| {
                     (state.tree_with_keys(), state.tree_cursor_row())
@@ -5684,14 +5692,7 @@ impl Controller {
         let serial = self.dialog_serial.get();
         match &now.1 {
             _ if kind == DialogKind::Closing => {
-                let text = if state.removing() {
-                    words::removing()
-                } else if state.installing() {
-                    words::update_starting().to_owned()
-                } else {
-                    words::closing().to_owned()
-                };
-                window.set_closing_text(text.into());
+                window.set_closing_text(closing_text(state).into());
             }
             Some(Modal::Name(dialog)) => {
                 // Another item than the one shown: the window starts again with its name.
@@ -5725,6 +5726,9 @@ impl Controller {
             Some(Modal::Password(dialog)) => {
                 window.set_password_view(ui_bridge::password_view(dialog));
             }
+            Some(Modal::Pack(draft)) => {
+                window.set_pack_view(ui_bridge::pack_view(draft));
+            }
             Some(Modal::Pattern(dialog)) => {
                 window.set_pattern_view(ui_bridge::pattern_view(dialog));
             }
@@ -5735,6 +5739,9 @@ impl Controller {
             Some(Modal::Pick(_) | Modal::Properties) | None => {}
         }
         window.set_dialog(kind);
+        if kind != DialogKind::Pack {
+            pack::forget_texts(window);
+        }
         if !behind {
             window.set_pick_behind(false);
         }
@@ -5742,6 +5749,17 @@ impl Controller {
             self.panel.dialog_opened.set(true);
         }
         *self.shown_modal.borrow_mut() = Some(now);
+    }
+}
+
+/// What shows while the app ends: why it takes a while.
+fn closing_text(state: &AppState) -> String {
+    if state.removing() {
+        words::removing()
+    } else if state.installing() {
+        words::update_starting().to_owned()
+    } else {
+        words::closing().to_owned()
     }
 }
 

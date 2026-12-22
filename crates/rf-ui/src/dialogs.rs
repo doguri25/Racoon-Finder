@@ -24,6 +24,7 @@ use rf_jobs::{
 use rf_vfs::TrashItem;
 
 use crate::i18n::Spoken;
+use crate::pack::PackDraft;
 use crate::pick::Picker;
 use crate::resolver::QuestionId;
 use crate::search::{Search, SearchError, SearchForm};
@@ -46,6 +47,8 @@ pub enum Modal {
     Preflight(PreflightQuestion),
     /// The password of an archive (ARC-08).
     Password(PasswordDialog),
+    /// What to make an archive as (압축하기…, ARC-03).
+    Pack(Box<PackDraft>),
     /// Where to copy or move the items to (PICK).
     Pick(Box<Picker>),
     /// Which rows to select by a pattern of their names (NAV-15).
@@ -71,6 +74,7 @@ impl Modal {
             | Modal::Error(_)
             | Modal::Preflight(_)
             | Modal::Password(_)
+            | Modal::Pack(_)
             | Modal::Pick(_)
             | Modal::Pattern(_)
             | Modal::Search(_)
@@ -92,6 +96,7 @@ impl Modal {
             | Modal::Confirm(_)
             | Modal::Failures(_)
             | Modal::Recovery(_)
+            | Modal::Pack(_)
             | Modal::Pick(_)
             | Modal::Pattern(_)
             | Modal::Search(_)

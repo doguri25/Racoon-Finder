@@ -111,10 +111,11 @@ impl About {
             "row" => side().map(|side| About::Items { side }),
             "blank" => side().map(|side| About::Folder { side }),
             "drop" => match arg.as_bytes() {
-                &[moves, copies, links] => Some(About::Drop(DropMenuFacts {
+                &[moves, copies, links, packs] => Some(About::Drop(DropMenuFacts {
                     moves: moves == b'1',
                     copies: copies == b'1',
                     links: links == b'1',
+                    packs: packs == b'1',
                 })),
                 _ => None,
             },
@@ -639,6 +640,7 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
         "flat-view" => shortcuts.get_flat_view(),
         "open-location" => shortcuts.get_open_location(),
         "unpack" => shortcuts.get_unpack(),
+        "pack" => shortcuts.get_pack(),
         _ => SharedString::new(),
     };
     key.into()
@@ -664,6 +666,7 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         can_restore: menu.get_can_restore(),
         encoding: name_encoding(window, side),
         unpack: unpack_title(window, side),
+        pack: pack_title(window, side),
         as_archive: menu.get_as_archive(),
         in_app: menu.get_in_app(),
         shares: menu.get_shares(),
@@ -690,6 +693,12 @@ fn name_encoding(window: &MainWindow, side: i32) -> Option<rf_archive::NameEncod
 fn unpack_title(window: &MainWindow, side: i32) -> Option<String> {
     let side = usize::from(side == 1);
     crate::windows::with_window(window, |c| c.unpack_title(side)).flatten()
+}
+
+/// The title of ‘이름’.zip으로 압축 in pane `side`; `None` when nothing is to pack there.
+fn pack_title(window: &MainWindow, side: i32) -> Option<String> {
+    let side = usize::from(side == 1);
+    crate::windows::with_window(window, |c| c.pack_title(side)).flatten()
 }
 
 /// The pane that has the keys: 0 the left one, 1 the right one.

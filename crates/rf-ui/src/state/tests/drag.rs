@@ -35,13 +35,14 @@ pub(super) fn the_submit(effects: &[Effect]) -> (JobSpec, Option<usize>) {
     }
 }
 
-/// The menu of 놓을 때 묻기, offering 여기로 이동 (`moves`), 여기로 복사 (`copies`) and 여기에
-/// 링크 만들기 (`links`) or not.
+/// The menu of 놓을 때 묻기 for files of a disk, offering 여기로 이동 (`moves`), 여기로 복사 and
+/// 압축해서 넣기 (`copies`), and 여기에 링크 만들기 (`links`) or not.
 pub(super) fn ask_menu(moves: bool, copies: bool, links: bool) -> Effect {
     Effect::ShowMenu(MenuShown::AskDrop {
         moves,
         copies,
         links,
+        packs: copies,
     })
 }
 

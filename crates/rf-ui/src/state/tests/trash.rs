@@ -42,7 +42,7 @@ fn item(name: &str, from: Option<&str>, size: Option<u64>) -> TrashItem {
 }
 
 /// The state with the left pane at the trash, which lists `items` (the right pane at `b`).
-fn in_trash(items: &[TrashItem]) -> AppState {
+pub(super) fn in_trash(items: &[TrashItem]) -> AppState {
     let mut state = ready(vec![], vec![]);
     let request = go(&mut state, trash());
     assert_eq!(request.path, trash());

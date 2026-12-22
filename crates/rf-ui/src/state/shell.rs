@@ -101,6 +101,8 @@ pub enum MenuShown {
         moves: bool,
         copies: bool,
         links: bool,
+        /// 압축해서 넣기.
+        packs: bool,
     },
     /// The menu of favorite `index` of the sidebar, by its row (the menu key on it): 열기, 반대
     /// 패널에 열기, 이름 바꾸기, 즐겨찾기에서 제거, 위로, 아래로; what it chooses goes to

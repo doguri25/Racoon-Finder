@@ -18,6 +18,7 @@ pub mod keys;
 pub mod loader;
 pub mod notify;
 pub mod open;
+pub mod pack;
 pub mod pane;
 pub mod pick;
 pub mod places;

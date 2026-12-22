@@ -76,6 +76,7 @@ pub mod long_press;
 pub mod menu;
 pub(crate) mod open_inside;
 mod outside;
+mod pack;
 pub mod pane_menus;
 mod panel;
 mod pick;
@@ -967,6 +968,7 @@ impl AppState {
             Command::Redo => self.redo(),
             Command::CopyTo => self.open_picker(side, TransferMode::Copy),
             Command::MoveTo => self.open_picker(side, TransferMode::Move),
+            Command::Pack => self.open_pack(side),
             Command::Unpack => self.unpack(side),
             Command::ToggleDualPane => self.toggle_dual(),
             Command::ToggleSplit => self.toggle_split(),

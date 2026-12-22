@@ -53,6 +53,8 @@ command-unpack-here = 여기에 풀기
 command-unpack-to = 위치를 골라 풀기…
 # 압축 파일 안에서 고른 항목을 그 압축 파일이 있는 폴더에.
 command-unpack-beside = 압축 파일 옆에 풀기
+# 압축 파일을 만드는 창을 연다 (ARC-03). 묻지 않고 만드는 항목은 pack.ftl의 pack-into.
+command-pack = 압축하기…
 command-quick-look = 빠른 보기
 command-open-terminal = 터미널에서 열기
 # 여러 폴더의 항목을 모은 목록에서: 항목이 든 폴더를 새 탭에 연다.
@@ -89,6 +91,8 @@ drop-menu-name = 놓기 메뉴
 drop-menu-move = 여기로 이동
 drop-menu-copy = 여기로 복사
 drop-menu-link = 여기에 링크 만들기
+# 놓은 항목으로 여기에 압축 파일을 만든다.
+drop-menu-pack = 압축해서 넣기
 drop-menu-cancel = 취소
 
 ## 경로 복사의 형식
@@ -450,6 +454,29 @@ password-field = 암호
 password-show = 암호 표시
 password-keep = 앱을 끝낼 때까지 기억
 password-trying = 암호를 확인하는 중…
+# 압축하기 창 (ARC-03). 암호 표시는 password-show.
+pack-window = 압축하기
+pack-name = 이름
+pack-folder = 위치
+pack-elsewhere = 바꾸기…
+pack-format = 형식
+pack-strength = 압축 수준
+pack-store = 묶기만
+pack-fast = 빠르게
+pack-normal = 보통
+pack-best = 최대
+pack-password = 암호
+pack-password-hint = 비우면 암호 없음
+pack-password-again = 암호 확인
+pack-password-again-hint = 한 번 더
+pack-no-password = 이 형식에는 암호를 걸 수 없습니다
+pack-hide-names = 파일 이름도 암호화
+pack-split = 나누기
+pack-whole = 안 함
+pack-own-piece = 직접
+pack-piece = 한 조각의 크기
+pack-piece-hint = 50
+pack-start = 압축하기
 # 찾기 창 (FIND-02). 이름을 찾는 방식은 pattern-wildcards, filter-text, pattern-regex.
 search-window = 찾기
 search-name = 이름

@@ -76,3 +76,6 @@ pick-restore-confirm = 여기로 꺼내기
 pick-unpack-title = 어디에 풀까요?
 pick-unpack-summary = 압축 파일 { $count }개
 pick-unpack-confirm = 여기에 풀기
+# 압축하기 창의 위치 바꾸기.
+pick-pack-title = 압축 파일을 어디에 만들까요?
+pick-pack-confirm = 이 폴더로 바꾸기

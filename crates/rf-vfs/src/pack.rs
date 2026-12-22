@@ -35,11 +35,17 @@ pub enum MakeMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PackFormat {
     #[default]
+    #[serde(rename = "zip")]
     Zip,
+    #[serde(rename = "7z")]
     SevenZ,
+    #[serde(rename = "tar")]
     Tar,
+    #[serde(rename = "tar.gz")]
     TarGz,
+    #[serde(rename = "tar.xz")]
     TarXz,
+    #[serde(rename = "tar.zst")]
     TarZst,
 }
 
@@ -84,6 +90,7 @@ impl PackFormat {
 
 /// How hard to try to make the archive small.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Strength {
     /// Not at all: the items are put together.
     Store,
@@ -91,6 +98,15 @@ pub enum Strength {
     #[default]
     Normal,
     Best,
+}
+
+impl Strength {
+    pub const ALL: [Strength; 4] = [
+        Strength::Store,
+        Strength::Fast,
+        Strength::Normal,
+        Strength::Best,
+    ];
 }
 
 /// Whether an archive is locked, and with what. Where this is written (the journal of a job), the
@@ -197,7 +213,7 @@ mod tests {
         let written = serde_json::to_string(&how).expect("written");
         assert_eq!(
             written,
-            r#"{"format":"Zip","strength":"Normal","lock":true}"#
+            r#"{"format":"zip","strength":"normal","lock":true}"#
         );
         let back: PackHow = serde_json::from_str(&written).expect("read");
         assert_eq!(back.lock, Lock::Forgotten);

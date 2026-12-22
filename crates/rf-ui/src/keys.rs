@@ -174,6 +174,8 @@ pub enum Command {
     /// Unpack the archives chosen, each as is best for it (알아서 풀기, ARC-05); in an archive, what
     /// is chosen there, or all of it, next to the archive's file.
     Unpack,
+    /// Make an archive of what is chosen (압축하기…, ARC-03).
+    Pack,
     /// Choose the app that opens the file (연결 프로그램으로 열기…): the system's dialog, or a
     /// menu of the apps that can open it.
     OpenWith,
@@ -267,6 +269,7 @@ impl Command {
                 | Command::CopyTo
                 | Command::MoveTo
                 | Command::Unpack
+                | Command::Pack
                 | Command::Copy
                 | Command::Cut
                 | Command::Paste
@@ -931,6 +934,8 @@ static WINDOWS: &[(Chord, Command)] = &[
     // File Explorer has no key for 압축 풀기, and Ctrl+Shift+E, as in extract, shows the folder in
     // its tree: X as in the tar command's letter.
     (c('x', CTRL_SHIFT), C::Unpack),
+    // File Explorer has none for 압축 either: Total Commander's.
+    (k(Key::F5, ALT), C::Pack),
     (c('z', CTRL), C::Undo),
     (c('y', CTRL), C::Redo),
     (c('z', CTRL_SHIFT), C::Redo),
@@ -1082,6 +1087,8 @@ static MACOS: &[(Chord, Command)] = &[
     (k(Key::F8, NONE), C::MoveTo),
     // Finder unpacks with its 열기, which shows the inside here.
     (c('x', CMD_SHIFT), C::Unpack),
+    // Finder has no key for 압축: Total Commander's, as F7 and F8 are.
+    (k(Key::F5, ALT), C::Pack),
     (c('z', CMD), C::Undo),
     (c('z', CMD_SHIFT), C::Redo),
     (c('c', CMD), C::Copy),
@@ -1326,6 +1333,7 @@ mod tests {
             (key(Key::F7), NONE, C::CopyTo),
             (key(Key::F8), NONE, C::MoveTo),
             (text("X"), CTRL_SHIFT, C::Unpack),
+            (key(Key::F5), ALT, C::Pack),
             (text("z"), CTRL, C::Undo),
             (text("y"), CTRL, C::Redo),
             (text("Z"), CTRL_SHIFT, C::Redo),
@@ -1422,6 +1430,7 @@ mod tests {
             (key(Key::F7), NONE, C::CopyTo),
             (key(Key::F8), NONE, C::MoveTo),
             (text("X"), CMD_SHIFT, C::Unpack),
+            (key(Key::F5), ALT, C::Pack),
             (text("z"), CMD, C::Undo),
             (text("Z"), CMD_SHIFT, C::Redo),
             (text("c"), CMD, C::Copy),
@@ -1945,6 +1954,7 @@ mod tests {
             (C::CopyTo, Some("F7"), Some("F7")),
             (C::MoveTo, Some("F8"), Some("F8")),
             (C::Unpack, Some("Ctrl+Shift+X"), Some("⇧⌘X")),
+            (C::Pack, Some("Alt+F5"), Some("⌥F5")),
             (C::SyncNavigation, Some("Shift+F9"), Some("⇧F9")),
             (C::ToggleHidden, Some("Ctrl+H"), Some("⇧⌘.")),
             (C::NextTab, Some("Ctrl+Tab"), Some("⌃⇥")),
@@ -2255,6 +2265,7 @@ mod tests {
             C::CopyTo,
             C::MoveTo,
             C::Unpack,
+            C::Pack,
             C::Copy,
             C::Paste,
             C::Properties,

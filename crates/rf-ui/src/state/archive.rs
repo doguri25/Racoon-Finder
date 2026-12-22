@@ -128,7 +128,9 @@ pub(super) struct Archives {
     looks: usize,
     /// [`PasswordDialog::serial`] of the last one.
     serial: i32,
-    settings: ArchiveSettings,
+    /// [`PackDraft::serial`](crate::pack::PackDraft::serial) of the last one.
+    pub(super) packs: i32,
+    pub(super) settings: ArchiveSettings,
 }
 
 impl Default for Archives {
@@ -139,6 +141,7 @@ impl Default for Archives {
             keep: true,
             looks: 0,
             serial: 0,
+            packs: 0,
             settings: ArchiveSettings::default(),
         }
     }

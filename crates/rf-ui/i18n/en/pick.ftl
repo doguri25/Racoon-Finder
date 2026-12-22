@@ -107,3 +107,6 @@ pick-unpack-summary = { $count ->
        *[other] { $count } archives
     }
 pick-unpack-confirm = Unpack Here
+# Change… of the window that makes an archive.
+pick-pack-title = Choose a Folder for the Archive
+pick-pack-confirm = Use This Folder

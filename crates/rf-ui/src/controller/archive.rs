@@ -124,6 +124,11 @@ impl Controller {
         self.state.borrow().as_ref()?.unpack_title(side)
     }
 
+    /// The title of ‘이름’.zip으로 압축 in pane `side`; `None` when nothing is to pack there.
+    pub(super) fn pack_title(&self, side: usize) -> Option<String> {
+        self.state.borrow().as_ref()?.pack_title(side)
+    }
+
     /// The encoding chosen for the names of the archive that pane `side` shows the inside of;
     /// `None` in any other folder.
     pub(super) fn name_encoding(&self, side: usize) -> Option<NameEncoding> {
@@ -157,22 +162,23 @@ impl Controller {
         }
     }
 
-    /// The commands of the menus for archives: the ways to unpack them but the key's, an encoding of
-    /// the names, and the choices of 보기 ▸ 설정 ▸ 압축 파일. True when `name` was one of them.
+    /// The commands of the menus for archives: the ways to unpack them but the key's, to pack at once,
+    /// an encoding of the names, and the choices of 보기 ▸ 설정 ▸ 압축 파일. True when `name` was one of them.
     pub(super) fn archive_command(&self, name: &str) -> bool {
         if let Some(encoding) = name_encoding_of(name) {
             self.set_name_encoding(encoding);
             return true;
         }
-        let unpack: Option<fn(&mut AppState) -> Vec<Effect>> = match name {
+        let at_once: Option<fn(&mut AppState) -> Vec<Effect>> = match name {
             "unpack-all" => Some(|state| state.unpack_by(UnpackWay::Auto)),
             "unpack-here" => Some(|state| state.unpack_by(UnpackWay::Here)),
             "unpack-named" => Some(|state| state.unpack_by(UnpackWay::Named)),
             "unpack-to" => Some(AppState::unpack_to),
+            "pack-here" => Some(AppState::pack_here),
             _ => None,
         };
-        if let Some(unpack) = unpack {
-            self.update(unpack);
+        if let Some(command) = at_once {
+            self.update(command);
             return true;
         }
         let flip: fn(&mut ArchiveSettings) = match name {

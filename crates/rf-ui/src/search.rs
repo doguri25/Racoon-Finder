@@ -324,7 +324,7 @@ impl SearchForm {
         let mut end = |field| match self.text(field).trim() {
             "" => None,
             text => {
-                let size = read_size(text);
+                let size = read_size(text, 1);
                 if size.is_none() {
                     errors.push(SearchError::Size(field));
                 }
@@ -371,15 +371,16 @@ fn start_of(day: Date, now: &Zoned) -> Option<SystemTime> {
 }
 
 /// The bytes `text` says: a number, `1.5` or `1,000` among them, and a unit in any case, with or
-/// without a space between them; bytes without one.
-fn read_size(text: &str) -> Option<u64> {
+/// without a space between them; without one it counts units of `plain` bytes.
+pub fn read_size(text: &str, plain: u64) -> Option<u64> {
     let end = text
         .find(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
         .unwrap_or(text.len());
     let (number, unit) = text.split_at(end);
     let unit = unit.trim().to_lowercase();
     let unit: u128 = match unit.as_str() {
-        "" | "b" | "byte" | "bytes" => 1,
+        "" => plain.into(),
+        "b" | "byte" | "bytes" => 1,
         "k" | "kb" | "kib" => 1 << 10,
         "m" | "mb" | "mib" => 1 << 20,
         "g" | "gb" | "gib" => 1 << 30,
@@ -561,8 +562,10 @@ mod tests {
             ("10 mbps", None),
             ("99999999999 TB", None),
         ] {
-            assert_eq!(read_size(text), bytes, "{text}");
+            assert_eq!(read_size(text, 1), bytes, "{text}");
         }
+        assert_eq!(read_size("1.5", 1 << 20), Some(3 << 19));
+        assert_eq!(read_size("500 KB", 1 << 20), Some(500 << 10));
     }
 
     #[test]

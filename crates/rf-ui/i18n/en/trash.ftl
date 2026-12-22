@@ -132,6 +132,7 @@ shell-blocked =
         [delete] delete
         [flat_view] show everything below
         [search] search
+        [pack] pack
        *[favorite] add to Favorites
     } in { $place ->
         [trash] the { $os ->
@@ -145,6 +146,7 @@ shell-blocked =
             [system_files] Copy it to a folder first.
             [share] Copy it to a folder first.
             [link] Copy it to a folder first.
+            [pack] Copy it to a folder first.
            *[other] What is inside can only be read.
         }
        *[computer] { $os ->

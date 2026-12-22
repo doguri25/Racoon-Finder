@@ -624,6 +624,8 @@ export component Field inherits Rectangle {
     in property <string> label;
     // The text is not what the field takes (no regular expression): its frame warns.
     in property <bool> wrong;
+    // The text shows as dots, to a screen reader too: a password.
+    in property <bool> secret;
     // Room kept at the end of the field for what its owner lays over it (a button).
     in property <length> trailing;
     in-out property <string> text <=> input.text;
@@ -700,8 +702,10 @@ export component Field inherits Rectangle {
                 selection-foreground-color: Theme.on-text-selection;
                 vertical-alignment: center;
                 single-line: true;
+                input-type: root.secret ? InputType.password : InputType.text;
                 accessible-role: text-input;
                 accessible-label: root.label;
+                accessible-value: root.secret && self.text != "" ? "●●●●●●" : self.text;
                 cursor-position-changed(cursor-position) => {
                     if (cursor-position.x + self.computed-x < 0px) {
                         self.computed-x = -cursor-position.x;
@@ -723,6 +727,25 @@ export component Field inherits Rectangle {
             }
         }
     }
+}
+
+// A line of a window with fields: its name, in a column of `label-width` at 14px text, and the fields
+// of it.
+export component FormLine inherits HorizontalLayout {
+    in property <string> label;
+    in property <length> label-width: 76px;
+
+    spacing: Theme.gap-s;
+
+    Text {
+        accessible-role: none;
+        width: root.label-width * max(1, Theme.font-body / 14px);
+        text: root.label;
+        color: Theme.muted;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    @children
 }
 
 // The checkbox at the start of a row (NAV-15, 선택 ▸ 체크박스로 선택): a click on it selects the row

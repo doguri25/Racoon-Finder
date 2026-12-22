@@ -181,6 +181,16 @@ pub(super) struct AskedDrop {
     pub(super) folder: VPath,
     pub(super) side: usize,
     pub(super) allowed: Effects,
+    /// It is one item, which is a folder (for a drag of another app: by its name).
+    pub(super) one_is_dir: bool,
+}
+
+impl AskedDrop {
+    /// Whether the menu offers 압축해서 넣기: an archive is made of copies, and of files on a disk.
+    pub(super) fn can_pack(&self) -> bool {
+        self.allowed.contains(DropEffect::Copy)
+            && self.sources.iter().all(|path| path.as_local().is_some())
+    }
 }
 
 /// What a place a drag hovers over makes of it, for the window to show beside the pointer
@@ -262,14 +272,16 @@ pub(super) fn asked(allowed: Effects) -> DropChoice {
     )
 }
 
-/// The menu of 놓을 때 묻기 for a drop whose drag `allowed` these: it offers only what the drag
+/// The menu of 놓을 때 묻기 for the drop `asked`: it offers only what the drag
 /// allows (a drag of another app on Linux allows no move, and its menu no 여기로 이동; one that
 /// allows no link has no 여기에 링크 만들기).
-pub(super) fn ask_menu(allowed: Effects) -> Effect {
+pub(super) fn ask_menu(asked: &AskedDrop) -> Effect {
+    let allowed = asked.allowed;
     Effect::ShowMenu(MenuShown::AskDrop {
         moves: allowed.contains(DropEffect::Move),
         copies: allowed.contains(DropEffect::Copy),
         links: allowed.contains(DropEffect::Link),
+        packs: asked.can_pack(),
     })
 }
 
@@ -760,13 +772,16 @@ impl AppState {
             return Self::drop_links(&drag.request.sources, &offer.folder, side);
         }
         let Some(mode) = mode else {
-            self.asked_drop = Some(AskedDrop {
+            let asked = AskedDrop {
+                one_is_dir: drag.request.folder_count == 1 && drag.request.sources.len() == 1,
                 sources: drag.request.sources,
                 folder: offer.folder,
                 side,
                 allowed,
-            });
-            return vec![ask_menu(allowed)];
+            };
+            let menu = ask_menu(&asked);
+            self.asked_drop = Some(asked);
+            return vec![menu];
         };
         self.drop_transfer(mode, &drag.request.sources, &offer.folder, side)
     }

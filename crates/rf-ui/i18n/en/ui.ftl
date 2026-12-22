@@ -54,6 +54,9 @@ command-unpack-here = Unpack Here
 command-unpack-to = Unpack To…
 # What is chosen in an archive, into the folder the archive is in.
 command-unpack-beside = Unpack Beside Archive
+# Opens the window that makes an archive (ARC-03). The item that asks nothing is pack-into in
+# pack.ftl.
+command-pack = Pack…
 command-quick-look = Quick Look
 command-open-terminal = Open in Terminal
 # In a list of many folders: opens the folder an item is in, in a new tab.
@@ -104,6 +107,8 @@ drop-menu-name = Drop Menu
 drop-menu-move = Move Here
 drop-menu-copy = Copy Here
 drop-menu-link = Create Links Here
+# Makes an archive of what was dropped here.
+drop-menu-pack = Pack Here
 drop-menu-cancel = Cancel
 
 ## The forms of Copy Path
@@ -480,6 +485,29 @@ password-field = Password
 password-show = Show password
 password-keep = Remember until the app quits
 password-trying = Checking the password…
+# The window that makes an archive (ARC-03). Show password is password-show.
+pack-window = Pack
+pack-name = Name
+pack-folder = Location
+pack-elsewhere = Change…
+pack-format = Format
+pack-strength = Level
+pack-store = Store
+pack-fast = Fast
+pack-normal = Normal
+pack-best = Best
+pack-password = Password
+pack-password-hint = None if empty
+pack-password-again = Confirm password
+pack-password-again-hint = Once more
+pack-no-password = This format can't have a password
+pack-hide-names = Encrypt file names too
+pack-split = Split
+pack-whole = No
+pack-own-piece = Custom
+pack-piece = Size of a part
+pack-piece-hint = 50
+pack-start = Pack
 # The search window (FIND-02). The ways to write the name are pattern-wildcards, filter-text and
 # pattern-regex.
 search-window = Find

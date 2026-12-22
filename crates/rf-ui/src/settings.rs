@@ -74,7 +74,7 @@ use std::time::{Duration, Instant};
 
 use rf_core::{Os, VPath};
 use rf_search::PatternSyntax;
-use rf_vfs::{SortBy, SortOrder, SortSpec};
+use rf_vfs::{PackFormat, SortBy, SortOrder, SortSpec, Strength};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -341,6 +341,11 @@ pub struct ArchiveSettings {
     /// Names whose letters are kept in pieces show whole.
     #[serde(deserialize_with = "composed_or_default")]
     pub compose_names: bool,
+    /// What the last archive was made as, and how small (ARC-03): the next one is, too.
+    #[serde(deserialize_with = "or_default")]
+    pub pack_format: PackFormat,
+    #[serde(deserialize_with = "or_default")]
+    pub pack_strength: Strength,
 }
 
 impl Default for ArchiveSettings {
@@ -353,6 +358,8 @@ impl Default for ArchiveSettings {
             open_here: true,
             hide_mac_files,
             compose_names,
+            pack_format: PackFormat::default(),
+            pack_strength: Strength::default(),
         }
     }
 }
@@ -2626,6 +2633,8 @@ mod tests {
                 open_here: false,
                 hide_mac_files: false,
                 compose_names: !usual.compose_names,
+                pack_format: PackFormat::TarXz,
+                pack_strength: Strength::Best,
             },
             ..Settings::default()
         };

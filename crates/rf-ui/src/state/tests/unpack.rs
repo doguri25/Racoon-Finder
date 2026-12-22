@@ -38,7 +38,7 @@ fn window() -> AppState {
 }
 
 /// [`window`] with the inside of `사진.zip` in its left pane.
-fn in_archive() -> AppState {
+pub(super) fn in_archive() -> AppState {
     let mut state = window();
     let row = rows(&state, LEFT)
         .iter()

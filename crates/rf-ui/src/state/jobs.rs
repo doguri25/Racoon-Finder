@@ -672,13 +672,17 @@ impl AppState {
     }
 
     /// Recovered job `index` of the recovery window is run again (`run_again`) or dropped. The
-    /// window closes with its last job.
+    /// window closes with its last job. One that needs a password again asks for it first
+    /// ([`AppState::pack_again`]).
     pub fn recovery_chosen(&mut self, index: usize, run_again: bool) -> Vec<Effect> {
         let Some(Modal::Recovery(recovery)) = &mut self.modal else {
             return Vec::new();
         };
-        if index >= recovery.jobs.len() {
+        let Some(job) = recovery.jobs.get(index) else {
             return Vec::new();
+        };
+        if run_again && !job.spec.can_run_again() {
+            return self.pack_again(index);
         }
         let job = recovery.jobs.remove(index);
         if recovery.jobs.is_empty() {
