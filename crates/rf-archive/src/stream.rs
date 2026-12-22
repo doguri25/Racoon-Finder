@@ -6,10 +6,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rf_core::ArchiveProblem;
-use rf_vfs::{CancelToken, Password, ReadStream};
+use rf_vfs::{CancelToken, MakeStream, Packing, Password, ReadStream};
 
 use crate::pass::{Run, Way};
 use crate::source::Spool;
+use crate::write::Anew;
 
 /// The items of an archive that is open: each format has one.
 pub(crate) trait Backend: Send + Sync + fmt::Debug {
@@ -29,6 +30,21 @@ pub(crate) trait Backend: Send + Sync + fmt::Debug {
     /// Starts to go through the run `run`, in front of its first item.
     fn start(&self, run: usize, passwords: &[Password]) -> io::Result<Box<dyn Run>> {
         let _ = (run, passwords);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Whether [`repack`](Self::repack) can be asked for.
+    fn repacks(&self) -> bool {
+        false
+    }
+
+    /// Makes the archive again in `into` as `anew` says, up to where new items go.
+    fn repack(
+        &self,
+        into: Box<dyn MakeStream>,
+        anew: &mut Anew<'_>,
+    ) -> io::Result<Box<dyn Packing>> {
+        let _ = (into, anew);
         Err(io::ErrorKind::Unsupported.into())
     }
 }

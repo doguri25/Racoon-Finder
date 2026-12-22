@@ -17,7 +17,9 @@ pub use cancel::CancelToken;
 pub use filter::VisibilityFilter;
 pub use local::LocalProvider;
 pub use names::{NameFolding, fold_name, name_text};
-pub use pack::{Lock, MakeMode, MakeStream, PackError, PackFormat, PackHow, Packing, Strength};
+pub use pack::{
+    Changes, Lock, MakeMode, MakeStream, PackError, PackFormat, PackHow, Packing, Strength,
+};
 pub use provider::{
     Capabilities, DeleteMode, Deleted, Extras, LIST_BATCH_SIZE, LinkTarget, MetadataPatch,
     Password, Provider, ReadStream, Reading, RenameMode, WriteMode, WriteStream,

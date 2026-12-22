@@ -15,11 +15,12 @@ use rf_core::{
     VPath, VolumeId,
 };
 use rf_vfs::{
-    CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, Extras, LIST_BATCH_SIZE, LinkTarget,
-    LocalProvider, MakeStream, PackHow, Packing, Password, Provider, ReadStream, Reading,
-    RenameMode, WatchHandle, WatchSink, WriteMode, WriteStream,
+    CancelToken, Capabilities, Changes, DeleteMode, Deleted, DiskSpace, Extras, LIST_BATCH_SIZE,
+    LinkTarget, LocalProvider, MakeStream, PackError, PackHow, Packing, Password, Provider,
+    ReadStream, Reading, RenameMode, WatchHandle, WatchSink, WriteMode, WriteStream,
 };
 
+use crate::changes::Fates;
 use crate::format::Format;
 use crate::index::{Items, MAX_ITEMS, MAX_LINK, NodeId, ROOT, RawName, Shape, Tree};
 use crate::names::NameEncoding;
@@ -27,6 +28,7 @@ use crate::parts::Beside;
 use crate::pass::{self, Pass, Way};
 use crate::source::{Part, Parts, Spool};
 use crate::stream::{Backend, ItemStream, Stoppable};
+use crate::write::Anew;
 use crate::{cab, disc, packed, parts, rar, sevenz, tar, write, zip};
 
 /// How many archives stay open, whatever they weigh: the list of one is in memory until it is the
@@ -760,6 +762,14 @@ impl ArchiveProvider {
         read.map(drop)
     }
 
+    /// Whether the archive with the root `archive`, which is at `place`, can be made again.
+    fn can_repack(archive: &VPath, place: &Place) -> bool {
+        let of_a_disk = archive
+            .holder()
+            .is_some_and(|file| file.scheme() == Scheme::Local);
+        of_a_disk && place.archive.volumes.is_empty() && place.archive.backend.repacks()
+    }
+
     /// A locked item to try a password on: the one at `place`, or the smallest in the folder
     /// there.
     fn locked_item(place: &Place) -> Option<usize> {
@@ -908,6 +918,60 @@ impl Provider for ArchiveProvider {
         cancel: &CancelToken,
     ) -> io::Result<Box<dyn Packing>> {
         write::start(into, how, cancel)
+    }
+
+    fn repacks(&self, archive: &VPath) -> bool {
+        let place = self.place(archive, false, &self.cancel(), 0);
+        place.is_ok_and(|place| Self::can_repack(archive, &place))
+    }
+
+    fn repacked(&self, archive: &VPath) {
+        // The archives in it are others as well.
+        let file = archive.outermost();
+        lock(&self.open).retain(|book| book.file.outermost() != file);
+    }
+
+    fn repack(
+        &self,
+        archive: &VPath,
+        into: Box<dyn MakeStream>,
+        changes: &Changes,
+        cancel: &CancelToken,
+        moved: &mut dyn FnMut(u64),
+    ) -> Result<Box<dyn Packing>> {
+        let place = self.place(archive, true, cancel, 0)?;
+        if !Self::can_repack(archive, &place) {
+            return Err(read_only("change", archive));
+        }
+        let failed = |error| {
+            if cancel.is_cancelled() {
+                Error::Cancelled
+            } else {
+                Error::io("change", archive.clone(), error)
+            }
+        };
+        let file = archive.holder().unwrap_or_else(|| archive.clone());
+        let Archive { items, backend, .. } = &*place.archive;
+        let shape = self.shape(&file, &place.archive);
+        let fates = Fates::of(items.as_slice(), shape, changes, cancel).map_err(failed)?;
+        let mut anew = Anew {
+            items: items.as_slice(),
+            fates: &fates,
+            passwords: &self.passwords(&file),
+            adds: changes.adds,
+            cancel,
+            moved,
+        };
+        let mut packing = backend.repack(into, &mut anew).map_err(failed)?;
+        for way in &fates.bare {
+            let mut entry = Entry::new(way.last().map_or("", String::as_str), EntryKind::Dir);
+            entry.modified = Some(SystemTime::now());
+            packing.dir(way, &entry).map_err(|error| {
+                let (PackError::Item(error) | PackError::Archive(error)) = error;
+                failed(error)
+            })?;
+        }
+        Ok(packing)
     }
 
     fn scheme(&self) -> Scheme {

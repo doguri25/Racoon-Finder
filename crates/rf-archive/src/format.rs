@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::io::{self, Read, Seek, SeekFrom};
 
 use crate::codec::Codec;
-use crate::{cab, disc, parts, rar, sevenz, tar};
+use crate::{cab, disc, parts, rar, sevenz, tar, zip};
 
 /// What an archive is, by its first bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -113,20 +113,8 @@ impl Format {
         if disc::is_disc(file)? {
             return Ok(Some(Format::Disc));
         }
-        Ok(ends_as_zip(file)?.then_some(Format::Zip))
+        Ok(zip::is_at_end(file)?.then_some(Format::Zip))
     }
-}
-
-/// Whether `file` ends as a zip does, whatever it starts with: a program that unpacks itself.
-fn ends_as_zip(file: &mut (impl Read + Seek)) -> io::Result<bool> {
-    if file.seek(SeekFrom::End(0))? < 22 {
-        return Ok(false);
-    }
-    file.seek(SeekFrom::End(-22))?;
-    let mut end = [0; 4];
-    file.read_exact(&mut end)?;
-    file.seek(SeekFrom::Start(0))?;
-    Ok(end == *b"PK\x05\x06")
 }
 
 /// Whether `extension` numbers a volume of a RAR: `part1`, `part02`.

@@ -10,7 +10,7 @@ use rf_core::{Attributes, Entry, EntryKind, Error, Result, Scheme, VPath};
 pub use rf_platform::{DataRanges, DiskSpace, TrashItem, TrashStamp};
 
 use crate::cancel::CancelToken;
-use crate::pack::{MakeMode, MakeStream, PackHow, Packing};
+use crate::pack::{Changes, MakeMode, MakeStream, PackHow, Packing};
 use crate::watch::{WatchHandle, WatchSink};
 
 /// How many entries `Provider::list` hands to its sink at most per call.
@@ -366,6 +366,41 @@ pub trait Provider: Send + Sync + Debug {
     ) -> io::Result<Box<dyn Packing>> {
         let _ = (into, how, cancel);
         Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Whether the archive with the root `archive` can be changed: its format is one this app makes,
+    /// and it is one file of a disk. Whether that file may be written is for the caller to see. The
+    /// default implementation says no.
+    fn repacks(&self, archive: &VPath) -> bool {
+        let _ = archive;
+        false
+    }
+
+    /// Starts in `into`, which is empty, what the archive with the root `archive` is after
+    /// `changes`: what stays is there when this returns, as it was packed, and what comes back takes
+    /// the new items. `moved` is told how many bytes of the archive are done with, each time some
+    /// are. An archive that is not the one that was listed any more is an error, and so is one that
+    /// is locked when it `adds` something and its password is not known (`ErrorKind::PasswordNeeded`).
+    ///
+    /// The archive itself is only read: the caller puts the new one in its place. The default
+    /// implementation is `Unsupported`.
+    fn repack(
+        &self,
+        archive: &VPath,
+        into: Box<dyn MakeStream>,
+        changes: &Changes,
+        cancel: &CancelToken,
+        moved: &mut dyn FnMut(u64),
+    ) -> Result<Box<dyn Packing>> {
+        let _ = (into, changes, cancel, moved);
+        Err(unsupported("repack", archive))
+    }
+
+    /// Says that the caller has put another file in the place of the one with the root `archive`,
+    /// which it made with [`repack`](Self::repack): what is known of the old one is of no use. The
+    /// default implementation knows nothing.
+    fn repacked(&self, archive: &VPath) {
+        let _ = archive;
     }
 
     /// Space on the volume holding `path`; `None` when the provider cannot tell.

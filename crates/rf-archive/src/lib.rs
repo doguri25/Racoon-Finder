@@ -15,6 +15,7 @@
 //!   it says ([`stream`]); a list has limits ([`index`]). Every reader is safe Rust.
 
 mod cab;
+mod changes;
 mod codec;
 mod disc;
 mod fields;

@@ -118,13 +118,13 @@
 - Modify: `crates/rf-vfs/src/{pack.rs,provider.rs}`, `crates/rf-archive/src/{provider.rs,zip.rs,index.rs}`
 
 **Interfaces (Produces):**
-- `Changes { gone: Vec<VPath>, renamed: Vec<(VPath, VPath)> }`: 폴더는 그 아래 모두를 뜻한다
-- `Provider::repack(&self, archive: &VPath, into: Box<dyn MakeStream>, changes: &Changes, cancel: &CancelToken, moved: &mut dyn FnMut(u64)) -> Result<Box<dyn Packing>>`: 남는 것을 옮긴 뒤 새 항목을 받는다. `Provider::repacks(&self, archive: &VPath) -> bool`(형식과 나눔으로 답한다)
+- `Changes { gone: Vec<VPath>, renamed: Vec<(VPath, VPath)>, adds: bool }`: 폴더는 그 아래 모두를 뜻한다. `adds`는 새 항목이 뒤따른다는 뜻이고, 잠긴 압축 파일이면 그때 암호가 있어야 한다
+- `Provider::repack(&self, archive: &VPath, into: Box<dyn MakeStream>, changes: &Changes, cancel: &CancelToken, moved: &mut dyn FnMut(u64)) -> Result<Box<dyn Packing>>`: 남는 것을 옮긴 뒤 새 항목을 받는다. `Provider::repacks(&self, archive: &VPath) -> bool`(형식과 나눔으로 답한다). `Provider::repacked(&self, archive: &VPath)`: 새 파일이 제자리에 놓였음을 알린다
 
 - 남는 항목은 로컬 머리부터 데이터 설명자까지 바이트째 옮기고, 중앙 목록의 레코드는 자리(오프셋)만 고친다. 이름을 바꾼 항목은 두 머리의 이름과 비트 11을 새로 적고 유니코드 이름 확장 필드(0x7075)를 뗀다. 새 항목은 `ZipWriter`로 쓰고, 그 중앙 레코드를 남는 것 뒤에 잇는다.
 
-- [ ] 실패하는 테스트: `what_stays_is_the_same_bytes`, `a_korean_name_stays_as_it_was_written`(CP949), `an_unknown_extra_field_stays`, `the_comment_and_what_is_in_front_stay`(자동 풀림 exe), `a_renamed_folder_takes_what_is_below_it`, `an_item_that_is_gone_leaves_no_bytes`, `items_added_read_back_beside_the_old_ones`, `a_folder_that_was_never_named_can_be_renamed_and_removed`
-- [ ] 구현하고 커밋: `feat: zips can be changed`
+- [x] 실패하는 테스트: `what_stays_is_the_same_bytes`, `a_korean_name_stays_as_it_was_written`(CP949), `an_unknown_extra_field_stays`, `the_comment_and_what_is_in_front_stay`(자동 풀림 exe), `a_renamed_folder_takes_what_is_below_it`, `an_item_that_is_gone_leaves_no_bytes`, `items_added_read_back_beside_the_old_ones`, `a_folder_that_was_never_named_can_be_renamed_and_removed`
+- [x] 구현하고 커밋: `feat: zips can be changed`
 
 ### Task 6: 7z 고쳐 쓰기
 

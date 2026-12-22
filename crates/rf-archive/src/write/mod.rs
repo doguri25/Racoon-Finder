@@ -3,13 +3,19 @@
 use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 
-use rf_core::Entry;
+use rf_core::{ArchiveProblem, Attributes, Entry};
 use rf_vfs::{
-    CancelToken, LinkTarget, Lock, MakeStream, PackError, PackFormat, PackHow, Packing, Strength,
+    CancelToken, LinkTarget, Lock, MakeStream, PackError, PackFormat, PackHow, Packing, Password,
+    Strength,
 };
 use unicode_normalization::UnicodeNormalization;
 
+use crate::changes::Fates;
+use crate::index::Item;
+use crate::zip::Zip;
+
 mod packed;
+mod rezip;
 mod sevenz;
 mod tar;
 mod zip;
@@ -77,6 +83,49 @@ pub(crate) fn start(
             Box::new(tar::TarPacking::new(into, how)?)
         }
     })
+}
+
+/// How an archive that is there is made again.
+pub(crate) struct Anew<'a> {
+    pub(crate) items: &'a [Item],
+    pub(crate) fates: &'a Fates,
+    /// The passwords that were right, the likeliest first.
+    pub(crate) passwords: &'a [Password],
+    /// Whether new items come.
+    pub(crate) adds: bool,
+    pub(crate) cancel: &'a CancelToken,
+    /// Told of the bytes that are done with.
+    pub(crate) moved: &'a mut dyn FnMut(u64),
+}
+
+impl Anew<'_> {
+    /// The lock for new items: the one the archive has on others.
+    fn lock(&self) -> io::Result<Lock> {
+        let locked = |item: &Item| item.attributes.contains(Attributes::ENCRYPTED);
+        if !self.adds || !self.items.iter().any(locked) {
+            return Ok(Lock::None);
+        }
+        let password = self.passwords.first().cloned();
+        let password = password.ok_or(ArchiveProblem::PasswordNeeded)?;
+        Ok(Lock::With {
+            password,
+            names: false,
+        })
+    }
+}
+
+/// The zip `zip` made again in `into`.
+pub(crate) fn again_as_zip(
+    zip: &Zip,
+    into: Box<dyn MakeStream>,
+    anew: &mut Anew<'_>,
+) -> io::Result<Box<dyn Packing>> {
+    let how = PackHow {
+        lock: anew.lock()?,
+        ..PackHow::default()
+    };
+    let (into, kept) = rezip::start(zip, into, anew)?;
+    Ok(Box::new(zip::ZipPacking::behind(kept, into, &how)))
 }
 
 /// What was read of a file before anything of it is written.

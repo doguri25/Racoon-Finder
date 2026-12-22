@@ -255,7 +255,18 @@ pub(crate) const ROOT: NodeId = 0;
 
 impl Tree {
     pub(crate) fn of(items: &[Item], shape: Shape, cancel: &CancelToken) -> io::Result<Tree> {
+        Tree::with_nodes(items, shape, cancel).map(|(tree, _)| tree)
+    }
+
+    /// The tree, and the node of each item: `None` for one that is not shown, or is the root. Items
+    /// of one name have one node.
+    pub(crate) fn with_nodes(
+        items: &[Item],
+        shape: Shape,
+        cancel: &CancelToken,
+    ) -> io::Result<(Tree, Vec<Option<NodeId>>)> {
         let mut growing = Growing::new(items);
+        let mut nodes = vec![None; items.len()];
         for (at, item) in items.iter().enumerate() {
             if at.is_multiple_of(1024) && cancel.is_cancelled() {
                 return Err(io::ErrorKind::Interrupted.into());
@@ -292,12 +303,13 @@ impl Tree {
                 growing.file(folder, name, item)?
             };
             growing.tree.nodes[at_index(node)].item = u32::try_from(at).unwrap_or(NO_ITEM);
+            nodes[at] = Some(node);
         }
         let mut tree = growing.tree;
         if shape.hide_mac_files {
             tree.hide_doubles();
         }
-        Ok(tree)
+        Ok((tree, nodes))
     }
 
     /// Leaves out `._name` next to `name`: a tar of macOS keeps there what only macOS has of an
@@ -386,6 +398,10 @@ impl Tree {
             hasher.hash_one((node.parent, &*node.name))
         };
         by_name.insert_unique(hash_of(&node), node, hash_of);
+    }
+
+    pub(crate) fn name(&self, node: NodeId) -> &str {
+        &self.nodes[at_index(node)].name
     }
 
     pub(crate) fn is_dir(&self, node: NodeId) -> bool {
@@ -536,7 +552,7 @@ fn at_index(id: u32) -> usize {
 
 /// Whether macOS put this in an archive for itself: the folder of resource forks its zips have,
 /// and what the Finder remembers of a folder's window.
-fn is_mac_file(path: &[String]) -> bool {
+pub(crate) fn is_mac_file(path: &[String]) -> bool {
     path.first().is_some_and(|first| first == "__MACOSX")
         || path.last().is_some_and(|last| last == ".DS_Store")
 }

@@ -11,6 +11,7 @@ use zip::result::ZipError;
 use zip::write::{FullFileOptions, SimpleFileOptions};
 use zip::{AesMode, CompressionMethod, DateTime, System, ZipWriter};
 
+use super::rezip::{self, Kept};
 use super::{is_packed_already, path_of, pour, refused, target_of};
 
 /// From this size on, a file has room for sizes over 4 GB in front of it: less than 4 GB, for a
@@ -21,6 +22,8 @@ pub(super) struct ZipPacking {
     to: ZipWriter<Box<dyn MakeStream>>,
     strength: Strength,
     password: Option<Password>,
+    /// What stays of the zip this one was before.
+    kept: Option<Kept>,
 }
 
 impl std::fmt::Debug for ZipPacking {
@@ -38,6 +41,15 @@ impl ZipPacking {
             to: ZipWriter::new(into),
             strength: how.strength,
             password: how.lock.password().cloned(),
+            kept: None,
+        }
+    }
+
+    /// Goes on behind the items of `kept`, which are in `into`.
+    pub(super) fn behind(kept: Kept, into: Box<dyn MakeStream>, how: &PackHow) -> ZipPacking {
+        ZipPacking {
+            kept: Some(kept),
+            ..ZipPacking::new(into, how)
         }
     }
 
@@ -169,6 +181,9 @@ impl Packing for ZipPacking {
         let mut made = self.to.finish()?;
         // An item that was taken out can have reached further than the list does now.
         made.cut()?;
-        Ok(made)
+        match self.kept {
+            Some(kept) => rezip::join(made, &kept),
+            None => Ok(made),
+        }
     }
 }

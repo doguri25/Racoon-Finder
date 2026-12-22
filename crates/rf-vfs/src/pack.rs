@@ -3,11 +3,14 @@
 //! A job walks the folders, asks, counts and stops; whoever knows the format writes. The two meet
 //! here: the job opens the file ([`MakeStream`]), [`Provider::pack`](crate::Provider::pack) starts an
 //! archive in it, and the job gives each item to the [`Packing`] in turn.
+//!
+//! An archive that is there already is changed in the same way: a new one is made with what stays of
+//! it ([`Changes`]), takes what is added, and goes in its place.
 
 use std::fmt::Debug;
 use std::io::{self, Read, Seek, Write};
 
-use rf_core::{Entry, Result};
+use rf_core::{Entry, Result, VPath};
 use serde::{Deserialize, Serialize};
 
 use crate::provider::{LinkTarget, Password};
@@ -158,6 +161,19 @@ pub struct PackHow {
     pub format: PackFormat,
     pub strength: Strength,
     pub lock: Lock,
+}
+
+/// What is to be different in an archive that is there already.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// The items that go, a folder with all that is in it.
+    pub gone: Vec<VPath>,
+    /// The items that get another place in the archive, each with the new one; a folder takes along
+    /// what is in it. What is at the new place now goes or moves as well.
+    pub renamed: Vec<(VPath, VPath)>,
+    /// Whether more is put in then. An archive that is locked takes it locked, and needs its
+    /// password for that.
+    pub adds: bool,
 }
 
 /// Why an item did not go into the archive.

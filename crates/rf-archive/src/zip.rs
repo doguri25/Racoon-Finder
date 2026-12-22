@@ -19,7 +19,7 @@ use std::time::SystemTime;
 use encoding_rs::EUC_KR;
 use lzma_rust2::{LzmaReader, XzReader, lzma_get_memory_usage_by_props};
 use rf_core::{ArchiveProblem, Attributes, EntryKind};
-use rf_vfs::{CancelToken, Password};
+use rf_vfs::{CancelToken, MakeStream, Packing, Password};
 use self_cell::{MutBorrow, self_cell};
 use zip::ZipReadOptions;
 use zip::read::{ZipFile, read_zipfile_from_stream_with_options};
@@ -31,12 +31,13 @@ use crate::index::{Item, Items, RawName};
 use crate::source::{Parts, Source};
 use crate::stream::{Backend, damaged, unlocked};
 use crate::times::{dos_time, unix_time, windows_time};
+use crate::write::{self, Anew};
 
-const ITEM: [u8; 4] = *b"PK\x03\x04";
-const LISTED: [u8; 4] = *b"PK\x01\x02";
-const END: [u8; 4] = *b"PK\x05\x06";
-const END_64: [u8; 4] = *b"PK\x06\x06";
-const END_64_AT: [u8; 4] = *b"PK\x06\x07";
+pub(crate) const ITEM: [u8; 4] = *b"PK\x03\x04";
+pub(crate) const LISTED: [u8; 4] = *b"PK\x01\x02";
+pub(crate) const END: [u8; 4] = *b"PK\x05\x06";
+pub(crate) const END_64: [u8; 4] = *b"PK\x06\x06";
+pub(crate) const END_64_AT: [u8; 4] = *b"PK\x06\x07";
 
 /// How long the end of the list is, without the comment after it.
 const END_LEN: u64 = 22;
@@ -53,32 +54,34 @@ const LZMA: u16 = 14;
 const XZ: u16 = 95;
 
 const ENCRYPTED: u16 = 1;
-const SIZES_FOLLOW: u16 = 1 << 3;
+pub(crate) const SIZES_FOLLOW: u16 = 1 << 3;
 /// Locked by `PKWARE`'s own way, which nothing but its programs reads.
 const STRONGLY_ENCRYPTED: u16 = 1 << 6;
-const NAME_IS_UTF8: u16 = 1 << 11;
+pub(crate) const NAME_IS_UTF8: u16 = 1 << 11;
 
 /// Where the list is.
 #[derive(Debug)]
-struct Directory {
-    entries: u64,
+pub(crate) struct Directory {
+    pub(crate) entries: u64,
     /// Its first and last byte in the whole file.
-    at: u64,
-    end: u64,
+    pub(crate) at: u64,
+    pub(crate) end: u64,
     /// How far everything is from where it says it is: something was put in front of the zip, as
     /// in a program that unpacks itself.
     shift: u64,
+    /// What the zip says of itself behind it.
+    pub(crate) comment: Vec<u8>,
 }
 
 /// What unpacks an item.
 #[derive(Clone, Debug)]
-struct Body {
+pub(crate) struct Body {
     /// Where its header is in the whole file.
-    at: u64,
-    packed: u64,
-    size: u64,
-    sum: u32,
-    flags: u16,
+    pub(crate) at: u64,
+    pub(crate) packed: u64,
+    pub(crate) size: u64,
+    pub(crate) sum: u32,
+    pub(crate) flags: u16,
     method: u16,
     time: u16,
     date: u16,
@@ -86,9 +89,10 @@ struct Body {
 }
 
 #[derive(Debug)]
-struct Zip {
-    parts: Parts,
-    items: Vec<Body>,
+pub(crate) struct Zip {
+    pub(crate) parts: Parts,
+    pub(crate) directory: Directory,
+    pub(crate) items: Vec<Body>,
     proved: Arc<Proved>,
 }
 
@@ -117,7 +121,7 @@ fn broken() -> io::Error {
     ArchiveProblem::Damaged.into()
 }
 
-fn read_at<const N: usize>(source: &mut Source, at: u64) -> io::Result<[u8; N]> {
+fn read_at<const N: usize>(source: &mut (impl Read + Seek), at: u64) -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
     source.seek(SeekFrom::Start(at))?;
     source.read_exact(&mut bytes).map_err(damaged)?;
@@ -184,6 +188,7 @@ pub(crate) fn open(parts: Parts, cancel: &CancelToken) -> io::Result<(Items, Arc
         list,
         Arc::new(Zip {
             parts,
+            directory,
             items,
             proved,
         }),
@@ -191,7 +196,7 @@ pub(crate) fn open(parts: Parts, cancel: &CancelToken) -> io::Result<(Items, Arc
 }
 
 /// Finds the record at the end of the file: where it is, and its bytes with all behind it.
-fn find_end(source: &mut Source, len: u64) -> io::Result<(u64, Vec<u8>)> {
+fn find_end(source: &mut (impl Read + Seek), len: u64) -> io::Result<(u64, Vec<u8>)> {
     let tail_at = len.saturating_sub(END_LEN + u64::from(u16::MAX));
     let mut tail = Vec::new();
     source.seek(SeekFrom::Start(tail_at))?;
@@ -210,6 +215,19 @@ fn find_end(source: &mut Source, len: u64) -> io::Result<(u64, Vec<u8>)> {
         .ok_or_else(broken)?;
     let at = tail_at + u64::try_from(end).unwrap_or(0);
     Ok((at, tail.split_off(end)))
+}
+
+/// Whether `file` ends as a zip does, whatever it starts with: a program that unpacks itself.
+pub(crate) fn is_at_end(file: &mut (impl Read + Seek)) -> io::Result<bool> {
+    let len = file.seek(SeekFrom::End(0))?;
+    let (_, record) = match find_end(file, len) {
+        Err(error) if ArchiveProblem::of(&error) == Some(ArchiveProblem::Damaged) => {
+            return Ok(false);
+        }
+        found => found?,
+    };
+    let comment = usize::from(Fields::at(&record, 20).u16());
+    Ok(record.len() == 22 + comment)
 }
 
 /// How many parts a zip has in front of `last`, its last one.
@@ -234,15 +252,21 @@ pub(crate) fn parts_in_front(last: &Parts) -> io::Result<u32> {
 }
 
 /// Finds the list by the record at the end of the file.
-fn find_directory(source: &mut Source, len: u64, starts: &[u64]) -> io::Result<Directory> {
+pub(crate) fn find_directory(
+    source: &mut (impl Read + Seek),
+    len: u64,
+    starts: &[u64],
+) -> io::Result<Directory> {
     let (mut end, record) = find_end(source, len)?;
-    let mut record = Fields::at(&record, 4);
+    let mut record = Fields(&record[4..]);
     let this_part = record.u16();
     let mut part = u32::from(record.u16());
     record.u16();
     let mut entries = u64::from(record.u16());
     let mut size = u64::from(record.u32());
     let mut from = u64::from(record.u32());
+    let comment = usize::from(record.u16());
+    let comment = record.bytes(comment).to_vec();
     let start_of = |part: u32| {
         starts
             .get(usize::try_from(part).unwrap_or(usize::MAX))
@@ -267,6 +291,7 @@ fn find_directory(source: &mut Source, len: u64, starts: &[u64]) -> io::Result<D
             at: end,
             end,
             shift: 0,
+            comment,
         });
     }
     let said = start_of(part)?.checked_add(from);
@@ -290,6 +315,7 @@ fn find_directory(source: &mut Source, len: u64, starts: &[u64]) -> io::Result<D
                 at,
                 end,
                 shift,
+                comment,
             });
         }
     }
@@ -298,7 +324,7 @@ fn find_directory(source: &mut Source, len: u64, starts: &[u64]) -> io::Result<D
 
 /// The larger record of a zip whose numbers do not fit in the one at `end`, and where it is.
 fn find_end_64(
-    source: &mut Source,
+    source: &mut (impl Read + Seek),
     end: u64,
     start_of: impl Fn(u32) -> io::Result<u64>,
 ) -> io::Result<Option<(u64, [u8; 56])>> {
@@ -773,6 +799,18 @@ impl Backend for Zip {
             return self.guess(item, passwords);
         }
         unlocked(passwords, |bytes| item.unpacked(&self.parts, Some(bytes)))
+    }
+
+    fn repacks(&self) -> bool {
+        self.parts.starts().len() == 1
+    }
+
+    fn repack(
+        &self,
+        into: Box<dyn MakeStream>,
+        anew: &mut Anew<'_>,
+    ) -> io::Result<Box<dyn Packing>> {
+        write::again_as_zip(self, into, anew)
     }
 }
 
