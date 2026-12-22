@@ -1,0 +1,107 @@
+//! Reads pictures (PRD VIEW-03, VIEW-04): what a file's bytes show, within bounds, with nothing of
+//! a screen in it.
+//!
+//! A picture file is not trusted. The size it declares is looked at before any memory is taken for
+//! its pixels ([`Limits`]), every decoder runs where its panic is caught, and a drawing (SVG) reads
+//! nothing outside itself. What cannot be shown says why ([`Refused`]).
+//!
+//! - [`read`] gives the pixels, turned as the file says to show them ([`Picture`]); [`read_small`]
+//!   gives no more of them than a small view shows.
+//! - [`levels`] gives the same picture at halves of its size, for a view that is zoomed out.
+//! - [`motion`] gives the frames of an animation, when they fit a budget.
+//! - [`facts`] gives what the camera wrote into the file: when, with what, how and where.
+//!
+//! All of it blocks: call it on a worker thread. A [`CancelToken`](rf_vfs::CancelToken) is looked
+//! at between the steps.
+
+use std::fmt;
+use std::io::{self, Read};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use rf_vfs::CancelToken;
+
+mod cost;
+mod drawing;
+mod facts;
+mod kind;
+mod layered;
+mod levels;
+mod limits;
+mod motion;
+mod picture;
+
+pub use facts::{Facts, Taken, facts};
+pub use kind::PictureKind;
+pub use levels::levels;
+pub use limits::Limits;
+pub use motion::{Frame, motion};
+pub use picture::{Picture, read, read_small};
+
+/// `width` × `height` pixels of straight (not premultiplied) RGBA, 4 bytes each, row by row from
+/// the top.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Pixels {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl fmt::Debug for Pixels {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pixels")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("bytes", &self.rgba.len())
+            .finish()
+    }
+}
+
+/// Why a picture is not shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The file, or the size it declares, is past the [`Limits`].
+    TooLarge,
+    /// It is no picture of a kind this crate reads, or it is damaged.
+    Broken,
+    /// Only a codec of the system could read it, and the system has none for it.
+    NoCodec,
+    /// The [`CancelToken`] stopped it.
+    Stopped,
+}
+
+/// Reads `from` to its end, `limits.file` bytes at most, looking at `cancel` as it goes.
+pub fn load(
+    from: &mut dyn Read,
+    limits: Limits,
+    cancel: &CancelToken,
+) -> io::Result<Result<Vec<u8>, Refused>> {
+    const STEP: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    loop {
+        if cancel.is_cancelled() {
+            return Ok(Err(Refused::Stopped));
+        }
+        let read = Read::take(&mut *from, STEP).read_to_end(&mut bytes)?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limits.file {
+            return Ok(Err(Refused::TooLarge));
+        }
+        if read == 0 {
+            return Ok(Ok(bytes));
+        }
+    }
+}
+
+/// Runs `work`, and gives `None` if it panics: a decoder's bug, or a file it chokes on, never takes
+/// the thread down.
+pub fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(work)).ok()
+}
+
+/// [`Refused::Stopped`] once `cancel` is cancelled.
+fn checkpoint(cancel: &CancelToken) -> Result<(), Refused> {
+    if cancel.is_cancelled() {
+        Err(Refused::Stopped)
+    } else {
+        Ok(())
+    }
+}

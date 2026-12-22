@@ -9,12 +9,10 @@
 //! count looks at its [`CancelToken`] between batches, and whatever the older one finds is
 //! dropped.
 //!
-//! - An image (png, jpeg, gif's first frame, webp, bmp, ico, tiff, by its extension) is decoded
-//!   with the `image` crate and made at most [`MAX_SIDE`] pixels on its long side. A file over
-//!   [`MAX_IMAGE_BYTES`] is not decoded ([`PreviewContent::TooLarge`]: its size shows). Before
-//!   anything is decoded, the size the file declares must be within [`MAX_DIMENSION`] a side and
-//!   [`MAX_PIXELS`] in all, and the decoder may allocate [`MAX_DECODE_BYTES`] at most, so that a
-//!   small file that declares a huge image (a decompression bomb) costs nothing.
+//! - A picture (by its extension, [`PictureKind::of_name`]) is read by `rf-preview` within
+//!   [`Limits::PREVIEW`] and made at most [`MAX_SIDE`] pixels on its long side. One past the limits
+//!   is not decoded ([`PreviewContent::TooLarge`]: its size shows). A drawing (SVG) that cannot be
+//!   drawn shows as the text it is.
 //! - Any other file is read for its first [`TEXT_BYTES`]: a byte order mark (UTF-8, UTF-16)
 //!   names the encoding, or it is guessed (UTF-8, EUC-KR, `Shift_JIS`, `windows-1252` …;
 //!   [`rf_search::text_encoding`]), and `encoding_rs` decodes it. Bytes that are not text (a NUL, or many control characters) make
@@ -23,16 +21,12 @@
 //! - Every decoder runs inside `catch_unwind`: a file that makes one fail or panic shows "미리 볼
 //!   수 없습니다" ([`PreviewContent::Unavailable`]), as one that cannot be read does.
 
-use std::ffi::OsStr;
 use std::fmt;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom};
 use std::time::Duration;
 
-use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
 use rf_core::{Attributes, EntryKind, ErrorKind, VPath};
+use rf_preview::{Limits, PictureKind, Refused, guarded};
 use rf_vfs::{CancelToken, Provider, Vfs, VisibilityFilter};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
@@ -43,14 +37,6 @@ use crate::loader::is_locked;
 pub const PREVIEW_DELAY: Duration = Duration::from_millis(100);
 /// The most pixels an image preview has on its long side; a larger image is made smaller.
 pub const MAX_SIDE: u32 = 1600;
-/// The largest image file decoded (50 MB); a larger one shows its size only.
-pub const MAX_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
-/// The widest and tallest image decoded, as its file declares it.
-pub const MAX_DIMENSION: u32 = 32_768;
-/// The most pixels an image may declare (a 64-megapixel photo; 8,192 × 8,192).
-pub const MAX_PIXELS: u64 = 64 * 1024 * 1024;
-/// The most memory an image decoder may take.
-pub const MAX_DECODE_BYTES: u64 = 512 * 1024 * 1024;
 /// How much of a file a text preview reads: its first 256 KB.
 pub const TEXT_BYTES: usize = 256 * 1024;
 /// The most characters a line of a text preview keeps; the rest of a longer one is cut off.
@@ -89,7 +75,7 @@ pub enum PreviewContent {
     Folder { items: usize, more: bool },
     /// Nothing more than the facts: a file that is no text (or empty), a link, a special file.
     Plain,
-    /// An image file too large to decode ([`MAX_IMAGE_BYTES`]): its size shows.
+    /// A picture too large to decode ([`Limits::PREVIEW`]): its size shows.
     TooLarge,
     /// A file stored online only (`Attributes::OFFLINE`: a cloud drive's placeholder), which
     /// opening would download: its facts show, and it is not opened.
@@ -138,45 +124,6 @@ pub struct TextPreview {
     pub truncated: bool,
 }
 
-/// Why an image is not shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ImageRefused {
-    /// The file declares a larger image than [`MAX_DIMENSION`] or [`MAX_PIXELS`] allow, or the
-    /// decoder would need more than [`MAX_DECODE_BYTES`]: nothing was decoded.
-    TooLarge,
-    /// It is not an image of a format this preview knows, or it is broken.
-    Broken,
-    /// The request was stopped (a newer one came): the work stopped at its next checkpoint.
-    Stopped,
-}
-
-/// What an image must keep to before it is decoded: the most pixels on a side, in all, and the
-/// most bytes its pixels take.
-#[derive(Clone, Copy, Debug)]
-struct Bounds {
-    side: u32,
-    pixels: u64,
-    bytes: u64,
-}
-
-/// The bounds of the preview.
-const BOUNDS: Bounds = Bounds {
-    side: MAX_DIMENSION,
-    pixels: MAX_PIXELS,
-    bytes: MAX_DECODE_BYTES,
-};
-
-/// The most pixels a thumbnail's source may have: tighter than the preview's, since several are
-/// decoded at once.
-pub const THUMB_PIXELS: u64 = 40_000_000;
-
-/// The bounds of a thumbnail's source.
-const THUMB_BOUNDS: Bounds = Bounds {
-    side: MAX_DIMENSION,
-    pixels: THUMB_PIXELS,
-    bytes: THUMB_PIXELS * 4,
-};
-
 /// What the first part of a file is as text ([`read_text`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextRead {
@@ -218,7 +165,7 @@ pub fn make_preview(
 
 /// The preview of the file at `path`: an image by its extension, else its first part as text.
 /// `None` when `cancel` stopped it, which it looks at before it opens the file, after it read
-/// it, and between the steps of an image's decoding ([`decode_image`]). A file stored online
+/// it, and between the steps of an image's decoding ([`picture`]). A file stored online
 /// only is not opened: the listing the state went by may be older than a cloud drive taking its
 /// content away, so it asks again first.
 fn file_preview(
@@ -249,15 +196,8 @@ fn file_preview(
     if stream.rewind().is_err() {
         return Some(PreviewContent::Unavailable);
     }
-    if let Some(format) = path.file_name().and_then(image_format) {
-        if length > MAX_IMAGE_BYTES {
-            return Some(PreviewContent::TooLarge);
-        }
-        return match guarded(|| decode_image(BufReader::new(stream), format, cancel)) {
-            Some(Ok(image)) => Some(PreviewContent::Image(image)),
-            Some(Err(ImageRefused::Stopped)) => None,
-            Some(Err(_)) | None => Some(PreviewContent::Unavailable),
-        };
+    if let Some(kind) = path.file_name().and_then(PictureKind::of_name) {
+        return picture_preview(&mut stream, length, kind, cancel);
     }
     let wanted = usize::try_from(length).map_or(TEXT_BYTES, |length| length.min(TEXT_BYTES));
     let mut head = Vec::with_capacity(wanted);
@@ -272,10 +212,70 @@ fn file_preview(
         return Some(PreviewContent::Plain);
     }
     let whole = u64::try_from(head.len()).is_ok_and(|read| read >= length);
-    Some(match guarded(|| read_text(&head, whole)) {
+    Some(text_preview(&head, whole))
+}
+
+/// What `head`, the first part of a file (`whole` when it is all of it), shows as text.
+fn text_preview(head: &[u8], whole: bool) -> PreviewContent {
+    match guarded(|| read_text(head, whole)) {
         Some(TextRead::Text(text)) => PreviewContent::Text(text),
         Some(TextRead::Binary) => PreviewContent::Plain,
         Some(TextRead::Malformed) | None => PreviewContent::Unavailable,
+    }
+}
+
+/// The preview of the picture `stream` holds (`length` bytes), called one of `kind`; `None` when
+/// `cancel` stopped it.
+fn picture_preview(
+    stream: &mut dyn Read,
+    length: u64,
+    kind: PictureKind,
+    cancel: &CancelToken,
+) -> Option<PreviewContent> {
+    // What is read could be less than the file says it has: nothing is read of one too large.
+    if length > Limits::PREVIEW.file {
+        return Some(PreviewContent::TooLarge);
+    }
+    let bytes = match rf_preview::load(stream, Limits::PREVIEW, cancel) {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(refused)) => return refusal(refused),
+        Err(_) if cancel.is_cancelled() => return None,
+        Err(_) => return Some(PreviewContent::Unavailable),
+    };
+    match picture(&bytes, kind, Limits::PREVIEW, cancel) {
+        Ok(image) => Some(PreviewContent::Image(image)),
+        Err(Refused::Broken) if kind == PictureKind::Svg && !bytes.is_empty() => {
+            let head = &bytes[..bytes.len().min(TEXT_BYTES)];
+            Some(text_preview(head, head.len() == bytes.len()))
+        }
+        Err(refused) => refusal(refused),
+    }
+}
+
+/// What shows of a picture that is `refused`; `None` when it was stopped.
+fn refusal(refused: Refused) -> Option<PreviewContent> {
+    match refused {
+        Refused::TooLarge => Some(PreviewContent::TooLarge),
+        Refused::Broken => Some(PreviewContent::Unavailable),
+        Refused::NoCodec => Some(PreviewContent::Plain),
+        Refused::Stopped => None,
+    }
+}
+
+/// The picture `bytes` hold, called one of `kind`, within `limits` and at most [`MAX_SIDE`] pixels
+/// on its long side.
+pub fn picture(
+    bytes: &[u8],
+    kind: PictureKind,
+    limits: Limits,
+    cancel: &CancelToken,
+) -> Result<PreviewImage, Refused> {
+    let picture = rf_preview::read_small(bytes, kind, limits, MAX_SIDE, cancel)?;
+    let shown = &picture.pixels;
+    Ok(PreviewImage {
+        pixels: SharedPixelBuffer::clone_from_slice(&shown.rgba, shown.width, shown.height),
+        width: picture.width,
+        height: picture.height,
     })
 }
 
@@ -317,138 +317,6 @@ pub fn count_items(
         items: items.min(cap),
         more,
     })
-}
-
-/// The image format a file called `name` is in, by its extension, when the preview shows it.
-pub fn image_format(name: &OsStr) -> Option<ImageFormat> {
-    // A dot file (`.png`) has no extension.
-    let extension = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    match extension.as_str() {
-        "png" => Some(ImageFormat::Png),
-        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
-        "gif" => Some(ImageFormat::Gif),
-        "webp" => Some(ImageFormat::WebP),
-        "bmp" => Some(ImageFormat::Bmp),
-        "ico" => Some(ImageFormat::Ico),
-        "tif" | "tiff" => Some(ImageFormat::Tiff),
-        _ => None,
-    }
-}
-
-/// Whether `format` is one the preview decodes (the features of the `image` dependency).
-fn shown_format(format: ImageFormat) -> bool {
-    matches!(
-        format,
-        ImageFormat::Png
-            | ImageFormat::Jpeg
-            | ImageFormat::Gif
-            | ImageFormat::WebP
-            | ImageFormat::Bmp
-            | ImageFormat::Ico
-            | ImageFormat::Tiff
-    )
-}
-
-/// Decodes the image `reader` holds (in `format`, or the format its first bytes say), within the
-/// limits of the module, makes it at most [`MAX_SIDE`] on its long side, and turns it as its file
-/// says to show it. It looks at `cancel` before it decodes and after each step (decoding,
-/// shrinking, turning), and stops there once a newer request came ([`ImageRefused::Stopped`]).
-pub fn decode_image(
-    reader: impl BufRead + Seek,
-    format: ImageFormat,
-    cancel: &CancelToken,
-) -> Result<PreviewImage, ImageRefused> {
-    decode_within(reader, format, cancel, BOUNDS)
-}
-
-/// [`decode_image`] within the tighter bounds of a thumbnail's source ([`THUMB_PIXELS`]).
-pub fn decode_thumbnail_source(
-    reader: impl BufRead + Seek,
-    format: ImageFormat,
-    cancel: &CancelToken,
-) -> Result<PreviewImage, ImageRefused> {
-    decode_within(reader, format, cancel, THUMB_BOUNDS)
-}
-
-/// [`decode_image`] within `bounds`.
-fn decode_within(
-    reader: impl BufRead + Seek,
-    format: ImageFormat,
-    cancel: &CancelToken,
-    bounds: Bounds,
-) -> Result<PreviewImage, ImageRefused> {
-    let checkpoint = || {
-        if cancel.is_cancelled() {
-            Err(ImageRefused::Stopped)
-        } else {
-            Ok(())
-        }
-    };
-    checkpoint()?;
-    let mut reader = ImageReader::with_format(reader, format)
-        .with_guessed_format()
-        .map_err(|_| ImageRefused::Broken)?;
-    if !reader.format().is_some_and(shown_format) {
-        return Err(ImageRefused::Broken);
-    }
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(bounds.side);
-    limits.max_image_height = Some(bounds.side);
-    limits.max_alloc = Some(MAX_DECODE_BYTES);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(|error| refusal(&error))?;
-    let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 {
-        return Err(ImageRefused::Broken);
-    }
-    // The decoded pixels are the decoder's largest allocation: refused before it is made.
-    if u64::from(width) * u64::from(height) > bounds.pixels || decoder.total_bytes() > bounds.bytes
-    {
-        return Err(ImageRefused::TooLarge);
-    }
-    let orientation = decoder.orientation().map_err(|error| refusal(&error))?;
-    let mut image = DynamicImage::from_decoder(decoder).map_err(|error| refusal(&error))?;
-    checkpoint()?;
-    // Shrunk before it is turned: a turn by a quarter copies the image, and the bound is the
-    // same on both sides, so the result is the same.
-    if width > MAX_SIDE || height > MAX_SIDE {
-        image = image.thumbnail(MAX_SIDE, MAX_SIDE);
-        checkpoint()?;
-    }
-    image.apply_orientation(orientation);
-    checkpoint()?;
-    // The size the image has, turned as it shows.
-    let quarter = matches!(
-        orientation,
-        Orientation::Rotate90
-            | Orientation::Rotate270
-            | Orientation::Rotate90FlipH
-            | Orientation::Rotate270FlipH
-    );
-    let (width, height) = if quarter {
-        (height, width)
-    } else {
-        (width, height)
-    };
-    let rgba = image.into_rgba8();
-    let pixels = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-        rgba.as_raw(),
-        rgba.width(),
-        rgba.height(),
-    );
-    Ok(PreviewImage {
-        pixels,
-        width,
-        height,
-    })
-}
-
-/// Why `error` refused an image: a limit it met, or anything else.
-fn refusal(error: &ImageError) -> ImageRefused {
-    match error {
-        ImageError::Limits(_) => ImageRefused::TooLarge,
-        _ => ImageRefused::Broken,
-    }
 }
 
 /// Reads `bytes`, the first part of a file (`whole` when it is all of it), as text.
@@ -515,23 +383,17 @@ fn shown_line(line: &str) -> String {
     shown
 }
 
-/// Runs `work`, and gives `None` if it panics: a decoder's bug or a file it chokes on never takes
-/// the worker down.
-pub fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
-    catch_unwind(AssertUnwindSafe(work)).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    use image::{ImageBuffer, Rgba, RgbaImage};
+    use image::{DynamicImage, ImageBuffer, ImageFormat, Rgba, RgbaImage};
 
     use super::*;
 
     /// A picture of `width` × `height` pixels in `format`, made here rather than kept as a file.
-    fn picture(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
+    fn encoded(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
         let image: RgbaImage = ImageBuffer::from_fn(width, height, |x, y| {
             Rgba([
                 u8::try_from(x % 256).unwrap_or(0),
@@ -550,134 +412,6 @@ mod tests {
             .write_to(&mut bytes, format)
             .expect("the picture encodes");
         bytes.into_inner()
-    }
-
-    /// The header of a 32-bit BMP that declares `width` × `height` pixels and holds none of them.
-    fn declared_bmp(width: i32, height: i32) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"BM");
-        bytes.extend_from_slice(&54u32.to_le_bytes()); // file size (the header alone)
-        bytes.extend_from_slice(&[0; 4]);
-        bytes.extend_from_slice(&54u32.to_le_bytes()); // where the pixels start
-        bytes.extend_from_slice(&40u32.to_le_bytes()); // BITMAPINFOHEADER
-        bytes.extend_from_slice(&width.to_le_bytes());
-        bytes.extend_from_slice(&height.to_le_bytes());
-        bytes.extend_from_slice(&1u16.to_le_bytes()); // planes
-        bytes.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
-        bytes.extend_from_slice(&[0; 24]); // no compression, sizes and colors left to the reader
-        bytes
-    }
-
-    fn decode(bytes: Vec<u8>, format: ImageFormat) -> Result<PreviewImage, ImageRefused> {
-        decode_image(Cursor::new(bytes), format, &CancelToken::new())
-    }
-
-    #[test]
-    fn each_format_of_the_preview_decodes() {
-        for format in [
-            ImageFormat::Png,
-            ImageFormat::Jpeg,
-            ImageFormat::Gif,
-            ImageFormat::WebP,
-            ImageFormat::Bmp,
-            ImageFormat::Ico,
-            ImageFormat::Tiff,
-        ] {
-            let image = decode(picture(40, 24, format), format)
-                .unwrap_or_else(|why| panic!("{format:?}: {why:?}"));
-            assert_eq!((image.width, image.height), (40, 24), "{format:?}");
-            assert_eq!(
-                (image.pixels.width(), image.pixels.height()),
-                (40, 24),
-                "{format:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_large_image_is_made_at_most_1600_on_its_long_side() {
-        let image = decode(picture(3200, 800, ImageFormat::Png), ImageFormat::Png)
-            .expect("the picture decodes");
-        assert_eq!((image.width, image.height), (3200, 800));
-        assert_eq!((image.pixels.width(), image.pixels.height()), (1600, 400));
-        let tall = decode(picture(300, 2000, ImageFormat::Png), ImageFormat::Png)
-            .expect("the picture decodes");
-        assert_eq!((tall.pixels.width(), tall.pixels.height()), (240, 1600));
-    }
-
-    #[test]
-    fn the_format_inside_counts_more_than_the_name() {
-        // A PNG named as a JPEG.
-        let image = decode(picture(8, 8, ImageFormat::Png), ImageFormat::Jpeg)
-            .expect("the content says PNG");
-        assert_eq!((image.width, image.height), (8, 8));
-    }
-
-    #[test]
-    fn a_broken_png_is_refused_without_a_panic() {
-        let whole = picture(64, 64, ImageFormat::Png);
-        // Cut off in its pixel data.
-        let cut = whole[..whole.len() / 2].to_vec();
-        assert_eq!(decode(cut, ImageFormat::Png), Err(ImageRefused::Broken));
-        // The signature, then garbage.
-        let mut garbage = whole[..8].to_vec();
-        garbage.extend(std::iter::repeat_n(0xA5, 200));
-        assert_eq!(decode(garbage, ImageFormat::Png), Err(ImageRefused::Broken));
-        // Pixel data that was changed after the header.
-        let mut changed = whole.clone();
-        let middle = changed.len() / 2;
-        for byte in &mut changed[middle..middle + 64] {
-            *byte ^= 0x5A;
-        }
-        assert_eq!(decode(changed, ImageFormat::Png), Err(ImageRefused::Broken));
-        // No bytes at all.
-        assert_eq!(
-            decode(Vec::new(), ImageFormat::Png),
-            Err(ImageRefused::Broken)
-        );
-    }
-
-    #[test]
-    fn an_image_that_declares_too_much_is_refused_before_it_is_decoded() {
-        // 20,000 × 20,000 is within a side but 400 megapixels in all; 40,000 is past a side (a
-        // negative height is a BMP drawn from the top).
-        for (width, height) in [(20_000, 20_000), (40_000, 10), (10, -40_000)] {
-            assert_eq!(
-                decode(declared_bmp(width, height), ImageFormat::Bmp),
-                Err(ImageRefused::TooLarge),
-                "{width} × {height}"
-            );
-        }
-        // Past 65,535 a side the BMP decoder refuses it itself.
-        assert!(decode(declared_bmp(100_000, 10), ImageFormat::Bmp).is_err());
-        // A small one with nothing in it is only broken.
-        assert_eq!(
-            decode(declared_bmp(10, 10), ImageFormat::Bmp),
-            Err(ImageRefused::Broken)
-        );
-    }
-
-    #[test]
-    fn the_extension_names_the_image_formats_of_the_preview() {
-        for (name, format) in [
-            ("a.png", Some(ImageFormat::Png)),
-            ("a.PNG", Some(ImageFormat::Png)),
-            ("a.jpg", Some(ImageFormat::Jpeg)),
-            ("a.jpeg", Some(ImageFormat::Jpeg)),
-            ("a.gif", Some(ImageFormat::Gif)),
-            ("a.webp", Some(ImageFormat::WebP)),
-            ("a.bmp", Some(ImageFormat::Bmp)),
-            ("a.ico", Some(ImageFormat::Ico)),
-            ("a.tif", Some(ImageFormat::Tiff)),
-            ("a.tiff", Some(ImageFormat::Tiff)),
-            ("a.heic", None),
-            ("a.svg", None),
-            ("a.txt", None),
-            ("png", None),
-            (".png", None),
-        ] {
-            assert_eq!(image_format(OsStr::new(name)), format, "{name}");
-        }
     }
 
     /// Korean prose, long enough for the encoding to be told.
@@ -833,7 +567,7 @@ mod tests {
     #[test]
     fn files_are_previewed_by_what_they_hold() {
         let dir = scratch();
-        let png = write(dir.path(), "사진.png", &picture(30, 20, ImageFormat::Png));
+        let png = write(dir.path(), "사진.png", &encoded(30, 20, ImageFormat::Png));
         match preview_of(&png, EntryKind::File) {
             PreviewContent::Image(image) => assert_eq!((image.width, image.height), (30, 20)),
             other => panic!("not an image: {other:?}"),
@@ -873,6 +607,48 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_shows_with_at_most_1600_pixels_on_its_long_side() {
+        let dir = scratch();
+        let png = write(dir.path(), "큰.png", &encoded(3200, 800, ImageFormat::Png));
+        match preview_of(&png, EntryKind::File) {
+            PreviewContent::Image(image) => {
+                assert_eq!((image.width, image.height), (3200, 800));
+                assert_eq!((image.pixels.width(), image.pixels.height()), (1600, 400));
+            }
+            other => panic!("not an image: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_drawing_shows_and_one_that_is_none_shows_as_text() {
+        let dir = scratch();
+        let whole = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"/>"#;
+        let drawing = write(dir.path(), "로고.svg", whole.as_bytes());
+        match preview_of(&drawing, EntryKind::File) {
+            PreviewContent::Image(image) => assert_eq!((image.width, image.height), (20, 10)),
+            other => panic!("not an image: {other:?}"),
+        }
+        let half = write(dir.path(), "쓰는 중.svg", &whole.as_bytes()[..30]);
+        match preview_of(&half, EntryKind::File) {
+            PreviewContent::Text(text) => assert_eq!(text.lines, [&whole[..30]]),
+            other => panic!("not text: {other:?}"),
+        }
+        let empty = write(dir.path(), "빈.svg", b"");
+        assert_eq!(
+            preview_of(&empty, EntryKind::File),
+            PreviewContent::Unavailable
+        );
+        // One that would take an hour to draw.
+        let shapes = r#"<rect width="20" height="10"/>"#.repeat(200_000);
+        let heavy = whole.replace("/>", &format!(">{shapes}</svg>"));
+        let heavy = write(dir.path(), "무거운.svg", heavy.as_bytes());
+        assert_eq!(
+            preview_of(&heavy, EntryKind::File),
+            PreviewContent::TooLarge
+        );
+    }
+
+    #[test]
     fn only_the_first_part_of_a_long_text_is_read() {
         let dir = scratch();
         let line = "0123456789abcdef\n".repeat(TEXT_BYTES / 17 + 100);
@@ -893,7 +669,8 @@ mod tests {
         let dir = scratch();
         let path = dir.path().join("huge.png");
         let file = std::fs::File::create(&path).expect("the file is made");
-        file.set_len(MAX_IMAGE_BYTES + 1).expect("the file grows");
+        file.set_len(Limits::PREVIEW.file + 1)
+            .expect("the file grows");
         drop(file);
         assert_eq!(preview_of(&path, EntryKind::File), PreviewContent::TooLarge);
     }
@@ -978,100 +755,12 @@ mod tests {
         );
     }
 
-    /// A JPEG of `width` × `height` pixels, red on its left half and blue on its right, whose
-    /// EXIF says to show it turned a quarter clockwise (orientation 6).
-    fn turned_jpeg(width: u32, height: u32) -> Vec<u8> {
-        use image::ImageEncoder as _;
-        use image::codecs::jpeg::JpegEncoder;
-        let image: RgbaImage = ImageBuffer::from_fn(width, height, |x, _| {
-            if x < width / 2 {
-                Rgba([220, 20, 20, 255])
-            } else {
-                Rgba([20, 20, 220, 255])
-            }
-        });
-        let rgb = DynamicImage::ImageRgba8(image).into_rgb8();
-        // A TIFF header (little endian) and one IFD entry: Orientation (0x0112), a SHORT, 6.
-        let mut exif = Vec::new();
-        exif.extend_from_slice(b"II");
-        exif.extend_from_slice(&42u16.to_le_bytes());
-        exif.extend_from_slice(&8u32.to_le_bytes());
-        exif.extend_from_slice(&1u16.to_le_bytes());
-        exif.extend_from_slice(&0x0112u16.to_le_bytes());
-        exif.extend_from_slice(&3u16.to_le_bytes());
-        exif.extend_from_slice(&1u32.to_le_bytes());
-        exif.extend_from_slice(&6u16.to_le_bytes());
-        exif.extend_from_slice(&[0, 0]);
-        exif.extend_from_slice(&0u32.to_le_bytes());
-        let mut bytes = Vec::new();
-        let mut encoder = JpegEncoder::new_with_quality(&mut bytes, 90);
-        encoder.set_exif_metadata(exif).expect("JPEG takes EXIF");
-        encoder
-            .write_image(rgb.as_raw(), width, height, image::ExtendedColorType::Rgb8)
-            .expect("the picture encodes");
-        bytes
-    }
-
-    /// The color of pixel (`x`, `y`) of `image`.
-    fn pixel(image: &PreviewImage, x: u32, y: u32) -> [u8; 4] {
-        let at = usize::try_from(y * image.pixels.width() + x).expect("a small picture") * 4;
-        let bytes = image.pixels.as_bytes();
-        [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
-    }
-
-    #[test]
-    fn an_image_is_shrunk_then_turned_as_its_file_says() {
-        // Turned a quarter clockwise, the left (red) half is on top.
-        let small = decode(turned_jpeg(40, 24), ImageFormat::Jpeg).expect("the picture decodes");
-        assert_eq!((small.width, small.height), (24, 40));
-        assert_eq!((small.pixels.width(), small.pixels.height()), (24, 40));
-        let top = pixel(&small, 12, 6);
-        let bottom = pixel(&small, 12, 34);
-        assert!(top[0] > 150 && top[2] < 100, "{top:?}");
-        assert!(bottom[2] > 150 && bottom[0] < 100, "{bottom:?}");
-        // A large one is shrunk first, then turned: the bound is the same on both sides.
-        let large = decode(turned_jpeg(3200, 800), ImageFormat::Jpeg).expect("the picture decodes");
-        assert_eq!((large.width, large.height), (800, 3200));
-        assert_eq!((large.pixels.width(), large.pixels.height()), (400, 1600));
-        let top = pixel(&large, 200, 100);
-        assert!(top[0] > 150 && top[2] < 100, "{top:?}");
-    }
-
-    #[test]
-    fn the_bytes_of_the_pixels_are_bounded_on_their_own() {
-        // 40 × 24 RGBA pixels take 3,840 bytes: within every bound but a byte bound under that.
-        let bytes = || Cursor::new(picture(40, 24, ImageFormat::Png));
-        let tight = Bounds {
-            bytes: 3_000,
-            ..BOUNDS
-        };
-        let cancel = CancelToken::new();
-        assert_eq!(
-            decode_within(bytes(), ImageFormat::Png, &cancel, tight).err(),
-            Some(ImageRefused::TooLarge)
-        );
-        let room = Bounds {
-            bytes: 3_840,
-            ..BOUNDS
-        };
-        assert!(decode_within(bytes(), ImageFormat::Png, &cancel, room).is_ok());
-    }
-
     #[test]
     fn a_stopped_request_does_no_more_work() {
         let stopped = CancelToken::new();
         stopped.cancel();
-        assert_eq!(
-            decode_image(
-                Cursor::new(picture(40, 24, ImageFormat::Png)),
-                ImageFormat::Png,
-                &stopped
-            )
-            .err(),
-            Some(ImageRefused::Stopped)
-        );
         let dir = scratch();
-        let png = write(dir.path(), "a.png", &picture(30, 20, ImageFormat::Png));
+        let png = write(dir.path(), "a.png", &encoded(30, 20, ImageFormat::Png));
         let notes = write(dir.path(), "a.txt", b"hello\n");
         let vfs = Vfs::with_local();
         for (path, kind) in [
@@ -1118,7 +807,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         let dir = scratch();
         let notes = write(dir.path(), "notes.txt", b"hello\n");
-        let png = write(dir.path(), "a.png", &picture(30, 20, ImageFormat::Png));
+        let png = write(dir.path(), "a.png", &encoded(30, 20, ImageFormat::Png));
         // A cloud drive took their content away after the listing: the files are online only
         // now, and reading them would download them.
         let opened = Arc::new(AtomicBool::new(false));

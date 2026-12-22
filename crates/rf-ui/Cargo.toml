@@ -36,6 +36,7 @@ rf-ipc = { version = "0.10.0", path = "../rf-ipc" }
 rf-jobs = { version = "0.10.0", path = "../rf-jobs" }
 rf-ledger = { version = "0.10.0", path = "../rf-ledger" }
 rf-platform = { version = "0.10.0", path = "../rf-platform" }
+rf-preview = { version = "0.10.0", path = "../rf-preview" }
 rf-search = { version = "0.10.0", path = "../rf-search" }
 rf-update = { version = "0.10.0", path = "../rf-update" }
 rf-vfs = { version = "0.10.0", path = "../rf-vfs" }

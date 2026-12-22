@@ -1,0 +1,24 @@
+[package]
+name = "rf-preview"
+description = "Reads pictures within bounds: their pixels, smaller sizes, animations and what a camera wrote."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Unpacks `.svgz` up to a bound, which usvg does not keep.
+flate2 = "1.1.10"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
+kamadak-exif = "0.6.2"
+# The version Slint draws its icons with.
+resvg = { version = "0.48.1", default-features = false, features = ["raster-images", "system-fonts", "text"] }
+rf-vfs = { version = "0.10.0", path = "../rf-vfs" }
+
+[dev-dependencies]
+tempfile = "3.27.0"

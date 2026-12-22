@@ -19,11 +19,9 @@
 //! 3. to the system's provider ([`rf_platform::thumbs::os_thumbnail`] in the app; a fake one in
 //!    the tests), whose picture is made to fit the size asked (Windows may give a bigger one);
 //! 4. when the system makes none, or fails, to the app's own decoder for the picture formats it
-//!    knows ([`preview::image_format`], [`preview::decode_thumbnail_source`]): Linux has no
-//!    provider, so every picture there is the app's. It keeps to the preview's file-size cap
-//!    ([`preview::MAX_IMAGE_BYTES`]) and to tighter pixel bounds ([`preview::THUMB_PIXELS`]), and
-//!    at most [`DECODES`] pictures are decoded at once in the whole app, however many pools
-//!    there are.
+//!    knows ([`PictureKind::of_name`], `rf-preview`): Linux has no provider, so every picture
+//!    there is the app's. It keeps to [`Limits::THUMBNAIL`], and at most [`DECODES`] pictures are
+//!    decoded at once in the whole app, however many pools there are.
 //!
 //! A thumbnail made is written to the disk cache (a new file only: written to a temporary name
 //! with `create_new`, then renamed). "No thumbnail" is remembered in memory only, for the
@@ -37,7 +35,7 @@
 //! touch it.
 //!
 //! The provider is other people's code, so every call is guarded: a panic fails that file only
-//! ([`preview::guarded`]), and a watchdog gives up on a call that has taken longer than
+//! ([`guarded`]), and a watchdog gives up on a call that has taken longer than
 //! [`THUMB_TIMEOUT`]: that file fails (and is not asked for again in the same listing, nor in
 //! the next ones for [`TIMED_OUT_FOR`]), and a new worker takes the stuck one's place. The stuck
 //! thread cannot be stopped; it is left to end when the call returns, and what it made then is
@@ -52,7 +50,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
-use std::io::{BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -61,6 +59,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use image::{ImageFormat, RgbaImage};
 use rf_core::{Attributes, EntryKind};
 use rf_platform::thumbs::{ThumbOutcome, fit_within};
+use rf_preview::{Limits, PictureKind, guarded};
 use rf_vfs::CancelToken;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
@@ -628,7 +627,7 @@ fn make_pixels(
 ) -> Result<Option<Pixels>, Busy> {
     let file = cache_path(&inner.cache, want.size, key);
     if file.is_file() {
-        match preview::guarded(|| read_cached(&file, want.size)).flatten() {
+        match guarded(|| read_cached(&file, want.size)).flatten() {
             Some(pixels) => return Ok(Some(pixels)),
             // A broken file is made again.
             None => {
@@ -637,7 +636,7 @@ fn make_pixels(
         }
     }
     let provider = Arc::clone(&inner.provider);
-    let Some(outcome) = preview::guarded(|| provider(&want.path, want.size)) else {
+    let Some(outcome) = guarded(|| provider(&want.path, want.size)) else {
         return Ok(None);
     };
     let picture = match outcome {
@@ -656,7 +655,7 @@ fn make_pixels(
             busy.set(permit.is_none());
             permit
         };
-        let decoded = preview::guarded(|| decoded(&want.path, want.len, want.size, &acquire));
+        let decoded = guarded(|| decoded(&want.path, want.len, want.size, &acquire));
         if busy.get() {
             return Err(Busy);
         }
@@ -688,6 +687,9 @@ fn fitted(image: &RgbaImage, size: u32) -> Option<RgbaImage> {
     Some(image::imageops::thumbnail(image, width, height))
 }
 
+/// The long side a picture is made at before it is fitted to a thumbnail.
+const SOURCE: u32 = 1600;
+
 /// The app's own thumbnail of the picture at `path` (`len` bytes), by its extension; `None` for
 /// a file that is not a picture it decodes, or is over the preview's file-size cap, or when
 /// `acquire` gives no decode permit.
@@ -697,25 +699,26 @@ fn decoded(
     size: u32,
     acquire: &dyn Fn() -> Option<Permit>,
 ) -> Option<RgbaImage> {
-    let format = preview::image_format(path.file_name()?)?;
-    if len > preview::MAX_IMAGE_BYTES {
+    let kind = PictureKind::of_name(path.file_name()?)?;
+    let limits = Limits::THUMBNAIL;
+    if len > limits.file {
         return None;
     }
-    let reader = BufReader::new(File::open(path).ok()?);
+    let mut file = File::open(path).ok()?;
     let _permit = acquire()?;
-    let image = preview::decode_thumbnail_source(reader, format, &CancelToken::new()).ok()?;
-    let rgba = RgbaImage::from_raw(
-        image.pixels.width(),
-        image.pixels.height(),
-        image.pixels.as_bytes().to_vec(),
-    )?;
+    let cancel = CancelToken::new();
+    let bytes = rf_preview::load(&mut file, limits, &cancel).ok()?.ok()?;
+    let picture = rf_preview::read_small(&bytes, kind, limits, SOURCE, &cancel).ok()?;
+    let pixels = picture.pixels;
+    let rgba = RgbaImage::from_raw(pixels.width, pixels.height, pixels.rgba)?;
     fitted(&rgba, size)
 }
 
 /// The thumbnail in the cache file `file`, when it is a PNG no bigger than `size`.
 fn read_cached(file: &Path, size: u32) -> Option<Pixels> {
-    let reader = BufReader::new(File::open(file).ok()?);
-    let image = preview::decode_image(reader, ImageFormat::Png, &CancelToken::new()).ok()?;
+    let bytes = fs::read(file).ok()?;
+    let limits = Limits::THUMBNAIL;
+    let image = preview::picture(&bytes, PictureKind::Png, limits, &CancelToken::new()).ok()?;
     (image.pixels.width() <= size && image.pixels.height() <= size).then_some(image.pixels)
 }
 
@@ -1286,9 +1289,9 @@ mod tests {
         let big = dir.path().join("big.png");
         File::create(&big)
             .unwrap()
-            .set_len(preview::MAX_IMAGE_BYTES + 1)
+            .set_len(Limits::THUMBNAIL.file + 1)
             .unwrap();
-        assert!(decoded(&big, preview::MAX_IMAGE_BYTES + 1, 96, &permit).is_none());
+        assert!(decoded(&big, Limits::THUMBNAIL.file + 1, 96, &permit).is_none());
         let small = dir.path().join("small.png");
         RgbaImage::from_pixel(30, 30, image::Rgba([1, 2, 3, 255]))
             .save(&small)
