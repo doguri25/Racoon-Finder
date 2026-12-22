@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use rf_core::{Entry, Error, Result, Scheme, VPath, VolumeId};
 use rf_vfs::{
     CancelToken, Capabilities, DataRanges, DeleteMode, Deleted, DiskSpace, LinkTarget,
-    LocalProvider, MetadataPatch, Provider, ReadStream, RenameMode, TrashItem, Vfs, WatchHandle,
-    WatchSink, WriteMode, WriteStream,
+    LocalProvider, MetadataPatch, Password, Provider, ReadStream, RenameMode, TrashItem, Vfs,
+    WatchHandle, WatchSink, WriteMode, WriteStream,
 };
 
 use crate::conflict::{Conflict, ConflictAnswer};
@@ -24,7 +24,7 @@ use crate::id::JobId;
 use crate::naming::{TEMP_SUFFIX, temp_job};
 use crate::preflight::Issue;
 use crate::report::{ItemFailure, JobReport, Stage};
-use crate::resolver::{ErrorAnswer, PreflightAnswer, Resolver};
+use crate::resolver::{ErrorAnswer, PasswordAnswer, PasswordAsk, PreflightAnswer, Resolver};
 
 /// One question a [`ScriptedResolver`] was asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +32,7 @@ pub enum ResolverCall {
     Conflict { target: VPath },
     Error { stage: Stage },
     Preflight { issues: usize },
+    Password(PasswordAsk),
 }
 
 #[derive(Debug, Default)]
@@ -39,6 +40,7 @@ struct Script {
     conflicts: VecDeque<ConflictAnswer>,
     errors: VecDeque<ErrorAnswer>,
     preflights: VecDeque<PreflightAnswer>,
+    passwords: VecDeque<Option<PasswordAnswer>>,
     calls: Vec<ResolverCall>,
 }
 
@@ -76,6 +78,18 @@ impl ScriptedResolver {
     #[must_use]
     pub fn on_preflight(mut self, answer: PreflightAnswer) -> Self {
         self.script_mut().preflights.push_back(answer);
+        self
+    }
+
+    /// Queues the answer to the next question for a password: `password`, or none. It is kept when
+    /// the job has ended if `keep` says so.
+    #[must_use]
+    pub fn on_password(mut self, password: Option<&str>, keep: bool) -> Self {
+        let answer = password.map(|password| PasswordAnswer {
+            password: Password::new(password),
+            keep,
+        });
+        self.script_mut().passwords.push_back(answer);
         self
     }
 
@@ -131,6 +145,15 @@ impl Resolver for ScriptedResolver {
             script.preflights.pop_front()
         };
         answer.unwrap_or_else(|| panic!("unscripted preflight with {} issues", issues.len()))
+    }
+
+    fn password(&self, _job: JobId, ask: &PasswordAsk) -> Option<PasswordAnswer> {
+        let answer = {
+            let mut script = self.lock();
+            script.calls.push(ResolverCall::Password(ask.clone()));
+            script.passwords.pop_front()
+        };
+        answer.unwrap_or_else(|| panic!("unscripted password for {}", ask.archive))
     }
 }
 

@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, Scheme, VPath};
 use rf_vfs::{MetadataPatch, Provider, Reading, RenameMode};
 
-use super::file::{Source, copy_file};
+use super::file::{Source, check_link, copy_file, give_extras};
 use super::scan::{Planned, follow_link, follows_links, scan_transfer};
 use super::{
     At, Attempt, Ctx, Failed, Identity, Level, Parent, TempGuard, Walking, check_parent, fold_path,
@@ -357,7 +357,7 @@ fn transfer_entry(
         (None, (source.clone(), entry))
     };
     if entry.kind != EntryKind::Dir {
-        return transfer_file(ctx, walk, &source, &entry, to, level.depth() == 0, log);
+        return transfer_file(ctx, walk, &source, &entry, to, level.depth(), log);
     }
     if let Some(link) = link.filter(|_| level.leads_back(entry.identity())) {
         let looped = ctx.attempt(walk.errors, Some(link), Some(target), |_| {
@@ -369,7 +369,8 @@ fn transfer_entry(
 }
 
 /// Copies the file or link `source`, which `entry` describes, to `to`, or settles its
-/// conflict first (see [`place`]); a `top` item that is written goes to the outputs. A FIFO,
+/// conflict first (see [`place`]); an item of the job itself (at `depth` 0) that is written goes to
+/// the outputs. A link that leads out of an archive is refused (see [`check_link`]). A FIFO,
 /// socket or device goes to `copy_file` too, which refuses it before it opens or creates
 /// anything; nobody is asked about it.
 fn transfer_file(
@@ -378,7 +379,7 @@ fn transfer_file(
     source: &VPath,
     entry: &Entry,
     to: To<'_>,
-    top: bool,
+    depth: usize,
     log: &mut Log,
 ) -> Flow {
     let target = to.path;
@@ -392,6 +393,7 @@ fn transfer_file(
             path: source,
             entry,
         };
+        check_link(from, depth)?;
         let (path, commit) = if matches!(entry.kind, EntryKind::File | EntryKind::Symlink) {
             match place(ctx, walk, from, &*dst, target)? {
                 Place::Skip => return Ok(None),
@@ -409,7 +411,7 @@ fn transfer_file(
         Attempt::Done(Some((path, commit))) => {
             // Before `item_done`, which may call the listener: a committed file is in the
             // outputs and the log whatever the listener does.
-            if top {
+            if depth == 0 {
                 ctx.report.outputs.push(path.clone());
             }
             ctx.note_own_item(&path, walk.fs);
@@ -577,8 +579,8 @@ fn open_dir(
 }
 
 /// Gives the folder `to`, which this job made, what the folder `source`, which `entry`
-/// describes, has besides its children: its extras when both are of one provider, then the
-/// times and attributes of `entry`. A failure is a `Stage::Metadata` warning (see
+/// describes, has besides its children: its extras (see [`give_extras`]), then the times and
+/// attributes of `entry`. A failure is a `Stage::Metadata` warning (see
 /// `Ctx::warn_metadata`). A copy and a move give a folder they made what its source has; an
 /// undo of a move gives a source folder it made again what the folder made for it had.
 pub(crate) fn finish_dir(ctx: &mut Ctx<'_>, source: &VPath, entry: &Entry, to: &VPath) {
@@ -589,9 +591,7 @@ pub(crate) fn finish_dir(ctx: &mut Ctx<'_>, source: &VPath, entry: &Entry, to: &
             return;
         }
     };
-    if src.scheme() == dst.scheme()
-        && let Err(error) = dst.copy_extras(source, to)
-    {
+    if let Err(error) = give_extras(&*src, source, &*dst, to) {
         ctx.warn_metadata(error, Some(source), Some(to));
     }
     let mut patch = MetadataPatch::times_of(entry);
@@ -645,16 +645,7 @@ fn move_entry(
     if entry.kind == EntryKind::Dir {
         move_dir(ctx, walk, source, entry, to, level, parent, log)
     } else {
-        move_file(
-            ctx,
-            walk,
-            source,
-            entry,
-            to,
-            level.depth() == 0,
-            parent,
-            log,
-        )
+        move_file(ctx, walk, source, entry, to, level.depth(), parent, log)
     }
 }
 
@@ -675,8 +666,8 @@ struct Placed {
 /// Moves the file or link `source`, which `entry` describes and which is in `parent` (`None`
 /// for an item of the job), to `to`: with one rename where it can (see [`settle_move`]), else
 /// by a copy (see `copy_file`) and a delete of the source once the copy is committed and its
-/// name durable (see [`delete_source`]). A `top` item that reaches its target goes to the
-/// outputs, and one that replaced a file under an overwrite policy is counted in the record.
+/// name durable (see [`delete_source`]). An item of the job itself (at `depth` 0) that reaches its
+/// target goes to the outputs, and one that replaced a file under an overwrite policy is counted in the record.
 /// A copy is refused when the target folder turns out to be the source's own folder under
 /// another path (`own_folder` of `copy_file`): without identities nothing else would tell, and
 /// through a second mount of the folder the same item has another identity.
@@ -702,7 +693,7 @@ fn move_file(
     source: &VPath,
     entry: &Entry,
     to: To<'_>,
-    top: bool,
+    depth: usize,
     parent: Option<Parent<'_>>,
     log: &mut Log,
 ) -> MoveFlow {
@@ -719,6 +710,7 @@ fn move_file(
             path: source,
             entry: &fresh,
         };
+        check_link(from, depth)?;
         let (path, commit) = match settle_move(ctx, walk, from, &*dst, to)? {
             Way::Stay => return Ok(None),
             Way::Renamed { path, commit } => {
@@ -755,7 +747,7 @@ fn move_file(
         Attempt::Skipped => return ControlFlow::Continue(false),
         Attempt::Stop => return ControlFlow::Break(()),
     };
-    if top {
+    if depth == 0 {
         ctx.report.outputs.push(placed.path.clone());
     }
     ctx.note_own_item(&placed.path, walk.fs);
@@ -1329,7 +1321,8 @@ enum Place {
 ///    target that cannot be examined may well exist.
 /// 2. The existing item is the source itself (see [`is_same_item`]): the item gets a numbered
 ///    name whatever the policy says, so that a copy onto itself never replaces or empties its
-///    own source, and a folder is never merged into itself.
+///    own source, and a folder is never merged into itself. So it does when the existing item is
+///    the archive the source is in (see [`holds`]): it would be gone for what is still to come.
 /// 3. Another item: see [`settle`].
 fn place(
     ctx: &mut Ctx<'_>,
@@ -1344,7 +1337,9 @@ fn place(
             commit: RenameMode::NoReplace,
         });
     };
-    if is_same_item(from, target, &existing, walk.fs) {
+    if is_same_item(from, target, &existing, walk.fs)
+        || holds(ctx, target, &existing, from, walk.fs)
+    {
         let is_dir = from.entry.kind == EntryKind::Dir;
         return numbered(dst, target, is_dir, ctx.env.naming_os);
     }
@@ -1445,6 +1440,29 @@ fn is_same_item(from: Source<'_>, target: &VPath, existing: &Entry, fs: FsKind) 
         (Some(a), Some(b)) => a == b,
         _ => fs.case_insensitive() && fold_path(from.path, fs) == fold_path(target, fs),
     }
+}
+
+/// Whether the item `existing` at `target` is the archive that `from` is in, or one that archive is
+/// in.
+fn holds(ctx: &Ctx<'_>, target: &VPath, existing: &Entry, from: Source<'_>, fs: FsKind) -> bool {
+    let mut inside = from.path.holder();
+    while let Some(archive) = inside {
+        let provider = ctx.provider(&archive);
+        let found = provider.and_then(|provider| {
+            let entry = provider.stat(&archive)?;
+            let archive = Source {
+                provider: &*provider,
+                path: &archive,
+                entry: &entry,
+            };
+            Ok(is_same_item(archive, target, existing, fs))
+        });
+        if found.unwrap_or(false) {
+            return true;
+        }
+        inside = archive.holder();
+    }
+    false
 }
 
 /// A free numbered name next to `target`, to commit a file to or make a folder at without

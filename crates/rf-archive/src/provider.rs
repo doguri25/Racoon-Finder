@@ -13,7 +13,7 @@ use rf_core::{
     ArchiveProblem, Attributes, Entry, EntryKind, Error, ErrorKind, Os, Result, Scheme, VPath,
 };
 use rf_vfs::{
-    CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, LIST_BATCH_SIZE, LinkTarget,
+    CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, Extras, LIST_BATCH_SIZE, LinkTarget,
     LocalProvider, Password, Provider, ReadStream, Reading, RenameMode, WatchHandle, WatchSink,
     WriteMode, WriteStream,
 };
@@ -39,6 +39,8 @@ const MAX_NESTING: usize = 16;
 const MAX_LINKS: usize = 40;
 /// The longest target of a link.
 const MAX_LINK: u64 = 32 << 10;
+/// How many bytes of the targets of links that were read are kept for each archive.
+const MAX_LINKS_KEPT: usize = 16 << 20;
 /// Up to this size an item is unpacked whole to see whether a password is right.
 const PROVED: u64 = 16 << 20;
 
@@ -126,6 +128,15 @@ struct Archive {
     backend: Arc<dyn Backend>,
     /// What its names are most likely in.
     guessed: NameEncoding,
+    /// Where its links lead, by their place in the list, as far as that was read from the bytes of
+    /// an item: in a stream of many, that means to go through all in front of it.
+    links: Mutex<Links>,
+}
+
+#[derive(Default)]
+struct Links {
+    texts: HashMap<usize, Arc<[u8]>>,
+    len: usize,
 }
 
 /// What tells an archive's file from another one in its place.
@@ -133,6 +144,8 @@ struct Archive {
 struct Stamp {
     len: u64,
     modified: Option<SystemTime>,
+    /// The system's mark of a file from the internet.
+    origin: Option<Box<[u8]>>,
     /// Of the archive this one is in.
     outer: Option<Box<Stamp>>,
 }
@@ -354,13 +367,16 @@ impl ArchiveProvider {
 
     /// What the archive's file `file` is now.
     fn stamp(&self, file: &VPath, fresh: bool, cancel: &CancelToken, deep: usize) -> Result<Stamp> {
-        let (entry, outer) = match file.scheme() {
-            Scheme::Local => (LocalProvider::new().stat_target(file)?, None),
+        let (entry, origin, outer) = match file.scheme() {
+            Scheme::Local => {
+                let origin = rf_platform::origin_mark(file).map(Vec::into_boxed_slice);
+                (LocalProvider::new().stat_target(file)?, origin, None)
+            }
             Scheme::Archive => {
                 let place = self.place(file, fresh, cancel, deep + 1)?;
                 let place = self.followed(place, file)?;
                 let stamp = place.archive.stamp.clone();
-                (place.entry(), Some(Box::new(stamp)))
+                (place.entry(), None, Some(Box::new(stamp)))
             }
             scheme => {
                 return Err(Error::Unsupported(format!(
@@ -375,6 +391,7 @@ impl ArchiveProvider {
         Ok(Stamp {
             len: entry.size,
             modified: entry.modified,
+            origin,
             outer,
         })
     }
@@ -443,6 +460,7 @@ impl ArchiveProvider {
             guessed: items.encoding(),
             items,
             backend,
+            links: Mutex::default(),
         })
     }
 
@@ -527,11 +545,21 @@ impl ArchiveProvider {
         if item.size > MAX_LINK {
             return Err(failed(ArchiveProblem::Damaged.into()));
         }
+        let known = lock(&place.archive.links).texts.get(&at).cloned();
+        if let Some(text) = known {
+            return Ok(link_in(text.to_vec(), place.encoding));
+        }
         let mut text = Vec::new();
         let file = path.holder().unwrap_or_else(|| path.clone());
-        self.open_at(place, at, self.passwords(&file), None)
+        self.open_at(place, at, self.passwords(&file), self.pass(place))
             .and_then(|mut stream| stream.read_to_end(&mut text))
             .map_err(failed)?;
+        let mut links = lock(&place.archive.links);
+        if links.len + text.len() <= MAX_LINKS_KEPT && !links.texts.contains_key(&at) {
+            links.len += text.len();
+            links.texts.insert(at, text.as_slice().into());
+        }
+        drop(links);
         Ok(link_in(text, place.encoding))
     }
 
@@ -611,14 +639,31 @@ impl ArchiveProvider {
     }
 }
 
+impl Stamp {
+    /// The mark of the file that holds it all.
+    fn origin(&self) -> Option<&[u8]> {
+        match &self.outer {
+            Some(outer) => outer.origin(),
+            None => self.origin.as_deref(),
+        }
+    }
+
+    /// How many bytes it takes where it is packed most.
+    fn packed(&self) -> u64 {
+        let outer = self.outer.as_ref().map(|outer| outer.packed());
+        outer.map_or(self.len, |outer| outer.min(self.len))
+    }
+}
+
 /// The target of a link: in UTF-8 when it is that, whatever the names are in.
 fn link_in(text: Vec<u8>, encoding: NameEncoding) -> String {
     String::from_utf8(text).unwrap_or_else(|text| encoding.read(text.as_bytes()))
 }
 
 impl Place {
-    /// Every file at the node and below it with its size, in the order a job comes to them: as the
-    /// lists have them, what is in a folder before what is after it.
+    /// Every file at the node and below it with its size, and every link with its target in its
+    /// bytes, in the order a job comes to them: as the lists have them, what is in a folder before
+    /// what is after it.
     fn files(&self) -> Files {
         let items = self.archive.items.as_slice();
         let mut files = Vec::new();
@@ -627,7 +672,11 @@ impl Place {
             nodes.extend(self.tree.children(node).iter().rev());
             if let Some(at) = self.tree.item(node)
                 && !self.tree.is_dir(node)
-                && items[at].kind == EntryKind::File
+                && match items[at].kind {
+                    EntryKind::File => true,
+                    EntryKind::Symlink => items[at].link.is_none(),
+                    EntryKind::Dir | EntryKind::Other => false,
+                }
             {
                 files.push((at, items[at].size));
             }
@@ -742,6 +791,40 @@ impl Provider for ArchiveProvider {
             target: target.into(),
             is_dir,
         })
+    }
+
+    fn extras(&self, path: &VPath) -> Extras {
+        let mut extras = Extras::default();
+        if let Ok(place) = self.place(path, false, &CancelToken::new(), 0) {
+            let item = place.tree.item(place.node);
+            let mode = item.and_then(|at| place.archive.items.as_slice()[at].mode);
+            extras.mode = mode.map(u32::from);
+            extras.origin = place.archive.stamp.origin().map(<[u8]>::to_vec);
+        }
+        extras
+    }
+
+    fn packed_size(&self, path: &VPath) -> Option<u64> {
+        let place = self.place(path, false, &CancelToken::new(), 0).ok()?;
+        let volumes = place.archive.volumes.iter();
+        Some(
+            volumes.fold(place.archive.stamp.packed(), |all, (_, volume)| {
+                all.saturating_add(volume.packed())
+            }),
+        )
+    }
+
+    fn keeps_links_inside(&self) -> bool {
+        true
+    }
+
+    fn forget(&self, path: &VPath) {
+        let Some(file) = path.holder() else {
+            return;
+        };
+        lock(&self.passwords).remove(&file);
+        // Its list may have been locked as well.
+        lock(&self.open).retain(|book| book.file != file);
     }
 
     fn open_read(&self, path: &VPath) -> Result<Box<dyn ReadStream>> {

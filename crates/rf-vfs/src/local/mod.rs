@@ -14,8 +14,8 @@ use rf_platform::TrashStamp;
 
 use crate::cancel::CancelToken;
 use crate::provider::{
-    Capabilities, DeleteMode, Deleted, DiskSpace, LinkTarget, MetadataPatch, Provider, ReadStream,
-    RenameMode, WriteMode, WriteStream,
+    Capabilities, DeleteMode, Deleted, DiskSpace, Extras, LinkTarget, MetadataPatch, Provider,
+    ReadStream, RenameMode, WriteMode, WriteStream,
 };
 use crate::watch::{WatchHandle, WatchSink};
 
@@ -196,6 +196,19 @@ impl Provider for LocalProvider {
 
     fn copy_extras(&self, from: &VPath, to: &VPath) -> Result<()> {
         rf_platform::copy_extras(from, to)
+    }
+
+    fn put_extras(&self, path: &VPath, extras: &Extras) -> Result<()> {
+        // First what needs the right to write, which a mode may take away.
+        let marked = match &extras.origin {
+            Some(mark) => rf_platform::put_origin_mark(path, mark),
+            None => Ok(()),
+        };
+        let allowed = match extras.mode {
+            Some(mode) => rf_platform::put_mode(path, mode),
+            None => Ok(()),
+        };
+        marked.and(allowed)
     }
 
     fn remove_dir(&self, path: &VPath) -> Result<()> {

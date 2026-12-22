@@ -180,6 +180,24 @@ pub struct MetadataPatch {
     pub attributes: Option<Attributes>,
 }
 
+/// What an item has that neither its content nor a [`MetadataPatch`] says, for a copy of it to
+/// another kind of location; [`Provider::copy_extras`] is for a copy within one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Extras {
+    /// Who may read, write and run it, as Unix keeps it: the bits `rwxrwxrwx`.
+    pub mode: Option<u32>,
+    /// The system's mark of what came from the internet (`rf_platform::origin_mark`), of the file
+    /// the item came in.
+    pub origin: Option<Vec<u8>>,
+}
+
+impl Extras {
+    pub fn is_empty(&self) -> bool {
+        *self == Extras::default()
+    }
+}
+
 /// The attribute bits that `set_metadata` sets, and so the ones `attributes_of` takes.
 const SETTABLE: Attributes = Attributes::READONLY
     .union(Attributes::HIDDEN)
@@ -241,9 +259,9 @@ fn unsupported(op: &str, path: &VPath) -> Error {
 ///
 /// The methods after `watch` have default implementations, so that a provider without links,
 /// metadata or a trash to restore from, delete from or empty needs none of them: they fail with
-/// `Error::Unsupported`, except `copy_extras`, `fs_name` and `data_ranges`, which have nothing
-/// to give, `sync_dir`, which has nothing to do, and `delete_leaf`, which uses `stat` and
-/// `delete`.
+/// `Error::Unsupported`, except `copy_extras`, `extras`, `packed_size`, `fs_name` and
+/// `data_ranges`, which have nothing to give, `forget` and `sync_dir`, which have nothing to do, and
+/// `delete_leaf`, which uses `stat` and `delete`.
 pub trait Provider: Send + Sync + Debug {
     /// The scheme this provider serves; `Vfs` routes by it.
     fn scheme(&self) -> Scheme;
@@ -427,6 +445,44 @@ pub trait Provider: Send + Sync + Debug {
     fn copy_extras(&self, from: &VPath, to: &VPath) -> Result<()> {
         let _ = (from, to);
         Ok(())
+    }
+
+    /// What the item at `path` has besides its content, times and attributes, for a copy to another
+    /// kind of location. What cannot be read is left out. The default implementation has nothing
+    /// to give.
+    fn extras(&self, path: &VPath) -> Extras {
+        let _ = path;
+        Extras::default()
+    }
+
+    /// Puts `extras` on the item at `path`, which the caller has just made and which is no link.
+    ///
+    /// They come from someone else's archive, and give an item nothing the system would not give a
+    /// new one, but for the right to run it: never the bits `setuid`, `setgid` and `sticky`. The
+    /// default implementation gives `Error::Unsupported`.
+    fn put_extras(&self, path: &VPath, extras: &Extras) -> Result<()> {
+        let _ = extras;
+        Err(unsupported("put_extras", path))
+    }
+
+    /// How many bytes hold what is at `path`, when it is packed in a file: all of that file, or of
+    /// its parts. What comes out of it can be many times as much. `None` where nothing is packed,
+    /// as the default implementation.
+    fn packed_size(&self, path: &VPath) -> Option<u64> {
+        let _ = path;
+        None
+    }
+
+    /// Whether the links here are someone else's, who may have made them to lead a reader or a
+    /// writer astray: a copy makes only those of them that lead to a place within what is copied.
+    fn keeps_links_inside(&self) -> bool {
+        false
+    }
+
+    /// Forgets the passwords `unlock` has remembered for the archive `path` is in. The default
+    /// implementation has none.
+    fn forget(&self, path: &VPath) {
+        let _ = path;
     }
 
     /// Removes the folder at `path` only if it is empty. A move removes the folders it moved

@@ -4,7 +4,7 @@
 
 use std::ffi::{OsStr, OsString, c_void};
 use std::fs::{File, FileTimes, OpenOptions};
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -12,11 +12,11 @@ use std::time::SystemTime;
 
 use rf_core::{Attributes, Error, Result, VPath};
 use windows::Win32::Foundation::{
-    ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE,
-    WIN32_ERROR,
+    ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER,
+    ERROR_NOT_SUPPORTED, HANDLE, WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_PINNED,
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
     FILE_ATTRIBUTE_TEMPORARY, FILE_ATTRIBUTE_UNPINNED, FILE_FLAG_BACKUP_SEMANTICS,
@@ -108,6 +108,59 @@ pub fn copy_extras(from: &VPath, to: &VPath, source: &Path, target: &Path) -> Re
         }
     }
     first.map_or(Ok(()), Err)
+}
+
+/// Where Windows keeps the mark of a file from the internet.
+const MARK: &str = ":Zone.Identifier";
+
+pub fn origin_mark(local: &Path) -> Option<Vec<u8>> {
+    let mut mark = Vec::new();
+    File::open(with_stream(local, MARK.as_ref()))
+        .ok()?
+        .take(super::MAX_MARK + 1)
+        .read_to_end(&mut mark)
+        .ok()?;
+    u64::try_from(mark.len())
+        .is_ok_and(|len| len <= super::MAX_MARK)
+        .then_some(mark)
+}
+
+pub fn put_origin_mark(local: &Path, mark: &[u8]) -> io::Result<()> {
+    let attributes = std::fs::symlink_metadata(local)?.file_attributes();
+    if attributes & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_DIRECTORY.0) != 0 {
+        return Ok(());
+    }
+    let opened = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(with_stream(local, MARK.as_ref()));
+    match opened {
+        Ok(mut stream) => stream.write_all(mark),
+        // The file system knows no streams: there the name has a letter that is not allowed.
+        Err(e) if NO_PLACE.iter().any(|&code| to_code(&e) == Some(code)) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The errors of a stream on a file system that has none.
+const NO_PLACE: [WIN32_ERROR; 4] = [
+    ERROR_INVALID_NAME,
+    ERROR_INVALID_PARAMETER,
+    ERROR_INVALID_FUNCTION,
+    ERROR_NOT_SUPPORTED,
+];
+
+fn to_code(error: &io::Error) -> Option<WIN32_ERROR> {
+    error
+        .raw_os_error()
+        .map(|code| WIN32_ERROR(code.cast_unsigned()))
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "it can fail on the other systems")]
+pub fn put_mode(_: &Path, _: u32) -> io::Result<()> {
+    Ok(())
 }
 
 /// Copies the alternate data stream `stream` (`:name:$DATA`) of `source` to `target`, replacing

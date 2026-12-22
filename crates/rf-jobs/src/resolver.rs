@@ -1,5 +1,8 @@
 //! Questions a running job asks the person (or the program) that started it.
 
+use rf_core::VPath;
+use rf_vfs::Password;
+
 use crate::conflict::{Conflict, ConflictAction, ConflictAnswer};
 use crate::id::JobId;
 use crate::preflight::Issue;
@@ -35,6 +38,23 @@ pub enum PreflightAnswer {
     Cancel,
 }
 
+/// A password a job needs to go on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasswordAsk {
+    /// The file that is locked, or has locked items in it.
+    pub archive: VPath,
+    /// Whether the one given just before was wrong.
+    pub wrong: bool,
+}
+
+/// A password for a [`PasswordAsk`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasswordAnswer {
+    pub password: Password,
+    /// Whether it is remembered for the archive when the job has ended, as long as the app runs.
+    pub keep: bool,
+}
+
 /// The one who answers a job's questions. A job calls it from its own worker thread and waits
 /// for the answer, so only that job's lane stands still while a question is open: the jobs
 /// queued behind it in its lane wait for it, and the other lanes keep running.
@@ -61,6 +81,14 @@ pub trait Resolver: Send + Sync {
 
     /// The pre-flight check found `issues` on the target before anything was written.
     fn preflight(&self, job: JobId, issues: &[Issue]) -> PreflightAnswer;
+
+    /// An item is in an archive that needs a password. A wrong one is asked for again, until one is
+    /// right or none comes: with `None` every item of the archive that needs one fails, and the job
+    /// asks no more for that archive. The default implementation knows none.
+    fn password(&self, job: JobId, ask: &PasswordAsk) -> Option<PasswordAnswer> {
+        let _ = (job, ask);
+        None
+    }
 }
 
 /// The safe answers for when nobody is there to ask: skip every conflict and every failed

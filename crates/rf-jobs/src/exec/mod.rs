@@ -32,7 +32,7 @@ use crate::naming::temp_name;
 use crate::preflight::{FsKind, IssueKind, fold_name};
 use crate::progress::{PROGRESS_INTERVAL, Progress, SPEED_WINDOW, SpeedMeter};
 use crate::report::{FailureReason, ItemFailure, JobReport, Outcome, Stage, Totals};
-use crate::resolver::{ErrorAction, Resolver};
+use crate::resolver::{ErrorAction, PasswordAnswer, PasswordAsk, Resolver};
 use crate::spec::{ConflictPolicy, ErrorPolicy, JobKind, JobSpec};
 
 /// The size of the buffer a file is copied through, and so of one progress step.
@@ -280,6 +280,18 @@ impl Failed {
     pub(crate) fn because(mut self, reason: FailureReason) -> Failed {
         self.reason = Some(Box::new(reason));
         self
+    }
+
+    /// What is locked, and the archive it is in, when the step failed for want of a password.
+    fn locked(&self) -> Option<(VPath, VPath)> {
+        let Cause::Error(Error::Io { path, .. }) = &self.cause else {
+            return None;
+        };
+        let wants_one = [ErrorKind::PasswordNeeded, ErrorKind::PasswordWrong];
+        if !wants_one.contains(&self.cause.kind()) {
+            return None;
+        }
+        Some((path.clone(), path.holder()?))
     }
 
     /// Names `path` as the path that was being written, unless a path is named already.
@@ -631,6 +643,10 @@ pub(crate) struct Ctx<'e> {
     /// Whether a metadata step has failed with `Unsupported` before, which is warned about
     /// once per job (see [`warn_metadata`](Self::warn_metadata)).
     metadata_unsupported: bool,
+    /// The archives nobody gave the password of: what is locked in them fails without a question.
+    locked: HashSet<VPath>,
+    /// The archives whose passwords are forgotten when the job ends.
+    unlocked: HashSet<VPath>,
     /// What a transfer put at its targets, by [`fold_path`], when two of its items go to one name
     /// (see [`watch_own_items`](Self::watch_own_items)); `None` when no two do.
     own_items: Option<HashSet<Vec<String>>>,
@@ -725,6 +741,8 @@ impl<'e> Ctx<'e> {
             temp_dirs: HashSet::new(),
             leftovers: Leftovers::default(),
             metadata_unsupported: false,
+            locked: HashSet::new(),
+            unlocked: HashSet::new(),
             own_items: None,
         }
     }
@@ -759,6 +777,11 @@ impl<'e> Ctx<'e> {
     /// and skips it (for every later failure too with `apply_to_all`), `Abort` records it and
     /// stops the job.
     ///
+    /// A step that needs the password of an archive is no failure while somebody may know it: the
+    /// resolver is asked for it whatever the policy says (see [`unlock`](Self::unlock)), and with
+    /// the right one `op` runs again. Without one the step fails, and nobody is asked what to do
+    /// about it.
+    ///
     /// `report.done.bytes` keeps only the bytes of steps that worked: a step that fails or is
     /// cancelled takes back what it counted, so a file tried again is counted once. The
     /// progress shown can step back by that much. What a step run inside this one counted
@@ -785,10 +808,11 @@ impl<'e> Ctx<'e> {
         target: Option<&VPath>,
         mut op: impl FnMut(&mut Ctx<'e>) -> Result<T, Failed>,
     ) -> Attempt<T> {
+        let mut tried = false;
         loop {
             let result = op(self);
             let counted = std::mem::take(&mut self.step_bytes);
-            let failed = match result {
+            let mut failed = match result {
                 Ok(value) => return Attempt::Done(value),
                 Err(failed) => failed,
             };
@@ -797,12 +821,22 @@ impl<'e> Ctx<'e> {
                 self.stop(Stopped::Cancelled);
                 return Attempt::Stop;
             }
+            let mut stays_locked = false;
+            if self.interactive
+                && let Some((item, archive)) = failed.locked()
+            {
+                match self.unlock(&item, &archive, &mut tried) {
+                    Ok(true) => continue,
+                    Ok(false) => stays_locked = true,
+                    Err(error) => failed.cause = error.into(),
+                }
+            }
             let failure = failed.record(source, target);
             let action = match policy {
                 _ if self.skip_failures => ErrorAction::Skip,
                 ErrorPolicy::Continue => ErrorAction::Skip,
                 ErrorPolicy::Abort => ErrorAction::Abort,
-                ErrorPolicy::Ask if !self.interactive => ErrorAction::Skip,
+                ErrorPolicy::Ask if stays_locked || !self.interactive => ErrorAction::Skip,
                 ErrorPolicy::Ask => {
                     let answer = self.waiting(|| self.env.resolver.error(self.id, &failure));
                     if answer.action == ErrorAction::Skip && answer.apply_to_all {
@@ -822,6 +856,39 @@ impl<'e> Ctx<'e> {
                     self.stop(Stopped::Aborted);
                     return Attempt::Stop;
                 }
+            }
+        }
+    }
+
+    /// Asks for the password of `archive` until it opens `item` in it: `true` once it does, `false`
+    /// when none comes, and then the job asks no more for this archive. `tried` says whether one
+    /// was given for this step before. An error is what else is wrong with the archive.
+    fn unlock(&mut self, item: &VPath, archive: &VPath, tried: &mut bool) -> rf_core::Result<bool> {
+        if self.locked.contains(archive) {
+            return Ok(false);
+        }
+        loop {
+            let ask = PasswordAsk {
+                archive: archive.clone(),
+                wrong: *tried,
+            };
+            let answer = self.waiting(|| self.env.resolver.password(self.id, &ask));
+            let Some(PasswordAnswer { password, keep }) = answer else {
+                self.locked.insert(archive.clone());
+                return Ok(false);
+            };
+            *tried = true;
+            if keep {
+                self.unlocked.remove(archive);
+            } else {
+                self.unlocked.insert(archive.clone());
+            }
+            match self.provider(item)?.unlock(item, &password) {
+                Ok(()) => return Ok(true),
+                Err(error)
+                    if [ErrorKind::PasswordNeeded, ErrorKind::PasswordWrong]
+                        .contains(&error.kind()) => {}
+                Err(error) => return Err(error),
             }
         }
     }
@@ -1073,6 +1140,12 @@ impl<'e> Ctx<'e> {
     /// The report of the finished job, with its outcome and the time since `started`. The
     /// temporary files the job could not remove go to its warnings.
     fn finish(mut self, started: Instant) -> JobReport {
+        for archive in &self.unlocked {
+            let inside = VPath::archive(archive);
+            if let Ok(provider) = self.provider(&inside) {
+                provider.forget(&inside);
+            }
+        }
         let leftovers = self.leftovers.take();
         self.report.warnings.extend(leftovers);
         if self.env.control.is_cancelled() {

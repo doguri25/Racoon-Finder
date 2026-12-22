@@ -40,6 +40,7 @@ failure-link-loop = 바로 가기가 자기를 담은 폴더를 다시 가리켜
 failure-too-many-links = 바로 가기가 너무 여러 번 이어져 따라갈 수 없습니다
 failure-link-changed = 따라가는 동안 바로 가기가 바뀌었습니다
 failure-absolute-link = 이 위치의 바로 가기는 따라갈 수 없습니다
+failure-unsafe-link = 압축을 푸는 폴더 밖을 가리키는 바로 가기라 만들지 않았습니다
 failure-not-a-regular-file = 장치나 파이프 같은 특수 파일이라 건너뛰었습니다
 failure-source-cut-short = 복사하는 동안 원본 파일이 줄어들어 사본을 만들지 않았습니다
 failure-kind-mismatch = 같은 이름의 항목이 있는데, 파일과 폴더는 서로 덮어쓸 수 없습니다
@@ -84,6 +85,8 @@ issue-file-too-large = 파일이 대상 위치가 담을 수 있는 크기보다
 issue-case-collision = 대소문자만 다른 ‘{ $other }’ 항목이 이미 있습니다
 # $needed, $available: 크기(올림, 내림).
 issue-not-enough-space = 대상 드라이브의 공간이 부족합니다 (필요 { $needed }, 남은 공간 { $available })
+# $size, $packed: 크기(풀었을 때, 압축 파일).
+issue-inflates = 압축을 풀면 { $size }로, 압축 파일({ $packed })에 비해 지나치게 큽니다
 issue-unknown = 대상 위치에 맞지 않는 항목입니다
 
 # 사실($issue) 뒤에 그것이 항목에 뜻하는 바($consequence).
@@ -100,6 +103,7 @@ refused-other = 이 위치에는 둘 수 없습니다
 ## 전송이 쓰기 전에 보여 주는 검토 (words::preflight_issue)
 
 preflight-no-space = 계속하면 공간이 모자라 중간에 멈출 수 있습니다
+preflight-inflates = 디스크를 채우려고 만든 파일일 수 있으니 믿을 수 있을 때만 계속하세요
 preflight-warning = 그대로 두면 Windows에서 열기 어려울 수 있습니다
 preflight-blocked = 이 항목은 대상 위치에 둘 수 없습니다
 

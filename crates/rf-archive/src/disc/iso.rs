@@ -268,7 +268,8 @@ impl Walk<'_> {
             _ => EntryKind::Other,
         };
         let mut item = Item::new(raw, kind);
-        item.set_unix_mode(None);
+        // Nothing on a disc can be written to; what is copied off it can.
+        item.set_unix_mode(said.mode.map(|mode| mode | 0o222));
         item.attributes
             .set(Attributes::HIDDEN, record.flags & HIDDEN != 0);
         item.modified = said.modified.or_else(|| short_time(&record.time));

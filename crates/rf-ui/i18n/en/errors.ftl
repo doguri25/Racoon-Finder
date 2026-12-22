@@ -41,6 +41,7 @@ failure-link-loop = The link points back to a folder that holds it, so it can't 
 failure-too-many-links = The link leads through too many other links to follow
 failure-link-changed = The link changed while it was followed
 failure-absolute-link = Links in this location can't be followed
+failure-unsafe-link = The link leads out of the folder it is unpacked to, so it wasn't made
 failure-not-a-regular-file = Skipped: it is a special file, such as a device or a pipe
 failure-source-cut-short = The original file got shorter while it was copied, so no copy was made
 failure-kind-mismatch = An item with the same name exists, and a file and a folder can't replace each other
@@ -100,6 +101,8 @@ issue-file-too-large = The file is larger than the target can hold ({ $size }, a
 issue-case-collision = An item “{ $other }” that differs only in upper and lower case already exists
 # $needed, $available: sizes (rounded up, rounded down).
 issue-not-enough-space = The target drive doesn't have enough space ({ $needed } needed, { $available } free)
+# $size, $packed: sizes (unpacked, of the archive).
+issue-inflates = It unpacks to { $size }, far more than the archive has ({ $packed })
 issue-unknown = The item doesn't fit the target
 
 # The fact ($issue), then what it means for the item ($consequence).
@@ -116,6 +119,7 @@ refused-other = It can't be put in this location
 ## The review a transfer shows before it writes (words::preflight_issue)
 
 preflight-no-space = If it goes on, it may stop halfway for lack of space
+preflight-inflates = It may be made to fill the disk, so go on only if you trust it
 preflight-warning = As it is, it may be hard to open on Windows
 preflight-blocked = This item can't be put in the target
 

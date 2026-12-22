@@ -10,7 +10,8 @@ use rf_jobs::preflight::{
     FAT32_MAX_FILE, MACOS_PATH_LIMIT, NAME_LIMIT, OTHER_PATH_LIMIT, WINDOWS_PATH_LIMIT,
 };
 use rf_jobs::{
-    CaseIndex, FsKind, Issue, IssueKind, Severity, check_name, check_path_len, check_size,
+    CaseIndex, FsKind, INFLATES_BY, INFLATES_FROM, Issue, IssueKind, Severity, check_inflation,
+    check_name, check_path_len, check_size,
 };
 use rf_vfs::NameFolding;
 
@@ -284,6 +285,26 @@ fn case_collisions_follow_the_file_system() {
 }
 
 #[test]
+fn an_archive_inflates_when_it_gives_much_and_far_more_than_it_has() {
+    let least = INFLATES_FROM + 1;
+    let inflates = |packed, size| Some(IssueKind::Inflates { packed, size });
+    assert_eq!(check_inflation(0, INFLATES_FROM), None);
+    assert_eq!(check_inflation(0, least), inflates(0, least));
+    let packed = 10 << 20;
+    let most = packed * INFLATES_BY;
+    assert!(most > INFLATES_FROM);
+    assert_eq!(check_inflation(packed, most), None);
+    assert_eq!(
+        check_inflation(packed, most + INFLATES_BY),
+        inflates(packed, most + INFLATES_BY)
+    );
+    assert_eq!(check_inflation(u64::MAX, u64::MAX), None);
+    assert_eq!(check_inflation(0, u64::MAX), inflates(0, u64::MAX));
+    let issue = check_inflation(0, least).expect("it does");
+    assert_eq!(issue.severity(), Severity::Warning);
+}
+
+#[test]
 fn issues_have_log_messages() {
     assert_eq!(
         IssueKind::InvalidCharacter('?').to_string(),
@@ -301,6 +322,11 @@ fn issues_have_log_messages() {
         .to_string(),
         "needs 10 bytes; 3 available"
     );
+    let inflates = IssueKind::Inflates {
+        packed: 3,
+        size: 10,
+    };
+    assert_eq!(inflates.to_string(), "3 packed bytes give 10 bytes");
 }
 
 // The tests below pin the edges of every rule: the limit itself and the value just past it.

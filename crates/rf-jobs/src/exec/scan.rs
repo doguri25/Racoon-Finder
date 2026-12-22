@@ -12,7 +12,8 @@ use rf_vfs::{Capabilities, Provider};
 
 use super::{At, Attempt, Ctx, Failed, Level, MAX_DEPTH, Stopped, fold_path, folder_identity};
 use crate::preflight::{
-    CaseIndex, FsKind, Issue, IssueKind, Severity, check_name, check_path_len, check_size,
+    CaseIndex, FsKind, Issue, IssueKind, Severity, check_inflation, check_name, check_path_len,
+    check_size,
 };
 use crate::report::{FailureReason, Stage, Totals};
 use crate::resolver::PreflightAnswer;
@@ -73,8 +74,9 @@ pub(crate) fn follows_links(spec: &TransferSpec) -> bool {
 /// it. A source whose volume is another or unknown is walked as for a copy.
 ///
 /// Every target name, path and file size is checked against the file system of its top-level
-/// target folder, names that only differ in case within one folder are looked for, and each
-/// such folder must have room for the bytes copied into it. The issues go to the report, and
+/// target folder, names that only differ in case within one folder are looked for, each such
+/// folder must have room for the bytes copied into it, and an archive must not give far more than
+/// what is in it ([`check_inflation`]). The issues go to the report, and
 /// the totals are announced. If there are issues and the job may ask, the resolver decides:
 /// go on as planned, leave out the targets with a blocking issue (a lack of space only warns
 /// here), or cancel the job.
@@ -112,6 +114,7 @@ pub(crate) fn scan_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) -> Option<Pl
         if planned.rename {
             survey.count_alone(&planned.entry, &item.target, scanned.folder);
         } else {
+            let before = survey.totals.bytes;
             let walked = survey.walk(
                 ctx,
                 &*scanned.src,
@@ -125,10 +128,13 @@ pub(crate) fn scan_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) -> Option<Pl
                 ctx.stop(Stopped::Cancelled);
                 return None;
             }
+            let size = survey.totals.bytes - before;
+            survey.unpacks(&*scanned.src, &item.source, size);
         }
         items.push(planned);
     }
     survey.check_space(ctx);
+    survey.check_inflation();
     ctx.report.issues = survey.issues;
     ctx.planned(survey.totals);
     let blocked = review(ctx)?;
@@ -287,6 +293,17 @@ struct Folder {
     needed: u64,
 }
 
+/// An archive the job copies out of.
+#[derive(Debug)]
+struct Packed {
+    /// Its file.
+    file: VPath,
+    /// How many bytes that has.
+    len: u64,
+    /// How many the job copies out of it.
+    size: u64,
+}
+
 /// What the walk of the sources has found so far.
 #[derive(Debug)]
 struct Survey {
@@ -295,6 +312,7 @@ struct Survey {
     /// Whether links are followed (see [`follows_links`]).
     follow: bool,
     folders: Vec<Folder>,
+    packed: Vec<Packed>,
     /// The names going into each target folder, for each kind of file system.
     cases: HashMap<FsKind, CaseIndex>,
     issues: Vec<Issue>,
@@ -307,6 +325,7 @@ impl Survey {
             os,
             follow,
             folders: Vec::new(),
+            packed: Vec::new(),
             cases: HashMap::new(),
             issues: Vec::new(),
             totals: Totals::default(),
@@ -373,8 +392,10 @@ impl Survey {
                     0
                 };
                 self.totals.files += 1;
-                self.totals.bytes += size;
-                self.folders[folder].needed += size;
+                // An archive says of its items what it likes.
+                self.totals.bytes = self.totals.bytes.saturating_add(size);
+                let needed = &mut self.folders[folder].needed;
+                *needed = needed.saturating_add(size);
                 self.check(target, fs);
                 if let Some(kind) = check_size(size, fs) {
                     self.issue(target, kind);
@@ -448,6 +469,30 @@ impl Survey {
             target: target.clone(),
             kind,
         });
+    }
+
+    /// Notes that the job copies `size` bytes of `source`, an item of `src`, when that is packed in a
+    /// file.
+    fn unpacks(&mut self, src: &dyn Provider, source: &VPath, size: u64) {
+        let Some(file) = source.holder() else {
+            return;
+        };
+        if let Some(known) = self.packed.iter_mut().find(|packed| packed.file == file) {
+            known.size = known.size.saturating_add(size);
+        } else if let Some(len) = src.packed_size(source) {
+            self.packed.push(Packed { file, len, size });
+        }
+    }
+
+    /// Looks for archives that give far more than what is in them.
+    fn check_inflation(&mut self) {
+        let found = self.packed.iter().filter_map(|packed| {
+            Some(Issue {
+                target: packed.file.clone(),
+                kind: check_inflation(packed.len, packed.size)?,
+            })
+        });
+        self.issues.extend(found);
     }
 
     /// Adds [`IssueKind::NotEnoughSpace`] for each top-level target folder that has less space

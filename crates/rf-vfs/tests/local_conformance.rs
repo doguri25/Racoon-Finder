@@ -1,6 +1,6 @@
-use rf_core::{Entry, Result, Scheme, VPath};
+use rf_core::{Entry, ErrorKind, Result, Scheme, VPath};
 use rf_vfs::{
-    CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, LIST_BATCH_SIZE, LinkTarget,
+    CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, Extras, LIST_BATCH_SIZE, LinkTarget,
     LocalProvider, Provider, ReadStream, RenameMode, WatchHandle, WatchSink, WriteMode,
     WriteStream, testkit,
 };
@@ -118,6 +118,21 @@ impl Provider for Defaults {
     fn create_symlink(&self, link: &VPath, target: &LinkTarget) -> Result<()> {
         self.0.create_symlink(link, target)
     }
+}
+
+/// A provider that packs nothing has nothing to give of it, and takes nothing.
+#[test]
+fn the_defaults_know_of_no_extras_and_no_archive() {
+    let t = tempfile::tempdir().unwrap();
+    let path = VPath::local(t.path()).unwrap();
+    let p = Defaults(LocalProvider::new());
+    assert_eq!(p.extras(&path), Extras::default());
+    assert!(p.extras(&path).is_empty());
+    let put = p.put_extras(&path, &Extras::default());
+    assert_eq!(put.unwrap_err().kind(), ErrorKind::Unsupported);
+    assert_eq!(p.packed_size(&path), None);
+    assert!(!p.keeps_links_inside());
+    p.forget(&path);
 }
 
 #[test]

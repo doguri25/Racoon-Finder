@@ -2,7 +2,10 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use rf_core::{Attributes, ErrorKind, Scheme, VPath};
-use rf_platform::{copy_extras, entry_attributes, restore_from_trash, set_attributes, set_times};
+use rf_platform::{
+    copy_extras, entry_attributes, origin_mark, put_mode, put_origin_mark, restore_from_trash,
+    set_attributes, set_times,
+};
 
 const T1: u64 = 1_000_000_000;
 const T2: u64 = 1_100_000_000;
@@ -385,6 +388,72 @@ fn macos_hidden_flag_is_not_set_for_a_dot_name_but_is_copied() {
     assert_eq!(flag(&to), 0x8000);
 }
 
+/// The most an item gets is what the system gives a new one, and the right to run it.
+#[cfg(unix)]
+#[test]
+fn put_mode_takes_away_and_adds_only_the_right_to_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let (t, file) = tmp_file("run", b"x");
+    let folder = t.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let link = t.path().join("link");
+    std::os::unix::fs::symlink("run", &link).unwrap();
+    let mode = |path: &Path| {
+        let meta = std::fs::metadata(path).unwrap();
+        meta.permissions().mode() & 0o7777
+    };
+    let set = |path: &Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let run = t.path().join("run");
+    for (now, wanted, given) in [
+        (0o644, 0o755, 0o755),
+        (0o644, 0o777, 0o755),
+        (0o640, 0o777, 0o750),
+        (0o644, 0o6755, 0o755),
+        (0o644, 0o600, 0o600),
+        (0o644, 0o444, 0o444),
+        (0o644, 0o222, 0o600),
+        (0o644, 0, 0o400),
+    ] {
+        set(&run, now);
+        put_mode(&file, wanted).unwrap();
+        assert_eq!(mode(&run), given, "{now:o} {wanted:o}");
+    }
+    set(&run, 0o644);
+    put_mode(&VPath::local(&link).unwrap(), 0o700).unwrap();
+    assert_eq!(mode(&run), 0o644, "a link is not followed");
+    set(&folder, 0o2755);
+    put_mode(&VPath::local(&folder).unwrap(), 0o1500).unwrap();
+    assert_eq!(mode(&folder), 0o2700);
+}
+
+#[test]
+fn a_mark_of_the_web_is_put_as_it_was_read() {
+    let (t, from) = tmp_file("from.zip", b"x");
+    assert_eq!(origin_mark(&from), None);
+    let mark: &[u8] = if cfg!(windows) {
+        b"[ZoneTransfer]\r\nZoneId=3\r\n"
+    } else {
+        b"0083;65e71a2b;Browser;8B5C0E0A-3C57-4F0B-9E0A-0123456789AB"
+    };
+    put_origin_mark(&from, mark).unwrap();
+    let has_one = cfg!(any(windows, target_os = "macos"));
+    assert_eq!(origin_mark(&from).is_some(), has_one);
+    if let Some(mark) = origin_mark(&from) {
+        let to = VPath::local(t.path().join("to.txt")).unwrap();
+        std::fs::write(to.as_local().unwrap(), b"y").unwrap();
+        // Twice: the second takes the place of the first.
+        put_origin_mark(&to, b"0001;00000000;Another;").unwrap();
+        put_origin_mark(&to, &mark).unwrap();
+        assert_eq!(origin_mark(&to), Some(mark));
+        assert_eq!(std::fs::read(to.as_local().unwrap()).unwrap(), b"y");
+    }
+    let folder = VPath::local(t.path()).unwrap();
+    put_origin_mark(&folder, mark).unwrap();
+    assert_eq!(origin_mark(&folder).is_some(), cfg!(target_os = "macos"));
+}
+
 #[test]
 fn non_local_paths_are_unsupported() {
     let r = VPath::new(Scheme::Remote, "p", &["x"]).unwrap();
@@ -404,4 +473,13 @@ fn non_local_paths_are_unsupported() {
         restore_from_trash(&r, &r).unwrap_err().kind(),
         ErrorKind::Unsupported
     );
+    assert_eq!(
+        put_mode(&r, 0o755).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
+        put_origin_mark(&r, b"x").unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(origin_mark(&r), None);
 }

@@ -8,6 +8,7 @@ read they make themselves.
 | `holes-*.tar.gz` | GNU tar 1.35 (`tar -S`), each with another way to list the holes of a file |
 | `lzma.zip` | Python's `zipfile` |
 | `7z/*.7z` | 7-Zip 23.01, the same six files each time; `locked` and `hidden` have the password `secret`, and `hidden` a locked list (`-mhe=on`) |
+| `7z/links.7z` | 7-Zip 23.01 (`-snl -ms=on`): three files and a link to each, in one stream |
 | `rar/old.rar`, `old.r00`, `old.r01` | the writer of the crate `rars` 0.13.5: a set of RAR 2.0 with the old names |
 | `rar/*.rar` but those, `rar/bad/*.rar` | the tests of [libarchive](https://github.com/libarchive/libarchive) 3.8.1 (`libarchive/test/test_read_format_*.rar.uu`, decoded); the names are cut to what tells them apart. In `bad` are the ones that once made a reader fail |
 | `cab/*.cab` | the same tests of libarchive (`test_read_format_cab_1`, `_2`, `_3` and `_filename_cp932`) |

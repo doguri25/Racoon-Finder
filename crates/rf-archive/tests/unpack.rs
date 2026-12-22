@@ -126,8 +126,8 @@ mod once {
     use rf_archive::ArchiveProvider;
     use rf_core::{Entry, Result, Scheme};
     use rf_vfs::{
-        Capabilities, DeleteMode, Deleted, DiskSpace, LinkTarget, ReadStream, Reading, RenameMode,
-        WatchHandle, WatchSink, WriteMode, WriteStream,
+        Capabilities, DeleteMode, Deleted, DiskSpace, Extras, LinkTarget, ReadStream, Reading,
+        RenameMode, WatchHandle, WatchSink, WriteMode, WriteStream,
     };
 
     use super::*;
@@ -169,6 +169,15 @@ mod once {
         }
         fn read_link(&self, path: &VPath) -> Result<LinkTarget> {
             self.inner.read_link(path)
+        }
+        fn keeps_links_inside(&self) -> bool {
+            self.inner.keeps_links_inside()
+        }
+        fn extras(&self, path: &VPath) -> Extras {
+            self.inner.extras(path)
+        }
+        fn packed_size(&self, path: &VPath) -> Option<u64> {
+            self.inner.packed_size(path)
         }
         fn reading(&self, items: &[&VPath], cancel: &CancelToken) -> Option<Box<dyn Reading>> {
             self.inner.reading(items, cancel)
@@ -229,7 +238,11 @@ mod once {
         let report = unpack(archives.clone(), &items, out.path());
         assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
         check(out.path(), expected);
-        assert_eq!(archives.count.load(Ordering::Relaxed), expected.len());
+        let links = expected
+            .keys()
+            .filter(|name| out.path().join(name).is_symlink());
+        let read = expected.len() - links.count();
+        assert_eq!(archives.count.load(Ordering::Relaxed), read);
         // Nothing is left of what was kept for its turn.
         assert_eq!(std::fs::read_dir(kept.path()).expect("there").count(), 0);
     }
@@ -261,6 +274,19 @@ mod once {
         // Not in the order they are packed in.
         let items = ["calls.exe", "one.txt", "docs"];
         check_once(dir.path(), "solid.7z", &items, &files);
+    }
+
+    /// Where a link leads is packed as what is in a file is.
+    #[test]
+    fn links_in_a_solid_7z_are_read_on_the_way() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let root = take(dir.path(), "7z/links.7z");
+        let mut files = expected(&root, &["f1", "f2", "f3"]);
+        for (link, file) in [("a1", "f1"), ("b2", "f2"), ("g3", "f3")] {
+            files.insert(link.to_owned(), files[file].clone());
+        }
+        let items = ["f3", "g3", "a1", "f1", "b2", "f2"];
+        check_once(dir.path(), "links.7z", &items, &files);
     }
 
     #[test]

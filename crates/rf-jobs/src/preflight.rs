@@ -27,6 +27,13 @@ pub const NAME_LIMIT: usize = 255;
 /// The largest file FAT32 can hold: 4 GiB minus one byte.
 pub const FAT32_MAX_FILE: u64 = 4_294_967_295;
 
+/// From this size on, what comes out of an archive is looked at for being far more than what is in
+/// it ([`check_inflation`]).
+pub const INFLATES_FROM: u64 = 1 << 30;
+
+/// How many times its size an archive can grow to before the user is asked.
+pub const INFLATES_BY: u64 = 200;
+
 /// The kind of file system a target lives on, as far as the checks here care.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FsKind {
@@ -155,6 +162,9 @@ pub enum IssueKind {
     CaseCollision { other: OsString },
     /// The target volume has less free space than the job needs.
     NotEnoughSpace { needed: u64, available: u64 },
+    /// An archive of `packed` bytes gives `size` bytes, so many more that it may have been made to
+    /// fill the disk.
+    Inflates { packed: u64, size: u64 },
 }
 
 impl IssueKind {
@@ -171,14 +181,17 @@ impl IssueKind {
             IssueKind::FileTooLarge { .. } => "file_too_large",
             IssueKind::CaseCollision { .. } => "case_collision",
             IssueKind::NotEnoughSpace { .. } => "not_enough_space",
+            IssueKind::Inflates { .. } => "inflates",
         }
     }
 
-    /// Whether the user may go on despite the issue. Only a reserved name and a trailing dot
-    /// or space are warnings; everything else stops the item.
+    /// Whether the user may go on despite the issue. Only a reserved name, a trailing dot or
+    /// space and an archive that inflates are warnings; everything else stops the item.
     pub fn severity(&self) -> Severity {
         match self {
-            IssueKind::ReservedName | IssueKind::TrailingDotOrSpace => Severity::Warning,
+            IssueKind::ReservedName
+            | IssueKind::TrailingDotOrSpace
+            | IssueKind::Inflates { .. } => Severity::Warning,
             IssueKind::InvalidCharacter(_)
             | IssueKind::NameTooLong { .. }
             | IssueKind::PathTooLong { .. }
@@ -221,6 +234,9 @@ impl fmt::Display for IssueKind {
             IssueKind::NotEnoughSpace { needed, available } => {
                 write!(f, "needs {needed} bytes; {available} available")
             }
+            IssueKind::Inflates { packed, size } => {
+                write!(f, "{packed} packed bytes give {size} bytes")
+            }
         }
     }
 }
@@ -228,7 +244,7 @@ impl fmt::Display for IssueKind {
 /// An [`IssueKind`] found on one target item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issue {
-    /// The path the item would get on the target.
+    /// The path the item would get on the target; for [`IssueKind::Inflates`] the archive.
     pub target: VPath,
     pub kind: IssueKind,
 }
@@ -284,6 +300,13 @@ fn is_reserved(name: &str) -> bool {
             (Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
         );
     device || numbered
+}
+
+/// The issue of an archive of `packed` bytes that gives `size` bytes: [`IssueKind::Inflates`] when
+/// that is more than [`INFLATES_FROM`] and more than [`INFLATES_BY`] times what it has.
+pub fn check_inflation(packed: u64, size: u64) -> Option<IssueKind> {
+    (size > INFLATES_FROM && size / INFLATES_BY > packed)
+        .then_some(IssueKind::Inflates { packed, size })
 }
 
 /// Everything wrong with `name` as the name of one file or folder on `fs`, in a fixed order:

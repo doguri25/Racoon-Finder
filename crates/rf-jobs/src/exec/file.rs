@@ -4,6 +4,7 @@
 
 use std::io::{self, SeekFrom};
 use std::ops::Range;
+use std::path::{Component, Path};
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath};
 use rf_vfs::{DataRanges, MetadataPatch, Provider, ReadStream, RenameMode, WriteMode, WriteStream};
@@ -115,9 +116,7 @@ pub(crate) fn copy_file(
     write_content(ctx, from, &mut *reader, writer, &tmp)?;
     drop(reader);
 
-    if src.scheme() == dst.scheme()
-        && let Err(error) = dst.copy_extras(source, &tmp)
-    {
+    if let Err(error) = give_extras(src, source, dst, &tmp) {
         ctx.warn_metadata(error, Some(source), Some(target));
     }
     if let Err(error) = dst.set_metadata(&tmp, &MetadataPatch::times_of(entry)) {
@@ -134,6 +133,72 @@ pub(crate) fn copy_file(
         ctx.warn_metadata(error, Some(source), Some(target));
     }
     Ok(())
+}
+
+/// Gives `to` of `dst`, which the job has just made for `from` of `src`, what `from` has besides its
+/// content, times and attributes: all of it within one provider, and what another one can keep of
+/// it (`Extras`) across two.
+pub(crate) fn give_extras(
+    src: &dyn Provider,
+    from: &VPath,
+    dst: &dyn Provider,
+    to: &VPath,
+) -> rf_core::Result<()> {
+    if src.scheme() == dst.scheme() {
+        return dst.copy_extras(from, to);
+    }
+    let extras = src.extras(from);
+    if extras.is_empty() {
+        return Ok(());
+    }
+    dst.put_extras(to, &extras)
+}
+
+/// Refuses `from`, which is `depth` folders below an item of the job, when it is a link of an archive
+/// that may lead out of the folder the job writes to (`UnsafeLink`, see [`leads_out`]).
+pub(crate) fn check_link(from: Source<'_>, depth: usize) -> Result<(), Failed> {
+    if from.entry.kind != EntryKind::Symlink || !from.provider.keeps_links_inside() {
+        return Ok(());
+    }
+    let link = from.provider.read_link(from.path).at(Stage::Read)?;
+    if !leads_out(&link.target, depth) {
+        return Ok(());
+    }
+    let error = Error::Unsupported(format!(
+        "{} leads out of the folder it is unpacked to",
+        from.path
+    ));
+    Err(Failed::refused(
+        Stage::Read,
+        error,
+        FailureReason::UnsafeLink,
+    ))
+}
+
+/// Whether a link to `target`, in a folder `depth` folders below the one a job writes to, may lead
+/// out of that one.
+///
+/// It stays in it when it goes up no more than `depth` times, and first of all: every folder on the
+/// way up is one the job made or found there, while a `..` behind a name leaves a folder that may be
+/// a link itself.
+fn leads_out(target: &Path, depth: usize) -> bool {
+    let mut up = 0;
+    let mut down = false;
+    for part in target.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if !down => up += 1,
+            // Windows may take a name of nothing but dots and spaces for one of them.
+            Component::Normal(name)
+                if cfg!(windows) && name.to_string_lossy().trim_matches(['.', ' ']).is_empty() =>
+            {
+                return true;
+            }
+            Component::Normal(_) => down = true,
+            Component::ParentDir | Component::Prefix(_) | Component::RootDir => return true,
+        }
+    }
+    up > depth
 }
 
 /// Fails as `Stage::Commit` (`OntoItself`) when the temporary file `tmp` of the copy of
@@ -410,6 +475,7 @@ mod tests {
     use rf_core::{ErrorKind, VPath};
     use rf_vfs::Vfs;
 
+    use super::leads_out;
     #[cfg(unix)]
     use crate::testkit::Node;
     use crate::testkit::{Fault, FaultyProvider, temp_files, tree};
@@ -493,6 +559,52 @@ mod tests {
 
     fn first_failure(report: &JobReport) -> (Stage, ErrorKind) {
         (report.failures[0].stage, report.failures[0].kind)
+    }
+
+    #[test]
+    fn a_link_leads_out_when_it_may_go_above_where_it_started() {
+        let inside = [
+            ("a", 0),
+            ("a/b", 0),
+            ("./a", 0),
+            ("...a", 0),
+            ("..", 1),
+            ("../a", 1),
+            ("./.././../a/b", 2),
+        ];
+        for (target, depth) in inside {
+            assert!(!leads_out(Path::new(target), depth), "{target}");
+        }
+        let outside = [
+            ("..", 0),
+            ("../a", 0),
+            ("../..", 1),
+            // By where `a` leads, which may be anywhere.
+            ("a/..", 5),
+            ("../a/../b", 5),
+            ("/", 5),
+            ("/a", 5),
+        ];
+        for (target, depth) in outside {
+            assert!(leads_out(Path::new(target), depth), "{target}");
+        }
+        let windows = [
+            r"C:\a",
+            "C:a",
+            "C:",
+            r"\a",
+            r"\\server\share\a",
+            r"\\?\C:\a",
+            r"..\..",
+            r"a\..",
+            "... ",
+            ".. /a",
+            "a/ ./b",
+        ];
+        for target in windows {
+            let out = leads_out(Path::new(target), 1);
+            assert_eq!(out, cfg!(windows), "{target}");
+        }
     }
 
     #[test]

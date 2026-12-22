@@ -78,6 +78,9 @@ fn an_iso_shows_its_joliet_or_rock_ridge_names() {
     for name in names {
         assert!(name.len() >= 149, "{name}");
         assert_eq!(read(&p, &at(&root, &name)).expect("read").len(), 4090);
+        // Nothing on a disc can be written to; a copy of it can.
+        let mode = p.extras(&at(&root, &name)).mode.expect("it says so");
+        assert_eq!(mode & 0o222, 0o222, "{mode:o}");
     }
 }
 

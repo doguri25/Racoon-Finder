@@ -46,6 +46,8 @@ pub(crate) struct Item {
     pub(crate) created: Option<SystemTime>,
     pub(crate) accessed: Option<SystemTime>,
     pub(crate) attributes: Attributes,
+    /// Who may read, write and run it: `rwxrwxrwx` of Unix.
+    pub(crate) mode: Option<u16>,
     /// Where a link leads, when the list says it and not the bytes of the item.
     pub(crate) link: Option<Box<RawName>>,
 }
@@ -61,6 +63,7 @@ impl Item {
             created: None,
             accessed: None,
             attributes: Attributes::empty(),
+            mode: None,
             link: None,
         }
     }
@@ -79,6 +82,9 @@ impl Item {
 
     /// Gives the item what the mode of a Unix system says of it.
     pub(crate) fn set_unix_mode(&mut self, mode: Option<u32>) {
+        let bits = mode.map_or(0, |mode| mode & 0o777);
+        // Without any it says nothing: nobody could read it.
+        self.mode = u16::try_from(bits).ok().filter(|&bits| bits != 0);
         if self.kind != EntryKind::File {
             return;
         }

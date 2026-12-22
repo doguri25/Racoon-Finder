@@ -97,6 +97,43 @@ pub fn copy_extras(from: &VPath, to: &VPath) -> Result<()> {
     imp::copy_extras(from, to, &source, &target)
 }
 
+/// The longest mark that is read ([`origin_mark`]); the system's own have a few hundred bytes.
+#[cfg(any(windows, target_os = "macos"))]
+const MAX_MARK: u64 = 64 << 10;
+
+/// What the system keeps with a file that came from the internet, so that it asks before the file
+/// runs: the stream `Zone.Identifier` of Windows, the attribute `com.apple.quarantine` of macOS.
+/// `None` for a file without it, and on other systems, which have no such mark.
+pub fn origin_mark(path: &VPath) -> Option<Vec<u8>> {
+    imp::origin_mark(&path.to_extended_length()?).filter(|mark| !mark.is_empty())
+}
+
+/// Puts `mark`, which [`origin_mark`] gave of the file it came in, on the item at `path`, which is
+/// no link. A folder gets it on macOS alone, where an app is one. A file system that has no place
+/// for it, as FAT, keeps none, and that is no error.
+pub fn put_origin_mark(path: &VPath, mark: &[u8]) -> Result<()> {
+    let Some(local) = path.to_extended_length() else {
+        return Err(Error::Unsupported(format!(
+            "marking an item needs a local path: {path}"
+        )));
+    };
+    imp::put_origin_mark(&local, mark).map_err(|e| Error::io("put_origin_mark", path.clone(), e))
+}
+
+/// Gives the item at `path`, which was just made, the permission bits of `mode` (`rwxrwxrwx`), as
+/// far as the system gives them to a new one: it takes away what `mode` does not have, and adds
+/// only the right to run it, for those who may read it. Its owner can read it whatever `mode` says,
+/// and do anything with a folder, which is of no use otherwise. A link keeps its mode. Windows has
+/// no such bits.
+pub fn put_mode(path: &VPath, mode: u32) -> Result<()> {
+    let Some(local) = path.to_extended_length() else {
+        return Err(Error::Unsupported(format!(
+            "setting a mode needs a local path: {path}"
+        )));
+    };
+    imp::put_mode(&local, mode).map_err(|e| Error::io("put_mode", path.clone(), e))
+}
+
 /// Whether `a` and `b` are one item: only when both identities can be read and are equal.
 fn same_item(a: &VPath, b: &VPath) -> bool {
     matches!(
@@ -237,6 +274,52 @@ mod imp {
             return Ok(());
         }
         std::fs::set_permissions(local, Permissions::from_mode(mode))
+    }
+
+    pub fn put_mode(local: &Path, mode: u32) -> io::Result<()> {
+        let meta = std::fs::symlink_metadata(local)?;
+        if meta.file_type().is_symlink() {
+            return Ok(());
+        }
+        let now = meta.permissions().mode() & 0o7777;
+        let most = now | (now & 0o444) >> 2;
+        let least = if meta.is_dir() { 0o700 } else { 0o400 };
+        // The bits above them are the folder's to give, not the archive's.
+        let wanted = (mode & 0o777 & most) | least | (now & 0o7000);
+        if wanted == now {
+            return Ok(());
+        }
+        std::fs::set_permissions(local, Permissions::from_mode(wanted))
+    }
+
+    #[cfg(target_os = "macos")]
+    const MARK: &[u8] = b"com.apple.quarantine";
+
+    #[cfg(target_os = "macos")]
+    pub fn origin_mark(local: &Path) -> Option<Vec<u8>> {
+        let mark = read_xattr(local, MARK).ok()?;
+        u64::try_from(mark.len())
+            .is_ok_and(|len| len <= super::MAX_MARK)
+            .then_some(mark)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn put_origin_mark(local: &Path, mark: &[u8]) -> io::Result<()> {
+        match rustix::fs::lsetxattr(local, MARK, mark, XattrFlags::empty()) {
+            Err(e) if e != Errno::NOTSUP && e != Errno::OPNOTSUPP => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn origin_mark(_: &Path) -> Option<Vec<u8>> {
+        None
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[expect(clippy::unnecessary_wraps, reason = "it can fail on the other systems")]
+    pub fn put_origin_mark(_: &Path, _: &[u8]) -> io::Result<()> {
+        Ok(())
     }
 
     /// Which side of a copy an error belongs to.

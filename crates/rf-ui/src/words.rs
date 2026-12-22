@@ -639,6 +639,7 @@ pub fn failure_reason(reason: &FailureReason) -> String {
         FailureReason::TooManyLinks => "failure-too-many-links",
         FailureReason::LinkChanged => "failure-link-changed",
         FailureReason::AbsoluteLink => "failure-absolute-link",
+        FailureReason::UnsafeLink => "failure-unsafe-link",
         FailureReason::NotARegularFile => "failure-not-a-regular-file",
         FailureReason::SourceCutShort => "failure-source-cut-short",
         FailureReason::KindMismatch => "failure-kind-mismatch",
@@ -729,6 +730,9 @@ pub fn issue_kind(issue: &IssueKind) -> String {
             ("needed", *needed),
             ("available", *available),
         ),
+        IssueKind::Inflates { packed, size } => {
+            sized("issue-inflates", ("size", *size), ("packed", *packed))
+        }
         _ => t_static("issue-unknown").to_owned(),
     }
 }
@@ -751,7 +755,8 @@ fn refused_because(issue: &IssueKind) -> &'static str {
 /// One line of the pre-flight review a transfer shows before it writes anything: the
 /// [`issue_kind`] fact and what follows from it. An item with a warning can still be written
 /// and may then be hard to open; one with a blocking issue cannot be written as it is; too
-/// little space lets the job start but may stop it halfway.
+/// little space lets the job start but may stop it halfway; an archive that inflates may have been
+/// made to use all of it.
 pub fn preflight_issue(issue: &IssueKind) -> String {
     issue_and(issue, preflight_follows(issue))
 }
@@ -760,6 +765,7 @@ pub fn preflight_issue(issue: &IssueKind) -> String {
 fn preflight_follows(issue: &IssueKind) -> &'static str {
     t_static(match issue {
         IssueKind::NotEnoughSpace { .. } => "preflight-no-space",
+        IssueKind::Inflates { .. } => "preflight-inflates",
         _ if issue.severity() == Severity::Warning => "preflight-warning",
         _ => "preflight-blocked",
     })
@@ -4198,6 +4204,7 @@ mod tests {
             FailureReason::TooManyLinks,
             FailureReason::LinkChanged,
             FailureReason::AbsoluteLink,
+            FailureReason::UnsafeLink,
             FailureReason::NotARegularFile,
             FailureReason::SourceCutShort,
             FailureReason::KindMismatch,
@@ -4357,7 +4364,7 @@ mod tests {
         }
     }
 
-    fn all_issues() -> [IssueKind; 8] {
+    fn all_issues() -> [IssueKind; 9] {
         [
             IssueKind::InvalidCharacter(':'),
             IssueKind::ReservedName,
@@ -4374,6 +4381,10 @@ mod tests {
             IssueKind::NotEnoughSpace {
                 needed: 3 * 1024 * 1024,
                 available: 1024 * 1024,
+            },
+            IssueKind::Inflates {
+                packed: 42 * 1024,
+                size: 5 * 1024 * 1024 * 1024,
             },
         ]
     }
@@ -4403,6 +4414,10 @@ mod tests {
         assert!(issue_kind(&issues[5]).contains("(5 GB, 최대 3.9 GB)"));
         assert!(issue_kind(&issues[6]).contains("Readme.md"));
         assert!(issue_kind(&issues[7]).contains("(필요 3 MB, 남은 공간 1 MB)"));
+        assert_eq!(
+            issue_kind(&issues[8]),
+            "압축을 풀면 5 GB로, 압축 파일(42 KB)에 비해 지나치게 큽니다"
+        );
         // A size over a limit never reads as the limit: 4 GiB on FAT32.
         let fat32 = issue_kind(&IssueKind::FileTooLarge {
             size: 4 * 1024 * 1024 * 1024,

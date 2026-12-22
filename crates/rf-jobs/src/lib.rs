@@ -30,13 +30,17 @@ pub use id::JobId;
 pub use journal::{IncompleteJob, JOURNAL_FILE};
 pub use naming::{MAX_NUMBERED, TEMP_SUFFIX, numbered_name, temp_job, temp_name};
 pub use preflight::{
-    CaseIndex, FsKind, Issue, IssueKind, Severity, check_name, check_path_len, check_size,
+    CaseIndex, FsKind, INFLATES_BY, INFLATES_FROM, Issue, IssueKind, Severity, check_inflation,
+    check_name, check_path_len, check_size,
 };
 pub use progress::{PROGRESS_INTERVAL, Progress, SPEED_WINDOW, SpeedMeter};
 pub use report::{
     FailureReason, ItemFailure, JobReport, Outcome, Stage, Totals, one_line, retry_spec,
 };
-pub use resolver::{ErrorAction, ErrorAnswer, NonInteractive, PreflightAnswer, Resolver};
+pub use resolver::{
+    ErrorAction, ErrorAnswer, NonInteractive, PasswordAnswer, PasswordAsk, PreflightAnswer,
+    Resolver,
+};
 pub use rf_platform::LinkKind;
 pub use spec::{
     ConflictPolicy, CopyOf, CreateKind, DeleteCopiesSpec, DeleteMethod, DeleteSpec, ErrorPolicy,

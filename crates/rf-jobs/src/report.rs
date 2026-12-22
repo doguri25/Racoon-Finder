@@ -144,6 +144,9 @@ pub enum FailureReason {
     /// `Read`, `Unsupported`: a link to an absolute path in a location that is not local, which
     /// cannot be followed.
     AbsoluteLink,
+    /// `Read`, `Unsupported`: a link in an archive leads out of the folder the archive is unpacked
+    /// to, or says so in a way that cannot be told, and is not made.
+    UnsafeLink,
     /// `Plan` (by its kind when it was found) or `Read` (when it is opened), `Unsupported`: the
     /// item is no regular file (a FIFO, a socket, a device) and is never opened for data.
     NotARegularFile,
@@ -254,6 +257,7 @@ impl FailureReason {
             Self::TooManyLinks => "too_many_links",
             Self::LinkChanged => "link_changed",
             Self::AbsoluteLink => "absolute_link",
+            Self::UnsafeLink => "unsafe_link",
             Self::NotARegularFile => "not_a_regular_file",
             Self::SourceCutShort => "source_cut_short",
             Self::KindMismatch => "kind_mismatch",
@@ -601,6 +605,7 @@ fn retry_helps(failure: &ItemFailure, symlinks: SymlinkMode, takes_away: bool) -
             FailureReason::LinkLoop
             | FailureReason::OtherVolume
             | FailureReason::IntoItself
+            | FailureReason::UnsafeLink
             | FailureReason::NotARegularFile,
         ) => false,
         Some(FailureReason::TooDeep) => !takes_away && symlinks != SymlinkMode::Follow,
