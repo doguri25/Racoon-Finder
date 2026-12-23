@@ -137,6 +137,8 @@ pub(super) struct Archives {
     pub(super) photos_from: Option<VPath>,
     /// The file the text viewer shows, while it is open.
     pub(super) text_from: Option<VPath>,
+    /// Likewise the file of the PDF viewer.
+    pub(super) pdf_from: Option<VPath>,
     /// How many looks into archives to unpack are under way, which read with the passwords.
     looks: usize,
     /// [`PasswordDialog::serial`] of the last one.
@@ -156,6 +158,7 @@ impl Default for Archives {
             keep: true,
             photos_from: None,
             text_from: None,
+            pdf_from: None,
             looks: 0,
             serial: 0,
             packs: 0,
@@ -578,6 +581,7 @@ impl AppState {
         tabs.map(Tab::location)
             .chain(&self.archives.photos_from)
             .chain(&self.archives.text_from)
+            .chain(&self.archives.pdf_from)
             .any(|at| is_inside(at, archive))
     }
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 /// A file in the making. Object 1 is its root, object 2 the list of its pages.
 pub struct Make {
-    objects: Vec<Vec<u8>>,
+    pub objects: Vec<Vec<u8>>,
     pages: Vec<usize>,
     /// What the root says besides.
     pub root: String,

@@ -426,6 +426,57 @@ impl Default for TextSettings {
     }
 }
 
+/// How large the PDF viewer shows its pages: `"width"`, `"page"`, or in percent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PdfZoom {
+    /// As wide as the window.
+    #[default]
+    Width,
+    /// The whole page.
+    Page,
+    /// One of [`PDF_ZOOMS`].
+    Percent(u16),
+}
+
+pub const PDF_ZOOMS: std::ops::RangeInclusive<u16> = 10..=800;
+
+impl Serialize for PdfZoom {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            PdfZoom::Width => serializer.serialize_str("width"),
+            PdfZoom::Page => serializer.serialize_str("page"),
+            PdfZoom::Percent(percent) => serializer.serialize_u16(*percent),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PdfZoom {
+    /// A value this version cannot read is the usual one.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<PdfZoom, D::Error> {
+        let value = toml::Value::deserialize(deserializer)?;
+        let percent = value.as_integer().and_then(|zoom| u16::try_from(zoom).ok());
+        let percent = percent.filter(|percent| PDF_ZOOMS.contains(percent));
+        Ok(match (value.as_str(), percent) {
+            (Some("page"), _) => PdfZoom::Page,
+            (_, Some(percent)) => PdfZoom::Percent(percent),
+            _ => PdfZoom::Width,
+        })
+    }
+}
+
+/// What the PDF viewer does (VIEW-05): the table `pdf` of the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PdfSettings {
+    pub zoom: PdfZoom,
+    /// Two pages show beside each other, as in a book.
+    #[serde(deserialize_with = "or_default")]
+    pub two_pages: bool,
+    /// The outline, or the small pages, show beside the pages.
+    #[serde(deserialize_with = "or_default")]
+    pub side: bool,
+}
+
 /// The modifier key that, held while a folder opens, sends that folder to File Explorer this
 /// once (WINX-08), as the launcher reads it from the registered command line (`--escape`):
 /// `escape_key = "shift"`, `"ctrl"`, `"alt"` or `"none"`.
@@ -665,6 +716,12 @@ pub struct Settings {
         deserialize_with = "or_default"
     )]
     pub text_window: Option<WindowPlace>,
+    /// Those of the PDF viewer's window (VIEW-05).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub pdf_window: Option<WindowPlace>,
     /// The destination picker's recent targets, the last one chosen first, as `VPath::to_uri`.
     #[serde(deserialize_with = "or_default")]
     pub recent_targets: Vec<String>,
@@ -729,6 +786,10 @@ pub struct Settings {
     /// or with values this version cannot read, has the defaults; not written while they are.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub text: TextSettings,
+    /// How the PDF viewer shows a file (VIEW-05). A file without the table (0.11.0 and before), or
+    /// with values this version cannot read, has the defaults; not written while they are.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub pdf: PdfSettings,
     /// What Win+E opens (WINX-07): home unless the file says `"this-pc"` or `"last"`. A file
     /// without the key, or with a value this version cannot read, opens home; not written while
     /// it does.
@@ -814,6 +875,7 @@ impl Default for Settings {
             job_window: None,
             photo_window: None,
             text_window: None,
+            pdf_window: None,
             recent_targets: Vec::new(),
             drag_default: DragDefault::default(),
             move_undo_toast: true,
@@ -829,6 +891,7 @@ impl Default for Settings {
             archives: ArchiveSettings::default(),
             photos: PhotoSettings::default(),
             text: TextSettings::default(),
+            pdf: PdfSettings::default(),
             win_e_opens: WinEOpens::default(),
             replace_explorer: false,
             win_e: false,
@@ -1821,6 +1884,11 @@ impl Settings {
         WindowPlace::of(self.text_window, MIN_VIEWER_WINDOW)
     }
 
+    /// Where the PDF viewer's window was (VIEW-05), likewise.
+    pub fn pdf_window_place(&self) -> SavedPlace {
+        WindowPlace::of(self.pdf_window, MIN_VIEWER_WINDOW)
+    }
+
     /// The text of `settings.toml` for these settings. Two settings are the same to save when
     /// their texts are: a newer version's `nan` is never equal to itself as a value.
     ///
@@ -1838,6 +1906,7 @@ impl Settings {
             job_window: self.job_window,
             photo_window: self.photo_window,
             text_window: self.text_window,
+            pdf_window: self.pdf_window,
             recent_targets: self.recent_targets.clone(),
             drag_default: self.drag_default,
             move_undo_toast: self.move_undo_toast,
@@ -1853,6 +1922,7 @@ impl Settings {
             archives: self.archives,
             photos: self.photos,
             text: self.text,
+            pdf: self.pdf,
             win_e_opens: self.win_e_opens,
             replace_explorer: self.replace_explorer,
             win_e: self.win_e,
@@ -2879,6 +2949,65 @@ mod tests {
             std::fs::write(dir.path().join(FILE_NAME), text).expect("written");
             let settings = load(dir.path()).settings;
             assert_eq!(settings.text, TextSettings { wrap, zoom }, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_pdf_viewer_s_settings_round_trip_and_an_older_file_shows_pages_as_wide_as_the_window() {
+        let usual = PdfSettings {
+            zoom: PdfZoom::Width,
+            two_pages: false,
+            side: false,
+        };
+        assert_eq!(Settings::default().pdf, usual);
+        let text = Settings::default().to_text().expect("the text");
+        assert!(!text.contains("[pdf"), "{text}");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        for zoom in [PdfZoom::Width, PdfZoom::Page, PdfZoom::Percent(135)] {
+            let settings = Settings {
+                pdf: PdfSettings {
+                    zoom,
+                    two_pages: true,
+                    side: true,
+                },
+                pdf_window: Some(WindowPlace::new(Some((40, 60)), (800, 500))),
+                ..Settings::default()
+            };
+            settings.save(dir.path()).expect("saved");
+            let loaded = load(dir.path());
+            assert_eq!(loaded, writable(settings));
+            let place = loaded.settings.pdf_window_place();
+            assert_eq!(
+                (place.position, place.size),
+                (Some((40, 60)), Some((800, 500)))
+            );
+        }
+        // What this version cannot read, or does not offer, is the default.
+        for (text, zoom, two_pages) in [
+            (
+                "[pdf]\nzoom = 90\ntwo_pages = true\n",
+                PdfZoom::Percent(90),
+                true,
+            ),
+            (
+                "[pdf]\nzoom = \"page\"\ntwo_pages = 3\n",
+                PdfZoom::Page,
+                false,
+            ),
+            ("[pdf]\nzoom = 9\ntwo_pages = true\n", PdfZoom::Width, true),
+            ("[pdf]\nzoom = 801\n", PdfZoom::Width, false),
+            ("[pdf]\nzoom = -5\n", PdfZoom::Width, false),
+            ("[pdf]\nzoom = 1.5\n", PdfZoom::Width, false),
+            ("[pdf]\nzoom = \"tall\"\n", PdfZoom::Width, false),
+            ("pdf = 3\npdf_window = \"left\"\n", PdfZoom::Width, false),
+        ] {
+            std::fs::write(dir.path().join(FILE_NAME), text).expect("written");
+            let expected = PdfSettings {
+                zoom,
+                two_pages,
+                side: false,
+            };
+            assert_eq!(load(dir.path()).settings.pdf, expected, "{text}");
         }
     }
 

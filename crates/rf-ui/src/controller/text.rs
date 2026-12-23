@@ -29,7 +29,7 @@ use crate::settings::TextSettings;
 use crate::state::finding::{Tally, Wording};
 use crate::state::text_lines::Widths;
 use crate::state::text_viewer::{Bar, Note, ScreenLine, Showing, TextEffect, TextViewer, Told};
-use crate::state::{AppState, ClipboardWork, DOUBLE_CLICK};
+use crate::state::{AppState, ClipboardWork, DOUBLE_CLICK, PickedIn};
 use crate::text::OpenText;
 use crate::windows::WindowId;
 use crate::{TextAct, TextLineView, TextMark, TextWindow, theme, ui_bridge, words};
@@ -439,7 +439,8 @@ impl Controller {
                 }
                 TextEffect::Ask(ask) => self.text.reader.ask(ask),
                 TextEffect::Clipboard(text) => {
-                    if !self.clipper.submit(ClipboardWork::PutPicked(text)) {
+                    let work = ClipboardWork::PutPicked(PickedIn::Text, text);
+                    if !self.clipper.submit(work) {
                         post(self.id, |c| c.text_copied(false));
                     }
                 }

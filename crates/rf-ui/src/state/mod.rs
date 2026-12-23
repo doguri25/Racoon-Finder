@@ -54,8 +54,8 @@ use crate::preview::PreviewRequest;
 use crate::properties::MeasureRequest;
 use crate::selection::Pick;
 use crate::settings::{
-    DragDefault, FilterBy, Found, OnError, OpenIn, PhotoSettings, PickStart, Session, SessionPane,
-    TextSettings, Waiting,
+    DragDefault, FilterBy, Found, OnError, OpenIn, PdfSettings, PhotoSettings, PickStart, Session,
+    SessionPane, TextSettings, Waiting,
 };
 use crate::tree::{NodeId, Tree};
 use crate::words;
@@ -82,6 +82,9 @@ mod outside;
 mod pack;
 pub mod pane_menus;
 mod panel;
+pub mod pdf_pictures;
+pub mod pdf_sheet;
+pub mod pdf_viewer;
 pub mod photo;
 mod pick;
 mod pointer;
@@ -93,6 +96,7 @@ mod requests;
 mod search;
 mod select;
 mod shell;
+mod show_pdf;
 mod show_photos;
 mod show_text;
 mod sidebar;
@@ -119,8 +123,8 @@ pub use address::{
 pub use archive::{ArchiveWays, ArchiveWork, name_encoding_of};
 pub use beside::JobSeed;
 pub use clipboard::{
-    CLEAR_TRIES, ClipboardFailure, ClipboardWork, CutLeft, InsideItems, PathForm, file_url,
-    path_text,
+    CLEAR_TRIES, ClipboardFailure, ClipboardWork, CutLeft, InsideItems, PathForm, PickedIn,
+    file_url, path_text,
 };
 pub use copies::copy_origins;
 pub use drag::{
@@ -220,6 +224,8 @@ pub enum Effect {
     ShowPhotos(photo::Photos),
     /// Show the file in the text viewer (VIEW-06).
     ShowText(VPath),
+    /// Show the file in the PDF viewer (VIEW-05).
+    ShowPdf(VPath),
     /// Something of an archive for its provider or a worker.
     Archive(ArchiveWork),
     /// The folder of the tab with `generation` came back after its watch ended, within
@@ -446,6 +452,9 @@ pub enum ToastAction {
     RestoreElsewhere(Vec<rf_vfs::TrashItem>),
 }
 
+/// What the photo viewer, the text viewer and the PDF viewer do and how they show things.
+type Viewers = (PhotoSettings, TextSettings, PdfSettings);
+
 /// The window's state on the UI thread: two panes, the one with the keyboard, whether hidden
 /// items show, and the folder tree that follows the active pane.
 #[derive(Debug)]
@@ -604,8 +613,7 @@ pub struct AppState {
     environment: Environment,
     /// The archives the panes opened (module `archive`).
     archives: archive::Archives,
-    /// What the photo viewer and the text viewer do and how they show things.
-    viewers: (PhotoSettings, TextSettings),
+    viewers: Viewers,
     /// The views remembered per folder (module `view`).
     views: ViewStore,
     /// What the pattern window works with (module `select`).
@@ -755,7 +763,7 @@ impl AppState {
             completion: None,
             environment: Environment::default(),
             archives: archive::Archives::default(),
-            viewers: <(PhotoSettings, TextSettings)>::default(),
+            viewers: Viewers::default(),
             views: ViewStore::default(),
             pattern: select::PatternWork::default(),
             search: search::SearchWork::default(),

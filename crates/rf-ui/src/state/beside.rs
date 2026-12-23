@@ -68,6 +68,7 @@ impl AppState {
         self.set_filter_by(settings.filter_by);
         self.set_photo_settings(settings.photos);
         self.set_text_settings(settings.text);
+        self.set_pdf_settings(settings.pdf);
         effects.extend(self.change_archive_settings(settings.archives));
         effects
     }

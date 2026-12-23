@@ -41,7 +41,7 @@ use crate::hashing::Algorithm;
 use crate::history::{HISTORY_KEY_MENU, HISTORY_MENU, Way};
 use crate::i18n::{self, Localizer};
 use crate::jobs::{JobRow, RecentRow, speed_points};
-use crate::keys::{self, Command, PanelKey, TextKey, ViewerKey};
+use crate::keys::{self, Command, PanelKey, PdfKey, TextKey, ViewerKey};
 use crate::pack::{PackDraft, PackField, Split};
 use crate::pane::{Asked, Deep, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
 use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, validate};
@@ -64,10 +64,10 @@ use crate::{
     ColumnView, ConfirmView, ConflictView, Crumb, DialogKind, DragPointer, DropAt, DropPlace,
     ErrorView, FactRow, FileRow, FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView,
     ItemMenu, JobGraph, JobRowView, JobTray, JobWindow, LinkEntry, MainWindow, MessageView,
-    NameView, NoticeWindow, PackView, PaneView, PasswordView, PatternView, PhotoKeys, PhotoWindow,
-    PickTarget, PickView, PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView,
-    RecoveryView, RowKind, SearchView, SectionHead, Shortcuts, TabItem, TextKeys, TextWindow,
-    Theme, Tr, TreeRow, VisitEntry,
+    NameView, NoticeWindow, PackView, PaneView, PasswordView, PatternView, PdfKeys, PdfWindow,
+    PhotoKeys, PhotoWindow, PickTarget, PickView, PreflightView, PreviewKind, PreviewView,
+    PropertiesView, RecentRowView, RecoveryView, RowKind, SearchView, SectionHead, Shortcuts,
+    TabItem, TextKeys, TextWindow, Theme, Tr, TreeRow, VisitEntry,
 };
 
 /// What separates the parts of a pane's status line in `PaneView.status`:
@@ -1812,8 +1812,9 @@ pub fn tr_keys() -> impl Iterator<Item = &'static str> {
 /// Gives `window` its words in the language of the run (I18N-01): every property of its `Tr`,
 /// from `ui.ftl`. A global is per window, so each window, the tray icon too, is given them right
 /// after it is made: [`new_main_window`], [`new_notice_window`], [`new_job_window`],
-/// [`new_photo_window`], [`new_text_window`] and [`new_job_tray`] make them so, and nothing else makes them. When the language changes, the
-/// controller gives each window that is there its words again (`Controller::reword`).
+/// [`new_photo_window`], [`new_text_window`], [`new_pdf_window`] and [`new_job_tray`] make them
+/// so, and nothing else makes them. When the language changes, the controller gives each window
+/// that is there its words again (`Controller::reword`).
 pub fn speak<'a, W>(window: &'a W)
 where
     Tr<'a>: slint::Global<'a, W>,
@@ -1903,6 +1904,32 @@ pub fn new_text_window() -> Result<TextWindow, slint::PlatformError> {
     let window = TextWindow::new()?;
     speak(&window);
     Ok(window)
+}
+
+/// The PDF viewer's window (VIEW-05), with its words ([`speak`]).
+pub fn new_pdf_window() -> Result<PdfWindow, slint::PlatformError> {
+    let window = PdfWindow::new()?;
+    speak(&window);
+    Ok(window)
+}
+
+/// The keys on `os` of the PDF viewer's buttons.
+pub fn pdf_keys(os: Os) -> PdfKeys {
+    let key = |key: PdfKey| SharedString::from(keys::pdf_shortcut(key, os));
+    PdfKeys {
+        go_to_page: key(PdfKey::GoToPage),
+        smaller: key(PdfKey::Smaller),
+        larger: key(PdfKey::Larger),
+        fit_width: key(PdfKey::FitWidth),
+        fit_page: key(PdfKey::FitPage),
+        pairs: key(PdfKey::Pairs),
+        side: key(PdfKey::Side),
+        copy: key(PdfKey::Copy),
+        find: key(PdfKey::Find),
+        find_next: key(PdfKey::FindNext),
+        find_previous: key(PdfKey::FindPrevious),
+        full_screen: key(PdfKey::FullScreen),
+    }
 }
 
 /// The keys on `os` of the text viewer's buttons.
@@ -2253,6 +2280,7 @@ pub fn show_item_menu(window: &MainWindow, facts: MenuFacts) {
     menu.set_in_app(facts.archive.in_app);
     menu.set_photos(facts.photos);
     menu.set_text(facts.text);
+    menu.set_pdf(facts.pdf);
 }
 
 /// Gives the item menu its 링크 만들기 ▸: the kinds of link `links` offers, named for `os`.
@@ -3280,6 +3308,8 @@ mod tests {
         all_said(&spoken(&photos), &korean, "photo viewer");
         let text = new_text_window().expect("the text viewer's window");
         all_said(&spoken(&text), &korean, "text viewer");
+        let pdf = new_pdf_window().expect("the PDF viewer's window");
+        all_said(&spoken(&pdf), &korean, "PDF viewer");
         let tray = new_job_tray().expect("the tray icon");
         all_said(&spoken(&tray), &korean, "tray icon");
         assert_eq!(
@@ -3381,6 +3411,7 @@ mod tests {
             "JobWindow",
             "PhotoWindow",
             "TextWindow",
+            "PdfWindow",
         ] {
             assert!(
                 windows.iter().any(|name| name == made),

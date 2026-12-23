@@ -34,6 +34,10 @@ import { JobPanel, JobGraph, JobRowView, RecentRowView, HistoryRowView } from "j
 import { JobWindow } from "job-window.slint";
 import { PhotoWindow, PhotoAct, PhotoFact, PhotoKeys } from "photo-window.slint";
 import { TextWindow, TextAct, TextKeys, TextLineView, TextMark } from "text-window.slint";
+import {
+    PdfWindow, PdfAct, PdfKeys, PdfUnder, PdfArea, PdfPicture, PdfShown, PdfPageView, PdfHeadingView,
+    PdfSmallView
+} from "pdf-window.slint";
 import { JobTray } from "tray.slint";
 import {
     NameDialog, NameView, ConfirmDialog, ConfirmView, MessageDialog, MessageView, RecoveryDialog,
@@ -53,7 +57,8 @@ import { ItemMenu, LinkEntry, DragPointer, LongPressRing, DropPlace, DropAt, Vis
 export {
     Theme, FileRow, ColumnView, PaneView, TabItem, TabDrop, Crumb, TreeRow, SectionHead, RowKind, JobRowView, RecentRowView, HistoryRowView, StatusFit, JobTray, NameView,
     ConfirmView, MessageView, RecoveryView, PreflightView, ConflictView, ErrorView, PickView, PickTarget,
-    NoticeWindow, JobWindow, PhotoWindow, PhotoAct, PhotoFact, PhotoKeys, TextWindow, TextAct, TextKeys, TextLineView, TextMark, JobGraph, Shortcuts, Tr, FolderMenuView, FolderMenuRow, PatternView, SearchView, PasswordView, PreviewView, PreviewKind,
+    NoticeWindow, JobWindow, PhotoWindow, PhotoAct, PhotoFact, PhotoKeys, TextWindow, TextAct, TextKeys, TextLineView, TextMark,
+    PdfWindow, PdfAct, PdfKeys, PdfUnder, PdfArea, PdfPicture, PdfShown, PdfPageView, PdfHeadingView, PdfSmallView, JobGraph, Shortcuts, Tr, FolderMenuView, FolderMenuRow, PatternView, SearchView, PasswordView, PreviewView, PreviewKind,
     PropertiesView, FactRow, HashRowView, ItemMenu, LinkEntry, DragPointer, LongPressRing, DropPlace, DropAt,
     VisitEntry, IconLines, MenuLevelView, MenuRowView, MenuKeysView, MenuPlace
 }

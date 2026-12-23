@@ -176,7 +176,7 @@ macro_rules! area {
 }
 
 /// The areas, each a file in every language's folder (a test holds the folders to this list).
-const AREAS: [(&str, &str, &str); 27] = [
+const AREAS: [(&str, &str, &str); 28] = [
     area!("archive"),
     area!("conflict"),
     area!("deep"),
@@ -189,6 +189,7 @@ const AREAS: [(&str, &str, &str); 27] = [
     area!("names"),
     area!("notices"),
     area!("pack"),
+    area!("pdf"),
     area!("photo"),
     area!("pick"),
     area!("places"),
@@ -2185,12 +2186,13 @@ mod tests {
 
     /// The window components and the function of `ui_bridge` that alone makes each, with its
     /// words: a global is per window, so a window made any other way would show no words.
-    const MADE_BY: [(&str, &str); 6] = [
+    const MADE_BY: [(&str, &str); 7] = [
         ("MainWindow", "new_main_window"),
         ("NoticeWindow", "new_notice_window"),
         ("JobWindow", "new_job_window"),
         ("PhotoWindow", "new_photo_window"),
         ("TextWindow", "new_text_window"),
+        ("PdfWindow", "new_pdf_window"),
         ("JobTray", "new_job_tray"),
     ];
 
@@ -2239,7 +2241,8 @@ mod tests {
         assert!(
             found.is_empty(),
             "windows made without their words (call ui_bridge::{{new_main_window, \
-             new_notice_window, new_job_window, new_photo_window, new_job_tray}}): {found:#?}"
+             new_notice_window, new_job_window, new_photo_window, new_text_window, \
+             new_pdf_window, new_job_tray}}): {found:#?}"
         );
         assert_eq!(makers, MADE_BY.len());
     }

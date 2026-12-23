@@ -40,6 +40,7 @@ mod outside;
 mod pack;
 mod pane_menus;
 mod panel;
+mod pdf_viewer;
 mod photo;
 mod pick;
 mod pointer;

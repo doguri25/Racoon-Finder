@@ -1,0 +1,425 @@
+// What the windows of the text viewer and the PDF viewer are made of besides what they show: small
+// buttons, the bar of the place, what is said over their foot, the search and the field for a
+// number at it. What each does is said where it is used.
+
+import { Theme } from "theme.slint";
+import { ToolButton, TextButton, Field } from "widgets.slint";
+import { Shortcuts } from "shortcuts.slint";
+import { Icon } from "icons.slint";
+import { Tr } from "tr.slint";
+
+// A small button that is on or off, with a sign or an icon on it.
+export component Toggle inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> label;
+    in property <string> keys;
+    in property <bool> on;
+    callback clicked();
+
+    width: max(32px, sign.preferred-width + 2 * Theme.gap-s);
+    height: 32px;
+    border-radius: Theme.radius;
+    border-width: root.on ? (Theme.marks ? 2px : 1px) : 0px;
+    border-color: Theme.accent;
+    background: root.on ? Theme.selection : touch.has-hover ? Theme.raised : transparent;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-description: root.keys;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    sign := Text {
+        accessible-role: none;
+        text: root.text;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.icon != "": Icon {
+        width: 18px;
+        height: 18px;
+        name: root.icon;
+        color: Theme.text;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+    // One that says all of it itself needs none.
+    if root.text != root.label: Tooltip {
+        text: @markdown("\{Shortcuts.tip(root.label, root.keys)}");
+    }
+}
+
+// A button that says what is chosen, or where the viewer is, and changes that.
+export component SaidButton inherits Rectangle {
+    in property <string> text;
+    // What it is about.
+    in property <string> label;
+    in property <string> keys;
+    callback clicked();
+
+    width: said.preferred-width + 2 * Theme.gap-s;
+    height: 32px;
+    border-radius: Theme.radius;
+    background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.raised : transparent;
+    accessible-role: button;
+    accessible-label: root.label + ": " + root.text;
+    accessible-description: root.keys;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    said := Text {
+        accessible-role: none;
+        text: root.text;
+        font-size: Theme.font-small;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+    Tooltip {
+        text: @markdown("\{Shortcuts.tip(root.label, root.keys)}");
+    }
+}
+
+// The bar of the place in what the viewer shows: `at` from 0 at its start to 1 at its end, `shows`
+// how much of it the screen has. It goes down the side, or `across` the foot.
+export component PlaceBar inherits Rectangle {
+    in property <float> at;
+    in property <float> shows;
+    in property <bool> across;
+    callback moved(at: float);
+
+    // Where the thumb is while it is dragged.
+    private property <float> dragged;
+    private property <length> long: root.across ? root.width : root.height;
+    private property <length> thumb-long: max(28px, root.shows * root.long);
+    private property <length> free: max(1px, root.long - root.thumb-long);
+    private property <length> begin: (touch.drags ? root.dragged : root.at) * root.free;
+    private property <length> beside: touch.drags || touch.has-hover ? 3px : 5px;
+
+    visible: root.shows < 1;
+
+    thumb := Rectangle {
+        x: root.across ? root.begin : root.beside;
+        y: root.across ? root.beside : root.begin;
+        width: root.across ? root.thumb-long : parent.width - 2 * root.beside;
+        height: root.across ? parent.height - 2 * root.beside : root.thumb-long;
+        border-radius: min(self.width, self.height) / 2;
+        background: touch.drags || touch.has-hover ? Theme.muted : Theme.faint;
+    }
+    touch := TouchArea {
+        // How far past the start of the thumb it was taken, and that it is held: with the left
+        // button, not another one.
+        property <length> hold;
+        property <bool> drags;
+        property <length> along: root.across ? self.mouse-x : self.mouse-y;
+
+        function drag() {
+            root.dragged = clamp((self.along - self.hold) / root.free, 0, 1);
+            root.moved(root.dragged);
+        }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                root.dragged = root.at;
+                self.drags = true;
+                if (self.along >= root.begin && self.along < root.begin + root.thumb-long) {
+                    self.hold = self.along - root.begin;
+                } else {
+                    // Beside the thumb, its middle comes under the pointer.
+                    self.hold = root.thumb-long / 2;
+                    self.drag();
+                }
+            } else if (event.kind == PointerEventKind.cancel || (event.button == PointerEventButton.left && event.kind == PointerEventKind.up)) {
+                self.drags = false;
+            }
+        }
+        moved => {
+            if (self.drags) {
+                self.drag();
+            }
+        }
+    }
+}
+
+// A button on what is said over what the viewer shows, in the colors of a notice.
+component NoteButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.gap-s;
+        padding-right: Theme.gap-s;
+
+        Text {
+            text: root.text;
+            color: Theme.toast-link;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+    Rectangle {
+        y: Theme.gap-xs;
+        height: parent.height - 2 * Theme.gap-xs;
+        border-radius: Theme.radius;
+        background: touch.pressed ? Theme.toast-pressed : touch.has-hover ? Theme.toast-hover : transparent;
+    }
+}
+
+// What is said over the foot of what a viewer shows, `room` wide, until it is `seen`.
+export component ViewerNote inherits Rectangle {
+    in property <string> note;
+    in property <length> room;
+    // Reading the file again helps with it.
+    in property <bool> reloads;
+    callback reload();
+    callback seen();
+
+    width: min(root.room - 2 * Theme.gap-m, said.preferred-width);
+    height: max(40px, Theme.line(Theme.font-body) + 16px);
+    border-radius: Theme.radius;
+    background: Theme.toast-bg;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: Theme.shadow-toast;
+    accessible-role: text;
+    accessible-label: root.note;
+
+    TouchArea { }
+    said := HorizontalLayout {
+        padding-left: Theme.gap-l;
+        padding-right: Theme.gap-s;
+        spacing: Theme.gap-s;
+
+        Text {
+            text: root.note;
+            color: Theme.toast-text;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if root.reloads: NoteButton {
+            text: Tr.text-reload;
+            clicked => {
+                root.reload();
+            }
+        }
+        NoteButton {
+            text: Tr.text-note-close;
+            clicked => {
+                root.seen();
+            }
+        }
+    }
+}
+
+// A bar at the foot of a viewer, which the pointer does not go through.
+export component FootBar inherits Rectangle {
+    background: Theme.panel;
+
+    TouchArea { }
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.border;
+    }
+    @children
+}
+
+// The search in a bar `bar-height` high: what is looked for and how, how many places there are, and
+// the ways to the next and the previous one.
+export component FindBar inherits HorizontalLayout {
+    in property <length> bar-height;
+    in-out property <string> text <=> field.text;
+    in property <bool> regex;
+    in property <bool> exact-case;
+    in property <bool> wrong;
+    in property <string> tally;
+    in property <string> next-keys;
+    in property <string> previous-keys;
+    // A key the field does not take itself.
+    callback key(event: KeyEvent) -> EventResult;
+    callback written(text: string, regex: bool, exact-case: bool);
+    callback next();
+    callback previous();
+    callback close();
+
+    // The keys go to the field, with all its text picked.
+    public function take-focus() {
+        field.take-focus-all();
+    }
+
+    padding-left: Theme.gap-m;
+    padding-right: Theme.gap-m;
+    padding-top: (root.bar-height - 36px) / 2;
+    padding-bottom: self.padding-top;
+    spacing: Theme.gap-xs;
+
+    field := Field {
+        icon: "search";
+        hint: Tr.text-find;
+        label: Tr.text-find;
+        wrong: root.wrong;
+        key(event) => {
+            root.key(event)
+        }
+        edited(text) => {
+            root.written(text, root.regex, root.exact-case);
+        }
+        accepted => {
+            root.next();
+        }
+    }
+    Text {
+        width: max(self.preferred-width, 5 * Theme.font-body);
+        text: root.tally;
+        color: root.wrong ? Theme.text : Theme.muted;
+        font-size: Theme.font-small;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    VerticalLayout {
+        horizontal-stretch: 0;
+        alignment: center;
+
+        Toggle {
+            text: "Aa";
+            label: Tr.text-exact-case;
+            on: root.exact-case;
+            clicked => {
+                root.written(field.text, root.regex, !root.exact-case);
+            }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 0;
+        alignment: center;
+
+        Toggle {
+            text: ".*";
+            label: Tr.text-regex;
+            on: root.regex;
+            clicked => {
+                root.written(field.text, !root.regex, root.exact-case);
+            }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 0;
+        alignment: center;
+
+        ToolButton {
+            icon: "sort-up";
+            label: Tr.text-find-previous;
+            keys: root.previous-keys;
+            clicked => {
+                root.previous();
+            }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 0;
+        alignment: center;
+
+        ToolButton {
+            icon: "sort-down";
+            label: Tr.text-find-next;
+            keys: root.next-keys;
+            clicked => {
+                root.next();
+            }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 0;
+        alignment: center;
+
+        ToolButton {
+            icon: "close";
+            label: Tr.text-close-bar;
+            clicked => {
+                root.close();
+            }
+        }
+    }
+}
+
+// The field for the number of a line or a page to go to, in a bar `bar-height` high.
+export component NumberBar inherits HorizontalLayout {
+    in property <length> bar-height;
+    in property <string> label;
+    callback key(event: KeyEvent) -> EventResult;
+    callback chosen(text: string);
+    callback close();
+
+    // The keys go to the field, which is empty again.
+    public function take-focus() {
+        field.text = "";
+        field.take-focus();
+    }
+
+    padding-left: Theme.gap-m;
+    padding-right: Theme.gap-m;
+    padding-top: (root.bar-height - 36px) / 2;
+    padding-bottom: self.padding-top;
+    spacing: Theme.gap-xs;
+
+    field := Field {
+        hint: root.label;
+        label: root.label;
+        key(event) => {
+            // Enter goes there, with Shift too, which goes back in the search.
+            event.text == Key.Return ? reject : root.key(event)
+        }
+        accepted(text) => {
+            root.chosen(text);
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 0;
+        alignment: center;
+
+        TextButton {
+            text: Tr.text-line-go;
+            clicked => {
+                root.chosen(field.text);
+            }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 0;
+        alignment: center;
+
+        ToolButton {
+            icon: "close";
+            label: Tr.text-close-bar;
+            clicked => {
+                root.close();
+            }
+        }
+    }
+}

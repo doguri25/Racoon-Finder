@@ -124,9 +124,9 @@ use crate::settings::{
 use crate::state::long_press::Spot;
 use crate::state::{
     AppState, ClipboardFailure, Column, DropSpot, Effect, Flight, Hover, JobSeed, LEFT, Layout,
-    LinkFacts, MenuShown, Paging, PathForm, RIGHT, SavedPlace, Screen, ShellWork, Subfolders,
-    TRASH_COMMANDS, TreeMode, Unkept, asked_target, by_trash, dropped_effect, preview_width,
-    start_folders, start_place,
+    LinkFacts, MenuShown, Paging, PathForm, PickedIn, RIGHT, SavedPlace, Screen, ShellWork,
+    Subfolders, TRASH_COMMANDS, TreeMode, Unkept, asked_target, by_trash, dropped_effect,
+    preview_width, start_folders, start_place,
 };
 use crate::ui_bridge::{
     self, PaneModels, PickModels, PreviewModels, PropertiesModels, RecentBlock, RecentFolder,
@@ -146,6 +146,7 @@ mod matcher;
 pub mod menus;
 mod newest;
 mod pack;
+mod pdf;
 mod persist;
 mod photo;
 mod photo_reader;
@@ -170,6 +171,7 @@ use clipboard::{Clipper, Done, OsClipboard};
 use drops::{DropTarget, WindowDrops};
 use matcher::Matcher;
 use newest::Outcome;
+use pdf::PdfPlace;
 pub use persist::{FINAL_SAVE_WAIT, RESTORE_WAIT, RESTORE_WORKERS, SAVE_DELAY};
 use persist::{SaveLedger, WindowKept, logical, look_for, wait_for};
 pub(crate) use persist::{
@@ -2432,6 +2434,8 @@ pub struct Controller {
     photos: PhotoPlace,
     /// The text viewer (VIEW-06).
     text: TextPlace,
+    /// The PDF viewer (VIEW-05).
+    pdf: PdfPlace,
     /// The thumbnails of the icon views, and the icon size of Ctrl+wheel and a pinch.
     thumber: Thumber,
     /// The workers of the properties window: what the listing does not tell and the count of
@@ -2496,6 +2500,8 @@ struct Shared {
     photo_kept: Rc<RefCell<WindowKept>>,
     /// Those of the text viewer's window.
     text_kept: Rc<RefCell<WindowKept>>,
+    /// Those of the PDF viewer's window.
+    pdf_kept: Rc<RefCell<WindowKept>>,
 }
 
 impl Shared {
@@ -2507,6 +2513,7 @@ impl Shared {
             job_kept: Rc::new(RefCell::new(WindowKept::job(&settings))),
             photo_kept: Rc::new(RefCell::new(WindowKept::photo(&settings))),
             text_kept: Rc::new(RefCell::new(WindowKept::text(&settings))),
+            pdf_kept: Rc::new(RefCell::new(WindowKept::pdf(&settings))),
             ledger: Rc::new(RefCell::new(SaveLedger::new(
                 settings.to_text().unwrap_or_default(),
                 saver.writable(),
@@ -2670,6 +2677,7 @@ impl Controller {
             frame_timer: slint::Timer::default(),
             photos: PhotoPlace::new(id, shared.files.readable(), shared.photo_kept),
             text: TextPlace::new(id, shared.files.readable(), shared.text_kept),
+            pdf: PdfPlace::new(id, shared.files.readable(), shared.pdf_kept),
             thumber,
             measurer: measurer(id, shared.files.readable()),
             hasher: hasher(id, shared.files.readable()),
@@ -2716,6 +2724,7 @@ impl Controller {
             job_kept: Rc::clone(&self.panel.kept),
             photo_kept: Rc::clone(&self.photos.kept),
             text_kept: Rc::clone(&self.text.kept),
+            pdf_kept: Rc::clone(&self.pdf.kept),
         }
     }
 
@@ -2765,6 +2774,7 @@ impl Controller {
             state.set_archive_settings(settings.archives);
             state.set_photo_settings(settings.photos);
             state.set_text_settings(settings.text);
+            state.set_pdf_settings(settings.pdf);
         }
         state.offer_system_menu(rf_platform::shell::SYSTEM_MENU);
         state.set_removal_offer(self.removal.borrow().as_ref().and_then(|c| c.offer));
@@ -4245,6 +4255,7 @@ impl Controller {
                 Effect::NewWindow | Effect::OpenWindow { .. } => self.open_window(effect),
                 Effect::ShowPhotos(photos) => self.show_photos(photos),
                 Effect::ShowText(path) => self.show_text(path),
+                Effect::ShowPdf(path) => self.show_pdf(path),
                 Effect::CloseWindow => self.close_later(),
                 Effect::AskQuit => self.quit_later(),
                 Effect::CheckTrash { .. }
@@ -4371,7 +4382,8 @@ impl Controller {
             Done::Text { token, result } => {
                 self.update(|state| state.checksum_copied(token, result));
             }
-            Done::Picked(result) => self.text_copied(result.is_ok()),
+            Done::Picked(PickedIn::Text, result) => self.text_copied(result.is_ok()),
+            Done::Picked(PickedIn::Pdf, result) => self.pdf_copied(result.is_ok()),
             Done::Cleared { change, result } => {
                 self.update(|state| state.clipboard_cleared(change, result));
             }
@@ -4516,6 +4528,7 @@ impl Controller {
             | Effect::CloseWindow
             | Effect::ShowPhotos(_)
             | Effect::ShowText(_)
+            | Effect::ShowPdf(_)
             | Effect::AskQuit => {}
         }
     }
@@ -4708,6 +4721,7 @@ impl Controller {
             | Effect::CloseWindow
             | Effect::ShowPhotos(_)
             | Effect::ShowText(_)
+            | Effect::ShowPdf(_)
             | Effect::AskQuit => {}
         }
     }
@@ -5007,6 +5021,7 @@ impl Controller {
         }
         self.reword_photos();
         self.reword_text();
+        self.reword_pdf();
         self.tray.reword();
         for pane in &self.panes {
             pane.reword();
@@ -5577,6 +5592,7 @@ impl Controller {
     fn close_viewers(&self) {
         self.close_photos();
         self.close_text();
+        self.close_pdf();
     }
 
     /// The window hides, as the app ends after its event loop, as it closes, and behind the tray

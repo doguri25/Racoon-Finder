@@ -62,6 +62,15 @@ export global Theme {
     in property <color> scrim: #00000059;
     in property <color> scrim-light: #00000033;
 
+    // The pages of a document, which are white in every theme, and what lies over their letters:
+    // the places that were found, the one the search is at with its edge, and what is picked.
+    out property <color> paper: #FFFFFF;
+    out property <color> on-paper: #5C6370;
+    out property <color> paper-mark: #FFD54A66;
+    out property <color> paper-current: #FF9A3C80;
+    out property <color> paper-current-edge: #C2410C;
+    out property <color> paper-picked: #3B82F64D;
+
     // The font families (empty: the system's): of the window, of the lists of items, and the
     // fixed width one (empty: each system's own, `PreviewFont`).
     in property <string> font-ui: "";

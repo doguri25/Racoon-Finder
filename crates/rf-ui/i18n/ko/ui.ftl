@@ -58,6 +58,7 @@ command-pack = 압축하기…
 command-quick-look = 빠른 보기
 command-show-photos = 사진 뷰어로 보기
 command-show-text = 텍스트 뷰어로 보기
+command-show-pdf = PDF 뷰어로 보기
 command-open-terminal = 터미널에서 열기
 # 여러 폴더의 항목을 모은 목록에서: 항목이 든 폴더를 새 탭에 연다.
 command-open-location = 파일 위치 열기
@@ -382,6 +383,19 @@ text-full-screen-leave = 전체 화면 끝내기
 text-reading = 파일을 읽는 중…
 text-reload = 다시 읽기
 text-note-close = 닫기
+
+## PDF 뷰어의 단추와 칸. 다른 뷰어와 같은 단추는 위의 것을 쓴다.
+
+pdf-page = 쪽 번호
+pdf-fit-width = 너비에 맞추기
+pdf-fit-page = 쪽에 맞추기
+pdf-pairs = 두 쪽씩 보기
+pdf-side = 옆 막대
+pdf-outline = 목차
+pdf-pages = 쪽
+pdf-locked = 암호로 잠긴 문서입니다. 암호를 입력하세요.
+pdf-wrong-password = 암호가 맞지 않습니다. 다시 입력하세요.
+pdf-drawing = 쪽을 그리는 중…
 
 ## 트레이 아이콘의 메뉴
 

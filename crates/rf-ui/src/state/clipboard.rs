@@ -222,11 +222,18 @@ pub enum ClipboardWork {
     /// Put `text` on the clipboard (a checksum of the properties window); tell
     /// [`AppState::checksum_copied`] with `token` how it went.
     PutText { token: u64, text: String },
-    /// Put what is picked in the text viewer on the clipboard; tell it how it went.
-    PutPicked(String),
+    /// Put what is picked in a viewer on the clipboard; tell it how it went.
+    PutPicked(PickedIn, String),
     /// Empty the clipboard if its change count is still this one (nothing came since); tell
     /// [`AppState::clipboard_cleared`] how it went.
     ClearIf(u64),
+}
+
+/// The viewer something was picked in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickedIn {
+    Text,
+    Pdf,
 }
 
 /// A cut cancelled with Esc that the clipboard may still hold as the app ends

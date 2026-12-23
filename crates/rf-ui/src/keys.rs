@@ -784,14 +784,28 @@ pub enum TextKey {
 /// What `text`, held with `mods`, does in the text viewer on `os`; `None` for any other key, which
 /// does nothing there. While a field of the viewer has the keys, [`text_field_key`] tells it.
 pub fn text_key(text: &str, mods: Mods, os: Os) -> Option<TextKey> {
+    bound(text_bindings(os), text, mods)
+}
+
+/// What `text`, held with `mods`, does by the table `bindings`.
+fn bound<K: Copy + 'static>(
+    mut bindings: impl Iterator<Item = &'static (Chord, K)>,
+    text: &str,
+    mods: Mods,
+) -> Option<K> {
     let mut chars = text.chars();
     let (Some(c), None) = (chars.next(), chars.next()) else {
         return None;
     };
     let (c, held) = pressed(c, mods);
-    text_bindings(os)
-        .find(|(chord, _)| chord.matches(c, held))
-        .map(|(_, key)| *key)
+    let found = bindings.find(|(chord, _)| chord.matches(c, held));
+    found.map(|(_, key)| *key)
+}
+
+/// Whether `text`, held with `mods`, types letters in a field.
+fn is_typed(text: &str, mods: Mods) -> bool {
+    let alone = !mods.ctrl && !mods.meta;
+    alone && !text.chars().any(|c| c.is_control() || is_private_use(c))
 }
 
 /// What `text`, held with `mods`, does in the text viewer while a field of it has the keys: not
@@ -801,8 +815,7 @@ pub fn text_field_key(text: &str, mods: Mods, os: Os) -> Option<TextKey> {
     if mods == SHIFT && text.chars().eq([char::from(Key::Return)]) {
         return Some(TextKey::FindPrevious);
     }
-    let types = !mods.ctrl && !mods.meta;
-    if types && !text.chars().any(|c| c.is_control() || is_private_use(c)) {
+    if is_typed(text, mods) {
         return None;
     }
     text_key(text, mods, os).filter(|key| {
@@ -837,6 +850,91 @@ fn text_bindings(os: Os) -> impl Iterator<Item = &'static (Chord, TextKey)> {
         WINDOWS_TEXT
     };
     TEXT.iter().chain(own)
+}
+
+/// What a key does in the PDF viewer ([`pdf_key`], VIEW-05).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PdfKey {
+    Up,
+    Down,
+    /// Along pages that are wider than the window; else to the page before or the next one.
+    Left,
+    Right,
+    ScreenUp,
+    ScreenDown,
+    PreviousPage,
+    NextPage,
+    First,
+    Last,
+    GoToPage,
+    Larger,
+    Smaller,
+    ActualSize,
+    FitWidth,
+    FitPage,
+    /// Two pages beside each other, or one.
+    Pairs,
+    /// The outline and the small pages show beside the pages, or do not.
+    Side,
+    PickAll,
+    Copy,
+    Find,
+    FindNext,
+    FindPrevious,
+    /// The file is read again.
+    Reload,
+    FullScreen,
+    /// Esc: out of the search and the full screen, then out of the window.
+    Back,
+    /// The window closes at once.
+    Close,
+}
+
+/// What `text`, held with `mods`, does in the PDF viewer on `os`; `None` for any other key, which
+/// does nothing there. While a field of the viewer has the keys, [`pdf_field_key`] tells it.
+pub fn pdf_key(text: &str, mods: Mods, os: Os) -> Option<PdfKey> {
+    bound(pdf_bindings(os), text, mods)
+}
+
+/// What `text`, held with `mods`, does in the PDF viewer while a field of it has the keys, as
+/// [`text_field_key`] tells it for the text viewer.
+pub fn pdf_field_key(text: &str, mods: Mods, os: Os) -> Option<PdfKey> {
+    if mods == SHIFT && text.chars().eq([char::from(Key::Return)]) {
+        return Some(PdfKey::FindPrevious);
+    }
+    if is_typed(text, mods) {
+        return None;
+    }
+    pdf_key(text, mods, os).filter(|key| {
+        !matches!(
+            key,
+            PdfKey::Up
+                | PdfKey::Down
+                | PdfKey::Left
+                | PdfKey::Right
+                | PdfKey::First
+                | PdfKey::Last
+                | PdfKey::PickAll
+                | PdfKey::Copy
+        )
+    })
+}
+
+/// How `os` writes the key of `key` in the PDF viewer, the first of them.
+pub fn pdf_shortcut(key: PdfKey, os: Os) -> String {
+    pdf_bindings(os)
+        .find(|(_, bound)| *bound == key)
+        .map(|(chord, _)| label(*chord, os))
+        .unwrap_or_default()
+}
+
+fn pdf_bindings(os: Os) -> impl Iterator<Item = &'static (Chord, PdfKey)> {
+    let own = if os == Os::MacOs {
+        MACOS_PDF
+    } else {
+        WINDOWS_PDF
+    };
+    PDF.iter().chain(own)
 }
 
 /// The shortcuts of `os`, in the table's order: a command's first one is the one its menu
@@ -1450,6 +1548,75 @@ static MACOS_TEXT: &[(Chord, TextKey)] = &[
     (c('e', CMD), TextKey::Encodings),
     (c('f', CTL_CMD), TextKey::FullScreen),
     (c('w', CMD), TextKey::Close),
+];
+
+/// The PDF viewer's keys on every system.
+static PDF: &[(Chord, PdfKey)] = &[
+    (k(Key::UpArrow, NONE), PdfKey::Up),
+    (k(Key::DownArrow, NONE), PdfKey::Down),
+    (k(Key::LeftArrow, NONE), PdfKey::Left),
+    (k(Key::RightArrow, NONE), PdfKey::Right),
+    (k(Key::PageUp, NONE), PdfKey::ScreenUp),
+    (k(Key::Space, SHIFT), PdfKey::ScreenUp),
+    (k(Key::PageDown, NONE), PdfKey::ScreenDown),
+    (k(Key::Space, NONE), PdfKey::ScreenDown),
+    (k(Key::Home, NONE), PdfKey::First),
+    (k(Key::End, NONE), PdfKey::Last),
+    (k(Key::Escape, NONE), PdfKey::Back),
+];
+
+/// The PDF viewer's other keys on Windows and Linux: Adobe Reader's and the browsers'.
+static WINDOWS_PDF: &[(Chord, PdfKey)] = &[
+    (k(Key::PageUp, CTRL), PdfKey::PreviousPage),
+    (k(Key::PageDown, CTRL), PdfKey::NextPage),
+    (k(Key::Home, CTRL), PdfKey::First),
+    (k(Key::End, CTRL), PdfKey::Last),
+    (c('g', CTRL), PdfKey::GoToPage),
+    (c('+', CTRL), PdfKey::Larger),
+    (c('=', CTRL), PdfKey::Larger),
+    (c('=', CTRL_SHIFT), PdfKey::Larger),
+    (c('-', CTRL), PdfKey::Smaller),
+    (c('0', CTRL), PdfKey::FitPage),
+    (c('1', CTRL), PdfKey::ActualSize),
+    (c('2', CTRL), PdfKey::FitWidth),
+    (c('3', CTRL), PdfKey::Pairs),
+    (k(Key::F4, NONE), PdfKey::Side),
+    (c('a', CTRL), PdfKey::PickAll),
+    (c('c', CTRL), PdfKey::Copy),
+    (k(Key::Insert, CTRL), PdfKey::Copy),
+    (c('f', CTRL), PdfKey::Find),
+    (k(Key::F3, NONE), PdfKey::FindNext),
+    (k(Key::F3, SHIFT), PdfKey::FindPrevious),
+    (k(Key::F5, NONE), PdfKey::Reload),
+    (k(Key::F11, NONE), PdfKey::FullScreen),
+    (c('w', CTRL), PdfKey::Close),
+];
+
+/// The PDF viewer's other keys on macOS: those of the text viewer there, with those above for the
+/// size of the pages.
+static MACOS_PDF: &[(Chord, PdfKey)] = &[
+    (k(Key::PageUp, CMD), PdfKey::PreviousPage),
+    (k(Key::PageDown, CMD), PdfKey::NextPage),
+    (k(Key::UpArrow, CMD), PdfKey::First),
+    (k(Key::DownArrow, CMD), PdfKey::Last),
+    (c('l', CMD), PdfKey::GoToPage),
+    (c('+', CMD), PdfKey::Larger),
+    (c('=', CMD), PdfKey::Larger),
+    (c('=', CMD_SHIFT), PdfKey::Larger),
+    (c('-', CMD), PdfKey::Smaller),
+    (c('0', CMD), PdfKey::FitPage),
+    (c('1', CMD), PdfKey::ActualSize),
+    (c('2', CMD), PdfKey::FitWidth),
+    (c('3', CMD), PdfKey::Pairs),
+    (c('t', CMD_OPT), PdfKey::Side),
+    (c('a', CMD), PdfKey::PickAll),
+    (c('c', CMD), PdfKey::Copy),
+    (c('f', CMD), PdfKey::Find),
+    (c('g', CMD), PdfKey::FindNext),
+    (c('g', CMD_SHIFT), PdfKey::FindPrevious),
+    (c('r', CMD), PdfKey::Reload),
+    (c('f', CTL_CMD), PdfKey::FullScreen),
+    (c('w', CMD), PdfKey::Close),
 ];
 
 #[cfg(test)]
@@ -2917,6 +3084,97 @@ mod tests {
             (key(Key::PageDown), NONE, T::PageDown),
             (text("g"), CTRL, T::GoToLine),
             (text("f"), CTRL, T::Find),
+        ] {
+            assert_eq!(does(&text, mods), Some(expected), "{text:?} {mods:?}");
+        }
+    }
+
+    #[test]
+    fn the_pdf_viewer_has_keys_of_its_own() {
+        use PdfKey as P;
+        for os in [Os::Windows, Os::MacOs, Os::Other] {
+            let does = |text: &str, mods: Mods| pdf_key(text, mods, os);
+            for (text, mods, expected) in [
+                (key(Key::DownArrow), NONE, P::Down),
+                (key(Key::LeftArrow), NONE, P::Left),
+                (key(Key::PageUp), NONE, P::ScreenUp),
+                (text(" "), NONE, P::ScreenDown),
+                (text(" "), SHIFT, P::ScreenUp),
+                (key(Key::Home), NONE, P::First),
+                (key(Key::Escape), NONE, P::Back),
+                // Ctrl on Windows and Linux, ⌘ on macOS.
+                (key(Key::PageDown), CTRL, P::NextPage),
+                (text("="), CTRL, P::Larger),
+                (text("+"), CTRL_SHIFT, P::Larger),
+                (text("0"), CTRL, P::FitPage),
+                (text("1"), CTRL, P::ActualSize),
+                (text("2"), CTRL, P::FitWidth),
+                (text("3"), CTRL, P::Pairs),
+                (text("a"), CTRL, P::PickAll),
+                (text("c"), CTRL, P::Copy),
+                (text("f"), CTRL, P::Find),
+                (text("w"), CTRL, P::Close),
+            ] {
+                assert_eq!(
+                    does(&text, mods),
+                    Some(expected),
+                    "{os:?} {text:?} {mods:?}"
+                );
+            }
+            // A viewer writes nothing: a letter alone does nothing, nor does a key of the panes.
+            for (text, mods) in [
+                (text("a"), NONE),
+                (key(Key::Delete), NONE),
+                (key(Key::Return), NONE),
+                (key(Key::F2), NONE),
+                (text("v"), CTRL),
+                (String::new(), NONE),
+            ] {
+                assert_eq!(does(&text, mods), None, "{os:?} {text:?} {mods:?}");
+            }
+        }
+        for (os, text, mods, expected) in [
+            (Os::Windows, key(Key::F3), NONE, P::FindNext),
+            (Os::MacOs, text("g"), CMD_SHIFT, P::FindPrevious),
+            (Os::Windows, text("g"), CTRL, P::GoToPage),
+            (Os::MacOs, text("l"), CMD, P::GoToPage),
+            (Os::Windows, key(Key::End), CTRL, P::Last),
+            (Os::MacOs, key(Key::DownArrow), CMD, P::Last),
+            (Os::Other, key(Key::F4), NONE, P::Side),
+            (Os::MacOs, text("t"), CMD_OPT, P::Side),
+            (Os::Windows, key(Key::F5), NONE, P::Reload),
+            (Os::MacOs, text("f"), CTL_CMD, P::FullScreen),
+        ] {
+            assert_eq!(pdf_key(&text, mods, os), Some(expected), "{os:?} {text:?}");
+        }
+        assert_eq!(pdf_shortcut(P::Find, Os::Windows), "Ctrl+F");
+        assert_eq!(pdf_shortcut(P::Side, Os::Windows), "F4");
+        assert_eq!(pdf_shortcut(P::FindNext, Os::MacOs), "\u{2318}G");
+    }
+
+    #[test]
+    fn a_field_of_the_pdf_viewer_keeps_the_keys_it_needs() {
+        use PdfKey as P;
+        let does = |text: &str, mods: Mods| pdf_field_key(text, mods, Os::Windows);
+        // Typing (a password may have spaces), moving in what is typed, copying of it.
+        for (text, mods) in [
+            (text("a"), NONE),
+            (text(" "), NONE),
+            (text(" "), SHIFT),
+            (key(Key::LeftArrow), NONE),
+            (key(Key::Home), NONE),
+            (text("a"), CTRL),
+            (text("c"), CTRL),
+            (key(Key::Return), NONE),
+        ] {
+            assert_eq!(does(&text, mods), None, "{text:?} {mods:?}");
+        }
+        for (text, mods, expected) in [
+            (key(Key::Return), SHIFT, P::FindPrevious),
+            (key(Key::F3), NONE, P::FindNext),
+            (key(Key::Escape), NONE, P::Back),
+            (key(Key::PageDown), NONE, P::ScreenDown),
+            (text("g"), CTRL, P::GoToPage),
         ] {
             assert_eq!(does(&text, mods), Some(expected), "{text:?} {mods:?}");
         }

@@ -1,4 +1,5 @@
-//! What was found in the file of the text viewer (VIEW-06), and which of it is the next one.
+//! What was found in the file of the text viewer (VIEW-06) or of the PDF viewer (VIEW-05), whose
+//! rows are its pages, and which of it is the next one.
 //!
 //! The worker (`file_reader`) goes from where the search began to the end of the file
 //! and then round from its start, and tells what it finds as it goes. So the first place shows at
@@ -130,6 +131,16 @@ impl Searched {
                 .ok()
         });
         (all, place.map(|place| place + 1))
+    }
+
+    /// The places that were found in the row `row`, in its order.
+    pub fn in_row(&self, row: u64) -> impl Iterator<Item = &Hit> {
+        let of = |hits: &[Hit]| {
+            let from = hits.partition_point(|hit| hit.row < row);
+            from..from + hits[from..].partition_point(|hit| hit.row == row)
+        };
+        let before = &self.before[of(&self.before)];
+        before.iter().chain(&self.after[of(&self.after)])
     }
 
     /// The worker found `hits`; gives the place to go to, when it is the first.

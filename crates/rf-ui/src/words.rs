@@ -22,6 +22,7 @@ use rf_jobs::{
 use rf_platform::dnd::DropEffect;
 use rf_platform::shell::App;
 use rf_platform::{KnownFolder, LinkKind};
+use rf_preview::pdf::{NoPage, NoPdf};
 use rf_update::{UpdateError, Version};
 use rf_vfs::{PackFormat, ShellPlace};
 
@@ -35,6 +36,7 @@ use crate::pick::Validity;
 use crate::search::{Search, SearchError, SearchField, SearchKind};
 use crate::state::drop_rule::{DropChoice, Refusal};
 use crate::state::finding::Tally;
+use crate::state::pdf_viewer::{self, NoDocument};
 use crate::state::photo::{Loaded, NoPhoto};
 use crate::state::text_viewer::{FileFacts, MOST_COPIED, NoText, Note};
 use crate::state::{ClipboardFailure, Column};
@@ -3902,6 +3904,71 @@ pub fn text_tally(tally: Tally) -> String {
             format!("{} / {}", grouped(place as u64), grouped(count as u64))
         }
     }
+}
+
+/// The notice when the window of the PDF viewer could not be made.
+pub fn pdf_window_failed() -> &'static str {
+    t_static("pdf-window-failed")
+}
+
+/// The title of the PDF viewer's window, which shows the file called `name`.
+pub fn pdf_window_title(name: &str) -> String {
+    t(
+        "pdf-window-title",
+        &[
+            ("name", name.into()),
+            ("app", rf_core::identity::DISPLAY_NAME.into()),
+        ],
+    )
+}
+
+/// What shows in the place of a PDF file that does not. For one whose password is asked for there
+/// is a field instead.
+pub fn no_pdf(why: NoDocument) -> &'static str {
+    match why {
+        NoDocument::OnlineOnly => t_static("text-online-only"),
+        NoDocument::LockedArchive => t_static("pdf-locked-archive"),
+        NoDocument::Unavailable => t_static("pdf-unavailable"),
+        NoDocument::Pdf(why) => match why {
+            NoPdf::Broken => t_static("pdf-broken"),
+            NoPdf::Locked | NoPdf::WrongPassword => t_static("preview-locked"),
+            NoPdf::UnknownLock => t_static("pdf-unknown-lock"),
+            NoPdf::TooLarge => t_static("pdf-too-large"),
+            NoPdf::NoPages => t_static("pdf-no-pages"),
+        },
+    }
+}
+
+/// What shows in the place of a page that does not.
+pub fn no_pdf_page(why: NoPage) -> &'static str {
+    match why {
+        NoPage::TooMuch => t_static("pdf-page-too-much"),
+        NoPage::Failed | NoPage::Stopped => t_static("pdf-page-failed"),
+    }
+}
+
+/// The name of the page `page` of a PDF file, counted from zero.
+pub fn pdf_page_name(page: usize) -> String {
+    let number = grouped_count(page as u64 + 1);
+    t("pdf-page-name", &[("number", number)])
+}
+
+/// What is said over the pages of a PDF file.
+pub fn pdf_note(note: &pdf_viewer::Note) -> String {
+    let said = match note {
+        pdf_viewer::Note::Changed => t_static("text-changed"),
+        pdf_viewer::Note::Copied => t_static("text-copied"),
+        pdf_viewer::Note::NotCopied => t_static("text-not-copied"),
+        pdf_viewer::Note::TooMuch => {
+            let limit = format_size(crate::pdf::MOST_COPIED as u64);
+            return t("text-too-much", &[("limit", limit.into())]);
+        }
+        pdf_viewer::Note::NoLetters => t_static("pdf-no-letters"),
+        pdf_viewer::Note::Web(address) => {
+            return t("pdf-web", &[("address", address.as_str().into())]);
+        }
+    };
+    said.to_owned()
 }
 
 /// The name of an encoding the text viewer reads a file in.

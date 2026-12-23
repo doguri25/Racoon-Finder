@@ -11,9 +11,9 @@
 
 import { Palette } from "std-widgets.slint";
 import { Theme, SelectedMark } from "theme.slint";
-import { ToolButton, TextButton, Field } from "widgets.slint";
+import { ToolButton } from "widgets.slint";
+import { Toggle, SaidButton, PlaceBar, ViewerNote, FootBar, FindBar, NumberBar } from "viewer-parts.slint";
 import { PreviewFont } from "preview.slint";
-import { Shortcuts } from "shortcuts.slint";
 import { Icon } from "icons.slint";
 import { Tr } from "tr.slint";
 
@@ -63,181 +63,6 @@ export struct TextKeys {
     full-screen: string,
 }
 
-// A small button that is on or off, with a sign or an icon on it.
-component Toggle inherits Rectangle {
-    in property <string> text;
-    in property <string> icon;
-    in property <string> label;
-    in property <string> keys;
-    in property <bool> on;
-    callback clicked();
-
-    width: max(32px, sign.preferred-width + 2 * Theme.gap-s);
-    height: 32px;
-    border-radius: Theme.radius;
-    border-width: root.on ? (Theme.marks ? 2px : 1px) : 0px;
-    border-color: Theme.accent;
-    background: root.on ? Theme.selection : touch.has-hover ? Theme.raised : transparent;
-    accessible-role: checkbox;
-    accessible-label: root.label;
-    accessible-description: root.keys;
-    accessible-checkable: true;
-    accessible-checked: root.on;
-    accessible-action-default => {
-        root.clicked();
-    }
-
-    sign := Text {
-        accessible-role: none;
-        text: root.text;
-        color: Theme.text;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    if root.icon != "": Icon {
-        width: 18px;
-        height: 18px;
-        name: root.icon;
-        color: Theme.text;
-    }
-    touch := TouchArea {
-        clicked => {
-            root.clicked();
-        }
-    }
-    Tooltip {
-        text: @markdown("\{Shortcuts.tip(root.label, root.keys)}");
-    }
-}
-
-// The button that says which encoding the file is read in, and opens the list of them.
-component EncodingButton inherits Rectangle {
-    in property <string> text;
-    in property <string> keys;
-    callback clicked();
-
-    width: said.preferred-width + 2 * Theme.gap-s;
-    height: 32px;
-    border-radius: Theme.radius;
-    background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.raised : transparent;
-    accessible-role: button;
-    accessible-label: Tr.text-encoding + ": " + root.text;
-    accessible-description: root.keys;
-    accessible-action-default => {
-        root.clicked();
-    }
-
-    said := Text {
-        accessible-role: none;
-        text: root.text;
-        font-size: Theme.font-small;
-        color: Theme.text;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    touch := TouchArea {
-        clicked => {
-            root.clicked();
-        }
-    }
-    Tooltip {
-        text: @markdown("\{Shortcuts.tip(Tr.text-encoding, root.keys)}");
-    }
-}
-
-// The bar of the place in the file: `at` from 0 at its start to 1 at its end, `shows` how much of
-// it the screen has.
-component PlaceBar inherits Rectangle {
-    in property <float> at;
-    in property <float> shows;
-    callback moved(at: float);
-
-    // Where the thumb is while it is dragged.
-    private property <float> dragged;
-    private property <length> thumb-height: max(28px, root.shows * root.height);
-    private property <length> free: max(1px, root.height - root.thumb-height);
-
-    width: 14px;
-    visible: root.shows < 1;
-
-    thumb := Rectangle {
-        x: touch.drags || touch.has-hover ? 3px : 5px;
-        y: (touch.drags ? root.dragged : root.at) * root.free;
-        width: parent.width - 2 * self.x;
-        height: root.thumb-height;
-        border-radius: self.width / 2;
-        background: touch.drags || touch.has-hover ? Theme.muted : Theme.faint;
-    }
-    touch := TouchArea {
-        // How far under the top of the thumb it was taken, and that it is held: with the left
-        // button, not another one.
-        property <length> hold;
-        property <bool> drags;
-
-        function drag() {
-            root.dragged = clamp((self.mouse-y - self.hold) / root.free, 0, 1);
-            root.moved(root.dragged);
-        }
-        pointer-event(event) => {
-            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
-                root.dragged = root.at;
-                self.drags = true;
-                if (self.mouse-y >= thumb.y && self.mouse-y < thumb.y + thumb.height) {
-                    self.hold = self.mouse-y - root.at * root.free;
-                } else {
-                    // Beside the thumb, its middle comes under the pointer.
-                    self.hold = root.thumb-height / 2;
-                    self.drag();
-                }
-            } else if (event.kind == PointerEventKind.cancel || (event.button == PointerEventButton.left && event.kind == PointerEventKind.up)) {
-                self.drags = false;
-            }
-        }
-        moved => {
-            if (self.drags) {
-                self.drag();
-            }
-        }
-    }
-}
-
-// A button on what is said beside the text, in the colors of a notice.
-component NoteButton inherits Rectangle {
-    in property <string> text;
-    callback clicked();
-
-    horizontal-stretch: 0;
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-action-default => {
-        root.clicked();
-    }
-
-    HorizontalLayout {
-        padding-left: Theme.gap-s;
-        padding-right: Theme.gap-s;
-
-        Text {
-            text: root.text;
-            color: Theme.toast-link;
-            font-weight: 600;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-    }
-    touch := TouchArea {
-        clicked => {
-            root.clicked();
-        }
-    }
-    Rectangle {
-        y: Theme.gap-xs;
-        height: parent.height - 2 * Theme.gap-xs;
-        border-radius: Theme.radius;
-        background: touch.pressed ? Theme.toast-pressed : touch.has-hover ? Theme.toast-hover : transparent;
-    }
-}
-
 export component TextWindow inherits Window {
     in property <string> window-title;
     // The theme, the density and the size of text of the settings, as the main window has them.
@@ -271,7 +96,7 @@ export component TextWindow inherits Window {
     // The search shows, or the field for the number of a line.
     in property <bool> finds;
     in property <bool> asks-line;
-    in-out property <string> find-text <=> find-field.text;
+    in-out property <string> find-text <=> find-bar.text;
     in property <bool> regex;
     in property <bool> exact-case;
     in property <bool> wrong;
@@ -367,11 +192,10 @@ export component TextWindow inherits Window {
 
     // The keys go to the field that shows, with all its text picked; or back to the text.
     public function focus-find() {
-        find-field.take-focus-all();
+        find-bar.take-focus();
     }
     public function focus-line() {
-        line-field.text = "";
-        line-field.take-focus();
+        line-bar.take-focus();
     }
     public function focus-text() {
         keys-of-window.focus();
@@ -574,6 +398,7 @@ export component TextWindow inherits Window {
         place := PlaceBar {
             x: parent.width - self.width;
             y: 0;
+            width: 14px;
             height: parent.height;
             at: root.bar-at;
             shows: root.bar-shows;
@@ -593,217 +418,76 @@ export component TextWindow inherits Window {
         }
 
         // What is said beside the text lies over its foot.
-        if root.note != "": Rectangle {
+        if root.note != "": ViewerNote {
             x: (parent.width - self.width) / 2;
             y: parent.height - self.height - Theme.gap-m;
-            width: min(parent.width - 2 * Theme.gap-m, said.preferred-width);
-            height: max(40px, Theme.line(Theme.font-body) + 16px);
-            border-radius: Theme.radius;
-            background: Theme.toast-bg;
-            drop-shadow-blur: 12px;
-            drop-shadow-offset-y: 4px;
-            drop-shadow-color: Theme.shadow-toast;
-            accessible-role: text;
-            accessible-label: root.note;
-
-            TouchArea { }
-            said := HorizontalLayout {
-                padding-left: Theme.gap-l;
-                padding-right: Theme.gap-s;
-                spacing: Theme.gap-s;
-
-                Text {
-                    text: root.note;
-                    color: Theme.toast-text;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    accessible-role: none;
-                }
-                if root.note-reloads: NoteButton {
-                    text: Tr.text-reload;
-                    clicked => {
-                        root.act(TextAct.reload);
-                    }
-                }
-                NoteButton {
-                    text: Tr.text-note-close;
-                    clicked => {
-                        root.note-seen();
-                    }
-                }
+            room: parent.width;
+            note: root.note;
+            reloads: root.note-reloads;
+            reload => {
+                root.act(TextAct.reload);
+            }
+            seen => {
+                root.note-seen();
             }
         }
     }
 
     // The search, or the number of a line.
-    Rectangle {
+    FootBar {
         x: 0;
         y: root.height - root.foot;
         width: root.width;
         height: root.bar-height;
         visible: root.finds || root.asks-line;
-        background: Theme.panel;
 
-        TouchArea { }
-        Rectangle {
-            y: 0;
-            height: 1px;
-            background: Theme.border;
-        }
-        HorizontalLayout {
+        find-bar := FindBar {
             visible: root.finds;
-            padding-left: Theme.gap-m;
-            padding-right: Theme.gap-m;
-            padding-top: (root.bar-height - 36px) / 2;
-            padding-bottom: self.padding-top;
-            spacing: Theme.gap-xs;
-
-            find-field := Field {
-                icon: "search";
-                hint: Tr.text-find;
-                label: Tr.text-find;
-                wrong: root.wrong;
-                key(event) => {
-                    root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta, true) ? accept : reject
-                }
-                edited(text) => {
-                    root.find-changed(text, root.regex, root.exact-case);
-                }
-                accepted => {
-                    root.act(TextAct.find-next);
-                }
+            bar-height: root.bar-height;
+            regex: root.regex;
+            exact-case: root.exact-case;
+            wrong: root.wrong;
+            tally: root.tally;
+            next-keys: root.keys.find-next;
+            previous-keys: root.keys.find-previous;
+            key(event) => {
+                root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta, true) ? accept : reject
             }
-            Text {
-                width: max(self.preferred-width, 5 * Theme.font-body);
-                text: root.tally;
-                color: root.wrong ? Theme.text : Theme.muted;
-                font-size: Theme.font-small;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            written(text, regex, exact-case) => {
+                root.find-changed(text, regex, exact-case);
             }
-            VerticalLayout {
-                horizontal-stretch: 0;
-                alignment: center;
-
-                Toggle {
-                    text: "Aa";
-                    label: Tr.text-exact-case;
-                    on: root.exact-case;
-                    clicked => {
-                        root.find-changed(find-field.text, root.regex, !root.exact-case);
-                    }
-                }
+            next => {
+                root.act(TextAct.find-next);
             }
-            VerticalLayout {
-                horizontal-stretch: 0;
-                alignment: center;
-
-                Toggle {
-                    text: ".*";
-                    label: Tr.text-regex;
-                    on: root.regex;
-                    clicked => {
-                        root.find-changed(find-field.text, !root.regex, root.exact-case);
-                    }
-                }
+            previous => {
+                root.act(TextAct.find-previous);
             }
-            VerticalLayout {
-                horizontal-stretch: 0;
-                alignment: center;
-
-                ToolButton {
-                    icon: "sort-up";
-                    label: Tr.text-find-previous;
-                    keys: root.keys.find-previous;
-                    clicked => {
-                        root.act(TextAct.find-previous);
-                    }
-                }
-            }
-            VerticalLayout {
-                horizontal-stretch: 0;
-                alignment: center;
-
-                ToolButton {
-                    icon: "sort-down";
-                    label: Tr.text-find-next;
-                    keys: root.keys.find-next;
-                    clicked => {
-                        root.act(TextAct.find-next);
-                    }
-                }
-            }
-            VerticalLayout {
-                horizontal-stretch: 0;
-                alignment: center;
-
-                ToolButton {
-                    icon: "close";
-                    label: Tr.text-close-bar;
-                    clicked => {
-                        root.act(TextAct.close-bar);
-                    }
-                }
+            close => {
+                root.act(TextAct.close-bar);
             }
         }
-        HorizontalLayout {
+        line-bar := NumberBar {
             visible: root.asks-line;
-            padding-left: Theme.gap-m;
-            padding-right: Theme.gap-m;
-            padding-top: (root.bar-height - 36px) / 2;
-            padding-bottom: self.padding-top;
-            spacing: Theme.gap-xs;
-
-            line-field := Field {
-                hint: Tr.text-line;
-                label: Tr.text-line;
-                key(event) => {
-                    // Enter goes there, with Shift too, which goes back in the search.
-                    event.text == Key.Return ? reject : root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta, true) ? accept : reject
-                }
-                accepted(text) => {
-                    root.line-chosen(text);
-                }
+            bar-height: root.bar-height;
+            label: Tr.text-line;
+            key(event) => {
+                root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta, true) ? accept : reject
             }
-            VerticalLayout {
-                horizontal-stretch: 0;
-                alignment: center;
-
-                TextButton {
-                    text: Tr.text-line-go;
-                    clicked => {
-                        root.line-chosen(line-field.text);
-                    }
-                }
+            chosen(text) => {
+                root.line-chosen(text);
             }
-            VerticalLayout {
-                horizontal-stretch: 0;
-                alignment: center;
-
-                ToolButton {
-                    icon: "close";
-                    label: Tr.text-close-bar;
-                    clicked => {
-                        root.act(TextAct.close-bar);
-                    }
-                }
+            close => {
+                root.act(TextAct.close-bar);
             }
         }
     }
 
-    bar := Rectangle {
+    FootBar {
         x: 0;
         y: root.height - self.height;
         width: root.width;
         height: root.bar-height;
-        background: Theme.panel;
 
-        TouchArea { }
-        Rectangle {
-            y: 0;
-            height: 1px;
-            background: Theme.border;
-        }
         HorizontalLayout {
             padding-left: Theme.gap-m;
             padding-right: Theme.gap-m;
@@ -830,8 +514,9 @@ export component TextWindow inherits Window {
                 padding-bottom: self.padding-top;
                 spacing: 2px;
 
-                chooser := EncodingButton {
+                chooser := SaidButton {
                     text: root.encoding;
+                    label: Tr.text-encoding;
                     keys: root.keys.encodings;
                     clicked => {
                         root.show-encodings();

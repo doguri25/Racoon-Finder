@@ -27,9 +27,10 @@ use rf_ui::{
     ConfirmView, ConflictView, DialogKind, DragPointer, DropPlace, ErrorView, FactRow, FileRow,
     FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph,
     JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PackView, PaneView,
-    PasswordView, PatternView, PhotoAct, PhotoFact, PhotoWindow, PickTarget, PickView,
-    PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView,
-    SearchView, StatusFit, TextLineView, TextWindow, Theme, VisitEntry,
+    PasswordView, PatternView, PdfArea, PdfHeadingView, PdfPageView, PdfPicture, PdfSmallView,
+    PdfWindow, PhotoAct, PhotoFact, PhotoWindow, PickTarget, PickView, PreflightView, PreviewKind,
+    PreviewView, PropertiesView, RecentRowView, RecoveryView, SearchView, StatusFit, TextLineView,
+    TextWindow, Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -8286,6 +8287,7 @@ const ONE_FILE: MenuFacts = MenuFacts {
     archive: NO_ARCHIVE,
     photos: false,
     text: false,
+    pdf: false,
 };
 const ONE_PROGRAM: MenuFacts = MenuFacts {
     runnable: true,
@@ -8302,6 +8304,7 @@ const ONE_FOLDER: MenuFacts = MenuFacts {
     archive: NO_ARCHIVE,
     photos: false,
     text: false,
+    pdf: false,
 };
 const SEVERAL: MenuFacts = MenuFacts {
     one_file: false,
@@ -8314,6 +8317,7 @@ const SEVERAL: MenuFacts = MenuFacts {
     archive: NO_ARCHIVE,
     photos: false,
     text: false,
+    pdf: false,
 };
 
 /// Sets what the item menu offers, as `AppState::item_menu` says it.
@@ -9390,6 +9394,7 @@ fn offer_everything_in(window: &MainWindow, lang: Lang) -> Localizer {
             },
             photos: true,
             text: false,
+            pdf: false,
         },
     );
     let menu = window.global::<ItemMenu<'_>>();
@@ -15292,9 +15297,9 @@ fn text_window() -> (TextWindow, Calls) {
     (window, calls)
 }
 
-/// The buttons of the text viewer that show, with their names, in the order of the screen: those
-/// of the search first.
-fn text_buttons(window: &TextWindow) -> Vec<(ElementHandle, String)> {
+/// The buttons of a viewer that show, with their names, in the order of the screen: those of the
+/// search before those at its foot.
+fn buttons_in_order(window: &impl ElementRoot) -> Vec<(ElementHandle, String)> {
     let mut buttons: Vec<_> = [AccessibleRole::Button, AccessibleRole::Checkbox]
         .into_iter()
         .flat_map(|role| {
@@ -15341,7 +15346,7 @@ fn every_button_of_the_text_viewer_has_a_name() {
             }
         }
     };
-    let buttons = text_buttons(&window);
+    let buttons = buttons_in_order(&window);
     check(&buttons, &at_the_foot);
     assert!(buttons.iter().all(|(button, _)| {
         button
@@ -15352,7 +15357,7 @@ fn every_button_of_the_text_viewer_has_a_name() {
     window.set_finds(true);
     window.set_find_text("바늘".into());
     slint::platform::update_timers_and_animations();
-    let buttons = text_buttons(&window);
+    let buttons = buttons_in_order(&window);
     check(
         &buttons[..5],
         &[
@@ -15543,8 +15548,379 @@ fn the_buttons_of_the_text_viewer_fit_in_a_narrow_window() {
         for width in [640.0, 1000.0] {
             window.window().set_size(LogicalSize::new(width, 480.0));
             slint::platform::update_timers_and_animations();
-            let buttons = text_buttons(&window);
+            let buttons = buttons_in_order(&window);
             assert_eq!(buttons.len(), 11);
+            for row in [&buttons[..5], &buttons[5..]] {
+                let mut end = 0.0;
+                for (button, name) in row {
+                    let from = button.absolute_position().x;
+                    assert!(from >= end, "{scale} {width} {name}: {from} {end}");
+                    end = from + button.size().width;
+                }
+                assert!(end <= width, "{scale} {width}: {end}");
+            }
+        }
+    }
+}
+
+/// The PDF viewer's window with two pages of a document, on the testing backend, and what it asks
+/// for.
+fn pdf_window() -> (PdfWindow, Calls) {
+    i_slint_backend_testing::init_no_event_loop();
+    let window = ui_bridge::new_pdf_window().expect("PdfWindow builds");
+    window.window().set_size(LogicalSize::new(1000.0, 720.0));
+    window.set_keys(ui_bridge::pdf_keys(Os::Windows));
+    window.set_name("보고서.pdf".into());
+    window.set_document_title("분기 보고".into());
+    window.set_place("1 / 2".into());
+    window.set_zoom("100%".into());
+    window.set_has_picked(true);
+    window.set_shown(true);
+    let page = |name: &str, words: &str, y: f32| PdfPageView {
+        name: name.into(),
+        words: words.into(),
+        area: PdfArea {
+            x: 12.0,
+            y,
+            width: 600.0,
+            height: 300.0,
+        },
+        ..PdfPageView::default()
+    };
+    window.set_pictures(ModelRc::from([
+        PdfPicture::default(),
+        PdfPicture::default(),
+    ]));
+    window.set_pages(ModelRc::from([
+        page("1쪽", "첫 쪽의 글", 12.0),
+        page("2쪽", "", 324.0),
+    ]));
+    let heading = |title: &str, level: i32| PdfHeadingView {
+        title: title.into(),
+        level,
+        leads: true,
+    };
+    window.set_headings(ModelRc::from([heading("1장", 0), heading("1절", 1)]));
+    let small = |number: &str| PdfSmallView {
+        number: number.into(),
+        picture: slint::Image::default(),
+        width: 100.0,
+        height: 140.0,
+    };
+    window.set_small_pages(ModelRc::from([small("1쪽"), small("2쪽")]));
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_act(move |what| record.note(format!("{what:?}")));
+    let record = calls.clone();
+    window.on_key(move |text, ctrl, shift, _, _, in_field| {
+        record.note(format!("key {text} {ctrl} {shift} {in_field}"));
+        // As the app: what a field needs is left to it, and Tab goes on.
+        (!in_field || ctrl) && !text.starts_with(char::from(Key::Tab))
+    });
+    let record = calls.clone();
+    window.on_wheel(move |x, y| record.note(format!("wheel {x} {y}")));
+    let record = calls.clone();
+    window.on_wheel_zoom(move |delta, x, y| record.note(format!("zoom {delta} {x} {y}")));
+    let record = calls.clone();
+    window.on_hovered(move |x, y| record.note(format!("hovered {x} {y}")));
+    let record = calls.clone();
+    window.on_pressed(move |x, y, more| record.note(format!("pressed {x} {y} {more}")));
+    let record = calls.clone();
+    window.on_dragged(move |x, y| record.note(format!("dragged {x} {y}")));
+    let record = calls.clone();
+    window.on_released(move |x, y| record.note(format!("released {x} {y}")));
+    let record = calls.clone();
+    window.on_find_changed(move |text, regex, exact| {
+        record.note(format!("find {text} {regex} {exact}"));
+    });
+    let record = calls.clone();
+    window.on_page_chosen(move |text| record.note(format!("page {text}")));
+    let record = calls.clone();
+    window.on_password_given(move |text| record.note(format!("password {text}")));
+    let record = calls.clone();
+    window.on_side_chosen(move |outline| record.note(format!("outline {outline}")));
+    let record = calls.clone();
+    window.on_heading_picked(move |index| record.note(format!("heading {index}")));
+    let record = calls.clone();
+    window.on_page_picked(move |index| record.note(format!("small {index}")));
+    let record = calls.clone();
+    window.on_note_seen(move || record.note("seen".to_owned()));
+    window.show().expect("the window shows");
+    slint::platform::update_timers_and_animations();
+    calls.take();
+    (window, calls)
+}
+
+#[test]
+fn every_button_of_the_pdf_viewer_has_a_name() {
+    let (window, calls) = pdf_window();
+    let check = |buttons: &[(ElementHandle, String)], expected: &[(&str, &str)]| {
+        let names: Vec<&str> = buttons.iter().map(|(_, name)| name.as_str()).collect();
+        let named: Vec<&str> = expected.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, named);
+        for ((button, name), (_, does)) in buttons.iter().zip(expected) {
+            button.invoke_accessible_default_action();
+            assert_eq!(calls.take(), [*does], "{name}");
+        }
+    };
+    let buttons = buttons_in_order(&window);
+    check(
+        &buttons,
+        &[
+            ("옆 막대", "Side"),
+            ("쪽 번호: 1 / 2", "GoToPage"),
+            ("찾기", "Find"),
+            ("복사", "Copy"),
+            ("축소", "Smaller"),
+            ("확대", "Larger"),
+            ("너비에 맞추기", "FitWidth"),
+            ("쪽에 맞추기", "FitPage"),
+            ("두 쪽씩 보기", "Pairs"),
+            ("전체 화면", "FullScreen"),
+        ],
+    );
+    assert!(buttons.iter().all(|(button, _)| {
+        button
+            .accessible_description()
+            .is_some_and(|key| !key.is_empty())
+    }));
+    // The search has its own over those, and the list at the side at its top.
+    window.set_finds(true);
+    window.set_find_text("바늘".into());
+    window.set_side_shows(true);
+    window.set_side_outline(true);
+    slint::platform::update_timers_and_animations();
+    calls.take();
+    let buttons = buttons_in_order(&window);
+    check(
+        &buttons[..7],
+        &[
+            ("목차", "outline true"),
+            ("쪽", "outline false"),
+            ("대소문자 구분", "find 바늘 false true"),
+            ("정규식", "find 바늘 true false"),
+            ("이전 찾기", "FindPrevious"),
+            ("다음 찾기", "FindNext"),
+            ("닫기", "CloseBar"),
+        ],
+    );
+    // A page says its number and its words, and the outline its headings.
+    for name in ["1쪽: 첫 쪽의 글", "2쪽", "1장", "1절"] {
+        let there = ElementHandle::find_by_accessible_label(&window, name).next();
+        assert!(there.is_some(), "{name}");
+    }
+}
+
+#[test]
+fn the_pdf_viewer_tells_of_the_pointer_and_the_keys() {
+    let (window, calls) = pdf_window();
+    let own = window.window();
+    let button = slint::platform::PointerEventButton::Left;
+    let at = LogicalPosition::new;
+    let go = |x: f32, y: f32| {
+        let position = at(x, y);
+        own.dispatch_event(WindowEvent::PointerMoved { position });
+    };
+    go(30.0, 40.0);
+    assert_eq!(
+        calls.take().last().map(String::as_str),
+        Some("hovered 30 40")
+    );
+    let position = at(30.0, 40.0);
+    own.dispatch_event(WindowEvent::PointerPressed { position, button });
+    go(60.0, 70.0);
+    let position = at(60.0, 70.0);
+    own.dispatch_event(WindowEvent::PointerReleased { position, button });
+    let held = calls.take();
+    assert_eq!(held[0], "pressed 30 40 false");
+    assert!(held.contains(&"dragged 60 70".to_owned()), "{held:?}");
+    assert!(held.contains(&"released 60 70".to_owned()), "{held:?}");
+    // Not with the right one.
+    let right = slint::platform::PointerEventButton::Right;
+    own.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: right,
+    });
+    own.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: right,
+    });
+    assert!(!calls.take().iter().any(|call| call.starts_with("pressed")));
+    let wheel = |delta_y: f32| {
+        own.dispatch_event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.0,
+            delta_y,
+        });
+    };
+    wheel(-60.0);
+    assert_eq!(calls.take()[0], "wheel 0 -60");
+    own.dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    calls.take();
+    wheel(30.0);
+    assert_eq!(calls.take()[0], "zoom 30 60 70");
+    own.dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    calls.take();
+    let press = |text: &str| {
+        own.dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+        own.dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+        slint::platform::update_timers_and_animations();
+    };
+    press("a");
+    assert_eq!(calls.take(), ["key a false false false"]);
+    window.set_finds(true);
+    window.invoke_focus_find();
+    slint::platform::update_timers_and_animations();
+    press("a");
+    press("\n");
+    assert_eq!(
+        calls.take(),
+        [
+            "key a false false true",
+            "find a false false",
+            "key \n false false true",
+            "FindNext"
+        ]
+    );
+    window.set_finds(false);
+    window.set_asks_page(true);
+    window.invoke_focus_page();
+    slint::platform::update_timers_and_animations();
+    press("7");
+    press("\n");
+    assert_eq!(calls.take().last().map(String::as_str), Some("page 7"));
+}
+
+#[test]
+fn a_locked_pdf_asks_for_its_password() {
+    let (window, calls) = pdf_window();
+    window.set_shown(false);
+    window.set_pages(ModelRc::default());
+    window.set_pictures(ModelRc::default());
+    window.set_asks_password(true);
+    slint::platform::update_timers_and_animations();
+    window.invoke_focus_password();
+    slint::platform::update_timers_and_animations();
+    calls.take();
+    let press = |text: &str| {
+        let own = window.window();
+        own.dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+        own.dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+        slint::platform::update_timers_and_animations();
+    };
+    // Nothing is given before something is written.
+    press("\n");
+    assert_eq!(calls.take(), [""; 0]);
+    press("p");
+    press("w");
+    press("\n");
+    assert_eq!(calls.take().last().map(String::as_str), Some("password pw"));
+    // It is a field for a password, and says so.
+    let field = ElementHandle::find_by_accessible_label(&window, "암호")
+        .find(|it| it.accessible_role() == Some(AccessibleRole::TextInput))
+        .expect("a field for the password");
+    assert!(field.size().width > 100.0);
+    // What was written there is not kept.
+    window.invoke_focus_pages();
+    window.invoke_focus_password();
+    slint::platform::update_timers_and_animations();
+    calls.take();
+    press("\n");
+    assert_eq!(calls.take(), [""; 0]);
+}
+
+#[test]
+fn the_keys_go_through_the_list_at_the_side() {
+    let (window, calls) = pdf_window();
+    window.set_side_shows(true);
+    window.set_side_outline(true);
+    window.set_heading(0);
+    slint::platform::update_timers_and_animations();
+    let press = |text: SharedString| {
+        let own = window.window();
+        own.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        own.dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    };
+    press(Key::Tab.into());
+    calls.take();
+    press(Key::DownArrow.into());
+    press(Key::DownArrow.into());
+    press("\n".into());
+    assert_eq!(calls.take(), ["heading 1"]);
+    // The keys it has no use for are the pages'.
+    press(Key::PageDown.into());
+    let passed = calls.take();
+    assert!(
+        passed.len() == 1 && passed[0].starts_with("key "),
+        "{passed:?}"
+    );
+    window.set_side_outline(false);
+    slint::platform::update_timers_and_animations();
+    press(Key::End.into());
+    press("\n".into());
+    assert_eq!(calls.take(), ["small 1"]);
+    // Esc brings them back to the pages, without closing anything.
+    press(Key::Escape.into());
+    assert_eq!(calls.take(), [""; 0]);
+    press(Key::DownArrow.into());
+    assert_eq!(calls.take().len(), 1);
+}
+
+/// A page that takes long says that it is being drawn, and a note goes by itself after a while.
+#[test]
+fn the_pdf_viewer_says_what_takes_long() {
+    let (window, calls) = pdf_window();
+    let wait = |millis: u64| {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(millis));
+    };
+    let drawing = || ElementHandle::find_by_accessible_label(&window, "쪽을 그리는 중…").count();
+    assert_eq!(drawing(), 0);
+    wait(1000);
+    assert_eq!(drawing(), 2);
+    let mut drawn = slint::SharedPixelBuffer::new(4, 4);
+    drawn
+        .make_mut_slice()
+        .fill(slint::Rgba8Pixel::new(1, 2, 3, 255));
+    let picture = PdfPicture {
+        whole: slint::Image::from_rgba8(drawn),
+        part: slint::Image::default(),
+    };
+    window.get_pictures().set_row_data(0, picture);
+    wait(10);
+    assert_eq!(drawing(), 1);
+    // One that stays until it is seen, and one that passes.
+    window.set_note("웹 주소".into());
+    wait(4000);
+    assert_eq!(calls.take(), [""; 0]);
+    window.set_note_passes(true);
+    wait(1);
+    wait(4000);
+    assert_eq!(calls.take(), ["seen"]);
+}
+
+/// In the narrowest window with the largest text, each button is there and clear of the next, with
+/// the longest there is to say beside them.
+#[test]
+fn the_buttons_of_the_pdf_viewer_fit_in_a_narrow_window() {
+    let (window, _) = pdf_window();
+    window.set_name("아주 긴 이름의 사업 계획서, 2026년 12월 셋째 주 고침.pdf".into());
+    window.set_document_title("아주 긴 제목의 사업 계획서와 그 부록".into());
+    window.set_place("12,345 / 99,999".into());
+    window.set_zoom("800%".into());
+    window.set_finds(true);
+    window.set_tally("1,234,567개, 찾는 중…".into());
+    for scale in [100, 130] {
+        window.set_font_scale(scale);
+        for width in [640.0, 1000.0] {
+            window.window().set_size(LogicalSize::new(width, 480.0));
+            slint::platform::update_timers_and_animations();
+            let buttons = buttons_in_order(&window);
+            assert_eq!(buttons.len(), 15);
             for row in [&buttons[..5], &buttons[5..]] {
                 let mut end = 0.0;
                 for (button, name) in row {

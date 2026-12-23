@@ -78,6 +78,8 @@ pub struct ListMenuFacts {
     pub photos: bool,
     /// One file that may be a text: 텍스트 뷰어로 보기.
     pub text: bool,
+    /// One PDF file: PDF 뷰어로 보기.
+    pub pdf: bool,
     /// Archives to unpack: 알아서 풀기 and 압축 풀기 ▸, with the title of ‘이름’ 폴더에 풀기.
     pub unpack: Option<String>,
     /// Items to pack: 압축하기… and the title of ‘이름’.zip으로 압축.
@@ -117,6 +119,7 @@ impl Default for ListMenuFacts {
             in_app: false,
             photos: false,
             text: false,
+            pdf: false,
             unpack: None,
             pack: None,
             shares: false,
@@ -237,10 +240,12 @@ impl Maker<'_> {
             .collect()
     }
 
-    /// 사진 뷰어로 보기, for items with a picture among them, or 텍스트 뷰어로 보기.
+    /// 사진 뷰어로 보기, for items with a picture among them, or PDF 뷰어로 보기 or 텍스트 뷰어로 보기.
     fn viewer(&self) -> Option<MenuItem> {
         let title = if self.f.photos {
             "command-show-photos"
+        } else if self.f.pdf {
+            "command-show-pdf"
         } else if self.f.text {
             "command-show-text"
         } else {
@@ -596,6 +601,8 @@ pub fn list_menus_words() -> Vec<String> {
             let _ = blank_menu(&facts, &word, &key);
             let archive = ListMenuFacts {
                 encoding: Some(NameEncoding::Auto),
+                // One item of the menu names the viewer that suits.
+                pdf: !flipped,
                 ..facts
             };
             let _ = row_menu(&archive, &word, &key);

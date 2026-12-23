@@ -1407,6 +1407,24 @@ fn the_photo_viewer_keeps_the_password_of_its_archive() {
     assert_eq!(state.forget_passwords(&[]), [forget]);
 }
 
+#[test]
+fn the_pdf_viewer_keeps_the_password_of_its_archive() {
+    let mut state = asking();
+    state.password_given("y", false);
+    let effects = state.unlocked(&inside("사진.zip"), Ok(()));
+    state.loaded(listed(&the_load(&effects), vec![file("a.pdf")]));
+    let effects = run(&mut state, Command::View);
+    assert!(matches!(effects[..], [Effect::ShowPdf(_)]), "{effects:?}");
+    run(&mut state, Command::Up);
+    assert_eq!(state.forget_passwords(&[]), []);
+    // Another viewer that closes says nothing of it.
+    state.text_closed();
+    assert_eq!(state.forget_passwords(&[]), []);
+    state.pdf_closed();
+    let forget = Effect::Archive(ArchiveWork::ForgetPassword(zip("사진.zip")));
+    assert_eq!(state.forget_passwords(&[]), [forget]);
+}
+
 /// Each viewer keeps it for itself, whichever closes first.
 #[test]
 fn the_text_viewer_keeps_the_password_of_its_archive() {

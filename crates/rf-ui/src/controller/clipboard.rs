@@ -19,7 +19,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use rf_core::{Os, VPath};
 use rf_platform::clipboard::{self, ClipboardFiles, DropEffect};
 
-use crate::state::{ClipboardFailure, ClipboardWork, CutLeft, InsideItems, PathForm, path_text};
+use crate::state::{
+    ClipboardFailure, ClipboardWork, CutLeft, InsideItems, PathForm, PickedIn, path_text,
+};
 
 /// The clipboard, as the worker uses it: the functions of `rf_platform::clipboard`.
 pub trait SystemClipboard: Send + Sync {
@@ -118,8 +120,8 @@ pub enum Done {
         token: u64,
         result: Result<(), ClipboardFailure>,
     },
-    /// What was picked in the text viewer is on the clipboard, or why not.
-    Picked(Result<(), ClipboardFailure>),
+    /// What was picked in a viewer is on the clipboard, or why not.
+    Picked(PickedIn, Result<(), ClipboardFailure>),
     /// The clipboard was to be emptied if its change count was still `change`: `Ok(true)` it
     /// was, `Ok(false)` something else is there now, or why it could not be
     /// ([`AppState::clipboard_cleared`](crate::state::AppState::clipboard_cleared)).
@@ -176,8 +178,9 @@ pub fn carry_out(work: ClipboardWork, clipboard: &dyn SystemClipboard, os: Os) -
             let result = clipboard.put_text(&text).map(drop).map_err(failure);
             Done::Text { token, result }
         }
-        ClipboardWork::PutPicked(text) => {
-            Done::Picked(clipboard.put_text(&text).map(drop).map_err(failure))
+        ClipboardWork::PutPicked(from, text) => {
+            let result = clipboard.put_text(&text).map(drop).map_err(failure);
+            Done::Picked(from, result)
         }
         ClipboardWork::ClearIf(change) => {
             let result = clipboard.clear_if_unchanged(change).map_err(failure);

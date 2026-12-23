@@ -60,6 +60,7 @@ command-pack = Pack…
 command-quick-look = Quick Look
 command-show-photos = View in Photo Viewer
 command-show-text = View in Text Viewer
+command-show-pdf = View in PDF Viewer
 command-open-terminal = Open in Terminal
 # In a list of many folders: opens the folder an item is in, in a new tab.
 command-open-location = Open File Location
@@ -409,6 +410,19 @@ text-full-screen-leave = Exit Full Screen
 text-reading = Reading the file…
 text-reload = Reload
 text-note-close = Close
+
+## The buttons and fields of the PDF viewer. Those the other viewers have too are above.
+
+pdf-page = Page Number
+pdf-fit-width = Fit Width
+pdf-fit-page = Fit Page
+pdf-pairs = Two Pages
+pdf-side = Sidebar
+pdf-outline = Contents
+pdf-pages = Pages
+pdf-locked = This document is password-protected. Enter its password.
+pdf-wrong-password = The password is not correct. Enter it again.
+pdf-drawing = Drawing the page…
 
 ## The tray icon's menu
 

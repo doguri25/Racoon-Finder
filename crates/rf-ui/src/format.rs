@@ -239,6 +239,13 @@ fn is_picture(entry: &Entry) -> bool {
     PictureKind::of_name(entry.shown_name()).is_some()
 }
 
+/// Whether the file `entry` is a PDF file, by its name.
+pub fn is_pdf(entry: &Entry) -> bool {
+    entry
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
 /// Whether the file `entry` may be a text, by its name: any but those that are known to be something
 /// else (a picture, a sound, an archive, a program, a document with a format of its own).
 pub fn may_be_text(entry: &Entry) -> bool {

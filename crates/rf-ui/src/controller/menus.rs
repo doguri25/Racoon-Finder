@@ -672,6 +672,7 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         in_app: menu.get_in_app(),
         photos: menu.get_photos(),
         text: menu.get_text(),
+        pdf: menu.get_pdf(),
         shares: menu.get_shares(),
         links: menu
             .get_links()

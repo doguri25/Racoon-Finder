@@ -1,7 +1,7 @@
-//! What the text viewer opens with (VIEW-06), and which of the two viewers suits an item.
+//! What the text viewer opens with (VIEW-06), and which of the viewers suits an item.
 //!
-//! One key opens both: a picture shows in the photo viewer, with the others of its pane, and any
-//! other file in the text viewer.
+//! One key opens them all: a picture shows in the photo viewer, with the others of its pane, a PDF
+//! file in the PDF viewer (`show_pdf`), and any other file in the text viewer.
 
 use rf_core::{Entry, EntryKind, VPath};
 
@@ -25,17 +25,18 @@ impl AppState {
         self.viewers.1 = settings;
     }
 
-    /// The viewer that suits what is picked in pane `side` opens: the text viewer for a file that
-    /// is no picture, else the photo viewer with the pictures of the pane.
+    /// The viewer that suits what is picked in pane `side` opens: the PDF viewer or the text viewer
+    /// for a file that is no picture, else the photo viewer with the pictures of the pane.
     pub(super) fn view(&mut self, side: usize) -> Vec<Effect> {
-        match self.text_of(side) {
-            Some(path) => self.show_text(path),
+        match self.file_of(side) {
+            Some((path, true)) => self.show_pdf(path),
+            Some((path, false)) => self.show_text(path),
             None => self.show_photos(side),
         }
     }
 
     /// The viewer that suits the item under the cursor of pane `side`, which quick look shows; what
-    /// neither of them shows stays in quick look.
+    /// none of them shows stays in quick look.
     pub(super) fn view_shown(&mut self, side: usize) -> Vec<Effect> {
         let tab = self.tab(side);
         let Some(row) = tab.selection().cursor() else {
@@ -44,11 +45,16 @@ impl AppState {
         if self.is_picture_row(side, row) {
             return self.show_photos(side);
         }
-        let entry = tab.visible().get(row);
+        let entry = tab.visible().get(row).filter(|entry| is_file(entry));
+        let is_pdf = entry.is_some_and(|entry| format::is_pdf(entry));
         let path = entry
-            .filter(|entry| may_be_text(entry))
+            .filter(|entry| is_pdf || may_be_text(entry))
             .and_then(|entry| tab.path_of(entry));
-        path.map_or_else(Vec::new, |path| self.show_text(path))
+        match path {
+            Some(path) if is_pdf => self.show_pdf(path),
+            Some(path) => self.show_text(path),
+            None => Vec::new(),
+        }
     }
 
     fn show_text(&mut self, path: VPath) -> Vec<Effect> {
@@ -62,9 +68,10 @@ impl AppState {
         self.archives.text_from = None;
     }
 
-    /// The file of pane `side` that is to show as text: the one that is picked, or the one under
-    /// the cursor. `None` when that is no such file, or when pictures are among several.
-    fn text_of(&self, side: usize) -> Option<VPath> {
+    /// The file of pane `side` that is to show as text or as a PDF file, and whether it is one: the
+    /// file that is picked, or the one under the cursor. `None` when that is a picture or no file,
+    /// or when pictures are among several.
+    fn file_of(&self, side: usize) -> Option<(VPath, bool)> {
         let tab = self.tab(side);
         let picked = tab.selection().indices(tab.visible());
         let row = match picked[..] {
@@ -77,7 +84,8 @@ impl AppState {
             return None;
         }
         let entry = tab.visible().get(row)?;
-        is_file(entry).then(|| tab.path_of(entry)).flatten()
+        let path = is_file(entry).then(|| tab.path_of(entry)).flatten()?;
+        Some((path, format::is_pdf(entry)))
     }
 
     /// Whether the item menu offers 텍스트 뷰어로 보기 for `items`: one file that may be a text.

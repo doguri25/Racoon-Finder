@@ -21,6 +21,9 @@ pub mod notify;
 pub mod open;
 pub mod pack;
 pub mod pane;
+pub mod pdf;
+#[cfg(test)]
+mod pdf_files;
 pub mod photo;
 pub mod pick;
 pub mod places;
