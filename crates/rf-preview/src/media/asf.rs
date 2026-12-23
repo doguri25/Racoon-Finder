@@ -3,8 +3,8 @@
 use std::io::{Read, Seek};
 use std::time::Duration;
 
-use super::bounded::{Bounded, little, little_long, little_short};
 use super::{LARGEST_COVER, Media, words};
+use crate::bounded::{Bounded, little, little_long, little_short};
 
 pub(super) const HEADER: [u8; 16] = guid(0x3026_b275_8e66_cf11_a6d9_00aa_0062_ce6c);
 const FILE: [u8; 16] = guid(0xa1dc_ab8c_47a9_cf11_8ee4_00c0_0c20_5365);

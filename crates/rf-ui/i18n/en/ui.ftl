@@ -139,6 +139,13 @@ column-accessed = Date Accessed
 column-path = Path
 column-original = Original Location
 column-deleted = Date Deleted
+# The columns that are read from the files. A size shows as 1920 × 1080, a length as 3:05.
+column-dimensions = Dimensions
+column-taken = Date Taken
+column-length = Length
+column-artist = Artist
+column-album = Album
+column-pages = PDF Pages
 
 ## The View menu
 
@@ -165,6 +172,8 @@ view-columns = Columns
 view-flat = Show Files of All Subfolders
 # The folders in that list too.
 view-flat-folders = Include Folders
+# A sub-menu: the columns that are read from the files (Dimensions to PDF Pages).
+view-file-facts = File Details
 view-column-order = Column Order
 view-column-left = Move Left
 view-column-right = Move Right

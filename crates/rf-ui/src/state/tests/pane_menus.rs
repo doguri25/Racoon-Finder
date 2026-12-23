@@ -64,11 +64,13 @@ fn checks(items: &[MenuItem]) -> Vec<Option<bool>> {
         .collect()
 }
 
-/// A folder's pane showing the size and the date modified, those two columns in that order.
+/// A folder's pane showing the size and the date modified, those two columns in that order (and the
+/// artist, for its mark).
 fn folder_heads() -> HeadMenuFacts {
-    let mut shows = vec![false; 11];
+    let mut shows = vec![false; 17];
     shows[1] = true;
     shows[2] = true;
+    shows[14] = true;
     HeadMenuFacts {
         place: 0,
         shows,
@@ -90,6 +92,7 @@ fn a_folder_s_heads_menu_offers_its_columns_their_order_and_the_fit() {
             "확장자",
             "속성",
             "경로",
+            "파일 정보",
             "-",
             "열 순서",
             "모든 열 너비 맞추기",
@@ -106,6 +109,7 @@ fn a_folder_s_heads_menu_offers_its_columns_their_order_and_the_fit() {
             "column:5",
             "column:6",
             "column:8",
+            "",
             "",
             "command:fit-columns",
         ]
@@ -124,12 +128,34 @@ fn a_folder_s_heads_menu_offers_its_columns_their_order_and_the_fit() {
             Some(false),
             None,
             None,
+            None,
         ]
     );
-    assert_eq!(shortcuts(&items)[9], "<fit-columns>");
+    assert_eq!(shortcuts(&items)[10], "<fit-columns>");
     assert!(enabled(&items).iter().all(|on| *on));
+    // 파일 정보 ▸ has the columns that are read from the files.
+    let of_files = items[8].children().expect("a sub-menu");
+    assert_eq!(
+        titles(of_files),
+        [
+            "이미지 크기",
+            "촬영한 날짜",
+            "재생 시간",
+            "가수",
+            "앨범",
+            "PDF 쪽수"
+        ]
+    );
+    assert_eq!(
+        ids(of_files),
+        [11, 12, 13, 14, 15, 16].map(|n| format!("column:{n}"))
+    );
+    assert_eq!(
+        checks(of_files),
+        [false, false, false, true, false, false].map(Some)
+    );
     // 열 순서 ▸ a column ▸ its moves: the first goes only right, the last only left.
-    let order = items[9].children().expect("a sub-menu");
+    let order = items[10].children().expect("a sub-menu");
     assert_eq!(titles(order), ["크기", "수정한 날짜"]);
     let first = order[0].children().expect("a sub-menu");
     let last = order[1].children().expect("a sub-menu");
@@ -412,12 +438,13 @@ fn the_pane_menus_speak_the_english_window_s_words() {
             "Extension",
             "Attributes",
             "Path",
+            "File Details",
             "-",
             "Column Order",
             "Size All Columns to Fit",
         ]
     );
-    let order = heads[9].children().expect("a sub-menu");
+    let order = heads[10].children().expect("a sub-menu");
     assert_eq!(titles(order), ["Size", "Date Modified"]);
     assert_eq!(
         titles(order[0].children().expect("a sub-menu")),

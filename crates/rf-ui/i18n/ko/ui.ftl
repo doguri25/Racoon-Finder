@@ -120,6 +120,13 @@ column-accessed = 접근한 날짜
 column-path = 경로
 column-original = 원래 위치
 column-deleted = 삭제한 날짜
+# 파일을 읽어야 아는 열. 크기는 1920 × 1080, 시간은 3:05처럼 보인다.
+column-dimensions = 이미지 크기
+column-taken = 촬영한 날짜
+column-length = 재생 시간
+column-artist = 가수
+column-album = 앨범
+column-pages = PDF 쪽수
 
 ## 보기 메뉴
 
@@ -146,6 +153,8 @@ view-columns = 열
 view-flat = 하위 파일 모아 보기
 # 모은 목록에 폴더도 함께.
 view-flat-folders = 폴더도 보기
+# 하위 메뉴: 파일을 읽어야 아는 열(이미지 크기부터 PDF 쪽수까지).
+view-file-facts = 파일 정보
 view-column-order = 열 순서
 view-column-left = 왼쪽으로
 view-column-right = 오른쪽으로

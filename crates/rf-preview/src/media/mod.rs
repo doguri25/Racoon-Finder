@@ -15,11 +15,10 @@ use std::time::Duration;
 
 use rf_vfs::CancelToken;
 
-use self::bounded::{Bounded, Limit};
+use crate::bounded::{Bounded, Limit};
 use crate::guarded;
 
 mod asf;
-mod bounded;
 mod boxes;
 mod matroska;
 mod riff;
@@ -28,7 +27,7 @@ mod words;
 
 /// How much of a file is read for what it says of itself, and for how long. Nearly all of it is the
 /// picture of an album, and one of a few megabytes takes a while on a share.
-const MOST_READ: u64 = 32 * 1024 * 1024;
+pub(crate) const MOST_READ: u64 = 32 * 1024 * 1024;
 const LONGEST_READ: Duration = Duration::from_secs(3);
 /// How far a large file is read that is packed.
 const NEAR: u64 = 4 * 1024 * 1024;
@@ -200,26 +199,35 @@ pub fn media(
         latest: LONGEST_READ,
         reach: if is_far { NEAR } else { u64::MAX },
     };
-    let mut from = Bounded::new(from, length, limit, cancel);
+    said(&mut Bounded::new(from, length, limit, cancel), name, true)
+}
+
+/// What the file `from`, called `name`, says of itself, and only `with_cover` with the picture of the
+/// album, which is most of what is read.
+pub(crate) fn said<R: Read + Seek>(
+    from: &mut Bounded<'_, R>,
+    name: &OsStr,
+    with_cover: bool,
+) -> Media {
     let holds = Holds::of(&from.first(16));
     let mut media = Media::default();
     // What cannot be is asked of the next reader, if there is one.
     let mut add = |found: Option<Media>| media.fill(found.unwrap_or_default().sound());
     match holds {
         Holds::Boxes => {
-            add(guarded(|| boxes::read(&mut from)));
-            add(guarded(|| tags::of_boxes(&mut from)));
+            add(guarded(|| boxes::read(from)));
+            add(guarded(|| tags::of_boxes(from, with_cover)));
         }
-        Holds::Matroska => add(guarded(|| matroska::read(&mut from))),
-        Holds::Avi => add(guarded(|| riff::read(&mut from))),
+        Holds::Matroska => add(guarded(|| matroska::read(from, with_cover))),
+        Holds::Avi => add(guarded(|| riff::read(from))),
         Holds::Wave => {
-            add(guarded(|| tags::of_wave(&mut from)));
-            add(guarded(|| riff::read(&mut from)));
+            add(guarded(|| tags::of_wave(from, with_cover)));
+            add(guarded(|| riff::read(from)));
         }
-        Holds::Asf => add(guarded(|| asf::read(&mut from))),
+        Holds::Asf => add(guarded(|| asf::read(from))),
         Holds::Other => {
             if MediaKind::of_name(name) == Some(MediaKind::Sound) {
-                add(guarded(|| tags::of_song(&mut from, name)));
+                add(guarded(|| tags::of_song(from, name, with_cover)));
             }
         }
     }

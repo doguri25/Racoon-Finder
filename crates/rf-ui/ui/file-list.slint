@@ -40,6 +40,14 @@ export struct FileRow {
     // Where an item of the trash was (원래 위치), and when it was trashed (삭제한 날짜).
     original: string,
     deleted: string,
+    // What is in the file, once it was read (NAV-07): how large it is (이미지 크기), when it was
+    // taken, how long it plays, who plays it on which album, and how many pages it has.
+    dimensions: string,
+    taken: string,
+    plays: string,
+    artist: string,
+    album: string,
+    pages: string,
     // The line icon of the row, in every view (`Icon.name`).
     icon: string,
     is-dir: bool,
@@ -100,6 +108,24 @@ export global Cells {
         if (id == 10) {
             return row.deleted;
         }
+        if (id == 11) {
+            return row.dimensions;
+        }
+        if (id == 12) {
+            return row.taken;
+        }
+        if (id == 13) {
+            return row.plays;
+        }
+        if (id == 14) {
+            return row.artist;
+        }
+        if (id == 15) {
+            return row.album;
+        }
+        if (id == 16) {
+            return row.pages;
+        }
         return row.name;
     }
 }
@@ -112,7 +138,7 @@ export component FileList inherits Rectangle {
     in property <int> place;
     // The keyboard cursor's row, or -1.
     in property <int> cursor: -1;
-    // The columns after the name, in their order, and which columns show by number (0 to 10),
+    // The columns after the name, in their order, and which columns show by number (0 to 16),
     // for the head's menu.
     in property <[ColumnView]> columns;
     in property <[bool]> shows;
@@ -127,6 +153,14 @@ export component FileList inherits Rectangle {
     // How many whole rows fit on screen, for PageUp and PageDown, and the first row on screen.
     out property <int> page-rows: max(1, floor(list.visible-height / Theme.row-height));
     out property <int> first-row: max(0, floor(-list.content-y / Theme.row-height));
+    // The last row on screen, in part too; -1 for none.
+    private property <int> last-row: min(root.rows.length, ceil((list.visible-height - list.content-y) / Theme.row-height)) - 1;
+    changed first-row => {
+        root.visible-changed(root.first-row, root.last-row);
+    }
+    changed last-row => {
+        root.visible-changed(root.first-row, root.last-row);
+    }
     // The payload of a drag of the rows: the id of the items the last press readied.
     in property <data-transfer> drag-data;
     // The row a drag of another app is over and that takes it, as Rust found it: -1 for the list
@@ -172,6 +206,8 @@ export component FileList inherits Rectangle {
     callback dropped(data: data-transfer, index: int) -> DragAction;
     // A drag of this list's rows ended.
     callback drag-ended();
+    // The first and the last row on screen changed (a scroll, another size, other rows).
+    callback visible-changed(first: int, last: int);
 
     // Scrolls as little as needed to show row `index` whole (and keeps the place while the
     // list settles after a long jump, `ListSettle`).

@@ -22,12 +22,14 @@ import { AppMenuArea } from "menu.slint";
 import { Tr } from "tr.slint";
 
 // A column after the name, as Rust says: its number (1 size, 2 modified, 3 kind, 4 created,
-// 5 extension, 6 attributes, 7 accessed, 8 path), what its head says, how wide it is, whether
+// 5 extension, 6 attributes, 7 accessed, 8 path, 9 original place, 10 deleted, 11 to 16 what is
+// in the files), what its head says, how wide it is, how wide those before it are together, whether
 // its text lines up on the right, and whether a click on its head sorts.
 export struct ColumnView {
     id: int,
     title: string,
     width: length,
+    before: length,
     align-end: bool,
     sortable: bool,
 }
@@ -232,10 +234,14 @@ export component FileHead inherits Rectangle {
         let base = root.columns[i].width;
         return i == root.drag-border ? base - root.drag-dx : base;
     }
-    // The room the first `k` columns after the name take, each with the gap before it (as many
-    // as a view has at most: the eight of Rust's `Column::OPTIONAL`).
+    // The room the first `k` columns after the name take, each with the gap before it.
     pure function s(k: int) -> length {
-        return (k > 0 ? root.gap + root.w(0) : 0px) + (k > 1 ? root.gap + root.w(1) : 0px) + (k > 2 ? root.gap + root.w(2) : 0px) + (k > 3 ? root.gap + root.w(3) : 0px) + (k > 4 ? root.gap + root.w(4) : 0px) + (k > 5 ? root.gap + root.w(5) : 0px) + (k > 6 ? root.gap + root.w(6) : 0px) + (k > 7 ? root.gap + root.w(7) : 0px);
+        if (k <= 0 || k > root.columns.length) {
+            return 0px;
+        }
+        let last = root.columns[k - 1];
+        let dragged = root.drag-border >= 0 && root.drag-border < k ? root.drag-dx : 0px;
+        return last.before + last.width - dragged + k * root.gap;
     }
     private property <length> columns-room: root.s(root.columns.length);
     // How wide the heads and every row are: the list's width, or more when the columns would
@@ -246,10 +252,15 @@ export component FileHead inherits Rectangle {
     public pure function col-x(i: int) -> length {
         return root.name-end + root.s(i) + root.gap;
     }
+    // 1 when the middle of column `i` after the name is left of `at`, 0 when not or without one.
+    pure function passed(i: int, at: length) -> int {
+        return i < root.columns.length && root.col-x(i) + root.w(i) / 2 < at ? 1 : 0;
+    }
     // The place among the columns after the name that a head let go at `at` of the row of heads
-    // goes to: before the first column whose middle is right of it.
+    // goes to: before the first column whose middle is right of it. (As many as a view has at most:
+    // Rust's `Column::COUNT` but the name.)
     pure function slot-at(at: length) -> int {
-        return (root.columns.length > 0 && root.col-x(0) + root.w(0) / 2 < at ? 1 : 0) + (root.columns.length > 1 && root.col-x(1) + root.w(1) / 2 < at ? 1 : 0) + (root.columns.length > 2 && root.col-x(2) + root.w(2) / 2 < at ? 1 : 0) + (root.columns.length > 3 && root.col-x(3) + root.w(3) / 2 < at ? 1 : 0) + (root.columns.length > 4 && root.col-x(4) + root.w(4) / 2 < at ? 1 : 0) + (root.columns.length > 5 && root.col-x(5) + root.w(5) / 2 < at ? 1 : 0) + (root.columns.length > 6 && root.col-x(6) + root.w(6) / 2 < at ? 1 : 0) + (root.columns.length > 7 && root.col-x(7) + root.w(7) / 2 < at ? 1 : 0);
+        return root.passed(0, at) + root.passed(1, at) + root.passed(2, at) + root.passed(3, at) + root.passed(4, at) + root.passed(5, at) + root.passed(6, at) + root.passed(7, at) + root.passed(8, at) + root.passed(9, at) + root.passed(10, at) + root.passed(11, at) + root.passed(12, at) + root.passed(13, at) + root.passed(14, at) + root.passed(15, at);
     }
     // Where the line that shows that place is.
     pure function slot-x(slot: int) -> length {
@@ -295,40 +306,36 @@ export component FileHead inherits Rectangle {
         }
     }
 
-    // Fits every column after the name, one after the other (모든 열 너비 맞추기).
+    // Fits every column after the name, one after the other (모든 열 너비 맞추기), as many as a view
+    // has at most.
     public function fit-all() {
-        if (root.columns.length > 0) {
-            root.fit(0);
-        }
-        if (root.columns.length > 1) {
-            root.fit(1);
-        }
-        if (root.columns.length > 2) {
-            root.fit(2);
-        }
-        if (root.columns.length > 3) {
-            root.fit(3);
-        }
-        if (root.columns.length > 4) {
-            root.fit(4);
-        }
-        if (root.columns.length > 5) {
-            root.fit(5);
-        }
-        if (root.columns.length > 6) {
-            root.fit(6);
-        }
-        if (root.columns.length > 7) {
-            root.fit(7);
-        }
+        root.fit(0);
+        root.fit(1);
+        root.fit(2);
+        root.fit(3);
+        root.fit(4);
+        root.fit(5);
+        root.fit(6);
+        root.fit(7);
+        root.fit(8);
+        root.fit(9);
+        root.fit(10);
+        root.fit(11);
+        root.fit(12);
+        root.fit(13);
+        root.fit(14);
+        root.fit(15);
     }
 
-    // Fits column `i` after the name to its texts in the rows on screen, and to its head.
+    // Fits column `i` after the name, if there is one, to its texts in the rows on screen, and to
+    // its head.
     function fit(i: int) {
-        let column = root.columns[i];
-        root.measure-text = root.column-texts(column.id, root.first-row, root.page-rows + 1);
-        root.measure-head-text = column.title;
-        root.column-resized(column.id, max(measure.preferred-width + 6px, measure-head.preferred-width + 20px));
+        if (i < root.columns.length) {
+            let column = root.columns[i];
+            root.measure-text = root.column-texts(column.id, root.first-row, root.page-rows + 1);
+            root.measure-head-text = column.title;
+            root.column-resized(column.id, max(measure.preferred-width + 6px, measure-head.preferred-width + 20px));
+        }
     }
 
     private property <string> measure-text;

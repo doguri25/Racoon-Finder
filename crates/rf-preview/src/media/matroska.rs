@@ -3,8 +3,8 @@
 use std::io::{Read, Seek};
 use std::time::Duration;
 
-use super::bounded::Bounded;
 use super::{LARGEST_COVER, Media, words};
+use crate::bounded::Bounded;
 
 pub(super) const MAGIC: [u8; 4] = [0x1a, 0x45, 0xdf, 0xa3];
 
@@ -55,16 +55,18 @@ struct Element {
 
 struct Reader<'f, 'a, R> {
     from: &'f mut Bounded<'a, R>,
+    with_cover: bool,
     left: u32,
     media: Media,
     /// What the tags of the whole album say, which is less sure than those of the song.
     album: Media,
 }
 
-/// What it says of itself, with its title, tags and cover.
-pub(super) fn read<R: Read + Seek>(from: &mut Bounded<'_, R>) -> Media {
+/// What it says of itself, with its title and tags, and `with_cover` with that.
+pub(super) fn read<R: Read + Seek>(from: &mut Bounded<'_, R>, with_cover: bool) -> Media {
     let mut reader = Reader {
         from,
+        with_cover,
         left: MOST_ELEMENTS,
         media: Media::default(),
         album: Media::default(),
@@ -356,6 +358,9 @@ impl<R: Read + Seek> Reader<'_, '_, R> {
 
     /// The first picture that is attached; one called `cover` is the one that is meant.
     fn attachments(&mut self, files: Element) {
+        if !self.with_cover {
+            return;
+        }
         let mut best: Option<(bool, Element)> = None;
         self.each(files, |reader, file| {
             let (mut name, mut kind, mut data) = (String::new(), String::new(), None);

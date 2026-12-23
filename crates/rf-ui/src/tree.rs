@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rf_core::{Attributes, Entry, EntryKind, Os, VPath};
 use rf_vfs::{SortSpec, VisibilityFilter, sort_entries};
 
+use crate::facts::Known;
 use crate::loader::LoadRequest;
 use crate::pane::{Row, next_generation, search_key};
 
@@ -544,6 +545,7 @@ impl Tree {
             path: node.path.clone(),
             sort: SortSpec::default(),
             deep: None,
+            known: Known::default(),
         }
     }
 

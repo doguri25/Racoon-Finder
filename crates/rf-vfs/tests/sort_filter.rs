@@ -1,11 +1,13 @@
 use std::cmp::Ordering;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use rf_core::{Attributes, Entry, EntryKind};
+use rf_core::{Attributes, Entry, EntryKind, Facts, Moment};
 use rf_vfs::SortKey::{Kind, Modified, Name, Size};
 use rf_vfs::SortOrder::{Ascending, Descending};
 use rf_vfs::{
-    SortBy, SortKey, SortOrder, SortSpec, VisibilityFilter, compare_entries, sort_entries,
+    SortBy, SortKey, SortOrder, SortSpec, VisibilityFilter, compare_entries, merge_entries,
+    sort_entries, sort_entries_with,
 };
 
 fn f(name: &str) -> Entry {
@@ -475,4 +477,122 @@ fn items_from_below_a_folder_sort_by_their_folders() {
     assert_eq!(shown(&items), ["a.txt", "b.txt", "z.txt", "m.txt"]);
     sort_entries(&mut items, &SortSpec::default());
     assert_eq!(shown(&items), ["a.txt", "b.txt", "m.txt", "z.txt"]);
+}
+
+/// The names in the order of `spec`, when each file says of itself what `facts` tells.
+fn sorted_by_facts(
+    names_of: &[&str],
+    spec: SortSpec,
+    facts: impl Fn(&str) -> Option<Facts>,
+) -> Vec<String> {
+    let mut entries: Vec<Entry> = names_of.iter().map(|name| f(name)).collect();
+    entries.push(d("folder"));
+    let of = |entry: &Entry| facts(&entry.name.to_string_lossy()).map(Arc::new);
+    sort_entries_with(&mut entries, &spec, &of);
+    // One after the other into the list gives the same.
+    let mut merged = Vec::new();
+    for entry in entries.iter().rev() {
+        merge_entries(&mut merged, vec![entry.clone()], &spec, &of);
+    }
+    assert_eq!(names(&merged), names(&entries));
+    names(&entries)
+}
+
+#[test]
+fn pictures_sort_by_how_many_pixels_they_have() {
+    let size = |name: &str| {
+        let size = match name {
+            "small" => (10, 10),
+            "wide" => (400, 100),
+            "tall" => (100, 400),
+            "large" => (300, 300),
+            "huge" => (u32::MAX, u32::MAX),
+            _ => return None,
+        };
+        Some(Facts {
+            size: Some(size),
+            ..Facts::default()
+        })
+    };
+    let all = ["wide", "none", "huge", "large", "small", "tall"];
+    let up = spec(by(SortKey::Dimensions, Ascending), true);
+    assert_eq!(
+        sorted_by_facts(&all, up, size),
+        ["folder", "small", "tall", "wide", "large", "huge", "none"]
+    );
+    // What is not known stays last, and the folder first.
+    let down = spec(by(SortKey::Dimensions, Descending), true);
+    assert_eq!(
+        sorted_by_facts(&all, down, size),
+        ["folder", "huge", "large", "wide", "tall", "small", "none"]
+    );
+}
+
+#[test]
+fn songs_sort_by_who_plays_them_and_then_by_the_album() {
+    let song = |name: &str| {
+        let (artist, album) = match name {
+            "1" => (Some("Band 10"), Some("B")),
+            "2" => (Some("band 2"), Some("Z")),
+            "3" => (Some("Band 10"), Some("a")),
+            "4" => (None, Some("A")),
+            "5" => (Some("가수"), None),
+            _ => return None,
+        };
+        Some(Facts {
+            artist: artist.map(Into::into),
+            album: album.map(Into::into),
+            ..Facts::default()
+        })
+    };
+    let order = SortSpec {
+        primary: by(SortKey::Artist, Ascending),
+        secondary: Some(by(SortKey::Album, Ascending)),
+        folders_first: false,
+    };
+    assert_eq!(
+        sorted_by_facts(&["1", "2", "3", "4", "5", "6"], order, song),
+        ["2", "3", "1", "5", "4", "6", "folder"]
+    );
+}
+
+#[test]
+fn times_lengths_and_pages_sort_and_what_is_not_known_is_last() {
+    let facts = |name: &str| {
+        let number: u8 = name.parse().ok()?;
+        Some(Facts {
+            taken: Some(Moment {
+                year: 2024,
+                month: number,
+                day: 1,
+                hour: 0,
+                minute: 0,
+                second: 0,
+            }),
+            length: Some(Duration::from_secs(number.into())),
+            pages: Some(number.into()),
+            ..Facts::default()
+        })
+    };
+    for key in [SortKey::Taken, SortKey::Length, SortKey::Pages] {
+        assert!(key.needs_facts());
+        let up = spec(by(key, Ascending), true);
+        assert_eq!(
+            sorted_by_facts(&["11", "x", "2"], up, facts),
+            ["folder", "2", "11", "x"],
+            "{key:?}"
+        );
+        let down = spec(by(key, Descending), true);
+        assert_eq!(
+            sorted_by_facts(&["2", "x", "11"], down, facts),
+            ["folder", "11", "2", "x"],
+            "{key:?}"
+        );
+    }
+    // An order that does not look at them does not ask.
+    let mut entries = vec![f("b"), f("a")];
+    sort_entries_with(&mut entries, &SortSpec::default(), &|_| {
+        panic!("asked for facts")
+    });
+    assert_eq!(names(&entries), ["a", "b"]);
 }

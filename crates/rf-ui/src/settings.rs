@@ -2467,6 +2467,15 @@ mod tests {
         odd.sort_by(rf_vfs::SortKey::Extension, true);
         odd.sort.folders_first = false;
         store.remember(&folder(dir, "c"), odd);
+        // What is in the files: every such column, and an order by two of them.
+        let mut told = FolderView::default();
+        for column in Column::OPTIONAL.into_iter().filter(|it| it.needs_facts()) {
+            told.toggle_column(column);
+        }
+        told.set_width(Column::Album, 222);
+        told.sort_by(rf_vfs::SortKey::Artist, false);
+        told.sort_by(rf_vfs::SortKey::Album, true);
+        store.remember(&folder(dir, "노래"), told);
         store
     }
 
@@ -3438,7 +3447,7 @@ mod tests {
         // The one used last comes last.
         let order: Vec<&str> = views.entries().map(|entry| entry.folder.as_str()).collect();
         let uri = |name: &str| folder(dir.path(), name).to_uri();
-        assert_eq!(order, [uri("a"), uri("사진"), uri("c")]);
+        assert_eq!(order, [uri("a"), uri("사진"), uri("c"), uri("노래")]);
         // A view keeps only what differs from the default view: a's has its mode alone.
         let a = &settings.folder_views[0];
         assert_eq!(a.mode, "large-icons");
@@ -3464,6 +3473,27 @@ mod tests {
         assert_eq!(
             (c.sort.as_str(), c.descending, c.then.as_str(), c.mixed),
             ("modified", true, "extension", true)
+        );
+        // The columns of what is in the files.
+        let told = &settings.folder_views[3];
+        let columns = [
+            "size",
+            "modified",
+            "kind",
+            "dimensions",
+            "taken",
+            "length",
+            "artist",
+            "album",
+            "pages",
+        ];
+        assert_eq!(
+            told.columns.as_deref(),
+            Some(columns.map(str::to_owned).as_slice())
+        );
+        assert_eq!(
+            (told.sort.as_str(), told.then.as_str()),
+            ("artist", "album")
         );
         // No views, no table: the file reads as the first demo's did.
         settings.set_views(&ViewStore::default());

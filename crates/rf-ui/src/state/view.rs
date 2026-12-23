@@ -276,11 +276,23 @@ pub enum Column {
     Original,
     /// When an item of the trash was trashed (삭제한 날짜, `Entry::deleted`): the trash's column.
     Deleted,
+    /// How large a picture or a video is, in pixels. This and what follows is in the files
+    /// ([`Column::needs_facts`]): it is read while such a column shows, and what a file does not
+    /// say shows as nothing.
+    Dimensions,
+    /// When a photo was taken, by the camera's clock.
+    Taken,
+    /// How long a sound or a video plays.
+    Length,
+    Artist,
+    Album,
+    /// How many pages a PDF file has.
+    Pages,
 }
 
 impl Column {
     /// The columns besides the name of a folder, in the order the header's menu lists them.
-    pub const OPTIONAL: [Column; 8] = [
+    pub const OPTIONAL: [Column; 14] = [
         Column::Size,
         Column::Modified,
         Column::Created,
@@ -289,6 +301,12 @@ impl Column {
         Column::Extension,
         Column::Attributes,
         Column::Path,
+        Column::Dimensions,
+        Column::Taken,
+        Column::Length,
+        Column::Artist,
+        Column::Album,
+        Column::Pages,
     ];
 
     /// The columns besides the name of the trash (`shell://trash`), in the order its header's
@@ -303,7 +321,7 @@ impl Column {
     ];
 
     /// Every column but the name, the folders' and the trash's.
-    const ALL_OPTIONAL: [Column; 10] = [
+    const ALL_OPTIONAL: [Column; 16] = [
         Column::Size,
         Column::Modified,
         Column::Created,
@@ -314,6 +332,12 @@ impl Column {
         Column::Path,
         Column::Original,
         Column::Deleted,
+        Column::Dimensions,
+        Column::Taken,
+        Column::Length,
+        Column::Artist,
+        Column::Album,
+        Column::Pages,
     ];
 
     /// The columns besides the name that a view of `folder` offers: the trash's in the trash
@@ -341,6 +365,12 @@ impl Column {
             Column::Path => "path",
             Column::Original => "original",
             Column::Deleted => "deleted",
+            Column::Dimensions => "dimensions",
+            Column::Taken => "taken",
+            Column::Length => "length",
+            Column::Artist => "artist",
+            Column::Album => "album",
+            Column::Pages => "pages",
         }
     }
 
@@ -353,7 +383,8 @@ impl Column {
 
     /// The number the screen knows the column by: 0 name, 1 size, 2 modified, 3 kind (the
     /// numbers of the first demo's column heads), 4 created, 5 extension, 6 attributes,
-    /// 7 accessed, 8 path, 9 original place, 10 deleted.
+    /// 7 accessed, 8 path, 9 original place, 10 deleted, 11 dimensions, 12 taken, 13 length,
+    /// 14 artist, 15 album, 16 pages.
     pub fn number(self) -> i32 {
         match self {
             Column::Name => 0,
@@ -367,11 +398,22 @@ impl Column {
             Column::Path => 8,
             Column::Original => 9,
             Column::Deleted => 10,
+            Column::Dimensions => 11,
+            Column::Taken => 12,
+            Column::Length => 13,
+            Column::Artist => 14,
+            Column::Album => 15,
+            Column::Pages => 16,
         }
     }
 
-    /// How many numbers the columns take (0 to 10): the length of `PaneView.shows`.
-    pub const COUNT: usize = 11;
+    /// How many numbers the columns take (0 to 16): the length of `PaneView.shows`.
+    pub const COUNT: usize = 17;
+
+    /// Whether it shows what is in the files, which are read for it.
+    pub fn needs_facts(self) -> bool {
+        self.sort_key().is_some_and(SortKey::needs_facts)
+    }
 
     /// The column of the screen's number; `None` for no column.
     pub fn from_number(number: i32) -> Option<Column> {
@@ -400,6 +442,12 @@ impl Column {
             Column::Original => SortKey::Origin,
             Column::Deleted => SortKey::Deleted,
             Column::Path => SortKey::Folder,
+            Column::Dimensions => SortKey::Dimensions,
+            Column::Taken => SortKey::Taken,
+            Column::Length => SortKey::Length,
+            Column::Artist => SortKey::Artist,
+            Column::Album => SortKey::Album,
+            Column::Pages => SortKey::Pages,
             Column::Attributes => return None,
         })
     }
@@ -417,6 +465,12 @@ impl Column {
             SortKey::Origin => Column::Original,
             SortKey::Deleted => Column::Deleted,
             SortKey::Folder => Column::Path,
+            SortKey::Dimensions => Column::Dimensions,
+            SortKey::Taken => Column::Taken,
+            SortKey::Length => Column::Length,
+            SortKey::Artist => Column::Artist,
+            SortKey::Album => Column::Album,
+            SortKey::Pages => Column::Pages,
         }
     }
 
@@ -425,18 +479,23 @@ impl Column {
     pub fn default_width(self) -> u32 {
         match self {
             Column::Name => 120,
-            Column::Size => 72,
-            Column::Modified | Column::Created | Column::Accessed | Column::Deleted => 126,
-            Column::Kind => 104,
+            Column::Modified
+            | Column::Created
+            | Column::Accessed
+            | Column::Deleted
+            | Column::Taken => 126,
+            Column::Kind | Column::Dimensions => 104,
+            Column::Size | Column::Length | Column::Pages => 72,
+            Column::Artist | Column::Album => 140,
             Column::Extension => 64,
             Column::Attributes => 56,
             Column::Path | Column::Original => 220,
         }
     }
 
-    /// Whether its text lines up on the right (the sizes).
+    /// Whether its text lines up on the right (the sizes, and what is counted).
     pub fn align_end(self) -> bool {
-        self == Column::Size
+        matches!(self, Column::Size | Column::Length | Column::Pages)
     }
 }
 
@@ -794,6 +853,15 @@ impl AppState {
     pub fn sorted(&mut self, sorted: crate::pane::Sorted) -> Vec<Effect> {
         if let Some(tab) = self.tab_by_generation(sorted.generation) {
             tab.apply_sort(sorted);
+        }
+        Vec::new()
+    }
+
+    /// The files of the listing `generation` were read: the tab that shows it takes what they said,
+    /// and may put its rows in their order now.
+    pub fn files_told(&mut self, generation: u64, told: Vec<crate::facts::Told>) -> Vec<Effect> {
+        if let Some(tab) = self.tab_by_generation(generation) {
+            tab.learn(generation, told);
         }
         Vec::new()
     }
@@ -1468,7 +1536,7 @@ mod tests {
                 assert_eq!(Column::of_key(key), column);
             }
         }
-        assert_eq!(Column::from_number(11), None);
+        assert_eq!(Column::from_number(17), None);
         // The trash's columns have their own numbers and keys, and are no folder's.
         for column in Column::TRASH {
             assert_eq!(Column::from_name(column.name()), Some(column));

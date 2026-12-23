@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rf_archive::Format;
-use rf_core::{Attributes, Entry, EntryKind, VPath};
+use rf_core::{Attributes, Entry, EntryKind, Moment, VPath};
 use rf_preview::media::MediaKind;
 use rf_preview::{PictureKind, pdf};
 
@@ -86,6 +86,14 @@ pub fn format_play_time(at: Duration) -> String {
     } else {
         format!("{minutes}:{seconds:02}")
     }
+}
+
+/// A moment by a camera's clock, `YYYY-MM-DD HH:MM`.
+pub fn format_moment(at: Moment) -> String {
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        at.year, at.month, at.day, at.hour, at.minute
+    )
 }
 
 /// A time in the system's time zone (UTC when it cannot be told), `YYYY-MM-DD HH:MM`.

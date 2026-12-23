@@ -1,6 +1,9 @@
 # The status line of a pane (NAV-12): what is selected, the items, the filter, the free space.
 # The parts are joined with " · ".
 
+# While the files of the folder are read to be sorted by what is in them. $read / $of: the files read
+# / the files to read.
+status-reading = Reading file details { $read }/{ $of }
 status-selected = { $count } selected
 # $size: the sizes of the selected files added up.
 status-size = Size { $size }

@@ -2,13 +2,15 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
 // The input method's composition has no public event; Slint's own backends send it this way.
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
-use rf_core::{Entry, EntryKind, Os, VPath};
+use rf_core::{Entry, EntryKind, Facts, Moment, Os, VPath};
 use rf_platform::shell::WindowPoint;
 use rf_platform::{DiskSpace, KnownFolder};
+use rf_ui::facts::{Stamp, Told};
 use rf_ui::i18n::{Lang, Localizer};
 use rf_ui::keys::PanelKey;
 use rf_ui::loader::LoadEvent;
@@ -1528,16 +1530,16 @@ fn a_head_held_at_an_end_of_a_wide_header_scrolls_it_that_way() {
     window
         .on_column_moved(move |side, from, slot| record.note(format!("move {side} {from} {slot}")));
     let tick = || {
-        for _ in 0..60 {
+        for _ in 0..200 {
             i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(40));
             slint::platform::update_timers_and_animations();
         }
     };
-    // The heads are wider than the list: 속성, near the end, is out of view on the right.
+    // The heads are wider than the list: PDF 쪽수, the last, is out of view on the right.
     let list = labelled(&window, "항목 목록", AccessibleRole::List).remove(0);
     let (list_at, list_size) = (list.absolute_position(), list.size());
-    let attributes = || labelled(&window, "속성", AccessibleRole::Button).len();
-    assert_eq!(attributes(), 0);
+    let last = || labelled(&window, "PDF 쪽수", AccessibleRole::Button).len();
+    assert_eq!(last(), 0);
     let (size_at, size_size) = head_box(&window, "크기");
     let from = LogicalPosition::new(
         size_at.x + size_size.width / 2.0,
@@ -1549,9 +1551,9 @@ fn a_head_held_at_an_end_of_a_wide_header_scrolls_it_that_way() {
     drag_to(&window, from, right_end);
     assert!(scroll_cue_shows(&window));
     tick();
-    // The header scrolled under the still pointer as far as its end: 속성 came into view, and
-    // the head goes after the last one (경로).
-    assert_eq!(attributes(), 1);
+    // The header scrolled under the still pointer as far as its end: the last head came into
+    // view, and the one that is held goes after it.
+    assert_eq!(last(), 1);
     pointer(&window, "release", right_end);
     assert_eq!(
         moves.take(),
@@ -1623,7 +1625,7 @@ fn every_column_chosen_shows_and_the_list_scrolls_sideways_when_they_overflow() 
     // Every column chosen comes into view, as wide as it is, and the list scrolls as far as
     // the last one, whole, and no further.
     let mut seen = Vec::new();
-    for _ in 0..12 {
+    for _ in 0..20 {
         for (column, _, size) in shown() {
             assert_eq!(
                 f64::from(size.width),
@@ -1637,9 +1639,162 @@ fn every_column_chosen_shows_and_the_list_scrolls_sideways_when_they_overflow() 
         scroll(-100.0);
     }
     assert_eq!(seen.len(), Column::OPTIONAL.len(), "{seen:?}");
+    // All of them fit to their texts at once.
+    let fitted = Calls::default();
+    let record = fitted.clone();
+    window.on_column_resized(move |side, column, _| record.note(format!("{side} {column}")));
+    window.invoke_fit_columns(0);
+    let all = Column::OPTIONAL.map(|column| format!("0 {}", column.number()));
+    assert_eq!(fitted.take(), all);
     let (_, last_at, last_size) = shown().pop().expect("a head in view");
     let end = last_at.x + last_size.width;
     assert!(end <= right && end > right - 20.0, "{end} {right}");
+}
+
+/// A song's length, artist and album, a photo's size and date and a document's pages show in their
+/// columns once they are known, and are there for a screen reader; the row of a file that says
+/// nothing, or has not been read, stays empty. The status line counts the files while an order waits
+/// for them.
+#[test]
+fn the_columns_of_a_song_show_and_a_reader_hears_them() {
+    let window = window();
+    window.window().set_size(LogicalSize::new(1900.0, 560.0));
+    window.set_dual_pane(false);
+    let entries =
+        ["곡.mp3", "b.jpg", "c.pdf", "d.txt"].map(|name| entry(name, EntryKind::File, 10));
+    let mut pane = listed_pane(entries.to_vec());
+    pane.active_tab_mut().set_view(FolderView {
+        columns: Column::OPTIONAL
+            .into_iter()
+            .filter(|column| column.needs_facts())
+            .map(ShownColumn::new)
+            .collect(),
+        ..FolderView::default()
+    });
+    let models = PaneModels::default();
+    window.set_left_pane(models.view(&pane, true));
+    let shows = |text: &str| !labelled(&window, text, AccessibleRole::Text).is_empty();
+    assert!(shows("곡.mp3") && !shows("3:05"));
+
+    let tab = pane.active_tab_mut();
+    let told = |at: usize, facts: Facts| Told {
+        name: entries[at].name.clone(),
+        stamp: Stamp::of(&entries[at]),
+        facts: Arc::new(facts),
+    };
+    let song = Facts {
+        length: Some(std::time::Duration::from_secs(185)),
+        artist: Some("가수 이름".into()),
+        album: Some("앨범 이름".into()),
+        ..Facts::default()
+    };
+    let photo = Facts {
+        size: Some((4032, 3024)),
+        taken: Some(Moment {
+            year: 2024,
+            month: 5,
+            day: 9,
+            hour: 7,
+            minute: 3,
+            second: 59,
+        }),
+        ..Facts::default()
+    };
+    let generation = tab.generation();
+    assert!(tab.learn(generation, vec![told(0, song), told(1, photo)]));
+    window.set_left_pane(models.view(&pane, true));
+    slint::platform::update_timers_and_animations();
+    for text in [
+        "3:05",
+        "가수 이름",
+        "앨범 이름",
+        "4032 × 3024",
+        "2024-05-09 07:03",
+    ] {
+        assert!(shows(text), "{text}");
+    }
+
+    // Sorted by the pages, the document is waited for, and the rows stay.
+    let tab = pane.active_tab_mut();
+    tab.set_sort(rf_vfs::SortKey::Pages);
+    assert_eq!(tab.take_sort_request(), None);
+    assert_eq!(tab.reading(), Some((0, 1)));
+    let pages = Facts {
+        pages: Some(1204),
+        ..Facts::default()
+    };
+    assert!(tab.learn(generation, vec![told(2, pages)]));
+    assert_eq!(tab.take_sort_request(), None);
+    window.set_left_pane(models.view(&pane, true));
+    slint::platform::update_timers_and_animations();
+    assert!(shows("1,204"));
+    let top = |text: &str| {
+        labelled(&window, text, AccessibleRole::Text)[0]
+            .absolute_position()
+            .y
+    };
+    assert!(top("c.pdf") < top("b.jpg") && top("b.jpg") < top("곡.mp3"));
+}
+
+/// The list tells which rows it shows: from the first to the last, in part too, as it scrolls, as
+/// the window changes and when other rows come.
+#[test]
+fn the_list_tells_which_rows_it_shows() {
+    let window = window();
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_visible_range(move |side, first, last| {
+        record.note(format!("{side} {first} {last}"));
+    });
+    let settle = || {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+        slint::platform::update_timers_and_animations();
+    };
+    settle();
+    calls.take();
+    let entries = (0..200).map(|i| entry(&format!("{i:03}.jpg"), EntryKind::File, 10));
+    let mut pane = listed_pane(entries.collect());
+    let models = PaneModels::default();
+    window.set_left_pane(models.view(&pane, true));
+    settle();
+    let list = labelled(&window, "항목 목록", AccessibleRole::List).remove(0);
+    let last = |calls: &Calls| -> (i32, i32) {
+        let told = calls.take().pop().expect("the list tells");
+        let mut parts = told.split(' ').map(|part| part.parse().expect("a number"));
+        assert_eq!(parts.next(), Some(0), "the left pane");
+        (
+            parts.next().expect("the first"),
+            parts.next().expect("the last"),
+        )
+    };
+    let (first, end) = last(&calls);
+    assert_eq!(first, 0);
+    assert!((10..40).contains(&end), "{end}");
+    // Scrolled down by some rows.
+    let at = list.absolute_position();
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(at.x + 60.0, at.y + 40.0),
+            delta_x: 0.0,
+            delta_y: -300.0,
+        });
+    settle();
+    let (first, scrolled) = last(&calls);
+    assert!(first > 3 && scrolled > end, "{first} {scrolled}");
+    // A smaller window shows fewer.
+    window.window().set_size(LogicalSize::new(900.0, 460.0));
+    settle();
+    let (_, smaller) = last(&calls);
+    assert!(smaller < scrolled, "{smaller} {scrolled}");
+    // Few rows: up to the last of them.
+    pane.active_tab_mut()
+        .set_name_filter("00", rf_search::PatternSyntax::Loose);
+    window.set_left_pane(models.view(&pane, true));
+    settle();
+    let shown = i32::try_from(pane.active_tab().visible().len()).expect("a few");
+    assert_eq!(last(&calls).1, shown - 1);
 }
 
 #[test]
@@ -1742,12 +1897,12 @@ fn the_arrows_scroll_details_sideways() {
     window.invoke_scroll_sideways(0, false);
     assert_eq!(size_x(), at);
     // As far as the last column, whole.
-    for _ in 0..20 {
+    for _ in 0..40 {
         window.invoke_scroll_sideways(0, true);
     }
     let list = labelled(&window, "항목 목록", AccessibleRole::List).remove(0);
     let right = list.absolute_position().x + list.size().width;
-    let (last_at, last_size) = head_box(&window, "경로");
+    let (last_at, last_size) = head_box(&window, "PDF 쪽수");
     assert_eq!(last_at.x + last_size.width + 12.0, right);
 
     // The bar under the rows: a press at its left end scrolls back to the start, a drag of its
@@ -1761,7 +1916,7 @@ fn the_arrows_scroll_details_sideways() {
     pointer(&window, "move", LogicalPosition::new(left + 60.0, bar_y));
     pointer(&window, "move", LogicalPosition::new(right, bar_y));
     pointer(&window, "release", LogicalPosition::new(right, bar_y));
-    let (last_at, last_size) = head_box(&window, "경로");
+    let (last_at, last_size) = head_box(&window, "PDF 쪽수");
     assert_eq!(last_at.x + last_size.width + 12.0, right);
 }
 
@@ -10529,6 +10684,12 @@ fn heads_in(window: &MainWindow, words: &Localizer) {
         8 => "column-path",
         9 => "column-original",
         10 => "column-deleted",
+        11 => "column-dimensions",
+        12 => "column-taken",
+        13 => "column-length",
+        14 => "column-artist",
+        15 => "column-album",
+        16 => "column-pages",
         _ => "column-name",
     };
     let worded = |mut view: PaneView| {

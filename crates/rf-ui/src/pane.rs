@@ -16,7 +16,8 @@
 //! A tab shows its folder in a [`FolderView`]: a view mode, columns and an order of the rows.
 //! A long listing is put in a new order on a worker thread ([`Tab::take_sort_request`]), which
 //! hands it back with the tab's generation and the number of that sort: the rows stay in the
-//! old order until it comes, and a sort the tab no longer waits for is dropped.
+//! old order until it comes, and a sort the tab no longer waits for is dropped. An order by what is
+//! in the files waits until all of them were read (`pane/told.rs`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
@@ -28,13 +29,16 @@ use rf_core::{Entry, EntryKind, ErrorKind, Os, VPath};
 use rf_search::{NamePattern, PatternError, PatternSyntax};
 use rf_vfs::{
     Change, NameFolding, SortKey, SortSpec, TrashItem, VisibilityFilter, fold_name, merge_entries,
-    sort_entries,
+    sort_entries_with,
 };
 
 mod deep;
+mod told;
 
-pub use deep::{Asked, Deep, DeepRequest, Recheck, TabPlace, Touched, Walk};
+pub use deep::{Asked, Deep, DeepRequest, Paths, Recheck, TabPlace, Touched, Walk};
+use told::Gathering;
 
+use crate::facts::Known;
 use crate::history::{History, Way};
 use crate::loader::{LoadEvent, LoadRequest};
 use crate::selection::Selection;
@@ -75,6 +79,8 @@ pub struct SortRequest {
     pub serial: u64,
     pub sort: SortSpec,
     pub entries: Vec<Row>,
+    /// What is known of the files, for an order by it.
+    pub known: Known,
 }
 
 impl std::fmt::Debug for SortRequest {
@@ -85,20 +91,29 @@ impl std::fmt::Debug for SortRequest {
             .field("serial", &self.serial)
             .field("sort", &self.sort)
             .field("entries", &self.entries.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl SortRequest {
     /// Sorts the rows. It takes long for many rows: call it on a worker thread.
     pub fn run(mut self) -> Sorted {
-        sort_entries(&mut self.entries, &self.sort);
+        put_in_order(&mut self.entries, self.sort, &self.known);
         Sorted {
             generation: self.generation,
             serial: self.serial,
             entries: self.entries,
         }
     }
+}
+
+/// Sorts `entries` by `sort`, and by what is `known` of the files where it looks at that.
+pub(crate) fn put_in_order<T: std::borrow::Borrow<Entry>>(
+    entries: &mut Vec<T>,
+    sort: SortSpec,
+    known: &Known,
+) {
+    sort_entries_with(entries, &sort, &|entry| known.of(entry));
 }
 
 /// The rows of a [`SortRequest`], in its order.
@@ -201,8 +216,15 @@ pub struct Tab {
     /// The order `all` is in: the order of `view`, or the one before it while a worker puts the
     /// rows in the new one.
     shown_sort: SortSpec,
+    /// What is known of what is in the files of `all`, for the columns that show it and for an
+    /// order by it.
+    known: Known,
+    /// How much was known when `all` was put in its order ([`Known::times`]).
+    ordered: u64,
+    /// The files an order waits for.
+    gathering: Gathering,
     /// The sort a worker does for the tab: its number and its order.
-    sorting: Option<(u64, SortSpec)>,
+    sorting: Option<Sorting>,
     /// The changes the watch reported since the worker took the rows to sort; they go on top of
     /// what it gives back.
     since_sort: Vec<Change>,
@@ -228,8 +250,9 @@ pub struct Tab {
     incoming: Vec<Entry>,
     /// Changes the watch reported before the listing came; they go on top of it.
     pending: Vec<Change>,
-    /// The order the listing in progress was asked for in.
+    /// The order the listing in progress was asked for in, and how much was known then.
     requested_sort: SortSpec,
+    requested_known: u64,
     /// The names [`Tab::select_names`] waits for: each is selected when it shows.
     pending_select: Vec<OsString>,
     /// Whether a name of the same call shows selected already, so that the waiting names join
@@ -249,6 +272,15 @@ pub struct Tab {
     trash: HashMap<OsString, TrashItem>,
     /// The records of the listing on its way, until its rows come.
     incoming_trash: Option<HashMap<OsString, TrashItem>>,
+}
+
+/// A sort that a worker does for a tab.
+#[derive(Clone, Copy, Debug)]
+struct Sorting {
+    serial: u64,
+    sort: SortSpec,
+    /// How much was known when it was asked for.
+    known: u64,
 }
 
 impl Tab {
@@ -303,6 +335,9 @@ impl Tab {
             view,
             view_for: None,
             shown_sort: sort,
+            known: Known::default(),
+            ordered: 0,
+            gathering: Gathering::default(),
             sorting: None,
             since_sort: Vec::new(),
             filter,
@@ -318,6 +353,7 @@ impl Tab {
             incoming: Vec::new(),
             pending: Vec::new(),
             requested_sort: sort,
+            requested_known: 0,
             pending_select: Vec::new(),
             pending_joins: false,
             selection_epoch: 0,
@@ -420,17 +456,27 @@ impl Tab {
 
     /// The sort a worker is to do, when the rows are not in the order of the view and no
     /// worker sorts them for it yet: the rows, which stay in the old order until
-    /// [`Tab::apply_sort`] takes them back.
+    /// [`Tab::apply_sort`] takes them back. An order by what is in the files waits for those that
+    /// are still to be read ([`Tab::reading`]), and few rows are put in it here.
     pub fn take_sort_request(&mut self) -> Option<SortRequest> {
         let sort = self.view.sort;
-        let asked = self.sorting.is_some_and(|(_, asked)| asked == sort);
+        let waits_for_files = self.gather();
+        let asked = self.sorting.is_some_and(|asked| asked.sort == sort);
         // The worker of a walk keeps the rows it brings in order itself.
-        let waits = self.status != LoadStatus::Ready || self.walking();
-        if waits || self.shown_sort == sort || asked {
+        let waits = self.status != LoadStatus::Ready || self.walking() || waits_for_files;
+        if waits || self.in_order() || asked {
+            return None;
+        }
+        if sort.needs_facts() && self.all.len() <= INLINE_SORT_ROWS {
+            self.sort_now();
             return None;
         }
         let serial = next_generation();
-        self.sorting = Some((serial, sort));
+        self.sorting = Some(Sorting {
+            serial,
+            sort,
+            known: self.known.times(),
+        });
         self.since_sort.clear();
         Some(SortRequest {
             tab: self.id,
@@ -438,25 +484,43 @@ impl Tab {
             serial,
             sort,
             entries: self.all.clone(),
+            known: self.known.clone(),
         })
+    }
+
+    /// Whether the rows are in the order of the view, as far as the files are known.
+    fn in_order(&self) -> bool {
+        let sort = self.view.sort;
+        self.shown_sort == sort && (!sort.needs_facts() || self.ordered == self.known.times())
+    }
+
+    /// Puts the rows in the order of the view, here.
+    fn sort_now(&mut self) {
+        self.shown_sort = self.view.sort;
+        self.ordered = self.known.times();
+        put_in_order(&mut self.all, self.shown_sort, &self.known);
+        self.sorting = None;
+        self.since_sort.clear();
+        self.refresh_visible();
     }
 
     /// Takes the rows a worker sorted, when they are those of the sort the tab waits for: they
     /// are the rows, with the changes since on top of them. `false`, and no change, for rows the
     /// tab no longer waits for (it listed again, moved on, or asked for another order).
     pub fn apply_sort(&mut self, sorted: Sorted) -> bool {
-        let Some((serial, sort)) = self.sorting else {
+        let Some(asked) = self.sorting else {
             return false;
         };
-        if sorted.generation != self.generation || sorted.serial != serial {
+        if sorted.generation != self.generation || sorted.serial != asked.serial {
             return false;
         }
         self.sorting = None;
         self.all = sorted.entries;
-        self.shown_sort = sort;
+        self.shown_sort = asked.sort;
+        self.ordered = asked.known;
         let since = std::mem::take(&mut self.since_sort);
         if !since.is_empty() {
-            merge_changes(&mut self.all, since, sort);
+            merge_changes(&mut self.all, since, asked.sort, &self.known);
         }
         self.refresh_visible();
         true
@@ -468,19 +532,20 @@ impl Tab {
     /// worker is asked for the same sort. `false`, and no change, for a sort it no longer waits
     /// for.
     pub fn sort_failed(&mut self, generation: u64, serial: u64) -> bool {
-        let waits = self.sorting.is_some_and(|(waited, _)| waited == serial);
+        let waits = self.sorting.is_some_and(|asked| asked.serial == serial);
         if generation != self.generation || !waits {
             return false;
         }
         self.sorting = None;
         self.since_sort.clear();
         self.view.sort = self.shown_sort;
+        self.ordered = self.known.times();
         true
     }
 
     /// Puts the rows in the order of the view: at once when they are few, or else later, by a
     /// worker ([`Tab::take_sort_request`]). While a listing is on its way, the listing brings the
-    /// order.
+    /// order. An order by what is in the files is made only there.
     fn resort(&mut self) {
         let sort = self.view.sort;
         if self.shown_sort == sort {
@@ -488,15 +553,11 @@ impl Tab {
             self.since_sort.clear();
             return;
         }
-        if self.status == LoadStatus::Loading {
+        if self.status == LoadStatus::Loading || sort.needs_facts() {
             return;
         }
         if self.all.len() <= INLINE_SORT_ROWS {
-            sort_entries(&mut self.all, &sort);
-            self.shown_sort = sort;
-            self.sorting = None;
-            self.since_sort.clear();
-            self.refresh_visible();
+            self.sort_now();
         }
     }
 
@@ -595,8 +656,10 @@ impl Tab {
     }
 
     /// Lists the folder again. The rows and the selection stay until the new listing
-    /// replaces them, which keeps the selection of the rows still there.
+    /// replaces them, which keeps the selection of the rows still there. The files that said nothing
+    /// of what is in them are asked again.
     pub fn reload(&mut self) -> LoadRequest {
+        self.known.forget_silent();
         self.start_request()
     }
 
@@ -681,8 +744,9 @@ impl Tab {
         match result {
             Ok(()) => {
                 let mut entries = std::mem::take(&mut self.incoming);
-                sort_entries(&mut entries, &self.view.sort);
                 self.shown_sort = self.view.sort;
+                self.ordered = self.known.times();
+                put_in_order(&mut entries, self.shown_sort, &self.known);
                 self.show_listing(entries);
             }
             Err(kind) => {
@@ -706,9 +770,11 @@ impl Tab {
             return false;
         }
         self.shown_sort = self.requested_sort;
+        self.ordered = self.requested_known;
         if self.requested_sort != self.view.sort && entries.len() <= INLINE_SORT_ROWS {
-            sort_entries(&mut entries, &self.view.sort);
             self.shown_sort = self.view.sort;
+            self.ordered = self.known.times();
+            put_in_order(&mut entries, self.shown_sort, &self.known);
         }
         self.incoming.clear();
         self.show_listing(entries);
@@ -726,6 +792,11 @@ impl Tab {
         if generation != self.generation {
             return false;
         }
+        for change in &changes {
+            if let Change::Renamed { from, to } = change {
+                self.known.renamed(from, &to.name);
+            }
+        }
         if self.walking() {
             self.change_while_walking(changes);
             return true;
@@ -736,7 +807,7 @@ impl Tab {
                 if self.sorting.is_some() {
                     self.since_sort.extend(changes.iter().cloned());
                 }
-                merge_changes(&mut self.all, changes, self.shown_sort);
+                merge_changes(&mut self.all, changes, self.shown_sort, &self.known);
                 self.refresh_visible();
             }
             // There are no rows to change.
@@ -811,7 +882,8 @@ impl Tab {
 
     /// The parts of the status line ([`words::status_parts`]): the selection (its size is the
     /// sum of the selected files; a folder is counted as `+폴더`, never looked into), the
-    /// rows, the filter while one hides rows, and the room left on the folder's drive. The
+    /// rows, the filter while one hides rows, and the room left on the folder's drive; before all
+    /// of them how many files were read, while an order waits for them ([`Tab::reading`]). The
     /// room is the tab's own, once a worker has read it, else `drive_free`, what the sidebar
     /// knows of the drive. Nothing here looks at the disk.
     pub fn status_parts(&self, drive_free: Option<u64>) -> Vec<String> {
@@ -835,6 +907,7 @@ impl Tab {
                 .count(),
             filter,
             free: self.free.or(drive_free),
+            reading: self.reading(),
         })
     }
 
@@ -949,6 +1022,9 @@ impl Tab {
         self.stands_in_for = None;
         self.all.clear();
         self.shown_sort = self.view.sort;
+        self.known = Known::default();
+        self.ordered = 0;
+        self.gathering = Gathering::default();
         self.visible.clear();
         self.unfiltered = 0;
         self.name_filter.clear();
@@ -971,6 +1047,7 @@ impl Tab {
         self.incoming.clear();
         self.pending.clear();
         self.requested_sort = self.view.sort;
+        self.requested_known = self.known.times();
         self.sorting = None;
         self.since_sort.clear();
         self.incoming_trash = None;
@@ -979,6 +1056,7 @@ impl Tab {
             path: self.location.clone(),
             sort: self.view.sort,
             deep: self.deep_request(),
+            known: self.known.clone(),
         }
     }
 
@@ -994,7 +1072,7 @@ impl Tab {
         }
         let pending = std::mem::take(&mut self.pending);
         if !pending.is_empty() {
-            merge_changes(&mut self.all, pending, self.shown_sort);
+            merge_changes(&mut self.all, pending, self.shown_sort, &self.known);
         }
         self.status = LoadStatus::Ready;
         self.was_listed = true;
@@ -1019,6 +1097,7 @@ impl Tab {
             .cloned()
             .collect();
         self.unfiltered = unfiltered;
+        self.gathering.look_again();
         self.selection.reconcile(&old, &self.visible);
         self.select_arrived();
     }
@@ -1065,7 +1144,7 @@ impl Tab {
 ///
 /// The rows that go are dropped in one pass, and the rows that come are merged in with one more
 /// ([`merge_entries`]), so a burst of changes costs little more than a single one.
-fn merge_changes(entries: &mut Vec<Row>, changes: Vec<Change>, sort: SortSpec) {
+fn merge_changes(entries: &mut Vec<Row>, changes: Vec<Change>, sort: SortSpec, known: &Known) {
     // The names whose current row goes, and the rows that come, by name (a later change of a
     // name replaces an earlier one).
     let mut gone: HashSet<OsString> = HashSet::new();
@@ -1092,7 +1171,8 @@ fn merge_changes(entries: &mut Vec<Row>, changes: Vec<Change>, sort: SortSpec) {
     if !gone.is_empty() {
         entries.retain(|entry| !gone.contains(&entry.name));
     }
-    merge_entries(entries, shared(arrived.into_values()), &sort);
+    let arrived = shared(arrived.into_values());
+    merge_entries(entries, arrived, &sort, &|entry| known.of(entry));
 }
 
 /// What [`Pane::handle`] did with an event, and what the caller does next.

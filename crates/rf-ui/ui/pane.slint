@@ -834,7 +834,8 @@ export component Pane inherits Rectangle {
     // A left press on row `index`, and its release when no drag came of it.
     callback row-clicked(index: int, ctrl: bool, shift: bool, on-name: bool);
     callback row-released(index: int);
-    // The first and the last item the icon views show changed (`FileGrid.visible-changed`).
+    // The first and the last item the list shows changed, in 자세히 and in the icon views
+    // (`FileList.visible-changed`, `FileGrid.visible-changed`).
     callback visible-changed(first: int, last: int);
     // The thumbnails' size slider moved to `size` logical pixels (a drag, a click on its rail,
     // its keys).
@@ -1453,6 +1454,11 @@ export component Pane inherits Rectangle {
             files := FileList {
                 visible: root.view.error == "" && root.view.mode == 0;
                 rows: root.view.mode == 0 ? root.view.rows : [];
+                visible-changed(first, last) => {
+                    if (root.view.mode == 0) {
+                        root.visible-changed(first, last);
+                    }
+                }
                 place: root.view.place;
                 cursor: root.view.cursor;
                 columns: root.view.columns;

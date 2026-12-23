@@ -13,17 +13,17 @@ const LARGEST_PIECE: usize = 256 * 1024;
 
 /// How much of a file may be read.
 #[derive(Clone, Copy)]
-pub(super) struct Limit {
+pub(crate) struct Limit {
     /// How many bytes, for how long.
-    pub(super) most: u64,
-    pub(super) latest: Duration,
+    pub(crate) most: u64,
+    pub(crate) latest: Duration,
     /// What lies further on than this is not read.
-    pub(super) reach: u64,
+    pub(crate) reach: u64,
 }
 
 /// A file of `length` bytes, of which so much is read as `limit` says, until `cancel` is cancelled.
 /// Past that every reading fails.
-pub(super) struct Bounded<'a, R> {
+pub(crate) struct Bounded<'a, R> {
     from: &'a mut R,
     length: u64,
     /// Where the next byte is read.
@@ -37,7 +37,7 @@ pub(super) struct Bounded<'a, R> {
 }
 
 impl<'a, R: Read + Seek> Bounded<'a, R> {
-    pub(super) fn new(from: &'a mut R, length: u64, limit: Limit, cancel: &'a CancelToken) -> Self {
+    pub(crate) fn new(from: &'a mut R, length: u64, limit: Limit, cancel: &'a CancelToken) -> Self {
         Bounded {
             from,
             length,
@@ -50,12 +50,12 @@ impl<'a, R: Read + Seek> Bounded<'a, R> {
         }
     }
 
-    pub(super) fn length(&self) -> u64 {
+    pub(crate) fn length(&self) -> u64 {
         self.length
     }
 
     /// The first `count` bytes, or fewer when there are no more.
-    pub(super) fn first(&mut self, count: usize) -> Vec<u8> {
+    pub(crate) fn first(&mut self, count: usize) -> Vec<u8> {
         self.at = 0;
         let mut first = vec![0; count];
         let mut read = 0;
@@ -67,17 +67,17 @@ impl<'a, R: Read + Seek> Bounded<'a, R> {
         first
     }
 
-    pub(super) fn go_to(&mut self, at: u64) {
+    pub(crate) fn go_to(&mut self, at: u64) {
         self.at = at;
     }
 
-    pub(super) fn at(&self) -> u64 {
+    pub(crate) fn at(&self) -> u64 {
         self.at
     }
 
     /// The next `count` bytes; `None` when there are not so many, or when they are more than
     /// `most`.
-    pub(super) fn next(&mut self, count: u64, most: u64) -> Option<Vec<u8>> {
+    pub(crate) fn next(&mut self, count: u64, most: u64) -> Option<Vec<u8>> {
         if count > most || count > self.length.saturating_sub(self.at) {
             return None;
         }
@@ -158,28 +158,28 @@ impl<R: Read + Seek> Seek for Bounded<'_, R> {
 }
 
 /// The number in the four bytes of `from` that begin at `at`, the smallest first.
-pub(super) fn little(from: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn little(from: &[u8], at: usize) -> Option<u32> {
     let bytes = from.get(at..)?.first_chunk()?;
     Some(u32::from_le_bytes(*bytes))
 }
 
-pub(super) fn little_long(from: &[u8], at: usize) -> Option<u64> {
+pub(crate) fn little_long(from: &[u8], at: usize) -> Option<u64> {
     let bytes = from.get(at..)?.first_chunk()?;
     Some(u64::from_le_bytes(*bytes))
 }
 
-pub(super) fn little_short(from: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn little_short(from: &[u8], at: usize) -> Option<u16> {
     let bytes = from.get(at..)?.first_chunk()?;
     Some(u16::from_le_bytes(*bytes))
 }
 
 /// The same, the largest first.
-pub(super) fn big(from: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn big(from: &[u8], at: usize) -> Option<u32> {
     let bytes = from.get(at..)?.first_chunk()?;
     Some(u32::from_be_bytes(*bytes))
 }
 
-pub(super) fn big_long(from: &[u8], at: usize) -> Option<u64> {
+pub(crate) fn big_long(from: &[u8], at: usize) -> Option<u64> {
     let bytes = from.get(at..)?.first_chunk()?;
     Some(u64::from_be_bytes(*bytes))
 }

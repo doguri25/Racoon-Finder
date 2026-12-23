@@ -33,11 +33,12 @@ use rf_search::{LookedAgain, MAX_FOUND, Step, Walked, look_again, walk};
 use rf_vfs::{
     CancelToken, Capabilities, Change, NameFolding, Provider, ShellPlace, SortSpec, TrashItem, Vfs,
     VisibilityFilter, WatchEvent, WatchHandle, fold_name, merge_entries, name_text, sort_by_name,
-    sort_entries, trash_entry,
+    trash_entry,
 };
 
+use crate::facts::Known;
 use crate::format::shell_place_at;
-use crate::pane::{DeepRequest, OpenAction, Recheck, Row, shared};
+use crate::pane::{DeepRequest, OpenAction, Recheck, Row, put_in_order, shared};
 use crate::pick::TargetFacts;
 use crate::settings::Found;
 
@@ -52,6 +53,8 @@ pub struct LoadRequest {
     pub sort: SortSpec,
     /// What to find below the folder, however deep, in place of listing it: no watch then.
     pub deep: Option<Arc<DeepRequest>>,
+    /// What is known of the files, for an order by it: a folder that is listed again comes in it.
+    pub known: Known,
 }
 
 /// What the address bar asks the [`Loader`] for ([`Loader::list_names`]): the names of the
@@ -321,6 +324,7 @@ impl Loader {
             path: folder,
             sort: SortSpec::default(),
             deep: None,
+            known: Known::default(),
         };
         let rule = NameRule {
             start: NameStart::new(&prefix, os),
@@ -1003,6 +1007,7 @@ impl Worker {
             ref path,
             sort,
             ref deep,
+            ref known,
         } = *request;
         let provider = self.vfs.provider(path)?;
         if let Mode::Names(rule) = &self.mode {
@@ -1013,7 +1018,7 @@ impl Worker {
             return self.send_trash(provider.as_ref(), generation, sort);
         }
         if let Some(deep) = deep.as_ref().filter(|_| live) {
-            return self.send_found(provider.as_ref(), path, generation, sort, deep);
+            return self.send_found(provider.as_ref(), request, deep);
         }
         if live {
             let watchable = provider.capabilities(path).contains(Capabilities::WATCH);
@@ -1039,7 +1044,7 @@ impl Worker {
             return Ok(());
         }
         listed?;
-        sort_entries(&mut entries, &sort);
+        put_in_order(&mut entries, sort, known);
         if live {
             self.send_archive(provider.as_ref(), path, generation);
         }
@@ -1097,17 +1102,17 @@ impl Worker {
         }
     }
 
-    /// The work of a [`Mode::Live`] request for what is below `folder` ([`LoadRequest::deep`]):
-    /// a walk, whose rows are kept in order here and sent whole each time there are more, since
+    /// The work of the [`Mode::Live`] `request` for what is below its folder (`deep`): a walk, whose
+    /// rows are kept in order here and sent whole each time there are more, since
     /// the rows are shared and the tab has nothing to do but show them.
     fn send_found(
         &self,
         provider: &dyn Provider,
-        folder: &VPath,
-        generation: u64,
-        mut sort: SortSpec,
+        request: &LoadRequest,
         deep: &DeepRequest,
     ) -> rf_core::Result<()> {
+        let (folder, generation, known) = (&request.path, request.generation, &request.known);
+        let mut sort = request.sort;
         let mut rows: Vec<Row> = Vec::new();
         // Puts the rows in the order asked for since; whether it did.
         let reorder = |rows: &mut Vec<Row>, sort: &mut SortSpec| {
@@ -1115,7 +1120,7 @@ impl Worker {
                 return false;
             };
             *sort = order;
-            sort_entries(rows, sort);
+            put_in_order(rows, *sort, known);
             true
         };
         let found = |rows: &[Row], sort: SortSpec, done: Option<Walked>| {
@@ -1144,7 +1149,7 @@ impl Worker {
                 }
                 match step {
                     Step::Found(entries) => {
-                        merge_entries(&mut rows, shared(entries), &sort);
+                        merge_entries(&mut rows, shared(entries), &sort, &|it| known.of(it));
                         found(&rows, sort, None);
                     }
                     Step::Progress { folders } => {
@@ -1193,7 +1198,7 @@ impl Worker {
         }
         let items = listed?;
         let mut entries: Vec<Entry> = items.iter().map(trash_entry).collect();
-        sort_entries(&mut entries, &sort);
+        put_in_order(&mut entries, sort, &Known::default());
         if self.cancel.is_cancelled() {
             return Ok(());
         }

@@ -1,42 +1,17 @@
-//! MP4, `QuickTime` and their kin: boxes in boxes, each with its size and four letters.
+//! How long what is in MP4, `QuickTime` and their kin is, and how large its pictures are.
 
 use std::io::{Read, Seek};
 use std::time::Duration;
 
 use super::Media;
-use super::bounded::{Bounded, big, big_long};
-
-/// The most boxes that are looked at.
-const MOST_BOXES: u32 = 20_000;
-/// The largest box that is read whole; those that are here say little.
-const LARGEST: u64 = 4096;
-
-/// A box: its four letters, and where what it holds begins and ends.
-#[derive(Clone, Copy)]
-struct Part {
-    kind: [u8; 4],
-    begins: u64,
-    ends: u64,
-}
-
-struct Boxes<'f, 'a, R> {
-    from: &'f mut Bounded<'a, R>,
-    left: u32,
-}
+use crate::bounded::{Bounded, big, big_long};
+use crate::boxes::{Boxes, Part};
 
 /// How long it is, and how large its pictures are.
 pub(super) fn read<R: Read + Seek>(from: &mut Bounded<'_, R>) -> Media {
-    let whole = Part {
-        kind: *b"file",
-        begins: 0,
-        ends: from.length(),
-    };
-    let mut boxes = Boxes {
-        from,
-        left: MOST_BOXES,
-    };
+    let mut boxes = Boxes::new(from);
     let mut media = Media::default();
-    if let Some(film) = boxes.find(whole, *b"moov") {
+    if let Some(film) = boxes.outermost(*b"moov") {
         media.length = boxes.length(film);
         media.size = boxes.size(film);
     }
@@ -44,49 +19,6 @@ pub(super) fn read<R: Read + Seek>(from: &mut Bounded<'_, R>) -> Media {
 }
 
 impl<R: Read + Seek> Boxes<'_, '_, R> {
-    /// The box at `at`, which is in one that ends at `end`.
-    fn part(&mut self, at: u64, end: u64) -> Option<Part> {
-        self.left = self.left.checked_sub(1)?;
-        self.from.go_to(at);
-        let head = self.from.next(8, 8)?;
-        let kind = *head.last_chunk()?;
-        let (size, begins) = match big(&head, 0)? {
-            0 => (end.checked_sub(at)?, at + 8),
-            1 => (big_long(&self.from.next(8, 8)?, 0)?, at + 16),
-            size => (u64::from(size), at + 8),
-        };
-        let ends = at.checked_add(size)?.min(end);
-        (ends >= begins).then_some(Part { kind, begins, ends })
-    }
-
-    /// Those in `outer`, one after the other.
-    fn each(&mut self, outer: Part, mut found: impl FnMut(&mut Self, Part) -> bool) {
-        let mut at = outer.begins;
-        while at < outer.ends
-            && let Some(part) = self.part(at, outer.ends)
-            && !found(self, part)
-        {
-            at = part.ends;
-        }
-    }
-
-    fn find(&mut self, outer: Part, kind: [u8; 4]) -> Option<Part> {
-        let mut first = None;
-        self.each(outer, |_, part| {
-            if part.kind == kind {
-                first = Some(part);
-            }
-            first.is_some()
-        });
-        first
-    }
-
-    fn bytes(&mut self, part: Part) -> Option<Vec<u8>> {
-        self.from.go_to(part.begins);
-        self.from
-            .next((part.ends - part.begins).min(LARGEST), LARGEST)
-    }
-
     fn length(&mut self, film: Part) -> Option<Duration> {
         let head = self.find(film, *b"mvhd")?;
         let head = self.bytes(head)?;

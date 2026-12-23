@@ -5,6 +5,7 @@ use rf_archive::NameEncoding;
 
 use crate::i18n::{Lang, Localizer};
 use crate::settings::{ArchiveSettings, Density, FontScale, ThemeChoice};
+use crate::state::Column;
 use crate::state::menu::{
     MAX_DEPTH, MenuId, MenuItem, MenuKey, MenuMetrics, MenuModel, MenuOutcome, depth_of,
     menu_height, starts_with,
@@ -663,6 +664,7 @@ fn the_view_menu_has_its_items_in_their_order() {
             "접근한 날짜",
             "종류",
             "확장자",
+            "파일 정보",
             "-",
             "오름차순",
             "내림차순",
@@ -704,6 +706,37 @@ fn the_view_menu_has_its_items_in_their_order() {
     let paths = sub(&keyed, "경로 복사");
     assert_eq!(paths[2].shortcut, "<copy-path>");
     assert_eq!(paths[2].id.as_str(), "command:copy-path-2;done");
+}
+
+/// What is in the files is in a menu of its own: among the columns, the orders and the second ones.
+#[test]
+fn the_view_menu_has_what_is_in_the_files_in_a_menu_of_its_own() {
+    let items = korean(&ViewMenuFacts {
+        sort_key: Column::Artist.number(),
+        then_key: Column::Album.number(),
+        columns: vec!["크기".into(), "가수".into()],
+        ..ViewMenuFacts::default()
+    });
+    let sort = sub(&items, "정렬");
+    let orders = sub(sort, "파일 정보");
+    let seconds = sub(sub(sort, "2차 정렬"), "파일 정보");
+    for told in [orders, seconds, sub(sub(&items, "열"), "파일 정보")] {
+        assert_eq!(
+            titles(told),
+            [
+                "이미지 크기",
+                "촬영한 날짜",
+                "재생 시간",
+                "가수",
+                "앨범",
+                "PDF 쪽수"
+            ]
+        );
+    }
+    assert_eq!(checked(orders), ["가수"]);
+    assert_eq!(orders[3].id.as_str(), "sort:14;done");
+    assert_eq!(checked(seconds), ["앨범"]);
+    assert!(!seconds[3].enabled, "the first key is not a second one");
 }
 
 /// 탐색기로 열기 is the last of 탭 where the system has a file manager of its own, off in the trash

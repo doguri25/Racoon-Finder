@@ -12,6 +12,31 @@ pub struct Tags<'a> {
     little: bool,
 }
 
+/// What a directory says of a value: its kind, how many of it there are, and the last four bytes,
+/// which are the value when it fits, or else tell where it is.
+#[derive(Clone, Copy)]
+pub struct Entry<'a> {
+    pub kind: u16,
+    pub count: u32,
+    last: Tags<'a>,
+}
+
+impl Entry<'_> {
+    /// Where the value is, when it does not stand here.
+    pub fn place(self) -> Option<u32> {
+        self.last.long(0)
+    }
+
+    /// The one whole number that it is.
+    pub fn number(self) -> Option<u32> {
+        match (self.count, self.kind) {
+            (1, 3) => self.last.short(0).map(u32::from),
+            (1, 4 | 13) => self.last.long(0),
+            _ => None,
+        }
+    }
+}
+
 /// A value: `count` of a kind, one after the other.
 #[derive(Clone, Copy)]
 pub struct Value<'a> {
@@ -30,13 +55,21 @@ impl<'a> Tags<'a> {
         Some(Tags { bytes, little })
     }
 
+    /// `bytes` of the block that `self` is of.
+    pub fn with(self, bytes: &[u8]) -> Tags<'_> {
+        Tags {
+            bytes,
+            little: self.little,
+        }
+    }
+
     /// Where the first directory is: of the picture itself, and of what leads to the others.
     pub fn first(self) -> Option<u32> {
         self.long(4)
     }
 
-    /// The value of `tag` in the directory at `directory`, when all of it is there.
-    pub fn value(self, directory: u32, tag: u16) -> Option<Value<'a>> {
+    /// What the directory at `directory` says of `tag`.
+    pub fn entry(self, directory: u32, tag: u16) -> Option<Entry<'a>> {
         let directory = usize::try_from(directory).ok()?;
         let count = usize::from(self.short(directory)?);
         let entries = self.bytes.get(directory.checked_add(2)?..)?;
@@ -47,7 +80,16 @@ impl<'a> Tags<'a> {
                 .is_some_and(|found| found == tag)
         })?;
         let entry = self.within(entry);
-        let kind = entry.short(2)?;
+        Some(Entry {
+            kind: entry.short(2)?,
+            count: entry.long(4)?,
+            last: self.within(entry.bytes.get(8..)?),
+        })
+    }
+
+    /// The value of `tag` in the directory at `directory`, when all of it is there.
+    pub fn value(self, directory: u32, tag: u16) -> Option<Value<'a>> {
+        let Entry { kind, count, last } = self.entry(directory, tag)?;
         let size = match kind {
             1 | 2 | 7 => 1,
             3 => 2,
@@ -55,12 +97,12 @@ impl<'a> Tags<'a> {
             5 => 8,
             _ => return None,
         };
-        let length = usize::try_from(entry.long(4)?).ok()?.checked_mul(size)?;
+        let length = usize::try_from(count).ok()?.checked_mul(size)?;
         // One of four bytes or fewer stands in the entry itself.
         let bytes = if length <= 4 {
-            entry.bytes.get(8..)?
+            last.bytes
         } else {
-            self.bytes.get(usize::try_from(entry.long(8)?).ok()?..)?
+            self.bytes.get(usize::try_from(last.long(0)?).ok()?..)?
         };
         Some(Value {
             from: self.within(bytes.get(..length)?),
@@ -72,7 +114,7 @@ impl<'a> Tags<'a> {
         Tags { bytes, ..self }
     }
 
-    fn short(self, at: usize) -> Option<u16> {
+    pub fn short(self, at: usize) -> Option<u16> {
         let bytes = self.bytes.get(at..)?.first_chunk()?;
         Some(if self.little {
             u16::from_le_bytes(*bytes)
@@ -81,7 +123,7 @@ impl<'a> Tags<'a> {
         })
     }
 
-    fn long(self, at: usize) -> Option<u32> {
+    pub fn long(self, at: usize) -> Option<u32> {
         let bytes = self.bytes.get(at..)?.first_chunk()?;
         Some(if self.little {
             u32::from_le_bytes(*bytes)

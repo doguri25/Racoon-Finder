@@ -47,6 +47,7 @@ mod tests {
     use rf_vfs::SortSpec;
 
     use super::*;
+    use crate::facts::Known;
 
     fn request(tab: u64, serial: u64) -> SortRequest {
         SortRequest {
@@ -55,6 +56,7 @@ mod tests {
             serial,
             sort: SortSpec::default(),
             entries: Vec::new(),
+            known: Known::default(),
         }
     }
 

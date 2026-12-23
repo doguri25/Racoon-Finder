@@ -3,8 +3,8 @@
 use std::io::{Read, Seek};
 use std::time::Duration;
 
-use super::bounded::{Bounded, little};
 use super::{Media, words};
+use crate::bounded::{Bounded, little};
 
 /// The most chunks that are looked at.
 const MOST_CHUNKS: u32 = 20_000;

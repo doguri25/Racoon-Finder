@@ -10,22 +10,26 @@ use lofty::picture::{MimeType, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor as _, ItemKey, Tag, TagType};
 
-use super::bounded::Bounded;
 use super::{LARGEST_COVER, Media, words};
+use crate::bounded::Bounded;
 
 /// The tags of a song in MP4's boxes, and of a video in them, which has perhaps no sound.
-pub(super) fn of_boxes<R: Read + Seek>(from: &mut Bounded<'_, R>) -> Media {
-    read(from, FileType::Mp4, true)
-        .or_else(|| read(from, FileType::Mp4, false))
+pub(super) fn of_boxes<R: Read + Seek>(from: &mut Bounded<'_, R>, with_cover: bool) -> Media {
+    read(from, FileType::Mp4, true, with_cover)
+        .or_else(|| read(from, FileType::Mp4, false, with_cover))
         .unwrap_or_default()
 }
 
-pub(super) fn of_wave<R: Read + Seek>(from: &mut Bounded<'_, R>) -> Media {
-    read(from, FileType::Wav, true).unwrap_or_default()
+pub(super) fn of_wave<R: Read + Seek>(from: &mut Bounded<'_, R>, with_cover: bool) -> Media {
+    read(from, FileType::Wav, true, with_cover).unwrap_or_default()
 }
 
 /// The tags of a song called `name`, of the kind its bytes say, or else its name.
-pub(super) fn of_song<R: Read + Seek>(from: &mut Bounded<'_, R>, name: &OsStr) -> Media {
+pub(super) fn of_song<R: Read + Seek>(
+    from: &mut Bounded<'_, R>,
+    name: &OsStr,
+    with_cover: bool,
+) -> Media {
     from.go_to(0);
     let told = Probe::new(&mut *from)
         .guess_file_type()
@@ -33,12 +37,19 @@ pub(super) fn of_song<R: Read + Seek>(from: &mut Bounded<'_, R>, name: &OsStr) -
         .and_then(|probe| probe.file_type());
     let named = || FileType::from_ext(Path::new(name).extension()?);
     told.or_else(named)
-        .and_then(|kind| read(from, kind, true).or_else(|| read(from, kind, false)))
+        .and_then(|kind| {
+            read(from, kind, true, with_cover).or_else(|| read(from, kind, false, with_cover))
+        })
         .unwrap_or_default()
 }
 
 /// What `lofty` reads in a file of `kind`, how long the song is only when it is `timed`.
-fn read<R: Read + Seek>(from: &mut Bounded<'_, R>, kind: FileType, timed: bool) -> Option<Media> {
+fn read<R: Read + Seek>(
+    from: &mut Bounded<'_, R>,
+    kind: FileType,
+    timed: bool,
+    with_cover: bool,
+) -> Option<Media> {
     let most = usize::try_from(LARGEST_COVER).unwrap_or(usize::MAX);
     // They are this thread's.
     apply_global_options(
@@ -49,7 +60,8 @@ fn read<R: Read + Seek>(from: &mut Bounded<'_, R>, kind: FileType, timed: bool) 
     from.go_to(0);
     let options = ParseOptions::new()
         .parsing_mode(ParsingMode::Relaxed)
-        .read_properties(timed);
+        .read_properties(timed)
+        .read_cover_art(with_cover);
     let file = Probe::with_file_type(from, kind)
         .options(options)
         .read()

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use rf_core::{Entry, ErrorKind, Os, Scheme, VPath};
 use rf_jobs::testkit::wait_finished;
 use rf_jobs::{EngineConfig, JobEngine, JobSpec, NonInteractive, Outcome, TransferSpec};
+use rf_ui::facts::Known;
 use rf_ui::files::Files;
 use rf_ui::loader::{FolderName, LoadEvent, LoadRequest, LoadTicket, Loader, NamesRequest};
 use rf_ui::pane::{Asked, Handled, LoadStatus, Pane, Row};
@@ -40,6 +41,7 @@ fn request(path: VPath) -> LoadRequest {
         path,
         sort: SortSpec::default(),
         deep: None,
+        known: Known::default(),
     }
 }
 

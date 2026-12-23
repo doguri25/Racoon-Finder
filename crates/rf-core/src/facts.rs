@@ -1,0 +1,30 @@
+//! What a file says of itself, for the columns of a list (NAV-07).
+
+use std::time::Duration;
+
+/// What is in a file besides its bytes. What the file does not say, or what could not be read of
+/// it, is `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// The width and the height of a picture or a video in pixels, turned as it shows.
+    pub size: Option<(u32, u32)>,
+    /// When a photo was taken, by the camera's clock.
+    pub taken: Option<Moment>,
+    /// How long a sound or a video plays.
+    pub length: Option<Duration>,
+    pub artist: Option<Box<str>>,
+    pub album: Option<Box<str>>,
+    /// The pages of a document.
+    pub pages: Option<u32>,
+}
+
+/// A date and a time of a camera's clock, which knows no time zone. Earlier ones are less.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Moment {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}

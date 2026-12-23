@@ -24,7 +24,7 @@ use slint::{ComponentHandle, TimerMode};
 
 use super::{Controller, with};
 use crate::DropPlace;
-use crate::state::{LEFT, MAX_THUMB_SIZE, MIN_THUMB_SIZE, RIGHT};
+use crate::state::{LEFT, MAX_THUMB_SIZE, MIN_THUMB_SIZE, RIGHT, ViewMode};
 use crate::thumbs::{self, ThumbPool, ThumbProvider, ThumbWant};
 use crate::ui_bridge::ThumbStamp;
 
@@ -111,7 +111,8 @@ fn system_provider() -> ThumbProvider {
 }
 
 impl Controller {
-    /// The icons of pane `side` show the items `first..=last` now (`last` -1: none).
+    /// The icons, or the rows of 자세히, of pane `side` show the items `first..=last` now (`last`
+    /// -1: none).
     pub(super) fn visible_range(&self, side: usize, first: i32, last: i32) {
         // No item on screen is the empty range (1, 0).
         let range = usize::try_from(first)
@@ -119,10 +120,19 @@ impl Controller {
             .zip(usize::try_from(last).ok())
             .filter(|(first, last)| first <= last)
             .unwrap_or((1, 0));
-        self.thumber.ranges[side].set(Some(range));
         // The list keeps the thumbnails on screen past its budget.
         self.panes[side].set_on_screen(range.0, range.1);
-        self.schedule_thumbs();
+        let state = self.state.borrow();
+        let mode = state
+            .as_ref()
+            .map(|state| state.panes()[side].active_tab().view().mode);
+        if mode == Some(ViewMode::Details) {
+            self.facts.shows(side, range.0, range.1);
+            self.schedule_facts();
+        } else {
+            self.thumber.ranges[side].set(Some(range));
+            self.schedule_thumbs();
+        }
     }
 
     /// Asks the pools for what the panes show [`THUMB_BATCH`] from now, unless that is asked

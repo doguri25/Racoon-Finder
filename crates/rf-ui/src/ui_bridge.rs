@@ -34,9 +34,10 @@ use crate::dialogs::{
     Modal, NameCheck, NameDialog, PasswordDialog, PatternDialog, PreflightQuestion, Recovery,
     SearchDialog,
 };
+use crate::facts::Known;
 use crate::format::{
-    attribute_letters, file_extension, file_icon, folder_label, format_play_time, format_size,
-    format_time_in, kind_label, location_text, short_path, shown_name,
+    attribute_letters, file_extension, file_icon, folder_label, format_moment, format_play_time,
+    format_size, format_time_in, kind_label, location_text, short_path, shown_name,
 };
 use crate::hashing::Algorithm;
 use crate::history::{HISTORY_KEY_MENU, HISTORY_MENU, Way};
@@ -222,7 +223,9 @@ impl PaneModels {
             Some(_) => self.rows.set_parent(words::deep_here()),
             None => self.rows.set_parent(&tab.location().to_string()),
         }
+        self.rows.know(tab.known());
         self.rows.sync(tab.visible(), tab.selection());
+        self.rows.tell_known();
         self.sync_tabs(pane);
         set_rows(&self.crumbs, crumbs(&ancestors(tab.location())));
         let view = tab.view();
@@ -335,18 +338,24 @@ impl PaneModels {
             tab.view()
                 .columns
                 .iter()
-                .map(|shown| ColumnView {
-                    id: shown.column.number(),
-                    title: shown.column.title().into(),
+                .scan(0.0, |before, shown| {
                     #[expect(
                         clippy::cast_precision_loss,
                         reason = "a column is at most a few hundred pixels wide"
                     )]
-                    width: shown.width as f32,
-                    align_end: shown.column.align_end(),
-                    // The path is the same on every row of a folder, but not below it.
-                    sortable: (tab.deep().is_some() || shown.column != Column::Path)
-                        && shown.column.sort_key().is_some(),
+                    let width = shown.width as f32;
+                    let view = ColumnView {
+                        id: shown.column.number(),
+                        title: shown.column.title().into(),
+                        width,
+                        before: *before,
+                        align_end: shown.column.align_end(),
+                        // The path is the same on every row of a folder, but not below it.
+                        sortable: (tab.deep().is_some() || shown.column != Column::Path)
+                            && shown.column.sort_key().is_some(),
+                    };
+                    *before += width;
+                    Some(view)
                 })
                 .collect(),
         );
@@ -452,6 +461,9 @@ pub struct FileRows {
     /// row's bar shows (as the sidebar's, [`place_space`]); empty elsewhere
     /// ([`FileRows::set_drives`]).
     drives: RefCell<HashMap<OsString, (SharedString, f32)>>,
+    /// What is known of what is in the files, and how much of it the rows on screen show.
+    known: RefCell<Known>,
+    known_shown: Cell<Option<u64>>,
 }
 
 /// What a shown thumbnail was made for: the size asked, and the length and modification time the
@@ -528,6 +540,9 @@ impl fmt::Debug for FileRows {
     }
 }
 
+/// The rows a list is taken to show at least.
+const FIRST_ROWS: usize = 64;
+
 /// Past this many changes, [`FileRows::sync`] tells the list to start over instead.
 const MAX_ROW_CHANGES: usize = 512;
 
@@ -545,6 +560,8 @@ impl Default for FileRows {
             thumbs: RefCell::default(),
             thumbs_came: Cell::new(0),
             drives: RefCell::new(HashMap::new()),
+            known: RefCell::default(),
+            known_shown: Cell::new(Some(0)),
         }
     }
 }
@@ -708,7 +725,7 @@ impl FileRows {
         }
     }
 
-    /// The rows `first..=last` are on screen from now on (the icon views tell it): their
+    /// The rows `first..=last` are on screen from now on (the list tells it): their
     /// thumbnails are the last a trim forgets ([`trim_shown`]). An empty range when `last` is
     /// before `first`.
     pub fn set_on_screen(&self, first: usize, last: usize) {
@@ -749,6 +766,58 @@ impl FileRows {
         self.notify.reset();
     }
 
+    /// From now on the rows show what is `known` of what is in their files. Once they are those of
+    /// the list, [`FileRows::tell_known`] tells it.
+    pub fn know(&self, known: &Known) {
+        let last = self.known.replace(known.clone());
+        if last != *known {
+            // The rows of another folder may be as they were, and their files not.
+            let nothing = last.times() == 0 && known.times() == 0;
+            self.known_shown.set(nothing.then_some(0));
+        }
+    }
+
+    /// Tells the list of the rows on screen whose files said something since the last call.
+    pub fn tell_known(&self) {
+        let known = self.known.borrow().clone();
+        let times = known.times();
+        let shown = self.known_shown.replace(Some(times));
+        if shown == Some(times) {
+            return;
+        }
+        let is_new = |entry: &Entry| shown.is_none_or(|shown| known.is_newer(entry, shown));
+        let (first, last) = self.on_screen.get();
+        let newer: Vec<usize> = {
+            let rows = self.rows.borrow();
+            // The list tells late what it shows: a screen more on either side is told.
+            let screen = (last + 1).saturating_sub(first).max(FIRST_ROWS);
+            let from = first.min(rows.len()).saturating_sub(screen);
+            let rows = rows.iter().enumerate().skip(from).take(3 * screen);
+            rows.filter(|(_, row)| is_new(&row.entry))
+                .map(|(at, _)| at)
+                .collect()
+        };
+        // The list reads the row back while it is told, so the borrow has ended.
+        for at in newer {
+            self.notify.row_changed(at);
+        }
+    }
+
+    /// Writes into `row`, that of `entry`, what is known of what is in its file.
+    fn tell_facts(&self, row: &mut FileRow, entry: &Entry) {
+        let Some(facts) = self.known.borrow().of(entry) else {
+            return;
+        };
+        let text = |text: Option<String>| SharedString::from(text.unwrap_or_default());
+        let size = |(width, height)| words::preview_image_size(width, height);
+        row.dimensions = text(facts.size.map(size));
+        row.taken = text(facts.taken.map(format_moment));
+        row.plays = text(facts.length.map(format_play_time));
+        row.artist = facts.artist.as_deref().unwrap_or_default().into();
+        row.album = facts.album.as_deref().unwrap_or_default().into();
+        row.pages = text(facts.pages.map(words::page_count));
+    }
+
     /// Forgets every thumbnail: each row shows its kind's icon.
     pub fn clear_thumbs(&self) {
         let had = !self.thumbs.borrow().is_empty();
@@ -770,6 +839,7 @@ impl FileRows {
             .map(|shown| {
                 let mut row = file_row(&shown.entry, shown.selected, &tz, self.extensions.get());
                 row.path = self.folder_of(&shown.entry);
+                self.tell_facts(&mut row, &shown.entry);
                 cell_text(&row, column)
             })
             .collect();
@@ -803,6 +873,12 @@ fn cell_text(row: &FileRow, column: Column) -> String {
         Column::Path => &row.path,
         Column::Original => &row.original,
         Column::Deleted => &row.deleted,
+        Column::Dimensions => &row.dimensions,
+        Column::Taken => &row.taken,
+        Column::Length => &row.plays,
+        Column::Artist => &row.artist,
+        Column::Album => &row.album,
+        Column::Pages => &row.pages,
     }
     .to_string()
 }
@@ -825,6 +901,7 @@ impl Model for FileRows {
         );
         file.cut = shown.cut;
         file.path = self.folder_of(&shown.entry);
+        self.tell_facts(&mut file, &shown.entry);
         if let Some((info, fill)) = self.drives.borrow().get(&shown.entry.name) {
             file.kind = SharedString::new();
             file.size = info.clone();
@@ -1370,6 +1447,13 @@ pub fn file_row(entry: &Entry, selected: bool, tz: &TimeZone, show_extensions: b
             .unwrap_or_default()
             .into(),
         deleted: time(entry.deleted),
+        // What is in the file, which the list knows ([`FileRows::know`]).
+        dimensions: SharedString::new(),
+        taken: SharedString::new(),
+        plays: SharedString::new(),
+        artist: SharedString::new(),
+        album: SharedString::new(),
+        pages: SharedString::new(),
         kind: kind_label(entry).into(),
         extension: file_extension(entry)
             .map(|ext| ext.to_string_lossy().to_lowercase())
@@ -4758,6 +4842,12 @@ mod tests {
             SortKey::Origin,
             SortKey::Deleted,
             SortKey::Folder,
+            SortKey::Dimensions,
+            SortKey::Taken,
+            SortKey::Length,
+            SortKey::Artist,
+            SortKey::Album,
+            SortKey::Pages,
         ] {
             assert_eq!(sort_key(sort_column(key)), Some(key));
         }
@@ -4770,7 +4860,10 @@ mod tests {
         // The trash's: where an item was, and when it was trashed.
         assert_eq!(sort_key(9), Some(SortKey::Origin));
         assert_eq!(sort_key(10), Some(SortKey::Deleted));
-        assert_eq!(sort_key(11), None);
+        // What is in the files.
+        assert_eq!(sort_key(11), Some(SortKey::Dimensions));
+        assert_eq!(sort_key(16), Some(SortKey::Pages));
+        assert_eq!(sort_key(17), None);
         assert_eq!(sort_key(-1), None);
     }
 

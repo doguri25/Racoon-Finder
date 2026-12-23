@@ -20,9 +20,9 @@ use std::sync::Arc;
 
 use rf_core::{Entry, VPath};
 use rf_search::{Kinds, Query, Scope, Walked, item_path};
-use rf_vfs::{Change, SortSpec, VisibilityFilter, sort_entries};
+use rf_vfs::{Change, SortSpec, VisibilityFilter};
 
-use super::{INLINE_SORT_ROWS, LoadStatus, Row, Tab, merge_changes};
+use super::{INLINE_SORT_ROWS, LoadStatus, Row, Tab, merge_changes, put_in_order};
 use crate::loader::LoadRequest;
 use crate::search::Search;
 
@@ -184,6 +184,38 @@ impl Deep {
     }
 }
 
+/// Where the rows of a tab are: what [`Tab::path_of`] makes their addresses of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paths {
+    location: VPath,
+    /// The rows are named by their way from there.
+    deep: bool,
+}
+
+impl Paths {
+    /// The rows are items of `folder`.
+    pub fn in_folder(folder: VPath) -> Paths {
+        Paths {
+            location: folder,
+            deep: false,
+        }
+    }
+
+    /// The address of the item `entry`, a row there.
+    pub fn of(&self, entry: &Entry) -> Option<VPath> {
+        row_path(&self.location, self.deep, entry)
+    }
+}
+
+/// The address of the row `entry` of a list of `folder`, or of what is below it (`deep`).
+fn row_path(folder: &VPath, deep: bool, entry: &Entry) -> Option<VPath> {
+    if deep {
+        item_path(folder, &entry.name)
+    } else {
+        folder.join(&entry.name).ok()
+    }
+}
+
 impl Tab {
     /// What the tab lists of what is below its folder; `None` for the folder itself.
     pub fn deep(&self) -> Option<&Deep> {
@@ -274,10 +306,14 @@ impl Tab {
 
     /// The address of the item `entry`, a row of the tab.
     pub fn path_of(&self, entry: &Entry) -> Option<VPath> {
-        if self.deep.is_some() {
-            item_path(&self.location, &entry.name)
-        } else {
-            self.location.join(&entry.name).ok()
+        row_path(&self.location, self.deep.is_some(), entry)
+    }
+
+    /// Where the rows of the tab are, for a thread that makes the addresses of many.
+    pub fn paths(&self) -> Paths {
+        Paths {
+            location: self.location.clone(),
+            deep: self.deep.is_some(),
         }
     }
 
@@ -342,18 +378,20 @@ impl Tab {
         }
         self.all = entries;
         self.shown_sort = sort;
+        self.ordered = self.requested_known;
         let since = if done.is_some() {
             std::mem::take(&mut self.pending)
         } else {
             self.pending.clone()
         };
         if !since.is_empty() {
-            merge_changes(&mut self.all, since, sort);
+            merge_changes(&mut self.all, since, sort, &self.known);
         }
         // The order was changed since the worker began.
         if sort != self.view.sort && self.all.len() <= INLINE_SORT_ROWS {
-            sort_entries(&mut self.all, &self.view.sort);
             self.shown_sort = self.view.sort;
+            self.ordered = self.known.times();
+            put_in_order(&mut self.all, self.shown_sort, &self.known);
         }
         self.status = LoadStatus::Ready;
         self.was_listed = true;
@@ -403,7 +441,7 @@ impl Tab {
     /// go on top of every list the walk still brings.
     pub(super) fn change_while_walking(&mut self, changes: Vec<Change>) {
         self.pending.extend(changes.iter().cloned());
-        merge_changes(&mut self.all, changes, self.shown_sort);
+        merge_changes(&mut self.all, changes, self.shown_sort, &self.known);
         self.refresh_visible();
     }
 

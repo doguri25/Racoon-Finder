@@ -164,6 +164,7 @@ mod system_menu;
 pub mod testkit;
 mod text;
 mod thumber;
+mod told;
 mod tray;
 mod update;
 mod winx;
@@ -187,6 +188,7 @@ use sorter::Sorter;
 use spring::Spring;
 use text::TextPlace;
 use thumber::Thumber;
+use told::FactsReader;
 pub use tray::{place_shown, show_at_start, watch_taskbar};
 
 /// How long the worker waits after a folder's watch ended before it looks for the folder:
@@ -2450,6 +2452,8 @@ pub struct Controller {
     pdf: PdfPlace,
     /// The thumbnails of the icon views, and the icon size of Ctrl+wheel and a pinch.
     thumber: Thumber,
+    /// What is in the files of the lists, for the columns that show it.
+    facts: FactsReader,
     /// The workers of the properties window: what the listing does not tell and the count of
     /// what its folders hold, and the checksums of its files.
     measurer: Measurer,
@@ -2681,6 +2685,7 @@ impl Controller {
             text: TextPlace::new(id, shared.files.readable(), shared.text_kept),
             pdf: PdfPlace::new(id, shared.files.readable(), shared.pdf_kept),
             thumber,
+            facts: FactsReader::new(),
             measurer: measurer(id, shared.files.readable()),
             hasher: hasher(id, shared.files.readable()),
             properties: PropertiesModels::default(),
@@ -4955,6 +4960,7 @@ impl Controller {
             self.scroll_to(side, row);
         }
         self.schedule_thumbs();
+        self.schedule_facts();
     }
 
     /// Shows what the preview panel and quick look show, and the next frame of an animation when it

@@ -1,5 +1,7 @@
 //! Makes PDF files for the tests, object by object.
 
+#![allow(dead_code, reason = "no test needs all of it")]
+
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::Arc;

@@ -9,8 +9,9 @@ use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::path::Path;
+use std::sync::Arc;
 
-use rf_core::{Entry, EntryKind};
+use rf_core::{Entry, EntryKind, Facts};
 use rf_platform::NaturalKey;
 
 /// What a column sorts by.
@@ -43,7 +44,40 @@ pub enum SortKey {
     /// list of items from below a folder, each named by its path from there
     /// (`보고서/3월/a.txt`); the items right in the folder sort first.
     Folder,
+    /// How many pixels a picture or a video has, and of as many how wide it is ([`Facts::size`]).
+    /// This and what follows is in the files ([`SortKey::needs_facts`]); what a file does not say
+    /// sorts last in either direction.
+    Dimensions,
+    /// When a photo was taken ([`Facts::taken`]).
+    Taken,
+    /// How long a sound or a video plays ([`Facts::length`]).
+    Length,
+    /// Who plays a sound, in the natural order of the names ([`Facts::artist`]).
+    Artist,
+    /// The album of a sound, in the natural order of the names ([`Facts::album`]).
+    Album,
+    /// How many pages a document has ([`Facts::pages`]).
+    Pages,
 }
+
+impl SortKey {
+    /// Whether the order by it looks at what is in the files, which an entry does not hold: the
+    /// `facts` of [`sort_entries_with`] tell it.
+    pub fn needs_facts(self) -> bool {
+        matches!(
+            self,
+            SortKey::Dimensions
+                | SortKey::Taken
+                | SortKey::Length
+                | SortKey::Artist
+                | SortKey::Album
+                | SortKey::Pages
+        )
+    }
+}
+
+/// What tells the facts of an entry, when they are known.
+pub type FactsOf<'a> = &'a dyn Fn(&Entry) -> Option<Arc<Facts>>;
 
 /// Which way a key sorts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -90,6 +124,11 @@ impl SortSpec {
     fn uses(self, keys: &[SortKey]) -> bool {
         keys.contains(&self.primary.key) || self.secondary.is_some_and(|by| keys.contains(&by.key))
     }
+
+    /// Whether the order looks at what is in the files ([`SortKey::needs_facts`]).
+    pub fn needs_facts(self) -> bool {
+        self.primary.key.needs_facts() || self.secondary.is_some_and(|by| by.key.needs_facts())
+    }
 }
 
 /// What comparing an entry needs besides the entry itself, built once per entry: what the
@@ -104,11 +143,29 @@ struct Keys {
     /// The folder it is in below the listed one, when it is not right in that
     /// ([`SortKey::Folder`]).
     folder: Option<NaturalKey>,
+    /// What is in the file, and of it the names.
+    facts: Option<Arc<Facts>>,
+    artist: Option<NaturalKey>,
+    album: Option<NaturalKey>,
 }
 
 impl Keys {
-    fn new(entry: &Entry, spec: SortSpec) -> Keys {
+    fn new(entry: &Entry, spec: SortSpec, facts: FactsOf<'_>) -> Keys {
+        let facts = spec.needs_facts().then(|| facts(entry)).flatten();
+        let named = |key, name: Option<&str>| {
+            name.filter(|_| spec.uses(&[key]))
+                .map(|name| NaturalKey::new(OsStr::new(name)))
+        };
         Keys {
+            artist: named(
+                SortKey::Artist,
+                facts.as_ref().and_then(|facts| facts.artist.as_deref()),
+            ),
+            album: named(
+                SortKey::Album,
+                facts.as_ref().and_then(|facts| facts.album.as_deref()),
+            ),
+            facts,
             name: NaturalKey::new(entry.shown_name()),
             origin: entry
                 .origin
@@ -151,21 +208,60 @@ fn kind_rank(kind: EntryKind) -> u8 {
     }
 }
 
+/// Compares what may not be known of either entry: that sorts last whatever the direction, and what
+/// is known in the direction asked, by `compare`.
+fn known_first<T>(
+    order: SortOrder,
+    a: Option<T>,
+    b: Option<T>,
+    compare: impl FnOnce(&T, &T) -> Ordering,
+) -> Ordering {
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => match order {
+            SortOrder::Ascending => compare(&a, &b),
+            SortOrder::Descending => compare(&b, &a),
+        },
+    }
+}
+
+/// Compares by a fact of the files, `of` them.
+fn by_fact<T: Ord>(
+    order: SortOrder,
+    a: &Keys,
+    b: &Keys,
+    of: impl Fn(&Facts) -> Option<T>,
+) -> Ordering {
+    let of = |keys: &Keys| keys.facts.as_deref().and_then(&of);
+    known_first(order, of(a), of(b), T::cmp)
+}
+
 fn compare_by(by: SortBy, a: (&Entry, &Keys), b: (&Entry, &Keys)) -> Ordering {
     let ((entry_a, keys_a), (entry_b, keys_b)) = (a, b);
-    if by.key == SortKey::Accessed {
-        // An unknown time last, whatever the direction; the known ones in the direction asked.
-        return match (entry_a.accessed, entry_b.accessed) {
-            (None, None) => Ordering::Equal,
-            (None, Some(_)) => Ordering::Greater,
-            (Some(_), None) => Ordering::Less,
-            (Some(time_a), Some(time_b)) => match by.order {
-                SortOrder::Ascending => time_a.cmp(&time_b),
-                SortOrder::Descending => time_b.cmp(&time_a),
-            },
-        };
-    }
     let ordering = match by.key {
+        // What may not be known keeps to its own rule about the direction.
+        SortKey::Accessed => {
+            return known_first(by.order, entry_a.accessed, entry_b.accessed, Ord::cmp);
+        }
+        SortKey::Dimensions => {
+            return by_fact(by.order, keys_a, keys_b, |facts| {
+                let (width, height) = facts.size?;
+                Some((u64::from(width) * u64::from(height), width))
+            });
+        }
+        SortKey::Taken => return by_fact(by.order, keys_a, keys_b, |facts| facts.taken),
+        SortKey::Length => return by_fact(by.order, keys_a, keys_b, |facts| facts.length),
+        SortKey::Pages => return by_fact(by.order, keys_a, keys_b, |facts| facts.pages),
+        SortKey::Artist => {
+            let (a, b) = (keys_a.artist.as_ref(), keys_b.artist.as_ref());
+            return known_first(by.order, a, b, |a, b| a.compare(b));
+        }
+        SortKey::Album => {
+            let (a, b) = (keys_a.album.as_ref(), keys_b.album.as_ref());
+            return known_first(by.order, a, b, |a, b| a.compare(b));
+        }
         SortKey::Name => keys_a.name.compare(&keys_b.name),
         SortKey::Size => entry_a.size.cmp(&entry_b.size),
         SortKey::Modified => entry_a.modified.cmp(&entry_b.modified),
@@ -177,8 +273,6 @@ fn compare_by(by: SortBy, a: (&Entry, &Keys), b: (&Entry, &Keys)) -> Ordering {
         SortKey::Origin => compare_folders(keys_a.origin.as_ref(), keys_b.origin.as_ref()),
         SortKey::Folder => compare_folders(keys_a.folder.as_ref(), keys_b.folder.as_ref()),
         SortKey::Deleted => entry_a.deleted.cmp(&entry_b.deleted),
-        // Compared above, with the unknown times kept last.
-        SortKey::Accessed => Ordering::Equal,
     };
     match by.order {
         SortOrder::Ascending => ordering,
@@ -215,20 +309,33 @@ fn compare_with_keys(spec: SortSpec, a: (&Entry, &Keys), b: (&Entry, &Keys)) -> 
 /// Compares two entries by `spec`, the rule `sort_entries` sorts by.
 ///
 /// It builds the comparison keys on every call, so use it for a single comparison. To sort many
-/// entries, use `sort_entries`, and to put some into a sorted list, `merge_entries`.
+/// entries, use `sort_entries`, and to put some into a sorted list, `merge_entries`. Nothing is
+/// known of what is in the files.
 pub fn compare_entries(a: &Entry, b: &Entry, spec: &SortSpec) -> Ordering {
     let spec = *spec;
-    compare_with_keys(spec, (a, &Keys::new(a, spec)), (b, &Keys::new(b, spec)))
+    let keys = |entry| Keys::new(entry, spec, &|_| None);
+    compare_with_keys(spec, (a, &keys(a)), (b, &keys(b)))
 }
 
 /// Sorts `entries` by `spec`. The sort is stable and does not panic whatever the OS natural
-/// order does; the result is always a permutation of the input.
+/// order does; the result is always a permutation of the input. Nothing is known of what is in the
+/// files ([`sort_entries_with`]).
 pub fn sort_entries<T: Borrow<Entry>>(entries: &mut Vec<T>, spec: &SortSpec) {
+    sort_entries_with(entries, spec, &|_| None);
+}
+
+/// [`sort_entries`] with what `facts` tells of what is in the files, for the orders that look at it
+/// ([`SortSpec::needs_facts`]; the others do not ask).
+pub fn sort_entries_with<T: Borrow<Entry>>(
+    entries: &mut Vec<T>,
+    spec: &SortSpec,
+    facts: FactsOf<'_>,
+) {
     // The keys may be tied to one thread (`NaturalKey` is not `Send` on macOS), so they live
     // only inside this call.
     let keys: Vec<Keys> = entries
         .iter()
-        .map(|entry| Keys::new(entry.borrow(), *spec))
+        .map(|entry| Keys::new(entry.borrow(), *spec, facts))
         .collect();
     let order = stable_order_by(entries.len(), |a, b| {
         compare_with_keys(
@@ -246,23 +353,29 @@ pub fn sort_entries<T: Borrow<Entry>>(entries: &mut Vec<T>, spec: &SortSpec) {
 ///
 /// The new ones are sorted among themselves and merged in with one pass over the old ones, a
 /// binary search each finding where they go. For `n` entries and `k` new ones that is about
-/// `n + k log n` steps, so many at once cost little more than one.
-pub fn merge_entries<T: Borrow<Entry>>(entries: &mut Vec<T>, mut arrived: Vec<T>, spec: &SortSpec) {
+/// `n + k log n` steps, so many at once cost little more than one. `facts` are as in
+/// [`sort_entries_with`].
+pub fn merge_entries<T: Borrow<Entry>>(
+    entries: &mut Vec<T>,
+    mut arrived: Vec<T>,
+    spec: &SortSpec,
+    facts: FactsOf<'_>,
+) {
     if arrived.is_empty() {
         return;
     }
-    sort_entries(&mut arrived, spec);
+    sort_entries_with(&mut arrived, spec, facts);
     // Where each new entry goes among the old ones: the new ones are in order, so each search
     // starts where the last one ended.
     let mut places = Vec::with_capacity(arrived.len());
     let mut start = 0;
     for entry in &arrived {
         let entry: &Entry = entry.borrow();
-        let keys = Keys::new(entry, *spec);
+        let keys = Keys::new(entry, *spec, facts);
         start += entries[start..].partition_point(|old| {
             let old: &Entry = old.borrow();
-            compare_with_keys(*spec, (old, &Keys::new(old, *spec)), (entry, &keys))
-                == Ordering::Less
+            let old_keys = Keys::new(old, *spec, facts);
+            compare_with_keys(*spec, (old, &old_keys), (entry, &keys)) == Ordering::Less
         });
         places.push(start);
     }
@@ -416,15 +529,15 @@ mod tests {
             ("a", EntryKind::File),
         ]);
         let mut merged = old.clone();
-        merge_entries(&mut merged, new.clone(), &spec);
+        merge_entries(&mut merged, new.clone(), &spec, &|_| None);
         let mut sorted: Vec<Entry> = old.into_iter().chain(new.clone()).collect();
         sort_entries(&mut sorted, &spec);
         assert_eq!(merged, sorted);
         // Into nothing, and nothing into it.
         let mut empty = Vec::new();
-        merge_entries(&mut empty, new, &spec);
+        merge_entries(&mut empty, new, &spec, &|_| None);
         assert_eq!(empty.len(), 5);
-        merge_entries(&mut merged, Vec::new(), &spec);
+        merge_entries(&mut merged, Vec::new(), &spec, &|_| None);
         assert_eq!(merged, sorted);
     }
 

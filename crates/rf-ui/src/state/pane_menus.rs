@@ -37,6 +37,7 @@
 //! - the filter box's: `filter-wildcards`, `filter-text`, `filter-regex` (`command`); the keys go
 //!   back to the box.
 
+use super::Column;
 use super::menu::MenuItem;
 
 /// What the menu of a pane's column heads shows, as the pane has it as the menu opens.
@@ -68,9 +69,21 @@ pub struct TabMenuFacts {
     pub can_reopen: bool,
 }
 
+/// The columns of what is in the files of a folder (`(title, number)`): the menus have them in a
+/// sub-menu of their own, 파일 정보 ▸, and stay short.
+pub const FILE_COLUMNS: [(&str, u8); 6] = [
+    ("column-dimensions", 11),
+    ("column-taken", 12),
+    ("column-length", 13),
+    ("column-artist", 14),
+    ("column-album", 15),
+    ("column-pages", 16),
+];
+
 /// The columns after the name that a list of `place` offers (`(title, number)`), shown or hidden
 /// by `column:N`, in the order of the heads' menu: the trash's own first, then the size, the
-/// dates of a folder, the kind, the extension, and a folder's attributes and path.
+/// dates of a folder, the kind, the extension, and a folder's attributes and path. What is in its
+/// files is in a sub-menu ([`FILE_COLUMNS`]).
 fn offered_columns(place: i32) -> Vec<(&'static str, usize)> {
     let (folder, trash) = (place == 0, place == 1);
     [
@@ -94,7 +107,7 @@ fn offered_columns(place: i32) -> Vec<(&'static str, usize)> {
 }
 
 /// The items of the columns of `facts` (the heads' menu, and the 보기 menu's 열 ▸): each column
-/// the place offers, checked while it shows; 열 순서 ▸ with a sub-menu per column to move it
+/// the place offers, checked while it shows, in a folder with 파일 정보 ▸; 열 순서 ▸ with a sub-menu per column to move it
 /// left or right (as a head or a border dragged); 모든 열 너비 맞추기. `id` makes each item's id
 /// of its action (`column:N`, `move-column:FROM:SLOT`, `command:fit-columns`).
 pub fn column_items(
@@ -133,6 +146,12 @@ pub fn column_items(
             MenuItem::item(id(&format!("column:{n}")), word(title)).checked_if(shows(n))
         })
         .collect();
+    if facts.place == 0 {
+        let of_files = FILE_COLUMNS.map(|(title, n)| {
+            MenuItem::item(id(&format!("column:{n}")), word(title)).checked_if(shows(n.into()))
+        });
+        items.push(MenuItem::submenu(word("view-file-facts"), of_files.into()));
+    }
     items.extend([
         MenuItem::separator(),
         MenuItem::submenu(word("view-column-order"), order).enabled_if(count > 1),
@@ -247,7 +266,7 @@ pub fn pane_menus_words() -> Vec<String> {
     for place in 0..3 {
         let facts = HeadMenuFacts {
             place,
-            shows: vec![true; 11],
+            shows: vec![true; Column::COUNT],
             columns: vec!["a".to_owned(), "b".to_owned()],
         };
         let _ = head_menu(&facts, &word, &key);

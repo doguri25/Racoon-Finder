@@ -14,9 +14,9 @@ use image::codecs::webp::WebPEncoder;
 use image::{
     Delay, DynamicImage, ExtendedColorType, ImageEncoder as _, ImageFormat, Rgba, RgbaImage,
 };
+use rf_core::Moment;
 use rf_preview::{
-    Facts, Limits, PictureKind, Pixels, Refused, Taken, facts, levels, motion, read, read_small,
-    smaller,
+    Facts, Limits, PictureKind, Pixels, Refused, facts, levels, motion, read, read_small, smaller,
 };
 use rf_vfs::CancelToken;
 
@@ -591,7 +591,7 @@ fn the_facts_of_a_photo() {
     assert_eq!(read.lens.as_deref(), Some("RF24-70mm F2.8 L IS USM"));
     assert_eq!(
         read.taken,
-        Some(Taken {
+        Some(Moment {
             year: 2025,
             month: 10,
             day: 3,

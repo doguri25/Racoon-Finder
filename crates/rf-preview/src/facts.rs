@@ -3,9 +3,10 @@
 //! What is written may be damaged or made up, so each fact is looked at on its own: one that makes
 //! no sense is left out and the others stay.
 
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, Seek};
 
 use exif::{DateTime, Reader};
+use rf_core::Moment;
 
 use crate::tags::{Tags, Value};
 use crate::{PictureKind, guarded};
@@ -15,7 +16,7 @@ use crate::{PictureKind, guarded};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
     /// When it was taken, by the camera's clock.
-    pub taken: Option<Taken>,
+    pub taken: Option<Moment>,
     /// The camera: its maker and model.
     pub camera: Option<String>,
     pub lens: Option<String>,
@@ -28,17 +29,6 @@ pub struct Facts {
     pub iso: Option<u32>,
     /// Where it was taken: degrees north and east, with south and west below zero.
     pub place: Option<(f64, f64)>,
-}
-
-/// A date and a time of a camera's clock, which knows no time zone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Taken {
-    pub year: u16,
-    pub month: u8,
-    pub day: u8,
-    pub hour: u8,
-    pub minute: u8,
-    pub second: u8,
 }
 
 /// The longest name of a camera or lens that is kept.
@@ -102,10 +92,15 @@ fn carried_deeply(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.starts_with(b"\xff\xd8") {
         return exif::get_exif_attr_from_jpeg(&mut Cursor::new(bytes)).ok();
     }
+    of_heif(&mut Cursor::new(bytes))
+}
+
+/// The block of a HEIF.
+pub(crate) fn of_heif(from: &mut (impl BufRead + Seek)) -> Option<Vec<u8>> {
     let mut reader = Reader::new();
     reader.continue_on_error(true);
     let exif = reader
-        .read_from_container(&mut Cursor::new(bytes))
+        .read_from_container(from)
         .or_else(|error| error.distill_partial_result(|_| {}))
         .ok()?;
     Some(exif.buf().to_vec())
@@ -113,7 +108,8 @@ fn carried_deeply(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// The numbers of what is looked for: in the first directory, in the one of how a photo was taken,
 /// and in the one of where.
-mod tag {
+pub(crate) mod tag {
+    pub const TURN: u16 = 0x0112;
     pub const MAKER: u16 = 0x010f;
     pub const MODEL: u16 = 0x0110;
     pub const HOW: u16 = 0x8769;
@@ -133,6 +129,18 @@ mod tag {
     pub const EAST: u16 = 4;
 }
 
+/// When the photo that `tags` are of was taken.
+pub(crate) fn when(tags: Tags<'_>) -> Option<Moment> {
+    let how = tags.value(tags.first()?, tag::HOW)?.number()?;
+    let told = |tag| moment(tags.value(how, tag)?.text()?);
+    told(tag::TAKEN).or_else(|| told(tag::DIGITIZED))
+}
+
+/// Whether a picture whose turn is this number shows turned by a quarter.
+pub(crate) fn is_quarter(turn: u32) -> bool {
+    (5..=8).contains(&turn)
+}
+
 fn of(tags: Tags<'_>) -> Option<Facts> {
     let first = tags.first()?;
     let told = |tag| tags.value(first, tag);
@@ -141,7 +149,7 @@ fn of(tags: Tags<'_>) -> Option<Facts> {
     let place = told(tag::WHERE).and_then(Value::number);
     let place = |tag| tags.value(place?, tag);
     Some(Facts {
-        taken: taken(how(tag::TAKEN)).or_else(|| taken(how(tag::DIGITIZED))),
+        taken: when(tags),
         camera: camera(text(told(tag::MAKER)), text(told(tag::MODEL))),
         lens: text(how(tag::LENS)),
         exposure: fraction(how(tag::EXPOSURE)),
@@ -183,15 +191,16 @@ fn camera(maker: Option<String>, model: Option<String>) -> Option<String> {
     }
 }
 
-fn taken(value: Option<Value<'_>>) -> Option<Taken> {
-    let date = DateTime::from_ascii(value?.text()?).ok()?;
+/// The date and time that a camera writes as `text`, when there can be such.
+pub(crate) fn moment(text: &[u8]) -> Option<Moment> {
+    let date = DateTime::from_ascii(text).ok()?;
     let sound = date.year >= 1800
         && (1..=12).contains(&date.month)
         && (1..=31).contains(&date.day)
         && date.hour < 24
         && date.minute < 60
         && date.second <= 60;
-    sound.then_some(Taken {
+    sound.then_some(Moment {
         year: date.year,
         month: date.month,
         day: date.day,

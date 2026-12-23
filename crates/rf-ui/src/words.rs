@@ -28,7 +28,9 @@ use rf_preview::pdf::{NoPage, NoPdf};
 use rf_update::{UpdateError, Version};
 use rf_vfs::{PackFormat, ShellPlace};
 
-use crate::format::{Rounding, format_play_time, format_size, format_size_rounded, short_path};
+use crate::format::{
+    Rounding, format_moment, format_play_time, format_size, format_size_rounded, short_path,
+};
 use crate::hashing::HashFailure;
 use crate::i18n::{self, Arg, Lang, OS_ARG, count, number, os_arg, t, t_static};
 use crate::jobs::JobRow;
@@ -462,6 +464,12 @@ pub fn column_title(column: Column) -> &'static str {
         Column::Path => "column-path",
         Column::Original => "column-original",
         Column::Deleted => "column-deleted",
+        Column::Dimensions => "column-dimensions",
+        Column::Taken => "column-taken",
+        Column::Length => "column-length",
+        Column::Artist => "column-artist",
+        Column::Album => "column-album",
+        Column::Pages => "column-pages",
     })
 }
 
@@ -662,6 +670,8 @@ pub struct StatusFacts<'a> {
     pub filter: Option<StatusFilter<'a>>,
     /// The bytes the user can still write on the folder's drive, once known.
     pub free: Option<u64>,
+    /// How many of how many files were read, while the order of the rows waits for them.
+    pub reading: Option<(usize, usize)>,
 }
 
 /// The toolbar's filter, as the status line tells of it.
@@ -676,7 +686,8 @@ pub struct StatusFilter<'a> {
     pub of: usize,
 }
 
-/// The parts of a pane's status line, the most worth first: what is selected (`3개 선택`, `크기
+/// The parts of a pane's status line, the most worth first: how far the files of an order are read
+/// (`파일 정보를 읽는 중 1,200/5,000`, once that takes a moment), what is selected (`3개 선택`, `크기
 /// 1.4 MB`, `+폴더 1개`), then `항목 9개`, then `거르기: *.jpg · 4/9` while a filter hides rows,
 /// then `남은 공간 212 GB`. [`fit_status`] drops them from the right when the pane is narrow.
 ///
@@ -685,6 +696,10 @@ pub struct StatusFilter<'a> {
 /// sidebar's [`drive_space`], so the two never show different numbers for the same volume.
 pub fn status_parts(facts: &StatusFacts<'_>) -> Vec<String> {
     let mut parts = Vec::new();
+    if let Some((read, of)) = facts.reading.filter(|(read, _)| *read > 0) {
+        let counts = [("read", count(read)), ("of", count(of))];
+        parts.push(t("status-reading", &counts));
+    }
     if facts.selected > 0 {
         parts.push(t("status-selected", &[("count", count(facts.selected))]));
         if let Some(bytes) = facts.selected_bytes {
@@ -3815,6 +3830,11 @@ pub fn preview_pages(pages: usize) -> String {
     t("preview-pages", &[("count", grouped_count(pages as u64))])
 }
 
+/// How many pages a PDF file has, in the column of them: `1,204`.
+pub fn page_count(pages: u32) -> String {
+    grouped(u64::from(pages))
+}
+
 /// The size of an image in the preview, as its file has it: `3200 × 800`.
 pub fn preview_image_size(width: u32, height: u32) -> String {
     format!("{width} × {height}")
@@ -4209,11 +4229,7 @@ pub fn photo_facts(photo: &Loaded) -> Vec<(&'static str, String)> {
         (t_static("photo-fact-file"), format_size(photo.file)),
     ];
     if let Some(taken) = facts.taken {
-        let taken = format!(
-            "{:04}-{:02}-{:02} {:02}:{:02}",
-            taken.year, taken.month, taken.day, taken.hour, taken.minute
-        );
-        lines.push((t_static("photo-fact-taken"), taken));
+        lines.push((t_static("photo-fact-taken"), format_moment(taken)));
     }
     if let Some(camera) = &facts.camera {
         lines.push((t_static("photo-fact-camera"), camera.clone()));
@@ -4598,6 +4614,7 @@ mod tests {
             selected_folders: folders,
             filter,
             free,
+            reading: None,
         };
         // Nothing selected: the count, then the room.
         assert_eq!(
@@ -4670,6 +4687,16 @@ mod tests {
             ..facts(0, None, 0, None, None)
         };
         assert_eq!(status_parts(&empty), ["항목 0개"]);
+        // While the files are read for an order, that is first, once one of them was.
+        let reads = |read, of| StatusFacts {
+            reading: Some((read, of)),
+            ..empty
+        };
+        assert_eq!(status_parts(&reads(0, 5000)), ["항목 0개"]);
+        assert_eq!(
+            status_parts(&reads(1200, 5000)),
+            ["파일 정보를 읽는 중 1200/5000", "항목 0개"]
+        );
         // The room is rounded down, as in the sidebar.
         let free = 4 * GB + 2 * GB / 3;
         assert_eq!(
@@ -4694,6 +4721,7 @@ mod tests {
                 of: 3,
             }),
             free: None,
+            reading: None,
         });
         let filter = &parts[1];
         assert!(filter.starts_with("거르기: 아주아주"), "{filter}");
@@ -4753,6 +4781,7 @@ mod tests {
                 of: 9,
             }),
             free: Some(212 * GB),
+            reading: None,
         });
         let line = |cells| fit_status(&parts, cells);
         assert_eq!(

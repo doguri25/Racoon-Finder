@@ -37,7 +37,7 @@ use rf_archive::NameEncoding;
 
 use super::archive::encoding_menu;
 use super::menu::MenuItem;
-use super::pane_menus::{HeadMenuFacts, column_items};
+use super::pane_menus::{FILE_COLUMNS, HeadMenuFacts, column_items};
 use crate::settings::{ArchiveSettings, PhotoSettings};
 
 /// What the 보기 menu's items show and offer: the active pane's view and the window's
@@ -362,7 +362,8 @@ impl Maker<'_> {
     }
 
     /// The keys of the order, as a click on a head (the folder's dates, the trash's original
-    /// place and time of deletion, and where an item is in a list of many folders).
+    /// place and time of deletion, and where an item is in a list of many folders). What is in the
+    /// files of a folder is in a sub-menu ([`Self::sort_by_facts`]).
     fn sort_columns(&self) -> Vec<(&'static str, i32)> {
         let (folder, trash) = (self.f.place == 0, self.f.place == 1);
         [
@@ -382,6 +383,12 @@ impl Maker<'_> {
         .collect()
     }
 
+    /// 파일 정보 ▸ of an order, in a folder: its items are what `item` makes of a column.
+    fn sort_by_facts(&self, item: impl Fn(&'static str, i32) -> MenuItem) -> Option<MenuItem> {
+        let items = FILE_COLUMNS.map(|(title, n)| item(title, n.into()));
+        (self.f.place == 0).then(|| MenuItem::submenu((self.word)("view-file-facts"), items.into()))
+    }
+
     /// 정렬: the key and its direction, the second key (2차 정렬 ▸) and the folders first.
     fn sort(&self) -> Vec<MenuItem> {
         let f = self.f;
@@ -390,11 +397,13 @@ impl Maker<'_> {
             self.done("then:-1", "view-then-none")
                 .checked_if(f.then_key < 0),
         ];
-        then_sort.extend(sort_columns.iter().map(|&(title, n)| {
+        let then_by = |title, n| {
             self.done(&format!("then:{n}"), title)
                 .checked_if(f.then_key == n)
                 .enabled_if(f.sort_key != n)
-        }));
+        };
+        then_sort.extend(sort_columns.iter().map(|&(title, n)| then_by(title, n)));
+        then_sort.extend(self.sort_by_facts(then_by));
         then_sort.extend([
             MenuItem::separator(),
             self.done("then-ascending", "view-ascending")
@@ -404,13 +413,15 @@ impl Maker<'_> {
                 .checked_if(f.then_key >= 0 && !f.then_ascending)
                 .enabled_if(f.then_key >= 0),
         ]);
+        let by = |title, n| {
+            self.done(&format!("sort:{n}"), title)
+                .checked_if(f.sort_key == n)
+        };
         let mut sort: Vec<MenuItem> = sort_columns
             .iter()
-            .map(|&(title, n)| {
-                self.done(&format!("sort:{n}"), title)
-                    .checked_if(f.sort_key == n)
-            })
+            .map(|&(title, n)| by(title, n))
             .collect();
+        sort.extend(self.sort_by_facts(by));
         sort.extend([
             MenuItem::separator(),
             self.done("ascending", "view-ascending")
