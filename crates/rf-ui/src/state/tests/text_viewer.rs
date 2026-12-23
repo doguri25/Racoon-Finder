@@ -5,7 +5,8 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 
 use rf_core::VPath;
-use rf_preview::text::TextError;
+use rf_preview::shown::Tone;
+use rf_preview::text::{TextError, Way};
 use rf_vfs::{CancelToken, Vfs};
 use tempfile::TempDir;
 
@@ -366,7 +367,13 @@ fn too_much_is_not_copied() {
     desk.settle();
     desk.key(TextKey::PickAll);
     assert_eq!(desk.copied(), None);
-    assert_eq!(desk.viewer.note(), Some(Note::TooMuch));
+    assert_eq!(desk.viewer.note(), Some(Note::TooMuch(64 * 1024 * 1024)));
+    // The letters of bytes are more than the bytes.
+    let mut desk = Desk::new(&vec![0; 4 * 1024 * 1024 + 17]);
+    desk.settle();
+    desk.key(TextKey::PickAll);
+    assert_eq!(desk.copied(), None);
+    assert_eq!(desk.viewer.note(), Some(Note::TooMuch(4 * 1024 * 1024)));
 }
 
 #[test]
@@ -507,10 +514,10 @@ fn another_encoding_keeps_the_place() {
     desk.act(|viewer| viewer.go_to_line("700"));
     desk.settle();
     assert_eq!(desk.lines()[3], "700번째 줄");
-    desk.act(|viewer| viewer.choose(Some(encoding_rs::WINDOWS_1252)));
+    desk.act(|viewer| viewer.choose(Way::In(encoding_rs::WINDOWS_1252)));
     desk.settle();
     assert!(desk.lines()[3].starts_with("700¹ø"), "{:?}", desk.lines());
-    desk.act(|viewer| viewer.choose(None));
+    desk.act(|viewer| viewer.choose(Way::Told));
     desk.settle();
     assert_eq!(desk.lines()[3], "700번째 줄");
 }
@@ -544,18 +551,18 @@ fn a_log_that_has_grown_is_told_and_read_again() {
 }
 
 #[test]
-fn a_file_that_is_no_text_or_empty_says_so() {
+fn a_file_that_is_no_text_shows_its_bytes_and_an_empty_one_says_so() {
     let mut desk = Desk::new(b"\x7fELF\0\0\0\x01\0");
     desk.settle();
-    assert_eq!(desk.viewer.showing(), Showing::No(NoText::NotText));
-    // Nothing to move in; it can be shown as text all the same.
-    desk.key(TextKey::PageDown);
-    desk.key(TextKey::PickAll);
-    assert_eq!(desk.copied(), None);
-    desk.act(|viewer| viewer.choose(Some(encoding_rs::WINDOWS_1252)));
+    assert_eq!(desk.viewer.showing(), Showing::Text);
+    assert!(desk.viewer.is_bytes() && !desk.viewer.wraps());
+    assert!(desk.lines()[0].starts_with("7f 45 4c 46 00 00 00 01  00 "));
+    // It can be shown as text all the same, whose long lines are wrapped again.
+    desk.act(|viewer| viewer.choose(Way::In(encoding_rs::WINDOWS_1252)));
     desk.settle();
     assert_eq!(desk.viewer.showing(), Showing::Text);
     assert_eq!(desk.lines(), ["␡ELF␀␀␀␁␀"]);
+    assert!(!desk.viewer.is_bytes() && desk.viewer.wraps());
     for empty in [&b""[..], b"\xEF\xBB\xBF"] {
         let mut desk = Desk::new(empty);
         desk.settle();
@@ -1020,7 +1027,7 @@ fn a_link_to_a_log_tells_that_the_log_has_grown() {
     std::os::unix::fs::symlink(desk.dir.path().join("a.txt"), &link).expect("a link");
     let link = VPath::local(link).expect("a path");
     let vfs = Vfs::with_local();
-    let mut open = text::open(&link, None, &vfs, &CancelToken::new()).expect("it opens");
+    let mut open = text::open(&link, Way::Told, &vfs, &CancelToken::new()).expect("it opens");
     while open.step().is_some() {}
     open.ask(Ask::Look);
     let look = |open: &mut OpenText| match open.step().as_deref() {
@@ -1070,13 +1077,16 @@ fn any_use_of_damaged_texts_ends() {
             draw.act(&mut desk);
             if draw.below(6) == 0 {
                 let encoding = encodings[draw.below(encodings.len())];
-                desk.act(|viewer| viewer.choose(Some(encoding)));
+                desk.act(|viewer| viewer.choose(Way::In(encoding)));
+            } else if draw.below(12) == 0 {
+                desk.act(|viewer| viewer.choose(Way::Bytes));
             }
             if draw.below(3) > 0 {
                 desk.settle();
             }
             let numbers: Vec<u64> = desk.numbers().into_iter().flatten().collect();
-            let one_by_one = numbers.windows(2).all(|two| two[0] + 1 == two[1]);
+            let step = if desk.viewer.is_bytes() { 16 } else { 1 };
+            let one_by_one = numbers.windows(2).all(|two| two[0] + step == two[1]);
             assert!(one_by_one, "{round}: {numbers:?}");
         }
         desk.settle();
@@ -1084,4 +1094,105 @@ fn any_use_of_damaged_texts_ends() {
         let length = u64::try_from(bytes.len()).expect("short");
         assert!(end <= length, "{round}");
     }
+}
+
+/// The marks of a line of the screen: where they begin and end, in letters, and which is current.
+fn marks(desk: &Desk, line: usize) -> Vec<(f32, f32, bool)> {
+    let lines = desk.viewer.lines();
+    let mark = |&(x, width, current): &(f32, f32, bool)| (x / 10.0, (x + width) / 10.0, current);
+    lines[line].marks.iter().map(mark).collect()
+}
+
+#[test]
+fn a_file_shows_its_bytes() {
+    let mut bytes = vec![0_u8; 100_000];
+    bytes[0x1234..0x1238].copy_from_slice(b"\xff\xd8AB");
+    bytes[0x122f] = b'x';
+    let mut desk = Desk::new(&bytes);
+    desk.act(|viewer| viewer.room(800.0, 200.0, 20.0, |size| size));
+    desk.settle();
+    let of = |row: u64| Some(16 * row);
+    assert_eq!(desk.numbers()[..3], [of(0), of(1), of(2)]);
+    assert!((desk.viewer.numbers_width() - 80.0).abs() < 0.1);
+    // The place is written as it shows, or as programmers write it.
+    for place in ["1234", " 0x1234 ", "0000 1234", "0X1234"] {
+        desk.key(TextKey::First);
+        desk.act(|viewer| viewer.go_to_line(place));
+        desk.settle();
+        assert_eq!(desk.numbers()[3], Some(0x1230), "{place}");
+        let row = "00 00 00 00 ff d8 41 42  00 00 00 00 00 00 00 00  ......AB........";
+        assert_eq!(
+            desk.copied().as_deref(),
+            Some(&*format!("{row}\n")),
+            "{place}"
+        );
+    }
+    desk.act(|viewer| viewer.go_to_line("xyz"));
+    assert_eq!(desk.numbers()[3], Some(0x1230));
+    // Past the end there is the last row.
+    desk.act(|viewer| viewer.go_to_line("ffffffff"));
+    desk.settle();
+    assert_eq!(desk.numbers()[9], Some(99_984));
+    // They are not wrapped, whatever the settings say, and that stays as it was.
+    desk.key(TextKey::Wrap);
+    assert!(!desk.viewer.wraps() && desk.viewer.settings().wrap);
+}
+
+#[test]
+fn bytes_are_found_and_marked_with_their_letters() {
+    let mut bytes = vec![0_u8; 10_000];
+    // The second one goes on in the next row.
+    bytes[0x20..0x23].copy_from_slice(b"JFI");
+    bytes[0x4e..0x51].copy_from_slice(b"JFI");
+    let mut desk = Desk::new(&bytes);
+    desk.act(|viewer| viewer.room(800.0, 200.0, 20.0, |size| size));
+    desk.settle();
+    desk.key(TextKey::Find);
+    for wanted in ["4a 46 49", "jfi"] {
+        desk.find(wanted);
+        assert_eq!(desk.viewer.tally(), Tally::All(1, 2), "{wanted}");
+        let current = [(0.0, 8.0, true), (50.0, 53.0, false)];
+        assert_eq!(marks(&desk, 2), current, "{wanted}");
+        let first = [(43.0, 48.0, false), (64.0, 66.0, false)];
+        assert_eq!(marks(&desk, 4), first, "{wanted}");
+        let rest = [(0.0, 2.0, false), (50.0, 51.0, false)];
+        assert_eq!(marks(&desk, 5), rest, "{wanted}");
+    }
+    desk.key(TextKey::FindNext);
+    assert_eq!(desk.viewer.tally(), Tally::All(2, 2));
+    let current: Vec<bool> = marks(&desk, 5).iter().map(|mark| mark.2).collect();
+    assert_eq!(current, [true, false]);
+    // As text, what was written is looked for in the text, from the same place on.
+    desk.act(|viewer| viewer.choose(Way::In(encoding_rs::WINDOWS_1252)));
+    desk.settle();
+    assert_eq!(desk.viewer.tally(), Tally::All(2, 2));
+    desk.find("4a 46 49");
+    assert_eq!(desk.viewer.tally(), Tally::None);
+}
+
+#[test]
+fn the_rows_on_the_screen_have_their_colours() {
+    // By its first line: the name says nothing.
+    let mut desk = Desk::new(b"#!/usr/bin/env python3\nif x: # why\n\ty = 1\n");
+    desk.settle();
+    let lines = desk.viewer.lines();
+    let tones = |line: usize| {
+        let mut from = 0;
+        let piece = &lines[line].piece;
+        let part = |(to, tone): &(usize, Tone)| {
+            let part = &piece.text[from..*to];
+            from = *to;
+            (part, *tone)
+        };
+        piece.tones.iter().map(part).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        tones(1),
+        [
+            ("if", Tone::Keyword),
+            (" x: ", Tone::Plain),
+            ("# why", Tone::Comment),
+        ]
+    );
+    assert_eq!(tones(2), [("    y = ", Tone::Plain), ("1", Tone::Number)]);
 }

@@ -366,13 +366,16 @@ photo-reading = 사진을 읽는 중…
 ## 텍스트 뷰어의 단추와 칸. 보이는 상태와 알리는 말은 text.ftl에 있다.
 
 text-find = 찾기
+# 바이트를 보일 때 찾기 칸에 적힌 말. ff d8은 그대로 둔다.
+text-find-bytes = 글자나 16진수 (예: ff d8)
 text-find-previous = 이전 찾기
 text-find-next = 다음 찾기
 text-exact-case = 대소문자 구분
 text-regex = 정규식
 text-close-bar = 닫기
-# 줄 번호를 쓰는 칸과, 그 줄로 가는 단추.
+# 줄 번호를 쓰는 칸과, 그 줄로 가는 단추. 바이트를 보일 때는 위치를 쓰는 칸.
 text-line = 줄 번호
+text-line-bytes = 위치 (16진수)
 text-line-go = 이동
 text-encoding = 인코딩
 text-wrap = 자동 줄 바꿈

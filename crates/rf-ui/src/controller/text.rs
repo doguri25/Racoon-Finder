@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use encoding_rs::Encoding;
 use rf_core::{Os, VPath};
+use rf_preview::shown::Tone;
+use rf_preview::text::Way;
 use rf_vfs::Vfs;
 use slint::winit_030::winit::event::WindowEvent as WinitEvent;
 use slint::winit_030::{EventResult, WinitWindowAccessor as _};
@@ -25,6 +27,7 @@ use super::persist::{WindowKept, density_number, theme_number};
 use super::{Controller, post, with};
 use crate::file_reader::FileReader;
 use crate::keys::{self, Mods, TextKey};
+use crate::marks::{Tones, toned};
 use crate::settings::TextSettings;
 use crate::state::finding::{Tally, Wording};
 use crate::state::text_lines::Widths;
@@ -32,9 +35,10 @@ use crate::state::text_viewer::{Bar, Note, ScreenLine, Showing, TextEffect, Text
 use crate::state::{AppState, ClipboardWork, DOUBLE_CLICK, PickedIn};
 use crate::text::OpenText;
 use crate::windows::WindowId;
-use crate::{TextAct, TextLineView, TextMark, TextWindow, theme, ui_bridge, words};
+use crate::{TextAct, TextLineView, TextMark, TextWindow, Theme, theme, ui_bridge, words};
 
-/// The encodings to choose from, after the one that the app finds out.
+/// The encodings to choose from, after the one that the app finds out. After them there are the
+/// bytes.
 static ENCODINGS: [&Encoding; 8] = [
     encoding_rs::UTF_8,
     encoding_rs::EUC_KR,
@@ -66,6 +70,8 @@ struct Open {
     lines: Rc<VecModel<TextLineView>>,
     /// The first item of the list of the encodings, which names the one the app found out.
     listed: String,
+    /// The colors of the words, of the theme the window shows.
+    tones: Tones,
     /// When and where the text was pressed last: another press there soon is a double click.
     pressed: Option<(Instant, f32, f32)>,
 }
@@ -101,9 +107,19 @@ impl Open {
     /// alone, and so are its marks: there may be hundreds in one.
     fn set_lines(&self, lines: Vec<ScreenLine>) {
         let count = lines.len();
+        let bytes = self.viewer.is_bytes();
         for (row, line) in lines.into_iter().enumerate() {
             let before = self.lines.row_data(row);
-            let line = line_view(line, before.as_ref().map(|line| &line.marks));
+            let number = match line.number {
+                Some(place) if bytes => format!("{place:08x}"),
+                Some(number) => number.to_string(),
+                None => String::new(),
+            };
+            let marks = before.as_ref().map(|line| &line.marks);
+            let line = TextLineView {
+                number: number.into(),
+                ..line_view(line, &self.tones, marks)
+            };
             match before {
                 Some(before) if before == line => {}
                 Some(_) => self.lines.set_row_data(row, line),
@@ -116,19 +132,23 @@ impl Open {
     }
 }
 
-/// `line` for the window, with the marks `before` when they are the same.
-fn line_view(line: ScreenLine, before: Option<&ModelRc<TextMark>>) -> TextLineView {
+/// `line` for the window but for its number, in the colors of `tones` and with the marks `before`
+/// when they are the same.
+fn line_view(line: ScreenLine, tones: &Tones, before: Option<&ModelRc<TextMark>>) -> TextLineView {
     let mark = |&(x, width, _): &(f32, f32, bool)| TextMark { x, width };
     let marks: Vec<TextMark> = line.marks.iter().map(mark).collect();
     let before = before.filter(|before| before.iter().eq(marks.iter().cloned()));
     let current = line.marks.iter().find(|(.., current)| *current);
     let (picked_x, picked_width) = line.picked.unwrap_or_default();
+    let piece = line.piece;
+    let colored = piece.tones.iter().any(|(_, tone)| *tone != Tone::Plain);
+    let marked = colored.then(|| toned(&piece.text, &piece.tones, tones));
     TextLineView {
-        number: line
-            .number
-            .map_or_else(SharedString::default, |number| number.to_string().into()),
-        text: line.piece.text.into(),
-        x: line.piece.x,
+        number: SharedString::default(),
+        text: piece.text.into(),
+        marked: marked.unwrap_or_default(),
+        colored,
+        x: piece.x,
         marks: match before {
             Some(before) => before.clone(),
             None if marks.is_empty() => ModelRc::default(),
@@ -181,6 +201,11 @@ fn key_of(act: TextAct) -> TextKey {
     }
 }
 
+/// The colors of the words in the theme that `window` shows.
+fn tones_of(window: &TextWindow) -> Tones {
+    Tones::of(&ui_bridge::shown_theme(window))
+}
+
 /// How wide characters are in the font of `window`, at a size of one.
 fn widths_of(window: &TextWindow) -> Widths {
     let window = window.as_weak();
@@ -216,11 +241,13 @@ impl Controller {
         let (viewer, effects) = TextViewer::open(path, settings.unwrap_or_default(), widths);
         let lines = Rc::new(VecModel::default());
         window.set_lines(ModelRc::from(lines.clone()));
+        let tones = tones_of(&window);
         *self.text.open.borrow_mut() = Some(Open {
             window: window.clone_strong(),
             viewer,
             lines,
             listed: String::new(),
+            tones,
             pressed: None,
         });
         self.change_text(|_| effects);
@@ -307,10 +334,11 @@ impl Controller {
         });
         window.on_encoding_picked(move |index| {
             let index = usize::try_from(index).unwrap_or(0);
-            let encoding = index
-                .checked_sub(1)
-                .and_then(|index| ENCODINGS.get(index).copied());
-            with(id, |c| c.change_text(|viewer| viewer.choose(encoding)));
+            let way = match index.checked_sub(1) {
+                None => Way::Told,
+                Some(index) => ENCODINGS.get(index).copied().map_or(Way::Bytes, Way::In),
+            };
+            with(id, |c| c.change_text(|viewer| viewer.choose(way)));
         });
         window.on_note_seen(move || {
             with(id, |c| {
@@ -327,6 +355,14 @@ impl Controller {
         let id = self.id;
         window.on_room_changed(move || {
             with(id, |c| c.change_text(|_| Vec::new()));
+        });
+        window.global::<Theme<'_>>().on_given(move || {
+            with(id, |c| {
+                if let Some(open) = c.text.open.borrow_mut().as_mut() {
+                    open.tones = tones_of(&open.window);
+                }
+                c.change_text(|_| Vec::new());
+            });
         });
         window.on_font_changed(move || {
             with(id, |c| {
@@ -511,7 +547,8 @@ impl Controller {
         window.set_bar_shows(ui_bridge::length(shows));
         open.set_lines(viewer.lines());
 
-        window.set_wraps(viewer.settings().wrap);
+        window.set_bytes(viewer.is_bytes());
+        window.set_wraps(viewer.wraps());
         window.set_zoom(format!("{}%", viewer.settings().zoom).into());
         window.set_fills_screen(viewer.full_screen());
         let note = viewer.note();
@@ -519,23 +556,35 @@ impl Controller {
         window.set_note_passes(note.is_some_and(Note::passes));
         window.set_note_reloads(note == Some(Note::Changed));
 
-        let chosen = viewer.chosen_encoding();
-        let found = facts.map(|facts| facts.encoding);
-        let shown = chosen.or(found);
-        window.set_encoding(shown.map_or_else(
-            || words::text_encoding_auto(None).into(),
-            |encoding| words::text_encoding(encoding).into(),
-        ));
-        let at = chosen.and_then(|chosen| ENCODINGS.iter().position(|one| *one == chosen));
-        let at = at.map_or(0, |at| i32::try_from(at + 1).unwrap_or(0));
-        window.set_encoding_chosen(at);
-        let automatic = words::text_encoding_auto(found.filter(|_| chosen.is_none()));
+        let way = viewer.way();
+        let found = facts.map(|facts| {
+            if facts.bytes {
+                words::text_encoding_bytes()
+            } else {
+                words::text_encoding(facts.encoding)
+            }
+        });
+        let automatic = words::text_encoding_auto(found.filter(|_| way == Way::Told));
+        let (shown, at) = match way {
+            Way::Told => (found, 0),
+            Way::In(chosen) => {
+                let at = ENCODINGS.iter().position(|one| *one == chosen);
+                (
+                    Some(words::text_encoding(chosen)),
+                    at.map_or(0, |at| at + 1),
+                )
+            }
+            Way::Bytes => (Some(words::text_encoding_bytes()), ENCODINGS.len() + 1),
+        };
+        window.set_encoding(shown.unwrap_or(&automatic).into());
+        window.set_encoding_chosen(i32::try_from(at).unwrap_or(0));
         if open.listed != automatic {
-            open.listed.clone_from(&automatic);
-            let names = std::iter::once(automatic.into())
-                .chain(ENCODINGS.map(|one| words::text_encoding(one).into()));
+            let names = std::iter::once(SharedString::from(&automatic))
+                .chain(ENCODINGS.map(|one| words::text_encoding(one).into()))
+                .chain([words::text_encoding_bytes().into()]);
             let names: Vec<SharedString> = names.collect();
             window.set_encodings(ModelRc::from(Rc::new(VecModel::from(names))));
+            open.listed = automatic;
         }
 
         let wording = open.viewer.wording();
@@ -704,7 +753,7 @@ mod tests {
             window.get_encodings().row_data(0).unwrap_or_default(),
             "자동 (UTF-8)"
         );
-        assert_eq!(window.get_encodings().row_count(), ENCODINGS.len() + 1);
+        assert_eq!(window.get_encodings().row_count(), ENCODINGS.len() + 2);
 
         // Another file goes on in the window that is open, and an answer of the one before is late.
         let before = bench.controller().text.reader.file();
@@ -866,13 +915,55 @@ mod tests {
         bench.finish();
     }
 
+    /// The words of a program have the colors of the theme, and those of another one once it is
+    /// chosen; a line without any is as it was.
+    #[test]
+    fn the_words_have_the_colors_of_the_theme() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, _dir) = bench(&[("a.rs", "let a = 1;\na b\n")]);
+        bench.window.invoke_theme_chosen(1);
+        let window = opened(&bench, 0);
+        hears(&bench, |window| window.get_facts() == "2줄");
+        let line = |row| window.get_lines().row_data(row).expect("a line");
+        assert!(line(0).colored && !line(1).colored);
+        let light = line(0).marked;
+        bench.window.invoke_theme_chosen(2);
+        slint::platform::update_timers_and_animations();
+        assert_ne!(line(0).marked, light);
+        assert_eq!(line(0).text, "let a = 1;");
+        let parts = [(3, Tone::Keyword), (8, Tone::Plain), (9, Tone::Number)];
+        let parts = [&parts[..], &[(10, Tone::Plain)]].concat();
+        let dark = Tones::of(&theme::Builtin::Dark.tokens());
+        assert_eq!(line(0).marked, toned("let a = 1;", &parts, &dark));
+        bench.finish();
+    }
+
+    #[test]
+    fn what_is_found_stays_marked_over_the_colors() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, _dir) = bench(&[("a.rs", "let let_go = 1;\n")]);
+        let window = opened(&bench, 0);
+        hears(&bench, |window| window.get_facts() == "1줄");
+        let marked = window.get_lines().row_data(0).expect("a line").marked;
+        window.invoke_act(TextAct::Find);
+        window.invoke_find_changed("let".into(), false, false);
+        hears(&bench, |window| window.get_tally() == "1 / 2");
+        let line = window.get_lines().row_data(0).expect("a line");
+        assert!(line.colored && line.marked == marked);
+        assert_eq!(line.marks.row_count(), 2);
+        assert!(line.current.width > 0.0);
+        bench.finish();
+    }
+
     /// There is no field to go to while no text shows: the keys stay with the window.
     #[test]
     fn the_keys_work_where_no_text_shows() {
         i_slint_backend_testing::init_no_event_loop();
-        let (bench, dir) = bench(&[("a.bin", "")]);
-        std::fs::write(dir.path().join("left").join("a.bin"), [0u8, 1, 2, 3]).expect("a file");
+        let (bench, dir) = bench(&[("a.txt", "하나")]);
         let window = opened(&bench, 0);
+        std::fs::remove_file(dir.path().join("left").join("a.txt")).expect("removed");
+        let c = bench.controller();
+        c.text_told(c.text.reader.file(), Told::Opened(Err(NoText::Unavailable)));
         hears(&bench, |window| !window.get_reading());
         bench.controller().text_key(TextKey::Find);
         bench.controller().text_key(TextKey::GoToLine);
@@ -885,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_is_no_text_says_so_and_another_encoding_reads_it() {
+    fn a_file_that_is_no_text_shows_its_bytes_and_another_encoding_reads_it() {
         i_slint_backend_testing::init_no_event_loop();
         let (bench, dir) = bench(&[("a.bin", ""), ("b.txt", "")]);
         let left = dir.path().join("left");
@@ -893,13 +984,27 @@ mod tests {
         // 한글, in the encoding of Korean Windows, and too short to be sure of.
         std::fs::write(left.join("b.txt"), [0xc7u8, 0xd1, 0xb1, 0xdb]).expect("a file");
         let window = opened(&bench, 0);
-        hears(&bench, |window| !window.get_reading());
-        assert_eq!(window.get_message(), words::no_text(NoText::NotText));
-        assert!(!window.get_shown());
+        hears(&bench, |window| window.get_facts() == "8바이트");
+        assert!(window.get_shown() && window.get_bytes() && !window.get_wraps());
+        let shown = lines(&window);
+        assert_eq!(shown[0].0, "00000000");
+        assert!(shown[0].1.starts_with("00 01 02 03 00 00 09 08  "));
+        // It chose that itself: another file is read as it is.
+        let bytes = words::text_encoding_bytes();
+        assert_eq!(window.get_encoding(), bytes);
+        assert_eq!(window.get_encoding_chosen(), 0);
+        let first = window.get_encodings().row_data(0).unwrap_or_default();
+        assert_eq!(first, words::text_encoding_auto(Some(bytes)));
+        let last = window.get_encodings().row_count() - 1;
         opened(&bench, 1);
+        window.invoke_encoding_picked(i32::try_from(last).expect("a few"));
+        hears(&bench, |window| window.get_facts() == "4바이트");
+        assert_eq!(window.get_encoding_chosen(), 9);
+        assert!(window.get_bytes());
         window.invoke_encoding_picked(2);
         hears(&bench, |window| window.get_facts() == "1줄");
         assert_eq!(lines(&window)[0].1, "한글");
+        assert!(!window.get_bytes() && window.get_wraps());
         assert_eq!(window.get_encoding_chosen(), 2);
         assert_eq!(
             window.get_encodings().row_data(0).unwrap_or_default(),
@@ -996,7 +1101,7 @@ mod tests {
         // As a change of the language has it say everything anew.
         bench.controller().reword_text();
         assert_eq!(window.get_facts(), "1줄");
-        assert_eq!(window.get_encodings().row_count(), ENCODINGS.len() + 1);
+        assert_eq!(window.get_encodings().row_count(), ENCODINGS.len() + 2);
         bench.finish();
     }
 }

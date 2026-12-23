@@ -50,6 +50,8 @@ pub struct Finding {
     wrong: bool,
     /// Where the search began, which more letters begin at again.
     from: Point,
+    /// It is looked for among the bytes of the file, which show as such.
+    in_bytes: bool,
     /// The first place that is found is not gone to: the file was read again, and what shows stays.
     stays: bool,
     searched: Option<Searched>,
@@ -74,6 +76,11 @@ impl Finding {
 
     pub fn searched(&self) -> Option<&Searched> {
         self.searched.as_ref()
+    }
+
+    /// What is looked for is looked for among bytes from now on, or in text.
+    pub fn look_in_bytes(&mut self, in_bytes: bool) {
+        self.in_bytes = in_bytes;
     }
 
     /// The search begins at `from` when it is written anew.
@@ -115,7 +122,11 @@ impl Finding {
             regex,
             exact_case,
         } = &self.wording;
-        let pattern = ContentPattern::new(text, *regex, !exact_case);
+        let pattern = if self.in_bytes {
+            ContentPattern::of_bytes(text, *regex, !exact_case)
+        } else {
+            ContentPattern::new(text, *regex, !exact_case)
+        };
         self.wrong = pattern.is_err();
         self.stays = false;
         let Ok(Some(pattern)) = pattern else {

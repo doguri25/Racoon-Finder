@@ -9,9 +9,9 @@
 use std::io::{Cursor, Read as _};
 use std::time::{Duration, Instant, SystemTime};
 
-use encoding_rs::Encoding;
 use rf_core::{Attributes, VPath};
-use rf_preview::text::{Hit, Spot, TextError, TextFile};
+use rf_preview::shown::Language;
+use rf_preview::text::{Hit, Spot, TextError, TextFile, Way};
 use rf_vfs::{CancelToken, ReadStream, Vfs};
 
 use crate::file_reader::{OpenFile, Tell};
@@ -51,16 +51,10 @@ pub struct OpenText {
     count_told: Instant,
 }
 
-/// Opens the file `path` in `encoding`, or in the one it seems to be in. Blocks, until `cancel`
-/// stops it.
+/// Opens the file `path`, to be read as `way` says. Blocks, until `cancel` stops it.
 ///
 /// A file stored online only is not opened: that would download it.
-pub fn open(
-    path: &VPath,
-    encoding: Option<&'static Encoding>,
-    vfs: &Vfs,
-    cancel: &CancelToken,
-) -> Result<OpenText, NoText> {
+pub fn open(path: &VPath, way: Way, vfs: &Vfs, cancel: &CancelToken) -> Result<OpenText, NoText> {
     let unavailable = NoText::Unavailable;
     let provider = vfs.provider(path).map_err(|_| unavailable)?;
     let entry = followed(provider.as_ref(), path).map_err(|error| refusal(&error))?;
@@ -78,9 +72,12 @@ pub fn open(
             stream
         }
     };
-    let file = TextFile::open(stream, encoding).map_err(|_| unavailable)?;
+    let mut file = TextFile::open(stream, way).map_err(|_| unavailable)?;
+    if let Some(language) = language_of(path, &mut file) {
+        file.speaks(language);
+    }
     Ok(OpenText {
-        file: file.ok_or(NoText::NotText)?,
+        file,
         path: path.clone(),
         vfs: vfs.clone(),
         cancel: cancel.clone(),
@@ -94,6 +91,16 @@ pub fn open(
         counted: false,
         count_told: Instant::now(),
     })
+}
+
+/// The language `file` is written in, by its name or by how it begins.
+fn language_of(path: &VPath, file: &mut TextFile) -> Option<&'static Language> {
+    if file.is_bytes() {
+        return None;
+    }
+    let first = file.rows(Spot::Byte(0), 1).ok()?;
+    let first = first.first().map_or("", |row| row.text.as_str());
+    Language::of(&path.file_name()?.to_string_lossy(), first)
 }
 
 fn refusal(error: &rf_core::Error) -> NoText {
@@ -130,8 +137,7 @@ fn unpacked(
 }
 
 impl OpenFile for OpenText {
-    /// The encoding that was chosen, or none.
-    type How = Option<&'static Encoding>;
+    type How = Way;
     type Ask = Ask;
     type Told = Told;
 
@@ -139,12 +145,12 @@ impl OpenFile for OpenText {
 
     fn open(
         path: &VPath,
-        encoding: Self::How,
+        way: Way,
         vfs: &Vfs,
         cancel: &CancelToken,
         tell: &Tell<Told>,
     ) -> Option<OpenText> {
-        let opened = open(path, encoding, vfs, cancel);
+        let opened = open(path, way, vfs, cancel);
         let facts = opened.as_ref().map(OpenText::facts).map_err(|why| *why);
         tell(Told::Opened(facts));
         opened.ok()
@@ -212,6 +218,7 @@ impl OpenText {
     /// What is known of the file.
     pub fn facts(&self) -> FileFacts {
         FileFacts {
+            bytes: self.file.is_bytes(),
             encoding: self.file.encoding(),
             start: self.file.start(),
             end: self.file.end(),
@@ -267,6 +274,7 @@ impl OpenText {
         // Past the end the last row is the one.
         let at = rows.len() - usize::from(after.is_empty() && !rows.is_empty());
         rows.extend(after);
+        self.file.tell(&mut rows)?;
         Ok(Some(Told::Rows {
             number: read.number,
             rows,

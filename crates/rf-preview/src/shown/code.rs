@@ -5,15 +5,16 @@
 //! text of a page.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use super::languages::{Habit, Keys, Place, Quote, Way};
 use super::{Language, Pieces, Span, Tone};
 
 /// Reads a text line by line, from its first on.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Reader {
     language: &'static Language,
-    words: HashSet<&'static str>,
+    words: Arc<HashSet<&'static str>>,
     inside: Inside,
     /// Between the `<` and the `>` of a tag.
     tag: bool,
@@ -95,7 +96,7 @@ impl Reader {
     pub fn new(language: &'static Language) -> Reader {
         Reader {
             language,
-            words: language.words.split_whitespace().collect(),
+            words: Arc::new(language.words.split_whitespace().collect()),
             inside: Inside::Nothing,
             tag: false,
             raw: None,

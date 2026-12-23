@@ -16,7 +16,9 @@ use std::ops::Range;
 
 use encoding_rs::Encoding;
 use rf_core::VPath;
-use rf_preview::text::{Hit, Row, TextError};
+use rf_preview::shown::hex;
+use rf_preview::text::{Hit, Row, TextError, Way};
+use rf_vfs::CancelToken;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::finding::{Finding, Going, Tally, Wording};
@@ -30,8 +32,10 @@ use crate::settings::{TEXT_ZOOMS, TextSettings};
 const AROUND: usize = 3;
 /// The largest step of the size of the text, in percent of the app's.
 const ZOOM_STEP: u16 = 10;
-/// What is copied at most, in bytes of the file.
-pub const MOST_COPIED: u64 = 64 * 1024 * 1024;
+/// What is copied at most, in bytes of the file; and of one that shows its bytes, which take more
+/// letters than they are.
+const MOST_COPIED: u64 = 64 * 1024 * 1024;
+const MOST_BYTES_COPIED: u64 = 4 * 1024 * 1024;
 /// How far the wheel's delta moves by a line, in logical pixels: a notch is 60, three lines.
 const DELTA_OF_LINE: f32 = 20.0;
 /// How far an arrow moves a text that is not wrapped, in letters.
@@ -48,8 +52,6 @@ pub enum NoText {
     Locked,
     /// It is in an archive, and too large to be unpacked into the memory.
     TooLarge,
-    /// It does not seem to be text.
-    NotText,
     Unavailable,
 }
 
@@ -79,6 +81,8 @@ pub struct ReadRows {
 /// What is known of the open file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileFacts {
+    /// It shows its bytes, and is read in no encoding.
+    pub bytes: bool,
     pub encoding: &'static Encoding,
     /// Where its text begins and ends.
     pub start: u64,
@@ -128,8 +132,8 @@ pub enum Told {
 /// What the viewer asks of its controller.
 #[derive(Clone, Debug)]
 pub enum TextEffect {
-    /// Opens the file, in this encoding or in the one it seems to be in, and closes the one before.
-    Open(Option<&'static Encoding>),
+    /// Opens the file, read in this way, and closes the one before.
+    Open(Way),
     /// The worker is asked this about the open file.
     Ask(Ask),
     /// This text goes to the clipboard.
@@ -159,8 +163,8 @@ pub enum Note {
     Changed,
     /// It cannot be read any more.
     Gone,
-    /// What is picked is too much to copy.
-    TooMuch,
+    /// What is picked is more than this many bytes of the file, which is too much to copy.
+    TooMuch(u64),
     Copied,
     /// The clipboard does not take it.
     NotCopied,
@@ -225,7 +229,8 @@ pub enum Showing {
 /// A line of the screen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScreenLine {
-    /// The number of its line in the file, where that begins and is known.
+    /// The number of its line in the file, where that begins and is known; among bytes, the place
+    /// of the first one of the row.
     pub number: Option<u64>,
     pub piece: Piece,
     /// What was found in it: where it begins, how long it is, and whether it is the current one.
@@ -239,8 +244,8 @@ pub struct ScreenLine {
 pub struct TextViewer {
     path: VPath,
     settings: TextSettings,
-    /// The encoding that was chosen; none for the one it seems to be in.
-    encoding: Option<&'static Encoding>,
+    /// How the file is to be read, by its encoding or as bytes.
+    way: Way,
     opened: Option<Result<FileFacts, NoText>>,
     sheet: Sheet,
     /// The last number of a question, and the question that is open.
@@ -269,7 +274,7 @@ impl TextViewer {
         let viewer = TextViewer {
             path,
             settings,
-            encoding: None,
+            way: Way::Told,
             opened: None,
             sheet: Sheet::new(widths, settings.wrap),
             numbers: 0,
@@ -283,13 +288,13 @@ impl TextViewer {
             note: None,
             full_screen: false,
         };
-        (viewer, vec![TextEffect::Open(None)])
+        (viewer, vec![TextEffect::Open(Way::Told)])
     }
 
     /// The viewer goes on with the file `path`.
     pub fn reopen(&mut self, path: VPath) -> Vec<TextEffect> {
         self.path = path;
-        self.encoding = None;
+        self.way = Way::Told;
         self.again = None;
         self.bar = None;
         self.finding = Finding::default();
@@ -304,7 +309,7 @@ impl TextViewer {
         self.note = None;
         self.finding.drop_found();
         self.sheet.put(Vec::new(), 0..0);
-        vec![TextEffect::Open(self.encoding)]
+        vec![TextEffect::Open(self.way)]
     }
 
     pub fn path(&self) -> &VPath {
@@ -346,9 +351,19 @@ impl TextViewer {
         self.note = Some(if done { Note::Copied } else { Note::NotCopied });
     }
 
-    /// The encoding that was chosen; none for the one the file seems to be in.
-    pub fn chosen_encoding(&self) -> Option<&'static Encoding> {
-        self.encoding
+    /// How the file was chosen to be read.
+    pub fn way(&self) -> Way {
+        self.way
+    }
+
+    /// The file shows its bytes.
+    pub fn is_bytes(&self) -> bool {
+        self.facts().is_some_and(|facts| facts.bytes)
+    }
+
+    /// Long lines are wrapped. Rows of bytes never are: they stand under each other.
+    pub fn wraps(&self) -> bool {
+        self.settings.wrap && !self.is_bytes()
     }
 
     /// What is known of the file, once it is open.
@@ -405,6 +420,10 @@ impl TextViewer {
         let Ok(facts) = opened else {
             return Vec::new();
         };
+        if self.sheet.wraps() != self.wraps() {
+            self.sheet.set_wraps(self.wraps());
+        }
+        self.finding.look_in_bytes(facts.bytes);
         let (place, goal) = match self.again.take() {
             Some(Place::End) => (Place::End, Goal::End),
             Some(place) => (place, Goal::Top),
@@ -603,15 +622,24 @@ impl TextViewer {
         self.ask(Place::Row(point.row), Goal::Show(point))
     }
 
-    /// Goes to the line whose number was written; whether it is one.
+    /// Goes to the line whose number was written, when it is one; among bytes, to the one whose
+    /// place was, in hexadecimal digits as the places show.
     pub fn go_to_line(&mut self, number: &str) -> Vec<TextEffect> {
-        let digits: String = number.chars().filter(char::is_ascii_digit).collect();
-        match digits.parse::<u64>() {
-            Ok(line) if self.facts().is_some() => {
+        let place = if self.is_bytes() {
+            let digits: String = number.split_whitespace().collect();
+            let digits = digits.trim_start_matches("0x").trim_start_matches("0X");
+            u64::from_str_radix(digits, 16).ok().map(Place::Byte)
+        } else {
+            let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+            let line = digits.parse::<u64>().ok();
+            line.map(|line| Place::Line(line.max(1)))
+        };
+        match place.filter(|_| self.facts().is_some()) {
+            Some(place) => {
                 self.bar = None;
-                self.ask(Place::Line(line.max(1)), Goal::Line)
+                self.ask(place, Goal::Line)
             }
-            _ => Vec::new(),
+            None => Vec::new(),
         }
     }
 
@@ -628,6 +656,7 @@ impl TextViewer {
                 self.full_screen = !self.full_screen;
                 vec![TextEffect::FullScreen(self.full_screen)]
             }
+            TextKey::Wrap if self.is_bytes() => Vec::new(),
             TextKey::Wrap => self.set(TextSettings {
                 wrap: !self.settings.wrap,
                 ..self.settings
@@ -726,9 +755,9 @@ impl TextViewer {
         self.open_file()
     }
 
-    /// Reads the file in `encoding`, or in the one it seems to be in, at the place that shows.
-    pub fn choose(&mut self, encoding: Option<&'static Encoding>) -> Vec<TextEffect> {
-        self.encoding = encoding;
+    /// Reads the file in this `way`, at the place that shows.
+    pub fn choose(&mut self, way: Way) -> Vec<TextEffect> {
+        self.way = way;
         let effects = self.reload();
         // The same row has other bytes in its text now.
         self.finding.rows_changed();
@@ -869,8 +898,13 @@ impl TextViewer {
             return Vec::new();
         };
         let (from, to) = picked.range();
-        if to.row - from.row > MOST_COPIED {
-            self.note = Some(Note::TooMuch);
+        let most = if self.is_bytes() {
+            MOST_BYTES_COPIED
+        } else {
+            MOST_COPIED
+        };
+        if to.row - from.row > most {
+            self.note = Some(Note::TooMuch(most));
             return Vec::new();
         }
         vec![TextEffect::Ask(Ask::Copy(from, to))]
@@ -991,8 +1025,12 @@ impl TextViewer {
         self.sheet.bar()
     }
 
-    /// How many digits the longest number of a line may have: four at least.
+    /// How many digits the longest number of a line may have: four at least; among bytes, the
+    /// longest place.
     fn digits(&self) -> usize {
+        if let Some(facts) = self.facts().filter(|facts| facts.bytes) {
+            return format!("{:08x}", facts.end).len();
+        }
         let last = self.sheet.rows().rev().find_map(|row| row.line);
         let lines = self
             .facts()
@@ -1019,13 +1057,23 @@ impl TextViewer {
     /// The lines of the screen, from the top.
     pub fn lines(&self) -> Vec<ScreenLine> {
         let picked = self.picked.map(|picked| picked.range());
+        let bytes = self.is_bytes().then(|| self.found_bytes());
+        let marks = |row: &Row| match &bytes {
+            Some(found) => byte_marks(row, found),
+            None => self.marks(row),
+        };
         self.sheet
             .lines()
-            .map(|line| self.screen_line(line, picked))
+            .map(|line| self.screen_line(line, picked, marks(line.row)))
             .collect()
     }
 
-    fn screen_line(&self, line: Line<'_>, picked: Option<(Point, Point)>) -> ScreenLine {
+    fn screen_line(
+        &self,
+        line: Line<'_>,
+        picked: Option<(Point, Point)>,
+        marks: Vec<(Range<usize>, bool)>,
+    ) -> ScreenLine {
         let Line { row, laid, line } = line;
         let span = laid.span(line);
         let (left, width) = (self.sheet.left(), self.sheet.width());
@@ -1058,10 +1106,13 @@ impl TextViewer {
             (long + more > 0.0).then_some((x, long + more))
         });
         ScreenLine {
-            number: row.line.filter(|_| row.first && line == 0),
-            piece: laid.piece(&row.text, line, left, width),
-            marks: self
-                .marks(row)
+            number: if self.is_bytes() {
+                Some(row.start)
+            } else {
+                row.line.filter(|_| row.first && line == 0)
+            },
+            piece: laid.piece(row, line, left, width),
+            marks: marks
                 .into_iter()
                 .filter(|(range, _)| range.start < span.end && range.end > span.start)
                 .map(|(range, current)| (ends(range), current))
@@ -1094,6 +1145,46 @@ impl TextViewer {
         }
         marks
     }
+
+    /// The places among the bytes that are held where what is looked for is, the current one first.
+    fn found_bytes(&self) -> Vec<(Range<u64>, bool)> {
+        let Some(searched) = self.finding.searched() else {
+            return Vec::new();
+        };
+        let current = searched.current().map(|hit| {
+            let from = hit.row + hex::place(hit.at) as u64;
+            from..from + hit.len as u64
+        });
+        let mut rows = self.sheet.rows();
+        let start = rows.next().map_or(0, |row| row.start);
+        let rows = self.sheet.rows();
+        let bytes: Vec<u8> = rows.flat_map(|row| hex::bytes(&row.text)).collect();
+        let pattern = searched.pattern();
+        let found = pattern.places_in_bytes(&bytes, 0, &CancelToken::new());
+        let found = found.unwrap_or_default().into_iter();
+        let found = found.map(|place| start + place.start as u64..start + place.end as u64);
+        let others = found.filter(|place| current.as_ref() != Some(place));
+        let others = others.map(|place| (place, false)).collect::<Vec<_>>();
+        let current = current.map(|place| (place, true));
+        current.into_iter().chain(others).collect()
+    }
+}
+
+/// What of `row` is in the places `found`: the digits of the bytes, and their letters.
+fn byte_marks(row: &Row, found: &[(Range<u64>, bool)]) -> Vec<(Range<usize>, bool)> {
+    let in_row = |at: u64| usize::try_from(at - row.start).unwrap_or(hex::WIDE);
+    let within = found
+        .iter()
+        .filter(|(place, _)| place.start < row.next && place.end > row.start);
+    within
+        .flat_map(|(place, is_current)| {
+            let from = in_row(place.start.max(row.start));
+            let last = in_row(place.end.min(row.next) - 1);
+            let digits = hex::column(from)..hex::column(last) + 2;
+            let letters = hex::LETTERS + from..hex::LETTERS + last + 1;
+            [(digits, *is_current), (letters, false)]
+        })
+        .collect()
 }
 
 /// The whole of `row`, with what ends its line.

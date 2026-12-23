@@ -5,10 +5,17 @@ use std::ops::ControlFlow;
 use rf_search::ContentPattern;
 use rf_vfs::CancelToken;
 
-use super::{FAR, Found, NEAR, TextError, TextFile, Walk, checkpoint, wide};
+use super::{FAR, Found, NEAR, ROW, TextError, TextFile, Walk, checkpoint, near, wide};
+use crate::shown::hex;
+
+/// How far a match may go on past the part of the file it begins in, among bytes.
+const PAST: usize = 64 * 1024;
 
 /// A place where a file matches: within the row that begins at `row`, `at` bytes into its text and
 /// `len` long, both in UTF-8. In a line of several rows it may go on into the next one.
+///
+/// Of a file that shows its bytes, `at` is where the digits of the first one stand, and `len` is
+/// how many bytes of the file match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Hit {
     pub row: u64,
@@ -84,6 +91,9 @@ impl TextFile {
         cancel: &CancelToken,
     ) -> Result<(Vec<Hit>, u64), TextError> {
         checkpoint(cancel)?;
+        if self.is_bytes() {
+            return self.byte_hits(pattern, from, until, cancel);
+        }
         let mut part = Part::default();
         // The row before and those after it, as far as they are of the same line, are looked at
         // too: a match may go on into them, and only a line begins with `^`.
@@ -122,5 +132,32 @@ impl TextFile {
             })
         });
         Ok((hits.collect(), next))
+    }
+
+    /// The places among the bytes from `from` to `until` where a match begins, and `until`.
+    fn byte_hits(
+        &mut self,
+        pattern: &ContentPattern,
+        from: u64,
+        until: u64,
+        cancel: &CancelToken,
+    ) -> Result<(Vec<Hit>, u64), TextError> {
+        if from >= until {
+            return Ok((Vec::new(), until));
+        }
+        // The byte before it tells whether a word begins there.
+        let begin = from.saturating_sub(1);
+        let bytes = self.read(begin, u64::MAX, near(until - begin) + PAST, true)?;
+        let places = pattern.places_in_bytes(&bytes, near(from - begin), cancel);
+        let places = places.ok_or(TextError::Cancelled)?;
+        let hits = places.into_iter().map_while(|place| {
+            let at = begin + wide(place.start);
+            (at < until).then(|| Hit {
+                row: at - at % ROW,
+                at: hex::column(near(at % ROW)),
+                len: place.len(),
+            })
+        });
+        Ok((hits.collect(), until))
     }
 }

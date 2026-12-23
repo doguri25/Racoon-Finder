@@ -8,7 +8,6 @@ text-empty = The file is empty
 text-online-only = Online-only files are not shown until they are downloaded
 text-locked = Password-protected files are not shown
 text-too-large = A large file in an archive has to be extracted to be shown
-text-not-text = This does not seem to be a text file
 text-unavailable = The file cannot be read
 
 # How many lines there are. $count: the number with commas. While they are counted: how many so far.
@@ -17,6 +16,11 @@ text-lines = { $count ->
    *[other] { $count } lines
 }
 text-lines-counting = Over { $count } lines, counting…
+# While bytes show. $count: the number with commas.
+text-bytes = { $count ->
+    [one] { $count } byte
+   *[other] { $count } bytes
+}
 
 # What is said beside the text for a while.
 text-changed = Another program changed this file
@@ -40,3 +44,5 @@ text-encoding-japanese = Japanese (Shift_JIS)
 text-encoding-chinese = Simplified Chinese (GB18030)
 text-encoding-taiwanese = Traditional Chinese (Big5)
 text-encoding-western = Western (Windows-1252)
+# Shows the bytes, and no letters.
+text-encoding-bytes = Hexadecimal

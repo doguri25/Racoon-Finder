@@ -393,13 +393,17 @@ photo-reading = Reading the photo…
 ## The buttons and fields of the text viewer. What it says of the file is in text.ftl.
 
 text-find = Find
+# In the field of the search while bytes show. ff d8 stays as it is.
+text-find-bytes = Letters or Hexadecimal (ff d8)
 text-find-previous = Find Previous
 text-find-next = Find Next
 text-exact-case = Match Case
 text-regex = Regex
 text-close-bar = Close
-# The field for the number of a line, and the button that goes there.
+# The field for the number of a line, and the button that goes there. While bytes show, the field
+# for a place among them.
 text-line = Line Number
+text-line-bytes = Offset (Hexadecimal)
 text-line-go = Go
 text-encoding = Encoding
 text-wrap = Wrap Lines

@@ -13,6 +13,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 
+use rf_preview::shown::Tone;
+use rf_preview::text::Row;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// How many spaces a tab goes on to a multiple of.
@@ -125,9 +127,22 @@ pub struct Laid {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Piece {
     pub text: String,
+    /// What the parts of its text mean, each up to a byte of it; nothing where that is not told.
+    pub tones: Vec<(usize, Tone)>,
     /// Where it begins, from the left edge of the text: before it, when some of the first
     /// character is out of sight.
     pub x: f32,
+}
+
+impl Piece {
+    /// What was added to its text last means `tone`.
+    fn means(&mut self, tone: Tone) {
+        let end = self.text.len();
+        match self.tones.last_mut() {
+            Some(last) if last.1 == tone => last.0 = end,
+            _ => self.tones.push((end, tone)),
+        }
+    }
 }
 
 impl Laid {
@@ -245,16 +260,18 @@ impl Laid {
         last.map_or(0.0, |cell| cell.x + cell.width)
     }
 
-    /// What of `line`, whose row has the text `text`, shows in a room `room` wide that begins `left`
-    /// from the beginning of the line.
-    pub fn piece(&self, text: &str, line: usize, left: f32, room: f32) -> Piece {
+    /// What of `line`, whose row is `row`, shows in a room `room` wide that begins `left` from the
+    /// beginning of the line.
+    pub fn piece(&self, row: &Row, line: usize, left: f32, room: f32) -> Piece {
         let cells = self.lines[line].clone();
         let hidden = self.cells[cells.clone()].partition_point(|cell| cell.x + cell.width <= left);
         let first = cells.start + hidden;
         let mut piece = Piece {
             text: String::new(),
+            tones: Vec::new(),
             x: 0.0,
         };
+        let mut tones = row.tones.iter().peekable();
         for index in first..cells.end {
             let cell = self.cells[index];
             if cell.x - left >= room {
@@ -264,9 +281,15 @@ impl Laid {
                 piece.x = cell.x - left;
             }
             match cell.shown {
-                Shown::Itself => piece.text.push_str(&text[cell.at..self.byte(index + 1)]),
+                Shown::Itself => piece
+                    .text
+                    .push_str(&row.text[cell.at..self.byte(index + 1)]),
                 Shown::Spaces(count) => piece.text.extend((0..count).map(|_| ' ')),
                 Shown::Picture(c) => piece.text.push(c),
+            }
+            while tones.next_if(|(end, _)| *end <= cell.at).is_some() {}
+            if let Some((_, tone)) = tones.peek() {
+                piece.means(*tone);
             }
         }
         piece
@@ -334,6 +357,60 @@ mod tests {
         }))
     }
 
+    fn row(text: &str) -> Row {
+        Row {
+            start: 0,
+            next: 0,
+            line: None,
+            first: true,
+            text: text.to_owned(),
+            tones: Vec::new(),
+        }
+    }
+
+    /// The parts of a line mean what those of its row do, also where tabs and pictures stand, and
+    /// where the line begins and ends within one.
+    #[test]
+    fn a_piece_has_the_tones_of_its_row() {
+        let mut own = row("if\tx /* \u{1b}가나 */");
+        let (word, name) = (2, 4);
+        own.tones = vec![
+            (word, Tone::Keyword),
+            (name, Tone::Plain),
+            (own.text.len(), Tone::Comment),
+        ];
+        let laid = Laid::new(&own.text, &widths(), 20.0, None);
+        let parts = |piece: &Piece| {
+            let mut from = 0;
+            let part = |(end, tone): &(usize, Tone)| {
+                let part = piece.text[from..*end].to_owned();
+                from = *end;
+                (part, *tone)
+            };
+            piece.tones.iter().map(part).collect::<Vec<_>>()
+        };
+        let of = |text: &str, tone| (text.to_owned(), tone);
+        assert_eq!(
+            parts(&laid.piece(&own, 0, 0.0, 1000.0)),
+            [
+                of("if", Tone::Keyword),
+                of("  x", Tone::Plain),
+                of(" /* \u{241b}가나 */", Tone::Comment),
+            ]
+        );
+        // Letters of 10: from the second one on, seven of them.
+        assert_eq!(
+            parts(&laid.piece(&own, 0, 10.0, 60.0)),
+            [
+                of("f", Tone::Keyword),
+                of("  x", Tone::Plain),
+                of(" /", Tone::Comment),
+            ]
+        );
+        let plain = Laid::new("if", &widths(), 20.0, None);
+        assert_eq!(plain.piece(&row("if"), 0, 0.0, 1000.0).tones, []);
+    }
+
     /// The lines of `text` with letters of 10 by 20.
     fn lines(text: &str, room: f32) -> Vec<String> {
         let laid = Laid::new(text, &widths(), 20.0, Some(room));
@@ -374,7 +451,7 @@ mod tests {
         let text = "a\tb\t\u{1b}[0m";
         let laid = Laid::new(text, &widths(), 20.0, None);
         assert_eq!(laid.count(), 1);
-        let all = laid.piece(text, 0, 0.0, 1000.0);
+        let all = laid.piece(&row(text), 0, 0.0, 1000.0);
         assert_eq!(all.text, "a   b   \u{241b}[0m");
         assert!((laid.width(0) - 120.0).abs() < 0.1);
         // The second tab begins at 50 and ends at 80.
@@ -383,12 +460,12 @@ mod tests {
         let ends = "a\u{85}b\u{2028}c\u{2029}";
         let laid = Laid::new(ends, &widths(), 20.0, None);
         assert_eq!(
-            laid.piece(ends, 0, 0.0, 1000.0).text,
+            laid.piece(&row(ends), 0, 0.0, 1000.0).text,
             "a\u{2424}b\u{2424}c\u{2424}"
         );
         let four = "abcd\te";
         let laid = Laid::new(four, &widths(), 20.0, None);
-        assert_eq!(laid.piece(four, 0, 0.0, 1000.0).text, "abcd    e");
+        assert_eq!(laid.piece(&row(four), 0, 0.0, 1000.0).text, "abcd    e");
     }
 
     #[test]
@@ -425,10 +502,10 @@ mod tests {
     fn only_what_is_in_the_room_shows() {
         let text = "0123456789".repeat(400);
         let laid = Laid::new(&text, &widths(), 20.0, None);
-        let piece = laid.piece(&text, 0, 25.0, 40.0);
+        let piece = laid.piece(&row(&text), 0, 25.0, 40.0);
         assert_eq!(piece.text, "23456");
         assert!((piece.x + 5.0).abs() < 0.1);
-        assert_eq!(laid.piece(&text, 0, 1e6, 40.0).text, "");
+        assert_eq!(laid.piece(&row(&text), 0, 1e6, 40.0).text, "");
     }
 
     #[test]

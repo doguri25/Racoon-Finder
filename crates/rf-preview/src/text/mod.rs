@@ -10,6 +10,9 @@
 //! In a line of more than 1 MB there may be none near: the pieces it shows in are then other ones
 //! than those the index finds later.
 //!
+//! What is no text shows its bytes, sixteen in a row ([`Way::Bytes`]): each row is a line, and
+//! where it stands follows from its number, so nothing is counted.
+//!
 //! All of it blocks: call it on a worker thread.
 
 use std::ops::ControlFlow;
@@ -18,16 +21,20 @@ use std::time::{Duration, Instant};
 use encoding_rs::{Encoding, UTF_8};
 use rf_vfs::{CancelToken, ReadStream};
 
+use crate::shown::{Tone, hex};
+
 mod find;
 mod index;
 mod shape;
 mod source;
+mod tones;
 
 pub use find::Hit;
 
 use index::Index;
 use shape::{ENOUGH, PIECE, Shape, Span};
 use source::Source;
+use tones::Told;
 
 /// How much is read at a time for the rows of a screen.
 const NEAR: usize = 64 * 1024;
@@ -39,6 +46,8 @@ const TURN: u64 = 8 * 1024 * 1024;
 const TURN_TIME: Duration = Duration::from_millis(50);
 /// How many bytes tell an encoding, from the first that is not ASCII on.
 const TELLING: usize = 4096;
+/// How many bytes a row has of a file that shows its bytes.
+const ROW: u64 = 16;
 /// Bytes below this one are characters of their own in every encoding but UTF-16: spaces, signs and
 /// line ends.
 const SIGNS: u8 = 0x30;
@@ -63,6 +72,17 @@ pub enum Spot {
     Byte(u64),
 }
 
+/// How a file is read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Way {
+    /// In the encoding it seems to be in; as bytes, when it does not seem to be text.
+    #[default]
+    Told,
+    In(&'static Encoding),
+    /// As bytes, [`hex::WIDE`] in a row: their digits and their letters.
+    Bytes,
+}
+
 /// A line of a file, or a piece of a long one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -76,6 +96,8 @@ pub struct Row {
     pub first: bool,
     /// Its text, without what ends the line. Bytes that are no characters are `�`.
     pub text: String,
+    /// What the parts of its text mean, each up to a byte of it; nothing where that is not told.
+    pub tones: Vec<(usize, Tone)>,
 }
 
 /// A row on the way through the file.
@@ -107,6 +129,8 @@ struct Found<'a> {
     /// The bytes of its text.
     bytes: &'a [u8],
     encoding: &'static Encoding,
+    /// They show as bytes.
+    as_bytes: bool,
 }
 
 impl Found<'_> {
@@ -116,14 +140,25 @@ impl Found<'_> {
             lines,
             continues,
         } = self.walk;
+        let (text, tones) = if self.as_bytes {
+            let cells = hex::cells(self.bytes);
+            (letters_of(&cells), tones::of(&cells))
+        } else {
+            (decoded(self.encoding, self.bytes), Vec::new())
+        };
         Row {
             start: at,
             next: at + wide(self.span.next),
             line: lines.map(|lines| lines + u64::from(!continues)),
             first: !continues,
-            text: decoded(self.encoding, self.bytes),
+            text,
+            tones,
         }
     }
+}
+
+fn letters_of(spans: &[crate::shown::Span]) -> String {
+    spans.iter().map(|span| span.text.as_str()).collect()
 }
 
 /// An open text file.
@@ -137,45 +172,66 @@ pub struct TextFile {
     /// Where the text begins: after the byte order mark.
     start: u64,
     index: Index,
+    /// What tells the words of its language, once it has one ([`TextFile::speaks`]).
+    told: Option<Told>,
 }
 
 impl TextFile {
-    /// Opens the file that `stream` reads, in `encoding`, or in the one it seems to be in.
-    /// `None` when it does not seem to be text, which it is not asked for a chosen encoding.
-    pub fn open(
-        stream: Box<dyn ReadStream>,
-        encoding: Option<&'static Encoding>,
-    ) -> Result<Option<TextFile>, TextError> {
+    /// Opens the file that `stream` reads, as `way` says.
+    pub fn open(stream: Box<dyn ReadStream>, way: Way) -> Result<TextFile, TextError> {
         let mut source = Source::new(stream)?;
+        let chosen = match way {
+            Way::Told => None,
+            Way::In(encoding) => Some(encoding),
+            Way::Bytes => return Ok(TextFile::of_bytes(source)),
+        };
         let mut first = source.read(0, u64::MAX, NEAR)?;
         if past_ascii(&first).is_some_and(|at| first.len() - at < TELLING) {
             first = source.read(0, u64::MAX, NEAR + TELLING)?;
         }
         let whole = wide(first.len()) == source.length();
-        let (told, mark) = if let Some(chosen) = encoding {
+        let (told, mark) = if let Some(chosen) = chosen {
             let marked = Encoding::for_bom(&first).filter(|(marked, _)| *marked == chosen);
             (Some(chosen), marked.map_or(0, |(_, mark)| mark))
         } else {
             let Some((told, mark)) = rf_search::text_encoding(&first, whole) else {
-                return Ok(None);
+                return Ok(TextFile::of_bytes(source));
             };
             let (text, _) = told.decode_without_bom_handling(&first[mark..]);
             if is_no_text(&text) {
-                return Ok(None);
+                return Ok(TextFile::of_bytes(source));
             }
             ((!first.is_ascii()).then_some(told), mark)
         };
         let start = wide(mark);
-        Ok(Some(TextFile {
+        Ok(TextFile {
             source,
             encoding: told,
             shape: Shape::of(told.unwrap_or(UTF_8)),
             start,
             index: Index::new(start),
-        }))
+            told: None,
+        })
     }
 
-    /// The encoding it is read in: UTF-8 while there is nothing but ASCII.
+    fn of_bytes(source: Source) -> TextFile {
+        let end = source.length();
+        TextFile {
+            source,
+            encoding: Some(UTF_8),
+            shape: Shape::Bytes,
+            start: 0,
+            index: Index::of_rows(end, ROW),
+            told: None,
+        }
+    }
+
+    /// Whether it shows its bytes.
+    pub fn is_bytes(&self) -> bool {
+        self.shape == Shape::Bytes
+    }
+
+    /// The encoding it is read in: UTF-8 while there is nothing but ASCII. Bytes have none.
     pub fn encoding(&self) -> &'static Encoding {
         self.encoding.unwrap_or(UTF_8)
     }
@@ -235,7 +291,7 @@ impl TextFile {
     pub fn rows(&mut self, from: Spot, count: usize) -> Result<Vec<Row>, TextError> {
         let (Spot::Row(at) | Spot::Byte(at)) = from;
         let mut walk = self.seat(at)?;
-        if from == Spot::Row(at) && walk.at != at {
+        if from == Spot::Row(at) && walk.at != at && !self.is_bytes() {
             // It began one of the pieces of a long line that were shown before the file was
             // counted.
             walk = Walk {
@@ -275,6 +331,10 @@ impl TextFile {
 
     /// Where the line with this number, from 1, begins; `None` when it was not counted.
     pub fn line_start(&mut self, line: u64) -> Result<Option<u64>, TextError> {
+        if self.is_bytes() {
+            let is_one = (1..=self.lines()).contains(&line);
+            return Ok(is_one.then(|| (line - 1) * ROW));
+        }
         let Some((from, until)) = self.index.around_line(line) else {
             return Ok(None);
         };
@@ -290,7 +350,8 @@ impl TextFile {
         found.map(Some).ok_or(TextError::Changed)
     }
 
-    /// The text from `from` to `to`, where rows begin, as it is in the file, line ends and all.
+    /// The text from `from` to `to`, where rows begin, as it is in the file, line ends and all; of
+    /// bytes, the rows as they show.
     pub fn text(&mut self, from: u64, to: u64, cancel: &CancelToken) -> Result<String, TextError> {
         let mut bytes = Vec::new();
         let mut at = from;
@@ -299,6 +360,11 @@ impl TextFile {
             let read = self.read(at, to, FAR, true)?;
             at += wide(read.len());
             bytes.extend(read);
+        }
+        if self.is_bytes() {
+            let rows = bytes.chunks(hex::WIDE);
+            let rows = rows.map(|row| letters_of(&hex::cells(row)) + "\n");
+            return Ok(rows.collect());
         }
         Ok(decoded(self.encoding(), &bytes))
     }
@@ -403,6 +469,7 @@ impl TextFile {
                     span,
                     bytes: &rest[..span.text],
                     encoding: self.encoding(),
+                    as_bytes: self.is_bytes(),
                 };
                 if each(found).is_break() {
                     return Ok(walk);
@@ -436,6 +503,13 @@ impl TextFile {
         };
         if at <= self.start {
             return Ok(start);
+        }
+        if self.is_bytes() {
+            return Ok(Walk {
+                at: at - at % ROW,
+                lines: Some(at / ROW),
+                continues: false,
+            });
         }
         if let Some(known) = self.index.before(at) {
             return Ok(known);
@@ -551,3 +625,4 @@ fn near(distance: u64) -> usize {
 
 // A row is shorter than a block, so that each block has one that begins in it.
 const _: () = assert!(ENOUGH < 64 * 1024);
+const _: () = assert!(hex::WIDE == 16 && ROW == 16);

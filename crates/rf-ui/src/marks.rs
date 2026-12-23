@@ -93,6 +93,21 @@ pub fn styled(line: &Line, tones: &Tones) -> StyledText {
     }
 }
 
+/// `text` as marked text, whose parts mean what `parts` says, each up to a byte of it.
+pub fn toned(text: &str, parts: &[(usize, Tone)], tones: &Tones) -> StyledText {
+    let mut from = 0;
+    let spans = parts.iter().map(|(to, tone)| {
+        let part = text.get(from..*to).unwrap_or_default();
+        from = *to;
+        Span::new(part, *tone)
+    });
+    let line = Line {
+        spans: spans.collect(),
+        ..Line::default()
+    };
+    styled(&line, tones)
+}
+
 /// Adds `span` to `marked`; whether it has a mark.
 fn mark(marked: &mut String, span: &Span, quoted: bool, tones: &Tones) -> bool {
     let text = visible(&span.text);

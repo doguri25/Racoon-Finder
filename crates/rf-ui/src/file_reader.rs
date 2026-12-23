@@ -223,6 +223,8 @@ mod tests {
     use std::sync::mpsc::{self, Receiver};
     use std::time::{Duration, Instant};
 
+    use rf_preview::text::Way;
+
     use super::*;
     use crate::state::text_viewer::{Ask, NoText, Place, ReadRows, Told};
     use crate::text::OpenText;
@@ -258,7 +260,7 @@ mod tests {
         let path = dir.path().join("a.log");
         std::fs::write(&path, b"a line of a log\n".repeat(4_000_000)).expect("written");
         let (reader, told) = reader();
-        reader.open(at(&path), None);
+        reader.open(at(&path), Way::Told);
         reader.ask(rows(1));
         let first = told.recv_timeout(LONG).expect("open");
         assert!(matches!(first, (1, Told::Opened(Ok(facts))) if !facts.counted));
@@ -297,10 +299,10 @@ mod tests {
         std::fs::write(&two, "two\n").expect("written");
         let (reader, told) = reader();
         for _ in 0..20 {
-            reader.open(at(&one), None);
+            reader.open(at(&one), Way::Told);
             reader.ask(rows(1));
         }
-        reader.open(at(&two), None);
+        reader.open(at(&two), Way::Told);
         assert_eq!(reader.file(), 21);
         // What comes of it comes in its order; what comes of those before has their numbers.
         let next = |wanted: u64| loop {
@@ -312,7 +314,7 @@ mod tests {
         };
         assert!(matches!(next(21), Told::Opened(Ok(_))));
         assert!(matches!(next(21), Told::Facts(facts) if facts.lines == 1));
-        reader.open(at(&dir.path().join("3.txt")), None);
+        reader.open(at(&dir.path().join("3.txt")), Way::Told);
         assert_eq!(next(22), Told::Opened(Err(NoText::Unavailable)));
     }
 
@@ -332,10 +334,10 @@ mod tests {
             }
             let _ = tell.lock().expect("no panic").send((file, told));
         });
-        reader.open(at(&path), None);
+        reader.open(at(&path), Way::Told);
         std::thread::sleep(Duration::from_millis(50));
         let begun = Instant::now();
-        reader.open(at(&path), None);
+        reader.open(at(&path), Way::Told);
         let first = told.recv_timeout(LONG).expect("an answer");
         assert!(matches!(first, (2, Told::Opened(Ok(_)))), "{first:?}");
         assert!(begun.elapsed() < LONG / 2);
@@ -348,7 +350,7 @@ mod tests {
         let path = dir.path().join("a.log");
         std::fs::write(&path, b"a line of a log\n".repeat(4_000_000)).expect("written");
         let (reader, told) = reader();
-        reader.open(at(&path), None);
+        reader.open(at(&path), Way::Told);
         told.recv_timeout(LONG).expect("open");
         reader.close();
         // The worker holds the last copy of what the file system gave it.

@@ -192,7 +192,7 @@ pub struct Span {
 }
 
 impl Span {
-    fn new(text: impl Into<String>, tone: Tone) -> Span {
+    pub fn new(text: impl Into<String>, tone: Tone) -> Span {
         Span {
             text: text.into(),
             tone,

@@ -4,6 +4,7 @@
 //! order mark, or else by the first block that has more than ASCII in it. A file that is no text
 //! (a NUL where text has none) is given up at once.
 
+use std::fmt::Write as _;
 use std::io::{self, Read};
 use std::ops::Range;
 
@@ -59,16 +60,40 @@ pub enum Found {
 #[derive(Clone, Debug)]
 pub struct ContentPattern {
     regex: regex::Regex,
+    /// What it is among the bytes of a file, when it was made for those.
+    bytes: Option<regex::bytes::Regex>,
 }
 
 impl PartialEq for ContentPattern {
     fn eq(&self, other: &ContentPattern) -> bool {
         // The flags are written into the text.
-        self.regex.as_str() == other.regex.as_str()
+        let bytes = |pattern: &ContentPattern| {
+            let bytes = pattern.bytes.as_ref();
+            bytes.map(|bytes| bytes.as_str().to_owned())
+        };
+        self.regex.as_str() == other.regex.as_str() && bytes(self) == bytes(other)
     }
 }
 
 impl Eq for ContentPattern {}
+
+fn refused(error: &regex::Error) -> PatternError {
+    match error {
+        regex::Error::CompiledTooBig(_) => PatternError::TooComplex,
+        _ => PatternError::Invalid,
+    }
+}
+
+/// The bytes that `text` writes with two digits each, with blanks between them or without.
+fn written_bytes(text: &str) -> Option<Vec<u8>> {
+    let digits: Option<Vec<u8>> = text
+        .chars()
+        .filter(|letter| !letter.is_whitespace())
+        .map(|letter| u8::try_from(letter.to_digit(16)?).ok())
+        .collect();
+    let pairs = digits.filter(|digits| digits.len().is_multiple_of(2))?;
+    Some(pairs.chunks(2).map(|pair| pair[0] << 4 | pair[1]).collect())
+}
 
 impl ContentPattern {
     /// The pattern of `text`, a regular expression when `regex` and itself when not; `Ok(None)`
@@ -95,11 +120,70 @@ impl ContentPattern {
             .size_limit(PATTERN_SIZE_LIMIT)
             .dfa_size_limit(PATTERN_SIZE_LIMIT)
             .build()
-            .map_err(|error| match error {
-                regex::Error::CompiledTooBig(_) => PatternError::TooComplex,
-                _ => PatternError::Invalid,
-            })?;
-        Ok(Some(ContentPattern { regex }))
+            .map_err(|error| refused(&error))?;
+        Ok(Some(ContentPattern { regex, bytes: None }))
+    }
+
+    /// The pattern of `text` for the bytes of a file, whatever they are: its letters in UTF-8, and
+    /// the bytes it writes in hexadecimal (`ff d8`), when it does. A regular expression means bytes
+    /// by `\xff` and by `.`.
+    pub fn of_bytes(
+        text: &str,
+        regex: bool,
+        ignore_case: bool,
+    ) -> Result<Option<ContentPattern>, PatternError> {
+        let Some(pattern) = ContentPattern::new(text, regex, ignore_case)? else {
+            return Ok(None);
+        };
+        let body = if regex {
+            format!("(?-u:{text})")
+        } else {
+            let written = written_bytes(text).unwrap_or_default();
+            let bytes = written.iter().fold(String::new(), |mut all, byte| {
+                let _ = write!(all, r"\x{byte:02x}");
+                all
+            });
+            let letters = regex::escape(text);
+            if bytes.is_empty() {
+                letters
+            } else {
+                format!("(?-iu:{bytes})|{letters}")
+            }
+        };
+        let bytes = regex::bytes::RegexBuilder::new(&body)
+            .case_insensitive(ignore_case)
+            .size_limit(PATTERN_SIZE_LIMIT)
+            .dfa_size_limit(PATTERN_SIZE_LIMIT)
+            .build()
+            .map_err(|error| refused(&error))?;
+        Ok(Some(ContentPattern {
+            bytes: Some(bytes),
+            ..pattern
+        }))
+    }
+
+    /// Where `bytes` match, from the one at `from` on: those before it only tell what stands beside
+    /// it (`^`, `\b`). None for a pattern that is not [`of_bytes`](Self::of_bytes); `None` once
+    /// `cancel` has stopped it.
+    pub fn places_in_bytes(
+        &self,
+        bytes: &[u8],
+        from: usize,
+        cancel: &CancelToken,
+    ) -> Option<Vec<Range<usize>>> {
+        let mut places = Vec::new();
+        let mut at = from;
+        while at <= bytes.len()
+            && let Some(found) = self.bytes.as_ref().and_then(|it| it.find_at(bytes, at))
+        {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            // Past an empty match (`a*`), which is none, the next one may begin.
+            at = found.end().max(found.start() + 1);
+            places.extend((!found.is_empty()).then_some(found.range()));
+        }
+        Some(places)
     }
 
     /// Whether a line of `text` matches.
@@ -309,6 +393,40 @@ mod tests {
         assert!(every.places_unless(&text, &stop).is_some());
         stop.cancel();
         assert_eq!(every.places_unless(&text, &stop), None);
+    }
+
+    #[test]
+    fn bytes_are_found_by_their_letters_and_by_their_digits() {
+        let of = |text: &str, regex: bool| ContentPattern::of_bytes(text, regex, true);
+        let places = |text: &str, regex: bool, bytes: &[u8], from: usize| {
+            let pattern = of(text, regex)
+                .expect("a pattern")
+                .expect("something to find");
+            let places = pattern.places_in_bytes(bytes, from, &CancelToken::new());
+            let places = places.expect("nothing stops it").into_iter();
+            places.map(|at| (at.start, at.end)).collect::<Vec<_>>()
+        };
+        let jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\xff\xd8";
+        assert_eq!(places("ff d8", false, jpeg, 0), [(0, 2), (11, 13)]);
+        assert_eq!(places("FFD8", false, jpeg, 1), [(11, 13)]);
+        assert_eq!(places("jfif", false, jpeg, 0), [(6, 10)]);
+        // Digits may be meant as letters too, and no digits are never bytes.
+        assert_eq!(places("10", false, b"\x10 10", 0), [(0, 1), (2, 4)]);
+        assert_eq!(places("d8f", false, b"\xd8\x0f D8F", 0), [(3, 6)]);
+        // The case of a byte is not ignored: 0x41 is no 0x61.
+        assert_eq!(places("41", false, b"aA", 0), [(1, 2)]);
+        assert_eq!(places("가", false, "나가".as_bytes(), 0), [(3, 6)]);
+        // In an expression each byte is one.
+        assert_eq!(places(r"\xff.", true, jpeg, 0), [(0, 2), (2, 4), (11, 13)]);
+        assert_eq!(places(r"^\xff", true, jpeg, 2), []);
+        assert_eq!(places("x*", true, b"axxb", 0), [(1, 3)]);
+        assert_eq!(of("(", true), Err(PatternError::Invalid));
+        assert_eq!(of("", false), Ok(None));
+        assert_ne!(of("ff", false), ContentPattern::new("ff", false, true));
+        let stop = CancelToken::new();
+        stop.cancel();
+        let pattern = of("ff", false).expect("a pattern").expect("something");
+        assert_eq!(pattern.places_in_bytes(jpeg, 0, &stop), None);
     }
 
     #[test]

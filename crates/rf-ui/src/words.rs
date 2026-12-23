@@ -39,7 +39,7 @@ use crate::state::drop_rule::{DropChoice, Refusal};
 use crate::state::finding::Tally;
 use crate::state::pdf_viewer::{self, NoDocument};
 use crate::state::photo::{Loaded, NoPhoto};
-use crate::state::text_viewer::{FileFacts, MOST_COPIED, NoText, Note};
+use crate::state::text_viewer::{FileFacts, NoText, Note};
 use crate::state::{ClipboardFailure, Column};
 use crate::update::NoInstall;
 use rf_search::{MAX_FOUND, MAX_PATTERN_CHARS, PatternError};
@@ -3932,13 +3932,15 @@ pub fn no_text(why: NoText) -> &'static str {
         NoText::OnlineOnly => t_static("text-online-only"),
         NoText::Locked => t_static("text-locked"),
         NoText::TooLarge => t_static("text-too-large"),
-        NoText::NotText => t_static("text-not-text"),
         NoText::Unavailable => t_static("text-unavailable"),
     }
 }
 
-/// How many lines a text has, or how many were counted so far.
+/// How many lines a text has, or how many were counted so far; or how many bytes there are.
 pub fn text_lines(facts: &FileFacts) -> String {
+    if facts.bytes {
+        return t("text-bytes", &[("count", grouped_count(facts.end))]);
+    }
     let key = if facts.counted {
         "text-lines"
     } else {
@@ -3952,8 +3954,8 @@ pub fn text_note(note: Note) -> String {
     let said = match note {
         Note::Changed => t_static("text-changed"),
         Note::Gone => t_static("text-gone"),
-        Note::TooMuch => {
-            let limit = format_size(MOST_COPIED);
+        Note::TooMuch(most) => {
+            let limit = format_size(most);
             return t("text-too-much", &[("limit", limit.into())]);
         }
         Note::Copied => t_static("text-copied"),
@@ -4084,9 +4086,14 @@ pub fn text_encoding(encoding: &'static encoding_rs::Encoding) -> &'static str {
     }
 }
 
-/// The item of the encodings that leaves it to the app, with the `encoding` it found out.
-pub fn text_encoding_auto(encoding: Option<&'static encoding_rs::Encoding>) -> String {
-    match encoding.map(text_encoding) {
+/// The item of the encodings that shows the bytes of a file instead.
+pub fn text_encoding_bytes() -> &'static str {
+    t_static("text-encoding-bytes")
+}
+
+/// The item of the encodings that leaves it to the app, with the `name` of the one it found out.
+pub fn text_encoding_auto(name: Option<&str>) -> String {
+    match name {
         Some(name) => t("text-encoding-auto-named", &[("name", name.into())]),
         None => t_static("text-encoding-auto").to_owned(),
     }
@@ -6198,7 +6205,7 @@ mod tests {
             (encoding_rs::UTF_16LE, "UTF-16 LE"),
         ] {
             assert_eq!(text_encoding(encoding), name);
-            assert_eq!(text_encoding_auto(Some(encoding)), format!("자동 ({name})"));
+            assert_eq!(text_encoding_auto(Some(name)), format!("자동 ({name})"));
         }
         assert_eq!(text_encoding_auto(None), "자동");
     }

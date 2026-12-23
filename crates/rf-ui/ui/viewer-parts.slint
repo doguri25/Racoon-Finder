@@ -259,6 +259,8 @@ export component FootBar inherits Rectangle {
 export component FindBar inherits HorizontalLayout {
     in property <length> bar-height;
     in-out property <string> text <=> field.text;
+    // What the empty field says.
+    in property <string> hint: Tr.text-find;
     in property <bool> regex;
     in property <bool> exact-case;
     in property <bool> wrong;
@@ -285,7 +287,7 @@ export component FindBar inherits HorizontalLayout {
 
     field := Field {
         icon: "search";
-        hint: Tr.text-find;
+        hint: root.hint;
         label: Tr.text-find;
         wrong: root.wrong;
         key(event) => {

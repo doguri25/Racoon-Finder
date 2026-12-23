@@ -39,6 +39,19 @@ impl Index {
         }
     }
 
+    /// Of a file of rows that are `row` bytes long each and end at `end`: there is nothing to count.
+    pub(super) fn of_rows(end: u64, row: u64) -> Index {
+        Index {
+            marks: Vec::new(),
+            counted: Walk {
+                at: end,
+                lines: Some(end.div_ceil(row)),
+                continues: false,
+            },
+            done: true,
+        }
+    }
+
     /// Takes note of the row `walk` is at, which is the next one that is counted.
     pub(super) fn note(&mut self, walk: &Walk) {
         let block = wide(self.marks.len()) * BLOCK;

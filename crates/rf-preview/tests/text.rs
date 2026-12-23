@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use encoding_rs::{
     BIG5, EUC_JP, EUC_KR, Encoding, GB18030, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252,
 };
-use rf_preview::text::{Hit, Row, Spot, TextError, TextFile};
+use rf_preview::shown::{Language, Tone, hex};
+use rf_preview::text::{Hit, Row, Spot, TextError, TextFile, Way};
 use rf_search::ContentPattern;
 use rf_vfs::{CancelToken, ReadStream};
 
@@ -18,10 +19,11 @@ fn open(bytes: &[u8]) -> TextFile {
 }
 
 fn open_in(bytes: &[u8], encoding: Option<&'static Encoding>) -> TextFile {
-    let stream = Box::new(Cursor::new(bytes.to_vec()));
-    TextFile::open(stream, encoding)
-        .expect("it reads")
-        .expect("it is text")
+    open_as(bytes, encoding.map_or(Way::Told, Way::In))
+}
+
+fn open_as(bytes: &[u8], way: Way) -> TextFile {
+    TextFile::open(Box::new(Cursor::new(bytes.to_vec())), way).expect("it reads")
 }
 
 fn counted(mut file: TextFile) -> TextFile {
@@ -326,11 +328,10 @@ fn counted_rows(mut rows: Vec<Row>) -> Vec<Row> {
 #[test]
 fn what_is_no_text_is_told_and_can_be_read_all_the_same() {
     let bytes = b"PK\x03\x04\x00\x00binary".to_vec();
-    let opened = TextFile::open(Box::new(Cursor::new(bytes.clone())), None);
-    assert!(opened.expect("it reads").is_none());
+    assert!(open(&bytes).is_bytes());
     let controls: Vec<u8> = (1..=8).cycle().take(200).collect();
-    let opened = TextFile::open(Box::new(Cursor::new(controls)), None);
-    assert!(opened.expect("it reads").is_none());
+    assert!(open(&controls).is_bytes());
+    assert!(!open(b"text\n").is_bytes() && open_as(b"text\n", Way::Bytes).is_bytes());
     assert_eq!(all(&mut open_in(&bytes, Some(WINDOWS_1252))).len(), 1);
     // Bytes that are no characters show as such.
     let broken = [b"ab\xFF\xFEcd\n".as_slice(), "가".as_bytes()].concat();
@@ -671,8 +672,7 @@ fn a_file_is_read_once_to_be_counted_and_once_to_be_searched() {
     let all = u64::try_from(bytes.len()).expect("near");
     let read = Arc::new(AtomicU64::new(0));
     let stream = Box::new(Metered(Cursor::new(bytes), Arc::clone(&read)));
-    let file = TextFile::open(stream, None).expect("it reads");
-    let mut file = counted(file.expect("text"));
+    let mut file = counted(TextFile::open(stream, Way::Told).expect("it reads"));
     let some_more = all + all / 5;
     assert!(read.swap(0, Ordering::Relaxed) < some_more);
     // From the start and from the end.
@@ -753,8 +753,7 @@ fn a_file_that_changes_or_goes_is_told() {
         bytes: Arc::new(Mutex::new(Some(b"line\n".repeat(50_000)))),
         at: 0,
     };
-    let opened = TextFile::open(Box::new(moving.clone()), None);
-    let mut file = opened.expect("it reads").expect("text");
+    let mut file = TextFile::open(Box::new(moving.clone()), Way::Told).expect("it reads");
     assert!(!file.is_stale());
     // It grew: what was there reads on.
     let set = |bytes: Option<Vec<u8>>| *moving.bytes.lock().expect("no panic") = bytes;
@@ -777,8 +776,8 @@ fn a_line_that_is_gone_is_told() {
         bytes: Arc::new(Mutex::new(Some(b"line\n".repeat(50_000)))),
         at: 0,
     };
-    let opened = TextFile::open(Box::new(moving.clone()), None);
-    let mut file = counted(opened.expect("it reads").expect("text"));
+    let opened = TextFile::open(Box::new(moving.clone()), Way::Told);
+    let mut file = counted(opened.expect("it reads"));
     assert_eq!(file.line_start(20_000), Ok(Some(99_995)));
     *moving.bytes.lock().expect("no panic") = Some(b"x".repeat(250_000));
     assert_eq!(file.line_start(20_000), Err(TextError::Changed));
@@ -812,12 +811,299 @@ impl ReadStream for Wrong {
 fn a_file_that_does_not_tell_its_length_is_read() {
     for (lines, said) in [(1, 0), (1, 4096), (1_000, 0)] {
         let bytes = b"always [madvise] never\n".repeat(lines);
-        let opened = TextFile::open(Box::new(Wrong(Cursor::new(bytes), said)), None);
-        let mut file = counted(opened.expect("it reads").expect("text"));
+        let opened = TextFile::open(Box::new(Wrong(Cursor::new(bytes), said)), Way::Told);
+        let mut file = counted(opened.expect("it reads"));
         assert_eq!(
             texts(&all(&mut file)),
             vec!["always [madvise] never"; lines]
         );
         assert!(!file.is_stale());
     }
+}
+
+fn wide(length: usize) -> u64 {
+    u64::try_from(length).expect("near")
+}
+
+fn short(place: u64) -> usize {
+    usize::try_from(place).expect("near")
+}
+
+/// A file of so many bytes, each of them the last digits of the number of its block of 1 KB, with
+/// something at one place.
+#[derive(Debug)]
+struct Made {
+    length: u64,
+    at: u64,
+    needle: (u64, &'static [u8]),
+}
+
+impl Read for Made {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let mut done = 0;
+        for byte in into {
+            if self.at == self.length {
+                break;
+            }
+            let own = self.at.checked_sub(self.needle.0);
+            let own = own.and_then(|at| self.needle.1.get(usize::try_from(at).ok()?));
+            let block = (self.at / 1024).to_le_bytes()[0];
+            *byte = own.copied().unwrap_or(block);
+            (self.at, done) = (self.at + 1, done + 1);
+        }
+        Ok(done)
+    }
+}
+
+impl Seek for Made {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.at = match to {
+            SeekFrom::Start(at) => at,
+            SeekFrom::End(_) => self.length,
+            SeekFrom::Current(_) => self.at,
+        };
+        Ok(self.at)
+    }
+}
+
+impl ReadStream for Made {}
+
+#[test]
+fn bytes_show_sixteen_in_a_row() {
+    let bytes: Vec<u8> = (0..40).collect();
+    let mut file = open_as(&bytes, Way::Bytes);
+    assert!(file.is_counted());
+    assert_eq!((file.start(), file.end(), file.lines()), (0, 40, 3));
+    let rows = all(&mut file);
+    assert_eq!(
+        texts(&rows),
+        [
+            "00 01 02 03 04 05 06 07  08 09 0a 0b 0c 0d 0e 0f  ................",
+            "10 11 12 13 14 15 16 17  18 19 1a 1b 1c 1d 1e 1f  ................",
+            "20 21 22 23 24 25 26 27                            !\"#$%&'",
+        ]
+    );
+    for (index, row) in rows.iter().enumerate() {
+        let index = wide(index);
+        assert_eq!((row.start, row.line), (16 * index, Some(index + 1)));
+        assert_eq!(
+            hex::bytes(&row.text).collect::<Vec<_>>(),
+            bytes[short(row.start)..short(row.next)]
+        );
+        assert_eq!(row.tones.last().map(|(end, _)| *end), Some(row.text.len()));
+    }
+    // Any byte leads to its row, and any number of rows to theirs.
+    assert_eq!(file.rows(Spot::Byte(20), 1), Ok(vec![rows[1].clone()]));
+    assert_eq!(file.rows(Spot::Row(21), 9), Ok(rows[1..].to_vec()));
+    assert_eq!(file.rows(Spot::Byte(999), 9), Ok(rows[2..].to_vec()));
+    assert_eq!(file.rows_before(32, 1), Ok(vec![rows[1].clone()]));
+    assert_eq!(file.rows_before(40, 9), Ok(rows.clone()));
+    assert_eq!(file.line_start(3), Ok(Some(32)));
+    assert_eq!(
+        (file.line_start(0), file.line_start(4)),
+        (Ok(None), Ok(None))
+    );
+    let go = CancelToken::new();
+    let copied = file.text(16, 40, &go).expect("it reads");
+    assert_eq!(copied.lines().collect::<Vec<_>>(), texts(&rows[1..]));
+    let mut empty = open_as(b"", Way::Bytes);
+    assert_eq!((all(&mut empty), empty.lines()), (Vec::new(), 0));
+}
+
+#[test]
+fn the_digits_of_a_byte_have_a_place() {
+    let row = hex::cells(&[0xAB; 16]);
+    let text: String = row.iter().map(|span| span.text.as_str()).collect();
+    for place in 0..16 {
+        let column = hex::column(place);
+        assert_eq!(&text[column..column + 2], "ab");
+        assert_eq!(hex::place(column), place);
+        assert_eq!(hex::place(column + 1), place);
+        assert_eq!(hex::place(column + 2), place + 1);
+    }
+    assert_eq!((text.len(), hex::LETTERS), (66, 50));
+    assert_eq!(hex::place(60), 16);
+}
+
+/// Nothing is counted: the end of a file of 5 GB is there at once.
+#[test]
+fn the_end_of_a_large_file_is_there_at_once() {
+    let length = 5 * 1024 * 1024 * 1024 + 7;
+    let needle = (length - 1_000_000, &b"\xff\xd8needle\xff"[..]);
+    let stream = Box::new(Made {
+        length,
+        at: 0,
+        needle,
+    });
+    let mut file = TextFile::open(stream, Way::Bytes).expect("it reads");
+    let last = file.rows_before(length, 2).expect("rows");
+    assert_eq!(last[1].start, length - 7);
+    assert_eq!(last[1].line, Some(length.div_ceil(16)));
+    let wanted = ContentPattern::of_bytes("ff d8", false, true);
+    let wanted = wanted.expect("a pattern").expect("not empty");
+    let (found, _) = file
+        .hits_back(&wanted, length, &CancelToken::new())
+        .expect("it reads");
+    let place = needle.0 % 16;
+    let expected = Hit {
+        row: needle.0 - place,
+        at: hex::column(short(place)),
+        len: 2,
+    };
+    assert_eq!(found, [expected]);
+}
+
+#[test]
+fn bytes_are_found_over_the_ends_of_rows_and_of_what_is_read() {
+    const PART: usize = 1024 * 1024;
+    let mut bytes = vec![0_u8; 2 * PART + 100];
+    // Over the end of a row, over the end of a part that is read at a time, and at the very end.
+    let places = [0, 14, PART - 2, PART, PART + 30, bytes.len() - 4];
+    for place in places {
+        bytes[place..place + 4].copy_from_slice(b"\x01xyz");
+    }
+    // The one at the end of the first part is written over by the next.
+    let places = [0, 14, PART, PART + 30, bytes.len() - 4];
+    let mut file = open_as(&bytes, Way::Bytes);
+    let pattern = ContentPattern::of_bytes("01 78 79", false, true);
+    let pattern = pattern.expect("a pattern").expect("not empty");
+    let expected: Vec<Hit> = places
+        .iter()
+        .map(|place| Hit {
+            row: wide(place - place % 16),
+            at: hex::column(place % 16),
+            len: 3,
+        })
+        .collect();
+    assert_eq!(hits(&mut file, &pattern), expected);
+}
+
+fn tones(row: &Row) -> Vec<(&str, Tone)> {
+    let mut from = 0;
+    let tone = |(end, tone): &(usize, Tone)| {
+        let part = &row.text[from..*end];
+        from = *end;
+        (part, *tone)
+    };
+    row.tones.iter().map(tone).collect()
+}
+
+fn rust() -> &'static Language {
+    Language::of("a.rs", "").expect("known")
+}
+
+/// The rows from `from` on with their tones.
+fn told(file: &mut TextFile, from: u64, count: usize) -> Vec<Row> {
+    let mut rows = file.rows(Spot::Byte(from), count).expect("rows");
+    file.tell(&mut rows).expect("it reads");
+    rows
+}
+
+#[test]
+fn the_words_of_a_language_are_told() {
+    let long = format!("let long = \"{}\";", "x".repeat(5_000));
+    let text = format!("let a = 1; // one\n/* on\nlet b = 2;\n*/ let c;\n{long}\nlet d;");
+    let mut file = open(text.as_bytes());
+    let mut rows = all(&mut file);
+    file.tell(&mut rows).expect("it reads");
+    assert!(rows.iter().all(|row| row.tones.is_empty()));
+    file.speaks(rust());
+    file.tell(&mut rows).expect("it reads");
+    assert_eq!(
+        tones(&rows[0]),
+        [
+            ("let", Tone::Keyword),
+            (" a = ", Tone::Plain),
+            ("1", Tone::Number),
+            ("; ", Tone::Plain),
+            ("// one", Tone::Comment),
+        ]
+    );
+    assert_eq!(tones(&rows[2]), [("let b = 2;", Tone::Comment)]);
+    assert_eq!(
+        tones(&rows[3])[..2],
+        [("*/", Tone::Comment), (" ", Tone::Plain)]
+    );
+    // The letters go on in the next row of their line, whichever row is the first.
+    let whole = (rows[4].text.len(), Tone::Letters);
+    assert_eq!(rows[4].tones[2..], [whole]);
+    let end = rows[5].text.len();
+    let end = [(end - 1, Tone::Letters), (end, Tone::Plain)];
+    assert_eq!(rows[5].tones, end);
+    let from = rows[5].start;
+    assert_eq!(told(&mut file, from, 2), rows[5..7]);
+    assert_eq!(told(&mut file, from, 1), rows[5..6]);
+    assert_eq!(tones(&rows[6])[0], ("let", Tone::Keyword));
+    let mut none = Vec::new();
+    assert_eq!(file.tell(&mut none), Ok(()));
+    // In another encoding the same words mean the same.
+    let mut wide = vec![0xFF, 0xFE];
+    wide.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    let mut file = open(&wide);
+    file.speaks(rust());
+    let first = |rows: &[Row]| {
+        rows[..4]
+            .iter()
+            .map(|row| row.tones.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(first(&told(&mut file, 0, 4)), first(&rows));
+}
+
+/// A line of a megabyte has no colors, in none of its rows; what is around it has.
+#[test]
+fn the_words_of_a_very_long_line_are_not_told() {
+    let long = "x = 1; ".repeat(150_000);
+    let text = format!("let a;\n{long}\nlet b;\n");
+    let mut file = open(text.as_bytes());
+    file.speaks(rust());
+    let rows = told(&mut file, 0, 1_000);
+    assert!(rows.len() > 250, "{}", rows.len());
+    for row in &rows {
+        assert_eq!(
+            row.tones.len(),
+            if row.text.starts_with("let") { 2 } else { 0 }
+        );
+    }
+    // From its middle, and from its last rows.
+    for at in [100, rows.len() - 3] {
+        assert_eq!(told(&mut file, rows[at].start, 2), rows[at..at + 2]);
+    }
+}
+
+/// What a comment or letters over lines leave open is known wherever the rows begin, as far as the
+/// file was read from its start or the comment began near.
+#[test]
+fn a_comment_that_began_above_is_known() {
+    let line = "let line = \"of a program\"; // and more\n";
+    let open_at = 30_000;
+    let mut text = line.repeat(open_at);
+    text.push_str("/*\n");
+    text.push_str(&line.repeat(300));
+    text.push_str("*/\n");
+    text.push_str(&line.repeat(30_000));
+    let mut file = open(text.as_bytes());
+    file.speaks(rust());
+    let begins = wide(line.len() * open_at);
+    assert!(begins > 1024 * 1024, "further than is read at once");
+    let is_comment = |rows: &[Row]| {
+        let comment = |row: &Row| tones(row).iter().all(|(_, tone)| *tone == Tone::Comment);
+        rows.iter().all(comment)
+    };
+    // Far from where anything is known, and more than some lines below its beginning, it is not
+    // seen; near that it is.
+    let inside = begins + 3 + wide(line.len() * 280);
+    assert!(!is_comment(&told(&mut file, inside, 5)));
+    let near_it = begins + 3 + wide(line.len() * 100);
+    assert!(is_comment(&told(&mut file, near_it, 5)));
+    // Whoever goes there from the start sees it all along.
+    let mut from = 0;
+    while from < inside {
+        told(&mut file, from, 5);
+        from += 500_000;
+    }
+    assert!(is_comment(&told(&mut file, inside, 5)));
+    let after = begins + wide(line.len() * 310);
+    assert!(!is_comment(&told(&mut file, after, 5)));
+    assert!(!is_comment(&told(&mut file, 0, 5)));
 }

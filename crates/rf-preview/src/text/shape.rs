@@ -5,6 +5,8 @@ use encoding_rs::{
 };
 use memchr::memchr2_iter;
 
+use crate::shown::hex;
+
 /// The most bytes of a line that make one row: a longer line comes in several.
 pub(super) const PIECE: usize = 4096;
 /// With this many bytes at hand the row that begins them is told.
@@ -12,6 +14,8 @@ pub(super) const ENOUGH: usize = PIECE + 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
+    /// No characters: bytes, as many in each row.
+    Bytes,
     /// Each byte is a character.
     Single,
     Utf8,
@@ -75,6 +79,14 @@ impl Shape {
     /// The row `bytes` begin with; `last` when the file ends with them. `None` when more of them
     /// must be read to tell, which [`ENOUGH`] of them never need.
     pub(super) fn row(self, bytes: &[u8], last: bool) -> Option<Span> {
+        if self == Shape::Bytes {
+            let row = bytes.len().min(hex::WIDE);
+            return (row == hex::WIDE || last).then_some(Span {
+                text: row,
+                next: row,
+                ends: true,
+            });
+        }
         let unit = self.unit();
         let near = &bytes[..bytes.len().min(PIECE + unit)];
         if let Some(text) = self.line_end(near) {

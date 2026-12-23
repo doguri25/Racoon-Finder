@@ -41,6 +41,9 @@ export struct TextLineView {
     // The number of its line in the file; empty where that goes on from the line above.
     number: string,
     text: string,
+    // The same text in the colors of what its words mean, when it has any.
+    marked: styled-text,
+    colored: bool,
     // Where the text begins: left of its room, when some of its first character is out of sight.
     x: length,
     // What was found in it, and the place among it that the search is at.
@@ -91,6 +94,8 @@ export component TextWindow inherits Window {
     in property <bool> note-reloads;
     in property <string> zoom;
     in property <bool> shown;
+    // The bytes of the file show, and no lines of a text.
+    in property <bool> bytes;
     in property <bool> wraps;
     in property <bool> fills-screen;
     // The search shows, or the field for the number of a line.
@@ -293,7 +298,19 @@ export component TextWindow inherits Window {
                     border-radius: 2px;
                     background: Theme.selection;
                 }
-                Text {
+                if line.colored: StyledText {
+                    x: line.x;
+                    // Wider than any text of the room: Rust broke the lines already.
+                    width: 2 * root.room-width + 100px;
+                    height: 100%;
+                    text: line.marked;
+                    default-color: Theme.text;
+                    default-font-size: root.text-size;
+                    default-font-family: PreviewFont.mono;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                if !line.colored: Text {
                     x: line.x;
                     height: 100%;
                     text: line.text;
@@ -444,6 +461,7 @@ export component TextWindow inherits Window {
         find-bar := FindBar {
             visible: root.finds;
             bar-height: root.bar-height;
+            hint: root.bytes ? Tr.text-find-bytes : Tr.text-find;
             regex: root.regex;
             exact-case: root.exact-case;
             wrong: root.wrong;
@@ -469,7 +487,7 @@ export component TextWindow inherits Window {
         line-bar := NumberBar {
             visible: root.asks-line;
             bar-height: root.bar-height;
-            label: Tr.text-line;
+            label: root.bytes ? Tr.text-line-bytes : Tr.text-line;
             key(event) => {
                 root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta, true) ? accept : reject
             }
@@ -531,7 +549,8 @@ export component TextWindow inherits Window {
                         root.act(TextAct.find);
                     }
                 }
-                Toggle {
+                // Rows of bytes are as long as they are.
+                if !root.bytes: Toggle {
                     icon: "wrap";
                     label: Tr.text-wrap;
                     keys: root.keys.wrap;
