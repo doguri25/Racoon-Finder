@@ -2379,12 +2379,15 @@ mod tests {
 
     /// What English messages say that is the name of a menu, an item or a button, but is not:
     /// the message, and the key of the title its words happen to be.
-    const NOT_A_MENU_NAME: [(&str, &str); 7] = [
+    const NOT_A_MENU_NAME: [(&str, &str); 9] = [
         // The Japanese encoding, not the key that is held.
         ("text-encoding-japanese", "view-winx-escape-shift"),
         // Windows' own Settings, and macOS's System Settings.
         ("link-needs-privilege", "view-settings"),
         ("shell-finder-not-allowed", "view-settings"),
+        ("media-no-feature-windows", "view-settings"),
+        // Windows' own Media Feature Pack.
+        ("media-no-feature-windows", "command-pack"),
         // The place This PC, not the item of 탐색기 대체 ▸ Win+E로 열 곳 ▸ that opens it.
         ("drop-refused-shell-place", "view-winx-win-e-this-pc"),
         ("notice-computer-view-fixed", "view-winx-win-e-this-pc"),

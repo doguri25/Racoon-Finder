@@ -370,6 +370,13 @@ sidebar-insert-here = Insertion Point
 
 preview-title = Preview
 preview-nothing = Nothing to preview
+# The buttons under a sound or a video, and the names of the two bars for a screen reader.
+media-play = Play
+media-pause = Pause
+media-mute = Mute
+media-unmute = Unmute
+media-position = Playback Position
+media-volume = Volume
 toast-close = Dismiss
 
 ## The buttons of the photo viewer

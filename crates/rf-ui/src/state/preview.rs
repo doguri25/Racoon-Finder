@@ -25,6 +25,9 @@
 //! for there, and [`AppState::next_preview_frame`] goes through them until quick look closes, which
 //! lets them go. The panel behind shows the same frame.
 //!
+//! A sound or a video plays, in quick look at once and in the panel when it is asked to (module
+//! [`playing`](super::playing)); of a video a picture is asked for once its facts show.
+//!
 //! Quick look opens on Space (and ⌘Y on macOS; while a name is being typed Space types, see
 //! `keys::pane_command`) over the item, and takes every key while it shows
 //! ([`AppState::quick_look_key`]): ← and → put the cursor on the file before or after, in the
@@ -32,13 +35,16 @@
 //! ⌘Y close it. It closes too when there is nothing left to show, when a window opens over the
 //! main window, and when the active pane, its tab or its folder changes.
 
-use std::time::{Instant, SystemTime};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
 
 use rf_core::{Attributes, Entry, EntryKind, VPath};
 use rf_preview::PictureKind;
+use rf_preview::media::MediaKind;
 use rf_vfs::VisibilityFilter;
 
 use super::motion::{Frames, Playing};
+use super::playing::PlayingWork;
 use super::{AppState, Effect};
 use crate::keys::QuickLookKey;
 use crate::pane::{TabPlace, next_generation};
@@ -72,6 +78,17 @@ pub(super) struct PreviewWork {
     /// The notice that the panel hid for the window's width has shown (once is enough while the
     /// window hides it by itself).
     cramped_told: bool,
+    /// What plays of the item (module `playing`).
+    pub(super) playing: PlayingWork,
+}
+
+/// The sound or the video that shows, when it can play: the number of its request, where it is and
+/// how long it says that it is.
+#[derive(Debug)]
+pub(super) struct Playable {
+    pub item: u64,
+    pub path: PathBuf,
+    pub length: Option<Duration>,
 }
 
 /// The item the preview shows.
@@ -187,6 +204,19 @@ impl AppState {
         }
     }
 
+    /// The sound or the video that shows, when it can play: one in an archive only shows.
+    pub(super) fn playable(&self) -> Option<Playable> {
+        let shown = self.preview.shown.as_ref()?;
+        let Some(PreviewContent::Media(media)) = &shown.content else {
+            return None;
+        };
+        Some(Playable {
+            item: shown.generation,
+            path: shown.target.path.as_local()?.to_path_buf(),
+            length: media.about.length,
+        })
+    }
+
     /// Whether quick look shows.
     pub fn quick_look_open(&self) -> bool {
         self.preview.quick_look.is_some()
@@ -228,8 +258,14 @@ impl AppState {
 
     /// Makes the preview follow the active pane's cursor (module docs): the request for the
     /// item it is on now, when that is another one and the panel or quick look shows, or the
-    /// end of the request under way when there is nothing to show any more.
+    /// end of the request under way when there is nothing to show any more. What plays follows it.
     pub fn follow_preview(&mut self) -> Vec<Effect> {
+        let mut effects = self.follow_item();
+        effects.extend(self.follow_playing());
+        effects
+    }
+
+    fn follow_item(&mut self) -> Vec<Effect> {
         if self.quick_look_strays() {
             self.preview.quick_look = None;
         }
@@ -279,8 +315,9 @@ impl AppState {
         effects
     }
 
-    /// Asks for the size of the folder that shows, and for the frames of the picture in quick look,
-    /// when it can be an animation; lets them go once quick look has closed.
+    /// Asks for the size of the folder that shows, for a picture of a video, and for the frames of
+    /// the picture in quick look, when it can be an animation; lets them go once quick look has
+    /// closed.
     fn follow_rest(&mut self) -> Vec<Effect> {
         let open = self.preview.quick_look.is_some();
         let Some(shown) = &mut self.preview.shown else {
@@ -288,6 +325,13 @@ impl AppState {
         };
         let ask = match &mut shown.content {
             Some(PreviewContent::Folder { count, .. }) => Ask::Size(*count),
+            Some(PreviewContent::Media(media))
+                if media.kind == MediaKind::Video
+                    && media.still.is_none()
+                    && shown.target.path.as_local().is_some() =>
+            {
+                Ask::Still
+            }
             Some(PreviewContent::Image(image)) if !open => {
                 image.frames = Vec::new();
                 return match std::mem::take(&mut shown.rest) {
@@ -324,15 +368,18 @@ impl AppState {
             shown.content = Some(previewed.content);
         } else if shown.rest == Rest::Asked {
             shown.rest = Rest::Known(Playing::default());
-            match &previewed.content {
-                PreviewContent::Image(image) if !image.frames.is_empty() => {
-                    shown.rest = Rest::Known(Playing::start(&image.frames, now));
+            match (&mut shown.content, previewed.content) {
+                (Some(PreviewContent::Media(media)), PreviewContent::Image(still)) => {
+                    media.still = Some(still);
                 }
-                PreviewContent::Folder { .. } => {}
+                (content, PreviewContent::Image(image)) if !image.frames.is_empty() => {
+                    shown.rest = Rest::Known(Playing::start(&image.frames, now));
+                    *content = Some(PreviewContent::Image(image));
+                }
+                (content, folder @ PreviewContent::Folder { .. }) => *content = Some(folder),
                 // There is nothing more of it.
-                _ => return Vec::new(),
+                _ => {}
             }
-            shown.content = Some(previewed.content);
         }
         Vec::new()
     }
@@ -347,6 +394,12 @@ impl AppState {
             QuickLookKey::Previous => self.quick_look_step(false),
             QuickLookKey::Next => self.quick_look_step(true),
             QuickLookKey::View => self.view_shown(self.active),
+            QuickLookKey::Play => self.toggle_player(),
+            QuickLookKey::Back => self.step_player(false),
+            QuickLookKey::Ahead => self.step_player(true),
+            QuickLookKey::Louder => self.step_volume(true),
+            QuickLookKey::Softer => self.step_volume(false),
+            QuickLookKey::Mute => self.toggle_mute(),
         }
     }
 

@@ -20,13 +20,15 @@ use rf_jobs::{
     UndoRecord,
 };
 use rf_platform::dnd::DropEffect;
+use rf_platform::player::NoPlay;
 use rf_platform::shell::App;
 use rf_platform::{KnownFolder, LinkKind};
+use rf_preview::media::Media;
 use rf_preview::pdf::{NoPage, NoPdf};
 use rf_update::{UpdateError, Version};
 use rf_vfs::{PackFormat, ShellPlace};
 
-use crate::format::{Rounding, format_size, format_size_rounded, short_path};
+use crate::format::{Rounding, format_play_time, format_size, format_size_rounded, short_path};
 use crate::hashing::HashFailure;
 use crate::i18n::{self, Arg, Lang, OS_ARG, count, number, os_arg, t, t_static};
 use crate::jobs::JobRow;
@@ -362,6 +364,25 @@ pub fn row_select(name: &str) -> String {
 /// The hint under quick look: the arrow keys go to the next file, and `key` closes it.
 pub fn quick_look_hint(key: &str) -> String {
     t("quick-look-hint", &[("key", key.into())])
+}
+
+/// The hint under quick look of a sound or a video that can play: `play` plays it and pauses it,
+/// `back` and `ahead` go `step` back and ahead, and `key` closes it.
+pub fn quick_look_player_hint(
+    play: &str,
+    back: &str,
+    ahead: &str,
+    step: Duration,
+    key: &str,
+) -> String {
+    let words = [
+        ("play", play.into()),
+        ("back", back.into()),
+        ("ahead", ahead.into()),
+        ("seconds", number(step.as_secs())),
+        ("key", key.into()),
+    ];
+    t("quick-look-player-hint", &words)
 }
 
 /// The head of the job panel's 최근 완료 (XFER-14), which lists `n` jobs that ended
@@ -3840,6 +3861,55 @@ pub fn preview_facts(kind: &str, size: Option<&str>, modified: Option<&str>) -> 
         .map(|part| part.replace(' ', "\u{a0}"))
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// What a sound or a video says of itself besides its names: `1920 × 1080 · 3:05 · 320 kbps ·
+/// Jazz · 2019`, what is known of it.
+pub fn preview_media(about: &Media) -> String {
+    let parts = [
+        about
+            .size
+            .map(|(width, height)| preview_image_size(width, height)),
+        about.length.map(format_play_time),
+        about
+            .bitrate
+            .map(|rate| t("preview-bitrate", &[("rate", number(rate.into()))])),
+        about.genre.clone(),
+        about.year.map(|year| year.to_string()),
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// Who made a song, and its album: `가수 · 앨범`.
+pub fn media_byline(about: &Media) -> String {
+    let parts = [about.artist.as_deref(), about.album.as_deref()];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// Where a sound or a video is, for the reader of the screen: `3분 5초 중 1분 20초`.
+pub fn media_said(at: Duration, length: Option<Duration>) -> String {
+    let at = took(at);
+    match length {
+        Some(length) => t(
+            "media-said",
+            &[("at", at.into()), ("length", took(length).into())],
+        ),
+        None => at,
+    }
+}
+
+/// Why a sound or a video does not play. Windows gets some of its codecs from the Microsoft Store,
+/// and an edition of it comes without its media features.
+pub fn no_play(why: NoPlay) -> &'static str {
+    t_static(match why {
+        NoPlay::NoFeature if cfg!(windows) => "media-no-feature-windows",
+        NoPlay::NoFeature => "media-no-feature",
+        NoPlay::NoCodec if cfg!(windows) => "media-no-codec-windows",
+        NoPlay::NoCodec => "media-no-codec",
+        NoPlay::NoSoundDevice => "media-no-sound-device",
+        NoPlay::Broken => "media-broken",
+        NoPlay::Gone => "media-gone",
+    })
 }
 
 /// What the preview says of a picture the system has no codec for. Windows gets those of HEIC and

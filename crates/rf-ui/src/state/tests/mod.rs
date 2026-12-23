@@ -43,6 +43,7 @@ mod panel;
 mod pdf_viewer;
 mod photo;
 mod pick;
+mod playing;
 mod pointer;
 mod preview;
 mod properties;

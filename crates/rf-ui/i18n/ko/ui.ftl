@@ -343,6 +343,13 @@ sidebar-insert-here = 끼워 넣을 자리
 
 preview-title = 미리 보기
 preview-nothing = 미리 볼 항목이 없습니다
+# 소리와 동영상 아래의 단추와, 화면 낭독기가 듣는 두 막대의 이름.
+media-play = 재생
+media-pause = 일시 정지
+media-mute = 음소거
+media-unmute = 음소거 해제
+media-position = 재생 위치
+media-volume = 음량
 toast-close = 알림 닫기
 
 ## 사진 뷰어의 단추

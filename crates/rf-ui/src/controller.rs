@@ -150,6 +150,7 @@ mod pdf;
 mod persist;
 mod photo;
 mod photo_reader;
+mod playing;
 mod pointer;
 mod previewer;
 mod properties;
@@ -940,6 +941,7 @@ fn connect(window: &MainWindow, id: WindowId) {
     });
     window.connect_panel(id);
     connect_quick_look(window, id);
+    playing::connect_player(window, id);
     window.on_split_changed(move |share| {
         with(id, |c| {
             c.update(|state| {
@@ -2438,6 +2440,8 @@ pub struct Controller {
     preview: PreviewModels,
     /// Runs until the next frame of the animation in quick look.
     frame_timer: slint::Timer,
+    /// The player of the sound or the video in the preview (VIEW-03).
+    player: playing::PlayerPlace,
     /// The photo viewer (VIEW-04).
     photos: PhotoPlace,
     /// The text viewer (VIEW-06).
@@ -2669,20 +2673,10 @@ impl Controller {
             checks: RefCell::new(CopyChecks::default()),
             sorter: sorter_for(id),
             matcher: matcher_for(id),
-            previewer: {
-                let vfs = shared.files.readable();
-                Previewer::new(
-                    PREVIEW_DELAY,
-                    move |request, cancel| preview::make_preview(request, &vfs, cancel),
-                    move |previewed| {
-                        post(id, move |c| {
-                            c.update(|state| state.previewed(previewed, Instant::now()));
-                        });
-                    },
-                )
-            },
+            previewer: previewer(id, shared.files.readable()),
             preview: PreviewModels::of(window),
             frame_timer: slint::Timer::default(),
+            player: playing::PlayerPlace::new(),
             photos: PhotoPlace::new(id, shared.files.readable(), shared.photo_kept),
             text: TextPlace::new(id, shared.files.readable(), shared.text_kept),
             pdf: PdfPlace::new(id, shared.files.readable(), shared.pdf_kept),
@@ -2783,6 +2777,7 @@ impl Controller {
             state.set_photo_settings(settings.photos);
             state.set_text_settings(settings.text);
             state.set_pdf_settings(settings.pdf);
+            effects.extend(state.set_media_settings(settings.media));
         }
         state.offer_system_menu(rf_platform::shell::SYSTEM_MENU);
         state.set_removal_offer(self.removal.borrow().as_ref().and_then(|c| c.offer));
@@ -4264,6 +4259,7 @@ impl Controller {
                 Effect::ShowPhotos(photos) => self.show_photos(photos),
                 Effect::ShowText(path) => self.show_text(path),
                 Effect::ShowPdf(path) => self.show_pdf(path),
+                Effect::Player(ask) => self.player_work(ask),
                 Effect::CloseWindow => self.close_later(),
                 Effect::AskQuit => self.quit_later(),
                 Effect::CheckTrash { .. }
@@ -4537,6 +4533,7 @@ impl Controller {
             | Effect::ShowPhotos(_)
             | Effect::ShowText(_)
             | Effect::ShowPdf(_)
+            | Effect::Player(_)
             | Effect::AskQuit => {}
         }
     }
@@ -4629,14 +4626,19 @@ impl Controller {
         }
     }
 
+    /// Does `act` with the window, while there is one.
+    fn in_window(&self, act: impl FnOnce(&MainWindow)) {
+        if let Some(window) = self.window.upgrade() {
+            act(&window);
+        }
+    }
+
     /// Does an effect that shows on the screen.
     fn show(&self, effect: Effect) {
         match effect {
             Effect::Notice(text) => self.notice(&text),
             Effect::EditPath(side) => {
-                if let Some(window) = self.window.upgrade() {
-                    window.invoke_edit_path(side_number(side));
-                }
+                self.in_window(|window| window.invoke_edit_path(side_number(side)));
             }
             Effect::FillPath { side, text } => self.fill_path(Some(side), text),
             Effect::FillPickPath(text) => self.fill_path(None, text),
@@ -4646,27 +4648,18 @@ impl Controller {
             | Effect::FocusPanel => {
                 self.give_keys(&effect);
             }
-            Effect::ShowViewMenu => {
-                if let Some(window) = self.window.upgrade() {
-                    window.invoke_show_view_menu();
-                }
-            }
+            Effect::ShowViewMenu => self.in_window(MainWindow::invoke_show_view_menu),
             Effect::ScrollTo { side, row } => self.scroll_to(side, row),
             Effect::ScrollSideways { side, right } => {
-                if let Some(window) = self.window.upgrade() {
-                    window.invoke_scroll_sideways(side_number(side), right);
-                }
+                self.in_window(|window| window.invoke_scroll_sideways(side_number(side), right));
             }
             Effect::FitColumns(side) => {
-                if let Some(window) = self.window.upgrade() {
-                    window.invoke_fit_columns(side_number(side));
-                }
+                self.in_window(|window| window.invoke_fit_columns(side_number(side)));
             }
             Effect::ScrollTree { .. } | Effect::ScrollRecent { .. } => self.scroll_sidebar(&effect),
             Effect::ScrollPickTree(row) => {
-                if let Some(window) = self.window.upgrade() {
-                    window.invoke_pick_tree_scroll_to(i32::try_from(row).unwrap_or(i32::MAX));
-                }
+                let row = i32::try_from(row).unwrap_or(i32::MAX);
+                self.in_window(|window| window.invoke_pick_tree_scroll_to(row));
             }
             Effect::Toast {
                 token,
@@ -4730,6 +4723,7 @@ impl Controller {
             | Effect::ShowPhotos(_)
             | Effect::ShowText(_)
             | Effect::ShowPdf(_)
+            | Effect::Player(_)
             | Effect::AskQuit => {}
         }
     }
@@ -4971,6 +4965,7 @@ impl Controller {
             state.show_extensions(),
             &self.tz.borrow(),
         ));
+        self.show_player(window, state);
         let visible = window.window().is_visible();
         let Some(due) = state.preview_frame_due().filter(|_| visible) else {
             return self.frame_timer.stop();
@@ -5596,8 +5591,9 @@ impl Controller {
         }
     }
 
-    /// The windows of the viewers close.
+    /// The windows of the viewers close, and what plays ends.
     fn close_viewers(&self) {
+        self.player.close();
         self.close_photos();
         self.close_text();
         self.close_pdf();
@@ -5906,6 +5902,20 @@ fn matcher_for(id: WindowId) -> Matcher {
             });
         });
     })
+}
+
+/// The worker of the previews: it reads through `vfs` and hands what it made to the controller, from
+/// its thread.
+fn previewer(id: WindowId, vfs: rf_vfs::Vfs) -> Previewer {
+    Previewer::new(
+        PREVIEW_DELAY,
+        move |request, cancel| preview::make_preview(request, &vfs, cancel),
+        move |previewed| {
+            post(id, move |c| {
+                c.update(|state| state.previewed(previewed, Instant::now()));
+            });
+        },
+    )
 }
 
 /// The measure worker of the properties window: it reads through `vfs` and hands what it finds to

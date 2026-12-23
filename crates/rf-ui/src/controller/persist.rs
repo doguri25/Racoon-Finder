@@ -672,6 +672,7 @@ impl Controller {
             settings.photos = state.photo_settings();
             settings.text = state.text_settings();
             settings.pdf = state.pdf_settings();
+            settings.media = state.media_settings();
             settings.system_menu_first = state.system_menu_first();
             settings.show_thumbnails = state.show_thumbnails();
             settings.long_press = state.long_press();

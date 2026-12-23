@@ -7,7 +7,7 @@ import { Theme } from "theme.slint";
 export component Icon inherits Path {
     // One of: logo, back, forward, up, new-folder, copy, move, delete, rename, undo,
     // list-view, select, search, folder, file, link, drive, computer, restore, star, plus, close,
-    // pause, play, check, unpack,
+    // pause, play, speaker, speaker-off, check, unpack,
     // sort-up, sort-down, chevron-right, chevron-down, warning, pin, cut, hidden, those of the
     // photo viewer (minus, fit, actual, turn-left, turn-right, info, full-screen,
     // full-screen-leave), of the PDF viewer (side, fit-page, pairs), and the kinds
@@ -175,6 +175,12 @@ export component Icon inherits Path {
         }
         if (name == "play") {
             return "M7 5v14l12-7z";
+        }
+        if (name == "speaker") {
+            return "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z M15.5 9a4 4 0 0 1 0 6 M18 6.5a7.5 7.5 0 0 1 0 11";
+        }
+        if (name == "speaker-off") {
+            return "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z M16 9.5l5 5M21 9.5l-5 5";
         }
         if (name == "check") {
             return "M5 12.5l4.5 4.5L19 7.5";

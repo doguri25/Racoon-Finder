@@ -7,5 +7,7 @@ crumb-subfolders = ‘{ $name }’ 하위 폴더
 row-select = { $name } 선택
 # 빠른 보기 아래의 안내. $key: 빠른 보기를 닫는 키(Space).
 quick-look-hint = ← → 이전·다음 파일 · { $key } 닫기
+# 소리와 동영상에서. $play: 재생·일시 정지 키, $back과 $ahead: 앞뒤로 가는 키, $seconds: 한 번에 가는 초.
+quick-look-player-hint = { $play } 재생·정지 · { $back } { $ahead } { $seconds }초 이동 · ← → 이전·다음 파일 · { $key } 닫기
 # 작업 패널의 최근 완료 머리. $count: 끝난 작업의 수.
 job-panel-recent-head = 최근 완료 { $count }개

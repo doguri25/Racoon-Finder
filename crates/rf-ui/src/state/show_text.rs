@@ -35,8 +35,8 @@ impl AppState {
         }
     }
 
-    /// The viewer that suits the item under the cursor of pane `side`, which quick look shows; what
-    /// none of them shows stays in quick look.
+    /// The viewer that suits the item under the cursor of pane `side`, which quick look shows, or the
+    /// app of a sound or a video; what none of them shows stays in quick look.
     pub(super) fn view_shown(&mut self, side: usize) -> Vec<Effect> {
         let tab = self.tab(side);
         let Some(row) = tab.selection().cursor() else {
@@ -46,6 +46,15 @@ impl AppState {
             return self.show_photos(side);
         }
         let entry = tab.visible().get(row).filter(|entry| is_file(entry));
+        if let Some(entry) = entry
+            && format::media_kind(entry).is_some()
+        {
+            let Some(path) = tab.path_of(entry) else {
+                return Vec::new();
+            };
+            self.close_quick_look();
+            return self.open_outside(path);
+        }
         let is_pdf = entry.is_some_and(|entry| format::is_pdf(entry));
         let path = entry
             .filter(|entry| is_pdf || may_be_text(entry))

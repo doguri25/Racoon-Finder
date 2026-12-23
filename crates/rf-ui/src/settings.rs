@@ -402,6 +402,27 @@ impl Default for PhotoSettings {
     }
 }
 
+/// What the preview panel and quick look play a sound or a video with (VIEW-03): the table `media`
+/// of the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MediaSettings {
+    /// How loud, in percent of what the system plays at.
+    #[serde(deserialize_with = "volume_or_default")]
+    pub volume: u8,
+    #[serde(deserialize_with = "or_default")]
+    pub muted: bool,
+}
+
+impl Default for MediaSettings {
+    fn default() -> MediaSettings {
+        MediaSettings {
+            volume: 100,
+            muted: false,
+        }
+    }
+}
+
 /// How large the text viewer can show its text, in percent of the app's.
 pub const TEXT_ZOOMS: std::ops::RangeInclusive<u16> = 50..=300;
 
@@ -790,6 +811,10 @@ pub struct Settings {
     /// with values this version cannot read, has the defaults; not written while they are.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub pdf: PdfSettings,
+    /// How loud a sound or a video plays (VIEW-03). A file without the table (0.11.0 and before),
+    /// or with values this version cannot read, has the defaults; not written while they are.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub media: MediaSettings,
     /// What Win+E opens (WINX-07): home unless the file says `"this-pc"` or `"last"`. A file
     /// without the key, or with a value this version cannot read, opens home; not written while
     /// it does.
@@ -892,6 +917,7 @@ impl Default for Settings {
             photos: PhotoSettings::default(),
             text: TextSettings::default(),
             pdf: PdfSettings::default(),
+            media: MediaSettings::default(),
             win_e_opens: WinEOpens::default(),
             replace_explorer: false,
             win_e: false,
@@ -1325,6 +1351,19 @@ where
     let offered = |seconds: &u16| value.as_integer() == Some(i64::from(*seconds));
     let found = SLIDESHOW_TIMES.into_iter().find(offered);
     Ok(found.unwrap_or(PhotoSettings::default().slideshow))
+}
+
+/// How loud a sound plays: 0 to 100, or the default when the value is anything else.
+fn volume_or_default<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    let volume = value
+        .as_integer()
+        .and_then(|volume| u8::try_from(volume).ok());
+    let volume = volume.filter(|volume| *volume <= 100);
+    Ok(volume.unwrap_or(MediaSettings::default().volume))
 }
 
 /// Whether the text viewer wraps: it does, unless the file says that it does not.
@@ -1923,6 +1962,7 @@ impl Settings {
             photos: self.photos,
             text: self.text,
             pdf: self.pdf,
+            media: self.media,
             win_e_opens: self.win_e_opens,
             replace_explorer: self.replace_explorer,
             win_e: self.win_e,
@@ -2949,6 +2989,36 @@ mod tests {
             std::fs::write(dir.path().join(FILE_NAME), text).expect("written");
             let settings = load(dir.path()).settings;
             assert_eq!(settings.text, TextSettings { wrap, zoom }, "{text}");
+        }
+    }
+
+    #[test]
+    fn how_loud_a_sound_plays_round_trips_and_an_older_file_plays_it_as_it_is() {
+        let usual = Settings::default().media;
+        assert_eq!((usual.volume, usual.muted), (100, false));
+        let text = Settings::default().to_text().expect("the text");
+        assert!(!text.contains("[media"), "{text}");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let settings = Settings {
+            media: MediaSettings {
+                volume: 30,
+                muted: true,
+            },
+            ..Settings::default()
+        };
+        settings.save(dir.path()).expect("saved");
+        assert_eq!(load(dir.path()), writable(settings));
+        // What this version cannot read is the default.
+        for (text, volume, muted) in [
+            ("[media]\nvolume = 0\nmuted = true\n", 0, true),
+            ("[media]\nvolume = 101\n", 100, false),
+            ("[media]\nvolume = -1\nmuted = 1\n", 100, false),
+            ("[media]\nvolume = \"loud\"\nmuted = true\n", 100, true),
+            ("media = 3\n", 100, false),
+        ] {
+            std::fs::write(dir.path().join(FILE_NAME), text).expect("written");
+            let settings = load(dir.path()).settings;
+            assert_eq!(settings.media, MediaSettings { volume, muted }, "{text}");
         }
     }
 

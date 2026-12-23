@@ -17,6 +17,9 @@
 //!   ([`Ask::Motion`]): they are read within [`MOTION_BYTES`], and one with more stays still.
 //! - Of a PDF file the first page shows, and how many it has ([`PreviewContent::Pages`]).
 //! - Of a font its letters show ([`PreviewContent::Font`]), drawn as a mask that the screen colors.
+//! - Of a sound its names and the picture of its album show, and of a video a picture of it
+//!   ([`PreviewContent::Media`]); both play ([`crate::state::PlayerAsk`]). The picture of a video is
+//!   the system's, which may take its time: it is asked for once the rest shows ([`Ask::Still`]).
 //! - Of an archive the first items show, and how much is in it ([`PreviewContent::Archive`]).
 //! - Any other file is read for its first [`TEXT_BYTES`]: a byte order mark (UTF-8, UTF-16)
 //!   names the encoding, or it is guessed (UTF-8, EUC-KR, `Shift_JIS`, `windows-1252` …;
@@ -34,7 +37,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rf_core::{Attributes, EntryKind, ErrorKind, VPath};
+use rf_platform::thumbs::os_thumbnail;
 use rf_preview::font::{self, NoFont, Wish};
+use rf_preview::media::{Media, MediaKind};
 use rf_preview::pdf::{self, NoPdf};
 use rf_preview::shown::{Shown, shown};
 use rf_preview::{Limits, PictureKind, Pixels, Refused, guarded};
@@ -47,6 +52,7 @@ use crate::marks::Rows;
 use crate::words;
 
 mod inside;
+mod media;
 
 pub use inside::SHOWN_ITEMS;
 
@@ -89,6 +95,9 @@ pub enum Ask {
     Motion,
     /// The folder with its size: how many items it has shows already.
     Size(ItemCount),
+    /// A picture of the video, as an image: what it says of itself shows already. The answer when
+    /// there is none is [`PreviewContent::Plain`].
+    Still,
 }
 
 /// A preview the worker made for the request with `generation`.
@@ -121,6 +130,8 @@ pub enum PreviewContent {
     Archive(ArchivePreview),
     /// A font.
     Font(FontPreview),
+    /// A sound or a video.
+    Media(Box<MediaPreview>),
     /// Nothing more than the facts: an empty file, a link, a special file.
     Plain,
     /// A picture or a PDF file too large to decode ([`Limits::PREVIEW`]): its size shows.
@@ -176,6 +187,15 @@ pub struct FontPreview {
     pub style: Option<String>,
     pub faces: usize,
     pub letters: Option<PreviewImage>,
+}
+
+/// A sound or a video: what it says of itself, and a picture of it (that of its album for a sound).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaPreview {
+    pub kind: MediaKind,
+    /// Its `cover` is `still` here.
+    pub about: Media,
+    pub still: Option<PreviewImage>,
 }
 
 /// An image to show: its pixels, at most [`MAX_SIDE`] on the long side, the size the image has
@@ -244,6 +264,9 @@ pub fn make_preview(
     if !matches!(request.kind, EntryKind::File | EntryKind::Dir) {
         return Some(PreviewContent::Plain);
     }
+    if request.ask == Ask::Still {
+        return media::still_of(&request.path, os_thumbnail, media::STILL_LATEST, cancel);
+    }
     let Ok(provider) = vfs.provider(&request.path) else {
         return Some(PreviewContent::Unavailable);
     };
@@ -309,6 +332,12 @@ fn file_preview(
     }
     if length > 0 && path.file_name().is_some_and(font::is_named) {
         return font_preview(&mut stream, length, cancel);
+    }
+    if length > 0
+        && let Some(name) = path.file_name()
+        && let Some(kind) = MediaKind::of_name(name)
+    {
+        return media::media_preview(&mut stream, length, kind, name, cancel);
     }
     let wanted = usize::try_from(length).map_or(TEXT_BYTES, |length| length.min(TEXT_BYTES));
     let mut head = Vec::with_capacity(wanted);

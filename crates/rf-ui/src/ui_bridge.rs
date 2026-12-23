@@ -18,6 +18,7 @@ use rf_core::{Attributes, Entry, EntryKind, ErrorKind, Os, VPath};
 use rf_jobs::TransferMode;
 use rf_platform::dnd::{DragMods, DropEffect};
 use rf_platform::shell::{Owner, WindowPoint};
+use rf_preview::media::MediaKind;
 use rf_vfs::{PackFormat, SortKey, SortOrder, Strength};
 use slint::language::DragAction;
 use slint::winit_030::winit::dpi::PhysicalPosition;
@@ -34,14 +35,14 @@ use crate::dialogs::{
     SearchDialog,
 };
 use crate::format::{
-    attribute_letters, file_extension, file_icon, folder_label, format_size, format_time_in,
-    kind_label, location_text, short_path, shown_name,
+    attribute_letters, file_extension, file_icon, folder_label, format_play_time, format_size,
+    format_time_in, kind_label, location_text, short_path, shown_name,
 };
 use crate::hashing::Algorithm;
 use crate::history::{HISTORY_KEY_MENU, HISTORY_MENU, Way};
 use crate::i18n::{self, Localizer};
 use crate::jobs::{JobRow, RecentRow, speed_points};
-use crate::keys::{self, Command, PanelKey, PdfKey, TextKey, ViewerKey};
+use crate::keys::{self, Command, PanelKey, PdfKey, QuickLookKey, TextKey, ViewerKey};
 use crate::marks::{Rows, ShownLines, Tones};
 use crate::pack::{PackDraft, PackField, Split};
 use crate::pane::{Asked, Deep, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
@@ -55,7 +56,7 @@ use crate::settings::{DragDefault, FilterBy, FontScale, OpenIn};
 use crate::state::drop_rule::DropChoice;
 use crate::state::{
     AppState, Column, Completion, DropSpot, HistoryView, LEFT, LinkFacts, MenuFacts, Names,
-    PathForm, PreviewShown, RIGHT, RecentAt, SelectState, ViewMode,
+    PLAYER_STEP, PathForm, PlayerShown, PreviewShown, RIGHT, RecentAt, SelectState, ViewMode,
 };
 use crate::theme::{self, Colors, Fonts, IconStyle, Rgba, Sizes, Tokens};
 use crate::tree::{NodeId, Tree, TreeRowData};
@@ -66,9 +67,9 @@ use crate::{
     ErrorView, FactRow, FileRow, FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView,
     ItemMenu, JobGraph, JobRowView, JobTray, JobWindow, LinkEntry, MainWindow, MessageView,
     NameView, NoticeWindow, PackView, PaneView, PasswordView, PatternView, PdfKeys, PdfWindow,
-    PhotoKeys, PhotoWindow, PickTarget, PickView, PreflightView, PreviewKind, PreviewView,
-    PropertiesView, RecentRowView, RecoveryView, RowKind, SearchView, SectionHead, Shortcuts,
-    TabItem, TextKeys, TextWindow, Theme, Tr, TreeRow, VisitEntry,
+    PhotoKeys, PhotoWindow, PickTarget, PickView, PlayerView, PreflightView, PreviewKind,
+    PreviewView, PropertiesView, RecentRowView, RecoveryView, RowKind, SearchView, SectionHead,
+    Shortcuts, TabItem, TextKeys, TextWindow, Theme, Tr, TreeRow, VisitEntry,
 };
 
 /// What separates the parts of a pane's status line in `PaneView.status`:
@@ -2064,7 +2065,60 @@ pub fn show_shortcuts(window: &MainWindow, os: Os) {
     shown.set_open_terminal(key(Command::OpenTerminal));
     shown.set_system_menu(key(Command::SystemMenu));
     show_panel_shortcuts(window, os);
-    window.set_quick_look_hint(words::quick_look_hint(&key(Command::QuickLook)).into());
+    let player = |key: QuickLookKey| keys::player_shortcut(key, os);
+    shown.set_player_play(player(QuickLookKey::Play).into());
+    shown.set_player_mute(player(QuickLookKey::Mute).into());
+    let close = key(Command::QuickLook);
+    window.set_quick_look_hint(words::quick_look_hint(&close).into());
+    let hint = words::quick_look_player_hint(
+        &player(QuickLookKey::Play),
+        &player(QuickLookKey::Back),
+        &player(QuickLookKey::Ahead),
+        PLAYER_STEP,
+        &close,
+    );
+    window.set_quick_look_player_hint(hint.into());
+}
+
+/// What the bar of a sound or a video shows (`Playback.now`): `player` is how it is (`None`:
+/// nothing that can play shows), and `picture` that of a video that plays.
+pub fn player_view(player: Option<PlayerShown>, picture: Option<slint::Image>) -> PlayerView {
+    let Some(player) = player else {
+        return PlayerView::default();
+    };
+    let length = player.length.filter(|length| !length.is_zero());
+    let volume = f32::from(player.sound.volume) / 100.0;
+    let heard = if player.sound.muted { 0.0 } else { volume };
+    PlayerView {
+        shown: true,
+        playing: player.playing,
+        at: length.map_or(0.0, |length| player.at.div_duration_f32(length)),
+        can_seek: length.is_some() && player.trouble.is_none(),
+        time: format_play_time(player.at).into(),
+        length: length.map(format_play_time).unwrap_or_default().into(),
+        said: words::media_said(player.at, length).into(),
+        volume,
+        volume_said: words::percent(heard).into(),
+        muted: player.sound.muted,
+        moving: picture.is_some(),
+        frame: picture.unwrap_or_default(),
+        trouble: player
+            .trouble
+            .map(words::no_play)
+            .unwrap_or_default()
+            .into(),
+    }
+}
+
+/// `part` (0 to 1) in whole percent.
+pub fn percent_of(part: f32) -> u8 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "0 to 100, rounded"
+    )]
+    let percent = (part.clamp(0.0, 1.0) * 100.0).round() as u8;
+    percent
 }
 
 /// Gives a window that shows the job panel, the main one or the panel's own (LAY-09), the keys
@@ -2393,6 +2447,8 @@ impl PreviewModels {
         let held = preview.and_then(|shown| {
             let frames = match shown.content? {
                 PreviewContent::Image(image) => image.frames.len(),
+                // Its picture may come after the rest.
+                PreviewContent::Media(media) => usize::from(media.still.is_some()),
                 _ => 0,
             };
             Some((shown.generation, frames, shown.frame))
@@ -2415,6 +2471,10 @@ impl PreviewModels {
                     let pixels = frame.map_or(&image.pixels, |(pixels, _)| pixels);
                     slint::Image::from_rgba8(pixels.clone())
                 }
+                Some(PreviewContent::Media(media)) => match &media.still {
+                    Some(still) => slint::Image::from_rgba8(still.pixels.clone()),
+                    None => slint::Image::default(),
+                },
                 _ => slint::Image::default(),
             };
         }
@@ -2440,6 +2500,12 @@ impl PreviewModels {
         let (kind, note) = kind_and_note(shown.content);
         let size = (entry.kind == EntryKind::File).then(|| format_size(entry.size));
         let modified = entry.modified.map(|time| format_time_in(time, tz));
+        let media = match shown.content {
+            Some(PreviewContent::Media(media)) => Some(media),
+            _ => None,
+        };
+        // The title of a video is what a program wrote there more often than its name.
+        let song = media.filter(|media| media.kind == MediaKind::Sound);
         PreviewView {
             kind,
             name: shown_name(entry, show_extensions).into(),
@@ -2451,6 +2517,15 @@ impl PreviewModels {
             image: self.image.borrow().clone(),
             mask: matches!(shown.content, Some(PreviewContent::Font(_))),
             bytes: matches!(shown.content, Some(PreviewContent::Bytes { .. })),
+            video: media.is_some_and(|media| media.kind == MediaKind::Video),
+            headline: song
+                .and_then(|song| song.about.title.as_deref())
+                .unwrap_or_default()
+                .into(),
+            byline: song
+                .map(|song| words::media_byline(&song.about))
+                .unwrap_or_default()
+                .into(),
             item: self.items.get().1,
             ..rows
         }
@@ -2493,6 +2568,9 @@ fn kind_and_note(content: Option<&PreviewContent>) -> (PreviewKind, String) {
                 PreviewKind::Text
             };
             (kind, words::preview_archive(archive))
+        }
+        Some(PreviewContent::Media(media)) => {
+            (PreviewKind::Media, words::preview_media(&media.about))
         }
         Some(PreviewContent::Font(font)) => {
             let kind = if font.letters.is_some() {

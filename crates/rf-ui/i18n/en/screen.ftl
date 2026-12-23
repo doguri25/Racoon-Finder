@@ -9,5 +9,8 @@ crumb-subfolders = Subfolders of “{ $name }”
 row-select = Select { $name }
 # The hint under Quick Look. $key: the key that closes it (Space).
 quick-look-hint = ← → previous or next file · { $key } to close
+# Of a sound or a video. $play: the key that plays it and pauses it, $back and $ahead: those that go
+# back and ahead, $seconds: how many seconds at once.
+quick-look-player-hint = { $play } play or pause · { $back } { $ahead } { $seconds } seconds · ← → previous or next file · { $key } to close
 # The head of the job panel's Recently Finished. $count: how many jobs it lists.
 job-panel-recent-head = Recently Finished ({ $count })

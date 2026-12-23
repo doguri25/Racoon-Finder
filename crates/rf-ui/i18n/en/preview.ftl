@@ -37,4 +37,17 @@ preview-no-codec = There is no codec for this picture
 preview-no-codec-windows = There is no codec for this picture. HEIC and AVIF need the HEIF Image Extensions and the HEVC or AV1 Video Extensions from the Microsoft Store
 preview-online-only = Online-only files are not previewed
 preview-locked = Password-protected files are not previewed
+# The bitrate of a sound. $rate: kilobits a second.
+preview-bitrate = { $rate } kbps
+# Why a sound or a video does not play.
+media-no-feature = This system cannot play sounds or videos
+# On an edition of Windows without its media features (N).
+media-no-feature-windows = Windows has no media features here. Add the Media Feature Pack in Settings, under optional features, to play this
+media-no-codec = There is no codec for this format
+media-no-codec-windows = There is no codec for this format. HEVC and AV1 videos need the video extensions from the Microsoft Store
+media-no-sound-device = There is no device to play sound on
+media-broken = The file is damaged and cannot be played
+media-gone = The file cannot be found
+# What a screen reader says of the place. $at, $length: "1 min 20 sec".
+media-said = { $at } of { $length }
 preview-no-room = The window is too narrow, so the preview panel is hidden. It comes back when the window is wider

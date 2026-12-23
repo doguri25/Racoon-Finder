@@ -15,6 +15,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp, Zoned};
 use rf_core::{Attributes, Os};
+use rf_preview::media::MediaKind;
 use rf_search::{
     ContentPattern, Kinds, NamePattern, PatternError, PatternSyntax, Query, Scope, SizeRange,
     TimeBy, TimeRange,
@@ -61,12 +62,8 @@ impl SearchKind {
                 "hwp", "hwpx", "odt", "ods", "odp", "epub",
             ]),
             SearchKind::Pictures => Kinds::Extensions(&rf_preview::PictureKind::EXTENSIONS),
-            SearchKind::Videos => Kinds::Extensions(&[
-                "mp4", "m4v", "mov", "mkv", "avi", "webm", "wmv", "mpg", "mpeg",
-            ]),
-            SearchKind::Audio => {
-                Kinds::Extensions(&["mp3", "wav", "flac", "m4a", "ogg", "opus", "aac", "wma"])
-            }
+            SearchKind::Videos => Kinds::Extensions(&MediaKind::VIDEOS),
+            SearchKind::Audio => Kinds::Extensions(&MediaKind::SOUNDS),
             SearchKind::Archives => Kinds::Extensions(&[
                 "zip", "7z", "rar", "tar", "gz", "tgz", "xz", "txz", "bz2", "tbz2", "zst", "tzst",
                 "lz4", "cab", "iso", "alz", "egg",

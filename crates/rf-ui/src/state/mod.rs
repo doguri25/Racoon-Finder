@@ -87,6 +87,7 @@ pub mod pdf_sheet;
 pub mod pdf_viewer;
 pub mod photo;
 mod pick;
+mod playing;
 mod pointer;
 mod preview;
 mod properties;
@@ -141,6 +142,7 @@ pub use layout::{
 };
 pub use links::{LinkChoice, LinkFacts, link_facts, link_job};
 pub use panel::PanelButton;
+pub use playing::{PLAYER_STEP, PlayerAsk, PlayerShown};
 pub use pointer::{DOUBLE_CLICK, RowPress, SWIPE_DISTANCE, SlowClick, SlowTarget};
 pub use preview::{
     PREVIEW_MAX_WIDTH, PREVIEW_MIN_WIDTH, PREVIEW_MIN_WINDOW, PREVIEW_SHARE, PreviewShown,
@@ -195,6 +197,8 @@ pub enum Effect {
     Preview(PreviewRequest),
     /// Stop the preview asked for last: nothing it would show shows any more.
     StopPreview,
+    /// Something for the player of the sound or the video that shows (module `playing`).
+    Player(PlayerAsk),
     /// Find out on the measure worker what the properties window's listing does not tell
     /// ([`measure`](crate::properties::measure)), in the place of (stopping) the request before,
     /// and hand its news to [`AppState::measure_news`] and its end to [`AppState::measured`].

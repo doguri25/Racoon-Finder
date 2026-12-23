@@ -633,8 +633,37 @@ pub enum QuickLookKey {
     Next,
     /// Space, Esc, and the key that opened it: quick look closes.
     Close,
-    /// Enter, and the key of the viewers: the item shows in the viewer that suits it instead.
+    /// Enter, and the key of the viewers: the item shows in the viewer that suits it instead, and a
+    /// sound or a video opens in its app.
     View,
+    /// Of a sound or a video: it plays, or waits.
+    Play,
+    /// It goes a little back, or ahead.
+    Back,
+    Ahead,
+    Louder,
+    Softer,
+    Mute,
+}
+
+/// The keys of a sound or a video in quick look. ← and → go to the other files there, and Space
+/// closes it, as for any other file.
+static PLAYER: &[(Chord, QuickLookKey)] = &[
+    (c('p', NONE), QuickLookKey::Play),
+    (c('m', NONE), QuickLookKey::Mute),
+    (k(Key::LeftArrow, SHIFT), QuickLookKey::Back),
+    (k(Key::RightArrow, SHIFT), QuickLookKey::Ahead),
+    (k(Key::UpArrow, NONE), QuickLookKey::Louder),
+    (k(Key::DownArrow, NONE), QuickLookKey::Softer),
+];
+
+/// How `os` writes the key of `key` for a sound or a video in quick look.
+pub fn player_shortcut(key: QuickLookKey, os: Os) -> String {
+    PLAYER
+        .iter()
+        .find(|(_, bound)| *bound == key)
+        .map(|(chord, _)| label(*chord, os))
+        .unwrap_or_default()
 }
 
 /// What `text`, held with `mods`, does while quick look shows on `os`; `None` for any other key,
@@ -654,11 +683,18 @@ pub fn quick_look_key(text: &str, mods: Mods, os: Os) -> Option<QuickLookKey> {
             return Some(key);
         }
     }
-    match command_for(text, mods, os)? {
-        Command::QuickLook => Some(QuickLookKey::Close),
-        Command::View => Some(QuickLookKey::View),
-        _ => None,
+    match command_for(text, mods, os) {
+        Some(Command::QuickLook) => Some(QuickLookKey::Close),
+        Some(Command::View) => Some(QuickLookKey::View),
+        _ => bound(PLAYER.iter(), &plain_letter(text), mods),
     }
+}
+
+/// `text` with a Hangul letter as the one on the same key ([`typed_in_hangul`]).
+fn plain_letter(text: &str) -> String {
+    text.chars()
+        .map(|c| typed_in_hangul(c).unwrap_or(c))
+        .collect()
 }
 
 /// What a key does in the photo viewer ([`viewer_key`], VIEW-04).
@@ -730,8 +766,8 @@ pub fn viewer_shortcut(key: ViewerKey, os: Os) -> String {
         .unwrap_or_default()
 }
 
-/// The letter of the viewer's keys that is on the same key as the Hangul letter `c`: a Mac types
-/// one while its Korean input is on, and the viewer has nothing to type into. The letters are by
+/// The letter of the viewer's keys, or of quick look's, that is on the same key as the Hangul letter
+/// `c`: a Mac types one while its Korean input is on, and neither has anything to type into. The letters are by
 /// their numbers: they are keys here, no words.
 fn typed_in_hangul(c: char) -> Option<char> {
     match u32::from(c) {
@@ -739,6 +775,10 @@ fn typed_in_hangul(c: char) -> Option<char> {
         0x3131 | 0x3132 => Some('r'),
         // Ya.
         0x3151 => Some('i'),
+        // E.
+        0x3154 => Some('p'),
+        // Eu.
+        0x3161 => Some('m'),
         _ => None,
     }
 }
@@ -2984,7 +3024,6 @@ mod tests {
             assert_eq!(ql(os, &key(Key::Return), NONE), Some(QuickLookKey::View));
             // Anything else does nothing there (and goes nowhere else).
             for (text, mods) in [
-                (key(Key::LeftArrow), SHIFT),
                 (key(Key::RightArrow), ALT),
                 (key(Key::Tab), NONE),
                 (key(Key::Delete), NONE),
@@ -2995,6 +3034,24 @@ mod tests {
             ] {
                 assert_eq!(ql(os, &text, mods), None, "{os:?} {text:?} {mods:?}");
             }
+        }
+        // Those of a sound or a video, with the Korean input on too (a Mac types its letters).
+        for os in [Os::Windows, Os::MacOs, Os::Other] {
+            for (text, mods, expected) in [
+                (text("p"), NONE, QuickLookKey::Play),
+                (text("P"), NONE, QuickLookKey::Play),
+                (text("ㅔ"), NONE, QuickLookKey::Play),
+                (text("m"), NONE, QuickLookKey::Mute),
+                (text("ㅡ"), NONE, QuickLookKey::Mute),
+                (key(Key::LeftArrow), SHIFT, QuickLookKey::Back),
+                (key(Key::RightArrow), SHIFT, QuickLookKey::Ahead),
+                (key(Key::UpArrow), NONE, QuickLookKey::Louder),
+                (key(Key::DownArrow), NONE, QuickLookKey::Softer),
+            ] {
+                assert_eq!(ql(os, &text, mods), Some(expected), "{os:?} {text:?}");
+            }
+            assert_eq!(player_shortcut(QuickLookKey::Play, os), "P");
+            assert_eq!(player_shortcut(QuickLookKey::Mute, os), "M");
         }
         // Finder's ⌘Y closes it as it opened it.
         assert_eq!(ql(Os::MacOs, "y", CMD), Some(QuickLookKey::Close));

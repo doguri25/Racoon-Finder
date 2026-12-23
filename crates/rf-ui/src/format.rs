@@ -2,12 +2,13 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rf_archive::Format;
 use rf_core::{Attributes, Entry, EntryKind, VPath};
+use rf_preview::media::MediaKind;
 use rf_preview::{PictureKind, pdf};
 
 use crate::i18n::{number, t, t_static};
@@ -73,6 +74,17 @@ pub fn format_size_rounded(bytes: u64, rounding: Rounding) -> String {
         }
         unit *= 1024;
         index += 1;
+    }
+}
+
+/// A place in a sound or a video, or how long it is: `0:07`, `3:05`, `1:02:03`, in whole seconds.
+pub fn format_play_time(at: Duration) -> String {
+    let seconds = at.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
     }
 }
 
@@ -223,13 +235,13 @@ pub fn kind_label(entry: &Entry) -> String {
         "ppt" | "pptx" => named("kind-powerpoint"),
         "hwp" | "hwpx" => named("kind-hwp"),
         "exe" | "app" => named("kind-app"),
-        "mp3" | "wav" | "flac" | "m4a" => of_kind("kind-audio"),
-        "mp4" | "mov" | "mkv" | "avi" => of_kind("kind-video"),
         // An image of a disc and the first piece of a cut file open here too, but are no kind of
         // packed file.
         "iso" | "001" => of_kind("kind-other"),
         "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2" => of_kind("kind-font"),
         _ if is_picture(entry) => of_kind("kind-image"),
+        _ if media_kind(entry) == Some(MediaKind::Sound) => of_kind("kind-audio"),
+        _ if media_kind(entry) == Some(MediaKind::Video) => of_kind("kind-video"),
         _ if Format::is_archive_name(entry.shown_name()) => of_kind("kind-archive"),
         _ => of_kind("kind-other"),
     }
@@ -240,6 +252,11 @@ fn is_picture(entry: &Entry) -> bool {
     PictureKind::of_name(entry.shown_name()).is_some()
 }
 
+/// Whether the file `entry` is a sound or a video, by its name.
+pub fn media_kind(entry: &Entry) -> Option<MediaKind> {
+    MediaKind::of_name(entry.shown_name())
+}
+
 /// Whether the file `entry` is a PDF file, by its name.
 pub fn is_pdf(entry: &Entry) -> bool {
     pdf::is_named(entry.shown_name())
@@ -248,18 +265,19 @@ pub fn is_pdf(entry: &Entry) -> bool {
 /// Whether the file `entry` may be a text, by its name: any but those that are known to be something
 /// else (a picture, a sound, an archive, a program, a document with a format of its own).
 pub fn may_be_text(entry: &Entry) -> bool {
-    const OTHERS: [&str; 62] = [
+    const OTHERS: [&str; 44] = [
         "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "hwp", "hwpx", "odt", "ods", "odp",
-        "epub", "mp3", "wav", "flac", "m4a", "ogg", "opus", "aac", "wma", "mid", "mp4", "m4v",
-        "mov", "mkv", "avi", "webm", "wmv", "mpg", "mpeg", "exe", "dll", "sys", "msi", "msix",
-        "com", "dmg", "pkg", "deb", "rpm", "appimage", "so", "dylib", "lib", "o", "a", "class",
-        "pyc", "wasm", "iso", "img", "vhd", "vhdx", "db", "sqlite", "mdb", "ttf", "otf", "woff",
-        "woff2", "lnk",
+        "epub", "exe", "dll", "sys", "msi", "msix", "com", "dmg", "pkg", "deb", "rpm", "appimage",
+        "so", "dylib", "lib", "o", "a", "class", "pyc", "wasm", "iso", "img", "vhd", "vhdx", "db",
+        "sqlite", "mdb", "ttf", "otf", "woff", "woff2", "lnk",
     ];
     let other = entry
         .extension()
         .is_some_and(|ext| OTHERS.iter().any(|other| ext.eq_ignore_ascii_case(other)));
-    !other && !is_picture(entry) && !Format::is_archive_name(entry.shown_name())
+    !other
+        && !is_picture(entry)
+        && media_kind(entry).is_none()
+        && !Format::is_archive_name(entry.shown_name())
 }
 
 /// The line icon of `entry` in the icon views and the list (`Icon.name`): a folder, a link, an
@@ -277,12 +295,12 @@ pub fn file_icon(entry: &Entry) -> &'static str {
         return "file";
     };
     match ext.to_string_lossy().to_lowercase().as_str() {
-        "mp3" | "wav" | "flac" | "m4a" | "ogg" | "aac" => "audio",
-        "mp4" | "mov" | "mkv" | "avi" | "webm" => "video",
         "pdf" | "txt" | "md" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "hwp"
         | "hwpx" | "rtf" | "csv" => "document",
         "exe" | "app" | "msi" | "dmg" | "sh" | "bat" | "cmd" => "app",
         _ if is_picture(entry) => "image",
+        _ if media_kind(entry) == Some(MediaKind::Sound) => "audio",
+        _ if media_kind(entry) == Some(MediaKind::Video) => "video",
         _ if Format::is_archive_name(entry.shown_name()) => "archive",
         _ => "file",
     }

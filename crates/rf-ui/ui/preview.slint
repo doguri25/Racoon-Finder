@@ -6,14 +6,15 @@
 //
 // The panel never takes the keys: nothing in it takes focus, and its text scrolls with the
 // wheel. Quick look takes every key while it shows and hands it to Rust (`key`), which uses
-// ← → Space Esc (and ⌘Y on macOS) and lets no other one reach the panes; ↑ ↓ PageUp PageDown
-// Home End scroll its text.
+// ← → Space Esc (and ⌘Y on macOS), and P M ↑ ↓ Shift+← Shift+→ for a sound or a video, and lets
+// no other one reach the panes; ↑ ↓ PageUp PageDown Home End scroll its text.
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
 import { ToolButton } from "widgets.slint";
 import { Shortcuts } from "shortcuts.slint";
+import { MediaBody, Playback } from "playback.slint";
 import { Tr } from "tr.slint";
 
 // What the preview has of the item: nothing to show (no item), its content on its way, or what
@@ -23,6 +24,8 @@ export enum PreviewKind {
     loading,
     image,
     text,
+    // A sound or a video.
+    media,
     folder,
     // The facts alone: a file that is no text, a link, a special file.
     plain,
@@ -63,8 +66,8 @@ export struct PreviewView {
     folder: bool,
     // Its kind, size and date: "PNG 이미지 · 1.2 MB · 2026-10-30 09:12".
     facts: string,
-    // What the content says: the image's size, the text's encoding, the folder's count, or why
-    // nothing shows.
+    // What the content says: the image's size, the text's encoding, the folder's count, how long
+    // a sound is, or why nothing shows.
     note: string,
     image: image,
     // The image is black letters on nothing: they take the color of the text.
@@ -77,6 +80,11 @@ export struct PreviewView {
     bytes: bool,
     // How many letters wide the columns of a table are (none: no table).
     columns: [int],
+    // A video, not a sound.
+    video: bool,
+    // The title of a song, and who made it and its album.
+    headline: string,
+    byline: string,
     // Which item it is: another number for each.
     item: int,
 }
@@ -272,9 +280,15 @@ component PreviewLines inherits ListView {
     }
 }
 
-// What the item holds: its image, its text, or its icon with what the preview says of it.
+// What the item holds: its image, its text, its sound, or its icon with what the preview says of
+// it.
 component PreviewBody inherits Rectangle {
     in property <PreviewView> view;
+    // In quick look; and whether a video moves here.
+    in property <bool> wide;
+    in property <bool> moves: true;
+    // What it says is under it.
+    out property <bool> noted: root.view.note != "" && (root.view.kind == PreviewKind.image || root.is-text || root.view.kind == PreviewKind.media);
     in property <length> icon-size;
     in property <length> text-size;
     property <bool> is-text: root.view.kind == PreviewKind.text;
@@ -326,7 +340,20 @@ component PreviewBody inherits Rectangle {
         key-count: root.scroll-count;
     }
 
-    if root.view.kind != PreviewKind.image && root.view.kind != PreviewKind.text: VerticalLayout {
+    if root.view.kind == PreviewKind.media: MediaBody {
+        name: root.view.name;
+        icon: root.view.icon;
+        still: root.view.image;
+        video: root.view.video;
+        headline: root.view.headline;
+        byline: root.view.byline;
+        icon-size: root.icon-size;
+        text-size: root.text-size;
+        wide: root.wide;
+        moves: root.moves;
+    }
+
+    if root.view.kind != PreviewKind.image && !root.is-text && root.view.kind != PreviewKind.media: VerticalLayout {
         alignment: center;
         spacing: Theme.gap-m;
 
@@ -353,6 +380,8 @@ component PreviewBody inherits Rectangle {
 // The preview panel, at the right end of the window while it shows (LAY-06).
 export component PreviewPanel inherits Rectangle {
     in property <PreviewView> view;
+    // A video moves in it: quick look, which would show it over it, is closed.
+    in property <bool> moves;
 
     background: Theme.panel;
     border-width: 1px;
@@ -373,9 +402,10 @@ export component PreviewPanel inherits Rectangle {
             color: Theme.text;
         }
 
-        PreviewBody {
+        body := PreviewBody {
             vertical-stretch: 1;
             view: root.view;
+            moves: root.moves;
             icon-size: 64px;
             text-size: Theme.font-small;
         }
@@ -397,9 +427,9 @@ export component PreviewPanel inherits Rectangle {
                 color: Theme.muted;
                 wrap: word-wrap;
             }
-            // The image's size and the text's encoding, under the facts (the others say theirs
-            // under the icon).
-            if root.view.kind == PreviewKind.image || root.view.kind == PreviewKind.text: Text {
+            // The image's size, the text's encoding and the sound's length, under the facts (the
+            // others say theirs under the icon).
+            if body.noted: Text {
                 text: root.view.note;
                 font-size: Theme.font-small;
                 color: Theme.muted;
@@ -416,6 +446,8 @@ export component QuickLook inherits Rectangle {
     // The hint at its foot: the keys to the other files and the one that closes it (Rust's words:
     // they hold the key).
     in property <string> hint;
+    // The one of a sound or a video that can play, with its own keys.
+    in property <string> player-hint;
     // A key while it shows: Rust decides what it does (`keys::quick_look_key`).
     callback key(text: string, ctrl: bool, shift: bool, alt: bool, meta: bool);
     callback closed();
@@ -492,6 +524,7 @@ export component QuickLook inherits Rectangle {
                 body := PreviewBody {
                     vertical-stretch: 1;
                     view: root.view;
+                    wide: true;
                     icon-size: 96px;
                     text-size: Theme.font-body;
                 }
@@ -500,14 +533,14 @@ export component QuickLook inherits Rectangle {
                     spacing: Theme.gap-m;
 
                     Text {
-                        text: root.view.kind == PreviewKind.image || root.view.kind == PreviewKind.text ? "\{root.view.facts} · \{root.view.note}" : root.view.facts;
+                        text: body.noted ? "\{root.view.facts} · \{root.view.note}" : root.view.facts;
                         font-size: Theme.font-small;
                         color: Theme.muted;
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
                     Text {
-                        text: root.hint;
+                        text: root.view.kind == PreviewKind.media && Playback.now.shown ? root.player-hint : root.hint;
                         font-size: Theme.font-small;
                         color: Theme.faint;
                     }

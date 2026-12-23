@@ -30,4 +30,17 @@ preview-no-codec = 이 그림을 읽는 코덱이 없습니다
 preview-no-codec-windows = 이 그림을 읽는 코덱이 없습니다. HEIC와 AVIF는 Microsoft Store의 HEIF 이미지 확장과 HEVC·AV1 비디오 확장이 있어야 보입니다
 preview-online-only = 온라인 전용 파일은 미리 보지 않습니다
 preview-locked = 암호로 잠긴 파일이라 미리 볼 수 없습니다
+# 소리의 비트레이트. $rate: 초당 킬로비트.
+preview-bitrate = { $rate } kbps
+# 소리나 동영상을 재생하지 못하는 까닭.
+media-no-feature = 이 시스템은 소리와 동영상을 재생하지 못합니다
+# 미디어 기능이 빠진 Windows(N)에서.
+media-no-feature-windows = Windows에 미디어 기능이 없습니다. 설정의 선택적 기능에서 미디어 기능 팩을 추가하면 재생할 수 있습니다
+media-no-codec = 이 형식을 재생하는 코덱이 없습니다
+media-no-codec-windows = 이 형식을 재생하는 코덱이 없습니다. HEVC와 AV1 동영상은 Microsoft Store의 비디오 확장이 있어야 재생됩니다
+media-no-sound-device = 소리를 낼 장치가 없습니다
+media-broken = 파일이 손상되어 재생할 수 없습니다
+media-gone = 파일을 찾을 수 없습니다
+# 화면 낭독기가 재생 위치로 듣는 말. $at, $length: "1분 20초".
+media-said = { $length } 중 { $at }
 preview-no-room = 창이 좁아 미리 보기 패널을 숨겼습니다. 창을 넓히면 다시 보입니다

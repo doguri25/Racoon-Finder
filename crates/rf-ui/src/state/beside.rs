@@ -69,6 +69,7 @@ impl AppState {
         self.set_photo_settings(settings.photos);
         self.set_text_settings(settings.text);
         self.set_pdf_settings(settings.pdf);
+        effects.extend(self.set_media_settings(settings.media));
         effects.extend(self.change_archive_settings(settings.archives));
         effects
     }

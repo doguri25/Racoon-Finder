@@ -29,9 +29,9 @@ use rf_ui::{
     FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph,
     JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PackView, PaneView,
     PasswordView, PatternView, PdfArea, PdfHeadingView, PdfPageView, PdfPicture, PdfSmallView,
-    PdfWindow, PhotoAct, PhotoFact, PhotoWindow, PickTarget, PickView, PreflightView, PreviewKind,
-    PreviewLine, PreviewView, PropertiesView, RecentRowView, RecoveryView, SearchView, StatusFit,
-    TextLineView, TextWindow, Theme, VisitEntry,
+    PdfWindow, PhotoAct, PhotoFact, PhotoWindow, PickTarget, PickView, Playback, PlayerView,
+    PreflightView, PreviewKind, PreviewLine, PreviewView, PropertiesView, RecentRowView,
+    RecoveryView, SearchView, StatusFit, TextLineView, TextWindow, Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -9020,6 +9020,196 @@ fn a_table_has_its_cells_in_columns_and_scrolls_across() {
         chord(&window, &[&shift, &left]);
     }
     assert!((cell("이름").x - before).abs() < 0.5);
+}
+
+/// A preview of the song or the video `name`, which can play and plays: 45 s of 3 minutes.
+fn media_of(name: &str, video: bool) -> (PreviewView, PlayerView) {
+    let view = PreviewView {
+        video,
+        ..preview_of(PreviewKind::Media, name, "3:00 · 320 kbps")
+    };
+    let now = PlayerView {
+        shown: true,
+        playing: true,
+        at: 0.25,
+        can_seek: true,
+        time: "0:45".into(),
+        length: "3:00".into(),
+        said: "3분 중 45초".into(),
+        volume: 0.5,
+        volume_said: "50%".into(),
+        ..PlayerView::default()
+    };
+    (view, now)
+}
+
+fn click_on(window: &MainWindow, element: &ElementHandle) {
+    let (x, y) = middle(element);
+    click_at(window, x, y);
+}
+
+#[test]
+fn a_song_shows_its_cover_and_its_names() {
+    let window = window();
+    window.set_show_preview(true);
+    let (view, now) = media_of("노래.mp3", false);
+    window.set_preview(PreviewView {
+        image: picture(40, 40),
+        headline: "봄날".into(),
+        byline: "가수 · 앨범".into(),
+        ..view.clone()
+    });
+    window.global::<Playback<'_>>().set_now(now.clone());
+    let cover = labelled(&window, "노래.mp3", AccessibleRole::Image);
+    // No larger than it is, over its names, its bar and its facts.
+    assert_eq!(cover[0].size(), LogicalSize::new(40.0, 40.0));
+    let tops: Vec<f32> = ["봄날", "가수 · 앨범", "노래.mp3", "3:00 · 320 kbps"]
+        .iter()
+        .map(|text| {
+            labelled(&window, text, AccessibleRole::Text)[0]
+                .absolute_position()
+                .y
+        })
+        .collect();
+    assert!(tops.is_sorted(), "{tops:?}");
+    let place = labelled(&window, "재생 위치", AccessibleRole::Slider);
+    let place = place[0].absolute_position().y;
+    assert!(tops[1] < place && place < tops[2], "{place} in {tops:?}");
+
+    // One without them, in an archive: its icon and its facts, and nothing to press.
+    window.set_preview(view);
+    window
+        .global::<Playback<'_>>()
+        .set_now(PlayerView::default());
+    assert_eq!(
+        labelled(&window, "재생 위치", AccessibleRole::Slider).len(),
+        0
+    );
+    assert_eq!(
+        labelled(&window, "일시 정지", AccessibleRole::Button).len(),
+        0
+    );
+    // What does not play says why.
+    window.global::<Playback<'_>>().set_now(PlayerView {
+        playing: false,
+        can_seek: false,
+        trouble: "이 형식을 재생하는 코덱이 없습니다".into(),
+        ..now
+    });
+    let why = labelled(
+        &window,
+        "이 형식을 재생하는 코덱이 없습니다",
+        AccessibleRole::Text,
+    );
+    assert_eq!(why.len(), 1);
+    assert_eq!(labelled(&window, "재생", AccessibleRole::Button).len(), 1);
+}
+
+#[test]
+fn the_bar_of_a_film_seeks_and_plays() {
+    let window = window();
+    let (view, now) = media_of("영화.mp4", true);
+    let calls = Calls::default();
+    let bar = window.global::<Playback<'_>>();
+    let record = calls.clone();
+    bar.on_toggled(move || record.note("toggled".to_owned()));
+    let record = calls.clone();
+    bar.on_sought(move |part| record.note(format!("sought {part:.1}")));
+    let record = calls.clone();
+    bar.on_volume_chosen(move |part| record.note(format!("volume {part:.1}")));
+    let record = calls.clone();
+    bar.on_mute_toggled(move || record.note("mute".to_owned()));
+    window.set_preview(PreviewView {
+        image: picture(16, 9),
+        ..view
+    });
+    bar.set_now(now.clone());
+    for quick_look in [false, true] {
+        window.set_show_preview(!quick_look);
+        window.set_quick_look(quick_look);
+        settle();
+        let one = |name: &str, role| {
+            let found = labelled(&window, name, role);
+            assert_eq!(found.len(), 1, "{name} with quick look {quick_look}");
+            found[0].clone()
+        };
+        // The picture fills the room, and a press on it is one on the button.
+        let film = one("영화.mp4", AccessibleRole::Image);
+        assert!(film.size().width > 150.0, "{:?}", film.size());
+        click_on(&window, &film);
+        click_on(&window, &one("일시 정지", AccessibleRole::Button));
+        assert_eq!(calls.take(), ["toggled", "toggled"]);
+        // A press on the bar goes there, and it follows the pointer until it is let go.
+        let place = one("재생 위치", AccessibleRole::Slider);
+        let (at, size) = (place.absolute_position(), place.size());
+        let point = |part: f32| {
+            LogicalPosition::new(
+                at.x + 6.0 + (size.width - 12.0) * part,
+                at.y + size.height / 2.0,
+            )
+        };
+        let button = slint::platform::PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerPressed {
+                position: point(0.5),
+                button,
+            },
+            WindowEvent::PointerMoved {
+                position: point(0.8),
+            },
+            WindowEvent::PointerMoved {
+                position: LogicalPosition::new(4000.0, at.y),
+            },
+            WindowEvent::PointerReleased {
+                position: point(1.0),
+                button,
+            },
+            WindowEvent::PointerMoved {
+                position: point(0.1),
+            },
+        ] {
+            window.window().dispatch_event(event);
+        }
+        assert_eq!(
+            calls.take()[..3],
+            ["sought 0.5", "sought 0.8", "sought 1.0"]
+        );
+        click_on(&window, &one("음량", AccessibleRole::Slider));
+        click_on(&window, &one("음소거", AccessibleRole::Button));
+        assert_eq!(calls.take(), ["volume 0.5", "mute"]);
+    }
+    // How long it is is not known: its place cannot be chosen.
+    bar.set_now(PlayerView {
+        can_seek: false,
+        ..now
+    });
+    let place = labelled(&window, "재생 위치", AccessibleRole::Slider);
+    click_on(&window, &place[0]);
+    assert_eq!(calls.take(), Vec::<String>::new());
+}
+
+#[test]
+fn a_reader_hears_where_the_film_is() {
+    let window = window();
+    let (view, now) = media_of("영화.mp4", true);
+    let calls = Calls::default();
+    let bar = window.global::<Playback<'_>>();
+    let record = calls.clone();
+    bar.on_sought(move |part| record.note(format!("sought {part:.2}")));
+    let record = calls.clone();
+    bar.on_volume_chosen(move |part| record.note(format!("volume {part:.1}")));
+    window.set_show_preview(true);
+    window.set_preview(view);
+    bar.set_now(now);
+    let place = &labelled(&window, "재생 위치", AccessibleRole::Slider)[0];
+    assert_eq!(place.accessible_value().as_deref(), Some("3분 중 45초"));
+    place.invoke_accessible_increment_action();
+    place.invoke_accessible_decrement_action();
+    assert_eq!(calls.take(), ["sought 0.30", "sought 0.20"]);
+    let volume = &labelled(&window, "음량", AccessibleRole::Slider)[0];
+    assert_eq!(volume.accessible_value().as_deref(), Some("50%"));
+    volume.invoke_accessible_decrement_action();
+    assert_eq!(calls.take(), ["volume 0.4"]);
 }
 
 /// Shows one file after another, each scrolled down before the next one comes, which begins at its

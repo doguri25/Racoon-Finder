@@ -1,0 +1,316 @@
+// A sound or a video in the preview panel and in quick look (VIEW-03): the picture, the names of a
+// song, and under them the bar with ▶, how far it is and how loud it plays.
+//
+// Rust says how it is (`Playback.now`, `ui_bridge::player_view`) and hears what is pressed. Nothing
+// here takes the keys: those of quick look are Rust's (`keys::quick_look_key`).
+
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { ToolButton } from "widgets.slint";
+import { Shortcuts } from "shortcuts.slint";
+import { Tr } from "tr.slint";
+
+export struct PlayerView {
+    // It can play: a file in an archive only shows.
+    shown: bool,
+    playing: bool,
+    // How far it is, 0 to 1, and whether it can go elsewhere: how long it is is known.
+    at: float,
+    can-seek: bool,
+    time: string,
+    length: string,
+    // The two for the reader of the screen.
+    said: string,
+    // 0 to 1.
+    volume: float,
+    volume-said: string,
+    muted: bool,
+    // A picture of the video that plays.
+    moving: bool,
+    frame: image,
+    // Why it does not play; empty when it does.
+    trouble: string,
+}
+
+export global Playback {
+    in property <PlayerView> now;
+    // ▶ or ⏸, or a press on the picture.
+    callback toggled();
+    // The bars, 0 to 1.
+    callback sought(part: float);
+    callback volume-chosen(part: float);
+    callback mute-toggled();
+}
+
+// A bar to press and to drag, 0 to 1: how far it is, or how loud.
+component TrackBar inherits Rectangle {
+    in property <float> value;
+    in property <bool> enabled: true;
+    in property <string> label;
+    in property <string> said;
+    // How far the reader of the screen moves it at once.
+    in property <float> step;
+    callback chosen(part: float);
+    property <length> knob: 12px;
+
+    height: 20px;
+    min-width: 2 * root.knob;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.said;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => {
+        root.move-by(root.step);
+    }
+    accessible-action-decrement => {
+        root.move-by(-root.step);
+    }
+
+    function move-by(by: float) {
+        if (root.enabled) {
+            root.chosen(clamp(root.value + by, 0, 1));
+        }
+    }
+
+    function choose(x: length) {
+        root.chosen(clamp((x - root.knob / 2) / max(1px, root.width - root.knob), 0, 1));
+    }
+
+    line := Rectangle {
+        x: root.knob / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.width - root.knob;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.border;
+
+        Rectangle {
+            x: 0px;
+            width: parent.width * clamp(root.value, 0, 1);
+            border-radius: 2px;
+            background: root.enabled ? Theme.accent : transparent;
+        }
+    }
+    if root.enabled: Rectangle {
+        x: line.width * clamp(root.value, 0, 1);
+        y: (parent.height - self.height) / 2;
+        width: root.knob;
+        height: root.knob;
+        border-radius: root.knob / 2;
+        background: Theme.accent;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.choose(self.mouse-x);
+            }
+        }
+        moved => {
+            root.choose(self.mouse-x);
+        }
+    }
+}
+
+component PlayButton inherits ToolButton {
+    icon: Playback.now.playing ? "pause" : "play";
+    label: Playback.now.playing ? Tr.media-pause : Tr.media-play;
+    clicked => {
+        Playback.toggled();
+    }
+}
+
+component PlaceBar inherits TrackBar {
+    value: Playback.now.at;
+    enabled: Playback.now.can-seek;
+    label: Tr.media-position;
+    said: Playback.now.said;
+    step: 0.05;
+    chosen(part) => {
+        Playback.sought(part);
+    }
+}
+
+component MuteButton inherits ToolButton {
+    icon: Playback.now.muted ? "speaker-off" : "speaker";
+    label: Playback.now.muted ? Tr.media-unmute : Tr.media-mute;
+    clicked => {
+        Playback.mute-toggled();
+    }
+}
+
+component VolumeBar inherits TrackBar {
+    value: Playback.now.muted ? 0 : Playback.now.volume;
+    label: Tr.media-volume;
+    said: Playback.now.volume-said;
+    step: 0.1;
+    chosen(part) => {
+        Playback.volume-chosen(part);
+    }
+}
+
+component TimeText inherits Text {
+    font-size: Theme.font-small;
+    color: Theme.muted;
+    vertical-alignment: center;
+    // The bar of the place says it.
+    accessible-role: none;
+}
+
+// The bar under the picture: in one line in quick look, in two in the panel, which is narrow. The
+// keys work in quick look alone, so only its buttons name them.
+component PlayerBar inherits Rectangle {
+    in property <bool> wide;
+
+    VerticalLayout {
+        if root.wide: HorizontalLayout {
+            spacing: Theme.gap-s;
+
+            PlayButton {
+                keys: Shortcuts.player-play;
+            }
+            TimeText {
+                text: Playback.now.time;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+
+                PlaceBar { }
+            }
+            TimeText {
+                text: Playback.now.length;
+            }
+            MuteButton {
+                keys: Shortcuts.player-mute;
+            }
+            VerticalLayout {
+                alignment: center;
+
+                VolumeBar {
+                    width: 96px;
+                }
+            }
+        }
+        if !root.wide: PlaceBar { }
+        if !root.wide: HorizontalLayout {
+            spacing: Theme.gap-xs;
+
+            PlayButton { }
+            TimeText {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: Playback.now.length == "" ? Playback.now.time : "\{Playback.now.time} / \{Playback.now.length}";
+                overflow: elide;
+            }
+            MuteButton { }
+            VerticalLayout {
+                alignment: center;
+
+                VolumeBar {
+                    width: 64px;
+                }
+            }
+        }
+    }
+}
+
+// What a sound or a video holds: its picture (a video's as large as the room lets it be, that of an
+// album no larger than it is) or its icon, the names of a song, and the bar.
+export component MediaBody inherits Rectangle {
+    in property <string> name;
+    in property <string> icon;
+    in property <image> still;
+    in property <bool> video;
+    in property <string> headline;
+    in property <string> byline;
+    in property <length> icon-size;
+    in property <length> text-size;
+    // In quick look.
+    in property <bool> wide;
+    // The pictures of the video that plays show here: in quick look, not in the panel behind it.
+    in property <bool> moves;
+    property <bool> moving: root.moves && Playback.now.moving;
+    property <image> picture: root.moving ? Playback.now.frame : root.still;
+
+    VerticalLayout {
+        spacing: Theme.gap-s;
+
+        area := Rectangle {
+            vertical-stretch: 1;
+            min-height: 0px;
+            clip: true;
+
+            if root.picture.width > 0: Image {
+                property <float> fit: min(parent.width / (root.picture.width * 1px), parent.height / (root.picture.height * 1px));
+                property <float> scale: root.video ? self.fit : min(1, self.fit);
+                width: root.picture.width * 1px * self.scale;
+                height: root.picture.height * 1px * self.scale;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                source: root.picture;
+                image-fit: fill;
+                accessible-role: image;
+                accessible-label: root.name;
+            }
+            if root.picture.width == 0: Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: root.icon-size;
+                height: root.icon-size;
+                stroke-width: 1.2px;
+                name: root.icon;
+                color: Theme.muted;
+            }
+            // A video that waits has a mark to press: the whole picture is.
+            if root.video && Playback.now.shown && !Playback.now.playing && Playback.now.trouble == "" && root.picture.width > 0: Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 56px;
+                height: 56px;
+                border-radius: self.width / 2;
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                Icon {
+                    width: 28px;
+                    height: 28px;
+                    name: "play";
+                }
+            }
+            TouchArea {
+                enabled: Playback.now.shown;
+                clicked => {
+                    Playback.toggled();
+                }
+            }
+        }
+        if root.headline != "": Text {
+            text: root.headline;
+            font-size: root.text-size;
+            font-weight: 700;
+            color: Theme.text;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.byline != "": Text {
+            text: root.byline;
+            font-size: root.text-size;
+            color: Theme.muted;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if Playback.now.trouble != "": Text {
+            text: Playback.now.trouble;
+            font-size: root.text-size;
+            color: Theme.muted;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if Playback.now.shown: PlayerBar {
+            wide: root.wide;
+        }
+    }
+}

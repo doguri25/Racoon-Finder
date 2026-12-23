@@ -664,7 +664,7 @@ Everything처럼 전체 드라이브의 파일 이름을 미리 색인해 두고
 | 압축 | 순수 Rust 크레이트만 쓴다: `zip`(ZIP), `sevenz-rust2`(7z), `rars`(RAR 해제)와 압축 방식별 크레이트. ZIP의 목록, TAR, 디스크 이미지(ISO 9660, UDF), CAB의 틀은 `rf-archive`가 직접 읽는다 |
 | PDF | 순수 Rust 크레이트 `hayro`(읽기, 그리기). 따로 싣는 바이너리가 없다. 앱이 자기 자신을 한 번 더 띄워 읽고, 그 프로세스에 메모리와 시간의 한도를 둔다 |
 | 이미지 | OS 코덱(WIC, ImageIO) 우선, 부족한 형식은 Rust `image` 크레이트와 libavif·dav1d로 보완 |
-| 미디어 재생 | Windows Media Foundation, macOS AVFoundation |
+| 미디어 재생 | Windows Media Foundation, macOS AVFoundation. 창을 따로 띄우지 않고 장면을 픽셀로 받아 앱이 그린다. Windows N 판에는 Media Foundation이 없으므로 링크하지 않고 실행할 때 찾는다. 태그와 길이는 OS 없이 읽는다: 소리는 순수 Rust 크레이트 `lofty`, 동영상은 `rf-preview`가 직접 |
 | 오디오·비디오 변환 | FFmpeg LGPL 빌드(선택 다운로드, 별도 프로세스 실행) |
 | 해시 | xxHash3, BLAKE3, SHA-2 |
 | 파일 색인 | Windows: NTFS MFT·USN 변경 저널(`DeviceIoControl`). macOS: `getattrlistbulk` + FSEvents, LaunchAgent는 `SMAppService`로 등록(앱 번들 밖에 파일을 만들지 않음). 색인 자료구조와 검색 엔진은 Rust로 자체 구현 |
@@ -753,6 +753,7 @@ Racoon-Finder/         저장소(이름은 Q1 이전 철자 그대로)
 | Apache OpenDAL | Apache-2.0 | 예(GPLv3와 호환) | 내장 |
 | 압축 크레이트(`zip`, `sevenz-rust2`, `rars`, `flate2`, `ruzstd`, `libbz2-rs`, `lzma-rust2`, `lz4_flex`, `lzxd`) | MIT / Apache-2.0, `libbz2-rs`는 bzip2-1.0.6 | 예 | 내장 |
 | `hayro` | Apache-2.0 / MIT | 예 | 내장 |
+| `lofty` | MIT / Apache-2.0 | 예 | 내장 |
 | SQLite | 퍼블릭 도메인 | 예 | 내장 |
 | Project Fluent(fluent-rs) | Apache-2.0 / MIT | 예 | 내장 |
 | libavif, dav1d | BSD-2 | 예 | 내장 |
