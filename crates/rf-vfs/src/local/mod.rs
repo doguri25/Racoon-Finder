@@ -17,8 +17,8 @@ use rf_platform::{DiskId, Medium, Mount, Shortcut, TrashStamp};
 use crate::cancel::CancelToken;
 use crate::pack::{MakeMode, MakeStream};
 use crate::provider::{
-    Capabilities, DeleteMode, Deleted, DiskSpace, Extras, LinkTarget, MetadataPatch, Provider,
-    ReadStream, RenameMode, WriteMode, WriteStream,
+    Capabilities, DeleteMode, Deleted, DiskSpace, Extras, LinkTarget, MetadataPatch, Presence,
+    Provider, ReadStream, RenameMode, WriteMode, WriteStream,
 };
 use crate::watch::{WatchHandle, WatchSink};
 
@@ -197,6 +197,10 @@ impl Provider for LocalProvider {
     fn flush_drive(&self, path: &VPath) -> Result<()> {
         rf_platform::flush_drive(&native(path)?)
             .map_err(|e| Error::io("flush_drive", path.clone(), e))
+    }
+
+    fn presence(&self, folder: &VPath) -> Result<Option<Box<dyn Presence>>> {
+        ops::presence(folder)
     }
 
     fn open_resumed(&self, path: &VPath, at: u64) -> Result<Box<dyn WriteStream>> {

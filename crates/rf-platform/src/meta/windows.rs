@@ -187,7 +187,10 @@ fn copy_stream(
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(with_stream(target, stream))
         .map_err(|e| Error::io("copy_extras", to.clone(), e))?;
-    io::copy(&mut reader, &mut writer).map_err(|e| Error::io("copy_extras", to.clone(), e))?;
+    // A stream has a content of its own, which goes out by itself.
+    io::copy(&mut reader, &mut writer)
+        .and_then(|_| crate::fsops::write_out_open(&writer))
+        .map_err(|e| Error::io("copy_extras", to.clone(), e))?;
     Ok(())
 }
 

@@ -40,6 +40,30 @@ pub fn sync_file(file: &File) -> io::Result<()> {
     imp::sync_file(file)
 }
 
+#[cfg(windows)]
+pub(crate) use imp::write_out_open;
+
+/// Whether the system sees to it that what was written to `file` reaches its disk also once the file is
+/// closed, so that [`write_out`] can be asked for that later: whether a file system of the system itself
+/// has it on a disk of this computer.
+///
+/// A network folder, or a file system that is a program, may take what is written and find out later that
+/// it has no room for it. It says so once, to who wrote it: at the next sync of that open file, or as that
+/// is closed, which nobody hears. So such a file is to be synced before it is closed ([`sync_file`]).
+pub fn outlives_close(file: &File) -> bool {
+    own_volume(file).is_some()
+}
+
+/// The number of the volume `file` is on, when that is one [`outlives_close`] says yes for.
+pub(crate) use imp::own_volume;
+
+/// Opens the folder `path` so that it can be flushed. Anything else is refused.
+pub(crate) use imp::open_dir_to_flush;
+
+/// Fails when `folder`, which was opened at `path`, is not what is there now, or its volume was gone
+/// meanwhile.
+pub(crate) use imp::is_still_there;
+
 /// Writes the content of the file `path` out to its drive, whoever wrote it, and says whether the drive
 /// may still have it in its own cache: then it gives the number of the volume, and the content is durable
 /// once [`flush_drive`] has flushed any file of that volume. `None` when it is durable already, as after
@@ -217,14 +241,14 @@ fn full_or_plain_sync(
     }
 }
 
-/// The Windows error codes with which `FlushFileBuffers` says that the file system cannot flush
-/// a folder: `ERROR_INVALID_FUNCTION` (1), `ERROR_NOT_SUPPORTED` (50) and
+/// The Windows error codes with which a file system says that it cannot flush a folder, or not in the way
+/// it is asked to: `ERROR_INVALID_FUNCTION` (1), `ERROR_NOT_SUPPORTED` (50) and
 /// `ERROR_INVALID_PARAMETER` (87).
 #[cfg_attr(
     not(windows),
     allow(dead_code, reason = "used on Windows; tested on every OS")
 )]
-const NO_FOLDER_FLUSH: [i32; 3] = [1, 50, 87];
+const NO_FLUSH: [i32; 3] = [1, 50, 87];
 
 /// The access rights [`sync_dir`] opens a folder with on Windows, in the order it tries them:
 /// `FILE_WRITE_DATA` (2, for a folder the right to add a file), then `FILE_APPEND_DATA` (4,
@@ -260,7 +284,7 @@ fn open_for_flush<T>(mut open: impl FnMut(u32) -> io::Result<T>) -> io::Result<T
 }
 
 /// The result of a folder flush on Windows: `Ok` when `flushed` failed only because the file
-/// system cannot flush a folder ([`NO_FOLDER_FLUSH`]), else `flushed` itself.
+/// system cannot flush a folder ([`NO_FLUSH`]), else `flushed` itself.
 #[cfg_attr(
     not(windows),
     allow(dead_code, reason = "used on Windows; tested on every OS")
@@ -270,7 +294,7 @@ fn folder_flushed(flushed: io::Result<()>) -> io::Result<()> {
         Err(error)
             if error
                 .raw_os_error()
-                .is_some_and(|code| NO_FOLDER_FLUSH.contains(&code)) =>
+                .is_some_and(|code| NO_FLUSH.contains(&code)) =>
         {
             Ok(())
         }
@@ -303,6 +327,7 @@ fn folder_synced(synced: io::Result<()>) -> io::Result<()> {
 mod imp {
     use std::fs::File;
     use std::io;
+    use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
     use rustix::fs::{CWD, FileType, Mode, OFlags, RenameFlags, renameat_with};
@@ -320,6 +345,43 @@ mod imp {
         file.sync_all()
     }
 
+    pub fn own_volume(file: &File) -> Option<u64> {
+        if is_own(file) {
+            Some(file.metadata().ok()?.dev())
+        } else {
+            None
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_own(file: &File) -> bool {
+        const LOCAL: u32 = 0x1000;
+        const OWN: [&str; 4] = ["apfs", "hfs", "exfat", "msdos"];
+        rustix::fs::fstatfs(file).is_ok_and(|stat| {
+            let name = stat.f_fstypename.iter().take_while(|&&c| c != 0);
+            let name: Vec<u8> = name.map(|&c| u8::from_ne_bytes(c.to_ne_bytes())).collect();
+            stat.f_flags & LOCAL != 0 && OWN.iter().any(|own| own.as_bytes() == name)
+        })
+    }
+
+    /// ext2 to 4, XFS, Btrfs, F2FS, bcachefs, FAT, exFAT, tmpfs, and overlayfs, which is on one of them.
+    #[cfg(not(target_os = "macos"))]
+    fn is_own(file: &File) -> bool {
+        const OWN: [u64; 9] = [
+            0xEF53,
+            0x5846_5342,
+            0x9123_683E,
+            0xF2F5_2010,
+            0xCA45_1A4E,
+            0x4D44,
+            0x2011_BAB0,
+            0x0102_1994,
+            0x794C_7630,
+        ];
+        rustix::fs::fstatfs(file)
+            .is_ok_and(|stat| u64::try_from(stat.f_type).is_ok_and(|kind| OWN.contains(&kind)))
+    }
+
     /// Any open file will do for a sync, also one that is only read.
     pub fn open_to_flush(path: &Path) -> io::Result<File> {
         let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -328,8 +390,6 @@ mod imp {
 
     #[cfg(target_os = "macos")]
     pub fn write_out(path: &Path) -> io::Result<Option<u64>> {
-        use std::os::unix::fs::MetadataExt;
-
         let file = open_to_flush(path)?;
         rustix::fs::fsync(&file)?;
         Ok(Some(file.metadata()?.dev()))
@@ -340,10 +400,22 @@ mod imp {
         sync_file(&open_to_flush(path)?).map(|()| None)
     }
 
-    pub fn sync_dir(path: &Path) -> io::Result<()> {
+    pub fn open_dir_to_flush(path: &Path) -> io::Result<File> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let dir = File::from(rustix::fs::open(path, flags, Mode::empty())?);
-        folder_synced(sync_file(&dir))
+        Ok(File::from(rustix::fs::open(path, flags, Mode::empty())?))
+    }
+
+    pub fn sync_dir(path: &Path) -> io::Result<()> {
+        folder_synced(sync_file(&open_dir_to_flush(path)?))
+    }
+
+    pub fn is_still_there(folder: &File, path: &Path) -> io::Result<()> {
+        let (was, is) = (folder.metadata()?, std::fs::metadata(path)?);
+        if (was.dev(), was.ino()) == (is.dev(), is.ino()) {
+            Ok(())
+        } else {
+            Err(rustix::io::Errno::NXIO.into())
+        }
     }
 
     pub fn open_regular_file(path: &Path) -> io::Result<File> {
@@ -394,11 +466,13 @@ mod imp {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use std::path::Path;
+    use std::thread;
+    use std::time::Duration;
 
     use windows::Wdk::Storage::FileSystem::{
         FileFsDeviceInformation, NtFlushBuffersFileEx, NtQueryVolumeInformationFile,
     };
-    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Foundation::{ERROR_SHARING_VIOLATION, HANDLE, RtlNtStatusToDosError};
     use windows::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetVolumeInformationByHandleW,
         MOVE_FILE_FLAGS, MoveFileExW,
@@ -414,21 +488,50 @@ mod imp {
         file.sync_all()
     }
 
+    /// What looks at each new file, against viruses or for a search, may keep others from it meanwhile. That
+    /// is waited for, but not for long.
     pub fn open_to_flush(path: &Path) -> io::Result<File> {
-        OpenOptions::new()
-            .write(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-            .open(path)
+        const TRIES: usize = 10;
+        const PAUSE: Duration = Duration::from_millis(20);
+        let open = || {
+            OpenOptions::new()
+                .write(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+                .open(path)
+        };
+        let violated = Some(ERROR_SHARING_VIOLATION.0.cast_signed());
+        for _ in 1..TRIES {
+            match open() {
+                Err(error) if error.raw_os_error() == violated => thread::sleep(PAUSE),
+                opened => return opened,
+            }
+        }
+        open()
     }
 
     pub fn write_out(path: &Path) -> io::Result<Option<u64>> {
-        let file = open_to_flush(path)?;
-        if let Some((volume, flags)) = volume_of(&file)
-            && written_out(&file, flags)
+        write_out_open(&open_to_flush(path)?)
+    }
+
+    /// [`write_out`] for a file, or a stream of one, that is open for writing.
+    pub fn write_out_open(file: &File) -> io::Result<Option<u64>> {
+        let flags = match volume_of(file) {
+            Some((number, name)) if name == "NTFS" => Some((number, FLUSH_FLAGS_FILE_DATA_ONLY)),
+            Some((number, name)) if name == "ReFS" => Some((number, FLUSH_FLAGS_NO_SYNC)),
+            _ => None,
+        };
+        if let Some((number, flags)) = flags
+            && written_out(file, flags)?
         {
-            return Ok(Some(volume));
+            return Ok(Some(number));
         }
         file.sync_all().map(|()| None)
+    }
+
+    pub fn own_volume(file: &File) -> Option<u64> {
+        const OWN: [&str; 5] = ["NTFS", "ReFS", "exFAT", "FAT32", "FAT"];
+        let (number, name) = volume_of(file)?;
+        OWN.contains(&name.as_str()).then_some(number)
     }
 
     /// `FILE_FS_DEVICE_INFORMATION`; kept here so the feature module that defines it is not needed.
@@ -464,10 +567,10 @@ mod imp {
         answer.is_ok() && device.characteristics & REMOTE == 0
     }
 
-    /// The number of the volume `file` is on, when that is one whose files can be written out without a
-    /// flush of the drive, and the flags for that. What another machine keeps is none, whatever that
-    /// calls its file system: nobody says what becomes of the flags on the way there.
-    fn volume_of(file: &File) -> Option<(u64, u32)> {
+    /// The number of the volume `file` is on, and the name of its file system. What another machine keeps
+    /// has none, whatever that calls its file system: nobody says what becomes of what is asked of it on
+    /// the way there.
+    fn volume_of(file: &File) -> Option<(u64, String)> {
         if !is_here(file) {
             return None;
         }
@@ -487,16 +590,12 @@ mod imp {
         }
         .ok()?;
         let end = name.iter().position(|&unit| unit == 0)?;
-        let flags = match String::from_utf16_lossy(&name[..end]).as_str() {
-            "NTFS" => FLUSH_FLAGS_FILE_DATA_ONLY,
-            "ReFS" => FLUSH_FLAGS_NO_SYNC,
-            _ => return None,
-        };
-        Some((u64::from(number), flags))
+        Some((u64::from(number), String::from_utf16_lossy(&name[..end])))
     }
 
-    /// Whether the system has written what `flags` say of `file` to its drive, without a flush of that.
-    fn written_out(file: &File, flags: u32) -> bool {
+    /// Has the system write what `flags` say of `file` to its drive, without a flush of that. `false` when
+    /// it cannot do that; then it has not tried.
+    fn written_out(file: &File, flags: u32) -> io::Result<bool> {
         let mut status = IO_STATUS_BLOCK::default();
         // SAFETY: the handle belongs to `file`, which is open for writing and waits for what is asked
         // of it; the call takes no parameters, and `status` is a live variable.
@@ -509,10 +608,21 @@ mod imp {
                 &raw mut status,
             )
         };
-        answer.is_ok()
+        if answer.is_ok() {
+            return Ok(true);
+        }
+        // SAFETY: it only looks a number up.
+        let code = unsafe { RtlNtStatusToDosError(answer) };
+        let error = io::Error::from_raw_os_error(i32::try_from(code).unwrap_or(i32::MAX));
+        let cannot = |code| super::NO_FLUSH.contains(&code);
+        if error.raw_os_error().is_some_and(cannot) {
+            Ok(false)
+        } else {
+            Err(error)
+        }
     }
 
-    pub fn sync_dir(path: &Path) -> io::Result<()> {
+    pub fn open_dir_to_flush(path: &Path) -> io::Result<File> {
         // Not `write(true)`: its `GENERIC_WRITE` needs every write right on the folder, which
         // a user does not have on `C:\`. The share mode stays std's, read, write and delete.
         let dir = super::open_for_flush(|access| {
@@ -525,7 +635,15 @@ mod imp {
         if !dir.metadata()?.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
-        folder_flushed(dir.sync_all())
+        Ok(dir)
+    }
+
+    pub fn sync_dir(path: &Path) -> io::Result<()> {
+        folder_flushed(open_dir_to_flush(path)?.sync_all())
+    }
+
+    pub fn is_still_there(folder: &File, _path: &Path) -> io::Result<()> {
+        folder_flushed(folder.sync_all())
     }
 
     pub fn open_regular_file(path: &Path) -> io::Result<File> {
@@ -555,10 +673,20 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        ACCESS_DENIED, FOLDER_FLUSH_ACCESS, LEASE_WAITS_MS, NO_FOLDER_FLUSH, NO_FULL_SYNC,
-        flush_drive, folder_flushed, folder_synced, full_or_plain_sync, is_not_a_regular_file,
-        not_a_regular_file, open_for_flush, open_waiting_out_leases, write_out,
+        ACCESS_DENIED, FOLDER_FLUSH_ACCESS, LEASE_WAITS_MS, NO_FLUSH, NO_FULL_SYNC, flush_drive,
+        folder_flushed, folder_synced, full_or_plain_sync, is_not_a_regular_file,
+        not_a_regular_file, open_for_flush, open_waiting_out_leases, outlives_close, write_out,
     };
+
+    /// What a disk of this computer has can be seen to later; what a program makes up cannot.
+    #[test]
+    fn who_keeps_a_file_is_known() {
+        assert!(outlives_close(&tempfile::tempfile().unwrap()));
+        #[cfg(target_os = "linux")]
+        assert!(!outlives_close(
+            &std::fs::File::open("/proc/self/status").unwrap()
+        ));
+    }
 
     /// Files are written out one by one, and the drive is flushed for all of them. Which systems leave
     /// something in the drive is known.
@@ -761,7 +889,7 @@ mod tests {
 
     #[test]
     fn only_a_file_system_that_cannot_flush_folders_counts_as_flushed() {
-        for code in NO_FOLDER_FLUSH {
+        for code in NO_FLUSH {
             folder_flushed(Err(io::Error::from_raw_os_error(code))).unwrap();
         }
         folder_flushed(Ok(())).unwrap();
@@ -802,7 +930,7 @@ mod tests {
             ERROR_INVALID_PARAMETER,
         ]
         .map(|code| i32::try_from(code.0).unwrap());
-        assert_eq!(NO_FOLDER_FLUSH, codes);
+        assert_eq!(NO_FLUSH, codes);
     }
 
     #[cfg(windows)]

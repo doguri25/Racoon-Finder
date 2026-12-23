@@ -315,7 +315,7 @@ impl Ctx<'_> {
     }
 
     /// Whether every volume of the job is there.
-    fn all_there(&self) -> bool {
+    pub(super) fn all_there(&self) -> bool {
         let mut volumes = self.places.volumes.iter();
         volumes.all(|volume| volume.is_there(&self.env.control))
     }

@@ -130,9 +130,9 @@ mod imp {
     };
     use windows::Win32::System::IO::DeviceIoControl;
     use windows::Win32::System::Ioctl::{
-        DUPLICATE_EXTENTS_DATA, FSCTL_DUPLICATE_EXTENTS_TO_FILE, FSCTL_GET_INTEGRITY_INFORMATION,
-        FSCTL_GET_INTEGRITY_INFORMATION_BUFFER, FSCTL_SET_INTEGRITY_INFORMATION,
-        FSCTL_SET_INTEGRITY_INFORMATION_BUFFER,
+        CHECKSUM_TYPE_NONE, DUPLICATE_EXTENTS_DATA, FSCTL_DUPLICATE_EXTENTS_TO_FILE,
+        FSCTL_GET_INTEGRITY_INFORMATION, FSCTL_GET_INTEGRITY_INFORMATION_BUFFER,
+        FSCTL_SET_INTEGRITY_INFORMATION, FSCTL_SET_INTEGRITY_INFORMATION_BUFFER,
     };
     use windows::Win32::System::SystemServices::FILE_SUPPORTS_BLOCK_REFCOUNTING;
 
@@ -155,40 +155,55 @@ mod imp {
         let Ok(made) = made else {
             return Ok(Shortcut::NotThis);
         };
-        if let Ok(length) = share(source, &made) {
-            return Ok(Shortcut::Taken(length));
-        }
+        let answer = if volume_of(source) == volume_of(&made) {
+            match share(source, &made) {
+                Ok(Some(length)) => return Ok(Shortcut::Taken(length)),
+                Ok(None) | Err(_) => Shortcut::NotThis,
+            }
+        } else {
+            Shortcut::NotHere
+        };
         drop(made);
         fs::remove_file(target)?;
-        // It is another volume, most likely.
-        Ok(Shortcut::NotHere)
+        Ok(answer)
     }
 
     /// Whether files of the volume that `file` is on can share blocks.
     fn is_able(file: &File) -> bool {
-        let mut flags = 0u32;
-        // SAFETY: the handle belongs to `file`, which stays open for the call, and `flags` is a writable
-        // `u32`.
+        volume_of(file).is_some_and(|(_, flags)| flags & FILE_SUPPORTS_BLOCK_REFCOUNTING != 0)
+    }
+
+    /// The number of the volume `file` is on, and what that can do.
+    fn volume_of(file: &File) -> Option<(u32, u32)> {
+        let (mut number, mut flags) = (0u32, 0u32);
+        // SAFETY: the handle belongs to `file`, which stays open for the call, and `number` and `flags` are
+        // writable `u32`s.
         let asked = unsafe {
             GetVolumeInformationByHandleW(
                 HANDLE(file.as_raw_handle()),
                 None,
-                None,
+                Some(&raw mut number),
                 None,
                 Some(&raw mut flags),
                 None,
             )
         };
-        asked.is_ok() && flags & FILE_SUPPORTS_BLOCK_REFCOUNTING != 0
+        asked.is_ok().then_some((number, flags))
     }
 
-    /// Gives the empty file `made` the blocks of `source`, and tells how long it is then.
-    fn share(source: &File, made: &File) -> io::Result<u64> {
+    /// Gives the empty file `made` the blocks of `source`, and tells how long it is then. `None` when the
+    /// folder of `made` has the content of its files kept with checksums, which that of `source` has not:
+    /// files share blocks only when they are alike in this, and it is not for a copy to end it.
+    fn share(source: &File, made: &File) -> io::Result<Option<u64>> {
         let meta = source.metadata()?;
         if meta.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE.0 != 0 {
             crate::sparse::mark_sparse(made)?;
         }
         let (wanted, has) = (integrity_of(source)?, integrity_of(made)?);
+        let none = u16::try_from(CHECKSUM_TYPE_NONE).unwrap_or_default();
+        if has.ChecksumAlgorithm != none && wanted.ChecksumAlgorithm == none {
+            return Ok(None);
+        }
         if (wanted.ChecksumAlgorithm, wanted.Flags) != (has.ChecksumAlgorithm, has.Flags) {
             let same = FSCTL_SET_INTEGRITY_INFORMATION_BUFFER {
                 ChecksumAlgorithm: wanted.ChecksumAlgorithm,
@@ -225,7 +240,7 @@ mod imp {
             at += size;
         }
         made.set_len(length)?;
-        Ok(length)
+        Ok(Some(length))
     }
 
     fn integrity_of(file: &File) -> io::Result<FSCTL_GET_INTEGRITY_INFORMATION_BUFFER> {

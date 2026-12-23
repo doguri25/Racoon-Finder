@@ -14,8 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 use rf_core::{Entry, Error, Result, Scheme, VPath, VolumeId};
 use rf_vfs::{
     CancelToken, Capabilities, DataRanges, DeleteMode, Deleted, DiskId, DiskSpace, LinkTarget,
-    LocalProvider, MakeMode, MakeStream, Medium, MetadataPatch, Mount, Password, Provider,
-    ReadStream, RenameMode, Shortcut, TrashItem, Vfs, WatchHandle, WatchSink, WriteMode,
+    LocalProvider, MakeMode, MakeStream, Medium, MetadataPatch, Mount, Password, Presence,
+    Provider, ReadStream, RenameMode, Shortcut, TrashItem, Vfs, WatchHandle, WatchSink, WriteMode,
     WriteStream,
 };
 
@@ -449,9 +449,13 @@ pub enum Fault {
     TrashInto { root: PathBuf },
     /// The folder `under` is a drive that can be pulled out: [`FaultyProvider::unplug`] does it, and
     /// so does the first write that takes what was written to it past `after` bytes. What is open on
-    /// it then fails as the system fails it, and the paths on it are not found, until
-    /// [`FaultyProvider::plug_in`].
+    /// it then fails for good, as the system fails it, and the paths on it are not found until
+    /// [`FaultyProvider::plug_in`]. What it was not given for sure is lost: such a file is as long as it
+    /// was, and has zeros in it.
     Drive { under: VPath, after: Option<u64> },
+    /// There is room for `bytes` bytes in the files of the folder `under`, not counting its folders. A write
+    /// that would take more fails as on a full disk.
+    Room { under: VPath, bytes: u64 },
     /// What is at `under` or in it is on the disk `id`; the innermost of several counts.
     Disk { under: VPath, id: &'static str },
     /// Which disk what is at `under` or in it is on is not known, and is not told before
@@ -567,6 +571,64 @@ struct Drive {
     taken: u64,
     /// How often it was asked whether it is there.
     asked: usize,
+    /// How often it was pulled out.
+    pulls: u32,
+    /// The files it may lose something of, and how much of each it has for sure.
+    unsure: HashMap<VPath, u64>,
+    /// Those of them that it has in its cache.
+    cached: HashSet<VPath>,
+}
+
+impl Drive {
+    /// Pulls it out.
+    fn pull(&mut self) {
+        if std::mem::replace(&mut self.out, true) {
+            return;
+        }
+        self.pulls += 1;
+        self.cached.clear();
+        for (path, sure) in self.unsure.drain() {
+            // One that was removed has nothing to lose.
+            if let Some(path) = path.to_extended_length()
+                && let Ok(mut file) = std::fs::File::options().write(true).open(path)
+                && let Ok(length) = file.metadata().map(|meta| meta.len())
+                && file.seek(SeekFrom::Start(sure)).is_ok()
+            {
+                let lost = length.saturating_sub(sure);
+                let _ = io::copy(&mut io::repeat(0).take(lost), &mut file);
+            }
+        }
+    }
+
+    /// Fails when it is out, or was pulled out since it had been `pulls` times.
+    fn stayed(&self, pulls: u32) -> io::Result<()> {
+        if self.out || self.pulls != pulls {
+            Err(gone())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// The [`Fault::Drive`], as it was when somebody took note of it.
+#[derive(Debug)]
+struct DriveWas {
+    pulls: u32,
+    shared: Arc<Shared>,
+    folder: VPath,
+    inner: Option<Box<dyn Presence>>,
+}
+
+impl Presence for DriveWas {
+    fn volume(&self) -> u64 {
+        u64::MAX
+    }
+
+    fn confirm(&self) -> Result<()> {
+        let stayed = self.shared.lock().drive.stayed(self.pulls);
+        stayed.map_err(|e| Error::io("confirm", self.folder.clone(), e))?;
+        self.inner.as_ref().map_or(Ok(()), |inner| inner.confirm())
+    }
 }
 
 /// One hold: whether a call has stopped at it, and whether it was let go.
@@ -683,11 +745,39 @@ impl FaultyProvider {
                 .collect(),
             no_holes: self.faults.contains(&Fault::NoHoles),
             drive: self.drive(path),
+            pulls: self.shared.lock().drive.pulls,
+            room: self.faults.iter().find_map(|fault| match fault {
+                Fault::Room { under, bytes } if path.starts_with(under) => {
+                    Some((under.to_extended_length()?, *bytes))
+                }
+                _ => None,
+            }),
+            place: 0,
             written: 0,
             started: false,
             struck: None,
             shared: Arc::clone(&self.shared),
         }
+    }
+
+    /// As [`faulty`](Self::faulty), for a file that is there for sure up to `at` and is written on from
+    /// there. When the [`Fault::Drive`] was pulled out while it was opened, after `pulls` times before,
+    /// the first write tells.
+    fn opened(
+        &self,
+        inner: Box<dyn WriteStream>,
+        path: &VPath,
+        file: usize,
+        pulls: Option<u32>,
+        at: u64,
+    ) -> FaultyWriter<dyn WriteStream> {
+        let _ = self.note(path, pulls, |drive| {
+            drive.unsure.insert(path.clone(), at);
+        });
+        let mut writer = self.faulty(inner, path, file);
+        writer.pulls = pulls.unwrap_or_default();
+        writer.place = at;
+        writer
     }
 
     /// When `path` is on the [`Fault::Drive`], how much that takes before it is pulled out.
@@ -709,9 +799,31 @@ impl FaultyProvider {
         Ok(())
     }
 
+    /// How often the [`Fault::Drive`] was pulled out, when `path` is on it. Fails as
+    /// [`reach`](Self::reach) does.
+    fn pulls(&self, path: &VPath) -> Result<Option<u32>> {
+        self.reach(path)?;
+        let pulls = self.shared.lock().drive.pulls;
+        Ok(self.drive(path).map(|_| pulls))
+    }
+
+    /// Notes what has become of files on the [`Fault::Drive`], when that was pulled out `pulls` times
+    /// before it was begun. Fails when it was again since.
+    fn note(&self, path: &VPath, pulls: Option<u32>, note: impl FnOnce(&mut Drive)) -> Result<()> {
+        let Some(pulls) = pulls else {
+            return Ok(());
+        };
+        let drive = &mut self.shared.lock().drive;
+        drive
+            .stayed(pulls)
+            .map_err(|e| Error::io("reach", path.clone(), e))?;
+        note(drive);
+        Ok(())
+    }
+
     /// Pulls the [`Fault::Drive`] out.
     pub fn unplug(&self) {
-        self.shared.set(|signals| signals.drive.out = true);
+        self.shared.set(|signals| signals.drive.pull());
     }
 
     /// How often the [`Fault::Drive`] was asked whether it is there.
@@ -1025,6 +1137,13 @@ impl Provider for FaultyProvider {
             return Err(Error::io("rename", from.clone(), error));
         }
         self.inner.rename(from, to, mode)?;
+        {
+            let drive = &mut self.shared.lock().drive;
+            drive.unsure.remove(to);
+            if let Some(sure) = drive.unsure.remove(from) {
+                drive.unsure.insert(to.clone(), sure);
+            }
+        }
         self.counters().did.push(Did::Named(to.clone()));
         if self.faults.contains(&Fault::RenameSaysItFailed { call }) {
             return Err(refused(from));
@@ -1123,15 +1242,15 @@ impl Provider for FaultyProvider {
     }
 
     fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>> {
-        self.reach(path)?;
+        let pulls = self.pulls(path)?;
         let file = self.next_write();
         let inner = self.inner.open_write(path, mode)?;
-        Ok(Box::new(self.faulty(inner, path, file)))
+        Ok(Box::new(self.opened(inner, path, file, pulls, 0)))
     }
 
     fn clone_file(&self, from: &VPath, to: &VPath) -> Result<Shortcut> {
         self.reach(from)?;
-        self.reach(to)?;
+        let pulls = self.pulls(to)?;
         self.counters().clones += 1;
         if !self.faults.contains(&Fault::Clones) {
             return Ok(Shortcut::NotHere);
@@ -1150,6 +1269,11 @@ impl Provider for FaultyProvider {
             let error = io::Error::other("injected clone failure");
             return Err(Error::io("clone_file", to.clone(), error));
         }
+        if let Shortcut::Taken(_) = cloned {
+            self.note(to, pulls, |drive| {
+                drive.unsure.insert(to.clone(), 0);
+            })?;
+        }
         Ok(cloned)
     }
 
@@ -1160,7 +1284,7 @@ impl Provider for FaultyProvider {
         passed: &mut dyn FnMut(u64) -> ControlFlow<()>,
     ) -> Result<Shortcut> {
         self.reach(from)?;
-        self.reach(to)?;
+        let pulls = self.pulls(to)?;
         self.counters().on_server += 1;
         if !self.faults.contains(&Fault::Server) {
             return Ok(Shortcut::NotHere);
@@ -1187,24 +1311,50 @@ impl Provider for FaultyProvider {
             }
         }
         made.finish()?;
+        self.note(to, pulls, |drive| {
+            drive.unsure.insert(to.clone(), 0);
+        })?;
         Ok(Shortcut::Taken(length))
     }
 
     fn write_out(&self, path: &VPath) -> Result<Option<u64>> {
-        self.reach(path)?;
+        let pulls = self.pulls(path)?;
         if self.shared.lock().unsynced.contains(path) {
             let error = io::Error::other("injected fsync failure");
             return Err(Error::io("write_out", path.clone(), error));
         }
         let cached = self.inner.write_out(path)?;
-        if self.faults.contains(&Fault::DriveHasCache) {
-            return Ok(Some(1));
-        }
+        let cached = if self.faults.contains(&Fault::DriveHasCache) {
+            Some(1)
+        } else {
+            cached
+        };
+        self.note(path, pulls, |drive| {
+            if cached.is_none() {
+                drive.unsure.remove(path);
+            } else {
+                drive.cached.insert(path.clone());
+            }
+        })?;
         Ok(cached)
     }
 
+    fn presence(&self, folder: &VPath) -> Result<Option<Box<dyn Presence>>> {
+        let pulls = self.pulls(folder)?;
+        let inner = self.inner.presence(folder)?;
+        let Some(pulls) = pulls else {
+            return Ok(inner);
+        };
+        Ok(Some(Box::new(DriveWas {
+            pulls,
+            shared: Arc::clone(&self.shared),
+            folder: folder.clone(),
+            inner,
+        })))
+    }
+
     fn flush_drive(&self, path: &VPath) -> Result<()> {
-        self.reach(path)?;
+        let pulls = self.pulls(path)?;
         let call = {
             let mut counters = self.counters();
             counters.flushes += 1;
@@ -1214,7 +1364,12 @@ impl Provider for FaultyProvider {
             let error = io::Error::other("injected flush failure");
             return Err(Error::io("flush_drive", path.clone(), error));
         }
-        self.inner.flush_drive(path)
+        self.inner.flush_drive(path)?;
+        self.note(path, pulls, |drive| {
+            for path in drive.cached.drain() {
+                drive.unsure.remove(&path);
+            }
+        })
     }
 
     fn medium(&self, _path: &VPath) -> Medium {
@@ -1280,11 +1435,11 @@ impl Provider for FaultyProvider {
     }
 
     fn open_resumed(&self, path: &VPath, at: u64) -> Result<Box<dyn WriteStream>> {
-        self.reach(path)?;
+        let pulls = self.pulls(path)?;
         let file = self.next_write();
         let inner = self.inner.open_resumed(path, at)?;
         self.counters().resumed.push(at);
-        Ok(Box::new(self.faulty(inner, path, file)))
+        Ok(Box::new(self.opened(inner, path, file, pulls, at)))
     }
 
     fn open_make(&self, path: &VPath, mode: MakeMode) -> Result<Box<dyn MakeStream>> {
@@ -1355,8 +1510,9 @@ impl Provider for FaultyProvider {
         }
         if self.faults.contains(&Fault::DriveGoesAtSyncDir) && self.drive(path).is_some() {
             self.shared.set(|signals| {
-                let first = !std::mem::replace(&mut signals.drive.pulled, true);
-                signals.drive.out |= first;
+                if !std::mem::replace(&mut signals.drive.pulled, true) {
+                    signals.drive.pull();
+                }
             });
         }
         self.reach(path)?;
@@ -1481,6 +1637,12 @@ struct FaultyWriter<S: ?Sized> {
     no_holes: bool,
     /// When the file is on the [`Fault::Drive`], how much that takes before it is pulled out.
     drive: Option<u64>,
+    /// How often that had been pulled out when the file was opened.
+    pulls: u32,
+    /// When it is in the folder of the [`Fault::Room`], that and how much is.
+    room: Option<(PathBuf, u64)>,
+    /// Where in the file the next bytes go, when it is on that drive.
+    place: u64,
     /// The bytes passed to the inner stream so far; holes do not count.
     written: u64,
     /// Whether `write` or `write_hole` was called before.
@@ -1521,12 +1683,45 @@ impl<S: Write + ?Sized> FaultyWriter<S> {
         };
         let drive = &mut self.shared.lock().drive;
         if drive.taken + len > after && !drive.pulled {
-            (drive.out, drive.pulled) = (true, true);
+            drive.pulled = true;
+            drive.pull();
         }
-        if drive.out {
-            return Err(gone());
-        }
+        drive.stayed(self.pulls)?;
         drive.taken += len;
+        Ok(())
+    }
+
+    /// Notes that the [`Fault::Drive`], if the file is on it, has the file for sure up to `sure`, or all of
+    /// it. Fails when it was pulled out since the file was opened.
+    fn is_kept(&self, sure: Option<u64>) -> Result<()> {
+        if self.drive.is_none() {
+            return Ok(());
+        }
+        let drive = &mut self.shared.lock().drive;
+        drive
+            .stayed(self.pulls)
+            .map_err(|e| Error::io("finish", self.path.clone(), e))?;
+        match sure {
+            Some(sure) => drive.unsure.insert(self.path.clone(), sure),
+            None => drive.unsure.remove(&self.path),
+        };
+        Ok(())
+    }
+
+    /// Fails when there is no room for `len` bytes more.
+    fn fits(&self, len: u64) -> io::Result<()> {
+        let Some((folder, bytes)) = &self.room else {
+            return Ok(());
+        };
+        let _one_at_a_time = self.shared.lock();
+        let mut taken = 0;
+        for item in std::fs::read_dir(folder)? {
+            // One that is gone by now takes no room. The folder may not know yet how long a file is.
+            taken += std::fs::metadata(item?.path()).map_or(0, |meta| meta.len());
+        }
+        if taken + len > *bytes {
+            return Err(Self::injected(&Fault::DiskFull { file: 0, after: 0 }));
+        }
         Ok(())
     }
 
@@ -1580,6 +1775,7 @@ impl<S: Write + ?Sized> Write for FaultyWriter<S> {
         self.start();
         let len = u64::try_from(buf.len()).unwrap_or(u64::MAX);
         self.reach(len)?;
+        self.fits(len)?;
         let strike = self
             .faults
             .iter()
@@ -1591,7 +1787,9 @@ impl<S: Write + ?Sized> Write for FaultyWriter<S> {
             let room = usize::try_from(after.saturating_sub(self.written)).unwrap_or(buf.len());
             let part = &buf[..room.min(buf.len())];
             self.stream()?.write_all(part)?;
-            self.written += u64::try_from(part.len()).unwrap_or(u64::MAX);
+            let part = u64::try_from(part.len()).unwrap_or(u64::MAX);
+            self.written += part;
+            self.place += part;
             if matches!(fault, Fault::Crash { .. }) {
                 self.crash();
             }
@@ -1600,7 +1798,9 @@ impl<S: Write + ?Sized> Write for FaultyWriter<S> {
             return Err(error);
         }
         let n = self.stream()?.write(buf)?;
-        self.written += u64::try_from(n).unwrap_or(u64::MAX);
+        let part = u64::try_from(n).unwrap_or(u64::MAX);
+        self.written += part;
+        self.place += part;
         Ok(n)
     }
 
@@ -1611,7 +1811,8 @@ impl<S: Write + ?Sized> Write for FaultyWriter<S> {
 
 impl WriteStream for FaultyWriter<dyn WriteStream> {
     fn finish(mut self: Box<Self>) -> Result<()> {
-        self.last()?.finish()
+        self.last()?.finish()?;
+        self.is_kept(None)
     }
 
     fn leave(mut self: Box<Self>) -> Result<()> {
@@ -1626,10 +1827,14 @@ impl WriteStream for FaultyWriter<dyn WriteStream> {
     }
 
     fn checkpoint(&mut self) -> Result<bool> {
-        match self.reach(0).and_then(|()| self.stream()) {
-            Ok(stream) => stream.checkpoint(),
-            Err(error) => Err(Error::io("checkpoint", self.path.clone(), error)),
+        let kept = match self.reach(0).and_then(|()| self.stream()) {
+            Ok(stream) => stream.checkpoint()?,
+            Err(error) => return Err(Error::io("checkpoint", self.path.clone(), error)),
+        };
+        if kept {
+            self.is_kept(Some(self.place))?;
         }
+        Ok(kept)
     }
 
     /// Passed on, without counting toward the byte count of a fault, unless a fault with a byte
@@ -1640,7 +1845,11 @@ impl WriteStream for FaultyWriter<dyn WriteStream> {
             Some(fault) => Self::injected(fault),
             None if self.no_holes => return Ok(false),
             None => match self.stream() {
-                Ok(stream) => return stream.write_hole(len),
+                Ok(stream) => {
+                    let made = stream.write_hole(len)?;
+                    self.place += if made { len } else { 0 };
+                    return Ok(made);
+                }
                 Err(error) => error,
             },
         };

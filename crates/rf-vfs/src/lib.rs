@@ -22,7 +22,7 @@ pub use pack::{
 };
 pub use provider::{
     Capabilities, DeleteMode, Deleted, Extras, LIST_BATCH_SIZE, LinkTarget, MetadataPatch,
-    Password, Provider, ReadStream, Reading, RenameMode, WriteMode, WriteStream,
+    Password, Presence, Provider, ReadStream, Reading, RenameMode, WriteMode, WriteStream,
 };
 pub use registry::Vfs;
 pub use rf_platform::{

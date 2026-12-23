@@ -35,13 +35,17 @@ pub fn disk_of(path: &Path) -> io::Result<DiskId> {
 }
 
 /// The server in what a network folder is mounted from: `//user@server/share` or `\\server\share`, or
-/// `server:/folder` (NFS), as `//server`. `None` for anything else.
+/// `server:/folder` (NFS), as `//server`. `None` for anything else. Windows puts the port of a `WebDAV`
+/// server, or that it is safe, behind its name: `\\server@SSL@8443\share`.
 pub(crate) fn server_of(source: &str) -> Option<String> {
     let slash = |c: char| c == '/' || c == '\\';
-    let host = match source.strip_prefix("//").or(source.strip_prefix(r"\\")) {
-        Some(address) => address.split(slash).next()?.rsplit('@').next()?,
+    let host = if let Some(address) = source.strip_prefix("//") {
+        address.split(slash).next()?.rsplit('@').next()?
+    } else if let Some(address) = source.strip_prefix(r"\\") {
+        address.split(slash).next()?.split('@').next()?
+    } else {
         // `C:\` has a letter there, and `/dev/disk1` no colon.
-        None => source.split_once(":/")?.0,
+        source.split_once(":/")?.0
     };
     if host.len() < 2 || host.contains(slash) {
         return None;
@@ -253,6 +257,8 @@ mod tests {
             ("//me@NAS.local/films", Some("//nas.local")),
             ("//nas.local/other", Some("//nas.local")),
             (r"\\NAS.local\films\", Some("//nas.local")),
+            (r"\\cloud.org@SSL\DavWWWRoot", Some("//cloud.org")),
+            (r"\\cloud.org@SSL@8443\DavWWWRoot", Some("//cloud.org")),
             ("nas.local:/volume1/films", Some("//nas.local")),
             (r"C:\", None),
             ("C:/", None),

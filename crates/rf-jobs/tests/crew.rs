@@ -203,16 +203,19 @@ fn a_file_the_group_had_no_luck_with_is_copied_by_itself() {
 /// A disk that stays full fails the file as it does a file that is copied by itself.
 #[test]
 fn a_disk_that_is_full_is_told_of_once_for_each_file() {
-    let full = |file| Fault::DiskFull { file, after: 0 };
-    let faults: Vec<_> = (2..40).map(full).collect();
-    on_each(&faults, |f, disk| {
-        let sources = files(f, 5);
-        let report = run_over(disk, &job(&sources, &f.dst, TransferOptions::default()));
+    for medium in MEDIA {
+        let f = fx();
+        let sources = files(&f, 5);
+        // The first two fit, with 1 and 8 bytes, and none of the others does.
+        let (under, bytes) = (v(&f.dst), 9);
+        let room = Fault::Room { under, bytes };
+        let disk = FaultyProvider::local(vec![room, Fault::Medium(medium)]);
+        let report = run_over(&disk, &job(&sources, &f.dst, TransferOptions::default()));
         let kinds: Vec<_> = report.failures.iter().map(|failure| failure.kind).collect();
         assert_eq!(kinds, [ErrorKind::StorageFull; 3]);
         assert_eq!((report.done.files, names(&f.dst).len()), (2, 2));
         assert_eq!(temp_files(&f.dst), Vec::<String>::new());
-    });
+    }
 }
 
 /// What was written wrong is written again; told of as for a file that is copied by itself.

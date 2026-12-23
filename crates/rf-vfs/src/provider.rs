@@ -65,6 +65,16 @@ pub enum DeleteMode {
     Permanent,
 }
 
+/// The drive of a folder, as it is now: it can tell later whether it has been there ever since (see
+/// [`Provider::presence`]).
+pub trait Presence: Send + Debug {
+    /// The same number for all folders of a volume.
+    fn volume(&self) -> u64;
+
+    /// Fails when the drive was gone in the meantime, though it may be back, or when nobody can say.
+    fn confirm(&self) -> Result<()>;
+}
+
 /// What `Provider::delete` did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Deleted {
@@ -425,6 +435,18 @@ pub trait Provider: Send + Sync + Debug {
     fn flush_drive(&self, path: &VPath) -> Result<()> {
         let _ = path;
         Ok(())
+    }
+
+    /// Takes note of the drive of the folder `folder`. A drive that is pulled out loses what it was not
+    /// given yet, and once it is back [`write_out`](Self::write_out) finds nothing wrong with the file
+    /// there. So whoever leaves files to that asks for this before the first of them is written, and
+    /// whether the drive was there all the while after the last was written out and the drive flushed.
+    ///
+    /// `None` when nothing waits there for that, which is what the default implementation gives, as it goes
+    /// with that of `leave`.
+    fn presence(&self, folder: &VPath) -> Result<Option<Box<dyn Presence>>> {
+        let _ = folder;
+        Ok(None)
     }
 
     /// Opens the file `path`, which is there, to be written on from byte `at`: what it holds after

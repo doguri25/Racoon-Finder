@@ -537,7 +537,7 @@ fn transfer_entry(
     if let Some(flow) = refused(ctx, walk, source, to, level) {
         return flow;
     }
-    crew::clear(ctx, target, walk.fs, log)?;
+    crew::clear(ctx, target, log)?;
     let (link, (source, entry)) = if entry.kind == EntryKind::Symlink && walk.follow {
         let followed = crew::ahead(ctx, walk, (source, target), log, |ctx| {
             ctx.check().at(Stage::Read)?;
@@ -620,8 +620,9 @@ fn copy_leaf(ctx: &mut Ctx<'_>, leaf: Leaf<'_>, mut first: Option<First>, log: &
             path: source,
             entry,
         };
-        if let Some(ready) = ready {
-            let (path, commit) = finish_ready(ctx, from, &*dst, ready, None)?;
+        if let Some(ready) = ready
+            && let Some((path, commit)) = finish_ready(ctx, from, &*dst, ready, None)?
+        {
             return Ok(Some((path, Some(commit))));
         }
         check_link(from, depth)?;
@@ -658,25 +659,42 @@ fn look_again(src: &dyn Provider, source: &VPath, entry: &Entry) -> Result<Entry
 
 /// Gives what the hands of the job have made of `from` its name in `dst`, or fails as they did. One that
 /// did not read back as it was written is made again here.
+///
+/// `None` when something has come to its path, which was free as it was settled that it goes there: that
+/// is to be settled anew. What was made is gone, and is not counted any more.
 fn finish_ready(
     ctx: &mut Ctx<'_>,
     from: Source<'_>,
     dst: &dyn Provider,
     ready: Ready,
     own_folder: Option<&VPath>,
-) -> Result<(VPath, RenameMode), Failed> {
+) -> Result<Option<(VPath, RenameMode)>, Failed> {
     let Ready {
-        path, commit, made, ..
+        path,
+        commit,
+        counted,
+        made,
     } = ready;
+    let before = ctx.counted().saturating_sub(counted);
     let done = match made {
-        Ok(made) => name_made(ctx, from, dst, &path, commit, own_folder, made),
+        Ok(made) => match name_made(ctx, from, dst, &path, commit, own_folder, made) {
+            Err(failed)
+                if failed.stage == Stage::Commit
+                    && failed.cause.kind() == ErrorKind::AlreadyExists
+                    && commit == RenameMode::NoReplace =>
+            {
+                ctx.take_back_to(before);
+                return Ok(None);
+            }
+            done => done,
+        },
         Err(wrong) if wrong.is(&FailureReason::NotTheSame) => {
             copy_again(ctx, from, dst, &path, commit, own_folder, wrong)
         }
         Err(failed) => Err(failed),
     };
     done.map_err(|failed| failed.writing(&path))?;
-    Ok((path, commit))
+    Ok(Some((path, commit)))
 }
 
 /// Notes that `leaf` is at `path`: put there now with `commit`, or by an earlier run of the job.
@@ -966,7 +984,7 @@ fn place(
     if is_same_item(from, target, &existing, walk.fs)
         || holds(ctx, target, &existing, from, walk.fs)
     {
-        return numbered(ctx, walk, from, dst, target);
+        return numbered(ctx, from, dst, target);
     }
     settle(ctx, walk, from, dst, target, &existing)
 }
@@ -1011,7 +1029,7 @@ fn settle(
             commit: RenameMode::Replace,
         }),
         Decision::Skip => Ok(Place::Skip),
-        Decision::Rename => numbered(ctx, walk, from, dst, target),
+        Decision::Rename => numbered(ctx, from, dst, target),
         // An `Ask` is answered by now; one that is not fails closed like a refusal.
         Decision::Refuse | Decision::Ask => Err(kind_taken(target, existing.kind)),
     }
@@ -1117,13 +1135,12 @@ pub(crate) fn holds(
 /// replacing anything. The journal gets to know it, for a later run of the job.
 fn numbered(
     ctx: &Ctx<'_>,
-    walk: &Walk,
     from: Source<'_>,
     dst: &dyn Provider,
     target: &VPath,
 ) -> Result<Place, Failed> {
     let is_dir = from.entry.kind == EntryKind::Dir;
-    let coming = |path: &VPath| ctx.is_coming(path, walk.fs);
+    let coming = |path: &VPath| ctx.is_coming(path);
     let path = free_name(dst, target, is_dir, ctx.env.naming_os, coming)?;
     ctx.note_named(from.path, &path);
     Ok(Place::At {

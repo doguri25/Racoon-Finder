@@ -14,8 +14,8 @@ use crate::clones::Shortcut;
 ///   cannot has this computer do it, and `to` is made all the same.
 /// - macOS and Linux: never.
 ///
-/// Where it cannot be, and also when `from` cannot be read, there is something at `to`, or it went wrong on
-/// the way, nothing is left at `to`, and `from` is to be copied in the usual way, which tells what is wrong.
+/// Where it cannot be, and also when `from` cannot be read or has holes, there is something at `to`, or it
+/// went wrong on the way, nothing is left at `to`, and `from` is to be copied in the usual way, which tells what is wrong.
 /// After an error, what is at `to` was made by this. That it was told not to go on is
 /// [`Error::Cancelled`](rf_core::Error::Cancelled).
 ///
@@ -59,6 +59,7 @@ mod imp {
     use std::io;
     use std::mem::size_of;
     use std::ops::ControlFlow;
+    use std::os::windows::fs::MetadataExt;
     use std::panic::{self, AssertUnwindSafe};
     use std::path::Path;
     use std::sync::{Mutex, PoisonError};
@@ -67,7 +68,7 @@ mod imp {
     use windows::Win32::Storage::FileSystem::{
         COPY_FILE_FAIL_IF_EXISTS, COPYFILE2_CALLBACK_CHUNK_FINISHED, COPYFILE2_EXTENDED_PARAMETERS,
         COPYFILE2_MESSAGE, COPYFILE2_MESSAGE_ACTION, COPYFILE2_PROGRESS_CANCEL,
-        COPYFILE2_PROGRESS_CONTINUE, CopyFile2,
+        COPYFILE2_PROGRESS_CONTINUE, CopyFile2, FILE_ATTRIBUTE_SPARSE_FILE,
     };
     use windows::core::PCWSTR;
 
@@ -93,11 +94,16 @@ mod imp {
             return Ok(Shortcut::NotHere);
         };
         let _quiet = Quiet::new();
-        if !on_one_server(&source, &target) {
+        // A server may not say what the root of a path is that is not there yet.
+        let folder = target.parent().unwrap_or(&target);
+        if !on_one_server(&source, folder) {
             return Ok(Shortcut::NotHere);
         }
+        // The copy of a file with holes would have none.
+        let has_holes = fs::symlink_metadata(&source)
+            .is_ok_and(|meta| meta.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE.0 != 0);
         // What is there already is not ours to remove.
-        if !is_gone(&fs::symlink_metadata(&target)) {
+        if has_holes || !is_gone(&fs::symlink_metadata(&target)) {
             return Ok(Shortcut::NotThis);
         }
         let watch = Mutex::new(Watch {
@@ -109,6 +115,10 @@ mod imp {
         let watch = watch.into_inner().unwrap_or_else(PoisonError::into_inner);
         let failed = |e| Error::io("copy_on_server", to.clone(), e);
         if let Err(error) = copied {
+            // It came in between.
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                return Ok(Shortcut::NotThis);
+            }
             // The system removes what it has made, if it still can.
             let removed = fs::remove_file(&target);
             if let Some(panicked) = watch.panicked {

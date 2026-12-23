@@ -442,6 +442,12 @@ pub(crate) fn fold_path(path: &VPath, fs: FsKind) -> Vec<String> {
     keys
 }
 
+/// `path` as [`Ctx::is_coming`] knows it. Not every file system says that it takes `A` and `a` for one name.
+/// Where they are two, one waits for the other for nothing, and that is all.
+fn coming_key(path: &VPath) -> Vec<String> {
+    fold_path(path, FsKind::Apfs)
+}
+
 /// The volume and file ID of an item.
 pub(crate) type Identity = (VolumeId, FileId);
 
@@ -992,10 +998,9 @@ impl<'e> Ctx<'e> {
         lost
     }
 
-    /// Whether the job is about to put a file it has made at `path`, on a file system `fs`: nothing is
-    /// there yet.
-    fn is_coming(&self, path: &VPath, fs: FsKind) -> bool {
-        !self.coming.is_empty() && self.coming.contains(&fold_path(path, fs))
+    /// Whether the job is about to put a file it has made at `path`: nothing is there yet.
+    fn is_coming(&self, path: &VPath) -> bool {
+        !self.coming.is_empty() && self.coming.contains(&coming_key(path))
     }
 
     /// Waits while the job is paused; fails with `Error::Cancelled` once it is cancelled.

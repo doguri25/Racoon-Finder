@@ -23,7 +23,14 @@
 //! is before it has gone.
 //!
 //! A drive that goes away takes the group with it: once the job has waited for it, what is left of the
-//! group is copied file by file.
+//! group is copied file by file. It may be back before anybody has missed it, without what it was not
+//! given for sure, and then its files are as good as any for whoever opens them. So the group takes note
+//! of the drive before the first file is written ([`Presence`]), and believes none of them unless that has
+//! been there all the while.
+//!
+//! Between what is settled of a file and its name there is time for others, all the more when the user is
+//! asked something or the job is paused. A file that is to take the place of another one does so only
+//! while that is what it was, and one whose name is taken by then is settled anew.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -32,7 +39,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use rf_core::{Entry, EntryKind, VPath};
-use rf_vfs::{Medium, RenameMode};
+use rf_vfs::{Medium, Presence, RenameMode};
 
 use super::mover::{self, Going, Placed, Synced};
 use super::{
@@ -44,8 +51,8 @@ use crate::exec::file::Source;
 use crate::exec::hands::{self, Hands, Kept, Piece, Said, Task, Written};
 use crate::exec::scan::{Plan, Planned};
 use crate::exec::shortcuts::Shortcuts;
-use crate::exec::{At, Attempt, Ctx, Failed, Stopped, Temp, fold_path};
-use crate::preflight::{FsKind, check_path_len};
+use crate::exec::{At, Attempt, Ctx, Failed, Stopped, Temp, coming_key};
+use crate::preflight::check_path_len;
 use crate::report::{FailureReason, Stage};
 use crate::spec::{Partial, TransferSpec, Verify};
 
@@ -135,7 +142,26 @@ struct Filed {
     /// The path it gets, by `commit`.
     path: VPath,
     commit: RenameMode,
+    /// What it takes the place of.
+    over: Option<Entry>,
     leaf: Waiting,
+}
+
+impl Filed {
+    /// Whether what it takes the place of is still what was settled about. When nothing was there, giving
+    /// it its name tells.
+    fn is_as_settled(&self) -> bool {
+        if self.commit == RenameMode::NoReplace {
+            return true;
+        }
+        let look = |entry: &Entry| (entry.kind, entry.size, entry.modified, entry.identity());
+        let now = self.piece.dst.stat(&self.path).ok();
+        now.is_some_and(|now| {
+            self.over
+                .as_ref()
+                .is_some_and(|over| look(over) == look(&now))
+        })
+    }
 }
 
 /// A [`Leaf`] that waits for its turn.
@@ -207,6 +233,8 @@ pub(super) struct Crew {
     open: usize,
     /// The folders the files are to be in.
     folders: HashSet<VPath>,
+    /// The drives those are on, one of each, as they were before the first file there was written.
+    drives: Vec<Box<dyn Presence>>,
     /// What a move takes away once the group is done: files, links and folders.
     leaving: HashSet<VPath>,
     pace: Pace,
@@ -267,6 +295,7 @@ impl Crew {
             steps: Vec::new(),
             open: 0,
             folders: HashSet::new(),
+            drives: Vec::new(),
             leaving: HashSet::new(),
             pace: Pace::between(Medium::Unknown, Medium::Unknown),
             media: HashMap::new(),
@@ -331,7 +360,7 @@ impl Crew {
         if self.steps.is_empty() {
             return false;
         }
-        ctx.coming.insert(fold_path(leaf.target, leaf.walk.fs));
+        ctx.coming.insert(coming_key(leaf.target));
         self.takes_away(leaf);
         self.steps.push(Step::Later(Box::new(Waiting::new(leaf))));
         true
@@ -362,18 +391,37 @@ impl Crew {
             && self.leaving.iter().any(|gone| gone.starts_with(source))
     }
 
+    /// Takes note of the drive `settled` goes to. Fails when that cannot be, and then the file is none for
+    /// a group.
+    fn note_drive(&mut self, settled: &Settled) -> rf_core::Result<()> {
+        let Some(folder) = settled.path.parent() else {
+            return Ok(());
+        };
+        if self.folders.contains(&folder) {
+            return Ok(());
+        }
+        if let Some(drive) = settled.piece.dst.presence(&folder)? {
+            let volume = drive.volume();
+            if self.drives.iter().all(|known| known.volume() != volume) {
+                self.drives.push(drive);
+            }
+        }
+        self.folders.insert(folder);
+        Ok(())
+    }
+
     /// Takes the file `leaf` into the group, which goes where `settled` says, and has it written.
     fn add(&mut self, ctx: &mut Ctx<'_>, leaf: Leaf<'_>, settled: Settled) {
         let Settled {
             piece,
             path,
             commit,
+            over,
         } = settled;
         self.begin(ctx);
         self.files += 1;
         self.bytes += piece.entry.size;
-        ctx.coming.insert(fold_path(&path, leaf.walk.fs));
-        self.folders.extend(path.parent());
+        ctx.coming.insert(coming_key(&path));
         self.takes_away(leaf);
         ctx.working_on(&piece.source);
         let mut waiting = Waiting::new(leaf);
@@ -387,6 +435,7 @@ impl Crew {
             counted: 0,
             path,
             commit,
+            over,
             leaf: waiting,
         })));
         self.work_on(ctx, self.steps.len() - 1, None, self.pace.writers);
@@ -475,15 +524,31 @@ impl Crew {
         })
     }
 
-    /// Makes the files of the group durable, all that can be, and removes the others.
+    /// What failed as the next ones would is copied by itself: the others of the group may have been what
+    /// was in its way. When it was the room on the disk, so is what comes after it, which has some of that.
+    fn make_way(&mut self) {
+        if self.files < 2 {
+            return;
+        }
+        let mut is_full = false;
+        for filed in self.filed() {
+            match &filed.state {
+                State::Failed(failed) if is_no_exception(failed) => {
+                    is_full |= found_it_full(failed);
+                }
+                State::Written(_) | State::Kept(_) if is_full => {}
+                _ => continue,
+            }
+            filed.state = State::Alone;
+        }
+    }
+
+    /// Makes the files of the group durable, all that can be, and removes the others. Of a job that was
+    /// cancelled nothing is kept.
     fn finish(&mut self, ctx: &mut Ctx<'_>) {
         self.wait(ctx);
-        let others = self.files > 1;
-        for filed in self.filed() {
-            if matches!(&filed.state, State::Failed(failed) if others && is_no_exception(failed)) {
-                filed.state = State::Alone;
-            }
-        }
+        self.make_way();
+        let mut gone = false;
         if ctx.check_cancelled().is_ok() {
             ctx.check.now = self.verify != Verify::No;
             for at in 0..self.steps.len() {
@@ -497,13 +562,16 @@ impl Crew {
             }
             self.wait(ctx);
             ctx.check.now = false;
+            self.make_way();
+            gone = self.flush(ctx);
         }
-        let gone = self.flush(ctx);
+        self.drives.clear();
         self.sort_out(ctx, gone);
     }
 
     /// Flushes the cache of each drive that may still have something of the group in it, and says
-    /// whether one has gone away.
+    /// whether one has gone away. Of what is on one that was away in the meantime nothing is sure, and
+    /// which files those are is not looked into.
     fn flush(&mut self, ctx: &mut Ctx<'_>) -> bool {
         let mut volumes: BTreeMap<u64, Vec<&mut Filed>> = BTreeMap::new();
         for filed in self.filed() {
@@ -523,6 +591,14 @@ impl Crew {
             if let Err(failed) = piece.dst.flush_drive(&piece.temp).at(Stage::Write) {
                 gone = gone || ctx.judge(&mut { failed });
                 for filed in filed {
+                    filed.state = State::Alone;
+                }
+            }
+        }
+        if self.drives.iter().any(|drive| drive.confirm().is_err()) {
+            gone = gone || !ctx.all_there();
+            for filed in self.filed() {
+                if let State::Kept(_) = &filed.state {
                     filed.state = State::Alone;
                 }
             }
@@ -560,6 +636,7 @@ impl Crew {
     /// The steps of the group, which is empty then.
     fn hand_over(&mut self) -> Vec<Step> {
         self.folders.clear();
+        self.drives.clear();
         self.leaving.clear();
         (self.files, self.bytes, self.stuck) = (0, 0, false);
         std::mem::take(&mut self.steps)
@@ -579,7 +656,12 @@ impl Crew {
 /// Whether the next files will fail as one that `failed` did: the disk is full, or the archive they are in
 /// wants a password.
 fn is_no_exception(failed: &Failed) -> bool {
-    failed.cause.kind() == rf_core::ErrorKind::StorageFull || failed.locked().is_some()
+    found_it_full(failed) || failed.locked().is_some()
+}
+
+/// Whether there was no room on the disk.
+fn found_it_full(failed: &Failed) -> bool {
+    failed.cause.kind() == rf_core::ErrorKind::StorageFull
 }
 
 /// Where a file goes, and all a hand needs to copy it.
@@ -587,6 +669,8 @@ struct Settled {
     piece: Piece,
     path: VPath,
     commit: RenameMode,
+    /// What it takes the place of.
+    over: Option<Entry>,
 }
 
 /// What came of settling where a file goes.
@@ -606,7 +690,7 @@ pub(super) fn turn_to(ctx: &mut Ctx<'_>, planned: &Planned, log: &mut Log) -> Fl
     };
     let (source, target) = (&planned.item.source, &planned.item.target);
     let pace = Pace::between(crew.medium(ctx, source), crew.medium(ctx, target));
-    let reads_ours = ctx.is_coming(source, planned.fs)
+    let reads_ours = ctx.is_coming(source)
         || crew.waits_for(planned)
         || crew.folders.iter().any(|folder| folder.starts_with(source));
     if pace != crew.pace || reads_ours {
@@ -618,10 +702,9 @@ pub(super) fn turn_to(ctx: &mut Ctx<'_>, planned: &Planned, log: &mut Log) -> Fl
     ControlFlow::Continue(())
 }
 
-/// Before anything is looked for at `path`, on a file system `fs`: what the group is about to put there
-/// must be there.
-pub(super) fn clear(ctx: &mut Ctx<'_>, path: &VPath, fs: FsKind, log: &mut Log) -> Flow {
-    if ctx.is_coming(path, fs) {
+/// Before anything is looked for at `path`: what the group is about to put there must be there.
+pub(super) fn clear(ctx: &mut Ctx<'_>, path: &VPath, log: &mut Log) -> Flow {
+    if ctx.is_coming(path) {
         close(ctx, log)
     } else {
         ControlFlow::Continue(())
@@ -664,6 +747,10 @@ pub(super) enum Taken {
 /// Takes the file or link `leaf` into the group, if it is one for it. One that is skipped is done with at
 /// once.
 pub(super) fn takes(ctx: &mut Ctx<'_>, leaf: Leaf<'_>, log: &mut Log) -> ControlFlow<(), Taken> {
+    // The one before this may have been skipped, or put off.
+    if log.crew.as_ref().is_some_and(Crew::is_full) {
+        close(ctx, log)?;
+    }
     let Some(crew) = &mut log.crew else {
         return ControlFlow::Continue(Taken::No(None));
     };
@@ -709,8 +796,10 @@ pub(super) fn takes(ctx: &mut Ctx<'_>, leaf: Leaf<'_>, log: &mut Log) -> Control
             return ControlFlow::Continue(Taken::No(first));
         }
     };
-    let taken = ctx.is_coming(&settled.path, leaf.walk.fs);
-    if taken || settled.piece.entry.kind != EntryKind::File {
+    let is_none = ctx.is_coming(&settled.path)
+        || settled.piece.entry.kind != EntryKind::File
+        || crew.note_drive(&settled).is_err();
+    if is_none {
         close(ctx, log)?;
         return ControlFlow::Continue(Taken::No(None));
     }
@@ -758,6 +847,10 @@ fn settle(ctx: &mut Ctx<'_>, leaf: Leaf<'_>) -> Result<Option<Where>, Failed> {
     if let Some(issue) = check_path_len(&temp, ctx.env.naming_os) {
         return Err(Failed::issue(Stage::Preflight, issue));
     }
+    let over = match commit {
+        RenameMode::Replace => dst.stat(&path).ok(),
+        RenameMode::NoReplace => None,
+    };
     let piece = Piece {
         source: source.clone(),
         entry,
@@ -770,6 +863,7 @@ fn settle(ctx: &mut Ctx<'_>, leaf: Leaf<'_>) -> Result<Option<Where>, Failed> {
         piece,
         path,
         commit,
+        over,
     }))))
 }
 
@@ -809,17 +903,19 @@ pub(super) fn close(ctx: &mut Ctx<'_>, log: &mut Log) -> Flow {
     if crew.steps.is_empty() {
         return ControlFlow::Continue(());
     }
-    let began = Instant::now();
+    let (began, pauses) = (Instant::now(), ctx.env.control.pauses());
     crew.finish(ctx);
     let (files, waits) = (crew.files, crew.waits);
+    let mut is_smooth = crew
+        .filed()
+        .all(|filed| matches!(filed.state, State::Kept(_)));
     let mut steps = crew.hand_over().into_iter();
     let mut held = Vec::new();
     while let Some(step) = steps.next() {
         let flow = match step {
             Step::File(filed) => name(ctx, *filed, waits, &mut held, log),
             Step::Later(waiting) => {
-                let key = fold_path(&waiting.target, waiting.walk.fs);
-                ctx.coming.remove(&key);
+                ctx.coming.remove(&coming_key(&waiting.target));
                 by_itself(ctx, &waiting, None, &mut held, log)
             }
             Step::Dir(ended) => {
@@ -843,7 +939,11 @@ pub(super) fn close(ctx: &mut Ctx<'_>, log: &mut Log) -> Flow {
         }
     }
     take_held(ctx, &mut held, false, log)?;
-    if let Some(crew) = &mut log.crew {
+    is_smooth &= ctx.places.waits() == waits && ctx.env.control.pauses() == pauses;
+    // Else it says nothing of how fast the disks are.
+    if let Some(crew) = &mut log.crew
+        && is_smooth
+    {
         crew.pace_itself(files, began.elapsed());
     }
     ControlFlow::Continue(())
@@ -907,8 +1007,10 @@ fn by_itself(
 }
 
 /// Gives a file of the group its name, or reports what went wrong with it. After a wait for a drive
-/// nothing is sure of what the group had there, and the file is copied by itself.
+/// nothing is sure of what the group had there, and the file is copied by itself. So is one that would take
+/// the place of something else than was settled.
 fn name(ctx: &mut Ctx<'_>, filed: Filed, waits: u32, held: &mut Vec<Held>, log: &mut Log) -> Flow {
+    let is_as_settled = filed.is_as_settled();
     let Filed {
         temp,
         state,
@@ -919,10 +1021,10 @@ fn name(ctx: &mut Ctx<'_>, filed: Filed, waits: u32, held: &mut Vec<Held>, log: 
         ..
     } = filed;
     // What comes after it still has its name to come: it takes none of those.
-    ctx.coming.remove(&fold_path(&path, waiting.walk.fs));
+    ctx.coming.remove(&coming_key(&path));
     let made = match (state, temp) {
         _ if ctx.places.waits() != waits => None,
-        (State::Kept(kept), Some(temp)) => Some(Ok((temp, kept.dressed))),
+        (State::Kept(kept), Some(temp)) if is_as_settled => Some(Ok((temp, kept.dressed))),
         (State::Failed(failed), _) => Some(Err(failed)),
         _ => None,
     };

@@ -11,8 +11,8 @@ use super::native;
 use crate::names::{LOCAL_GUARD, fold_name};
 use crate::pack::{MakeMode, MakeStream};
 use crate::provider::{
-    DataRanges, DeleteMode, Deleted, LinkTarget, MetadataPatch, ReadStream, RenameMode, WriteMode,
-    WriteStream,
+    DataRanges, DeleteMode, Deleted, LinkTarget, MetadataPatch, Presence, ReadStream, RenameMode,
+    WriteMode, WriteStream,
 };
 
 /// Renames or moves `from` to `to`; see `Provider::rename`.
@@ -475,6 +475,36 @@ impl LocalWriter {
     }
 }
 
+/// The drive of a folder of this computer.
+#[derive(Debug)]
+struct LocalPresence {
+    drive: rf_platform::presence::Presence,
+    folder: VPath,
+}
+
+impl Presence for LocalPresence {
+    fn volume(&self) -> u64 {
+        self.drive.volume()
+    }
+
+    fn confirm(&self) -> Result<()> {
+        self.drive
+            .confirm()
+            .map_err(|e| Error::io("confirm", self.folder.clone(), e))
+    }
+}
+
+pub(super) fn presence(folder: &VPath) -> Result<Option<Box<dyn Presence>>> {
+    let drive = rf_platform::presence::Presence::of(&native(folder)?)
+        .map_err(|e| Error::io("presence", folder.clone(), e))?;
+    Ok(drive.map(|drive| -> Box<dyn Presence> {
+        Box::new(LocalPresence {
+            drive,
+            folder: folder.clone(),
+        })
+    }))
+}
+
 impl Write for LocalWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if let Some(direct) = &mut self.direct {
@@ -497,7 +527,12 @@ impl WriteStream for LocalWriter {
             .map_err(|e| Error::io("finish", self.path.clone(), e))
     }
 
+    /// Where an error may come as late as the file is closed, or later, nobody but this handle hears of it:
+    /// there it is `finish`.
     fn leave(mut self: Box<Self>) -> Result<()> {
+        if !rf_platform::outlives_close(&self.file) {
+            return self.finish();
+        }
         self.complete()
             .map_err(|e| Error::io("finish", self.path.clone(), e))
     }

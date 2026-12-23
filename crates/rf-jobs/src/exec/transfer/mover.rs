@@ -70,7 +70,7 @@ pub(super) fn move_entry(
         stays(parent);
         return flow;
     }
-    crew::clear(ctx, to.path, walk.fs, log)?;
+    crew::clear(ctx, to.path, log)?;
     if entry.kind == EntryKind::Dir {
         move_dir(ctx, walk, source, entry, to, level, parent, log)
     } else {
@@ -189,7 +189,10 @@ pub(super) fn put_there(
     let placed = ctx.attempt(walk.errors, Some(source), Some(target), |ctx| {
         if let Some(ready) = first.take().transpose()? {
             ctx.take_in(ready.counted);
-            return copied_there(ctx, leaf, leaf.entry.clone(), Copying::Ready(ready)).map(Some);
+            let placed = copied_there(ctx, leaf, leaf.entry.clone(), Copying::Ready(ready))?;
+            if placed.is_some() {
+                return Ok(placed);
+            }
         }
         match settle_file(ctx, leaf)? {
             Going::Nowhere => Ok(None),
@@ -198,7 +201,7 @@ pub(super) fn put_there(
                 path,
                 commit,
                 fresh,
-            } => copied_there(ctx, leaf, *fresh, Copying::Now { path, commit }).map(Some),
+            } => copied_there(ctx, leaf, *fresh, Copying::Now { path, commit }),
         }
     });
     match placed {
@@ -228,13 +231,14 @@ enum Copying {
     Ready(Ready),
 }
 
-/// Copies `leaf`, which was `fresh` when that was settled, to where it goes.
+/// Copies `leaf`, which was `fresh` when that was settled, to where it goes. `None` as in
+/// [`finish_ready`].
 fn copied_there(
     ctx: &mut Ctx<'_>,
     leaf: Leaf<'_>,
     fresh: Entry,
     copying: Copying,
-) -> Result<Placed, Failed> {
+) -> Result<Option<Placed>, Failed> {
     let Leaf { source, target, .. } = leaf;
     // A cancel between items moves nothing more. Where others of a group are in two places, there is
     // no wait for a pause.
@@ -256,20 +260,23 @@ fn copied_there(
     let own_folder = source.parent();
     let own_folder = own_folder.as_ref();
     let (path, commit) = match copying {
-        Copying::Ready(ready) => finish_ready(ctx, from, &*dst, ready, own_folder)?,
+        Copying::Ready(ready) => match finish_ready(ctx, from, &*dst, ready, own_folder)? {
+            Some(there) => there,
+            None => return Ok(None),
+        },
         Copying::Now { path, commit } => {
             copy_file(ctx, from, &*dst, &path, commit, own_folder)
                 .map_err(|failed| failed.writing(&path))?;
             (path, commit)
         }
     };
-    Ok(Placed {
+    Ok(Some(Placed {
         path,
         commit,
         copied: true,
         fresh,
         waits: ctx.places.waits(),
-    })
+    }))
 }
 
 /// Settles where the file or link `leaf` goes, and renames it there when it can.

@@ -19,6 +19,7 @@ pub mod mount;
 pub mod natural;
 pub mod pictures;
 pub mod player;
+pub mod presence;
 pub mod print;
 pub mod running;
 pub mod server_copy;
@@ -44,8 +45,8 @@ pub use direct::{Block, Direct};
 pub use disk::{DiskId, disk_of};
 pub use fileid::{file_identity, metadata_identity, resolved_file_identity};
 pub use fsops::{
-    flush_drive, is_not_a_regular_file, not_a_regular_file, open_regular_file, rename_no_replace,
-    sync_dir, sync_file, write_out,
+    flush_drive, is_not_a_regular_file, not_a_regular_file, open_regular_file, outlives_close,
+    rename_no_replace, sync_dir, sync_file, write_out,
 };
 pub use known::{KnownFolder, known_folder};
 pub use links::{

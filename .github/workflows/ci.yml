@@ -144,6 +144,11 @@ jobs:
           ./target/release/examples/steps "$RUNNER_TEMP/steps"
           ./target/release/examples/steps "$HOME/steps"
           ./target/release/examples/pace "$RUNNER_TEMP/pace-from" "$HOME/pace-to" ${{ inputs.gigabytes }} 3
+          # The disk of the user takes some 500 writes a second on Windows here, however many wait. The
+          # other one is more like that of a computer.
+          if [ "$RUNNER_OS" = Windows ]; then
+            ./target/release/examples/pace "$RUNNER_TEMP/pace-from" "$RUNNER_TEMP/pace-to" 0 3
+          fi
 
   deny:
     if: ${{ !inputs.measure }}
