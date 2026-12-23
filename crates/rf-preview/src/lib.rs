@@ -62,7 +62,7 @@ pub struct Pixels {
 impl Pixels {
     /// What another program drew: `None` when `rgba` is no picture of this size.
     fn sized((width, height): (u32, u32), rgba: Vec<u8>) -> Option<Pixels> {
-        let all = u64::from(width) * u64::from(height) * 4;
+        let all = (u64::from(width) * u64::from(height)).checked_mul(4)?;
         (all > 0 && u64::try_from(rgba.len()) == Ok(all)).then_some(Pixels {
             width,
             height,

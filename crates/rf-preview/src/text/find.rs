@@ -92,7 +92,7 @@ impl TextFile {
     ) -> Result<(Vec<Hit>, u64), TextError> {
         checkpoint(cancel)?;
         if self.is_bytes() {
-            return self.byte_hits(pattern, from, until, cancel);
+            return self.byte_hits(pattern, (from, until, end), cancel);
         }
         let mut part = Part::default();
         // The row before and those after it, as far as they are of the same line, are looked at
@@ -134,12 +134,12 @@ impl TextFile {
         Ok((hits.collect(), next))
     }
 
-    /// The places among the bytes from `from` to `until` where a match begins, and `until`.
+    /// The places among the bytes from `from` to `until` where a match begins, and where the next
+    /// part begins, at `end` at the latest: past the last of them, which may go on past `until`.
     fn byte_hits(
         &mut self,
         pattern: &ContentPattern,
-        from: u64,
-        until: u64,
+        (from, until, end): (u64, u64, u64),
         cancel: &CancelToken,
     ) -> Result<(Vec<Hit>, u64), TextError> {
         if from >= until {
@@ -150,14 +150,19 @@ impl TextFile {
         let bytes = self.read(begin, u64::MAX, near(until - begin) + PAST, true)?;
         let places = pattern.places_in_bytes(&bytes, near(from - begin), cancel);
         let places = places.ok_or(TextError::Cancelled)?;
+        let mut next = until;
         let hits = places.into_iter().map_while(|place| {
             let at = begin + wide(place.start);
-            (at < until).then(|| Hit {
-                row: at - at % ROW,
-                at: hex::column(near(at % ROW)),
-                len: place.len(),
+            (at < until).then(|| {
+                next = next.max(begin + wide(place.end));
+                Hit {
+                    row: at - at % ROW,
+                    at: hex::column(near(at % ROW)),
+                    len: place.len(),
+                }
             })
         });
-        Ok((hits.collect(), until))
+        let hits = hits.collect();
+        Ok((hits, next.min(end)))
     }
 }

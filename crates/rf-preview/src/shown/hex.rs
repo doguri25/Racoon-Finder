@@ -1,5 +1,7 @@
 //! The bytes of what is no text, in rows: where they stand, each of them, and as letters.
 
+use std::ops::Range;
+
 use super::{Line, Span, Tone};
 
 /// From so many bytes in a row there is room for the whole of a place, and a gap in the middle.
@@ -47,6 +49,21 @@ pub fn place(column: usize) -> usize {
     (0..WIDE)
         .find(|place| column < self::column(*place) + 2)
         .unwrap_or(WIDE)
+}
+
+/// The bytes of a row of `count` that `columns` of its [`cells`] show a part of, by their digits
+/// or by their letters.
+pub fn within(columns: Range<usize>, count: usize) -> Range<usize> {
+    let shows = |place: &usize| {
+        let digits = column(*place)..column(*place) + 2;
+        let letter = LETTERS + place..LETTERS + place + 1;
+        [digits, letter]
+            .iter()
+            .any(|it| it.start < columns.end && columns.start < it.end)
+    };
+    let first = (0..count).find(shows).unwrap_or(count);
+    let last = (first..count).rev().find(shows);
+    first..last.map_or(first, |last| last + 1)
 }
 
 /// The bytes that the [`cells`] of a row, whose letters are `text`, stand for.

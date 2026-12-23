@@ -41,8 +41,13 @@ pub fn unmarked_encoding(bytes: &[u8], whole: bool) -> Option<&'static Encoding>
     if bytes.contains(&0) {
         return None;
     }
+    // UTF-8 that ends within a letter, as a log that was cut off does, is UTF-8 all the same. A
+    // single letter would tell nothing: `é` at the end of an old text is a byte of that kind.
+    let is_cut = std::str::from_utf8(bytes).is_err_and(|error| {
+        error.error_len().is_none() && !bytes[..error.valid_up_to()].is_ascii()
+    });
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
-    detector.feed(bytes, whole);
+    detector.feed(bytes, whole && !is_cut);
     Some(detector.guess(None, Utf8Detection::Allow))
 }
 
@@ -126,7 +131,7 @@ impl ContentPattern {
 
     /// The pattern of `text` for the bytes of a file, whatever they are: its letters in UTF-8, and
     /// the bytes it writes in hexadecimal (`ff d8`), when it does. A regular expression means bytes
-    /// by `\xff` and by `.`.
+    /// by `\xff` and by `.`, unless it has letters outside ASCII: then it means letters by them.
     pub fn of_bytes(
         text: &str,
         regex: bool,
@@ -135,8 +140,10 @@ impl ContentPattern {
         let Some(pattern) = ContentPattern::new(text, regex, ignore_case)? else {
             return Ok(None);
         };
-        let body = if regex {
+        let body = if regex && text.is_ascii() {
             format!("(?-u:{text})")
+        } else if regex {
+            text.to_owned()
         } else {
             let written = written_bytes(text).unwrap_or_default();
             let bytes = written.iter().fold(String::new(), |mut all, byte| {
@@ -420,6 +427,9 @@ mod tests {
         assert_eq!(places(r"\xff.", true, jpeg, 0), [(0, 2), (2, 4), (11, 13)]);
         assert_eq!(places(r"^\xff", true, jpeg, 2), []);
         assert_eq!(places("x*", true, b"axxb", 0), [(1, 3)]);
+        let korean = "\u{0}가나다\u{0}".as_bytes();
+        assert_eq!(places("[가-나]+", true, korean, 0), [(1, 7)]);
+        assert_eq!(places("가.", true, korean, 0), [(1, 7)]);
         assert_eq!(of("(", true), Err(PatternError::Invalid));
         assert_eq!(of("", false), Ok(None));
         assert_ne!(of("ff", false), ContentPattern::new("ff", false, true));

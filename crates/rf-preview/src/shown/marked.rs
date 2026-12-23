@@ -14,10 +14,16 @@ pub(super) fn lines(text: &str) -> Vec<Line> {
     if text.lines().any(is_too_deep) {
         return super::coded(None, text);
     }
+    let mut made = Made::default();
+    let mut text = text;
+    if let Some((about, rest)) = about(text) {
+        made.code = Some((about.to_owned(), Language::called("yaml")));
+        made.end_code();
+        text = rest;
+    }
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut made = Made::default();
-    for event in Parser::new_ext(text, options | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS) {
+    for event in Parser::new_ext(text, options) {
         made.take(event);
     }
     made.end_line();
@@ -25,6 +31,24 @@ pub(super) fn lines(text: &str) -> Vec<Line> {
         made.lines.pop();
     }
     made.lines
+}
+
+/// What a document says of itself before its text, between two lines of `---`, and the text. The
+/// parser would take any two such lines for that, and looks for the second one from each.
+fn about(text: &str) -> Option<(&str, &str)> {
+    let mut lines = text.split_inclusive('\n');
+    let first = lines.next()?;
+    let mut at = first.len();
+    for (index, line) in lines.enumerate() {
+        match line.trim_end() {
+            "---" | "..." if first.trim_end() == "---" && index > 0 => {
+                return Some((&text[first.len()..at], &text[at + line.len()..]));
+            }
+            "" if index == 0 => return None,
+            _ => at += line.len(),
+        }
+    }
+    None
 }
 
 /// The empty line between two parts.
@@ -76,14 +100,15 @@ impl Made {
             Event::Code(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
                 self.text(&text, Tone::Code);
             }
-            Event::Html(text) | Event::InlineHtml(text) => {
-                let mut lines = text.split('\n');
-                self.text(lines.next().unwrap_or_default().trim_end(), Tone::Quiet);
-                for line in lines.filter(|line| !line.trim().is_empty()) {
-                    self.end_line();
+            Event::Html(text) => {
+                for line in text.split_inclusive('\n') {
                     self.text(line.trim_end(), Tone::Quiet);
+                    if line.ends_with('\n') {
+                        self.end_line();
+                    }
                 }
             }
+            Event::InlineHtml(text) => self.text(&text.replace('\n', " "), Tone::Quiet),
             Event::SoftBreak => self.text(" ", Tone::Plain),
             Event::HardBreak => self.end_line(),
             Event::Rule => {
@@ -126,7 +151,6 @@ impl Made {
                 };
                 self.code = Some((String::new(), language));
             }
-            Tag::MetadataBlock(_) => self.code = Some((String::new(), Language::called("yaml"))),
             Tag::HtmlBlock => self.gap(),
             Tag::List(first) => {
                 if self.lists.is_empty() {
@@ -183,7 +207,7 @@ impl Made {
                 self.lines.pop_if(|line| is_gap(line));
                 self.gap();
             }
-            TagEnd::CodeBlock | TagEnd::MetadataBlock(_) => self.end_code(),
+            TagEnd::CodeBlock => self.end_code(),
             TagEnd::List(_) => {
                 self.end_line();
                 self.lists.pop();

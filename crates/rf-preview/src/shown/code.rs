@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use super::languages::{Habit, Keys, Place, Quote, Way};
+use super::languages::{Escapes, Habit, Here, Keys, Place, Quote, Way};
 use super::{Language, Pieces, Span, Tone};
 
 /// Reads a text line by line, from its first on.
@@ -42,6 +42,10 @@ struct Seen {
     open: u32,
     /// Nothing ends a pattern in it.
     no_pattern: bool,
+    /// A command within letters goes on past it.
+    no_command: bool,
+    /// Between the `((` and the `))` of a sum.
+    sum: bool,
     /// The word up to which the lines that follow are text.
     here: Option<String>,
     /// Where the next `{`, `;` or `}` stands, and whether it is a `{`, once it was looked for.
@@ -77,7 +81,7 @@ fn is_word(letter: char) -> bool {
 fn closes(line: &str, mut at: usize, quote: Quote, hashes: usize) -> Option<usize> {
     let bytes = line.as_bytes();
     while let Some(rest) = bytes.get(at..).filter(|rest| !rest.is_empty()) {
-        if quote.escapes && rest[0] == b'\\' {
+        if rest[0] == b'\\' && takes_next(quote, rest) {
             at += 2;
             continue;
         }
@@ -85,9 +89,53 @@ fn closes(line: &str, mut at: usize, quote: Quote, hashes: usize) -> Option<usiz
             && after.len() >= hashes
             && after[..hashes].iter().all(|it| *it == b'#')
         {
-            return Some(at + quote.close.len() + hashes);
+            let twice = matches!(quote.escapes, Escapes::Twice | Escapes::Either);
+            if !(twice && after.starts_with(quote.close.as_bytes())) {
+                return Some(at + quote.close.len() + hashes);
+            }
+            at += quote.close.len();
         }
         at += 1;
+    }
+    None
+}
+
+/// Whether the `\` that `rest` begins with takes the letter after it with it.
+fn takes_next(quote: Quote, rest: &[u8]) -> bool {
+    match (quote.escapes, rest.get(1)) {
+        (Escapes::Slash, _) | (Escapes::Either, Some(b'\\')) => true,
+        // `'it\'s'`, but not `'c:\', 1`.
+        (Escapes::Either, Some(b'\'')) => {
+            let next = rest[2..].iter().find(|it| !it.is_ascii_whitespace());
+            !matches!(next, None | Some(b',' | b')' | b';'))
+        }
+        _ => false,
+    }
+}
+
+/// Where the letters end that begin with the `"` at `at`: a command within them (`$(…)`) has
+/// quotes of its own.
+fn closes_past_commands(line: &str, at: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    // What is open: each `"` and `(` is within the one before it.
+    let mut open = vec![b'"'];
+    let mut at = at + 1;
+    while let (Some(byte), Some(last)) = (bytes.get(at), open.last()) {
+        match (last, byte) {
+            (_, b'\\') => at += 1,
+            (b'"', b'"') | (b'(', b')') => drop(open.pop()),
+            (b'"', b'$') if bytes.get(at + 1) == Some(&b'(') => {
+                open.push(b'(');
+                at += 1;
+            }
+            (b'(', b'"' | b'(') => open.push(*byte),
+            (b'(', b'\'') => at += 1 + line[at + 1..].find('\'')?,
+            _ => {}
+        }
+        at += 1;
+        if open.is_empty() {
+            return Some(at);
+        }
     }
     None
 }
@@ -120,6 +168,8 @@ impl Reader {
             first: blanks,
             open: 0,
             no_pattern: false,
+            no_command: false,
+            sum: false,
             here: None,
             stop: None,
         };
@@ -145,11 +195,17 @@ impl Reader {
             Inside::Comment(depth) => self.comment(line, 0, 0, depth, pieces),
             Inside::Letters(quote, hashes) => self.letters(line, 0, 0, (quote, hashes), pieces),
             Inside::Here(word) => {
-                if line.trim().trim_end_matches(';') == word {
+                let after = line.trim_start().strip_prefix(&word);
+                let after = after.filter(|after| match self.language.here {
+                    Here::Php => !after.starts_with(is_word),
+                    _ => after.trim().is_empty(),
+                });
+                if after.is_some() {
                     self.inside = Inside::Nothing;
                 }
-                pieces.put(0, line.len(), Tone::Letters);
-                line.len()
+                let end = line.len() - after.map_or(0, str::len);
+                pieces.put(0, end, Tone::Letters);
+                end
             }
         }
     }
@@ -250,6 +306,13 @@ impl Reader {
         {
             return self.comment(line, at, at + open.len(), 1, pieces);
         }
+        if language.here == Here::Shell {
+            if letter == '\\' {
+                // The letter after it is no sign.
+                return at + 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+            }
+            seen.sum = rest.starts_with("((") || (seen.sum && !rest.starts_with("))"));
+        }
         if self.is_comment(line, at, seen) {
             pieces.put(at, line.len(), Tone::Comment);
             return line.len();
@@ -263,15 +326,19 @@ impl Reader {
             Some((at + number(rest), Tone::Number))
         } else if is_word(letter) {
             return self.word(line, at, seen, pieces);
-        } else if letter == '/' && language.has(Habit::Patterns) && !seen.no_pattern {
+        } else if letter == '/'
+            && language.has(Habit::Patterns)
+            && !seen.no_pattern
+            && begins_pattern(&line[..at])
+        {
             let end = pattern(line, at);
             seen.no_pattern = end.is_none();
             end.map(|end| (end, Tone::Letters))
         } else {
             self.sign(rest, letter).map(|(end, tone)| (at + end, tone))
         };
-        if language.has(Habit::Here) && letter == '<' {
-            seen.here = seen.here.take().or_else(|| here(rest));
+        if letter == '<' && seen.here.is_none() && !seen.sum {
+            seen.here = here(language.here, &line[..at], rest);
         }
         if let Some((end, tone)) = found {
             pieces.put(at, end, tone);
@@ -286,7 +353,10 @@ impl Reader {
             Place::Apart => at == 0 || line[..at].ends_with(char::is_whitespace),
             Place::First => at <= seen.first,
         };
+        // `#[Note]`
+        let is_note = self.language.here == Here::Php && line[at..].starts_with("#[");
         counts
+            && !is_note
             && self.language.comments.iter().any(|mark| {
                 let start = line.get(at..at + mark.len());
                 start.is_some_and(|start| start.eq_ignore_ascii_case(mark))
@@ -305,6 +375,13 @@ impl Reader {
         // `key: don't`
         if language.keys != Keys::No && line[..at].ends_with(is_word) {
             return None;
+        }
+        if language.here == Here::Shell && line[at..].starts_with('"') && !seen.no_command {
+            if let Some(end) = closes_past_commands(line, at) {
+                pieces.put(at, end, Tone::Letters);
+                return Some(end);
+            }
+            seen.no_command = true;
         }
         for (index, quote) in language.quotes.iter().enumerate() {
             let bit = 1 << index;
@@ -340,7 +417,7 @@ impl Reader {
                 let raw = Quote {
                     open: "\"",
                     close: "\"",
-                    escapes: false,
+                    escapes: Escapes::No,
                     lines: true,
                 };
                 return self.letters(line, at, end + hashes + 1, (raw, hashes), pieces);
@@ -448,7 +525,7 @@ impl Reader {
         let data = Quote {
             open: "<![CDATA[",
             close: "]]>",
-            escapes: false,
+            escapes: Escapes::No,
             lines: true,
         };
         if rest.starts_with(data.open) {
@@ -534,12 +611,37 @@ fn number(rest: &str) -> usize {
     end
 }
 
-/// Where the pattern ends that begins at `at`, when a `/` there begins one: not after a value.
-fn pattern(line: &str, at: usize) -> Option<usize> {
-    let before = line[..at].trim_end().chars().next_back();
-    if before.is_some_and(|it| is_word(it) || matches!(it, ')' | ']' | '}' | '"' | '\'' | '`')) {
-        return None;
+/// Whether a `/` after `before` begins a pattern: not after a value, and not in `</p>`.
+fn begins_pattern(before: &str) -> bool {
+    const WORDS: [&str; 14] = [
+        "await",
+        "case",
+        "delete",
+        "do",
+        "else",
+        "in",
+        "instanceof",
+        "new",
+        "of",
+        "return",
+        "throw",
+        "typeof",
+        "void",
+        "yield",
+    ];
+    if before.ends_with('<') {
+        return false;
     }
+    let before = before.trim_end();
+    let word = before.trim_end_matches(is_word).len();
+    if word < before.len() {
+        return WORDS.contains(&&before[word..]);
+    }
+    !before.ends_with([')', ']', '}', '"', '\'', '`'])
+}
+
+/// Where the pattern ends that begins at `at`.
+fn pattern(line: &str, at: usize) -> Option<usize> {
     let mut among = false;
     let mut letters = line[at + 1..].char_indices();
     while let Some((end, letter)) = letters.next() {
@@ -558,14 +660,44 @@ fn pattern(line: &str, at: usize) -> Option<usize> {
     None
 }
 
-/// The word that ends the text the lines after `<<` are, in capitals or between quotes.
-fn here(rest: &str) -> Option<String> {
-    let after = rest.strip_prefix("<<")?;
-    let after = after.strip_prefix(['-', '~', '<']).unwrap_or(after);
-    let word = after.strip_prefix(['"', '\'', '\\']).unwrap_or(after);
-    let length = word.find(|it| !is_word(it)).unwrap_or(word.len());
-    let word = &word[..length];
-    let large = !word.is_empty() && !word.contains(char::is_lowercase);
-    let named = large && !word.starts_with(|it: char| it.is_ascii_digit());
-    (named || matches!(word, "eof" | "end")).then(|| word.to_owned())
+/// The word up to which the lines after this one are text, when the `<<` that `rest` begins with
+/// says so; `before` is what the line has before it.
+fn here(way: Here, before: &str, rest: &str) -> Option<String> {
+    let sign = match way {
+        Here::No => return None,
+        Here::Shell | Here::Script => "<<",
+        Here::Php => "<<<",
+    };
+    let after = rest.strip_prefix(sign)?;
+    // `<<<` gives a shell a text of one line.
+    if before.ends_with('<') || after.starts_with('<') {
+        return None;
+    }
+    let marked = after.starts_with(['-', '~']);
+    let mut after = after.strip_prefix(['-', '~']).unwrap_or(after);
+    if way != Here::Script {
+        after = after.trim_start();
+    }
+    let quote = after.chars().next().filter(|it| matches!(it, '"' | '\''));
+    let word = if let Some(quote) = quote {
+        after[1..].split_once(quote)?.0
+    } else {
+        let after = after.strip_prefix('\\').unwrap_or(after);
+        let ends = |it: char| {
+            let shell = way == Here::Shell && !it.is_whitespace() && !";|&<>()$`\"'".contains(it);
+            !is_word(it) && !shell
+        };
+        after.split(ends).next().unwrap_or_default()
+    };
+    let is_name = quote.is_some() || !word.starts_with(|it: char| it.is_ascii_digit());
+    let counts = match way {
+        // Numbers are moved by it too.
+        Here::Shell => !before.ends_with(|it: char| it.is_ascii_digit()),
+        Here::Script if !marked => {
+            let large = quote.is_some() || !word.contains(char::is_lowercase);
+            large && !before.ends_with(|it| is_word(it) || matches!(it, ')' | ']'))
+        }
+        _ => true,
+    };
+    (counts && is_name && !word.is_empty()).then(|| word.to_owned())
 }

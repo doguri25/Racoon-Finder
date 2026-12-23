@@ -1,7 +1,7 @@
 //! A list of values as a table (RFC 4180, and what programs make of it): what stands between two
 //! cells is found out, a cell between quotes may hold it and line breaks.
 
-use super::width;
+use super::wide;
 
 /// The most rows and columns of a table.
 pub const MOST_ROWS: usize = 200;
@@ -18,7 +18,8 @@ const WIDEST: usize = 40;
 pub struct Table {
     /// Each has as many cells as [`Table::widths`].
     pub rows: Vec<Vec<String>>,
-    /// How many letters wide each column is; one of Korean counts as two.
+    /// How wide each column is, in letters that are 0.6 as wide as high; one of Korean counts as
+    /// two.
     pub widths: Vec<u16>,
     /// There are more rows or columns than these.
     pub more: bool,
@@ -28,17 +29,18 @@ pub struct Table {
 /// have the same cells.
 pub(super) fn read(text: &str, whole: bool) -> Option<Table> {
     // A quote that is never closed is a letter: everything after it would be one cell.
-    let closed = [true, false].into_iter().find(|quotes| {
-        let mut rows = Rows::new(text, '\0', *quotes);
+    let are_closed = |between: char| {
+        let mut rows = Rows::new(text, between, true);
         rows.by_ref().take(MOST_ROWS + 1).for_each(drop);
         !(whole && rows.open)
-    });
-    let quotes = closed.unwrap_or(false);
-    let between = [',', '\t', ';', '|']
+    };
+    let (_, between, quotes) = [',', '\t', ';', '|']
         .into_iter()
-        .filter_map(|between| Some((agreement(text, between, quotes)?, between)))
-        .reduce(|best, next| if next.0 > best.0 { next } else { best })?
-        .1;
+        .filter_map(|between| {
+            let quotes = are_closed(between);
+            Some((agreement(text, between, quotes)?, between, quotes))
+        })
+        .reduce(|best, next| if next.0 > best.0 { next } else { best })?;
     let mut rows = Rows::new(text, between, quotes);
     let mut read: Vec<Vec<String>> = rows.by_ref().take(MOST_ROWS + 1).collect();
     let mut more = !whole || read.len() > MOST_ROWS;
@@ -54,7 +56,8 @@ pub(super) fn read(text: &str, whole: bool) -> Option<Table> {
         row.resize(columns, String::new());
     }
     let widest = |column: usize| {
-        let cells = read.iter().map(|row| width(&row[column]));
+        let cells = read.iter().enumerate();
+        let cells = cells.map(|(at, row)| room(&row[column], at == 0));
         let widest = cells.max().unwrap_or_default().clamp(2, WIDEST);
         u16::try_from(widest).unwrap_or(u16::MAX)
     };
@@ -64,6 +67,20 @@ pub(super) fn read(text: &str, whole: bool) -> Option<Table> {
         widths,
         more,
     })
+}
+
+/// How many letters of 0.6 of its height `cell` has room in, in a font whose letters are not all
+/// as wide; a title is bold.
+fn room(cell: &str, titles: bool) -> usize {
+    let bold = if titles { 12 } else { 0 };
+    let hundredths = |letter: char| match letter {
+        'M' | 'W' | 'm' | '@' | '%' => 100 + bold,
+        'A'..='Z' | 'w' | '&' => 80 + bold,
+        letter if wide(letter) == 1 => 60 + bold / 2,
+        letter => 60 * wide(letter),
+    };
+    let all: usize = cell.chars().map(hundredths).sum();
+    all.div_ceil(60)
 }
 
 /// How well `between` parts the first rows: how many of a hundred have the same number of cells,

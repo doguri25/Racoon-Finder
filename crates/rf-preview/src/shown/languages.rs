@@ -7,10 +7,34 @@ use super::Tone;
 pub(super) struct Quote {
     pub open: &'static str,
     pub close: &'static str,
-    /// `\` takes the letter after it with it.
-    pub escapes: bool,
+    pub escapes: Escapes,
     /// They go on over the end of a line.
     pub lines: bool,
+}
+
+/// How the letter that ends them is written within letters between quotes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Escapes {
+    /// Not at all.
+    No,
+    /// `\` takes the letter after it with it.
+    Slash,
+    /// Twice.
+    Twice,
+    /// Twice by the rules, but many write `\'`: it is meant so where the letters go on after it.
+    Either,
+}
+
+/// How a language writes lines of text that go on up to a word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Here {
+    No,
+    /// `<<WORD`, `<<- 'any word'`.
+    Shell,
+    /// `<<WORD`, `<<~word`; with a blank after the `<<` it is another sign.
+    Script,
+    /// `<<<WORD`; the word that ends them may have code after it.
+    Php,
 }
 
 /// Where the mark of a comment that ends with its line counts.
@@ -34,8 +58,6 @@ pub(super) enum Habit {
     Lifetimes,
     /// `/` also begins a pattern.
     Patterns,
-    /// `<<WORD` makes the lines up to that word text.
-    Here,
 }
 
 /// Where a language has keys: names that something is given to.
@@ -79,6 +101,7 @@ pub struct Language {
     /// What the signs mean that begin a word, as `$` and `@` do.
     pub(super) signs: &'static [(char, Tone)],
     pub(super) keys: Keys,
+    pub(super) here: Here,
     habits: &'static [Habit],
 }
 
@@ -94,6 +117,7 @@ const NONE: Language = Language {
     words: "",
     signs: &[],
     keys: Keys::No,
+    here: Here::No,
     habits: &[],
 };
 
@@ -124,18 +148,31 @@ const THREE_SINGLE: Quote = quote("'''", "'''", true, true);
 const BACK: Quote = quote("`", "`", true, true);
 const BACK_RAW: Quote = quote("`", "`", false, true);
 
-const fn quote(open: &'static str, close: &'static str, escapes: bool, lines: bool) -> Quote {
+const SINGLE_TWICE: Quote = twice("'", "'", Escapes::Twice);
+const DOUBLE_TWICE: Quote = twice("\"", "\"", Escapes::Twice);
+
+const fn quote(open: &'static str, close: &'static str, slash: bool, lines: bool) -> Quote {
+    Quote {
+        open,
+        close,
+        escapes: if slash { Escapes::Slash } else { Escapes::No },
+        lines,
+    }
+}
+
+const fn twice(open: &'static str, close: &'static str, escapes: Escapes) -> Quote {
     Quote {
         open,
         close,
         escapes,
-        lines,
+        lines: true,
     }
 }
 
 const DOLLAR: &[(char, Tone)] = &[('$', Tone::Tag)];
 const AT: &[(char, Tone)] = &[('@', Tone::Tag)];
 const HASH: &[(char, Tone)] = &[('#', Tone::Keyword)];
+const SHEET: &[(char, Tone)] = &[('@', Tone::Keyword), ('$', Tone::Tag), ('#', Tone::Number)];
 
 impl Language {
     pub(super) fn has(&self, habit: Habit) -> bool {
@@ -232,8 +269,8 @@ pub(super) static LANGUAGES: &[Language] = &[
         signs: HASH,
         quotes: &[
             THREE_DOUBLE,
-            quote("@\"", "\"", false, true),
-            quote("$@\"", "\"", false, true),
+            twice("@\"", "\"", Escapes::Twice),
+            twice("$@\"", "\"", Escapes::Twice),
             DOUBLE,
             SINGLE,
         ],
@@ -347,7 +384,8 @@ pub(super) static LANGUAGES: &[Language] = &[
         runs: &["php"],
         comments: &["//", "#"],
         signs: DOLLAR,
-        habits: &[Habit::Caseless, Habit::Here],
+        here: Here::Php,
+        habits: &[Habit::Caseless],
         words: "abstract and array as bool break callable case catch class clone const continue \
                 declare default do echo else elseif empty enum extends false final finally float fn \
                 for foreach function global goto if implements include include_once instanceof \
@@ -372,7 +410,7 @@ pub(super) static LANGUAGES: &[Language] = &[
         names: &["gemfile", "rakefile", "podfile", "fastfile"],
         runs: &["ruby"],
         signs: AT,
-        habits: &[Habit::Here],
+        here: Here::Script,
         words: "alias and begin break case class def defined do else elsif end ensure extend false \
                 for if in include module next nil not or private protected public raise redo \
                 require require_relative rescue retry return self super then true undef unless \
@@ -383,7 +421,7 @@ pub(super) static LANGUAGES: &[Language] = &[
         endings: &["pl", "pm"],
         runs: &["perl"],
         signs: &[('$', Tone::Tag), ('@', Tone::Tag), ('%', Tone::Tag)],
-        habits: &[Habit::Here],
+        here: Here::Script,
         words: "and bless die do else elsif eq for foreach ge given gt if last le local lt my ne \
                 next no not or our package print redo require return sub undef unless until use \
                 warn when while xor",
@@ -411,7 +449,7 @@ pub(super) static LANGUAGES: &[Language] = &[
         endings: &["sql"],
         comments: &["--"],
         block: Some(("/*", "*/")),
-        quotes: &[SINGLE_RAW, DOUBLE_RAW],
+        quotes: &[twice("'", "'", Escapes::Either), DOUBLE_TWICE],
         habits: &[Habit::Caseless],
         words: "add all alter and any as asc begin between bigint boolean by cascade case cast char \
                 check column commit constraint create cross current_timestamp database date decimal \
@@ -436,8 +474,8 @@ pub(super) static LANGUAGES: &[Language] = &[
         ],
         runs: &["sh", "bash", "zsh", "dash", "ksh", "fish", "ash"],
         signs: DOLLAR,
-        quotes: &[DOUBLE_LONG, SINGLE_RAW],
-        habits: &[Habit::Here],
+        quotes: &[quote("$'", "'", true, true), DOUBLE_LONG, SINGLE_RAW],
+        here: Here::Shell,
         words: "alias break case cd continue do done echo elif else end esac eval exec exit export \
                 false fi for function if in local printf read readonly return set shift source \
                 test then trap true unset until while",
@@ -453,8 +491,8 @@ pub(super) static LANGUAGES: &[Language] = &[
         quotes: &[
             quote("@\"", "\"@", false, true),
             quote("@'", "'@", false, true),
-            DOUBLE_RAW,
-            SINGLE_RAW,
+            DOUBLE_TWICE,
+            SINGLE_TWICE,
         ],
         habits: &[Habit::Caseless],
         words: "begin break catch class continue data do dynamicparam else elseif end enum exit \
@@ -484,8 +522,15 @@ pub(super) static LANGUAGES: &[Language] = &[
         ..NONE
     },
     Language {
-        endings: &["css", "scss", "less"],
-        signs: &[('@', Tone::Keyword), ('$', Tone::Tag), ('#', Tone::Number)],
+        endings: &["css"],
+        comments: &[],
+        signs: SHEET,
+        keys: Keys::Colon,
+        ..BRACES
+    },
+    Language {
+        endings: &["scss", "less"],
+        signs: SHEET,
         keys: Keys::Colon,
         ..BRACES
     },

@@ -201,6 +201,101 @@ fn what_is_open_goes_on_over_lines() {
 }
 
 #[test]
+fn a_pattern_begins_only_where_a_value_may() {
+    // Not in the closing tag of a page within the code, and not in a sum.
+    check(
+        "a.tsx",
+        "return <p>it</p>; // <br /> a\nreturn /a'b/.test(c) / 2 // d\nif (a) / b / c; x = <a/>",
+        "[k return] <p>it</p>; [c // <br /> a]\n[k return] [l /a'b/].test(c) / [n 2] [c // d]\n\
+         [k if] (a) / b / c; x = <a/>",
+    );
+    check(
+        "a.js",
+        "a = b / 2; c = /[/'\"]/g; d(/e/, returned / 2 / f)",
+        "a = b / [n 2]; c = [l /[/'\"]/g]; d([l /e/], returned / [n 2] / f)",
+    );
+}
+
+#[test]
+fn a_shell_quotes_in_its_own_ways() {
+    check(
+        "a.sh",
+        "echo it\\'s \\\"a\\\" \\# b # c\necho $'it\\'s' d",
+        "[k echo] it\\'s \\\"a\\\" \\# b [c # c]\n[k echo] [l $'it\\'s'] d",
+    );
+    // What a command within the letters quotes is its own.
+    check(
+        "a.sh",
+        "a=\"$(grep \"it's\" \"$b\" | tr ')' x)\" # c\nb=\"$(d\ne \"f\")\" g",
+        "a=[l \"$(grep \"it's\" \"$b\" | tr ')' x)\"] [c # c]\nb=[l \"$(d]\n[l e \"]f[l \")\"] g",
+    );
+}
+
+#[test]
+fn the_lines_up_to_a_word_are_text() {
+    let begins = [
+        ("a.sh", "cat <<EOF", "EOF"),
+        ("a.sh", "cat << 'end of it'", "end of it"),
+        ("a.sh", "cat <<-\"stop\" | tee b", "\tstop"),
+        ("a.sh", "cat <<\\end-1", "end-1"),
+        ("a.rb", "a = <<~sql", "  sql"),
+        ("a.rb", "a = <<TEXT", "TEXT"),
+        ("a.pl", "print <<\"end\";", "end"),
+        ("a.php", "f(<<<EOT", "  EOT);"),
+        ("a.php", "$a = <<<'EOT'", "EOT;"),
+    ];
+    for (name, begin, end) in begins {
+        let told = told(name, &format!("{begin}\nit's b\n{end}\nif c"));
+        let lines: Vec<&str> = told.split('\n').collect();
+        assert_eq!(lines[1], "[l it's b]", "{name} {begin}: {told}");
+        assert!(lines[2].starts_with("[l "), "{name} {begin}: {told}");
+        assert_eq!(lines[3], "[k if] c", "{name} {begin}: {told}");
+    }
+    let others = [
+        ("a.sh", "a=$((1 << b))"),
+        ("a.sh", "((a<<b)) && c"),
+        ("a.sh", "let a=1<<b"),
+        ("a.sh", "cat <<< EOF"),
+        ("a.sh", "cat <<<EOF"),
+        ("a.rb", "a << b"),
+        ("a.rb", "a <<b"),
+        ("a.pl", "a << 3"),
+        ("a.php", "$a << B"),
+    ];
+    for (name, begin) in others {
+        let told = told(name, &format!("{begin}\nif c"));
+        assert!(told.ends_with("\n[k if] c"), "{name} {begin}: {told}");
+    }
+}
+
+#[test]
+fn a_quote_written_twice_is_one_letter() {
+    check(
+        "a.cs",
+        "a = @\"b \"\"c\"\"\n\"\"d\"\" \\\"; if",
+        "a = [l @\"b \"\"c\"\"]\n[l \"\"d\"\" \\\"]; [k if]",
+    );
+    check("a.sql", "'a''\nb' OR ''", "[l 'a'']\n[l b'] [k OR] [l '']");
+    // Some write it with a `\`, for others that one is a letter.
+    check(
+        "a.sql",
+        "('it\\'s', 'c:\\', 'd\\' ) OR 'e\\'",
+        "([l 'it\\'s'], [l 'c:\\'], [l 'd\\'] ) [k OR] [l 'e\\']",
+    );
+}
+
+#[test]
+fn what_is_no_comment_everywhere_is_none() {
+    check(
+        "a.css",
+        "a { b: url(//c/d) } /* e */ // f",
+        "a { [t b]: url(//c/d) } [c /* e */] // f",
+    );
+    check("a.scss", "a { } // b", "a { } [c // b]");
+    check("a.php", "#[A] # b", "#[A] [c # b]");
+}
+
+#[test]
 fn a_quote_that_does_not_end_is_a_letter() {
     check(
         "a.js",
@@ -338,7 +433,8 @@ fn a_long_line_takes_as_long_as_it_is() {
     const LONG: usize = 32 * 1024;
     let parts = [
         "\\\"", "'", "\"", "/", "/*", "*/", "<", "&", "</", " ", "#", "a:", "a: ", "r#", "{", "[",
-        "-", "- ", "<!--", "`", "\\", "<<", "$", "가", "\"\" ", "a.", "1.",
+        "-", "- ", "<!--", "`", "\\", "<<", "$", "가", "\"\" ", "a.", "1.", "\"$(", "$(", "((",
+        "return /", "<<<", "<< a",
     ];
     for name in NAMES {
         for part in parts {
@@ -413,6 +509,36 @@ fn a_document_has_its_parts() {
 }
 
 #[test]
+fn only_what_a_document_begins_with_is_about_it() {
+    // A line further down is one, whatever comes after it.
+    let first = lines("a.md", "a\n\n---\nb: c\n---\n");
+    assert_eq!(written(&first)[..3], ["t0 a", "t0 ", "-0 "]);
+    let open = lines("a.md", "---\nb: c\n\n# d");
+    assert_eq!(written(&open), ["-0 ", "t0 ", "t0 b: c", "t0 ", "h10 d"]);
+    let empty = lines("a.md", "---\n\nb\n\n---\n");
+    assert_eq!(written(&empty), ["-0 ", "t0 ", "t0 b", "t0 ", "-0 "]);
+    let known = lines("a.md", "---\r\nb: c\r\n...\r\nd");
+    assert_eq!(written(&known), ["c0 b: c", "t0 ", "t0 d"]);
+}
+
+#[test]
+fn a_page_within_a_document_keeps_its_lines() {
+    let text = "<div>\n  <b>a</b>\n\n<!-- c\n\nd -->\n</div>\n\ne <i\nf='g'>h</i>";
+    let expected = [
+        "t0 <div>",
+        "t0   <b>a</b>",
+        "t0 ",
+        "t0 <!-- c",
+        "t0 d -->",
+        "t0 ",
+        "t0 </div>",
+        "t0 ",
+        "t0 e <i f='g'>h</i>",
+    ];
+    assert_eq!(written(&lines("a.md", text)), expected);
+}
+
+#[test]
 fn letters_of_a_document_stand_out() {
     let text = "**a** ~~b~~ `c` [d](https://e) <f@g.h> **_i_**";
     let lines = lines("a.md", text);
@@ -459,7 +585,8 @@ fn the_mark_between_cells_is_found() {
         let table = table("a.csv", &text, true).expect("a table");
         let rows = [["a", "b, ; | c"], ["1", "2"], ["3 \"4\" 5", "가나"]];
         assert_eq!(table.rows, rows, "{between}");
-        assert_eq!((table.widths, table.more), (vec![7, 8], false));
+        // The titles are bold, and take a little more.
+        assert_eq!((table.widths, table.more), (vec![7, 9], false));
     }
 }
 
@@ -468,6 +595,30 @@ fn a_table_is_as_wide_as_its_widest_row() {
     let table = table("a.csv", "a,b,c\n1,2\n1,2,3\n1,2,3,4\n1,2,3\n", true).expect("a table");
     assert!(table.rows.iter().all(|row| row.len() == 4));
     assert_eq!(table.rows[1], ["1", "2", "", ""]);
+}
+
+#[test]
+fn wide_letters_have_the_room_they_take() {
+    let widths = |text: &str| table("a.csv", text, true).expect("a table").widths;
+    assert_eq!(widths("a,b\nabcdefghij,ABCDEFGHIJ\n"), [10, 14]);
+    assert_eq!(widths("a,b\nwoman,WOMM@\n1,2\n"), [6, 8]);
+    // Titles are bold; letters of Korean are as wide as before.
+    assert_eq!(widths("STATUS,abcdefghij,가나다라\n1,2,3\n"), [10, 11, 8]);
+}
+
+#[test]
+fn a_quote_that_nothing_closes_is_a_letter_of_its_cell() {
+    let read = table("a.csv", "a,b\n1,\"2\n3,4\n", true).expect("a table");
+    assert_eq!(read.rows, [["a", "b"], ["1", "\"2"], ["3", "4"]]);
+    let read = table("a.csv", "a;\"b;c\"\n1;2\n", true).expect("a table");
+    assert_eq!(read.rows, [["a", "b;c"], ["1", "2"]]);
+}
+
+#[test]
+fn lines_may_end_as_old_macs_ended_them() {
+    let read = table("a.csv", "a,b\r1,2\r", true).expect("a table");
+    assert_eq!(read.rows, [["a", "b"], ["1", "2"]]);
+    assert_eq!(written(&lines("a.txt", "a\rb\r")), ["c0 a", "c0 b"]);
 }
 
 #[test]
@@ -567,6 +718,36 @@ fn data_without_lines_is_set_in_lines() {
         "c0 </a>".to_owned(),
     ];
     assert_eq!(set, expected);
+    // What stands beside a value, and one after another.
+    let notes =
+        format!("{{ // a\n\"b\":1, /* {{ */\n // c\n\"d\": [ // e\n2],\n\"x\":\"{long}\"}}");
+    let expected = [
+        "c0 {".to_owned(),
+        "c0   // a".to_owned(),
+        "c0   \"b\": 1,".to_owned(),
+        "c0   /* { */".to_owned(),
+        "c0   // c".to_owned(),
+        "c0   \"d\": [".to_owned(),
+        "c0     // e".to_owned(),
+        "c0     2".to_owned(),
+        "c0   ],".to_owned(),
+        format!("c0   \"x\": \"{long}\""),
+        "c0 }".to_owned(),
+    ];
+    assert_eq!(written(&lines("a.json", &notes)), expected);
+    let records = format!("{{\"a\":1}}\n{{\"b\":-2.5}} [3]4 5.5\n\"{long}\"");
+    let expected = [
+        "c0 {\"a\":1}".to_owned(),
+        "c0 {\"b\":-2.5}".to_owned(),
+        "c0 [3]".to_owned(),
+        "c0 4".to_owned(),
+        "c0 5.5".to_owned(),
+        format!("c0 \"{long}\""),
+    ];
+    assert_eq!(written(&lines("a.json", &records)), expected);
+    // It is letters that make a line long.
+    let korean = format!("{{\"a\":\"{}\"}}", "가".repeat(150));
+    assert_eq!(written(&lines("a.json", &korean)), [format!("c0 {korean}")]);
     // What somebody has set in lines stays as it is.
     assert_eq!(
         written(&lines("a.json", "{\"a\":\n1}")),
@@ -578,7 +759,7 @@ fn data_without_lines_is_set_in_lines() {
 fn only_blanks_change_when_data_is_set_in_lines() {
     let parts = [
         "{", "}", "[", "]", ",", ":", "\"", "\\", "\"a\"", "1", "-2.0", "true", "가", " ", "<a>",
-        "</a>", "<b/>", "<!--", "-->", "<", ">", "'", "\n",
+        "</a>", "<b/>", "<!--", "-->", "<", ">", "'", "\n", "//", "/*", "*/",
     ];
     let solid = |text: &str| -> String { text.chars().filter(|it| !it.is_whitespace()).collect() };
     let mut dice = Dice(3);
@@ -594,8 +775,13 @@ fn only_blanks_change_when_data_is_set_in_lines() {
 /// None of these takes long, and none overflows the stack.
 #[test]
 fn what_nobody_wrote_to_be_read_is_read_all_the_same() {
-    const LONG: usize = 64 * 1024;
+    const LONG: usize = 256 * 1024;
     let parts = [
+        "> ---\n",
+        "* ---\n",
+        "---\n",
+        "//",
+        "/*",
         "[",
         "{\"a\":",
         "]",
@@ -652,6 +838,21 @@ fn what_nobody_wrote_to_be_read_is_read_all_the_same() {
             }
         }
     }
+}
+
+#[test]
+fn picked_columns_tell_their_bytes() {
+    let within = |from: usize, to: usize| hex::within(from..to, 10);
+    // `00 01 02 ...`: half of the digits, the blank between, and over the gap in the middle.
+    assert_eq!(within(1, 4), 0..2);
+    assert_eq!(within(2, 3).len(), 0);
+    assert_eq!(within(22, 26), 7..9);
+    // The letters, and both.
+    let letters = hex::LETTERS;
+    assert_eq!(within(letters + 2, letters + 5), 2..5);
+    assert_eq!(within(0, letters + 1), 0..10);
+    // Past the end of a short row.
+    assert_eq!(within(hex::column(12), hex::column(14)).len(), 0);
 }
 
 #[test]

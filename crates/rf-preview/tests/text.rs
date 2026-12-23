@@ -1107,3 +1107,30 @@ fn a_comment_that_began_above_is_known() {
     assert!(!is_comment(&told(&mut file, after, 5)));
     assert!(!is_comment(&told(&mut file, 0, 5)));
 }
+
+#[test]
+fn bytes_that_match_over_the_edge_of_a_part_are_told_once() {
+    // The search goes through the file in parts of a power of two.
+    let mut file = open_as(&vec![0; 3 << 20], Way::Bytes);
+    let pattern = ContentPattern::of_bytes("00 00 00", false, true);
+    let pattern = pattern.expect("a pattern").expect("something to find");
+    let (mut from, mut hits) = (0, Vec::new());
+    while from < file.end() {
+        let (some, next) = file
+            .hits_on(&pattern, from, u64::MAX, &CancelToken::new())
+            .expect("it reads");
+        hits.extend(some.iter().map(|hit| hit.row + hex::place(hit.at) as u64));
+        assert!(next > from);
+        from = next;
+    }
+    assert_eq!(hits.len(), (3 << 20) / 3);
+    assert!(hits.windows(2).all(|pair| pair[0] + 3 == pair[1]));
+}
+
+#[test]
+fn a_file_that_ends_within_a_letter_keeps_its_encoding() {
+    let text = "기록 1\n기록 2\n기";
+    let cut = &text.as_bytes()[..text.len() - 1];
+    let file = TextFile::open(Box::new(Cursor::new(cut.to_vec())), Way::Told);
+    assert_eq!(file.expect("it opens").encoding(), UTF_8);
+}

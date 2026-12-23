@@ -92,6 +92,9 @@ impl Line {
 /// `whole`.
 pub fn shown(name: &str, text: &str, whole: bool) -> Shown {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // As old Macs ended their lines.
+    let set = (!text.contains('\n') && text.contains('\r')).then(|| text.replace('\r', "\n"));
+    let text = set.as_deref().unwrap_or(text);
     let ending = name.rsplit_once('.').map_or("", |(_, ending)| ending);
     let ending = ending.to_lowercase();
     let lines = match ending.as_str() {
