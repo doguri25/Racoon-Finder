@@ -16,6 +16,8 @@ workspace = true
 flate2 = "1.1.10"
 encoding_rs = "0.8.42"
 memchr = "2.8.3"
+# What Slint reads its marked text with.
+pulldown-cmark = { version = "0.13.6", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 kamadak-exif = "0.6.2"
 # Reads and draws PDF files, all of it in Rust.

@@ -5097,6 +5097,7 @@ dependencies = [
  "kamadak-exif",
  "memchr",
  "postcard",
+ "pulldown-cmark",
  "resvg",
  "rf-core",
  "rf-platform",

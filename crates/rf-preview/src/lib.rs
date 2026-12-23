@@ -13,6 +13,7 @@
 //! - [`facts`] gives what the camera wrote into the file: when, with what, how and where.
 //!
 //! A text is read a few rows at a time, however long it is, and a PDF file is drawn page by page.
+//! What the parts of a text mean is told by the module [`shown`].
 //!
 //! All of it blocks: call it on a worker thread. A [`CancelToken`](rf_vfs::CancelToken) is looked
 //! at between the steps.
@@ -34,6 +35,7 @@ mod limits;
 mod motion;
 pub mod pdf;
 mod picture;
+pub mod shown;
 mod tags;
 pub mod text;
 mod weight;
