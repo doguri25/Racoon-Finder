@@ -49,6 +49,9 @@ export struct PreviewLine {
     cells: [string],
     // The first row of a table, which names its columns.
     titles: bool,
+    // The icon of an item of an archive (`Icon.name`; none: it is no such item), and its size.
+    icon: string,
+    size: string,
 }
 
 export struct PreviewView {
@@ -64,6 +67,8 @@ export struct PreviewView {
     // nothing shows.
     note: string,
     image: image,
+    // The image is black letters on nothing: they take the color of the text.
+    mask: bool,
     // The rows of a text, a table or the bytes of a file, sixteen in a row; of bytes also eight
     // and four in a row, for a room that is narrower.
     lines: [PreviewLine],
@@ -163,6 +168,50 @@ component TableLine inherits Rectangle {
     }
 }
 
+// One item of an archive, set in by the folders it is in.
+component ItemLine inherits Rectangle {
+    in property <PreviewLine> line;
+    in property <length> font-size;
+
+    height: Theme.line(root.font-size) + Theme.gap-xs;
+    accessible-role: text;
+    accessible-label: root.line.size == "" ? root.line.text : "\{root.line.text}, \{root.line.size}";
+
+    HorizontalLayout {
+        padding-left: Theme.gap-s + min(root.line.indent, 8) * Theme.gap-m;
+        padding-right: Theme.gap-m;
+        spacing: Theme.gap-s;
+
+        VerticalLayout {
+            alignment: center;
+
+            Icon {
+                width: root.font-size * 1.3;
+                height: root.font-size * 1.3;
+                name: root.line.icon;
+                color: root.line.icon == "folder" ? Theme.folder : Theme.muted;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.line.text;
+            font-size: root.font-size;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Text {
+            text: root.line.size;
+            font-size: root.font-size;
+            color: Theme.muted;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
 // What the item holds: its image, its text, or its icon with what the preview says of it.
 component PreviewBody inherits Rectangle {
     in property <PreviewView> view;
@@ -216,6 +265,7 @@ component PreviewBody inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         source: root.view.image;
+        colorize: root.view.mask ? Theme.text : transparent;
         image-fit: contain;
         accessible-role: image;
         accessible-label: root.view.name;
@@ -226,7 +276,11 @@ component PreviewBody inherits Rectangle {
         accessible-label: root.view.name;
 
         for line in !root.view.bytes || root.letters >= 76 ? root.view.lines : root.letters >= 37 ? root.view.bytes-by-eight : root.view.bytes-by-four: VerticalLayout {
-            if root.view.columns.length == 0: TextLine {
+            if line.icon != "": ItemLine {
+                line: line;
+                font-size: root.text-size;
+            }
+            if root.view.columns.length == 0 && line.icon == "": TextLine {
                 line: line;
                 font-size: root.text-size;
             }

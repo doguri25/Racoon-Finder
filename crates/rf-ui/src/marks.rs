@@ -14,6 +14,7 @@ use rf_preview::shown::{Kind, Line, Look, Span, Table, Tone, hex};
 use slint::{Model, ModelNotify, ModelRc, ModelTracker, SharedString, StyledText, VecModel};
 
 use crate::PreviewLine;
+use crate::format::format_size;
 use crate::theme::{Rgba, Tokens};
 
 /// What Slint takes for a gap to fill in a marked text; in a file it is a letter without a shape.
@@ -166,6 +167,20 @@ pub enum Rows {
     Table(Arc<Table>),
     /// Bytes, so many in a row.
     Bytes(Arc<[u8]>, usize),
+    /// What is in an archive.
+    Items(Arc<[Item]>),
+}
+
+/// An item of an archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub name: String,
+    /// The name of its icon ([`file_icon`](crate::format::file_icon)).
+    pub icon: &'static str,
+    /// How many folders of the archive it is in.
+    pub depth: u8,
+    /// How large it is, a file.
+    pub size: Option<u64>,
 }
 
 /// The rows of a preview, each made when the screen asks for it: a file has thousands of them,
@@ -232,6 +247,7 @@ impl Model for ShownLines {
             Rows::Lines(lines) => lines.len(),
             Rows::Table(table) => table.rows.len(),
             Rows::Bytes(bytes, width) => bytes.len().div_ceil(*width),
+            Rows::Items(items) => items.len(),
         }
     }
 
@@ -253,6 +269,13 @@ impl Model for ShownLines {
                 let at = u64::try_from(row.checked_mul(*width)?).ok()?;
                 Some(self.line(&hex::line(at, bytes, *width)))
             }
+            Rows::Items(items) => items.get(row).map(|item| PreviewLine {
+                text: visible(&item.name).into(),
+                icon: item.icon.into(),
+                indent: i32::from(item.depth),
+                size: item.size.map(format_size).unwrap_or_default().into(),
+                ..PreviewLine::default()
+            }),
         }
     }
 

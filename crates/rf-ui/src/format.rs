@@ -228,6 +228,7 @@ pub fn kind_label(entry: &Entry) -> String {
         // An image of a disc and the first piece of a cut file open here too, but are no kind of
         // packed file.
         "iso" | "001" => of_kind("kind-other"),
+        "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2" => of_kind("kind-font"),
         _ if is_picture(entry) => of_kind("kind-image"),
         _ if Format::is_archive_name(entry.shown_name()) => of_kind("kind-archive"),
         _ => of_kind("kind-other"),
@@ -491,6 +492,7 @@ mod tests {
             ("README.md", "Markdown 문서"),
             ("a.png", "PNG 이미지"),
             ("a.JPG", "JPG 이미지"),
+            ("a.ttc", "TTC 글꼴"),
             ("a.jpeg", "JPEG 이미지"),
             ("a.gif", "GIF 이미지"),
             ("a.webp", "WEBP 이미지"),

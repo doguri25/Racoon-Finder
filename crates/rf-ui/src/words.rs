@@ -28,11 +28,12 @@ use rf_vfs::{PackFormat, ShellPlace};
 
 use crate::format::{Rounding, format_size, format_size_rounded, short_path};
 use crate::hashing::HashFailure;
-use crate::i18n::{Arg, OS_ARG, count, number, os_arg, t, t_static};
+use crate::i18n::{self, Arg, Lang, OS_ARG, count, number, os_arg, t, t_static};
 use crate::jobs::JobRow;
 use crate::pack::PackProblem;
 use crate::pane::{Asked, Deep, Walk};
 use crate::pick::Validity;
+use crate::preview::{ArchivePreview, FolderSize, FontPreview, ItemCount};
 use crate::search::{Search, SearchError, SearchField, SearchKind};
 use crate::state::drop_rule::{DropChoice, Refusal};
 use crate::state::finding::Tally;
@@ -3737,6 +3738,57 @@ pub fn preview_items(items: usize, more: bool) -> String {
     }
 }
 
+/// What a folder in the preview holds: `항목 12개 · 1.2 GB`, with `이상` after the size when that is
+/// not all of it, and without it until it is known.
+pub fn preview_folder(count: ItemCount, size: Option<FolderSize>) -> String {
+    let items = preview_items(count.items, count.more);
+    match size {
+        Some(size) => format!("{items} · {}", so_far(format_size(size.bytes), size.whole)),
+        None => items,
+    }
+}
+
+/// What is in an archive in the preview: `파일 123개, 폴더 4개 · 풀면 1.2 GB`, and `· 앞 300개만
+/// 보입니다` when there are more items than show.
+pub fn preview_archive(archive: &ArchivePreview) -> String {
+    let what = contents(archive.files, archive.folders);
+    let size = so_far(format_size(archive.bytes), archive.whole);
+    let mut note = format!(
+        "{what} · {}",
+        t("preview-unpacked", &[("size", size.into())])
+    );
+    if archive.more {
+        let shown = [("count", count(crate::preview::SHOWN_ITEMS))];
+        note.push_str(" · ");
+        note.push_str(&t("preview-first-items", &shown));
+    }
+    note
+}
+
+/// What a font in the preview calls itself, and how many its file has: `나눔고딕 · Bold ·
+/// 글꼴 4개`.
+pub fn preview_font(font: &FontPreview) -> String {
+    let faces = (font.faces > 1).then(|| t("preview-fonts", &[("count", count(font.faces))]));
+    let parts = [font.family.clone(), font.style.clone(), faces];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// The sentences a font is shown with, that of the app's language first.
+pub fn font_sentences() -> Vec<String> {
+    let korean = t_static("preview-font-korean");
+    let latin = t_static("preview-font-latin");
+    let digits = t_static("preview-font-digits");
+    let first = match i18n::lang() {
+        Lang::Ko => [korean, latin, digits],
+        Lang::En => [latin, digits, korean],
+    };
+    let others = [
+        t_static("preview-font-kana"),
+        t_static("preview-font-chinese"),
+    ];
+    first.into_iter().chain(others).map(str::to_owned).collect()
+}
+
 /// How many pages a document in the preview has: `12쪽`.
 pub fn preview_pages(pages: usize) -> String {
     t("preview-pages", &[("count", grouped_count(pages as u64))])
@@ -4212,7 +4264,11 @@ pub fn contents(files: u64, folders: u64) -> String {
 /// The size of the properties window: `1.2 MB (1,258,291 바이트)`, and `이상` after it while it
 /// is not the whole size (`whole` off: the count goes on, stopped or failed).
 pub fn size_fact(bytes: u64, whole: bool) -> String {
-    let size = exact_size(bytes);
+    so_far(exact_size(bytes), whole)
+}
+
+/// `size`, with `이상` after it when it is not the `whole` size.
+fn so_far(size: String, whole: bool) -> String {
     if whole {
         size
     } else {
@@ -6036,6 +6092,48 @@ mod tests {
         assert!(batch_path_refused().starts_with("이 경로의 배치 파일은"));
         assert_eq!(link_elsewhere(true), "링크가 폴더를 가리키지 않습니다");
         assert_eq!(link_elsewhere(false), "링크가 파일을 가리키지 않습니다");
+    }
+
+    #[test]
+    fn the_preview_says_what_is_inside() {
+        let count = |items, more| ItemCount { items, more };
+        let size = |bytes, whole| Some(FolderSize { bytes, whole });
+        assert_eq!(preview_folder(count(12, false), None), "항목 12개");
+        assert_eq!(
+            preview_folder(count(12, false), size(1_258_291, true)),
+            "항목 12개 · 1.2 MB"
+        );
+        assert_eq!(
+            preview_folder(count(10_000, true), size(1_258_291, false)),
+            "항목 10000개 이상 · 1.2 MB 이상"
+        );
+        let mut archive = ArchivePreview {
+            rows: crate::marks::Rows::None,
+            files: 1234,
+            folders: 4,
+            bytes: 1_258_291,
+            whole: true,
+            more: false,
+        };
+        assert_eq!(
+            preview_archive(&archive),
+            "파일 1,234개, 폴더 4개 · 풀면 1.2 MB"
+        );
+        (archive.whole, archive.more) = (false, true);
+        assert_eq!(
+            preview_archive(&archive),
+            "파일 1,234개, 폴더 4개 · 풀면 1.2 MB 이상 · 앞 300개만 보입니다"
+        );
+        let font = |family: Option<&str>, faces| FontPreview {
+            family: family.map(str::to_owned),
+            style: Some("Bold".to_owned()),
+            faces,
+            letters: None,
+        };
+        assert_eq!(preview_font(&font(Some("나눔고딕"), 1)), "나눔고딕 · Bold");
+        assert_eq!(preview_font(&font(None, 4)), "Bold · 글꼴 4개");
+        assert_eq!(font_sentences().len(), 5);
+        assert!(is_korean(&font_sentences()[0]));
     }
 
     #[test]

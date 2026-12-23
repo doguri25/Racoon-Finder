@@ -2,8 +2,9 @@
 //! module [`pdf`]): what a file's bytes show, within bounds, with nothing of a screen in it.
 //!
 //! A picture file is not trusted. The size it declares is looked at before any memory is taken for
-//! its pixels ([`Limits`]), every decoder runs where its panic is caught, and a drawing (SVG) reads
-//! nothing outside itself. What cannot be shown says why ([`Refused`]).
+//! its pixels ([`Limits`]), and every decoder runs where its panic is caught. What cannot be shown
+//! says why ([`Refused`]). A drawing (SVG), a PDF file and a font are read by a program of their own
+//! ([`apart`]), and read nothing outside themselves.
 //!
 //! - [`read`] gives the pixels, turned as the file says to show them ([`Picture`]); [`read_small`]
 //!   gives no more of them than a small view shows.
@@ -13,7 +14,7 @@
 //! - [`facts`] gives what the camera wrote into the file: when, with what, how and where.
 //!
 //! A text is read a few rows at a time, however long it is, and a PDF file is drawn page by page.
-//! What the parts of a text mean is told by the module [`shown`].
+//! What the parts of a text mean is told by the module [`shown`], and a font by [`font`].
 //!
 //! All of it blocks: call it on a worker thread. A [`CancelToken`](rf_vfs::CancelToken) is looked
 //! at between the steps.
@@ -23,11 +24,13 @@ use std::io::{self, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use rf_vfs::CancelToken;
+use serde::{Deserialize, Serialize};
 
-mod aside;
+pub mod apart;
 mod cost;
 mod drawing;
 mod facts;
+pub mod font;
 mod kind;
 mod layered;
 mod levels;
@@ -56,6 +59,18 @@ pub struct Pixels {
     pub rgba: Vec<u8>,
 }
 
+impl Pixels {
+    /// What another program drew: `None` when `rgba` is no picture of this size.
+    fn sized((width, height): (u32, u32), rgba: Vec<u8>) -> Option<Pixels> {
+        let all = u64::from(width) * u64::from(height) * 4;
+        (all > 0 && u64::try_from(rgba.len()) == Ok(all)).then_some(Pixels {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
 impl fmt::Debug for Pixels {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Pixels")
@@ -67,7 +82,7 @@ impl fmt::Debug for Pixels {
 }
 
 /// Why a picture is not shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Refused {
     /// The file, or the size it declares, is past the [`Limits`].
     TooLarge,

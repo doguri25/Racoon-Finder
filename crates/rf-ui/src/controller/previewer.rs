@@ -98,7 +98,7 @@ mod tests {
 
     use super::*;
     use crate::controller::testkit::Bench;
-    use crate::preview::PreviewImage;
+    use crate::preview::{Ask, PreviewImage};
 
     fn request(generation: u64) -> PreviewRequest {
         PreviewRequest {
@@ -107,7 +107,7 @@ mod tests {
                 .expect("a local path"),
             kind: EntryKind::File,
             filter: VisibilityFilter::default(),
-            moves: false,
+            ask: Ask::First,
         }
     }
 

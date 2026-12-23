@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use rf_core::{Attributes, VPath};
-use rf_preview::pdf::{Bounds, LONGEST, NoPage, NoPdf, PageWords, Password, Reader};
+use rf_preview::apart::Bounds;
+use rf_preview::pdf::{LONGEST, NoPage, NoPdf, PageWords, Password, Reader};
 use rf_preview::text::Hit;
 use rf_vfs::{CancelToken, Vfs};
 use slint::SharedPixelBuffer;

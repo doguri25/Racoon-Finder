@@ -144,6 +144,7 @@ impl AppState {
                     })
                     .collect(),
                 link_targets: single,
+                online: true,
             }));
         }
         self.properties.shown = Some(properties);

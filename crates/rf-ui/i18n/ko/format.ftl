@@ -35,6 +35,7 @@ kind-image = { $ext } 이미지
 kind-audio = { $ext } 오디오
 kind-video = { $ext } 동영상
 kind-archive = { $ext } 압축 파일
+kind-font = { $ext } 글꼴
 kind-other = { $ext } 파일
 
 ## 수

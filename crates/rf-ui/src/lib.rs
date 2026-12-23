@@ -9,6 +9,9 @@ pub mod controller;
 pub mod dialogs;
 pub mod file_reader;
 pub mod files;
+#[cfg(test)]
+#[path = "../../rf-preview/tests/font/make.rs"]
+mod font_files;
 pub mod format;
 pub mod hashing;
 pub mod history;

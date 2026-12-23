@@ -14,15 +14,17 @@
 //!   is not decoded ([`PreviewContent::TooLarge`]: its size shows). A drawing (SVG) that cannot be
 //!   drawn shows as the text it is.
 //! - Of a picture that can be an animation, quick look asks for the frames too, once it shows
-//!   ([`PreviewRequest::moves`]): they are read within [`MOTION_BYTES`], and one with more stays
-//!   still.
+//!   ([`Ask::Motion`]): they are read within [`MOTION_BYTES`], and one with more stays still.
 //! - Of a PDF file the first page shows, and how many it has ([`PreviewContent::Pages`]).
+//! - Of a font its letters show ([`PreviewContent::Font`]), drawn as a mask that the screen colors.
+//! - Of an archive the first items show, and how much is in it ([`PreviewContent::Archive`]).
 //! - Any other file is read for its first [`TEXT_BYTES`]: a byte order mark (UTF-8, UTF-16)
 //!   names the encoding, or it is guessed (UTF-8, EUC-KR, `Shift_JIS`, `windows-1252` …;
 //!   [`rf_search::text_encoding`]), and `encoding_rs` decodes it. Code, a document and a table show
 //!   as such ([`rf_preview::shown`]). Of bytes that are not text (a NUL, or many control
 //!   characters) the first [`SHOWN_BYTES`] show ([`PreviewContent::Bytes`]).
-//! - A folder shows how many items it has, counted on the worker up to [`MAX_ITEMS_COUNTED`].
+//! - A folder shows how many items it has, counted on the worker up to [`MAX_ITEMS_COUNTED`], and
+//!   once that shows, how much it holds ([`Ask::Size`]).
 //! - Every decoder runs inside `catch_unwind`: a file that makes one fail or panic shows "미리 볼
 //!   수 없습니다" ([`PreviewContent::Unavailable`]), as one that cannot be read does.
 
@@ -32,14 +34,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rf_core::{Attributes, EntryKind, ErrorKind, VPath};
+use rf_preview::font::{self, NoFont, Wish};
 use rf_preview::pdf::{self, NoPdf};
 use rf_preview::shown::{Shown, shown};
 use rf_preview::{Limits, PictureKind, Pixels, Refused, guarded};
 use rf_vfs::{CancelToken, Provider, Vfs, VisibilityFilter};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
+use crate::i18n;
 use crate::loader::{followed, is_locked};
 use crate::marks::Rows;
+use crate::words;
+
+mod inside;
+
+pub use inside::SHOWN_ITEMS;
 
 /// How long the cursor rests on an item before its preview is made: moving on within it asks for
 /// nothing.
@@ -48,6 +57,8 @@ pub const PREVIEW_DELAY: Duration = Duration::from_millis(100);
 pub const MAX_SIDE: u32 = 1600;
 /// How long the first page of a PDF file may take.
 const PAGE_LATEST: Duration = Duration::from_secs(10);
+/// How wide the sample of a font is, in pixels.
+const FONT_WIDTH: u16 = 480;
 /// The memory the frames of an animation take at most in quick look.
 pub const MOTION_BYTES: u64 = 128 * 1024 * 1024;
 /// How much of a file a text preview reads: its first 256 KB.
@@ -65,9 +76,19 @@ pub struct PreviewRequest {
     pub path: VPath,
     pub kind: EntryKind,
     pub filter: VisibilityFilter,
-    /// The frames of its animation are asked for: the picture shows already. The answer for one
-    /// that does not move, or is too long, is [`PreviewContent::Plain`].
-    pub moves: bool,
+    pub ask: Ask,
+}
+
+/// What is asked of an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// Its content.
+    First,
+    /// The picture with the frames of its animation: it shows already without them. The answer for
+    /// one that does not move, or is too long, is [`PreviewContent::Plain`].
+    Motion,
+    /// The folder with its size: how many items it has shows already.
+    Size(ItemCount),
 }
 
 /// A preview the worker made for the request with `generation`.
@@ -91,9 +112,15 @@ pub enum PreviewContent {
         first: Option<PreviewImage>,
         pages: usize,
     },
-    /// How many items a folder shows: `items`, and `more` when there are more than that
-    /// ([`MAX_ITEMS_COUNTED`]).
-    Folder { items: usize, more: bool },
+    /// How many items a folder shows, and how much it holds, once that is known.
+    Folder {
+        count: ItemCount,
+        size: Option<FolderSize>,
+    },
+    /// What is in an archive.
+    Archive(ArchivePreview),
+    /// A font.
+    Font(FontPreview),
     /// Nothing more than the facts: an empty file, a link, a special file.
     Plain,
     /// A picture or a PDF file too large to decode ([`Limits::PREVIEW`]): its size shows.
@@ -103,16 +130,57 @@ pub enum PreviewContent {
     /// A file stored online only (`Attributes::OFFLINE`: a cloud drive's placeholder), which
     /// opening would download: its facts show, and it is not opened.
     OnlineOnly,
-    /// A file of an archive that is locked, and the password is not known, or a locked PDF file:
-    /// opening it asks for it.
+    /// A file of an archive that is locked, and the password is not known, an archive whose list is
+    /// locked, or a locked PDF file: opening it asks for it.
     Locked,
     /// It cannot be read, or its content is broken: "미리 볼 수 없습니다".
     Unavailable,
 }
 
+/// How many items a folder shows: `items`, and `more` when there are more than that
+/// ([`MAX_ITEMS_COUNTED`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ItemCount {
+    pub items: usize,
+    pub more: bool,
+}
+
+/// How much is in a folder, everything under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FolderSize {
+    pub bytes: u64,
+    /// That is all of it: nothing was left out, for want of time or of the right to read it.
+    pub whole: bool,
+}
+
+/// What is in an archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchivePreview {
+    /// The first items, those of a folder after it.
+    pub rows: Rows,
+    /// How many files and folders it has, and how large they are unpacked.
+    pub files: u64,
+    pub folders: u64,
+    pub bytes: u64,
+    /// That is all there is: it was looked through to its end in time.
+    pub whole: bool,
+    /// It has more items to show than `rows`.
+    pub more: bool,
+}
+
+/// A font: what it calls itself, how many fonts its file has, and its letters in black, clear
+/// elsewhere (`None` for one whose letters are pictures).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontPreview {
+    pub family: Option<String>,
+    pub style: Option<String>,
+    pub faces: usize,
+    pub letters: Option<PreviewImage>,
+}
+
 /// An image to show: its pixels, at most [`MAX_SIDE`] on the long side, the size the image has
 /// (turned as its file says to show it), and the frames of an animation as large as they are, when
-/// they were asked for ([`PreviewRequest::moves`]).
+/// they were asked for ([`Ask::Motion`]).
 #[derive(Clone)]
 pub struct PreviewImage {
     pub pixels: SharedPixelBuffer<Rgba8Pixel>,
@@ -179,6 +247,13 @@ pub fn make_preview(
     let Ok(provider) = vfs.provider(&request.path) else {
         return Some(PreviewContent::Unavailable);
     };
+    if let Ask::Size(count) = request.ask {
+        let size = inside::size_of(&request.path, vfs, cancel)?;
+        return Some(PreviewContent::Folder {
+            count,
+            size: Some(size),
+        });
+    }
     if request.kind == EntryKind::Dir {
         return count_items(
             provider.as_ref(),
@@ -188,7 +263,7 @@ pub fn make_preview(
             MAX_ITEMS_COUNTED,
         );
     }
-    file_preview(provider.as_ref(), request, cancel)
+    file_preview(provider.as_ref(), vfs, request, cancel)
 }
 
 /// The preview of the file `request` names: an image by its extension, else its first part as text.
@@ -198,6 +273,7 @@ pub fn make_preview(
 /// content away, so it asks again first.
 fn file_preview(
     provider: &dyn Provider,
+    vfs: &Vfs,
     request: &PreviewRequest,
     cancel: &CancelToken,
 ) -> Option<PreviewContent> {
@@ -207,6 +283,9 @@ fn file_preview(
     }
     if followed(provider, path).is_ok_and(|entry| entry.attributes.contains(Attributes::OFFLINE)) {
         return Some(PreviewContent::OnlineOnly);
+    }
+    if let Some(archive) = inside::archive(path, vfs, request.filter, cancel) {
+        return Some(archive);
     }
     // In an archive the file may come after much that is unpacked first: that stops with `cancel`.
     let _reading = provider.reading(&[path], false, cancel);
@@ -227,6 +306,9 @@ fn file_preview(
     }
     if length > 0 && path.file_name().is_some_and(pdf::is_named) {
         return pdf_preview(&mut stream, length, cancel);
+    }
+    if length > 0 && path.file_name().is_some_and(font::is_named) {
+        return font_preview(&mut stream, length, cancel);
     }
     let wanted = usize::try_from(length).map_or(TEXT_BYTES, |length| length.min(TEXT_BYTES));
     let mut head = Vec::with_capacity(wanted);
@@ -280,18 +362,56 @@ fn pdf_preview(stream: &mut dyn Read, length: u64, cancel: &CancelToken) -> Opti
     let side = u16::try_from(MAX_SIDE).unwrap_or(u16::MAX);
     Some(match pdf::first(bytes, side, PAGE_LATEST, cancel)? {
         Ok(first) => PreviewContent::Pages {
-            first: first.pixels.ok().map(|page| PreviewImage {
-                pixels: SharedPixelBuffer::clone_from_slice(&page.rgba, page.width, page.height),
-                width: page.width,
-                height: page.height,
-                frames: Vec::new(),
-            }),
+            first: first.pixels.ok().map(|page| still(&page)),
             pages: first.pages,
         },
         Err(NoPdf::Locked | NoPdf::WrongPassword | NoPdf::UnknownLock) => PreviewContent::Locked,
         Err(NoPdf::TooLarge) => PreviewContent::TooLarge,
         Err(NoPdf::Broken | NoPdf::NoPages | NoPdf::NoReader) => PreviewContent::Unavailable,
     })
+}
+
+/// The preview of the font `stream` holds (`length` bytes); `None` when `cancel` stopped it.
+fn font_preview(
+    stream: &mut dyn Read,
+    length: u64,
+    cancel: &CancelToken,
+) -> Option<PreviewContent> {
+    let bytes = match loaded(stream, length, cancel) {
+        Ok(bytes) => bytes,
+        Err(refused) => return refusal(refused),
+    };
+    let wish = Wish {
+        width: FONT_WIDTH,
+        sentences: words::font_sentences(),
+        language: i18n::lang().code().to_owned(),
+    };
+    match font::sample(bytes, wish, cancel) {
+        Ok(sample) => Some(PreviewContent::Font(FontPreview {
+            family: sample.family,
+            style: sample.style,
+            faces: sample.faces,
+            letters: sample.letters.as_ref().map(still),
+        })),
+        Err(NoFont::Broken) => Some(PreviewContent::Unavailable),
+        Err(NoFont::TooMuch) => Some(PreviewContent::TooLarge),
+        Err(NoFont::Stopped) => None,
+    }
+}
+
+/// `pixels` as an image that is as large as they are.
+fn still(pixels: &Pixels) -> PreviewImage {
+    let Pixels {
+        width,
+        height,
+        rgba,
+    } = pixels;
+    PreviewImage {
+        pixels: SharedPixelBuffer::clone_from_slice(rgba, *width, *height),
+        width: *width,
+        height: *height,
+        frames: Vec::new(),
+    }
 }
 
 /// The preview of the picture `stream` holds (`length` bytes), called one of `kind`, or its frames
@@ -307,7 +427,7 @@ fn picture_preview(
         Ok(bytes) => bytes,
         Err(refused) => return refusal(refused),
     };
-    if request.moves {
+    if request.ask == Ask::Motion {
         let moving = moving(&bytes, kind, cancel).map(PreviewContent::Image);
         return (!cancel.is_cancelled()).then(|| moving.unwrap_or(PreviewContent::Plain));
     }
@@ -366,12 +486,10 @@ pub fn picture(
     cancel: &CancelToken,
 ) -> Result<PreviewImage, Refused> {
     let picture = rf_preview::read_small(bytes, kind, limits, MAX_SIDE, cancel)?;
-    let shown = &picture.pixels;
     Ok(PreviewImage {
-        pixels: SharedPixelBuffer::clone_from_slice(&shown.rgba, shown.width, shown.height),
         width: picture.width,
         height: picture.height,
-        frames: Vec::new(),
+        ..still(&picture.pixels)
     })
 }
 
@@ -409,10 +527,11 @@ pub fn count_items(
         Err(error) if error.kind() == ErrorKind::Cancelled && more => {}
         Err(_) => return Some(PreviewContent::Unavailable),
     }
-    Some(PreviewContent::Folder {
+    let count = ItemCount {
         items: items.min(cap),
         more,
-    })
+    };
+    Some(PreviewContent::Folder { count, size: None })
 }
 
 /// Reads `bytes`, the first part of a file called `name` (`whole` when it is all of it), as text.
@@ -624,7 +743,7 @@ mod tests {
             path: vpath(path),
             kind,
             filter: VisibilityFilter::default(),
-            moves: false,
+            ask: Ask::First,
         }
     }
 
@@ -635,6 +754,11 @@ mod tests {
             &CancelToken::new(),
         )
         .expect("not stopped")
+    }
+
+    fn holding(items: usize, more: bool) -> PreviewContent {
+        let count = ItemCount { items, more };
+        PreviewContent::Folder { count, size: None }
     }
 
     fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
@@ -754,22 +878,22 @@ mod tests {
         drop(encoder);
         let gif = write(dir.path(), "a.gif", &gif);
         let png = write(dir.path(), "a.png", &encoded(30, 20, ImageFormat::Png));
-        let made = |path: &Path, moves| {
+        let made = |path: &Path, ask| {
             let asked = PreviewRequest {
-                moves,
+                ask,
                 ..request(path, EntryKind::File)
             };
             make_preview(&asked, &Vfs::with_local(), &CancelToken::new()).expect("not stopped")
         };
-        for (moves, frames) in [(false, 0), (true, 3)] {
-            let PreviewContent::Image(image) = made(&gif, moves) else {
+        for (ask, frames) in [(Ask::First, 0), (Ask::Motion, 3)] {
+            let PreviewContent::Image(image) = made(&gif, ask) else {
                 panic!("not an image");
             };
             assert_eq!((image.width, image.height), (20, 10));
             assert_eq!(image.frames.len(), frames);
         }
         // One that does not move has none.
-        assert_eq!(made(&png, true), PreviewContent::Plain);
+        assert_eq!(made(&png, Ask::Motion), PreviewContent::Plain);
     }
 
     #[test]
@@ -871,27 +995,9 @@ mod tests {
             rf_platform::set_attributes(&vpath(&dir.path().join(".hidden")), Attributes::HIDDEN)
                 .expect("the file is hidden");
         }
-        assert_eq!(
-            count(shown, 100),
-            Some(PreviewContent::Folder {
-                items: 4,
-                more: false
-            })
-        );
-        assert_eq!(
-            count(all, 100),
-            Some(PreviewContent::Folder {
-                items: 5,
-                more: false
-            })
-        );
-        assert_eq!(
-            count(all, 3),
-            Some(PreviewContent::Folder {
-                items: 3,
-                more: true
-            })
-        );
+        assert_eq!(count(shown, 100), Some(holding(4, false)));
+        assert_eq!(count(all, 100), Some(holding(5, false)));
+        assert_eq!(count(all, 3), Some(holding(3, true)));
         // Stopped, it gives nothing.
         let cancel = CancelToken::new();
         cancel.cancel();
@@ -911,13 +1017,67 @@ mod tests {
             Some(PreviewContent::Unavailable)
         );
         // Through the request.
-        assert_eq!(
-            preview_of(dir.path(), EntryKind::Dir),
-            PreviewContent::Folder {
-                items: 4,
-                more: false
+        assert_eq!(preview_of(dir.path(), EntryKind::Dir), holding(4, false));
+    }
+
+    #[test]
+    fn a_font_shows_its_letters_and_a_broken_one_that_it_cannot() {
+        let dir = scratch();
+        let font = crate::font_files::Make::new("다람쥐 헌 쳇바퀴에 타고파").done();
+        let whole = write(dir.path(), "글꼴.ttf", &font);
+        match preview_of(&whole, EntryKind::File) {
+            PreviewContent::Font(font) => {
+                assert_eq!(font.family.as_deref(), Some("Squares"));
+                let letters = font.letters.expect("letters");
+                assert_eq!(letters.width, u32::from(FONT_WIDTH));
+                assert!(letters.pixels.as_bytes().iter().any(|byte| *byte > 0));
             }
+            other => panic!("not a font: {other:?}"),
+        }
+        let broken = write(dir.path(), "깨짐.ttf", &font[..60]);
+        assert_eq!(
+            preview_of(&broken, EntryKind::File),
+            PreviewContent::Unavailable
         );
+        let empty = write(dir.path(), "빈.ttf", b"");
+        assert_eq!(preview_of(&empty, EntryKind::File), PreviewContent::Plain);
+    }
+
+    #[test]
+    fn an_archive_and_a_folder_tell_what_they_hold() {
+        let dir = scratch();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("a.txt", options).expect("begun");
+        let zip = zip.finish().expect("ended").into_inner();
+        let zip = write(dir.path(), "a.zip", &zip);
+        let files = crate::files::Files::new(&dir.path().join("inside"));
+        let made = |asked: &PreviewRequest| {
+            make_preview(asked, &files.readable(), &CancelToken::new()).expect("not stopped")
+        };
+        let shown = made(&request(&zip, EntryKind::File));
+        assert!(matches!(shown, PreviewContent::Archive(_)), "{shown:?}");
+        // A file that only has the name of one shows as what it is.
+        let text = write(dir.path(), "b.zip", b"hello\n");
+        let shown = made(&request(&text, EntryKind::File));
+        assert!(matches!(shown, PreviewContent::Text(_)), "{shown:?}");
+        // The size of a folder comes with the count it was asked with.
+        let folder = dir.path().join("c");
+        std::fs::create_dir(&folder).expect("a folder");
+        write(&folder, "d", &[0; 70]);
+        let count = ItemCount {
+            items: 5,
+            more: true,
+        };
+        let asked = PreviewRequest {
+            ask: Ask::Size(count),
+            ..request(&folder, EntryKind::Dir)
+        };
+        let size = Some(FolderSize {
+            bytes: 70,
+            whole: true,
+        });
+        assert_eq!(made(&asked), PreviewContent::Folder { count, size });
     }
 
     #[test]

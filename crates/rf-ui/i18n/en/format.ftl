@@ -66,6 +66,7 @@ kind-image = { $ext } Image
 kind-audio = { $ext } Audio
 kind-video = { $ext } Video
 kind-archive = { $ext } Archive
+kind-font = { $ext } Font
 kind-other = { $ext } File
 
 ## Counts

@@ -20,9 +20,10 @@
 //! back when the window is wide enough; the first time, a notice says so. Turned on by the user
 //! (Alt+P, the menu) while the window is too narrow, it says so every time.
 //!
-//! An animation moves in quick look: once its picture shows there, its frames are asked for (the
-//! same request, [`PreviewRequest::moves`]), and [`AppState::next_preview_frame`] goes through them
-//! until quick look closes, which lets them go. The panel behind shows the same frame.
+//! Of some items more is asked for once their content shows (the same request with another
+//! [`Ask`]). Of a folder that is its size. An animation moves in quick look: its frames are asked
+//! for there, and [`AppState::next_preview_frame`] goes through them until quick look closes, which
+//! lets them go. The panel behind shows the same frame.
 //!
 //! Quick look opens on Space (and ⌘Y on macOS; while a name is being typed Space types, see
 //! `keys::pane_command`) over the item, and takes every key while it shows
@@ -41,7 +42,7 @@ use super::motion::{Frames, Playing};
 use super::{AppState, Effect};
 use crate::keys::QuickLookKey;
 use crate::pane::{TabPlace, next_generation};
-use crate::preview::{PreviewContent, PreviewRequest, Previewed};
+use crate::preview::{Ask, PreviewContent, PreviewRequest, Previewed};
 use crate::selection::Pick;
 use crate::words;
 
@@ -81,44 +82,43 @@ struct Shown {
     generation: u64,
     /// `None` while a worker makes it.
     content: Option<PreviewContent>,
-    motion: Motion,
+    rest: Rest,
 }
 
-/// The frames of the animation the preview shows, for quick look.
+/// What is asked for once the content shows: the frames of an animation, for quick look, or the
+/// size of a folder.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Motion {
-    /// They are not asked for.
+enum Rest {
     #[default]
     Unasked,
     Asked,
-    /// They are in the image that shows, or it has none.
+    /// It is in the content that shows, or there is none. The frame that shows of an animation.
     Known(Playing),
 }
 
 impl Shown {
     /// Whether a worker makes something of it.
     fn waits(&self) -> bool {
-        self.content.is_none() || self.motion == Motion::Asked
+        self.content.is_none() || self.rest == Rest::Asked
     }
 
     /// The frames of the animation, and the one that shows.
     fn playing(&mut self) -> Option<(&Frames, &mut Playing)> {
-        match (&self.content, &mut self.motion) {
-            (Some(PreviewContent::Image(image)), Motion::Known(playing)) => {
+        match (&self.content, &mut self.rest) {
+            (Some(PreviewContent::Image(image)), Rest::Known(playing)) => {
                 Some((&image.frames, playing))
             }
             _ => None,
         }
     }
 
-    /// The request for it, or for the frames of its animation (`moves`).
-    fn request(&self, moves: bool) -> PreviewRequest {
+    fn request(&self, ask: Ask) -> PreviewRequest {
         PreviewRequest {
             generation: self.generation,
             path: self.target.path.clone(),
             kind: self.target.kind,
             filter: self.target.filter,
-            moves,
+            ask,
         }
     }
 }
@@ -163,8 +163,8 @@ impl AppState {
             entry: &shown.entry,
             content: shown.content.as_ref(),
             generation: shown.generation,
-            frame: match shown.motion {
-                Motion::Known(playing) => playing.frame(),
+            frame: match shown.rest {
+                Rest::Known(playing) => playing.frame(),
                 _ => 0,
             },
         })
@@ -173,8 +173,8 @@ impl AppState {
     /// When the next frame of the animation in quick look is to show
     /// ([`AppState::next_preview_frame`]); `None` while nothing moves.
     pub fn preview_frame_due(&self) -> Option<Instant> {
-        match self.preview.shown.as_ref()?.motion {
-            Motion::Known(playing) => playing.until(),
+        match self.preview.shown.as_ref()?.rest {
+            Rest::Known(playing) => playing.until(),
             _ => None,
         }
     }
@@ -247,7 +247,7 @@ impl AppState {
         {
             // The same item; its other facts (a new attribute) show as they are now.
             shown.entry = entry;
-            return self.follow_motion();
+            return self.follow_rest();
         }
         let generation = next_generation();
         let mut effects = Vec::new();
@@ -270,43 +270,49 @@ impl AppState {
             entry,
             generation,
             content,
-            motion: Motion::default(),
+            rest: Rest::default(),
         };
         if shown.content.is_none() {
-            effects.push(Effect::Preview(shown.request(false)));
+            effects.push(Effect::Preview(shown.request(Ask::First)));
         }
         self.preview.shown = Some(shown);
         effects
     }
 
-    /// Asks for the frames of the picture in quick look, when it can be an animation, and lets
-    /// them go once quick look has closed.
-    fn follow_motion(&mut self) -> Vec<Effect> {
+    /// Asks for the size of the folder that shows, and for the frames of the picture in quick look,
+    /// when it can be an animation; lets them go once quick look has closed.
+    fn follow_rest(&mut self) -> Vec<Effect> {
         let open = self.preview.quick_look.is_some();
         let Some(shown) = &mut self.preview.shown else {
             return Vec::new();
         };
-        let Some(PreviewContent::Image(image)) = &mut shown.content else {
-            return Vec::new();
+        let ask = match &mut shown.content {
+            Some(PreviewContent::Folder { count, .. }) => Ask::Size(*count),
+            Some(PreviewContent::Image(image)) if !open => {
+                image.frames = Vec::new();
+                return match std::mem::take(&mut shown.rest) {
+                    Rest::Asked => vec![Effect::StopPreview],
+                    _ => Vec::new(),
+                };
+            }
+            Some(PreviewContent::Image(_)) => {
+                let kind = PictureKind::of_name(shown.entry.shown_name());
+                if !kind.is_some_and(PictureKind::may_move) {
+                    return Vec::new();
+                }
+                Ask::Motion
+            }
+            _ => return Vec::new(),
         };
-        if !open {
-            image.frames = Vec::new();
-            return match std::mem::take(&mut shown.motion) {
-                Motion::Asked => vec![Effect::StopPreview],
-                _ => Vec::new(),
-            };
-        }
-        let moves =
-            PictureKind::of_name(shown.entry.shown_name()).is_some_and(PictureKind::may_move);
-        if !moves || shown.motion != Motion::Unasked {
+        if shown.rest != Rest::Unasked {
             return Vec::new();
         }
-        shown.motion = Motion::Asked;
-        vec![Effect::Preview(shown.request(true))]
+        shown.rest = Rest::Asked;
+        vec![Effect::Preview(shown.request(ask))]
     }
 
     /// Takes what a worker made of a request ([`Effect::Preview`]), at `now`: only the one for the
-    /// item shown, by its generation, or the frames of its animation.
+    /// item shown, by its generation, or the rest of it.
     pub fn previewed(&mut self, previewed: Previewed, now: Instant) -> Vec<Effect> {
         let Some(shown) = &mut self.preview.shown else {
             return Vec::new();
@@ -316,14 +322,17 @@ impl AppState {
         }
         if shown.content.is_none() {
             shown.content = Some(previewed.content);
-        } else if shown.motion == Motion::Asked {
-            shown.motion = Motion::Known(Playing::default());
-            if let PreviewContent::Image(image) = previewed.content
-                && !image.frames.is_empty()
-            {
-                shown.motion = Motion::Known(Playing::start(&image.frames, now));
-                shown.content = Some(PreviewContent::Image(image));
+        } else if shown.rest == Rest::Asked {
+            shown.rest = Rest::Known(Playing::default());
+            match &previewed.content {
+                PreviewContent::Image(image) if !image.frames.is_empty() => {
+                    shown.rest = Rest::Known(Playing::start(&image.frames, now));
+                }
+                PreviewContent::Folder { .. } => {}
+                // There is nothing more of it.
+                _ => return Vec::new(),
             }
+            shown.content = Some(previewed.content);
         }
         Vec::new()
     }

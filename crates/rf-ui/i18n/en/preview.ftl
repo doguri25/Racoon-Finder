@@ -4,6 +4,21 @@ preview-unavailable = No preview available
 preview-too-large = The file is too large to preview
 # When the count of a folder's items goes past the most it counts.
 preview-items-at-least = { $count } items or more
+# After how many files and folders an archive has, with " · ". $size: how large they are unpacked.
+preview-unpacked = { $size } unpacked
+# After that, with " · ": the archive has more than $count items, and only the first show.
+preview-first-items = only the first { $count } shown
+# How many fonts a font file has (two or more).
+preview-fonts = { $count ->
+    [one] { $count } font
+   *[other] { $count } fonts
+}
+# The sentences of a font's sample: one for each language, with many of its letters.
+preview-font-korean = 다람쥐 헌 쳇바퀴에 타고파
+preview-font-latin = The quick brown fox jumps over the lazy dog
+preview-font-digits = 0123456789
+preview-font-kana = いろはにほへと ちりぬるを アイウエオ
+preview-font-chinese = 天地玄黃 宇宙洪荒
 # How many pages a PDF document has. $count: with commas.
 preview-pages = { $count ->
     [one] { $count } page

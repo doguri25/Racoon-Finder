@@ -1,15 +1,20 @@
-//! PDF files that ask for more than there is, read as the app reads them: by the program itself,
-//! which it starts once more. Whatever becomes of that, this one goes on.
+//! Files that ask for more than there is (of PDF, drawings, fonts), read as the app reads them: by
+//! the program itself, which it starts once more. Whatever becomes of that, this one goes on.
 
 #[path = "../../../crates/rf-preview/tests/pdf/make.rs"]
 mod make;
+#[path = "../../../crates/rf-preview/tests/font/make.rs"]
+mod make_font;
 
 use std::io::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use make::Make;
-use rf_preview::pdf::{Bounds, NoPage, NoPdf, Password, Reader, first, read_with};
+use rf_preview::apart::{Bounds, read_with};
+use rf_preview::font::{NoFont, Wish, sample};
+use rf_preview::pdf::{NoPage, NoPdf, Password, Reader, first};
+use rf_preview::{Limits, PictureKind, Refused, read};
 use rf_vfs::CancelToken;
 
 /// A black square of 100 points, 50 from the left and 100 from the bottom.
@@ -324,4 +329,48 @@ fn files_passed_by_do_not_keep_the_next_one_waiting() {
     let shown = first(bytes, 256, Duration::from_secs(20), &CancelToken::new());
     let shown = shown.expect("it is not stopped").expect("it opens");
     assert!(shown.pages == 1 && shown.pixels.is_ok());
+}
+
+/// The drawing with `inner` in it, 1000 wide and high.
+fn drawn(inner: &str) -> Result<rf_preview::Picture, Refused> {
+    by_the_app();
+    let text =
+        format!("<svg xmlns='http://www.w3.org/2000/svg' width='1000' height='1000'>{inner}</svg>");
+    let cancel = CancelToken::new();
+    read(
+        text.as_bytes(),
+        PictureKind::Svg,
+        Limits::THUMBNAIL,
+        &cancel,
+    )
+}
+
+#[test]
+fn a_drawing_that_takes_too_much_leaves_the_app() {
+    // Each point of it is made of 10,000 others, which nothing tells before.
+    let matrix = "1 ".repeat(99 * 99);
+    let endless = format!(
+        "<filter id='f'><feConvolveMatrix order='99' kernelMatrix='{matrix}'/></filter>\
+         <circle r='400' cx='500' cy='500' filter='url(#f)'/>"
+    );
+    assert_eq!(drawn(&endless).err(), Some(Refused::TooLarge));
+    let shown = drawn("<rect width='500' height='1000'/>").expect("a drawing");
+    assert_eq!((shown.width, shown.height), (1000, 1000));
+    let dark = shown.pixels.rgba.chunks(4).filter(|it| it[3] > 128).count();
+    assert_eq!(dark, 512 * 1024);
+}
+
+#[test]
+fn a_font_is_read() {
+    by_the_app();
+    let wish = || Wish {
+        width: 100,
+        sentences: vec!["abcdefgh".to_owned()],
+        language: "en".to_owned(),
+    };
+    let cancel = CancelToken::new();
+    let shown = sample(make_font::Make::new("abcdefgh").done(), wish(), &cancel);
+    assert!(shown.expect("a font").letters.is_some());
+    let broken = sample(vec![0; 100], wish(), &cancel);
+    assert_eq!(broken, Err(NoFont::Broken));
 }

@@ -1,7 +1,9 @@
 //! What a picture must keep to before it is read.
 
+use serde::{Deserialize, Serialize};
+
 /// The bounds of a picture: a file past one of them is refused before memory is taken for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     /// The most bytes the file has.
     pub file: u64,

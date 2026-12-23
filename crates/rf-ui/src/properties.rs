@@ -59,6 +59,9 @@ pub struct MeasureRequest {
     pub items: Vec<MeasureItem>,
     /// Read where each link among the items leads (the window shows one item).
     pub link_targets: bool,
+    /// Go into the folders stored online only too: their drive gets their lists for that. One that
+    /// is left out counts as one that could not be read.
+    pub online: bool,
 }
 
 /// An item of a [`MeasureRequest`].
@@ -160,7 +163,7 @@ pub fn measure(
         }
         entries.push(entry);
     }
-    let mut count = Walk::new(gap);
+    let mut count = Walk::new(gap, request.online);
     for (index, (item, entry)) in request.items.iter().zip(&entries).enumerate() {
         if let Some(entry) = entry.as_ref().filter(|entry| entry.kind == EntryKind::Dir) {
             count.start(index, item.path.clone(), entry);
@@ -208,16 +211,19 @@ struct Walk {
     /// When the count was last told, and how often it is.
     told: Instant,
     gap: Duration,
+    /// As the request says ([`MeasureRequest::online`]).
+    online: bool,
 }
 
 impl Walk {
-    fn new(gap: Duration) -> Walk {
+    fn new(gap: Duration, online: bool) -> Walk {
         Walk {
             tally: Tally::default(),
             pending: Vec::new(),
             entered: HashSet::new(),
             told: Instant::now(),
             gap,
+            online,
         }
     }
 
@@ -257,6 +263,10 @@ impl Walk {
                 continue;
             }
             self.tally.folders += 1;
+            if !self.online && entry.attributes.contains(Attributes::OFFLINE) {
+                self.tally.unreadable += 1;
+                continue;
+            }
             if let Ok(path) = dir.join(&entry.name) {
                 self.pending.push((path, volume, None));
             }
@@ -1012,7 +1022,41 @@ mod tests {
             generation: 5,
             items,
             link_targets,
+            online: true,
         }
+    }
+
+    #[test]
+    fn a_count_can_leave_out_what_is_stored_online_only() {
+        let mut memory = Memory::default();
+        let mut online = on("online", EntryKind::Dir, 0, 1, 2);
+        online.attributes |= Attributes::OFFLINE;
+        let file = on("a.txt", EntryKind::File, 3, 1, 10);
+        memory.folder(&at("root"), vec![file.clone(), online]);
+        memory.folder(&at("root").join("online").expect("a name"), vec![file]);
+        let (vfs, memory) = vfs_of(memory);
+        let count = |online| {
+            let item = MeasureItem {
+                path: at("root"),
+                entry: Some(on("root", EntryKind::Dir, 0, 1, 1)),
+            };
+            let asked = MeasureRequest {
+                online,
+                ..request(vec![item], false)
+            };
+            let tally = measure(
+                &asked,
+                &vfs,
+                &CancelToken::new(),
+                Duration::ZERO,
+                &mut |_| {},
+            );
+            let listed = std::mem::take(&mut *memory.listed.lock().expect("one lister"));
+            let tally = tally.expect("not stopped");
+            (listed.len(), tally.bytes, tally.folders, tally.unreadable)
+        };
+        assert_eq!(count(true), (2, 6, 1, 0));
+        assert_eq!(count(false), (1, 3, 1, 1));
     }
 
     #[test]

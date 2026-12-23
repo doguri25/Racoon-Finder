@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use rf_vfs::CancelToken;
 
-use super::{Bounds, NoPage, NoPdf, PageSize, Reader};
+use super::{NoPage, NoPdf, PageSize, Reader};
 use crate::Pixels;
+use crate::apart::Bounds;
 
 /// How much memory a small view may take, beside the file: several are made at once.
 const MEMORY: u64 = 768 * 1024 * 1024;

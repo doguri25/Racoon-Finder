@@ -12,7 +12,7 @@ use rf_platform::{DiskSpace, KnownFolder};
 use rf_ui::i18n::{Lang, Localizer};
 use rf_ui::keys::PanelKey;
 use rf_ui::loader::LoadEvent;
-use rf_ui::marks::{Rows, ShownLines, Tones};
+use rf_ui::marks::{Item, Rows, ShownLines, Tones};
 use rf_ui::pane::Pane;
 use rf_ui::places::{Place, PlaceKind};
 use rf_ui::selection::Selection;
@@ -8994,6 +8994,56 @@ fn a_table_has_its_cells_in_columns_and_scrolls_across() {
     window.set_preview(PreviewView { item: 7, ..view });
     slint::platform::update_timers_and_animations();
     assert!((cell("설명").x - before).abs() < 0.5);
+}
+
+#[test]
+fn the_items_of_an_archive_stand_in_the_folders_they_are_in() {
+    let window = window();
+    window.set_show_preview(true);
+    let item = |name: &str, icon, depth, size| Item {
+        name: name.to_owned(),
+        icon,
+        depth,
+        size,
+    };
+    let long = "아주 긴 이름이라 좁은 패널에는 다 들어가지 않는 파일의 이름.txt";
+    let rows = ShownLines::new(Tones::of(&theme::Builtin::Light.tokens()));
+    rows.show(Rows::Items(
+        [
+            item("문서", "folder", 0, None),
+            item(long, "document", 1, Some(2560)),
+            item("a.txt", "document", 0, Some(1024)),
+        ]
+        .into(),
+    ));
+    window.set_preview(PreviewView {
+        lines: ModelRc::new(rows),
+        ..preview_of(PreviewKind::Text, "a.zip", "파일 2개, 폴더 1개")
+    });
+    let row = |label: &str| {
+        let mut found = labelled(&window, label, AccessibleRole::Text);
+        assert_eq!(found.len(), 1, "{label}");
+        found.remove(0)
+    };
+    let panel = &labelled(&window, "미리 보기", AccessibleRole::Groupbox)[0];
+    let ends = panel.absolute_position().x + panel.size().width;
+    let rows = [
+        row("문서"),
+        row(&format!("{long}, 2.5 KB")),
+        row("a.txt, 1 KB"),
+    ];
+    for pair in rows.windows(2) {
+        assert!(pair[0].absolute_position().y < pair[1].absolute_position().y);
+    }
+    for row in rows {
+        // Each is one line, as wide as the panel lets it be.
+        assert!(row.absolute_position().x + row.size().width <= ends);
+        assert!(row.size().height < 30.0);
+    }
+    assert_eq!(
+        labelled(&window, "파일 2개, 폴더 1개", AccessibleRole::Text).len(),
+        1
+    );
 }
 
 #[test]

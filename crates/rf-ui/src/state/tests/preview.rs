@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::keys::QuickLookKey;
-use crate::preview::{PreviewContent, PreviewImage, Previewed};
+use crate::preview::{Ask, FolderSize, ItemCount, PreviewContent, PreviewImage, Previewed};
 use crate::words;
 use rf_vfs::Change;
 
@@ -42,6 +42,13 @@ fn mixed() -> Vec<Entry> {
     ]
 }
 
+/// A folder with `items` items, of so many bytes.
+fn holding(items: usize, bytes: Option<u64>) -> PreviewContent {
+    let count = ItemCount { items, more: false };
+    let size = bytes.map(|bytes| FolderSize { bytes, whole: true });
+    PreviewContent::Folder { count, size }
+}
+
 /// The preview panel shown, and what it asks for first.
 fn with_panel(left: Vec<Entry>, right: Vec<Entry>) -> (AppState, Vec<Effect>) {
     let mut state = ready(left, right);
@@ -72,10 +79,7 @@ fn the_panel_follows_the_active_pane_s_cursor_the_list_s_own_too() {
     state.previewed(
         Previewed {
             generation: first.generation,
-            content: PreviewContent::Folder {
-                items: 3,
-                more: false,
-            },
+            content: holding(3, None),
         },
         Instant::now(),
     );
@@ -217,7 +221,7 @@ fn image(width: u32, frames: &[u32]) -> PreviewContent {
 /// The request for the frames of the item `request` was for.
 fn frames_of(request: &PreviewRequest) -> PreviewRequest {
     PreviewRequest {
-        moves: true,
+        ask: Ask::Motion,
         ..request.clone()
     }
 }
@@ -244,7 +248,7 @@ fn quick_look_moves_an_animation_and_stops_it_when_closed() {
     };
     // The panel shows it still.
     let gif = the_preview(&effects);
-    assert!(!gif.moves);
+    assert_eq!(gif.ask, Ask::First);
     assert_eq!(answer(&mut state, &gif, image(9, &[])), []);
     assert_eq!(state.preview_frame_due(), None);
 
@@ -288,6 +292,52 @@ fn quick_look_moves_an_animation_and_stops_it_when_closed() {
     assert_eq!(asked, [Effect::Preview(frames_of(&png))]);
     assert_eq!(answer(&mut state, &png, PreviewContent::Plain), []);
     assert_eq!((shown(&state), state.preview_frame_due()), ((0, 0), None));
+}
+
+#[test]
+fn a_folder_shows_its_count_and_then_its_size() {
+    let (mut state, effects) = with_panel(mixed(), vec![]);
+    let first = the_preview(&effects);
+    assert_eq!(first.ask, Ask::First);
+    let answer = |state: &mut AppState, to: &PreviewRequest, content| {
+        let generation = to.generation;
+        let previewed = Previewed {
+            generation,
+            content,
+        };
+        state.previewed(previewed, Instant::now());
+        state.follow_preview()
+    };
+    // The count shows while the size is counted, which is asked for once.
+    let size = the_preview(&answer(&mut state, &first, holding(3, None)));
+    let count = ItemCount {
+        items: 3,
+        more: false,
+    };
+    assert_eq!(size.ask, Ask::Size(count));
+    assert_eq!(
+        (size.generation, &size.path),
+        (first.generation, &first.path)
+    );
+    let shown = |state: &AppState| state.preview().and_then(|shown| shown.content.cloned());
+    assert_eq!(shown(&state), Some(holding(3, None)));
+    assert_eq!(state.follow_preview(), []);
+    assert_eq!(answer(&mut state, &size, holding(3, Some(70))), []);
+    assert_eq!(shown(&state), Some(holding(3, Some(70))));
+
+    // One that fails leaves the count, and one passed by is stopped.
+    press(&mut state, &special(Key::DownArrow), NONE);
+    state.follow_preview();
+    press(&mut state, &special(Key::DownArrow), NONE);
+    let other = the_preview(&state.follow_preview());
+    answer(&mut state, &other, holding(1, None));
+    assert_eq!(answer(&mut state, &other, PreviewContent::Unavailable), []);
+    assert_eq!(shown(&state), Some(holding(1, None)));
+    press(&mut state, &special(Key::Home), NONE);
+    let again = the_preview(&state.follow_preview());
+    the_preview(&answer(&mut state, &again, holding(3, None)));
+    press(&mut state, "p", ALT);
+    assert_eq!(state.follow_preview(), [Effect::StopPreview]);
 }
 
 #[test]

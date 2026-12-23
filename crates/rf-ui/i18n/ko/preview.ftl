@@ -4,6 +4,18 @@ preview-unavailable = 미리 볼 수 없습니다
 preview-too-large = 파일이 커서 미리 보지 않습니다
 # 폴더의 항목 수가 세는 한도를 넘었을 때.
 preview-items-at-least = 항목 { $count }개 이상
+# 압축 파일에 든 파일과 폴더의 수 뒤에 " · "로 붙는다. $size: 풀었을 때의 크기.
+preview-unpacked = 풀면 { $size }
+# 그 뒤에 " · "로 붙는다: 항목이 $count개보다 많아 앞의 것만 보일 때.
+preview-first-items = 앞 { $count }개만 보입니다
+# 글꼴 파일 하나에 든 글꼴의 수(둘 이상).
+preview-fonts = 글꼴 { $count }개
+# 글꼴 견본의 문장: 언어마다 하나씩, 그 언어의 글자가 고루 든 것.
+preview-font-korean = 다람쥐 헌 쳇바퀴에 타고파
+preview-font-latin = The quick brown fox jumps over the lazy dog
+preview-font-digits = 0123456789
+preview-font-kana = いろはにほへと ちりぬるを アイウエオ
+preview-font-chinese = 天地玄黃 宇宙洪荒
 # PDF 문서의 쪽 수. $count: 세 자리마다 끊어 쓴 수.
 preview-pages = { $count }쪽
 # 텍스트의 인코딩이나 preview-bytes 뒤에 " · "로 붙는다. $size: 보이는 앞부분의 크기(256 KB).

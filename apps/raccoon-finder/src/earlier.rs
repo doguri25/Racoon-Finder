@@ -42,7 +42,7 @@ mod tests {
         };
         let moved = at("earlier::move_data();");
         // The run that reads a PDF file has ended before that.
-        assert!(at("pdf::begin(&args)") < moved);
+        assert!(at("apart::begin(&args)") < moved);
         for later in [
             "i18n::init",
             "cleanup::parse",

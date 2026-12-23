@@ -4,13 +4,10 @@
 //! a picture it names by a path or an address is left out, and one it carries counts against the
 //! bounds. A packed one (`svgz`) is unpacked up to a bound.
 //!
-//! The library goes one call deeper for each element inside another, up to about a thousand, and a
-//! stack that overflows ends the program where a panic would not. So a drawing is read on a thread
-//! of its own, whose stack is large enough for that, and one inside another only so deep
-//! ([`NESTED`]). What reading it takes is told before ([`weight`]), and one that takes too much, or
-//! leads back to itself, is refused. So is what painting it takes ([`cost`]): one that takes too much
-//! is drawn smaller, and not at all when that does not help. Both tell the memory well and the time
-//! only roughly: past [`LATEST`] nobody waits for a drawing any more ([`aside`]).
+//! What it takes nobody knows, so the app has it read by a program of its own
+//! ([`apart`](crate::apart)), whatever becomes of that. Most of what is too much is found out before,
+//! which is quicker: what reading it takes ([`weight`]), and what painting it takes ([`cost`]). One
+//! that takes too much to paint is drawn smaller, and not at all when that does not help.
 
 use std::io::{Cursor, Read as _};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -22,11 +19,12 @@ use resvg::tiny_skia::{self, Size};
 use resvg::usvg::roxmltree::Document;
 use resvg::usvg::{ImageHrefResolver, Options, Tree, fontdb};
 use rf_vfs::CancelToken;
+use serde::{Deserialize, Serialize};
 
-use crate::aside::{GivenUp, aside};
+use crate::apart::{Bounds, Gone, Work, once};
 use crate::picture::decoder_limits;
 use crate::weight::Weight;
-use crate::{Limits, Picture, Pixels, Refused, checkpoint, cost, weight};
+use crate::{Limits, Picture, Pixels, Refused, cost, guarded, weight};
 
 /// The longest text of a drawing: past it, reading alone takes seconds.
 const LONGEST: u64 = 32 * 1024 * 1024;
@@ -43,10 +41,11 @@ const LEAST: f32 = 256.0;
 const WORK: f64 = 1.5e9;
 /// How deep a drawing may be inside others.
 const NESTED: u32 = 2;
-/// The stack of the thread that reads a drawing. Only what is used of it takes memory.
-const STACK: usize = 256 * 1024 * 1024;
 /// How long a drawing may take.
 const LATEST: Duration = Duration::from_secs(15);
+/// The memory the program that reads a drawing may take beside what the drawing holds, which is told
+/// before and not quite right.
+const ROOM: u64 = 256 * 1024 * 1024;
 
 /// The system's fonts, looked for once, when the first drawing with words in it comes.
 pub static FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
@@ -59,18 +58,52 @@ pub fn read(bytes: &[u8], limits: Limits, cancel: &CancelToken) -> Result<Pictur
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > LONGEST {
         return Err(Refused::TooLarge);
     }
-    let (bytes, within) = (bytes.to_vec(), cancel.clone());
-    let drawn = aside(STACK, LATEST, cancel, move || draw(&bytes, limits, &within));
-    drawn.unwrap_or_else(|given_up| {
-        Err(match given_up {
-            GivenUp::Stopped => Refused::Stopped,
-            GivenUp::Late => Refused::TooLarge,
-            GivenUp::Failed => Refused::Broken,
-        })
-    })
+    let bounds = Bounds {
+        latest: LATEST,
+        memory: limits.bytes.saturating_mul(2).saturating_add(ROOM),
+    };
+    match once::<Answer>(Work::Drawing(limits), bytes.to_vec(), bounds, cancel) {
+        Ok((Ok(told), rgba)) => Ok(Picture {
+            pixels: Pixels::sized(told.drawn, rgba).ok_or(Refused::Broken)?,
+            width: told.own.0,
+            height: told.own.1,
+        }),
+        Ok((Err(why), _)) => Err(why),
+        Err(Gone::Stopped) => Err(Refused::Stopped),
+        Err(Gone::Missing) => Err(Refused::Broken),
+        Err(Gone::Late | Gone::Ended) => Err(Refused::TooLarge),
+    }
 }
 
-fn draw(bytes: &[u8], limits: Limits, cancel: &CancelToken) -> Result<Picture, Refused> {
+type Answer = Result<Told, Refused>;
+
+/// What the program that reads tells; the pixels come with it.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Told {
+    /// How many pixels wide and high it is drawn, and how large it says it is.
+    drawn: (u32, u32),
+    own: (u32, u32),
+}
+
+/// Draws what is in `bytes`, in the program that reads.
+pub(crate) fn serve(bytes: &[u8], limits: Limits) -> (Answer, Vec<u8>) {
+    match guarded(|| draw(bytes, limits)).unwrap_or(Err(Refused::Broken)) {
+        Ok(Picture {
+            pixels,
+            width,
+            height,
+        }) => {
+            let told = Told {
+                drawn: (pixels.width, pixels.height),
+                own: (width, height),
+            };
+            (Ok(told), pixels.rgba)
+        }
+        Err(why) => (Err(why), Vec::new()),
+    }
+}
+
+fn draw(bytes: &[u8], limits: Limits) -> Result<Picture, Refused> {
     let unpacked;
     let text = if bytes.starts_with(&[0x1f, 0x8b]) {
         let mut out = Vec::new();
@@ -86,15 +119,12 @@ fn draw(bytes: &[u8], limits: Limits, cancel: &CancelToken) -> Result<Picture, R
     if u64::try_from(text.len()).unwrap_or(u64::MAX) > LONGEST {
         return Err(Refused::TooLarge);
     }
-    checkpoint(cancel)?;
     let tree = tree_of(text, limits)?;
-    checkpoint(cancel)?;
 
     let size = tree.size();
     let long = size.width().max(size.height());
     let mut side = long.clamp(SMALL, LARGE);
     let drawn = loop {
-        checkpoint(cancel)?;
         let scale = side / long;
         let (across, down) = (size.width() * scale, size.height() * scale);
         let drawn = Size::from_wh(across.round().max(1.0), down.round().max(1.0));

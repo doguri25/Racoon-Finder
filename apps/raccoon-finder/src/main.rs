@@ -8,8 +8,8 @@
 //! more, for the installer ([`winx`], [`resident`]: exit codes 0 done, 1 failed, 2 not here, 3
 //! the app runs), and `--quit`, which ends the app that runs ([`quit`]). Before any of them, the
 //! data of an install under the app's earlier names moves to the current ones ([`earlier`]).
-//! `--read-pdf` is for the app alone, which starts itself so for each PDF file it reads
-//! ([`rf_preview::pdf::begin`]).
+//! `--read-file` is for the app alone, which starts itself so for each file it reads apart
+//! ([`rf_preview::apart::begin`]).
 
 mod cleanup;
 mod earlier;
@@ -61,8 +61,8 @@ const SETTINGS: [Setting; 2] = [
 )]
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // The app starts itself to read a PDF file: that run does nothing else.
-    if let Some(exit) = rf_preview::pdf::begin(&args) {
+    // The app starts itself to read a file: that run does nothing else.
+    if let Some(exit) = rf_preview::apart::begin(&args) {
         return exit;
     }
     // First of all, on every other path: nothing may read or make the app's folders before an

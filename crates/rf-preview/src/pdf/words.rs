@@ -21,8 +21,9 @@ use rf_search::ContentPattern;
 use serde::{Deserialize, Serialize};
 use unicode_normalization::char::compose;
 
+use super::PageSize;
 use super::outline::{Link, points};
-use super::{Bounds, PageSize};
+use crate::apart::Bounds;
 
 /// The most letters of a page that are read.
 const MOST_LETTERS: usize = 1_000_000;

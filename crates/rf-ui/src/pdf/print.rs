@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use rf_platform::print::{self as printer, Pages, Printed, Wish};
+use rf_preview::apart::Bounds;
 use rf_preview::guarded;
-use rf_preview::pdf::{Bounds, PageSize, Part, Reader};
+use rf_preview::pdf::{PageSize, Part, Reader};
 use rf_vfs::CancelToken;
 
 use crate::state::pdf_viewer::FileHeld;

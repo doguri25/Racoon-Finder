@@ -47,7 +47,7 @@ use crate::pack::{PackDraft, PackField, Split};
 use crate::pane::{Asked, Deep, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
 use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, validate};
 use crate::places::{Place, PlaceKind, recent_slot};
-use crate::preview::PreviewContent;
+use crate::preview::{FontPreview, PreviewContent};
 use crate::properties::{self, Properties, Verdict};
 use crate::search::{SearchError, SearchField, SearchKind};
 use crate::selection::Selection;
@@ -2367,6 +2367,7 @@ impl PreviewModels {
         };
         let rows = match content {
             Some(PreviewContent::Text(text)) => text.rows.clone(),
+            Some(PreviewContent::Archive(archive)) => archive.rows.clone(),
             _ => by(16),
         };
         self.columns.set_vec(match &rows {
@@ -2397,9 +2398,15 @@ impl PreviewModels {
             let content = preview.and_then(|shown| shown.content);
             self.take_rows(content);
             *self.image.borrow_mut() = match content {
-                Some(PreviewContent::Pages {
-                    first: Some(page), ..
-                }) => slint::Image::from_rgba8(page.pixels.clone()),
+                Some(
+                    PreviewContent::Pages {
+                        first: Some(page), ..
+                    }
+                    | PreviewContent::Font(FontPreview {
+                        letters: Some(page),
+                        ..
+                    }),
+                ) => slint::Image::from_rgba8(page.pixels.clone()),
                 Some(PreviewContent::Image(image)) => {
                     let frame = preview.and_then(|shown| image.frames.get(shown.frame));
                     let pixels = frame.map_or(&image.pixels, |(pixels, _)| pixels);
@@ -2423,51 +2430,7 @@ impl PreviewModels {
             };
         };
         let entry = shown.entry;
-        let (kind, note) = match shown.content {
-            None => (PreviewKind::Loading, String::new()),
-            Some(PreviewContent::Image(image)) => (
-                PreviewKind::Image,
-                words::preview_image_size(image.width, image.height),
-            ),
-            Some(PreviewContent::Pages { first, pages }) => {
-                let kind = if first.is_some() {
-                    PreviewKind::Image
-                } else {
-                    PreviewKind::Plain
-                };
-                (kind, words::preview_pages(*pages))
-            }
-            Some(PreviewContent::Text(text)) => {
-                let note = match &text.rows {
-                    Rows::Table(table) if table.more => words::preview_table_part(text.encoding),
-                    _ => words::preview_text_note(text.encoding, text.truncated),
-                };
-                (PreviewKind::Text, note)
-            }
-            Some(PreviewContent::Bytes { truncated, .. }) => {
-                (PreviewKind::Text, words::preview_bytes_note(*truncated))
-            }
-            Some(PreviewContent::Folder { items, more }) => {
-                (PreviewKind::Folder, words::preview_items(*items, *more))
-            }
-            Some(PreviewContent::Plain) => (PreviewKind::Plain, String::new()),
-            Some(PreviewContent::OnlineOnly) => {
-                (PreviewKind::Plain, words::preview_online_only().to_owned())
-            }
-            Some(PreviewContent::Locked) => {
-                (PreviewKind::Plain, words::preview_locked().to_owned())
-            }
-            Some(PreviewContent::NoCodec) => {
-                (PreviewKind::Plain, words::preview_no_codec().to_owned())
-            }
-            Some(PreviewContent::TooLarge) => {
-                (PreviewKind::Large, words::preview_too_large().to_owned())
-            }
-            Some(PreviewContent::Unavailable) => (
-                PreviewKind::Unavailable,
-                words::preview_unavailable().to_owned(),
-            ),
-        };
+        let (kind, note) = kind_and_note(shown.content);
         let size = (entry.kind == EntryKind::File).then(|| format_size(entry.size));
         let modified = entry.modified.map(|time| format_time_in(time, tz));
         PreviewView {
@@ -2479,11 +2442,73 @@ impl PreviewModels {
                 .into(),
             note: note.into(),
             image: self.image.borrow().clone(),
+            mask: matches!(shown.content, Some(PreviewContent::Font(_))),
             bytes: matches!(shown.content, Some(PreviewContent::Bytes { .. })),
             // Any number will do that differs from that of the item before.
             item: i32::try_from(shown.generation % 0x7fff_ffff).unwrap_or_default(),
             ..rows
         }
+    }
+}
+
+/// As what `content` shows, and what is said under it.
+fn kind_and_note(content: Option<&PreviewContent>) -> (PreviewKind, String) {
+    match content {
+        None => (PreviewKind::Loading, String::new()),
+        Some(PreviewContent::Image(image)) => (
+            PreviewKind::Image,
+            words::preview_image_size(image.width, image.height),
+        ),
+        Some(PreviewContent::Pages { first, pages }) => {
+            let kind = if first.is_some() {
+                PreviewKind::Image
+            } else {
+                PreviewKind::Plain
+            };
+            (kind, words::preview_pages(*pages))
+        }
+        Some(PreviewContent::Text(text)) => {
+            let note = match &text.rows {
+                Rows::Table(table) if table.more => words::preview_table_part(text.encoding),
+                _ => words::preview_text_note(text.encoding, text.truncated),
+            };
+            (PreviewKind::Text, note)
+        }
+        Some(PreviewContent::Bytes { truncated, .. }) => {
+            (PreviewKind::Text, words::preview_bytes_note(*truncated))
+        }
+        Some(PreviewContent::Folder { count, size }) => {
+            (PreviewKind::Folder, words::preview_folder(*count, *size))
+        }
+        Some(PreviewContent::Archive(archive)) => {
+            let kind = if archive.rows == Rows::Items(Arc::default()) {
+                PreviewKind::Plain
+            } else {
+                PreviewKind::Text
+            };
+            (kind, words::preview_archive(archive))
+        }
+        Some(PreviewContent::Font(font)) => {
+            let kind = if font.letters.is_some() {
+                PreviewKind::Image
+            } else {
+                PreviewKind::Plain
+            };
+            (kind, words::preview_font(font))
+        }
+        Some(PreviewContent::Plain) => (PreviewKind::Plain, String::new()),
+        Some(PreviewContent::OnlineOnly) => {
+            (PreviewKind::Plain, words::preview_online_only().to_owned())
+        }
+        Some(PreviewContent::Locked) => (PreviewKind::Plain, words::preview_locked().to_owned()),
+        Some(PreviewContent::NoCodec) => (PreviewKind::Plain, words::preview_no_codec().to_owned()),
+        Some(PreviewContent::TooLarge) => {
+            (PreviewKind::Large, words::preview_too_large().to_owned())
+        }
+        Some(PreviewContent::Unavailable) => (
+            PreviewKind::Unavailable,
+            words::preview_unavailable().to_owned(),
+        ),
     }
 }
 

@@ -5105,6 +5105,7 @@ dependencies = [
  "rf-vfs",
  "serde",
  "simplecss",
+ "skrifa 0.50.0",
  "svgtypes",
  "tempfile",
  "unicode-normalization",

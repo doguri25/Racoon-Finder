@@ -185,6 +185,7 @@ mod tests {
                 generation: 9,
                 items: Vec::new(),
                 link_targets: false,
+                online: true,
             })
             .expect("a worker");
         assert_eq!(

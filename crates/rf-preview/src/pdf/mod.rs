@@ -3,10 +3,9 @@
 //!
 //! A PDF file is a program that draws, and nobody knows who wrote it. Nothing outside the file is
 //! read and none of its scripts is run. What it takes nobody knows either, so the app has it read by
-//! a program of its own ([`apart`]): it goes by [`Reader`], or by [`first`] for one page. A page that
-//! takes too much is refused ([`NoPage::TooMuch`]) and the others still show. What that program does
-//! is [`read`] and what comes with it: a panic of the library is caught there, on a thread with a
-//! stack of [`STACK`] bytes.
+//! a program of its own ([`apart`](crate::apart)): it goes by [`Reader`], or by [`first`] for one page.
+//! A page that takes too much is refused ([`NoPage::TooMuch`]) and the others still show. What that
+//! program does is [`read`] and what comes with it: a panic of the library is caught there.
 
 use std::cell::OnceCell;
 use std::ffi::OsStr;
@@ -25,20 +24,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Pixels, guarded};
 
-mod apart;
 mod first;
 mod fonts;
 mod outline;
+mod reader;
 mod words;
 
-pub use apart::{Bounds, Opened, Reader, begin, read_with};
 pub use first::{First, first};
 use outline::Places;
 pub use outline::{Heading, Link, Target};
+pub(crate) use reader::serve;
+pub use reader::{Opened, Reader};
 pub use words::{PageWords, Place};
 
-/// The stack of a thread that reads a PDF file. Only what is used of it takes memory.
-pub const STACK: usize = 64 * 1024 * 1024;
 /// The longest file that is read, which is held in memory.
 pub const LONGEST: u64 = 1024 * 1024 * 1024;
 /// The most pixels of one picture of a page, and the most on a side.

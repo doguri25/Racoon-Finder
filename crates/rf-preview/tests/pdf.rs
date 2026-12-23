@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 
 use make::Make;
 use rf_preview::Pixels;
+use rf_preview::apart::{Bounds, STACK};
 use rf_preview::pdf::{
-    Bounds, Document, Heading, NoPage, NoPdf, PageSize, PageWords, Part, Password, Reader, STACK,
-    Target, first, is_named, pixels_of, read,
+    Document, Heading, NoPage, NoPdf, PageSize, PageWords, Part, Password, Reader, Target, first,
+    is_named, pixels_of, read,
 };
 use rf_search::ContentPattern;
 use rf_vfs::CancelToken;
