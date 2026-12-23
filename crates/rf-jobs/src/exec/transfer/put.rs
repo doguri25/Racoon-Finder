@@ -180,7 +180,6 @@ enum State {
 struct Layout<'a> {
     archive: &'a Archive,
     walk: Walk<'a>,
-    moving: bool,
     tree: Node,
     adds: Vec<Add>,
     /// What is only called something else then, and what goes for good.
@@ -239,8 +238,8 @@ impl<'a> Layout<'a> {
                 follow: follows_links(spec),
                 blocked: &plan.blocked,
                 fs: archive.fs,
+                moving,
             },
-            moving,
             tree: Node::new(entry, Some(archive.root.clone()), None),
             adds: Vec::new(),
             renamed: Vec::new(),
@@ -255,11 +254,11 @@ impl<'a> Layout<'a> {
         ctx.watch_own_items();
         for planned in &plan.items {
             let (source, target) = (&planned.item.source, &planned.item.target);
-            if self.moving && source.holder() == target.holder() {
+            if self.walk.moving && source.holder() == target.holder() {
                 self.shift(ctx, source, target, target, Level::TOP)?;
                 continue;
             }
-            let above = if self.moving && spec.retried {
+            let above = if self.walk.moving && spec.retried {
                 match folder_of(ctx, self.walk.errors, source, target) {
                     Attempt::Done(above) => above,
                     Attempt::Skipped => continue,
@@ -285,7 +284,7 @@ impl<'a> Layout<'a> {
     /// Leaves what a move would put where no listing shows it: neither the user nor an undo would find
     /// it there.
     fn leave_unseen(&mut self, ctx: &mut Ctx<'_>) -> Flow {
-        if !self.moving {
+        if !self.walk.moving {
             return ControlFlow::Continue(());
         }
         let (provider, fs) = (Arc::clone(&self.archive.provider), self.walk.fs);
@@ -444,7 +443,7 @@ impl<'a> Layout<'a> {
                 entry,
             }
         } else {
-            let entry = if self.moving {
+            let entry = if self.walk.moving {
                 let entry = restat(
                     provider,
                     &from.path,
@@ -483,7 +482,7 @@ impl<'a> Layout<'a> {
             EntryKind::Dir => {
                 let above = above.and_then(|above| above.entry.volume_id);
                 let volume = volume_of(provider, &from.path, &from.entry);
-                if self.moving && on_another_volume(above, volume) {
+                if self.walk.moving && on_another_volume(above, volume) {
                     return Err(other_volume(Stage::Read, &from.path));
                 }
                 children = ctx.list(provider, &from.path).at(Stage::Read)?;
@@ -535,7 +534,7 @@ impl<'a> Layout<'a> {
             let reason = FailureReason::NoTargetFolder;
             return Err(Failed::refused(Stage::Plan, error, reason));
         };
-        let (fs, os, moving) = (self.walk.fs, ctx.env.naming_os, self.moving);
+        let (fs, os, moving) = (self.walk.fs, ctx.env.naming_os, self.walk.moving);
         let join = |name: &OsStr| {
             folder
                 .join(name)
@@ -746,7 +745,7 @@ impl<'a> Layout<'a> {
         if !self.is_nothing() {
             archives.push(self.archive.root.clone());
         }
-        if self.moving {
+        if self.walk.moving {
             // What goes in goes from the archives it was in.
             let coming = self.adds.iter().filter(|add| add.state != State::Out);
             let coming = by_archive(coming.map(|add| &add.path));
@@ -838,7 +837,7 @@ impl<'a> Layout<'a> {
             let put = ctx.attempt(errors, Some(&add.path), Some(&add.to), |ctx| {
                 ctx.check().at(Stage::Read)?;
                 let mut entry = add.entry.clone();
-                if self.moving {
+                if self.walk.moving {
                     let (path, stage) = (&add.path, Stage::Read);
                     entry = restat(&*add.provider, path, &entry, stage, Walking::Moving)?;
                     check_parent(&*add.provider, above, stage, Walking::Moving)?;
@@ -884,7 +883,7 @@ impl<'a> Layout<'a> {
             }
         }
         let mut log = self.moved;
-        if !self.moving {
+        if !self.walk.moving {
             for add in self.adds.iter().filter(is_in) {
                 let made = |at: usize| self.adds[at].kind == Way::New;
                 if add.replaces.is_some() {

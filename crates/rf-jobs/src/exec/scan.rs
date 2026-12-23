@@ -11,6 +11,7 @@ use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, VPath};
 use rf_vfs::{Capabilities, Provider};
 
 use super::repack::written_anew;
+use super::transfer::{still_needs, was_moved};
 use super::{At, Attempt, Ctx, Failed, Level, MAX_DEPTH, Stopped, fold_path, folder_identity};
 use crate::preflight::{
     CaseIndex, FsKind, Issue, IssueKind, Severity, check_inflation, check_name, check_path_len,
@@ -82,12 +83,22 @@ pub(crate) fn follows_links(spec: &TransferSpec) -> bool {
 /// go on as planned, leave out the targets with a blocking issue (a lack of space only warns
 /// here), or cancel the job.
 ///
+/// A transfer that goes on with what earlier runs of it did ([`TransferSpec::resumes`]) leaves out an
+/// item that one of them has moved, which is no failure but one of the outputs, and needs no room for
+/// what they have put at its target.
+///
 /// `None` when the job was cancelled or aborted.
 pub(crate) fn scan_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) -> Option<Plan> {
     let mut survey = Survey::new(ctx.env.naming_os, follows_links(spec));
     let mut found = Vec::with_capacity(spec.items.len());
     for item in &spec.items {
         let (source, target) = (&item.source, &item.target);
+        if spec.mode == TransferMode::Move
+            && let Some(path) = was_moved(ctx, item)
+        {
+            ctx.report.outputs.push(path);
+            continue;
+        }
         match ctx.attempt(spec.options.errors, Some(source), Some(target), |ctx| {
             scan_item(ctx, &mut survey, item)
         }) {
@@ -395,8 +406,9 @@ impl Survey {
                 self.totals.files += 1;
                 // An archive says of its items what it likes.
                 self.totals.bytes = self.totals.bytes.saturating_add(size);
+                let more = still_needs(ctx, &source, size, &entry, target);
                 let needed = &mut self.folders[folder].needed;
-                *needed = needed.saturating_add(size);
+                *needed = needed.saturating_add(more);
                 self.check(target, fs);
                 if let Some(kind) = check_size(size, fs) {
                     self.issue(target, kind);

@@ -5141,13 +5141,16 @@ dependencies = [
 name = "rf-jobs"
 version = "0.11.0"
 dependencies = [
+ "blake3",
  "proptest",
  "rf-core",
  "rf-platform",
  "rf-vfs",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
+ "xxhash-rust",
 ]
 
 [[package]]

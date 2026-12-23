@@ -7495,6 +7495,7 @@ mod tests {
                 current: Some(source),
                 bytes_per_sec: 0,
                 eta: None,
+                checking: false,
             },
         });
         second

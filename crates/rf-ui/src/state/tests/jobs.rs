@@ -637,6 +637,8 @@ fn incomplete(id: u64) -> rf_jobs::IncompleteJob {
         submitted: SystemTime::now(),
         started: true,
         temp_dirs: Vec::new(),
+        named: Vec::new(),
+        partials: Vec::new(),
     }
 }
 
@@ -1447,6 +1449,7 @@ fn retrying_the_failures_redoes_only_what_failed() {
         conflict: ConflictPolicy::Overwrite,
         errors: ErrorPolicy::Continue,
         symlinks: SymlinkMode::Follow,
+        verify: rf_jobs::Verify::Blake3,
     };
     let spec = copy_of(&["a.txt", "b.txt", "c.txt"], options);
     let effects = finish(&mut state, 1, &spec, JobWork::Copy, |report| {

@@ -714,6 +714,7 @@ fn a_case_only_spelling_of_the_source_is_the_source() {
         options: with(ConflictPolicy::Overwrite),
         retried: false,
         to_open: false,
+        resumes: None,
     });
     let rep = run_with(&job, &p.vfs(), Os::Windows);
     assert_eq!(rep.outcome, Outcome::Completed, "{:?}", rep.failures);

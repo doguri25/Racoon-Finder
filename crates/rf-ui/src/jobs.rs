@@ -1165,6 +1165,7 @@ fn row(job: &Tracked, queued: usize) -> JobRow {
         total,
         bytes_per_sec,
         eta,
+        checking,
         ..
     } = &job.progress;
     let fraction = if total.bytes > 0 {
@@ -1182,7 +1183,12 @@ fn row(job: &Tracked, queued: usize) -> JobRow {
         // Nothing moves while it is paused: no speed, and no time left.
         words::job_progress(items(*done), items(*total), 0, None, queued)
     } else {
-        words::job_progress(items(*done), items(*total), *bytes_per_sec, *eta, queued)
+        let told = words::job_progress(items(*done), items(*total), *bytes_per_sec, *eta, queued);
+        if *checking {
+            words::job_checking(&told)
+        } else {
+            told
+        }
     };
     JobRow {
         id: job.id,
@@ -1331,6 +1337,7 @@ mod tests {
                 current: None,
                 bytes_per_sec: 48 * 1024 * 1024,
                 eta: Some(Duration::from_secs(20)),
+                checking: false,
             },
         });
         let shown = rows.rows();
@@ -1559,6 +1566,7 @@ mod tests {
                 current,
                 bytes_per_sec: 0,
                 eta: None,
+                checking: false,
             },
         }
     }

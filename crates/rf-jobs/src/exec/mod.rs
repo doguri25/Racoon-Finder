@@ -1,9 +1,11 @@
 //! Running one job to its end on the calling thread: plan, run, report.
 
+mod check;
 mod delete;
 mod file;
 mod link;
 mod pack;
+mod partial;
 mod repack;
 mod scan;
 mod simple;
@@ -35,7 +37,10 @@ use crate::preflight::{FsKind, IssueKind, fold_name};
 use crate::progress::{PROGRESS_INTERVAL, Progress, SPEED_WINDOW, SpeedMeter};
 use crate::report::{FailureReason, ItemFailure, JobReport, Outcome, Stage, Totals};
 use crate::resolver::{ErrorAction, PasswordAsk, Resolver};
-use crate::spec::{ConflictPolicy, ErrorPolicy, JobKind, JobSpec};
+use crate::spec::{ConflictPolicy, ErrorPolicy, JobKind, JobSpec, Partial, TransferSpec, Verify};
+
+pub use self::partial::Checkpoints;
+pub(crate) use self::partial::remove_left;
 
 /// The size of the buffer a file is copied through, and so of one progress step.
 pub(crate) const COPY_CHUNK: usize = 1 << 20;
@@ -75,6 +80,7 @@ pub struct ExecEnv<'a> {
     control: Control,
     on_event: Option<&'a dyn Fn(ExecEvent)>,
     journal: Option<&'a JournalHandle>,
+    checkpoints: Checkpoints,
 }
 
 impl<'a> ExecEnv<'a> {
@@ -88,6 +94,7 @@ impl<'a> ExecEnv<'a> {
             control: Control::new(),
             on_event: None,
             journal: None,
+            checkpoints: Checkpoints::default(),
         }
     }
 
@@ -120,6 +127,13 @@ impl<'a> ExecEnv<'a> {
         self.journal = Some(journal);
         self
     }
+
+    /// Notes how far a large file is as `rule` says, where the job keeps a journal.
+    #[must_use]
+    pub(crate) fn checkpoints(mut self, rule: Checkpoints) -> Self {
+        self.checkpoints = rule;
+        self
+    }
 }
 
 impl fmt::Debug for ExecEnv<'_> {
@@ -130,6 +144,7 @@ impl fmt::Debug for ExecEnv<'_> {
             .field("control", &self.control)
             .field("on_event", &self.on_event.is_some())
             .field("journal", &self.journal)
+            .field("checkpoints", &self.checkpoints)
             .finish_non_exhaustive()
     }
 }
@@ -161,6 +176,7 @@ pub fn execute(id: JobId, spec: &JobSpec, env: &ExecEnv<'_>) -> JobReport {
         });
         ctx.stop(Stopped::Aborted);
     }
+    ctx.leave_or_forget();
     ctx.current = None;
     // The job is over and its report is what counts; a listener that panics here loses only
     // this event.
@@ -171,7 +187,10 @@ pub fn execute(id: JobId, spec: &JobSpec, env: &ExecEnv<'_>) -> JobReport {
 /// Sends `spec` to the executor of its kind.
 fn run(ctx: &mut Ctx<'_>, spec: &JobSpec) {
     match spec {
-        JobSpec::Transfer(transfer) => transfer::run_transfer(ctx, transfer),
+        JobSpec::Transfer(transfer) => {
+            ctx.go_on(transfer);
+            transfer::run_transfer(ctx, transfer);
+        }
         JobSpec::Delete(delete) => delete::run_delete(ctx, delete),
         JobSpec::DeleteCopies(copies) => delete::run_delete_copies(ctx, copies),
         JobSpec::Rename { from, to } => simple::run_rename(ctx, from, to),
@@ -283,6 +302,11 @@ impl Failed {
     pub(crate) fn because(mut self, reason: FailureReason) -> Failed {
         self.reason = Some(Box::new(reason));
         self
+    }
+
+    /// Whether the job refused the item for `reason`.
+    fn is(&self, reason: &FailureReason) -> bool {
+        self.reason.as_deref() == Some(reason)
     }
 
     /// What is locked, and the archive it is in, when the step failed for want of a password.
@@ -615,6 +639,15 @@ enum Stopped {
     Cancelled,
 }
 
+/// How a job checks the files it copies.
+#[derive(Clone, Copy, Debug, Default)]
+struct Checking {
+    /// By what (`TransferOptions::verify`).
+    by: Verify,
+    /// Whether a copy is being read back, for the progress events.
+    now: bool,
+}
+
 /// The state of one running job, handed to every step.
 pub(crate) struct Ctx<'e> {
     pub id: JobId,
@@ -637,6 +670,8 @@ pub(crate) struct Ctx<'e> {
     /// The bytes [`add_bytes`](Self::add_bytes) counted for the step in progress. They stay
     /// in `report.done` only if the step works; a failed or cancelled step takes them back.
     step_bytes: u64,
+    /// How the job checks the files it copies, and whether it is at it.
+    check: Checking,
     /// The number the next temporary file gets.
     temp_seq: u64,
     /// The folders of temporary files noted in the journal so far.
@@ -651,6 +686,22 @@ pub(crate) struct Ctx<'e> {
     /// What a transfer put at its targets, by [`fold_path`], when two of its items go to one name
     /// (see [`watch_own_items`](Self::watch_own_items)); `None` when no two do.
     own_items: Option<HashSet<Vec<String>>>,
+    runs: Runs,
+}
+
+/// What a transfer has of the runs of it that were cut off before, and leaves for a later one
+/// (XFER-10).
+#[derive(Debug, Default)]
+struct Runs {
+    /// Whether the job can go on another time with what it is cut off in: what it notes for that in
+    /// the journal is of use. A transfer can, one that an undo runs cannot.
+    goes_on: bool,
+    /// What is known of the runs before.
+    again: Option<transfer::Again>,
+    /// The large files those were in the middle of, which this run has not got to yet.
+    left: Vec<Partial>,
+    /// The temporary file the journal knows how far it is of, the last one that did.
+    noted: Option<VPath>,
 }
 
 /// The temporary files and markers of a job that their guards could not remove, as warnings
@@ -738,13 +789,71 @@ impl<'e> Ctx<'e> {
             conflict_for_all: None,
             stopped: Stopped::No,
             step_bytes: 0,
+            check: Checking::default(),
             temp_seq: 0,
             temp_dirs: HashSet::new(),
             leftovers: Leftovers::default(),
             metadata_unsupported: false,
             locked: HashSet::new(),
             own_items: None,
+            runs: Runs::default(),
         }
+    }
+
+    /// Makes ready to go on with what the runs of `spec` before this one left, and to leave what a
+    /// later one can go on with.
+    fn go_on(&mut self, spec: &TransferSpec) {
+        self.runs.goes_on = self.env.journal.is_some();
+        if let Some(before) = &spec.resumes {
+            self.runs.again = Some(transfer::Again::new(before));
+            self.runs.left.clone_from(&before.partials);
+        }
+    }
+
+    /// At the end of the job: the files of earlier runs that this one did not get to are of no more
+    /// use and go, unless the app's end cut it off, and the next start goes on.
+    fn leave_or_forget(&mut self) {
+        if self.env.control.is_cut_off() {
+            return;
+        }
+        for left in std::mem::take(&mut self.runs.left) {
+            partial::forget(self, &left);
+        }
+    }
+
+    /// Notes in the journal how far a large file is.
+    fn note_partial(&mut self, partial: &Partial) {
+        if let Some(journal) = self.env.journal {
+            journal.append(Record::Partial {
+                job: self.id,
+                partial: partial.clone(),
+            });
+            self.runs.noted = Some(partial.temp.clone());
+        }
+    }
+
+    /// Notes in the journal that `source` goes to `target`, a numbered name: a later run looks for
+    /// it there. The note is not waited for. A power cut can take it, and then that run may make
+    /// another copy under the next number.
+    fn note_named(&self, source: &VPath, target: &VPath) {
+        if self.runs.goes_on
+            && let Some(journal) = self.env.journal
+        {
+            journal.append(Record::Named {
+                job: self.id,
+                source: source.clone(),
+                target: target.clone(),
+            });
+        }
+    }
+
+    /// Whether the temporary file `temp` stays though its copy `failed`: the app's end cut the copy
+    /// off, and the journal knows how far it is.
+    fn leaves(&self, failed: &Failed, temp: &VPath) -> bool {
+        failed.cause.kind() == ErrorKind::Cancelled
+            && self.runs.goes_on
+            && self.env.control.is_cut_off()
+            && self.runs.noted.as_ref() == Some(temp)
     }
 
     /// Waits while the job is paused; fails with `Error::Cancelled` once it is cancelled.
@@ -926,15 +1035,21 @@ impl<'e> Ctx<'e> {
             ),
             _ => policy.overwrites(),
         };
-        let own = self.own_items.as_ref().is_some_and(|own| {
-            let keys = fold_path(path, fs);
-            (1..=keys.len()).any(|end| own.contains(&keys[..end]))
-        });
-        if overwrites && own {
+        if overwrites && self.is_own_item(path, fs) {
             ConflictPolicy::AutoRename
         } else {
             policy
         }
+    }
+
+    /// Whether this run has put what is at `path`, on a file system `fs`, there, or a folder it is
+    /// in. Always `false` while the job does not keep track of it (see
+    /// [`watch_own_items`](Self::watch_own_items)).
+    fn is_own_item(&self, path: &VPath, fs: FsKind) -> bool {
+        self.own_items.as_ref().is_some_and(|own| {
+            let keys = fold_path(path, fs);
+            (1..=keys.len()).any(|end| own.contains(&keys[..end]))
+        })
     }
 
     /// What to do about `conflict`, an item whose target name is taken and whose policy is to
@@ -1080,6 +1195,25 @@ impl<'e> Ctx<'e> {
         }
     }
 
+    /// Counts the `bytes` of `current` as done, which were found done: an earlier run of the job did
+    /// them. The speed stays what it is.
+    fn pass_over(&mut self, bytes: u64, current: &VPath) {
+        self.meter.pass_over(bytes);
+        self.add_bytes(bytes, current, false);
+    }
+
+    /// What [`add_bytes`](Self::add_bytes) has counted for the step in progress so far.
+    fn counted(&self) -> u64 {
+        self.step_bytes
+    }
+
+    /// Takes back what was counted since the step had `counted` bytes: that work is done again.
+    fn take_back_to(&mut self, counted: u64) {
+        let again = self.step_bytes.saturating_sub(counted);
+        self.step_bytes -= again;
+        self.report.done.bytes = self.report.done.bytes.saturating_sub(again);
+    }
+
     /// Counts a finished file (a file or a link) or folder, and sends a progress event when
     /// one is due.
     pub(crate) fn item_done(&mut self, file: bool, dir: bool) {
@@ -1132,6 +1266,7 @@ impl<'e> Ctx<'e> {
             current: self.current.clone(),
             bytes_per_sec: self.meter.bytes_per_sec(),
             eta: self.meter.eta(total.bytes - done.bytes),
+            checking: self.check.now,
         };
         self.emit(ExecEvent::Progress(progress));
     }
@@ -1198,6 +1333,7 @@ mod tests {
             options: TransferOptions::default(),
             retried: false,
             to_open: false,
+            resumes: None,
         })
     }
 

@@ -448,7 +448,7 @@ impl Compare<'_> {
 /// How the file `found` is beside `copied`, a copy of it: the same when it has the copy's size
 /// and was last changed when the copy says (a copy keeps its source's time, within
 /// [`MTIME_TOLERANCE`]); changed when not; not known without both times.
-fn same_file(copied: &Entry, found: &Entry) -> Compared {
+pub(crate) fn same_file(copied: &Entry, found: &Entry) -> Compared {
     let (Some(copy_time), Some(original_time)) = (copied.modified, found.modified) else {
         return Compared::Unknown;
     };

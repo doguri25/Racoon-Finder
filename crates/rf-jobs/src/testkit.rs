@@ -431,6 +431,11 @@ pub enum Fault {
     /// Every `read` of a stream that reads an item called `name` fails with
     /// `injected read failure`, as on a disk with a bad spot. It is opened all the same.
     FailRead { name: OsString },
+    /// The first `times` files that `open_read_back` opens read with their first byte changed, as
+    /// from a disk that kept something else than it was given.
+    ReadBackOther { times: usize },
+    /// Every `open_read_back` waits until [`FaultyProvider::release`] once its file is open.
+    HoldAtReadBack,
     /// `delete` with `DeleteMode::Trash` sends the item to the freedesktop trash in the folder
     /// `root` (`rf_platform::FreedesktopTrash`) instead of the system's, and every path has
     /// `Capabilities::TRASH`: a trash of the test's own, which the user's never sees.
@@ -467,8 +472,10 @@ impl Fault {
 #[derive(Debug, Default)]
 struct Counters {
     opened_writes: usize,
+    resumed: Vec<u64>,
     renames: usize,
     created_dirs: usize,
+    read_back: usize,
     late_file_made: bool,
     /// The names a [`Fault::FailDeleteOnce`] has refused a delete of.
     refused_once: HashSet<OsString>,
@@ -592,9 +599,19 @@ impl FaultyProvider {
         }
     }
 
-    /// How many times `open_write` and `open_make` were called.
+    /// Where each file that `open_resumed` opened was gone on with, in the order they were opened.
+    pub fn resumed(&self) -> Vec<u64> {
+        self.counters().resumed.clone()
+    }
+
+    /// How many times `open_write`, `open_resumed` and `open_make` were called.
     pub fn opened_writes(&self) -> usize {
         self.counters().opened_writes
+    }
+
+    /// How many times `open_read_back` was called.
+    pub fn read_back(&self) -> usize {
+        self.counters().read_back
     }
 
     /// Waits up to `timeout` for a writer to stop at a [`Fault::Hold`]; true if one has.
@@ -902,9 +919,41 @@ impl Provider for FaultyProvider {
         }))
     }
 
+    fn open_read_back(&self, path: &VPath) -> Result<Box<dyn Read + Send>> {
+        let call = {
+            let mut counters = self.counters();
+            counters.read_back += 1;
+            counters.read_back - 1
+        };
+        let mut inner = self.inner.open_read_back(path)?;
+        self.hold_if(|fault| matches!(fault, Fault::HoldAtReadBack));
+        let changed = self
+            .faults
+            .iter()
+            .any(|fault| matches!(fault, Fault::ReadBackOther { times } if call < *times));
+        if !changed {
+            return Ok(inner);
+        }
+        let mut first = [0];
+        let got = inner
+            .read(&mut first)
+            .map_err(|e| Error::io("read", path.clone(), e))?;
+        let first = first.map(|byte| !byte);
+        Ok(Box::new(
+            io::Cursor::new(first).take(got as u64).chain(inner),
+        ))
+    }
+
     fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>> {
         let file = self.next_write();
         let inner = self.inner.open_write(path, mode)?;
+        Ok(Box::new(self.faulty(inner, path, file)))
+    }
+
+    fn open_resumed(&self, path: &VPath, at: u64) -> Result<Box<dyn WriteStream>> {
+        let file = self.next_write();
+        let inner = self.inner.open_resumed(path, at)?;
+        self.counters().resumed.push(at);
         Ok(Box::new(self.faulty(inner, path, file)))
     }
 
@@ -1187,6 +1236,13 @@ impl<S: Write + ?Sized> Write for FaultyWriter<S> {
 impl WriteStream for FaultyWriter<dyn WriteStream> {
     fn finish(mut self: Box<Self>) -> Result<()> {
         self.last()?.finish()
+    }
+
+    fn checkpoint(&mut self) -> Result<bool> {
+        match self.stream() {
+            Ok(stream) => stream.checkpoint(),
+            Err(error) => Err(Error::io("checkpoint", self.path.clone(), error)),
+        }
     }
 
     /// Passed on, without counting toward the byte count of a fault, unless a fault with a byte

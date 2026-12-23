@@ -1,0 +1,115 @@
+# M2-10: 믿을 수 있는 전송 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 복사한 것을 다시 읽어 맞는지 확인하고(XFER-08), 끊긴 작업을 하던 곳부터 이어서 하고(XFER-10), 서로 다른 디스크의 작업은 함께, 같은 디스크의 작업은 차례로 한다(XFER-02).
+
+**Architecture:**
+- **확인**은 `rf-jobs`의 `copy_file` 한 곳에 든다. 쓰면서 원본의 해시를 만들고, 임시 파일을 디스크에 내린 뒤 캐시를 거치지 않고 다시 읽어 견준 다음에야 이름을 바꾼다. 원본 삭제는 지금처럼 그 뒤다.
+- **이어 하기**는 저널의 새 기록 `Partial`이 받친다. 큰 파일은 일정한 양마다 디스크에 내리고 "여기까지 썼다"와 그 부분의 해시를 적는다. 다시 실행한 작업은 임시 파일을 넘겨받아 그 뒤부터 쓴다.
+- **디스크별 일정**은 엔진의 큰 작업 레인 하나를 "차지할 디스크"를 보고 고르는 일꾼 여럿으로 바꾼다. 어느 디스크인지는 `rf-platform`이 알고, 묻는 일은 UI 스레드 밖에서 한다.
+
+**Tech Stack:** `xxhash-rust`, `blake3`, `sha2`(모두 `rf-ui`가 이미 쓰는 것과 같은 판).
+
+**Spec:** docs/PRD.md XFER-02·08·10, DND-06, REL-01. 속도(XFER-03·04·05)는 M2-11이다.
+
+## 이 계획의 결정 (사용자가 맡긴 것)
+
+- **확인은 "이동할 때만"이 기본이다.** 이동은 원본이 사라지므로 PRD대로 켠다. 작업 패널의 메뉴 "복사한 뒤 확인"에서 이동할 때만 / 항상 / 하지 않음을 고른다. 같은 볼륨의 이동은 이름만 바뀌므로 확인할 것이 없다.
+- **해시는 xxHash3가 기본이다.** BLAKE3와 SHA-256은 같은 메뉴에서 고른다.
+- **맞지 않으면 그 파일을 처음부터 두 번 더 복사한다.** 그래도 맞지 않으면 실패로 남기고 원본은 그대로 둔다.
+- **이어 하는 것은 64 MB 이상의 파일이다.** 그보다 작은 것은 처음부터 다시 해도 금방이다. 드문 파일(빈 곳이 있는 파일)은 처음부터 다시 한다.
+- **다시 실행할 때 이미 끝난 것은 묻지 않고 지나간다.** 대상에 크기와 수정 시각이 원본과 같은 파일이 있으면 끝난 것이다. 이동이 원본을 지우기 직전에 끊겼으면 두 파일의 내용을 견준 뒤에 지운다.
+- **드라이브나 네트워크의 연결이 끊기면 작업이 기다린다.** 실패로 넘기지 않고 "연결을 기다리는 중"을 보이다가, 돌아오면 이어서 한다. 기다리는 동안 취소할 수 있다.
+- **어느 디스크인지 모르면 차례로 한다.** 네트워크 위치는 서버와 공유 이름이 디스크 하나다.
+- **한 번에 도는 큰 작업은 넷까지다.** "항상 함께"를 골라도 같다.
+- 되돌리기는 다시 실행한 작업이 한 일만 되돌린다. 앞서 끝난 것은 그대로 남는다.
+- 릴리스는 넣지 않는다.
+
+## Global Constraints
+
+- M2-02의 Global Constraints가 모두 그대로 든다(이름의 철자, UI 스레드가 파일을 만지지 않기, `keys.rs`, Fluent, 새 설정 키, 테스트의 격리).
+- 저널의 형식은 1 그대로다. 앞 버전은 모르는 기록을 건너뛰고, 새 버전은 앞 버전의 저널을 읽는다. 기본값인 새 필드는 쓰지 않는다.
+- 반쯤 쓴 파일은 결코 마지막 이름을 갖지 않는다. 원본은 대상이 디스크에 있고 (켰으면) 확인된 뒤에만 지운다.
+- `JobEngine::submit`은 파일도 디스크도 만지지 않는다.
+- `unsafe`는 `rf-platform`에만 있다.
+
+## Review Focus
+
+1. 다시 실행하는 사이에 원본이 바뀐 큰 파일: 앞부분을 이어 쓰지 않고 처음부터 복사한다(Task 2).
+2. 정전 뒤 길이만 맞고 내용이 0인 임시 파일: 적힌 해시와 달라서 처음부터 복사한다(Task 2).
+3. 대답이 없는 네트워크 드라이브의 작업이 대기열 앞에 있을 때: 다른 디스크의 작업이 오래 막히지 않는다(Task 4).
+4. USB를 뽑았다가 다른 드라이브 문자로 꽂았을 때: 작업은 계속 기다리고, 취소하면 임시 파일 말고는 남는 것이 없다(Task 3).
+5. 확인하는 중에 멈추거나 취소할 때: 1초 안에 멈추고 대상에 아무것도 남지 않는다(Task 1).
+
+---
+
+### Task 1: 확인 (XFER-08)
+
+**Files:** Create `crates/rf-jobs/src/exec/check.rs`, `crates/rf-platform/src/uncached.rs`. Modify `crates/rf-jobs/src/{spec,report,progress,lib}.rs`, `crates/rf-jobs/src/exec/{mod,file}.rs`, `crates/rf-jobs/Cargo.toml`, `crates/rf-vfs/src/{provider,local}.rs`, `crates/rf-platform/src/lib.rs`.
+
+**Interfaces:**
+- Produces: `spec::Verify { No, Xxh3, Blake3, Sha256 }`(기본 `No`), `TransferOptions::verify: Verify`(기본이면 쓰지 않는다); `Stage::Verify`, `FailureReason::{NotTheSame, CopiedAgain}`(뒤의 것은 다시 복사해 맞은 파일의 경고다); `Progress::checking: bool`(지금 다시 읽는 중인가. 확인하는 파일의 바이트는 절반을 쓸 때, 절반을 다시 읽을 때 센다); `Provider::open_read_back(&self, path) -> Result<Box<dyn Read + Send>>`(기본은 `open_read`); `rf_platform::open_uncached(path: &Path) -> io::Result<Uncached>`(`Read`)
+
+- [x] **Step 1: 시험을 먼저 쓴다.** `a_verified_copy_reads_its_file_back`, `a_copy_that_reads_back_wrong_is_made_again`, `three_wrong_copies_fail_and_the_source_of_a_move_stays`, `the_holes_of_a_sparse_file_count_in_its_hash`, `a_cancel_while_checking_leaves_nothing`, `a_spec_without_verify_is_written_as_before`, `an_uncached_reader_gives_every_byte`(크기 0, 1, 4095, 4096, 4097, 3 MB + 1).
+- [x] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: a copy is read back before it takes its name`.
+
+### Task 2: 이어 하기 (XFER-10)
+
+**Files:** Create `crates/rf-jobs/src/exec/partial.rs`, `crates/rf-jobs/src/exec/transfer/again.rs`, `crates/rf-jobs/tests/resume.rs`. Modify `crates/rf-jobs/src/{journal,engine,control,progress,spec}.rs`, `crates/rf-jobs/src/exec/{mod,check,file,scan,transfer}.rs`, `crates/rf-vfs/src/{provider,local}.rs`.
+
+**Interfaces:**
+- Consumes: Task 1의 해시.
+- Produces: `spec::Partial { source, size: u64, modified: SystemTime, temp: VPath, end: u64, xxh3: u64 }`, `Record::Partial { job, partial }`(같은 임시 파일은 마지막 것만 남긴다), `Record::Named { job, source, target }`(작업이 고른 번호 붙은 이름); `IncompleteJob::{named, partials, rest() -> JobSpec}`; `TransferSpec::resumes: Option<Box<Resumes>>`(`Resumes { since: SystemTime, named: Vec<TransferItem>, partials: Vec<Partial> }`, 없으면 쓰지 않는다); `Checkpoints { from, bytes: u64, time: Duration }`(기본 64 MB, 64 MB, 5초), `EngineConfig::checkpoints`; `Control::{cut_off(), is_cut_off()}`; `WriteStream::checkpoint(&mut self) -> Result<bool>`(기본 `Ok(false)`); `Provider::open_resumed(&self, path, at: u64) -> Result<Box<dyn WriteStream>>`(기본 `Unsupported`)
+
+- [x] **Step 1: 시험을 먼저 쓴다.** `a_large_copy_cut_off_goes_on_where_it_was`(읽은 바이트를 센다), `a_source_that_changed_is_copied_anew`, `a_partial_file_with_other_bytes_is_copied_anew`, `a_dismissed_job_leaves_no_partial_file`, `what_was_done_is_passed_over_when_a_copy_runs_again`(규칙마다), `a_move_cut_off_before_its_delete_compares_and_deletes`, `a_moved_item_is_no_failure_when_the_move_runs_again`, `a_journal_of_the_last_version_is_read`, `the_users_cancel_keeps_nothing`.
+- [x] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: a job cut off goes on where it was`.
+
+### Task 3: 끊긴 연결 기다리기
+
+**Files:** Create `crates/rf-platform/src/lost.rs`, `crates/rf-jobs/src/exec/away.rs`. Modify `crates/rf-core/src/error.rs`, `crates/rf-jobs/src/{engine,exec/mod,exec/file}.rs`.
+
+**Interfaces:**
+- Produces: `ErrorKind::Disconnected`; `ExecEvent::Away(bool)`, `JobState::Away`; `Ctx::wait_for(&mut self, provider: &dyn Provider, path: &VPath) -> Result<(), Failed>`
+
+- [ ] **Step 1: 시험을 먼저 쓴다.** `the_errors_of_a_lost_drive_are_told_apart`(세 OS의 번호), `a_copy_waits_for_its_drive_and_goes_on`, `a_job_that_waits_can_be_cancelled`, `a_missing_file_is_no_lost_drive`.
+- [ ] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: a job waits for a drive that went away`.
+
+### Task 4: 디스크별 일정 (XFER-02)
+
+**Files:** Create `crates/rf-platform/src/disk/{mod,windows,macos,linux}.rs`, `crates/rf-jobs/src/claims.rs`. Modify `crates/rf-jobs/src/{engine,lib}.rs`.
+
+**Interfaces:**
+- Produces: `rf_platform::DiskId(String)`, `rf_platform::disk_of(path: &Path) -> io::Result<DiskId>`; `claims::Scheduling { Auto, Together, InOrder }`, `EngineConfig::disks: Arc<dyn Fn(&VPath) -> Option<DiskId> + Send + Sync>`, `JobEngine::set_scheduling(&self, Scheduling)`
+
+규칙: 큰 작업은 자기가 만지는 디스크를 모두 차지한다. 앞에 있는 작업과 겹치는 디스크가 없고 도는 작업과도 겹치지 않으면 시작한다. 디스크를 모르는 작업은 모두와 겹친다. 디스크를 알아내는 데 2초가 넘으면 모르는 것으로 친다.
+
+- [ ] **Step 1: 시험을 먼저 쓴다.** `jobs_on_two_disks_run_together`, `jobs_on_one_disk_run_in_order`, `a_job_behind_one_that_waits_does_not_overtake_it_on_its_disk`, `a_job_of_unknown_disks_runs_alone`, `a_disk_that_does_not_answer_holds_nobody_for_long`, `together_runs_four_at_once`, `the_disk_of_this_machine_is_known`(OS마다).
+- [ ] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: jobs on different disks run together`.
+
+### Task 5: 화면과 설정
+
+**Files:** Modify `crates/rf-ui/src/{settings,jobs,words}.rs`, `crates/rf-ui/src/state/{jobs,panel,tray,mod}.rs`, `crates/rf-ui/ui/{job-panel,tr}.slint`, `crates/rf-ui/i18n/{ko,en}/{jobs,ui}.ftl`, `docs/ux/keyboard.md`.
+
+설정: `verify = "moves" | "always" | "never"`, `verify_with = "xxh3" | "blake3" | "sha256"`, `scheduling = "auto" | "together" | "in-order"`(기본이면 쓰지 않는다). 메뉴: 작업 패널의 ⋯ ▸ "복사한 뒤 확인", "작업 순서". 상태: "확인하는 중", "연결을 기다리는 중". 다시 실행을 묻는 창의 설명은 이어서 한다고 바뀐다.
+
+- [ ] **Step 1: 시험을 먼저 쓴다.** `moves_are_verified_unless_the_user_says_no`, `the_bar_counts_the_reading_back`, `a_job_that_waits_for_its_drive_says_so`, `the_new_transfer_settings_round_trip`, `two_running_jobs_show_both`.
+- [ ] **Step 2:** 구현하고, 앱을 띄워 세 테마와 두 언어로 본다. 커밋 `feat: the job panel shows checking, waiting and order`.
+
+### Task 6: 끊어 보기, 측정, 리뷰, 문서
+
+- [ ] 앱을 복사 도중에 1분 동안 거듭 죽이고(`SIGKILL`) 다시 실행해, 끝난 뒤 두 폴더가 같은지 본다.
+- [ ] 1 GB 파일과 작은 파일 1만 개로 확인을 켰을 때와 껐을 때의 시간을 잰다.
+- [ ] 전체 시험, 네 대상의 clippy, `cargo deny`. 리뷰 하나.
+- [ ] 이 계획의 기록.
+
+## 진행 기록
+
+- **Task 1.** 되돌리기가 옮긴 것을 되돌려 놓을 때는 설정과 상관없이 늘 xxHash3로 확인한다. 압축 파일에 넣는 것은 확인하지 않는다: 다시 읽어 견주려면 압축을 풀어야 해서, 따로 할 일이다. Windows는 버퍼를 거치지 않는 읽기(되지 않는 드라이브는 보통 읽기), macOS는 `mmap`과 `msync(MS_INVALIDATE)`와 `F_NOCACHE`, Linux는 `posix_fadvise(DONTNEED)`로 디스크에서 읽는다.
+- **Task 2.** 시험은 `tests/resume.rs`에 있다. 앞 버전의 저널은 `format_1_is_pinned`가 지킨다: 앞 버전이 쓴 줄은 한 글자도 바뀌지 않았고 새 줄 둘이 늘었다.
+  - **적는 때:** 64 MB를 더 썼고 5초가 지났을 때 디스크에 내리고 적는다. 앱이 끝나며 끊을 때는 그 자리를 바로 적는다. 다시 실행하면 임시 파일을 읽어 적힌 해시와 견준 뒤 그 뒤부터 쓴다.
+  - **번호 붙은 이름도 적는다.** 적지 않으면 "둘 다 두기"로 복사하다 끊긴 작업이 같은 파일의 사본을 하나 더 만든다.
+  - **폴더:** 끊긴 작업이 만든 폴더는 다시 실행한 작업이 다 채운 뒤에 원본의 시각을 받는다. 만든 시각을 말하지 않는 파일 시스템에서는 그 폴더의 시각이 새것으로 남는다.
+  - **이동:** 원본이 없고 대상이 있으면 이미 옮긴 것이다. 원본이 있던 폴더까지 없으면(뽑힌 드라이브) 실패로 알린다.
+  - **작업을 버리면** 이어 하려고 남겨 둔 파일을 지운다. 대기열에서 취소해도 같다.
+  - 압축 파일에 넣는 작업은 처음부터 다시 한다: 새 압축 파일을 다 만든 뒤에야 바꾸므로 끊긴 작업이 남긴 것이 없다.

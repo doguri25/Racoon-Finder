@@ -6,7 +6,7 @@
 //! A command-line front end of the job engine, to try it on real folders and drives.
 //!
 //! ```text
-//! jobs [--journal <dir>] [--conflict ask|overwrite|skip|newer|size|rename] [--follow] <command>
+//! jobs [--journal <dir>] [--conflict ask|overwrite|skip|newer|size|rename] [--follow] [--verify] <command>
 //! ```
 //!
 //! Commands:
@@ -22,7 +22,7 @@
 //! The journal folder defaults to `jobs-example` in the temporary folder, named with the app's
 //! temporary-file prefix. `--conflict` is what a transfer does with a name that is taken, `ask`
 //! by default, which asks on the standard input; `--follow` copies what a link points at
-//! instead of the link.
+//! instead of the link, and `--verify` reads each copy back to compare it.
 //!
 //! The engine's events are printed as they come (`planned`, `progress`, `recovered`,
 //! `temp_files_removed`), the job's log is written to the standard output when it ends, and the
@@ -42,11 +42,11 @@ use rf_jobs::{
     Conflict, ConflictAction, ConflictAnswer, ConflictPolicy, DeleteMethod, DeleteSpec,
     EngineConfig, ErrorAction, ErrorAnswer, ErrorPolicy, Issue, ItemFailure, JobEngine, JobEvent,
     JobId, JobReport, JobSpec, NonInteractive, Outcome, PreflightAnswer, Resolver, SymlinkMode,
-    TransferMode, TransferOptions, TransferSpec, one_line,
+    TransferMode, TransferOptions, TransferSpec, Verify, one_line,
 };
 use rf_vfs::Vfs;
 
-const USAGE: &str = "usage: jobs [--journal <dir>] [--conflict ask|overwrite|skip|newer|size|rename] [--follow] <command>
+const USAGE: &str = "usage: jobs [--journal <dir>] [--conflict ask|overwrite|skip|newer|size|rename] [--follow] [--verify] <command>
 commands:
   copy <dest-dir> <source>...
   move <dest-dir> <source>...
@@ -63,6 +63,7 @@ struct Options {
     journal: PathBuf,
     conflict: ConflictPolicy,
     follow: bool,
+    verify: Verify,
     command: Command,
 }
 
@@ -102,6 +103,7 @@ fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options, Stri
     let mut journal = std::env::temp_dir().join(format!("{TEMP_PREFIX}jobs-example"));
     let mut conflict = ConflictPolicy::Ask;
     let mut follow = false;
+    let mut verify = Verify::No;
     while let Some(flag) = args.peek().and_then(|arg| arg.to_str()) {
         if !flag.starts_with("--") {
             break;
@@ -132,6 +134,10 @@ fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options, Stri
             "--follow" => {
                 args.next();
                 follow = true;
+            }
+            "--verify" => {
+                args.next();
+                verify = Verify::Xxh3;
             }
             _ => return Err(format!("unknown option {flag}")),
         }
@@ -178,6 +184,7 @@ fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options, Stri
         journal,
         conflict,
         follow,
+        verify,
         command,
     })
 }
@@ -195,6 +202,7 @@ fn run(options: Options) -> bool {
         journal,
         conflict,
         follow,
+        verify,
         command,
     } = options;
     let resolver: Arc<dyn Resolver> = if conflict == ConflictPolicy::Ask {
@@ -212,6 +220,7 @@ fn run(options: Options) -> bool {
         } else {
             SymlinkMode::CopyLink
         },
+        verify,
     };
     let ok = match command {
         Command::Transfer {

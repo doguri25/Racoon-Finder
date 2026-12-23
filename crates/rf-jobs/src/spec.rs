@@ -80,6 +80,29 @@ pub enum CreateKind {
     File,
 }
 
+/// Whether, and by what hash, each file a transfer copies is read back and compared with what was
+/// read of its source before it gets its name (XFER-08). A move within a volume copies nothing and
+/// checks nothing, and neither does what goes into an archive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Verify {
+    #[default]
+    No,
+    /// The fastest: tells any accident, but not a forgery.
+    Xxh3,
+    Blake3,
+    Sha256,
+}
+
+impl Verify {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the shape serde asks for"
+    )]
+    fn is_no(&self) -> bool {
+        *self == Verify::No
+    }
+}
+
 /// The policies a transfer runs under. The default asks about conflicts, carries on after
 /// errors and copies links as links.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -87,6 +110,9 @@ pub struct TransferOptions {
     pub conflict: ConflictPolicy,
     pub errors: ErrorPolicy,
     pub symlinks: SymlinkMode,
+    /// `Verify::No` is not written, so a spec from before this was kept reads as one.
+    #[serde(default, skip_serializing_if = "Verify::is_no")]
+    pub verify: Verify,
 }
 
 /// One source and the final path it ends up at.
@@ -126,6 +152,40 @@ pub struct TransferSpec {
     /// transfer.
     #[serde(default, skip_serializing_if = "is_false")]
     pub to_open: bool,
+    /// What is known of the runs of this transfer that were cut off before it
+    /// (`JobEngine::resubmit_recovered` sets it): it passes over what they did and goes on with the
+    /// file they were in the middle of (XFER-10). `None`, and not written, for every other transfer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumes: Option<Box<Resumes>>,
+}
+
+/// What the runs of a transfer left that were cut off, by the app's end or a crash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resumes {
+    /// When the first of them was asked for: what is older they did not make.
+    pub since: SystemTime,
+    /// The numbered names they chose, each with the source it was for. What is at one is not
+    /// always there: the run may have ended before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named: Vec<TransferItem>,
+    /// The large files they were in the middle of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partials: Vec<Partial>,
+}
+
+/// How far the copy of a large file got, as the journal notes it: a later run goes on from there
+/// when the source is still what it was and the temporary file still holds what is noted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Partial {
+    /// The file that is copied, and the size and the time it had.
+    pub source: VPath,
+    pub size: u64,
+    pub modified: SystemTime,
+    /// The temporary file it is copied into.
+    pub temp: VPath,
+    /// How many bytes of it are noted, and their XXH3-64.
+    pub end: u64,
+    pub xxh3: u64,
 }
 
 /// Whether `value` is `false`: a flag that is not written then, so that a spec without it is
@@ -176,6 +236,7 @@ impl TransferSpec {
             options,
             retried: false,
             to_open: false,
+            resumes: None,
         })
     }
 
@@ -188,6 +249,7 @@ impl TransferSpec {
             options,
             retried: false,
             to_open: false,
+            resumes: None,
         }
     }
 
@@ -477,6 +539,17 @@ impl JobSpec {
                 ..spec
             }),
             other => other,
+        }
+    }
+
+    /// The large files that runs of this job before it were in the middle of ([`Resumes`]).
+    pub(crate) fn left(&self) -> Vec<Partial> {
+        match self {
+            Self::Transfer(spec) => {
+                let before = spec.resumes.as_ref();
+                before.map_or_else(Vec::new, |before| before.partials.clone())
+            }
+            _ => Vec::new(),
         }
     }
 

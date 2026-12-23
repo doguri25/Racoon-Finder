@@ -226,6 +226,7 @@ impl Bench {
                     current: Some(source.clone()),
                     bytes_per_sec: 1,
                     eta: None,
+                    checking: false,
                 },
             },
         ] {

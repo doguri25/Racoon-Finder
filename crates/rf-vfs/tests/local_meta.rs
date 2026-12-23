@@ -196,6 +196,33 @@ fn a_fifo_is_refused_without_blocking() {
 }
 
 #[test]
+fn a_file_is_gone_on_with_where_it_is_asked_to() {
+    let d = tempfile::tempdir().unwrap();
+    let p = LocalProvider::new();
+    let path = d.path().join("r.bin");
+    let f = VPath::local(&path).unwrap();
+    let mut w = p.open_write(&f, WriteMode::CreateNew).unwrap();
+    w.write_all(b"0123456789").unwrap();
+    assert!(w.checkpoint().unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), b"0123456789");
+    drop(w);
+    let mut w = p.open_resumed(&f, 4).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"0123");
+    w.write_all(b"ab").unwrap();
+    assert!(w.write_hole(1 << 20).unwrap());
+    // A hole at the end is there once the file is written out.
+    assert!(w.checkpoint().unwrap());
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 6 + (1 << 20));
+    w.write_all(b"c").unwrap();
+    w.finish().unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(bytes.len(), 7 + (1 << 20));
+    assert_eq!((&bytes[..6], bytes.last()), (&b"0123ab"[..], Some(&b'c')));
+    let missing = p.open_resumed(&VPath::local(d.path().join("no")).unwrap(), 0);
+    assert_eq!(missing.err().map(|e| e.kind()), Some(ErrorKind::NotFound));
+}
+
+#[test]
 fn write_streams_can_leave_holes() {
     let d = tempfile::tempdir().unwrap();
     let p = LocalProvider::new();

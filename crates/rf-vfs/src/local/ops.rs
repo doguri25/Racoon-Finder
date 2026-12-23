@@ -257,6 +257,13 @@ pub(super) fn open_read(path: &VPath) -> Result<Box<dyn ReadStream>> {
     }))
 }
 
+/// `rf_platform::open_uncached` of `path`.
+pub(super) fn open_read_back(path: &VPath) -> Result<Box<dyn Read + Send>> {
+    let file = rf_platform::open_uncached(&native(path)?)
+        .map_err(|e| Error::io("open_read_back", path.clone(), e))?;
+    Ok(Box::new(file))
+}
+
 /// A file being read. `path` is for error messages only.
 #[derive(Debug)]
 struct LocalReader {
@@ -307,7 +314,25 @@ pub(super) fn open_write(path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteS
     Ok(Box::new(LocalWriter {
         file,
         path: path.clone(),
-        mode,
+        appends: mode == WriteMode::Append,
+        holes: Holes::Untried,
+    }))
+}
+
+/// Opens the file `path` to be written on from byte `at`, where it ends from then on.
+pub(super) fn open_resumed(path: &VPath, at: u64) -> Result<Box<dyn WriteStream>> {
+    let fail = |e| Error::io("open_resumed", path.clone(), e);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .open(native(path)?)
+        .map_err(fail)?;
+    file.set_len(at)
+        .and_then(|()| file.seek(SeekFrom::Start(at)))
+        .map_err(fail)?;
+    Ok(Box::new(LocalWriter {
+        file,
+        path: path.clone(),
+        appends: false,
         holes: Holes::Untried,
     }))
 }
@@ -375,12 +400,13 @@ impl MakeStream for LocalMaker {
     }
 }
 
-/// A file being written. `path` is for error messages only; `mode` is how it was opened.
+/// A file being written. `path` is for error messages only.
 #[derive(Debug)]
 struct LocalWriter {
     file: File,
     path: VPath,
-    mode: WriteMode,
+    /// Whether it was opened with `WriteMode::Append`.
+    appends: bool,
     holes: Holes,
 }
 
@@ -405,6 +431,19 @@ impl LocalWriter {
         }
         Ok(())
     }
+
+    /// Has the disk write out all of the file. A file with a hole at its end is first made as long
+    /// as that hole reaches (`set_len`). Only a hole moves the position past the end of the file, so
+    /// a file without one is never measured. The sync is `rf_platform::sync_file`: on macOS
+    /// `F_FULLFSYNC`, or a plain `fsync` on a file system that cannot do a full one (an SMB share),
+    /// so that a copy to a network share from a Mac can finish at all.
+    fn sync(&mut self) -> io::Result<()> {
+        if self.holes == Holes::Made {
+            self.extend_to_position()?;
+        }
+        self.file.flush()?;
+        rf_platform::sync_file(&self.file)
+    }
 }
 
 impl Write for LocalWriter {
@@ -418,21 +457,15 @@ impl Write for LocalWriter {
 }
 
 impl WriteStream for LocalWriter {
-    /// A file with a hole at its end is first made as long as that hole reaches (`set_len`).
-    /// Only a hole moves the position past the end of the file, so a file without one is
-    /// never measured. The sync is `rf_platform::sync_file`: on macOS `F_FULLFSYNC`, or a plain
-    /// `fsync` on a file system that cannot do a full one (an SMB share), so that a copy to a
-    /// network share from a Mac can finish at all.
     fn finish(mut self: Box<Self>) -> Result<()> {
-        let extended = if self.holes == Holes::Made {
-            self.extend_to_position()
-        } else {
-            Ok(())
-        };
-        extended
-            .and_then(|()| self.file.flush())
-            .and_then(|()| rf_platform::sync_file(&self.file))
+        self.sync()
             .map_err(|e| Error::io("finish", self.path.clone(), e))
+    }
+
+    fn checkpoint(&mut self) -> Result<bool> {
+        self.sync()
+            .map_err(|e| Error::io("checkpoint", self.path.clone(), e))?;
+        Ok(true)
     }
 
     /// The first call marks the file sparse (`rf_platform::mark_sparse`); after that, a hole
@@ -440,7 +473,7 @@ impl WriteStream for LocalWriter {
     /// every later one, and so does a file opened with `WriteMode::Append`, which writes at its
     /// end wherever it was moved to.
     fn write_hole(&mut self, len: u64) -> Result<bool> {
-        if self.mode == WriteMode::Append || self.holes == Holes::Refused {
+        if self.appends || self.holes == Holes::Refused {
             return Ok(false);
         }
         if self.holes == Holes::Untried && rf_platform::mark_sparse(&self.file).is_err() {

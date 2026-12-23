@@ -50,7 +50,7 @@ use crate::engine::spawn_thread;
 use crate::id::JobId;
 use crate::naming::temp_job;
 use crate::report::Outcome;
-use crate::spec::JobSpec;
+use crate::spec::{JobSpec, Partial, Resumes, TransferItem};
 
 /// The name of the journal file in the folder it is kept in.
 pub const JOURNAL_FILE: &str = "jobs.journal";
@@ -84,6 +84,37 @@ pub struct IncompleteJob {
     pub started: bool,
     /// The folders the job made temporary files in, in the order it first did.
     pub temp_dirs: Vec<VPath>,
+    /// The numbered names a transfer chose, each with the source it was for.
+    pub named: Vec<TransferItem>,
+    /// The large files a transfer was in the middle of, as they were noted last; those of the runs
+    /// before it that it had not got to are among them.
+    pub partials: Vec<Partial>,
+}
+
+impl IncompleteJob {
+    /// What to submit to do the rest of the job: what it was asked to do, with what is known of this
+    /// run and of the ones before it. A job that no worker had taken up is only asked for again.
+    pub fn rest(self) -> JobSpec {
+        if !self.started {
+            return self.spec;
+        }
+        match self.spec.resumed() {
+            JobSpec::Transfer(mut spec) => {
+                let mut before = spec.resumes.take().unwrap_or_else(|| {
+                    Box::new(Resumes {
+                        since: self.submitted,
+                        named: Vec::new(),
+                        partials: Vec::new(),
+                    })
+                });
+                before.named.extend(self.named);
+                before.partials = self.partials;
+                spec.resumes = Some(before);
+                JobSpec::Transfer(spec)
+            }
+            other => other,
+        }
+    }
 }
 
 /// One record of the journal.
@@ -100,6 +131,15 @@ pub(crate) enum Record {
     /// The job is about to make its first temporary file in the folder `dir`. It is written
     /// durably before that file is made.
     TempDir { job: JobId, dir: VPath },
+    /// The transfer is about to put `source` at `target`, a numbered name it chose.
+    Named {
+        job: JobId,
+        source: VPath,
+        target: VPath,
+    },
+    /// The transfer is in the middle of a large file and has got as far as `partial` says. A later
+    /// note of the same temporary file takes the place of an earlier one.
+    Partial { job: JobId, partial: Partial },
     /// The job ended with `outcome`, or with `None` when the user dismissed it from the list of
     /// recovered jobs.
     Finished {
@@ -115,6 +155,8 @@ impl Record {
             Record::Submitted { job, .. }
             | Record::Started { job }
             | Record::TempDir { job, .. }
+            | Record::Named { job, .. }
+            | Record::Partial { job, .. }
             | Record::Finished { job, .. } => *job,
         }
     }
@@ -239,10 +281,13 @@ pub(crate) fn recover(dir: &Path) -> rf_core::Result<Recovered> {
             submitted: *at,
             started: false,
             temp_dirs: Vec::new(),
+            named: Vec::new(),
+            partials: spec.left(),
         });
     }
+    let last = last_notes(&records);
     let mut kept = Vec::new();
-    for (line, record) in &records {
+    for (number, (line, record)) in records.iter().enumerate() {
         let Some(&at) = index.get(&record.job()) else {
             continue;
         };
@@ -251,6 +296,17 @@ pub(crate) fn recover(dir: &Path) -> rf_core::Result<Recovered> {
             Record::Started { .. } => job.started = true,
             Record::TempDir { dir, .. } if !job.temp_dirs.contains(dir) => {
                 job.temp_dirs.push(dir.clone());
+            }
+            Record::Named { source, target, .. } => job.named.push(TransferItem {
+                source: source.clone(),
+                target: target.clone(),
+            }),
+            Record::Partial { partial, .. } => {
+                if last.get(&partial.temp) != Some(&number) {
+                    continue;
+                }
+                job.partials.retain(|noted| noted.temp != partial.temp);
+                job.partials.push(partial.clone());
             }
             _ => {}
         }
@@ -269,6 +325,17 @@ pub(crate) fn recover(dir: &Path) -> rf_core::Result<Recovered> {
         None
     };
     Ok(Recovered { jobs, compaction })
+}
+
+/// The number of the last of `records` that notes how far each temporary file is.
+fn last_notes<'a>(records: &'a [(&[u8], Record)]) -> HashMap<&'a VPath, usize> {
+    let mut last = HashMap::new();
+    for (number, (_, record)) in records.iter().enumerate() {
+        if let Record::Partial { partial, .. } = record {
+            last.insert(&partial.temp, number);
+        }
+    }
+    last
 }
 
 /// The content of the journal `path` in the folder `dir`, or `None` when there is none, and
@@ -346,7 +413,8 @@ fn sync_entry(dir: &Path, file: &Path) -> io::Result<()> {
 /// temporary name of this job ([`temp_job`]), with `Provider::delete_leaf`, and nothing else.
 /// A folder stays whatever its name, and so does every item of another job or of the user.
 /// Returns how many items it removed. A folder that cannot be listed and an item that cannot
-/// be removed are skipped.
+/// be removed are skipped, and so is a large file the job was in the middle of
+/// ([`IncompleteJob::partials`]): it is gone on with, or goes when the job is dismissed.
 pub(crate) fn remove_orphans(vfs: &Vfs, job: &IncompleteJob) -> usize {
     let mut removed = 0;
     for dir in &job.temp_dirs {
@@ -364,10 +432,13 @@ pub(crate) fn remove_orphans(vfs: &Vfs, job: &IncompleteJob) -> usize {
             if entry.kind == EntryKind::Dir || temp_job(&entry.name) != Some(job.id) {
                 continue;
             }
-            let gone = dir
-                .join(&entry.name)
-                .is_ok_and(|path| provider.delete_leaf(&path).is_ok());
-            removed += usize::from(gone);
+            let Ok(path) = dir.join(&entry.name) else {
+                continue;
+            };
+            if job.partials.iter().any(|partial| partial.temp == path) {
+                continue;
+            }
+            removed += usize::from(provider.delete_leaf(&path).is_ok());
         }
     }
     removed
@@ -693,7 +764,7 @@ mod tests {
     use crate::resolver::NonInteractive;
     use crate::spec::{
         ConflictPolicy, CopyOf, CreateKind, DeleteCopiesSpec, SymlinkMode, TransferItem,
-        TransferMode, TransferOptions, TransferSpec,
+        TransferMode, TransferOptions, TransferSpec, Verify,
     };
     use crate::testkit::{Fault, FaultyProvider, temp_files};
     use crate::undo::{CopiedBy, CreatedItem, MovedItem, TrashedItem, UndoRecord};
@@ -795,6 +866,8 @@ mod tests {
             submitted: at,
             started: true,
             temp_dirs: vec![d],
+            named: Vec::new(),
+            partials: Vec::new(),
         };
         assert_eq!(jobs(t.path()), [want]);
     }
@@ -1004,6 +1077,8 @@ mod tests {
             submitted: SystemTime::now(),
             started: true,
             temp_dirs: vec![dir],
+            named: Vec::new(),
+            partials: Vec::new(),
         };
         assert_eq!(remove_orphans(&Vfs::with_local(), &job), 2);
         let mut left: Vec<OsString> = fs::read_dir(t.path())
@@ -1039,6 +1114,8 @@ mod tests {
             submitted: SystemTime::now(),
             started: true,
             temp_dirs: vec![v(dir)],
+            named: Vec::new(),
+            partials: Vec::new(),
         }
     }
 
@@ -1126,9 +1203,11 @@ mod tests {
                 conflict: ConflictPolicy::AutoRename,
                 errors: ErrorPolicy::Ask,
                 symlinks: SymlinkMode::Follow,
+                verify: Verify::No,
             },
             retried: false,
             to_open: false,
+            resumes: None,
         })
     }
 
@@ -1146,6 +1225,96 @@ mod tests {
     /// One record of every kind, one submitted spec of every kind, and the line format 1
     /// writes for each. A file name is stored as the OS gives it (bytes on Unix, UTF-16 units
     /// on Windows), so the line of the create differs by OS.
+    /// A large file that was cut off after `end` bytes.
+    fn partial_golden(end: u64) -> Partial {
+        Partial {
+            source: remote(&["a.txt"]),
+            size: 9,
+            modified: golden_time(),
+            temp: remote(&["d", ".rf-0000000000000001-0.rfpart"]),
+            end,
+            xxh3: u64::MAX,
+        }
+    }
+
+    /// What is written of a transfer that goes on, and that it says nothing of one that does not is
+    /// pinned in `format_1_is_pinned`.
+    #[test]
+    fn what_a_transfer_goes_on_with_is_pinned() {
+        pinned(
+            &Resumes {
+                since: golden_time(),
+                named: vec![TransferItem {
+                    source: remote(&["a.txt"]),
+                    target: remote(&["d", "a (2).txt"]),
+                }],
+                partials: vec![partial_golden(7)],
+            },
+            r#"{"since":{"secs_since_epoch":1000000000,"nanos_since_epoch":500},"named":[{"source":"remote://p/a.txt","target":"remote://p/d/a (2).txt"}],"partials":[{"source":"remote://p/a.txt","size":9,"modified":{"secs_since_epoch":1000000000,"nanos_since_epoch":500},"temp":"remote://p/d/.rf-0000000000000001-0.rfpart","end":7,"xxh3":18446744073709551615}]}"#,
+        );
+    }
+
+    /// Of the notes of one temporary file the last holds, and only that is kept; what is left of a
+    /// job goes on with it, and so with what the runs before had said.
+    #[test]
+    fn the_rest_of_a_transfer_knows_of_every_run_before() {
+        let t = tempfile::tempdir().unwrap();
+        let named = |name: &str| TransferItem {
+            source: remote(&["a.txt"]),
+            target: remote(&["d", name]),
+        };
+        let mut earlier = partial_golden(3);
+        earlier.temp = remote(&["d", ".rf-0000000000000009-0.rfpart"]);
+        let JobSpec::Transfer(mut spec) = transfer_golden() else {
+            unreachable!()
+        };
+        spec.resumes = Some(Box::new(Resumes {
+            since: SystemTime::UNIX_EPOCH,
+            named: vec![named("a (2).txt")],
+            partials: vec![earlier.clone()],
+        }));
+        let note = |end| Record::Partial {
+            job: JobId(1),
+            partial: partial_golden(end),
+        };
+        let TransferItem { source, target } = named("a (3).txt");
+        write(
+            t.path(),
+            vec![
+                Record::Submitted {
+                    job: JobId(1),
+                    spec: JobSpec::Transfer(spec),
+                    at: golden_time(),
+                },
+                Record::Started { job: JobId(1) },
+                note(1),
+                Record::Named {
+                    job: JobId(1),
+                    source,
+                    target,
+                },
+                note(2),
+                note(7),
+            ],
+        );
+        let mut jobs = recover(t.path()).unwrap().jobs;
+        assert_eq!(jobs.len(), 1);
+        let kept = fs::read_to_string(t.path().join(JOURNAL_FILE)).unwrap();
+        assert_eq!(kept.matches("{\"Partial\":").count(), 1, "{kept}");
+        assert_eq!(recover(t.path()).unwrap().jobs, jobs);
+        let JobSpec::Transfer(rest) = jobs.remove(0).rest() else {
+            unreachable!()
+        };
+        assert_eq!(
+            rest.resumes.as_deref(),
+            Some(&Resumes {
+                since: SystemTime::UNIX_EPOCH,
+                named: vec![named("a (2).txt"), named("a (3).txt")],
+                partials: vec![earlier, partial_golden(7)],
+            })
+        );
+    }
+
     fn golden() -> Vec<(Record, &'static str)> {
         let at = golden_time();
         let delete = JobSpec::Delete(DeleteSpec {
@@ -1213,17 +1382,6 @@ mod tests {
                 r#"{"v":1,"rec":{"Submitted":{"job":6,"spec":{"MakeLink":{"links":[["remote://p/a.txt","remote://p/d/a.txt - 바로 가기.lnk","Shortcut"]]}},"at":{"secs_since_epoch":1000000000,"nanos_since_epoch":500}}}}"#,
             ),
             (
-                Record::Started { job: JobId(1) },
-                r#"{"v":1,"rec":{"Started":{"job":1}}}"#,
-            ),
-            (
-                Record::TempDir {
-                    job: JobId(1),
-                    dir: remote(&["d"]),
-                },
-                r#"{"v":1,"rec":{"TempDir":{"job":1,"dir":"remote://p/d"}}}"#,
-            ),
-            (
                 Record::Finished {
                     job: JobId(1),
                     outcome: Some(Outcome::CompletedWithErrors),
@@ -1236,6 +1394,41 @@ mod tests {
                     outcome: None,
                 },
                 r#"{"v":1,"rec":{"Finished":{"job":2,"outcome":null}}}"#,
+            ),
+        ]
+        .into_iter()
+        .chain(golden_notes())
+        .collect()
+    }
+
+    /// What is noted of a job as it runs.
+    fn golden_notes() -> Vec<(Record, &'static str)> {
+        vec![
+            (
+                Record::Started { job: JobId(1) },
+                r#"{"v":1,"rec":{"Started":{"job":1}}}"#,
+            ),
+            (
+                Record::TempDir {
+                    job: JobId(1),
+                    dir: remote(&["d"]),
+                },
+                r#"{"v":1,"rec":{"TempDir":{"job":1,"dir":"remote://p/d"}}}"#,
+            ),
+            (
+                Record::Named {
+                    job: JobId(1),
+                    source: remote(&["a.txt"]),
+                    target: remote(&["d", "a (2).txt"]),
+                },
+                r#"{"v":1,"rec":{"Named":{"job":1,"source":"remote://p/a.txt","target":"remote://p/d/a (2).txt"}}}"#,
+            ),
+            (
+                Record::Partial {
+                    job: JobId(1),
+                    partial: partial_golden(7),
+                },
+                r#"{"v":1,"rec":{"Partial":{"job":1,"partial":{"source":"remote://p/a.txt","size":9,"modified":{"secs_since_epoch":1000000000,"nanos_since_epoch":500},"temp":"remote://p/d/.rf-0000000000000001-0.rfpart","end":7,"xxh3":18446744073709551615}}}}"#,
             ),
         ]
     }
@@ -1379,6 +1572,23 @@ mod tests {
             };
             pinned(&s, &format!("\"{name}\""));
         }
+        for v in [Verify::No, Verify::Xxh3, Verify::Blake3, Verify::Sha256] {
+            let name = match v {
+                Verify::No => "No",
+                Verify::Xxh3 => "Xxh3",
+                Verify::Blake3 => "Blake3",
+                Verify::Sha256 => "Sha256",
+            };
+            pinned(&v, &format!("\"{name}\""));
+        }
+        // `Verify::No` is not written, so options from before it was kept read as they are.
+        let mut options = TransferOptions::default();
+        let plain = r#"{"conflict":"Ask","errors":"Continue","symlinks":"CopyLink"}"#;
+        pinned(&options, plain);
+        options.verify = Verify::Xxh3;
+        let checked =
+            r#"{"conflict":"Ask","errors":"Continue","symlinks":"CopyLink","verify":"Xxh3"}"#;
+        pinned(&options, checked);
         for m in [DeleteMethod::Trash, DeleteMethod::Permanent] {
             let name = match m {
                 DeleteMethod::Trash => "Trash",
@@ -1764,6 +1974,8 @@ mod tests {
             submitted: at,
             started: true,
             temp_dirs: vec![v(&dst)],
+            named: Vec::new(),
+            partials: Vec::new(),
         };
         assert_eq!(found, std::slice::from_ref(&want));
         assert_eq!(temp_files(&dst).len(), 1);

@@ -127,6 +127,8 @@ job-ended =
 
 job-planning = 준비 중
 job-waiting = 답을 기다리는 중
+# 복사한 파일을 다시 읽어 원본과 견주는 동안, 진행 앞에 붙는다.
+job-checking = 확인하는 중
 job-progress-items = { $done } / { $total } 항목
 # $speed: 크기(48 MB).
 job-speed = { $speed }/s
@@ -386,6 +388,7 @@ error-ask-title =
 error-ask-too-deep = 폴더 안 너무 깊은 곳에 있어 처리할 수 없습니다
 error-ask-not-a-regular-file = 장치나 파이프 같은 특수 파일이라 처리할 수 없습니다
 error-ask-source-cut-short = 복사하는 동안 원본 파일이 줄어들었습니다
+error-ask-not-the-same = 사본을 세 번 만들었지만 다시 읽으면 원본과 다릅니다
 error-ask-onto-itself = 대상 폴더가 원본이 있는 바로 그 폴더입니다
 error-ask-changed-while-moved = 옮기는 동안 항목이 바뀌었습니다
 error-ask-other-volume = 다른 드라이브의 항목이라 함께 옮길 수 없습니다
@@ -411,9 +414,8 @@ quit-closing = 작업을 멈추고 있습니다…
 recovery-title = 지난번에 끝나지 않은 작업이 { $count }개 있습니다
 # 한 줄에 한 문장: 좁은 창에서 줄이 낱말 사이에서 바뀌게.
 recovery-note =
-    다시 실행하면 처음부터 다시 합니다.
-    이미 끝난 항목은 건너뛰거나 번호를 붙인 사본이 생길 수 있습니다.
-    이미 옮긴 항목은 찾을 수 없다고 나올 수 있습니다.
+    복사와 이동, 압축 풀기는 다시 실행하면 이미 끝난 항목을 건너뛰고 이어서 합니다.
+    다른 작업은 처음부터 다시 합니다.
     닫으면 다음 실행 때 다시 묻습니다.
 # 한 번도 시작하지 않아 아무것도 바꾸지 않은 작업의 줄 끝.
 recovery-not-started = (시작 전)

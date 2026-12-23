@@ -20,6 +20,7 @@ pub mod shell;
 pub mod sparse;
 pub mod thumbs;
 pub mod trash;
+pub mod uncached;
 pub mod volume;
 pub mod watch;
 mod win_util;
@@ -56,6 +57,7 @@ pub use trash::{
     TrashId, TrashItem, TrashStamp, changed_since_listed, is_changed_since_listed, move_to_trash,
     parse_recycle_index, parse_trashinfo, restore_from_trash, stamp_at, trash_supported,
 };
+pub use uncached::{Uncached, open_uncached};
 pub use volume::{
     DiskSpace, MountedRoot, RootKind, VolumeInfo, disk_space, mounted_roots, volume_info,
 };

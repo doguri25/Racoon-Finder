@@ -6,6 +6,7 @@ mod watch;
 
 use std::ffi::OsString;
 use std::fs::{FileType, Metadata, OpenOptions};
+use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -167,8 +168,16 @@ impl Provider for LocalProvider {
         ops::open_read(path)
     }
 
+    fn open_read_back(&self, path: &VPath) -> Result<Box<dyn Read + Send>> {
+        ops::open_read_back(path)
+    }
+
     fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>> {
         ops::open_write(path, mode)
+    }
+
+    fn open_resumed(&self, path: &VPath, at: u64) -> Result<Box<dyn WriteStream>> {
+        ops::open_resumed(path, at)
     }
 
     fn open_make(&self, path: &VPath, mode: MakeMode) -> Result<Box<dyn MakeStream>> {

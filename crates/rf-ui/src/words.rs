@@ -851,6 +851,8 @@ pub fn failure_reason(reason: &FailureReason) -> String {
         FailureReason::ArchiveReadOnly => "failure-archive-read-only",
         FailureReason::NotARegularFile => "failure-not-a-regular-file",
         FailureReason::SourceCutShort => "failure-source-cut-short",
+        FailureReason::NotTheSame => "failure-not-the-same",
+        FailureReason::CopiedAgain => "failure-copied-again",
         FailureReason::KindMismatch => "failure-kind-mismatch",
         FailureReason::NoFreeName => "failure-no-free-name",
         FailureReason::OntoItself => "failure-onto-itself",
@@ -1554,6 +1556,17 @@ pub fn job_progress(
         parts.push(t("job-progress-queued", &[("count", count(queued))]));
     }
     parts.join(" · ")
+}
+
+/// `progress` ([`job_progress`]) of a job that is reading a copy back to compare it: `확인하는 중 ·
+/// 3 / 12 항목 · 48 MB/s`.
+pub fn job_checking(progress: &str) -> String {
+    let checking = t_static("job-checking");
+    if progress.is_empty() {
+        checking.to_owned()
+    } else {
+        format!("{checking} · {progress}")
+    }
 }
 
 /// `남은 시간 약 20초`, `약 3분`, `약 1시간 5분`: rounded up, so that the time never reads as
@@ -3337,6 +3350,7 @@ pub fn error_ask_reason(failure: &ItemFailure) -> String {
         Some(FailureReason::TooDeep) => "error-ask-too-deep",
         Some(FailureReason::NotARegularFile) => "error-ask-not-a-regular-file",
         Some(FailureReason::SourceCutShort) => "error-ask-source-cut-short",
+        Some(FailureReason::NotTheSame) => "error-ask-not-the-same",
         Some(FailureReason::OntoItself) => "error-ask-onto-itself",
         Some(FailureReason::ChangedWhileMoved) => "error-ask-changed-while-moved",
         Some(FailureReason::OtherVolume) => "error-ask-other-volume",
@@ -5039,6 +5053,8 @@ mod tests {
             FailureReason::ArchiveReadOnly,
             FailureReason::NotARegularFile,
             FailureReason::SourceCutShort,
+            FailureReason::NotTheSame,
+            FailureReason::CopiedAgain,
             FailureReason::KindMismatch,
             FailureReason::NoFreeName,
             FailureReason::OntoItself,
@@ -5279,6 +5295,7 @@ mod tests {
                 options: TransferOptions::default(),
                 retried: false,
                 to_open: false,
+                resumes: None,
             })
         };
         let delete = |method| {
@@ -5493,6 +5510,8 @@ mod tests {
         assert_eq!(job_progress(0, 0, 0, None, 0), "");
         // Never more done than planned.
         assert_eq!(job_progress(13, 12, 0, None, 0), "12 / 12 항목");
+        assert_eq!(job_checking("3 / 12 항목"), "확인하는 중 · 3 / 12 항목");
+        assert_eq!(job_checking(""), "확인하는 중");
         assert_eq!(
             time_left(Duration::from_millis(19_200)),
             "남은 시간 약 20초"
@@ -5694,7 +5713,7 @@ mod tests {
         // Closing the window keeps the jobs for the next start, and says so; one sentence a
         // line, so that no line breaks inside a word.
         assert!(recovery_note().ends_with("닫으면 다음 실행 때 다시 묻습니다."));
-        assert_eq!(recovery_note().lines().count(), 4);
+        assert_eq!(recovery_note().lines().count(), 3);
         assert_eq!(
             recovered_job(&delete, "", false),
             "휴지통으로 보내기 · 항목 2개 (시작 전)"
@@ -5885,6 +5904,7 @@ mod tests {
             FailureReason::TooDeep,
             FailureReason::NotARegularFile,
             FailureReason::SourceCutShort,
+            FailureReason::NotTheSame,
             FailureReason::OntoItself,
             FailureReason::ChangedWhileMoved,
             FailureReason::OtherVolume,

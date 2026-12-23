@@ -32,6 +32,8 @@ pub enum Stage {
     Read,
     /// Creating a target folder or writing a temporary file.
     Write,
+    /// Reading the finished temporary file back, to compare it with what was read of its source.
+    Verify,
     /// Renaming the finished temporary file to its final name.
     Commit,
     /// Copying times, attributes and the other metadata onto the target.
@@ -55,7 +57,7 @@ pub enum Stage {
 
 impl Stage {
     /// The word the log writes for this step: `plan`, `preflight`, `conflict`, `read`,
-    /// `write`, `commit`, `metadata`, `delete_source`, `delete`, `rename`, `create`, `undo`,
+    /// `write`, `verify`, `commit`, `metadata`, `delete_source`, `delete`, `rename`, `create`, `undo`,
     /// `restore` or `internal`. It is English whatever language the UI shows.
     pub const fn name(self) -> &'static str {
         match self {
@@ -64,6 +66,7 @@ impl Stage {
             Self::Conflict => "conflict",
             Self::Read => "read",
             Self::Write => "write",
+            Self::Verify => "verify",
             Self::Commit => "commit",
             Self::Metadata => "metadata",
             Self::DeleteSource => "delete_source",
@@ -153,6 +156,12 @@ pub enum FailureReason {
     /// `Read`, `Other`: the source ended before the data it was found with (another program cut
     /// it short), so no copy of it is committed.
     SourceCutShort,
+    /// `Verify`, `Other`: the copy did not read back as it was written, each of the times it was
+    /// made; it never got its name, and the source of a move stays.
+    NotTheSame,
+    /// `Verify` warning, `Other`: a copy did not read back as it was written and was made again, and
+    /// then it did. The copy is good; the disk may not be.
+    CopiedAgain,
     /// `Plan`, `Unsupported`: the archive that a transfer changes was to go into itself.
     ArchiveInItself,
     /// `Plan`, `Unsupported`: a move was to put into an archive what no listing of it shows, for it
@@ -272,6 +281,8 @@ impl FailureReason {
             Self::ArchiveReadOnly => "archive_read_only",
             Self::NotARegularFile => "not_a_regular_file",
             Self::SourceCutShort => "source_cut_short",
+            Self::NotTheSame => "not_the_same",
+            Self::CopiedAgain => "copied_again",
             Self::KindMismatch => "kind_mismatch",
             Self::NoFreeName => "no_free_name",
             Self::OntoItself => "onto_itself",
@@ -643,6 +654,7 @@ fn retry_transfer(spec: &TransferSpec, failed: &[ItemFailure]) -> Option<JobSpec
                 | Stage::Conflict
                 | Stage::Read
                 | Stage::Write
+                | Stage::Verify
                 | Stage::Commit
         );
         let moving = spec.mode == TransferMode::Move;
@@ -675,6 +687,7 @@ fn retry_transfer(spec: &TransferSpec, failed: &[ItemFailure]) -> Option<JobSpec
         options: spec.options_again(),
         retried: true,
         to_open: spec.to_open,
+        resumes: None,
     }))
 }
 
@@ -836,7 +849,7 @@ mod tests {
     use crate::preflight::IssueKind;
     use crate::spec::{
         ConflictPolicy, CreateKind, DeleteMethod, ErrorPolicy, SymlinkMode, TransferMode,
-        TransferOptions,
+        TransferOptions, Verify,
     };
 
     #[test]
@@ -890,6 +903,7 @@ mod tests {
             conflict: ConflictPolicy::AutoRename,
             errors: ErrorPolicy::Abort,
             symlinks: SymlinkMode::Follow,
+            verify: Verify::Sha256,
         }
     }
 
@@ -904,6 +918,7 @@ mod tests {
             options: transfer_options(),
             retried: false,
             to_open: false,
+            resumes: None,
         }))
     }
 
@@ -951,6 +966,7 @@ mod tests {
             (Stage::Conflict, "conflict"),
             (Stage::Read, "read"),
             (Stage::Write, "write"),
+            (Stage::Verify, "verify"),
             (Stage::Commit, "commit"),
             (Stage::Metadata, "metadata"),
             (Stage::DeleteSource, "delete_source"),

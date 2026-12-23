@@ -5,6 +5,7 @@
 //! An archive is changed once for a whole job: what goes into one is in `put`, and what a move
 //! takes out of one goes from it at the end (`carried`).
 
+mod again;
 mod carried;
 mod put;
 
@@ -17,6 +18,8 @@ use std::time::SystemTime;
 use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, Scheme, VPath};
 use rf_vfs::{MetadataPatch, Provider, Reading, RenameMode};
 
+pub(crate) use self::again::Again;
+pub(super) use self::again::{still_needs, was_moved};
 use self::carried::Load;
 use super::file::{Source, check_link, copy_file, give_extras};
 use super::repack;
@@ -60,6 +63,7 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
     if spec.items.iter().any(|item| item.target.holder().is_some()) {
         return put::run(ctx, spec);
     }
+    ctx.check.by = spec.options.verify;
     let Some(plan) = scan_transfer(ctx, spec) else {
         return;
     };
@@ -93,6 +97,7 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
             follow: follows_links(spec),
             blocked: &plan.blocked,
             fs: planned.fs,
+            moving,
         };
         let (source, target) = (&planned.item.source, &planned.item.target);
         if plan.moved_as_copy && targets_itself(ctx, planned) {
@@ -212,6 +217,8 @@ struct Walk<'p> {
     blocked: &'p HashMap<VPath, IssueKind>,
     /// The kind of file system the targets are on.
     fs: FsKind,
+    /// Whether the job takes away what it has put at its target.
+    moving: bool,
 }
 
 /// Where one item goes.
@@ -427,6 +434,9 @@ fn transfer_entry(
 /// the outputs. A link that leads out of an archive is refused (see [`check_link`]). A FIFO,
 /// socket or device goes to `copy_file` too, which refuses it before it opens or creates
 /// anything; nobody is asked about it.
+///
+/// One that an earlier run of the job has copied counts as done; the record that undoes this job has
+/// only what this run made.
 fn transfer_file(
     ctx: &mut Ctx<'_>,
     walk: &Walk<'_>,
@@ -451,15 +461,16 @@ fn transfer_file(
         let (path, commit) = if matches!(entry.kind, EntryKind::File | EntryKind::Symlink) {
             match place(ctx, walk, from, &*dst, target)? {
                 Place::Skip => return Ok(None),
+                Place::There(path) => return Ok(Some((path, None))),
                 Place::At { path, commit } => (path, commit),
                 // Only two folders merge; a file is never written into one.
-                Place::Merge => return Err(kind_taken(target, EntryKind::Dir)),
+                Place::Merge(_) => return Err(kind_taken(target, EntryKind::Dir)),
             }
         } else {
             (target.clone(), RenameMode::NoReplace)
         };
         copy_file(ctx, from, &*dst, &path, commit, None).map_err(|failed| failed.writing(&path))?;
-        Ok(Some((path, commit)))
+        Ok(Some((path, Some(commit))))
     });
     match copied {
         Attempt::Done(Some((path, commit))) => {
@@ -469,10 +480,10 @@ fn transfer_file(
                 ctx.report.outputs.push(path.clone());
             }
             ctx.note_own_item(&path, walk.fs);
-            let replaced = commit == RenameMode::Replace;
+            let replaced = commit == Some(RenameMode::Replace);
             if let Some(load) = &mut log.load {
-                load.file(source, entry, &path, !replaced);
-            } else {
+                load.file(source, entry, &path, commit == Some(RenameMode::NoReplace));
+            } else if commit.is_some() {
                 log.copied(ctx, &path, replaced, to.folder);
             }
             ctx.item_done(true, false);
@@ -494,7 +505,8 @@ fn transfer_file(
 /// happens after it. A folder this job made gets the extras, times and attributes of the
 /// source last, after its children are in it: its modification time stays, and a read-only
 /// folder still takes its children. A metadata failure is a warning. Only a top-level folder
-/// this job made goes to the outputs; one merged into was there before.
+/// this job made goes to the outputs; one merged into was there before. A folder that an earlier run
+/// of the job made and had not finished is merged into and gets all that last.
 fn transfer_dir(
     ctx: &mut Ctx<'_>,
     walk: &Walk<'_>,
@@ -547,7 +559,7 @@ fn transfer_dir(
         };
         transfer_entry(ctx, walk, &child_source, child, child_to, here.below(), log)?;
     }
-    if opened.made {
+    if opened.unfinished {
         finish_dir(ctx, source, entry, &opened.path);
     }
     if let (Some(load), Some(outer)) = (&mut log.load, outer) {
@@ -605,6 +617,9 @@ struct Opened {
     children: Vec<Entry>,
     /// Whether this job made the folder at `path`, rather than merge into one that was there.
     made: bool,
+    /// Whether the folder at `path` is to get the metadata of the source: this job made it, or an
+    /// earlier run of it that was cut off before it did that.
+    unfinished: bool,
     /// The identity of the source folder (see `folder_identity`).
     identity: Option<Identity>,
 }
@@ -631,17 +646,20 @@ fn open_dir(
     };
     let (path, made) = match place(ctx, walk, from, &*dst, target)? {
         Place::Skip => return Ok(None),
-        Place::Merge => (target.clone(), false),
+        // Only a file or a link is found done; a folder is gone through.
+        Place::Merge(path) | Place::There(path) => (path, false),
         Place::At { path, .. } => {
             dst.create_dir(&path)
                 .map_err(|error| Failed::new(Stage::Write, error).writing(&path))?;
             (path, true)
         }
     };
+    let unfinished = made || again::made_before(ctx, &*dst, &path);
     Ok(Some(Opened {
         path,
         children,
         made,
+        unfinished,
         identity,
     }))
 }
@@ -790,6 +808,15 @@ fn move_file(
                 }));
             }
             Way::Copy { path, commit } => (path, commit),
+            // An earlier run put it there, and only its delete is left.
+            Way::There(path) => {
+                return Ok(Some(Placed {
+                    path,
+                    commit: RenameMode::NoReplace,
+                    copied: true,
+                    fresh,
+                }));
+            }
             // Only two folders merge; a file is never written into one.
             Way::Merge(_) => return Err(kind_taken(target, EntryKind::Dir)),
         };
@@ -1000,7 +1027,7 @@ fn move_dir(
             log,
         )?;
     }
-    if opened.made {
+    if opened.unfinished {
         finish_dir(ctx, source, &before, &opened.path);
     }
     let gone = all_gone
@@ -1147,7 +1174,8 @@ fn open_moved_dir(
     let (path, made) = match settle_move(ctx, walk, from, &*dst, to)? {
         Way::Stay => return Ok(MovedDir::Stayed),
         Way::Renamed { path, .. } => return Ok(MovedDir::Renamed(path)),
-        Way::Merge(path) => (path, false),
+        // Only a file or a link is found done; a folder is gone through.
+        Way::Merge(path) | Way::There(path) => (path, false),
         Way::Copy { path, .. } => (path, true),
     };
     let children = ctx.list(&*src, source).at(Stage::Read)?;
@@ -1156,10 +1184,12 @@ fn open_moved_dir(
     if made {
         make_durable_dir(ctx, &*dst, source, &path)?;
     }
+    let unfinished = made || again::made_before(ctx, &*dst, &path);
     let opened = Opened {
         path,
         children,
         made,
+        unfinished,
         identity: None,
     };
     Ok(MovedDir::Opened(Box::new((opened, before))))
@@ -1235,6 +1265,9 @@ enum Way {
     Renamed { path: VPath, commit: RenameMode },
     /// A folder goes into the existing folder at this path, one child at a time.
     Merge(VPath),
+    /// It is at this path already: an earlier run of the job copied it there and was cut off before
+    /// it deleted the source.
+    There(VPath),
     /// It is copied to `path` and committed with `commit` (a folder is made there), since it
     /// cannot be renamed there: it is on another volume, or of another provider.
     Copy { path: VPath, commit: RenameMode },
@@ -1261,6 +1294,8 @@ enum Way {
 ///    `stat`) and fails anything else. Any other error fails the item as `Stage::Commit`;
 ///    nothing is tried again on its own, since the next try would meet the same error (a move
 ///    into a subfolder of itself through a link, say).
+///
+/// What an earlier run of the job says of the item goes before 2 (see [`again::found`]).
 fn settle_move(
     ctx: &mut Ctx<'_>,
     walk: &Walk<'_>,
@@ -1273,14 +1308,11 @@ fn settle_move(
         return Ok(Way::Stay);
     }
     ctx.working_on(from.path);
-    let (path, commit) = match existing_at(dst, target)? {
-        None => (target.clone(), RenameMode::NoReplace),
-        Some(existing) => match same_item(from, target, &existing, walk.fs) {
-            Same::Other => match settle(ctx, walk, from, dst, target, &existing)? {
-                Place::Skip => return Ok(Way::Stay),
-                Place::Merge => return Ok(Way::Merge(target.clone())),
-                Place::At { path, commit } => (path, commit),
-            },
+    let place = if let Some(place) = again::found(ctx, walk, from, dst, target)? {
+        place
+    } else if let Some(existing) = existing_at(dst, target)? {
+        match same_item(from, target, &existing, walk.fs) {
+            Same::Other => settle(ctx, walk, from, dst, target, &existing)?,
             Same::Itself => return Ok(Way::Stay),
             Same::Spelling(renamed) => {
                 let commit = RenameMode::NoReplace;
@@ -1291,7 +1323,18 @@ fn settle_move(
                     commit,
                 });
             }
-        },
+        }
+    } else {
+        Place::At {
+            path: target.clone(),
+            commit: RenameMode::NoReplace,
+        }
+    };
+    let (path, commit) = match place {
+        Place::Skip => return Ok(Way::Stay),
+        Place::There(path) => return Ok(Way::There(path)),
+        Place::Merge(path) => return Ok(Way::Merge(path)),
+        Place::At { path, commit } => (path, commit),
     };
     if to.folder == Folder::Made || from.provider.scheme() != dst.scheme() {
         return Ok(Way::Copy { path, commit });
@@ -1378,8 +1421,10 @@ enum Place {
     Skip,
     /// To `path`, committed with `commit` (a folder is made there).
     At { path: VPath, commit: RenameMode },
-    /// Into the existing folder at the target, which a folder joins.
-    Merge,
+    /// Into the existing folder at this path, which a folder joins.
+    Merge(VPath),
+    /// Nowhere: an earlier run of the job has put it at this path.
+    There(VPath),
 }
 
 /// Decides where the item `from` is written: what happens when `target` is taken by something
@@ -1392,6 +1437,8 @@ enum Place {
 ///    own source, and a folder is never merged into itself. So it does when the existing item is
 ///    the archive the source is in (see [`holds`]): it would be gone for what is still to come.
 /// 3. Another item: see [`settle`].
+///
+/// What an earlier run of the job says of the item goes before all that (see [`again::found`]).
 fn place(
     ctx: &mut Ctx<'_>,
     walk: &Walk<'_>,
@@ -1399,6 +1446,9 @@ fn place(
     dst: &dyn Provider,
     target: &VPath,
 ) -> Result<Place, Failed> {
+    if let Some(place) = again::found(ctx, walk, from, dst, target)? {
+        return Ok(place);
+    }
     let Some(existing) = existing_at(dst, target)? else {
         return Ok(Place::At {
             path: target.clone(),
@@ -1408,8 +1458,7 @@ fn place(
     if is_same_item(from, target, &existing, walk.fs)
         || holds(ctx, target, &existing, from, walk.fs)
     {
-        let is_dir = from.entry.kind == EntryKind::Dir;
-        return numbered(dst, target, is_dir, ctx.env.naming_os);
+        return numbered(ctx, from, dst, target);
     }
     settle(ctx, walk, from, dst, target, &existing)
 }
@@ -1446,7 +1495,7 @@ fn settle(
     let incoming = from.entry;
     let is_dir = incoming.kind == EntryKind::Dir;
     if is_dir && existing.kind == EntryKind::Dir {
-        return Ok(Place::Merge);
+        return Ok(Place::Merge(target.clone()));
     }
     match decide_at(ctx, walk, from.path, incoming, target, existing)? {
         Decision::Overwrite => Ok(Place::At {
@@ -1454,7 +1503,7 @@ fn settle(
             commit: RenameMode::Replace,
         }),
         Decision::Skip => Ok(Place::Skip),
-        Decision::Rename => numbered(dst, target, is_dir, ctx.env.naming_os),
+        Decision::Rename => numbered(ctx, from, dst, target),
         // An `Ask` is answered by now; one that is not fails closed like a refusal.
         Decision::Refuse | Decision::Ask => Err(kind_taken(target, existing.kind)),
     }
@@ -1551,10 +1600,17 @@ pub(crate) fn holds(
     false
 }
 
-/// A free numbered name next to `target`, to commit a file to or make a folder at without
-/// replacing anything.
-fn numbered(dst: &dyn Provider, target: &VPath, is_dir: bool, os: Os) -> Result<Place, Failed> {
-    let path = free_name(dst, target, is_dir, os)?;
+/// A free numbered name next to `target` for `from`, to commit a file to or make a folder at without
+/// replacing anything. The journal gets to know it, for a later run of the job.
+fn numbered(
+    ctx: &Ctx<'_>,
+    from: Source<'_>,
+    dst: &dyn Provider,
+    target: &VPath,
+) -> Result<Place, Failed> {
+    let is_dir = from.entry.kind == EntryKind::Dir;
+    let path = free_name(dst, target, is_dir, ctx.env.naming_os)?;
+    ctx.note_named(from.path, &path);
     Ok(Place::At {
         path,
         commit: RenameMode::NoReplace,

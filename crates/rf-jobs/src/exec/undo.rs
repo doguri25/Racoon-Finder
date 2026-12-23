@@ -24,7 +24,7 @@ use crate::copies::{self, Compared};
 use crate::report::{FailureReason, Stage, Totals};
 use crate::spec::{
     ConflictPolicy, CreateKind, ErrorPolicy, SymlinkMode, TransferItem, TransferMode,
-    TransferOptions, TransferSpec,
+    TransferOptions, TransferSpec, Verify,
 };
 use crate::undo::{CreatedItem, MovedItem, TrashedItem, UndoRecord};
 
@@ -32,11 +32,13 @@ use crate::undo::{CreatedItem, MovedItem, TrashedItem, UndoRecord};
 const ERRORS: ErrorPolicy = ErrorPolicy::Continue;
 
 /// How the undo of a move moves its items back: an item whose old place is taken stays where
-/// it is, a failure goes on to the next item, and a link moves as the link itself.
+/// it is, a failure goes on to the next item, and a link moves as the link itself. What
+/// has to be copied to another volume is checked before what it was made of is deleted.
 const MOVE_BACK: TransferOptions = TransferOptions {
     conflict: ConflictPolicy::Skip,
     errors: ErrorPolicy::Continue,
     symlinks: SymlinkMode::CopyLink,
+    verify: Verify::Xxh3,
 };
 
 /// Reverses the job that left `record`:
@@ -301,6 +303,7 @@ fn undo_move(
         options: MOVE_BACK,
         retried: false,
         to_open: false,
+        resumes: None,
     };
     transfer::run_transfer(ctx, &back);
     let (moved, mut made_back, mut removed, copied_back) = match ctx.report.undo.take() {

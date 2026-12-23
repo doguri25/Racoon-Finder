@@ -195,6 +195,7 @@ fn copies_are_traced_to_their_sources() {
         options: TransferOptions::default(),
         retried: false,
         to_open: false,
+        resumes: None,
     };
     let created = [
         made(in_b("a.txt"), false),

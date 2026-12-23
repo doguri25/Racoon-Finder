@@ -153,6 +153,7 @@ job-ended =
 
 job-planning = Preparing
 job-waiting = Waiting for an answer
+job-checking = Checking
 job-progress-items = { $done } / { $total } { $total ->
         [one] item
        *[other] items
@@ -553,6 +554,7 @@ error-ask-title =
 error-ask-too-deep = It is too deep inside folders to be processed
 error-ask-not-a-regular-file = It is a special file, such as a device or a pipe, and can't be processed
 error-ask-source-cut-short = The original file got shorter while it was copied
+error-ask-not-the-same = Three copies in a row didn't read back like the original
 error-ask-onto-itself = The target is the folder the original is in
 error-ask-changed-while-moved = The item changed while it was moved
 error-ask-other-volume = The item is on another drive and can't be moved with the others
@@ -597,9 +599,8 @@ recovery-title = { $count ->
     } didn't finish last time
 # One sentence a line, so that a narrow window breaks lines between words.
 recovery-note =
-    Running a job again starts it over from the beginning.
-    Items it had finished may be skipped or get numbered copies.
-    Items it had moved may be reported as not found.
+    Running a copy, a move or an extraction again passes over what is done and goes on.
+    Any other job starts over from the beginning.
     If you close this, you'll be asked again at the next start.
 # At the end of the line of a job that never started, and so changed nothing.
 recovery-not-started = (not started)

@@ -130,6 +130,7 @@ impl Bench {
             },
             retried: false,
             to_open: false,
+            resumes: None,
         }
     }
 

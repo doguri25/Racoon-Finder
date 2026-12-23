@@ -1,6 +1,6 @@
 //! Pause, resume and cancel for one running job.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use rf_core::{Error, Result};
@@ -23,6 +23,8 @@ struct Inner {
     token: CancelToken,
     /// How many times the job has been paused.
     pauses: AtomicU64,
+    /// Whether it was cancelled to go on another time (see [`Control::cut_off`]).
+    cut_off: AtomicBool,
 }
 
 /// The remote control of one job. The engine keeps a handle to pause, resume and cancel; the
@@ -70,6 +72,21 @@ impl Control {
         self.inner.token.cancel();
         *state = RunState::Cancelled;
         self.inner.cv.notify_all();
+    }
+
+    /// Cancels the job because the app ends, not because the user wants it to: it leaves the large
+    /// file it is in the middle of, for the next start to go on with (XFER-10). After a
+    /// [`cancel`](Self::cancel) it changes nothing.
+    pub(crate) fn cut_off(&self) {
+        if !self.is_cancelled() {
+            self.inner.cut_off.store(true, Ordering::SeqCst);
+        }
+        self.cancel();
+    }
+
+    /// Whether [`cut_off`](Self::cut_off) cancelled the job.
+    pub(crate) fn is_cut_off(&self) -> bool {
+        self.inner.cut_off.load(Ordering::SeqCst)
     }
 
     pub fn is_paused(&self) -> bool {

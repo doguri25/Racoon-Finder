@@ -16,7 +16,8 @@ pub const SPEED_WINDOW: Duration = Duration::from_secs(3);
 /// A snapshot of a running job, sent to the UI at most every [`PROGRESS_INTERVAL`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Progress {
-    /// What has been processed so far.
+    /// What has been processed so far. Half of the bytes of a file that is checked count when they
+    /// are written, and the other half when they are read back.
     pub done: Totals,
     /// What the plan expects to process in all.
     pub total: Totals,
@@ -26,6 +27,8 @@ pub struct Progress {
     pub bytes_per_sec: u64,
     /// The time left at that speed; `None` while the speed is not known.
     pub eta: Option<Duration>,
+    /// Whether the job is reading a copy back to compare it (XFER-08).
+    pub checking: bool,
 }
 
 /// Measures the transfer speed from the byte counts a job reports, averaged over a sliding
@@ -72,6 +75,15 @@ impl SpeedMeter {
                 .is_some_and(|&(taken, _)| taken < oldest_kept)
         {
             self.samples.pop_front();
+        }
+    }
+
+    /// Takes in that `bytes` were done at once, without the work that is measured (a copy that an
+    /// earlier run of the job made is passed over): they change the speed no more than if they had
+    /// been done all along.
+    pub fn pass_over(&mut self, bytes: u64) {
+        for (_, done) in &mut self.samples {
+            *done = done.saturating_add(bytes);
         }
     }
 

@@ -30,11 +30,14 @@
 //!
 //! With a journal folder, transfers and deletes ([`JobSpec::journaled`]) are noted in the
 //! journal: `Submitted` when they are queued, `Started` (durably) before a worker runs them,
-//! the folders of their temporary files as the executor makes them, and `Finished` when they
-//! end. At start the journal thread first recovers the jobs the journal holds that never
-//! finished; a short-lived thread `rf-jobs-recovery` then removes their temporary files and
-//! announces them with one [`JobEvent::Recovered`], even when there are none. The user then
-//! resubmits or dismisses each one.
+//! the folders of their temporary files as the executor makes them, how far a large file is
+//! ([`Checkpoints`]) and the numbered names they choose, and `Finished` when they end. At start the
+//! journal thread first recovers the jobs the journal holds that never finished; a short-lived
+//! thread `rf-jobs-recovery` then removes their temporary files, but for the large files they were in
+//! the middle of, and announces them with one [`JobEvent::Recovered`], even when there are none. The
+//! user then resubmits or dismisses each one. A transfer that is resubmitted goes on: it passes over
+//! what is done and continues the file it was cut off in ([`JobEngine::resubmit_recovered`]). One
+//! that is dismissed leaves no temporary file.
 //!
 //! The app's end is not the user's cancel (XFER-10): the jobs [`JobEngine::shutdown`] cuts off,
 //! queued or running, get no `Finished` record, so the next start recovers them like the jobs a
@@ -70,13 +73,13 @@ use rf_core::{Error, ErrorKind, Os};
 use rf_vfs::Vfs;
 
 use crate::control::Control;
-use crate::exec::{ExecEnv, ExecEvent, execute};
+use crate::exec::{Checkpoints, ExecEnv, ExecEvent, execute, remove_left};
 use crate::id::JobId;
 use crate::journal::{self, IncompleteJob, JournalHandle, Record, Recovered};
 use crate::progress::Progress;
 use crate::report::{FailureReason, ItemFailure, JobReport, Outcome, Stage, Totals};
 use crate::resolver::Resolver;
-use crate::spec::{JobKind, JobSpec};
+use crate::spec::{JobKind, JobSpec, Partial};
 use crate::undo::{UNDO_LIMIT, UndoHistory, UndoRecord};
 
 /// How often [`JobEngine::shutdown`] looks whether the threads have ended.
@@ -188,6 +191,9 @@ pub struct EngineConfig {
     pub lanes: Arc<dyn LanePolicy>,
     /// The naming rule of new items (`a (2).txt` or `a 2.txt`).
     pub naming_os: Os,
+    /// When the copy of a large file is noted in the journal, so that the next start can go on with
+    /// it.
+    pub checkpoints: Checkpoints,
 }
 
 impl EngineConfig {
@@ -200,6 +206,7 @@ impl EngineConfig {
             journal_dir: None,
             lanes: Arc::new(DefaultLanes),
             naming_os: Os::CURRENT,
+            checkpoints: Checkpoints::default(),
         }
     }
 
@@ -219,6 +226,7 @@ impl fmt::Debug for EngineConfig {
             .field("journal_dir", &self.journal_dir)
             .field("lanes", &self.lanes)
             .field("naming_os", &self.naming_os)
+            .field("checkpoints", &self.checkpoints)
             .finish_non_exhaustive()
     }
 }
@@ -322,6 +330,7 @@ impl JobEngine {
             journal_dir,
             lanes,
             naming_os,
+            checkpoints,
         } = config;
         let (subscriber, events) = mpsc::channel();
         let shared = Arc::new(Shared {
@@ -329,6 +338,7 @@ impl JobEngine {
             resolver,
             lanes,
             naming_os,
+            checkpoints,
             state: Mutex::new(State::new(subscriber)),
             job_ready: Condvar::new(),
         });
@@ -538,13 +548,15 @@ impl JobEngine {
     /// its state is announced at once. `false` for a job that has ended or is unknown.
     ///
     /// The cancel is the user's and final: the journal notes the job as cancelled, and it is
-    /// not recovered at the next start.
+    /// not recovered at the next start. The large files that a queued job was to go on with are
+    /// removed, as those of a job that is dismissed are.
     pub fn cancel(&self, id: JobId) -> bool {
         let mut state = self.shared.lock();
         if let Some(index) = state.queued_index(id) {
             let job = state.queue.remove(index);
             state.announce_queue();
             state.end_unrun(&job, true);
+            self.shared.remove_left(&mut state, job.spec.left());
             return true;
         }
         state.cancel_running(id, false)
@@ -578,30 +590,32 @@ impl JobEngine {
     }
 
     /// Forgets the recovered job `id`: it leaves [`recovered`](Self::recovered) and the journal
-    /// notes it as dismissed, so it is not recovered again. `false` for a job that is not
-    /// listed there.
+    /// notes it as dismissed, so it is not recovered again. The large files it was in the middle of
+    /// are removed on a thread of their own. `false` for a job that is not listed there.
     pub fn dismiss_recovered(&self, id: JobId) -> bool {
-        self.shared.lock().dismiss(id).is_some()
+        let mut state = self.shared.lock();
+        let Some(job) = state.dismiss(id) else {
+            return false;
+        };
+        self.shared.remove_left(&mut state, job.partials);
+        true
     }
 
     /// Dismisses the recovered job `id` and submits what it was asked to do as a new job, whose
     /// ID it gives. `None` for a job that is not listed in [`recovered`](Self::recovered).
     ///
-    /// The new job runs the whole spec again, and meets what the job that was cut off already
-    /// finished: a copy finds its own copies at the targets and treats them as conflicts (under
-    /// `ConflictPolicy::AutoRename` it makes numbered copies of them), and a move fails with
-    /// `NotFound` for each item it had moved already. A recovered [`JobSpec::Undo`] runs as a
-    /// job the user ran, as [`submit`](Self::submit) says: it does not wait for an undo or a
-    /// redo under way, and its record goes on the undo list. A recovered delete of copies that
-    /// had started runs [`JobSpec::resumed`]: it may have deleted part of a copied folder.
+    /// The new job does what is left ([`IncompleteJob::rest`]). A transfer passes over what the job
+    /// that was cut off has done, without a question: a file at its target with the size and the time
+    /// of its source, or at the numbered name it was given; what a move is about to delete is compared
+    /// first, byte by byte. It goes on with the large file it was cut off in where that ends, if the
+    /// source has not changed, and an item it had moved already is no failure. What undoes the new
+    /// job is what it did itself. A recovered [`JobSpec::Undo`] runs as a job the user ran, as
+    /// [`submit`](Self::submit) says: it does not wait for an undo or a redo under way, and its record
+    /// goes on the undo list. A recovered delete of copies that had started runs
+    /// [`JobSpec::resumed`]: it may have deleted part of a copied folder.
     pub fn resubmit_recovered(&self, id: JobId) -> Option<JobId> {
         let job = self.shared.lock().dismiss(id)?;
-        let spec = if job.started {
-            job.spec.resumed()
-        } else {
-            job.spec
-        };
-        Some(self.submit(spec))
+        Some(self.submit(job.rest()))
     }
 
     /// Ends the engine, when the app ends: every queued job ends as [`Outcome::Cancelled`],
@@ -613,7 +627,8 @@ impl JobEngine {
     /// The app's end is not the user's cancel (XFER-10). The journal notes no end for the
     /// queued jobs, nor for the running ones that end cancelled by this call alone, so the next
     /// start recovers them; in this process their reports and events say `Cancelled` all the
-    /// same, and a temporary file such a job was writing is removed as it stops. A job the user
+    /// same. A temporary file such a job was writing is removed as it stops, unless it is a large one,
+    /// which the journal notes how far it is of and the next start goes on with. A job the user
     /// cancelled before ([`cancel`](Self::cancel), or a `Cancel` answer to one of its
     /// questions) is noted as cancelled, and one that ends with another outcome during the wait
     /// is noted with it: neither is recovered. That is why the journal is stopped only after
@@ -722,7 +737,7 @@ fn start_journal(shared: &Arc<Shared>, dir: PathBuf) {
             let _ = found.send(Err(error));
         }
     }
-    shared.lock().journal_threads = threads;
+    shared.lock().journal_threads.extend(threads);
 }
 
 /// The report of the job `id`, cancelled before it ran: it did nothing.
@@ -764,6 +779,7 @@ struct Shared {
     resolver: Arc<dyn Resolver>,
     lanes: Arc<dyn LanePolicy>,
     naming_os: Os,
+    checkpoints: Checkpoints,
     state: Mutex<State>,
     /// Signalled when a lane may have a job to take: one was queued or resumed, or the engine
     /// shut down.
@@ -846,7 +862,7 @@ impl Shared {
             .control(control)
             .on_event(&on_event);
         let env = if journaled {
-            env.journal(&journal)
+            env.journal(&journal).checkpoints(self.checkpoints)
         } else {
             env
         };
@@ -927,6 +943,19 @@ impl Shared {
         });
     }
 
+    /// Removes the large files `left` by a job that is not to run again, on a thread of its own, which
+    /// the shutdown waits for as for the journal's. When the system starts none, they stay.
+    fn remove_left(&self, state: &mut State, left: Vec<Partial>) {
+        if left.is_empty() {
+            return;
+        }
+        let vfs = self.vfs.clone();
+        let removal = spawn_thread("rf-jobs-removal".to_owned(), move || {
+            remove_left(&vfs, &left);
+        });
+        state.journal_threads.extend(removal);
+    }
+
     fn journal_error(&self, message: String) {
         self.lock().broadcast(&JobEvent::JournalError { message });
     }
@@ -994,7 +1023,8 @@ struct State {
     journal: JournalHandle,
     /// The worker of each lane that has had a job.
     workers: BTreeMap<LaneId, JoinHandle<()>>,
-    /// The journal thread and the recovery thread, with a journal.
+    /// The journal thread and the recovery thread, with a journal, and the ones that remove what
+    /// recovered jobs left.
     journal_threads: Vec<JoinHandle<()>>,
     shut_down: bool,
 }
@@ -1199,7 +1229,11 @@ impl State {
             (true, None) if job.control.is_cancelled() => Some(CancelledBy::User),
             (true, None | Some(CancelledBy::Shutdown)) => Some(CancelledBy::Shutdown),
         };
-        job.control.cancel();
+        if job.cancelled == Some(CancelledBy::Shutdown) {
+            job.control.cut_off();
+        } else {
+            job.control.cancel();
+        }
         self.update(id, |job| job.paused = false);
         true
     }
@@ -1387,6 +1421,7 @@ mod tests {
             options: TransferOptions::default(),
             retried: false,
             to_open: false,
+            resumes: None,
         });
         let control = Control::new();
         let job = RunningJob::new(id, Arc::new(spec), LaneId::MAIN, control);
@@ -1396,6 +1431,7 @@ mod tests {
             resolver: Arc::new(NonInteractive),
             lanes: Arc::new(DefaultLanes),
             naming_os: Os::CURRENT,
+            checkpoints: Checkpoints::default(),
             state: Mutex::new(state),
             job_ready: Condvar::new(),
         });

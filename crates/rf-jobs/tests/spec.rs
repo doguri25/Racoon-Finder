@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use rf_core::{ErrorKind, Scheme, VPath};
 use rf_jobs::{
     ConflictPolicy, CreateKind, DeleteMethod, DeleteSpec, ErrorPolicy, JobId, JobKind, JobSpec,
-    SymlinkMode, TransferItem, TransferMode, TransferOptions, TransferSpec,
+    SymlinkMode, TransferItem, TransferMode, TransferOptions, TransferSpec, Verify,
 };
 
 fn root() -> VPath {
@@ -143,6 +143,7 @@ fn kinds_and_journaling() {
         options: TransferOptions::default(),
         retried: false,
         to_open: false,
+        resumes: None,
     });
     assert_eq!(
         [del.kind(), ren.kind(), mk.kind(), copy.kind()],
@@ -185,6 +186,7 @@ fn specs_roundtrip_through_json() {
         conflict: ConflictPolicy::OverwriteIfNewer,
         errors: ErrorPolicy::Ask,
         symlinks: SymlinkMode::Follow,
+        verify: Verify::Sha256,
     };
     let specs = [
         JobSpec::Transfer(

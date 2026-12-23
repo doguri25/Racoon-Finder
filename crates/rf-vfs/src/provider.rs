@@ -79,7 +79,7 @@ pub enum WriteMode {
     CreateNew,
     /// Creates the file, or empties it if it exists.
     Truncate,
-    /// Creates the file, or continues at its end if it exists (resuming a transfer, XFER-10).
+    /// Creates the file, or continues at its end if it exists.
     Append,
 }
 
@@ -135,6 +135,14 @@ pub trait WriteStream: Write + Send + Debug {
     /// implementation always says so.
     fn write_hole(&mut self, len: u64) -> Result<bool> {
         let _ = len;
+        Ok(false)
+    }
+
+    /// Makes what was written so far durable, and goes on: whatever ends the app now, the file is at
+    /// least that long and holds it (XFER-10).
+    ///
+    /// `Ok(false)` means that this stream cannot do it. The default implementation always says so.
+    fn checkpoint(&mut self) -> Result<bool> {
         Ok(false)
     }
 }
@@ -343,8 +351,23 @@ pub trait Provider: Send + Sync + Debug {
     /// server's delegations) cannot be opened until that program lets go of it: the local
     /// provider waits about 2 s for that, and then fails with `ErrorKind::Busy`.
     fn open_read(&self, path: &VPath) -> Result<Box<dyn ReadStream>>;
+    /// Opens the finished file at `path` to be read once from start to end and compared with what
+    /// was written to it (XFER-08), from what keeps it rather than from a cache where the location
+    /// can tell the two apart. The default implementation is `open_read`.
+    fn open_read_back(&self, path: &VPath) -> Result<Box<dyn Read + Send>> {
+        let stream: Box<dyn Read + Send> = self.open_read(path)?;
+        Ok(stream)
+    }
     /// The data is durable only after `WriteStream::finish` returns `Ok`.
     fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>>;
+
+    /// Opens the file `path`, which is there, to be written on from byte `at`: what it holds after
+    /// that goes. A copy that was cut off goes on in the file it was writing (XFER-10).
+    /// The default implementation is `Unsupported`.
+    fn open_resumed(&self, path: &VPath, at: u64) -> Result<Box<dyn WriteStream>> {
+        let _ = at;
+        Err(unsupported("open_resumed", path))
+    }
 
     /// Opens the file `path` to be written, read again and gone back in: what an archive is made
     /// in. With [`MakeMode::New`] and [`MakeMode::Private`], something that is there already fails it

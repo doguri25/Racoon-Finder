@@ -659,6 +659,7 @@ fn a_target_that_cannot_be_examined_is_not_taken_for_missing() {
         options: with(ConflictPolicy::Overwrite),
         retried: false,
         to_open: false,
+        resumes: None,
     });
     let p = FaultyProvider::local(vec![Fault::FailStat {
         name: "b.txt".into(),
