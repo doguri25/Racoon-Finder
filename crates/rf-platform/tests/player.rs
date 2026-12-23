@@ -241,6 +241,9 @@ fn sound() {
         return;
     }
     assert_eq!(now.video, None);
+    let now = wait(&player, "how long it is is known", |now| {
+        now.length.is_some()
+    });
     assert!(near(now.length.expect("a length"), 1.0), "{now:?}");
     let now = wait(&player, "the sound ends", |now| now.stage != Stage::Ready);
     assert_eq!(now.stage, Stage::Ended, "code {:?}", player.code());
@@ -338,9 +341,13 @@ fn seeks() {
     player.set_volume(7.0);
     player.set_volume(0.0);
     player.play();
+    // Its pictures move on, and it ends also when nobody takes them.
     wait(&player, "it goes on from there", |now| {
-        now.stage == Stage::Ended
+        now.playing && now.at > Duration::from_millis(1400)
     });
+    picture(&player, "another picture", |_| true);
+    let now = wait(&player, "it ends", |now| now.stage == Stage::Ended);
+    assert!(near(now.at, 2.0), "{now:?}");
 }
 
 fn begins() {

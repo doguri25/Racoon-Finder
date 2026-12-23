@@ -11,8 +11,11 @@
 //! this one.
 //!
 //! `mfplat.dll` is looked for while the app runs, and not when it starts: a Windows without it (the
-//! N editions) would not start an app that names it.
+//! N editions) would not start an app that names it. Once the first player has started Media
+//! Foundation it runs until the app ends: starting it takes long, and one player follows another as
+//! the user goes from file to file.
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
@@ -40,8 +43,8 @@ use windows::Win32::Media::MediaFoundation::{
     MFSTARTUP_NOSOCKET,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-    IStream,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoIncrementMTAUsage,
+    CoInitializeEx, CoUninitialize, IStream,
 };
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
@@ -194,7 +197,6 @@ impl Drop for Apartment {
 }
 
 type Startup = unsafe extern "system" fn(u32, u32) -> HRESULT;
-type Shutdown = unsafe extern "system" fn() -> HRESULT;
 type CreateAttributes = unsafe extern "system" fn(*mut *mut c_void, u32) -> HRESULT;
 type CreateByteStream = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
 
@@ -202,7 +204,6 @@ type CreateByteStream = unsafe extern "system" fn(*mut c_void, *mut *mut c_void)
 #[derive(Clone, Copy)]
 struct Feature {
     startup: Startup,
-    shutdown: Shutdown,
     create_attributes: CreateAttributes,
     create_byte_stream: CreateByteStream,
 }
@@ -223,7 +224,6 @@ impl Feature {
             unsafe {
                 Some(Feature {
                     startup: std::mem::transmute::<Found, Startup>(find(s!("MFStartup"))?),
-                    shutdown: std::mem::transmute::<Found, Shutdown>(find(s!("MFShutdown"))?),
                     create_attributes: std::mem::transmute::<Found, CreateAttributes>(find(s!(
                         "MFCreateAttributes"
                     ))?),
@@ -235,26 +235,34 @@ impl Feature {
         })
     }
 
-    /// Media Foundation runs until what this gives goes.
-    fn start(self) -> Result<Running, NoPlay> {
-        // SAFETY: the version these bindings are of.
-        let started = unsafe { (self.startup)(MF_VERSION, MFSTARTUP_NOSOCKET) };
-        if started.is_err() {
-            return Err(NoPlay::NoFeature);
+    /// The functions once Media Foundation runs, which it does until the app ends. A start that
+    /// failed is tried again by the next player.
+    fn running() -> Result<Feature, NoPlay> {
+        static RUNS: Mutex<bool> = Mutex::new(false);
+        let feature = Feature::get().ok_or(NoPlay::NoFeature)?;
+        let mut runs = lock(&RUNS);
+        if !*runs {
+            // SAFETY: the version these bindings are of. The multithreaded apartment stays as long
+            // as Media Foundation does, whichever threads come and go.
+            let started = unsafe {
+                CoIncrementMTAUsage()
+                    .map_err(|_| NoPlay::Broken)
+                    .map(|_| (feature.startup)(MF_VERSION, MFSTARTUP_NOSOCKET))?
+            };
+            if started.is_err() {
+                return Err(NoPlay::NoFeature);
+            }
+            *runs = true;
         }
-        Ok(Running(self))
+        Ok(feature)
     }
-}
 
-struct Running(Feature);
-
-impl Running {
     fn attributes(&self) -> windows::core::Result<IMFAttributes> {
         let mut made = ptr::null_mut();
         // SAFETY: a pointer of this function's to write to, which holds an interface that is
         // counted once when it succeeds.
         unsafe {
-            (self.0.create_attributes)(&raw mut made, 2).ok()?;
+            (self.create_attributes)(&raw mut made, 2).ok()?;
             Ok(IMFAttributes::from_raw(made))
         }
     }
@@ -263,16 +271,9 @@ impl Running {
         let mut made = ptr::null_mut();
         // SAFETY: as above; the byte stream counts the stream it keeps.
         unsafe {
-            (self.0.create_byte_stream)(stream.as_raw(), &raw mut made).ok()?;
+            (self.create_byte_stream)(stream.as_raw(), &raw mut made).ok()?;
             Ok(IMFByteStream::from_raw(made))
         }
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        // SAFETY: balances the one start; every object is gone, as each is declared after this.
-        let _ = unsafe { (self.0.shutdown)() };
     }
 }
 
@@ -290,11 +291,12 @@ struct Pictures {
     bitmap: IWICBitmap,
     width: u32,
     height: u32,
+    /// The engine has one that nobody has been given yet.
+    owed: Cell<bool>,
 }
 
 /// The player's thread.
 struct Work<'a> {
-    // The engine is let go of before Media Foundation ends.
     engine: IMFMediaEngineEx,
     number: u32,
     /// The engine plays no sound: there is no device for one.
@@ -309,7 +311,7 @@ struct Work<'a> {
 
 /// Where an engine comes from, and what it plays.
 struct Source<'a> {
-    running: &'a Running,
+    feature: Feature,
     factory: IMFMediaEngineClassFactory,
     imaging: IWICImagingFactory,
     file: Arc<File>,
@@ -350,8 +352,6 @@ fn run(
     tell: &Sender<Ask>,
     shared: &Shared,
 ) -> Result<(), NoPlay> {
-    let _apartment = Apartment::enter()?;
-    let running = Feature::get().ok_or(NoPlay::NoFeature)?.start()?;
     // Others may write to it, rename it and delete it meanwhile, as `File` opens files.
     let file = File::open(path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => NoPlay::Gone,
@@ -359,6 +359,8 @@ fn run(
     })?;
     let length = file.metadata().map_err(|_| NoPlay::Broken)?.len();
     let extension = path.extension().unwrap_or_default().to_string_lossy();
+    let _apartment = Apartment::enter()?;
+    let feature = Feature::running()?;
     // SAFETY: classes of the system's, made on a thread that is in an apartment.
     let (factory, imaging) = unsafe {
         (
@@ -369,7 +371,7 @@ fn run(
         )
     };
     let source = Source {
-        running: &running,
+        feature,
         factory,
         imaging,
         file: Arc::new(file),
@@ -421,8 +423,8 @@ impl Source<'_> {
     ) -> windows::core::Result<IMFMediaEngineEx> {
         let notify: IMFMediaEngineNotify = Notify::new(number, self.tell.clone()).into();
         let stream: IStream = FileStream::new(Arc::clone(&self.file), self.length).into();
-        let bytes = self.running.byte_stream(&stream)?;
-        let attributes = self.running.attributes()?;
+        let bytes = self.feature.byte_stream(&stream)?;
+        let attributes = self.feature.attributes()?;
         let flags = if silent {
             MF_MEDIA_ENGINE_FORCEMUTE.0.cast_unsigned()
         } else {
@@ -563,11 +565,8 @@ impl Work<'_> {
             // SAFETY: a plain call on a live engine.
             let _ = unsafe { self.engine.Play() };
         }
-        // SAFETY: a plain question to a live engine.
-        let length = length_of(unsafe { self.engine.GetDuration() });
         let mut now = lock(&self.shared.now);
         now.stage = Stage::Ready;
-        now.length = length;
         now.video = self.pictures.as_ref().map(|p| (p.width, p.height));
         Ok(())
     }
@@ -607,6 +606,7 @@ impl Work<'_> {
             bitmap,
             width,
             height,
+            owed: Cell::new(false),
         })
     }
 
@@ -615,22 +615,30 @@ impl Work<'_> {
         if !self.loaded {
             return;
         }
-        if self.pictures.is_some() && lock(&self.shared.frame).is_none() && self.has_new_picture() {
-            match self.pictures.as_ref().map(|p| self.picture(p)) {
-                Some(Ok(frame)) => *lock(&self.shared.frame) = frame,
-                Some(Err(error)) => *lock(&self.shared.code) = Some(error.code()),
-                None => {}
+        if let Some(pictures) = &self.pictures {
+            // The engine is asked for each picture, taken or not: it ends once the last one was.
+            if self.has_new_picture() {
+                pictures.owed.set(true);
+            }
+            if lock(&self.shared.frame).is_none() && pictures.owed.replace(false) {
+                match self.picture(pictures) {
+                    Ok(frame) => *lock(&self.shared.frame) = frame,
+                    Err(error) => *lock(&self.shared.code) = Some(error.code()),
+                }
             }
         }
         // SAFETY: plain questions to a live engine.
-        let (seeking, paused, at) = unsafe {
+        let (seeking, paused, at, length) = unsafe {
             (
                 self.engine.IsSeeking().as_bool(),
                 self.engine.IsPaused().as_bool(),
                 self.engine.GetCurrentTime(),
+                self.engine.GetDuration(),
             )
         };
         let mut now = lock(&self.shared.now);
+        // Of some files it is known only after the rest.
+        now.length = length_of(length).or(now.length);
         now.stage = if self.ended {
             Stage::Ended
         } else {

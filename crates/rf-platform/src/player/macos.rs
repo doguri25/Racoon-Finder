@@ -9,12 +9,12 @@
 //! fetched, turned and copied by a thread of their own, which the output allows
 //! (`AVPlayerItemVideoOutput` is `Send` and `Sync`).
 
-use std::cell::Cell;
-use std::path::Path;
+use std::cell::{Cell, OnceCell};
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use objc2::rc::{Retained, autoreleasepool};
@@ -47,16 +47,17 @@ const NEAR: f64 = 0.2;
 const SOUGHT: Duration = Duration::from_secs(2);
 /// The parts of a second the player's times are in.
 const PARTS: i32 = 600;
-/// `NSURLErrorFileDoesNotExist` and `NSFileReadNoSuchFileError`, and the domains they are of.
-const NO_SUCH_FILE: [(&str, isize); 2] = [("NSURLErrorDomain", -1100), ("NSCocoaErrorDomain", 260)];
 
 pub(super) struct Player {
     parts: Option<Parts>,
 }
 
 struct Parts {
+    path: PathBuf,
     player: Retained<AVPlayer>,
     item: Retained<AVPlayerItem>,
+    /// Why it does not play, once it has failed and that is known.
+    failed: OnceCell<Arc<OnceLock<NoPlay>>>,
     playing: Cell<bool>,
     /// The place to go to once the file is open, and then the one it is on its way to.
     first: Cell<Option<Duration>>,
@@ -192,8 +193,10 @@ impl Parts {
             (player, item)
         };
         let parts = Parts {
+            path: path.to_owned(),
             player,
             item,
+            failed: OnceCell::new(),
             playing: Cell::new(false),
             first: Cell::new((!start.at.is_zero()).then_some(start.at)),
             sought: Cell::new(None),
@@ -260,10 +263,11 @@ impl Parts {
         match unsafe { self.item.status() } {
             AVPlayerItemStatus::ReadyToPlay => {}
             AVPlayerItemStatus::Failed => {
-                // SAFETY: as above.
-                let error = unsafe { self.item.error() };
+                let failed = self.failed.get_or_init(|| self.why());
                 return Now {
-                    stage: Stage::Failed(error.as_deref().map_or(NoPlay::Broken, reason)),
+                    stage: failed
+                        .get()
+                        .map_or(Stage::Opening, |why| Stage::Failed(*why)),
                     ..Now::default()
                 };
             }
@@ -277,8 +281,10 @@ impl Parts {
         let held = self.held.get().unwrap_or_else(|| {
             let held = self.look();
             self.held.set(Some(held));
-            if let Some(first) = self.first.take() {
-                self.seek(first);
+            // What waits at its beginning goes there too: it has no picture before it moves.
+            let first = self.first.take();
+            if first.is_some() || !self.playing.get() {
+                self.seek(first.unwrap_or_default());
             }
             held
         });
@@ -298,6 +304,29 @@ impl Parts {
             length: held.length,
             video: held.video,
         }
+    }
+
+    /// Why it does not play. The system says no more of a file that is not there than of a damaged
+    /// one: a thread looks for it, as that may take long.
+    fn why(&self) -> Arc<OnceLock<NoPlay>> {
+        // SAFETY: a plain question to the main thread's item.
+        let error = unsafe { self.item.error() };
+        let why = error.as_deref().map_or(NoPlay::Broken, reason);
+        let told = Arc::new(OnceLock::new());
+        if why == NoPlay::Broken {
+            let (path, tell) = (self.path.clone(), Arc::clone(&told));
+            let looks = std::thread::Builder::new()
+                .name("rf-platform-player".into())
+                .spawn(move || {
+                    let gone = path.try_exists().is_ok_and(|is_there| !is_there);
+                    let _ = tell.set(if gone { NoPlay::Gone } else { NoPlay::Broken });
+                });
+            if looks.is_ok() {
+                return told;
+            }
+        }
+        let _ = told.set(why);
+        told
     }
 
     /// Looks what the open file holds, and has its pictures fetched when it has some.
@@ -441,13 +470,9 @@ fn pixels(buffer: &CVPixelBuffer, quarters: u8) -> Option<PlayerFrame> {
 
 /// Why the system does not play what it was given.
 fn reason(error: &NSError) -> NoPlay {
-    let (domain, code) = (error.domain().to_string(), error.code());
-    if NO_SUCH_FILE.contains(&(domain.as_str(), code)) {
-        return NoPlay::Gone;
-    }
     // SAFETY: a string constant of AVFoundation.
-    let own = unsafe { AVFoundationErrorDomain }.is_some_and(|own| own.to_string() == domain);
-    match AVError(code) {
+    let own = unsafe { AVFoundationErrorDomain }.is_some_and(|own| *own == *error.domain());
+    match AVError(error.code()) {
         AVError::FileFormatNotRecognized
         | AVError::DecoderNotFound
         | AVError::OperationNotSupportedForAsset
