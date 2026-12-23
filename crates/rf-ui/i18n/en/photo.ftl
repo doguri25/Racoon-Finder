@@ -12,6 +12,8 @@ photo-unavailable = The photo cannot be read
 
 # The names of the facts of a photo.
 photo-fact-size = Dimensions
+# $size: the photo's own, $shown: what it shows at, both like 12000 × 9000.
+photo-size-reduced = { $size } (shown at { $shown })
 photo-fact-file = File size
 photo-fact-taken = Taken
 photo-fact-camera = Camera

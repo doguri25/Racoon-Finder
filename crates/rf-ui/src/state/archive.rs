@@ -133,6 +133,8 @@ pub(super) struct Archives {
     lent: Vec<VPath>,
     /// Whether 기억 is on in the next window that asks for a password.
     keep: bool,
+    /// The folder whose photos the photo viewer goes through, while it is open.
+    pub(super) viewed: Option<VPath>,
     /// How many looks into archives to unpack are under way, which read with the passwords.
     looks: usize,
     /// [`PasswordDialog::serial`] of the last one.
@@ -150,6 +152,7 @@ impl Default for Archives {
             fixed: HashSet::new(),
             lent: Vec::new(),
             keep: true,
+            viewed: None,
             looks: 0,
             serial: 0,
             packs: 0,
@@ -566,9 +569,12 @@ impl AppState {
         }
     }
 
+    /// Whether a tab shows the inside of `archive`, or the photo viewer photos from there.
     fn shows_archive(&self, archive: &VPath) -> bool {
-        let mut tabs = self.panes.iter().flat_map(Pane::tabs);
-        tabs.any(|tab| is_inside(tab.location(), archive))
+        let tabs = self.panes.iter().flat_map(Pane::tabs);
+        tabs.map(Tab::location)
+            .chain(&self.archives.viewed)
+            .any(|at| is_inside(at, archive))
     }
 
     /// What the worker found of the password given for the list at `path`
@@ -661,7 +667,7 @@ impl AppState {
         vec![Effect::Job(JobEffect::AnswerPassword(id, None))]
     }
 
-    /// The passwords given with 기억 off go once no tab shows their archives, nothing looks into any
+    /// The passwords given with 기억 off go once no tab and no photo viewer shows their archives, nothing looks into any
     /// to unpack it or waits for the password of another one to do so, and no job, which may read
     /// from them, runs or is about to start with `effects`. The controller calls this after every
     /// change.

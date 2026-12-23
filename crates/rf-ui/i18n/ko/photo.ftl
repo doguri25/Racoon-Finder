@@ -12,6 +12,8 @@ photo-unavailable = 사진을 읽을 수 없습니다
 
 # 사진 정보의 이름들.
 photo-fact-size = 크기
+# $size: 사진의 크기, $shown: 화면에 보이는 크기. 둘 다 12000 × 9000처럼 쓴다.
+photo-size-reduced = { $size } (줄여 보이는 크기 { $shown })
 photo-fact-file = 파일 크기
 photo-fact-taken = 찍은 때
 photo-fact-camera = 카메라

@@ -110,3 +110,14 @@ fn a_double_click_opens_the_viewer_only_when_asked() {
         folder("a").join("그림.png").expect("a name")
     );
 }
+
+#[test]
+fn the_one_picked_shows_first_wherever_the_cursor_is() {
+    let mut state = window();
+    state.click_row(LEFT, 1, false, false);
+    // Picked and let go of: the cursor stays there.
+    state.click_row(LEFT, 2, true, false);
+    state.click_row(LEFT, 2, true, false);
+    let (names, at) = viewed(&command(&mut state));
+    assert_eq!((names.len(), at), (3, 0));
+}

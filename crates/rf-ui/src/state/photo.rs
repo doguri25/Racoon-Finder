@@ -76,17 +76,20 @@ impl Photos {
         self.list.get(index)
     }
 
-    /// Goes one `step`; false at the end of the list, where it stays.
+    /// Goes one `step`; false at the end of the list, where it stays. After the last photo of a
+    /// slideshow the first is next.
     pub fn go(&mut self, step: Step) -> bool {
         let last = self.list.len() - 1;
         let to = match step {
             Step::Previous => self.at.saturating_sub(1),
+            Step::Next if self.round => self.after(),
             Step::Next => (self.at + 1).min(last),
             Step::First => 0,
             Step::Last => last,
         };
         // From the last photo the ones before it are next, and from the first the ones after it.
-        self.back = matches!(step, Step::Previous | Step::Last);
+        // A slideshow goes on forward, wherever a key took it.
+        self.back = !self.round && matches!(step, Step::Previous | Step::Last);
         let moved = to != self.at;
         self.at = to;
         moved
@@ -285,6 +288,11 @@ impl View {
         across > 0.5 || down > 0.5
     }
 
+    /// Whether some of the photo is above or below the room.
+    pub fn moves_down(&self) -> bool {
+        self.past().1 > 0.5
+    }
+
     /// Keeps the photo's edges out of the room, and a side that fits in its middle.
     fn hold(&mut self) {
         let (across, down) = self.past();
@@ -450,10 +458,24 @@ impl Held {
         });
     }
 
+    /// How many photos there is room for, if they are like the largest of those kept: the one shown
+    /// and the next at least.
+    fn room_for(&self) -> usize {
+        let read = self
+            .photos
+            .iter()
+            .filter_map(|(_, read)| read.as_ref().ok());
+        let largest = read.map(Loaded::bytes).max().unwrap_or(0);
+        let fit = self.budget.checked_div(largest).unwrap_or(u64::MAX);
+        usize::try_from(fit).unwrap_or(usize::MAX).max(2)
+    }
+
     /// The photos of `photos` to read now, the most wanted first: those that are not read, and the
-    /// one shown when it could not be read and may be now. That one says why until it is.
+    /// one shown when it could not be read and may be now. That one says why until it is. No more
+    /// than there is room for: what is let go as it comes was read for nothing.
     pub fn missing(&self, photos: &Photos) -> Vec<usize> {
         let mut wants = photos.wants();
+        wants.truncate(self.room_for());
         wants.retain(|index| match self.get(*index) {
             None => true,
             Some(Ok(_)) => false,

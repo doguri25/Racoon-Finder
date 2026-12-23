@@ -28,6 +28,16 @@ export enum PhotoAct {
     full-screen,
 }
 
+// A piece of the photo, and where it is in it: from 0 to 1. No image of any length is drawn, so a
+// long photo comes in several.
+export struct PhotoTile {
+    pixels: image,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+}
+
 // A fact of the photo.
 export struct PhotoFact {
     label: string,
@@ -67,7 +77,7 @@ export component PhotoWindow inherits Window {
     in property <int> density: 1;
     in property <int> font-scale: 100;
     // The photo, as it is turned, and where it is in its room.
-    in property <image> photo;
+    in property <[PhotoTile]> tiles;
     in property <length> photo-x;
     in property <length> photo-y;
     in property <length> photo-width;
@@ -187,6 +197,11 @@ export component PhotoWindow inherits Window {
         }
     }
 
+    // The facts move by a few lines, on or back.
+    public function scroll-facts(down: bool) {
+        facts-view.content-y = clamp(facts-view.content-y + (down ? -60px : 60px), min(0px, facts-view.visible-height - facts-view.content-height), 0px);
+    }
+
     // Reading takes long enough to say so.
     private property <bool> late;
     changed reading => {
@@ -249,11 +264,12 @@ export component PhotoWindow inherits Window {
             // Black: what lies over a window behind a dialog, with nothing seen through it.
             background: root.fills-screen ? Theme.scrim.with-alpha(1) : Theme.bg;
 
+            // Only where it is seen: far from where it begins it is not drawn, as a long photo is not.
             if root.see-through && !(root.reading && root.late): Image {
-                x: root.photo-x;
-                y: root.photo-y;
-                width: root.photo-width;
-                height: root.photo-height;
+                x: max(root.photo-x, 0px);
+                y: max(root.photo-y, 0px);
+                width: min(root.photo-x + root.photo-width, parent.width) - self.x;
+                height: min(root.photo-y + root.photo-height, parent.height) - self.y;
                 source: root.behind;
                 image-fit: preserve;
                 horizontal-alignment: left;
@@ -261,16 +277,23 @@ export component PhotoWindow inherits Window {
                 horizontal-tiling: repeat;
                 vertical-tiling: repeat;
             }
-            Image {
+            Rectangle {
                 x: root.photo-x;
                 y: root.photo-y;
                 width: root.photo-width;
                 height: root.photo-height;
                 visible: !(root.reading && root.late);
-                source: root.photo;
-                image-fit: fill;
                 accessible-role: image;
                 accessible-label: root.name;
+
+                for tile in root.tiles: Image {
+                    x: tile.x * parent.width;
+                    y: tile.y * parent.height;
+                    width: tile.width * parent.width;
+                    height: tile.height * parent.height;
+                    source: tile.pixels;
+                    image-fit: fill;
+                }
             }
             Text {
                 x: Theme.gap-l;
@@ -284,28 +307,34 @@ export component PhotoWindow inherits Window {
             }
         }
 
-        if root.shows-facts: Rectangle {
-            x: root.width - root.facts-width;
+        Rectangle {
+            x: root.width - self.width;
             y: 0;
-            width: root.facts-width;
+            width: 20 * Theme.font-body;
             height: root.fills-screen ? root.height : root.height - root.bar-height;
+            visible: root.shows-facts;
             background: Theme.panel;
 
             // The panel's own: a drag on it moves no photo.
             TouchArea { }
-            ScrollView {
+            facts-view := ScrollView {
                 VerticalLayout {
                     padding: Theme.gap-l;
+                    // In the full screen the buttons lie over its foot.
+                    padding-bottom: root.fills-screen ? root.bar-height + Theme.gap-l : Theme.gap-l;
                     spacing: Theme.gap-m;
                     alignment: start;
 
-                    for fact in root.facts: VerticalLayout {
+                    // Those of the photo before go with it.
+                    for fact in root.reading && root.late ? [] : root.facts: VerticalLayout {
                         spacing: 2px;
 
                         Text {
                             text: fact.label;
                             font-size: Theme.font-small;
                             color: Theme.muted;
+                            // The value says it.
+                            accessible-role: none;
                         }
                         Text {
                             text: fact.value;
@@ -331,6 +360,8 @@ export component PhotoWindow inherits Window {
             height: root.bar-height;
             visible: root.buttons;
             background: Theme.panel;
+            // What its three parts share: without the edges and what is between them.
+            private property <length> free: self.width - 2 * Theme.gap-m - 2 * 2px;
 
             TouchArea { }
             HorizontalLayout {
@@ -338,16 +369,15 @@ export component PhotoWindow inherits Window {
                 padding-right: Theme.gap-m;
                 spacing: 2px;
 
+                // The buttons are in the middle, or as far to the left as what is right of them needs.
                 Text {
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    preferred-width: 0px;
+                    width: max(0px, min((bar.free - middle.preferred-width) / 2, bar.free - middle.preferred-width - right.preferred-width));
                     text: root.name;
                     color: Theme.text;
                     vertical-alignment: center;
                     overflow: elide;
                 }
-                HorizontalLayout {
+                middle := HorizontalLayout {
                     horizontal-stretch: 0;
                     padding-top: (root.bar-height - 32px) / 2;
                     padding-bottom: self.padding-top;
@@ -383,7 +413,7 @@ export component PhotoWindow inherits Window {
                     }
                     Text {
                         width: 3.6 * Theme.font-small;
-                        text: root.zoom;
+                        text: root.reading && root.late ? "" : root.zoom;
                         font-size: Theme.font-small;
                         color: Theme.muted;
                         horizontal-alignment: center;
@@ -438,10 +468,8 @@ export component PhotoWindow inherits Window {
                         }
                     }
                 }
-                HorizontalLayout {
+                right := HorizontalLayout {
                     horizontal-stretch: 1;
-                    min-width: 0px;
-                    preferred-width: 0px;
                     padding-top: (root.bar-height - 32px) / 2;
                     padding-bottom: self.padding-top;
                     spacing: 2px;
@@ -456,7 +484,7 @@ export component PhotoWindow inherits Window {
                     Divider { }
                     ToolButton {
                         icon: "info";
-                        label: Tr.photo-facts;
+                        label: root.shows-facts ? Tr.photo-facts-hide : Tr.photo-facts;
                         keys: root.keys.facts;
                         clicked => {
                             root.act(PhotoAct.facts);

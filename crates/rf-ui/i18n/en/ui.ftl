@@ -383,6 +383,7 @@ photo-turn-right = Rotate Right
 photo-slideshow = Slideshow
 photo-slideshow-stop = Stop Slideshow
 photo-facts = Photo Info
+photo-facts-hide = Hide Photo Info
 photo-full-screen = Full Screen
 photo-full-screen-leave = Exit Full Screen
 photo-reading = Reading the photo…

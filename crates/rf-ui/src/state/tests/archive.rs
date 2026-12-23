@@ -1387,3 +1387,22 @@ fn a_password_waits_for_the_other_window() {
     run(&mut state, Command::Up);
     assert_eq!(state.forget_passwords(&[]), forget(archive));
 }
+
+#[test]
+fn the_photo_viewer_keeps_the_password_of_its_archive() {
+    let mut state = asking();
+    state.password_given("y", false);
+    let effects = state.unlocked(&inside("사진.zip"), Ok(()));
+    state.loaded(listed(&the_load(&effects), vec![file("a.jpg")]));
+    let effects = run(&mut state, Command::ShowPhotos);
+    assert!(
+        matches!(effects[..], [Effect::ShowPhotos(_)]),
+        "{effects:?}"
+    );
+    // The pane leaves the archive, and the viewer goes on in it.
+    run(&mut state, Command::Up);
+    assert_eq!(state.forget_passwords(&[]), []);
+    state.photos_closed();
+    let forget = Effect::Archive(ArchiveWork::ForgetPassword(zip("사진.zip")));
+    assert_eq!(state.forget_passwords(&[]), [forget]);
+}

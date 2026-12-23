@@ -27,9 +27,9 @@ use rf_ui::{
     ConfirmView, ConflictView, DialogKind, DragPointer, DropPlace, ErrorView, FactRow, FileRow,
     FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph,
     JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PackView, PaneView,
-    PasswordView, PatternView, PhotoAct, PhotoWindow, PickTarget, PickView, PreflightView,
-    PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView, SearchView, StatusFit,
-    Theme, VisitEntry,
+    PasswordView, PatternView, PhotoAct, PhotoFact, PhotoWindow, PickTarget, PickView,
+    PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView,
+    SearchView, StatusFit, Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -15235,4 +15235,86 @@ fn the_buttons_leave_the_full_screen_to_the_photo() {
     assert_eq!(calls.take(), ["dragged 10 -20"]);
     window.dispatch_event(WindowEvent::KeyPressed { text: "r".into() });
     assert_eq!(calls.take(), ["key r false"]);
+}
+
+/// In the narrowest window with the largest text, each button is there and clear of the next.
+#[test]
+fn the_buttons_of_the_viewer_fit_in_a_narrow_window() {
+    let (window, _) = photo_window();
+    window.set_name("아주 긴 이름의 바다 사진, 제주도 여행 셋째 날 오후.jpg".into());
+    window.set_place("1234 / 5678".into());
+    let settle = slint::platform::update_timers_and_animations;
+    for scale in [100, 130] {
+        window.set_font_scale(scale);
+        for width in [640.0, 1000.0] {
+            window.window().set_size(LogicalSize::new(width, 480.0));
+            settle();
+            let buttons = photo_buttons(&window);
+            let mut end = 0.0;
+            for (button, name) in &buttons {
+                let from = button.absolute_position().x;
+                assert!(from >= end, "{scale} {width} {name}: {from} {end}");
+                end = from + button.size().width;
+            }
+            assert!(end <= width, "{scale} {width}: {end}");
+            // Those in the middle are there when there is room.
+            let first = buttons[0].0.absolute_position().x;
+            let last = &buttons[7].0;
+            let last = last.absolute_position().x + last.size().width;
+            let aside = (first - (width - last)).abs();
+            assert!(width < 1000.0 || aside < 2.0, "{scale}: {first} {last}");
+        }
+    }
+}
+
+#[test]
+fn the_facts_of_a_photo_move_and_stay_clear_of_the_buttons() {
+    let (window, _) = photo_window();
+    let facts: Vec<PhotoFact> = (0..30)
+        .map(|n| PhotoFact {
+            label: format!("이름 {n}").into(),
+            value: format!("값 {n}").into(),
+        })
+        .collect();
+    window.set_facts(ModelRc::from(Rc::new(slint::VecModel::from(facts))));
+    let settle = slint::platform::update_timers_and_animations;
+    let place = |n: usize| {
+        let name = format!("이름 {n}: 값 {n}");
+        let found = ElementHandle::find_by_accessible_label(&window, &name).next();
+        found.map(|fact| (fact.absolute_position().y, fact.size().height))
+    };
+    settle();
+    let names = || {
+        let buttons = photo_buttons(&window);
+        buttons
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names()[8], "사진 정보");
+    window.set_shows_facts(true);
+    settle();
+    assert_eq!(names()[8], "사진 정보 숨기기");
+    // One that is in sight before and after.
+    let (at, _) = place(5).expect("a fact");
+    window.invoke_scroll_facts(false);
+    assert_eq!(place(5).expect("it stays").0, at);
+    window.invoke_scroll_facts(true);
+    assert_eq!(place(5).expect("it moves").0, at - 60.0);
+    // To its end, where the last one is above the buttons that lie over the full screen.
+    window.set_fills_screen(true);
+    for _ in 0..40 {
+        window.invoke_scroll_facts(true);
+    }
+    settle();
+    let (last, height) = place(29).expect("the last fact");
+    let bar = photo_buttons(&window)[0].0.absolute_position().y;
+    assert!(last > 0.0 && last + height <= bar, "{last} {height} {bar}");
+    // The facts of the photo before go when the next one takes long to read.
+    window.set_reading(true);
+    settle();
+    assert!(place(29).is_some());
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
+    settle();
+    assert!(place(29).is_none());
 }

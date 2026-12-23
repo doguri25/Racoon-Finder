@@ -53,6 +53,10 @@ pub enum ViewerEffect {
     /// Nothing more is read ahead: there is no room to keep it.
     StopReading,
     FullScreen(bool),
+    /// The facts beside the photo move by a few lines, on (`down`) or back.
+    ScrollFacts {
+        down: bool,
+    },
     Close,
 }
 
@@ -104,7 +108,7 @@ pub struct Viewer {
     slideshow: bool,
     /// Since when what is on screen shows; `None` while the photo is being read.
     since: Option<Instant>,
-    /// The next photo was read, and there was no room to keep it.
+    /// The next photo was read, and there is no room to keep it.
     next_unkept: bool,
     /// The frame of an animation that shows.
     playing: Playing,
@@ -228,6 +232,8 @@ impl Viewer {
             // The window moves over the photo, so the photo goes the other way.
             ViewerKey::PanLeft => self.view.pan(PAN_STEP, 0.0),
             ViewerKey::PanRight => self.view.pan(-PAN_STEP, 0.0),
+            ViewerKey::Up => return self.up_or_down(false),
+            ViewerKey::Down => return self.up_or_down(true),
             ViewerKey::PanUp => self.view.pan(0.0, PAN_STEP),
             ViewerKey::PanDown => self.view.pan(0.0, -PAN_STEP),
             ViewerKey::TurnRight => self.view.turn(true),
@@ -238,6 +244,15 @@ impl Viewer {
             ViewerKey::Back => return self.back(now),
             ViewerKey::Close => return vec![ViewerEffect::Close],
         }
+        Vec::new()
+    }
+
+    /// ↑ and ↓: along a photo that is taller than its window, and else through the facts.
+    fn up_or_down(&mut self, down: bool) -> Vec<ViewerEffect> {
+        if self.window.facts && !self.view.moves_down() {
+            return vec![ViewerEffect::ScrollFacts { down }];
+        }
+        self.view.pan(0.0, if down { -PAN_STEP } else { PAN_STEP });
         Vec::new()
     }
 
@@ -274,9 +289,15 @@ impl Viewer {
         if !on {
             return Vec::new();
         }
-        // The one on screen has its whole time from now.
-        self.since = self.since.map(|_| now);
+        // The next one may have been let go before the slideshow: it is read again.
+        self.next_unkept = false;
+        self.seen_again(now);
         self.read(Duration::ZERO)
+    }
+
+    /// The window can be seen again after a while: the photo on screen has its whole time from now.
+    pub fn seen_again(&mut self, now: Instant) {
+        self.since = self.since.map(|_| now);
     }
 
     /// Goes one `step` through the photos.
@@ -368,11 +389,15 @@ impl Viewer {
     }
 
     fn take(&mut self, index: usize, read: Read, now: Instant) {
+        let after = self.photos.after();
+        let there = index == after || self.held.get(after).is_some();
         self.held.put(index, read, &self.photos);
+        // Whether it had no room itself or went for this one.
+        if there && self.held.get(after).is_none() {
+            self.next_unkept = true;
+        }
         if index == self.photos.at() {
             self.appear(now);
-        } else if index == self.photos.after() && self.held.get(index).is_none() {
-            self.next_unkept = true;
         }
     }
 
@@ -432,8 +457,12 @@ impl Viewer {
         self.view.zoom_at(ZOOM_STEP.powf(notches), x, y);
     }
 
-    /// Two fingers moved apart by `delta` of what was between them, over the point `x`, `y`.
+    /// Two fingers moved apart by `delta` of what was between them, over the point `x`, `y`. macOS
+    /// may tell of a `delta` that is no number.
     pub fn pinch(&mut self, x: f64, y: f64, delta: f64) {
+        if !delta.is_finite() {
+            return;
+        }
         self.view.zoom_at((1.0 + delta).clamp(0.5, 2.0), x, y);
     }
 

@@ -673,6 +673,9 @@ pub enum ViewerKey {
     Fit,
     /// One pixel of the photo for one of the screen.
     Actual,
+    /// Along a photo taller than its window, or through its facts.
+    Up,
+    Down,
     PanLeft,
     PanRight,
     PanUp,
@@ -1243,6 +1246,8 @@ static VIEWER: &[(Chord, ViewerKey)] = &[
     (c('-', NONE), ViewerKey::Smaller),
     (c('0', NONE), ViewerKey::Fit),
     (c('1', NONE), ViewerKey::Actual),
+    (k(Key::UpArrow, NONE), ViewerKey::Up),
+    (k(Key::DownArrow, NONE), ViewerKey::Down),
     (k(Key::LeftArrow, SHIFT), ViewerKey::PanLeft),
     (k(Key::RightArrow, SHIFT), ViewerKey::PanRight),
     (k(Key::UpArrow, SHIFT), ViewerKey::PanUp),
@@ -2683,6 +2688,7 @@ mod tests {
                 (text("+"), SHIFT, V::Larger),
                 (text("="), NONE, V::Larger),
                 (text("-"), NONE, V::Smaller),
+                (key(Key::DownArrow), NONE, V::Down),
                 (key(Key::LeftArrow), SHIFT, V::PanLeft),
                 (text("r"), NONE, V::TurnRight),
                 (text("R"), SHIFT, V::TurnLeft),

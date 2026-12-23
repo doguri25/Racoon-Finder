@@ -356,6 +356,7 @@ photo-turn-right = 오른쪽으로 돌리기
 photo-slideshow = 슬라이드쇼
 photo-slideshow-stop = 슬라이드쇼 멈추기
 photo-facts = 사진 정보
+photo-facts-hide = 사진 정보 숨기기
 photo-full-screen = 전체 화면
 photo-full-screen-leave = 전체 화면 끝내기
 photo-reading = 사진을 읽는 중…

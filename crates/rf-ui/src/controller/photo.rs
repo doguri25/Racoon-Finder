@@ -17,7 +17,9 @@ use rf_core::Os;
 use rf_vfs::Vfs;
 use slint::winit_030::winit::event::WindowEvent as WinitEvent;
 use slint::winit_030::{EventResult, WinitWindowAccessor as _};
-use slint::{CloseRequestResponse, ComponentHandle as _, ModelRc, SharedString, VecModel};
+use slint::{
+    CloseRequestResponse, ComponentHandle as _, Model as _, ModelRc, SharedString, VecModel,
+};
 
 use super::persist::{WindowKept, density_number, theme_number};
 use super::photo_reader::PhotoReader;
@@ -25,10 +27,10 @@ use super::{Controller, post, with};
 use crate::keys::{self, Mods, ViewerKey};
 use crate::photo;
 use crate::settings::PhotoSettings;
-use crate::state::photo::{Photos, Read};
+use crate::state::photo::{Photos, Pixels, Read};
 use crate::state::viewer::{HELD_BYTES, Piece, Showing, Viewer, ViewerEffect};
 use crate::windows::WindowId;
-use crate::{PhotoAct, PhotoFact, PhotoWindow, ui_bridge, words};
+use crate::{PhotoAct, PhotoFact, PhotoTile, PhotoWindow, ui_bridge, words};
 
 /// The photo viewer of a main window: its window while it is open, and what outlasts that.
 pub(super) struct PhotoPlace {
@@ -47,8 +49,39 @@ struct Open {
     viewer: Viewer,
     /// The pixels the window has, by the number of their viewer.
     pixels: Option<(u64, Piece)>,
+    /// The pieces of the photo it shows.
+    tiles: Rc<VecModel<PhotoTile>>,
     /// The photo whose facts it has.
     facts: Option<(u64, usize)>,
+    /// Its time stood still because it was minimised.
+    unseen: bool,
+}
+
+impl Open {
+    /// The window has `pixels` now, which are `piece` of the photos.
+    fn set_pixels(&mut self, pixels: &Pixels, piece: Piece) {
+        let pixels = photo::turned(pixels, piece.quarters);
+        let part = |of: u32, whole: u32| ui_bridge::length(f64::from(of) / f64::from(whole));
+        let tiles: Vec<PhotoTile> = photo::tiles(&pixels)
+            .into_iter()
+            .map(|tile| PhotoTile {
+                x: part(tile.x, pixels.width()),
+                y: part(tile.y, pixels.height()),
+                width: part(tile.pixels.width(), pixels.width()),
+                height: part(tile.pixels.height(), pixels.height()),
+                pixels: slint::Image::from_rgba8(tile.pixels),
+            })
+            .collect();
+        // In the images the window has already, where it can: an animation makes none anew.
+        if tiles.len() == self.tiles.row_count() {
+            for (row, tile) in tiles.into_iter().enumerate() {
+                self.tiles.set_row_data(row, tile);
+            }
+        } else {
+            self.tiles.set_vec(tiles);
+        }
+        self.pixels = Some((self.viewer.number(), piece));
+    }
 }
 
 impl PhotoPlace {
@@ -133,9 +166,11 @@ impl Controller {
         if place.open.borrow().is_some() {
             self.change_photo(|viewer| viewer.reopen(number, photos));
             if let Some(window) = place.window() {
-                window
-                    .window()
-                    .with_winit_window(slint::winit_030::winit::window::Window::focus_window);
+                window.window().set_minimized(false);
+                window.window().with_winit_window(|winit| {
+                    winit.set_minimized(false);
+                    winit.focus_window();
+                });
             }
             return;
         }
@@ -144,11 +179,15 @@ impl Controller {
             return;
         };
         let (viewer, effects) = Viewer::open(number, photos, self.slideshow_time(), HELD_BYTES);
+        let tiles = Rc::new(VecModel::default());
+        window.set_tiles(ModelRc::from(tiles.clone()));
         *place.open.borrow_mut() = Some(Open {
             window: window.clone_strong(),
             viewer,
             pixels: None,
+            tiles,
             facts: None,
+            unseen: false,
         });
         self.change_photo(|_| effects);
         if window.show().is_err() {
@@ -214,7 +253,10 @@ impl Controller {
             match event {
                 WinitEvent::Focused(true) => {
                     with(id, Controller::look_at_system_theme);
+                    post(id, Controller::photo_seen);
                 }
+                // The window knows that it is no longer minimised once this event is through.
+                WinitEvent::Occluded(false) => post(id, Controller::photo_seen),
                 WinitEvent::Moved(at) => {
                     let corner = (at.x, at.y);
                     with(id, |c| c.photo_window_moved(corner));
@@ -223,6 +265,7 @@ impl Controller {
                     let size = size.to_logical::<f32>(f64::from(window.scale_factor()));
                     let size = slint::LogicalSize::new(size.width, size.height);
                     with(id, |c| c.photo_window_resized(size));
+                    post(id, Controller::photo_seen);
                 }
                 // The window's scale is another once this event is through.
                 WinitEvent::ScaleFactorChanged { .. } => {
@@ -294,6 +337,11 @@ impl Controller {
                         window.window().set_fullscreen(on);
                     }
                 }
+                ViewerEffect::ScrollFacts { down } => {
+                    if let Some(window) = self.photos.window() {
+                        window.invoke_scroll_facts(down);
+                    }
+                }
                 ViewerEffect::Close => return self.close_photos(),
             }
         }
@@ -301,12 +349,17 @@ impl Controller {
         self.wait_for_photo();
     }
 
-    /// The timer runs until the viewer changes by itself.
+    /// The timer runs until the viewer changes by itself. While the window is minimised nothing
+    /// does, and the photo on screen has its whole time once it is seen again.
     fn wait_for_photo(&self) {
-        let due = {
-            let open = self.photos.open.borrow();
-            open.as_ref().and_then(|open| open.viewer.due())
-        };
+        let due = self.photos.open.borrow_mut().as_mut().and_then(|open| {
+            let minimized = open.window.window().is_minimized();
+            if open.unseen && !minimized {
+                open.viewer.seen_again(Instant::now());
+            }
+            open.unseen = minimized;
+            open.viewer.due().filter(|_| !minimized)
+        });
         let Some(due) = due else {
             return self.photos.timer.stop();
         };
@@ -315,10 +368,26 @@ impl Controller {
         self.photos
             .timer
             .start(slint::TimerMode::SingleShot, wait, move || {
-                with(id, |c| {
-                    c.change_photo(|viewer| viewer.tick(Instant::now()));
-                });
+                with(id, Controller::photo_due);
             });
+    }
+
+    /// The time the timer waited for came.
+    fn photo_due(&self) {
+        let window = self.photos.window();
+        if window.is_some_and(|window| window.window().is_minimized()) {
+            self.wait_for_photo();
+        } else {
+            self.change_photo(|viewer| viewer.tick(Instant::now()));
+        }
+    }
+
+    /// The window may be seen again after it was minimised: its time goes on.
+    fn photo_seen(&self) {
+        let unseen = self.photos.open.borrow().as_ref().map(|open| open.unseen);
+        if unseen == Some(true) {
+            self.change_photo(|_| Vec::new());
+        }
     }
 
     /// The window shows what the viewer says.
@@ -327,7 +396,8 @@ impl Controller {
         let Some(open) = open.as_mut() else {
             return;
         };
-        let (window, viewer) = (&open.window, &open.viewer);
+        let window = open.window.clone_strong();
+        let viewer = &open.viewer;
         let (number, photos, view) = (viewer.number(), viewer.photos(), viewer.view());
         let name = photos.path().file_name().unwrap_or_default();
         let name = name.to_string_lossy();
@@ -353,12 +423,7 @@ impl Controller {
                 placed,
                 loaded,
             } => {
-                if open.pixels != Some((number, piece)) {
-                    let pixels = photo::turned(pixels, piece.quarters);
-                    window.set_photo(slint::Image::from_rgba8(pixels));
-                    window.set_see_through(loaded.see_through);
-                    open.pixels = Some((number, piece));
-                }
+                window.set_see_through(loaded.see_through);
                 if open.facts != Some((number, piece.index)) {
                     let facts: Vec<PhotoFact> = words::photo_facts(loaded)
                         .into_iter()
@@ -378,9 +443,13 @@ impl Controller {
                 window.set_fits(view.fits());
                 window.set_moves(view.moves());
                 window.set_message(SharedString::default());
+                if open.pixels != Some((number, piece)) {
+                    let pixels = pixels.clone();
+                    open.set_pixels(&pixels, piece);
+                }
             }
             Showing::No(why) => {
-                window.set_photo(slint::Image::default());
+                open.tiles.set_vec(Vec::new());
                 window.set_see_through(false);
                 window.set_facts(ModelRc::default());
                 window.set_zoom(SharedString::default());
@@ -407,6 +476,15 @@ impl Controller {
         let Some(open) = self.photos.open.borrow_mut().take() else {
             return;
         };
+        // What the photos were read from is not in use any more, unless it opened again by then.
+        post(self.id, |c| {
+            c.update(|state| {
+                if c.photos.window().is_none() {
+                    state.photos_closed();
+                }
+                Vec::new()
+            });
+        });
         let _ = open.window.hide();
         // One of its own callbacks may have asked: it goes once that is over.
         slint::Timer::single_shot(Duration::ZERO, move || drop(open));
@@ -466,10 +544,13 @@ mod tests {
         window.dispatch_event(WindowEvent::KeyReleased { text });
     }
 
-    /// The size of the picture the window has.
+    /// The size of the picture the window has; nothing without one.
     fn pixels(window: &PhotoWindow) -> (u32, u32) {
-        let size = window.get_photo().size();
-        (size.width, size.height)
+        let tile = window.get_tiles().row_data(0);
+        tile.map_or((0, 0), |tile| {
+            let size = tile.pixels.size();
+            (size.width, size.height)
+        })
     }
 
     /// What the viewer says: the photo's name, its place in the list and why it does not show.
@@ -630,6 +711,51 @@ mod tests {
         assert_eq!(settings(&bench).photos.slideshow, 10);
         let waits = bench.controller().photos.timer.interval();
         assert!(waits > Duration::from_secs(8), "{waits:?}");
+        bench.finish();
+    }
+
+    #[test]
+    fn a_long_photo_shows_in_pieces() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, _dir) = bench();
+        let window = opened(&bench);
+        let long = photo::LONGEST_PIECE * 2;
+        bench.photo_is_read(0, 4, long);
+        let tiles = |window: &PhotoWindow| window.get_tiles().iter().collect::<Vec<_>>();
+        let down = tiles(&window);
+        assert_eq!(down.len(), 3);
+        let whole = |length: f32| (length - 1.0).abs() < 1e-6;
+        assert!(down.iter().all(|tile| tile.x == 0.0 && whole(tile.width)));
+        assert!(down[0].y == 0.0 && down[1].y < 0.5 && down[2].y > 0.9);
+        assert!((down[2].y + down[2].height - 1.0).abs() < 1e-6);
+        window.invoke_act(PhotoAct::TurnLeft);
+        assert!(tiles(&window).iter().all(|tile| whole(tile.height)));
+        bench.finish();
+    }
+
+    #[test]
+    fn a_minimised_viewer_stands_still_and_comes_back() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, _dir) = bench();
+        let window = opened(&bench);
+        for index in 0..3 {
+            bench.photo_is_read(index, 20, 10);
+        }
+        window.invoke_act(PhotoAct::Slideshow);
+        let c = bench.controller();
+        assert!(c.photos.timer.running());
+        window.window().set_minimized(true);
+        c.photo_due();
+        assert!(!c.photos.timer.running());
+        assert_eq!(says(&window)[1], "1 / 3");
+        window.window().set_minimized(false);
+        c.photo_seen();
+        assert!(c.photos.timer.running());
+        assert_eq!(says(&window)[1], "1 / 3");
+        // Another photo of the main window brings it up.
+        window.window().set_minimized(true);
+        bench.open_photos(&["2.jpg"]);
+        assert!(!window.window().is_minimized());
         bench.finish();
     }
 }

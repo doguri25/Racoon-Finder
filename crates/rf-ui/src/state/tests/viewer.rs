@@ -352,3 +352,91 @@ fn the_wheel_zooms_where_the_pointer_is() {
     viewer.wheel(0.0, 0.0, -1e9);
     assert!(viewer.view().zoom() > before / 3.0);
 }
+
+/// Answers everything `effects` ask for with photos of `side`, at `now`.
+fn all_come(viewer: &mut Viewer, effects: &[ViewerEffect], side: u32, now: Instant) {
+    for index in reads(effects) {
+        viewer.answered(ID, index, Ok(loaded(side)), now);
+    }
+}
+
+#[test]
+fn a_step_back_does_not_stop_the_slideshow() {
+    // Two photos fit at a time, as two of 48 megapixels do.
+    let (mut viewer, _) = with_room_for(9, 4, loaded(10).bytes() * 5 / 2);
+    let now = Instant::now();
+    viewer.answered(ID, 4, Ok(loaded(10)), now);
+    let effects = viewer.key(ViewerKey::Slideshow, now);
+    all_come(&mut viewer, &effects, 10, now);
+    let effects = viewer.key(ViewerKey::Previous, now + MS);
+    all_come(&mut viewer, &effects, 10, now + MS);
+    assert_eq!(viewer.photos().at(), 3);
+    assert_eq!(viewer.due(), Some(now + MS + EVERY));
+    viewer.tick(now + MS + EVERY);
+    assert_eq!(viewer.photos().at(), 4);
+}
+
+#[test]
+fn a_next_photo_that_has_to_go_for_this_one_does_not_stop_the_slideshow() {
+    // The one after is so large that it is alone, and this one is not.
+    let (this, after) = (loaded(11), loaded(12));
+    let (mut viewer, _) = with_room_for(9, 4, this.bytes() + after.bytes() - 1);
+    let now = Instant::now();
+    viewer.answered(ID, 4, Ok(after), now);
+    viewer.key(ViewerKey::Slideshow, now);
+    viewer.key(ViewerKey::Previous, now + MS);
+    viewer.answered(ID, 3, Ok(this), now + MS);
+    assert_eq!(viewer.due(), Some(now + MS + EVERY));
+}
+
+#[test]
+fn the_next_key_goes_round_with_the_slideshow() {
+    let (mut viewer, _) = open(3, 2);
+    let now = Instant::now();
+    assert_eq!(viewer.key(ViewerKey::Next, now), []);
+    viewer.key(ViewerKey::Slideshow, now);
+    viewer.key(ViewerKey::Next, now);
+    assert_eq!(viewer.photos().at(), 0);
+}
+
+#[test]
+fn no_more_is_read_ahead_than_there_is_room_for() {
+    let (mut viewer, first) = with_room_for(9, 4, loaded(10).bytes() * 5 / 2);
+    assert_eq!(first, [4, 5, 6, 3]);
+    let now = Instant::now();
+    viewer.answered(ID, 4, Ok(loaded(10)), now);
+    viewer.answered(ID, 5, Ok(loaded(10)), now);
+    // Two are kept: the one it goes to, which is there, and the next.
+    assert_eq!(reads(&viewer.key(ViewerKey::Next, now)), [6]);
+}
+
+#[test]
+fn a_pinch_of_no_number_changes_nothing() {
+    let (mut viewer, _) = open(3, 0);
+    viewer.answered(ID, 0, Ok(loaded(100)), Instant::now());
+    let before = *viewer.view();
+    viewer.pinch(10.0, 10.0, f64::NAN);
+    assert_eq!(*viewer.view(), before);
+}
+
+#[test]
+fn up_and_down_go_along_a_tall_photo_and_through_the_facts() {
+    let (mut viewer, _) = open(2, 0);
+    let now = Instant::now();
+    viewer.answered(ID, 0, Ok(loaded(1600)), now);
+    let top = |viewer: &Viewer| viewer.view().placed().y;
+    // One that fits has nowhere to go.
+    assert_eq!(viewer.key(ViewerKey::Down, now), []);
+    let before = top(&viewer);
+    viewer.key(ViewerKey::Facts, now);
+    let scrolls = |down| [ViewerEffect::ScrollFacts { down }];
+    assert_eq!(viewer.key(ViewerKey::Down, now), scrolls(true));
+    assert_eq!(viewer.key(ViewerKey::Up, now), scrolls(false));
+    assert!((top(&viewer) - before).abs() < f64::EPSILON);
+    viewer.key(ViewerKey::Actual, now);
+    let before = top(&viewer);
+    assert_eq!(viewer.key(ViewerKey::Down, now), []);
+    assert!((before - top(&viewer) - 80.0).abs() < 1e-9);
+    assert_eq!(viewer.key(ViewerKey::Up, now), []);
+    assert!((before - top(&viewer)).abs() < 1e-9);
+}

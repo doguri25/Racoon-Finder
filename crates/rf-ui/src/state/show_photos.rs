@@ -33,9 +33,17 @@ impl AppState {
     pub(super) fn show_photos(&mut self, side: usize) -> Vec<Effect> {
         self.close_quick_look();
         match self.photos_of(side) {
-            Some(photos) => vec![Effect::ShowPhotos(photos)],
+            Some(photos) => {
+                self.archives.viewed = Some(self.tab(side).location().clone());
+                vec![Effect::ShowPhotos(photos)]
+            }
             None => vec![Effect::Notice(words::no_photos().to_owned())],
         }
+    }
+
+    /// The photo viewer closed: what it read its photos from is not in use for it any more.
+    pub fn photos_closed(&mut self) {
+        self.archives.viewed = None;
     }
 
     /// The pictures of pane `side` in the order of its rows, at the one the cursor is on; those
@@ -52,12 +60,9 @@ impl AppState {
             let start = picked.iter().position(|row| *row == from);
             (picked, start.unwrap_or(0))
         } else {
-            // Of one that is picked and the cursor elsewhere, that one; from a row that is no
-            // picture, the next.
-            let from = match picked.first() {
-                Some(only) if !picture(&from) => *only,
-                _ => from,
-            };
+            // The one that is picked, wherever the cursor is; from a row that is no picture, the
+            // next.
+            let from = picked.first().copied().unwrap_or(from);
             let all: Vec<usize> = (0..rows.len()).filter(picture).collect();
             let start = all.iter().position(|row| *row >= from);
             (all, start.unwrap_or(0))

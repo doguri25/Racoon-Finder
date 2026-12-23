@@ -3830,15 +3830,28 @@ pub fn no_photo(why: NoPhoto) -> &'static str {
     }
 }
 
+/// The size of a photo, and the smaller one it shows at when it is too large for the screen's
+/// memory.
+fn photo_size(photo: &Loaded) -> String {
+    let size = preview_image_size(photo.width, photo.height);
+    match photo.levels.first() {
+        Some(level) if level.width() < photo.width => {
+            let shown = preview_image_size(level.width(), level.height());
+            t(
+                "photo-size-reduced",
+                &[("size", size.into()), ("shown", shown.into())],
+            )
+        }
+        _ => size,
+    }
+}
+
 /// The facts of a photo, each with its name: its size, that of its file, and what the camera
 /// wrote.
 pub fn photo_facts(photo: &Loaded) -> Vec<(&'static str, String)> {
     let facts = &photo.facts;
     let mut lines = vec![
-        (
-            t_static("photo-fact-size"),
-            preview_image_size(photo.width, photo.height),
-        ),
+        (t_static("photo-fact-size"), photo_size(photo)),
         (t_static("photo-fact-file"), format_size(photo.file)),
     ];
     if let Some(taken) = facts.taken {
@@ -3880,13 +3893,13 @@ pub fn photo_facts(photo: &Loaded) -> Vec<(&'static str, String)> {
     lines
 }
 
-/// The exposure `parts`/`of` of a second as cameras write it: `1/250`, or `2.5` from a quarter of
-/// a second on, where it is no part of one.
+/// The exposure `parts`/`of` of a second as cameras write it: `1/250`, or `2.5` above a quarter of
+/// a second, where it is no part of one.
 fn exposure_time(parts: u32, of: u32) -> String {
     let seconds = f64::from(parts) / f64::from(of.max(1));
     if parts == 1 && of > 1 {
         format!("1/{of}")
-    } else if seconds > 0.0 && seconds < 0.25 {
+    } else if seconds > 0.0 && seconds <= 0.25 {
         format!("1/{:.0}", 1.0 / seconds)
     } else {
         one_decimal(seconds)
@@ -5873,5 +5886,34 @@ mod tests {
         assert_eq!(chosen_kinds(12_345, 0), "파일 12,345개");
         assert_eq!(chosen_kinds(0, 999), "폴더 999개");
         assert_eq!(contents(1, 1000), "파일 1개, 폴더 1,000개");
+    }
+
+    #[test]
+    fn a_photo_says_its_size_and_its_exposure() {
+        let photo = |width, shown| Loaded {
+            width,
+            height: 9,
+            file: 1,
+            see_through: false,
+            levels: vec![crate::state::photo::Pixels::new(shown, 5)],
+            frames: Vec::new(),
+            facts: rf_preview::Facts::default(),
+        };
+        assert_eq!(photo_size(&photo(40, 40)), "40 × 9");
+        assert_eq!(
+            photo_size(&photo(40, 20)),
+            "40 × 9 (줄여 보이는 크기 20 × 5)"
+        );
+        for (parts, of, says) in [
+            (1, 250, "1/250"),
+            (10, 2500, "1/250"),
+            (10, 40, "1/4"),
+            (3, 10, "0.3"),
+            (1, 2, "1/2"),
+            (25, 10, "2.5"),
+            (30, 1, "30"),
+        ] {
+            assert_eq!(exposure_time(parts, of), says, "{parts}/{of}");
+        }
     }
 }
