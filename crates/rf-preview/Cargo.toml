@@ -24,11 +24,11 @@ resvg = { version = "0.48.1", default-features = false, features = ["raster-imag
 simplecss = "0.2.2"
 svgtypes = "0.16.1"
 # The codecs of the system.
-rf-platform = { version = "0.10.0", path = "../rf-platform" }
+rf-platform = { version = "0.11.0", path = "../rf-platform" }
 # How the encoding of a text is told, and what it is searched for.
-rf-search = { version = "0.10.0", path = "../rf-search" }
-rf-vfs = { version = "0.10.0", path = "../rf-vfs" }
+rf-search = { version = "0.11.0", path = "../rf-search" }
+rf-vfs = { version = "0.11.0", path = "../rf-vfs" }
 
 [dev-dependencies]
-rf-core = { version = "0.10.0", path = "../rf-core" }
+rf-core = { version = "0.11.0", path = "../rf-core" }
 tempfile = "3.27.0"
