@@ -79,6 +79,7 @@ mod outside;
 mod pack;
 pub mod pane_menus;
 mod panel;
+pub mod photo;
 mod pick;
 mod pointer;
 mod preview;
