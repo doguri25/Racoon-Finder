@@ -62,7 +62,11 @@ impl From<Fit> for PdfZoom {
         match fit {
             Fit::Width => PdfZoom::Width,
             Fit::Page => PdfZoom::Page,
-            Fit::Zoom(zoom) => PdfZoom::Percent((zoom * 100.0).round() as u16),
+            // A page that was made smaller than that to fit is one of them again next time.
+            Fit::Zoom(zoom) => {
+                let zoom = zoom.clamp(*ZOOMS.start(), *ZOOMS.end());
+                PdfZoom::Percent((zoom * 100.0).round() as u16)
+            }
         }
     }
 }
@@ -152,7 +156,8 @@ pub struct Sheet {
     length: f64,
     fit: Fit,
     room: Room,
-    /// How far the screen is from the top and the left of all pages.
+    /// How far the screen is from the top and the left of all pages, to a part of a pixel: else
+    /// steps smaller than that would never add up to one.
     top: f64,
     left: f64,
     /// The page that is read: the one that was gone to, or the one in the middle of the screen.
@@ -297,17 +302,33 @@ impl Sheet {
 
     /// Where `page` is, to a part of a pixel.
     fn exact(&self, page: usize) -> Area {
+        self.from(page, self.left, self.top)
+    }
+
+    /// `at` on a whole pixel of the screen.
+    fn whole(&self, at: f64) -> f64 {
+        (at * self.room.dots).round() / self.room.dots
+    }
+
+    /// Where `page` is when the screen moves by whole pixels: else the pages would move against
+    /// each other by one as they round.
+    fn stepped(&self, page: usize) -> Area {
+        self.from(page, self.whole(self.left), self.whole(self.top))
+    }
+
+    /// Where `page` is on a screen that is at `left` and `top` of all pages.
+    fn from(&self, page: usize, left: f64, top: f64) -> Area {
         let row = self.rows[self.row_of(page)];
         let scale = row.scale();
         let size = self.sizes[page];
-        let middle = self.breadth.max(self.room.width) / 2.0 - self.left;
+        let middle = self.breadth.max(self.room.width) / 2.0 - left;
         let mut x = middle - row.width / 2.0;
         if page > row.first {
             x += f64::from(self.sizes[row.first].width) * scale + SPINE;
         }
         Area {
             x,
-            y: self.lead() + row.top - self.top,
+            y: self.lead() + row.top - top,
             width: f64::from(size.width) * scale,
             height: f64::from(size.height) * scale,
         }
@@ -316,13 +337,12 @@ impl Sheet {
     /// Where `page` is, on whole pixels of the screen: a picture that is moved by a part of one is
     /// blurred.
     pub fn area(&self, page: usize) -> Area {
-        let exact = self.exact(page);
+        let at = self.stepped(page);
         let dots = self.room.dots;
-        let whole = |at: f64| (at * dots).round() / dots;
         let (width, height) = pixels_of(self.sizes[page], self.drawn_scale(page));
         Area {
-            x: whole(exact.x),
-            y: whole(exact.y),
+            x: self.whole(at.x),
+            y: self.whole(at.y),
             width: f64::from(width) / dots,
             height: f64::from(height) / dots,
         }
@@ -373,7 +393,7 @@ impl Sheet {
 
     /// Where `place` of `page` is on the screen.
     pub fn placed(&self, page: usize, place: Place) -> Area {
-        let (area, scale) = (self.exact(page), self.scale(page));
+        let (area, scale) = (self.stepped(page), self.scale(page));
         let long = |from: f32, to: f32| f64::from(to - from) * scale;
         Area {
             x: area.x + f64::from(place.left) * scale,
@@ -385,13 +405,11 @@ impl Sheet {
 
     // --- Moving ---------------------------------------------------------------------------------
 
-    /// Keeps the screen within the pages, and on whole pixels of it: else the pages would move
-    /// against each other by one as they round.
+    /// Keeps the screen within the pages.
     fn settle(&mut self) {
         let (down, right) = self.farthest();
-        let whole = |at: f64| (at * self.room.dots).round() / self.room.dots;
-        self.top = whole(self.top).clamp(0.0, down);
-        self.left = whole(self.left).clamp(0.0, right);
+        self.top = self.top.clamp(0.0, down);
+        self.left = self.left.clamp(0.0, right);
     }
 
     /// Moves the screen by pixels, down and to the right.
@@ -416,9 +434,10 @@ impl Sheet {
         self.rows[self.row_at(self.room.height / 2.0)].first
     }
 
-    /// Whether the pages are wider than the screen.
+    /// Whether the page that is read is wider than the screen, with the one beside it.
     pub fn is_wide(&self) -> bool {
-        self.farthest().1 > 0.5
+        let row = self.rows.get(self.row_of(self.current));
+        row.is_some_and(|row| !self.has_room(*row))
     }
 
     /// The next screen, or the one before: the next row, where a whole one fits.
@@ -452,12 +471,21 @@ impl Sheet {
         row.width + 2.0 * GAP <= self.room.width + 1.0
     }
 
-    /// Brings `row` on the screen sideways, when it has room there and some of it is not.
-    fn center(&mut self, row: Row) {
-        let left = self.exact(row.first).x;
-        let is_seen = left >= 0.0 && left + row.width <= self.room.width;
-        if self.has_room(row) && !is_seen {
-            self.left = (self.breadth - self.room.width) / 2.0;
+    /// Brings `page` on the screen sideways: all of its row when that has room there, else the
+    /// page from its left side, unless as much of it shows as can.
+    fn center(&mut self, page: usize) {
+        let row = self.rows[self.row_of(page)];
+        if self.has_room(row) {
+            let left = self.exact(row.first).x;
+            if left < 0.0 || left + row.width > self.room.width {
+                self.left = (self.breadth - self.room.width) / 2.0;
+            }
+            return;
+        }
+        let area = self.exact(page);
+        let seen = (area.x + area.width).min(self.room.width) - area.x.max(0.0);
+        if seen + 1.0 < area.width.min(self.room.width - 2.0 * GAP) {
+            self.left += area.x - GAP;
         }
     }
 
@@ -471,9 +499,36 @@ impl Sheet {
         let down = f64::from(down.unwrap_or(0.0).clamp(0.0, size.height));
         let row = self.rows[self.row_of(page)];
         self.top = row.top + down * row.scale() - GAP;
-        self.center(row);
+        self.center(page);
         self.settle();
         self.current = page;
+    }
+
+    /// The place on the page at the top of the screen, in its middle: where the reading goes on
+    /// when the pages are laid anew.
+    pub fn place(&self) -> Option<Spot> {
+        self.spot(self.room.width / 2.0, GAP)
+    }
+
+    /// Goes to `spot`, which was the [`Sheet::place`] of another sheet, where `current` was read.
+    pub fn go_back(&mut self, spot: Spot, current: usize) {
+        if self.sizes.is_empty() {
+            return;
+        }
+        let page = spot.page.min(self.sizes.len() - 1);
+        let (area, scale) = (self.exact(page), self.scale(page));
+        self.left += area.x + f64::from(spot.x) * scale - self.room.width / 2.0;
+        self.top += area.y + f64::from(spot.y) * scale - GAP;
+        self.settle();
+        self.current = current;
+        self.stay_read();
+    }
+
+    /// The page in the middle of the screen is read when the one that was is not on it any more.
+    fn stay_read(&mut self) {
+        if !self.visible().contains(&self.current) {
+            self.current = self.middle();
+        }
     }
 
     /// Brings `place` of `page` on the screen, when some of it is not.
@@ -534,6 +589,7 @@ impl Sheet {
         self.left += across.at(after.x, after.width) - about.0;
         self.top += down.at(after.y, after.height) - about.1;
         self.settle();
+        self.stay_read();
     }
 
     /// The pages have `room` from now on; what is at the top stays there.
@@ -574,7 +630,9 @@ impl Sheet {
 
     /// Larger or smaller by `times`, about a point of the screen.
     pub fn zoom_by(&mut self, times: f64, about: (f64, f64)) {
-        let zoom = self.zoom();
+        // Of the page there: where they are to fit, each has its own.
+        let row = self.rows.get(self.row_at(about.1));
+        let zoom = row.map_or(1.0, |row| row.zoom);
         // A page may have been made smaller than that to fit.
         let zoom = (zoom * times).clamp(ZOOMS.start().min(zoom), *ZOOMS.end());
         self.set_fit(Fit::Zoom(zoom), Some(about));
@@ -585,12 +643,15 @@ impl Sheet {
         if pairs == self.pairs || self.sizes.is_empty() {
             return;
         }
-        let page = self.current;
-        let down = Along::of(0.0, self.exact(page).y, self.exact(page).height);
+        let (page, middle) = (self.current, self.room.width / 2.0);
+        let before = self.exact(page);
+        let down = Along::of(0.0, before.y, before.height);
+        let across = Along::of(middle, before.x, before.width);
         self.pairs = pairs;
         self.lay();
         let after = self.exact(page);
         self.top += down.at(after.y, after.height);
+        self.left += across.at(after.x, after.width) - middle;
         self.settle();
     }
 }
@@ -801,7 +862,10 @@ mod tests {
     fn a_page_narrower_than_the_others_is_in_the_middle() {
         // The one on its side is wider than the window, the others are not.
         let mut sheet = mixed(Fit::Zoom(0.9), false);
+        sheet.go_to(3, None);
         assert!(sheet.is_wide());
+        sheet.go_to(0, None);
+        assert!(!sheet.is_wide());
         near(sheet.area(0).x, 40.0, 1.0);
         // One that is in sight whole stays where it was put.
         sheet.bar_across_to(0.3);
@@ -818,6 +882,90 @@ mod tests {
         // One wider than the window shows from its left side at first.
         let wide = Sheet::new(sizes(2, (1200.0, 750.0)), Fit::Zoom(1.0), false, ROOM);
         near(wide.area(0).x, GAP, 1.0);
+    }
+
+    #[test]
+    fn a_page_beside_the_screen_is_brought_on_it() {
+        let mut sheet = Sheet::new(sizes(9, (600.0, 750.0)), Fit::Zoom(1.5), true, ROOM);
+        for page in [1, 2, 4, 3, 0] {
+            sheet.go_to(page, None);
+            near(sheet.area(page).x, GAP, 1.0);
+        }
+        // Where the page is all over the screen, it stays.
+        sheet.go_to(1, None);
+        sheet.move_by(300.0, 0.0);
+        sheet.go_to(3, None);
+        near(sheet.area(3).x, GAP - 300.0, 1.0);
+        // The page that is read stays, and not the one beside it.
+        let mut sheet = Sheet::new(sizes(9, (600.0, 750.0)), Fit::Zoom(1.0), false, ROOM);
+        for (page, pairs) in [(4, true), (5, false), (5, true)] {
+            sheet.go_to(page, Some(100.0));
+            let before = sheet.area(page);
+            sheet.set_pairs(pairs);
+            let after = sheet.area(page);
+            assert_eq!(sheet.current(), page);
+            near(after.x, before.x, 12.0);
+            near(after.y, before.y, 1.0);
+        }
+    }
+
+    #[test]
+    fn small_steps_add_up() {
+        let mut sheet = sheet(9);
+        sheet.go_to(4, None);
+        for _ in 0..100 {
+            sheet.move_by(0.0, 0.3);
+        }
+        near(sheet.area(4).y, GAP - 30.0, 1.0);
+        // As when two fingers go apart slowly.
+        sheet.zoom_by(1.2, (400.0, 300.0));
+        let about = (600.0, 330.0);
+        let before = sheet.spot(about.0, about.1).expect("a page");
+        for _ in 0..350 {
+            sheet.zoom_by(1.002, about);
+        }
+        let after = sheet.spot(about.0, about.1).expect("a page");
+        assert_eq!(after.page, before.page);
+        near(after.x.into(), before.x.into(), 0.1);
+        near(after.y.into(), before.y.into(), 0.1);
+        // All pages move by the same.
+        for step in 0..40 {
+            let (first, next) = (sheet.area(4).y, sheet.area(5).y);
+            sheet.move_by(0.0, 0.37 * f64::from(step));
+            near(sheet.area(4).y - first, sheet.area(5).y - next, 0.001);
+        }
+    }
+
+    #[test]
+    fn the_page_that_is_read_is_on_the_screen() {
+        let mut sheet = Sheet::new(sizes(9, (600.0, 750.0)), Fit::Zoom(0.3), false, ROOM);
+        assert_eq!((sheet.current(), sheet.visible()), (0, 0..2));
+        sheet.zoom_by(3.0, (400.0, 500.0));
+        assert_eq!((sheet.current(), sheet.visible()), (1, 1..2));
+        sheet.set_fit(Fit::Page, None);
+        assert_eq!((sheet.current(), sheet.visible()), (1, 1..2));
+    }
+
+    #[test]
+    fn a_page_that_fits_grows_from_the_size_it_has() {
+        let mut sheet = mixed(Fit::Width, false);
+        sheet.go_to(5, Some(700.0));
+        // The receipt under it is much larger than the page that is read.
+        assert_eq!(sheet.current(), 5);
+        let about = (400.0, 500.0);
+        assert_eq!(sheet.spot(about.0, about.1).expect("a page").page, 6);
+        let zoom = sheet.rows[6].zoom;
+        assert!(zoom > sheet.zoom() * 2.0);
+        sheet.zoom_by(1.1, about);
+        assert_eq!(sheet.fit(), Fit::Zoom(zoom * 1.1));
+    }
+
+    #[test]
+    fn a_size_that_is_kept_is_one_there_is() {
+        let kept = |zoom: f64| PdfZoom::from(Fit::Zoom(zoom));
+        assert_eq!(kept(0.034), PdfZoom::Percent(10));
+        assert_eq!(kept(1.254), PdfZoom::Percent(125));
+        assert_eq!(kept(9.0), PdfZoom::Percent(800));
     }
 
     #[test]

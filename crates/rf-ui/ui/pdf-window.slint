@@ -146,11 +146,15 @@ component SidePanel inherits Rectangle {
     // A key the list has no use for.
     callback key(event: KeyEvent) -> EventResult;
     callback leave();
+    // The lists have the keys, or not any more.
+    callback focused(on: bool);
 
     private property <length> heading-height: max(28px, Theme.line(Theme.font-body) + 6px);
     private property <length> small-height: 146px + Theme.line(Theme.font-small) + 2 * Theme.gap-s;
     private property <int> here: root.outline ? root.heading : root.page;
     private property <int> count: root.outline ? root.headings.length : root.small-pages.length;
+    // The user scrolled the list since the place changed: it stays there.
+    private property <bool> scrolled;
 
     background: Theme.panel;
     clip: true;
@@ -181,7 +185,15 @@ component SidePanel inherits Rectangle {
         }
     }
 
+    // The place stays in sight as the list gets another height, also the first one that it has.
+    function resized() {
+        if (!root.scrolled) {
+            root.reveal(root.here);
+        }
+    }
+
     changed here => {
+        root.scrolled = false;
         // Not under a hand that is moving the list.
         if (!hover.has-hover) {
             root.reveal(root.here);
@@ -192,6 +204,7 @@ component SidePanel inherits Rectangle {
     }
     changed outline => {
         keys.at = root.here;
+        root.scrolled = false;
         root.reveal(root.here);
         root.tell-listed();
     }
@@ -199,6 +212,7 @@ component SidePanel inherits Rectangle {
         root.tell-listed();
     }
     init => {
+        root.reveal(root.here);
         root.tell-listed();
     }
 
@@ -245,6 +259,10 @@ component SidePanel inherits Rectangle {
                 focus-gained => {
                     self.at = max(0, root.here);
                     root.reveal(self.at);
+                    root.focused(true);
+                }
+                focus-lost => {
+                    root.focused(false);
                 }
 
                 function go(to: int) {
@@ -290,7 +308,11 @@ component SidePanel inherits Rectangle {
                 changed content-y => {
                     self.content-y = outline-settle.corrected(self.content-y);
                 }
+                changed visible-height => {
+                    root.resized();
+                }
                 scrolled => {
+                    root.scrolled = true;
                     outline-settle.stop();
                 }
 
@@ -333,9 +355,11 @@ component SidePanel inherits Rectangle {
                     root.tell-listed();
                 }
                 changed visible-height => {
+                    root.resized();
                     root.tell-listed();
                 }
                 scrolled => {
+                    root.scrolled = true;
                     pages-settle.stop();
                 }
 
@@ -534,6 +558,8 @@ export component PdfWindow inherits Window {
     // The side shows; with the outline, or the small pages.
     in property <bool> side-shows;
     in property <bool> side-outline;
+    // One of its lists has the keys; it goes without saying so.
+    in-out property <bool> side-focused;
     in property <[PdfHeadingView]> headings;
     in property <int> heading: -1;
     in property <[PdfSmallView]> small-pages;
@@ -665,7 +691,13 @@ export component PdfWindow inherits Window {
             root.late = true;
         }
     }
-    Timer {
+    // Each note has its time, also one that comes in the place of another.
+    changed note => {
+        if (root.note != "" && root.note-passes) {
+            note-timer.restart();
+        }
+    }
+    note-timer := Timer {
         interval: 3s;
         running: root.note != "" && root.note-passes;
         triggered => {
@@ -708,6 +740,9 @@ export component PdfWindow inherits Window {
         }
         leave => {
             keys-of-window.focus();
+        }
+        focused(on) => {
+            root.side-focused = on;
         }
     }
 

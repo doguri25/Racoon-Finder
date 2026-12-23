@@ -67,6 +67,10 @@ pub struct Held {
     pub small: Option<Picture>,
     /// Why it does not show.
     pub trouble: Option<NoPage>,
+    /// It shows, but parts of it at this scale cannot be drawn.
+    no_part: Option<f32>,
+    /// It has no small picture.
+    no_small: bool,
 }
 
 impl Held {
@@ -93,13 +97,17 @@ impl Pictures {
         let Some(held) = self.held.get(&drawing.page) else {
             return false;
         };
-        let picture = match drawing.kind {
-            Kind::Whole => &held.whole,
-            Kind::Part(_) => &held.part,
-            Kind::Small => &held.small,
+        let is_same = |scale: f32| scale.to_bits() == drawing.scale.to_bits();
+        let (picture, never) = match drawing.kind {
+            Kind::Whole => (&held.whole, held.trouble.is_some()),
+            Kind::Part(_) => {
+                let never = held.no_part.is_some_and(is_same);
+                (&held.part, never || held.trouble.is_some())
+            }
+            Kind::Small => (&held.small, held.no_small),
         };
         let same = |picture: &Picture| picture.drawing == *drawing;
-        held.trouble.is_some() || picture.as_ref().is_some_and(same)
+        never || picture.as_ref().is_some_and(same)
     }
 
     /// What is to be drawn of `page`, which shows at `area` with `scale` pixels to a point; the
@@ -153,10 +161,15 @@ impl Pictures {
             Ok(pixels) => pixels,
             Err(NoPage::Stopped) => return,
             Err(why) => {
-                *held = Held {
-                    trouble: Some(why),
-                    ..Held::default()
-                };
+                match drawing.kind {
+                    Kind::Whole => {
+                        (held.whole, held.part) = (None, None);
+                        held.trouble = Some(why);
+                    }
+                    // The whole page shows on, less sharp.
+                    Kind::Part(_) => held.no_part = Some(drawing.scale),
+                    Kind::Small => held.no_small = true,
+                }
                 return;
             }
         };
@@ -421,6 +434,28 @@ mod tests {
         for drawing in drawings {
             pictures.came(*drawing, Ok(pixels(drawing)));
         }
+    }
+
+    /// A page that takes too much may still be small enough for the list, and the other way round.
+    #[test]
+    fn each_kind_of_picture_fails_by_itself() {
+        let mut pictures = Pictures::default();
+        let drawing = |kind, scale| Drawing {
+            page: 0,
+            kind,
+            scale,
+        };
+        let small = pictures.wanted_small(0, SIZE, 2.0).expect("it is wanted");
+        pictures.came(small, Ok(pixels(&small)));
+        pictures.came(drawing(Kind::Whole, 2.0), Err(NoPage::TooMuch));
+        let held = pictures.get(0).expect("the page");
+        assert!(held.small.is_some() && held.trouble.is_some());
+        let mut pictures = Pictures::default();
+        pictures.came(small, Err(NoPage::Failed));
+        assert_eq!(pictures.wanted_small(0, SIZE, 2.0), None);
+        let whole = drawing(Kind::Whole, 2.0);
+        let area = Some(at(0.0, 0.0, 2.0));
+        assert_eq!(pictures.wanted(0, SIZE, 2.0, &SCREEN, area), [whole]);
     }
 
     #[test]

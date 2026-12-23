@@ -81,6 +81,12 @@ impl Finding {
         self.from = from;
     }
 
+    /// The file ends with the row `last` now: the search begins there at the latest.
+    pub fn begin_by(&mut self, last: u64) {
+        let last = Point { row: last, at: 0 };
+        self.from = self.from.min(last);
+    }
+
     /// The same row has other letters now: the search begins with the whole of it, and there is no
     /// place any more to go on from.
     pub fn rows_changed(&mut self) {

@@ -280,15 +280,20 @@ pub struct PdfViewer {
     /// The number of the last search.
     numbers: u64,
     picked: Option<Picked>,
+    /// Where the mouse was pressed on a page whose words were not read yet: picking begins there
+    /// once they are.
+    pressed: Option<(Spot, Grain)>,
     /// The link that is held down.
     held_link: Option<Target>,
     finding: Finding,
     /// A place that shows once the words of its page are read.
     awaited: Option<Hit>,
-    /// The page and the place on it that show once the file is read again.
-    again: Option<Spot>,
+    /// The place that shows once the file is read again, and the page that is read.
+    again: Option<(Spot, usize)>,
     bar: Option<Bar>,
     note: Option<Note>,
+    /// That the file changed since it was opened, which is told while there is nothing else to say.
+    changed: Option<Note>,
     /// How far the printing is, which shows while there is nothing else to say. It goes on when
     /// another file opens.
     printing: Option<Note>,
@@ -325,12 +330,14 @@ impl PdfViewer {
             reading: Vec::new(),
             numbers: 0,
             picked: None,
+            pressed: None,
             held_link: None,
             finding: Finding::default(),
             awaited: None,
             again: None,
             bar: None,
             note: None,
+            changed: None,
             printing: None,
             full_screen: false,
         };
@@ -351,6 +358,14 @@ impl PdfViewer {
 
     fn open_file(&mut self) -> Vec<PdfEffect> {
         self.opened = None;
+        self.let_pages_go();
+        self.note = None;
+        self.changed = None;
+        self.finding.drop_found();
+        vec![PdfEffect::Open(self.password.clone())]
+    }
+
+    fn let_pages_go(&mut self) {
         self.sheet = None;
         self.pictures = Pictures::default();
         self.words.clear();
@@ -358,11 +373,9 @@ impl PdfViewer {
         self.drawing.clear();
         self.reading.clear();
         self.picked = None;
+        self.pressed = None;
         self.held_link = None;
         self.awaited = None;
-        self.note = None;
-        self.finding.drop_found();
-        vec![PdfEffect::Open(self.password.clone())]
     }
 
     pub fn path(&self) -> &VPath {
@@ -419,12 +432,15 @@ impl PdfViewer {
     }
 
     pub fn note(&self) -> Option<&Note> {
-        self.note.as_ref().or(self.printing.as_ref())
+        let notes = [&self.note, &self.printing, &self.changed];
+        notes.into_iter().flatten().next()
     }
 
     /// What is said over the pages was read.
     pub fn note_seen(&mut self) {
-        self.note = None;
+        if self.note.take().is_none() && self.printing.is_none() {
+            self.changed = None;
+        }
     }
 
     /// The words that were copied are on the clipboard, or the clipboard does not take them.
@@ -493,7 +509,7 @@ impl PdfViewer {
             Told::Copied(text) if text.is_empty() => self.note = Some(Note::NoLetters),
             Told::Copied(text) => return vec![PdfEffect::Clipboard(text)],
             Told::TooMuch => self.note = Some(Note::TooMuch),
-            Told::Stale => self.note = Some(Note::Changed),
+            Told::Stale => self.changed = Some(Note::Changed),
             Told::Held(file) => return vec![PdfEffect::Print(file)],
         }
         Vec::new()
@@ -502,12 +518,15 @@ impl PdfViewer {
     fn opened(&mut self, opened: Result<Document, NoDocument>) -> Vec<PdfEffect> {
         self.opened = Some(opened);
         let Some(document) = self.document() else {
+            // It may have opened, and be lost since.
+            self.let_pages_go();
             return Vec::new();
         };
         let mut sheet = Sheet::new(Arc::clone(&document.sizes), self.fit, self.pairs, self.room);
-        if let Some(spot) = self.again.take() {
-            sheet.go_to(spot.page, Some(spot.y));
+        if let Some((spot, current)) = self.again.take() {
+            sheet.go_back(spot, current);
         }
+        self.finding.begin_by(row_of(sheet.pages().max(1) - 1));
         self.sheet = Some(sheet);
         if self.bar == Some(Bar::Find) {
             let effects = self.look(None, false);
@@ -521,6 +540,7 @@ impl PdfViewer {
         match words {
             Ok(words) => {
                 self.words.insert(page, words);
+                self.begin_picking();
             }
             Err(NoPage::Stopped) => return,
             Err(_) => {
@@ -535,7 +555,7 @@ impl PdfViewer {
 
     /// The window came to the front: whether the file changed is looked at.
     pub fn look_again(&mut self) -> Vec<PdfEffect> {
-        if self.note == Some(Note::Changed) {
+        if self.changed.is_some() {
             return Vec::new();
         }
         self.ask(Ask::Look)
@@ -604,7 +624,7 @@ impl PdfViewer {
             }
         }
         self.pictures.let_go(&held, &listed, BUDGET);
-        self.let_words_go(current);
+        self.let_words_go(current, &held);
         let mut effects = Vec::new();
         if drawing != self.drawing {
             self.drawing.clone_from(&drawing);
@@ -617,11 +637,19 @@ impl PdfViewer {
         effects
     }
 
-    /// Lets go the words of the pages that are farthest from `current`.
-    fn let_words_go(&mut self, current: usize) {
+    /// The pictures the worker was asked for last and has not told of.
+    #[cfg(test)]
+    pub fn asked(&self) -> &[Drawing] {
+        &self.drawing
+    }
+
+    /// Lets go the words of the pages that are farthest from `current`; not of those in `held`,
+    /// which would be read again at once.
+    fn let_words_go(&mut self, current: usize, held: &Range<usize>) {
         while self.words.len() > KEPT_WORDS {
             let ends = [self.words.keys().next(), self.words.keys().next_back()];
             let ends = ends.into_iter().flatten().copied();
+            let ends = ends.filter(|page| !held.contains(page));
             let Some(far) = ends.max_by_key(|page| page.abs_diff(current)) else {
                 return;
             };
@@ -892,13 +920,7 @@ impl PdfViewer {
     /// Reads the file again, at the place that shows.
     fn reload(&mut self) -> Vec<PdfEffect> {
         if let Some(sheet) = &self.sheet {
-            // What is at the top may be the end of the page before the one that is read.
-            let spot = sheet.spot(self.room.width / 2.0, 12.0);
-            self.again = spot.filter(|spot| sheet.has(*spot)).or(Some(Spot {
-                page: sheet.current(),
-                x: 0.0,
-                y: 0.0,
-            }));
+            self.again = sheet.place().map(|spot| (spot, sheet.current()));
             self.finding.begin_at(self.origin());
         }
         self.open_file()
@@ -949,15 +971,35 @@ impl PdfViewer {
             Press::Thrice => Grain::Line,
         };
         let head = self.grain_at(x, y, grain);
-        self.picked = match (self.picked, head) {
-            (Some(picked), Some(head)) if more => Some(Picked { head, ..picked }),
-            (_, Some(head)) => Some(Picked {
+        self.pressed = None;
+        if more && let Some(picked) = &mut self.picked {
+            picked.head = head.unwrap_or(picked.head);
+            return;
+        }
+        self.picked = head.map(|head| Picked {
+            grain,
+            anchor: head,
+            head,
+        });
+        if head.is_none() {
+            let spot = self.sheet.as_ref().and_then(|sheet| sheet.spot(x, y));
+            self.pressed = spot.map(|spot| (spot, grain));
+        }
+    }
+
+    /// Picking begins where the mouse was pressed, when the words there are read by now.
+    fn begin_picking(&mut self) {
+        let Some((spot, grain)) = self.pressed else {
+            return;
+        };
+        if let Some(head) = self.grain_of(spot, grain) {
+            self.pressed = None;
+            self.picked = Some(Picked {
                 grain,
                 anchor: head,
                 head,
-            }),
-            (_, None) => None,
-        };
+            });
+        }
     }
 
     /// The mouse is at a point of the screen, or beside it, with its button held: what is picked
@@ -977,6 +1019,7 @@ impl PdfViewer {
         if aside.abs() + down.abs() > 0.0 {
             self.moves(|sheet| sheet.move_by(aside, down));
         }
+        self.begin_picking();
         let Some(picked) = self.picked else {
             return;
         };
@@ -989,6 +1032,7 @@ impl PdfViewer {
     /// The button was let go at a point of the screen: a link that was pressed is followed, unless
     /// words were picked from there.
     pub fn release(&mut self, x: f64, y: f64) {
+        self.pressed = None;
         let link = self.held_link.take();
         if self.has_selection() {
             return;
@@ -1003,7 +1047,10 @@ impl PdfViewer {
     /// What is picked at a point of the screen when picking goes by `grain`; `None` while the words
     /// of the page there are not known.
     fn grain_at(&self, x: f64, y: f64, grain: Grain) -> Option<(Point, Point)> {
-        let spot = self.sheet.as_ref()?.spot(x, y)?;
+        self.grain_of(self.sheet.as_ref()?.spot(x, y)?, grain)
+    }
+
+    fn grain_of(&self, spot: Spot, grain: Grain) -> Option<(Point, Point)> {
         let words = self.words.get(&spot.page)?;
         let row = row_of(spot.page);
         let range = match (grain, words.nearest(spot.x, spot.y)) {

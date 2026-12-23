@@ -15,7 +15,7 @@ use crate::pdf::OpenPdf;
 use crate::pdf_files::{Make, add_to, file_of, file_with, numbered};
 use crate::settings::{PdfSettings, PdfZoom};
 use crate::state::finding::{Tally, Wording};
-use crate::state::pdf_pictures::Kind;
+use crate::state::pdf_pictures::{Drawing, Kind};
 use crate::state::pdf_sheet::{Area, Fit, Room};
 use crate::state::pdf_viewer::{
     Bar, NoDocument, Note, PageView, PdfEffect, PdfViewer, Press, Showing, Side, Told, Under,
@@ -626,6 +626,192 @@ fn reading_again_keeps_the_place_and_the_search() {
     let after = desk.page(7).area;
     assert!((after.y - before.y).abs() < 1.5, "{after:?} {before:?}");
     assert_eq!(desk.viewer.tally(), Tally::All(8, 21));
+}
+
+/// The same with pages beside each other, and where they are wider than the screen.
+#[test]
+fn reading_again_keeps_the_place_sideways() {
+    for pairs in [false, true] {
+        let settings = PdfSettings {
+            zoom: PdfZoom::Percent(300),
+            two_pages: pairs,
+            side: false,
+        };
+        let mut desk = Desk::with(&numbered(20), settings);
+        desk.does(|viewer| viewer.go_to(7));
+        for (across, down) in [(1.0, -500.0), (0.3, -1700.0), (0.0, -900.0)] {
+            desk.does(|viewer| viewer.bar_across_to(across));
+            desk.does(|viewer| viewer.wheel(0.0, down));
+            let look = |desk: &Desk| {
+                let pages = desk.viewer.pages();
+                let look = |view: &PageView| (view.page, view.area);
+                (desk.place(), pages.iter().map(look).collect::<Vec<_>>())
+            };
+            let (page, before) = look(&desk);
+            desk.key(PdfKey::Reload);
+            let (now, after) = look(&desk);
+            assert_eq!((now, after.len()), (page, before.len()));
+            for (one, other) in before.iter().zip(&after) {
+                let far = (one.1.x - other.1.x).abs() + (one.1.y - other.1.y).abs();
+                assert!(one.0 == other.0 && far <= 2.0, "{one:?} {other:?}");
+            }
+        }
+    }
+}
+
+/// The search began on a page that is not there any more.
+#[test]
+fn a_shorter_file_is_searched_from_its_end() {
+    let mut desk = Desk::new(&numbered(20));
+    desk.does(|viewer| viewer.go_to_page("18"));
+    desk.key(PdfKey::Find);
+    desk.find("page");
+    assert_eq!(desk.viewer.tally(), Tally::All(18, 20));
+    std::fs::write(desk.dir.path().join("a.pdf"), numbered(5)).expect("written");
+    desk.key(PdfKey::Reload);
+    assert_eq!(desk.viewer.place(), Some((4, 5)));
+    assert_eq!(desk.viewer.tally(), Tally::All(5, 5));
+    desk.key(PdfKey::FindNext);
+    assert_eq!(desk.viewer.tally(), Tally::All(1, 5));
+}
+
+/// More of them than there are pages whose words are kept.
+#[test]
+fn many_small_pages_on_the_screen_are_read_once() {
+    let small = "/MediaBox [0 0 100 100]";
+    let mut make = Make::new();
+    let (font, write) = make.font("page 0123456789", false);
+    for page in 1..=150 {
+        let content = format!(
+            "BT /F 9 Tf 9 50 Td {} Tj ET",
+            write(&format!("page {page}"))
+        );
+        make.page(&content, &format!("/Font << /F {font} 0 R >>"), small);
+    }
+    let settings = PdfSettings {
+        zoom: PdfZoom::Percent(10),
+        two_pages: true,
+        side: false,
+    };
+    let mut desk = Desk::with(&make.done(), settings);
+    desk.does(|viewer| {
+        viewer.set_room(Room {
+            width: 1900.0,
+            height: 950.0,
+            dots: 1.0,
+        });
+    });
+    for _ in 0..10 {
+        desk.key(PdfKey::NextPage);
+    }
+    let pages = desk.viewer.pages();
+    assert!(pages.len() > 60, "{}", pages.len());
+    assert!(pages.iter().all(|view| view.words.starts_with("page ")));
+    desk.key(PdfKey::Find);
+    desk.find("page 100");
+    assert_eq!(desk.viewer.tally(), Tally::All(1, 1));
+}
+
+/// What passes is said first, then how far the printing is, and that the file changed stays.
+#[test]
+fn a_file_that_changed_says_so_after_the_rest() {
+    let mut desk = Desk::new(&numbered(2));
+    desk.does(|viewer| {
+        viewer.printing(0, 2);
+        assert_eq!(viewer.told(Told::Stale).len(), 0);
+        viewer.copied(true);
+    });
+    let printing = Note::Printing(0, 2);
+    assert_eq!(desk.viewer.note(), Some(&Note::Copied));
+    desk.does(PdfViewer::note_seen);
+    assert_eq!(desk.viewer.note(), Some(&printing));
+    assert_eq!(desk.viewer.look_again().len(), 0);
+    desk.does(|viewer| viewer.printed(Some(Note::Printed)));
+    assert_eq!(desk.viewer.note(), Some(&Note::Printed));
+    desk.does(PdfViewer::note_seen);
+    assert_eq!(desk.viewer.note(), Some(&Note::Changed));
+    // Closed, it comes again when the window does.
+    desk.does(PdfViewer::note_seen);
+    assert_eq!(desk.viewer.note(), None);
+    assert_eq!(desk.viewer.look_again().len(), 1);
+    desk.does(|viewer| drop(viewer.told(Told::Stale)));
+    desk.key(PdfKey::Reload);
+    assert_eq!(desk.viewer.note(), None);
+}
+
+#[test]
+fn a_reader_that_is_lost_leaves_no_pages() {
+    let mut desk = Desk::new(&numbered(3));
+    assert_eq!(desk.viewer.pages().len(), 1);
+    let lost = NoDocument::Unavailable;
+    desk.act(|viewer| viewer.told(Told::Opened(Err(lost))));
+    assert_eq!(desk.viewer.showing(), Showing::No(lost));
+    assert_eq!((desk.viewer.pages().len(), desk.viewer.place()), (0, None));
+}
+
+/// The rest of the page shows on, less sharp.
+#[test]
+fn a_part_that_cannot_be_drawn_leaves_its_page() {
+    let mut desk = Desk::new(&numbered(2));
+    // What is told is told by the test from now on.
+    desk.file = None;
+    for _ in 0..2 {
+        desk.act(|viewer| viewer.wheel_zoom(600.0, 400.0, 300.0));
+    }
+    let is_part = |drawing: &&Drawing| matches!(drawing.kind, Kind::Part(_));
+    let asked = desk.viewer.asked();
+    let part = *asked.iter().find(is_part).expect("a part is asked for");
+    desk.act(|viewer| viewer.told(Told::Drawn(part, Err(NoPage::TooMuch))));
+    let view = &desk.viewer.pages()[0];
+    assert_eq!((view.trouble, view.whole.is_some()), (None, true));
+    assert!(view.part.is_none());
+    // It is not asked for again as the page moves.
+    desk.act(|viewer| {
+        viewer.wheel(0.0, -2000.0);
+        Vec::new()
+    });
+    assert_ne!(desk.viewer.asked(), []);
+    assert_eq!(desk.viewer.asked().iter().find(is_part), None);
+}
+
+#[test]
+fn picking_begins_before_the_words_are_read() {
+    let mut desk = Desk::new(&numbered(30));
+    let does = |desk: &mut Desk, change: &dyn Fn(&mut PdfViewer)| {
+        desk.act(|viewer| {
+            change(viewer);
+            Vec::new()
+        });
+    };
+    // The worker does nothing meanwhile.
+    does(&mut desk, &|viewer| viewer.go_to(20));
+    let (from, to) = (desk.point(20, 10.0, 100.0), desk.point(20, 500.0, 100.0));
+    does(&mut desk, &|viewer| {
+        viewer.press(from.0, from.1, false, Press::Once);
+    });
+    does(&mut desk, &|viewer| viewer.drag(to.0, to.1));
+    assert!(!desk.viewer.has_selection());
+    desk.settle();
+    desk.does(|viewer| viewer.drag(to.0, to.1));
+    desk.does(|viewer| viewer.release(to.0, to.1));
+    assert_eq!(desk.copied().as_deref(), Some("page 21 of 30"));
+    // What is picked stays when it cannot go on yet.
+    does(&mut desk, &|viewer| viewer.go_to(10));
+    does(&mut desk, &|viewer| {
+        viewer.press(from.0, from.1, true, Press::Once);
+    });
+    does(&mut desk, &|viewer| viewer.release(from.0, from.1));
+    desk.settle();
+    assert_eq!(desk.copied().as_deref(), Some("page 21 of 30"));
+    // Whoever let go has picked nothing.
+    does(&mut desk, &|viewer| viewer.go_to(16));
+    does(&mut desk, &|viewer| {
+        viewer.press(from.0, from.1, false, Press::Once);
+    });
+    does(&mut desk, &|viewer| viewer.release(from.0, from.1));
+    desk.settle();
+    desk.does(|viewer| viewer.drag(to.0, to.1));
+    assert!(!desk.viewer.has_selection());
 }
 
 #[test]

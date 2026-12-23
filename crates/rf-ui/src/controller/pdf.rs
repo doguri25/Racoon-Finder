@@ -801,6 +801,11 @@ impl Controller {
                 None => window.invoke_focus_pages(),
             }
         }
+        // The list that had the keys is gone, and nothing else would hear them.
+        if window.get_side_focused() && !window.get_side_shows() {
+            window.set_side_focused(false);
+            window.invoke_focus_pages();
+        }
     }
 
     /// The viewer says itself in the language of the run again.
@@ -1230,6 +1235,115 @@ mod tests {
         window.invoke_page_picked(20);
         hears(&bench, |window| is_at(window, "21 / 30"));
         assert_eq!(window.get_page(), 20);
+        bench.finish();
+    }
+
+    /// What came into the window since is laid out, as when it is drawn.
+    fn lay(window: &PdfWindow) {
+        for _ in 0..3 {
+            press(window, Key::Shift);
+        }
+    }
+
+    /// The pages the list at the side was asked for.
+    fn listed(bench: &Bench) -> std::ops::Range<usize> {
+        let open = bench.controller().pdf.open.borrow();
+        open.as_ref().expect("it is open").viewer.listed()
+    }
+
+    #[test]
+    fn the_side_opens_at_the_page_that_is_read() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, _dir) = bench(&[("a.pdf", &numbered(30))]);
+        let window = opened(&bench, 0);
+        hears(&bench, drawn);
+        bench.controller().move_pdf(|viewer| viewer.go_to(20));
+        window.invoke_act(PdfAct::Side);
+        lay(&window);
+        assert!(listed(&bench).contains(&20), "{:?}", listed(&bench));
+        window.invoke_act(PdfAct::Reload);
+        hears(&bench, |window| window.get_side_shows() && drawn(window));
+        lay(&window);
+        assert!(listed(&bench).contains(&20), "{:?}", listed(&bench));
+        bench.finish();
+    }
+
+    #[test]
+    fn the_pages_have_the_keys_when_the_side_goes() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, _dir) = bench(&[("a.pdf", &numbered(30))]);
+        let window = opened(&bench, 0);
+        hears(&bench, drawn);
+        let to_the_list = || {
+            for _ in 0..20 {
+                if window.get_side_focused() {
+                    return;
+                }
+                press(&window, Key::Tab);
+            }
+            panic!("the keys do not come to the list");
+        };
+        press(&window, Key::F4);
+        to_the_list();
+        press(&window, Key::Escape);
+        assert!(!window.get_side_focused());
+        to_the_list();
+        press(&window, Key::F4);
+        assert!(!window.get_side_shows() && !window.get_side_focused());
+        press(&window, Key::End);
+        assert_eq!(window.get_place(), "30 / 30");
+        press(&window, Key::F4);
+        to_the_list();
+        press(&window, Key::F5);
+        hears(&bench, drawn);
+        press(&window, Key::Home);
+        assert_eq!(window.get_place(), "1 / 30");
+        bench.finish();
+    }
+
+    /// Each has its three seconds.
+    #[test]
+    fn a_note_in_the_place_of_another_has_its_time() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, _dir) = bench(&[("a.pdf", &numbered(3))]);
+        let window = opened(&bench, 0);
+        hears(&bench, drawn);
+        let later = |by: u64| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(by));
+        };
+        bench.controller().pdf_copied(true);
+        later(2000);
+        bench.controller().pdf_copied(false);
+        later(2000);
+        assert_eq!(window.get_note(), words::pdf_note(&Note::NotCopied));
+        later(1100);
+        assert_eq!(window.get_note(), "");
+        bench.finish();
+    }
+
+    #[test]
+    fn a_long_note_has_more_lines() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, _dir) = bench(&[("a.pdf", &numbered(3))]);
+        let window = opened(&bench, 0);
+        hears(&bench, drawn);
+        let height = |note: &Note| {
+            let note = words::pdf_note(note);
+            window.set_note(note.as_str().into());
+            lay(&window);
+            let said = ElementHandle::find_by_accessible_label(&window, &note).next();
+            said.expect("it shows").size().height
+        };
+        assert!((height(&Note::Copied) - 40.0).abs() < 0.01);
+        let address = |long: usize| {
+            let address = format!("https://example.com/{}", "a long way/".repeat(long));
+            height(&Note::Web(address))
+        };
+        let tall = address(25);
+        assert!(tall > 48.0, "{tall}");
+        // It does not cover the page.
+        assert!(address(1000) < tall * 1.5);
         bench.finish();
     }
 
