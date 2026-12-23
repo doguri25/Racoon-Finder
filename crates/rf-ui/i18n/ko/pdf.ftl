@@ -22,3 +22,9 @@ pdf-page-name = { $number }쪽
 pdf-no-letters = 고른 곳에 복사할 글자가 없습니다
 # $address: 웹 주소. 앱은 열지 않고 보이기만 한다.
 pdf-web = 웹 주소 링크입니다: { $address }
+# $page: 지금 보내는 쪽이 몇째인지. $all: 모두 몇 쪽인지.
+pdf-printing = 인쇄하는 중… { $page } / { $all }쪽
+pdf-printed = 프린터로 보냈습니다
+# $pages: 쪽 번호들.
+pdf-printed-blank = 그리지 못한 쪽이 있어 빈 쪽으로 인쇄했습니다: { $pages }
+pdf-not-printed = 인쇄하지 못했습니다

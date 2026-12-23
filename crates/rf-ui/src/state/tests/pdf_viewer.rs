@@ -584,6 +584,35 @@ fn a_file_that_does_not_open_says_why() {
 }
 
 #[test]
+fn the_file_is_given_out_to_be_printed() {
+    let locked = include_bytes!("../../../../rf-preview/tests/pdf/aes256.pdf");
+    let mut desk = Desk::new(locked);
+    desk.key(PdfKey::Print);
+    assert_eq!(desk.others.len(), 0);
+    desk.act(|viewer| viewer.unlock("열쇠 1".to_owned()));
+    desk.settle();
+    desk.key(PdfKey::Print);
+    let Some(PdfEffect::Print(file)) = desk.others.pop() else {
+        panic!("nothing is printed");
+    };
+    assert_eq!(file.bytes.as_slice(), locked);
+    assert_eq!(file.password.as_ref().map(Password::text), Some("열쇠 1"));
+    // It tells neither of them to a log.
+    assert_eq!(format!("{file:?}"), "FileHeld { .. }");
+
+    // How far it is shows while there is nothing else to say, whichever file is open.
+    desk.does(|viewer| viewer.printing(0, 1));
+    let printing = Note::Printing(0, 1);
+    assert_eq!(desk.viewer.note(), Some(&printing));
+    desk.does(|viewer| viewer.copied(true));
+    assert_eq!(desk.viewer.note(), Some(&Note::Copied));
+    desk.key(PdfKey::Reload);
+    assert_eq!(desk.viewer.note(), Some(&printing));
+    desk.does(|viewer| viewer.printed(None));
+    assert_eq!(desk.viewer.note(), None);
+}
+
+#[test]
 fn reading_again_keeps_the_place_and_the_search() {
     let mut desk = Desk::new(&numbered(20));
     desk.does(|viewer| viewer.go_to_page("8"));

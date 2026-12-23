@@ -12,6 +12,7 @@ pub mod links;
 pub mod meta;
 pub mod natural;
 pub mod pictures;
+pub mod print;
 pub mod running;
 pub mod shell;
 pub mod sparse;

@@ -1925,6 +1925,7 @@ pub fn pdf_keys(os: Os) -> PdfKeys {
         pairs: key(PdfKey::Pairs),
         side: key(PdfKey::Side),
         copy: key(PdfKey::Copy),
+        print: key(PdfKey::Print),
         find: key(PdfKey::Find),
         find_next: key(PdfKey::FindNext),
         find_previous: key(PdfKey::FindPrevious),

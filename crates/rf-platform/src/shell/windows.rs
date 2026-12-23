@@ -149,7 +149,7 @@ fn on_shell_thread<T: Send + 'static>(
 }
 
 /// The window handle of `owner`, on the thread that passes it to the shell; `None` for none.
-fn owner_window(owner: Owner) -> Option<HWND> {
+pub(crate) fn owner_window(owner: Owner) -> Option<HWND> {
     owner.raw().map(|hwnd| {
         // A handle is a number that names a window, not memory to read.
         HWND(std::ptr::without_provenance_mut::<c_void>(

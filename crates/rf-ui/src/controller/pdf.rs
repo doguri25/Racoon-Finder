@@ -15,8 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rf_core::{Os, VPath};
+use rf_platform::print::{PRINTS, Prints};
 use rf_preview::pdf::{Heading, PageSize};
-use rf_vfs::Vfs;
+use rf_vfs::{CancelToken, Vfs};
 use slint::winit_030::winit::event::WindowEvent as WinitEvent;
 use slint::winit_030::{EventResult, WinitWindowAccessor as _};
 use slint::{
@@ -43,6 +44,8 @@ use crate::{
     PdfWindow, ui_bridge, words,
 };
 
+mod print;
+
 /// How far apart the presses of a double click are at most, in logical pixels.
 const SAME_PLACE: f32 = 5.0;
 /// How far beside the screen a page reaches at most, in logical pixels: its edge is not to be seen
@@ -53,6 +56,8 @@ const BESIDE: f64 = 8.0;
 pub(super) struct PdfPlace {
     open: RefCell<Option<Open>>,
     reader: FileReader<OpenPdf>,
+    /// What stops the printing, while one goes on.
+    printing: RefCell<Option<CancelToken>>,
     /// Where the window was, which every window shares: the settings keep one place.
     pub(super) kept: Rc<RefCell<WindowKept>>,
     /// What the reader tells: the tests have no event loop that would bring it, and take it here.
@@ -377,6 +382,7 @@ impl PdfPlace {
                 let _ = tell.send((file, told.clone()));
                 post(id, move |c| c.pdf_told(file, told));
             }),
+            printing: RefCell::new(None),
             kept,
             #[cfg(test)]
             heard,
@@ -401,6 +407,7 @@ fn key_of(act: PdfAct) -> PdfKey {
         PdfAct::Pairs => PdfKey::Pairs,
         PdfAct::Side => PdfKey::Side,
         PdfAct::Copy => PdfKey::Copy,
+        PdfAct::Print => PdfKey::Print,
         PdfAct::Find => PdfKey::Find,
         PdfAct::FindNext => PdfKey::FindNext,
         PdfAct::FindPrevious => PdfKey::FindPrevious,
@@ -464,6 +471,7 @@ impl Controller {
         window.set_font_scale(i32::from(look.font_scale.percent()));
         window.invoke_show_theme();
         window.set_keys(ui_bridge::pdf_keys(Os::CURRENT));
+        window.set_prints(PRINTS != Prints::Nothing);
         self.take_pdf_keys(&window);
         self.take_pdf_pointer(&window);
         self.take_pdf_side(&window);
@@ -513,6 +521,9 @@ impl Controller {
         });
         window.on_note_seen(move || {
             with(id, |c| c.move_pdf(PdfViewer::note_seen));
+        });
+        window.on_printing_stopped(move || {
+            with(id, Controller::stop_printing);
         });
     }
 
@@ -709,6 +720,10 @@ impl Controller {
                         post(self.id, |c| c.pdf_copied(false));
                     }
                 }
+                // The system may tell the window something at once.
+                PdfEffect::Print(file) => {
+                    post(self.id, |c| c.print_pdf(file));
+                }
                 PdfEffect::FullScreen(on) => {
                     // The window system may tell of its new size at once.
                     if let Some(window) = self.pdf.window() {
@@ -765,6 +780,7 @@ impl Controller {
         window.set_note(note.map(words::pdf_note).unwrap_or_default().into());
         window.set_note_passes(note.is_some_and(Note::passes));
         window.set_note_reloads(note == Some(&Note::Changed));
+        window.set_note_stops(matches!(note, Some(Note::Printing(..))));
         let wording = viewer.wording();
         if window.get_find_text() != wording.text.as_str() {
             window.set_find_text(wording.text.as_str().into());
@@ -860,12 +876,15 @@ fn draw_facts(window: &PdfWindow, viewer: &PdfViewer) {
 
 #[cfg(test)]
 mod tests {
+    use i_slint_backend_testing::ElementHandle;
     use rf_core::{Entry, EntryKind};
+    use rf_platform::print::Printed;
     use rf_preview::pdf::NoPdf;
     use slint::platform::{Key, WindowEvent};
 
     use super::super::testkit::Bench;
     use super::*;
+    use crate::pdf::print::PrintTold;
     use crate::pdf_files::{file_of, numbered};
     use crate::state::pdf_viewer::NoDocument;
 
@@ -941,6 +960,47 @@ mod tests {
     /// What the settings keep now.
     fn settings(bench: &Bench) -> crate::settings::Settings {
         bench.controller().snapshot().expect("the panes show").0
+    }
+
+    #[test]
+    fn the_printing_tells_how_far_it_is() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, _dir) = bench(&[("a.pdf", &numbered(3))]);
+        let window = opened(&bench, 0);
+        hears(&bench, drawn);
+        let c = bench.controller();
+        let stop = CancelToken::new();
+        *c.pdf.printing.borrow_mut() = Some(stop.clone());
+        c.pdf_printing(PrintTold::At(1, 3));
+        assert_eq!(window.get_note(), "인쇄하는 중… 2 / 3쪽");
+        assert!(window.get_note_stops() && !window.get_note_passes());
+        // Something else is said meanwhile.
+        c.pdf_copied(true);
+        assert!(!window.get_note_stops() && window.get_note_passes());
+        window.invoke_note_seen();
+        assert!(window.get_note_stops());
+        window.invoke_printing_stopped();
+        assert!(stop.is_cancelled());
+        c.pdf_printing(PrintTold::Ended(Some(Printed::Not)));
+        assert_eq!(window.get_note(), "");
+        assert!(c.pdf.printing.borrow().is_none());
+
+        let blank = |blank: &[usize]| {
+            let blank = blank.to_vec();
+            PrintTold::Ended(Some(Printed::Pages { blank }))
+        };
+        c.pdf_printing(blank(&[]));
+        assert_eq!(window.get_note(), "프린터로 보냈습니다");
+        c.pdf_printing(blank(&[1, 4]));
+        assert_eq!(
+            window.get_note(),
+            "그리지 못한 쪽이 있어 빈 쪽으로 인쇄했습니다: 2, 5"
+        );
+        // The viewer is closed: the main window tells it.
+        c.close_pdf();
+        c.pdf_printing(PrintTold::Ended(None));
+        let told = ElementHandle::find_by_accessible_label(&bench.window, "인쇄하지 못했습니다");
+        assert!(told.count() > 0);
     }
 
     #[test]

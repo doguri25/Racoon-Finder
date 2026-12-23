@@ -90,6 +90,11 @@ impl Password {
     pub fn new(text: String) -> Password {
         Password(text)
     }
+
+    /// The password itself, for another reader of the file.
+    pub fn text(&self) -> &str {
+        &self.0
+    }
 }
 
 impl fmt::Debug for Password {

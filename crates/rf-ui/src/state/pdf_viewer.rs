@@ -81,6 +81,21 @@ pub enum Ask {
     Copy(Point, Point),
     /// Whether the file is still the one that was opened.
     Look,
+    /// The file itself, to print it.
+    Hold,
+}
+
+/// The open file, and what opens it.
+#[derive(Clone)]
+pub struct FileHeld {
+    pub bytes: Arc<Vec<u8>>,
+    pub password: Option<Password>,
+}
+
+impl std::fmt::Debug for FileHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileHeld").finish_non_exhaustive()
+    }
 }
 
 /// What comes of it.
@@ -99,6 +114,7 @@ pub enum Told {
     TooMuch,
     /// Another program has written to the file, or it is gone.
     Stale,
+    Held(FileHeld),
 }
 
 /// What the viewer asks of its controller.
@@ -110,6 +126,8 @@ pub enum PdfEffect {
     Ask(Ask),
     /// This text goes to the clipboard.
     Clipboard(String),
+    /// The user is asked how to print this file.
+    Print(FileHeld),
     FullScreen(bool),
     /// The settings keep how the pages show.
     Keep(PdfSettings),
@@ -145,12 +163,22 @@ pub enum Note {
     NoLetters,
     /// The address a link leads to, which is not opened.
     Web(String),
+    /// So many pages are with the printer, of so many.
+    Printing(usize, usize),
+    /// All of them are.
+    Printed,
+    /// All of them are, and these are empty, as they could not be drawn.
+    Blank(Vec<usize>),
+    NotPrinted,
 }
 
 impl Note {
     /// Whether it goes away by itself.
     pub fn passes(&self) -> bool {
-        !matches!(self, Note::Changed | Note::Web(_))
+        !matches!(
+            self,
+            Note::Changed | Note::Web(_) | Note::Printing(..) | Note::Blank(_)
+        )
     }
 }
 
@@ -261,6 +289,9 @@ pub struct PdfViewer {
     again: Option<Spot>,
     bar: Option<Bar>,
     note: Option<Note>,
+    /// How far the printing is, which shows while there is nothing else to say. It goes on when
+    /// another file opens.
+    printing: Option<Note>,
     full_screen: bool,
 }
 
@@ -300,6 +331,7 @@ impl PdfViewer {
             again: None,
             bar: None,
             note: None,
+            printing: None,
             full_screen: false,
         };
         (viewer, vec![PdfEffect::Open(None)])
@@ -387,7 +419,7 @@ impl PdfViewer {
     }
 
     pub fn note(&self) -> Option<&Note> {
-        self.note.as_ref()
+        self.note.as_ref().or(self.printing.as_ref())
     }
 
     /// What is said over the pages was read.
@@ -398,6 +430,17 @@ impl PdfViewer {
     /// The words that were copied are on the clipboard, or the clipboard does not take them.
     pub fn copied(&mut self, done: bool) {
         self.note = Some(if done { Note::Copied } else { Note::NotCopied });
+    }
+
+    /// `done` pages are with the printer, of `all`.
+    pub fn printing(&mut self, done: usize, all: usize) {
+        self.printing = Some(Note::Printing(done, all));
+    }
+
+    /// The printing is over; `note` tells how it went, unless the user knows.
+    pub fn printed(&mut self, note: Option<Note>) {
+        self.printing = None;
+        self.note = note.or(self.note.take());
     }
 
     pub fn showing(&self) -> Showing {
@@ -451,6 +494,7 @@ impl PdfViewer {
             Told::Copied(text) => return vec![PdfEffect::Clipboard(text)],
             Told::TooMuch => self.note = Some(Note::TooMuch),
             Told::Stale => self.note = Some(Note::Changed),
+            Told::Held(file) => return vec![PdfEffect::Print(file)],
         }
         Vec::new()
     }
@@ -491,11 +535,16 @@ impl PdfViewer {
 
     /// The window came to the front: whether the file changed is looked at.
     pub fn look_again(&mut self) -> Vec<PdfEffect> {
-        let looks = self.document().is_some() && self.note != Some(Note::Changed);
-        looks
-            .then_some(PdfEffect::Ask(Ask::Look))
-            .into_iter()
-            .collect()
+        if self.note == Some(Note::Changed) {
+            return Vec::new();
+        }
+        self.ask(Ask::Look)
+    }
+
+    /// `ask` for the open file, if there is one.
+    fn ask(&self, ask: Ask) -> Vec<PdfEffect> {
+        let is_open = self.document().is_some();
+        is_open.then_some(PdfEffect::Ask(ask)).into_iter().collect()
     }
 
     /// What the worker is asked for now, when that is something else than before.
@@ -804,6 +853,7 @@ impl PdfViewer {
             }
             PdfKey::PickAll => self.pick_all(),
             PdfKey::Copy => return self.copy(),
+            PdfKey::Print => return self.ask(Ask::Hold),
             PdfKey::Find => return self.open_find(),
             PdfKey::FindNext => return self.turn(false),
             PdfKey::FindPrevious => return self.turn(true),

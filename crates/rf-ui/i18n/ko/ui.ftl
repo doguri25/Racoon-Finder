@@ -396,6 +396,7 @@ pdf-pages = 쪽
 pdf-locked = 암호로 잠긴 문서입니다. 암호를 입력하세요.
 pdf-wrong-password = 암호가 맞지 않습니다. 다시 입력하세요.
 pdf-drawing = 쪽을 그리는 중…
+pdf-print = 인쇄…
 
 ## 트레이 아이콘의 메뉴
 

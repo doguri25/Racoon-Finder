@@ -196,6 +196,8 @@ export component ViewerNote inherits Rectangle {
     in property <length> room;
     // Reading the file again helps with it.
     in property <bool> reloads;
+    // What the button at its end says.
+    in property <string> close: Tr.text-note-close;
     callback reload();
     callback seen();
 
@@ -229,7 +231,7 @@ export component ViewerNote inherits Rectangle {
             }
         }
         NoteButton {
-            text: Tr.text-note-close;
+            text: root.close;
             clicked => {
                 root.seen();
             }

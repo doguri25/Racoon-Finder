@@ -665,7 +665,7 @@ pub fn found_places() -> Vec<Place> {
 /// engine shut down, the questions released) and waits for it. The jobs under way are stopped
 /// as at any other end, and the next start offers them again. Nothing when there is no
 /// controller or the end is done. Blocks the thread of the event loop (on macOS the main
-/// thread, while the system waits to end the process) for [`END_WAIT`] at most, about 12.5 s.
+/// thread, while the system waits to end the process) for [`END_WAIT`] at most, about 32.5 s.
 pub fn end_at_exit() {
     if let Some(Some(pending)) = windows::with_active(Controller::end_for_exit) {
         let _ = pending.join();
@@ -689,13 +689,19 @@ pub const CLEAR_AT_END: Duration = Duration::from_millis(500);
 /// ([`CLEAR_AT_END`], 0.5 s), the settings ([`FINAL_SAVE_WAIT`], 2 s), the update's check or
 /// download that stops ([`update::STOP_WAIT`], 1 s), the jobs ([`QUIT_TIMEOUT`], 5 s) and the
 /// journal's last records after them ([`rf_jobs::JOURNAL_GRACE`], 2 s), and the last
-/// notifications ([`NOTICE_WAIT`], 2 s).
+/// notifications ([`NOTICE_WAIT`], 2 s), and the pages on their way to a printer ([`PRINT_WAIT`],
+/// 20 s).
 pub const END_WAIT: Duration = CLEAR_AT_END
     .saturating_add(FINAL_SAVE_WAIT)
     .saturating_add(update::STOP_WAIT)
     .saturating_add(QUIT_TIMEOUT)
     .saturating_add(rf_jobs::JOURNAL_GRACE)
-    .saturating_add(NOTICE_WAIT);
+    .saturating_add(NOTICE_WAIT)
+    .saturating_add(PRINT_WAIT);
+
+/// How long the app's end waits for the pages of a document that are on their way to a printer:
+/// what is not there by then is not printed.
+const PRINT_WAIT: Duration = Duration::from_secs(20);
 
 /// What the app's end does on a worker, after the windows' part ([`End`]): the cancelled cuts
 /// the clipboard may still hold are emptied (waiting [`CLEAR_AT_END`] at most for them all; one
@@ -705,7 +711,8 @@ pub const END_WAIT: Duration = CLEAR_AT_END
 /// engine shuts down and the jobs' questions are released ([`Jobs::close_down`]), the copies made
 /// of files in archives to open them are deleted ([`Files::delete_copies`]), and the last
 /// notification, of the jobs that ended behind the tray icon, is waited for ([`NOTICE_WAIT`] at
-/// most). Blocks: a worker's.
+/// most), and so are the pages on their way to a printer ([`PRINT_WAIT`] at most). Blocks: a
+/// worker's.
 fn end_work(end: End) {
     let End {
         jobs,
@@ -736,6 +743,7 @@ fn end_work(end: End) {
     files.delete_copies();
     // The last notification is not cut off by the end of the app.
     notifier.wait_idle(NOTICE_WAIT);
+    crate::pdf::print::finish(PRINT_WAIT);
 }
 
 /// The end at the loop's exit apart from the controller ([`Controller::end_for_exit`]): the

@@ -23,3 +23,9 @@ pdf-page-name = Page { $number }
 pdf-no-letters = There is no text to copy in the selection
 # $address: a web address. The app shows it and does not open it.
 pdf-web = This link leads to the web: { $address }
+# $page: which of the pages is on its way. $all: how many there are.
+pdf-printing = Printing page { $page } of { $all }…
+pdf-printed = Sent to the printer
+# $pages: the numbers of the pages.
+pdf-printed-blank = Some pages could not be drawn and were printed blank: { $pages }
+pdf-not-printed = The document could not be printed

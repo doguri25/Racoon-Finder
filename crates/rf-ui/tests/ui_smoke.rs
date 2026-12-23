@@ -15570,6 +15570,7 @@ fn pdf_window() -> (PdfWindow, Calls) {
     let window = ui_bridge::new_pdf_window().expect("PdfWindow builds");
     window.window().set_size(LogicalSize::new(1000.0, 720.0));
     window.set_keys(ui_bridge::pdf_keys(Os::Windows));
+    window.set_prints(true);
     window.set_name("보고서.pdf".into());
     window.set_document_title("분기 보고".into());
     window.set_place("1 / 2".into());
@@ -15645,10 +15646,34 @@ fn pdf_window() -> (PdfWindow, Calls) {
     window.on_page_picked(move |index| record.note(format!("small {index}")));
     let record = calls.clone();
     window.on_note_seen(move || record.note("seen".to_owned()));
+    let record = calls.clone();
+    window.on_printing_stopped(move || record.note("stopped".to_owned()));
     window.show().expect("the window shows");
     slint::platform::update_timers_and_animations();
     calls.take();
     (window, calls)
+}
+
+/// What is said over the pages goes with its button, which stops the printing while that goes on.
+#[test]
+fn the_note_of_the_pdf_viewer_stops_the_printing() {
+    let (window, calls) = pdf_window();
+    let press = |label: &str| {
+        let buttons = buttons_in_order(&window);
+        let button = buttons.iter().find(|(_, name)| name == label);
+        let (button, _) = button.unwrap_or_else(|| panic!("no button {label}"));
+        button.invoke_accessible_default_action();
+        calls.take()
+    };
+    window.set_note("인쇄하는 중… 2 / 3쪽".into());
+    window.set_note_stops(true);
+    assert_eq!(press("취소"), ["stopped"]);
+    window.set_note_stops(false);
+    assert_eq!(press("닫기"), ["seen"]);
+    // A system without a way to print has no button for it.
+    window.set_prints(false);
+    let buttons = buttons_in_order(&window);
+    assert!(buttons.iter().all(|(_, name)| name != "인쇄…"));
 }
 
 #[test]
@@ -15671,6 +15696,7 @@ fn every_button_of_the_pdf_viewer_has_a_name() {
             ("쪽 번호: 1 / 2", "GoToPage"),
             ("찾기", "Find"),
             ("복사", "Copy"),
+            ("인쇄…", "Print"),
             ("축소", "Smaller"),
             ("확대", "Larger"),
             ("너비에 맞추기", "FitWidth"),
@@ -15920,7 +15946,7 @@ fn the_buttons_of_the_pdf_viewer_fit_in_a_narrow_window() {
             window.window().set_size(LogicalSize::new(width, 480.0));
             slint::platform::update_timers_and_animations();
             let buttons = buttons_in_order(&window);
-            assert_eq!(buttons.len(), 15);
+            assert_eq!(buttons.len(), 16);
             for row in [&buttons[..5], &buttons[5..]] {
                 let mut end = 0.0;
                 for (button, name) in row {

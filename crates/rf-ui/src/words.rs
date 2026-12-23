@@ -3958,6 +3958,9 @@ pub fn pdf_page_name(page: usize) -> String {
     t("pdf-page-name", &[("number", number)])
 }
 
+/// How many pages are named that could not be printed.
+const MOST_NUMBERS: usize = 10;
+
 /// What is said over the pages of a PDF file.
 pub fn pdf_note(note: &pdf_viewer::Note) -> String {
     let said = match note {
@@ -3972,6 +3975,25 @@ pub fn pdf_note(note: &pdf_viewer::Note) -> String {
         pdf_viewer::Note::Web(address) => {
             return t("pdf-web", &[("address", address.as_str().into())]);
         }
+        // The page that is on its way.
+        pdf_viewer::Note::Printing(done, all) => {
+            let page = grouped(done.saturating_add(1).min(*all) as u64);
+            let all = grouped(*all as u64);
+            return t(
+                "pdf-printing",
+                &[("page", page.into()), ("all", all.into())],
+            );
+        }
+        pdf_viewer::Note::Printed => t_static("pdf-printed"),
+        pdf_viewer::Note::Blank(pages) => {
+            let number = |page: &usize| grouped(page.saturating_add(1) as u64);
+            let mut numbers: Vec<String> = pages.iter().take(MOST_NUMBERS).map(number).collect();
+            if pages.len() > MOST_NUMBERS {
+                numbers.push("…".to_owned());
+            }
+            return t("pdf-printed-blank", &[("pages", numbers.join(", ").into())]);
+        }
+        pdf_viewer::Note::NotPrinted => t_static("pdf-not-printed"),
     };
     said.to_owned()
 }

@@ -423,6 +423,7 @@ pdf-pages = Pages
 pdf-locked = This document is password-protected. Enter its password.
 pdf-wrong-password = The password is not correct. Enter it again.
 pdf-drawing = Drawing the page…
+pdf-print = Print…
 
 ## The tray icon's menu
 

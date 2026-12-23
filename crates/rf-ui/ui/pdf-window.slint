@@ -28,6 +28,7 @@ export enum PdfAct {
     pairs,
     side,
     copy,
+    print,
     find,
     find-next,
     find-previous,
@@ -107,6 +108,7 @@ export struct PdfKeys {
     pairs: string,
     side: string,
     copy: string,
+    print: string,
     find: string,
     find-next: string,
     find-previous: string,
@@ -516,6 +518,10 @@ export component PdfWindow inherits Window {
     // The note goes away by itself; F5 helps with it.
     in property <bool> note-passes;
     in property <bool> note-reloads;
+    // It is of the printing, which can be stopped.
+    in property <bool> note-stops;
+    // The system prints.
+    in property <bool> prints;
     // Which page of how many the screen is at, and how large they show.
     in property <string> place;
     in property <string> zoom;
@@ -571,6 +577,7 @@ export component PdfWindow inherits Window {
     callback page-picked(index: int);
     callback listed(first: int, count: int);
     callback note-seen();
+    callback printing-stopped();
 
     title: root.window-title;
     icon: @image-url("app-icon.png");
@@ -906,11 +913,16 @@ export component PdfWindow inherits Window {
             room: parent.width;
             note: root.note;
             reloads: root.note-reloads;
+            close: root.note-stops ? Tr.common-cancel : Tr.text-note-close;
             reload => {
                 root.act(PdfAct.reload);
             }
             seen => {
-                root.note-seen();
+                if (root.note-stops) {
+                    root.printing-stopped();
+                } else {
+                    root.note-seen();
+                }
             }
         }
     }
@@ -1036,6 +1048,15 @@ export component PdfWindow inherits Window {
                     enabled: root.has-picked;
                     clicked => {
                         root.act(PdfAct.copy);
+                    }
+                }
+                if root.prints: ToolButton {
+                    icon: "print";
+                    label: Tr.pdf-print;
+                    keys: root.keys.print;
+                    enabled: root.shown;
+                    clicked => {
+                        root.act(PdfAct.print);
                     }
                 }
                 ToolButton {

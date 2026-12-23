@@ -29,9 +29,11 @@ use slint::SharedPixelBuffer;
 use crate::file_reader::{OpenFile, Tell};
 use crate::loader::{followed, is_locked};
 use crate::state::pdf_pictures::{Drawing, Kind, Pixels};
-use crate::state::pdf_viewer::{Ask, Document, NoDocument, Told};
+use crate::state::pdf_viewer::{Ask, Document, FileHeld, NoDocument, Told};
 use crate::state::text_search::{Ended, Hits, MOST_HITS, Point, Search};
 use crate::text::LARGEST_IN_ARCHIVE;
+
+pub mod print;
 
 /// How much of a file is read before its token is looked at again.
 const PART: u64 = 4 * 1024 * 1024;
@@ -215,6 +217,10 @@ impl OpenFile for OpenPdf {
                 });
             }
             Ask::Look => self.look(),
+            Ask::Hold => (self.tell)(Told::Held(FileHeld {
+                bytes: Arc::clone(&self.bytes),
+                password: self.password.clone(),
+            })),
         }
     }
 
