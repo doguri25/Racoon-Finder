@@ -1380,6 +1380,10 @@ impl ReadStream for FaultyReader {
             ranges: ranges.clone(),
         }))
     }
+
+    fn go_direct(&mut self) -> bool {
+        self.inner.go_direct()
+    }
 }
 
 /// A file a [`FaultyProvider`] writes, with the faults of its `open_write` number.
@@ -1557,6 +1561,10 @@ impl WriteStream for FaultyWriter<dyn WriteStream> {
             },
         };
         Err(Error::io("write_hole", self.path.clone(), error))
+    }
+
+    fn go_direct(&mut self) -> bool {
+        self.stream().is_ok_and(|stream| stream.go_direct())
     }
 }
 

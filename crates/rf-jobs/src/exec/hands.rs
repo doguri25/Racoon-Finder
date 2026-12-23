@@ -88,7 +88,7 @@ pub(super) fn write(desk: &mut dyn Desk, piece: &Piece, verify: Verify) -> Resul
         halves: verify == Verify::No,
         seen: 0,
     };
-    let filled = write_content(&mut half, from, &mut *reader, begun, &piece.temp)?;
+    let filled = write_content(&mut half, from, &mut *reader, begun, &piece.temp, None)?;
     let rest = half.rest();
     filled.writer.leave().at(Stage::Write)?;
     Ok(Written {

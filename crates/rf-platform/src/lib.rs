@@ -5,6 +5,7 @@ pub mod bounded;
 pub mod bundle;
 pub mod clipboard;
 pub mod desktop;
+pub mod direct;
 pub mod disk;
 pub mod dnd;
 pub mod fileid;
@@ -36,6 +37,7 @@ pub use attrs::{
 pub use bundle::{
     TrashBlock, app_bundle_of, can_trash_app_bundle, move_app_bundle_to_trash, trash_block_by_path,
 };
+pub use direct::{Block, Direct};
 pub use disk::{DiskId, disk_of};
 pub use fileid::{file_identity, metadata_identity, resolved_file_identity};
 pub use fsops::{

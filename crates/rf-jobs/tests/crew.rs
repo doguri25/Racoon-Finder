@@ -1,5 +1,5 @@
-//! The small files of a copy, or of a move to another disk, which go in groups and through several hands (XFER-04): what comes of
-//! them is what comes of files that are copied one after the other.
+//! The small files of a copy, or of a move to another disk, which go in groups and through several hands
+//! (XFER-04): what comes of them is what comes of files that are copied one after the other.
 
 mod common;
 

@@ -16,9 +16,10 @@ use rf_jobs::testkit::{
 use rf_jobs::{
     Checkpoints, Conflict, ConflictAction, ConflictAnswer, ConflictPolicy, EngineConfig,
     ErrorAnswer, IncompleteJob, Issue, ItemFailure, JobEngine, JobEvent, JobId, JobReport, JobSpec,
-    JobState, NonInteractive, Outcome, Partial, PreflightAnswer, Resolver, Resumes, TransferMode,
-    TransferOptions, Verify, temp_name,
+    JobState, LargeFiles, NonInteractive, Outcome, Partial, PreflightAnswer, Resolver, Resumes,
+    TransferMode, TransferOptions, Verify, temp_name,
 };
+use rf_vfs::Medium;
 
 const WAIT: Duration = Duration::from_secs(20);
 const MIB: u64 = 1 << 20;
@@ -30,10 +31,18 @@ const EACH_MIB: Checkpoints = Checkpoints {
     time: Duration::ZERO,
 };
 
+/// From this size on a file is read ahead here, and goes around the memory of the system.
+const LARGER: u64 = 8 * MIB;
+
 /// An engine over `disk`, with its journal in the folder `state` of `f`.
 fn start(f: &Fx, disk: &Arc<FaultyProvider>) -> (JobEngine, Receiver<JobEvent>) {
     let mut config = EngineConfig::new(disk.vfs(), Arc::new(NonInteractive)).with_journal(state(f));
     config.checkpoints = EACH_MIB;
+    config.large_files = LargeFiles {
+        ahead: LARGER,
+        direct: LARGER,
+        block: None,
+    };
     JobEngine::start(config)
 }
 
@@ -140,6 +149,45 @@ fn a_large_copy_cut_off_goes_on_where_it_was() {
         assert_eq!(mtime(&f.dst.join("a.bin")), at(1_000_000));
         assert!(shutdown_with_grace(&engine, WAIT, WAIT));
         assert_nothing_left(&f);
+    }
+}
+
+/// The one that is read ahead is noted after each MiB, and the one that goes around the memory of the
+/// system after each of its blocks, of 8 MiB. What was noted is on the disk.
+#[test]
+fn a_file_copied_as_a_large_one_goes_on_where_it_was() {
+    let length = 20 * MIB + 123;
+    for (medium, notes, end) in [
+        (Medium::Unknown, 17, 17 * MIB),
+        (Medium::Solid, 2, 16 * MIB),
+    ] {
+        for verify in [Verify::No, Verify::Xxh3] {
+            let f = fx();
+            let path = f.src.join("a.bin");
+            std::fs::write(&path, pattern(length)).unwrap();
+            let options = TransferOptions {
+                verify,
+                ..TransferOptions::default()
+            };
+            let job = spec(TransferMode::Copy, &[path], &f.dst, options);
+            let crash = Fault::Crash {
+                file: 0,
+                after: 17 * MIB + 10,
+            };
+            let disk = FaultyProvider::local(vec![crash, Fault::Medium(medium)]);
+            killed(&f, &disk, job, notes);
+            let disk = FaultyProvider::local(vec![Fault::Medium(medium)]);
+            let (engine, events, job, removed) = next_start(&f, &disk);
+            assert_eq!(removed, 0);
+            let report = go_on(&engine, &events, &job);
+            assert_eq!(report.outcome, Outcome::Completed, "{report:?}");
+            assert_eq!(report.warnings, [], "{medium:?} {verify:?}");
+            assert_eq!(report.done.bytes, report.planned.bytes);
+            assert_eq!(disk.resumed(), [end]);
+            assert!(std::fs::read(f.dst.join("a.bin")).unwrap() == pattern(length));
+            assert!(shutdown_with_grace(&engine, WAIT, WAIT));
+            assert_nothing_left(&f);
+        }
     }
 }
 

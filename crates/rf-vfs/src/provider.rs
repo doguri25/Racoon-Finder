@@ -113,6 +113,15 @@ pub trait ReadStream: Read + Seek + Send + Debug {
     fn data_ranges(&mut self) -> Result<Option<DataRanges>> {
         Ok(None)
     }
+
+    /// Reads on from the disk itself, and not through the memory the system keeps of files (XFER-03),
+    /// for as long as it is read a whole [`Block`](rf_platform::Block) at a time. A stream that cannot,
+    /// or that is not where a sector begins, says `false` and is read as before; so is any stream once
+    /// something else is asked of it. What is read is the same. The default implementation says
+    /// `false`.
+    fn go_direct(&mut self) -> bool {
+        false
+    }
 }
 
 impl ReadStream for std::fs::File {}
@@ -151,6 +160,12 @@ pub trait WriteStream: Write + Send + Debug {
     /// `Ok(false)` means that this stream cannot do it. The default implementation always says so.
     fn checkpoint(&mut self) -> Result<bool> {
         Ok(false)
+    }
+
+    /// Writes on to the disk itself, as [`ReadStream::go_direct`] reads. The last piece of the file may
+    /// be shorter than a block. The file still has to be finished to be there for sure.
+    fn go_direct(&mut self) -> bool {
+        false
     }
 }
 

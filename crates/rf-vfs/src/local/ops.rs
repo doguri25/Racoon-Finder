@@ -5,6 +5,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::time::SystemTime;
 
 use rf_core::{Error, ErrorKind, Result, VPath};
+use rf_platform::Direct;
 
 use super::native;
 use crate::names::{LOCAL_GUARD, fold_name};
@@ -254,6 +255,7 @@ pub(super) fn open_read(path: &VPath) -> Result<Box<dyn ReadStream>> {
     Ok(Box::new(LocalReader {
         file,
         path: path.clone(),
+        direct: None,
     }))
 }
 
@@ -269,16 +271,27 @@ pub(super) fn open_read_back(path: &VPath) -> Result<Box<dyn Read + Send>> {
 struct LocalReader {
     file: File,
     path: VPath,
+    /// While it is read around the cache of the system.
+    direct: Option<Direct>,
 }
 
 impl Read for LocalReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(direct) = &mut self.direct {
+            if let Some(got) = direct.read(&self.file, buf)? {
+                return Ok(got);
+            }
+            self.direct = None;
+        }
         self.file.read(buf)
     }
 }
 
 impl Seek for LocalReader {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        if let Some(direct) = self.direct.take() {
+            direct.leave(&self.file)?;
+        }
         self.file.seek(pos)
     }
 }
@@ -298,6 +311,13 @@ impl ReadStream for LocalReader {
         rf_platform::file_data_ranges(&self.file)
             .map_err(|e| Error::io("data_ranges", self.path.clone(), e))
     }
+
+    fn go_direct(&mut self) -> bool {
+        if self.direct.is_none() {
+            self.direct = Direct::new(&self.file, false).ok();
+        }
+        self.direct.is_some()
+    }
 }
 
 /// Opens `path` for writing as `mode` says.
@@ -316,6 +336,7 @@ pub(super) fn open_write(path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteS
         path: path.clone(),
         appends: mode == WriteMode::Append,
         holes: Holes::Untried,
+        direct: None,
     }))
 }
 
@@ -334,6 +355,7 @@ pub(super) fn open_resumed(path: &VPath, at: u64) -> Result<Box<dyn WriteStream>
         path: path.clone(),
         appends: false,
         holes: Holes::Untried,
+        direct: None,
     }))
 }
 
@@ -408,6 +430,8 @@ struct LocalWriter {
     /// Whether it was opened with `WriteMode::Append`.
     appends: bool,
     holes: Holes,
+    /// While it is written around the cache of the system.
+    direct: Option<Direct>,
 }
 
 /// What a [`LocalWriter`] knows about leaving holes in its file.
@@ -453,6 +477,12 @@ impl LocalWriter {
 
 impl Write for LocalWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(direct) = &mut self.direct {
+            if let Some(written) = direct.write(&self.file, buf)? {
+                return Ok(written);
+            }
+            self.direct = None;
+        }
         self.file.write(buf)
     }
 
@@ -491,10 +521,20 @@ impl WriteStream for LocalWriter {
             return Ok(false);
         }
         let fail = |e| Error::io("write_hole", self.path.clone(), e);
+        if let Some(direct) = self.direct.take() {
+            direct.leave(&self.file).map_err(fail)?;
+        }
         let offset = i64::try_from(len).map_err(|_| fail(io::ErrorKind::InvalidInput.into()))?;
         self.file.seek(SeekFrom::Current(offset)).map_err(fail)?;
         self.holes = Holes::Made;
         Ok(true)
+    }
+
+    fn go_direct(&mut self) -> bool {
+        if self.direct.is_none() && !self.appends {
+            self.direct = Direct::new(&self.file, true).ok();
+        }
+        self.direct.is_some()
     }
 }
 

@@ -82,7 +82,7 @@ use rf_vfs::Vfs;
 
 use crate::claims::{self, Claims, MOST_TOGETHER, Scheduling};
 use crate::control::Control;
-use crate::exec::{Checkpoints, ExecEnv, ExecEvent, Missing, execute, remove_left};
+use crate::exec::{Checkpoints, ExecEnv, ExecEvent, LargeFiles, Missing, execute, remove_left};
 use crate::id::JobId;
 use crate::journal::{self, IncompleteJob, JournalHandle, Record, Recovered};
 use crate::progress::Progress;
@@ -206,6 +206,8 @@ pub struct EngineConfig {
     /// When the copy of a large file is noted in the journal, so that the next start can go on with
     /// it.
     pub checkpoints: Checkpoints,
+    /// From which size on a file is read ahead, and goes around the memory of the system.
+    pub large_files: LargeFiles,
 }
 
 impl EngineConfig {
@@ -219,6 +221,7 @@ impl EngineConfig {
             lanes: Arc::new(DefaultLanes),
             naming_os: Os::CURRENT,
             checkpoints: Checkpoints::default(),
+            large_files: LargeFiles::default(),
         }
     }
 
@@ -239,6 +242,7 @@ impl fmt::Debug for EngineConfig {
             .field("lanes", &self.lanes)
             .field("naming_os", &self.naming_os)
             .field("checkpoints", &self.checkpoints)
+            .field("large_files", &self.large_files)
             .finish_non_exhaustive()
     }
 }
@@ -346,6 +350,7 @@ impl JobEngine {
             lanes,
             naming_os,
             checkpoints,
+            large_files,
         } = config;
         let (subscriber, events) = mpsc::channel();
         let shared = Arc::new(Shared {
@@ -354,6 +359,7 @@ impl JobEngine {
             lanes,
             naming_os,
             checkpoints,
+            large_files,
             state: Mutex::new(State::new(subscriber)),
             job_ready: Condvar::new(),
         });
@@ -823,6 +829,7 @@ struct Shared {
     lanes: Arc<dyn LanePolicy>,
     naming_os: Os,
     checkpoints: Checkpoints,
+    large_files: LargeFiles,
     state: Mutex<State>,
     /// Signalled when a lane may have a job to take: one was queued or resumed, one that was in the
     /// way of others went or was moved, what one works on became known, or the engine shut down.
@@ -955,6 +962,7 @@ impl Shared {
         let env = ExecEnv::new(&self.vfs, self.resolver.as_ref())
             .naming_os(self.naming_os)
             .control(control)
+            .large_files(self.large_files)
             .on_event(&on_event);
         let env = if journaled {
             env.journal(&journal).checkpoints(self.checkpoints)
@@ -1610,6 +1618,7 @@ mod tests {
             lanes: Arc::new(DefaultLanes),
             naming_os: Os::CURRENT,
             checkpoints: Checkpoints::default(),
+            large_files: LargeFiles::default(),
             state: Mutex::new(state),
             job_ready: Condvar::new(),
         });

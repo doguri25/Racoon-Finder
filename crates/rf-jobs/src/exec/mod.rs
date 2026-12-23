@@ -1,5 +1,6 @@
 //! Running one job to its end on the calling thread: plan, run, report.
 
+mod ahead;
 mod away;
 mod check;
 mod delete;
@@ -49,6 +50,7 @@ use self::file::Source;
 use self::hands::Piece;
 use self::lately::Lately;
 
+pub use self::ahead::LargeFiles;
 pub use self::away::{Missing, Patience};
 pub use self::partial::Checkpoints;
 pub(crate) use self::partial::remove_left;
@@ -95,6 +97,7 @@ pub struct ExecEnv<'a> {
     on_event: Option<&'a dyn Fn(ExecEvent)>,
     journal: Option<&'a JournalHandle>,
     checkpoints: Checkpoints,
+    large_files: LargeFiles,
     patience: Patience,
 }
 
@@ -110,6 +113,7 @@ impl<'a> ExecEnv<'a> {
             on_event: None,
             journal: None,
             checkpoints: Checkpoints::default(),
+            large_files: LargeFiles::default(),
             patience: Patience::default(),
         }
     }
@@ -118,6 +122,13 @@ impl<'a> ExecEnv<'a> {
     #[must_use]
     pub fn patience(mut self, patience: Patience) -> Self {
         self.patience = patience;
+        self
+    }
+
+    /// Copies large files as `rule` says.
+    #[must_use]
+    pub fn large_files(mut self, rule: LargeFiles) -> Self {
+        self.large_files = rule;
         self
     }
 
@@ -168,6 +179,7 @@ impl fmt::Debug for ExecEnv<'_> {
             .field("on_event", &self.on_event.is_some())
             .field("journal", &self.journal)
             .field("checkpoints", &self.checkpoints)
+            .field("large_files", &self.large_files)
             .field("patience", &self.patience)
             .finish_non_exhaustive()
     }

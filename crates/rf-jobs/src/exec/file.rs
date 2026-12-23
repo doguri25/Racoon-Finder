@@ -7,8 +7,9 @@ use std::ops::Range;
 use std::path::{Component, Path};
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath};
-use rf_vfs::{DataRanges, MetadataPatch, Provider, ReadStream, RenameMode, WriteStream};
+use rf_vfs::{Block, DataRanges, MetadataPatch, Provider, ReadStream, RenameMode, WriteStream};
 
+use super::ahead::{self, Ahead, Large, Read};
 use super::check::{self, Sum, Tally};
 use super::desk::Desk;
 use super::lately::Committed;
@@ -238,7 +239,9 @@ fn finish_copy(
     let Goal { dst, target, .. } = goal;
     // The writer is closed before the guard of the caller removes the file (Windows does not remove an
     // open file).
-    let Filled { writer, sum, notes } = write_content(ctx, from, &mut *reader, begun, tmp)?;
+    let large = Large::of(ctx, from, dst, tmp);
+    let filled = write_content(ctx, from, &mut *reader, begun, tmp, large)?;
+    let Filled { writer, sum, notes } = filled;
     writer.finish().at(Stage::Write)?;
     drop(reader);
     if let Some(written) = sum {
@@ -490,13 +493,15 @@ pub(super) struct Filled {
 ///
 /// The planned size of the source decides whether the first chunk gets its own progress event,
 /// and how large the buffer is ([`buffer_for`]).
-/// A source that grew after the plan only takes more chunks.
+/// A source that grew after the plan only takes more chunks. The content of a `large` file goes as that
+/// says, unless its holes are kept.
 pub(super) fn write_content(
     desk: &mut dyn Desk,
     from: Source<'_>,
     reader: &mut dyn ReadStream,
     begun: Begun,
     tmp: &VPath,
+    large: Option<Large>,
 ) -> Result<Filled, Failed> {
     let Begun {
         mut writer,
@@ -511,26 +516,33 @@ pub(super) fn write_content(
         None
     };
     let size = from.entry.size;
-    let mut content = Content {
+    let mut sink = Sink {
         desk,
-        reader,
         writer: &mut *writer,
         source: from.path,
         tmp,
-        buf: vec![0; buffer_for(size)],
         first_of_large: at == 0 && size > bytes(COPY_CHUNK),
         tally,
         notes: notes.filter(|_| layout.is_none()),
     };
-    let copied = match layout {
-        Some(layout) => content.sparse(&layout),
-        None => content.rest(),
+    let copied = if let (None, Some(large)) = (&layout, large) {
+        copy_large(&mut sink, reader, large)
+    } else {
+        let mut content = Content {
+            sink: &mut sink,
+            reader,
+            buf: Block::new(buffer_for(size)),
+        };
+        match &layout {
+            Some(layout) => content.sparse(layout),
+            None => content.rest(),
+        }
     };
-    if let (Err(failed), Some(notes)) = (&copied, &mut content.notes) {
-        notes.cut_off(content.desk, failed);
+    if let (Err(failed), Some(notes)) = (&copied, &mut sink.notes) {
+        notes.cut_off(sink.desk, failed);
     }
     copied?;
-    let Content { tally, notes, .. } = content;
+    let Sink { tally, notes, .. } = sink;
     Ok(Filled {
         writer,
         sum: tally.map(Tally::sum),
@@ -574,16 +586,46 @@ fn usable(ranges: &[Range<u64>], len: u64) -> bool {
         && ranges.windows(2).all(|pair| pair[0].end <= pair[1].start)
 }
 
-/// The content of one file on its way from the reader to the writer, through one buffer.
-/// Everything it writes, holes too, is counted at the desk ([`Desk::count`]), so a step that fails
-/// takes all of it back; a pause or a cancel stops it between two chunks.
-struct Content<'a> {
-    desk: &'a mut dyn Desk,
+/// Copies the content of a large file, from where `reader` is to its end, as `large` says. What a disk
+/// does not take so goes as that of any file.
+fn copy_large(
+    sink: &mut Sink<'_>,
+    reader: &mut dyn ReadStream,
+    large: Large,
+) -> Result<(), Failed> {
+    let direct = large.direct.filter(|_| {
+        let (read, written) = (reader.go_direct(), sink.writer.go_direct());
+        read || written
+    });
+    let block = direct.unwrap_or(COPY_CHUNK);
+    if large.ahead
+        && let Some(copied) = ahead::read_ahead(reader, block, |ahead| sink.take(ahead))
+    {
+        return copied;
+    }
+    Content {
+        sink,
+        reader,
+        buf: Block::new(block),
+    }
+    .rest()
+}
+
+/// The content of one file on its way from the reader to its copy, through one buffer. A pause or a
+/// cancel stops it between two chunks.
+struct Content<'a, 'b> {
+    sink: &'a mut Sink<'b>,
     reader: &'a mut dyn ReadStream,
+    buf: Block,
+}
+
+/// Where the content of a file goes. Everything that is written, holes too, is counted at the desk
+/// ([`Desk::count`]), so a step that fails takes all of it back.
+struct Sink<'a> {
+    desk: &'a mut dyn Desk,
     writer: &'a mut dyn WriteStream,
     source: &'a VPath,
     tmp: &'a VPath,
-    buf: Vec<u8>,
     /// Whether the next count is the first of a file larger than one chunk, which gets a
     /// progress event of its own.
     first_of_large: bool,
@@ -593,23 +635,85 @@ struct Content<'a> {
     notes: Option<Notes>,
 }
 
-impl Content<'_> {
+impl Sink<'_> {
+    /// Writes what is read ahead, to the end of it.
+    fn take(&mut self, ahead: &Ahead) -> Result<(), Failed> {
+        loop {
+            self.desk.check().at(Stage::Write)?;
+            match ahead.next() {
+                None => {}
+                Some(Ok(Read::Some(block, n))) => {
+                    self.write(&block[..n])?;
+                    self.keep_notes()?;
+                    ahead.give_back(block);
+                }
+                Some(Ok(Read::End)) => return Ok(()),
+                Some(Err(e)) => return Err(self.read_error(e)),
+            }
+        }
+    }
+
+    /// Notes how far the copy is, when it is time for that.
+    fn keep_notes(&mut self) -> Result<(), Failed> {
+        if let Some(notes) = &mut self.notes
+            && !notes.keep(self.desk, self.writer)?
+        {
+            self.notes = None;
+        }
+        Ok(())
+    }
+
+    /// Writes `content` and counts it.
+    fn write(&mut self, content: &[u8]) -> Result<(), Failed> {
+        self.writer
+            .write_all(content)
+            .map_err(|e| Failed::new(Stage::Write, Error::io("write", self.tmp.clone(), e)))?;
+        self.passed(content);
+        Ok(())
+    }
+
+    /// Counts `content`, which is in the copy now, and hashes it for the check. Of a copy that is checked
+    /// only half of it counts yet.
+    fn passed(&mut self, content: &[u8]) {
+        if let Some(notes) = &mut self.notes {
+            notes.add(content);
+        }
+        let counted = check::written(&mut self.tally, content);
+        self.count(counted);
+    }
+
+    /// Counts `n` more bytes of the source as copied.
+    fn count(&mut self, n: u64) {
+        let first = std::mem::take(&mut self.first_of_large);
+        self.desk.count(n, self.source, first);
+    }
+
+    /// The failure of reading the source.
+    fn read_error(&self, e: io::Error) -> Failed {
+        Failed::new(Stage::Read, Error::io("read", self.source.clone(), e))
+    }
+
+    /// The failure of a source that ended before the data it was found with: an
+    /// `UnexpectedEof` read error with the reason `SourceCutShort`.
+    fn cut_short(&self) -> Failed {
+        self.read_error(io::ErrorKind::UnexpectedEof.into())
+            .because(FailureReason::SourceCutShort)
+    }
+}
+
+impl Content<'_, '_> {
     /// Copies the rest of the reader, from where it is to its end.
     fn rest(&mut self) -> Result<(), Failed> {
         loop {
-            self.desk.check().at(Stage::Write)?;
+            self.sink.desk.check().at(Stage::Write)?;
             let n = match self.reader.read(&mut self.buf) {
                 Ok(0) => return Ok(()),
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(self.read_error(e)),
+                Err(e) => return Err(self.sink.read_error(e)),
             };
-            self.write(n)?;
-            if let Some(notes) = &mut self.notes
-                && !notes.keep(self.desk, self.writer)?
-            {
-                self.notes = None;
-            }
+            self.sink.write(&self.buf[..n])?;
+            self.sink.keep_notes()?;
         }
     }
 
@@ -634,9 +738,9 @@ impl Content<'_> {
         let now = self
             .reader
             .seek(SeekFrom::End(0))
-            .map_err(|e| self.read_error(e))?;
+            .map_err(|e| self.sink.read_error(e))?;
         if now < layout.len {
-            return Err(self.cut_short());
+            return Err(self.sink.cut_short());
         }
         self.seek(layout.len)?;
         self.rest()
@@ -646,15 +750,15 @@ impl Content<'_> {
     /// `UnexpectedEof`.
     fn exactly(&mut self, mut n: u64) -> Result<(), Failed> {
         while n > 0 {
-            self.desk.check().at(Stage::Write)?;
+            self.sink.desk.check().at(Stage::Write)?;
             let want = usize::try_from(n).map_or(self.buf.len(), |n| n.min(self.buf.len()));
             let got = match self.reader.read(&mut self.buf[..want]) {
-                Ok(0) => return Err(self.cut_short()),
+                Ok(0) => return Err(self.sink.cut_short()),
                 Ok(got) => got,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(self.read_error(e)),
+                Err(e) => return Err(self.sink.read_error(e)),
             };
-            self.write(got)?;
+            self.sink.write(&self.buf[..got])?;
             n -= bytes(got);
         }
         Ok(())
@@ -666,10 +770,10 @@ impl Content<'_> {
         if n == 0 {
             return Ok(());
         }
-        self.desk.check().at(Stage::Write)?;
-        let made = self.writer.write_hole(n).at(Stage::Write)?;
-        if made && self.tally.is_none() {
-            self.count(n);
+        self.sink.desk.check().at(Stage::Write)?;
+        let made = self.sink.writer.write_hole(n).at(Stage::Write)?;
+        if made && self.sink.tally.is_none() {
+            self.sink.count(n);
             return Ok(());
         }
         // The zeros are written, or only hashed: the check reads them back.
@@ -678,15 +782,15 @@ impl Content<'_> {
         loop {
             let chunk = usize::try_from(left).map_or(self.buf.len(), |n| n.min(self.buf.len()));
             if made {
-                self.passed(chunk);
+                self.sink.passed(&self.buf[..chunk]);
             } else {
-                self.write(chunk)?;
+                self.sink.write(&self.buf[..chunk])?;
             }
             left -= bytes(chunk);
             if left == 0 {
                 return Ok(());
             }
-            self.desk.check().at(Stage::Write)?;
+            self.sink.desk.check().at(Stage::Write)?;
         }
     }
 
@@ -695,45 +799,7 @@ impl Content<'_> {
         self.reader
             .seek(SeekFrom::Start(offset))
             .map(drop)
-            .map_err(|e| self.read_error(e))
-    }
-
-    /// Writes the first `n` bytes of the buffer and counts them.
-    fn write(&mut self, n: usize) -> Result<(), Failed> {
-        self.writer
-            .write_all(&self.buf[..n])
-            .map_err(|e| Failed::new(Stage::Write, Error::io("write", self.tmp.clone(), e)))?;
-        self.passed(n);
-        Ok(())
-    }
-
-    /// Counts the first `n` bytes of the buffer, which are in the copy now, and hashes them for the
-    /// check. Of a copy that is checked only half of them count yet.
-    fn passed(&mut self, n: usize) {
-        let content = &self.buf[..n];
-        if let Some(notes) = &mut self.notes {
-            notes.add(content);
-        }
-        let counted = check::written(&mut self.tally, content);
-        self.count(counted);
-    }
-
-    /// Counts `n` more bytes of the source as copied.
-    fn count(&mut self, n: u64) {
-        let first = std::mem::take(&mut self.first_of_large);
-        self.desk.count(n, self.source, first);
-    }
-
-    /// The failure of reading the source.
-    fn read_error(&self, e: io::Error) -> Failed {
-        Failed::new(Stage::Read, Error::io("read", self.source.clone(), e))
-    }
-
-    /// The failure of a source that ended before the data it was found with: an
-    /// `UnexpectedEof` read error with the reason `SourceCutShort`.
-    fn cut_short(&self) -> Failed {
-        self.read_error(io::ErrorKind::UnexpectedEof.into())
-            .because(FailureReason::SourceCutShort)
+            .map_err(|e| self.sink.read_error(e))
     }
 }
 
