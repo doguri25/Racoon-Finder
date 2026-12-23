@@ -273,11 +273,14 @@ fn a_line_is_gone_to_by_its_number() {
     let mut desk = Desk::of_lines(1000);
     desk.key(TextKey::GoToLine);
     assert_eq!(desk.viewer.bar(), Some(Bar::Line));
+    assert!(!desk.viewer.has_misread());
     desk.act(|viewer| viewer.go_to_line("없는 수"));
     assert_eq!(desk.viewer.bar(), Some(Bar::Line));
+    assert!(desk.viewer.has_misread());
     desk.act(|viewer| viewer.go_to_line("6,00"));
     desk.settle();
     assert_eq!(desk.viewer.bar(), None);
+    assert!(!desk.viewer.has_misread());
     // A third from the top, and picked.
     desk.shows(597);
     assert_eq!(desk.copied().as_deref(), Some("line 600\n"));
@@ -286,10 +289,13 @@ fn a_line_is_gone_to_by_its_number() {
     desk.settle();
     desk.shows(597);
     // Past the end: the last one.
-    desk.act(|viewer| viewer.go_to_line("99999999"));
-    desk.settle();
-    desk.shows(991);
-    assert_eq!(desk.copied().as_deref(), Some("line 1000\n"));
+    for number in ["99999999", "999999999999999999999999999999"] {
+        desk.key(TextKey::First);
+        desk.act(|viewer| viewer.go_to_line(number));
+        desk.settle();
+        desk.shows(991);
+        assert_eq!(desk.copied().as_deref(), Some("line 1000\n"));
+    }
     desk.act(|viewer| viewer.go_to_line("0"));
     desk.settle();
     desk.shows(1);
@@ -1115,7 +1121,7 @@ fn a_file_shows_its_bytes() {
     assert_eq!(desk.numbers()[..3], [of(0), of(1), of(2)]);
     assert!((desk.viewer.numbers_width() - 80.0).abs() < 0.1);
     // The place is written as it shows, or as programmers write it.
-    for place in ["1234", " 0x1234 ", "0000 1234", "0X1234"] {
+    for place in ["1234", " 0x1234 ", "0000 1234", "0X1234", "00001234h"] {
         desk.key(TextKey::First);
         desk.act(|viewer| viewer.go_to_line(place));
         desk.settle();
@@ -1127,15 +1133,131 @@ fn a_file_shows_its_bytes() {
             "{place}"
         );
     }
-    desk.act(|viewer| viewer.go_to_line("xyz"));
-    assert_eq!(desk.numbers()[3], Some(0x1230));
+    for place in ["xyz", "", "0x", "+20", "12:34"] {
+        desk.key(TextKey::GoToLine);
+        assert!(!desk.viewer.has_misread(), "{place}");
+        desk.act(|viewer| viewer.go_to_line(place));
+        assert_eq!(desk.numbers()[3], Some(0x1230), "{place}");
+        assert!(desk.viewer.has_misread(), "{place}");
+        assert_eq!(desk.viewer.bar(), Some(Bar::Line), "{place}");
+    }
     // Past the end there is the last row.
-    desk.act(|viewer| viewer.go_to_line("ffffffff"));
-    desk.settle();
-    assert_eq!(desk.numbers()[9], Some(99_984));
+    for place in ["ffffffff", "ffffffffffffffff", "fffffffffffffffff"] {
+        desk.key(TextKey::First);
+        desk.act(|viewer| viewer.go_to_line(place));
+        desk.settle();
+        assert_eq!(desk.numbers()[9], Some(99_984), "{place}");
+    }
     // They are not wrapped, whatever the settings say, and that stays as it was.
     desk.key(TextKey::Wrap);
     assert!(!desk.viewer.wraps() && desk.viewer.settings().wrap);
+}
+
+#[test]
+fn bytes_show_from_their_left_edge() {
+    let long = "abcdefghij".repeat(400);
+    let settings = TextSettings {
+        wrap: false,
+        ..TextSettings::default()
+    };
+    let mut desk = Desk::with(format!("{long}\n{long}\n").as_bytes(), settings);
+    desk.settle();
+    for _ in 0..30 {
+        desk.key(TextKey::Right);
+    }
+    desk.act(|viewer| viewer.choose(Way::Bytes));
+    desk.settle();
+    assert!(
+        desk.lines()[0].starts_with("61 62 63"),
+        "{:?}",
+        desk.lines()
+    );
+    // Read in another encoding, a text stays where it is.
+    desk.act(|viewer| viewer.choose(Way::Told));
+    desk.settle();
+    desk.key(TextKey::Right);
+    let before = desk.lines();
+    desk.act(|viewer| viewer.choose(Way::In(encoding_rs::WINDOWS_1252)));
+    desk.settle();
+    assert_eq!(desk.lines(), before);
+}
+
+#[test]
+fn to_the_bytes_and_back_leads_to_the_same_place() {
+    let mut text = String::new();
+    for line in 1..=5000 {
+        let _ = writeln!(text, "{line}");
+    }
+    let mut desk = Desk::new(text.as_bytes());
+    desk.settle();
+    desk.act(|viewer| viewer.go_to_line("3000"));
+    desk.settle();
+    let lines = desk.lines();
+    let mut bytes = Vec::new();
+    for round in 0..4 {
+        desk.act(|viewer| viewer.choose(Way::Bytes));
+        desk.settle();
+        bytes.push(desk.numbers());
+        desk.act(|viewer| viewer.choose(Way::Told));
+        desk.settle();
+        assert_eq!(desk.lines(), lines, "{round}");
+    }
+    assert!(bytes.iter().all(|rows| *rows == bytes[0]));
+    // Once somebody goes on among the bytes, the text goes there too.
+    desk.act(|viewer| viewer.choose(Way::Bytes));
+    desk.settle();
+    desk.key(TextKey::PageDown);
+    desk.act(|viewer| viewer.choose(Way::Told));
+    desk.settle();
+    assert_ne!(desk.lines(), lines);
+}
+
+#[test]
+fn picked_bytes_are_looked_for_whole() {
+    let mut bytes = vec![0_u8; 1000];
+    for at in [0x20, 0x90] {
+        bytes[at..at + 6].copy_from_slice(b"JF\x01\x02IF");
+    }
+    let mut desk = Desk::new(&bytes);
+    desk.act(|viewer| viewer.room(800.0, 200.0, 20.0, |size| size));
+    desk.settle();
+    // From the middle of the third row: half of a byte, digits and letters, letters without a
+    // shape.
+    for (from, to, wanted) in [
+        (10.0, 160.0, "4a 46 01 02 49 46"),
+        (30.0, 80.0, "46 01"),
+        (500.0, 560.0, "4a 46 01 02 49 46"),
+    ] {
+        desk.key(TextKey::Back);
+        desk.viewer.press(from, 45.0, false, false);
+        desk.act(|viewer| viewer.drag(to, 45.0, 200.0));
+        desk.key(TextKey::Find);
+        assert_eq!(desk.viewer.wording().text, wanted);
+        assert_eq!(desk.viewer.tally(), Tally::All(1, 2), "{wanted}");
+    }
+}
+
+#[test]
+fn marks_do_not_lie_over_each_other() {
+    let mut desk = Desk::new(&[0; 10_000]);
+    desk.act(|viewer| viewer.room(800.0, 200.0, 20.0, |size| size));
+    desk.settle();
+    desk.key(TextKey::Find);
+    desk.find("00 00 00");
+    desk.key(TextKey::Last);
+    for _ in 0..3 {
+        desk.key(TextKey::FindPrevious);
+        let mut currents = 0;
+        for line in 0..10 {
+            let mut marks = marks(&desk, line);
+            marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+            currents += marks.iter().filter(|mark| mark.2).count();
+            for pair in marks.windows(2) {
+                assert!(pair[0].1 <= pair[1].0, "{line}: {marks:?}");
+            }
+        }
+        assert!(currents > 0);
+    }
 }
 
 #[test]

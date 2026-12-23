@@ -378,6 +378,7 @@ export component FindBar inherits HorizontalLayout {
 export component NumberBar inherits HorizontalLayout {
     in property <length> bar-height;
     in property <string> label;
+    in property <bool> wrong;
     callback key(event: KeyEvent) -> EventResult;
     callback chosen(text: string);
     callback close();
@@ -397,6 +398,7 @@ export component NumberBar inherits HorizontalLayout {
     field := Field {
         hint: root.label;
         label: root.label;
+        wrong: root.wrong;
         key(event) => {
             // Enter goes there, with Shift too, which goes back in the search.
             event.text == Key.Return ? reject : root.key(event)

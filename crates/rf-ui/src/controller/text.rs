@@ -599,6 +599,7 @@ impl Controller {
         let bar = open.viewer.bar();
         window.set_finds(bar == Some(Bar::Find));
         window.set_asks_line(bar == Some(Bar::Line));
+        window.set_line_wrong(open.viewer.has_misread());
         if bar != before {
             match bar {
                 Some(Bar::Find) => window.invoke_focus_find(),

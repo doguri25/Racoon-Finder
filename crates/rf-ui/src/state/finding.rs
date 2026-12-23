@@ -79,8 +79,9 @@ impl Finding {
     }
 
     /// What is looked for is looked for among bytes from now on, or in text.
-    pub fn look_in_bytes(&mut self, in_bytes: bool) {
-        self.in_bytes = in_bytes;
+    /// Whether that is another way than before.
+    pub fn look_in_bytes(&mut self, in_bytes: bool) -> bool {
+        std::mem::replace(&mut self.in_bytes, in_bytes) != in_bytes
     }
 
     /// The search begins at `from` when it is written anew.

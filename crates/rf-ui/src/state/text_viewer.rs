@@ -255,11 +255,16 @@ pub struct TextViewer {
     numbered: bool,
     /// What shows once a file is open again: a share of the file, or its end.
     again: Option<Place>,
+    /// Where the row at the top was asked for when the way to read the file last changed. A row of
+    /// text and one of bytes seldom begin at the same place: to and fro would lead upwards.
+    came_from: Option<u64>,
     /// What of a line the wheel turned.
     rolled: f32,
     picked: Option<Picked>,
     finding: Finding,
     bar: Option<Bar>,
+    /// What was written for the number of a line is none.
+    misread: bool,
     note: Option<Note>,
     full_screen: bool,
 }
@@ -281,10 +286,12 @@ impl TextViewer {
             asked: None,
             numbered: false,
             again: None,
+            came_from: None,
             rolled: 0.0,
             picked: None,
             finding: Finding::default(),
             bar: None,
+            misread: false,
             note: None,
             full_screen: false,
         };
@@ -296,6 +303,7 @@ impl TextViewer {
         self.path = path;
         self.way = Way::Told;
         self.again = None;
+        self.came_from = None;
         self.bar = None;
         self.finding = Finding::default();
         self.sheet.to_left_edge();
@@ -331,6 +339,11 @@ impl TextViewer {
 
     pub fn bar(&self) -> Option<Bar> {
         self.bar
+    }
+
+    /// Whether what was written for the number of a line is none.
+    pub fn has_misread(&self) -> bool {
+        self.misread
     }
 
     pub fn wording(&self) -> &Wording {
@@ -423,7 +436,10 @@ impl TextViewer {
         if self.sheet.wraps() != self.wraps() {
             self.sheet.set_wraps(self.wraps());
         }
-        self.finding.look_in_bytes(facts.bytes);
+        if self.finding.look_in_bytes(facts.bytes) {
+            // Rows of bytes are short: far to the right there is nothing.
+            self.sheet.to_left_edge();
+        }
         let (place, goal) = match self.again.take() {
             Some(Place::End) => (Place::End, Goal::End),
             Some(place) => (place, Goal::Top),
@@ -623,24 +639,28 @@ impl TextViewer {
     }
 
     /// Goes to the line whose number was written, when it is one; among bytes, to the one whose
-    /// place was, in hexadecimal digits as the places show.
+    /// place was, in hexadecimal digits as the places show. One past the end leads to the end.
     pub fn go_to_line(&mut self, number: &str) -> Vec<TextEffect> {
         let place = if self.is_bytes() {
             let digits: String = number.split_whitespace().collect();
-            let digits = digits.trim_start_matches("0x").trim_start_matches("0X");
-            u64::from_str_radix(digits, 16).ok().map(Place::Byte)
+            let digits = digits.to_ascii_lowercase();
+            let digits = digits.strip_prefix("0x").unwrap_or(&digits);
+            let digits = digits.strip_suffix('h').unwrap_or(digits);
+            number_of(digits, 16).map(Place::Byte)
         } else {
             let digits: String = number.chars().filter(char::is_ascii_digit).collect();
-            let line = digits.parse::<u64>().ok();
-            line.map(|line| Place::Line(line.max(1)))
+            number_of(&digits, 10).map(|line| Place::Line(line.max(1)))
         };
-        match place.filter(|_| self.facts().is_some()) {
-            Some(place) => {
-                self.bar = None;
-                self.ask(place, Goal::Line)
-            }
-            None => Vec::new(),
+        if self.facts().is_none() {
+            return Vec::new();
         }
+        let Some(place) = place else {
+            self.misread = true;
+            return Vec::new();
+        };
+        self.bar = None;
+        self.misread = false;
+        self.ask(place, Goal::Line)
     }
 
     // --- Keys -----------------------------------------------------------------------------------
@@ -688,6 +708,7 @@ impl TextViewer {
             TextKey::GoToLine => {
                 let effects = self.close_bar();
                 self.bar = Some(Bar::Line);
+                self.misread = false;
                 effects
             }
         }
@@ -748,16 +769,28 @@ impl TextViewer {
             self.again = Some(if at >= 1.0 && shows < 1.0 {
                 Place::End
             } else {
-                Place::Byte(self.sheet.top().row)
+                Place::Byte(self.top_place())
             });
             self.finding.begin_at(self.origin());
         }
         self.open_file()
     }
 
+    /// The place in the file at the top of the screen: the one that was asked for, as long as the
+    /// row it is in is there.
+    fn top_place(&self) -> u64 {
+        let top = self.sheet.top().row;
+        let row = self.sheet.rows().find(|row| row.start == top);
+        let within = |at: &u64| row.is_some_and(|row| (row.start..row.next).contains(at));
+        self.came_from.filter(within).unwrap_or(top)
+    }
+
     /// Reads the file in this `way`, at the place that shows.
     pub fn choose(&mut self, way: Way) -> Vec<TextEffect> {
         self.way = way;
+        if !self.sheet.is_empty() {
+            self.came_from = Some(self.top_place());
+        }
         let effects = self.reload();
         // The same row has other bytes in its text now.
         self.finding.rows_changed();
@@ -917,24 +950,39 @@ impl TextViewer {
     fn open_find(&mut self) -> Vec<TextEffect> {
         let opens = self.bar != Some(Bar::Find);
         let words = self.picked_words();
-        let others = words.filter(|words| *words != self.wording().text);
+        let others = words.filter(|(_, words)| *words != self.wording().text);
         if !opens && others.is_none() {
             return Vec::new();
         }
         self.bar = Some(Bar::Find);
-        self.finding.begin_at(self.origin());
-        if let Some(words) = others {
+        if let Some((from, words)) = others {
+            self.finding.begin_at(from);
             self.finding.write_words(words);
+        } else {
+            self.finding.begin_at(self.origin());
         }
         self.look(None, false)
     }
 
-    /// What is picked, when it is a part of one row.
-    fn picked_words(&self) -> Option<String> {
+    /// What is picked, when it is a part of one row, and where it begins. Among bytes, those whose
+    /// digits or letters are picked, a half of one too.
+    fn picked_words(&self) -> Option<(Point, String)> {
         let (from, to) = self.picked?.range();
         let row = self.sheet.rows().find(|row| row.start == from.row)?;
+        if self.is_bytes() && from.row == to.row && from.at < to.at {
+            let all: Vec<u8> = hex::bytes(&row.text).collect();
+            let within = hex::within(from.at..to.at, all.len());
+            let from = Point {
+                row: row.start,
+                at: hex::column(within.start),
+            };
+            let picked = all.get(within)?;
+            let digits: Vec<String> = picked.iter().map(|byte| format!("{byte:02x}")).collect();
+            return (!digits.is_empty()).then(|| (from, digits.join(" ")));
+        }
         let words = (from.row == to.row).then(|| row.text.get(from.at..to.at))?;
-        words.filter(|words| !words.is_empty()).map(str::to_owned)
+        let words = words.filter(|words| !words.is_empty())?;
+        Some((from, words.to_owned()))
     }
 
     /// Where a search begins: at the place it is at, at what is picked on the screen, or at the
@@ -988,7 +1036,7 @@ impl TextViewer {
             // Nothing is looked for: what is picked is, or the search that was closed goes on, or
             // what is written next is looked for.
             let words = self.picked_words();
-            let is_same = words.is_none_or(|words| words == self.wording().text);
+            let is_same = words.is_none_or(|(_, words)| words == self.wording().text);
             let last = self.finding.take_last().filter(|_| is_same);
             if last.is_none() || self.bar == Some(Bar::Find) {
                 return self.open_find();
@@ -1163,7 +1211,13 @@ impl TextViewer {
         let found = pattern.places_in_bytes(&bytes, 0, &CancelToken::new());
         let found = found.unwrap_or_default().into_iter();
         let found = found.map(|place| start + place.start as u64..start + place.end as u64);
-        let others = found.filter(|place| current.as_ref() != Some(place));
+        // Those of the screen are counted from its first byte, the current one from where it was
+        // found: among bytes that are all the same, they may lie over each other.
+        let apart = |place: &Range<u64>| {
+            let is_apart = |it: &Range<u64>| place.end <= it.start || it.end <= place.start;
+            current.as_ref().is_none_or(is_apart)
+        };
+        let others = found.filter(apart);
         let others = others.map(|place| (place, false)).collect::<Vec<_>>();
         let current = current.map(|place| (place, true));
         current.into_iter().chain(others).collect()
@@ -1185,6 +1239,18 @@ fn byte_marks(row: &Row, found: &[(Range<u64>, bool)]) -> Vec<(Range<usize>, boo
             [(digits, *is_current), (letters, false)]
         })
         .collect()
+}
+
+/// The number that `digits` write; the largest there is for one larger than that.
+fn number_of(digits: &str, radix: u32) -> Option<u64> {
+    let mut number = (!digits.is_empty()).then_some(0_u64)?;
+    for digit in digits.chars() {
+        let digit = digit.to_digit(radix)?;
+        number = number
+            .saturating_mul(radix.into())
+            .saturating_add(digit.into());
+    }
+    Some(number)
 }
 
 /// The whole of `row`, with what ends its line.

@@ -8991,9 +8991,111 @@ fn a_table_has_its_cells_in_columns_and_scrolls_across() {
         "{} {before}",
         cell("설명").x
     );
-    window.set_preview(PreviewView { item: 7, ..view });
+    window.set_preview(PreviewView {
+        item: 7,
+        ..view.clone()
+    });
     slint::platform::update_timers_and_animations();
     assert!((cell("설명").x - before).abs() < 0.5);
+
+    // In quick look the keys do, with Shift: without it they lead to the next file.
+    window.set_show_preview(false);
+    let wide = "아주 넓은 칸이라 카드에도 다 들어가지 않습니다 ".repeat(8);
+    window.set_preview(PreviewView {
+        item: 8,
+        lines: lines("a.csv", &format!("이름,설명\n가,{wide}\n")),
+        columns: ModelRc::new(slint::VecModel::from(vec![200, 40])),
+        ..view
+    });
+    window.set_quick_look(true);
+    slint::platform::update_timers_and_animations();
+    let shift = char::from(Key::Shift).to_string();
+    let [left, right] = [Key::LeftArrow, Key::RightArrow].map(|key| char::from(key).to_string());
+    let before = cell("이름").x;
+    chord(&window, &[&right]);
+    assert!((cell("이름").x - before).abs() < 0.5);
+    chord(&window, &[&shift, &right]);
+    assert!(cell("이름").x < before - 30.0);
+    for _ in 0..3 {
+        chord(&window, &[&shift, &left]);
+    }
+    assert!((cell("이름").x - before).abs() < 0.5);
+}
+
+/// Shows one file after another, each scrolled down before the next one comes, which begins at its
+/// top whatever the height of its rows is.
+fn show_files_from_their_tops(in_quick_look: bool) {
+    use rf_preview::shown::{Shown, shown};
+    let many = |row: &str| {
+        (0..300)
+            .map(|at| row.replace('@', &at.to_string()))
+            .collect::<String>()
+    };
+    let files = [
+        ("a.txt", many("줄 @\n")),
+        ("a.md", many("# 줄 @\n")),
+        ("a.csv", many("줄 @,칸\n")),
+    ];
+    let window = window();
+    window.set_show_preview(!in_quick_look);
+    window.set_quick_look(in_quick_look);
+    // The app has one model for the rows of all files.
+    let lines = Rc::new(ShownLines::new(Tones::of(&theme::Builtin::Light.tokens())));
+    let columns = Rc::new(slint::VecModel::default());
+    let mut item = 0;
+    let mut show = |(name, text): &(&str, String)| {
+        let (rows, widths) = match shown(name, text, true) {
+            Shown::Lines(lines) => (Rows::Lines(lines.into()), Vec::new()),
+            Shown::Table(table) => (Rows::Table(table.into()), vec![5, 5]),
+        };
+        lines.show(rows);
+        columns.set_vec(widths);
+        item += 1;
+        window.set_preview(PreviewView {
+            item,
+            lines: ModelRc::from(Rc::clone(&lines)),
+            columns: ModelRc::from(Rc::clone(&columns)),
+            ..preview_of(PreviewKind::Text, name, "UTF-8")
+        });
+        slint::platform::update_timers_and_animations();
+    };
+    let first = || labelled(&window, "줄 0", AccessibleRole::Text);
+    for down in [100.0, 3000.0] {
+        for (before, after) in files
+            .iter()
+            .flat_map(|before| files.iter().map(move |after| (before, after)))
+        {
+            let names = (before.0, after.0, down);
+            show(before);
+            let rows = first();
+            assert_eq!(rows.len(), 1, "{names:?}");
+            let at = rows[0].absolute_position();
+            window
+                .window()
+                .dispatch_event(WindowEvent::PointerScrolled {
+                    position: LogicalPosition::new(at.x + 5.0, at.y + 40.0),
+                    delta_x: 0.0,
+                    delta_y: -down,
+                });
+            slint::platform::update_timers_and_animations();
+            assert!(first().iter().all(|row| row.absolute_position().y < at.y));
+            show(after);
+            let rows = first();
+            assert_eq!(rows.len(), 1, "{names:?}");
+            let now = rows[0].absolute_position().y;
+            assert!((now - at.y).abs() < 20.0, "{names:?}: {now} {}", at.y);
+        }
+    }
+}
+
+#[test]
+fn each_file_shows_from_its_top() {
+    show_files_from_their_tops(false);
+}
+
+#[test]
+fn each_file_shows_from_its_top_in_quick_look() {
+    show_files_from_their_tops(true);
 }
 
 #[test]

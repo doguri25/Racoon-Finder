@@ -212,49 +212,89 @@ component ItemLine inherits Rectangle {
     }
 }
 
+// The rows of a text, a table, an archive or the bytes of a file.
+component PreviewLines inherits ListView {
+    in property <PreviewView> view;
+    in property <length> text-size;
+    // The last key that scrolls it, and how many there were.
+    in property <string> key;
+    in property <int> key-count;
+    // How many letters of the fixed width font fit in a row (none is wider than 0.61 of its size),
+    // beside the bar that scrolls it.
+    property <float> letters: (root.width - 2 * Theme.gap-s - 14px) / (root.text-size * 0.61);
+
+    changed key-count => {
+        let line = root.text-size * 1.6;
+        let page = max(line, root.visible-height - line);
+        if (root.key == Key.UpArrow) {
+            root.scroll-to(root.content-y + line);
+        } else if (root.key == Key.DownArrow) {
+            root.scroll-to(root.content-y - line);
+        } else if (root.key == Key.PageUp) {
+            root.scroll-to(root.content-y + page);
+        } else if (root.key == Key.PageDown) {
+            root.scroll-to(root.content-y - page);
+        } else if (root.key == Key.Home) {
+            root.scroll-to(0px);
+        } else if (root.key == Key.End) {
+            root.scroll-to(-root.content-height);
+        } else if (root.key == Key.LeftArrow) {
+            root.scroll-across(root.content-x + 4 * line);
+        } else if (root.key == Key.RightArrow) {
+            root.scroll-across(root.content-x - 4 * line);
+        }
+    }
+
+    function scroll-to(y: length) {
+        root.content-y = max(min(0px, root.visible-height - root.content-height), min(0px, y));
+    }
+
+    function scroll-across(x: length) {
+        root.content-x = max(min(0px, root.visible-width - root.content-width), min(0px, x));
+    }
+
+    accessible-label: root.view.name;
+
+    for line in !root.view.bytes || root.letters >= 76 ? root.view.lines : root.letters >= 37 ? root.view.bytes-by-eight : root.view.bytes-by-four: VerticalLayout {
+        if line.icon != "": ItemLine {
+            line: line;
+            font-size: root.text-size;
+        }
+        if root.view.columns.length == 0 && line.icon == "": TextLine {
+            line: line;
+            font-size: root.text-size;
+        }
+        if root.view.columns.length > 0: TableLine {
+            line: line;
+            columns: root.view.columns;
+            font-size: root.text-size;
+        }
+    }
+}
+
 // What the item holds: its image, its text, or its icon with what the preview says of it.
 component PreviewBody inherits Rectangle {
     in property <PreviewView> view;
     in property <length> icon-size;
     in property <length> text-size;
-    // How many letters of the fixed width font fit in a row (none is wider than 0.61 of its size),
-    // beside the bar that scrolls it.
-    property <float> letters: (root.width - 2 * Theme.gap-s - 14px) / (root.text-size * 0.61);
+    property <bool> is-text: root.view.kind == PreviewKind.text;
+    property <string> scroll-text;
+    property <int> scroll-count;
 
-    // A key that scrolls the text (↑ ↓ PageUp PageDown Home End): whether it was one.
+    // A key that scrolls the text (↑ ↓ PageUp PageDown Home End, and Shift+← → across): whether it
+    // was one.
     public function scroll-key(event: KeyEvent) -> bool {
-        if (root.view.kind != PreviewKind.text || event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
+        if (!root.is-text || event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
             return false;
         }
-        let line = root.text-size * 1.6;
-        let page = max(line, lines.visible-height - line);
-        if (event.text == Key.UpArrow) {
-            root.scroll-to(lines.content-y + line);
-        } else if (event.text == Key.DownArrow) {
-            root.scroll-to(lines.content-y - line);
-        } else if (event.text == Key.PageUp) {
-            root.scroll-to(lines.content-y + page);
-        } else if (event.text == Key.PageDown) {
-            root.scroll-to(lines.content-y - page);
-        } else if (event.text == Key.Home) {
-            root.scroll-to(0px);
-        } else if (event.text == Key.End) {
-            root.scroll-to(-lines.content-height);
-        } else {
+        let along = event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.PageUp || event.text == Key.PageDown || event.text == Key.Home || event.text == Key.End;
+        let across = event.modifiers.shift && (event.text == Key.LeftArrow || event.text == Key.RightArrow);
+        if (!along && !across) {
             return false;
         }
+        root.scroll-text = event.text;
+        root.scroll-count += 1;
         true
-    }
-
-    function scroll-to(y: length) {
-        lines.content-y = max(min(0px, lines.visible-height - lines.content-height), min(0px, y));
-    }
-
-    // Another item's text starts at its top.
-    property <int> item: root.view.item;
-    changed item => {
-        lines.content-x = 0px;
-        lines.content-y = 0px;
     }
 
     if root.view.kind == PreviewKind.image: Image {
@@ -271,25 +311,19 @@ component PreviewBody inherits Rectangle {
         accessible-label: root.view.name;
     }
 
-    lines := ListView {
-        visible: root.view.kind == PreviewKind.text;
-        accessible-label: root.view.name;
-
-        for line in !root.view.bytes || root.letters >= 76 ? root.view.lines : root.letters >= 37 ? root.view.bytes-by-eight : root.view.bytes-by-four: VerticalLayout {
-            if line.icon != "": ItemLine {
-                line: line;
-                font-size: root.text-size;
-            }
-            if root.view.columns.length == 0 && line.icon == "": TextLine {
-                line: line;
-                font-size: root.text-size;
-            }
-            if root.view.columns.length > 0: TableLine {
-                line: line;
-                columns: root.view.columns;
-                font-size: root.text-size;
-            }
-        }
+    // Each item has a list of its own, which begins at its top: a list keeps the row it began with
+    // when it gets others, and theirs may be higher.
+    if root.is-text && mod(root.view.item, 2) == 0: PreviewLines {
+        view: root.view;
+        text-size: root.text-size;
+        key: root.scroll-text;
+        key-count: root.scroll-count;
+    }
+    if root.is-text && mod(root.view.item, 2) != 0: PreviewLines {
+        view: root.view;
+        text-size: root.text-size;
+        key: root.scroll-text;
+        key-count: root.scroll-count;
     }
 
     if root.view.kind != PreviewKind.image && root.view.kind != PreviewKind.text: VerticalLayout {

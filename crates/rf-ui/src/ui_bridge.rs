@@ -2320,6 +2320,8 @@ pub struct PreviewModels {
     /// The generation of the item whose content `lines` and `image` hold, and which frame of its
     /// animation: how many it has, and the number of this one.
     held: Cell<Option<(u64, usize, usize)>>,
+    /// The generation of the item that shows, and how many there were.
+    items: Cell<(u64, i32)>,
 }
 
 impl fmt::Debug for PreviewModels {
@@ -2343,6 +2345,7 @@ impl PreviewModels {
             columns: Rc::default(),
             image: RefCell::default(),
             held: Cell::default(),
+            items: Cell::default(),
         };
         let [eight, four] = models.narrow.clone();
         let all = [Rc::clone(&models.lines), eight, four];
@@ -2430,6 +2433,10 @@ impl PreviewModels {
             };
         };
         let entry = shown.entry;
+        let (generation, count) = self.items.get();
+        if generation != shown.generation {
+            self.items.set((shown.generation, (count + 1) % 1024));
+        }
         let (kind, note) = kind_and_note(shown.content);
         let size = (entry.kind == EntryKind::File).then(|| format_size(entry.size));
         let modified = entry.modified.map(|time| format_time_in(time, tz));
@@ -2444,8 +2451,7 @@ impl PreviewModels {
             image: self.image.borrow().clone(),
             mask: matches!(shown.content, Some(PreviewContent::Font(_))),
             bytes: matches!(shown.content, Some(PreviewContent::Bytes { .. })),
-            // Any number will do that differs from that of the item before.
-            item: i32::try_from(shown.generation % 0x7fff_ffff).unwrap_or_default(),
+            item: self.items.get().1,
             ..rows
         }
     }
@@ -5266,7 +5272,9 @@ mod tests {
         );
         let second = view(2, Some(&table));
         assert_eq!((second.1, second.2, second.3), ([4, 0, 0], 2, false));
-        assert_ne!(first.4.item, second.4.item);
+        // Each item has the list that the one before did not have.
+        assert_ne!(first.4.item % 2, second.4.item % 2);
+        assert_eq!(view(2, Some(&table)).4.item, second.4.item);
         let third = view(3, Some(&bytes));
         assert_eq!((third.1, third.2, third.3), ([3, 5, 10], 0, true));
         // While the next one is read nothing of the last is there.

@@ -3751,7 +3751,7 @@ pub fn preview_folder(count: ItemCount, size: Option<FolderSize>) -> String {
 /// What is in an archive in the preview: `파일 123개, 폴더 4개 · 풀면 1.2 GB`, and `· 앞 300개만
 /// 보입니다` when there are more items than show.
 pub fn preview_archive(archive: &ArchivePreview) -> String {
-    let what = contents(archive.files, archive.folders);
+    let what = so_far(contents(archive.files, archive.folders), archive.whole);
     let size = so_far(format_size(archive.bytes), archive.whole);
     let mut note = format!(
         "{what} · {}",
@@ -6129,7 +6129,7 @@ mod tests {
         (archive.whole, archive.more) = (false, true);
         assert_eq!(
             preview_archive(&archive),
-            "파일 1,234개, 폴더 4개 · 풀면 1.2 MB 이상 · 앞 300개만 보입니다"
+            "파일 1,234개, 폴더 4개 이상 · 풀면 1.2 MB 이상 · 앞 300개만 보입니다"
         );
         let font = |family: Option<&str>, faces| FontPreview {
             family: family.map(str::to_owned),

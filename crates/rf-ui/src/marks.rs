@@ -32,8 +32,9 @@ pub struct Tones {
     number: Rgba,
     keyword: Rgba,
     tag: Rgba,
-    /// The words of a language are bold: the theme tells nothing by colors alone.
-    bold: bool,
+    /// The words of a language are bold, and links have a line under them: the theme tells nothing
+    /// by colors alone.
+    shapes: bool,
 }
 
 impl Tones {
@@ -47,7 +48,7 @@ impl Tones {
             number: color.code_number,
             keyword: color.code_keyword,
             tag: color.code_tag,
-            bold: theme.marks,
+            shapes: theme.marks,
         }
     }
 
@@ -67,7 +68,7 @@ impl Tones {
 
     fn look(&self, span: &Span) -> Look {
         Look {
-            bold: span.look.bold || (self.bold && span.tone == Tone::Keyword),
+            bold: span.look.bold || (self.shapes && span.tone == Tone::Keyword),
             ..span.look
         }
     }
@@ -119,7 +120,8 @@ fn mark(marked: &mut String, span: &Span, quoted: bool, tones: &Tones) -> bool {
     let look = tones.look(span);
     let color = tones.color(span.tone);
     let code = span.tone == Tone::Code && !inner.contains('`');
-    let stands_out = look.bold || look.italic || look.struck;
+    let line = tones.shapes && span.tone == Tone::Link;
+    let stands_out = look.bold || look.italic || look.struck || line;
     if color.is_none() && !code && !stands_out {
         letters(marked, &text);
         return false;
@@ -135,6 +137,7 @@ fn mark(marked: &mut String, span: &Span, quoted: bool, tones: &Tones) -> bool {
     let _ = write!(marked, "<font color=\"#{red:02x}{green:02x}{blue:02x}\">");
     let marks = [(look.struck, "~~"), (look.bold, "**"), (look.italic, "*")];
     let marks = marks.iter().filter(|(has, _)| *has).map(|(_, mark)| *mark);
+    marked.push_str(if line { "<u>" } else { "" });
     marked.extend(marks.clone());
     if code {
         let _ = write!(marked, "`{inner}`");
@@ -142,6 +145,7 @@ fn mark(marked: &mut String, span: &Span, quoted: bool, tones: &Tones) -> bool {
         letters(marked, inner);
     }
     marked.extend(marks.rev());
+    marked.push_str(if line { "</u>" } else { "" });
     marked.push_str("</font>");
     letters(marked, after);
     true
@@ -462,6 +466,19 @@ mod tests {
         let line = &lines("a.rs", "let x = \"a\";")[0];
         let bold = StyledText::from_markdown("<font color=\"#ffffff\">**let**</font> x \\= \"a\";");
         assert_eq!(styled(line, &of), bold.expect("marks"));
+        let link = &lines("a.md", "[a **b**](c)")[0];
+        let under = |tones: &Tones| {
+            let Rgba {
+                red, green, blue, ..
+            } = tones.link;
+            let color = format!("#{red:02x}{green:02x}{blue:02x}");
+            StyledText::from_markdown(&format!(
+                "<font color=\"{color}\"><u>a</u></font> <font color=\"{color}\"><u>**b**</u></font>"
+            ))
+        };
+        assert_eq!(styled(link, &of), under(&of).expect("marks"));
+        let light = tones(Builtin::Light);
+        assert_ne!(styled(link, &light), under(&light).expect("marks"));
     }
 
     #[test]

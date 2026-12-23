@@ -82,7 +82,7 @@ pub fn size_of(dir: &VPath, vfs: &Vfs, cancel: &CancelToken) -> Option<FolderSiz
     Some(match whole {
         Some(tally) => FolderSize {
             bytes: tally.bytes,
-            whole: there && tally.unreadable == 0,
+            whole: there && tally.unreadable + tally.elsewhere == 0,
         },
         None => FolderSize {
             bytes: so_far,

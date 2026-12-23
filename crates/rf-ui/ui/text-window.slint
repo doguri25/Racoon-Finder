@@ -101,6 +101,8 @@ export component TextWindow inherits Window {
     // The search shows, or the field for the number of a line.
     in property <bool> finds;
     in property <bool> asks-line;
+    // What was written there is no number.
+    in property <bool> line-wrong;
     in-out property <string> find-text <=> find-bar.text;
     in property <bool> regex;
     in property <bool> exact-case;
@@ -488,6 +490,7 @@ export component TextWindow inherits Window {
             visible: root.asks-line;
             bar-height: root.bar-height;
             label: root.bytes ? Tr.text-line-bytes : Tr.text-line;
+            wrong: root.line-wrong;
             key(event) => {
                 root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta, true) ? accept : reject
             }

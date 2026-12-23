@@ -545,10 +545,14 @@ pub fn read_text(name: &str, bytes: &[u8], whole: bool) -> TextRead {
         .max_utf8_buffer_length(body.len())
         .unwrap_or(body.len().saturating_mul(3));
     let mut text = String::with_capacity(room);
-    // A part cut inside a character leaves that character in the decoder: it is no error.
-    let (_, _, malformed) = decoder.decode_to_string(body, &mut text, whole);
+    // A part cut inside a character leaves that character in the decoder: it is no error. At the
+    // end of a file it shows as one that cannot be read.
+    let (_, _, malformed) = decoder.decode_to_string(body, &mut text, false);
     if malformed {
         return TextRead::Malformed;
+    }
+    if whole {
+        let _ = decoder.decode_to_string(&[], &mut text, true);
     }
     if rf_preview::text::is_no_text(&text) {
         return TextRead::Binary;
@@ -698,11 +702,21 @@ mod tests {
         let mut broken = vec![0xEF, 0xBB, 0xBF];
         broken.extend_from_slice(&[b'a', 0xFF, 0xFE, 0xC3, b'b']);
         assert_eq!(read_text("a", &broken, true), TextRead::Malformed);
-        // UTF-16 with half a unit at its end.
-        assert_eq!(
-            read_text("a", &[0xFF, 0xFE, b'a', 0, b'b'], true),
-            TextRead::Malformed
-        );
+    }
+
+    #[test]
+    fn a_file_that_ends_within_a_letter_is_text() {
+        for (bytes, encoding, line) in [
+            (&"가나다".as_bytes()[..8], "UTF-8", "가나\u{fffd}"),
+            (&"a\n가나다".as_bytes()[..9], "UTF-8", "가나\u{fffd}"),
+            (&[0xFF, 0xFE, b'a', 0, b'b'], "UTF-16LE", "a\u{fffd}"),
+            // One of an old encoding, which has such bytes for letters.
+            (b"un caf\xe9", "windows-1252", "un caf\u{e9}"),
+        ] {
+            let read = text(read_text("a", bytes, true));
+            assert_eq!(read.encoding, encoding, "{line}");
+            assert_eq!(read.lines().last().map(String::as_str), Some(line));
+        }
     }
 
     #[test]
