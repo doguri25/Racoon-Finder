@@ -170,6 +170,14 @@ fn a_failed_overwrite_keeps_the_old_content() {
 
 #[test]
 fn cancelling_a_move_keeps_every_file_in_one_place() {
+    // As the files are written, and as the first of them has gone: then those that were copied with it
+    // go too.
+    for (after, some_stay) in [((0, 1), true), ((1, 0), false)] {
+        cancel_a_move_after(after, some_stay);
+    }
+}
+
+fn cancel_a_move_after((files, bytes): (u64, u64), some_stay: bool) {
     let f = fx();
     let srcs = five_files(&f);
     let originals = tree(&f.src);
@@ -178,7 +186,8 @@ fn cancelling_a_move_keeps_every_file_in_one_place() {
     let c2 = control.clone();
     let on = move |e: ExecEvent| {
         if let ExecEvent::Progress(pr) = e
-            && pr.done.files >= 1
+            && pr.done.files >= files
+            && pr.done.bytes >= bytes
         {
             c2.cancel();
         }
@@ -197,11 +206,8 @@ fn cancelling_a_move_keeps_every_file_in_one_place() {
     );
     assert_eq!(rep.outcome, Outcome::Cancelled);
     assert_one_place(&f, &originals);
-    // The cancel came before the end: some source was never moved.
-    assert!(
-        originals.keys().any(|name| f.src.join(name).exists()),
-        "every file was moved before the cancel"
-    );
+    let stays = originals.keys().any(|name| f.src.join(name).exists());
+    assert_eq!(stays, some_stay);
 }
 
 #[test]
@@ -229,15 +235,17 @@ fn a_panicking_provider_is_contained() {
 /// Every file is in exactly one place with its content, and no temporary file is left.
 #[test]
 fn move_faults_never_lose_data() {
-    for fault in [
-        Fault::FailRename { call: 1 },
-        Fault::FailFinish { file: 0 },
-        Fault::Panic { file: 0 },
+    for faults in [
+        vec![Fault::FailRename { call: 5 }],
+        // What cannot be written out is copied once more.
+        vec![Fault::FailFinish { file: 0 }, Fault::FailFinish { file: 5 }],
+        vec![Fault::Panic { file: 0 }],
     ] {
         let f = fx();
         let srcs = five_files(&f);
         let originals = tree(&f.src);
-        let p = FaultyProvider::local(vec![Fault::CrossDevice, fault.clone()]);
+        let told = format!("{faults:?}");
+        let p = FaultyProvider::local([vec![Fault::CrossDevice], faults].concat());
         let job = spec(
             TransferMode::Move,
             &srcs,
@@ -245,9 +253,9 @@ fn move_faults_never_lose_data() {
             TransferOptions::default(),
         );
         let rep = run_on(&job, &p.vfs(), &NonInteractive);
-        assert_ne!(rep.outcome, Outcome::Completed, "{fault:?}");
+        assert_ne!(rep.outcome, Outcome::Completed, "{told}");
         assert_one_place(&f, &originals);
-        assert!(f.src.read_dir().unwrap().next().is_some(), "{fault:?}");
+        assert!(f.src.read_dir().unwrap().next().is_some(), "{told}");
     }
 }
 

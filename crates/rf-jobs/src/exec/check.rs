@@ -8,6 +8,8 @@ use rf_core::{Error, VPath};
 use rf_vfs::Provider;
 use sha2::Digest;
 
+use super::desk::Desk;
+use super::file::buffer_for;
 use super::{At, COPY_CHUNK, Ctx, Failed};
 use crate::report::{FailureReason, Stage};
 use crate::spec::Verify;
@@ -106,13 +108,26 @@ pub(super) fn read_back(
     source: &VPath,
     written: &Sum,
 ) -> Result<(), Failed> {
-    let Some(tally) = Tally::new(ctx.check.by) else {
+    let by = ctx.check.by;
+    ctx.check.now = true;
+    let same = compare(ctx, dst, tmp, source, written, by);
+    ctx.check.now = false;
+    same
+}
+
+/// [`read_back`] for a copy that is checked `by` a hash, whoever does it.
+pub(super) fn compare(
+    desk: &mut dyn Desk,
+    dst: &dyn Provider,
+    tmp: &VPath,
+    source: &VPath,
+    written: &Sum,
+    by: Verify,
+) -> Result<(), Failed> {
+    let Some(tally) = Tally::new(by) else {
         return Ok(());
     };
-    ctx.check.now = true;
-    let read = read_through(ctx, dst, tmp, source, tally);
-    ctx.check.now = false;
-    if read? == *written {
+    if read_through(desk, dst, tmp, source, written.bytes, tally)? == *written {
         return Ok(());
     }
     let error = Error::io(
@@ -130,17 +145,19 @@ pub(super) fn read_back(
     ))
 }
 
+/// Reads `tmp`, which should have `length` bytes, from its disk through `tally`.
 fn read_through(
-    ctx: &mut Ctx<'_>,
+    desk: &mut dyn Desk,
     dst: &dyn Provider,
     tmp: &VPath,
     source: &VPath,
+    length: u64,
     mut tally: Tally,
 ) -> Result<Sum, Failed> {
     let mut reader = dst.open_read_back(tmp).at(Stage::Verify)?;
-    let mut buffer = vec![0; COPY_CHUNK];
+    let mut buffer = vec![0; buffer_for(length)];
     loop {
-        ctx.check().at(Stage::Verify)?;
+        desk.check().at(Stage::Verify)?;
         let got = match reader.read(&mut buffer) {
             Ok(0) => return Ok(tally.sum()),
             Ok(got) => got,
@@ -155,7 +172,7 @@ fn read_through(
         // A copy of an odd number of bytes counts the odd one here.
         let other_half = |bytes: u64| bytes - written_half(bytes);
         let more = other_half(tally.bytes()) - other_half(before);
-        ctx.add_bytes(more, source, before == 0 && got == COPY_CHUNK);
+        desk.count(more, source, before == 0 && got == COPY_CHUNK);
     }
 }
 

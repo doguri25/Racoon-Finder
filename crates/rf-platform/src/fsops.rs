@@ -40,6 +40,29 @@ pub fn sync_file(file: &File) -> io::Result<()> {
     imp::sync_file(file)
 }
 
+/// Writes the content and the metadata of the file `path` out to its drive, whoever wrote them, and
+/// says whether the drive may still have them in its own cache: then it gives the number of the volume,
+/// and they are durable once [`flush_drive`] has flushed any file of that volume. `None` when they are
+/// durable already, as after [`sync_file`]. `path` is the native path (on Windows the extended-length
+/// form); a link is not followed.
+///
+/// A drive takes as long to flush its cache for one file as for a hundred, so what writes many files
+/// writes out each of them and has the drive flushed once.
+///
+/// - macOS: `fsync(2)`, which leaves the cache of the drive alone.
+/// - Windows: on NTFS and `ReFS`, `NtFlushBuffersFileEx` with `FLUSH_FLAGS_NO_SYNC`. On any other file
+///   system, or when that is refused, `FlushFileBuffers`, which is all of it.
+/// - Linux: `fsync(2)`, which is all of it.
+pub fn write_out(path: &Path) -> io::Result<Option<u64>> {
+    imp::write_out(path)
+}
+
+/// Has the drive of the file `path` write what it holds in its cache, so that all that was given to it
+/// before is durable. `path` is as for [`write_out`].
+pub fn flush_drive(path: &Path) -> io::Result<()> {
+    sync_file(&imp::open_to_flush(path)?)
+}
+
 /// Makes the changes to the entries of the folder `path` durable: the items made in it and the
 /// renames into and out of it, such as the commit that gave a copy its final name. `path` is
 /// the native path (on Windows the extended-length form).
@@ -290,6 +313,26 @@ mod imp {
         file.sync_all()
     }
 
+    /// Any open file will do for a sync, also one that is only read.
+    pub fn open_to_flush(path: &Path) -> io::Result<File> {
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        Ok(File::from(rustix::fs::open(path, flags, Mode::empty())?))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn write_out(path: &Path) -> io::Result<Option<u64>> {
+        use std::os::unix::fs::MetadataExt;
+
+        let file = open_to_flush(path)?;
+        rustix::fs::fsync(&file)?;
+        Ok(Some(file.metadata()?.dev()))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn write_out(path: &Path) -> io::Result<Option<u64>> {
+        sync_file(&open_to_flush(path)?).map(|()| None)
+    }
+
     pub fn sync_dir(path: &Path) -> io::Result<()> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let dir = File::from(rustix::fs::open(path, flags, Mode::empty())?);
@@ -342,11 +385,19 @@ mod imp {
     use std::fs::{File, OpenOptions};
     use std::io;
     use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
     use std::path::Path;
 
-    use windows::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, MOVE_FILE_FLAGS, MoveFileExW,
+    use windows::Wdk::Storage::FileSystem::{
+        FileFsDeviceInformation, NtFlushBuffersFileEx, NtQueryVolumeInformationFile,
     };
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetVolumeInformationByHandleW,
+        MOVE_FILE_FLAGS, MoveFileExW,
+    };
+    use windows::Win32::System::IO::IO_STATUS_BLOCK;
+    use windows::Win32::System::SystemServices::FLUSH_FLAGS_NO_SYNC;
     use windows::core::PCWSTR;
 
     use super::folder_flushed;
@@ -354,6 +405,103 @@ mod imp {
 
     pub fn sync_file(file: &File) -> io::Result<()> {
         file.sync_all()
+    }
+
+    pub fn open_to_flush(path: &Path) -> io::Result<File> {
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)
+    }
+
+    pub fn write_out(path: &Path) -> io::Result<Option<u64>> {
+        let file = open_to_flush(path)?;
+        if let Some(volume) = volume_of(&file)
+            && written_out(&file)
+        {
+            return Ok(Some(volume));
+        }
+        file.sync_all().map(|()| None)
+    }
+
+    /// `FILE_FS_DEVICE_INFORMATION`; kept here so the feature module that defines it is not needed.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Device {
+        kind: u32,
+        characteristics: u32,
+    }
+
+    /// The bit of [`Device::characteristics`] for a device another machine keeps
+    /// (`FILE_REMOTE_DEVICE`).
+    const REMOTE: u32 = 0x10;
+
+    /// Whether a disk of this machine keeps `file`, as far as the system says.
+    fn is_here(file: &File) -> bool {
+        let mut status = IO_STATUS_BLOCK::default();
+        let mut device = Device::default();
+        let Ok(size) = u32::try_from(size_of::<Device>()) else {
+            return false;
+        };
+        // SAFETY: the handle belongs to `file`, which is open for the call; `status` and `device` are
+        // live variables, and `device` has the layout and the size the call is told.
+        let answer = unsafe {
+            NtQueryVolumeInformationFile(
+                HANDLE(file.as_raw_handle()),
+                &raw mut status,
+                (&raw mut device).cast(),
+                size,
+                FileFsDeviceInformation,
+            )
+        };
+        answer.is_ok() && device.characteristics & REMOTE == 0
+    }
+
+    /// The number of the volume `file` is on, when that is one whose files can be written out without a
+    /// flush of the drive: NTFS, of which the documentation says so, and `ReFS`, which takes the same
+    /// flags. What another machine keeps is none, whatever that calls its file system: nobody says what
+    /// becomes of the flags on the way there.
+    fn volume_of(file: &File) -> Option<u64> {
+        if !is_here(file) {
+            return None;
+        }
+        let mut number = 0_u32;
+        let mut name = [0_u16; 16];
+        // SAFETY: the handle belongs to `file`, which is open for the call; `number` is a live variable
+        // and `name` a writable buffer whose length the binding passes along.
+        unsafe {
+            GetVolumeInformationByHandleW(
+                HANDLE(file.as_raw_handle()),
+                None,
+                Some(&raw mut number),
+                None,
+                None,
+                Some(&mut name),
+            )
+        }
+        .ok()?;
+        let end = name.iter().position(|&unit| unit == 0)?;
+        let name = String::from_utf16_lossy(&name[..end]);
+        ["NTFS", "ReFS"]
+            .contains(&name.as_str())
+            .then_some(u64::from(number))
+    }
+
+    /// Whether the system has written all it had of `file` to its drive, without a flush of that.
+    fn written_out(file: &File) -> bool {
+        let mut status = IO_STATUS_BLOCK::default();
+        // SAFETY: the handle belongs to `file`, which is open for writing and waits for what is asked
+        // of it; the call takes no parameters, and `status` is a live variable.
+        let answer = unsafe {
+            NtFlushBuffersFileEx(
+                HANDLE(file.as_raw_handle()),
+                FLUSH_FLAGS_NO_SYNC,
+                std::ptr::null(),
+                0,
+                &raw mut status,
+            )
+        };
+        answer.is_ok()
     }
 
     pub fn sync_dir(path: &Path) -> io::Result<()> {
@@ -400,9 +548,50 @@ mod tests {
 
     use super::{
         ACCESS_DENIED, FOLDER_FLUSH_ACCESS, LEASE_WAITS_MS, NO_FOLDER_FLUSH, NO_FULL_SYNC,
-        folder_flushed, folder_synced, full_or_plain_sync, is_not_a_regular_file,
-        not_a_regular_file, open_for_flush, open_waiting_out_leases,
+        flush_drive, folder_flushed, folder_synced, full_or_plain_sync, is_not_a_regular_file,
+        not_a_regular_file, open_for_flush, open_waiting_out_leases, write_out,
     };
+
+    /// Files are written out one by one, and the drive is flushed for all of them. Which systems leave
+    /// something in the drive is known.
+    #[test]
+    fn files_are_written_out_and_the_drive_is_flushed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().canonicalize().unwrap().join(name);
+        let volumes: Vec<Option<u64>> = ["a", "b"]
+            .iter()
+            .map(|name| {
+                std::fs::write(path(name), name).unwrap();
+                write_out(&path(name)).unwrap()
+            })
+            .collect();
+        // The two are on one volume.
+        assert_eq!(volumes[0], volumes[1]);
+        if cfg!(target_os = "linux") {
+            assert_eq!(volumes[0], None);
+        }
+        if cfg!(target_os = "macos") {
+            assert_ne!(volumes[0], None);
+        }
+        flush_drive(&path("b")).unwrap();
+        assert_eq!(std::fs::read(path("a")).unwrap(), b"a");
+        assert_eq!(std::fs::read(path("b")).unwrap(), b"b");
+    }
+
+    #[test]
+    fn what_is_not_there_cannot_be_written_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("none");
+        assert_eq!(
+            write_out(&path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            flush_drive(&path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!path.exists());
+    }
 
     /// The waits [`open_waiting_out_leases`] makes for the open results `results`, which it
     /// takes in turn, and its result.

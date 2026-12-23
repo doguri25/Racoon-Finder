@@ -15,6 +15,7 @@ use rf_vfs::{Provider, WriteMode, WriteStream};
 use xxhash_rust::xxh3::Xxh3;
 
 use super::check::{self, Tally};
+use super::desk::Desk;
 use super::file::Source;
 use super::{At, COPY_CHUNK, Ctx, Failed};
 use crate::naming::temp_job;
@@ -106,7 +107,7 @@ impl Notes {
     /// that is. `false` when `writer` cannot do that: then there are no more notes to make.
     pub(super) fn keep(
         &mut self,
-        ctx: &mut Ctx<'_>,
+        desk: &mut dyn Desk,
         writer: &mut dyn WriteStream,
     ) -> Result<bool, Failed> {
         if !self.due() {
@@ -115,24 +116,24 @@ impl Notes {
         if !writer.checkpoint().at(Stage::Write)? {
             return Ok(false);
         }
-        self.note(ctx);
+        self.note(desk);
         Ok(true)
     }
 
     /// Notes how much is written now. The disk may not have written out all of it yet; if it never
     /// does, the hash tells.
-    fn note(&mut self, ctx: &mut Ctx<'_>) {
+    fn note(&mut self, desk: &mut dyn Desk) {
         self.noted.end = self.written;
         self.noted.xxh3 = self.hasher.digest();
         self.last = Instant::now();
-        ctx.note_partial(&self.noted);
+        desk.note_partial(&self.noted);
     }
 
     /// Notes how far the file got when `failed` is the app's end, which cut the copy off.
-    pub(super) fn cut_off(&mut self, ctx: &mut Ctx<'_>, failed: &Failed) {
-        let ends = failed.cause.kind() == ErrorKind::Cancelled && ctx.env.control.is_cut_off();
+    pub(super) fn cut_off(&mut self, desk: &mut dyn Desk, failed: &Failed) {
+        let ends = failed.cause.kind() == ErrorKind::Cancelled && desk.is_cut_off();
         if ends && self.written > self.noted.end {
-            self.note(ctx);
+            self.note(desk);
         }
     }
 }

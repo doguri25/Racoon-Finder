@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath};
 use rf_vfs::{MetadataPatch, Provider, RenameMode};
@@ -15,6 +15,10 @@ use crate::exec::file::Source;
 use crate::exec::{At, COPY_CHUNK, Ctx, Failed};
 use crate::report::Stage;
 use crate::spec::{Resumes, TransferItem};
+
+/// How far the clock that files get their times from may be behind the one a job is dated by: a tick of
+/// the system.
+const FILE_CLOCK_LAG: Duration = Duration::from_millis(20);
 
 /// What is known of the runs before this one.
 #[derive(Debug)]
@@ -64,7 +68,7 @@ impl Again {
 /// what a move leaves where it is by the policy of the job.
 pub(super) fn found(
     ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
+    walk: &Walk,
     from: Source<'_>,
     dst: &dyn Provider,
     target: &VPath,
@@ -105,7 +109,7 @@ fn is_dir(entry: &Entry) -> bool {
 /// its attributes if that run ended before it had them.
 fn is_there(
     ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
+    walk: &Walk,
     from: Source<'_>,
     dst: &dyn Provider,
     path: &VPath,
@@ -154,7 +158,7 @@ fn is_there(
 /// job. What the policy says of what was there before is not about it.
 pub(super) fn is_newer_than_job(
     ctx: &Ctx<'_>,
-    walk: &Walk<'_>,
+    walk: &Walk,
     target: &VPath,
     existing: &Entry,
 ) -> bool {
@@ -165,7 +169,11 @@ pub(super) fn is_newer_than_job(
         .provider(target)
         .ok()
         .and_then(|dst| dst.changed(target));
-    let since = |at: Option<SystemTime>| at.is_some_and(|at| at >= again.since);
+    // When in doubt it is, and is not written over without a question.
+    let since = |at: Option<SystemTime>| {
+        at.and_then(|at| at.checked_add(FILE_CLOCK_LAG))
+            .is_some_and(|at| at >= again.since)
+    };
     // Two items of a move that go to one name: what the first run moved cannot be told where the disk
     // does not say when a file changed.
     since(changed) || since(existing.modified) || (walk.moving && ctx.own_items.is_some())

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use rf_core::{Attributes, Entry, EntryKind, Error, Result, Scheme, VPath};
-pub use rf_platform::{DataRanges, DiskId, DiskSpace, Mount, TrashItem, TrashStamp};
+pub use rf_platform::{DataRanges, DiskId, DiskSpace, Medium, Mount, TrashItem, TrashStamp};
 
 use crate::cancel::CancelToken;
 use crate::pack::{Changes, MakeMode, MakeStream, PackHow, Packing};
@@ -124,6 +124,13 @@ pub trait WriteStream: Write + Send + Debug {
     /// Flushes and closes the stream. Only after this returns `Ok` is the data durable;
     /// dropping the stream without it promises nothing.
     fn finish(self: Box<Self>) -> Result<()>;
+
+    /// Closes the stream like [`finish`](Self::finish), but leaves it to
+    /// [`Provider::write_out`] to make the file durable: that of many files goes faster once all of
+    /// them are written. The default implementation is `finish`.
+    fn leave(self: Box<Self>) -> Result<()> {
+        self.finish()
+    }
 
     /// Leaves the next `len` bytes of the file as a hole, which reads as zeros and takes no
     /// space, and moves on past it, as a copy of a sparse file does with the gaps between its
@@ -361,6 +368,23 @@ pub trait Provider: Send + Sync + Debug {
     /// The data is durable only after `WriteStream::finish` returns `Ok`.
     fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>>;
 
+    /// Writes the file at `path`, which `WriteStream::leave` has closed, out to its drive. `Some` when
+    /// the drive may still have some of it in its own cache: it is durable once
+    /// [`flush_drive`](Self::flush_drive) was called, after this, for any file for which this gave the
+    /// same number. The default implementation goes with that of `leave`, after which there is nothing
+    /// to write out.
+    fn write_out(&self, path: &VPath) -> Result<Option<u64>> {
+        let _ = path;
+        Ok(None)
+    }
+
+    /// Has the drive of the file at `path` write what it holds in its cache (see
+    /// [`write_out`](Self::write_out)). The default implementation has nothing to do.
+    fn flush_drive(&self, path: &VPath) -> Result<()> {
+        let _ = path;
+        Ok(())
+    }
+
     /// Opens the file `path`, which is there, to be written on from byte `at`: what it holds after
     /// that goes. A copy that was cut off goes on in the file it was writing (XFER-10).
     /// The default implementation is `Unsupported`.
@@ -452,6 +476,14 @@ pub trait Provider: Send + Sync + Debug {
     fn disk(&self, path: &VPath) -> Option<DiskId> {
         let _ = path;
         None
+    }
+
+    /// What kind of disk `path` is on, which says how many files can be written to it at the same time;
+    /// of a path that is not there, that of the nearest folder above it. The default implementation
+    /// does not know. It asks the volume, so it may take a while.
+    fn medium(&self, path: &VPath) -> Medium {
+        let _ = path;
+        Medium::Unknown
     }
 
     /// Whether `mount`, which [`mount`](Self::mount) gave, is where it was. It may take long to tell

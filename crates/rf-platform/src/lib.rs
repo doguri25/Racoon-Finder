@@ -11,6 +11,7 @@ pub mod fileid;
 pub mod fsops;
 pub mod known;
 pub mod links;
+pub mod medium;
 pub mod meta;
 pub mod mount;
 pub mod natural;
@@ -38,14 +39,15 @@ pub use bundle::{
 pub use disk::{DiskId, disk_of};
 pub use fileid::{file_identity, metadata_identity, resolved_file_identity};
 pub use fsops::{
-    is_not_a_regular_file, not_a_regular_file, open_regular_file, rename_no_replace, sync_dir,
-    sync_file,
+    flush_drive, is_not_a_regular_file, not_a_regular_file, open_regular_file, rename_no_replace,
+    sync_dir, sync_file, write_out,
 };
 pub use known::{KnownFolder, known_folder};
 pub use links::{
     LinkKind, drop_kind, kinds_for, link_name, link_points_to, make_link, mount_point_buffer,
     remove_link, symlink_needs_privilege, symlink_needs_privilege_cached,
 };
+pub use medium::{Medium, medium_of};
 pub use meta::{
     copy_extras, mode_of, origin_mark, put_mode, put_origin_mark, set_attributes, set_times,
 };

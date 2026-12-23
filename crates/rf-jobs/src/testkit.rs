@@ -14,8 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 use rf_core::{Entry, Error, Result, Scheme, VPath, VolumeId};
 use rf_vfs::{
     CancelToken, Capabilities, DataRanges, DeleteMode, Deleted, DiskId, DiskSpace, LinkTarget,
-    LocalProvider, MakeMode, MakeStream, MetadataPatch, Mount, Password, Provider, ReadStream,
-    RenameMode, TrashItem, Vfs, WatchHandle, WatchSink, WriteMode, WriteStream,
+    LocalProvider, MakeMode, MakeStream, Medium, MetadataPatch, Mount, Password, Provider,
+    ReadStream, RenameMode, TrashItem, Vfs, WatchHandle, WatchSink, WriteMode, WriteStream,
 };
 
 use crate::conflict::{Conflict, ConflictAnswer};
@@ -331,7 +331,7 @@ pub enum Fault {
     /// Like `FailWrite`, but the error is `io::ErrorKind::StorageFull` (`injected disk full`).
     DiskFull { file: usize, after: u64 },
     /// `finish` of file `file` fails with `injected fsync failure` and does not finish the inner
-    /// stream (it is closed unsynced).
+    /// stream (it is closed unsynced). `leave` closes it well, and then `write_out` fails so.
     FailFinish { file: usize },
     /// The first `write` or `write_hole` of file `file` panics with `injected panic`.
     Panic { file: usize },
@@ -463,6 +463,14 @@ pub enum Fault {
     DriveGoesAtSyncDir,
     /// Reading the file `name` fails with the error `code` of the system.
     FailReadAs { name: OsString, code: i32 },
+    /// Everything is on a disk of this kind. Without it nothing is known of the disk, whatever the test
+    /// runs on.
+    Medium(Medium),
+    /// The drive keeps what is written out in its cache until it is flushed
+    /// ([`FaultyProvider::flushes`]).
+    DriveHasCache,
+    /// `flush_drive` number `call` (counted from 0) fails with `injected flush failure`.
+    FailFlush { call: usize },
 }
 
 impl Fault {
@@ -490,6 +498,19 @@ impl Fault {
     }
 }
 
+/// Something a [`FaultyProvider`] has done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Did {
+    /// An item got this name.
+    Named(VPath),
+    /// The names in this folder were written out.
+    Synced(VPath),
+    /// The file or link at this path went.
+    Deleted(VPath),
+    /// The folder at this path went.
+    RemovedDir(VPath),
+}
+
 /// What a [`FaultyProvider`] has counted.
 #[derive(Debug, Default)]
 struct Counters {
@@ -499,6 +520,9 @@ struct Counters {
     created_dirs: usize,
     read_back: usize,
     late_file_made: bool,
+    /// How often `flush_drive` was called.
+    flushes: usize,
+    did: Vec<Did>,
     /// The names a [`Fault::FailDeleteOnce`] has refused a delete of.
     refused_once: HashSet<OsString>,
     /// The `stat`s of each path so far.
@@ -516,6 +540,8 @@ struct Signals {
     drive: Drive,
     /// Whether the [`Fault::DiskIsMute`] says something.
     disks_answer: bool,
+    /// The files that `write_out` fails for.
+    unsynced: HashSet<VPath>,
 }
 
 /// The state of the [`Fault::Drive`].
@@ -693,6 +719,16 @@ impl FaultyProvider {
     /// Where each file that `open_resumed` opened was gone on with, in the order they were opened.
     pub fn resumed(&self) -> Vec<u64> {
         self.counters().resumed.clone()
+    }
+
+    /// How often `flush_drive` was called.
+    pub fn flushes(&self) -> usize {
+        self.counters().flushes
+    }
+
+    /// The names that were given, written out and taken away, in the order that was done.
+    pub fn did(&self) -> Vec<Did> {
+        self.counters().did.clone()
     }
 
     /// How many times `open_write`, `open_resumed` and `open_make` were called.
@@ -966,6 +1002,7 @@ impl Provider for FaultyProvider {
             return Err(Error::io("rename", from.clone(), error));
         }
         self.inner.rename(from, to, mode)?;
+        self.counters().did.push(Did::Named(to.clone()));
         if self.faults.contains(&Fault::RenameSaysItFailed { call }) {
             return Err(refused(from));
         }
@@ -1000,7 +1037,9 @@ impl Provider for FaultyProvider {
         self.reach(path)?;
         self.refuse_delete(path)?;
         self.make_late_file(path)?;
-        self.inner.delete_leaf(path)
+        self.inner.delete_leaf(path)?;
+        self.counters().did.push(Did::Deleted(path.clone()));
+        Ok(())
     }
 
     fn open_read(&self, path: &VPath) -> Result<Box<dyn ReadStream>> {
@@ -1065,6 +1104,41 @@ impl Provider for FaultyProvider {
         let file = self.next_write();
         let inner = self.inner.open_write(path, mode)?;
         Ok(Box::new(self.faulty(inner, path, file)))
+    }
+
+    fn write_out(&self, path: &VPath) -> Result<Option<u64>> {
+        self.reach(path)?;
+        if self.shared.lock().unsynced.contains(path) {
+            let error = io::Error::other("injected fsync failure");
+            return Err(Error::io("write_out", path.clone(), error));
+        }
+        let cached = self.inner.write_out(path)?;
+        if self.faults.contains(&Fault::DriveHasCache) {
+            return Ok(Some(1));
+        }
+        Ok(cached)
+    }
+
+    fn flush_drive(&self, path: &VPath) -> Result<()> {
+        self.reach(path)?;
+        let call = {
+            let mut counters = self.counters();
+            counters.flushes += 1;
+            counters.flushes - 1
+        };
+        if self.faults.contains(&Fault::FailFlush { call }) {
+            let error = io::Error::other("injected flush failure");
+            return Err(Error::io("flush_drive", path.clone(), error));
+        }
+        self.inner.flush_drive(path)
+    }
+
+    fn medium(&self, _path: &VPath) -> Medium {
+        let medium = self.faults.iter().find_map(|fault| match fault {
+            Fault::Medium(medium) => Some(*medium),
+            _ => None,
+        });
+        medium.unwrap_or(Medium::Unknown)
     }
 
     fn mount(&self, path: &VPath) -> Option<Mount> {
@@ -1185,7 +1259,9 @@ impl Provider for FaultyProvider {
             let error = io::Error::other("injected remove_dir failure");
             return Err(Error::io("remove_dir", path.clone(), error));
         }
-        self.inner.remove_dir(path)
+        self.inner.remove_dir(path)?;
+        self.counters().did.push(Did::RemovedDir(path.clone()));
+        Ok(())
     }
 
     fn sync_dir(&self, path: &VPath) -> Result<()> {
@@ -1200,7 +1276,9 @@ impl Provider for FaultyProvider {
             });
         }
         self.reach(path)?;
-        self.inner.sync_dir(path)
+        self.inner.sync_dir(path)?;
+        self.counters().did.push(Did::Synced(path.clone()));
+        Ok(())
     }
 
     fn fs_name(&self, path: &VPath) -> Option<String> {
@@ -1446,6 +1524,17 @@ impl<S: Write + ?Sized> Write for FaultyWriter<S> {
 impl WriteStream for FaultyWriter<dyn WriteStream> {
     fn finish(mut self: Box<Self>) -> Result<()> {
         self.last()?.finish()
+    }
+
+    fn leave(mut self: Box<Self>) -> Result<()> {
+        if self.has(|fault| matches!(fault, Fault::FailFinish { .. })) {
+            let path = self.path.clone();
+            self.shared.set(|signals| {
+                signals.unsynced.insert(path);
+            });
+            self.faults.clear();
+        }
+        self.last()?.leave()
     }
 
     fn checkpoint(&mut self) -> Result<bool> {

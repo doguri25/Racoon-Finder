@@ -407,11 +407,15 @@ mod tests {
     fn a_volume_that_does_not_answer_is_asked_once() {
         let dir = tempfile::tempdir().unwrap();
         let under = VPath::local(dir.path()).unwrap();
-        let drive = Fault::Drive { under, after: None };
+        let drive = Fault::Drive {
+            under: under.clone(),
+            after: None,
+        };
         let disk = FaultyProvider::local(vec![drive, Fault::DriveIsMute]);
+        let mount = disk.mount(&under).unwrap();
         disk.unplug();
         let mut places = Places::default();
-        places.add(Arc::clone(&disk) as _, Mount::new(dir.path(), "the drive"));
+        places.add(Arc::clone(&disk) as _, mount);
         let volume = &places.volumes[0];
         // Cancelled, so that nobody waits for the answer here.
         let cancelled = Control::new();

@@ -438,11 +438,16 @@ impl LocalWriter {
     /// `F_FULLFSYNC`, or a plain `fsync` on a file system that cannot do a full one (an SMB share),
     /// so that a copy to a network share from a Mac can finish at all.
     fn sync(&mut self) -> io::Result<()> {
+        self.complete()?;
+        rf_platform::sync_file(&self.file)
+    }
+
+    /// Gives the system all of the file.
+    fn complete(&mut self) -> io::Result<()> {
         if self.holes == Holes::Made {
             self.extend_to_position()?;
         }
-        self.file.flush()?;
-        rf_platform::sync_file(&self.file)
+        self.file.flush()
     }
 }
 
@@ -459,6 +464,11 @@ impl Write for LocalWriter {
 impl WriteStream for LocalWriter {
     fn finish(mut self: Box<Self>) -> Result<()> {
         self.sync()
+            .map_err(|e| Error::io("finish", self.path.clone(), e))
+    }
+
+    fn leave(mut self: Box<Self>) -> Result<()> {
+        self.complete()
             .map_err(|e| Error::io("finish", self.path.clone(), e))
     }
 

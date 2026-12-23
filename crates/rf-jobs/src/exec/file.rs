@@ -10,9 +10,10 @@ use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath};
 use rf_vfs::{DataRanges, MetadataPatch, Provider, ReadStream, RenameMode, WriteStream};
 
 use super::check::{self, Sum, Tally};
+use super::desk::Desk;
 use super::lately::Committed;
 use super::partial::{self, Begun, Notes};
-use super::{At, COPY_CHUNK, Ctx, Failed, TempGuard};
+use super::{At, COPY_CHUNK, Ctx, Failed, Temp, TempGuard};
 use crate::preflight::check_path_len;
 use crate::report::{FailureReason, Stage};
 
@@ -95,9 +96,39 @@ pub(crate) fn copy_file(
         commit,
         own_folder,
     };
+    copy_until_right(ctx, from, goal, None)
+}
+
+/// [`copy_file`] for a file whose first copy did not read back as it was written: `wrong` is the failure
+/// of that one.
+pub(super) fn copy_again(
+    ctx: &mut Ctx<'_>,
+    from: Source<'_>,
+    dst: &dyn Provider,
+    target: &VPath,
+    commit: RenameMode,
+    own_folder: Option<&VPath>,
+    wrong: Failed,
+) -> Result<(), Failed> {
+    let goal = Goal {
+        dst,
+        target,
+        commit,
+        own_folder,
+    };
+    copy_until_right(ctx, from, goal, Some(wrong))
+}
+
+/// Copies `from` until the copy is right or was made too often. `wrong` is the failure of the first one,
+/// if there was one before.
+fn copy_until_right(
+    ctx: &mut Ctx<'_>,
+    from: Source<'_>,
+    goal: Goal<'_>,
+    mut wrong: Option<Failed>,
+) -> Result<(), Failed> {
     let counted = ctx.counted();
-    let mut tries = 1;
-    let mut wrong = None;
+    let mut tries = 1 + u32::from(wrong.is_some());
     loop {
         match copy_once(ctx, from, goal) {
             Err(failed) if failed.is(&FailureReason::NotTheSame) && tries < check::TRIES => {
@@ -109,7 +140,7 @@ pub(crate) fn copy_file(
             Ok(()) => {
                 if let Some(failed) = wrong {
                     let made_again = failed.because(FailureReason::CopiedAgain);
-                    ctx.warn(made_again, Some(from.path), Some(target));
+                    ctx.warn(made_again, Some(from.path), Some(goal.target));
                 }
                 return Ok(());
             }
@@ -202,14 +233,15 @@ fn finish_copy(
     let Source {
         provider: src,
         path: source,
-        entry,
+        ..
     } = from;
     let Goal { dst, target, .. } = goal;
-    // `write_content` owns the writer, so the handle is closed before the guard of the caller
-    // removes the file (Windows does not remove an open file).
-    let (written, notes) = write_content(ctx, from, &mut *reader, begun, tmp)?;
+    // The writer is closed before the guard of the caller removes the file (Windows does not remove an
+    // open file).
+    let Filled { writer, sum, notes } = write_content(ctx, from, &mut *reader, begun, tmp)?;
+    writer.finish().at(Stage::Write)?;
     drop(reader);
-    if let Some(written) = written {
+    if let Some(written) = sum {
         check::read_back(ctx, dst, tmp, source, &written).inspect_err(|failed| {
             if let Some(mut notes) = notes {
                 notes.cut_off(ctx, failed);
@@ -217,22 +249,86 @@ fn finish_copy(
         })?;
     }
 
-    if let Err(error) = give_extras(src, source, dst, tmp) {
-        ctx.warn_metadata(error, Some(source), Some(target));
-    }
-    if let Err(error) = dst.set_metadata(tmp, &MetadataPatch::times_of(entry)) {
-        ctx.warn_metadata(error, Some(source), Some(target));
-    }
-
+    dress(from, dst, tmp).tell(ctx, source, target);
     if let Some(folder) = goal.own_folder {
         refuse_own_folder(src, folder, tmp, source)?;
     }
-    give_name(ctx, from, goal, tmp)?;
+    give_name_and_attributes(ctx, from, goal, tmp)
+}
 
-    if let Err(error) = dst.set_metadata(target, &MetadataPatch::attributes_of(entry)) {
-        ctx.warn_metadata(error, Some(source), Some(target));
+/// What went wrong as a temporary file got what its source has besides its content.
+#[derive(Debug, Default)]
+pub(super) struct Dressed {
+    extras: Option<Error>,
+    times: Option<Error>,
+}
+
+impl Dressed {
+    /// Warns of it.
+    fn tell(self, ctx: &mut Ctx<'_>, source: &VPath, target: &VPath) {
+        for error in [self.extras, self.times].into_iter().flatten() {
+            ctx.warn_metadata(error, Some(source), Some(target));
+        }
+    }
+}
+
+/// Gives the finished temporary file `tmp` of `dst` what `from` has besides its content, but for the
+/// attributes, which it gets once it has its name.
+pub(super) fn dress(from: Source<'_>, dst: &dyn Provider, tmp: &VPath) -> Dressed {
+    Dressed {
+        extras: give_extras(from.provider, from.path, dst, tmp).err(),
+        times: dst
+            .set_metadata(tmp, &MetadataPatch::times_of(from.entry))
+            .err(),
+    }
+}
+
+/// Gives the finished temporary file `tmp` its name (see [`give_name`]), and then its attributes.
+fn give_name_and_attributes(
+    ctx: &mut Ctx<'_>,
+    from: Source<'_>,
+    goal: Goal<'_>,
+    tmp: &VPath,
+) -> Result<(), Failed> {
+    give_name(ctx, from, goal, tmp)?;
+    let Goal { dst, target, .. } = goal;
+    if let Err(error) = dst.set_metadata(target, &MetadataPatch::attributes_of(from.entry)) {
+        ctx.warn_metadata(error, Some(from.path), Some(target));
     }
     Ok(())
+}
+
+/// Gives the temporary file `temp`, which the hands of the job have made of `from` and which is
+/// `dressed`, the name `target` of `dst`: the end of what [`copy_file`] does.
+pub(super) fn name_made(
+    ctx: &mut Ctx<'_>,
+    from: Source<'_>,
+    dst: &dyn Provider,
+    target: &VPath,
+    commit: RenameMode,
+    own_folder: Option<&VPath>,
+    (mut temp, dressed): (Temp, Dressed),
+) -> Result<(), Failed> {
+    let goal = Goal {
+        dst,
+        target,
+        commit,
+        own_folder,
+    };
+    dressed.tell(ctx, from.path, target);
+    let mut done = match own_folder {
+        Some(folder) => refuse_own_folder(from.provider, folder, temp.path(), from.path),
+        None => Ok(()),
+    }
+    .and_then(|()| give_name_and_attributes(ctx, from, goal, temp.path()));
+    let stays = match &mut done {
+        Ok(()) => true,
+        Err(failed) => ctx.sweeps(failed, temp.path()),
+    };
+    if stays {
+        temp.disarm();
+    }
+    done
 }
 
 /// Gives the finished temporary file `temp` its final name, and remembers it for as long as the drive
@@ -371,24 +467,37 @@ pub(crate) fn onto_itself(source: &VPath) -> Failed {
 /// The smallest buffer a file is copied through.
 const MIN_BUFFER: usize = 64 << 10;
 
+/// How large a buffer the content of a file of `size` bytes goes through: no larger than it needs (at
+/// least [`MIN_BUFFER`], at most [`COPY_CHUNK`]).
+pub(super) fn buffer_for(size: u64) -> usize {
+    usize::try_from(size).map_or(COPY_CHUNK, |size| size.clamp(MIN_BUFFER, COPY_CHUNK))
+}
+
+/// A file that has all of its content, and is still to be finished.
+pub(super) struct Filled {
+    pub writer: Box<dyn WriteStream>,
+    /// What was written, when the job checks its copies.
+    pub sum: Option<Sum>,
+    /// How far it is known to be, when it takes notes of that.
+    pub notes: Option<Notes>,
+}
+
 /// Copies the content of `from` from `reader` into the file that is `begun` one chunk at a time,
-/// stopping at a pause or a cancel between chunks, then finishes (flushes and syncs) its writer. A
-/// sparse source (`ReadStream::data_ranges`) is copied range by range with holes between the ranges
+/// stopping at a pause or a cancel between chunks. A sparse source (`ReadStream::data_ranges`) is
+/// copied range by range with holes between the ranges
 /// ([`Content::sparse`]); any other one from start to end ([`Content::rest`]), and only how far that
 /// one is gets noted for a later run. A file that is gone on with is copied from where it ends.
 ///
 /// The planned size of the source decides whether the first chunk gets its own progress event,
-/// and the buffer is no larger than it needs (at least [`MIN_BUFFER`], at most [`COPY_CHUNK`]).
+/// and how large the buffer is ([`buffer_for`]).
 /// A source that grew after the plan only takes more chunks.
-///
-/// Gives the hash of what was written when the job checks its copies, and the notes of the file.
-fn write_content(
-    ctx: &mut Ctx<'_>,
+pub(super) fn write_content(
+    desk: &mut dyn Desk,
     from: Source<'_>,
     reader: &mut dyn ReadStream,
     begun: Begun,
     tmp: &VPath,
-) -> Result<(Option<Sum>, Option<Notes>), Failed> {
+) -> Result<Filled, Failed> {
     let Begun {
         mut writer,
         at,
@@ -402,15 +511,13 @@ fn write_content(
         None
     };
     let size = from.entry.size;
-    let buffer =
-        usize::try_from(size).map_or(COPY_CHUNK, |size| size.clamp(MIN_BUFFER, COPY_CHUNK));
     let mut content = Content {
-        ctx,
+        desk,
         reader,
         writer: &mut *writer,
         source: from.path,
         tmp,
-        buf: vec![0; buffer],
+        buf: vec![0; buffer_for(size)],
         first_of_large: at == 0 && size > bytes(COPY_CHUNK),
         tally,
         notes: notes.filter(|_| layout.is_none()),
@@ -420,12 +527,15 @@ fn write_content(
         None => content.rest(),
     };
     if let (Err(failed), Some(notes)) = (&copied, &mut content.notes) {
-        notes.cut_off(content.ctx, failed);
+        notes.cut_off(content.desk, failed);
     }
     copied?;
     let Content { tally, notes, .. } = content;
-    writer.finish().at(Stage::Write)?;
-    Ok((tally.map(Tally::sum), notes))
+    Ok(Filled {
+        writer,
+        sum: tally.map(Tally::sum),
+        notes,
+    })
 }
 
 /// Where the source that `reader` reads holds data, for a copy that keeps its holes; `None`
@@ -465,10 +575,10 @@ fn usable(ranges: &[Range<u64>], len: u64) -> bool {
 }
 
 /// The content of one file on its way from the reader to the writer, through one buffer.
-/// Everything it writes, holes too, is counted with `Ctx::add_bytes`, so a step that fails
+/// Everything it writes, holes too, is counted at the desk ([`Desk::count`]), so a step that fails
 /// takes all of it back; a pause or a cancel stops it between two chunks.
-struct Content<'a, 'e> {
-    ctx: &'a mut Ctx<'e>,
+struct Content<'a> {
+    desk: &'a mut dyn Desk,
     reader: &'a mut dyn ReadStream,
     writer: &'a mut dyn WriteStream,
     source: &'a VPath,
@@ -483,11 +593,11 @@ struct Content<'a, 'e> {
     notes: Option<Notes>,
 }
 
-impl Content<'_, '_> {
+impl Content<'_> {
     /// Copies the rest of the reader, from where it is to its end.
     fn rest(&mut self) -> Result<(), Failed> {
         loop {
-            self.ctx.check().at(Stage::Write)?;
+            self.desk.check().at(Stage::Write)?;
             let n = match self.reader.read(&mut self.buf) {
                 Ok(0) => return Ok(()),
                 Ok(n) => n,
@@ -496,7 +606,7 @@ impl Content<'_, '_> {
             };
             self.write(n)?;
             if let Some(notes) = &mut self.notes
-                && !notes.keep(self.ctx, self.writer)?
+                && !notes.keep(self.desk, self.writer)?
             {
                 self.notes = None;
             }
@@ -536,7 +646,7 @@ impl Content<'_, '_> {
     /// `UnexpectedEof`.
     fn exactly(&mut self, mut n: u64) -> Result<(), Failed> {
         while n > 0 {
-            self.ctx.check().at(Stage::Write)?;
+            self.desk.check().at(Stage::Write)?;
             let want = usize::try_from(n).map_or(self.buf.len(), |n| n.min(self.buf.len()));
             let got = match self.reader.read(&mut self.buf[..want]) {
                 Ok(0) => return Err(self.cut_short()),
@@ -556,7 +666,7 @@ impl Content<'_, '_> {
         if n == 0 {
             return Ok(());
         }
-        self.ctx.check().at(Stage::Write)?;
+        self.desk.check().at(Stage::Write)?;
         let made = self.writer.write_hole(n).at(Stage::Write)?;
         if made && self.tally.is_none() {
             self.count(n);
@@ -576,7 +686,7 @@ impl Content<'_, '_> {
             if left == 0 {
                 return Ok(());
             }
-            self.ctx.check().at(Stage::Write)?;
+            self.desk.check().at(Stage::Write)?;
         }
     }
 
@@ -611,7 +721,7 @@ impl Content<'_, '_> {
     /// Counts `n` more bytes of the source as copied.
     fn count(&mut self, n: u64) {
         let first = std::mem::take(&mut self.first_of_large);
-        self.ctx.add_bytes(n, self.source, first);
+        self.desk.count(n, self.source, first);
     }
 
     /// The failure of reading the source.
@@ -843,8 +953,9 @@ mod tests {
         let env = ExecEnv::new(&vfs, &NonInteractive).on_event(&on);
         let report = copy_in(JobId::generate(), &[&a, &b], &d.dst, &env);
         assert_eq!(first_failure(&report), (Stage::Write, ErrorKind::Other));
+        // Half of it: the other half counts when the file is on the disk.
         assert!(
-            *most.lock().unwrap() >= 2 << 20,
+            *most.lock().unwrap() >= 1 << 20,
             "the hole was never counted"
         );
         assert_eq!((report.done.files, report.done.bytes), (1, 5_000));

@@ -222,6 +222,33 @@ fn a_file_is_gone_on_with_where_it_is_asked_to() {
     assert_eq!(missing.err().map(|e| e.kind()), Some(ErrorKind::NotFound));
 }
 
+/// A file that is left is whole for every reader, and durable once it is written out and its drive is
+/// flushed.
+#[test]
+fn a_file_is_left_and_written_out_later() {
+    let d = tempfile::tempdir().unwrap();
+    let p = LocalProvider::new();
+    let paths = ["a", "b"].map(|name| VPath::local(d.path().join(name)).unwrap());
+    for path in &paths {
+        let mut w = p.open_write(path, WriteMode::CreateNew).unwrap();
+        w.write_all(b"ab").unwrap();
+        assert!(w.write_hole(1 << 20).unwrap());
+        w.leave().unwrap();
+        assert_eq!(p.stat(path).unwrap().size, 2 + (1 << 20));
+    }
+    let volumes = paths.each_ref().map(|path| p.write_out(path).unwrap());
+    assert_eq!(volumes[0], volumes[1]);
+    p.flush_drive(&paths[0]).unwrap();
+    let missing = VPath::local(d.path().join("no")).unwrap();
+    let kinds = [
+        p.write_out(&missing).unwrap_err().kind(),
+        p.flush_drive(&missing).unwrap_err().kind(),
+    ];
+    assert_eq!(kinds, [ErrorKind::NotFound; 2]);
+    // A disk is of the same kind wherever it is asked from.
+    assert_eq!(p.medium(&paths[0]), p.medium(&missing));
+}
+
 #[test]
 fn write_streams_can_leave_holes() {
     let d = tempfile::tempdir().unwrap();

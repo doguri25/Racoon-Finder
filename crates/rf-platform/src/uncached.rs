@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 /// sector of every disk there is, or a multiple of it.
 const SECTOR: usize = 4096;
 
-/// How much one read takes: a multiple of [`SECTOR`].
+/// How much one read takes at most: a multiple of [`SECTOR`].
 const BLOCK: usize = 1 << 20;
 
 /// A file that is read from its disk, from its start to its end. See [`open_uncached`].
@@ -22,8 +22,10 @@ pub struct Uncached {
     /// How long the file is, and how much of it has been read.
     length: u64,
     read: u64,
-    /// Holds a [`BLOCK`] that begins at a multiple of [`SECTOR`].
+    /// Holds a block that begins at a multiple of [`SECTOR`].
     buffer: Vec<u8>,
+    /// How long that block is: a [`BLOCK`], or as many sectors as the whole file takes.
+    block: usize,
     /// Where in `buffer` that block begins.
     start: usize,
     /// What of the block has not been given out yet.
@@ -45,7 +47,11 @@ pub struct Uncached {
 pub fn open_uncached(path: &Path) -> io::Result<Uncached> {
     let file = imp::open(path)?;
     let length = file.metadata()?.len();
-    let buffer = vec![0; BLOCK + SECTOR];
+    // A small file gets a small buffer: ten thousand of them are read back one after the other.
+    let block = usize::try_from(length).map_or(BLOCK, |length| {
+        length.clamp(1, BLOCK).next_multiple_of(SECTOR)
+    });
+    let buffer = vec![0; block + SECTOR];
     let start = buffer.as_ptr().align_offset(SECTOR);
     Ok(Uncached {
         file,
@@ -56,6 +62,7 @@ pub fn open_uncached(path: &Path) -> io::Result<Uncached> {
         // Never more than a sector for bytes; a block has no room behind it otherwise.
         start: if start < SECTOR { start } else { 0 },
         buffer,
+        block,
         at: 0,
         end: 0,
     })
@@ -82,7 +89,7 @@ impl Uncached {
     /// with larger sectors, a share that gave less than was asked for), the rest is read as of any
     /// file.
     fn block(&mut self) -> io::Result<usize> {
-        let block = &mut self.buffer[self.start..self.start + BLOCK];
+        let block = &mut self.buffer[self.start..self.start + self.block];
         match self.file.read(block) {
             Err(error) if error.kind() == io::ErrorKind::InvalidInput && !self.plain => {
                 self.plain = true;
@@ -217,6 +224,28 @@ mod tests {
                 .unwrap();
             assert_eq!(read.len(), size);
             assert!(read == content, "{size} bytes read back otherwise");
+        }
+    }
+
+    #[test]
+    fn the_buffer_is_no_larger_than_the_file_needs() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.bin");
+        for (size, block) in [
+            (0, SECTOR),
+            (1, SECTOR),
+            (SECTOR, SECTOR),
+            (SECTOR + 1, 2 * SECTOR),
+            (BLOCK - 1, BLOCK),
+            (2 * BLOCK, BLOCK),
+        ] {
+            std::fs::write(&path, bytes(size)).unwrap();
+            let file = open_uncached(&path).unwrap();
+            assert_eq!(
+                (file.block, file.buffer.len()),
+                (block, block + SECTOR),
+                "{size}"
+            );
         }
     }
 

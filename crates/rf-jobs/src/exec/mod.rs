@@ -3,7 +3,9 @@
 mod away;
 mod check;
 mod delete;
+mod desk;
 mod file;
+mod hands;
 mod lately;
 mod link;
 mod pack;
@@ -25,6 +27,7 @@ use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, FileId, Os, PathError, VPath, VolumeId};
@@ -43,6 +46,7 @@ use crate::spec::{ConflictPolicy, ErrorPolicy, JobKind, JobSpec, Partial, Transf
 
 use self::away::Places;
 use self::file::Source;
+use self::hands::Piece;
 use self::lately::Lately;
 
 pub use self::away::{Missing, Patience};
@@ -678,6 +682,17 @@ struct Checking {
     now: bool,
 }
 
+/// What becomes of a question to the user (see [`Ctx::without_asking`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Questions {
+    /// It is asked.
+    Asked,
+    /// It has to wait: the step that has it fails.
+    Wait,
+    /// One waits.
+    Waiting,
+}
+
 /// The state of one running job, handed to every step.
 pub(crate) struct Ctx<'e> {
     pub id: JobId,
@@ -686,6 +701,7 @@ pub(crate) struct Ctx<'e> {
     /// Whether the job may ask its resolver. When it may not, an `Ask` error policy skips the
     /// failed item, as `Continue` does. Every job but an undo is interactive.
     pub interactive: bool,
+    questions: Questions,
     /// The source being worked on, for the progress events.
     current: Option<VPath>,
     /// When the last progress event was sent; `None` before the first.
@@ -716,6 +732,9 @@ pub(crate) struct Ctx<'e> {
     /// What a transfer put at its targets, by [`fold_path`], when two of its items go to one name
     /// (see [`watch_own_items`](Self::watch_own_items)); `None` when no two do.
     own_items: Option<HashSet<Vec<String>>>,
+    /// The paths of the files that are made and about to get their names, by [`fold_path`] (see
+    /// `transfer::crew`).
+    coming: HashSet<Vec<String>>,
     runs: Runs,
     places: Places,
     lately: Lately,
@@ -809,12 +828,53 @@ impl Drop for TempGuard<'_> {
     }
 }
 
+/// The temporary file of a [`Piece`], which the hands of the job make: removed as one with a
+/// [`TempGuard`] is when this is dropped still armed. No hand may be at it any more by then.
+#[derive(Debug)]
+pub(crate) struct Temp {
+    piece: Arc<Piece>,
+    leftovers: Leftovers,
+    armed: bool,
+}
+
+impl Temp {
+    fn new(ctx: &Ctx<'_>, piece: &Arc<Piece>) -> Temp {
+        Temp {
+            piece: Arc::clone(piece),
+            leftovers: ctx.leftovers.clone(),
+            armed: true,
+        }
+    }
+
+    fn path(&self) -> &VPath {
+        &self.piece.temp
+    }
+
+    /// Leaves the file where it is.
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let piece = &self.piece;
+        if self.armed
+            && piece.made.load(Ordering::Acquire)
+            && let Err(error) = piece.dst.delete_leaf(&piece.temp)
+        {
+            self.leftovers.note(error, Some(&piece.source), &piece.temp);
+        }
+    }
+}
+
 impl<'e> Ctx<'e> {
     fn new(id: JobId, env: &'e ExecEnv<'e>, report: JobReport) -> Ctx<'e> {
         Ctx {
             id,
             env,
             interactive: report.kind != JobKind::Undo,
+            questions: Questions::Asked,
             report,
             current: None,
             last_progress: None,
@@ -830,6 +890,7 @@ impl<'e> Ctx<'e> {
             metadata_unsupported: false,
             locked: HashSet::new(),
             own_items: None,
+            coming: HashSet::new(),
             runs: Runs::default(),
             places: Places::default(),
             lately: Lately::default(),
@@ -912,6 +973,12 @@ impl<'e> Ctx<'e> {
             self.lately.litter(temp);
         }
         lost
+    }
+
+    /// Whether the job is about to put a file it has made at `path`, on a file system `fs`: nothing is
+    /// there yet.
+    fn is_coming(&self, path: &VPath, fs: FsKind) -> bool {
+        !self.coming.is_empty() && self.coming.contains(&fold_path(path, fs))
     }
 
     /// Waits while the job is paused; fails with `Error::Cancelled` once it is cancelled.
@@ -1035,6 +1102,29 @@ impl<'e> Ctx<'e> {
         }
     }
 
+    /// Runs `op`, a step of the job, before what is to be done first is done. When it fails nobody hears
+    /// of it: the failure is that of the first [`attempt`](Self::attempt) at it, in its turn. It is `None`
+    /// when `op` has something to ask, and then it is to be run then.
+    fn without_asking<T>(
+        &mut self,
+        op: impl FnOnce(&mut Ctx<'e>) -> Result<T, Failed>,
+    ) -> Result<T, Option<Failed>> {
+        let outer = std::mem::take(&mut self.step_bytes);
+        self.questions = Questions::Wait;
+        let done = op(self);
+        let asks = std::mem::replace(&mut self.questions, Questions::Asked) == Questions::Waiting;
+        let counted = std::mem::replace(&mut self.step_bytes, outer);
+        done.map_err(|mut failed| {
+            self.uncount(counted);
+            if asks {
+                return None;
+            }
+            // By its turn the drive may be back.
+            self.judge(&mut failed);
+            Some(failed)
+        })
+    }
+
     /// Whether a step that `failed` is to run again, since a drive was not there and is now, with what
     /// the job had put on it. Fails once the job is cancelled. See
     /// [`waits_for_place`](Self::waits_for_place) for `blips`.
@@ -1150,13 +1240,17 @@ impl<'e> Ctx<'e> {
     /// refuses an `Overwrite` that would replace a folder or put a file over one.
     ///
     /// A `Cancel` answer cancels the job's control and fails with `Error::Cancelled`, so the
-    /// step that asked stops the job.
+    /// step that asked stops the job. A step that may not ask yet fails.
     pub(crate) fn resolve_conflict(
         &mut self,
         conflict: &Conflict,
     ) -> rf_core::Result<ConflictAction> {
         let action = if let Some(action) = self.conflict_for_all {
             action
+        } else if self.questions != Questions::Asked {
+            self.questions = Questions::Waiting;
+            let error = "a question that waits for its turn";
+            return Err(Error::Unsupported(error.to_owned()));
         } else if self.interactive {
             let answer = self.waiting(|| self.env.resolver.conflict(self.id, conflict));
             if answer.apply_to_all {
@@ -1288,6 +1382,25 @@ impl<'e> Ctx<'e> {
     fn pass_over(&mut self, bytes: u64, current: &VPath) {
         self.meter.pass_over(bytes);
         self.add_bytes(bytes, current, false);
+    }
+
+    /// Counts `n` more bytes of `current`, of which no step is in progress, as
+    /// [`add_bytes`](Self::add_bytes) does: a step takes them over later ([`take_in`](Self::take_in)),
+    /// or they are taken back ([`uncount`](Self::uncount)).
+    fn add_apart(&mut self, n: u64, current: &VPath, first_chunk_of_large: bool) {
+        let step = self.step_bytes;
+        self.add_bytes(n, current, first_chunk_of_large);
+        self.step_bytes = step;
+    }
+
+    /// `counted` bytes that were counted apart are those of the step in progress.
+    fn take_in(&mut self, counted: u64) {
+        self.step_bytes += counted;
+    }
+
+    /// Takes back `counted` bytes that were counted apart.
+    fn uncount(&mut self, counted: u64) {
+        self.report.done.bytes = self.report.done.bytes.saturating_sub(counted);
     }
 
     /// What [`add_bytes`](Self::add_bytes) has counted for the step in progress so far.

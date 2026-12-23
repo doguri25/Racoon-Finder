@@ -36,7 +36,7 @@ pub fn disk_of(path: &Path) -> io::Result<DiskId> {
 
 /// The server in what a network folder is mounted from: `//user@server/share` or `\\server\share`, or
 /// `server:/folder` (NFS), as `//server`. `None` for anything else.
-fn server_of(source: &str) -> Option<String> {
+pub(crate) fn server_of(source: &str) -> Option<String> {
     let slash = |c: char| c == '/' || c == '\\';
     let host = match source.strip_prefix("//").or(source.strip_prefix(r"\\")) {
         Some(address) => address.split(slash).next()?.rsplit('@').next()?,
@@ -73,50 +73,61 @@ fn whole_disk(source: &str) -> Option<String> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) use imp::disk_folder;
+
+#[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
     use std::fs;
     use std::io;
     use std::os::unix::fs::MetadataExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     pub(super) fn disk_of(path: &Path) -> io::Result<String> {
         let (device, source) = crate::mount::source_of(path)?;
-        if let Some(disk) = whole_disk(device) {
-            return Ok(disk);
-        }
-        // A file system over several devices, or over none, has a number of its own.
-        let below = source.as_ref().filter(|source| source.starts_with("/dev/"));
-        let below = below.and_then(|source| fs::metadata(source).ok());
-        Ok(below
-            .and_then(|below| whole_disk(below.rdev()))
+        let disk = disk_folder(device, source.as_deref());
+        Ok(disk
+            .and_then(|disk| Some(disk.file_name()?.to_string_lossy().into_owned()))
             .or_else(|| super::server_of(source.as_deref()?))
             .unwrap_or_else(|| format!("device {device:x}")))
     }
 
-    /// The name of the disk the block device `device` is, or is a part of.
-    fn whole_disk(device: u64) -> Option<String> {
+    /// What the kernel has on the disk of the file system `device`, which is mounted from `source`:
+    /// its folder below `/sys`. `None` for one that is on no disk of this machine.
+    pub(crate) fn disk_folder(device: u64, source: Option<&str>) -> Option<PathBuf> {
+        // A file system over several devices, or over none, has a number of its own.
+        whole_disk(device).or_else(|| {
+            let source = source.filter(|source| source.starts_with("/dev/"))?;
+            whole_disk(fs::metadata(source).ok()?.rdev())
+        })
+    }
+
+    /// The folder of the disk the block device `device` is, or is a part of.
+    fn whole_disk(device: u64) -> Option<PathBuf> {
         let (major, minor) = (rustix::fs::major(device), rustix::fs::minor(device));
         let known = fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")).ok()?;
-        let disk = if known.join("partition").exists() {
-            known.parent()?
+        if known.join("partition").exists() {
+            known.parent().map(Path::to_path_buf)
         } else {
-            &known
-        };
-        Some(disk.file_name()?.to_string_lossy().into_owned())
+            Some(known)
+        }
     }
 }
+
+#[cfg(windows)]
+pub(crate) use imp::{Keeper, keeper_of, open_volume};
 
 #[cfg(windows)]
 mod imp {
     #![allow(unsafe_code, reason = "disk query FFI")]
 
+    use std::fs::File;
     use std::io;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use std::path::{Path, PathBuf};
 
     use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeNameForVolumeMountPointW};
     use windows::Win32::System::IO::DeviceIoControl;
     use windows::Win32::System::Ioctl::{IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER};
     use windows::core::PCWSTR;
@@ -127,8 +138,30 @@ mod imp {
     /// The length of `\\?\Volume{GUID}\` with its NUL.
     const VOLUME_NAME_LEN: usize = 50;
 
+    /// `DRIVE_REMOVABLE` from `GetDriveTypeW`; kept here so the feature module that defines it is not
+    /// needed.
+    const DRIVE_REMOVABLE: u32 = 2;
+
+    /// What keeps a path: a server, by its name, or a volume of this machine.
+    pub(crate) enum Keeper {
+        Server(String),
+        /// Its device, and whether it is one that is made to be taken out.
+        Volume {
+            device: PathBuf,
+            removable: bool,
+        },
+    }
+
     pub(super) fn disk_of(path: &Path) -> io::Result<String> {
         let _quiet = Quiet::new();
+        match keeper_of(path)? {
+            Keeper::Server(name) => Ok(name),
+            Keeper::Volume { device, .. } => number_of(&device),
+        }
+    }
+
+    /// What keeps `path`, or the nearest folder above it that is there.
+    pub(crate) fn keeper_of(path: &Path) -> io::Result<Keeper> {
         let root = volume_root(path)?;
         let shown = String::from_utf16_lossy(&root[..root.len().saturating_sub(1)]);
         let share = crate::clipboard::universal_path(Path::new(&shown));
@@ -137,9 +170,13 @@ mod imp {
             |share| super::server_of(&share.to_string_lossy()),
         );
         if let Some(server) = server {
-            return Ok(server);
+            return Ok(Keeper::Server(server));
         }
-        number_of(&volume_of(&root)?)
+        Ok(Keeper::Volume {
+            device: volume_of(&root)?,
+            // SAFETY: `root` ends in NUL and outlives the call.
+            removable: unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } == DRIVE_REMOVABLE,
+        })
     }
 
     /// The device of the volume with the top folder `root`, which ends in NUL.
@@ -155,10 +192,14 @@ mod imp {
         Ok(PathBuf::from(name.trim_end_matches('\\')))
     }
 
+    /// Opens the device `volume` to be asked what it is. No access is asked for, which needs no rights.
+    pub(crate) fn open_volume(volume: &Path) -> io::Result<File> {
+        File::options().access_mode(0).open(volume)
+    }
+
     /// The kind and the number of the disk `volume` is on.
     fn number_of(volume: &Path) -> io::Result<String> {
-        // No access is asked for, which needs no rights: the device only says what it is.
-        let volume = std::fs::OpenOptions::new().access_mode(0).open(volume)?;
+        let volume = open_volume(volume)?;
         let mut number = STORAGE_DEVICE_NUMBER::default();
         let size = u32::try_from(size_of::<STORAGE_DEVICE_NUMBER>()).map_err(io::Error::other)?;
         let mut returned = 0_u32;

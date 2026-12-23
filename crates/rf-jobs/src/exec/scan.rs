@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, VPath};
@@ -43,7 +44,7 @@ pub(crate) struct Plan {
     pub items: Vec<Planned>,
     /// Targets the pre-flight review left out, each with the first of its blocking issues; each
     /// fails as `Stage::Preflight` and is not written.
-    pub blocked: HashMap<VPath, IssueKind>,
+    pub blocked: Rc<HashMap<VPath, IssueKind>>,
     /// Where earlier runs of the job have put the items that are not among `items` any more.
     pub moved: Vec<VPath>,
     /// A move that copies instead and deletes no source, because the folder of one of its
@@ -153,7 +154,7 @@ pub(crate) fn scan_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) -> Option<Pl
     survey.check_inflation();
     ctx.report.issues = survey.issues;
     ctx.planned(survey.totals);
-    let blocked = review(ctx)?;
+    let blocked = Rc::new(review(ctx)?);
     Some(Plan {
         items,
         blocked,

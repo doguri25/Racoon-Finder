@@ -3,16 +3,21 @@
 //! deletes the source. Either leaves the record that undoes it.
 //!
 //! An archive is changed once for a whole job: what goes into one is in `put`, and what a move
-//! takes out of one goes from it at the end (`carried`).
+//! takes out of one goes from it at the end (`carried`). The small files of a copy go in groups
+//! (`crew`), and so do those that a move has to copy (`mover`).
 
 mod again;
 mod carried;
+mod crew;
+mod mover;
 mod put;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::io;
 use std::ops::ControlFlow;
+use std::rc::Rc;
 use std::time::SystemTime;
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, Scheme, VPath};
@@ -21,17 +26,18 @@ use rf_vfs::{MetadataPatch, Provider, Reading, RenameMode};
 pub(crate) use self::again::Again;
 pub(super) use self::again::{still_needs, was_moved};
 use self::carried::Load;
-use super::file::{Source, check_link, copy_file, give_extras, onto_itself};
-use super::lately::Committed;
+use self::crew::{Crew, Taken};
+use self::mover::move_entry;
+use super::file::{Dressed, Source, check_link, copy_again, copy_file, give_extras, name_made};
 use super::repack;
-use super::scan::{Planned, follow_link, follows_links, scan_transfer};
+use super::scan::{Plan, Planned, follow_link, follows_links, scan_transfer};
 use super::{
-    At, Attempt, Ctx, Failed, Identity, Level, Parent, TempGuard, Walking, check_parent, fold_path,
-    folder_identity, folder_to_check, link_loop, on_another_volume, other_volume, restat, too_deep,
+    At, Attempt, Ctx, Failed, Identity, Level, Parent, Temp, fold_path, folder_identity,
+    folder_to_check, link_loop, too_deep,
 };
 use crate::conflict::{Conflict, ConflictAction, Decision, decide};
 use crate::naming::{MAX_NUMBERED, numbered_name};
-use crate::preflight::{FsKind, IssueKind, check_name, check_path_len, fold_name};
+use crate::preflight::{FsKind, IssueKind, check_name, check_path_len};
 use crate::report::{FailureReason, Stage};
 use crate::spec::{ConflictPolicy, ErrorPolicy, TransferMode, TransferSpec};
 use crate::undo::{CopiedBy, CreatedItem, MovedItem, UndoRecord};
@@ -79,19 +85,12 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
             }
         }
     }
-    let is_packed = |planned: &&Planned| planned.item.source.holder().is_some();
     if moving {
-        let packed = plan.items.iter().filter(is_packed);
-        let archives = repack::by_archive(packed.map(|planned| &planned.item.source));
-        if !archives.is_empty() {
-            log.load = Some(Load::default());
-            let mut totals = ctx.report.planned;
-            for sources in archives.values() {
-                let weight = repack::weight(ctx, &sources[0]);
-                totals.bytes = totals.bytes.saturating_add(weight);
-            }
-            ctx.planned(totals);
-        }
+        log.load = load_of(ctx, &plan);
+    }
+    // What goes from an archive at the end is noted as it is copied, one after the other.
+    if log.load.is_none() {
+        log.crew = Crew::of(ctx, spec, &plan);
     }
     let read = plan.items.iter();
     let read = read.filter(|planned| !moving || is_packed(planned));
@@ -102,7 +101,7 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
             conflict: spec.options.conflict,
             errors: spec.options.errors,
             follow: follows_links(spec),
-            blocked: &plan.blocked,
+            blocked: Rc::clone(&plan.blocked),
             fs: planned.fs,
             moving,
         };
@@ -119,7 +118,7 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
             planned: target,
             folder: Folder::Existing,
         };
-        let stopped = if moving && !is_packed(&planned) {
+        let stopped = if moving && !is_packed(planned) {
             let folder = if spec.retried {
                 match folder_of(ctx, walk.errors, source, target) {
                     Attempt::Done(folder) => folder,
@@ -129,17 +128,21 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
             } else {
                 None
             };
-            let parent = folder.as_ref().map(|(path, entry)| Parent { path, entry });
-            let entry = &planned.entry;
-            move_entry(ctx, &walk, source, entry, to, Level::TOP, parent, &mut log).is_break()
+            let parent = folder.map(|(path, entry)| Rc::new(Origin::new(path, entry, None)));
+            let (entry, parent) = (&planned.entry, parent.as_ref());
+            crew::turn_to(ctx, planned, &mut log).is_break()
+                || move_entry(ctx, &walk, source, entry, to, Level::TOP, parent, &mut log)
+                    .is_break()
         } else {
             let entry = planned.entry.clone();
-            transfer_entry(ctx, &walk, source, entry, to, Level::TOP, &mut log).is_break()
+            crew::turn_to(ctx, planned, &mut log).is_break()
+                || transfer_entry(ctx, &walk, source, entry, to, Level::TOP, &mut log).is_break()
         };
         if stopped {
             break;
         }
     }
+    crew::dismiss(ctx, &mut log);
     if let Some(load) = log.load.take() {
         // The archive gives up its name only when nobody reads it.
         drop(reading);
@@ -149,6 +152,28 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
     ctx.report.undo = log
         .into_record(moving, copied_by(spec))
         .filter(|_| !spec.to_open);
+}
+
+/// Whether `planned` is in an archive.
+fn is_packed(planned: &Planned) -> bool {
+    planned.item.source.holder().is_some()
+}
+
+/// What a move planned as `plan` takes out of archives, nothing yet; `None` when it takes nothing out
+/// of any. What those archives are read and written for that counts as work.
+fn load_of(ctx: &mut Ctx<'_>, plan: &Plan) -> Option<Load> {
+    let packed = plan.items.iter().filter(|planned| is_packed(planned));
+    let archives = repack::by_archive(packed.map(|planned| &planned.item.source));
+    if archives.is_empty() {
+        return None;
+    }
+    let mut totals = ctx.report.planned;
+    for sources in archives.values() {
+        let weight = repack::weight(ctx, &sources[0]);
+        totals.bytes = totals.bytes.saturating_add(weight);
+    }
+    ctx.planned(totals);
+    Some(Load::default())
 }
 
 /// Says to the providers of `sources` that they are about to be read (see [`Provider::reading`]),
@@ -214,14 +239,14 @@ fn targets_itself(ctx: &Ctx<'_>, planned: &Planned) -> bool {
 }
 
 /// What every item under one planned item is transferred with.
-#[derive(Debug)]
-struct Walk<'p> {
+#[derive(Clone, Debug)]
+struct Walk {
     conflict: ConflictPolicy,
     errors: ErrorPolicy,
     /// Whether links are followed (a copy in Follow mode).
     follow: bool,
     /// The targets the pre-flight review left out, with the issue of each.
-    blocked: &'p HashMap<VPath, IssueKind>,
+    blocked: Rc<HashMap<VPath, IssueKind>>,
     /// The kind of file system the targets are on.
     fs: FsKind,
     /// Whether the job takes away what it has put at its target.
@@ -253,7 +278,108 @@ enum Folder {
     Made,
 }
 
-/// What a transfer has changed so far, for the record that undoes it.
+/// A file or a link that is copied, and where it goes.
+#[derive(Clone, Copy, Debug)]
+struct Leaf<'a> {
+    walk: &'a Walk,
+    source: &'a VPath,
+    entry: &'a Entry,
+    /// The path the walk has for it, which may be taken.
+    target: &'a VPath,
+    /// What the folder it goes into is to the job.
+    folder: Folder,
+    /// How far below an item of the job it is.
+    depth: usize,
+    /// What becomes of it once its copy is there.
+    fate: &'a Fate,
+}
+
+impl<'a> Leaf<'a> {
+    /// The folder a move takes it out of; `None` for an item of the job.
+    fn parent(self) -> Option<Parent<'a>> {
+        match self.fate {
+            Fate::Goes(Some(folder)) => Some(folder.as_parent()),
+            Fate::Goes(None) | Fate::Stays => None,
+        }
+    }
+
+    /// Notes that it stays where it is.
+    fn stays(self) {
+        if let Fate::Goes(folder) = self.fate {
+            mover::stays(folder.as_ref());
+        }
+    }
+}
+
+/// What becomes of a file or link once its copy is there.
+#[derive(Clone, Debug)]
+enum Fate {
+    /// It stays: the job copies.
+    Stays,
+    /// It is taken away, out of this folder: the job moves. `None` for an item of the job.
+    Goes(Option<Rc<Origin>>),
+}
+
+/// A folder that a move takes things out of, as `stat` found it when the walk opened it.
+#[derive(Debug)]
+struct Origin {
+    path: VPath,
+    entry: Entry,
+    /// The folder it is in; `None` for an item of the job.
+    above: Option<Rc<Origin>>,
+    /// Whether something in it stays, and so does it.
+    keeps: Cell<bool>,
+}
+
+impl Origin {
+    fn new(path: VPath, entry: Entry, above: Option<Rc<Origin>>) -> Origin {
+        Origin {
+            path,
+            entry,
+            above,
+            keeps: Cell::new(false),
+        }
+    }
+
+    fn as_parent(&self) -> Parent<'_> {
+        Parent {
+            path: &self.path,
+            entry: &self.entry,
+        }
+    }
+}
+
+/// What came of the first try at a file or link, when that was made before its turn: it is to have its
+/// name now, or could not even be begun.
+type First = Result<Ready, Failed>;
+
+/// A file which the hands of the job have copied: a temporary file that is on its disk for sure and gets
+/// its name now, or what kept them from it.
+#[derive(Debug)]
+struct Ready {
+    /// Where the file goes, and how it gets there.
+    path: VPath,
+    commit: RenameMode,
+    /// What was counted of it.
+    counted: u64,
+    made: Result<(Temp, Dressed), Failed>,
+}
+
+/// A folder that all of it has come to.
+#[derive(Debug)]
+struct Ended {
+    source: VPath,
+    entry: Entry,
+    path: VPath,
+    made: bool,
+    unfinished: bool,
+    /// What the folder it is in is to the job.
+    folder: Folder,
+    /// The source folder, when a move has taken out of it what came.
+    origin: Option<Rc<Origin>>,
+}
+
+/// What a transfer has changed so far, for the record that undoes it, and what it is at.
 #[derive(Debug, Default)]
 struct Log {
     /// The items a copy made, as `UndoRecord::Copied` lists them.
@@ -273,6 +399,8 @@ struct Log {
     load: Option<Load>,
     /// Whether a move has copied and taken nothing away: what undoes it is what undoes a copy.
     only_copied: bool,
+    /// The small files the job has at hand, which are not at their targets yet.
+    crew: Option<Crew>,
 }
 
 impl Log {
@@ -310,6 +438,7 @@ impl Log {
             removed_dirs,
             load: _,
             only_copied,
+            crew: _,
         } = self;
         if moving && !only_copied {
             let changed = !(moves.is_empty() && created_dirs.is_empty() && removed_dirs.is_empty());
@@ -344,10 +473,6 @@ fn copied_by(spec: &TransferSpec) -> CopiedBy {
 /// Whether the job goes on after an item: `Break` once it is cancelled or aborted.
 type Flow = ControlFlow<()>;
 
-/// [`Flow`] for an item of a move, which also says whether the item has gone from the source
-/// with everything in it (`Continue(true)`): a folder is removed only once every child has.
-type MoveFlow = ControlFlow<(), bool>;
-
 /// The flow after an attempt that ends no differently whether it worked or not.
 fn flow<T>(attempt: &Attempt<T>) -> Flow {
     match attempt {
@@ -366,7 +491,7 @@ fn flow<T>(attempt: &Attempt<T>) -> Flow {
 ///   without a question, since the user chose to skip it.
 fn refused(
     ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
+    walk: &Walk,
     source: &VPath,
     to: To<'_>,
     level: Level<'_>,
@@ -397,10 +522,11 @@ fn refused(
 ///   folder that is one of the folders above it (by identity, when both are known) is a loop
 ///   of links: it fails as `Stage::Plan` and is not entered. Without identities, the depth
 ///   limit ends such a loop.
-/// - A folder: see [`transfer_dir`]. A file, a link and anything else: see [`transfer_file`].
+/// - A folder: see [`transfer_dir`]. A small file goes with others (see [`crew::takes`]). Any other
+///   file, a link and anything else: see [`copy_leaf`].
 fn transfer_entry(
     ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
+    walk: &Walk,
     source: &VPath,
     entry: Entry,
     to: To<'_>,
@@ -411,12 +537,13 @@ fn transfer_entry(
     if let Some(flow) = refused(ctx, walk, source, to, level) {
         return flow;
     }
+    crew::clear(ctx, target, walk.fs, log)?;
     let (link, (source, entry)) = if entry.kind == EntryKind::Symlink && walk.follow {
-        let followed = ctx.attempt(walk.errors, Some(source), Some(target), |ctx| {
+        let followed = crew::ahead(ctx, walk, (source, target), log, |ctx| {
             ctx.check().at(Stage::Read)?;
             let src = ctx.provider(source).at(Stage::Read)?;
             follow_link(&*src, source)
-        });
+        })?;
         match followed {
             Attempt::Done(followed) => (Some(source), followed),
             other => return flow(&other),
@@ -425,7 +552,19 @@ fn transfer_entry(
         (None, (source.clone(), entry))
     };
     if entry.kind != EntryKind::Dir {
-        return transfer_file(ctx, walk, &source, &entry, to, level.depth(), log);
+        let leaf = Leaf {
+            walk,
+            source: &source,
+            entry: &entry,
+            target,
+            folder: to.folder,
+            depth: level.depth(),
+            fate: &Fate::Stays,
+        };
+        return match crew::takes(ctx, leaf, log)? {
+            Taken::Yes => ControlFlow::Continue(()),
+            Taken::No(first) => copy_leaf(ctx, leaf, first.map(Err), log),
+        };
     }
     if let Some(link) = link.filter(|_| level.leads_back(entry.identity())) {
         let looped = ctx.attempt(walk.errors, Some(link), Some(target), |_| {
@@ -436,39 +575,44 @@ fn transfer_entry(
     transfer_dir(ctx, walk, &source, &entry, to, level, log)
 }
 
-/// Copies the file or link `source`, which `entry` describes, to `to`, or settles its
-/// conflict first (see [`place`]); an item of the job itself (at `depth` 0) that is written goes to
+/// Copies the file or link `leaf` to its target, or settles its
+/// conflict first (see [`place`]); an item of the job itself that is written goes to
 /// the outputs. A link that leads out of an archive is refused (see [`check_link`]). A FIFO,
 /// socket or device goes to `copy_file` too, which refuses it before it opens or creates
 /// anything; nobody is asked about it.
 ///
 /// One that an earlier run of the job has copied counts as done; the record that undoes this job has
 /// only what this run made.
-fn transfer_file(
-    ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
-    source: &VPath,
-    entry: &Entry,
-    to: To<'_>,
-    depth: usize,
-    log: &mut Log,
-) -> Flow {
-    let target = to.path;
+///
+/// `ready` is what came of the first try, when the hands of the job made that: the file then only gets
+/// its name here, or its failure is told.
+fn copy_leaf(ctx: &mut Ctx<'_>, leaf: Leaf<'_>, mut first: Option<First>, log: &mut Log) -> Flow {
+    let Leaf {
+        walk,
+        source,
+        entry,
+        target,
+        depth,
+        ..
+    } = leaf;
     // The item as the last try found it.
     let mut now = entry.clone();
     let mut tried = false;
     let copied = ctx.attempt(walk.errors, Some(source), Some(target), |ctx| {
+        let again = std::mem::replace(&mut tried, true);
+        let ready = first.take().transpose()?;
+        if let Some(ready) = &ready {
+            ctx.take_in(ready.counted);
+        }
         // A cancel between items creates nothing more.
         ctx.check().at(Stage::Write)?;
         let src = ctx.provider(source).at(Stage::Read)?;
         let dst = ctx.provider(target).at(Stage::Write)?;
-        if std::mem::replace(&mut tried, true) {
+        if again {
             if let Some(there) = ctx.went_through(source, &*dst) {
                 return Ok(Some((there.target, Some(there.commit))));
             }
-            // It may be long ago, and a file is only gone on with while it is what it was.
-            now = src.stat(source).at(Stage::Read)?;
-            now.name.clone_from(&entry.name);
+            now = look_again(&*src, source, entry)?;
         }
         let entry = &now;
         let from = Source {
@@ -476,6 +620,10 @@ fn transfer_file(
             path: source,
             entry,
         };
+        if let Some(ready) = ready {
+            let (path, commit) = finish_ready(ctx, from, &*dst, ready, None)?;
+            return Ok(Some((path, Some(commit))));
+        }
         check_link(from, depth)?;
         let (path, commit) = if matches!(entry.kind, EntryKind::File | EntryKind::Symlink) {
             match place(ctx, walk, from, &*dst, target)? {
@@ -492,26 +640,66 @@ fn transfer_file(
         Ok(Some((path, Some(commit))))
     });
     match copied {
-        Attempt::Done(Some((path, commit))) => {
-            // Before `item_done`, which may call the listener: a committed file is in the
-            // outputs and the log whatever the listener does.
-            if depth == 0 {
-                ctx.report.outputs.push(path.clone());
-            }
-            ctx.note_own_item(&path, walk.fs);
-            let replaced = commit == Some(RenameMode::Replace);
-            if let Some(load) = &mut log.load {
-                load.file(source, entry, &path, commit == Some(RenameMode::NoReplace));
-            } else if commit.is_some() {
-                log.copied(ctx, &path, replaced, to.folder);
-            }
-            ctx.item_done(true, false);
-        }
+        Attempt::Done(Some((path, commit))) => was_put(ctx, leaf, path, commit, log),
         Attempt::Done(None) => ctx.report.skipped += 1,
         Attempt::Skipped => {}
         Attempt::Stop => return ControlFlow::Break(()),
     }
     ControlFlow::Continue(())
+}
+
+/// What is at `source` now, which was `entry` when it was found: it may be long ago, and a file is only
+/// gone on with while it is what it was. It keeps the name it had.
+fn look_again(src: &dyn Provider, source: &VPath, entry: &Entry) -> Result<Entry, Failed> {
+    let mut now = src.stat(source).at(Stage::Read)?;
+    now.name.clone_from(&entry.name);
+    Ok(now)
+}
+
+/// Gives what the hands of the job have made of `from` its name in `dst`, or fails as they did. One that
+/// did not read back as it was written is made again here.
+fn finish_ready(
+    ctx: &mut Ctx<'_>,
+    from: Source<'_>,
+    dst: &dyn Provider,
+    ready: Ready,
+    own_folder: Option<&VPath>,
+) -> Result<(VPath, RenameMode), Failed> {
+    let Ready {
+        path, commit, made, ..
+    } = ready;
+    let done = match made {
+        Ok(made) => name_made(ctx, from, dst, &path, commit, own_folder, made),
+        Err(wrong) if wrong.is(&FailureReason::NotTheSame) => {
+            copy_again(ctx, from, dst, &path, commit, own_folder, wrong)
+        }
+        Err(failed) => Err(failed),
+    };
+    done.map_err(|failed| failed.writing(&path))?;
+    Ok((path, commit))
+}
+
+/// Notes that `leaf` is at `path`: put there now with `commit`, or by an earlier run of the job.
+fn was_put(
+    ctx: &mut Ctx<'_>,
+    leaf: Leaf<'_>,
+    path: VPath,
+    commit: Option<RenameMode>,
+    log: &mut Log,
+) {
+    ctx.note_own_item(&path, leaf.walk.fs);
+    if let Some(load) = &mut log.load {
+        let made = commit == Some(RenameMode::NoReplace);
+        load.file(leaf.source, leaf.entry, &path, made);
+    } else if let Some(commit) = commit {
+        log.copied(ctx, &path, commit == RenameMode::Replace, leaf.folder);
+    }
+    // Before `item_done`, which may call the listener: a committed file is in the outputs and the log
+    // whatever the listener does.
+    if leaf.depth == 0 {
+        ctx.report.outputs.push(path);
+    }
+    ctx.item_done(true, false);
 }
 
 /// Copies the folder `source`, which `entry` describes, to `to` with everything in it.
@@ -528,16 +716,16 @@ fn transfer_file(
 /// of the job made and had not finished is merged into and gets all that last.
 fn transfer_dir(
     ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
+    walk: &Walk,
     source: &VPath,
     entry: &Entry,
     to: To<'_>,
     level: Level<'_>,
     log: &mut Log,
 ) -> Flow {
-    let opened = ctx.attempt(walk.errors, Some(source), Some(to.path), |ctx| {
+    let opened = crew::ahead(ctx, walk, (source, to.path), log, |ctx| {
         open_dir(ctx, walk, source, entry, to.path)
-    });
+    })?;
     let opened = match opened {
         Attempt::Done(Some(opened)) => opened,
         Attempt::Done(None) => {
@@ -549,7 +737,7 @@ fn transfer_dir(
     if opened.made {
         ctx.note_own_item(&opened.path, walk.fs);
         if level.depth() == 0 {
-            ctx.report.outputs.push(opened.path.clone());
+            crew::put_out(ctx, &opened.path, log);
         }
     }
     let folder = if opened.made { Folder::Made } else { to.folder };
@@ -578,17 +766,43 @@ fn transfer_dir(
         };
         transfer_entry(ctx, walk, &child_source, child, child_to, here.below(), log)?;
     }
-    if opened.unfinished {
-        finish_dir(ctx, source, entry, &opened.path);
-        ctx.lately.dir_done(source, entry, &opened.path);
-    }
     if let (Some(load), Some(outer)) = (&mut log.load, outer) {
         load.leave(outer);
-    } else if opened.made {
-        log.copied(ctx, &opened.path, false, to.folder);
+    }
+    let ended = Ended {
+        source: source.clone(),
+        entry: entry.clone(),
+        path: opened.path,
+        made: opened.made,
+        unfinished: opened.unfinished,
+        folder: to.folder,
+        origin: None,
+    };
+    crew::after_all_in_it(ctx, ended, log)
+}
+
+/// Finishes the folder `ended`, now that all that goes into it is there.
+fn leave_dir(ctx: &mut Ctx<'_>, ended: &Ended, log: &mut Log) {
+    if let Some(origin) = &ended.origin {
+        return mover::leave_origin(ctx, ended, origin, log);
+    }
+    let Ended {
+        source,
+        entry,
+        path,
+        made,
+        unfinished,
+        folder,
+        origin: _,
+    } = ended;
+    if *unfinished {
+        finish_dir(ctx, source, entry, path);
+        ctx.lately.dir_done(source, entry, path);
+    }
+    if *made && log.load.is_none() {
+        log.copied(ctx, path, false, *folder);
     }
     ctx.item_done(false, true);
-    ControlFlow::Continue(())
 }
 
 /// The source, target and planned target of the child `name` of the folder `source`, whose
@@ -648,7 +862,7 @@ struct Opened {
 /// skipped.
 fn open_dir(
     ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
+    walk: &Walk,
     source: &VPath,
     entry: &Entry,
     target: &VPath,
@@ -708,841 +922,6 @@ pub(crate) fn finish_dir(ctx: &mut Ctx<'_>, source: &VPath, entry: &Entry, to: &
     }
 }
 
-/// Moves `source`, which `entry` describes, to `to`; `level` says how far below an item of the
-/// job it is, and `parent` is the folder it is in, as the walk found it when it opened it
-/// (`None` for an item of the job, unless the job is a retry: see [`run_transfer`]). What the
-/// move does goes to `log`.
-///
-/// A move never follows a link, whatever the link mode says: a link is moved as the link
-/// itself, by a rename or by a copy of the link, and only the link is ever deleted.
-///
-/// Against another program changing the tree while it is moved, the move walk checks as the
-/// delete walk does: each step looks at its item again (`stat`, which gives an identity where
-/// the file system has one, also on Windows, where a listing gives none) and checks that the
-/// folder the item is in is still the folder the walk listed, and only then acts. An item that
-/// is no longer what was found, or whose folder was replaced (a swap of it for a link makes it
-/// a link, another kind, on every system), fails as "changed while it was moved"
-/// (`ChangedWhileMoved`) and stays where it is, with every folder above it. On a file system
-/// without identities only the kind is left to tell, so a swap of a folder further above can
-/// make a path lead to another folder unseen, as for the delete walk; and the race between the
-/// last check of a step and its act remains, until the walk works relative to open folder
-/// handles.
-///
-/// - First the checks of every item (see [`refused`]): too deep, or left out by the pre-flight
-///   review. Such an item stays where it is.
-/// - A folder: see [`move_dir`]. A file, a link and anything else: see [`move_file`]. Both
-///   settle where the item goes with [`settle_move`], which renames it there when it can.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one walk step: the item, where it goes and where it is in the walk"
-)]
-fn move_entry(
-    ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
-    source: &VPath,
-    entry: &Entry,
-    to: To<'_>,
-    level: Level<'_>,
-    parent: Option<Parent<'_>>,
-    log: &mut Log,
-) -> MoveFlow {
-    if let Some(flow) = refused(ctx, walk, source, to, level) {
-        return flow.map_continue(|()| false);
-    }
-    if entry.kind == EntryKind::Dir {
-        move_dir(ctx, walk, source, entry, to, level, parent, log)
-    } else {
-        move_file(ctx, walk, source, entry, to, level.depth(), parent, log)
-    }
-}
-
-/// Where the first step of moving a file put it.
-#[derive(Debug)]
-struct Placed {
-    /// Where it is now.
-    path: VPath,
-    /// How it was committed there: `Replace` when it replaced a file.
-    commit: RenameMode,
-    /// Whether it was copied there, so that its source is still to be deleted; `false` when it
-    /// was renamed there.
-    copied: bool,
-    /// The source as the step found it, right before it acted on it.
-    fresh: Entry,
-}
-
-/// Moves the file or link `source`, which `entry` describes and which is in `parent` (`None`
-/// for an item of the job), to `to`: with one rename where it can (see [`settle_move`]), else
-/// by a copy (see `copy_file`) and a delete of the source once the copy is committed and its
-/// name durable (see [`delete_source`]). An item of the job itself (at `depth` 0) that reaches its
-/// target goes to the outputs, and one that replaced a file under an overwrite policy is counted in the record.
-/// A copy is refused when the target folder turns out to be the source's own folder under
-/// another path (`own_folder` of `copy_file`): without identities nothing else would tell, and
-/// through a second mount of the folder the same item has another identity.
-///
-/// Before anything is done with it, the source is `stat`ed again and its folder checked (see
-/// [`move_entry`]): one that changed since it was listed fails as `Stage::Read`
-/// (`ChangedWhileMoved`) and stays. What that `stat` found is what is copied and what the
-/// delete checks against, so on Windows, where a listing has no identities, the delete still
-/// knows the file it copied by its identity.
-///
-/// The delete is a step of its own, so that trying it again after a failure does not copy the
-/// file again. It comes right after the commit, with no checkpoint between them: a pause or a
-/// cancel there would leave the file in two places. A failed delete keeps both the source and
-/// its copy. A FIFO, socket or device that cannot be renamed goes to `copy_file`, which
-/// refuses it, and stays.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one walk step: the item, where it goes and where it is in the walk"
-)]
-fn move_file(
-    ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
-    source: &VPath,
-    entry: &Entry,
-    to: To<'_>,
-    depth: usize,
-    parent: Option<Parent<'_>>,
-    log: &mut Log,
-) -> MoveFlow {
-    let target = to.path;
-    let mut tried = false;
-    let placed = ctx.attempt(walk.errors, Some(source), Some(target), |ctx| {
-        // A cancel between items moves nothing more.
-        ctx.check().at(Stage::Write)?;
-        let src = ctx.provider(source).at(Stage::Read)?;
-        let dst = ctx.provider(target).at(Stage::Write)?;
-        let fresh = restat(&*src, source, entry, Stage::Read, Walking::Moving);
-        if std::mem::replace(&mut tried, true)
-            && let Some(there) = ctx.went_through(source, &*dst)
-        {
-            let copied = !there.is_the_source();
-            return Ok(Some(Placed {
-                path: there.target,
-                commit: there.commit,
-                copied,
-                fresh: if copied { fresh? } else { there.entry },
-            }));
-        }
-        let fresh = fresh?;
-        check_parent(&*src, parent, Stage::Read, Walking::Moving)?;
-        let from = Source {
-            provider: &*src,
-            path: source,
-            entry: &fresh,
-        };
-        check_link(from, depth)?;
-        let (path, commit) = match settle_move(ctx, walk, from, &*dst, to)? {
-            Way::Stay => return Ok(None),
-            Way::Renamed { path, commit } => {
-                return Ok(Some(Placed {
-                    path,
-                    commit,
-                    copied: false,
-                    fresh,
-                }));
-            }
-            Way::Copy { path, commit } => (path, commit),
-            // An earlier run put it there, and only its delete is left.
-            Way::There(path) => {
-                refuse_itself(ctx, from, &*dst, &path)?;
-                return Ok(Some(Placed {
-                    path,
-                    commit: RenameMode::NoReplace,
-                    copied: true,
-                    fresh,
-                }));
-            }
-            // Only two folders merge; a file is never written into one.
-            Way::Merge(_) => return Err(kind_taken(target, EntryKind::Dir)),
-        };
-        // Nothing else tells for sure whether the target folder is the source's own folder
-        // under another path: without identities nothing does, and through a second mount the
-        // same item has another one.
-        let own_folder = source.parent();
-        copy_file(ctx, from, &*dst, &path, commit, own_folder.as_ref())
-            .map_err(|failed| failed.writing(&path))?;
-        Ok(Some(Placed {
-            path,
-            commit,
-            copied: true,
-            fresh,
-        }))
-    });
-    let placed = match placed {
-        Attempt::Done(Some(placed)) => placed,
-        Attempt::Done(None) => {
-            ctx.report.skipped += 1;
-            return ControlFlow::Continue(false);
-        }
-        Attempt::Skipped => return ControlFlow::Continue(false),
-        Attempt::Stop => return ControlFlow::Break(()),
-    };
-    if depth == 0 {
-        ctx.report.outputs.push(placed.path.clone());
-    }
-    ctx.note_own_item(&placed.path, walk.fs);
-    if placed.commit == RenameMode::Replace {
-        log.overwritten += 1;
-    }
-    let deleted = if placed.copied {
-        let waits = ctx.places.waits();
-        ctx.attempt(walk.errors, Some(source), Some(&placed.path), |ctx| {
-            delete_source(ctx, source, &placed, waits, parent)
-        })
-    } else {
-        Attempt::Done(())
-    };
-    let gone = matches!(deleted, Attempt::Done(()));
-    if gone {
-        log.moves.push(MovedItem {
-            from: source.clone(),
-            to: placed.path,
-        });
-    }
-    // The file is at its target, whether or not the delete of its source worked.
-    ctx.item_done(true, false);
-    flow(&deleted)?;
-    ControlFlow::Continue(gone)
-}
-
-/// Refuses to take `from` away for the copy of it that an earlier run has put at `path`, when the
-/// folders of the two are one under two paths: then the two files are one, and the only one there is.
-/// So it does when that cannot be told. (A copy made now is told apart as it gets its name, see
-/// `file::copy_file`.)
-fn refuse_itself(
-    ctx: &mut Ctx<'_>,
-    from: Source<'_>,
-    dst: &dyn Provider,
-    path: &VPath,
-) -> Result<(), Failed> {
-    let (Some(own), Some(other)) = (from.path.parent(), path.parent()) else {
-        return Ok(());
-    };
-    let folders = (own, other);
-    if ctx.runs.apart.as_ref() == Some(&folders) {
-        return Ok(());
-    }
-    if shows_through(ctx, from.provider, dst, &folders.0, &folders.1).at(Stage::Commit)? {
-        return Err(onto_itself(from.path));
-    }
-    ctx.runs.apart = Some(folders);
-    Ok(())
-}
-
-/// Deletes `source`, which a move has copied and committed to where `placed` says, which its `fresh`
-/// described right before it was copied, and which is in `parent` (`None` for an item of the job), for
-/// good. Every failure is a `Stage::DeleteSource` failure that leaves the source.
-///
-/// First the folder of the copy is synced (`Provider::sync_dir`), so that the commit that gave
-/// the copy its name is durable before the source goes: after a power loss the delete could
-/// otherwise be on disk while the copy is still only a temporary file, which crash recovery
-/// removes. The copy is looked for then: a drive that went away for a moment may have come back
-/// without it. When the job has waited for a drive since it had waited `waits` times, what the copy
-/// holds is compared too. One that is not there as it was made fails (`CopyGone`). Then the source is
-/// `stat`ed and left when it is no longer what was copied (see `super::replaced`): of another kind or,
-/// when both identities are known, another file, as when a program replaced it while it was copied or a
-/// folder above it was swapped for a link.
-/// The folder it is in is checked too (see [`move_entry`]): one swapped for a link is a link
-/// now. A file must also be of the size and modification time `fresh` gave it: the copy reads
-/// it a chunk at a time and waits at each chunk while the job is paused, so a file written
-/// meanwhile (in place, as many editors save) is no longer what the copy holds. Each fails as
-/// "changed while it was moved" (`ChangedWhileMoved`), and the source stays beside its copy.
-/// The source goes with `Provider::delete_leaf`, which removes a link itself, never what it
-/// leads to, and never removes a folder: an item that turned into one after those checks, or a
-/// path that leads into another folder by then, fails and stays with everything in it.
-fn delete_source(
-    ctx: &mut Ctx<'_>,
-    source: &VPath,
-    placed: &Placed,
-    waits: u32,
-    parent: Option<Parent<'_>>,
-) -> Result<(), Failed> {
-    const STAGE: Stage = Stage::DeleteSource;
-    let (fresh, copy) = (&placed.fresh, &placed.path);
-    let src = ctx.provider(source).at(STAGE)?;
-    let dst = ctx.provider(copy).at(STAGE)?;
-    let folder = copy.parent();
-    if let Some(folder) = &folder {
-        dst.sync_dir(folder).at(STAGE)?;
-    }
-    let mut there = is_as_long(&*dst, copy, fresh)?;
-    if there && fresh.kind == EntryKind::File && ctx.places.waits() != waits {
-        let from = Source {
-            provider: &*src,
-            path: source,
-            entry: fresh,
-        };
-        let counted = ctx.counted();
-        there = again::same_content(ctx, from, &*dst, copy).map_err(|failed| Failed {
-            stage: STAGE,
-            ..failed
-        })?;
-        // It is no part of the move that was planned.
-        ctx.take_back_to(counted);
-    }
-    let now = restat(&*src, source, fresh, STAGE, Walking::Moving)?;
-    if now.kind == EntryKind::File && (now.size != fresh.size || now.modified != fresh.modified) {
-        return Err(Walking::Moving.changed(STAGE, source));
-    }
-    if !there {
-        return Err(copy_gone(copy));
-    }
-    check_parent(&*src, parent, STAGE, Walking::Moving)?;
-    src.delete_leaf(source).at(STAGE)?;
-    // It is not to be made again, for it cannot be.
-    if let Some(folder) = &folder {
-        ctx.lately.is_kept(folder);
-    }
-    Ok(())
-}
-
-/// Whether the item `copy` of `dst` is there, of the kind of `source` and, a file, of its size.
-fn is_as_long(dst: &dyn Provider, copy: &VPath, source: &Entry) -> Result<bool, Failed> {
-    match dst.stat(copy) {
-        Ok(found) => Ok(found.kind == source.kind
-            && (found.kind != EntryKind::File || found.size == source.size)),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(Failed::new(Stage::DeleteSource, error)),
-    }
-}
-
-/// The failure of an item whose copy, at `copy`, is not there any more or not what it was made:
-/// nothing is taken away for it.
-fn copy_gone(copy: &VPath) -> Failed {
-    let error = Error::io("find", copy.clone(), io::ErrorKind::NotFound.into());
-    Failed::refused(Stage::DeleteSource, error, FailureReason::CopyGone)
-}
-
-/// How a move got a folder to its target in its first step.
-#[derive(Debug)]
-enum MovedDir {
-    /// It stays where it is.
-    Stayed,
-    /// It is at this path, renamed there with everything in it.
-    Renamed(VPath),
-    /// It is listed, and its children go into the folder made or merged into at the path of
-    /// the `Opened`; the `Entry` is what `stat` found for the source folder right before it
-    /// was listed. Boxed, since the others are small.
-    Opened(Box<(Opened, Entry)>),
-}
-
-/// Moves the folder `source`, which `entry` describes and which is in `parent` (`None` for an
-/// item of the job), to `to`.
-///
-/// One step settles where it goes (see [`open_moved_dir`]). Renamed there, it is moved with
-/// everything in it. Otherwise the same step lists its children and, unless it merges into the
-/// folder at the target, makes a folder there whose name is durable (see
-/// [`make_durable_dir`]), which its children are copied into. Each child is then moved as its
-/// own step, in this folder as the step found it.
-///
-/// The source folder is removed after its children, with `remove_dir`, and only once each of
-/// them has gone with everything in it: nothing failed, was skipped, was left out by the
-/// pre-flight review or was too deep. A file that another program put in it meanwhile keeps
-/// it, since `remove_dir` removes only an empty folder; that and any other failed removal is a
-/// `Stage::DeleteSource` warning (see [`remove_source_dir`]). A folder merged into an existing
-/// one is removed only once it is known to be a folder of its own, by its identity and, across
-/// volumes, by a marker (see [`merged_from_elsewhere`]); a folder made at the target cannot be
-/// the source. A folder this job made gets the extras, times and attributes of the source
-/// before that, while the source is still there to give them, and is noted with the source
-/// folder it was made for (`copied_dirs`), so that an undo can give them back. Only a
-/// top-level folder that was renamed or made goes to the outputs; one merged into was there
-/// before.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one walk step: the item, where it goes and where it is in the walk"
-)]
-fn move_dir(
-    ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
-    source: &VPath,
-    entry: &Entry,
-    to: To<'_>,
-    level: Level<'_>,
-    parent: Option<Parent<'_>>,
-    log: &mut Log,
-) -> MoveFlow {
-    let top = level.depth() == 0;
-    let mut tried = false;
-    let opened = ctx.attempt(walk.errors, Some(source), Some(to.path), |ctx| {
-        if std::mem::replace(&mut tried, true) {
-            let dst = ctx.provider(to.path).at(Stage::Write)?;
-            if let Some(there) = ctx.went_through(source, &*dst) {
-                return Ok(MovedDir::Renamed(there.target));
-            }
-        }
-        open_moved_dir(ctx, walk, source, entry, to, parent)
-    });
-    let (opened, before) = match opened {
-        Attempt::Done(MovedDir::Opened(opened)) => *opened,
-        Attempt::Done(MovedDir::Renamed(path)) => {
-            if top {
-                ctx.report.outputs.push(path.clone());
-            }
-            ctx.note_own_item(&path, walk.fs);
-            log.moves.push(MovedItem {
-                from: source.clone(),
-                to: path,
-            });
-            ctx.item_done(false, true);
-            return ControlFlow::Continue(true);
-        }
-        Attempt::Done(MovedDir::Stayed) => {
-            ctx.report.skipped += 1;
-            return ControlFlow::Continue(false);
-        }
-        Attempt::Skipped => return ControlFlow::Continue(false),
-        Attempt::Stop => return ControlFlow::Break(()),
-    };
-    if opened.made {
-        if top {
-            ctx.report.outputs.push(opened.path.clone());
-        }
-        ctx.note_own_item(&opened.path, walk.fs);
-        log.created_dirs.push(opened.path.clone());
-        log.copied_dirs.push(MovedItem {
-            from: source.clone(),
-            to: opened.path.clone(),
-        });
-    }
-    let folder = if opened.made { Folder::Made } else { to.folder };
-    let here = level.enter(None);
-    let this = Parent {
-        path: source,
-        entry: &before,
-    };
-    let mut all_gone = true;
-    for child in opened.children {
-        let Some((child_source, child_target, child_planned)) = child_paths(
-            ctx,
-            walk.errors,
-            source,
-            &opened.path,
-            to.planned,
-            &child.name,
-        )?
-        else {
-            all_gone = false;
-            continue;
-        };
-        let child_to = To {
-            path: &child_target,
-            planned: &child_planned,
-            folder,
-        };
-        all_gone &= move_entry(
-            ctx,
-            walk,
-            &child_source,
-            &child,
-            child_to,
-            here.below(),
-            Some(this),
-            log,
-        )?;
-    }
-    if opened.unfinished {
-        finish_dir(ctx, source, &before, &opened.path);
-    }
-    let gone = all_gone
-        && (opened.made || merged_from_elsewhere(ctx, source, &before, &opened.path))
-        && remove_source_dir(ctx, source, &before, parent, &opened.path, log);
-    ctx.item_done(false, true);
-    ControlFlow::Continue(gone)
-}
-
-/// Whether the source folder `source`, which `entry` describes and whose children went into
-/// the existing folder `target`, is known to be a folder of its own, so that removing it once
-/// it is empty removes nothing that was not moved. If `target` were `source` under another
-/// path, every child would have merged into itself, and an empty folder in it would look moved
-/// when nothing was. A folder that is not known to be its own is kept, with a
-/// `Stage::DeleteSource` warning that says why (see [`check_own_folder`]): it is the target
-/// folder under another path (`KeptAsTargetFolder`), or that cannot be told
-/// (`CannotTellOwnFolder`).
-fn merged_from_elsewhere(ctx: &mut Ctx<'_>, source: &VPath, entry: &Entry, target: &VPath) -> bool {
-    let Err((why, reason)) = check_own_folder(ctx, source, entry, target) else {
-        return true;
-    };
-    let error = Error::Unsupported(format!("kept {source}: {why}"));
-    ctx.warn(
-        Failed::refused(Stage::DeleteSource, error, reason),
-        Some(source),
-        Some(target),
-    );
-    false
-}
-
-/// Checks that the merged source folder `source`, which `entry` describes, is not the folder
-/// `target` it was merged into under another path, or says why that cannot be told, and the
-/// reason of the warning that keeps it.
-///
-/// 1. Its identity must be known: the one `stat` gave when the walk opened it, which a listing
-///    on Windows does not give; else the one `stat` gives now. Without one, a link to the
-///    folder could not have been told from it.
-/// 2. When `target` is on the source's volume of the same provider (their volume IDs are
-///    equal), the identity has told already: on one file system the same folder through a
-///    link has the same identity, and the move took it for the source itself instead of
-///    merging into it. This is the merge whose children are renamed.
-/// 3. Otherwise the children were copied (another volume, another provider, or one not
-///    known), and `target` may still be `source` through a second mount of it (bindfs, an NFS
-///    or SMB loopback, one share mounted twice), where the same folder has another identity.
-///    A marker made in `target` tells (see [`shows_through`]).
-fn check_own_folder(
-    ctx: &mut Ctx<'_>,
-    source: &VPath,
-    entry: &Entry,
-    target: &VPath,
-) -> Result<(), (String, FailureReason)> {
-    const UNKNOWN: &str = "cannot tell whether it is the target folder";
-    let unknown = |why: String| (why, FailureReason::CannotTellOwnFolder);
-    let (src, dst) = match (ctx.provider(source), ctx.provider(target)) {
-        (Ok(src), Ok(dst)) => (src, dst),
-        (Err(error), _) | (_, Err(error)) => return Err(unknown(format!("{UNKNOWN}: {error}"))),
-    };
-    let identity = entry
-        .identity()
-        .or_else(|| src.stat(source).ok()?.identity());
-    let Some((volume, _)) = identity else {
-        return Err(unknown(UNKNOWN.to_owned()));
-    };
-    let same_volume = src.scheme() == dst.scheme()
-        && dst
-            .stat(target)
-            .is_ok_and(|merged| merged.volume_id == Some(volume));
-    if same_volume {
-        return Ok(());
-    }
-    match shows_through(ctx, &*src, &*dst, source, target) {
-        Ok(false) => Ok(()),
-        Ok(true) => Err((
-            "it is the target folder under another path".to_owned(),
-            FailureReason::KeptAsTargetFolder,
-        )),
-        Err(error) => Err(unknown(format!("{UNKNOWN}: {error}"))),
-    }
-}
-
-/// Whether the folder `target` of `dst` shows through as the folder `source` of `src`: an empty
-/// marker under a temporary name of the job is made in `target` without replacing anything,
-/// looked for in `source`, and removed again by a [`TempGuard`], also when a panic unwinds,
-/// with `Provider::delete_leaf`, which never removes a folder. A marker that cannot be removed
-/// keeps its temporary name and is a `Stage::Write` warning that names it
-/// (`TempLeftBehind`). An error that leaves it unknown, from the making or from the look (any
-/// but `NotFound`), is returned.
-fn shows_through(
-    ctx: &mut Ctx<'_>,
-    src: &dyn Provider,
-    dst: &dyn Provider,
-    source: &VPath,
-    target: &VPath,
-) -> rf_core::Result<bool> {
-    let marker = ctx.temp_in(target)?;
-    let name = marker
-        .file_name()
-        .ok_or_else(|| Error::Unsupported(format!("no name for a marker in {target}")))?;
-    let there = source.join(name)?;
-    dst.create_file(&marker)?;
-    // Only now is there a marker of ours to remove.
-    let _marker = TempGuard::new(ctx, dst, &marker, Some(source));
-    match src.stat(&there) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-/// The first step of moving the folder `source`, which `entry` describes and which is in
-/// `parent` (`None` for an item of the job), to `to`: where it goes, and unless it stays or was
-/// renamed, its children and the folder they go into.
-///
-/// It is looked at again first and its folder checked (see [`move_entry`]); one that changed
-/// fails as `Stage::Read` (`ChangedWhileMoved`) and is neither entered nor moved. A folder on
-/// another volume than the folder it is in (a mount point; both volume IDs known) is never
-/// entered either: it fails as `Stage::Read` with `Unsupported` ("is on another volume",
-/// `OtherVolume`), and so the folders above it stay. After the listing it is checked once more
-/// against what that look found, and its folder too: if it, or a folder above it, was swapped
-/// for a link while it was listed, the listing came from somewhere else, and the step fails
-/// before anything is made at the target or any child is touched.
-fn open_moved_dir(
-    ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
-    source: &VPath,
-    entry: &Entry,
-    to: To<'_>,
-    parent: Option<Parent<'_>>,
-) -> Result<MovedDir, Failed> {
-    ctx.check().at(Stage::Write)?;
-    let src = ctx.provider(source).at(Stage::Read)?;
-    let dst = ctx.provider(to.path).at(Stage::Write)?;
-    let before = restat(&*src, source, entry, Stage::Read, Walking::Moving)?;
-    check_parent(&*src, parent, Stage::Read, Walking::Moving)?;
-    let above = parent.and_then(|parent| parent.entry.volume_id);
-    if on_another_volume(above, before.volume_id) {
-        return Err(other_volume(Stage::Read, source));
-    }
-    let from = Source {
-        provider: &*src,
-        path: source,
-        entry: &before,
-    };
-    let (path, made) = match settle_move(ctx, walk, from, &*dst, to)? {
-        Way::Stay => return Ok(MovedDir::Stayed),
-        Way::Renamed { path, .. } => return Ok(MovedDir::Renamed(path)),
-        // Only a file or a link is found done; a folder is gone through.
-        Way::Merge(path) | Way::There(path) => (path, false),
-        Way::Copy { path, .. } => (path, true),
-    };
-    let children = ctx.list(&*src, source).at(Stage::Read)?;
-    restat(&*src, source, &before, Stage::Read, Walking::Moving)?;
-    check_parent(&*src, parent, Stage::Read, Walking::Moving)?;
-    if made {
-        make_durable_dir(ctx, &*dst, source, &path)?;
-    }
-    let unfinished = made || again::made_before(ctx, &*dst, &path);
-    let opened = Opened {
-        path,
-        children,
-        made,
-        unfinished,
-        identity: None,
-    };
-    Ok(MovedDir::Opened(Box::new((opened, before))))
-}
-
-/// Makes the folder `path` of `dst` for the move of the folder `source` to copy into, and
-/// syncs the folder it is in, so that its name is durable before any source copied into it is
-/// deleted. When that sync fails, the new folder, still empty, is removed again and the step
-/// fails as `Stage::Write`; a folder that cannot be removed stays, with a `Stage::Write`
-/// warning.
-fn make_durable_dir(
-    ctx: &mut Ctx<'_>,
-    dst: &dyn Provider,
-    source: &VPath,
-    path: &VPath,
-) -> Result<(), Failed> {
-    dst.create_dir(path)
-        .map_err(|error| Failed::new(Stage::Write, error).writing(path))?;
-    let Some(parent) = path.parent() else {
-        return Ok(());
-    };
-    let Err(error) = dst.sync_dir(&parent) else {
-        return Ok(());
-    };
-    if let Err(left) = dst.remove_dir(path) {
-        ctx.warn(Failed::new(Stage::Write, left), Some(source), Some(path));
-    }
-    Err(Failed::new(Stage::Write, error).writing(path))
-}
-
-/// Removes the folder `source`, whose children a move has all taken to `target`, with
-/// `remove_dir`, and says whether it is gone. Right before, it is looked at again against
-/// `before`, what `stat` found when the walk opened it, and the folder it is in, `parent`
-/// (`None` for an item of the job), is checked (see [`move_entry`]): a folder that was swapped
-/// for a link, or whose path leads elsewhere by then, is not removed, so the empty folder of
-/// the same name the path leads to stays. A failure, that one and any of the removal, is a
-/// `Stage::DeleteSource` warning: the folder stays, with whatever is still in it.
-fn remove_source_dir(
-    ctx: &mut Ctx<'_>,
-    source: &VPath,
-    before: &Entry,
-    parent: Option<Parent<'_>>,
-    target: &VPath,
-    log: &mut Log,
-) -> bool {
-    let removed = ctx
-        .provider(source)
-        .at(Stage::DeleteSource)
-        .and_then(|src| {
-            restat(&*src, source, before, Stage::DeleteSource, Walking::Moving)?;
-            check_parent(&*src, parent, Stage::DeleteSource, Walking::Moving)?;
-            src.remove_dir(source).at(Stage::DeleteSource)
-        });
-    match removed {
-        Ok(()) => {
-            log.removed_dirs.push(source.clone());
-            true
-        }
-        Err(failed) => {
-            ctx.warn(failed, Some(source), Some(target));
-            false
-        }
-    }
-}
-
-/// Where a move puts an item, as [`settle_move`] settles it.
-#[derive(Debug)]
-enum Way {
-    /// Nowhere: it is at its target already, or the conflict policy leaves it.
-    Stay,
-    /// It is at `path`, renamed there in one step with everything in it, with `commit`:
-    /// `Replace` when it replaced a file there.
-    Renamed { path: VPath, commit: RenameMode },
-    /// A folder goes into the existing folder at this path, one child at a time.
-    Merge(VPath),
-    /// It is at this path already: an earlier run of the job copied it there and was cut off before
-    /// it deleted the source.
-    There(VPath),
-    /// It is copied to `path` and committed with `commit` (a folder is made there), since it
-    /// cannot be renamed there: it is on another volume, or of another provider.
-    Copy { path: VPath, commit: RenameMode },
-}
-
-/// Settles where the move of `from` to `to` puts it, and renames it there when it can.
-///
-/// 1. The target is the source's own path: it stays (DND-09).
-/// 2. `stat` of the target says `NotFound`: the name is free. Any other `stat` error fails the
-///    item as `Stage::Conflict`, since a target that cannot be examined may well exist.
-/// 3. The item there is the source itself (see [`same_item`]): a change of only the letter
-///    case of its name in its own folder is renamed, and a failure of that rename fails the
-///    item, as `Stage::Commit`; it never turns into a copy of the item onto itself and a
-///    delete. Any other pair (a second name of the same file at the target, a hard link)
-///    stays, whatever the policy says.
-/// 4. Another item: the conflict rules of a copy (see [`settle`]) leave the item, merge a
-///    folder into a folder (never into a link to one), or give the path and the commit mode
-///    (`Replace` when the policy overwrites) to put it at.
-/// 5. Of one provider, and unless the folder it goes into was made for a copy across volumes
-///    (`Folder::Made`), it is renamed there with that mode. A rename that worked but left a
-///    source without an identity where it was is a rename onto itself, and the item stays
-///    (see [`renamed_onto_itself`]). A `CrossesDevices` error makes it a copy.
-///    `AlreadyExists`, a target that appeared since step 2, merges two real folders (by
-///    `stat`) and fails anything else. Any other error fails the item as `Stage::Commit`,
-///    unless the item is at its target all the same; nothing is tried again on its own, since
-///    the next try would meet the same error (a move into a subfolder of itself through a
-///    link, say).
-///
-/// What an earlier run of the job says of the item goes before 2 (see [`again::found`]).
-fn settle_move(
-    ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
-    from: Source<'_>,
-    dst: &dyn Provider,
-    to: To<'_>,
-) -> Result<Way, Failed> {
-    let target = to.path;
-    if from.path == target {
-        return Ok(Way::Stay);
-    }
-    ctx.working_on(from.path);
-    let place = if let Some(place) = again::found(ctx, walk, from, dst, target)? {
-        place
-    } else if let Some(existing) = existing_at(dst, target)? {
-        match same_item(from, target, &existing, walk.fs) {
-            Same::Other => settle(ctx, walk, from, dst, target, &existing)?,
-            Same::Itself => return Ok(Way::Stay),
-            Same::Spelling(renamed) => {
-                let commit = RenameMode::NoReplace;
-                dst.rename(from.path, &renamed, commit)
-                    .map_err(|error| Failed::new(Stage::Commit, error).writing(&renamed))?;
-                return Ok(Way::Renamed {
-                    path: renamed,
-                    commit,
-                });
-            }
-        }
-    } else {
-        Place::At {
-            path: target.clone(),
-            commit: RenameMode::NoReplace,
-        }
-    };
-    let (path, commit) = match place {
-        Place::Skip => return Ok(Way::Stay),
-        Place::There(path) => return Ok(Way::There(path)),
-        Place::Merge(path) => return Ok(Way::Merge(path)),
-        Place::At { path, commit } => (path, commit),
-    };
-    if to.folder == Folder::Made || from.provider.scheme() != dst.scheme() {
-        return Ok(Way::Copy { path, commit });
-    }
-    match dst.rename(from.path, &path, commit) {
-        Ok(()) if renamed_onto_itself(from) => Ok(Way::Stay),
-        Ok(()) => Ok(Way::Renamed { path, commit }),
-        Err(error) if error.kind() == ErrorKind::CrossesDevices => Ok(Way::Copy { path, commit }),
-        Err(error)
-            if error.kind() == ErrorKind::AlreadyExists && both_folders(from, dst, &path) =>
-        {
-            Ok(Way::Merge(path))
-        }
-        Err(error) => {
-            let item = Committed {
-                source: from.path.clone(),
-                entry: from.entry.clone(),
-                target: path.clone(),
-                temp: from.path.clone(),
-                commit,
-                over: None,
-            };
-            // A server can answer with an error and have done it.
-            if item.has_its_name(dst) {
-                return Ok(Way::Renamed { path, commit });
-            }
-            ctx.lately.unsure(item);
-            Err(Failed::new(Stage::Commit, error).writing(&path))
-        }
-    }
-}
-
-/// Whether the rename of `from`, which worked, did nothing. When the source has no identity,
-/// nothing told beforehand that its target is the source itself under another path (a link to
-/// its folder), and a rename onto itself leaves the source where it was: it is still there.
-fn renamed_onto_itself(from: Source<'_>) -> bool {
-    from.entry.identity().is_none() && from.provider.stat(from.path).is_ok()
-}
-
-/// Whether the source `from` and the item at `path` of `dst` are both real folders by `stat`.
-/// A link to a folder is no folder to merge into.
-fn both_folders(from: Source<'_>, dst: &dyn Provider, path: &VPath) -> bool {
-    from.entry.kind == EntryKind::Dir
-        && dst
-            .stat(path)
-            .is_ok_and(|entry| entry.kind == EntryKind::Dir)
-}
-
-/// What the item at the target of a move is to its source.
-#[derive(Debug)]
-enum Same {
-    /// Another item.
-    Other,
-    /// The source itself, where it already is.
-    Itself,
-    /// The source itself, under its name in another letter case: renamed to this path, the
-    /// new name in the source's own folder, it changes only the case of its name.
-    Spelling(VPath),
-}
-
-/// What the item `existing` at `target` is to the source `from` of a move, `target` not being
-/// the source's own path.
-///
-/// Whether it is the source itself, [`is_same_item`] tells: by identity when both are known,
-/// so a second name of the same file (a hard link) is the source too; without them, on a
-/// target file system `fs` that ignores case, by the folded paths. The source itself is
-/// renamed only to change the case of its own name within its own folder: on a file system
-/// that ignores case, the two folders fold to one and the two names differ but fold to one.
-/// Anything else is the source where it already is.
-fn same_item(from: Source<'_>, target: &VPath, existing: &Entry, fs: FsKind) -> Same {
-    if !is_same_item(from, target, existing, fs) {
-        return Same::Other;
-    }
-    let (Some(folder), Some(old), Some(new)) = (
-        from.path.parent(),
-        from.path.file_name(),
-        target.file_name(),
-    ) else {
-        return Same::Itself;
-    };
-    let one_folder = target
-        .parent()
-        .is_some_and(|other| fold_path(&other, fs) == fold_path(&folder, fs));
-    if fs.case_insensitive()
-        && one_folder
-        && old != new
-        && fold_name(old, fs) == fold_name(new, fs)
-        && let Ok(renamed) = folder.join(new)
-    {
-        return Same::Spelling(renamed);
-    }
-    Same::Itself
-}
-
 /// Where an item goes.
 #[derive(Debug)]
 enum Place {
@@ -1570,7 +949,7 @@ enum Place {
 /// What an earlier run of the job says of the item goes before all that (see [`again::found`]).
 fn place(
     ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
+    walk: &Walk,
     from: Source<'_>,
     dst: &dyn Provider,
     target: &VPath,
@@ -1587,7 +966,7 @@ fn place(
     if is_same_item(from, target, &existing, walk.fs)
         || holds(ctx, target, &existing, from, walk.fs)
     {
-        return numbered(ctx, from, dst, target);
+        return numbered(ctx, walk, from, dst, target);
     }
     settle(ctx, walk, from, dst, target, &existing)
 }
@@ -1615,7 +994,7 @@ fn existing_at(dst: &dyn Provider, target: &VPath) -> Result<Option<Entry>, Fail
 ///    [`kind_taken`]) and touches neither side.
 fn settle(
     ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
+    walk: &Walk,
     from: Source<'_>,
     dst: &dyn Provider,
     target: &VPath,
@@ -1632,7 +1011,7 @@ fn settle(
             commit: RenameMode::Replace,
         }),
         Decision::Skip => Ok(Place::Skip),
-        Decision::Rename => numbered(ctx, from, dst, target),
+        Decision::Rename => numbered(ctx, walk, from, dst, target),
         // An `Ask` is answered by now; one that is not fails closed like a refusal.
         Decision::Refuse | Decision::Ask => Err(kind_taken(target, existing.kind)),
     }
@@ -1642,7 +1021,7 @@ fn settle(
 /// taken by `existing`, or the user where it is to ask (see [`settle`]).
 fn decide_at(
     ctx: &mut Ctx<'_>,
-    walk: &Walk<'_>,
+    walk: &Walk,
     source: &VPath,
     incoming: &Entry,
     target: &VPath,
@@ -1738,12 +1117,14 @@ pub(crate) fn holds(
 /// replacing anything. The journal gets to know it, for a later run of the job.
 fn numbered(
     ctx: &Ctx<'_>,
+    walk: &Walk,
     from: Source<'_>,
     dst: &dyn Provider,
     target: &VPath,
 ) -> Result<Place, Failed> {
     let is_dir = from.entry.kind == EntryKind::Dir;
-    let path = free_name(dst, target, is_dir, ctx.env.naming_os)?;
+    let coming = |path: &VPath| ctx.is_coming(path, walk.fs);
+    let path = free_name(dst, target, is_dir, ctx.env.naming_os, coming)?;
     ctx.note_named(from.path, &path);
     Ok(Place::At {
         path,
@@ -1778,7 +1159,8 @@ fn taken(target: &VPath, why: String) -> Error {
 }
 
 /// The first of `target`'s numbered names (`name (2)`, `name (3)`, ..., up to
-/// [`MAX_NUMBERED`]; `name 2` on macOS) that `provider` has nothing at. `is_dir` is whether
+/// [`MAX_NUMBERED`]; `name 2` on macOS) that `provider` has nothing at, and that is not `coming`: the
+/// job is about to put something there. `is_dir` is whether
 /// the item to name is a folder, which keeps its whole name as the stem.
 ///
 /// Every failure is `Stage::Conflict`. Only `NotFound` from `stat` makes a name free; any other
@@ -1791,6 +1173,7 @@ pub(crate) fn free_name(
     target: &VPath,
     is_dir: bool,
     os: Os,
+    coming: impl Fn(&VPath) -> bool,
 ) -> Result<VPath, Failed> {
     let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
         let error = Error::Unsupported(format!("no name to number: {target}"));
@@ -1811,7 +1194,10 @@ pub(crate) fn free_name(
         }
         match provider.stat(&candidate) {
             Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(candidate),
+            Err(error) if error.kind() == ErrorKind::NotFound && !coming(&candidate) => {
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(Failed::new(Stage::Conflict, error)),
         }
     }
@@ -1922,13 +1308,13 @@ mod tests {
         }
         let target = v(&dir.path().join("a.txt"));
         let local = LocalProvider::new();
-        let free = free_name(&local, &target, false, Os::Windows).unwrap();
+        let free = free_name(&local, &target, false, Os::Windows, |_| false).unwrap();
         assert_eq!(name_of(&free), "a (3).txt");
-        let free = free_name(&local, &target, false, Os::MacOs).unwrap();
+        let free = free_name(&local, &target, false, Os::MacOs, |_| false).unwrap();
         assert_eq!(name_of(&free), "a 2.txt");
         // A folder keeps its dots.
         let folder = v(&dir.path().join("v1.2"));
-        let free = free_name(&local, &folder, true, Os::Other).unwrap();
+        let free = free_name(&local, &folder, true, Os::Other, |_| false).unwrap();
         assert_eq!(name_of(&free), "v1.2 (2)");
     }
 
@@ -1940,7 +1326,8 @@ mod tests {
             std::fs::write(dir.path().join(format!("a ({n})")), "").unwrap();
         }
         let target = v(&dir.path().join("a"));
-        let failed = free_name(&LocalProvider::new(), &target, false, Os::Other).unwrap_err();
+        let failed =
+            free_name(&LocalProvider::new(), &target, false, Os::Other, |_| false).unwrap_err();
         let error = failed.record(None, None);
         assert_eq!(
             (error.stage, error.kind, error.reason),
@@ -1974,7 +1361,7 @@ mod tests {
         let p = FaultyProvider::local(vec![Fault::FailStat {
             name: "a (2).txt".into(),
         }]);
-        let error = free_name(&*p, &target, false, Os::Windows).unwrap_err();
+        let error = free_name(&*p, &target, false, Os::Windows, |_| false).unwrap_err();
         let error = error.record(None, None);
         assert_eq!(
             (error.stage, error.kind, error.reason),
@@ -1989,14 +1376,14 @@ mod tests {
         let target = v(&dir.path().join("n".repeat(253)));
         let local = LocalProvider::new();
         // ` (2)` takes the name to 257 units and ` 2` to 255.
-        let error = free_name(&local, &target, false, Os::Windows).unwrap_err();
+        let error = free_name(&local, &target, false, Os::Windows, |_| false).unwrap_err();
         let error = error.record(None, None);
         assert_eq!(error.kind, ErrorKind::InvalidPath);
         // The issue's own text, with no prefix, and the issue as the reason.
         let issue = IssueKind::NameTooLong { len: 257, max: 255 };
         assert_eq!(error.message, issue.to_string());
         assert_eq!(error.reason, Some(FailureReason::Issue(issue)));
-        assert!(free_name(&local, &target, false, Os::MacOs).is_ok());
+        assert!(free_name(&local, &target, false, Os::MacOs, |_| false).is_ok());
     }
 
     /// A source whose path leads to a folder by the time a move deletes it (its folder was

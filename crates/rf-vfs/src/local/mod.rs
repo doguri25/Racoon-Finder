@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use rf_core::{Entry, EntryKind, Error, Result, Scheme, VPath};
-use rf_platform::{DiskId, Mount, TrashStamp};
+use rf_platform::{DiskId, Medium, Mount, TrashStamp};
 
 use crate::cancel::CancelToken;
 use crate::pack::{MakeMode, MakeStream};
@@ -177,6 +177,15 @@ impl Provider for LocalProvider {
         ops::open_write(path, mode)
     }
 
+    fn write_out(&self, path: &VPath) -> Result<Option<u64>> {
+        rf_platform::write_out(&native(path)?).map_err(|e| Error::io("write_out", path.clone(), e))
+    }
+
+    fn flush_drive(&self, path: &VPath) -> Result<()> {
+        rf_platform::flush_drive(&native(path)?)
+            .map_err(|e| Error::io("flush_drive", path.clone(), e))
+    }
+
     fn open_resumed(&self, path: &VPath, at: u64) -> Result<Box<dyn WriteStream>> {
         ops::open_resumed(path, at)
     }
@@ -199,6 +208,11 @@ impl Provider for LocalProvider {
 
     fn disk(&self, path: &VPath) -> Option<DiskId> {
         rf_platform::disk_of(&path.to_extended_length()?).ok()
+    }
+
+    fn medium(&self, path: &VPath) -> Medium {
+        path.to_extended_length()
+            .map_or(Medium::Unknown, |path| rf_platform::medium_of(&path))
     }
 
     fn changed(&self, path: &VPath) -> Option<SystemTime> {

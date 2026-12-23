@@ -185,7 +185,8 @@ fn what_a_drive_did_not_keep_of_what_was_done_is_made_again() {
         );
         set_mtime(&f.src.join("t/deep"), 1_000);
         set_mtime(&f.src.join("t"), 2_000);
-        std::fs::write(f.src.join("z.bin"), pattern(LARGE)).unwrap();
+        // Too large to go with the others.
+        std::fs::write(f.src.join("z.bin"), pattern(17 << 20)).unwrap();
         let disk = FaultyProvider::local(vec![drive(&f.dst, 3 * MIB)]);
         let job = copy_of(&f, TransferMode::Copy, &["t", "z.bin"]);
         let whole = tree(&f.src);

@@ -679,6 +679,8 @@ fn an_old_file_that_only_looks_copied_is_copied_over() {
         write_tree(&f.dst, &[("vault", "old content")]);
         set_mtime(&f.src.join("vault"), 5_000);
         set_mtime(&f.dst.join("vault"), 5_000);
+        // Long before, for the clock that files get their times from.
+        std::thread::sleep(Duration::from_millis(100));
         let options = TransferOptions {
             verify,
             ..options(ConflictPolicy::Overwrite)

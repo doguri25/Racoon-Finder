@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::ops::ControlFlow;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, VPath};
@@ -179,7 +180,7 @@ enum State {
 /// What goes into the archive and where, settled before it is written.
 struct Layout<'a> {
     archive: &'a Archive,
-    walk: Walk<'a>,
+    walk: Walk,
     tree: Node,
     adds: Vec<Add>,
     /// What is only called something else then, and what goes for good.
@@ -236,7 +237,7 @@ impl<'a> Layout<'a> {
                 conflict: spec.options.conflict,
                 errors: spec.options.errors,
                 follow: follows_links(spec),
-                blocked: &plan.blocked,
+                blocked: Rc::clone(&plan.blocked),
                 fs: archive.fs,
                 moving,
             },
