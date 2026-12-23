@@ -9,7 +9,9 @@
 //! drawn on a thread of their own ([`Painter`]), whose stack is large enough for what a file may
 //! nest. Nothing stops the library in the middle of a page: past [`LATEST`] nobody waits for it any
 //! more, another thread goes on with the other pages, and that page is said to take too much. While
-//! [`MOST_LOST`] such threads run on, no page is drawn.
+//! [`MOST_LOST`] such threads run on, no other is started. One is left behind by every file that
+//! closes while a page of it is drawn, for as long as that takes: the next one waits for it
+//! ([`PATIENCE`]).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Read as _;
@@ -35,8 +37,10 @@ use crate::text::LARGEST_IN_ARCHIVE;
 const PART: u64 = 4 * 1024 * 1024;
 /// How often a wait for a page looks whether that is still wanted.
 const LOOK: Duration = Duration::from_millis(30);
-/// How many threads may run on with a page nobody waits for.
+/// How many threads may run on with a page nobody waits for, and how long another waits for one of
+/// them to end.
 const MOST_LOST: u32 = 2;
+const PATIENCE: Duration = Duration::from_secs(5);
 /// How long a step goes on with one page after the other, when nothing else is to do.
 const STEP: Duration = Duration::from_millis(20);
 /// How often a search tells what it found, after the first places, which it tells at once.
@@ -157,8 +161,8 @@ impl OpenFile for OpenPdf {
     ) -> Option<OpenPdf> {
         let opened = read(path, vfs, cancel).and_then(|(bytes, stamp)| {
             let bytes = Arc::new(bytes);
-            let (painter, document) =
-                Painter::start(&bytes, password.as_ref(), cancel).map_err(NoDocument::Pdf)?;
+            let (painter, document) = Painter::start(&bytes, password.as_ref(), cancel, PATIENCE)
+                .map_err(NoDocument::Pdf)?;
             Ok((bytes, stamp, painter, document))
         });
         let (bytes, stamp, painter, document) = match opened {
@@ -268,7 +272,8 @@ impl OpenPdf {
     /// What comes of `job`; `None` when nobody waits for that any more, or no thread does it.
     fn does(&mut self, job: Job) -> Option<Answer> {
         if self.painter.is_none() {
-            let started = Painter::start(&self.bytes, self.password.as_ref(), &self.cancel);
+            let password = self.password.as_ref();
+            let started = Painter::start(&self.bytes, password, &self.cancel, PATIENCE);
             self.painter = started.ok().map(|(painter, _)| painter);
         }
         let answer = self.painter.as_mut()?.does(job, &self.cancel);
@@ -570,14 +575,20 @@ struct Painter {
 }
 
 impl Painter {
-    /// Opens the file in `bytes` on a thread of its own.
+    /// Opens the file in `bytes` on a thread of its own, once fewer than [`MOST_LOST`] run on with
+    /// others; it waits `patience` for that at most.
     fn start(
         bytes: &Arc<Vec<u8>>,
         password: Option<&Password>,
         cancel: &CancelToken,
+        patience: Duration,
     ) -> Result<(Painter, Document), NoPdf> {
-        if LOST.load(Ordering::Relaxed) >= MOST_LOST {
-            return Err(NoPdf::TooLarge);
+        let begun = Instant::now();
+        while LOST.load(Ordering::Relaxed) >= MOST_LOST {
+            if cancel.is_cancelled() || begun.elapsed() > patience {
+                return Err(NoPdf::TooLarge);
+            }
+            std::thread::sleep(LOOK);
         }
         let (jobs, asked) = mpsc::channel();
         // Without room: what is sent is taken, or the sender learns that nobody waits.
@@ -669,5 +680,25 @@ fn paint(
         if !tells(answer) {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pdf_files::numbered;
+
+    /// Files that are gone through quickly leave threads behind, each with a page of its own.
+    #[test]
+    fn a_file_waits_for_the_threads_of_those_before() {
+        let bytes = Arc::new(numbered(1));
+        LOST.fetch_add(MOST_LOST, Ordering::Relaxed);
+        let ending = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            LOST.fetch_sub(MOST_LOST, Ordering::Relaxed);
+        });
+        let opened = Painter::start(&bytes, None, &CancelToken::new(), PATIENCE);
+        assert_eq!(opened.map(|(_, document)| document.sizes.len()), Ok(1));
+        ending.join().expect("a thread");
     }
 }
