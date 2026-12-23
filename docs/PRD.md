@@ -306,7 +306,7 @@ Raccoon Finder는 Windows 탐색기와 macOS Finder를 대체하는 오픈소스
 | VIEW-05 | **PDF 뷰어.** 페이지 넘김과 연속 스크롤, 썸네일 사이드바, 확대·축소, 텍스트 검색, 텍스트 선택·복사, 목차, 암호 PDF, 2쪽 보기, 인쇄(OS 인쇄)를 지원한다. 편집 기능은 없으며 병합·분할은 CONV-04에서 다룬다. | P0 |
 | VIEW-06 | **텍스트 뷰어.** 1GB 텍스트도 즉시 열린다(메모리 매핑, 지연 로드). 줄 번호, 줄바꿈 토글, 검색, 인코딩 변경을 지원한다. | P0 |
 | VIEW-07 | 두 이미지 또는 두 텍스트를 나란히 비교한다(텍스트는 diff 표시). | P1 |
-| VIEW-08 | **외부 코드 격리.** PDFium, OS 미리보기 처리기, 서드파티 셸 확장(썸네일 등)은 보조 프로세스에서 실행한다. 보조 프로세스가 죽어도 본체는 영향을 받지 않고 "미리보기를 표시할 수 없음"만 나온다. | P1 |
+| VIEW-08 | **외부 코드 격리.** OS 미리보기 처리기, 서드파티 셸 확장(썸네일 등)은 보조 프로세스에서 실행한다. 보조 프로세스가 죽어도 본체는 영향을 받지 않고 "미리보기를 표시할 수 없음"만 나온다. | P1 |
 | VIEW-09 | **썸네일.** OS 썸네일 공급자(Windows 썸네일 캐시, macOS Quick Look Thumbnailing)를 우선 사용해, OS에서 썸네일이 나오는 형식은 모두 지원한다. OS 코덱이 없는 형식(예: WebP, AVIF)은 자체 디코더로 보완한다. 화면에 보이는 항목부터 비동기로 만든다. | P0 |
 
 ### 5.9 포맷 변환 (CONV)
@@ -662,7 +662,7 @@ Everything처럼 전체 드라이브의 파일 이름을 미리 색인해 두고
 | macOS API | objc2 계열 크레이트 |
 | 원격 저장소 | Apache OpenDAL(FTP, SFTP, WebDAV, Google Drive, OneDrive, Dropbox). SMB는 OS 기본 기능 |
 | 압축 | 순수 Rust 크레이트만 쓴다: `zip`(ZIP), `sevenz-rust2`(7z), `rars`(RAR 해제)와 압축 방식별 크레이트. ZIP의 목록, TAR, 디스크 이미지(ISO 9660, UDF), CAB의 틀은 `rf-archive`가 직접 읽는다 |
-| PDF | PDFium |
+| PDF | 순수 Rust 크레이트 `hayro`(읽기, 그리기). 따로 싣는 바이너리도, 메모리 오류를 가둘 보조 프로세스도 필요 없다 |
 | 이미지 | OS 코덱(WIC, ImageIO) 우선, 부족한 형식은 Rust `image` 크레이트와 libavif·dav1d로 보완 |
 | 미디어 재생 | Windows Media Foundation, macOS AVFoundation |
 | 오디오·비디오 변환 | FFmpeg LGPL 빌드(선택 다운로드, 별도 프로세스 실행) |
@@ -752,7 +752,7 @@ Racoon-Finder/         저장소(이름은 Q1 이전 철자 그대로)
 | objc2 | MIT | 예 | 내장 |
 | Apache OpenDAL | Apache-2.0 | 예(GPLv3와 호환) | 내장 |
 | 압축 크레이트(`zip`, `sevenz-rust2`, `rars`, `flate2`, `ruzstd`, `libbz2-rs`, `lzma-rust2`, `lz4_flex`, `lzxd`) | MIT / Apache-2.0, `libbz2-rs`는 bzip2-1.0.6 | 예 | 내장 |
-| PDFium | BSD-3 / Apache-2.0 | 예 | 내장 |
+| `hayro` | Apache-2.0 / MIT | 예 | 내장 |
 | SQLite | 퍼블릭 도메인 | 예 | 내장 |
 | Project Fluent(fluent-rs) | Apache-2.0 / MIT | 예 | 내장 |
 | libavif, dav1d | BSD-2 | 예 | 내장 |

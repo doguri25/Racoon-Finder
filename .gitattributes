@@ -4,6 +4,7 @@
 *.cab binary
 *.gz binary
 *.heic binary
+*.pdf binary
 *.rar binary
 *.r[0-9][0-9] binary
 *.bat text eol=crlf

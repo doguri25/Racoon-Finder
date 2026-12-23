@@ -1,6 +1,6 @@
 [package]
 name = "rf-preview"
-description = "Reads pictures and texts within bounds: pixels, animations, what a camera wrote, and the rows of a file of any length."
+description = "Reads pictures, texts and PDF files within bounds: pixels, animations, what a camera wrote, the rows of a file of any length, and pages."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,11 +18,16 @@ encoding_rs = "0.8.42"
 memchr = "2.8.3"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 kamadak-exif = "0.6.2"
+# Reads and draws PDF files, all of it in Rust.
+hayro = "0.10.0"
 # The version Slint draws its icons with.
 resvg = { version = "0.48.1", default-features = false, features = ["raster-images", "system-fonts", "text"] }
 # These two are what `resvg` reads styles and paths with: they tell what a drawing becomes.
 simplecss = "0.2.2"
 svgtypes = "0.16.1"
+unicode-normalization = "0.1.26"
+# The old packing of PDF streams.
+weezl = "0.1.12"
 # The codecs of the system.
 rf-platform = { version = "0.11.0", path = "../rf-platform" }
 # How the encoding of a text is told, and what it is searched for.

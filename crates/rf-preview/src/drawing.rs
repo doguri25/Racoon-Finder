@@ -60,7 +60,7 @@ const PATIENCE: Duration = Duration::from_secs(2);
 static LOST: AtomicU32 = AtomicU32::new(0);
 
 /// The system's fonts, looked for once, when the first drawing with words in it comes.
-static FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
+pub static FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
     let mut fonts = fontdb::Database::new();
     fonts.load_system_fonts();
     Arc::new(fonts)

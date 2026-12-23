@@ -1,5 +1,5 @@
-//! Reads pictures (PRD VIEW-03, VIEW-04) and texts (VIEW-06, module [`text`]): what a file's bytes
-//! show, within bounds, with nothing of a screen in it.
+//! Reads pictures (PRD VIEW-03, VIEW-04), texts (VIEW-06, module [`text`]) and PDF files (VIEW-05,
+//! module [`pdf`]): what a file's bytes show, within bounds, with nothing of a screen in it.
 //!
 //! A picture file is not trusted. The size it declares is looked at before any memory is taken for
 //! its pixels ([`Limits`]), every decoder runs where its panic is caught, and a drawing (SVG) reads
@@ -12,7 +12,7 @@
 //! - [`motion`] gives the frames of an animation, when they fit a budget.
 //! - [`facts`] gives what the camera wrote into the file: when, with what, how and where.
 //!
-//! A text is read a few rows at a time, however long it is.
+//! A text is read a few rows at a time, however long it is, and a PDF file is drawn page by page.
 //!
 //! All of it blocks: call it on a worker thread. A [`CancelToken`](rf_vfs::CancelToken) is looked
 //! at between the steps.
@@ -31,6 +31,7 @@ mod layered;
 mod levels;
 mod limits;
 mod motion;
+pub mod pdf;
 mod picture;
 mod tags;
 pub mod text;
