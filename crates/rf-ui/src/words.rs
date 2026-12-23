@@ -3940,6 +3940,7 @@ pub fn no_pdf(why: NoDocument) -> &'static str {
             NoPdf::UnknownLock => t_static("pdf-unknown-lock"),
             NoPdf::TooLarge => t_static("pdf-too-large"),
             NoPdf::NoPages => t_static("pdf-no-pages"),
+            NoPdf::NoReader => t_static("pdf-no-reader"),
         },
     }
 }
@@ -3973,7 +3974,11 @@ pub fn pdf_note(note: &pdf_viewer::Note) -> String {
         }
         pdf_viewer::Note::NoLetters => t_static("pdf-no-letters"),
         pdf_viewer::Note::Web(address) => {
-            return t("pdf-web", &[("address", address.as_str().into())]);
+            // Where it leads is told by its start; all of it could cover the page.
+            let end = address.char_indices().nth(300);
+            let shown = end.map(|(end, _)| format!("{}…", &address[..end]));
+            let shown = shown.as_ref().unwrap_or(address);
+            return t("pdf-web", &[("address", shown.as_str().into())]);
         }
         // The page that is on its way.
         pdf_viewer::Note::Printing(done, all) => {

@@ -42,6 +42,8 @@ use crate::loader::{followed, is_locked};
 pub const PREVIEW_DELAY: Duration = Duration::from_millis(100);
 /// The most pixels an image preview has on its long side; a larger image is made smaller.
 pub const MAX_SIDE: u32 = 1600;
+/// How long the first page of a PDF file may take.
+const PAGE_LATEST: Duration = Duration::from_secs(10);
 /// The memory the frames of an animation take at most in quick look.
 pub const MOTION_BYTES: u64 = 128 * 1024 * 1024;
 /// How much of a file a text preview reads: its first 256 KB.
@@ -267,7 +269,7 @@ fn pdf_preview(stream: &mut dyn Read, length: u64, cancel: &CancelToken) -> Opti
         Err(refused) => return refusal(refused),
     };
     let side = u16::try_from(MAX_SIDE).unwrap_or(u16::MAX);
-    Some(match pdf::first(bytes, side, pdf::LATEST, cancel)? {
+    Some(match pdf::first(bytes, side, PAGE_LATEST, cancel)? {
         Ok(first) => PreviewContent::Pages {
             first: first.pixels.ok().map(|page| PreviewImage {
                 pixels: SharedPixelBuffer::clone_from_slice(&page.rgba, page.width, page.height),
@@ -279,7 +281,7 @@ fn pdf_preview(stream: &mut dyn Read, length: u64, cancel: &CancelToken) -> Opti
         },
         Err(NoPdf::Locked | NoPdf::WrongPassword | NoPdf::UnknownLock) => PreviewContent::Locked,
         Err(NoPdf::TooLarge) => PreviewContent::TooLarge,
-        Err(NoPdf::Broken | NoPdf::NoPages) => PreviewContent::Unavailable,
+        Err(NoPdf::Broken | NoPdf::NoPages | NoPdf::NoReader) => PreviewContent::Unavailable,
     })
 }
 

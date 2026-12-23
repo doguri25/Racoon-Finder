@@ -8,8 +8,9 @@ use hayro::hayro_syntax::Pdf;
 use hayro::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier};
 use hayro::hayro_syntax::object::{Rect, String as Bytes};
 use hayro::kurbo::Point;
+use serde::{Deserialize, Serialize};
 
-use super::upright;
+use super::{size_of, upright};
 
 /// The most headings that are read, and how deep they may lie.
 const MOST_HEADINGS: usize = 10_000;
@@ -18,9 +19,13 @@ const DEEPEST: u8 = 32;
 const MOST_NAMES: usize = 200_000;
 /// The most links of a page.
 const MOST_LINKS: usize = 10_000;
+/// The longest title or address that is shown, in letters, and the most bytes that are read of all
+/// titles: many headings may share a long one.
+const LONGEST_TEXT: usize = 2_000;
+const MOST_TITLED: usize = 16 * 1024 * 1024;
 
 /// Where a heading or a link leads.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Target {
     /// A page, by its place from zero, and how far down it, in points.
     Page { page: usize, top: Option<f32> },
@@ -29,7 +34,7 @@ pub enum Target {
 }
 
 /// A heading of the outline.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Heading {
     pub title: String,
     /// How deep it lies, from zero.
@@ -39,7 +44,7 @@ pub struct Heading {
 }
 
 /// A place on a page that leads elsewhere, in points from the page's top left corner.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Link {
     pub left: f32,
     pub top: f32,
@@ -134,8 +139,8 @@ impl Places {
             _ => (None, None),
         };
         let top = top.map(|top| upright(shown) * Point::new(left.unwrap_or(0.0), top));
-        let height = shown.render_dimensions().1;
-        let top = top.map(|at| points(at.y).clamp(0.0, height.max(0.0)));
+        let height = size_of(shown).height;
+        let top = top.map(|at| points(at.y).clamp(0.0, height));
         Some(Target::Page { page, top })
     }
 
@@ -182,14 +187,16 @@ pub fn outline(pdf: &Pdf, places: &Places) -> Vec<Heading> {
     let mut left: Vec<(ObjectIdentifier, u8)> = Vec::new();
     left.extend(top.as_ref().and_then(first).map(|id| (id, 0)));
     let mut met = HashSet::new();
+    let mut titled = 0;
     while let Some((id, level)) = left.pop() {
-        if headings.len() >= MOST_HEADINGS || !met.insert(id) {
+        if headings.len() >= MOST_HEADINGS || titled > MOST_TITLED || !met.insert(id) {
             continue;
         }
         let Some(item) = pdf.xref().get::<Dict<'_>>(id) else {
             continue;
         };
         let title = item.get::<Bytes<'_>>(&b"Title"[..]);
+        titled += title.as_ref().map_or(0, |title| title.as_bytes().len());
         let title = title.map(|title| text_of(title.as_bytes()));
         headings.push(Heading {
             title: title.unwrap_or_default(),
@@ -231,7 +238,8 @@ pub fn links(pdf: &Pdf, places: &Places, index: usize) -> Vec<Link> {
     notes.filter_map(link).collect()
 }
 
-/// The text of a string of the file that is meant to be read, without what no line shows.
+/// The text of a string of the file that is meant to be read, without what no line shows: its first
+/// [`LONGEST_TEXT`] letters.
 pub fn text_of(bytes: &[u8]) -> String {
     let text = if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
         UTF_16BE.decode_without_bom_handling(rest).0
@@ -249,5 +257,9 @@ pub fn text_of(bytes: &[u8]) -> String {
     };
     let words = text.split(|c: char| c.is_control() || c.is_whitespace());
     let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
-    words.join(" ")
+    let mut words = words.join(" ");
+    if let Some((end, _)) = words.char_indices().nth(LONGEST_TEXT) {
+        words.truncate(end);
+    }
+    words
 }

@@ -1,6 +1,7 @@
 //! An install of 0.7.1 or before kept its data under the app's earlier names (PRD Q1,
 //! `rf_core::identity::EARLIER_*`). The app moves it to the current names first of all, on every
-//! path into the app (`--cleanup` and `--winx` too), before anything reads or makes the current
+//! path into the app (`--cleanup` and `--winx` too, but not in the run that only reads a PDF file
+//! and touches no data), before anything reads or makes the current
 //! folders: the language of the start reads the settings, the clean removal deletes the current
 //! folders, and `--winx on` writes the ledger, which the installer runs on the first start after
 //! an upgrade ([`rf_core::AppPaths::move_earlier_data`]). Nothing moves while an app runs on the
@@ -40,8 +41,9 @@ mod tests {
                 .unwrap_or_else(|| panic!("main has no {what}"))
         };
         let moved = at("earlier::move_data();");
+        // The run that reads a PDF file has ended before that.
+        assert!(at("pdf::begin(&args)") < moved);
         for later in [
-            "args_os()",
             "i18n::init",
             "cleanup::parse",
             "switch::parse",

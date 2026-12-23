@@ -18,11 +18,11 @@ use hayro::hayro_interpret::{
 use hayro::hayro_syntax::page::Page;
 use hayro::kurbo::{Affine, BezPath, Point, Rect, Vec2};
 use rf_search::ContentPattern;
-use rf_vfs::CancelToken;
+use serde::{Deserialize, Serialize};
 use unicode_normalization::char::compose;
 
-use super::LATEST;
 use super::outline::{Link, points};
+use super::{Bounds, PageSize};
 
 /// The most letters of a page that are read.
 const MOST_LETTERS: usize = 1_000_000;
@@ -38,7 +38,7 @@ const COLUMN: f64 = 1.3;
 const BACK: usize = 400;
 
 /// Where a letter stands, in points from the page's top left corner.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Place {
     pub left: f32,
     pub top: f32,
@@ -70,7 +70,7 @@ impl Place {
 
 /// The words of a page. Letters are counted from zero, and each has its place; so has a space, and
 /// the end of a line, which has no width.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PageWords {
     letters: Vec<char>,
     places: Vec<Place>,
@@ -229,50 +229,102 @@ struct Mark {
     size: f64,
 }
 
+impl Mark {
+    /// Whether `other`, which stands next to it, is the same letter: drawn twice, to look bold.
+    fn is_twice(&self, other: &Mark) -> bool {
+        let step = (other.begin - self.begin).abs();
+        other.text == self.text && step < 0.15 * self.size
+    }
+}
+
 /// Letters of one line, by their order along it.
 struct Line {
     /// The way it runs.
     along: Vec2,
     marks: Vec<Mark>,
     down: bool,
+    /// Where its first letter begins.
+    begin: f64,
+    last: Last,
+}
+
+/// Where the last letter of a line is.
+#[derive(Clone, Copy)]
+struct Last {
+    begin: f64,
+    end: f64,
+    across: f64,
+    size: f64,
+}
+
+impl Last {
+    fn of(mark: &Mark) -> Last {
+        Last {
+            begin: mark.begin,
+            end: mark.end,
+            across: mark.across,
+            size: mark.size,
+        }
+    }
+
+    fn or(self, other: Last) -> Last {
+        if other.begin >= self.begin {
+            other
+        } else {
+            self
+        }
+    }
 }
 
 impl Line {
-    fn span(&self) -> (f64, f64) {
-        let first = self.marks.first().map_or(0.0, |mark| mark.begin);
-        let last = self.marks.last().map_or(0.0, |mark| mark.end);
-        (first, last)
+    fn new(along: Vec2, down: bool, mark: Mark) -> Line {
+        Line {
+            along,
+            down,
+            begin: mark.begin,
+            last: Last::of(&mark),
+            marks: vec![mark],
+        }
     }
 
     /// How far letters from `begin` to `end` are from it, when they stand on it and no column lies
     /// between.
     fn gap(&self, begin: f64, end: f64, across: f64, size: f64) -> Option<f64> {
-        let last = self.marks.last()?;
+        let last = self.last;
         let size = last.size.max(size);
         // A note above or below the line belongs to it.
         if (last.across - across).abs() > 0.4 * size {
             return None;
         }
-        let (first, last) = self.span();
-        let gap = (begin - last).max(first - end).max(0.0);
+        let gap = (begin - last.end).max(self.begin - end).max(0.0);
         (gap <= COLUMN * size).then_some(gap)
     }
 
-    /// Puts `mark` where it stands, unless it is there already: drawn twice, to look bold.
+    /// Puts `mark` where it stands, unless it is there already.
     fn take(&mut self, mark: Mark) {
         let at = self
             .marks
             .partition_point(|other| other.begin <= mark.begin);
-        let twice = |other: Option<&Mark>| {
-            other.is_some_and(|other| {
-                let step = (other.begin - mark.begin).abs();
-                other.text == mark.text && step < 0.15 * mark.size
-            })
-        };
+        let twice = |other: Option<&Mark>| other.is_some_and(|other| mark.is_twice(other));
         let before = at.checked_sub(1).and_then(|before| self.marks.get(before));
         if !twice(before) && !twice(self.marks.get(at)) {
+            self.begin = self.begin.min(mark.begin);
+            self.last = self.last.or(Last::of(&mark));
             self.marks.insert(at, mark);
         }
+    }
+
+    /// Takes the letters of `other`, which are not in their order then.
+    fn join(&mut self, other: Line) {
+        self.begin = self.begin.min(other.begin);
+        self.last = self.last.or(other.last);
+        self.marks.extend(other.marks);
+    }
+
+    /// Puts its letters in their order, each once.
+    fn sort(&mut self) {
+        self.marks.sort_by(|a, b| a.begin.total_cmp(&b.begin));
+        self.marks.dedup_by(|mark, before| mark.is_twice(before));
     }
 }
 
@@ -280,7 +332,7 @@ impl Line {
 fn joined(lines: Vec<Line>) -> Vec<Line> {
     let mut joined: Vec<Line> = Vec::with_capacity(lines.len());
     for line in lines {
-        let (begin, end) = line.span();
+        let (begin, end) = (line.begin, line.last.end);
         let across = line.marks.first().map_or(0.0, |mark| mark.across);
         let size = line.marks.first().map_or(0.0, |mark| mark.size);
         let same = joined.iter_mut().rev().take(BACK).find(|other| {
@@ -288,23 +340,23 @@ fn joined(lines: Vec<Line>) -> Vec<Line> {
             way && other.gap(begin, end, across, size).is_some()
         });
         match same {
-            Some(same) => line.marks.into_iter().for_each(|mark| same.take(mark)),
+            Some(same) => same.join(line),
             None => joined.push(line),
         }
     }
+    joined.iter_mut().for_each(Line::sort);
     joined
 }
 
-/// Reads the words of `page`, which `upright` turns the right way up.
+/// Reads the words of `page`, which `upright` turns the right way up and makes as large as `size`.
 pub fn read(
     page: &Page<'_>,
     upright: Affine,
+    size: PageSize,
     settings: &InterpreterSettings,
-    cancel: &CancelToken,
 ) -> PageWords {
     let cache = InterpreterCache::new();
-    let (width, height) = page.render_dimensions();
-    let shown = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
+    let shown = Rect::new(0.0, 0.0, f64::from(size.width), f64::from(size.height));
     let mut context = Context::new(upright, shown, &cache, page.xref(), settings.clone());
     let mut reader = Reader {
         lines: Vec::new(),
@@ -312,24 +364,22 @@ pub fn read(
         shown,
         letters: 0,
         begun: Instant::now(),
-        cancel,
     };
     interpret_page(page, &mut context, &mut reader);
     written(joined(reader.lines))
 }
 
 /// A device that draws nothing and keeps the letters.
-struct Reader<'c> {
+struct Reader {
     lines: Vec<Line>,
     /// The line the last letter went to.
     last: usize,
     shown: Rect,
     letters: usize,
     begun: Instant,
-    cancel: &'c CancelToken,
 }
 
-impl Reader<'_> {
+impl Reader {
     fn letter(&mut self, glyph: &Glyph<'_>, at: Affine, down: bool) {
         let Some(text) = glyph.as_unicode() else {
             return;
@@ -406,11 +456,7 @@ impl Reader<'_> {
         if let Some(line) = self.lines.get_mut(self.last) {
             line.take(mark);
         } else {
-            self.lines.push(Line {
-                along,
-                marks: vec![mark],
-                down,
-            });
+            self.lines.push(Line::new(along, down, mark));
         }
     }
 }
@@ -423,7 +469,7 @@ fn bounds(corners: &[Point; 4]) -> Option<Rect> {
     all.is_finite().then_some(all)
 }
 
-impl<'a> Device<'a> for Reader<'_> {
+impl<'a> Device<'a> for Reader {
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
 
     fn push_clip_path(&mut self, _: &ClipPath) {}
@@ -439,9 +485,9 @@ impl<'a> Device<'a> for Reader<'_> {
     }
 
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, _: &DrawMode) {
-        // The page is known to end; these are for one whose letters are all over the place.
-        let late = self.letters > MOST_LETTERS || self.begun.elapsed() > LATEST / 2;
-        if late || self.cancel.is_cancelled() {
+        // What was read by then is better than nothing.
+        let late = self.begun.elapsed() > Bounds::PAGES.latest / 2;
+        if late || self.letters > MOST_LETTERS {
             return;
         }
         let down = run.writing_mode() == WritingMode::Vertical;

@@ -1,7 +1,7 @@
 //! Printing of the open file: its pages, drawn for the printer on a thread of their own.
 //!
-//! The file stays in memory while it prints, whatever becomes of the viewer. A page is given up as
-//! on the screen ([`Painter`]), and is empty on the paper then.
+//! The file stays in memory while it prints, whatever becomes of the viewer. A page that takes too
+//! much is refused as on the screen, and is empty on the paper then.
 
 use std::io;
 use std::sync::Arc;
@@ -10,16 +10,13 @@ use std::time::{Duration, Instant};
 
 use rf_platform::print::{self as printer, Pages, Printed, Wish};
 use rf_preview::guarded;
-use rf_preview::pdf::{PageSize, Part};
+use rf_preview::pdf::{Bounds, PageSize, Part, Reader};
 use rf_vfs::CancelToken;
 
-use super::{Answer, Job, LOOK, Painter};
-use crate::state::pdf_pictures::{Drawing, Kind};
 use crate::state::pdf_viewer::FileHeld;
 
-/// How long a page waits for the threads that run on with a page nobody waits for: it would be empty
-/// on the paper.
-const PATIENCE: Duration = Duration::from_secs(60);
+/// How often a wait for the printer looks whether it is done.
+const LOOK: Duration = Duration::from_millis(30);
 
 /// How many files are on their way to a printer.
 static GOING: AtomicU32 = AtomicU32::new(0);
@@ -62,7 +59,7 @@ impl Printout {
                 file: &self.file,
                 sizes: &self.sizes,
                 cancel,
-                painter: None,
+                reader: None,
                 going: None,
                 tell: &tell,
             };
@@ -106,20 +103,20 @@ struct Drawn<'a> {
     file: &'a FileHeld,
     sizes: &'a [PageSize],
     cancel: CancelToken,
-    painter: Option<Painter>,
+    reader: Option<Reader>,
     going: Option<Going>,
     tell: &'a dyn Fn(PrintTold),
 }
 
 impl Drawn<'_> {
-    /// The thread that draws, a new one after a page was given up.
-    fn painter(&mut self) -> Option<&Painter> {
-        if self.painter.is_none() {
-            let FileHeld { bytes, password } = self.file;
-            let started = Painter::start(bytes, password.as_ref(), &self.cancel, PATIENCE);
-            self.painter = started.ok().map(|(painter, _)| painter);
+    /// The file, which is opened for the first page: nothing may come of the dialog.
+    fn reader(&mut self) -> Option<&mut Reader> {
+        if self.reader.is_none() {
+            let FileHeld { bytes, password } = self.file.clone();
+            let opened = Reader::open(bytes, password, Bounds::PAGES, &self.cancel);
+            self.reader = opened.ok().map(|(reader, _)| reader);
         }
-        self.painter.as_ref()
+        self.reader.as_mut()
     }
 }
 
@@ -142,20 +139,9 @@ impl Pages for Drawn<'_> {
             width,
             height,
         };
-        let drawing = Drawing {
-            page,
-            scale,
-            kind: Kind::Part(part),
-        };
         let cancel = self.cancel.clone();
-        let Some(answer) = self.painter()?.does(Job::Draw(drawing), &cancel) else {
-            self.painter = None;
-            return None;
-        };
-        match answer {
-            Answer::Drawn(Ok(pixels)) => Some(pixels.as_bytes().to_vec()),
-            _ => None,
-        }
+        let drawn = self.reader()?.page(page, scale, Some(part), &cancel);
+        drawn.ok().map(|drawn| drawn.rgba)
     }
 
     fn goes_on(&mut self, done: usize, all: usize) -> bool {
@@ -172,7 +158,7 @@ mod tests {
     use rf_platform::print::{Dib, Paper, Place, Press, print_with};
 
     use super::*;
-    use crate::pdf_files::{Make, numbered};
+    use crate::pdf_files::numbered;
 
     /// Paper of 600 by 800 points with 72 dots to an inch, which knows how dark each sheet is.
     #[derive(Default)]
@@ -264,19 +250,16 @@ mod tests {
     }
 
     #[test]
-    fn a_page_that_takes_too_much_is_empty_on_the_paper() {
-        let mut make = Make::new();
-        make.page("0 0 300 300 re f", "", "");
-        make.page(&"0 0 m 600 800 l S ".repeat(3_000_000), "", "");
-        make.page("0 0 300 300 re f", "", "");
-        let (told, sheets) = prints(printout(make.done().to_vec(), 3), CancelToken::new());
+    fn a_page_that_is_not_drawn_is_empty_on_the_paper() {
+        // One more page than there are.
+        let (told, sheets) = prints(printout(numbered(2), 3), CancelToken::new());
         let ended = told.iter().last();
-        let blank = vec![1];
+        let blank = vec![2];
         let printed = Printed::Pages { blank };
         assert_eq!(ended, Some(PrintTold::Ended(Some(printed))));
         let sheets = sheets.recv().expect("sheets");
-        assert!(sheets[0] > 1000 && sheets[2] > 1000, "{sheets:?}");
-        assert_eq!(sheets[1], 0);
+        assert!(sheets[0] > 50 && sheets[1] > 50, "{sheets:?}");
+        assert_eq!(sheets[2], 0);
     }
 
     #[test]

@@ -1,13 +1,15 @@
 //! The first page of a file, for a small view of it.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rf_vfs::CancelToken;
 
-use super::{NoPage, NoPdf, PageSize, STACK, read};
+use super::{Bounds, NoPage, NoPdf, PageSize, Reader};
 use crate::Pixels;
-use crate::aside::{GivenUp, aside};
+
+/// How much memory a small view may take, beside the file: several are made at once.
+const MEMORY: u64 = 768 * 1024 * 1024;
 
 /// The first page of a file, and how many it has.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,34 +19,34 @@ pub struct First {
     pub pixels: Result<Pixels, NoPage>,
 }
 
-/// The first page of the file in `bytes`, with `side` pixels on its long side. It is drawn on a
-/// thread of its own, which nobody waits for longer than `latest`. `None` when `cancel` stopped it.
+/// The first page of the file in `bytes`, with `side` pixels on its long side. It takes no longer
+/// than `latest`. `None` when `cancel` stopped it.
 pub fn first(
     bytes: Vec<u8>,
     side: u16,
     latest: Duration,
     cancel: &CancelToken,
 ) -> Option<Result<First, NoPdf>> {
-    let within = cancel.clone();
-    let made = aside(STACK, latest, cancel, move || {
-        let document = read(Arc::new(bytes), None)?;
-        let size = document.sizes[0];
-        let scale = f32::from(side) / size.width.max(size.height);
-        let pixels = document.painter().page(0, scale, None, &within);
-        Ok(First {
-            pages: document.sizes.len(),
-            size,
-            pixels,
-        })
-    });
-    match made {
-        Ok(Ok(First {
-            pixels: Err(NoPage::Stopped),
-            ..
-        }))
-        | Err(GivenUp::Stopped) => None,
-        Ok(first) => Some(first),
-        Err(GivenUp::Late) => Some(Err(NoPdf::TooLarge)),
-        Err(GivenUp::Failed) => Some(Err(NoPdf::Broken)),
+    let begun = Instant::now();
+    let bounds = Bounds {
+        latest,
+        memory: MEMORY,
+    };
+    let opened = Reader::open(Arc::new(bytes), None, bounds, cancel);
+    if cancel.is_cancelled() {
+        return None;
     }
+    let (mut reader, opened) = match opened {
+        Ok(opened) => opened,
+        Err(why) => return Some(Err(why)),
+    };
+    let size = *opened.sizes.first()?;
+    let scale = f32::from(side) / size.width.max(size.height);
+    reader.set_latest(latest.saturating_sub(begun.elapsed()));
+    let pixels = reader.page(0, scale, None, cancel);
+    (pixels != Err(NoPage::Stopped)).then_some(Ok(First {
+        pages: opened.sizes.len(),
+        size,
+        pixels,
+    }))
 }

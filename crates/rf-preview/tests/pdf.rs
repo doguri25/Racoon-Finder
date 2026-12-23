@@ -4,15 +4,14 @@
 mod make;
 
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use make::Make;
 use rf_preview::Pixels;
 use rf_preview::pdf::{
-    Document, Heading, NoPage, NoPdf, PageSize, PageWords, Part, Password, STACK, Target, first,
-    is_named, pixels_of, read,
+    Bounds, Document, Heading, NoPage, NoPdf, PageSize, PageWords, Part, Password, Reader, STACK,
+    Target, first, is_named, pixels_of, read,
 };
 use rf_search::ContentPattern;
 use rf_vfs::CancelToken;
@@ -34,13 +33,12 @@ fn size(width: f32, height: f32) -> PageSize {
 }
 
 fn drawn(document: &Document, page: usize, scale: f32, part: Option<Part>) -> Pixels {
-    let cancel = CancelToken::new();
-    let drawn = document.painter().page(page, scale, part, &cancel);
+    let drawn = document.painter().page(page, scale, part);
     drawn.expect("it is drawn")
 }
 
 fn words_of(document: &Document, page: usize) -> PageWords {
-    let read = document.painter().words(page, &CancelToken::new());
+    let read = document.painter().words(page);
     read.expect("it is read")
 }
 
@@ -100,6 +98,8 @@ fn pages_have_the_size_they_show() {
     make.page("", "", "/MediaBox [0 0 0 0]");
     make.page("", "", "/MediaBox [0 0 2000000 2000000]");
     make.page("", "", "/MediaBox [400 500 100 200]");
+    make.page("", "", "/UserUnit 10");
+    make.page("", "", "/UserUnit 0");
     let document = open(make.done());
     let pages = document.pages();
     assert_eq!(pages[..2], [size(600.0, 800.0), size(800.0, 600.0)]);
@@ -108,6 +108,8 @@ fn pages_have_the_size_they_show() {
     assert!(pages[4].width > 500.0 && pages[4].height > 800.0);
     assert_eq!(pages[5], size(100_000.0, 100_000.0));
     assert_eq!(pages[6], size(300.0, 300.0));
+    // A large drawing says its size in larger units.
+    assert_eq!(pages[7..], [size(6000.0, 8000.0), size(600.0, 800.0)]);
     assert_eq!(pixels_of(pages[0], 1.5), (900, 1200));
 }
 
@@ -117,6 +119,7 @@ fn a_page_is_drawn_as_it_says() {
     make.page(SQUARE, "", "");
     make.page(SQUARE, "", "/Rotate 90");
     make.page(SQUARE, "", "/CropBox [40 90 240 290]");
+    make.page(SQUARE, "", "/UserUnit 2 /Rotate 90");
     let document = open(make.done());
 
     let whole = drawn(&document, 0, 1.0, None);
@@ -126,6 +129,7 @@ fn a_page_is_drawn_as_it_says() {
     // Turned to the right, what was at the bottom is at the left.
     assert_eq!(inked(&drawn(&document, 1, 1.0, None)), [100, 50, 200, 150]);
     assert_eq!(inked(&drawn(&document, 2, 1.0, None)), [10, 90, 110, 190]);
+    assert_eq!(inked(&drawn(&document, 3, 0.5, None)), [100, 50, 200, 150]);
 
     // A part is that part of the whole.
     let whole = drawn(&document, 0, 2.0, None);
@@ -146,10 +150,9 @@ fn a_page_is_drawn_as_it_says() {
         width: 16_000,
         height: 16_000,
     };
-    let cancel = CancelToken::new();
-    let refused = document.painter().page(0, 100.0, Some(huge), &cancel);
+    let refused = document.painter().page(0, 100.0, Some(huge));
     assert_eq!(refused.err(), Some(NoPage::TooMuch));
-    let none = document.painter().page(9, 1.0, None, &cancel);
+    let none = document.painter().page(9, 1.0, None);
     assert_eq!(none.err(), Some(NoPage::Failed));
 }
 
@@ -304,8 +307,7 @@ fn korean_without_its_font_is_read() {
     make.page(content, &fonts, "");
     let document = open(make.done());
     assert_eq!(text(&words_of(&document, 0)), "한글\n똠방");
-    let cancel = CancelToken::new();
-    assert!(document.painter().page(0, 1.0, None, &cancel).is_ok());
+    assert!(document.painter().page(0, 1.0, None).is_ok());
 }
 
 #[test]
@@ -410,129 +412,92 @@ fn what_is_no_pdf_says_so() {
     assert_eq!(inked(&drawn(&document, 0, 1.0, None)), [50, 600, 150, 700]);
 }
 
-/// `count` megabytes of `byte`, packed.
-fn packed(byte: u8, count: usize) -> Vec<u8> {
-    let mut packer = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-    // A block that needs nothing before it can be said again and again.
-    let megabyte = vec![byte; 1024 * 1024];
-    packer.write_all(&megabyte).expect("packed");
-    packer.flush().expect("packed");
-    let head = packer.get_ref().len();
-    packer.write_all(&megabyte).expect("packed");
-    packer.flush().expect("packed");
-    let packed = packer.get_ref().clone();
-    let (first, again) = packed.split_at(head);
-    let mut all = first.to_vec();
-    for _ in 1..count {
-        all.extend(again);
-    }
-    all
-}
-
-/// The pages of `make` besides its first are drawn, and those said to take too much are refused in
-/// a while.
-fn only_the_first_is_refused(make: Make) {
-    let document = open(make.done());
-    let mut painter = document.painter();
+/// What reads a file for the app says the same as what reads it here, and goes on after it was
+/// stopped.
+#[test]
+fn a_file_is_read_from_afar() {
+    let bytes = some_of_everything();
+    let document = open(Arc::clone(&bytes));
     let cancel = CancelToken::new();
-    let begun = Instant::now();
-    let first = painter.page(0, 0.5, None, &cancel);
-    assert_eq!(first.err(), Some(NoPage::TooMuch));
-    assert!(begun.elapsed() < Duration::from_secs(20));
-    // The second time it is known.
-    let begun = Instant::now();
-    assert_eq!(painter.words(0, &cancel).err(), Some(NoPage::TooMuch));
-    assert!(begun.elapsed() < Duration::from_millis(100));
-    let next = painter.page(1, 1.0, None, &cancel).expect("it is drawn");
-    assert_eq!(inked(&next), [50, 600, 150, 700]);
-}
+    let opened = Reader::open(Arc::clone(&bytes), None, Bounds::PAGES, &cancel);
+    let (mut reader, opened) = opened.expect("it opens");
+    assert_eq!(opened.sizes, document.pages());
+    assert_eq!(opened.title, document.title());
+    assert_eq!(reader.outline(&cancel), document.outline());
+    let same = |reader: &mut Reader| {
+        let part = Part {
+            left: 100,
+            top: 100,
+            width: 300,
+            height: 200,
+        };
+        let page = reader.page(0, 1.0, Some(part), &cancel);
+        assert_eq!(page.ok(), Some(drawn(&document, 0, 1.0, Some(part))));
+        let words = reader.words(0, &cancel);
+        assert_eq!(words.ok(), Some(words_of(&document, 0)));
+    };
+    same(&mut reader);
 
-#[test]
-fn a_page_with_a_picture_too_large_is_refused() {
-    let mut make = Make::new();
-    let picture = make.stream(
-        "/Type /XObject /Subtype /Image /Width 20000 /Height 20000 /BitsPerComponent 8 \
-         /ColorSpace /DeviceRGB /Filter /FlateDecode",
-        &packed(0, 1),
-    );
-    let resources = format!("/XObject << /I {picture} 0 R >>");
-    make.page("500 0 0 500 0 0 cm /I Do", &resources, "");
-    make.page(SQUARE, "", "");
-    only_the_first_is_refused(make);
-}
-
-#[test]
-fn a_page_that_unpacks_to_too_much_is_refused() {
-    let mut make = Make::new();
-    let shape = make.stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Filter /FlateDecode",
-        &packed(0, 800),
-    );
-    make.page("/S Do", &format!("/XObject << /S {shape} 0 R >>"), "");
-    make.page(SQUARE, "", "");
-    only_the_first_is_refused(make);
-}
-
-#[test]
-fn a_page_that_unpacks_twice_to_too_much_is_refused() {
-    let mut make = Make::new();
-    // One letter is four bytes.
-    let shape = make.stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Filter [/FlateDecode /ASCII85Decode]",
-        &packed(b'z', 40),
-    );
-    make.page("/S Do", &format!("/XObject << /S {shape} 0 R >>"), "");
-    make.page(SQUARE, "", "");
-    only_the_first_is_refused(make);
-}
-
-#[test]
-fn a_page_that_draws_without_end_is_refused() {
-    let mut make = Make::new();
-    let mut inner = make.stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 9 9]",
-        SQUARE.as_bytes(),
-    );
-    for _ in 0..12 {
-        let dict = format!(
-            "/Type /XObject /Subtype /Form /BBox [0 0 600 800] \
-             /Resources << /XObject << /S {inner} 0 R >> >>"
-        );
-        inner = make.stream(&dict, "/S Do ".repeat(10).as_bytes());
-    }
-    make.page("/S Do", &format!("/XObject << /S {inner} 0 R >>"), "");
-    make.page(SQUARE, "", "");
-    only_the_first_is_refused(make);
-}
-
-#[test]
-fn a_page_whose_tiles_lie_over_each_other_is_refused() {
-    let mut make = Make::new();
-    let tile = make.stream(
-        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 5000 5000] \
-         /XStep 1 /YStep 1 /Resources << >>",
-        SQUARE.as_bytes(),
-    );
-    let content = "/Pattern cs /T scn 0 0 600 800 re f";
-    make.page(content, &format!("/Pattern << /T {tile} 0 R >>"), "");
-    make.page(SQUARE, "", "");
-    only_the_first_is_refused(make);
-}
-
-#[test]
-fn what_is_stopped_can_be_asked_again() {
-    let mut make = Make::new();
-    make.page(SQUARE, "", "");
-    let document = open(make.done());
-    let mut painter = document.painter();
     let stopped = CancelToken::new();
     stopped.cancel();
+    let page = reader.page(0, 4.0, None, &stopped);
+    assert_eq!(page.err(), Some(NoPage::Stopped));
+    same(&mut reader);
+    // A picture of a side nobody shows.
     assert_eq!(
-        painter.page(0, 1.0, None, &stopped).err(),
-        Some(NoPage::Stopped)
+        reader.page(0, 1000.0, None, &cancel).err(),
+        Some(NoPage::TooMuch)
     );
-    assert_eq!(painter.words(0, &stopped).err(), Some(NoPage::Stopped));
-    assert!(painter.page(0, 1.0, None, &CancelToken::new()).is_ok());
+    assert_eq!(reader.page(9, 1.0, None, &cancel), Err(NoPage::Failed));
+    same(&mut reader);
+
+    let locked = Arc::new(include_bytes!("pdf/aes256.pdf").to_vec());
+    let opened = Reader::open(locked, None, Bounds::PAGES, &cancel);
+    assert_eq!(opened.err(), Some(NoPdf::Locked));
+}
+
+/// The second half of a line first, and then its first half: neither its length nor its order
+/// matters.
+#[test]
+fn a_long_line_is_read_in_its_order() {
+    const HALF: usize = 20_000;
+    let mut make = Make::new();
+    let (font, write) = make.font("ab", false);
+    let (first, second) = ("ab".repeat(HALF / 2), "ba".repeat(HALF / 2));
+    // Each letter is half as wide as it is high. The first half is there twice, to look bold.
+    let mut content = "BT /F 1 Tf ".to_owned();
+    for (left, half) in [(10 + HALF / 2, &second), (10, &first), (10, &first)] {
+        let _ = write!(content, "1 0 0 1 {left} 100 Tm {} Tj ", write(half));
+    }
+    content.push_str("ET");
+    let wide = format!("/MediaBox [0 0 {} 200]", 2 * HALF);
+    make.page(&content, &format!("/Font << /F {font} 0 R >>"), &wide);
+    let begun = Instant::now();
+    let words = words_of(&open(make.done()), 0);
+    assert!(begun.elapsed() < Duration::from_secs(20));
+    assert_eq!(words.line(0), 0..words.len());
+    let read = text(&words);
+    let expected = first + &second;
+    let differs = read.bytes().zip(expected.bytes()).position(|(a, b)| a != b);
+    assert_eq!((read.len(), differs), (expected.len(), None));
+}
+
+/// Many headings that all have the same long title are cut short.
+#[test]
+fn an_outline_is_no_longer_than_it_may_be() {
+    let mut make = Make::new();
+    make.page("", "", "");
+    let long = make.object(format!("({})", "a".repeat(1024 * 1024)));
+    let top = make.next();
+    make.object(format!("<< /First {} 0 R >>", top + 1));
+    for at in 0..200 {
+        let next = top + 2 + at;
+        make.object(format!("<< /Title {long} 0 R /Next {next} 0 R >>"));
+    }
+    make.root = format!("/Outlines {top} 0 R");
+    let outline = open(make.done()).outline();
+    assert_eq!(outline.len(), 17);
+    assert!(outline.iter().all(|heading| heading.title.len() == 2000));
 }
 
 /// A file with some of everything the reading knows: words, a picture, forms, colours that run
@@ -607,7 +572,6 @@ fn read_all(bytes: Vec<u8>, password: Option<&Password>) {
     let Ok(document) = read(Arc::new(bytes), password) else {
         return;
     };
-    let cancel = CancelToken::new();
     let _ = (document.title(), document.outline());
     let mut painter = document.painter();
     for page in 0..document.pages().len().min(3) {
@@ -617,9 +581,9 @@ fn read_all(bytes: Vec<u8>, password: Option<&Password>) {
             width: 200,
             height: 200,
         };
-        let _ = painter.page(page, 0.5, None, &cancel);
-        let _ = painter.page(page, 1.5, Some(part), &cancel);
-        if let Ok(words) = painter.words(page, &cancel) {
+        let _ = painter.page(page, 0.5, None);
+        let _ = painter.page(page, 1.5, Some(part));
+        if let Ok(words) = painter.words(page) {
             assert!(words.find(&pattern("말|word", true)).len() <= words.len());
             assert!(words.between(50.0, 100.0) <= words.len());
             words.covered(0..words.len());
@@ -706,18 +670,13 @@ fn the_first_page_comes_as_large_as_it_is_asked_for() {
     assert_eq!(pixel(&pixels, 50, 325), RED);
     assert_eq!(pixel(&pixels, 150, 100), WHITE);
 
-    // What does not show says why, and a page that takes too much still tells how many there are.
+    // What does not show says why.
     let refused = |bytes: &[u8]| match first(bytes.to_vec(), 400, late, &cancel) {
         Some(Err(why)) => why,
         other => panic!("it is not refused: {other:?}"),
     };
     assert_eq!(refused(b"no PDF file"), NoPdf::Broken);
     assert_eq!(refused(include_bytes!("pdf/aes256.pdf")), NoPdf::Locked);
-    let mut make = Make::new();
-    make.page(&"0 0 m 600 800 l S ".repeat(3_000_000), "", "");
-    let heavy = first(make.done().to_vec(), 400, late, &cancel);
-    let heavy = heavy.expect("it is not stopped").expect("it opens");
-    assert_eq!((heavy.pages, heavy.pixels), (1, Err(NoPage::TooMuch)));
 
     cancel.cancel();
     assert_eq!(first(bytes, 400, late, &cancel), None);

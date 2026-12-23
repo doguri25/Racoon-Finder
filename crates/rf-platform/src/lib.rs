@@ -1,6 +1,7 @@
 //! OS integration used by the VFS layer and the app; every FFI call in the workspace lives here.
 
 pub mod attrs;
+pub mod bounded;
 pub mod bundle;
 pub mod clipboard;
 pub mod desktop;

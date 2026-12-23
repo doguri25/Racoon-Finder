@@ -6,8 +6,10 @@
 //! does `--winx on|off`, which puts the app in File Explorer's place for folders or takes it out,
 //! and `--resident-setting on|off`, which has it start at sign-in and stay in the tray or no
 //! more, for the installer ([`winx`], [`resident`]: exit codes 0 done, 1 failed, 2 not here, 3
-//! the app runs), and `--quit`, which ends the app that runs ([`quit`]). Before any of them, the data of an install under the app's earlier names moves
-//! to the current ones ([`earlier`]).
+//! the app runs), and `--quit`, which ends the app that runs ([`quit`]). Before any of them, the
+//! data of an install under the app's earlier names moves to the current ones ([`earlier`]).
+//! `--read-pdf` is for the app alone, which starts itself so for each PDF file it reads
+//! ([`rf_preview::pdf::begin`]).
 
 mod cleanup;
 mod earlier;
@@ -25,6 +27,11 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use rf_core::Os;
+use rf_platform::bounded::Counted;
+
+/// Counts nothing in the app: only the run of it that reads a PDF file is bounded.
+#[global_allocator]
+static ALLOCATOR: Counted = Counted;
 
 /// A setting the installer turns on and off ([`switch`]).
 struct Setting {
@@ -53,10 +60,14 @@ const SETTINGS: [Setting; 2] = [
     reason = "a startup failure also goes to the terminal it was started from"
 )]
 fn main() -> ExitCode {
-    // First of all, on every path: nothing may read or make the app's folders before an earlier
-    // install's data has moved to them.
-    earlier::move_data();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // The app starts itself to read a PDF file: that run does nothing else.
+    if let Some(exit) = rf_preview::pdf::begin(&args) {
+        return exit;
+    }
+    // First of all, on every other path: nothing may read or make the app's folders before an
+    // earlier install's data has moved to them.
+    earlier::move_data();
     // The language of everything the app says, the clean removal's lines too: chosen once,
     // before any window and before `--cleanup` runs, from the settings (only read here) and the
     // system's language.

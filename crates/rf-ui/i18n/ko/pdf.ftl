@@ -10,6 +10,7 @@ pdf-broken = PDF 파일이 아니거나 손상된 파일입니다
 pdf-unknown-lock = 앱이 모르는 방식으로 잠긴 문서입니다
 pdf-too-large = 파일이 너무 커서 보여 줄 수 없습니다
 pdf-no-pages = 쪽이 없는 문서입니다
+pdf-no-reader = PDF를 읽는 프로그램을 시작하지 못했습니다
 
 # 한 쪽이 보이지 않는 까닭.
 pdf-page-too-much = 이 쪽은 너무 복잡해서 보여 줄 수 없습니다

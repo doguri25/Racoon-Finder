@@ -11,6 +11,7 @@ pdf-broken = This is not a PDF file, or it is damaged
 pdf-unknown-lock = This document is locked in a way the app does not know
 pdf-too-large = The file is too large to be shown
 pdf-no-pages = This document has no pages
+pdf-no-reader = The program that reads PDF files could not be started
 
 # Why a page does not show.
 pdf-page-too-much = This page is too complex to be shown

@@ -5,23 +5,18 @@
 //! takes a while: the pages on the screen come first, then what is copied, the outline, and the
 //! search.
 //!
-//! The file is read whole and let go: it can be moved and deleted while it shows. Its pages are
-//! drawn on a thread of their own ([`Painter`]), whose stack is large enough for what a file may
-//! nest. Nothing stops the library in the middle of a page: past [`LATEST`] nobody waits for it any
-//! more, another thread goes on with the other pages, and that page is said to take too much. While
-//! [`MOST_LOST`] such threads run on, no other is started. One is left behind by every file that
-//! closes while a page of it is drawn, for as long as that takes: the next one waits for it
-//! ([`PATIENCE`]).
+//! The file is read whole and let go: it can be moved and deleted while it shows. Another program
+//! draws its pages and reads their words ([`Reader`]), and ends with the file: what a page may take
+//! is bounded, and one that takes more is said to.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Read as _;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use rf_core::{Attributes, VPath};
-use rf_preview::pdf::{self, Heading, LATEST, LONGEST, NoPage, NoPdf, PageWords, Password, STACK};
+use rf_preview::pdf::{Bounds, LONGEST, NoPage, NoPdf, PageWords, Password, Reader};
 use rf_preview::text::Hit;
 use rf_vfs::{CancelToken, Vfs};
 use slint::SharedPixelBuffer;
@@ -37,12 +32,6 @@ pub mod print;
 
 /// How much of a file is read before its token is looked at again.
 const PART: u64 = 4 * 1024 * 1024;
-/// How often a wait for a page looks whether that is still wanted.
-const LOOK: Duration = Duration::from_millis(30);
-/// How many threads may run on with a page nobody waits for, and how long another waits for one of
-/// them to end.
-const MOST_LOST: u32 = 2;
-const PATIENCE: Duration = Duration::from_secs(5);
 /// How long a step goes on with one page after the other, when nothing else is to do.
 const STEP: Duration = Duration::from_millis(20);
 /// How often a search tells what it found, after the first places, which it tells at once.
@@ -51,9 +40,6 @@ const TELLS: Duration = Duration::from_millis(50);
 const KEPT_LETTERS: usize = 4_000_000;
 /// The most bytes that are copied.
 pub const MOST_COPIED: usize = 64 * 1024 * 1024;
-
-/// The threads that run on with a page nobody waits for.
-static LOST: AtomicU32 = AtomicU32::new(0);
 
 /// How long the file at a path is, and when it was changed.
 type Stamp = (u64, Option<SystemTime>);
@@ -70,8 +56,7 @@ pub struct OpenPdf {
     looks: Arc<AtomicBool>,
     bytes: Arc<Vec<u8>>,
     password: Option<Password>,
-    /// None once it was given up, until the next page.
-    painter: Option<Painter>,
+    reader: Reader,
     pages: usize,
     draw: VecDeque<Drawing>,
     words: VecDeque<usize>,
@@ -163,19 +148,23 @@ impl OpenFile for OpenPdf {
     ) -> Option<OpenPdf> {
         let opened = read(path, vfs, cancel).and_then(|(bytes, stamp)| {
             let bytes = Arc::new(bytes);
-            let (painter, document) = Painter::start(&bytes, password.as_ref(), cancel, PATIENCE)
-                .map_err(NoDocument::Pdf)?;
-            Ok((bytes, stamp, painter, document))
+            let held = (Arc::clone(&bytes), password.clone());
+            let opened = Reader::open(held.0, held.1, Bounds::PAGES, cancel);
+            let (reader, opened) = opened.map_err(NoDocument::Pdf)?;
+            Ok((bytes, stamp, reader, opened))
         });
-        let (bytes, stamp, painter, document) = match opened {
+        let (bytes, stamp, reader, opened) = match opened {
             Ok(opened) => opened,
             Err(why) => {
                 tell(Told::Opened(Err(why)));
                 return None;
             }
         };
-        let pages = document.sizes.len();
-        tell(Told::Opened(Ok(document)));
+        let pages = opened.sizes.len();
+        tell(Told::Opened(Ok(Document {
+            sizes: opened.sizes.into(),
+            title: opened.title,
+        })));
         Some(OpenPdf {
             path: path.clone(),
             vfs: vfs.clone(),
@@ -185,7 +174,7 @@ impl OpenFile for OpenPdf {
             looks: Arc::default(),
             bytes,
             password,
-            painter: Some(painter),
+            reader,
             pages,
             draw: VecDeque::new(),
             words: VecDeque::new(),
@@ -241,10 +230,8 @@ impl OpenFile for OpenPdf {
             return Some(self.copy_on(copying).into_iter().collect());
         }
         if !std::mem::replace(&mut self.outlined, true) {
-            return Some(match self.does(Job::Outline) {
-                Some(Answer::Outline(headings)) => vec![Told::Outline(headings.into())],
-                _ => Vec::new(),
-            });
+            let headings = self.reader.outline(&self.cancel);
+            return Some(vec![Told::Outline(headings.into())]);
         }
         let looking = self.search.take()?;
         Some(self.search_on(looking).into_iter().collect())
@@ -275,45 +262,25 @@ impl OpenPdf {
         }
     }
 
-    /// What comes of `job`; `None` when nobody waits for that any more, or no thread does it.
-    fn does(&mut self, job: Job) -> Option<Answer> {
-        if self.painter.is_none() {
-            let password = self.password.as_ref();
-            let started = Painter::start(&self.bytes, password, &self.cancel, PATIENCE);
-            self.painter = started.ok().map(|(painter, _)| painter);
-        }
-        let answer = self.painter.as_mut()?.does(job, &self.cancel);
-        if answer.is_none() {
-            // Dropping it tells it so.
-            self.painter = None;
-        }
-        answer
-    }
-
-    /// Why `does` had no answer.
-    fn no_page(&self) -> NoPage {
-        if self.cancel.is_cancelled() {
-            NoPage::Stopped
-        } else {
-            NoPage::TooMuch
-        }
-    }
-
     fn drawn(&mut self, drawing: Drawing) -> Result<Pixels, NoPage> {
-        match self.does(Job::Draw(drawing)) {
-            Some(Answer::Drawn(pixels)) => pixels,
-            _ => Err(self.no_page()),
-        }
+        let part = match drawing.kind {
+            Kind::Part(part) => Some(part),
+            Kind::Whole | Kind::Small => None,
+        };
+        let (page, scale) = (drawing.page, drawing.scale);
+        let drawn = self.reader.page(page, scale, part, &self.cancel)?;
+        Ok(SharedPixelBuffer::clone_from_slice(
+            &drawn.rgba,
+            drawn.width,
+            drawn.height,
+        ))
     }
 
     fn words_of(&mut self, page: usize) -> Result<Arc<PageWords>, NoPage> {
         if let Some(words) = self.known.get(&page) {
             return Ok(Arc::clone(words));
         }
-        let words = match self.does(Job::Words(page)) {
-            Some(Answer::Words(words)) => Arc::new(words?),
-            _ => return Err(self.no_page()),
-        };
+        let words = Arc::new(self.reader.words(page, &self.cancel)?);
         self.letters += words.len();
         self.known.insert(page, Arc::clone(&words));
         // What is farthest goes first: a search comes by all pages.
@@ -555,156 +522,5 @@ impl Looking {
             round: matches!(self.stage, Some(Stage::Round(_))),
             ended,
         }
-    }
-}
-
-/// What the thread of the pages is asked.
-#[derive(Clone, Copy, Debug)]
-enum Job {
-    Outline,
-    Draw(Drawing),
-    Words(usize),
-}
-
-/// What it answers.
-enum Answer {
-    Opened(Result<Document, NoPdf>),
-    Outline(Vec<Heading>),
-    Drawn(Result<Pixels, NoPage>),
-    Words(Result<PageWords, NoPage>),
-}
-
-/// The thread that has the file open. It ends when this goes.
-struct Painter {
-    jobs: Sender<Job>,
-    answers: Receiver<Answer>,
-}
-
-impl Painter {
-    /// Opens the file in `bytes` on a thread of its own, once fewer than [`MOST_LOST`] run on with
-    /// others; it waits `patience` for that at most.
-    fn start(
-        bytes: &Arc<Vec<u8>>,
-        password: Option<&Password>,
-        cancel: &CancelToken,
-        patience: Duration,
-    ) -> Result<(Painter, Document), NoPdf> {
-        let begun = Instant::now();
-        while LOST.load(Ordering::Relaxed) >= MOST_LOST {
-            if cancel.is_cancelled() || begun.elapsed() > patience {
-                return Err(NoPdf::TooLarge);
-            }
-            std::thread::sleep(LOOK);
-        }
-        let (jobs, asked) = mpsc::channel();
-        // Without room: what is sent is taken, or the sender learns that nobody waits.
-        let (tell, answers) = mpsc::sync_channel(0);
-        let (bytes, password, stop) = (Arc::clone(bytes), password.cloned(), cancel.clone());
-        std::thread::Builder::new()
-            .name("rf-ui-pdf-page".to_owned())
-            .stack_size(STACK)
-            .spawn(move || paint(bytes, password.as_ref(), &stop, &asked, &tell))
-            .map_err(|_| NoPdf::TooLarge)?;
-        let painter = Painter { jobs, answers };
-        match painter.answer(cancel) {
-            Some(Answer::Opened(opened)) => opened.map(|document| (painter, document)),
-            Some(_) => Err(NoPdf::Broken),
-            None => Err(NoPdf::TooLarge),
-        }
-    }
-
-    fn does(&self, job: Job, cancel: &CancelToken) -> Option<Answer> {
-        self.jobs.send(job).ok()?;
-        self.answer(cancel)
-    }
-
-    /// The next answer; `None` when it takes too long, or `cancel` stops the wait. The thread runs
-    /// on with it then, and this is to be dropped.
-    fn answer(&self, cancel: &CancelToken) -> Option<Answer> {
-        let begun = Instant::now();
-        loop {
-            match self.answers.recv_timeout(LOOK) {
-                Ok(answer) => return Some(answer),
-                Err(RecvTimeoutError::Disconnected) => return None,
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-            if cancel.is_cancelled() || begun.elapsed() > LATEST {
-                // Before the receiver goes, which is what the thread learns it from.
-                LOST.fetch_add(1, Ordering::Relaxed);
-                return None;
-            }
-        }
-    }
-}
-
-/// What the thread of the pages does: opens the file, and then what it is asked.
-fn paint(
-    bytes: Arc<Vec<u8>>,
-    password: Option<&Password>,
-    cancel: &CancelToken,
-    asked: &Receiver<Job>,
-    tell: &SyncSender<Answer>,
-) {
-    // Whether somebody took it: the one who waits counted this thread as lost, when not.
-    let tells = |answer: Answer| {
-        let taken = tell.send(answer).is_ok();
-        if !taken {
-            LOST.fetch_sub(1, Ordering::Relaxed);
-        }
-        taken
-    };
-    let file = match pdf::read(bytes, password) {
-        Ok(file) => file,
-        Err(why) => {
-            tells(Answer::Opened(Err(why)));
-            return;
-        }
-    };
-    let document = Document {
-        sizes: file.pages().into(),
-        title: file.title(),
-    };
-    if !tells(Answer::Opened(Ok(document))) {
-        return;
-    }
-    let mut painter = file.painter();
-    while let Ok(job) = asked.recv() {
-        let answer = match job {
-            Job::Outline => Answer::Outline(file.outline()),
-            Job::Draw(drawing) => {
-                let part = match drawing.kind {
-                    Kind::Part(part) => Some(part),
-                    Kind::Whole | Kind::Small => None,
-                };
-                let drawn = painter.page(drawing.page, drawing.scale, part, cancel);
-                Answer::Drawn(drawn.map(|pixels| {
-                    SharedPixelBuffer::clone_from_slice(&pixels.rgba, pixels.width, pixels.height)
-                }))
-            }
-            Job::Words(page) => Answer::Words(painter.words(page, cancel)),
-        };
-        if !tells(answer) {
-            return;
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::pdf_files::numbered;
-
-    /// Files that are gone through quickly leave threads behind, each with a page of its own.
-    #[test]
-    fn a_file_waits_for_the_threads_of_those_before() {
-        let bytes = Arc::new(numbered(1));
-        LOST.fetch_add(MOST_LOST, Ordering::Relaxed);
-        let ending = std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(300));
-            LOST.fetch_sub(MOST_LOST, Ordering::Relaxed);
-        });
-        let opened = Painter::start(&bytes, None, &CancelToken::new(), PATIENCE);
-        assert_eq!(opened.map(|(_, document)| document.sizes.len()), Ok(1));
-        ending.join().expect("a thread");
     }
 }

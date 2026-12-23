@@ -2,18 +2,17 @@
 //! stand, and the outline.
 //!
 //! A PDF file is a program that draws, and nobody knows who wrote it. Nothing outside the file is
-//! read and none of its scripts is run. Before a page is drawn, [`cost`] goes through it without
-//! drawing: a page that takes too much is refused ([`NoPage::TooMuch`]) and the others still show.
-//! A panic of the library is caught. What `cost` cannot tell is time: call all of this on a thread
-//! that one can do without, with a stack of [`STACK`] bytes, and stop waiting for it after
-//! [`LATEST`].
+//! read and none of its scripts is run. What it takes nobody knows either, so the app has it read by
+//! a program of its own ([`apart`]): it goes by [`Reader`], or by [`first`] for one page. A page that
+//! takes too much is refused ([`NoPage::TooMuch`]) and the others still show. What that program does
+//! is [`read`] and what comes with it: a panic of the library is caught there, on a thread with a
+//! stack of [`STACK`] bytes.
 
 use std::cell::OnceCell;
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::page::Page;
@@ -22,16 +21,17 @@ use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro::{RenderCache, RenderSettings, render_into};
-use rf_vfs::CancelToken;
+use serde::{Deserialize, Serialize};
 
 use crate::{Pixels, guarded};
 
-mod cost;
+mod apart;
 mod first;
 mod fonts;
 mod outline;
 mod words;
 
+pub use apart::{Bounds, Opened, Reader, begin, read_with};
 pub use first::{First, first};
 use outline::Places;
 pub use outline::{Heading, Link, Target};
@@ -39,8 +39,6 @@ pub use words::{PageWords, Place};
 
 /// The stack of a thread that reads a PDF file. Only what is used of it takes memory.
 pub const STACK: usize = 64 * 1024 * 1024;
-/// How long to wait for a page.
-pub const LATEST: Duration = Duration::from_secs(15);
 /// The longest file that is read, which is held in memory.
 pub const LONGEST: u64 = 1024 * 1024 * 1024;
 /// The most pixels of one picture of a page, and the most on a side.
@@ -56,8 +54,11 @@ pub fn is_named(name: &OsStr) -> bool {
     kind.is_some_and(|kind| kind.eq_ignore_ascii_case("pdf"))
 }
 
+/// How much larger than a point a file may say its unit is, and how much smaller.
+const UNITS: (f32, f32) = (0.01, 1000.0);
+
 /// Why a file is not shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoPdf {
     /// It is no PDF file, or it is damaged beyond use.
     Broken,
@@ -66,19 +67,21 @@ pub enum NoPdf {
     WrongPassword,
     /// It is locked in a way this crate does not know.
     UnknownLock,
-    /// It is longer than [`LONGEST`], or unpacks to too much.
+    /// It is longer than [`LONGEST`], or opening it takes too much memory or time.
     TooLarge,
     NoPages,
+    /// The program that reads did not start, or it was stopped before it had read the file.
+    NoReader,
 }
 
 /// Why a page is not shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoPage {
-    /// Drawing it would take too much memory or time.
+    /// It takes too much memory or time.
     TooMuch,
     /// The library failed on it.
     Failed,
-    /// The [`CancelToken`] stopped it.
+    /// The [`CancelToken`](rf_vfs::CancelToken) stopped it.
     Stopped,
 }
 
@@ -104,14 +107,14 @@ impl fmt::Debug for Password {
 }
 
 /// The size of a page as it is shown: cut and turned as the file says, in points (1/72 inch).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PageSize {
     pub width: f32,
     pub height: f32,
 }
 
 /// The part of a page a picture shows, in pixels of the page at `scale`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
     pub left: u32,
     pub top: u32,
@@ -119,7 +122,7 @@ pub struct Part {
     pub height: u32,
 }
 
-/// An open PDF file.
+/// An open PDF file, in the program that reads it.
 pub struct Document {
     pdf: Pdf,
     sizes: Vec<PageSize>,
@@ -139,9 +142,6 @@ impl fmt::Debug for Document {
 /// Opens the file in `bytes`. One that is locked for changes only opens without a password.
 pub fn read(bytes: Arc<Vec<u8>>, password: Option<&Password>) -> Result<Document, NoPdf> {
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > LONGEST {
-        return Err(NoPdf::TooLarge);
-    }
-    if !cost::unpacks(&bytes) {
         return Err(NoPdf::TooLarge);
     }
     let word = password.map_or("", |password| password.0.as_str());
@@ -169,7 +169,9 @@ pub fn read(bytes: Arc<Vec<u8>>, password: Option<&Password>) -> Result<Document
 
 fn size_of(page: &Page<'_>) -> PageSize {
     let (width, height) = page.render_dimensions();
+    let unit = unit_of(page);
     let side = |side: f32| {
+        let side = side * unit;
         if side.is_finite() {
             side.clamp(LEAST_SIDE, LARGEST_SIDE)
         } else {
@@ -180,6 +182,14 @@ fn size_of(page: &Page<'_>) -> PageSize {
         width: side(width),
         height: side(height),
     }
+}
+
+/// How many points the unit of `page` is: large drawings say one, as no page may be larger than
+/// 14,400 of them.
+fn unit_of(page: &Page<'_>) -> f32 {
+    let unit = page.raw().get::<f32>(&b"UserUnit"[..]);
+    let unit = unit.filter(|unit| unit.is_finite() && *unit > 0.0);
+    unit.map_or(1.0, |unit| unit.clamp(UNITS.0, UNITS.1))
 }
 
 impl Document {
@@ -209,7 +219,6 @@ impl Document {
             document: self,
             cache: RenderCache::new(),
             settings: fonts::settings(),
-            seen: cost::Seen::default(),
         }
     }
 }
@@ -219,7 +228,6 @@ pub struct Painter<'a> {
     document: &'a Document,
     cache: RenderCache<'a>,
     settings: InterpreterSettings,
-    seen: cost::Seen,
 }
 
 impl fmt::Debug for Painter<'_> {
@@ -230,14 +238,8 @@ impl fmt::Debug for Painter<'_> {
 
 impl<'a> Painter<'a> {
     /// The page `index` at `scale` pixels to a point, or the `part` of it, on white.
-    pub fn page(
-        &mut self,
-        index: usize,
-        scale: f32,
-        part: Option<Part>,
-        cancel: &CancelToken,
-    ) -> Result<Pixels, NoPage> {
-        let page = self.weighed(index, cancel)?;
+    pub fn page(&mut self, index: usize, scale: f32, part: Option<Part>) -> Result<Pixels, NoPage> {
+        let page = self.at(index)?;
         let size = self.document.sizes[index];
         let (width, height) = pixels_of(size, scale);
         let part = part.unwrap_or(Part {
@@ -286,32 +288,27 @@ impl<'a> Painter<'a> {
     }
 
     /// The words of the page `index`, and its links.
-    pub fn words(&mut self, index: usize, cancel: &CancelToken) -> Result<PageWords, NoPage> {
-        let page = self.weighed(index, cancel)?;
+    pub fn words(&mut self, index: usize) -> Result<PageWords, NoPage> {
+        let page = self.at(index)?;
+        let size = self.document.sizes[index];
         let read = guarded(|| {
-            let mut words = words::read(page, upright(page), &self.settings, cancel);
+            let mut words = words::read(page, upright(page), size, &self.settings);
             words.links = outline::links(&self.document.pdf, self.document.places(), index);
             words
         });
-        if cancel.is_cancelled() {
-            return Err(NoPage::Stopped);
-        }
         read.ok_or(NoPage::Failed)
     }
 
-    /// The page `index` once it is known to take no more than it may.
-    fn weighed(&mut self, index: usize, cancel: &CancelToken) -> Result<&'a Page<'a>, NoPage> {
+    fn at(&self, index: usize) -> Result<&'a Page<'a>, NoPage> {
         let page = self.document.pdf.pages().get(index);
-        let page = page.ok_or(NoPage::Failed)?;
-        cost::check(page, index, &self.settings, &mut self.seen, cancel)?;
-        Ok(page)
+        page.ok_or(NoPage::Failed)
     }
 }
 
-/// What puts the page the right way up, with its top left corner at zero.
+/// What puts the page the right way up, with its top left corner at zero, in points.
 fn upright(page: &Page<'_>) -> Affine {
     use hayro::hayro_interpret::util::TransformExt as _;
-    page.initial_transform(true).to_kurbo()
+    Affine::scale(f64::from(unit_of(page))) * page.initial_transform(true).to_kurbo()
 }
 
 /// How many pixels a page of `size` has at `scale`.
