@@ -38,13 +38,25 @@ fn opened(bytes: &[u8], password: Option<&str>) -> io::Result<Retained<PDFDocume
         .ok_or_else(|| refused("the system does not read the file"))?;
     // SAFETY: a plain question to the live document.
     if unsafe { document.isLocked() } {
-        let password = NSString::from_str(password.unwrap_or_default());
-        // SAFETY: the live document takes a copy of the live string.
-        if !unsafe { document.unlockWithPassword(&password) } {
+        let password = password.unwrap_or_default();
+        if !spelled(password).iter().any(|it| unlocks(&document, it)) {
             return Err(refused("the system does not unlock the file"));
         }
     }
     Ok(document)
+}
+
+/// `password` as the system may want it: as it is, and each byte of its UTF-8 as a letter, which
+/// is what a file is locked with where the system takes the letters for those of Latin-1.
+fn spelled(password: &str) -> [String; 2] {
+    let bytes = password.bytes().map(char::from).collect();
+    [password.to_owned(), bytes]
+}
+
+fn unlocks(document: &PDFDocument, password: &str) -> bool {
+    let password = NSString::from_str(password);
+    // SAFETY: the live document takes a copy of the live string.
+    unsafe { document.unlockWithPassword(&password) }
 }
 
 pub fn print_pdf(
@@ -87,7 +99,60 @@ pub fn print_pdf(
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
+
+    /// Which locks the system opens, and with which spelling of the password.
+    #[test]
+    fn the_system_opens_each_kind_of_lock() {
+        let files: [(&str, &[u8], &str); 7] = [
+            (
+                "rc4",
+                include_bytes!("../../../rf-preview/tests/pdf/rc4.pdf"),
+                "key1",
+            ),
+            (
+                "aes128",
+                include_bytes!("../../../rf-preview/tests/pdf/aes128.pdf"),
+                "key1",
+            ),
+            ("r5", include_bytes!("../../tests/pdf/r5-key1.pdf"), "key1"),
+            ("r6", include_bytes!("../../tests/pdf/r6-key1.pdf"), "key1"),
+            (
+                "r6 latin",
+                include_bytes!("../../tests/pdf/r6-latin.pdf"),
+                "clé",
+            ),
+            (
+                "r5 korean",
+                include_bytes!("../../tests/pdf/r5-korean.pdf"),
+                "열쇠 1",
+            ),
+            (
+                "r6 korean",
+                include_bytes!("../../../rf-preview/tests/pdf/aes256.pdf"),
+                "열쇠 1",
+            ),
+        ];
+        let mut found = String::new();
+        let mut all = true;
+        for (name, bytes, password) in files {
+            let [plain, bytewise] = spelled(password);
+            let apart = NSString::from_str(password).decomposedStringWithCanonicalMapping();
+            let ways = [plain, bytewise, apart.to_string()];
+            let opens = ways.map(|way| {
+                // SAFETY: as in `opened`.
+                let document = unsafe {
+                    PDFDocument::initWithData(PDFDocument::alloc(), &NSData::with_bytes(bytes))
+                };
+                document.is_some_and(|document| unlocks(&document, &way))
+            });
+            all &= opens[0] || opens[1];
+            let _ = writeln!(found, "{name}: {opens:?}");
+        }
+        assert!(all, "as it is, byte by byte, apart\n{found}");
+    }
 
     #[test]
     fn the_system_opens_a_locked_file_with_its_password() {
