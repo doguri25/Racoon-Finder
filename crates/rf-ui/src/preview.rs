@@ -33,7 +33,7 @@ use rf_preview::{Limits, PictureKind, Pixels, Refused, guarded};
 use rf_vfs::{CancelToken, Provider, Vfs, VisibilityFilter};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
-use crate::loader::is_locked;
+use crate::loader::{followed, is_locked};
 
 /// How long the cursor rests on an item before its preview is made: moving on within it asks for
 /// nothing.
@@ -191,10 +191,7 @@ fn file_preview(
     if cancel.is_cancelled() {
         return None;
     }
-    if provider
-        .stat(path)
-        .is_ok_and(|entry| entry.attributes.contains(Attributes::OFFLINE))
-    {
+    if followed(provider, path).is_ok_and(|entry| entry.attributes.contains(Attributes::OFFLINE)) {
         return Some(PreviewContent::OnlineOnly);
     }
     // In an archive the file may come after much that is unpacked first: that stops with `cancel`.

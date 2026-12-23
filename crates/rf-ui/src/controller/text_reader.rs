@@ -1,10 +1,12 @@
-//! The worker that reads the file of the text viewer (VIEW-06): it opens one file at a time, and
-//! goes on with what is asked about it step by step ([`OpenText`]), so that a new question never
-//! waits for more than some megabytes.
+//! The workers that read the file of the text viewer (VIEW-06): each has one file, and goes on
+//! with what is asked about it step by step ([`OpenText`]), so that a new question never waits for
+//! more than some megabytes.
 //!
 //! Another file takes the place of the one before: what is being done with that one stops, and it
-//! is let go, as it is when the viewer closes. Nothing a viewer waits for is lost: a read that
-//! panics, or that no thread can be started for, says that the file cannot be read.
+//! is let go, as it is when the viewer closes. Each has a thread of its own, because one may be
+//! held for minutes by a share that is gone, which no other file has to wait for. Nothing a viewer
+//! waits for is lost: a read that panics, or that no thread can be started for, says that the file
+//! cannot be read.
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -18,48 +20,44 @@ use rf_vfs::{CancelToken, Vfs};
 use crate::state::text_viewer::{Ask, NoText, Told};
 use crate::text::{self, OpenText};
 
-/// Takes what is told of the file with a number ([`TextReader::open`]).
+/// Takes what is told of the file with a number ([`TextReader::file`]).
 type Deliver = dyn Fn(u64, Told) + Send + Sync;
 
-/// Hands files and questions to its worker, which gives what comes of them to `deliver` on its own
-/// thread (on the caller's when no thread can be started). The worker starts with the first file
-/// and ends when this goes.
+/// Hands files and questions to its workers, which give what comes of them to `deliver` on their
+/// own threads (on the caller's when no thread can be started). What is told of a file that
+/// another one took the place of may still come after that.
 pub struct TextReader {
-    shared: Arc<Shared>,
+    open: Mutex<Open>,
     vfs: Vfs,
     deliver: Arc<Deliver>,
 }
 
-struct Shared {
-    queue: Mutex<Queue>,
-    wake: Condvar,
-}
-
-/// A file to open.
-struct Wanted {
-    path: VPath,
-    encoding: Option<&'static Encoding>,
-}
-
+/// The file that is open or opening.
 #[derive(Default)]
-struct Queue {
-    /// The number of the file that is wanted or open; the worker lets go of any other.
+struct Open {
+    /// Its number; the next one has the next.
     file: u64,
-    wanted: Option<Wanted>,
-    asks: VecDeque<Ask>,
-    /// Stops what is done with that file.
-    cancel: CancelToken,
-    started: bool,
-    closed: bool,
+    worker: Option<Arc<Worker>>,
 }
 
-impl Queue {
-    /// Stops all that is done, and gives the number of the next file.
+/// What the thread of a file is told.
+#[derive(Default)]
+struct Worker {
+    asks: Mutex<VecDeque<Ask>>,
+    wake: Condvar,
+    /// The file is to be let go: what is done with it stops.
+    cancel: CancelToken,
+}
+
+impl Open {
+    /// Lets the file go, and gives the number of the next one.
     fn next_file(&mut self) -> u64 {
-        self.cancel.cancel();
-        self.cancel = CancelToken::new();
-        self.wanted = None;
-        self.asks.clear();
+        if let Some(worker) = self.worker.take() {
+            worker.cancel.cancel();
+            // The worker looks at the token with the questions locked, and waits after that.
+            drop(lock(&worker.asks));
+            worker.wake.notify_one();
+        }
         self.file += 1;
         self.file
     }
@@ -69,10 +67,7 @@ impl TextReader {
     /// A reader of files as `vfs` reads them.
     pub fn new(vfs: Vfs, deliver: impl Fn(u64, Told) + Send + Sync + 'static) -> TextReader {
         TextReader {
-            shared: Arc::new(Shared {
-                queue: Mutex::default(),
-                wake: Condvar::new(),
-            }),
+            open: Mutex::default(),
             vfs,
             deliver: Arc::new(deliver),
         }
@@ -81,50 +76,59 @@ impl TextReader {
     /// Opens the file `path`, in the place of the one before; what is told of it comes with the
     /// number of [`TextReader::file`] from now on.
     pub fn open(&self, path: VPath, encoding: Option<&'static Encoding>) {
-        let mut queue = lock(&self.shared);
-        let file = queue.next_file();
-        queue.wanted = Some(Wanted { path, encoding });
-        if !queue.started {
-            let shared = Arc::clone(&self.shared);
-            let (vfs, deliver) = (self.vfs.clone(), Arc::clone(&self.deliver));
-            let spawned = std::thread::Builder::new()
-                .name("rf-ui-text".to_owned())
-                .spawn(move || run(&shared, &vfs, &*deliver));
-            if spawned.is_err() {
-                queue.wanted = None;
-                drop(queue);
-                (self.deliver)(file, Told::Opened(Err(NoText::Unavailable)));
-                return;
-            }
-            queue.started = true;
+        let mut open = lock(&self.open);
+        let file = open.next_file();
+        let worker = Arc::new(Worker::default());
+        open.worker = Some(Arc::clone(&worker));
+        drop(open);
+        let (vfs, deliver) = (self.vfs.clone(), Arc::clone(&self.deliver));
+        let spawned = std::thread::Builder::new()
+            .name("rf-ui-text".to_owned())
+            .spawn(move || {
+                let tell = |told: Told| {
+                    if worker.cancel.is_cancelled() {
+                        return;
+                    }
+                    let _ = catch_unwind(AssertUnwindSafe(|| deliver(file, told)));
+                };
+                let opened = catch_unwind(AssertUnwindSafe(|| {
+                    text::open(&path, encoding, &vfs, &worker.cancel)
+                }));
+                match opened.unwrap_or(Err(NoText::Unavailable)) {
+                    Ok(opened) => {
+                        tell(Told::Opened(Ok(opened.facts())));
+                        worker.run(opened, &tell);
+                    }
+                    Err(why) => tell(Told::Opened(Err(why))),
+                }
+            });
+        if spawned.is_err() {
+            (self.deliver)(file, Told::Opened(Err(NoText::Unavailable)));
         }
-        drop(queue);
-        self.shared.wake.notify_one();
     }
 
     /// The number of the file that is open or wanted: what comes with another is late.
     pub fn file(&self) -> u64 {
-        lock(&self.shared).file
+        lock(&self.open).file
     }
 
     /// Asks this about the file.
     pub fn ask(&self, ask: Ask) {
-        lock(&self.shared).asks.push_back(ask);
-        self.shared.wake.notify_one();
+        if let Some(worker) = &lock(&self.open).worker {
+            lock(&worker.asks).push_back(ask);
+            worker.wake.notify_one();
+        }
     }
 
     /// Lets the file go.
     pub fn close(&self) {
-        lock(&self.shared).next_file();
-        self.shared.wake.notify_one();
+        lock(&self.open).next_file();
     }
 }
 
 impl Drop for TextReader {
     fn drop(&mut self) {
         self.close();
-        lock(&self.shared).closed = true;
-        self.shared.wake.notify_one();
     }
 }
 
@@ -134,100 +138,45 @@ impl std::fmt::Debug for TextReader {
     }
 }
 
-fn lock(shared: &Shared) -> MutexGuard<'_, Queue> {
-    shared.queue.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Marks the worker as no longer running when its thread ends, however it ends, so that the next
-/// file starts another one.
-struct Ended<'a>(&'a Shared);
-
-impl Drop for Ended<'_> {
-    fn drop(&mut self) {
-        lock(self.0).started = false;
-    }
-}
-
-/// What the worker does next.
-enum Next {
-    Open(u64, Wanted, CancelToken),
-    /// These questions, and then a step of the open file.
-    Step(VecDeque<Ask>),
-    /// Another file is wanted, or none.
-    LetGo,
-    End,
-}
-
-/// The worker: the file that is open, step by step, until the [`TextReader`] goes.
-fn run(shared: &Shared, vfs: &Vfs, deliver: &Deliver) {
-    let _ended = Ended(shared);
-    let tell = |file: u64, told: Told| {
-        let _ = catch_unwind(AssertUnwindSafe(|| deliver(file, told)));
-    };
-    let mut open: Option<(u64, OpenText)> = None;
-    let mut idle = true;
-    loop {
-        match next(shared, open.as_ref().map(|(file, _)| *file), idle) {
-            Next::End => return,
-            Next::LetGo => open = None,
-            Next::Open(file, Wanted { path, encoding }, cancel) => {
-                let opened = catch_unwind(AssertUnwindSafe(|| {
-                    text::open(&path, encoding, vfs, &cancel)
-                }));
-                let opened = opened.unwrap_or(Err(NoText::Unavailable));
-                let facts = opened.as_ref().map(OpenText::facts).map_err(|why| *why);
-                open = opened.ok().map(|opened| (file, opened));
-                idle = open.is_none();
-                tell(file, Told::Opened(facts));
-            }
-            Next::Step(asks) => {
-                let Some((file, text)) = &mut open else {
-                    continue;
-                };
-                let told = catch_unwind(AssertUnwindSafe(|| {
-                    for ask in asks {
-                        text.ask(ask);
-                    }
-                    text.step()
-                }));
-                let file = *file;
-                if told.is_err() {
-                    open = None;
+impl Worker {
+    /// Goes on with the file step by step, until it is to be let go.
+    fn run(&self, mut open: OpenText, tell: &dyn Fn(Told)) {
+        let mut idle = false;
+        while let Some(asks) = self.next(idle) {
+            let told = catch_unwind(AssertUnwindSafe(|| {
+                for ask in asks {
+                    open.ask(ask);
                 }
-                let told = told.unwrap_or(Some(vec![Told::Failed(TextError::Gone)]));
-                idle = told.is_none();
-                for told in told.into_iter().flatten() {
-                    tell(file, told);
-                }
+                open.step()
+            }));
+            let Ok(told) = told else {
+                tell(Told::Failed(TextError::Gone, None));
+                return;
+            };
+            idle = told.is_none();
+            for told in told.into_iter().flatten() {
+                tell(told);
             }
         }
     }
-}
 
-/// What to do next with the file numbered `open`; it waits while that has nothing left to do
-/// (`idle`) and nothing new is asked.
-fn next(shared: &Shared, open: Option<u64>, idle: bool) -> Next {
-    let mut queue = lock(shared);
-    loop {
-        if queue.closed {
-            return Next::End;
+    /// What was asked since the last step; it waits for that while the file has nothing left to do
+    /// (`idle`). `None` when the file is to be let go.
+    fn next(&self, idle: bool) -> Option<VecDeque<Ask>> {
+        let mut asks = lock(&self.asks);
+        loop {
+            if self.cancel.is_cancelled() {
+                return None;
+            }
+            if !idle || !asks.is_empty() {
+                return Some(std::mem::take(&mut asks));
+            }
+            asks = self.wake.wait(asks).unwrap_or_else(PoisonError::into_inner);
         }
-        if open.is_some_and(|open| open != queue.file) {
-            return Next::LetGo;
-        }
-        if let Some(wanted) = queue.wanted.take() {
-            return Next::Open(queue.file, wanted, queue.cancel.clone());
-        }
-        if open.is_none() {
-            // Nobody is there to answer.
-            queue.asks.clear();
-        } else if !idle || !queue.asks.is_empty() {
-            return Next::Step(std::mem::take(&mut queue.asks));
-        }
-        queue = shared
-            .wake
-            .wait(queue)
-            .unwrap_or_else(PoisonError::into_inner);
     }
 }
 
@@ -279,8 +228,19 @@ mod tests {
                 if rows.len() == 3 && rows[0].line.is_none() && !facts.counted),
             "{second:?}"
         );
-        let third = told.recv_timeout(LONG).expect("the count");
-        assert!(matches!(third, (1, Told::Facts(facts)) if facts.lines == 4_000_000));
+        // How far the count is, now and then, and then all of them.
+        let mut lines = 0;
+        while lines < 4_000_000 {
+            let (_, count) = told.recv_timeout(LONG).expect("the count");
+            assert!(
+                matches!(count, Told::Facts(facts) if facts.lines > lines
+                    && facts.counted == (facts.lines == 4_000_000)),
+                "{count:?}"
+            );
+            if let Told::Facts(facts) = count {
+                lines = facts.lines;
+            }
+        }
         // It waits, and goes on when it is asked again.
         assert!(told.recv_timeout(Duration::from_millis(50)).is_err());
         reader.ask(rows(2));
@@ -302,19 +262,44 @@ mod tests {
         }
         reader.open(at(&two), None);
         assert_eq!(reader.file(), 21);
-        // What comes of the last file comes last, and in its order.
-        let mut last = Vec::new();
-        while last.len() < 2 {
+        // What comes of it comes in its order; what comes of those before has their numbers.
+        let next = |wanted: u64| loop {
             let (file, told) = told.recv_timeout(LONG).expect("an answer");
-            assert!(file <= 21 && (file == 21 || last.is_empty()));
-            if file == 21 {
-                last.push(told);
+            assert!(file <= wanted);
+            if file == wanted {
+                return told;
             }
-        }
-        assert!(matches!(last[..], [Told::Opened(Ok(_)), Told::Facts(facts)] if facts.lines == 1));
+        };
+        assert!(matches!(next(21), Told::Opened(Ok(_))));
+        assert!(matches!(next(21), Told::Facts(facts) if facts.lines == 1));
         reader.open(at(&dir.path().join("3.txt")), None);
-        let none = told.recv_timeout(LONG).expect("an answer");
-        assert_eq!(none, (22, Told::Opened(Err(NoText::Unavailable))));
+        assert_eq!(next(22), Told::Opened(Err(NoText::Unavailable)));
+    }
+
+    /// A share that is gone holds whoever reads from it for minutes.
+    #[test]
+    fn a_file_that_does_not_open_keeps_no_other_waiting() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "one\n").expect("written");
+        let (go, waits) = mpsc::channel::<()>();
+        let (tell, told) = mpsc::channel();
+        let (tell, waits) = (Mutex::new(tell), Mutex::new(waits));
+        // Telling is done on the thread of the file: here it is what takes long.
+        let reader = TextReader::new(Vfs::with_local(), move |file, told| {
+            if file == 1 {
+                let _ = waits.lock().expect("no panic").recv_timeout(LONG);
+            }
+            let _ = tell.lock().expect("no panic").send((file, told));
+        });
+        reader.open(at(&path), None);
+        std::thread::sleep(Duration::from_millis(50));
+        let begun = Instant::now();
+        reader.open(at(&path), None);
+        let first = told.recv_timeout(LONG).expect("an answer");
+        assert!(matches!(first, (2, Told::Opened(Ok(_)))), "{first:?}");
+        assert!(begun.elapsed() < LONG / 2);
+        drop(go);
     }
 
     #[test]

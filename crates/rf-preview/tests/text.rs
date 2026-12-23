@@ -1,6 +1,7 @@
 //! Reading text files by their rows.
 
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use encoding_rs::{
@@ -24,7 +25,8 @@ fn open_in(bytes: &[u8], encoding: Option<&'static Encoding>) -> TextFile {
 }
 
 fn counted(mut file: TextFile) -> TextFile {
-    while !file.count_on().expect("it counts") {}
+    let go = CancelToken::new();
+    while !file.count_on(&go).expect("it counts") {}
     file
 }
 
@@ -233,6 +235,94 @@ fn the_first_letters_past_ascii_tell_the_encoding() {
     assert_eq!(counted(open(&bytes)).encoding(), EUC_KR);
 }
 
+/// A log that begins in ASCII is often looked at from its end, or from anywhere in it: what is read
+/// first may begin in the middle of a character.
+#[test]
+fn an_encoding_is_not_told_by_a_part_of_a_character() {
+    let line = "2026-12-23 오늘 회의에서는 설계안의 두 번째 판을 검토했습니다\n";
+    let without_ends = "오늘 회의에서는 설계안의 두 번째 판을 검토했습니다 ";
+    for encoding in [UTF_8, EUC_KR] {
+        for (text, times) in [(line, 3_000), (without_ends, 60_000)] {
+            let (text, _, _) = encoding.encode(text);
+            for tail in 0..12 {
+                let mut bytes = b"service started, nothing but ascii here\n".repeat(2_000);
+                bytes.extend(text.repeat(times));
+                bytes.extend(b"x".repeat(tail));
+                let end = u64::try_from(bytes.len()).expect("near");
+                for at in [end, end / 2, end / 2 + 1] {
+                    let mut file = open(&bytes);
+                    let rows = if at == end {
+                        file.rows_before(at, 30)
+                    } else {
+                        file.rows(Spot::Byte(at), 30)
+                    };
+                    let rows = rows.expect("rows");
+                    let place = format!("{} {times} {tail} {at}", encoding.name());
+                    assert_eq!(file.encoding(), encoding, "{place}");
+                    assert!(!texts(&rows).concat().contains('\u{fffd}'), "{place}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_first_letter_past_ascii_may_be_cut_by_the_end_of_a_read() {
+    let (line, _, _) = EUC_KR.encode("한국어 문서입니다. 오늘은 설계안을 검토했습니다.\n");
+    for size in [64 * 1024, 1024 * 1024] {
+        let mut bytes = b"ascii only\n".repeat(size / 11 + 1);
+        bytes.truncate(size - 1);
+        bytes.extend(line.repeat(500));
+        assert_eq!(counted(open(&bytes)).encoding(), EUC_KR, "{size}");
+    }
+}
+
+#[test]
+fn nothing_but_the_letters_tells_the_encoding() {
+    // A block of NULs that a crash left in a log.
+    let (line, _, _) = EUC_KR.encode("한국어 문서입니다. 오늘은 설계안을 검토했습니다.\n");
+    let mut bytes = b"ascii only\n".repeat(20_000);
+    bytes.extend(line.repeat(20));
+    bytes.extend([0; 512]);
+    bytes.extend(line.repeat(20));
+    assert_eq!(counted(open(&bytes)).encoding(), EUC_KR);
+}
+
+/// Characters of four bytes at the end of what is read at once.
+#[test]
+fn no_character_is_cut_at_the_end_of_a_read() {
+    let far = GB18030.encode("\u{1F600}").0.into_owned();
+    let rare = vec![0x8F, 0xB0, 0xA1];
+    for (encoding, letter, encoded) in [(GB18030, '\u{1F600}', far), (EUC_JP, '\u{4e02}', rare)] {
+        for short in 1..encoded.len() {
+            let mut bytes = b"a".repeat(PIECE - 2);
+            bytes.push(b'\n');
+            // The character begins `short` before the end of the read.
+            bytes.extend(b"b".repeat(15 * PIECE));
+            bytes.resize(16 * PIECE - short, b'c');
+            bytes.extend(&encoded);
+            bytes.extend(b"d".repeat(100_000));
+            let mut file = open_in(&bytes, Some(encoding));
+            let rows = all(&mut file);
+            let text = texts(&rows).concat();
+            assert!(text.contains(letter), "{} {short}", encoding.name());
+            assert!(!text.contains('\u{fffd}'), "{} {short}", encoding.name());
+            let mut file = counted(open_in(&bytes, Some(encoding)));
+            assert!(all(&mut file) == counted_rows(rows), "{}", encoding.name());
+        }
+    }
+}
+
+/// `rows`, numbered as a counted file numbers them.
+fn counted_rows(mut rows: Vec<Row>) -> Vec<Row> {
+    let mut line = 0;
+    for row in &mut rows {
+        line += u64::from(row.first);
+        row.line = Some(line);
+    }
+    rows
+}
+
 #[test]
 fn what_is_no_text_is_told_and_can_be_read_all_the_same() {
     let bytes = b"PK\x03\x04\x00\x00binary".to_vec();
@@ -382,7 +472,7 @@ fn damaged_texts_do_no_harm() {
             let rows = all(&mut file);
             assert_eq!(rows.last().map(|row| row.next), Some(end));
             assert_eq!(rows.last().and_then(|row| row.line), Some(file.lines()));
-            file.hits_on(&wanted, at, &go).expect("searched");
+            file.hits_on(&wanted, at, u64::MAX, &go).expect("searched");
             file.hits_back(&wanted, at, &go).expect("searched");
         }
     }
@@ -423,12 +513,14 @@ fn the_text_between_two_rows_is_that_of_the_file() {
 }
 
 /// Every place that matches, going through the file from its start and from its end.
-fn hits(file: &mut TextFile, pattern: &ContentPattern) -> Vec<Hit> {
+fn both_ways(file: &mut TextFile, pattern: &ContentPattern) -> [Vec<Hit>; 2] {
     let go = CancelToken::new();
     let mut on = Vec::new();
     let mut from = file.start();
     while from < file.end() {
-        let (hits, next) = file.hits_on(pattern, from, &go).expect("searched");
+        let (hits, next) = file
+            .hits_on(pattern, from, u64::MAX, &go)
+            .expect("searched");
         assert!(next > from);
         on.extend(hits);
         from = next;
@@ -442,7 +534,13 @@ fn hits(file: &mut TextFile, pattern: &ContentPattern) -> Vec<Hit> {
         until = from;
     }
     back.reverse();
-    assert_eq!(back, on);
+    [on, back]
+}
+
+/// The same, which is the same both ways.
+fn hits(file: &mut TextFile, pattern: &ContentPattern) -> Vec<Hit> {
+    let [on, back] = both_ways(file, pattern);
+    assert!(back == on, "{} and {}", back.len(), on.len());
     on
 }
 
@@ -512,6 +610,76 @@ fn places_across_rows_and_reads_are_found() {
     );
 }
 
+/// In a line that is not counted, the rows are cut wherever they were looked at first.
+#[test]
+fn each_place_of_a_long_line_is_found_once() {
+    for encoding in [UTF_8, EUC_KR] {
+        for unit in [
+            "가나다라마바사아자차needle",
+            "abcdefghijklmnopqrstuvwneedle",
+        ] {
+            let (part, _, _) = encoding.encode(unit);
+            let times = 3 * 1024 * 1024 / part.len();
+            let bytes = part.repeat(times);
+            let wanted = pattern("needle", false, false);
+            let found = both_ways(&mut open_in(&bytes, Some(encoding)), &wanted);
+            let found = found.map(|hits| hits.len());
+            assert_eq!(found, [times, times], "{} {unit}", encoding.name());
+            // Round from a row in its middle, back to there.
+            let mut file = open_in(&bytes, Some(encoding));
+            let top = file.rows(Spot::Byte(2_500_123), 1).expect("rows")[0].start;
+            let go = CancelToken::new();
+            let mut count = 0;
+            for (mut from, end) in [(top, file.end()), (0, top)] {
+                while from < end {
+                    let (hits, next) = file.hits_on(&wanted, from, end, &go).expect("searched");
+                    count += hits.len();
+                    assert!(from < next && next <= end);
+                    from = next;
+                }
+                assert_eq!(from, end);
+            }
+            assert_eq!(count, times, "{} {unit} from {top}", encoding.name());
+        }
+    }
+}
+
+/// A file that counts the bytes that are read of it.
+#[derive(Debug)]
+struct Metered(Cursor<Vec<u8>>, Arc<AtomicU64>);
+
+impl Read for Metered {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let read = self.0.read(into)?;
+        self.1
+            .fetch_add(u64::try_from(read).expect("near"), Ordering::Relaxed);
+        Ok(read)
+    }
+}
+
+impl Seek for Metered {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
+impl ReadStream for Metered {}
+
+#[test]
+fn a_file_is_read_once_to_be_counted_and_once_to_be_searched() {
+    let bytes = b"a line of a log that is not very long at all\n".repeat(200_000);
+    let all = u64::try_from(bytes.len()).expect("near");
+    let read = Arc::new(AtomicU64::new(0));
+    let stream = Box::new(Metered(Cursor::new(bytes), Arc::clone(&read)));
+    let file = TextFile::open(stream, None).expect("it reads");
+    let mut file = counted(file.expect("text"));
+    let some_more = all + all / 5;
+    assert!(read.swap(0, Ordering::Relaxed) < some_more);
+    // From the start and from the end.
+    assert_eq!(hits(&mut file, &pattern("needle", false, true)), []);
+    assert!(read.swap(0, Ordering::Relaxed) < 2 * some_more);
+}
+
 #[test]
 fn a_search_that_is_stopped_stops() {
     let mut file = open(b"needle\n");
@@ -519,12 +687,13 @@ fn a_search_that_is_stopped_stops() {
     stop.cancel();
     let wanted = pattern("needle", false, false);
     let stopped = Err(TextError::Cancelled);
-    assert_eq!(file.hits_on(&wanted, 0, &stop), stopped);
+    assert_eq!(file.hits_on(&wanted, 0, u64::MAX, &stop), stopped);
     assert_eq!(file.hits_back(&wanted, 7, &stop), stopped);
+    assert_eq!(file.count_on(&stop), Err(TextError::Cancelled));
     // Each part is a small one.
     let mut file = open(&b"needle\n".repeat(1_000_000));
     let (hits, next) = file
-        .hits_on(&wanted, 0, &CancelToken::new())
+        .hits_on(&wanted, 0, u64::MAX, &CancelToken::new())
         .expect("searched");
     assert!((100_000..200_000).contains(&hits.len()) && next < 1_100_000);
 }
@@ -598,4 +767,57 @@ fn a_file_that_changes_or_goes_is_told() {
     assert_eq!(file.rows_before(250_000, 2), Err(TextError::Changed));
     set(None);
     assert_eq!(file.rows(Spot::Byte(0), 2), Err(TextError::Gone));
+}
+
+/// A file of the same length without the lines that were counted: a line is not looked for in all
+/// of the rest of it.
+#[test]
+fn a_line_that_is_gone_is_told() {
+    let moving = Moving {
+        bytes: Arc::new(Mutex::new(Some(b"line\n".repeat(50_000)))),
+        at: 0,
+    };
+    let opened = TextFile::open(Box::new(moving.clone()), None);
+    let mut file = counted(opened.expect("it reads").expect("text"));
+    assert_eq!(file.line_start(20_000), Ok(Some(99_995)));
+    *moving.bytes.lock().expect("no panic") = Some(b"x".repeat(250_000));
+    assert_eq!(file.line_start(20_000), Err(TextError::Changed));
+}
+
+/// A file that says it has another length than it has.
+#[derive(Debug)]
+struct Wrong(Cursor<Vec<u8>>, u64);
+
+impl Read for Wrong {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        self.0.read(into)
+    }
+}
+
+impl Seek for Wrong {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
+impl ReadStream for Wrong {
+    fn size_and_time(&self) -> rf_core::Result<Option<(u64, Option<std::time::SystemTime>)>> {
+        Ok(Some((self.1, None)))
+    }
+}
+
+/// The files the system makes up as they are read say that they are empty (`/proc`), or have a page
+/// (`/sys`).
+#[test]
+fn a_file_that_does_not_tell_its_length_is_read() {
+    for (lines, said) in [(1, 0), (1, 4096), (1_000, 0)] {
+        let bytes = b"always [madvise] never\n".repeat(lines);
+        let opened = TextFile::open(Box::new(Wrong(Cursor::new(bytes), said)), None);
+        let mut file = counted(opened.expect("it reads").expect("text"));
+        assert_eq!(
+            texts(&all(&mut file)),
+            vec!["always [madvise] never"; lines]
+        );
+        assert!(!file.is_stale());
+    }
 }

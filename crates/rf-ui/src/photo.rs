@@ -13,7 +13,7 @@ use rf_preview::{Limits, PictureKind, Refused};
 use rf_vfs::{CancelToken, Provider, Vfs};
 use slint::SharedPixelBuffer;
 
-use crate::loader::is_locked;
+use crate::loader::{followed, is_locked};
 use crate::state::photo::{Loaded, NoPhoto, Pixels, Read};
 
 /// The most pixels a piece of a photo has on a side ([`tiles`]). Every graphics card takes twice as
@@ -55,9 +55,8 @@ fn bytes_of(
     path: &VPath,
     cancel: &CancelToken,
 ) -> Result<Vec<u8>, NoPhoto> {
-    let online_only = provider
-        .stat(path)
-        .is_ok_and(|entry| entry.attributes.contains(Attributes::OFFLINE));
+    let online_only =
+        followed(provider, path).is_ok_and(|entry| entry.attributes.contains(Attributes::OFFLINE));
     if online_only {
         return Err(NoPhoto::OnlineOnly);
     }

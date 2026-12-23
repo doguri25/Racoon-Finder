@@ -93,6 +93,8 @@ impl Shown {
                 Shown::Picture(picture.unwrap_or(char::REPLACEMENT_CHARACTER))
             }
             (Some('\u{7f}'), None) => Shown::Picture('\u{2421}'),
+            // These would break the line, which only the file does here.
+            (Some('\u{85}' | '\u{2028}' | '\u{2029}'), None) => Shown::Picture('\u{2424}'),
             _ => Shown::Itself,
         }
     }
@@ -103,6 +105,8 @@ impl Shown {
 struct Cell {
     /// Where it begins in the text of the row, in bytes.
     at: usize,
+    /// How far from the beginning of its line it begins, and how wide it is.
+    x: f32,
     width: f32,
     shown: Shown,
 }
@@ -135,14 +139,16 @@ impl Laid {
         let mut lines = Vec::new();
         // The line that is being filled: where it begins and ends, and where it can break.
         let (mut first, mut x, mut fold) = (0, 0.0, None);
-        let mut before = Kind::Other;
+        let (mut before, mut opens) = (Kind::Other, false);
         for (at, character) in text.grapheme_indices(true) {
             let index = cells.len();
             let kind = Kind::of(character);
-            if index > first && (before != Kind::Other || kind == Kind::Wide) {
+            let beside = before == Kind::Wide || kind == Kind::Wide;
+            let folds = before == Kind::Space || (beside && !opens && !closes(character));
+            if index > first && folds {
                 fold = Some(index);
             }
-            before = kind;
+            (before, opens) = (kind, is_opening(character));
             let shown = Shown::of(character, x / space);
             let mut picture = [0; 4];
             let width = match shown {
@@ -156,9 +162,18 @@ impl Laid {
                 let next = fold.take().unwrap_or(index);
                 lines.push(first..next);
                 first = next;
-                x = cells[next..].iter().map(|cell| cell.width).sum();
+                x = 0.0;
+                for cell in &mut cells[next..] {
+                    cell.x = x;
+                    x += cell.width;
+                }
             }
-            cells.push(Cell { at, width, shown });
+            cells.push(Cell {
+                at,
+                x,
+                width,
+                shown,
+            });
             x += width;
         }
         lines.push(first..cells.len());
@@ -195,8 +210,9 @@ impl Laid {
     /// How far from the beginning of `line` the character at byte `at` begins.
     pub fn x_of(&self, line: usize, at: usize) -> f32 {
         let cells = &self.cells[self.lines[line].clone()];
-        let before = cells.iter().take_while(|cell| cell.at < at);
-        before.map(|cell| cell.width).sum()
+        let before = cells.partition_point(|cell| cell.at < at);
+        let next = cells.get(before);
+        next.map_or_else(|| self.width(line), |cell| cell.x)
     }
 
     /// The place between two characters of `line` that is nearest to `x`: where the second begins,
@@ -216,50 +232,60 @@ impl Laid {
     /// Where the first character of `line` begins that has more than `share` of it right of `x`.
     fn at_from(&self, line: usize, x: f32, share: f32) -> usize {
         let cells = self.lines[line].clone();
-        let mut left = 0.0;
-        for cell in &self.cells[cells.clone()] {
-            if left + cell.width * share > x {
-                return cell.at;
-            }
-            left += cell.width;
-        }
-        self.byte(cells.end)
+        let before = self.cells[cells.clone()].partition_point(|cell| {
+            let past = cell.x + cell.width * share;
+            past <= x
+        });
+        self.byte(cells.start + before)
     }
 
     /// How long `line` is.
     pub fn width(&self, line: usize) -> f32 {
-        let cells = &self.cells[self.lines[line].clone()];
-        cells.iter().map(|cell| cell.width).sum()
+        let last = self.cells[self.lines[line].clone()].last();
+        last.map_or(0.0, |cell| cell.x + cell.width)
     }
 
     /// What of `line`, whose row has the text `text`, shows in a room `room` wide that begins `left`
     /// from the beginning of the line.
     pub fn piece(&self, text: &str, line: usize, left: f32, room: f32) -> Piece {
-        let mut x = -left;
+        let cells = self.lines[line].clone();
+        let hidden = self.cells[cells.clone()].partition_point(|cell| cell.x + cell.width <= left);
+        let first = cells.start + hidden;
         let mut piece = Piece {
             text: String::new(),
             x: 0.0,
         };
-        let mut begun = false;
-        for index in self.lines[line].clone() {
+        for index in first..cells.end {
             let cell = self.cells[index];
-            if x >= room {
+            if cell.x - left >= room {
                 break;
             }
-            if x + cell.width > 0.0 {
-                if !begun {
-                    (piece.x, begun) = (x, true);
-                }
-                match cell.shown {
-                    Shown::Itself => piece.text.push_str(&text[cell.at..self.byte(index + 1)]),
-                    Shown::Spaces(count) => piece.text.extend((0..count).map(|_| ' ')),
-                    Shown::Picture(c) => piece.text.push(c),
-                }
+            if index == first {
+                piece.x = cell.x - left;
             }
-            x += cell.width;
+            match cell.shown {
+                Shown::Itself => piece.text.push_str(&text[cell.at..self.byte(index + 1)]),
+                Shown::Spaces(count) => piece.text.extend((0..count).map(|_| ' ')),
+                Shown::Picture(c) => piece.text.push(c),
+            }
         }
         piece
     }
+}
+
+/// Whether `character` belongs to what is before it: no line begins with it, unless after a space.
+fn closes(character: &str) -> bool {
+    let marks = ".,!?:;)]}%\u{2019}\u{201d}\u{2026}\u{3001}\u{3002}\u{3009}\u{300b}\u{300d}\
+                 \u{300f}\u{3011}\u{3015}\u{ff01}\u{ff05}\u{ff09}\u{ff0c}\u{ff0e}\u{ff1a}\u{ff1b}\
+                 \u{ff1f}\u{ff3d}\u{ff5d}\u{ff63}\u{3005}\u{30fc}";
+    character.chars().next().is_some_and(|c| marks.contains(c))
+}
+
+/// Whether `character` belongs to what is after it: no line ends with it.
+fn is_opening(character: &str) -> bool {
+    let marks = "([{\u{2018}\u{201c}\u{3008}\u{300a}\u{300c}\u{300e}\u{3010}\u{3014}\u{ff08}\
+                 \u{ff3b}\u{ff5b}\u{ff62}";
+    character.chars().next().is_some_and(|c| marks.contains(c))
 }
 
 /// Where a line can break beside a character.
@@ -334,6 +360,10 @@ mod tests {
         );
         // Narrower than a letter: one on each line, and it ends.
         assert_eq!(lines("가나", 5.0), ["가", "나"]);
+        // What closes stays with what is before it, and what opens with what follows.
+        assert_eq!(lines("가나다라마.", 100.0), ["가나다라", "마."]);
+        assert_eq!(lines("가나다라「마」", 100.0), ["가나다라", "「마」"]);
+        assert_eq!(lines("가나다라 (마", 100.0), ["가나다라 ", "(마"]);
         // Letters of several characters stay whole.
         let parts = "\u{1112}\u{1161}\u{11ab}".repeat(6);
         assert_eq!(lines(&parts, 100.0)[0].chars().count(), 15);
@@ -349,6 +379,13 @@ mod tests {
         assert!((laid.width(0) - 120.0).abs() < 0.1);
         // The second tab begins at 50 and ends at 80.
         assert!((laid.x_of(0, 3) - 50.0).abs() < 0.1 && (laid.x_of(0, 4) - 80.0).abs() < 0.1);
+        // Other systems' line ends, which Slint would break the line at.
+        let ends = "a\u{85}b\u{2028}c\u{2029}";
+        let laid = Laid::new(ends, &widths(), 20.0, None);
+        assert_eq!(
+            laid.piece(ends, 0, 0.0, 1000.0).text,
+            "a\u{2424}b\u{2424}c\u{2424}"
+        );
         let four = "abcd\te";
         let laid = Laid::new(four, &widths(), 20.0, None);
         assert_eq!(laid.piece(four, 0, 0.0, 1000.0).text, "abcd    e");

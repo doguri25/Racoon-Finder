@@ -48,6 +48,8 @@ pub enum Ended {
     All,
     /// It found [`MOST_HITS`].
     Enough,
+    /// The file could not be read on.
+    Cut,
 }
 
 /// What the worker found since it told last.

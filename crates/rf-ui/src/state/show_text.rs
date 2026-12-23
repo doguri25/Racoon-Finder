@@ -53,7 +53,13 @@ impl AppState {
 
     fn show_text(&mut self, path: VPath) -> Vec<Effect> {
         self.close_quick_look();
+        self.archives.text_from = Some(path.clone());
         vec![Effect::ShowText(path)]
+    }
+
+    /// The text viewer closed: the archive its file may be in is not in use for it any more.
+    pub fn text_closed(&mut self) {
+        self.archives.text_from = None;
     }
 
     /// The file of pane `side` that is to show as text: the one that is picked, or the one under

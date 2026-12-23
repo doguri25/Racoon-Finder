@@ -14,7 +14,7 @@ use rf_core::{Attributes, VPath};
 use rf_preview::text::{Hit, Spot, TextError, TextFile};
 use rf_vfs::{CancelToken, ReadStream, Vfs};
 
-use crate::loader::is_locked;
+use crate::loader::{followed, is_locked};
 use crate::state::text_search::{Ended, Hits, MOST_HITS, Point, Search};
 use crate::state::text_viewer::{Ask, FileFacts, NoText, Place, ReadRows, Told};
 
@@ -22,6 +22,8 @@ use crate::state::text_viewer::{Ask, FileFacts, NoText, Place, ReadRows, Told};
 pub const LARGEST_IN_ARCHIVE: usize = 64 * 1024 * 1024;
 /// How often a search tells what it found, after the first places, which it tells at once.
 const TELLS: Duration = Duration::from_millis(50);
+/// How often the lines that were counted so far are told.
+const COUNTS: Duration = Duration::from_millis(250);
 /// How much of a file in an archive is unpacked before its token is looked at again.
 const UNPACKED: u64 = 1024 * 1024;
 
@@ -44,6 +46,8 @@ pub struct OpenText {
     search: Option<Looking>,
     /// The lines are counted, or cannot be.
     counted: bool,
+    /// When it told last how many they are.
+    count_told: Instant,
 }
 
 /// Opens the file `path` in `encoding`, or in the one it seems to be in. Blocks, until `cancel`
@@ -58,7 +62,7 @@ pub fn open(
 ) -> Result<OpenText, NoText> {
     let unavailable = NoText::Unavailable;
     let provider = vfs.provider(path).map_err(|_| unavailable)?;
-    let entry = provider.stat(path).map_err(|error| refusal(&error))?;
+    let entry = followed(provider.as_ref(), path).map_err(|error| refusal(&error))?;
     if entry.attributes.contains(Attributes::OFFLINE) {
         return Err(NoText::OnlineOnly);
     }
@@ -79,13 +83,15 @@ pub fn open(
         path: path.clone(),
         vfs: vfs.clone(),
         cancel: cancel.clone(),
-        stamp: stamp(path, vfs),
+        // What is written from here on is not in what was read.
+        stamp: Some((entry.size, entry.modified)),
         replaced: false,
         rows: None,
         copy: None,
         looks: false,
         search: None,
         counted: false,
+        count_told: Instant::now(),
     })
 }
 
@@ -98,7 +104,7 @@ fn refusal(error: &rf_core::Error) -> NoText {
 }
 
 fn stamp(path: &VPath, vfs: &Vfs) -> Option<Stamp> {
-    let entry = vfs.provider(path).ok()?.stat(path).ok()?;
+    let entry = followed(vfs.provider(path).ok()?.as_ref(), path).ok()?;
     Some((entry.size, entry.modified))
 }
 
@@ -157,12 +163,14 @@ impl OpenText {
                     self.rows = Some(read);
                     return Some(self.count());
                 }
-                Err(error) => return Some(vec![Told::Failed(error)]),
+                Err(error) => return Some(vec![Told::Failed(error, Some(read.number))]),
             }
         }
         if let Some((from, to)) = self.copy.take() {
-            let copied = self.text(from, to).map_or_else(Told::Failed, Told::Copied);
-            return Some(vec![copied]);
+            return Some(vec![match self.text(from, to) {
+                Ok(text) => Told::Copied(text),
+                Err(error) => Told::Failed(error, None),
+            }]);
         }
         if std::mem::take(&mut self.looks) {
             self.replaced |= stamp(&self.path, &self.vfs) != self.stamp;
@@ -177,8 +185,8 @@ impl OpenText {
                     found.into_iter().map(Told::Found).collect()
                 }
                 Err(error) => {
-                    let ended = Told::Found(looking.tell(Some(Ended::All)));
-                    vec![ended, Told::Failed(error)]
+                    let ended = Told::Found(looking.tell(Some(Ended::Cut)));
+                    vec![ended, Told::Failed(error, None)]
                 }
             });
         }
@@ -187,7 +195,11 @@ impl OpenText {
 
     /// Counts the lines of the next part of the file.
     fn count(&mut self) -> Vec<Told> {
-        match self.file.count_on() {
+        match self.file.count_on(&self.cancel) {
+            Ok(false) if self.count_told.elapsed() >= COUNTS => {
+                self.count_told = Instant::now();
+                vec![Told::Facts(self.facts())]
+            }
             Ok(false) => Vec::new(),
             Ok(true) if self.counted => Vec::new(),
             Ok(true) => {
@@ -197,8 +209,8 @@ impl OpenText {
             Err(error) => {
                 // A line that was to be gone to is not reached any more.
                 self.counted = true;
-                self.rows = None;
-                vec![Told::Failed(error)]
+                let read = self.rows.take();
+                vec![Told::Failed(error, read.map(|read| read.number))]
             }
         }
     }
@@ -272,7 +284,8 @@ impl std::fmt::Debug for OpenText {
 /// Where a search is.
 #[derive(Clone, Copy, Debug)]
 enum Stage {
-    /// Looking for the nearest place before its start, in what comes before this row.
+    /// Looking for the nearest place before its start, in what comes before this row, which is
+    /// the one it began in or one before that.
     Back(u64),
     /// Nothing was before it: looking for the last place of the file, before this row.
     BackFromEnd(u64),
@@ -287,6 +300,8 @@ enum Stage {
 struct Looking {
     search: Search,
     stage: Option<Stage>,
+    /// The places in the row where the search began that come before it: the last ones it tells.
+    own: Vec<Hit>,
     /// What it found and has not told, and how much it told.
     held: Vec<Hit>,
     told: usize,
@@ -298,6 +313,7 @@ impl Looking {
         Looking {
             search,
             stage: None,
+            own: Vec::new(),
             held: Vec::new(),
             told: 0,
             last: None,
@@ -324,17 +340,31 @@ impl Looking {
         let stage = match self.stage {
             Some(stage) => stage,
             None if self.search.back => {
-                // The row the search begins in is looked at too, up to there.
-                let rows = file.rows(Spot::Row(from.row), 1)?;
-                Stage::Back(rows.first().map_or(file.end(), |row| row.next))
+                // The row the search begins in is looked at first, up to there. What comes before
+                // it is cut into rows that end where it begins, also in a line that is not counted.
+                let hits = if from.at > 0 && from.row < file.end() {
+                    let next = file
+                        .rows(Spot::Row(from.row), 1)?
+                        .first()
+                        .map(|row| row.next);
+                    let next = next.unwrap_or(file.end());
+                    file.hits_on(&self.search.pattern, from.row, next, cancel)?
+                        .0
+                } else {
+                    Vec::new()
+                };
+                if let Some(hit) = hits.iter().rev().find(|hit| hit.at < from.at) {
+                    self.begin_at(hit);
+                    return Ok(None);
+                }
+                Stage::Back(from.row)
             }
             None => Stage::On(from.row),
         };
         match stage {
             Stage::Back(until) => {
                 let (hits, start) = file.hits_back(&self.search.pattern, until, cancel)?;
-                let before = |hit: &&Hit| Point::of(hit) < from;
-                if let Some(hit) = hits.iter().rev().find(before) {
+                if let Some(hit) = hits.last() {
                     self.begin_at(hit);
                 } else if start <= file.start() {
                     self.stage = Some(Stage::BackFromEnd(file.end()));
@@ -356,9 +386,11 @@ impl Looking {
             }
             Stage::On(at) => {
                 let at = at.max(file.start());
-                let (hits, next) = file.hits_on(&self.search.pattern, at, cancel)?;
+                let (mut hits, next) = file.hits_on(&self.search.pattern, at, u64::MAX, cancel)?;
                 self.stage = Some(Stage::On(next));
-                if let Some(enough) = self.keep(hits, true) {
+                let before = hits.iter().take_while(|hit| !self.is_after(hit)).count();
+                self.own.extend(hits.drain(..before));
+                if let Some(enough) = self.keep(hits) {
                     return Ok(Some(enough));
                 }
                 if next < file.end() {
@@ -370,12 +402,20 @@ impl Looking {
                 Ok(found)
             }
             Stage::Round(at) => {
-                let (hits, next) = file.hits_on(&self.search.pattern, at, cancel)?;
+                let (mut hits, next) = if at < from.row {
+                    file.hits_on(&self.search.pattern, at, from.row, cancel)?
+                } else {
+                    (Vec::new(), at)
+                };
                 self.stage = Some(Stage::Round(next));
-                if let Some(enough) = self.keep(hits, false) {
+                let is_round = next >= from.row || next >= file.end();
+                if is_round {
+                    hits.append(&mut self.own);
+                }
+                if let Some(enough) = self.keep(hits) {
                     return Ok(Some(enough));
                 }
-                if next > from.row || next >= file.end() {
+                if is_round {
                     return Ok(Some(self.tell(Some(Ended::All))));
                 }
                 Ok(self.tell_some())
@@ -390,11 +430,8 @@ impl Looking {
         self.stage = Some(Stage::On(hit.row));
     }
 
-    /// Keeps those of `hits` that come after the start of the search, or those before it; what to
-    /// tell, when that is enough.
-    fn keep(&mut self, hits: Vec<Hit>, after: bool) -> Option<Hits> {
-        let hits = hits.into_iter().filter(|hit| self.is_after(hit) == after);
-        let hits: Vec<Hit> = hits.collect();
+    /// Keeps `hits`; what to tell, when that is enough.
+    fn keep(&mut self, hits: Vec<Hit>) -> Option<Hits> {
         self.held.extend(hits);
         let room = MOST_HITS - self.told;
         if self.held.len() < room {

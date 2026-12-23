@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 
 use rf_core::VPath;
+use rf_preview::text::TextError;
 use rf_vfs::{CancelToken, Vfs};
 use tempfile::TempDir;
 
@@ -12,7 +13,7 @@ use crate::keys::TextKey;
 use crate::settings::TextSettings;
 use crate::state::text_lines::Widths;
 use crate::state::text_viewer::{
-    Bar, NoText, Note, Showing, Tally, TextEffect, TextViewer, Told, Wording,
+    Bar, FileFacts, NoText, Note, Showing, Tally, TextEffect, TextViewer, Told, Wording,
 };
 use crate::text::{self, OpenText};
 
@@ -450,13 +451,7 @@ fn long_lines_are_wrapped_or_go_past_the_edge() {
     );
     assert_eq!(desk.numbers(), [Some(1), None, None, Some(2)]);
     desk.key(TextKey::Wrap);
-    assert!(matches!(
-        desk.others[..],
-        [TextEffect::Kept(TextSettings {
-            wrap: false,
-            zoom: 100
-        })]
-    ));
+    assert!(matches!(desk.others[..], [TextEffect::KeepWrap(false)]));
     assert_eq!(desk.lines().len(), 2);
     for _ in 0..20 {
         desk.key(TextKey::Right);
@@ -732,5 +727,359 @@ fn any_use_of_any_text_leaves_the_lines_in_their_order() {
         assert!(last.is_none_or(|last| last == whole), "{round}: {last:?}");
         desk.key(TextKey::PickAll);
         assert_eq!(desk.copied().as_deref(), Some(text.as_str()), "{round}");
+    }
+}
+
+impl Desk {
+    /// The viewer hears `told`, and the worker does nothing meanwhile.
+    fn tell(&mut self, told: Told) {
+        self.act(|viewer| viewer.told(told));
+    }
+
+    /// The bytes of the file are these from now on.
+    fn write(&self, bytes: &[u8]) {
+        std::fs::write(self.dir.path().join("a.txt"), bytes).expect("written");
+    }
+}
+
+#[test]
+fn a_question_that_has_no_answer_is_not_waited_for() {
+    // Of the first rows: nothing shows, and nothing will.
+    let mut desk = Desk::new(b"one\ntwo\n");
+    let told = desk.told.pop().expect("it is open");
+    desk.tell(told);
+    desk.tell(Told::Failed(TextError::Gone, None));
+    assert_eq!(desk.viewer.showing(), Showing::Reading);
+    desk.tell(Told::Failed(TextError::Gone, Some(1)));
+    assert_eq!(desk.viewer.showing(), Showing::No(NoText::Unavailable));
+    // While some shows, that stays, and what could not be done is told.
+    let mut desk = Desk::of_lines(1000);
+    desk.act(|viewer| viewer.go_to_line("500"));
+    desk.tell(Told::Failed(TextError::Changed, None));
+    desk.settle();
+    desk.shows(497);
+    assert_eq!(desk.viewer.note(), Some(Note::Changed));
+}
+
+#[test]
+fn the_numbers_come_whatever_else_is_asked_meanwhile() {
+    let mut desk = Desk::of_lines(2_000);
+    let facts = desk.viewer.facts().expect("open");
+    // Its end, as it shows before the file is counted.
+    desk.act(|viewer| viewer.key(TextKey::Last));
+    let uncounted = FileFacts {
+        counted: false,
+        ..facts
+    };
+    let rows = desk.file.as_mut().and_then(OpenText::step).expect("rows");
+    for told in rows {
+        let Told::Rows {
+            number,
+            mut rows,
+            at,
+            ..
+        } = told
+        else {
+            panic!("the rows were asked for");
+        };
+        for row in &mut rows {
+            row.line = None;
+        }
+        desk.tell(Told::Rows {
+            number,
+            rows,
+            at,
+            facts: uncounted,
+        });
+    }
+    assert_eq!(desk.numbers(), [None; 10]);
+    // The wheel asks for more rows just as the count ends.
+    desk.act(|viewer| viewer.wheel(0.0, 300.0));
+    desk.tell(Told::Facts(facts));
+    desk.settle();
+    assert!(
+        desk.numbers().iter().all(Option::is_some),
+        "{:?}",
+        desk.numbers()
+    );
+}
+
+#[test]
+fn a_line_that_is_waited_for_is_let_go_by_moving_on() {
+    let mut desk = Desk::of_lines(1000);
+    desk.act(|viewer| viewer.go_to_line("900"));
+    desk.act(|viewer| viewer.wheel(0.0, -60.0));
+    desk.settle();
+    desk.shows(4);
+    // Near the end of the bar is not at its end.
+    desk.act(|viewer| viewer.bar_to(0.995));
+    desk.settle();
+    assert_ne!(desk.ends().1, "line 1000");
+}
+
+#[test]
+fn another_file_and_the_start_begin_at_the_left_edge() {
+    let mut desk = Desk::new(
+        format!("{}\n", "0123456789".repeat(20))
+            .repeat(50)
+            .as_bytes(),
+    );
+    desk.settle();
+    desk.key(TextKey::Wrap);
+    let far = |desk: &mut Desk| {
+        for _ in 0..5 {
+            desk.key(TextKey::Right);
+        }
+        assert!(!desk.lines()[0].starts_with("0123456789"));
+    };
+    far(&mut desk);
+    desk.key(TextKey::First);
+    assert!(desk.lines()[0].starts_with("0123456789"));
+    far(&mut desk);
+    // The same part of the lines shows in another size.
+    let before = desk.lines()[0].chars().next();
+    desk.key(TextKey::Larger);
+    desk.act(|viewer| viewer.room(400.0, 200.0, 20.0, |size| size));
+    assert_eq!(desk.lines()[0].chars().next(), before);
+    let path = desk.viewer.path().clone();
+    desk.act(|viewer| viewer.reopen(path));
+    desk.settle();
+    assert!(desk.lines()[0].starts_with("0123456789"));
+}
+
+#[test]
+fn reading_again_keeps_the_place_and_the_search() {
+    let mut desk = Desk::of_lines(1000);
+    desk.key(TextKey::Find);
+    desk.find("line 5");
+    desk.key(TextKey::FindNext);
+    assert_eq!(desk.viewer.tally(), Tally::All(2, 111));
+    // The wheel took the screen elsewhere: it stays there, and the search at its place.
+    for _ in 0..20 {
+        desk.act(|viewer| viewer.wheel(0.0, -600.0));
+        desk.settle();
+    }
+    let ends = desk.ends();
+    desk.key(TextKey::Reload);
+    assert_eq!(desk.ends(), ends);
+    assert_eq!(desk.viewer.tally(), Tally::All(2, 111));
+    desk.key(TextKey::FindNext);
+    assert_eq!(desk.viewer.tally(), Tally::All(3, 111));
+    // Twice, before the first time showed anything.
+    desk.act(|viewer| viewer.go_to_line("700"));
+    desk.settle();
+    let ends = desk.ends();
+    desk.act(|viewer| viewer.key(TextKey::Reload));
+    desk.act(|viewer| viewer.key(TextKey::Reload));
+    desk.settle();
+    assert_eq!(desk.ends(), ends);
+}
+
+#[test]
+fn a_search_goes_on_after_esc() {
+    let mut desk = Desk::of_lines(1000);
+    desk.key(TextKey::Find);
+    desk.find("line 7");
+    desk.key(TextKey::FindNext);
+    desk.key(TextKey::Back);
+    assert_eq!(desk.viewer.bar(), None);
+    desk.key(TextKey::FindNext);
+    assert_eq!(desk.viewer.bar(), Some(Bar::Find));
+    assert_eq!(desk.viewer.tally(), Tally::All(3, 111));
+    desk.key(TextKey::Back);
+    desk.key(TextKey::FindPrevious);
+    assert_eq!(desk.viewer.tally(), Tally::All(2, 111));
+}
+
+#[test]
+fn what_is_picked_is_looked_for_as_it_is() {
+    let mut desk = Desk::new(b"(a) b\nab\n(a)\n");
+    desk.settle();
+    desk.key(TextKey::Find);
+    desk.act(|viewer| {
+        viewer.find(Wording {
+            text: "a.*b".to_owned(),
+            regex: true,
+            exact_case: false,
+        })
+    });
+    desk.settle();
+    assert_eq!(desk.viewer.tally(), Tally::All(1, 2));
+    desk.key(TextKey::Back);
+    desk.viewer.press(0.0, 5.0, false, false);
+    desk.act(|viewer| viewer.drag(29.0, 5.0, 200.0));
+    desk.key(TextKey::Find);
+    assert!(!desk.viewer.wording().regex);
+    assert_eq!(desk.viewer.wording().text, "(a)");
+    assert_eq!(desk.viewer.tally(), Tally::All(1, 2));
+}
+
+#[test]
+fn a_search_begins_at_the_screen() {
+    let mut desk = Desk::of_lines(1000);
+    // A press picks nothing, and what was picked is far from what shows.
+    desk.viewer.press(5.0, 5.0, false, true);
+    desk.act(|viewer| viewer.go_to_line("500"));
+    desk.settle();
+    desk.viewer.press(5.0, 5.0, false, false);
+    desk.key(TextKey::Last);
+    desk.key(TextKey::Find);
+    desk.find("line");
+    assert_eq!(desk.viewer.tally(), Tally::All(991, 1000));
+}
+
+#[test]
+fn letters_that_are_picked_go_on_by_lines() {
+    let mut desk = Desk::of_lines(1000);
+    desk.viewer.press(20.0, 25.0, false, false);
+    desk.act(|viewer| viewer.drag(40.0, 25.0, 200.0));
+    assert_eq!(desk.copied().as_deref(), Some("ne"));
+    desk.key(TextKey::PickDown);
+    assert_eq!(desk.copied().as_deref(), Some("line 2\nline 3\n"));
+    // From a screen that is far away it comes back first, and then goes on.
+    desk.key(TextKey::Last);
+    desk.key(TextKey::PickDown);
+    assert!(
+        desk.lines().contains(&"line 3".to_owned()),
+        "{:?}",
+        desk.lines()
+    );
+    desk.key(TextKey::PickDown);
+    assert_eq!(desk.copied().as_deref(), Some("line 2\nline 3\nline 4\n"));
+}
+
+/// There may be thousands of places in a line that is not wrapped: only those in sight have marks.
+#[test]
+fn only_marks_in_sight_are_made() {
+    let mut desk = Desk::new("a ".repeat(2_000).as_bytes());
+    desk.settle();
+    desk.key(TextKey::Wrap);
+    desk.key(TextKey::Find);
+    desk.find("a");
+    assert_eq!(desk.viewer.tally(), Tally::All(1, 2_000));
+    let marks = desk.viewer.lines().swap_remove(0).marks;
+    assert!((20..=22).contains(&marks.len()), "{}", marks.len());
+}
+
+/// A file that cannot be read on: what was found so far is not all there is.
+#[test]
+fn a_search_that_is_cut_short_does_not_say_all() {
+    let mut desk = Desk::of_lines(1_000_000);
+    desk.write(b"line\n");
+    desk.key(TextKey::Find);
+    desk.find("0");
+    assert_eq!(desk.viewer.tally(), Tally::Nothing);
+    assert_eq!(desk.viewer.note(), Some(Note::Changed));
+}
+
+#[test]
+fn a_long_line_is_searched_from_any_place_in_it() {
+    let text = format!("{:0>94}needle", "").repeat(30_000);
+    for back in [false, true] {
+        let mut desk = Desk::new(text.as_bytes());
+        // Its middle, before the line is counted.
+        for _ in 0..2 {
+            for told in std::mem::take(&mut desk.told) {
+                desk.tell(told);
+            }
+            let told = desk.file.as_mut().and_then(OpenText::step);
+            desk.told = told.expect("something to do");
+        }
+        desk.told.clear();
+        desk.act(|viewer| viewer.bar_to(0.7));
+        let told = desk.file.as_mut().and_then(OpenText::step).expect("rows");
+        for told in told {
+            desk.tell(told);
+        }
+        desk.act(|viewer| viewer.key(TextKey::Find));
+        desk.find("needle");
+        assert!(
+            matches!(desk.viewer.tally(), Tally::All(_, 30_000)),
+            "{:?}",
+            desk.viewer.tally()
+        );
+        desk.key(if back {
+            TextKey::FindPrevious
+        } else {
+            TextKey::FindNext
+        });
+        assert!(matches!(desk.viewer.tally(), Tally::All(_, 30_000)));
+    }
+}
+
+/// What a link leads to is what is looked at: the link itself does not change.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_log_tells_that_the_log_has_grown() {
+    use super::super::text_viewer::Ask;
+
+    let desk = Desk::new(b"one\n");
+    let link = desk.dir.path().join("link.txt");
+    std::os::unix::fs::symlink(desk.dir.path().join("a.txt"), &link).expect("a link");
+    let link = VPath::local(link).expect("a path");
+    let vfs = Vfs::with_local();
+    let mut open = text::open(&link, None, &vfs, &CancelToken::new()).expect("it opens");
+    while open.step().is_some() {}
+    open.ask(Ask::Look);
+    let look = |open: &mut OpenText| match open.step().as_deref() {
+        Some([Told::Facts(facts)]) => facts.stale,
+        told => panic!("{told:?}"),
+    };
+    assert!(!look(&mut open));
+    desk.write(b"one\ntwo\n");
+    open.ask(Ask::Look);
+    assert!(look(&mut open));
+}
+
+/// Bytes that are no text of the encoding they are read in, and another one from time to time.
+#[test]
+fn any_use_of_damaged_texts_ends() {
+    let encodings = [
+        encoding_rs::UTF_8,
+        encoding_rs::UTF_16LE,
+        encoding_rs::UTF_16BE,
+        encoding_rs::EUC_KR,
+        encoding_rs::SHIFT_JIS,
+        encoding_rs::GB18030,
+        encoding_rs::BIG5,
+        encoding_rs::EUC_JP,
+        encoding_rs::WINDOWS_1252,
+    ];
+    let mut draw = Draw(0x2545_f491_4f6c_dd1d);
+    for round in 0..60 {
+        let text = draw.lines().join("\r\n");
+        let mut bytes = if draw.below(2) == 0 {
+            text.into_bytes()
+        } else {
+            encoding_rs::EUC_KR.encode(&text).0.into_owned()
+        };
+        for _ in 0..=draw.below(30) {
+            let at = draw.below(bytes.len().max(1));
+            let byte = u8::try_from(draw.below(256)).expect("a byte");
+            match draw.below(3) {
+                0 => bytes.insert(at, byte),
+                1 => drop(bytes.drain(at..(at + draw.below(20)).min(bytes.len()))),
+                _ if at < bytes.len() => bytes[at] = byte,
+                _ => {}
+            }
+        }
+        let mut desk = Desk::new(&bytes);
+        for _ in 0..40 {
+            draw.act(&mut desk);
+            if draw.below(6) == 0 {
+                let encoding = encodings[draw.below(encodings.len())];
+                desk.act(|viewer| viewer.choose(Some(encoding)));
+            }
+            if draw.below(3) > 0 {
+                desk.settle();
+            }
+            let numbers: Vec<u64> = desk.numbers().into_iter().flatten().collect();
+            let one_by_one = numbers.windows(2).all(|two| two[0] + 1 == two[1]);
+            assert!(one_by_one, "{round}: {numbers:?}");
+        }
+        desk.settle();
+        let end = desk.viewer.facts().map_or(0, |facts| facts.end);
+        let length = u64::try_from(bytes.len()).expect("short");
+        assert!(end <= length, "{round}");
     }
 }

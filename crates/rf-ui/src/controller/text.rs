@@ -10,7 +10,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use encoding_rs::Encoding;
 use rf_core::{Os, VPath};
@@ -25,11 +25,12 @@ use super::persist::{WindowKept, density_number, theme_number};
 use super::text_reader::TextReader;
 use super::{Controller, post, with};
 use crate::keys::{self, Mods, TextKey};
+use crate::settings::TextSettings;
 use crate::state::text_lines::Widths;
 use crate::state::text_viewer::{
     Bar, Note, ScreenLine, Showing, Tally, TextEffect, TextViewer, Told, Wording,
 };
-use crate::state::{AppState, ClipboardWork};
+use crate::state::{AppState, ClipboardWork, DOUBLE_CLICK};
 use crate::windows::WindowId;
 use crate::{TextAct, TextLineView, TextMark, TextWindow, theme, ui_bridge, words};
 
@@ -44,6 +45,9 @@ static ENCODINGS: [&Encoding; 8] = [
     encoding_rs::UTF_16LE,
     encoding_rs::UTF_16BE,
 ];
+
+/// How far apart the two presses of a double click are at most, in logical pixels.
+const SAME_PLACE: f32 = 5.0;
 
 /// The text viewer of a main window: its window while it is open, and what outlasts that.
 pub(super) struct TextPlace {
@@ -62,6 +66,8 @@ struct Open {
     lines: Rc<VecModel<TextLineView>>,
     /// The first item of the list of the encodings, which names the one the app found out.
     listed: String,
+    /// When and where the text was pressed last: another press there soon is a double click.
+    pressed: Option<(Instant, f32, f32)>,
 }
 
 impl Open {
@@ -77,14 +83,31 @@ impl Open {
         )
     }
 
-    /// The window shows `lines`, in the texts it has already.
+    /// Whether a press at (`x`, `y`) of the text is the second one of a double click. It is told
+    /// as it comes, and not when the button is let go, so that a drag can go on by words.
+    fn is_second_press(&mut self, x: f32, y: f32) -> bool {
+        let now = Instant::now();
+        let is_second = self.pressed.take().is_some_and(|(at, from_x, from_y)| {
+            let near = (from_x - x).abs() < SAME_PLACE && (from_y - y).abs() < SAME_PLACE;
+            near && now.duration_since(at) < DOUBLE_CLICK
+        });
+        if !is_second {
+            self.pressed = Some((now, x, y));
+        }
+        is_second
+    }
+
+    /// The window shows `lines`, in the texts it has already. A line that is as it was is left
+    /// alone, and so are its marks: there may be hundreds in one.
     fn set_lines(&self, lines: Vec<ScreenLine>) {
         let count = lines.len();
-        for (row, line) in lines.into_iter().map(line_view).enumerate() {
-            if row < self.lines.row_count() {
-                self.lines.set_row_data(row, line);
-            } else {
-                self.lines.push(line);
+        for (row, line) in lines.into_iter().enumerate() {
+            let before = self.lines.row_data(row);
+            let line = line_view(line, before.as_ref().map(|line| &line.marks));
+            match before {
+                Some(before) if before == line => {}
+                Some(_) => self.lines.set_row_data(row, line),
+                None => self.lines.push(line),
             }
         }
         while self.lines.row_count() > count {
@@ -93,12 +116,12 @@ impl Open {
     }
 }
 
-fn line_view(line: ScreenLine) -> TextLineView {
-    let marks: Vec<TextMark> = line
-        .marks
-        .iter()
-        .map(|&(x, width, current)| TextMark { x, width, current })
-        .collect();
+/// `line` for the window, with the marks `before` when they are the same.
+fn line_view(line: ScreenLine, before: Option<&ModelRc<TextMark>>) -> TextLineView {
+    let mark = |&(x, width, _): &(f32, f32, bool)| TextMark { x, width };
+    let marks: Vec<TextMark> = line.marks.iter().map(mark).collect();
+    let before = before.filter(|before| before.iter().eq(marks.iter().cloned()));
+    let current = line.marks.iter().find(|(.., current)| *current);
     let (picked_x, picked_width) = line.picked.unwrap_or_default();
     TextLineView {
         number: line
@@ -106,11 +129,12 @@ fn line_view(line: ScreenLine) -> TextLineView {
             .map_or_else(SharedString::default, |number| number.to_string().into()),
         text: line.piece.text.into(),
         x: line.piece.x,
-        marks: if marks.is_empty() {
-            ModelRc::default()
-        } else {
-            ModelRc::from(Rc::new(VecModel::from(marks)))
+        marks: match before {
+            Some(before) => before.clone(),
+            None if marks.is_empty() => ModelRc::default(),
+            None => ModelRc::from(Rc::new(VecModel::from(marks))),
         },
+        current: current.map(mark).unwrap_or_default(),
         picked_x,
         picked_width,
     }
@@ -183,6 +207,7 @@ impl Controller {
             return;
         }
         let Ok(window) = self.new_text_window() else {
+            self.text_is_closed();
             self.notice(words::text_window_failed());
             return;
         };
@@ -196,6 +221,7 @@ impl Controller {
             viewer,
             lines,
             listed: String::new(),
+            pressed: None,
         });
         self.change_text(|_| effects);
         if window.show().is_err() {
@@ -246,8 +272,13 @@ impl Controller {
         window.on_wheel(move |x, y| {
             with(id, |c| c.change_text(|viewer| viewer.wheel(x, y)));
         });
-        window.on_pressed(move |x, y, more, twice| {
+        window.on_pressed(move |x, y, more| {
             with(id, |c| {
+                let twice = {
+                    let mut open = c.text.open.borrow_mut();
+                    let twice = open.as_mut().is_some_and(|open| open.is_second_press(x, y));
+                    twice && !more
+                };
                 c.change_text(|viewer| {
                     viewer.press(x, y, more, twice);
                     Vec::new()
@@ -350,11 +381,11 @@ impl Controller {
     /// A key or a button of the viewer.
     pub(super) fn text_key(&self, key: TextKey) {
         self.change_text(|viewer| viewer.key(key));
-        // What is written there already is to be replaced.
+        // What is written there already is to be replaced. There is no field while no text shows.
         if let Some(window) = self.text.window() {
             match key {
-                TextKey::Find => window.invoke_focus_find(),
-                TextKey::GoToLine => window.invoke_focus_line(),
+                TextKey::Find if window.get_finds() => window.invoke_focus_find(),
+                TextKey::GoToLine if window.get_asks_line() => window.invoke_focus_line(),
                 _ => {}
             }
         }
@@ -423,14 +454,27 @@ impl Controller {
                         window.invoke_show_encodings();
                     }
                 }
-                TextEffect::Kept(settings) => self.update(|state| {
-                    state.set_text_settings(settings);
-                    Vec::new()
+                TextEffect::KeepWrap(wrap) => self.keep_text_settings(|settings| {
+                    settings.wrap = wrap;
+                }),
+                TextEffect::KeepZoom(zoom) => self.keep_text_settings(|settings| {
+                    settings.zoom = zoom;
                 }),
                 TextEffect::Close => return self.close_text(),
             }
         }
         self.draw_text(before);
+    }
+
+    /// Changes what the settings keep of the viewer, and only that: another window may have changed
+    /// the rest since this viewer opened.
+    fn keep_text_settings(&self, change: impl FnOnce(&mut TextSettings)) {
+        self.update(|state| {
+            let mut settings = state.text_settings();
+            change(&mut settings);
+            state.set_text_settings(settings);
+            Vec::new()
+        });
     }
 
     /// The window shows what the viewer says; the keys go to the field that opened since `before`,
@@ -528,9 +572,23 @@ impl Controller {
         let Some(open) = self.text.open.borrow_mut().take() else {
             return;
         };
+        self.text_is_closed();
         let _ = open.window.hide();
         // One of its own callbacks may have asked: it goes once that is over.
         slint::Timer::single_shot(Duration::ZERO, move || drop(open));
+    }
+
+    /// The archive the text was read from is not in use for it any more, unless the viewer opened
+    /// again by the time this is told.
+    fn text_is_closed(&self) {
+        post(self.id, |c| {
+            c.update(|state| {
+                if c.text.window().is_none() {
+                    state.text_closed();
+                }
+                Vec::new()
+            });
+        });
     }
 }
 
@@ -700,13 +758,13 @@ mod tests {
         let marked = |window: &TextWindow| {
             let lines = window.get_lines();
             let marked = lines.iter().find(|line| line.marks.row_count() > 0);
-            marked.map(|line| (line.number, line.marks.row_data(0)))
+            marked.map(|line| (line.number, line.marks.row_data(0), line.current))
         };
         hears(&bench, |window| marked(window).is_some());
         assert_eq!(window.get_tally(), "1 / 1");
-        let (number, mark) = marked(&window).expect("it is in sight");
+        let (number, mark, current) = marked(&window).expect("it is in sight");
         assert_eq!(number, "234");
-        assert!(mark.is_some_and(|mark| mark.current && mark.width > 0.0));
+        assert!(mark.is_some_and(|mark| mark == current && mark.width > 0.0));
         press(&window, "9");
         hears(&bench, TextWindow::get_wrong);
         assert_eq!(window.get_tally(), "없음");
@@ -735,6 +793,93 @@ mod tests {
         assert!(!window.get_note_reloads());
         window.invoke_note_seen();
         assert_eq!(window.get_note(), "");
+        bench.finish();
+    }
+
+    /// The second press of a double click picks the word at once, and a drag goes on by words.
+    #[test]
+    fn two_presses_pick_a_word() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, _dir) = bench(&[("a.txt", "one two three")]);
+        let window = opened(&bench, 0);
+        hears(&bench, |window| window.get_facts() == "1줄");
+        let picked = || {
+            let line = window.get_lines().row_data(0).expect("a line");
+            (line.picked_x, line.picked_width)
+        };
+        window.invoke_pressed(1.0, 5.0, false);
+        assert!(picked().1 < 0.1);
+        window.invoke_pressed(3.0, 6.0, false);
+        let word = picked().1;
+        assert!(word > 10.0, "{word}");
+        // Into the second word, wherever its letters are in this font.
+        window.invoke_dragged(word * 5.0 / 3.0, 5.0);
+        let words = picked().1;
+        assert!((words - word * 7.0 / 3.0).abs() < 1.0, "{word} {words}");
+        // The third press is the first of another one, and so is one elsewhere.
+        window.invoke_pressed(3.0, 6.0, false);
+        assert!(picked().1 < 0.1);
+        window.invoke_pressed(word * 5.0 / 3.0, 5.0, false);
+        assert!(picked().1 < 0.1);
+        bench.finish();
+    }
+
+    #[test]
+    fn what_is_as_it_was_is_not_drawn_anew() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, _dir) = bench(&[("b.txt", &many())]);
+        let window = opened(&bench, 0);
+        hears(&bench, |window| window.get_facts() == "500줄");
+        window.invoke_act(TextAct::Find);
+        window.invoke_find_changed("줄".into(), false, false);
+        hears(&bench, |window| window.get_tally() == "1 / 500");
+        let before: Vec<_> = window.get_lines().iter().collect();
+        assert!(before[1].marks.row_count() == 1 && before[1].current.width == 0.0);
+        assert!(before[0].current.width > 0.0);
+        window.invoke_note_seen();
+        // The same models, not only the same marks in them.
+        assert!(window.get_lines().iter().eq(before.iter().cloned()));
+        window.invoke_act(TextAct::FindNext);
+        let after: Vec<_> = window.get_lines().iter().collect();
+        assert!(after[0].marks == before[0].marks && after[0].current.width == 0.0);
+        assert!(after[1].current.width > 0.0);
+        bench.finish();
+    }
+
+    /// Another main window's viewer may have changed the rest since this one opened.
+    #[test]
+    fn only_what_was_chosen_here_is_kept() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, _dir) = bench(&[("a.txt", "하나")]);
+        let window = opened(&bench, 0);
+        hears(&bench, |window| window.get_facts() == "1줄");
+        let c = bench.controller();
+        c.keep_text_settings(|settings| settings.zoom = 150);
+        window.invoke_act(TextAct::Wrap);
+        let kept = settings(&bench).text;
+        assert_eq!((kept.wrap, kept.zoom), (false, 150));
+        c.keep_text_settings(|settings| settings.wrap = true);
+        window.invoke_act(TextAct::Larger);
+        let kept = settings(&bench).text;
+        assert_eq!((kept.wrap, kept.zoom), (true, 110));
+        bench.finish();
+    }
+
+    /// There is no field to go to while no text shows: the keys stay with the window.
+    #[test]
+    fn the_keys_work_where_no_text_shows() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, dir) = bench(&[("a.bin", "")]);
+        std::fs::write(dir.path().join("left").join("a.bin"), [0u8, 1, 2, 3]).expect("a file");
+        let window = opened(&bench, 0);
+        hears(&bench, |window| !window.get_reading());
+        bench.controller().text_key(TextKey::Find);
+        bench.controller().text_key(TextKey::GoToLine);
+        slint::platform::update_timers_and_animations();
+        assert!(!window.get_finds() && !window.get_asks_line());
+        press(&window, "a");
+        press(&window, Key::Escape);
+        assert!(bench.controller().text.window().is_none());
         bench.finish();
     }
 

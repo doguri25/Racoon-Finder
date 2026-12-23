@@ -18,6 +18,8 @@ const BLOCK: usize = 64 * 1024;
 /// The longest line held whole, in bytes of UTF-8. A longer one is matched in parts that overlap
 /// by [`OVERLAP`], so that no line takes the memory of its length.
 const MAX_LINE: usize = 1024 * 1024;
+/// Fewer bytes than these do not tell an encoding while more follow.
+const WAITING: usize = 256;
 /// How much of a part of a longer line is matched again with the next one.
 const OVERLAP: usize = 4 * 1024;
 
@@ -114,31 +116,48 @@ impl ContentPattern {
 
     /// Where the lines of `text` match, in bytes, from the first on. An empty match (`a*`) is none.
     pub fn places_in(&self, text: &str) -> Vec<Range<usize>> {
+        self.places(text, || true).unwrap_or_default()
+    }
+
+    /// Where the lines of `text` match, as [`Self::places_in`] tells them; `None` once `cancel` has
+    /// stopped it: a pattern may take long with a long line.
+    pub fn places_unless(&self, text: &str, cancel: &CancelToken) -> Option<Vec<Range<usize>>> {
+        self.places(text, || !cancel.is_cancelled())
+    }
+
+    fn places(&self, text: &str, goes_on: impl Fn() -> bool) -> Option<Vec<Range<usize>>> {
         let is_end = |c: char| matches!(c, '\n' | '\r');
-        let mut places = Vec::new();
-        let mut from = 0;
-        while let Some(found) = self.regex.find_at(text, from) {
-            if !found.as_str().contains(is_end) {
-                if !found.is_empty() {
-                    places.push(found.range());
-                }
-                // Past an empty one, a match may begin with the next character.
-                let next = text[found.end()..].chars().next().map_or(1, char::len_utf8);
-                from = found.end() + if found.is_empty() { next } else { 0 };
-                if from > text.len() {
-                    break;
-                }
-                continue;
+        let mut places: Vec<Range<usize>> = Vec::new();
+        let mut over = None;
+        for found in self.regex.find_iter(text) {
+            if !goes_on() {
+                return None;
             }
-            // A match over a line end is none; another one may lie in the line it begins in.
-            let end = found.start() + found.as_str().find(is_end).unwrap_or(0);
-            let start = text[..found.start()].rfind(is_end).map_or(0, |at| at + 1);
-            let within = self.regex.find_iter(&text[start..end.max(start)]);
-            let within = within.map(|found| start + found.start()..start + found.end());
-            places.extend(within.filter(|place| place.start >= from && !place.is_empty()));
-            from = end + 1;
+            if found.as_str().contains(is_end) {
+                over = Some(found.start());
+                break;
+            }
+            places.extend((!found.is_empty()).then_some(found.range()));
         }
-        places
+        let Some(over) = over else {
+            return Some(places);
+        };
+        // A match over a line end is none, and the pattern makes more of them. From the line it
+        // begins in on, each line is looked at by itself: to look for the next match in all that
+        // follows, each time, would take the square of its length.
+        let mut from = text[..over].rfind(is_end).map_or(0, |at| at + 1);
+        places.retain(|place| place.start < from);
+        for line in text[from..].split(is_end) {
+            for found in self.regex.find_iter(line) {
+                if !goes_on() {
+                    return None;
+                }
+                let place = from + found.start()..from + found.end();
+                places.extend((!found.is_empty()).then_some(place));
+            }
+            from += line.len() + 1;
+        }
+        Some(places)
     }
 
     /// Reads `file` until a line matches or it ends. `cancel` is looked at between blocks, and
@@ -164,7 +183,13 @@ impl ContentPattern {
                 }
             }
             let last = filled < block.len();
-            let bytes = &block[..filled];
+            // The first bytes that are not ASCII tell the encoding, and no few of them do, at the
+            // end of a block: they wait for those that follow.
+            let ascii = block[..filled].iter().take_while(|byte| byte.is_ascii());
+            let ascii = ascii.count();
+            let waits = decoder.is_none() && !last && filled - ascii < WAITING && ascii > 0;
+            let taken = if waits { ascii } else { filled };
+            let bytes = &block[..taken];
             if decoder.is_none() && (!bytes.is_ascii() || bytes.contains(&0)) {
                 // A mark is one only where the file starts.
                 let told = if at_start {
@@ -185,7 +210,8 @@ impl ContentPattern {
                 let mut plain = UTF_8.new_decoder_without_bom_handling();
                 decode(&mut plain, bytes, &mut text, true);
             }
-            filled = 0;
+            block.copy_within(taken..filled, 0);
+            filled -= taken;
             at_start = false;
             if last {
                 return Ok(if self.is_in(&text) {
@@ -257,6 +283,32 @@ mod tests {
         // A line begins with `^` only at its beginning, after such a match too.
         assert_eq!(places(r"^x|a\s+b|c", true, "xca\nb\nxx"), ["x", "c", "x"]);
         assert_eq!(places("a", false, ""), [""; 0]);
+        // One over a line end is followed by one that begins in the middle of a line.
+        assert_eq!(
+            places("[^,]+", true, "a,b\nc,d\r\n\r\ne"),
+            ["a", "b", "c", "d", "e"]
+        );
+        assert_eq!(
+            places("x[^,]*|b", true, "bxa\nb,xb\nb"),
+            ["b", "xa", "b", "xb", "b"]
+        );
+    }
+
+    /// A match that goes on over the ends of lines is looked for once, not from each line to the
+    /// end of the text.
+    #[test]
+    fn a_pattern_that_goes_over_line_ends_takes_no_longer() {
+        let line = "2026-12-23 12:00:00 INFO a line of a log with no comma in it\n";
+        let text = line.repeat(1024 * 1024 / line.len());
+        let every = pattern("[^,]+", true, true);
+        let begun = std::time::Instant::now();
+        assert_eq!(every.places_in(&text).len(), text.lines().count());
+        // It takes some hundredths of a second; line after line it took a minute.
+        assert!(begun.elapsed() < std::time::Duration::from_secs(10));
+        let stop = CancelToken::new();
+        assert!(every.places_unless(&text, &stop).is_some());
+        stop.cancel();
+        assert_eq!(every.places_unless(&text, &stop), None);
     }
 
     #[test]
@@ -318,6 +370,22 @@ mod tests {
         let mut bytes = b"0123456789abcde\n".repeat(BLOCK / 16 + 100);
         bytes.extend_from_slice(&korean);
         assert_eq!(look(&pattern("설계안", false, true), &bytes), Found::Yes);
+    }
+
+    /// The first byte that is not ASCII is the last of a block: what it begins is in the next one.
+    #[test]
+    fn a_letter_over_the_edge_of_a_block_tells_the_encoding() {
+        let (korean, _, _) = encoding_rs::EUC_KR.encode("회의록입니다. 설계안을 검토했습니다.");
+        for before in 0..4 {
+            let mut bytes = b"0123456789abcde\n".repeat(BLOCK / 16);
+            bytes.truncate(BLOCK - before);
+            bytes.extend_from_slice(&korean);
+            assert_eq!(look(&pattern("회의록", false, true), &bytes), Found::Yes);
+            // More than a block after it.
+            bytes.extend(b"a".repeat(2 * BLOCK));
+            bytes.extend_from_slice(b" needle");
+            assert_eq!(look(&pattern("needle", false, true), &bytes), Found::Yes);
+        }
     }
 
     #[test]

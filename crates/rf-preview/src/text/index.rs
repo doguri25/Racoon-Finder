@@ -65,14 +65,16 @@ impl Index {
         self.walk(block.checked_sub(1)?)
     }
 
-    /// The nearest row it knows before which fewer than `line` lines begin: the line with this
-    /// number, from 1, begins there or after it. `None` when that line was not counted.
-    pub(super) fn before_line(&self, line: u64) -> Option<Walk> {
+    /// The nearest row it knows before which fewer than `line` lines begin, and the next one it
+    /// knows: the line with this number, from 1, begins between them. `None` when that line was not
+    /// counted.
+    pub(super) fn around_line(&self, line: u64) -> Option<(Walk, u64)> {
         if line == 0 || line > self.counted.lines? {
             return None;
         }
         let after = self.marks.partition_point(|mark| mark.lines < line);
-        self.walk(after.checked_sub(1)?)
+        let until = self.walk(after).map_or(self.counted.at, |walk| walk.at);
+        Some((self.walk(after.checked_sub(1)?)?, until))
     }
 
     fn walk(&self, block: usize) -> Option<Walk> {

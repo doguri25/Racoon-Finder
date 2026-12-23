@@ -34,7 +34,7 @@ impl AppState {
         self.close_quick_look();
         match self.photos_of(side) {
             Some(photos) => {
-                self.archives.viewed = Some(self.tab(side).location().clone());
+                self.archives.photos_from = Some(self.tab(side).location().clone());
                 vec![Effect::ShowPhotos(photos)]
             }
             None => vec![Effect::Notice(words::no_photos().to_owned())],
@@ -43,7 +43,7 @@ impl AppState {
 
     /// The photo viewer closed: what it read its photos from is not in use for it any more.
     pub fn photos_closed(&mut self) {
-        self.archives.viewed = None;
+        self.archives.photos_from = None;
     }
 
     /// The pictures of pane `side` in the order of its rows, at the one the cursor is on; those

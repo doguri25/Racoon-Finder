@@ -1406,3 +1406,35 @@ fn the_photo_viewer_keeps_the_password_of_its_archive() {
     let forget = Effect::Archive(ArchiveWork::ForgetPassword(zip("사진.zip")));
     assert_eq!(state.forget_passwords(&[]), [forget]);
 }
+
+/// Each viewer keeps it for itself, whichever closes first.
+#[test]
+fn the_text_viewer_keeps_the_password_of_its_archive() {
+    for photos_too in [false, true] {
+        let mut state = asking();
+        state.password_given("y", false);
+        let effects = state.unlocked(&inside("사진.zip"), Ok(()));
+        let files = vec![file("a.txt"), file("b.jpg")];
+        state.loaded(listed(&the_load(&effects), files));
+        for row in 0..if photos_too { 2 } else { 1 } {
+            state.click_row(LEFT, row, false, false);
+            let effects = run(&mut state, Command::View);
+            let shows = match row {
+                0 => {
+                    matches!(&effects[..], [Effect::ShowText(path)] if *path == inside("사진.zip").join("a.txt").expect("a name"))
+                }
+                _ => matches!(effects[..], [Effect::ShowPhotos(_)]),
+            };
+            assert!(shows, "{effects:?}");
+        }
+        run(&mut state, Command::Up);
+        assert_eq!(state.forget_passwords(&[]), []);
+        if photos_too {
+            state.photos_closed();
+            assert_eq!(state.forget_passwords(&[]), []);
+        }
+        state.text_closed();
+        let forget = Effect::Archive(ArchiveWork::ForgetPassword(zip("사진.zip")));
+        assert_eq!(state.forget_passwords(&[]), [forget]);
+    }
+}

@@ -15274,11 +15274,11 @@ fn text_window() -> (TextWindow, Calls) {
     let record = calls.clone();
     window.on_wheel(move |x, y| record.note(format!("wheel {x} {y}")));
     let record = calls.clone();
-    window.on_pressed(move |x, y, more, twice| {
-        record.note(format!("pressed {x} {y} {more} {twice}"));
-    });
+    window.on_pressed(move |x, y, more| record.note(format!("pressed {x} {y} {more}")));
     let record = calls.clone();
     window.on_dragged(move |x, y| record.note(format!("dragged {x} {y}")));
+    let record = calls.clone();
+    window.on_bar_moved(move |at| record.note(format!("bar {at:.2}")));
     let record = calls.clone();
     window.on_find_changed(move |text, regex, exact| {
         record.note(format!("find {text} {regex} {exact}"));
@@ -15382,7 +15382,7 @@ fn the_text_viewer_tells_of_the_pointer_and_the_keys() {
     let position = LogicalPosition::new(numbers + 45.0, 50.0);
     own.dispatch_event(WindowEvent::PointerMoved { position });
     own.dispatch_event(WindowEvent::PointerReleased { position, button });
-    assert_eq!(calls.take(), ["pressed 25 30 false false", "dragged 45 50"]);
+    assert_eq!(calls.take(), ["pressed 25 30 false", "dragged 45 50"]);
     own.dispatch_event(WindowEvent::PointerScrolled {
         position,
         delta_x: 0.0,
@@ -15434,6 +15434,97 @@ fn the_text_viewer_tells_of_the_pointer_and_the_keys() {
     press("\n");
     let line = calls.take().pop();
     assert_eq!(line.as_deref(), Some("line 7"));
+    // With Shift too, which goes back in a search: there is none here.
+    own.dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    calls.take();
+    press("\n");
+    assert_eq!(calls.take(), ["line 7"]);
+}
+
+#[test]
+fn only_the_left_button_picks_in_the_text_viewer() {
+    let (window, calls) = text_window();
+    let numbers = window.get_number_width();
+    let own = window.window();
+    let [left, right] = [
+        slint::platform::PointerEventButton::Left,
+        slint::platform::PointerEventButton::Right,
+    ];
+    let press = |x: f32, y: f32, button| {
+        let position = LogicalPosition::new(x, y);
+        own.dispatch_event(WindowEvent::PointerPressed { position, button });
+    };
+    let go = |x: f32, y: f32| {
+        let position = LogicalPosition::new(x, y);
+        own.dispatch_event(WindowEvent::PointerMoved { position });
+    };
+    let release = |x: f32, y: f32, button| {
+        let position = LogicalPosition::new(x, y);
+        own.dispatch_event(WindowEvent::PointerReleased { position, button });
+    };
+    press(numbers + 25.0, 30.0, right);
+    go(numbers + 45.0, 50.0);
+    // Held outside of the text, where it would go on by itself.
+    go(numbers + 45.0, -50.0);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    release(numbers + 45.0, 50.0, right);
+    assert_eq!(calls.take(), [""; 0]);
+    // A drag to the edge of the screen goes on past it where the window has no room beside it.
+    press(numbers + 25.0, 30.0, left);
+    go(numbers + 25.0, 0.0);
+    window.set_fills_screen(true);
+    go(numbers + 26.0, 0.0);
+    release(numbers + 26.0, 0.0, left);
+    go(numbers + 60.0, 60.0);
+    let expected = ["pressed 25 30 false", "dragged 25 0", "dragged 26 -1"];
+    assert_eq!(calls.take(), expected);
+}
+
+#[test]
+fn the_bar_of_the_text_viewer_is_dragged_by_its_thumb() {
+    let (window, calls) = text_window();
+    window.set_bar_at(0.5);
+    window.set_bar_shows(0.1);
+    slint::platform::update_timers_and_animations();
+    let own = window.window();
+    let [left, right] = [
+        slint::platform::PointerEventButton::Left,
+        slint::platform::PointerEventButton::Right,
+    ];
+    let x = window.get_number_width() + window.get_room_width() + 7.0;
+    let height = window.get_room_height();
+    let (middle, free) = (height / 2.0, 0.9 * height);
+    let press = |y: f32, button| {
+        let position = LogicalPosition::new(x, y);
+        own.dispatch_event(WindowEvent::PointerPressed { position, button });
+    };
+    let go = |y: f32| {
+        let position = LogicalPosition::new(x, y);
+        own.dispatch_event(WindowEvent::PointerMoved { position });
+    };
+    let release = |y: f32, button| {
+        let position = LogicalPosition::new(x, y);
+        own.dispatch_event(WindowEvent::PointerReleased { position, button });
+    };
+    // Taking the thumb moves nothing: the screen would jump by a rounding.
+    press(middle + 5.0, left);
+    release(middle + 5.0, left);
+    assert_eq!(calls.take(), [""; 0]);
+    press(middle + 5.0, left);
+    go(middle + 5.0 + 0.25 * free);
+    release(middle + 5.0 + 0.25 * free, left);
+    go(middle);
+    assert_eq!(calls.take(), ["bar 0.75"]);
+    // Beside it the thumb comes there.
+    press(0.05 * height + 0.1 * free, left);
+    release(0.05 * height + 0.1 * free, left);
+    assert_eq!(calls.take(), ["bar 0.10"]);
+    press(middle, right);
+    go(middle + 50.0);
+    release(middle + 50.0, right);
+    assert_eq!(calls.take(), [""; 0]);
 }
 
 /// In the narrowest window with the largest text, each button is there and clear of the next, with

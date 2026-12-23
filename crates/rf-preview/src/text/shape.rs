@@ -66,6 +66,12 @@ impl Shape {
         }
     }
 
+    /// Whether the bytes around a place tell where a character begins
+    /// ([`into_character`](Self::into_character)).
+    pub(super) fn is_read_back(self) -> bool {
+        matches!(self, Shape::Single | Shape::Utf8 | Shape::Utf16 { .. })
+    }
+
     /// The row `bytes` begin with; `last` when the file ends with them. `None` when more of them
     /// must be read to tell, which [`ENOUGH`] of them never need.
     pub(super) fn row(self, bytes: &[u8], last: bool) -> Option<Span> {
@@ -87,13 +93,19 @@ impl Shape {
                 ends: true,
             });
         }
-        if bytes.len() < PIECE + unit {
-            let all = bytes.len();
-            return last.then_some(Span {
-                text: all,
-                next: all,
-                ends: true,
-            });
+        if bytes.len() < ENOUGH {
+            if !last {
+                // The character it would be cut in is not whole.
+                return None;
+            }
+            if bytes.len() < PIECE + unit {
+                let all = bytes.len();
+                return Some(Span {
+                    text: all,
+                    next: all,
+                    ends: true,
+                });
+            }
         }
         let cut = self.cut(bytes);
         Some(Span {

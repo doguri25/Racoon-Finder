@@ -121,8 +121,8 @@ pub enum Told {
     Found(Hits),
     /// The text for the clipboard.
     Copied(String),
-    /// The file cannot be read on.
-    Failed(TextError),
+    /// The file cannot be read on; the question with this number, if one was open, has no answer.
+    Failed(TextError, Option<u64>),
 }
 
 /// What the viewer asks of its controller.
@@ -137,8 +137,10 @@ pub enum TextEffect {
     FullScreen(bool),
     /// The list of the encodings opens.
     ShowEncodings,
-    /// The settings changed.
-    Kept(TextSettings),
+    /// Long lines are wrapped from now on, or not: the settings keep it.
+    KeepWrap(bool),
+    /// The size of the text, in percent: the settings keep it.
+    KeepZoom(u16),
     Close,
 }
 
@@ -224,7 +226,11 @@ struct Finding {
     wrong: bool,
     /// Where the search began, which more letters begin at again.
     from: Point,
+    /// The first place that is found is not gone to: the file was read again, and what shows stays.
+    stays: bool,
     searched: Option<Searched>,
+    /// The place the search was at when it was closed: F3 goes on from there.
+    last: Option<Hit>,
 }
 
 /// What shows in the place of the text.
@@ -277,6 +283,8 @@ pub struct TextViewer {
     /// The last number of a question, and the question that is open.
     numbers: u64,
     asked: Option<(u64, Place, Goal)>,
+    /// The rows that are held were read when all lines were counted, and have their numbers.
+    numbered: bool,
     /// What shows once a file is open again: a share of the file, or its end.
     again: Option<Place>,
     /// What of a line the wheel turned.
@@ -303,6 +311,7 @@ impl TextViewer {
             sheet: Sheet::new(widths, settings.wrap),
             numbers: 0,
             asked: None,
+            numbered: false,
             again: None,
             rolled: 0.0,
             picked: None,
@@ -321,6 +330,7 @@ impl TextViewer {
         self.again = None;
         self.bar = None;
         self.finding = Finding::default();
+        self.sheet.to_left_edge();
         self.open_file()
     }
 
@@ -419,8 +429,8 @@ impl TextViewer {
             Told::Facts(facts) => self.counted(facts),
             Told::Found(hits) => self.found(hits),
             Told::Copied(text) => vec![TextEffect::Clipboard(text)],
-            Told::Failed(error) => {
-                self.failed(error);
+            Told::Failed(error, question) => {
+                self.failed(error, question);
                 Vec::new()
             }
         }
@@ -439,8 +449,8 @@ impl TextViewer {
         };
         let mut effects = self.ask(place, goal);
         if self.bar == Some(Bar::Find) {
-            self.finding.from = Point::default();
             effects.extend(self.look(None, false));
+            self.finding.stays = true;
         }
         effects
     }
@@ -461,9 +471,13 @@ impl TextViewer {
         AROUND * (self.sheet.whole_lines() + 1)
     }
 
-    /// Asks for more rows, when what shows is near the first or the last of them.
+    /// Asks for more rows, when what shows is near the first or the last of them, or for the numbers
+    /// of their lines, once those are counted.
     fn fill(&mut self) -> Vec<TextEffect> {
-        if self.asked.is_some() || !self.sheet.is_short(self.sheet.whole_lines()) {
+        let counted = self.facts().is_some_and(|facts| facts.counted);
+        let unnumbered = counted && !self.numbered && !self.sheet.is_empty();
+        let wants = unnumbered || self.sheet.is_short(self.sheet.whole_lines());
+        if self.asked.is_some() || !wants {
             return Vec::new();
         }
         self.ask(Place::Row(self.sheet.top().row), Goal::Keep)
@@ -483,6 +497,7 @@ impl TextViewer {
         };
         self.asked = None;
         self.facts_are(facts);
+        self.numbered = facts.counted;
         let top = self.sheet.top();
         let asked_for = rows.get(at).map(|row| (row.start, row.next));
         self.sheet.put(rows, facts.start..facts.end);
@@ -532,16 +547,24 @@ impl TextViewer {
     /// The worker counted on; the lines that have no number yet get theirs once it is through.
     fn counted(&mut self, facts: FileFacts) -> Vec<TextEffect> {
         self.facts_are(facts);
-        let unnumbered = self.sheet.rows().any(|row| row.line.is_none());
-        if facts.counted && unnumbered && self.asked.is_none() {
-            return self.ask(Place::Row(self.sheet.top().row), Goal::Keep);
-        }
-        Vec::new()
+        self.fill()
     }
 
-    /// The file could not be read on.
-    fn failed(&mut self, error: TextError) {
-        self.asked = None;
+    /// The file could not be read on, nor `question` be answered.
+    fn failed(&mut self, error: TextError, question: Option<u64>) {
+        if error == TextError::Cancelled {
+            return;
+        }
+        if self
+            .asked
+            .is_some_and(|(asked, ..)| Some(asked) == question)
+        {
+            self.asked = None;
+            // There is nothing to show, and nothing more comes.
+            if self.sheet.is_empty() {
+                self.opened = Some(Err(NoText::Unavailable));
+            }
+        }
         self.note = match error {
             TextError::Changed => Some(Note::Changed),
             TextError::Gone => Some(Note::Gone),
@@ -560,6 +583,10 @@ impl TextViewer {
     // --- Moving ---------------------------------------------------------------------------------
 
     fn move_by(&mut self, count: usize, back: bool) -> Vec<TextEffect> {
+        // Whoever moves on does not wait any more for a line that is not counted up to.
+        if matches!(self.asked, Some((_, Place::Line(_), _))) {
+            self.asked = None;
+        }
         self.sheet.move_by(count, back);
         self.fill()
     }
@@ -587,7 +614,7 @@ impl TextViewer {
 
     /// The bar beside the text was taken to `at`, from 0 to 1.
     pub fn bar_to(&mut self, at: f64) -> Vec<TextEffect> {
-        if at > 0.999 {
+        if at >= 1.0 {
             return self.go_to_end();
         }
         self.ask(Place::Byte(self.sheet.byte_of_bar(at)), Goal::Top)
@@ -598,6 +625,7 @@ impl TextViewer {
     }
 
     fn go_to_start(&mut self) -> Vec<TextEffect> {
+        self.sheet.to_left_edge();
         let start = self.facts().map_or(0, |facts| facts.start);
         self.ask(Place::Byte(start), Goal::Top)
     }
@@ -703,11 +731,15 @@ impl TextViewer {
         if settings == self.settings {
             return Vec::new();
         }
+        let mut effects = Vec::new();
         if settings.wrap != self.settings.wrap {
             self.sheet.set_wraps(settings.wrap);
+            effects.push(TextEffect::KeepWrap(settings.wrap));
+        }
+        if settings.zoom != self.settings.zoom {
+            effects.push(TextEffect::KeepZoom(settings.zoom));
         }
         self.settings = settings;
-        let mut effects = vec![TextEffect::Kept(settings)];
         effects.extend(self.fill());
         effects
     }
@@ -716,18 +748,29 @@ impl TextViewer {
     /// a log has grown there.
     fn reload(&mut self) -> Vec<TextEffect> {
         let (at, shows) = self.sheet.bar();
-        self.again = match self.facts() {
-            Some(_) if at >= 1.0 && shows < 1.0 => Some(Place::End),
-            Some(_) => Some(Place::Byte(self.sheet.top().row)),
-            None => None,
-        };
+        if self.sheet.is_empty() {
+            // It was to be read already, and did not show yet: it goes on to the same place.
+            let asked = self.asked.map(|(_, place, _)| place);
+            self.again = self.again.or(asked);
+        } else {
+            self.again = Some(if at >= 1.0 && shows < 1.0 {
+                Place::End
+            } else {
+                Place::Byte(self.sheet.top().row)
+            });
+            self.finding.from = self.origin();
+        }
         self.open_file()
     }
 
     /// Reads the file in `encoding`, or in the one it seems to be in, at the place that shows.
     pub fn choose(&mut self, encoding: Option<&'static Encoding>) -> Vec<TextEffect> {
         self.encoding = encoding;
-        self.reload()
+        let effects = self.reload();
+        // The same row has other bytes in its text now.
+        self.finding.from.at = 0;
+        self.finding.last = None;
+        effects
     }
 
     // --- Picking --------------------------------------------------------------------------------
@@ -802,27 +845,46 @@ impl TextViewer {
     }
 
     /// Picks the next line with those that are picked, or the one before (Shift with an arrow);
-    /// the first one of the screen when there is none.
+    /// when nothing is, the one that was pressed last, or the first one of the screen.
     fn pick_on(&mut self, back: bool) -> Vec<TextEffect> {
-        let head = self.picked.map(|picked| picked.head.0.row);
-        let rows: Vec<&Row> = self.sheet.rows().collect();
-        let at = head.and_then(|head| rows.iter().position(|row| row.start == head));
-        let row = match (at, back) {
-            (Some(at), true) => rows.get(at.saturating_sub(1)),
-            (Some(at), false) => rows.get(at + 1).or(rows.get(at)),
-            (None, _) => rows.iter().find(|row| row.start == self.sheet.top().row),
+        let whole = |start: u64| {
+            let mut rows = self.sheet.rows();
+            rows.find(|row| row.start == start).map(whole_row)
         };
-        let Some(row) = row else {
+        let (anchor, head) = match self.picked {
+            Some(picked) if self.has_selection() => {
+                let start = picked.head.0.row;
+                let rows: Vec<&Row> = self.sheet.rows().collect();
+                let Some(at) = rows.iter().position(|row| row.start == start) else {
+                    // Far from what shows: it comes on the screen first.
+                    return self.show(picked.head.0);
+                };
+                let next = if back {
+                    rows.get(at.saturating_sub(1))
+                } else {
+                    rows.get(at + 1).or(rows.get(at))
+                };
+                // What was picked by letters or words is picked by lines from now on.
+                let row = Point {
+                    row: picked.anchor.0.row,
+                    at: 0,
+                };
+                let anchor = whole(row.row).unwrap_or((row, picked.anchor.1));
+                (Some(anchor), next.map(|row| whole_row(row)))
+            }
+            pressed => {
+                let pressed = pressed.map(|picked| picked.head.0);
+                let pressed = pressed.filter(|point| self.sheet.shows(*point));
+                (None, whole(pressed.unwrap_or(self.sheet.top()).row))
+            }
+        };
+        let Some(head) = head else {
             return Vec::new();
         };
-        let head = whole_row(row);
-        self.picked = Some(match self.picked {
-            Some(picked) if picked.grain == Grain::Row && at.is_some() => Picked { head, ..picked },
-            _ => Picked {
-                grain: Grain::Row,
-                anchor: head,
-                head,
-            },
+        self.picked = Some(Picked {
+            grain: Grain::Row,
+            anchor: anchor.unwrap_or(head),
+            head,
         });
         self.show(head.0)
     }
@@ -866,6 +928,8 @@ impl TextViewer {
         self.bar = Some(Bar::Find);
         self.finding.from = self.origin();
         if let Some(words) = others {
+            // As they are: no pattern is meant.
+            self.finding.wording.regex = false;
             self.finding.wording.text = words;
         }
         self.look(None, false)
@@ -879,12 +943,14 @@ impl TextViewer {
         words.filter(|words| !words.is_empty()).map(str::to_owned)
     }
 
-    /// Where a search begins: at the place it is at, at what is picked, or at the top.
+    /// Where a search begins: at the place it is at, at what is picked on the screen, or at the
+    /// top of that.
     fn origin(&self) -> Point {
         let hit = self.finding.searched.as_ref().and_then(Searched::current);
-        let picked = self.picked.map(|picked| picked.range().0);
+        let picked = self.picked.filter(|_| self.has_selection());
+        let picked = picked.map(|picked| picked.range().0);
         hit.map(|hit| Point::of(&hit))
-            .or(picked)
+            .or(picked.filter(|from| self.sheet.shows(*from)))
             .unwrap_or_else(|| self.sheet.top())
     }
 
@@ -893,7 +959,8 @@ impl TextViewer {
         if was != Some(Bar::Find) {
             return Vec::new();
         }
-        self.finding.searched = None;
+        let searched = self.finding.searched.take();
+        self.finding.last = searched.and_then(|searched| searched.current());
         self.finding.wrong = false;
         vec![TextEffect::Ask(Ask::StopSearch)]
     }
@@ -916,6 +983,7 @@ impl TextViewer {
         } = &self.finding.wording;
         let pattern = ContentPattern::new(text, *regex, !exact_case);
         self.finding.wrong = pattern.is_err();
+        self.finding.stays = false;
         let Ok(Some(pattern)) = pattern else {
             self.finding.searched = None;
             return vec![TextEffect::Ask(Ask::StopSearch)];
@@ -938,14 +1006,26 @@ impl TextViewer {
             .searched
             .as_mut()
             .and_then(|searched| searched.found(hits));
-        first.map_or_else(Vec::new, |hit| self.show(Point::of(&hit)))
+        match first {
+            Some(_) if std::mem::take(&mut self.finding.stays) => Vec::new(),
+            Some(hit) => self.show(Point::of(&hit)),
+            None => Vec::new(),
+        }
     }
 
     /// Goes to the next place that was found, or to the one before.
     pub fn turn(&mut self, back: bool) -> Vec<TextEffect> {
         let Some(searched) = self.finding.searched.as_mut() else {
-            // Nothing is looked for: what is picked is, or what is written next.
-            return self.open_find();
+            // Nothing is looked for: what is picked is, or the search that was closed goes on, or
+            // what is written next is looked for.
+            let words = self.picked_words();
+            let is_same = words.is_none_or(|words| words == self.finding.wording.text);
+            let last = self.finding.last.take().filter(|_| is_same);
+            if last.is_none() || self.bar == Some(Bar::Find) {
+                return self.open_find();
+            }
+            self.bar = Some(Bar::Find);
+            return self.look(last, back);
         };
         match searched.turn(back) {
             Turn::To(hit) => {
@@ -972,7 +1052,9 @@ impl TextViewer {
         let (count, place) = searched.count();
         match (searched.ended(), place) {
             (None, _) => Tally::Looking(count),
-            (Some(Ended::Enough), _) => Tally::Many(count),
+            // Why it was cut short is told in the place of what is known of the file.
+            (Some(Ended::Cut), _) if count == 0 => Tally::Nothing,
+            (Some(Ended::Enough | Ended::Cut), _) => Tally::Many(count),
             (Some(Ended::All), Some(place)) => Tally::All(place, count),
             (Some(Ended::All), None) => Tally::None,
         }
@@ -1033,14 +1115,14 @@ impl TextViewer {
         let Line { row, laid, line } = line;
         let span = laid.span(line);
         let (left, width) = (self.sheet.left(), self.sheet.width());
-        let place = |range: Range<usize>| {
+        let ends = |range: Range<usize>| {
             let from = laid.x_of(line, range.start.max(span.start));
             let to = laid.x_of(line, range.end.min(span.end));
-            // Within the room: what is far outside has no place on a screen.
-            let (from, to) = (
-                (from - left).clamp(-2.0, width),
-                (to - left).clamp(-2.0, width),
-            );
+            (from - left, to - left)
+        };
+        // Within the room: what is far outside has no place on a screen.
+        let place = |(from, to): (f32, f32)| {
+            let (from, to) = (from.clamp(-2.0, width), to.clamp(-2.0, width));
             (from, to - from)
         };
         let is_last = line + 1 == laid.count();
@@ -1052,7 +1134,7 @@ impl TextViewer {
             if outside || begin > span.end || end < span.start || (begin, past) == (end, false) {
                 return None;
             }
-            let (x, long) = place(begin..end);
+            let (x, long) = place(ends(begin..end));
             // The end of the line is picked too: some more shows for it.
             let more = if past && is_last {
                 0.5 * self.sheet.size()
@@ -1068,8 +1150,10 @@ impl TextViewer {
                 .marks(row)
                 .into_iter()
                 .filter(|(range, _)| range.start < span.end && range.end > span.start)
-                .map(|(range, current)| {
-                    let (x, long) = place(range);
+                .map(|(range, current)| (ends(range), current))
+                .filter(|((from, to), _)| *to > 0.0 && *from < width)
+                .map(|(ends, current)| {
+                    let (x, long) = place(ends);
                     (x, long, current)
                 })
                 .collect(),

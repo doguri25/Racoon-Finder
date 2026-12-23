@@ -30,11 +30,10 @@ export enum TextAct {
     close-bar,
 }
 
-// What was found in a line: where it begins, and whether it is the place the search is at.
+// Where something is in a line, and how long it is.
 export struct TextMark {
     x: length,
     width: length,
-    current: bool,
 }
 
 // A line of the screen.
@@ -44,7 +43,9 @@ export struct TextLineView {
     text: string,
     // Where the text begins: left of its room, when some of its first character is out of sight.
     x: length,
+    // What was found in it, and the place among it that the search is at.
     marks: [TextMark],
+    current: TextMark,
     // What of it is picked; nothing when it is 0 wide.
     picked-x: length,
     picked-width: length,
@@ -160,30 +161,42 @@ component PlaceBar inherits Rectangle {
     visible: root.shows < 1;
 
     thumb := Rectangle {
-        x: touch.pressed || touch.has-hover ? 3px : 5px;
-        y: (touch.pressed ? root.dragged : root.at) * root.free;
+        x: touch.drags || touch.has-hover ? 3px : 5px;
+        y: (touch.drags ? root.dragged : root.at) * root.free;
         width: parent.width - 2 * self.x;
         height: root.thumb-height;
         border-radius: self.width / 2;
-        background: touch.pressed || touch.has-hover ? Theme.muted : Theme.faint;
+        background: touch.drags || touch.has-hover ? Theme.muted : Theme.faint;
     }
     touch := TouchArea {
-        // How far under the top of the thumb it was taken.
+        // How far under the top of the thumb it was taken, and that it is held: with the left
+        // button, not another one.
         property <length> hold;
+        property <bool> drags;
 
         function drag() {
             root.dragged = clamp((self.mouse-y - self.hold) / root.free, 0, 1);
             root.moved(root.dragged);
         }
         pointer-event(event) => {
-            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                // Beside the thumb, its middle comes under the pointer.
-                self.hold = self.mouse-y >= thumb.y && self.mouse-y < thumb.y + thumb.height ? self.mouse-y - root.at * root.free : root.thumb-height / 2;
-                self.drag();
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                root.dragged = root.at;
+                self.drags = true;
+                if (self.mouse-y >= thumb.y && self.mouse-y < thumb.y + thumb.height) {
+                    self.hold = self.mouse-y - root.at * root.free;
+                } else {
+                    // Beside the thumb, its middle comes under the pointer.
+                    self.hold = root.thumb-height / 2;
+                    self.drag();
+                }
+            } else if (event.kind == PointerEventKind.cancel || (event.button == PointerEventButton.left && event.kind == PointerEventKind.up)) {
+                self.drags = false;
             }
         }
         moved => {
-            self.drag();
+            if (self.drags) {
+                self.drag();
+            }
         }
     }
 }
@@ -282,9 +295,9 @@ export component TextWindow inherits Window {
     // A key while the window has the keys, or a field of it: true when the viewer used it.
     callback key(text: string, ctrl: bool, shift: bool, alt: bool, meta: bool, in-field: bool) -> bool;
     callback wheel(x: length, y: length);
-    // The pointer was pressed on the text (`x` below 0 on the numbers), with Shift, or twice; or it
-    // moved, or stays outside, while it is down.
-    callback pressed(x: length, y: length, more: bool, twice: bool);
+    // The pointer was pressed on the text (`x` below 0 on the numbers), with Shift or without; or
+    // it moved, or stays outside, while it is down.
+    callback pressed(x: length, y: length, more: bool);
     callback dragged(x: length, y: length);
     callback bar-moved(at: float);
     callback room-changed();
@@ -485,9 +498,9 @@ export component TextWindow inherits Window {
                         accessible-role: none;
                     }
                 }
-                for mark in line.marks: Rectangle {
-                    x: mark.x;
-                    width: mark.current ? max(2px, mark.width) : 0px;
+                if line.current.width > 0px: Rectangle {
+                    x: line.current.x;
+                    width: max(2px, line.current.width);
                     height: 100%;
                     clip: true;
                     border-radius: 2px;
@@ -496,7 +509,7 @@ export component TextWindow inherits Window {
                     Text {
                         x: line.x - parent.x;
                         height: 100%;
-                        text: mark.current ? line.text : "";
+                        text: line.text;
                         color: Theme.on-accent;
                         font-size: root.text-size;
                         font-family: PreviewFont.mono;
@@ -507,25 +520,30 @@ export component TextWindow inherits Window {
             }
         }
         pointer := TouchArea {
-            // Lines are picked, by their numbers.
+            // The left button is held, after it was pressed on the text or on the numbers.
+            property <bool> picks;
             property <bool> on-numbers;
+            // Over a window that fills the screen there is no room to go above the text.
+            property <length> reach: root.fills-screen && self.mouse-y < 1px ? -1px : self.mouse-y;
             // How far the wheel turned, with Ctrl or ⌘ held, since the size of the text changed.
             property <length> turned;
 
             enabled: root.shown;
             mouse-cursor: self.mouse-x < root.number-width ? MouseCursor.default : MouseCursor.text;
             pointer-event(event) => {
-                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
                     keys-of-window.focus();
+                    self.picks = true;
                     self.on-numbers = self.mouse-x < root.number-width;
-                    root.pressed(self.mouse-x - root.number-width, self.mouse-y, event.modifiers.shift, false);
+                    root.pressed(self.mouse-x - root.number-width, self.mouse-y, event.modifiers.shift);
+                } else if (event.kind == PointerEventKind.cancel || (event.button == PointerEventButton.left && event.kind == PointerEventKind.up)) {
+                    self.picks = false;
                 }
             }
-            double-clicked => {
-                root.pressed(self.mouse-x - root.number-width, self.mouse-y, false, true);
-            }
             moved => {
-                root.dragged(self.mouse-x - root.number-width, self.mouse-y);
+                if (self.picks) {
+                    root.dragged(self.mouse-x - root.number-width, self.reach);
+                }
             }
             scroll-event(event) => {
                 if (event.modifiers.control) {
@@ -548,9 +566,9 @@ export component TextWindow inherits Window {
         // While the pointer is held outside, the text goes on under it.
         Timer {
             interval: 40ms;
-            running: pointer.pressed && (pointer.mouse-y < 0px || pointer.mouse-y > stage.height || (!pointer.on-numbers && (pointer.mouse-x < root.number-width || pointer.mouse-x > root.number-width + root.room-width)));
+            running: pointer.picks && (pointer.reach < 0px || pointer.reach > stage.height || (!pointer.on-numbers && (pointer.mouse-x < root.number-width || pointer.mouse-x > root.number-width + root.room-width)));
             triggered => {
-                root.dragged(pointer.mouse-x - root.number-width, pointer.mouse-y);
+                root.dragged(pointer.mouse-x - root.number-width, pointer.reach);
             }
         }
         place := PlaceBar {
@@ -740,7 +758,8 @@ export component TextWindow inherits Window {
                 hint: Tr.text-line;
                 label: Tr.text-line;
                 key(event) => {
-                    root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta, true) ? accept : reject
+                    // Enter goes there, with Shift too, which goes back in the search.
+                    event.text == Key.Return ? reject : root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta, true) ? accept : reject
                 }
                 accepted(text) => {
                     root.line-chosen(text);

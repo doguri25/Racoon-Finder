@@ -801,7 +801,7 @@ pub fn text_field_key(text: &str, mods: Mods, os: Os) -> Option<TextKey> {
     if mods == SHIFT && text.chars().eq([char::from(Key::Return)]) {
         return Some(TextKey::FindPrevious);
     }
-    let types = mods.shift || mods == Mods::NONE || mods == ALT;
+    let types = !mods.ctrl && !mods.meta;
     if types && !text.chars().any(|c| c.is_control() || is_private_use(c)) {
         return None;
     }
@@ -2904,6 +2904,9 @@ mod tests {
             (text("a"), CTRL),
             (text("c"), CTRL),
             (key(Key::Return), NONE),
+            // Letters of other layouts, with Shift and Alt.
+            (text("Z"), Mods { alt: true, ..SHIFT }),
+            (text("ł"), ALT),
         ] {
             assert_eq!(does(&text, mods), None, "{text:?} {mods:?}");
         }

@@ -1,11 +1,17 @@
 //! The bytes of an open file, read where they are wanted.
 
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::io::{Cursor, Read as _, Seek as _, SeekFrom};
 use std::time::SystemTime;
 
 use rf_vfs::ReadStream;
 
 use super::TextError;
+
+/// What a system says of its own files (`/proc`, `/sys`) is no length: 0, or this. A file that is
+/// said to have no more is read to see.
+const UNTOLD: u64 = 4096;
+/// The most that is read of such a file.
+const MOST_UNTOLD: u64 = 16 * 1024 * 1024;
 
 /// An open file as it was when it was opened. It is read through its handle and never mapped into
 /// memory: a mapped file that another program cuts short would take the app down.
@@ -19,13 +25,24 @@ pub(super) struct Source {
 
 impl Source {
     pub(super) fn new(mut stream: Box<dyn ReadStream>) -> Result<Source, TextError> {
-        let (length, changed) = match stream.size_and_time() {
+        let (mut length, mut changed) = match stream.size_and_time() {
             Ok(Some(told)) => told,
             _ => (
                 stream.seek(SeekFrom::End(0)).map_err(|_| TextError::Gone)?,
                 None,
             ),
         };
+        if length <= UNTOLD {
+            let mut bytes = Vec::new();
+            let read = stream
+                .seek(SeekFrom::Start(0))
+                .and_then(|_| stream.by_ref().take(MOST_UNTOLD).read_to_end(&mut bytes));
+            let has = super::wide(bytes.len());
+            if read.is_ok() && has != length {
+                (length, changed) = (has, None);
+                stream = Box::new(Cursor::new(bytes));
+            }
+        }
         Ok(Source {
             stream,
             length,

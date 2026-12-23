@@ -103,6 +103,10 @@ impl Sheet {
             if !same || room.size.to_bits() != self.room.size.to_bits() {
                 self.lay_anew();
             }
+            // The same letters stay at the left edge.
+            if self.room.size > 0.0 {
+                self.left *= room.size / self.room.size;
+            }
             self.room = room;
             self.settle();
         }
@@ -277,15 +281,23 @@ impl Sheet {
         }
     }
 
+    /// Whether the line of `point` is on the screen.
+    pub fn shows(&self, point: Point) -> bool {
+        if self.rows.is_empty() || !self.has(point) {
+            return false;
+        }
+        let at = self.line_at(self.find(point));
+        let first = self.first();
+        at >= first && at <= self.away(first, self.whole_lines() - 1, false)
+    }
+
     /// `point` is on the screen: a third from its top, when it was not there.
     pub fn show(&mut self, point: Point) {
         if self.rows.is_empty() {
             return;
         }
         let at = self.line_at(self.find(point));
-        let first = self.first();
-        let last = self.away(first, self.whole_lines() - 1, false);
-        if at < first || at > last {
+        if !self.shows(point) {
             let top = self.away(at, self.whole_lines() / 3, true);
             self.begin_with(top);
             self.settle();
@@ -320,6 +332,11 @@ impl Sheet {
             };
             self.left = (self.left + x).clamp(0.0, most);
         }
+    }
+
+    /// The beginnings of the lines show.
+    pub fn to_left_edge(&mut self) {
+        self.left = 0.0;
     }
 
     pub fn left(&self) -> f32 {

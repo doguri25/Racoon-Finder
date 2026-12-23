@@ -13,6 +13,7 @@
 //! All of it blocks: call it on a worker thread.
 
 use std::ops::ControlFlow;
+use std::time::{Duration, Instant};
 
 use encoding_rs::{Encoding, UTF_8};
 use rf_vfs::{CancelToken, ReadStream};
@@ -32,8 +33,15 @@ use source::Source;
 const NEAR: usize = 64 * 1024;
 /// How much is read at a time while the file is counted or searched.
 const FAR: usize = 1024 * 1024;
-/// How much of the file one [`TextFile::count_on`] counts.
+/// How much of the file one [`TextFile::count_on`] counts, and how long it goes on with that on a
+/// drive that is slow.
 const TURN: u64 = 8 * 1024 * 1024;
+const TURN_TIME: Duration = Duration::from_millis(50);
+/// How many bytes tell an encoding, from the first that is not ASCII on.
+const TELLING: usize = 4096;
+/// Bytes below this one are characters of their own in every encoding but UTF-16: spaces, signs and
+/// line ends.
+const SIGNS: u8 = 0x30;
 
 /// Why a file cannot be read on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,7 +147,10 @@ impl TextFile {
         encoding: Option<&'static Encoding>,
     ) -> Result<Option<TextFile>, TextError> {
         let mut source = Source::new(stream)?;
-        let first = source.read(0, u64::MAX, NEAR)?;
+        let mut first = source.read(0, u64::MAX, NEAR)?;
+        if past_ascii(&first).is_some_and(|at| first.len() - at < TELLING) {
+            first = source.read(0, u64::MAX, NEAR + TELLING)?;
+        }
         let whole = wide(first.len()) == source.length();
         let (told, mark) = if let Some(chosen) = encoding {
             let marked = Encoding::for_bom(&first).filter(|(marked, _)| *marked == chosen);
@@ -195,25 +206,29 @@ impl TextFile {
     }
 
     /// Counts the lines of the next part of the file, and gives whether that was the last.
-    pub fn count_on(&mut self) -> Result<bool, TextError> {
-        if self.index.done {
-            return Ok(true);
+    pub fn count_on(&mut self, cancel: &CancelToken) -> Result<bool, TextError> {
+        let begun = Instant::now();
+        let turn = self.index.counted.at + TURN;
+        while !self.index.done {
+            checkpoint(cancel)?;
+            self.count_part()?;
+            if self.index.counted.at >= turn || begun.elapsed() >= TURN_TIME {
+                break;
+            }
         }
+        Ok(self.index.done)
+    }
+
+    fn count_part(&mut self) -> Result<(), TextError> {
         let from = self.index.counted;
-        let until = from.at + TURN;
         // The index is out of the way while the file is read.
         let mut index = std::mem::replace(&mut self.index, Index::new(from.at));
-        let counted = self.each_row(from, u64::MAX, FAR, |found| {
-            if found.walk.at >= until {
-                return ControlFlow::Break(());
-            }
-            index.note(&found.walk);
-            ControlFlow::Continue(())
-        });
+        let until = from.at + wide(FAR);
+        let counted = self.each_row_until(from, until, u64::MAX, |found| index.note(&found.walk));
         self.index = index;
         self.index.counted = counted?;
         self.index.done = self.index.counted.at >= self.end();
-        Ok(self.index.done)
+        Ok(())
     }
 
     /// Up to `count` rows from `from` on.
@@ -260,18 +275,19 @@ impl TextFile {
 
     /// Where the line with this number, from 1, begins; `None` when it was not counted.
     pub fn line_start(&mut self, line: u64) -> Result<Option<u64>, TextError> {
-        let Some(from) = self.index.before_line(line) else {
+        let Some((from, until)) = self.index.around_line(line) else {
             return Ok(None);
         };
         let mut found = None;
-        self.each_row(from, u64::MAX, NEAR, |Found { walk, .. }| {
+        self.each_row(from, until, NEAR, |Found { walk, .. }| {
             if !walk.continues && walk.lines == Some(line - 1) {
                 found = Some(walk.at);
                 return ControlFlow::Break(());
             }
             ControlFlow::Continue(())
         })?;
-        Ok(found)
+        // It was there when the file was counted.
+        found.map(Some).ok_or(TextError::Changed)
     }
 
     /// The text from `from` to `to`, where rows begin, as it is in the file, line ends and all.
@@ -280,7 +296,7 @@ impl TextFile {
         let mut at = from;
         while at < to.min(self.end()) {
             checkpoint(cancel)?;
-            let read = self.read(at, to, FAR)?;
+            let read = self.read(at, to, FAR, true)?;
             at += wide(read.len());
             bytes.extend(read);
         }
@@ -288,16 +304,74 @@ impl TextFile {
     }
 
     /// Reads as [`Source::read`] does, and tells the encoding by the first bytes that are not
-    /// ASCII.
-    fn read(&mut self, from: u64, end: u64, most: usize) -> Result<Vec<u8>, TextError> {
+    /// ASCII. `begins` when a character begins at `from`, which is not known everywhere.
+    fn read(
+        &mut self,
+        from: u64,
+        end: u64,
+        most: usize,
+        begins: bool,
+    ) -> Result<Vec<u8>, TextError> {
         let bytes = self.source.read(from, end, most)?;
-        if self.encoding.is_none() && !bytes.is_ascii() {
-            // A NUL far into a log makes it no other file.
-            let told = rf_search::unmarked_encoding(&bytes, false).unwrap_or(UTF_8);
+        if self.encoding.is_none()
+            && !bytes.is_ascii()
+            && let Some(told) = self.told_by(from, &bytes, begins)?
+        {
             self.encoding = Some(told);
             self.shape = Shape::of(told);
         }
         Ok(bytes)
+    }
+
+    /// The encoding that `bytes`, which are at `from`, and what follows them seem to be in; `None`
+    /// when no character of them tells.
+    fn told_by(
+        &mut self,
+        from: u64,
+        bytes: &[u8],
+        begins: bool,
+    ) -> Result<Option<&'static Encoding>, TextError> {
+        let skipped = if begins {
+            0
+        } else if let Some(own) = (0..bytes.len()).find(|at| is_own(bytes, *at)) {
+            own + 1
+        } else {
+            // The rest of a character of UTF-8.
+            let rest = |byte: &&u8| **byte & 0xC0 == 0x80;
+            bytes.iter().take(3).take_while(rest).count()
+        };
+        let Some(first) = past_ascii(&bytes[skipped..]) else {
+            return Ok(None);
+        };
+        let first = skipped + first;
+        // The last bytes that were read may be the beginning of a character, and tell nothing.
+        let mut telling = bytes[first..].to_vec();
+        if telling.len() < TELLING {
+            telling = self.source.read(from + wide(first), u64::MAX, TELLING)?;
+        }
+        // A NUL far into a log makes it no other file.
+        telling.retain(|byte| *byte != 0);
+        Ok(rf_search::unmarked_encoding(&telling, false))
+    }
+
+    /// Goes through the rows that begin from `from` to `until`, and end before `end`, with the bytes
+    /// of each. Gives the row that comes next.
+    fn each_row_until(
+        &mut self,
+        from: Walk,
+        until: u64,
+        end: u64,
+        mut each: impl FnMut(&Found<'_>),
+    ) -> Result<Walk, TextError> {
+        // Some more is read, so that the last of them is whole, and not another block.
+        let end = end.min(until.saturating_add(wide(2 * ENOUGH)));
+        self.each_row(from, end, FAR, |found| {
+            if found.walk.at >= until {
+                return ControlFlow::Break(());
+            }
+            each(&found);
+            ControlFlow::Continue(())
+        })
     }
 
     /// Goes through the rows from `from` to `end`, or the end of the file, with the bytes of each,
@@ -312,12 +386,18 @@ impl TextFile {
         let end = end.min(self.end());
         let mut walk = from;
         while walk.at < end {
-            let bytes = self.read(walk.at, end, step.max(ENOUGH))?;
+            // In a line that is not counted the row may begin anywhere.
+            let begins = !walk.continues || walk.lines.is_some();
+            let bytes = self.read(walk.at, end, step.max(ENOUGH), begins)?;
             let last = walk.at + wide(bytes.len()) >= end;
             let mut rest = &bytes[..];
             while !rest.is_empty()
-                && let Some(span) = self.shape.row(rest, last)
+                && let Some(mut span) = self.shape.row(rest, last)
             {
+                if walk.at + wide(span.text) == end && end < self.end() {
+                    // It is cut here; its line goes on.
+                    span.ends = false;
+                }
                 let found = Found {
                     walk,
                     span,
@@ -365,7 +445,7 @@ impl TextFile {
             if from <= self.start {
                 return Ok(start);
             }
-            let bytes = self.read(from, at, back)?;
+            let bytes = self.read(from, at, back, false)?;
             if let Some(line) = self.first_line(&bytes, at == self.end()) {
                 return Ok(Walk {
                     at: from + wide(line),
@@ -373,10 +453,21 @@ impl TextFile {
                     continues: false,
                 });
             }
+            // In the middle of a very long line any character will do, if one can be told.
+            let own = |at: &usize| bytes[*at] != b'\r' && is_own(&bytes, *at);
+            if back == FAR
+                && !self.shape.is_read_back()
+                && let Some(own) = (0..bytes.len()).rev().find(own)
+            {
+                return Ok(Walk {
+                    at: from + wide(own + 1),
+                    lines: None,
+                    continues: bytes[own] != b'\n',
+                });
+            }
         }
-        // In the middle of a very long line: any character will do.
         let from = self.whole(at.saturating_sub(4));
-        let bytes = self.read(from, u64::MAX, ENOUGH)?;
+        let bytes = self.read(from, u64::MAX, ENOUGH, false)?;
         let into = near(at - from).min(bytes.len());
         let into = into - into % self.shape.unit();
         let into = into - self.shape.into_character(&bytes, into);
@@ -420,6 +511,19 @@ pub fn is_no_text(text: &str) -> bool {
         }
     }
     controls * 100 > all
+}
+
+/// Whether the byte at `at` of `bytes` is surely a character of its own, so that another one begins
+/// after it: a sign, or an ASCII byte after another one, of which only the first may be the end of
+/// a longer character. Not for UTF-16.
+fn is_own(bytes: &[u8], at: usize) -> bool {
+    let is_ascii = |at: usize| bytes[at].is_ascii();
+    bytes[at] < SIGNS || (is_ascii(at) && at.checked_sub(1).is_some_and(is_ascii))
+}
+
+/// Where the first of `bytes` is that is not ASCII.
+fn past_ascii(bytes: &[u8]) -> Option<usize> {
+    bytes.iter().position(|byte| !byte.is_ascii())
 }
 
 fn decoded(encoding: &'static Encoding, bytes: &[u8]) -> String {

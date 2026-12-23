@@ -740,6 +740,17 @@ fn is_folder(vfs: &Vfs, path: &VPath) -> bool {
     }
 }
 
+/// What the file `path` is, or the one that a link there leads to: that one is read, so its size,
+/// its time and where it is stored are what counts. Of a link that cannot be followed, the link.
+/// Blocks.
+pub fn followed(provider: &dyn Provider, path: &VPath) -> rf_core::Result<Entry> {
+    let entry = provider.stat(path)?;
+    if entry.kind != EntryKind::Symlink {
+        return Ok(entry);
+    }
+    Ok(provider.stat_target(path).unwrap_or(entry))
+}
+
 /// Whether what failed with `kind` needs a password.
 pub fn is_locked(kind: ErrorKind) -> bool {
     matches!(kind, ErrorKind::PasswordNeeded | ErrorKind::PasswordWrong)
