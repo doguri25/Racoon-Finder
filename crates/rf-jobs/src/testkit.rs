@@ -1069,7 +1069,7 @@ impl Provider for FaultyProvider {
 
     fn mount(&self, path: &VPath) -> Option<Mount> {
         let drive = self.faults.iter().find_map(|fault| match fault {
-            Fault::Drive { under, .. } if path.starts_with(under) => under.as_local(),
+            Fault::Drive { under, .. } if path.starts_with(under) => under.to_extended_length(),
             _ => None,
         });
         match drive {
@@ -1108,7 +1108,8 @@ impl Provider for FaultyProvider {
 
     fn is_mounted(&self, mount: &Mount) -> bool {
         let drive = self.faults.iter().any(|fault| {
-            matches!(fault, Fault::Drive { under, .. } if under.as_local() == Some(mount.root()))
+            matches!(fault, Fault::Drive { under, .. }
+                if under.to_extended_length().as_deref() == Some(mount.root()))
         });
         if !drive {
             return self.inner.is_mounted(mount);

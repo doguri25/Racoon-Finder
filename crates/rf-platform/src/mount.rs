@@ -270,7 +270,9 @@ mod imp {
     /// The number the volume at `root` got when it was formatted, and its file system.
     pub(super) fn identity(root: &Path) -> io::Result<Identity> {
         let _quiet = Quiet::new();
-        let root = wide(root.as_os_str());
+        // The system wants the separator at the end, which the path of a share or of a folder that a
+        // volume is mounted on loses when it is kept elsewhere.
+        let root = wide(root.join("").as_os_str());
         let mut serial = 0_u32;
         let mut name = [0_u16; FS_NAME_LEN];
         // SAFETY: `root` is NUL-terminated and outlives the call, `serial` is a live, writable
@@ -325,6 +327,9 @@ mod tests {
         assert!(mount.root().is_dir());
         // The volume of what is not there yet is that of the folder it would be in.
         assert_eq!(Mount::of(&path.join("a/b/c.txt")).unwrap(), mount);
+        // As something else keeps it: without a separator at its end.
+        let bare = mount.root().to_str().unwrap().trim_end_matches('\\');
+        assert!(Mount::new(bare, mount.id()).is_there());
         // Another volume in the same place, and none at all.
         assert!(!Mount::new(mount.root(), "another").is_there());
         assert!(!Mount::new(path.join("gone"), mount.id.clone()).is_there());

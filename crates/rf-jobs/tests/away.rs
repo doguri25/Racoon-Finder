@@ -194,10 +194,13 @@ fn what_a_drive_did_not_keep_of_what_was_done_is_made_again() {
             if lost.is_dir() {
                 std::fs::remove_dir_all(lost).unwrap();
             } else if what == "t/2" {
-                // It has the bytes, under the name they were written to: the first of the job.
+                // It has the bytes, under the name they were written to: the first of the job, or
+                // the second when the disk lists the folder beside it first.
+                let mut listed = std::fs::read_dir(f.src.join("t")).unwrap();
+                let first = listed.next().unwrap().unwrap().file_name();
                 let last = &temp_files(&f.dst)[0];
-                let number = last.rfind('-').unwrap() + 1;
-                let temp = format!("{}0.rfpart", &last[..number]);
+                let end = last.rfind('-').unwrap() + 1;
+                let temp = format!("{}{}.rfpart", &last[..end], u8::from(first != "2"));
                 std::fs::rename(lost, f.dst.join("t").join(temp)).unwrap();
             } else {
                 std::fs::remove_file(lost).unwrap();
