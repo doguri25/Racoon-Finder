@@ -55,7 +55,7 @@ use crate::properties::MeasureRequest;
 use crate::selection::Pick;
 use crate::settings::{
     DragDefault, FilterBy, Found, OnError, OpenIn, PdfSettings, PhotoSettings, PickStart, Session,
-    SessionPane, TextSettings, Waiting,
+    SessionPane, TextSettings, TransferSettings, Waiting,
 };
 use crate::tree::{NodeId, Tree};
 use crate::words;
@@ -459,6 +459,10 @@ pub enum ToastAction {
 /// What the photo viewer, the text viewer and the PDF viewer do and how they show things.
 type Viewers = (PhotoSettings, TextSettings, PdfSettings);
 
+/// What the transfers do (보기 ▸ 설정 ▸ 복사와 이동): about an item that fails, carry on and list it at
+/// the end or ask about each one (XFER-09), then what is checked and which jobs run at the same time.
+type Transfers = (OnError, TransferSettings);
+
 /// The window's state on the UI thread: two panes, the one with the keyboard, whether hidden
 /// items show, and the folder tree that follows the active pane.
 #[derive(Debug)]
@@ -567,9 +571,7 @@ pub struct AppState {
     drag_default: DragDefault,
     /// A dragged move offers its undo once it is done (보기 ▸ 설정, DND-07).
     move_undo_toast: bool,
-    /// What a copy or a move does about an item that fails (보기 ▸ 설정, XFER-09): carry on and
-    /// list it at the end, or ask about each one.
-    on_error: OnError,
+    transfers: Transfers,
     /// Where the destination picker starts (보기 ▸ 설정, PICK-05).
     pick_start: PickStart,
     /// Where a folder another program asks the app to open goes (보기 ▸ 설정 ▸ 밖에서 연 폴더,
@@ -746,7 +748,7 @@ impl AppState {
             drag_mods: DragMods::default(),
             drag_default: DragDefault::default(),
             move_undo_toast: true,
-            on_error: OnError::default(),
+            transfers: Transfers::default(),
             pick_start: PickStart::default(),
             open_in: OpenIn::default(),
             retried_jobs: HashSet::new(),

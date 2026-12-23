@@ -89,12 +89,12 @@
 
 ### Task 5: 화면과 설정
 
-**Files:** Modify `crates/rf-ui/src/{settings,jobs,words}.rs`, `crates/rf-ui/src/state/{jobs,panel,tray,mod}.rs`, `crates/rf-ui/ui/{job-panel,tr}.slint`, `crates/rf-ui/i18n/{ko,en}/{jobs,ui}.ftl`, `docs/ux/keyboard.md`.
+**Files:** Create `crates/rf-ui/src/controller/transfers.rs`. Modify `crates/rf-ui/src/{settings,jobs,lib,controller}.rs`, `crates/rf-ui/src/state/{jobs,view_menu,drag,clipboard,pick,unpack,beside,mod}.rs`, `crates/rf-ui/src/controller/{menus,persist}.rs`, `crates/rf-ui/ui/tr.slint`, `crates/rf-ui/i18n/{ko,en}/ui.ftl`, `docs/ux/keyboard.md`.
 
-설정: `verify = "moves" | "always" | "never"`, `verify_with = "xxh3" | "blake3" | "sha256"`, `scheduling = "auto" | "together" | "in-order"`(기본이면 쓰지 않는다). 메뉴: 작업 패널의 ⋯ ▸ "복사한 뒤 확인", "작업 순서". 상태: "확인하는 중", "연결을 기다리는 중". 다시 실행을 묻는 창의 설명은 이어서 한다고 바뀐다.
+설정 파일의 표 `[transfers]`: `verify = "moves" | "always" | "never"`, `verify_with = "xxh3" | "blake3" | "sha256"`, `scheduling = "auto" | "together" | "in-order"`(기본이면 쓰지 않는다). 메뉴: 보기 ▸ 설정 ▸ 복사와 이동 ▸ "복사한 뒤 확인", "작업 순서". 상태: "확인하는 중", "연결을 기다리는 중". 다시 실행을 묻는 창의 설명은 이어서 한다고 바뀐다.
 
-- [ ] **Step 1: 시험을 먼저 쓴다.** `moves_are_verified_unless_the_user_says_no`, `the_bar_counts_the_reading_back`, `a_job_that_waits_for_its_drive_says_so`, `the_new_transfer_settings_round_trip`, `two_running_jobs_show_both`.
-- [ ] **Step 2:** 구현하고, 앱을 띄워 세 테마와 두 언어로 본다. 커밋 `feat: the job panel shows checking, waiting and order`.
+- [x] **Step 1: 시험을 먼저 쓴다.** `moves_are_verified_unless_the_user_says_no`, `the_picker_and_a_drop_check_what_the_settings_say`, `each_choice_of_the_menu_is_kept_and_marked`, `the_bar_counts_the_reading_back`, `a_job_that_waits_for_its_drive_says_so`, `the_new_transfer_settings_round_trip`, `two_running_jobs_show_both`.
+- [x] **Step 2:** 구현하고, 앱을 띄워 세 테마와 두 언어로 본다. 커밋 `feat: the job panel shows checking, waiting and order`.
 
 ### Task 6: 끊어 보기, 측정, 리뷰, 문서
 
@@ -124,3 +124,7 @@
   - **답이 없는 디스크:** 시간을 재지 않는다. 모르는 작업은 도는 것이 없을 때만 시작하고, 뒤의 작업도 그 작업을 앞지르지 않는다. 디스크가 답하지 않는 작업이 줄 앞에 있으면 그 작업이 시작해서 연결을 기다린다(Task 3). 연결을 기다리는 작업은 디스크를 쓰지 않는 것으로 치므로, 그동안 뒤의 작업이 먼저 간다.
   - **같은 항목을 만지는 작업은 어느 설정에서도 순서를 지킨다.** 복사를 걸고 곧바로 원본을 지우면 복사가 먼저다. 이름의 대소문자는 가리지 않는다.
   - 줄에서 앞의 64개까지만 살핀다.
+- **Task 5.** 메뉴를 작업 패널이 아니라 보기 ▸ 설정 ▸ **복사와 이동**에 두었다. 패널은 작업이 있을 때만 보여서, 처음 복사하기 전에는 고를 수 없다. 설정 메뉴에 있던 "복사·이동 오류는 파일마다 묻기"와 "복사·이동 창을 최근 위치의 첫 폴더로 열기"도 그 아래로 옮겼다.
+  - **확인 설정**은 그 뒤에 시작하는 작업부터, **작업 순서**는 이미 대기 중인 작업에도 바로 듣는다.
+  - 압축을 푸는 것은 복사로 친다. 압축 파일 안의 파일을 열려고 임시로 푸는 것은 확인하지 않는다.
+  - "다시 시도"로 만든 작업은 처음 작업의 확인 설정을 따른다.

@@ -801,8 +801,8 @@ impl Picker {
     }
 
     /// The transfer the confirm button submits, with the conflict policy chosen and links
-    /// followed or not ([`Picker::symlinks`]); `None` without a target. Its error policy is the
-    /// default one: the state sets the one of 보기 ▸ 설정 as it submits the job.
+    /// followed or not ([`Picker::symlinks`]); `None` without a target. What it does about errors and
+    /// what it checks are the defaults: the state sets those of 보기 ▸ 설정 as it submits the job.
     pub fn spec(&self) -> Option<rf_core::Result<TransferSpec>> {
         let target = self.target.as_ref()?;
         Some(TransferSpec::into_dir(

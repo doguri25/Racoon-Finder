@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use rf_archive::{Format, whole_name};
 use rf_core::{EntryKind, VPath};
-use rf_jobs::{JobSpec, TransferMode, TransferOptions, TransferSpec};
+use rf_jobs::{JobSpec, TransferMode, TransferSpec};
 
 use super::archive::{ArchiveWork, is_inside};
 use super::jobs::submit;
@@ -110,17 +110,10 @@ impl AppState {
         if items.is_empty() {
             return Vec::new();
         }
-        let options = self.unpack_options();
+        let options = self.transfer_options(TransferMode::Copy);
         match TransferSpec::into_dir(TransferMode::Copy, &items, &folder, options) {
             Ok(spec) => vec![submit(JobSpec::Transfer(spec), Some(side))],
             Err(error) => vec![Effect::Notice(words::cannot_transfer(error.kind()))],
-        }
-    }
-
-    fn unpack_options(&self) -> TransferOptions {
-        TransferOptions {
-            errors: self.error_policy(),
-            ..TransferOptions::default()
         }
     }
 
@@ -152,7 +145,7 @@ impl AppState {
                 effects.push(Effect::Notice(words::nothing_to_unpack().to_owned()));
             }
             Planned::Copies(items) => {
-                let options = self.unpack_options();
+                let options = self.transfer_options(TransferMode::Copy);
                 let spec = JobSpec::Transfer(TransferSpec::copies(items, options));
                 effects.push(submit(spec, Some(asked.origin)));
             }

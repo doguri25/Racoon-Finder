@@ -756,8 +756,7 @@ impl AppState {
         }
         let options = TransferOptions {
             conflict: ConflictPolicy::AutoRename,
-            errors: self.error_policy(),
-            ..TransferOptions::default()
+            ..self.transfer_options(mode)
         };
         match TransferSpec::into_dir(mode, &sources, &to.folder, options) {
             Ok(spec) => {

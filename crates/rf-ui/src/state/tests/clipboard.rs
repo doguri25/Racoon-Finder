@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use rf_jobs::{
     ConflictPolicy, JobEvent, JobSpec, Outcome, TransferItem, TransferMode, TransferOptions,
-    TransferSpec,
+    TransferSpec, Verify,
 };
 use rf_platform::clipboard::{ClipboardFiles, DropEffect};
 
@@ -130,7 +130,14 @@ fn transfer(mode: TransferMode, items: &[(VPath, VPath)]) -> JobSpec {
                 target: target.clone(),
             })
             .collect(),
-        options: auto_rename(),
+        options: TransferOptions {
+            // As the settings have it when nobody changed them.
+            verify: match mode {
+                TransferMode::Copy => Verify::No,
+                TransferMode::Move => Verify::Xxh3,
+            },
+            ..auto_rename()
+        },
         retried: false,
         to_open: false,
         resumes: None,

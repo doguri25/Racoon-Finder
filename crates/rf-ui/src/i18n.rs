@@ -2339,8 +2339,8 @@ mod tests {
             "a", "an", "the", "and", "but", "or", "nor", "for", "to", "of", "in", "on", "at", "by",
             "as", "with", "from", "if",
         ];
-        // A unit, and a name that is written so.
-        const AS_WRITTEN: [&str; 2] = ["ms", "macOS"];
+        // A unit, and names that are written so.
+        const AS_WRITTEN: [&str; 3] = ["ms", "macOS", "xxHash3"];
         let keys = menu_title_keys();
         for reached in [
             "view-sort",

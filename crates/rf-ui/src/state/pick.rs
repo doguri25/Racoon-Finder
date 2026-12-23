@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use rf_core::{Entry, EntryKind, ErrorKind, Os, VPath};
-use rf_jobs::{ConflictPolicy, JobReport, JobSpec, Outcome, TransferMode};
+use rf_jobs::{ConflictPolicy, JobReport, JobSpec, Outcome, TransferMode, TransferOptions};
 use rf_vfs::VisibilityFilter;
 
 use super::address::Field;
@@ -274,12 +274,12 @@ impl AppState {
             return Vec::new();
         };
         let origin = picker.origin;
-        let errors = self.error_policy();
         self.close();
         self.remember_target(target);
         match spec {
             Ok(mut spec) => {
-                spec.options.errors = errors;
+                let TransferOptions { errors, verify, .. } = self.transfer_options(spec.mode);
+                (spec.options.errors, spec.options.verify) = (errors, verify);
                 vec![submit(JobSpec::Transfer(spec), Some(origin))]
             }
             Err(error) => vec![Effect::Notice(words::cannot_transfer(error.kind()))],

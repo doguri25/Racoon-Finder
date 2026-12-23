@@ -165,6 +165,7 @@ pub mod testkit;
 mod text;
 mod thumber;
 mod told;
+mod transfers;
 mod tray;
 mod update;
 mod winx;
@@ -2770,6 +2771,7 @@ impl Controller {
             state.set_drag_default(settings.drag_default);
             state.set_move_undo_toast(settings.move_undo_toast);
             state.set_on_error(settings.on_error);
+            state.set_transfer_settings(settings.transfers);
             state.set_pick_start(settings.pick_start);
             state.set_open_in(settings.open_in);
             state.set_system_menu_first(settings.system_menu_first);

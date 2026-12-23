@@ -666,6 +666,7 @@ impl Controller {
             settings.drag_default = state.drag_default();
             settings.move_undo_toast = state.move_undo_toast();
             settings.on_error = state.on_error();
+            settings.transfers = state.transfer_settings();
             settings.pick_start = state.pick_start();
             settings.open_in = state.open_in();
             settings.archives = state.archive_settings();

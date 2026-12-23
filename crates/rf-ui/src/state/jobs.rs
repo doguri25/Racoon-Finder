@@ -37,7 +37,7 @@ use crate::loader::LoadRequest;
 use crate::pane::{Pane, Tab};
 use crate::pick::moving;
 use crate::resolver::{Asked, Question, SKIP_ERROR};
-use crate::settings::OnError;
+use crate::settings::{OnError, TransferSettings};
 use crate::words::{self, Blocked, JobWork};
 
 impl AppState {
@@ -64,18 +64,44 @@ impl AppState {
 
     /// What a copy or a move does about an item that fails (보기 ▸ 설정, XFER-09).
     pub fn on_error(&self) -> OnError {
-        self.on_error
+        self.transfers.0
     }
 
     /// Sets what a copy or a move does about an item that fails. The jobs submitted from now on
     /// follow it; one that runs keeps the policy it was submitted with.
     pub fn set_on_error(&mut self, on_error: OnError) {
-        self.on_error = on_error;
+        self.transfers.0 = on_error;
     }
 
     /// The error policy the transfers this window submits run under ([`AppState::on_error`]).
     pub(super) fn error_policy(&self) -> ErrorPolicy {
-        self.on_error.policy()
+        self.transfers.0.policy()
+    }
+
+    /// What 보기 ▸ 설정 ▸ 복사와 이동 says of what is checked and which jobs run at the same time.
+    pub fn transfer_settings(&self) -> TransferSettings {
+        self.transfers.1
+    }
+
+    /// Takes them as they were kept, or as another window changed them.
+    pub fn set_transfer_settings(&mut self, settings: TransferSettings) {
+        self.transfers.1 = settings;
+    }
+
+    /// The user changed them. The transfers submitted from now on are checked as they say; the jobs
+    /// that are there already follow the order.
+    pub fn change_transfer_settings(&mut self, settings: TransferSettings) -> Vec<Effect> {
+        self.transfers.1 = settings;
+        vec![Effect::Job(JobEffect::Schedule(settings.scheduling))]
+    }
+
+    /// How the transfers of `mode` that this window submits are done, as 보기 ▸ 설정 says.
+    pub(super) fn transfer_options(&self, mode: TransferMode) -> TransferOptions {
+        TransferOptions {
+            errors: self.error_policy(),
+            verify: self.transfers.1.verify(mode),
+            ..TransferOptions::default()
+        }
     }
 
     /// The window over the main window, if one shows.

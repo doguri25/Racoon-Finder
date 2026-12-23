@@ -242,6 +242,8 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
         controller::post_question,
     )
     .map_err(RunError::Thread)?;
+    let scheduling = loaded.settings.transfers.scheduling;
+    jobs.engine().set_scheduling(scheduling);
     let exe = std::env::current_exe().ok();
     let startup = controller::Startup {
         start: asked,

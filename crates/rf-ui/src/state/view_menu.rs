@@ -7,8 +7,8 @@
 //! 복사 of the active pane's items, its folder in the system's own file manager (탐색기로 열기,
 //! WINX-08), and 설정 (what a drop does, the thumbnails, the checkboxes,
 //! the long press, the undo of a dragged move, whether a copy or a move asks about each item
-//! that fails, where the destination picker starts, where a folder from outside opens, how
-//! archives open and what shows of them, on
+//! that fails, what they check and which run at the same time, where the destination picker starts,
+//! where a folder from outside opens, how archives open and what shows of them, on
 //! Windows the File Explorer replacement, the start at sign-in and the menu of a right click, the
 //! check for a newer version, and the way out of the app where the system offers one).
 //!
@@ -21,6 +21,8 @@
 //!   `tab-command` for the active pane;
 //! - `theme:N`, `density:N`, `scale:N`, `language:N`, `drop:N` and `press:N`: the choice of a
 //!   theme, a density, a size of text, a language, what a drop does, how long a press is held;
+//! - `verify:NAME`, `verify-with:NAME` and `order:NAME`: which transfers are read back, what they are
+//!   compared by, and which jobs run at the same time, by the names of the settings file;
 //! - `winx:toggle`, `winx:win-e`, `escape:N` and `win-e-opens:N`: the File Explorer
 //!   replacement, Win+E with it, its escape key and what Win+E opens (Windows);
 //! - `resident`: the app starts at sign-in and stays in the tray, or no more (Windows);
@@ -34,11 +36,12 @@
 //!   of a sub-menu), with the window's `app-menu-keys-later("back")`.
 
 use rf_archive::NameEncoding;
+use rf_jobs::Scheduling;
 
 use super::archive::encoding_menu;
 use super::menu::MenuItem;
 use super::pane_menus::{FILE_COLUMNS, HeadMenuFacts, column_items};
-use crate::settings::{ArchiveSettings, PhotoSettings};
+use crate::settings::{ArchiveSettings, PhotoSettings, TransferSettings, Verified, VerifyWith};
 
 /// What the 보기 menu's items show and offer: the active pane's view and the window's
 /// switches, as the window has them as the menu opens.
@@ -108,6 +111,7 @@ pub struct ViewMenuFacts {
     pub open_in: i32,
     pub archives: ArchiveSettings,
     pub photos: PhotoSettings,
+    pub transfers: TransferSettings,
     /// The group 탐색기 대체 (실험적) of 설정 (WINX-01): `None` where the system does not offer it
     /// (all but Windows).
     pub winx: Option<WinxFacts>,
@@ -178,6 +182,7 @@ impl Default for ViewMenuFacts {
             open_in: 0,
             archives: ArchiveSettings::default(),
             photos: PhotoSettings::default(),
+            transfers: TransferSettings::default(),
             winx: None,
             system_files: false,
             resident: None,
@@ -644,10 +649,7 @@ impl Maker<'_> {
             self.done("command:toggle-checkboxes", "select-checkboxes")
                 .checked_if(f.checkbox_select),
             MenuItem::separator(),
-            self.done("command:toggle-ask-on-error", "view-ask-on-error")
-                .checked_if(f.ask_on_error),
-            self.done("command:toggle-pick-start", "view-pick-from-last")
-                .checked_if(f.pick_from_last),
+            MenuItem::submenu((self.word)("view-transfers"), self.transfers()),
             MenuItem::submenu(
                 (self.word)("view-open-in"),
                 self.choices(
@@ -750,6 +752,56 @@ impl Maker<'_> {
         );
         items.extend(times.into_iter().map(|item| item.enabled_if(on)));
         items
+    }
+
+    /// 복사와 이동: what they do about an item that fails, where their window starts, which are read back
+    /// and compared and by what, and which jobs run at the same time.
+    fn transfers(&self) -> Vec<MenuItem> {
+        let t = self.f.transfers;
+        let verify =
+            |choice: Verified, id, title| self.done(id, title).checked_if(t.verify == choice);
+        let with = |choice: VerifyWith, id, title| {
+            self.done(id, title)
+                .checked_if(t.verify_with == choice)
+                .enabled_if(t.verify != Verified::Never)
+        };
+        let order =
+            |choice: Scheduling, id, title| self.done(id, title).checked_if(t.scheduling == choice);
+        let checks = vec![
+            verify(Verified::Moves, "verify:moves", "view-verify-moves"),
+            verify(Verified::Always, "verify:always", "view-verify-always"),
+            verify(Verified::Never, "verify:never", "view-verify-never"),
+            MenuItem::separator(),
+            with(VerifyWith::Xxh3, "verify-with:xxh3", "view-verify-xxh3"),
+            with(
+                VerifyWith::Blake3,
+                "verify-with:blake3",
+                "view-verify-blake3",
+            ),
+            with(
+                VerifyWith::Sha256,
+                "verify-with:sha256",
+                "view-verify-sha256",
+            ),
+        ];
+        let orders = vec![
+            order(Scheduling::Auto, "order:auto", "view-order-auto"),
+            order(
+                Scheduling::Together,
+                "order:together",
+                "view-order-together",
+            ),
+            order(Scheduling::InOrder, "order:in-order", "view-order-in-order"),
+        ];
+        vec![
+            self.done("command:toggle-ask-on-error", "view-ask-on-error")
+                .checked_if(self.f.ask_on_error),
+            self.done("command:toggle-pick-start", "view-pick-from-last")
+                .checked_if(self.f.pick_from_last),
+            MenuItem::separator(),
+            MenuItem::submenu((self.word)("view-verify"), checks),
+            MenuItem::submenu((self.word)("view-order"), orders),
+        ]
     }
 
     /// 압축 파일: whether they open as folders, and what shows of them.

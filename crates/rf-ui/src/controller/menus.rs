@@ -781,6 +781,9 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
         photos: crate::windows::with_active(super::Controller::photo_settings)
             .flatten()
             .unwrap_or_default(),
+        transfers: crate::windows::with_active(super::Controller::transfer_settings)
+            .flatten()
+            .unwrap_or_default(),
         winx: crate::windows::with_active(super::Controller::winx_facts).flatten(),
         system_files: SYSTEM_FILES,
         resident: crate::windows::with_active(super::Controller::resident_facts).flatten(),
@@ -911,6 +914,9 @@ fn carry_out_view(window: &MainWindow, id: &MenuId) {
         "open-in" => window.invoke_open_in_chosen(number()),
         "slideshow" => {
             crate::windows::with_active(|c| c.slideshow_chosen(number()));
+        }
+        "verify" | "verify-with" | "order" => {
+            crate::windows::with_active(|c| c.transfers_chosen(verb, arg));
         }
         // The File Explorer replacement is the app's, not the window's.
         "winx" => {

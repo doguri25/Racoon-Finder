@@ -6960,25 +6960,19 @@ fn the_view_menu_s_settings_choose_whether_a_transfer_asks_about_each_failure() 
     let open = || {
         button.invoke_accessible_default_action();
         choose_item(&window, "설정");
+        choose_item(&window, "복사와 이동");
     };
     let close = || {
-        for _ in 0..2 {
+        for _ in 0..3 {
             press(&window, Key::Escape);
         }
     };
     let ask = "복사·이동 오류는 파일마다 묻기";
     let marked = || menu_marked(&window, ask);
     // Off at first (XFER-09: a transfer carries on and lists its failures at the end): the item
-    // has no mark, below the checkboxes' switch, and says its command.
+    // has no mark, and says its command.
     open();
     assert!(!marked());
-    let item = ElementHandle::find_by_accessible_label(&window, ask)
-        .next()
-        .expect("the item");
-    let above = ElementHandle::find_by_accessible_label(&window, "체크박스로 선택")
-        .next()
-        .expect("the checkboxes' switch");
-    assert!(item.absolute_position().y > above.absolute_position().y);
     choose_item(&window, ask);
     assert_eq!(calls.take(), ["toggle-ask-on-error"]);
     // The mark is Rust's to set: on while a transfer asks, off again when it does not.
@@ -6999,10 +6993,14 @@ fn the_view_menu_s_settings_choose_whether_a_transfer_asks_about_each_failure() 
     window.window().set_size(LogicalSize::new(900.0, 560.0));
     window.set_system_menu_offered(true);
     window.set_removal_offer(2);
-    open();
+    button.invoke_accessible_default_action();
+    choose_item(&window, "설정");
+    key_to_item(&window, "복사와 이동");
+    press(&window, Key::RightArrow);
     key_to_item(&window, ask);
     let end = menu_item_end(&window, ask);
     assert!(end <= 560.0, "the item ends at {end}px of 560");
+    press(&window, Key::LeftArrow);
     press(&window, Key::End);
     let end = menu_item_end(&window, "제거 프로그램 열기");
     assert!(end <= 560.0, "설정 ends at {end}px of 560");
@@ -12183,11 +12181,12 @@ fn the_favorites_menu_and_the_view_menu_say_their_keys_and_settings() {
         choose_item(&window, title);
     }
     assert_eq!(calls.take(), ["0 open", "0 open"]);
-    // 보기 ▸ 설정 ▸ 복사·이동 창을 최근 위치의 첫 폴더로 열기 (PICK-05), inside the smallest window.
+    // 보기 ▸ 설정 ▸ 복사와 이동 ▸ 복사·이동 창을 최근 위치의 첫 폴더로 열기 (PICK-05), inside the smallest window.
     window.window().set_size(LogicalSize::new(900.0, 560.0));
     let button = labelled(&window, "보기", AccessibleRole::Button).remove(0);
     button.invoke_accessible_default_action();
     choose_item(&window, "설정");
+    choose_item(&window, "복사와 이동");
     let title = "복사·이동 창을 최근 위치의 첫 폴더로 열기";
     let item = ElementHandle::find_by_accessible_label(&window, title)
         .next()

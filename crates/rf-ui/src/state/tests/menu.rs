@@ -438,7 +438,7 @@ fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
         removal_offer: 2,
         ..ViewMenuFacts::default()
     };
-    for (facts, rows_and_separators, px) in [(&mac, (10, 3), 347.0), (&windows, (13, 3), 443.0)] {
+    for (facts, rows_and_separators, px) in [(&mac, (9, 3), 315.0), (&windows, (12, 3), 411.0)] {
         let items = korean(facts);
         let rows = sub(&items, &title);
         let separators = rows.iter().filter(|item| item.is_separator()).count();

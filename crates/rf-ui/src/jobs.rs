@@ -34,7 +34,8 @@ use std::time::{Duration, Instant, SystemTime};
 use jiff::tz::TimeZone;
 use rf_jobs::{
     ConflictAnswer, DefaultLanes, EngineConfig, ErrorAnswer, JobEngine, JobEvent, JobId, JobReport,
-    JobSpec, JobState, LaneId, LanePolicy, Outcome, PreflightAnswer, Progress, Totals, UndoRecord,
+    JobSpec, JobState, LaneId, LanePolicy, Outcome, PreflightAnswer, Progress, Scheduling, Totals,
+    UndoRecord,
 };
 use rf_vfs::{Password, Vfs};
 
@@ -92,6 +93,8 @@ pub enum JobEffect {
         id: JobId,
         position: usize,
     },
+    /// Which long jobs run at the same time from now on (`JobEngine::set_scheduling`).
+    Schedule(Scheduling),
     /// The answer to a conflict question.
     AnswerConflict(QuestionId, ConflictAnswer),
     /// The answer to the question about an item that failed (XFER-09, 파일마다 묻기).
@@ -251,6 +254,10 @@ impl Jobs {
             }
             JobEffect::MoveTo { id, position } => {
                 self.engine.move_to(id, position);
+                None
+            }
+            JobEffect::Schedule(scheduling) => {
+                self.engine.set_scheduling(scheduling);
                 None
             }
             JobEffect::AnswerConflict(question, answer) => {
@@ -1367,16 +1374,89 @@ mod tests {
         let shown = rows.rows();
         assert!(shown[0].waiting && !shown[0].paused);
         assert_eq!(shown[0].progress, "답을 기다리는 중");
-        // So does a drive that went away, which nobody has to answer.
-        rows.apply(state(1, JobState::Away));
-        let shown = rows.rows();
-        assert!(!shown[0].waiting && !shown[0].paused);
-        assert_eq!(shown[0].progress, "연결을 기다리는 중");
-        assert_eq!(shown[0].title, "복사 중");
         assert_eq!(rows.row_id(0), Some(JobId(1)));
         // The job that waits has the row after it.
         assert_eq!(rows.row_id(1), Some(JobId(2)));
         assert_eq!(rows.row_id(2), None);
+    }
+
+    #[test]
+    fn a_job_that_waits_for_its_drive_says_so() {
+        let mut rows = JobRows::default();
+        rows.track(started(1, copy_spec()));
+        rows.apply(state(1, JobState::Running));
+        rows.apply(progress_at(1, 100, 400, None));
+        rows.apply(state(1, JobState::Away));
+        let shown = rows.rows();
+        assert_eq!(shown[0].progress, "연결을 기다리는 중");
+        assert_eq!(shown[0].title, "복사 중");
+        // Nobody has to answer, and it can be paused. What it did stays on the bar.
+        assert!(!shown[0].waiting && !shown[0].paused);
+        assert!((shown[0].fraction - 0.25).abs() < 1e-6);
+        rows.apply(state(1, JobState::Running));
+        assert_eq!(rows.rows()[0].progress, "0 / 4 항목");
+    }
+
+    #[test]
+    fn the_bar_counts_the_reading_back() {
+        let mut rows = JobRows::default();
+        rows.track(started(1, copy_spec()));
+        rows.apply(state(1, JobState::Running));
+        // The engine's total is the bytes to write and to read back: written, half is done.
+        for (bytes, checking, told) in [
+            (200, false, "0 / 4 항목"),
+            (300, true, "확인하는 중 · 0 / 4 항목"),
+        ] {
+            let JobEvent::Progress { id, mut progress } = progress_at(1, bytes, 400, None) else {
+                unreachable!("a progress event");
+            };
+            progress.checking = checking;
+            rows.apply(JobEvent::Progress { id, progress });
+            let shown = rows.rows();
+            assert_eq!(shown[0].progress, told);
+            assert!((shown[0].fraction - fraction(bytes, 400)).abs() < 1e-6);
+        }
+        // Paused, it does not check anything.
+        rows.apply(state(1, JobState::Paused));
+        assert_eq!(rows.rows()[0].progress, "0 / 4 항목");
+    }
+
+    #[test]
+    fn two_running_jobs_show_both() {
+        let mut rows = JobRows::default();
+        for id in 1..=3 {
+            rows.track(started(id, copy_spec()));
+        }
+        rows.apply(JobEvent::Queue {
+            order: vec![JobId(3)],
+        });
+        for (id, bytes) in [(2, 100), (1, 300)] {
+            rows.apply(state(id, JobState::Running));
+            rows.apply(progress_at(id, bytes, 400, None));
+        }
+        let shown = rows.rows();
+        // In the order they started, each with its own bar and graph. The first one counts the
+        // jobs that wait, once.
+        let told: Vec<_> = shown
+            .iter()
+            .map(|row| (row.id.0, row.progress.as_str(), row.queued.is_some()))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (2, "0 / 4 항목 · 대기 중인 작업 1개", false),
+                (1, "0 / 4 항목", false),
+                (3, "", true)
+            ]
+        );
+        assert!((shown[0].fraction - 0.25).abs() < 1e-6);
+        assert!((shown[1].fraction - 0.75).abs() < 1e-6);
+        assert!(shown[0].speeds.is_some() && shown[1].speeds.is_some());
+        // One pauses, the other goes on.
+        rows.apply(state(2, JobState::Paused));
+        let shown = rows.rows();
+        assert!(shown[0].paused && !shown[1].paused);
+        assert!(rows.going_on());
     }
 
     /// The rows of four copies: job 1 runs, jobs 2, 3 and 4 wait in that order.

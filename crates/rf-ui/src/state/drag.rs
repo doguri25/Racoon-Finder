@@ -897,8 +897,7 @@ impl AppState {
     ) -> Vec<Effect> {
         let options = TransferOptions {
             conflict: ConflictPolicy::Ask,
-            errors: self.error_policy(),
-            ..TransferOptions::default()
+            ..self.transfer_options(mode)
         };
         let sources = moving(mode, sources, folder);
         match TransferSpec::into_dir(mode, &sources, folder, options) {

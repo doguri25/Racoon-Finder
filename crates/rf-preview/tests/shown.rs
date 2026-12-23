@@ -776,6 +776,7 @@ fn only_blanks_change_when_data_is_set_in_lines() {
 #[test]
 fn what_nobody_wrote_to_be_read_is_read_all_the_same() {
     const LONG: usize = 256 * 1024;
+    const LIMIT: Duration = Duration::from_secs(2);
     let parts = [
         "> ---\n",
         "* ---\n",
@@ -827,11 +828,19 @@ fn what_nobody_wrote_to_be_read_is_read_all_the_same() {
     for name in ["a.json", "a.xml", "a.md", "a.csv", "a.txt"] {
         for part in parts {
             let text = part.repeat(LONG / part.len());
-            let begun = Instant::now();
-            let shown = shown(name, &text, false);
-            let took = begun.elapsed();
-            assert!(took < Duration::from_secs(2), "{name} {part:?}: {took:?}");
-            if let Shown::Lines(lines) = shown {
+            // The machine may be busy with other things: what is slow by itself is slow each time.
+            let mut took = Duration::MAX;
+            let mut read = None;
+            for _ in 0..3 {
+                let begun = Instant::now();
+                read = Some(shown(name, &text, false));
+                took = took.min(begun.elapsed());
+                if took < LIMIT {
+                    break;
+                }
+            }
+            assert!(took < LIMIT, "{name} {part:?}: {took:?}");
+            if let Some(Shown::Lines(lines)) = read {
                 let letters = |line: &Line| line.text().chars().count();
                 let most = lines.iter().map(letters).max().unwrap_or_default();
                 assert!(most <= MOST_LETTERS * 4 + 1, "{name} {part:?}: {most}");

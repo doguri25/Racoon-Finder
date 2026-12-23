@@ -249,8 +249,22 @@ view-long-press-500 = Long Press: 500 ms
 view-long-press-800 = Long Press: 800 ms
 view-long-press-1200 = Long Press: 1200 ms
 view-move-undo-toast = Offer Undo After a Dragged Move
+# Copy and Move: the two that follow, then when and by what a copy is read back and compared with its
+# source (XFER-08), and which jobs run at the same time (XFER-02).
+view-transfers = Copy and Move
 view-ask-on-error = Ask on Each Copy or Move Error
 view-pick-from-last = Start Copy and Move at Last Folder
+view-verify = Check After Copying
+view-verify-moves = Moves Only
+view-verify-always = Copies and Moves
+view-verify-never = Never Check
+view-verify-xxh3 = Compare by xxHash3 (Fastest)
+view-verify-blake3 = Compare by BLAKE3
+view-verify-sha256 = Compare by SHA-256
+view-order = Job Order
+view-order-auto = Together on Different Disks
+view-order-together = Always Together
+view-order-in-order = Always One at a Time
 # Where a folder another program asks the app to open goes (a second start, the launcher).
 view-open-in = Folders Opened from Outside
 view-open-in-tab = New Tab

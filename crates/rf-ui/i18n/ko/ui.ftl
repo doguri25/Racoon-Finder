@@ -227,8 +227,21 @@ view-long-press-500 = 길게 누르기 시간: 500 ms
 view-long-press-800 = 길게 누르기 시간: 800 ms
 view-long-press-1200 = 길게 누르기 시간: 1200 ms
 view-move-undo-toast = 끌어서 옮긴 뒤 되돌리기 알림
+# 복사와 이동: 앞의 둘, 그리고 복사한 것을 다시 읽어 원본과 견주는 때와 방법(XFER-08), 함께 도는 작업(XFER-02).
+view-transfers = 복사와 이동
 view-ask-on-error = 복사·이동 오류는 파일마다 묻기
 view-pick-from-last = 복사·이동 창을 최근 위치의 첫 폴더로 열기
+view-verify = 복사한 뒤 확인
+view-verify-moves = 이동할 때만
+view-verify-always = 복사와 이동 모두
+view-verify-never = 확인하지 않음
+view-verify-xxh3 = xxHash3으로 비교 (가장 빠름)
+view-verify-blake3 = BLAKE3으로 비교
+view-verify-sha256 = SHA-256으로 비교
+view-order = 작업 순서
+view-order-auto = 디스크가 다르면 함께
+view-order-together = 항상 함께
+view-order-in-order = 항상 하나씩
 # 다른 프로그램이 열어 달라고 한 폴더(두 번째 실행, 런처)가 열리는 곳.
 view-open-in = 밖에서 연 폴더
 view-open-in-tab = 새 탭

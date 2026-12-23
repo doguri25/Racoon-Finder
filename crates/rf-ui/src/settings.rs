@@ -16,7 +16,8 @@
 //! icon views show thumbnails (`show_thumbnails`, VIEW-09), whether a long press opens the menu
 //! (`long_press`, with its delay `long_press_ms`, PICK-02), whether the rows show checkboxes
 //! (`checkbox_select`, NAV-15), how the filter box takes its text (`filter_by`, FIND-01), what a copy or a move does about an item that fails
-//! (`on_error`, XFER-09), where the destination picker starts (`pick_start`, PICK-05) and where
+//! (`on_error`, XFER-09), which transfers are read back, by what they are compared and which jobs run
+//! at the same time (`[transfers]`, XFER-08, XFER-02), where the destination picker starts (`pick_start`, PICK-05) and where
 //! a folder another program asks the app to open goes (`open_in`, WINX-05), and on Windows
 //! whether the app stands in for File Explorer (`replace_explorer`, WINX-01), Win+E too
 //! (`win_e`, WINX-07), with the key that escapes to File Explorer (`escape_key`, WINX-08), and
@@ -73,6 +74,7 @@ use std::sync::{Arc, Mutex, PoisonError, TryLockError, mpsc};
 use std::time::{Duration, Instant};
 
 use rf_core::{Os, VPath};
+use rf_jobs::{Scheduling, TransferMode, Verify};
 use rf_search::PatternSyntax;
 use rf_vfs::{PackFormat, SortBy, SortOrder, SortSpec, Strength};
 use serde::de::DeserializeOwned;
@@ -254,7 +256,7 @@ pub enum DragDefault {
     Ask,
 }
 
-/// What a copy or a move does when one of its items fails (보기 ▸ 설정 ▸ 복사·이동 오류는 파일마다
+/// What a copy or a move does when one of its items fails (보기 ▸ 설정 ▸ 복사와 이동 ▸ 복사·이동 오류는 파일마다
 /// 묻기, XFER-09): `on_error = "continue"` or `"ask"`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -277,7 +279,7 @@ impl OnError {
     }
 }
 
-/// Where the destination picker starts when it opens (보기 ▸ 설정 ▸ 복사·이동 창을 최근 위치의 첫
+/// Where the destination picker starts when it opens (보기 ▸ 설정 ▸ 복사와 이동 ▸ 복사·이동 창을 최근 위치의 첫
 /// 폴더로 열기, PICK-05): `pick_start = "opposite"` or `"last"`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -380,6 +382,57 @@ impl ArchiveSettings {
 
 /// How long each photo of a slideshow shows, in seconds, as 보기 ▸ 설정 ▸ 사진 offers it.
 pub const SLIDESHOW_TIMES: [u16; 3] = [3, 5, 10];
+
+/// Which copies and moves are read back and compared with their sources (보기 ▸ 설정 ▸ 복사와 이동 ▸
+/// 복사한 뒤 확인, XFER-08): `verify = "moves"`, `"always"` or `"never"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Verified {
+    /// The moves, which delete their sources. One within a volume copies nothing and has nothing to
+    /// compare.
+    #[default]
+    Moves,
+    Always,
+    Never,
+}
+
+/// What they are compared by: `verify_with = "xxh3"`, `"blake3"` or `"sha256"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VerifyWith {
+    #[default]
+    Xxh3,
+    Blake3,
+    Sha256,
+}
+
+/// How copies and moves are done (보기 ▸ 설정 ▸ 복사와 이동): the table `transfers` of the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransferSettings {
+    #[serde(deserialize_with = "or_default")]
+    pub verify: Verified,
+    #[serde(deserialize_with = "or_default")]
+    pub verify_with: VerifyWith,
+    /// Which long jobs run at the same time (XFER-02): `"auto"`, `"together"` or `"in-order"`.
+    #[serde(deserialize_with = "or_default")]
+    pub scheduling: Scheduling,
+}
+
+impl TransferSettings {
+    /// How a transfer of `mode` is checked.
+    pub fn verify(self, mode: TransferMode) -> Verify {
+        match (self.verify, mode) {
+            (Verified::Never, _) | (Verified::Moves, TransferMode::Copy) => Verify::No,
+            (Verified::Always, _) | (Verified::Moves, TransferMode::Move) => match self.verify_with
+            {
+                VerifyWith::Xxh3 => Verify::Xxh3,
+                VerifyWith::Blake3 => Verify::Blake3,
+                VerifyWith::Sha256 => Verify::Sha256,
+            },
+        }
+    }
+}
 
 /// What the photo viewer does (보기 ▸ 설정 ▸ 사진, VIEW-04): the table `photos` of the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -799,6 +852,10 @@ pub struct Settings {
     /// are. A key added beside the others: the version stays.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub archives: ArchiveSettings,
+    /// How copies and moves are done (XFER-02, XFER-08). A file without the table (0.11.0 and before),
+    /// or with values this version cannot read, has the defaults; not written while they are.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub transfers: TransferSettings,
     /// What the photo viewer does (VIEW-04). A file without the table (0.10.0 and before), or
     /// with values this version cannot read, has the defaults; not written while they are.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
@@ -914,6 +971,7 @@ impl Default for Settings {
             pick_start: PickStart::default(),
             open_in: OpenIn::default(),
             archives: ArchiveSettings::default(),
+            transfers: TransferSettings::default(),
             photos: PhotoSettings::default(),
             text: TextSettings::default(),
             pdf: PdfSettings::default(),
@@ -1959,6 +2017,7 @@ impl Settings {
             pick_start: self.pick_start,
             open_in: self.open_in,
             archives: self.archives,
+            transfers: self.transfers,
             photos: self.photos,
             text: self.text,
             pdf: self.pdf,
@@ -2394,6 +2453,10 @@ mod tests {
             archives: ArchiveSettings {
                 open_here: false,
                 ..ArchiveSettings::default()
+            },
+            transfers: TransferSettings {
+                verify: Verified::Always,
+                ..TransferSettings::default()
             },
             photos: PhotoSettings {
                 on_open: true,
@@ -2870,6 +2933,59 @@ mod tests {
             (OpenIn::Tab, WinEOpens::Home)
         );
         assert_eq!(loaded.theme, ThemeChoice::Dark);
+    }
+
+    #[test]
+    fn the_new_transfer_settings_round_trip() {
+        // Not written while they are the defaults: a 0.11.0 file saves as it did.
+        let text = Settings::default().to_text().expect("the text");
+        assert!(!text.contains("transfers"), "{text}");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let settings = Settings {
+            transfers: TransferSettings {
+                verify: Verified::Never,
+                verify_with: VerifyWith::Sha256,
+                scheduling: Scheduling::InOrder,
+            },
+            ..Settings::default()
+        };
+        settings.save(dir.path()).expect("saved");
+        let file = dir.path().join(FILE_NAME);
+        let text = std::fs::read_to_string(&file).expect("read");
+        let table = "[transfers]\nverify = \"never\"\nverify_with = \"sha256\"\nscheduling = \"in-order\"\n";
+        assert!(text.contains(table), "{text}");
+        assert_eq!(load(dir.path()), writable(settings));
+        // One value this version cannot read costs no other, and neither does a missing one.
+        let text = "[transfers]\nverify = \"sometimes\"\nscheduling = \"together\"\n";
+        std::fs::write(&file, text).expect("written");
+        let expected = TransferSettings {
+            scheduling: Scheduling::Together,
+            ..TransferSettings::default()
+        };
+        assert_eq!(load(dir.path()).settings.transfers, expected);
+    }
+
+    #[test]
+    fn moves_are_verified_unless_the_user_says_no() {
+        use TransferMode::{Copy, Move};
+        let verify = |verify, verify_with| {
+            let settings = TransferSettings {
+                verify,
+                verify_with,
+                ..TransferSettings::default()
+            };
+            (settings.verify(Copy), settings.verify(Move))
+        };
+        let TransferSettings {
+            verify: usual,
+            verify_with,
+            ..
+        } = TransferSettings::default();
+        assert_eq!(verify(usual, verify_with), (Verify::No, Verify::Xxh3));
+        let blake3 = verify(Verified::Always, VerifyWith::Blake3);
+        assert_eq!(blake3, (Verify::Blake3, Verify::Blake3));
+        let never = verify(Verified::Never, VerifyWith::Sha256);
+        assert_eq!(never, (Verify::No, Verify::No));
     }
 
     #[test]

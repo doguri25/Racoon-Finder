@@ -2,15 +2,15 @@
 
 use rf_jobs::{
     ConflictPolicy, CopiedBy, DeleteMethod, DeleteSpec, ErrorAction, ErrorAnswer, ErrorPolicy,
-    FailureReason, ItemFailure, JobEvent, JobSpec, Outcome, Stage, SymlinkMode, TransferItem,
-    TransferMode, TransferOptions, TransferSpec, UndoRecord,
+    FailureReason, ItemFailure, JobEvent, JobSpec, Outcome, Scheduling, Stage, SymlinkMode,
+    TransferItem, TransferMode, TransferOptions, TransferSpec, UndoRecord, Verify,
 };
 
 use super::*;
 use crate::dialogs::{ConfirmPurpose, ConflictChoice, ErrorChoice, Modal};
 use crate::jobs::{History, JobEffect, Started};
 use crate::resolver::{Asked, Question, SKIP_ERROR};
-use crate::settings::OnError;
+use crate::settings::{OnError, Settings, TransferSettings, Verified, VerifyWith};
 use crate::words::JobWork;
 
 /// The one job `effects` submit, and the pane that asked for it.
@@ -1449,7 +1449,7 @@ fn retrying_the_failures_redoes_only_what_failed() {
         conflict: ConflictPolicy::Overwrite,
         errors: ErrorPolicy::Continue,
         symlinks: SymlinkMode::Follow,
-        verify: rf_jobs::Verify::Blake3,
+        verify: Verify::Blake3,
     };
     let spec = copy_of(&["a.txt", "b.txt", "c.txt"], options);
     let effects = finish(&mut state, 1, &spec, JobWork::Copy, |report| {
@@ -1714,6 +1714,46 @@ fn the_error_setting_chooses_how_a_transfer_takes_a_failure() {
         errors_of(&copy_by_picker(&mut state)),
         ErrorPolicy::Continue
     );
+}
+
+#[test]
+fn the_picker_and_a_drop_check_what_the_settings_say() {
+    let mut state = ready(vec![file("a.txt")], vec![]);
+    let verify_of = |effects: &[Effect]| match the_submit(effects).0 {
+        JobSpec::Transfer(transfer) => transfer.options.verify,
+        other => panic!("a transfer: {other:?}"),
+    };
+    let sent = |state: &mut AppState, key: Key| {
+        state.click_row(LEFT, 0, false, false);
+        press(state, &special(key), NONE);
+        verify_of(&state.pick_confirmed())
+    };
+    let dropped = |state: &mut AppState, mode| {
+        verify_of(&state.drop_transfer(mode, &[in_a("a.txt")], &folder("b"), LEFT))
+    };
+    let all = |state: &mut AppState| {
+        [
+            sent(state, Key::F7),
+            sent(state, Key::F8),
+            dropped(state, TransferMode::Copy),
+            dropped(state, TransferMode::Move),
+        ]
+    };
+    let (no, xxh3, sha256) = (Verify::No, Verify::Xxh3, Verify::Sha256);
+    assert_eq!(all(&mut state), [no, xxh3, no, xxh3]);
+    let settings = TransferSettings {
+        verify: Verified::Always,
+        verify_with: VerifyWith::Sha256,
+        scheduling: Scheduling::Together,
+    };
+    // The engine is told of the order at once.
+    let told = Effect::Job(JobEffect::Schedule(Scheduling::Together));
+    assert_eq!(state.change_transfer_settings(settings), [told]);
+    assert_eq!(all(&mut state), [sha256; 4]);
+    // Another window's change comes with the settings, and its window told the engine.
+    let shared = Settings::default();
+    assert_eq!(state.take_shared(&shared), []);
+    assert_eq!(all(&mut state), [no, xxh3, no, xxh3]);
 }
 
 #[test]

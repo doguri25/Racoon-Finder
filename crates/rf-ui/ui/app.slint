@@ -239,10 +239,10 @@ export component MainWindow inherits Window {
     // the menu offers on Windows alone (`system-menu-offered`).
     in property <int> drag-default;
     in-out property <bool> move-undo-toast: true;
-    // 보기 ▸ 설정 ▸ 복사·이동 오류는 파일마다 묻기 (XFER-09), which Rust sets back to the state's
+    // 보기 ▸ 설정 ▸ 복사와 이동 ▸ 복사·이동 오류는 파일마다 묻기 (XFER-09), which Rust sets back to the state's
     // after the toggle; off, a copy or a move carries on and lists its failed items at its end.
     in-out property <bool> ask-on-error;
-    // 보기 ▸ 설정 ▸ 복사·이동 창을 최근 위치의 첫 폴더로 열기 (PICK-05), which Rust sets back to the state's
+    // 보기 ▸ 설정 ▸ 복사와 이동 ▸ 복사·이동 창을 최근 위치의 첫 폴더로 열기 (PICK-05), which Rust sets back to the state's
     // after the toggle; off, the destination picker starts at the other pane's folder.
     in-out property <bool> pick-from-last;
     // 보기 ▸ 설정 ▸ 밖에서 연 폴더 (WINX-05): where a folder another program asks the app to open
