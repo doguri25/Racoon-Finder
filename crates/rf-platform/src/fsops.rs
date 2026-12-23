@@ -40,17 +40,24 @@ pub fn sync_file(file: &File) -> io::Result<()> {
     imp::sync_file(file)
 }
 
-/// Writes the content and the metadata of the file `path` out to its drive, whoever wrote them, and
-/// says whether the drive may still have them in its own cache: then it gives the number of the volume,
-/// and they are durable once [`flush_drive`] has flushed any file of that volume. `None` when they are
-/// durable already, as after [`sync_file`]. `path` is the native path (on Windows the extended-length
-/// form); a link is not followed.
+/// Writes the content of the file `path` out to its drive, whoever wrote it, and says whether the drive
+/// may still have it in its own cache: then it gives the number of the volume, and the content is durable
+/// once [`flush_drive`] has flushed any file of that volume. `None` when it is durable already, as after
+/// [`sync_file`]. `path` is the native path (on Windows the extended-length form); a link is not
+/// followed.
+///
+/// What the file system itself knows of the file (its length, where its content is) is durable at the
+/// latest with whatever is changed there afterwards and made durable: a file that has a name it was given
+/// after the flush, once the power is back, has all of its content. The name is what [`sync_dir`] is for.
 ///
 /// A drive takes as long to flush its cache for one file as for a hundred, so what writes many files
 /// writes out each of them and has the drive flushed once.
 ///
 /// - macOS: `fsync(2)`, which leaves the cache of the drive alone.
-/// - Windows: on NTFS and `ReFS`, `NtFlushBuffersFileEx` with `FLUSH_FLAGS_NO_SYNC`. On any other file
+/// - Windows: `NtFlushBuffersFileEx`, on NTFS with `FLUSH_FLAGS_FILE_DATA_ONLY`, and on `ReFS`, which
+///   does not know that one, with `FLUSH_FLAGS_NO_SYNC`. The second has the log of the file system
+///   written for each file, and takes several times as long. NTFS plays its log back in the order it was
+///   written in, so no name comes back without what was done to the file before. On any other file
 ///   system, or when that is refused, `FlushFileBuffers`, which is all of it.
 /// - Linux: `fsync(2)`, which is all of it.
 pub fn write_out(path: &Path) -> io::Result<Option<u64>> {
@@ -397,7 +404,7 @@ mod imp {
         MOVE_FILE_FLAGS, MoveFileExW,
     };
     use windows::Win32::System::IO::IO_STATUS_BLOCK;
-    use windows::Win32::System::SystemServices::FLUSH_FLAGS_NO_SYNC;
+    use windows::Win32::System::SystemServices::{FLUSH_FLAGS_FILE_DATA_ONLY, FLUSH_FLAGS_NO_SYNC};
     use windows::core::PCWSTR;
 
     use super::folder_flushed;
@@ -416,8 +423,8 @@ mod imp {
 
     pub fn write_out(path: &Path) -> io::Result<Option<u64>> {
         let file = open_to_flush(path)?;
-        if let Some(volume) = volume_of(&file)
-            && written_out(&file)
+        if let Some((volume, flags)) = volume_of(&file)
+            && written_out(&file, flags)
         {
             return Ok(Some(volume));
         }
@@ -458,10 +465,9 @@ mod imp {
     }
 
     /// The number of the volume `file` is on, when that is one whose files can be written out without a
-    /// flush of the drive: NTFS, of which the documentation says so, and `ReFS`, which takes the same
-    /// flags. What another machine keeps is none, whatever that calls its file system: nobody says what
-    /// becomes of the flags on the way there.
-    fn volume_of(file: &File) -> Option<u64> {
+    /// flush of the drive, and the flags for that. What another machine keeps is none, whatever that
+    /// calls its file system: nobody says what becomes of the flags on the way there.
+    fn volume_of(file: &File) -> Option<(u64, u32)> {
         if !is_here(file) {
             return None;
         }
@@ -481,21 +487,23 @@ mod imp {
         }
         .ok()?;
         let end = name.iter().position(|&unit| unit == 0)?;
-        let name = String::from_utf16_lossy(&name[..end]);
-        ["NTFS", "ReFS"]
-            .contains(&name.as_str())
-            .then_some(u64::from(number))
+        let flags = match String::from_utf16_lossy(&name[..end]).as_str() {
+            "NTFS" => FLUSH_FLAGS_FILE_DATA_ONLY,
+            "ReFS" => FLUSH_FLAGS_NO_SYNC,
+            _ => return None,
+        };
+        Some((u64::from(number), flags))
     }
 
-    /// Whether the system has written all it had of `file` to its drive, without a flush of that.
-    fn written_out(file: &File) -> bool {
+    /// Whether the system has written what `flags` say of `file` to its drive, without a flush of that.
+    fn written_out(file: &File, flags: u32) -> bool {
         let mut status = IO_STATUS_BLOCK::default();
         // SAFETY: the handle belongs to `file`, which is open for writing and waits for what is asked
         // of it; the call takes no parameters, and `status` is a live variable.
         let answer = unsafe {
             NtFlushBuffersFileEx(
                 HANDLE(file.as_raw_handle()),
-                FLUSH_FLAGS_NO_SYNC,
+                flags,
                 std::ptr::null(),
                 0,
                 &raw mut status,
