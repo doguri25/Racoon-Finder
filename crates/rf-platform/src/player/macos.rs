@@ -46,8 +46,16 @@ use crate::thumbs::fit_within;
 const PICTURE: Duration = Duration::from_millis(8);
 /// How far from the place that was asked for a picture may be that shows sooner.
 const NEAR: f64 = 0.2;
+/// The beginning, for a player that is to go there: some parts of a second after it.
+const BEGINNING: Duration = Duration::from_millis(4);
 /// How long the place that was asked for is the one that shows, while the player goes there.
 const SOUGHT: Duration = Duration::from_secs(2);
+/// How long the picture of that place may take: the file may be on a slow drive.
+const SLOW: Duration = Duration::from_secs(30);
+/// After how long without any picture what waits goes on by [`FURTHER`]: some videos have none at
+/// their very beginning.
+const NOTHING: Duration = Duration::from_secs(1);
+const FURTHER: Duration = Duration::from_millis(100);
 /// The parts of a second the player's times are in.
 const PARTS: i32 = 600;
 
@@ -67,6 +75,8 @@ struct Parts {
     /// The place to go to once the file is open, and then the one it is on its way to.
     first: Cell<Option<Duration>>,
     sought: Cell<Option<(Duration, Instant)>>,
+    /// When the file was open, until what waits has gone on for its first picture.
+    opened: Cell<Option<Instant>>,
     /// What the file holds, once it is open.
     held: Cell<Option<Held>>,
     pictures: Arc<Pictures>,
@@ -85,6 +95,8 @@ struct Pictures {
     /// Until when there may be another picture; `None` while there is no telling, as it plays. After
     /// that the thread rests.
     until: Mutex<Option<Instant>>,
+    /// Whether there has been one.
+    any: AtomicBool,
     thread: OnceLock<Thread>,
     frame: Mutex<Option<PlayerFrame>>,
 }
@@ -94,10 +106,19 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Pictures {
-    /// Pictures are looked for from now on, for as long as it `plays`, or else for a moment.
-    fn look(&self, plays: bool) {
-        *lock(&self.until) = (!plays).then(|| Instant::now() + SOUGHT);
+    /// Pictures are looked for from now on, for as long as it `plays`, or else for `moment`.
+    fn look(&self, plays: bool, moment: Duration) {
+        *lock(&self.until) = (!plays).then(|| Instant::now() + moment);
         self.wake();
+    }
+
+    /// Leaves `frame` for the player. One that stands has another at most for a moment.
+    fn leave(&self, frame: PlayerFrame) {
+        *lock(&self.frame) = Some(frame);
+        self.any.store(true, Ordering::Release);
+        if let Some(until) = &mut *lock(&self.until) {
+            *until = (*until).min(Instant::now() + SOUGHT);
+        }
     }
 
     fn wake(&self) {
@@ -135,7 +156,7 @@ impl Player {
     pub(super) fn pause(&self) {
         if let Some(parts) = &self.parts {
             parts.playing.set(false);
-            parts.pictures.look(false);
+            parts.pictures.look(false, SOUGHT);
             // SAFETY: a plain call on the main thread's player.
             unsafe { parts.player.pause() };
         }
@@ -224,6 +245,7 @@ impl Parts {
             ended: Cell::new(false),
             first: Cell::new((!start.at.is_zero()).then_some(start.at)),
             sought: Cell::new(None),
+            opened: Cell::new(None),
             held: Cell::new(None),
             pictures: Arc::default(),
         };
@@ -238,7 +260,7 @@ impl Parts {
             self.seek(Duration::ZERO);
         }
         self.playing.set(true);
-        self.pictures.look(true);
+        self.pictures.look(true, SOUGHT);
         // One that is to begin elsewhere is not heard before it is there (`now`).
         if self.held.get().is_some() || self.first.get().is_none() {
             // SAFETY: a plain call on the main thread's player. It begins once the file is open.
@@ -251,14 +273,34 @@ impl Parts {
             self.first.set(Some(at));
             return;
         }
+        // A player that stands near the place does not move, and one that does not move gives no
+        // picture: near the beginning it goes to the place itself, and never to where it begins.
+        let near = if at.as_secs_f64() > NEAR { NEAR } else { 0.0 };
+        self.go(at.max(BEGINNING), near);
+    }
+
+    /// Goes to `at`, or to a place up to `near` seconds from it that shows sooner.
+    fn go(&self, at: Duration, near: f64) {
         self.ended.set(false);
         self.sought.set(Some((at, Instant::now())));
-        self.pictures.look(self.playing.get());
-        // SAFETY: as above.
+        self.pictures.look(self.playing.get(), SLOW);
+        // SAFETY: a plain call on the main thread's player.
         unsafe {
-            let near = CMTime::with_seconds(NEAR, PARTS);
+            let near = CMTime::with_seconds(near, PARTS);
             self.player
                 .seekToTime_toleranceBefore_toleranceAfter(time(at), near, near);
+        }
+    }
+
+    /// Goes on a little when it waits and has had no picture to show for some time, once.
+    fn look_further(&self, held: Held) {
+        let goes_on = held.length.is_none_or(|length| length > 5 * FURTHER);
+        let waits = held.video.is_some() && goes_on && !self.playing.get();
+        if self.pictures.any.load(Ordering::Acquire) || !waits {
+            self.opened.set(None);
+        } else if self.opened.get().is_some_and(|at| at.elapsed() > NOTHING) {
+            self.opened.set(None);
+            self.go(self.at() + FURTHER, 0.0);
         }
     }
 
@@ -322,6 +364,7 @@ impl Parts {
         let held = self.held.get().unwrap_or_else(|| {
             let held = self.look();
             self.held.set(Some(held));
+            self.opened.set(Some(Instant::now()));
             // What waits at its beginning goes there too: it has no picture before it moves.
             let first = self.first.take();
             if first.is_some() || !self.playing.get() {
@@ -333,11 +376,12 @@ impl Parts {
             }
             held
         });
+        self.look_further(held);
         let at = self.at();
         if self.has_stopped() || (self.playing.get() && self.is_at_end()) {
             self.playing.set(false);
             self.ended.set(true);
-            self.pictures.look(false);
+            self.pictures.look(false, SOUGHT);
         }
         let stage = if self.ended.get() || self.is_at_end() {
             Stage::Ended
@@ -455,7 +499,7 @@ impl Parts {
                     if lock(&pictures.frame).is_none()
                         && let Some(frame) = autoreleasepool(|_| next(&output, quarters))
                     {
-                        *lock(&pictures.frame) = Some(frame);
+                        pictures.leave(frame);
                     }
                     let rests = lock(&pictures.until).is_some_and(|until| Instant::now() > until);
                     if rests {
