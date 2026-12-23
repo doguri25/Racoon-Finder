@@ -32,7 +32,7 @@ enum Way {
 
 enum Stream {
     Plain(Out),
-    Gzip(GzEncoder<Out>),
+    Gzip(Box<GzEncoder<Out>>),
     Xz(Box<XzWriterMt<Out>>),
     Zstd(Frames),
 }
@@ -41,7 +41,7 @@ impl Way {
     fn start(self, out: Out) -> io::Result<Stream> {
         Ok(match self {
             Way::Plain => Stream::Plain(out),
-            Way::Gzip(level) => Stream::Gzip(GzEncoder::new(out, level)),
+            Way::Gzip(level) => Stream::Gzip(Box::new(GzEncoder::new(out, level))),
             Way::Xz(strength) => {
                 let how = Lzma::of(strength);
                 let mut options = XzOptions::with_preset(how.level);
