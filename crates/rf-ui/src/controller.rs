@@ -160,6 +160,8 @@ mod spring;
 mod system_menu;
 #[doc(hidden)]
 pub mod testkit;
+mod text;
+mod text_reader;
 mod thumber;
 mod tray;
 mod update;
@@ -181,6 +183,8 @@ use properties::{Hasher, Measurer};
 pub use requests::serve_requests;
 use sorter::Sorter;
 use spring::Spring;
+use text::TextPlace;
+pub use text_reader::TextReader;
 use thumber::Thumber;
 pub use tray::{place_shown, show_at_start, watch_taskbar};
 
@@ -2428,6 +2432,8 @@ pub struct Controller {
     frame_timer: slint::Timer,
     /// The photo viewer (VIEW-04).
     photos: PhotoPlace,
+    /// The text viewer (VIEW-06).
+    text: TextPlace,
     /// The thumbnails of the icon views, and the icon size of Ctrl+wheel and a pinch.
     thumber: Thumber,
     /// The workers of the properties window: what the listing does not tell and the count of
@@ -2490,6 +2496,8 @@ struct Shared {
     job_kept: Rc<RefCell<WindowKept>>,
     /// Those of the photo viewer's window: each viewer opens where the last one was.
     photo_kept: Rc<RefCell<WindowKept>>,
+    /// Those of the text viewer's window.
+    text_kept: Rc<RefCell<WindowKept>>,
 }
 
 impl Shared {
@@ -2500,6 +2508,7 @@ impl Shared {
             jobs,
             job_kept: Rc::new(RefCell::new(WindowKept::job(&settings))),
             photo_kept: Rc::new(RefCell::new(WindowKept::photo(&settings))),
+            text_kept: Rc::new(RefCell::new(WindowKept::text(&settings))),
             ledger: Rc::new(RefCell::new(SaveLedger::new(
                 settings.to_text().unwrap_or_default(),
                 saver.writable(),
@@ -2662,6 +2671,7 @@ impl Controller {
             preview: PreviewModels::default(),
             frame_timer: slint::Timer::default(),
             photos: PhotoPlace::new(id, shared.files.readable(), shared.photo_kept),
+            text: TextPlace::new(id, shared.files.readable(), shared.text_kept),
             thumber,
             measurer: measurer(id, shared.files.readable()),
             hasher: hasher(id, shared.files.readable()),
@@ -2707,6 +2717,7 @@ impl Controller {
             cache_dir: self.cache_dir.clone(),
             job_kept: Rc::clone(&self.panel.kept),
             photo_kept: Rc::clone(&self.photos.kept),
+            text_kept: Rc::clone(&self.text.kept),
         }
     }
 
@@ -2755,6 +2766,7 @@ impl Controller {
             state.set_filter_by(settings.filter_by);
             state.set_archive_settings(settings.archives);
             state.set_photo_settings(settings.photos);
+            state.set_text_settings(settings.text);
         }
         state.offer_system_menu(rf_platform::shell::SYSTEM_MENU);
         state.set_removal_offer(self.removal.borrow().as_ref().and_then(|c| c.offer));
@@ -2949,9 +2961,9 @@ impl Controller {
     }
 
     /// The app ends, whichever window asked: this window closes for the end too, and shows the
-    /// closing note at once ([`AppState::app_ends`]). Its photo viewer goes at once.
+    /// closing note at once ([`AppState::app_ends`]). Its viewers go at once.
     fn close_for_end(&self) {
-        self.close_photos();
+        self.close_viewers();
         let closed = self
             .state
             .try_borrow_mut()
@@ -4147,7 +4159,7 @@ impl Controller {
             "view-tiles" => Command::ViewTiles,
             "fit-columns" => Command::FitColumns,
             "quick-look" => Command::QuickLook,
-            "show-photos" => Command::ShowPhotos,
+            "view" => Command::View,
             "cut" => Command::Cut,
             "copy-files" => Command::Copy,
             "paste" => Command::Paste,
@@ -4234,6 +4246,7 @@ impl Controller {
                 }
                 Effect::NewWindow | Effect::OpenWindow { .. } => self.open_window(effect),
                 Effect::ShowPhotos(photos) => self.show_photos(photos),
+                Effect::ShowText(path) => self.show_text(path),
                 Effect::CloseWindow => self.close_later(),
                 Effect::AskQuit => self.quit_later(),
                 Effect::CheckTrash { .. }
@@ -4360,6 +4373,7 @@ impl Controller {
             Done::Text { token, result } => {
                 self.update(|state| state.checksum_copied(token, result));
             }
+            Done::Picked(result) => self.text_copied(result.is_ok()),
             Done::Cleared { change, result } => {
                 self.update(|state| state.clipboard_cleared(change, result));
             }
@@ -4503,6 +4517,7 @@ impl Controller {
             | Effect::OpenWindow { .. }
             | Effect::CloseWindow
             | Effect::ShowPhotos(_)
+            | Effect::ShowText(_)
             | Effect::AskQuit => {}
         }
     }
@@ -4694,6 +4709,7 @@ impl Controller {
             | Effect::LookAtAsked { .. }
             | Effect::CloseWindow
             | Effect::ShowPhotos(_)
+            | Effect::ShowText(_)
             | Effect::AskQuit => {}
         }
     }
@@ -4992,6 +5008,7 @@ impl Controller {
             own.set_window_title(words::job_window_title().into());
         }
         self.reword_photos();
+        self.reword_text();
         self.tray.reword();
         for pane in &self.panes {
             pane.reword();
@@ -5558,10 +5575,16 @@ impl Controller {
         }
     }
 
-    /// The window hides, as the app ends after its event loop, as it closes, and behind the tray
-    /// icon. Its photo viewer closes.
-    pub fn hide_window(&self) {
+    /// The windows of the viewers close.
+    fn close_viewers(&self) {
         self.close_photos();
+        self.close_text();
+    }
+
+    /// The window hides, as the app ends after its event loop, as it closes, and behind the tray
+    /// icon. Its viewers close.
+    pub fn hide_window(&self) {
+        self.close_viewers();
         if let Some(window) = self.window.upgrade() {
             let _ = window.hide();
         }

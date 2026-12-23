@@ -28,7 +28,7 @@ fn viewed(effects: &[Effect]) -> (Vec<String>, usize) {
 
 fn command(state: &mut AppState) -> Vec<Effect> {
     state
-        .key(Command::ShowPhotos, NONE, Paging::rows(10), Instant::now())
+        .key(Command::View, NONE, Paging::rows(10), Instant::now())
         .expect("the panes' key")
 }
 
@@ -48,7 +48,7 @@ fn the_menu_the_key_and_quick_look_open_the_viewer() {
     // Quick look gives way to it.
     state.click_row(LEFT, 1, false, false);
     state.key(Command::QuickLook, NONE, Paging::rows(10), Instant::now());
-    let effects = state.quick_look_key(QuickLookKey::ShowPhotos);
+    let effects = state.quick_look_key(QuickLookKey::View);
     let opened: Vec<Effect> = effects
         .into_iter()
         .filter(|effect| matches!(effect, Effect::ShowPhotos(_)))
@@ -60,8 +60,8 @@ fn the_menu_the_key_and_quick_look_open_the_viewer() {
 #[test]
 fn the_viewer_goes_through_the_pictures_of_the_pane_in_their_order() {
     let mut state = window();
-    // From a row that is no picture, the next one; after the last, the first.
-    for (row, at) in [(0, 0), (1, 0), (2, 1), (3, 2), (4, 2)] {
+    // From a folder, the next one.
+    for (row, at) in [(0, 0), (1, 0), (2, 1), (4, 2)] {
         state.click_row(LEFT, row, false, false);
         assert_eq!(viewed(&command(&mut state)).1, at, "row {row}");
     }
@@ -69,8 +69,9 @@ fn the_viewer_goes_through_the_pictures_of_the_pane_in_their_order() {
     state.sort_by(LEFT, SortKey::Name, false);
     let (names, _) = viewed(&command(&mut state));
     assert_eq!(names, ["4.HEIC", "2.jpg", "1.png"]);
-    // A folder without pictures says so.
-    state.click_row(RIGHT, 0, false, false);
+    // A folder without pictures says so, unless the row is a file for the other viewer.
+    let mut state = ready(vec![dir("a")], vec![]);
+    state.click_row(LEFT, 0, false, false);
     let effects = command(&mut state);
     assert_eq!(effects, [Effect::Notice(words::no_photos().to_owned())]);
 }

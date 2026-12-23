@@ -141,6 +141,10 @@ export component Icon inherits Path {
         if (name == "info") {
             return "M20.5 12a8.5 8.5 0 1 1-17 0a8.5 8.5 0 1 1 17 0z M12 11v5.5M12 7.8v.2";
         }
+        if (name == "wrap") {
+            // Lines, one of which goes on in the next.
+            return "M4 6h16M4 12h13a3 3 0 0 1 0 6h-4M15.2 15.5L12.7 18l2.5 2.5M4 18h4.5";
+        }
         if (name == "full-screen") {
             return "M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5";
         }

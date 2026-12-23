@@ -29,7 +29,7 @@ use rf_ui::{
     JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PackView, PaneView,
     PasswordView, PatternView, PhotoAct, PhotoFact, PhotoWindow, PickTarget, PickView,
     PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView,
-    SearchView, StatusFit, Theme, VisitEntry,
+    SearchView, StatusFit, TextLineView, TextWindow, Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -8285,6 +8285,7 @@ const ONE_FILE: MenuFacts = MenuFacts {
     scattered: false,
     archive: NO_ARCHIVE,
     photos: false,
+    text: false,
 };
 const ONE_PROGRAM: MenuFacts = MenuFacts {
     runnable: true,
@@ -8300,6 +8301,7 @@ const ONE_FOLDER: MenuFacts = MenuFacts {
     scattered: false,
     archive: NO_ARCHIVE,
     photos: false,
+    text: false,
 };
 const SEVERAL: MenuFacts = MenuFacts {
     one_file: false,
@@ -8311,6 +8313,7 @@ const SEVERAL: MenuFacts = MenuFacts {
     scattered: false,
     archive: NO_ARCHIVE,
     photos: false,
+    text: false,
 };
 
 /// Sets what the item menu offers, as `AppState::item_menu` says it.
@@ -9386,6 +9389,7 @@ fn offer_everything_in(window: &MainWindow, lang: Lang) -> Localizer {
                 in_app: true,
             },
             photos: true,
+            text: false,
         },
     );
     let menu = window.global::<ItemMenu<'_>>();
@@ -15235,6 +15239,232 @@ fn the_buttons_leave_the_full_screen_to_the_photo() {
     assert_eq!(calls.take(), ["dragged 10 -20"]);
     window.dispatch_event(WindowEvent::KeyPressed { text: "r".into() });
     assert_eq!(calls.take(), ["key r false"]);
+}
+
+/// The text viewer's window with two lines of a text, on the testing backend, and what it asks for.
+fn text_window() -> (TextWindow, Calls) {
+    i_slint_backend_testing::init_no_event_loop();
+    let window = ui_bridge::new_text_window().expect("TextWindow builds");
+    window.window().set_size(LogicalSize::new(1000.0, 720.0));
+    window.set_keys(ui_bridge::text_keys(Os::Windows));
+    window.set_name("메모.txt".into());
+    window.set_facts("2줄".into());
+    window.set_encoding("UTF-8".into());
+    let encodings = ["자동 (UTF-8)", "UTF-8", "한국어 (CP949)"].map(SharedString::from);
+    window.set_encodings(ModelRc::from(encodings));
+    window.set_zoom("100%".into());
+    window.set_shown(true);
+    window.set_line_height(20.0);
+    window.set_digits_width(30.0);
+    let line = |number: &str, text: &str| TextLineView {
+        number: number.into(),
+        text: text.into(),
+        ..TextLineView::default()
+    };
+    window.set_lines(ModelRc::from([line("1", "하나"), line("", "둘")]));
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_act(move |what| record.note(format!("{what:?}")));
+    let record = calls.clone();
+    window.on_key(move |text, ctrl, shift, _, _, in_field| {
+        record.note(format!("key {text} {ctrl} {shift} {in_field}"));
+        // As the app: what a field needs is left to it.
+        !in_field || ctrl
+    });
+    let record = calls.clone();
+    window.on_wheel(move |x, y| record.note(format!("wheel {x} {y}")));
+    let record = calls.clone();
+    window.on_pressed(move |x, y, more, twice| {
+        record.note(format!("pressed {x} {y} {more} {twice}"));
+    });
+    let record = calls.clone();
+    window.on_dragged(move |x, y| record.note(format!("dragged {x} {y}")));
+    let record = calls.clone();
+    window.on_find_changed(move |text, regex, exact| {
+        record.note(format!("find {text} {regex} {exact}"));
+    });
+    let record = calls.clone();
+    window.on_line_chosen(move |text| record.note(format!("line {text}")));
+    let record = calls.clone();
+    window.on_encoding_picked(move |index| record.note(format!("encoding {index}")));
+    window.show().expect("the window shows");
+    slint::platform::update_timers_and_animations();
+    (window, calls)
+}
+
+/// The buttons of the text viewer that show, with their names, in the order of the screen: those
+/// of the search first.
+fn text_buttons(window: &TextWindow) -> Vec<(ElementHandle, String)> {
+    let mut buttons: Vec<_> = [AccessibleRole::Button, AccessibleRole::Checkbox]
+        .into_iter()
+        .flat_map(|role| {
+            let root = window.root_element();
+            root.query_descendants()
+                .match_accessible_role(role)
+                .find_all()
+        })
+        .map(|button| {
+            let name = button.accessible_label().unwrap_or_default().to_string();
+            (button, name)
+        })
+        .collect();
+    buttons.sort_by(|a, b| {
+        let at = |button: &ElementHandle| {
+            let at = button.absolute_position();
+            ((at.y / 40.0).round(), at.x)
+        };
+        let (a, b) = (at(&a.0), at(&b.0));
+        a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+    });
+    buttons
+}
+
+#[test]
+fn every_button_of_the_text_viewer_has_a_name() {
+    let (window, calls) = text_window();
+    let at_the_foot = [
+        ("인코딩: UTF-8", ""),
+        ("찾기", "Find"),
+        ("자동 줄 바꿈", "Wrap"),
+        ("글자 작게", "Smaller"),
+        ("글자 크게", "Larger"),
+        ("전체 화면", "FullScreen"),
+    ];
+    let check = |buttons: &[(ElementHandle, String)], expected: &[(&str, &str)]| {
+        let names: Vec<&str> = buttons.iter().map(|(_, name)| name.as_str()).collect();
+        let named: Vec<&str> = expected.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, named);
+        for ((button, name), (_, does)) in buttons.iter().zip(expected) {
+            if !does.is_empty() {
+                button.invoke_accessible_default_action();
+                assert_eq!(calls.take(), [*does], "{name}");
+            }
+        }
+    };
+    let buttons = text_buttons(&window);
+    check(&buttons, &at_the_foot);
+    assert!(buttons.iter().all(|(button, _)| {
+        button
+            .accessible_description()
+            .is_some_and(|key| !key.is_empty())
+    }));
+    // The search has its own, over those.
+    window.set_finds(true);
+    window.set_find_text("바늘".into());
+    slint::platform::update_timers_and_animations();
+    let buttons = text_buttons(&window);
+    check(
+        &buttons[..5],
+        &[
+            ("대소문자 구분", "find 바늘 false true"),
+            ("정규식", "find 바늘 true false"),
+            ("이전 찾기", "FindPrevious"),
+            ("다음 찾기", "FindNext"),
+            ("닫기", "CloseBar"),
+        ],
+    );
+    // A line says its number and its text.
+    for name in ["1: 하나", "둘"] {
+        let line = ElementHandle::find_by_accessible_label(&window, name).next();
+        assert!(line.is_some(), "{name}");
+    }
+}
+
+#[test]
+fn the_text_viewer_tells_of_the_pointer_and_the_keys() {
+    let (window, calls) = text_window();
+    let numbers = window.get_number_width();
+    let own = window.window();
+    let button = slint::platform::PointerEventButton::Left;
+    // In the text's own places, right of the numbers.
+    let position = LogicalPosition::new(numbers + 25.0, 30.0);
+    own.dispatch_event(WindowEvent::PointerPressed { position, button });
+    let position = LogicalPosition::new(numbers + 45.0, 50.0);
+    own.dispatch_event(WindowEvent::PointerMoved { position });
+    own.dispatch_event(WindowEvent::PointerReleased { position, button });
+    assert_eq!(calls.take(), ["pressed 25 30 false false", "dragged 45 50"]);
+    own.dispatch_event(WindowEvent::PointerScrolled {
+        position,
+        delta_x: 0.0,
+        delta_y: -60.0,
+    });
+    assert_eq!(calls.take(), ["wheel 0 -60"]);
+    // With Ctrl it changes the size of the text, by a step for each notch.
+    own.dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    for delta_y in [30.0, 30.0, -60.0] {
+        own.dispatch_event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.0,
+            delta_y,
+        });
+    }
+    own.dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    let sizes: Vec<_> = calls
+        .take()
+        .into_iter()
+        .filter(|call| !call.starts_with("key"))
+        .collect();
+    assert_eq!(sizes, ["Larger", "Smaller"]);
+    let press = |text: &str| {
+        own.dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+        own.dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+    };
+    press("a");
+    assert_eq!(calls.take(), ["key a false false false"]);
+    // In the search the letters are what is looked for, and Enter goes to the next place.
+    window.set_finds(true);
+    window.invoke_focus_find();
+    slint::platform::update_timers_and_animations();
+    press("a");
+    assert_eq!(
+        calls.take(),
+        ["key a false false true", "find a false false"]
+    );
+    press("\n");
+    assert_eq!(calls.take(), ["key \n false false true", "FindNext"]);
+    window.set_finds(false);
+    window.set_asks_line(true);
+    window.invoke_focus_line();
+    slint::platform::update_timers_and_animations();
+    press("7");
+    press("\n");
+    let line = calls.take().pop();
+    assert_eq!(line.as_deref(), Some("line 7"));
+}
+
+/// In the narrowest window with the largest text, each button is there and clear of the next, with
+/// the longest there is to say beside them.
+#[test]
+fn the_buttons_of_the_text_viewer_fit_in_a_narrow_window() {
+    let (window, _) = text_window();
+    window.set_name("아주 긴 이름의 서버 기록, 2026년 12월 셋째 주.log".into());
+    window.set_facts("11,734,749줄 넘음, 세는 중…".into());
+    window.set_encoding("서유럽어 (Windows-1252)".into());
+    window.set_zoom("300%".into());
+    window.set_finds(true);
+    window.set_tally("1,234,567개, 찾는 중…".into());
+    for scale in [100, 130] {
+        window.set_font_scale(scale);
+        for width in [640.0, 1000.0] {
+            window.window().set_size(LogicalSize::new(width, 480.0));
+            slint::platform::update_timers_and_animations();
+            let buttons = text_buttons(&window);
+            assert_eq!(buttons.len(), 11);
+            for row in [&buttons[..5], &buttons[5..]] {
+                let mut end = 0.0;
+                for (button, name) in row {
+                    let from = button.absolute_position().x;
+                    assert!(from >= end, "{scale} {width} {name}: {from} {end}");
+                    end = from + button.size().width;
+                }
+                assert!(end <= width, "{scale} {width}: {end}");
+            }
+        }
+    }
 }
 
 /// In the narrowest window with the largest text, each button is there and clear of the next.

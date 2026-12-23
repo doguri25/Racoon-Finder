@@ -35,6 +35,7 @@ use crate::pick::Validity;
 use crate::search::{Search, SearchError, SearchField, SearchKind};
 use crate::state::drop_rule::{DropChoice, Refusal};
 use crate::state::photo::{Loaded, NoPhoto};
+use crate::state::text_viewer::{FileFacts, MOST_COPIED, NoText, Note, Tally};
 use crate::state::{ClipboardFailure, Column};
 use crate::update::NoInstall;
 use rf_search::{MAX_FOUND, MAX_PATTERN_CHARS, PatternError};
@@ -3830,6 +3831,101 @@ pub fn no_photo(why: NoPhoto) -> &'static str {
     }
 }
 
+/// The notice when the window of the text viewer could not be made.
+pub fn text_window_failed() -> &'static str {
+    t_static("text-window-failed")
+}
+
+/// The title of the text viewer's window, which shows the file called `name`.
+pub fn text_window_title(name: &str) -> String {
+    t(
+        "text-window-title",
+        &[
+            ("name", name.into()),
+            ("app", rf_core::identity::DISPLAY_NAME.into()),
+        ],
+    )
+}
+
+/// What shows for a file with nothing in it.
+pub fn empty_text() -> &'static str {
+    t_static("text-empty")
+}
+
+/// What shows in the place of a text that does not.
+pub fn no_text(why: NoText) -> &'static str {
+    match why {
+        NoText::OnlineOnly => t_static("text-online-only"),
+        NoText::Locked => t_static("text-locked"),
+        NoText::TooLarge => t_static("text-too-large"),
+        NoText::NotText => t_static("text-not-text"),
+        NoText::Unavailable => t_static("text-unavailable"),
+    }
+}
+
+/// How many lines a text has, or how many were counted so far.
+pub fn text_lines(facts: &FileFacts) -> String {
+    let key = if facts.counted {
+        "text-lines"
+    } else {
+        "text-lines-counting"
+    };
+    t(key, &[("count", grouped_count(facts.lines))])
+}
+
+/// What is said beside a text.
+pub fn text_note(note: Note) -> String {
+    let said = match note {
+        Note::Changed => t_static("text-changed"),
+        Note::Gone => t_static("text-gone"),
+        Note::TooMuch => {
+            let limit = format_size(MOST_COPIED);
+            return t("text-too-much", &[("limit", limit.into())]);
+        }
+        Note::Copied => t_static("text-copied"),
+        Note::NotCopied => t_static("text-not-copied"),
+    };
+    said.to_owned()
+}
+
+/// How far the search in a text is: `3 / 128`, or how many places so far.
+pub fn text_tally(tally: Tally) -> String {
+    let shown = |count: usize| ("count", grouped_count(count as u64));
+    match tally {
+        Tally::Nothing => String::new(),
+        Tally::Wrong => t_static("text-found-wrong").to_owned(),
+        Tally::None => t_static("text-found-none").to_owned(),
+        Tally::Looking(count) => t("text-found-looking", &[shown(count)]),
+        Tally::Many(count) => t("text-found-many", &[shown(count)]),
+        Tally::All(place, count) => {
+            format!("{} / {}", grouped(place as u64), grouped(count as u64))
+        }
+    }
+}
+
+/// The name of an encoding the text viewer reads a file in.
+pub fn text_encoding(encoding: &'static encoding_rs::Encoding) -> &'static str {
+    let is = |other| encoding == other;
+    match encoding.name() {
+        _ if is(encoding_rs::EUC_KR) => t_static("text-encoding-korean"),
+        _ if is(encoding_rs::SHIFT_JIS) => t_static("text-encoding-japanese"),
+        _ if is(encoding_rs::GB18030) || is(encoding_rs::GBK) => t_static("text-encoding-chinese"),
+        _ if is(encoding_rs::BIG5) => t_static("text-encoding-taiwanese"),
+        _ if is(encoding_rs::WINDOWS_1252) => t_static("text-encoding-western"),
+        _ if is(encoding_rs::UTF_16LE) => "UTF-16 LE",
+        _ if is(encoding_rs::UTF_16BE) => "UTF-16 BE",
+        name => name,
+    }
+}
+
+/// The item of the encodings that leaves it to the app, with the `encoding` it found out.
+pub fn text_encoding_auto(encoding: Option<&'static encoding_rs::Encoding>) -> String {
+    match encoding.map(text_encoding) {
+        Some(name) => t("text-encoding-auto-named", &[("name", name.into())]),
+        None => t_static("text-encoding-auto").to_owned(),
+    }
+}
+
 /// The size of a photo, and the smaller one it shows at when it is too large for the screen's
 /// memory.
 fn photo_size(photo: &Loaded) -> String {
@@ -5872,6 +5968,27 @@ mod tests {
             "보고서.docx - 바로 가기.lnk"
         );
         assert_eq!(named("사진", Os::MacOs), "사진 별칭");
+    }
+
+    #[test]
+    fn the_text_viewer_counts_and_names_the_encodings() {
+        assert_eq!(text_tally(Tally::Nothing), "");
+        assert_eq!(text_tally(Tally::Looking(1200)), "1,200개, 찾는 중…");
+        assert_eq!(text_tally(Tally::Many(100_000)), "100,000개 넘음");
+        assert_eq!(text_tally(Tally::All(3, 1128)), "3 / 1,128");
+        for (encoding, name) in [
+            (encoding_rs::UTF_8, "UTF-8"),
+            (encoding_rs::EUC_KR, "한국어 (CP949)"),
+            (encoding_rs::SHIFT_JIS, "일본어 (Shift_JIS)"),
+            (encoding_rs::GBK, "중국어 간체 (GB18030)"),
+            (encoding_rs::BIG5, "중국어 번체 (Big5)"),
+            (encoding_rs::WINDOWS_1252, "서유럽어 (Windows-1252)"),
+            (encoding_rs::UTF_16LE, "UTF-16 LE"),
+        ] {
+            assert_eq!(text_encoding(encoding), name);
+            assert_eq!(text_encoding_auto(Some(encoding)), format!("자동 ({name})"));
+        }
+        assert_eq!(text_encoding_auto(None), "자동");
     }
 
     #[test]

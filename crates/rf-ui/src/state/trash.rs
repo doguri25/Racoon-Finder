@@ -233,7 +233,7 @@ impl AppState {
             Command::Properties | Command::SystemProperties => Blocked::Properties,
             Command::OpenWith | Command::RunAsAdmin => Blocked::OpenWith,
             Command::OpenTerminal => Blocked::Terminal,
-            Command::QuickLook | Command::ShowPhotos => Blocked::Preview,
+            Command::QuickLook | Command::View => Blocked::Preview,
             // The system's menu of items knows no list of the shell: the app's menu shows.
             Command::SystemMenu | Command::ContextMenu => return Some(self.app_menu(side)),
             _ => return None,

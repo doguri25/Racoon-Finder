@@ -54,7 +54,8 @@ use crate::preview::PreviewRequest;
 use crate::properties::MeasureRequest;
 use crate::selection::Pick;
 use crate::settings::{
-    DragDefault, FilterBy, Found, OnError, OpenIn, PickStart, Session, SessionPane, Waiting,
+    DragDefault, FilterBy, Found, OnError, OpenIn, PhotoSettings, PickStart, Session, SessionPane,
+    TextSettings, Waiting,
 };
 use crate::tree::{NodeId, Tree};
 use crate::words;
@@ -92,9 +93,14 @@ mod search;
 mod select;
 mod shell;
 mod show_photos;
+mod show_text;
 mod sidebar;
 pub mod sidebar_menus;
 mod tabs;
+pub mod text_lines;
+pub mod text_search;
+pub mod text_sheet;
+pub mod text_viewer;
 mod trash;
 mod tray;
 mod undo_list;
@@ -124,9 +130,9 @@ pub use favorites::{RECENT_FOLDERS, RecentAt, Unkept};
 pub use jobs::by_trash;
 use layout::Step;
 pub use layout::{
-    BOTTOM_EDGE, DEFAULT_JOB_WINDOW, DEFAULT_PHOTO_WINDOW, DEFAULT_WINDOW, EVEN_SHARE, FRAME,
+    BOTTOM_EDGE, DEFAULT_JOB_WINDOW, DEFAULT_VIEWER_WINDOW, DEFAULT_WINDOW, EVEN_SHARE, FRAME,
     Layout, MAX_SHARE, MIN_SHARE, ON_SCREEN, Placement, SavedPlace, Screen, TreeMode,
-    job_placement, photo_placement, placement,
+    job_placement, placement, viewer_placement,
 };
 pub use links::{LinkChoice, LinkFacts, link_facts, link_job};
 pub use panel::PanelButton;
@@ -211,6 +217,8 @@ pub enum Effect {
     OpenFile(VPath),
     /// Show the photos in the photo viewer (VIEW-04).
     ShowPhotos(photo::Photos),
+    /// Show the file in the text viewer (VIEW-06).
+    ShowText(VPath),
     /// Something of an archive for its provider or a worker.
     Archive(ArchiveWork),
     /// The folder of the tab with `generation` came back after its watch ended, within
@@ -595,7 +603,8 @@ pub struct AppState {
     environment: Environment,
     /// The archives the panes opened (module `archive`).
     archives: archive::Archives,
-    photos: crate::settings::PhotoSettings,
+    /// What the photo viewer and the text viewer do and how they show things.
+    viewers: (PhotoSettings, TextSettings),
     /// The views remembered per folder (module `view`).
     views: ViewStore,
     /// What the pattern window works with (module `select`).
@@ -745,7 +754,7 @@ impl AppState {
             completion: None,
             environment: Environment::default(),
             archives: archive::Archives::default(),
-            photos: crate::settings::PhotoSettings::default(),
+            viewers: <(PhotoSettings, TextSettings)>::default(),
             views: ViewStore::default(),
             pattern: select::PatternWork::default(),
             search: search::SearchWork::default(),
@@ -998,7 +1007,7 @@ impl AppState {
             Command::ViewTiles => self.set_view_mode(side, ViewMode::Tiles),
             Command::FitColumns => self.fit_columns(side),
             Command::QuickLook => self.toggle_quick_look(side),
-            Command::ShowPhotos => self.show_photos(side),
+            Command::View => self.view(side),
             Command::Copy => self.put_on_clipboard(side, false),
             Command::Cut => self.put_on_clipboard(side, true),
             Command::Paste => self.paste(side, false),

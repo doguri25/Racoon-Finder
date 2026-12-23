@@ -123,9 +123,9 @@ pub const MAX_WINDOW: (u32, u32) = (16_384, 16_384);
 /// `min-width`/`min-height`).
 pub const MIN_JOB_WINDOW: (u32, u32) = (520, 460);
 
-/// The smallest size of the photo viewer's window, in logical pixels (`PhotoWindow`'s
-/// `min-width`/`min-height`).
-pub const MIN_PHOTO_WINDOW: (u32, u32) = (640, 420);
+/// The smallest size of the photo viewer's window and of the text viewer's, in logical pixels
+/// (the `min-width`/`min-height` of `PhotoWindow` and `TextWindow`).
+pub const MIN_VIEWER_WINDOW: (u32, u32) = (640, 420);
 
 /// The theme the windows show (`theme::builtin` gives its tokens): `theme = "system"`,
 /// `"light"`, `"dark"` or `"high-contrast"`. A build before 고대비 reads `"high-contrast"` as
@@ -402,6 +402,30 @@ impl Default for PhotoSettings {
     }
 }
 
+/// How large the text viewer can show its text, in percent of the app's.
+pub const TEXT_ZOOMS: std::ops::RangeInclusive<u16> = 50..=300;
+
+/// What the text viewer does (VIEW-06): the table `text` of the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextSettings {
+    /// A line longer than the window goes on in the next one; else it goes on past its edge.
+    #[serde(deserialize_with = "wrap_or_default")]
+    pub wrap: bool,
+    /// How large its text is, in percent of the app's: one of [`TEXT_ZOOMS`].
+    #[serde(deserialize_with = "text_zoom_or_default")]
+    pub zoom: u16,
+}
+
+impl Default for TextSettings {
+    fn default() -> TextSettings {
+        TextSettings {
+            wrap: true,
+            zoom: 100,
+        }
+    }
+}
+
 /// The modifier key that, held while a folder opens, sends that folder to File Explorer this
 /// once (WINX-08), as the launcher reads it from the registered command line (`--escape`):
 /// `escape_key = "shift"`, `"ctrl"`, `"alt"` or `"none"`.
@@ -635,6 +659,12 @@ pub struct Settings {
         deserialize_with = "or_default"
     )]
     pub photo_window: Option<WindowPlace>,
+    /// Those of the text viewer's window (VIEW-06).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub text_window: Option<WindowPlace>,
     /// The destination picker's recent targets, the last one chosen first, as `VPath::to_uri`.
     #[serde(deserialize_with = "or_default")]
     pub recent_targets: Vec<String>,
@@ -695,6 +725,10 @@ pub struct Settings {
     /// with values this version cannot read, has the defaults; not written while they are.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub photos: PhotoSettings,
+    /// How the text viewer shows a file (VIEW-06). A file without the table (0.11.0 and before),
+    /// or with values this version cannot read, has the defaults; not written while they are.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub text: TextSettings,
     /// What Win+E opens (WINX-07): home unless the file says `"this-pc"` or `"last"`. A file
     /// without the key, or with a value this version cannot read, opens home; not written while
     /// it does.
@@ -779,6 +813,7 @@ impl Default for Settings {
             active_window: 0,
             job_window: None,
             photo_window: None,
+            text_window: None,
             recent_targets: Vec::new(),
             drag_default: DragDefault::default(),
             move_undo_toast: true,
@@ -793,6 +828,7 @@ impl Default for Settings {
             open_in: OpenIn::default(),
             archives: ArchiveSettings::default(),
             photos: PhotoSettings::default(),
+            text: TextSettings::default(),
             win_e_opens: WinEOpens::default(),
             replace_explorer: false,
             win_e: false,
@@ -1226,6 +1262,27 @@ where
     let offered = |seconds: &u16| value.as_integer() == Some(i64::from(*seconds));
     let found = SLIDESHOW_TIMES.into_iter().find(offered);
     Ok(found.unwrap_or(PhotoSettings::default().slideshow))
+}
+
+/// Whether the text viewer wraps: it does, unless the file says that it does not.
+fn wrap_or_default<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(value.as_bool().unwrap_or(TextSettings::default().wrap))
+}
+
+/// How large the text of the text viewer is: one of [`TEXT_ZOOMS`], or the default when the value
+/// is anything else.
+fn text_zoom_or_default<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    let zoom = value.as_integer().and_then(|zoom| u16::try_from(zoom).ok());
+    let zoom = zoom.filter(|zoom| TEXT_ZOOMS.contains(zoom));
+    Ok(zoom.unwrap_or(TextSettings::default().zoom))
 }
 
 /// Whether the names in archives are composed: as the system's own names are, where the file does
@@ -1756,7 +1813,12 @@ impl Settings {
     /// Where the photo viewer's window was (VIEW-04), as [`Settings::job_window_place`] tells it of
     /// the job panel's.
     pub fn photo_window_place(&self) -> SavedPlace {
-        WindowPlace::of(self.photo_window, MIN_PHOTO_WINDOW)
+        WindowPlace::of(self.photo_window, MIN_VIEWER_WINDOW)
+    }
+
+    /// Where the text viewer's window was (VIEW-06), likewise.
+    pub fn text_window_place(&self) -> SavedPlace {
+        WindowPlace::of(self.text_window, MIN_VIEWER_WINDOW)
     }
 
     /// The text of `settings.toml` for these settings. Two settings are the same to save when
@@ -1775,6 +1837,7 @@ impl Settings {
             active_window: self.active_window,
             job_window: self.job_window,
             photo_window: self.photo_window,
+            text_window: self.text_window,
             recent_targets: self.recent_targets.clone(),
             drag_default: self.drag_default,
             move_undo_toast: self.move_undo_toast,
@@ -1789,6 +1852,7 @@ impl Settings {
             open_in: self.open_in,
             archives: self.archives,
             photos: self.photos,
+            text: self.text,
             win_e_opens: self.win_e_opens,
             replace_explorer: self.replace_explorer,
             win_e: self.win_e,
@@ -2778,8 +2842,44 @@ mod tests {
         // Never smaller than the window can be.
         assert_eq!(
             load(dir.path()).settings.photo_window_place().size,
-            Some(MIN_PHOTO_WINDOW)
+            Some(MIN_VIEWER_WINDOW)
         );
+    }
+
+    #[test]
+    fn the_text_viewer_s_settings_round_trip_and_an_older_file_wraps_at_the_usual_size() {
+        let usual = Settings::default().text;
+        assert_eq!((usual.wrap, usual.zoom), (true, 100));
+        let text = Settings::default().to_text().expect("the text");
+        assert!(!text.contains("[text"), "{text}");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let settings = Settings {
+            text: TextSettings {
+                wrap: false,
+                zoom: 150,
+            },
+            text_window: Some(WindowPlace::new(Some((40, 60)), (800, 500))),
+            ..Settings::default()
+        };
+        settings.save(dir.path()).expect("saved");
+        let loaded = load(dir.path());
+        assert_eq!(loaded, writable(settings));
+        let place = loaded.settings.text_window_place();
+        assert_eq!(
+            (place.position, place.size),
+            (Some((40, 60)), Some((800, 500)))
+        );
+        // What this version cannot read, or does not offer, is the default.
+        for (text, wrap, zoom) in [
+            ("[text]\nwrap = false\nzoom = 90\n", false, 90),
+            ("[text]\nwrap = false\nzoom = 4000\n", false, 100),
+            ("[text]\nwrap = 3\nzoom = \"90\"\n", true, 100),
+            ("text = 3\ntext_window = \"left\"\n", true, 100),
+        ] {
+            std::fs::write(dir.path().join(FILE_NAME), text).expect("written");
+            let settings = load(dir.path()).settings;
+            assert_eq!(settings.text, TextSettings { wrap, zoom }, "{text}");
+        }
     }
 
     #[test]

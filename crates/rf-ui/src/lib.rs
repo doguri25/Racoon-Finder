@@ -33,6 +33,7 @@ pub mod search;
 pub mod selection;
 pub mod settings;
 pub mod state;
+pub mod text;
 pub mod theme;
 pub mod thumbs;
 pub mod tree;

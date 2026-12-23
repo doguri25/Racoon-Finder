@@ -239,6 +239,23 @@ fn is_picture(entry: &Entry) -> bool {
     PictureKind::of_name(entry.shown_name()).is_some()
 }
 
+/// Whether the file `entry` may be a text, by its name: any but those that are known to be something
+/// else (a picture, a sound, an archive, a program, a document with a format of its own).
+pub fn may_be_text(entry: &Entry) -> bool {
+    const OTHERS: [&str; 62] = [
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "hwp", "hwpx", "odt", "ods", "odp",
+        "epub", "mp3", "wav", "flac", "m4a", "ogg", "opus", "aac", "wma", "mid", "mp4", "m4v",
+        "mov", "mkv", "avi", "webm", "wmv", "mpg", "mpeg", "exe", "dll", "sys", "msi", "msix",
+        "com", "dmg", "pkg", "deb", "rpm", "appimage", "so", "dylib", "lib", "o", "a", "class",
+        "pyc", "wasm", "iso", "img", "vhd", "vhdx", "db", "sqlite", "mdb", "ttf", "otf", "woff",
+        "woff2", "lnk",
+    ];
+    let other = entry
+        .extension()
+        .is_some_and(|ext| OTHERS.iter().any(|other| ext.eq_ignore_ascii_case(other)));
+    !other && !is_picture(entry) && !Format::is_archive_name(entry.shown_name())
+}
+
 /// The line icon of `entry` in the icon views and the list (`Icon.name`): a folder, a link, an
 /// app, or a file by what its extension says it holds (the groups of [`kind_label`]); thumbnails
 /// are for a later version.

@@ -24,11 +24,11 @@ use crate::settings::{
     Density, FontScale, Found, LanguageChoice, Look, Settings, ThemeChoice, WindowPlace,
     WindowSession,
 };
-use crate::state::{Placement, SavedPlace, Screen, job_placement, photo_placement, placement};
+use crate::state::{Placement, SavedPlace, Screen, job_placement, placement, viewer_placement};
 use crate::ui_bridge::post;
 use crate::windows;
 use crate::words;
-use crate::{JobWindow, MainWindow, PhotoWindow};
+use crate::{JobWindow, MainWindow};
 
 /// How long after a change of what the settings keep they are written: the changes in that
 /// time are written together.
@@ -436,6 +436,11 @@ impl WindowKept {
         WindowKept::own(settings.photo_window_place())
     }
 
+    /// What the settings say of the text viewer's window at the start (VIEW-06), likewise.
+    pub(super) fn text(settings: &Settings) -> WindowKept {
+        WindowKept::own(settings.text_window_place())
+    }
+
     fn own(saved: SavedPlace) -> WindowKept {
         WindowKept {
             size: saved.size,
@@ -445,8 +450,8 @@ impl WindowKept {
         }
     }
 
-    /// The place the settings keep of the job panel's own window (`job_window`) and of the photo
-    /// viewer's (`photo_window`): its last size and corner of its own; `None` before it had a size.
+    /// The place the settings keep of the job panel's own window (`job_window`), of the photo
+    /// viewer's (`photo_window`) and of the text viewer's (`text_window`): its last size and corner of its own; `None` before it had a size.
     fn own_place(&self) -> Option<WindowPlace> {
         self.size.map(|size| WindowPlace::new(self.position, size))
     }
@@ -659,6 +664,7 @@ impl Controller {
             settings.open_in = state.open_in();
             settings.archives = state.archive_settings();
             settings.photos = state.photo_settings();
+            settings.text = state.text_settings();
             settings.system_menu_first = state.system_menu_first();
             settings.show_thumbnails = state.show_thumbnails();
             settings.long_press = state.long_press();
@@ -679,12 +685,13 @@ impl Controller {
         self.with_windows(settings)
     }
 
-    /// `settings` with the look, the place and size of the job panel's own window and of the
-    /// photo viewer's, and every open window's own part ([`Controller::window_parts`]), and its text.
+    /// `settings` with the look, the places and sizes of the job panel's own window and of the
+    /// viewers', and every open window's own part ([`Controller::window_parts`]), and its text.
     fn with_windows(&self, mut settings: Settings) -> Option<(Settings, String)> {
         settings.set_look(self.look.get());
         settings.job_window = self.panel.kept.borrow().own_place();
         settings.photo_window = self.photos.kept.borrow().own_place();
+        settings.text_window = self.text.kept.borrow().own_place();
         (settings.windows, settings.active_window) = self.window_parts()?;
         let text = settings.to_text().ok()?;
         Some((settings, text))
@@ -875,12 +882,11 @@ impl Controller {
             .or_else(|| self.panel.screens.borrow().clone())
     }
 
-    /// Puts the photo viewer's window `own` where it was last (VIEW-04), as
-    /// [`Controller::place_job_window`] does the job panel's.
-    pub(super) fn place_photo_window(&self, own: &PhotoWindow) {
+    /// Puts the window `own` of a viewer (VIEW-04, VIEW-06) where one was last, which is `kept`,
+    /// as [`Controller::place_job_window`] does the job panel's.
+    pub(super) fn place_viewer(&self, own: &slint::Window, kept: &RefCell<WindowKept>) {
         let screens = self.known_screens();
-        let kept = &self.photos.kept;
-        put_window(own.window(), kept, screens.as_deref(), photo_placement);
+        put_window(own, kept, screens.as_deref(), viewer_placement);
     }
 
     /// Puts the job panel's own window `own` where it was ([`Controller::place_job_window`]),
@@ -910,32 +916,31 @@ impl Controller {
         self.plan_save();
     }
 
-    /// The photo viewer's window moved to `corner`, as [`Controller::job_window_moved`].
-    pub(super) fn photo_window_moved(&self, corner: (i32, i32)) {
-        let Some(own) = self.photos.window() else {
-            return;
-        };
-        let word = WindowWord::of(own.window());
-        self.photos.kept.borrow_mut().moved(corner, word);
+    /// The window `own` of a viewer, whose place is `kept`, moved to `corner`, as
+    /// [`Controller::job_window_moved`].
+    pub(super) fn viewer_moved(
+        &self,
+        own: &slint::Window,
+        kept: &RefCell<WindowKept>,
+        corner: (i32, i32),
+    ) {
+        kept.borrow_mut().moved(corner, WindowWord::of(own));
         self.plan_save();
     }
 
-    /// The photo viewer's window has `size` now, as [`Controller::job_window_resized`]. It may be
-    /// that the window system took it into the full screen or out of it.
-    pub(super) fn photo_window_resized(&self, size: slint::LogicalSize) {
-        let Some(own) = self.photos.window() else {
-            return;
-        };
-        let word = WindowWord::of(own.window());
+    /// The window `own` of a viewer has `size` now, as [`Controller::job_window_resized`]. It may
+    /// be that the window system took it into the full screen or out of it: gives whether it is in
+    /// it, when that is known.
+    pub(super) fn viewer_resized(
+        &self,
+        own: &slint::Window,
+        kept: &RefCell<WindowKept>,
+        size: slint::LogicalSize,
+    ) -> Option<bool> {
         let size = whole_pixels(size.width).zip(whole_pixels(size.height));
-        self.photos.kept.borrow_mut().resized(size, word);
-        let full_screen = own
-            .window()
-            .with_winit_window(|winit| winit.fullscreen().is_some());
-        if let Some(on) = full_screen {
-            self.photo_full_screen_is(on);
-        }
+        kept.borrow_mut().resized(size, WindowWord::of(own));
         self.plan_save();
+        own.with_winit_window(|winit| winit.fullscreen().is_some())
     }
 
     /// What the job panel's own window is now ([`WindowWord::of`]); `None` while there is none.
@@ -1034,6 +1039,9 @@ impl Controller {
         if let Some(own) = self.photos.window() {
             own.set_theme_choice(theme_number(theme));
         }
+        if let Some(own) = self.text.window() {
+            own.set_theme_choice(theme_number(theme));
+        }
         self.plan_save();
     }
 
@@ -1083,6 +1091,9 @@ impl Controller {
         if let Some(own) = self.photos.window() {
             own.set_density(number);
         }
+        if let Some(own) = self.text.window() {
+            own.set_density(number);
+        }
         self.plan_save();
     }
 
@@ -1100,6 +1111,9 @@ impl Controller {
             own.set_font_scale(percent);
         }
         if let Some(own) = self.photos.window() {
+            own.set_font_scale(percent);
+        }
+        if let Some(own) = self.text.window() {
             own.set_font_scale(percent);
         }
         self.plan_save();
@@ -1120,6 +1134,9 @@ impl Controller {
             own.invoke_show_theme();
         }
         if let Some(own) = self.photos.window() {
+            own.invoke_show_theme();
+        }
+        if let Some(own) = self.text.window() {
             own.invoke_show_theme();
         }
     }

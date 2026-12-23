@@ -337,16 +337,7 @@ impl AppState {
             }
             QuickLookKey::Previous => self.quick_look_step(false),
             QuickLookKey::Next => self.quick_look_step(true),
-            // Of anything but a picture, quick look is what shows.
-            QuickLookKey::ShowPhotos => {
-                let row = self.tab(self.active).selection().cursor();
-                match row {
-                    Some(row) if self.is_picture_row(self.active, row) => {
-                        self.show_photos(self.active)
-                    }
-                    _ => Vec::new(),
-                }
-            }
+            QuickLookKey::View => self.view_shown(self.active),
         }
     }
 

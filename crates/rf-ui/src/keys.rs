@@ -187,8 +187,9 @@ pub enum Command {
     SystemProperties,
     /// Show the item under the cursor in a popup (빠른 보기, VIEW-01), or close it.
     QuickLook,
-    /// 사진 뷰어로 보기: the photo viewer opens with the pictures of the active pane (VIEW-04).
-    ShowPhotos,
+    /// 사진 뷰어로 보기, 텍스트 뷰어로 보기: the viewer that suits what is picked opens, with the
+    /// pictures of the active pane (VIEW-04) or with a text file (VIEW-06).
+    View,
     /// Show or hide the preview panel.
     TogglePreview,
     /// Hide the folder tree, or show it again in the mode it showed in last (LAY-03).
@@ -285,7 +286,7 @@ impl Command {
                 | Command::OpenTerminal
                 | Command::SystemProperties
                 | Command::QuickLook
-                | Command::ShowPhotos
+                | Command::View
                 | Command::TypeToSelect(_)
         )
     }
@@ -632,8 +633,8 @@ pub enum QuickLookKey {
     Next,
     /// Space, Esc, and the key that opened it: quick look closes.
     Close,
-    /// Enter, and the photo viewer's own key: a picture shows in the photo viewer instead.
-    ShowPhotos,
+    /// Enter, and the key of the viewers: the item shows in the viewer that suits it instead.
+    View,
 }
 
 /// What `text`, held with `mods`, does while quick look shows on `os`; `None` for any other key,
@@ -647,7 +648,7 @@ pub fn quick_look_key(text: &str, mods: Mods, os: Os) -> Option<QuickLookKey> {
             (Key::LeftArrow, QuickLookKey::Previous),
             (Key::RightArrow, QuickLookKey::Next),
             (Key::Escape, QuickLookKey::Close),
-            (Key::Return, QuickLookKey::ShowPhotos),
+            (Key::Return, QuickLookKey::View),
         ];
         if let Some((_, key)) = plain.into_iter().find(|&(key, _)| char::from(key) == c) {
             return Some(key);
@@ -655,7 +656,7 @@ pub fn quick_look_key(text: &str, mods: Mods, os: Os) -> Option<QuickLookKey> {
     }
     match command_for(text, mods, os)? {
         Command::QuickLook => Some(QuickLookKey::Close),
-        Command::ShowPhotos => Some(QuickLookKey::ShowPhotos),
+        Command::View => Some(QuickLookKey::View),
         _ => None,
     }
 }
@@ -740,6 +741,102 @@ fn typed_in_hangul(c: char) -> Option<char> {
         0x3151 => Some('i'),
         _ => None,
     }
+}
+
+/// What a key does in the text viewer ([`text_key`], VIEW-06).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextKey {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    First,
+    Last,
+    /// Along lines that are longer than the window.
+    Left,
+    Right,
+    /// The line before, or the next one, is picked too.
+    PickUp,
+    PickDown,
+    PickAll,
+    Copy,
+    Find,
+    FindNext,
+    FindPrevious,
+    GoToLine,
+    /// Long lines go on in the next one, or past the edge.
+    Wrap,
+    Larger,
+    Smaller,
+    /// The size of the app's text again.
+    ActualSize,
+    /// The file is read again.
+    Reload,
+    /// The list of the encodings opens.
+    Encodings,
+    FullScreen,
+    /// Esc: out of the search and the full screen, then out of the window.
+    Back,
+    /// The window closes at once.
+    Close,
+}
+
+/// What `text`, held with `mods`, does in the text viewer on `os`; `None` for any other key, which
+/// does nothing there. While a field of the viewer has the keys, [`text_field_key`] tells it.
+pub fn text_key(text: &str, mods: Mods, os: Os) -> Option<TextKey> {
+    let mut chars = text.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    let (c, held) = pressed(c, mods);
+    text_bindings(os)
+        .find(|(chord, _)| chord.matches(c, held))
+        .map(|(_, key)| *key)
+}
+
+/// What `text`, held with `mods`, does in the text viewer while a field of it has the keys: not
+/// what moves in the field, types a letter there, or copies out of it. Shift+Enter goes to the
+/// place before, as Enter goes to the next one.
+pub fn text_field_key(text: &str, mods: Mods, os: Os) -> Option<TextKey> {
+    if mods == SHIFT && text.chars().eq([char::from(Key::Return)]) {
+        return Some(TextKey::FindPrevious);
+    }
+    let types = mods.shift || mods == Mods::NONE || mods == ALT;
+    if types && !text.chars().any(|c| c.is_control() || is_private_use(c)) {
+        return None;
+    }
+    text_key(text, mods, os).filter(|key| {
+        !matches!(
+            key,
+            TextKey::Up
+                | TextKey::Down
+                | TextKey::First
+                | TextKey::Last
+                | TextKey::Left
+                | TextKey::Right
+                | TextKey::PickUp
+                | TextKey::PickDown
+                | TextKey::PickAll
+                | TextKey::Copy
+        )
+    })
+}
+
+/// How `os` writes the key of `key` in the text viewer, the first of them.
+pub fn text_shortcut(key: TextKey, os: Os) -> String {
+    text_bindings(os)
+        .find(|(_, bound)| *bound == key)
+        .map(|(chord, _)| label(*chord, os))
+        .unwrap_or_default()
+}
+
+fn text_bindings(os: Os) -> impl Iterator<Item = &'static (Chord, TextKey)> {
+    let own = if os == Os::MacOs {
+        MACOS_TEXT
+    } else {
+        WINDOWS_TEXT
+    };
+    TEXT.iter().chain(own)
 }
 
 /// The shortcuts of `os`, in the table's order: a command's first one is the one its menu
@@ -1059,7 +1156,7 @@ static WINDOWS: &[(Chord, Command)] = &[
     // does here. While a name is being typed, Space types (`pane_command`).
     (k(Key::Space, NONE), C::QuickLook),
     // Other file managers of two panes view a file on F3, which File Explorer has for its search.
-    (k(Key::F3, SHIFT), C::ShowPhotos),
+    (k(Key::F3, SHIFT), C::View),
     (c('p', ALT), C::TogglePreview),
     (c('b', CTRL), C::ToggleTree),
     (k(Key::F6, NONE), C::FocusTree),
@@ -1208,8 +1305,8 @@ static MACOS: &[(Chord, Command)] = &[
     (c('y', CMD), C::QuickLook),
     // Finder shows the items chosen on the whole screen with ⌥Space. Option makes the space one
     // that does not break.
-    (k(Key::Space, ALT), C::ShowPhotos),
-    (c('\u{a0}', ALT), C::ShowPhotos),
+    (k(Key::Space, ALT), C::View),
+    (c('\u{a0}', ALT), C::View),
     (c('p', CMD_SHIFT), C::TogglePreview),
     // AppKit's Show/Hide Sidebar, then Finder's own.
     (c('s', CTL_CMD), C::ToggleTree),
@@ -1289,6 +1386,70 @@ static MACOS_VIEWER: &[(Chord, ViewerKey)] = &[
     (c('l', CMD), ViewerKey::TurnLeft),
     (c('i', CMD), ViewerKey::Facts),
     (c('w', CMD), ViewerKey::Close),
+];
+
+/// The text viewer's keys on every system.
+static TEXT: &[(Chord, TextKey)] = &[
+    (k(Key::UpArrow, NONE), TextKey::Up),
+    (k(Key::DownArrow, NONE), TextKey::Down),
+    (k(Key::PageUp, NONE), TextKey::PageUp),
+    (k(Key::Space, SHIFT), TextKey::PageUp),
+    (k(Key::PageDown, NONE), TextKey::PageDown),
+    (k(Key::Space, NONE), TextKey::PageDown),
+    (k(Key::Home, NONE), TextKey::First),
+    (k(Key::End, NONE), TextKey::Last),
+    (k(Key::LeftArrow, NONE), TextKey::Left),
+    (k(Key::RightArrow, NONE), TextKey::Right),
+    (k(Key::UpArrow, SHIFT), TextKey::PickUp),
+    (k(Key::DownArrow, SHIFT), TextKey::PickDown),
+    (k(Key::Escape, NONE), TextKey::Back),
+];
+
+/// The text viewer's other keys on Windows and Linux: Notepad's and the browsers'.
+static WINDOWS_TEXT: &[(Chord, TextKey)] = &[
+    (k(Key::Home, CTRL), TextKey::First),
+    (k(Key::End, CTRL), TextKey::Last),
+    (c('a', CTRL), TextKey::PickAll),
+    (c('c', CTRL), TextKey::Copy),
+    (k(Key::Insert, CTRL), TextKey::Copy),
+    (c('f', CTRL), TextKey::Find),
+    (k(Key::F3, NONE), TextKey::FindNext),
+    (k(Key::F3, SHIFT), TextKey::FindPrevious),
+    (c('g', CTRL), TextKey::GoToLine),
+    (c('z', ALT), TextKey::Wrap),
+    (c('+', CTRL), TextKey::Larger),
+    (c('=', CTRL), TextKey::Larger),
+    (c('=', CTRL_SHIFT), TextKey::Larger),
+    (c('-', CTRL), TextKey::Smaller),
+    (c('0', CTRL), TextKey::ActualSize),
+    (k(Key::F5, NONE), TextKey::Reload),
+    (c('e', CTRL), TextKey::Encodings),
+    (k(Key::F11, NONE), TextKey::FullScreen),
+    (c('w', CTRL), TextKey::Close),
+];
+
+/// The text viewer's other keys on macOS: those of `TextEdit` and of Safari. ⌥Z types a letter
+/// there, which is how it comes on the US layout.
+static MACOS_TEXT: &[(Chord, TextKey)] = &[
+    (k(Key::UpArrow, CMD), TextKey::First),
+    (k(Key::DownArrow, CMD), TextKey::Last),
+    (c('a', CMD), TextKey::PickAll),
+    (c('c', CMD), TextKey::Copy),
+    (c('f', CMD), TextKey::Find),
+    (c('g', CMD), TextKey::FindNext),
+    (c('g', CMD_SHIFT), TextKey::FindPrevious),
+    (c('l', CMD), TextKey::GoToLine),
+    (c('z', ALT), TextKey::Wrap),
+    (c('\u{3a9}', ALT), TextKey::Wrap),
+    (c('+', CMD), TextKey::Larger),
+    (c('=', CMD), TextKey::Larger),
+    (c('=', CMD_SHIFT), TextKey::Larger),
+    (c('-', CMD), TextKey::Smaller),
+    (c('0', CMD), TextKey::ActualSize),
+    (c('r', CMD), TextKey::Reload),
+    (c('e', CMD), TextKey::Encodings),
+    (c('f', CTL_CMD), TextKey::FullScreen),
+    (c('w', CMD), TextKey::Close),
 ];
 
 #[cfg(test)]
@@ -1533,7 +1694,7 @@ mod tests {
             (text("u"), CTRL, C::SwapPanes),
             (key(Key::F6), NONE, C::FocusTree),
             (key(Key::Space), NONE, C::QuickLook),
-            (key(Key::F3), SHIFT, C::ShowPhotos),
+            (key(Key::F3), SHIFT, C::View),
         ];
         cases.extend(cursor_moves());
         check(Os::Windows, &cases);
@@ -1609,8 +1770,8 @@ mod tests {
             // A layout whose = needs Shift, with + a key of its own.
             (text("+"), CTL_CMD, C::FitColumns),
             (key(Key::Space), NONE, C::QuickLook),
-            (key(Key::Space), ALT, C::ShowPhotos),
-            (text("\u{a0}"), ALT, C::ShowPhotos),
+            (key(Key::Space), ALT, C::View),
+            (text("\u{a0}"), ALT, C::View),
             (text("y"), CMD, C::QuickLook),
             (text("P"), CMD_SHIFT, C::TogglePreview),
             (text("s"), CTL_CMD, C::ToggleTree),
@@ -2155,7 +2316,7 @@ mod tests {
             (C::CursorLeft, Some("←"), Some("←")),
             // Space first; ⌘Y, Finder's other key, is macOS's second.
             (C::QuickLook, Some("Space"), Some("Space")),
-            (C::ShowPhotos, Some("Shift+F3"), Some("⌥Space")),
+            (C::View, Some("Shift+F3"), Some("⌥Space")),
             (C::OpenTerminal, Some("Shift+F4"), Some("⇧F4")),
             // Neither file manager has a key for them: the item menu has them.
             (C::OpenWith, None, None),
@@ -2434,7 +2595,7 @@ mod tests {
             C::Paste,
             C::Properties,
             C::QuickLook,
-            C::ShowPhotos,
+            C::View,
             C::SwitchPane,
             C::ContextMenu,
             C::SystemMenu,
@@ -2650,10 +2811,7 @@ mod tests {
             );
             assert_eq!(ql(os, " ", NONE), Some(QuickLookKey::Close));
             assert_eq!(ql(os, &key(Key::Escape), NONE), Some(QuickLookKey::Close));
-            assert_eq!(
-                ql(os, &key(Key::Return), NONE),
-                Some(QuickLookKey::ShowPhotos)
-            );
+            assert_eq!(ql(os, &key(Key::Return), NONE), Some(QuickLookKey::View));
             // Anything else does nothing there (and goes nowhere else).
             for (text, mods) in [
                 (key(Key::LeftArrow), SHIFT),
@@ -2671,6 +2829,94 @@ mod tests {
         // Finder's ⌘Y closes it as it opened it.
         assert_eq!(ql(Os::MacOs, "y", CMD), Some(QuickLookKey::Close));
         assert_eq!(ql(Os::Windows, "y", CTRL), None);
+    }
+
+    #[test]
+    fn the_text_viewer_has_keys_of_its_own() {
+        use TextKey as T;
+        for os in [Os::Windows, Os::MacOs, Os::Other] {
+            let does = |text: &str, mods: Mods| text_key(text, mods, os);
+            for (text, mods, expected) in [
+                (key(Key::DownArrow), NONE, T::Down),
+                (key(Key::PageUp), NONE, T::PageUp),
+                (text(" "), NONE, T::PageDown),
+                (text(" "), SHIFT, T::PageUp),
+                (key(Key::Home), NONE, T::First),
+                (key(Key::DownArrow), SHIFT, T::PickDown),
+                (text("z"), ALT, T::Wrap),
+                (key(Key::Escape), NONE, T::Back),
+            ] {
+                assert_eq!(
+                    does(&text, mods),
+                    Some(expected),
+                    "{os:?} {text:?} {mods:?}"
+                );
+            }
+            // A viewer writes nothing: a letter alone does nothing, nor does a key of the panes.
+            for (text, mods) in [
+                (text("a"), NONE),
+                (key(Key::Delete), NONE),
+                (key(Key::Return), NONE),
+                (key(Key::F2), NONE),
+                (text("v"), if os == Os::MacOs { CMD } else { CTRL }),
+                (String::new(), NONE),
+            ] {
+                assert_eq!(does(&text, mods), None, "{os:?} {text:?} {mods:?}");
+            }
+        }
+        for (os, text, mods, expected) in [
+            (Os::Windows, text("f"), CTRL, T::Find),
+            (Os::MacOs, text("f"), CMD, T::Find),
+            (Os::Windows, key(Key::F3), SHIFT, T::FindPrevious),
+            (Os::MacOs, text("g"), CMD_SHIFT, T::FindPrevious),
+            (Os::Windows, text("g"), CTRL, T::GoToLine),
+            (Os::MacOs, text("l"), CMD, T::GoToLine),
+            (Os::Other, text("c"), CTRL, T::Copy),
+            (Os::Windows, text("0"), CTRL, T::ActualSize),
+            (Os::Windows, key(Key::F5), NONE, T::Reload),
+            (Os::Windows, text("e"), CTRL, T::Encodings),
+            (Os::MacOs, key(Key::UpArrow), CMD, T::First),
+            (Os::MacOs, text("f"), CTL_CMD, T::FullScreen),
+            (Os::Windows, text("w"), CTRL, T::Close),
+        ] {
+            assert_eq!(text_key(&text, mods, os), Some(expected), "{os:?} {text:?}");
+        }
+        assert_eq!(text_shortcut(T::Find, Os::Windows), "Ctrl+F");
+        assert_eq!(text_shortcut(T::FindPrevious, Os::Windows), "Shift+F3");
+        assert_eq!(text_shortcut(T::FindNext, Os::MacOs), "\u{2318}G");
+        assert_eq!(text_shortcut(T::Wrap, Os::Windows), "Alt+Z");
+    }
+
+    #[test]
+    fn a_field_of_the_text_viewer_keeps_the_keys_it_needs() {
+        use TextKey as T;
+        let does = |text: &str, mods: Mods| text_field_key(text, mods, Os::Windows);
+        // Typing, moving in what is typed, copying of it.
+        for (text, mods) in [
+            (text("a"), NONE),
+            (text("A"), SHIFT),
+            (text(" "), NONE),
+            (text(" "), SHIFT),
+            (text("z"), ALT),
+            (key(Key::LeftArrow), NONE),
+            (key(Key::Home), NONE),
+            (key(Key::DownArrow), SHIFT),
+            (text("a"), CTRL),
+            (text("c"), CTRL),
+            (key(Key::Return), NONE),
+        ] {
+            assert_eq!(does(&text, mods), None, "{text:?} {mods:?}");
+        }
+        for (text, mods, expected) in [
+            (key(Key::Return), SHIFT, T::FindPrevious),
+            (key(Key::F3), NONE, T::FindNext),
+            (key(Key::Escape), NONE, T::Back),
+            (key(Key::PageDown), NONE, T::PageDown),
+            (text("g"), CTRL, T::GoToLine),
+            (text("f"), CTRL, T::Find),
+        ] {
+            assert_eq!(does(&text, mods), Some(expected), "{text:?} {mods:?}");
+        }
     }
 
     #[test]

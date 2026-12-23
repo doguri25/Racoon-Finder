@@ -57,6 +57,7 @@ command-unpack-beside = 압축 파일 옆에 풀기
 command-pack = 압축하기…
 command-quick-look = 빠른 보기
 command-show-photos = 사진 뷰어로 보기
+command-show-text = 텍스트 뷰어로 보기
 command-open-terminal = 터미널에서 열기
 # 여러 폴더의 항목을 모은 목록에서: 항목이 든 폴더를 새 탭에 연다.
 command-open-location = 파일 위치 열기
@@ -360,6 +361,27 @@ photo-facts-hide = 사진 정보 숨기기
 photo-full-screen = 전체 화면
 photo-full-screen-leave = 전체 화면 끝내기
 photo-reading = 사진을 읽는 중…
+
+## 텍스트 뷰어의 단추와 칸. 보이는 상태와 알리는 말은 text.ftl에 있다.
+
+text-find = 찾기
+text-find-previous = 이전 찾기
+text-find-next = 다음 찾기
+text-exact-case = 대소문자 구분
+text-regex = 정규식
+text-close-bar = 닫기
+# 줄 번호를 쓰는 칸과, 그 줄로 가는 단추.
+text-line = 줄 번호
+text-line-go = 이동
+text-encoding = 인코딩
+text-wrap = 자동 줄 바꿈
+text-smaller = 글자 작게
+text-larger = 글자 크게
+text-full-screen = 전체 화면
+text-full-screen-leave = 전체 화면 끝내기
+text-reading = 파일을 읽는 중…
+text-reload = 다시 읽기
+text-note-close = 닫기
 
 ## 트레이 아이콘의 메뉴
 

@@ -55,6 +55,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 toml = "1.1.8"
 unic-langid = { workspace = true }
+unicode-segmentation = "1.13.3"
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 
 [build-dependencies]

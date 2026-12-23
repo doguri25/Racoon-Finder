@@ -396,6 +396,11 @@ impl Controller {
             own.set_density(density);
             own.set_font_scale(percent);
         }
+        if let Some(own) = self.text.window() {
+            own.set_theme_choice(theme);
+            own.set_density(density);
+            own.set_font_scale(percent);
+        }
     }
 
     /// Whether this window's layout asks for the job panel's own window now.

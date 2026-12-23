@@ -41,7 +41,7 @@ use crate::hashing::Algorithm;
 use crate::history::{HISTORY_KEY_MENU, HISTORY_MENU, Way};
 use crate::i18n::{self, Localizer};
 use crate::jobs::{JobRow, RecentRow, speed_points};
-use crate::keys::{self, Command, PanelKey, ViewerKey};
+use crate::keys::{self, Command, PanelKey, TextKey, ViewerKey};
 use crate::pack::{PackDraft, PackField, Split};
 use crate::pane::{Asked, Deep, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
 use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, validate};
@@ -66,8 +66,8 @@ use crate::{
     ItemMenu, JobGraph, JobRowView, JobTray, JobWindow, LinkEntry, MainWindow, MessageView,
     NameView, NoticeWindow, PackView, PaneView, PasswordView, PatternView, PhotoKeys, PhotoWindow,
     PickTarget, PickView, PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView,
-    RecoveryView, RowKind, SearchView, SectionHead, Shortcuts, TabItem, Theme, Tr, TreeRow,
-    VisitEntry,
+    RecoveryView, RowKind, SearchView, SectionHead, Shortcuts, TabItem, TextKeys, TextWindow,
+    Theme, Tr, TreeRow, VisitEntry,
 };
 
 /// What separates the parts of a pane's status line in `PaneView.status`:
@@ -1812,7 +1812,7 @@ pub fn tr_keys() -> impl Iterator<Item = &'static str> {
 /// Gives `window` its words in the language of the run (I18N-01): every property of its `Tr`,
 /// from `ui.ftl`. A global is per window, so each window, the tray icon too, is given them right
 /// after it is made: [`new_main_window`], [`new_notice_window`], [`new_job_window`],
-/// [`new_photo_window`] and [`new_job_tray`] make them so, and nothing else makes them. When the language changes, the
+/// [`new_photo_window`], [`new_text_window`] and [`new_job_tray`] make them so, and nothing else makes them. When the language changes, the
 /// controller gives each window that is there its words again (`Controller::reword`).
 pub fn speak<'a, W>(window: &'a W)
 where
@@ -1896,6 +1896,28 @@ pub fn new_photo_window() -> Result<PhotoWindow, slint::PlatformError> {
     let window = PhotoWindow::new()?;
     speak(&window);
     Ok(window)
+}
+
+/// The text viewer's window (VIEW-06), with its words ([`speak`]).
+pub fn new_text_window() -> Result<TextWindow, slint::PlatformError> {
+    let window = TextWindow::new()?;
+    speak(&window);
+    Ok(window)
+}
+
+/// The keys on `os` of the text viewer's buttons.
+pub fn text_keys(os: Os) -> TextKeys {
+    let key = |key: TextKey| SharedString::from(keys::text_shortcut(key, os));
+    TextKeys {
+        find: key(TextKey::Find),
+        find_next: key(TextKey::FindNext),
+        find_previous: key(TextKey::FindPrevious),
+        encodings: key(TextKey::Encodings),
+        wrap: key(TextKey::Wrap),
+        smaller: key(TextKey::Smaller),
+        larger: key(TextKey::Larger),
+        full_screen: key(TextKey::FullScreen),
+    }
 }
 
 /// The keys on `os` of the photo viewer's buttons.
@@ -2002,7 +2024,7 @@ pub fn show_shortcuts(window: &MainWindow, os: Os) {
     shown.set_unpack(key(Command::Unpack));
     shown.set_pack(key(Command::Pack));
     shown.set_quick_look(key(Command::QuickLook));
-    shown.set_show_photos(key(Command::ShowPhotos));
+    shown.set_view(key(Command::View));
     shown.set_cut(key(Command::Cut));
     shown.set_copy(key(Command::Copy));
     shown.set_paste(key(Command::Paste));
@@ -2230,6 +2252,7 @@ pub fn show_item_menu(window: &MainWindow, facts: MenuFacts) {
     menu.set_as_archive(facts.archive.as_archive);
     menu.set_in_app(facts.archive.in_app);
     menu.set_photos(facts.photos);
+    menu.set_text(facts.text);
 }
 
 /// Gives the item menu its 링크 만들기 ▸: the kinds of link `links` offers, named for `os`.
@@ -3255,6 +3278,8 @@ mod tests {
         all_said(&spoken(&jobs), &korean, "job window");
         let photos = new_photo_window().expect("the photo viewer's window");
         all_said(&spoken(&photos), &korean, "photo viewer");
+        let text = new_text_window().expect("the text viewer's window");
+        all_said(&spoken(&text), &korean, "text viewer");
         let tray = new_job_tray().expect("the tray icon");
         all_said(&spoken(&tray), &korean, "tray icon");
         assert_eq!(
@@ -3350,7 +3375,13 @@ mod tests {
                 windows.push(name);
             }
         }
-        for made in ["MainWindow", "NoticeWindow", "JobWindow", "PhotoWindow"] {
+        for made in [
+            "MainWindow",
+            "NoticeWindow",
+            "JobWindow",
+            "PhotoWindow",
+            "TextWindow",
+        ] {
             assert!(
                 windows.iter().any(|name| name == made),
                 "{made}: {windows:?}"

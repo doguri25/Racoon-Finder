@@ -1394,7 +1394,7 @@ fn the_photo_viewer_keeps_the_password_of_its_archive() {
     state.password_given("y", false);
     let effects = state.unlocked(&inside("사진.zip"), Ok(()));
     state.loaded(listed(&the_load(&effects), vec![file("a.jpg")]));
-    let effects = run(&mut state, Command::ShowPhotos);
+    let effects = run(&mut state, Command::View);
     assert!(
         matches!(effects[..], [Effect::ShowPhotos(_)]),
         "{effects:?}"

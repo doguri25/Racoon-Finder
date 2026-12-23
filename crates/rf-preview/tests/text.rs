@@ -1,7 +1,6 @@
 //! Reading text files by their rows.
 
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
-use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 
 use encoding_rs::{
@@ -383,8 +382,8 @@ fn damaged_texts_do_no_harm() {
             let rows = all(&mut file);
             assert_eq!(rows.last().map(|row| row.next), Some(end));
             assert_eq!(rows.last().and_then(|row| row.line), Some(file.lines()));
-            file.hit_after(&wanted, at, None, &go).expect("searched");
-            file.hit_before(&wanted, at, 9, &go).expect("searched");
+            file.hits_on(&wanted, at, &go).expect("searched");
+            file.hits_back(&wanted, at, &go).expect("searched");
         }
     }
 }
@@ -423,38 +422,28 @@ fn the_text_between_two_rows_is_that_of_the_file() {
     assert_eq!(file.text(0, 5, &go), Err(TextError::Cancelled));
 }
 
-/// Every place that matches, from the first on and from the last back.
+/// Every place that matches, going through the file from its start and from its end.
 fn hits(file: &mut TextFile, pattern: &ContentPattern) -> Vec<Hit> {
     let go = CancelToken::new();
-    let mut all = Vec::new();
-    file.each_hit(pattern, &go, |hits| {
-        all.extend(hits);
-        ControlFlow::Continue(())
-    })
-    .expect("it is searched");
     let mut on = Vec::new();
-    let mut from = (file.start(), None);
-    while let Some(hit) = file
-        .hit_after(pattern, from.0, from.1, &go)
-        .expect("searched")
-    {
-        from = (hit.row, Some(hit.at));
-        on.push(hit);
+    let mut from = file.start();
+    while from < file.end() {
+        let (hits, next) = file.hits_on(pattern, from, &go).expect("searched");
+        assert!(next > from);
+        on.extend(hits);
+        from = next;
     }
-    assert_eq!(on, all);
-    let last = file.rows_before(file.end(), 1).expect("rows");
-    let mut from = last.first().map_or((0, 0), |row| (row.start, usize::MAX));
     let mut back = Vec::new();
-    while let Some(hit) = file
-        .hit_before(pattern, from.0, from.1, &go)
-        .expect("searched")
-    {
-        from = (hit.row, hit.at);
-        back.push(hit);
+    let mut until = file.end();
+    while until > file.start() {
+        let (hits, from) = file.hits_back(pattern, until, &go).expect("searched");
+        assert!(from < until);
+        back.extend(hits.into_iter().rev());
+        until = from;
     }
     back.reverse();
-    assert_eq!(back, all);
-    all
+    assert_eq!(back, on);
+    on
 }
 
 #[test]
@@ -529,18 +518,15 @@ fn a_search_that_is_stopped_stops() {
     let stop = CancelToken::new();
     stop.cancel();
     let wanted = pattern("needle", false, false);
-    let found = file.hit_after(&wanted, 0, None, &stop);
-    assert_eq!(found, Err(TextError::Cancelled));
-    // It has enough after the first part.
+    let stopped = Err(TextError::Cancelled);
+    assert_eq!(file.hits_on(&wanted, 0, &stop), stopped);
+    assert_eq!(file.hits_back(&wanted, 7, &stop), stopped);
+    // Each part is a small one.
     let mut file = open(&b"needle\n".repeat(1_000_000));
-    let mut parts = 0;
-    let go = CancelToken::new();
-    file.each_hit(&wanted, &go, |_| {
-        parts += 1;
-        ControlFlow::Break(())
-    })
-    .expect("searched");
-    assert_eq!(parts, 1);
+    let (hits, next) = file
+        .hits_on(&wanted, 0, &CancelToken::new())
+        .expect("searched");
+    assert!((100_000..200_000).contains(&hits.len()) && next < 1_100_000);
 }
 
 /// A file that another program writes to, or that goes, while it is open.

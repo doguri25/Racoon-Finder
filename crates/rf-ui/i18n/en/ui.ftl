@@ -59,6 +59,7 @@ command-unpack-beside = Unpack Beside Archive
 command-pack = Pack…
 command-quick-look = Quick Look
 command-show-photos = View in Photo Viewer
+command-show-text = View in Text Viewer
 command-open-terminal = Open in Terminal
 # In a list of many folders: opens the folder an item is in, in a new tab.
 command-open-location = Open File Location
@@ -387,6 +388,27 @@ photo-facts-hide = Hide Photo Info
 photo-full-screen = Full Screen
 photo-full-screen-leave = Exit Full Screen
 photo-reading = Reading the photo…
+
+## The buttons and fields of the text viewer. What it says of the file is in text.ftl.
+
+text-find = Find
+text-find-previous = Find Previous
+text-find-next = Find Next
+text-exact-case = Match Case
+text-regex = Regex
+text-close-bar = Close
+# The field for the number of a line, and the button that goes there.
+text-line = Line Number
+text-line-go = Go
+text-encoding = Encoding
+text-wrap = Wrap Lines
+text-smaller = Smaller Text
+text-larger = Larger Text
+text-full-screen = Full Screen
+text-full-screen-leave = Exit Full Screen
+text-reading = Reading the file…
+text-reload = Reload
+text-note-close = Close
 
 ## The tray icon's menu
 

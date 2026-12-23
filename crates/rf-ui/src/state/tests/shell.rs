@@ -86,6 +86,7 @@ fn the_item_menu_offers_what_the_items_take() {
             scattered: false,
             archive: ArchiveWays::default(),
             photos: false,
+            text: false,
         }
     );
     // A program runs as administrator where the system does that.
@@ -415,6 +416,7 @@ fn a_link_gets_what_a_file_and_a_folder_get_and_the_worker_finds_which() {
             scattered: false,
             archive: ArchiveWays::default(),
             photos: false,
+            text: false,
         }
     );
     choose(&mut state, &[link]);

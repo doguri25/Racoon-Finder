@@ -259,12 +259,23 @@ impl Controller {
                 WinitEvent::Occluded(false) => post(id, Controller::photo_seen),
                 WinitEvent::Moved(at) => {
                     let corner = (at.x, at.y);
-                    with(id, |c| c.photo_window_moved(corner));
+                    with(id, |c| {
+                        if let Some(own) = c.photos.window() {
+                            c.viewer_moved(own.window(), &c.photos.kept, corner);
+                        }
+                    });
                 }
                 WinitEvent::Resized(size) => {
                     let size = size.to_logical::<f32>(f64::from(window.scale_factor()));
                     let size = slint::LogicalSize::new(size.width, size.height);
-                    with(id, |c| c.photo_window_resized(size));
+                    with(id, |c| {
+                        let own = c.photos.window();
+                        let kept = &c.photos.kept;
+                        let on = own.and_then(|own| c.viewer_resized(own.window(), kept, size));
+                        if let Some(on) = on {
+                            c.photo_full_screen_is(on);
+                        }
+                    });
                     post(id, Controller::photo_seen);
                 }
                 // The window's scale is another once this event is through.
@@ -279,7 +290,7 @@ impl Controller {
             }
             EventResult::Propagate
         });
-        self.place_photo_window(&window);
+        self.place_viewer(window.window(), &self.photos.kept);
         Ok(window)
     }
 
@@ -675,8 +686,9 @@ mod tests {
         assert_eq!(look, (1, 2, 130));
 
         let c = bench.controller();
-        c.photo_window_moved((30, 40));
-        c.photo_window_resized(slint::LogicalSize::new(800.0, 600.0));
+        let (own, kept) = (window.window(), &c.photos.kept);
+        c.viewer_moved(own, kept, (30, 40));
+        c.viewer_resized(own, kept, slint::LogicalSize::new(800.0, 600.0));
         c.close_photos();
         let place = settings(&bench).photo_window_place();
         assert_eq!(

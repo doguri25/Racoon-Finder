@@ -69,6 +69,8 @@ export global Theme {
     in property <string> font-mono: "";
 
     in property <length> font-small: 12px;
+    // No text shows in it: how wide characters are is measured at this size.
+    out property <length> font-probe: 100px;
     // Notes and hints beside the main text of a dialog.
     in property <length> font-note: 13px;
     in property <length> font-body: 14px;

@@ -25,68 +25,37 @@ struct Part {
 }
 
 impl TextFile {
-    /// The first place that matches after `at` bytes of the text of the row at `row`; with `None`,
-    /// from the beginning of that row on.
-    pub fn hit_after(
+    /// The places that match in the next part of the file, about 1 MB from the row at `from` on, and
+    /// where the part after it begins: the end of the file, when this was the last.
+    ///
+    /// A search goes through the file by these, so that what is wanted sooner comes in between.
+    pub fn hits_on(
         &mut self,
         pattern: &ContentPattern,
-        row: u64,
-        at: Option<usize>,
+        from: u64,
         cancel: &CancelToken,
-    ) -> Result<Option<Hit>, TextError> {
-        let mut from = row;
-        while from < self.end() {
-            let (hits, next) = self.hits(pattern, from, from + wide(FAR), cancel)?;
-            let after = |hit: &Hit| hit.row > row || at.is_none_or(|at| hit.at > at);
-            if let Some(hit) = hits.into_iter().find(after) {
-                return Ok(Some(hit));
-            }
-            from = next;
-        }
-        Ok(None)
+    ) -> Result<(Vec<Hit>, u64), TextError> {
+        self.hits(pattern, from, from + wide(FAR), cancel)
     }
 
-    /// The last place that matches before `at` bytes of the text of the row at `row`.
-    pub fn hit_before(
+    /// The places that match in the part of the file before the row at `until`, and where that part
+    /// begins: the start of the text, when this was the first.
+    pub fn hits_back(
         &mut self,
         pattern: &ContentPattern,
-        row: u64,
-        at: usize,
+        until: u64,
         cancel: &CancelToken,
-    ) -> Result<Option<Hit>, TextError> {
-        // The row itself, and then what is before it.
-        let mut until = row + 1;
-        let mut from = row;
-        loop {
-            let (hits, _) = self.hits(pattern, from, until, cancel)?;
-            let before = |hit: &Hit| hit.row < row || hit.at < at;
-            if let Some(hit) = hits.into_iter().rfind(before) {
-                return Ok(Some(hit));
-            }
-            if from <= self.start() {
-                return Ok(None);
-            }
-            until = from;
-            from = self.seat(from.saturating_sub(wide(FAR)))?.at;
+    ) -> Result<(Vec<Hit>, u64), TextError> {
+        let until = until.min(self.end());
+        if until <= self.start() {
+            return Ok((Vec::new(), self.start()));
         }
-    }
-
-    /// Goes through all places that match, some at a time, until `each` has enough.
-    pub fn each_hit(
-        &mut self,
-        pattern: &ContentPattern,
-        cancel: &CancelToken,
-        mut each: impl FnMut(Vec<Hit>) -> ControlFlow<()>,
-    ) -> Result<(), TextError> {
-        let mut from = self.start();
-        while from < self.end() {
-            let (hits, next) = self.hits(pattern, from, from + wide(FAR), cancel)?;
-            if !hits.is_empty() && each(hits).is_break() {
-                break;
-            }
-            from = next;
-        }
-        Ok(())
+        // It ends before `until`, so the row it is in is another one.
+        let from = self
+            .seat(until.saturating_sub(wide(FAR)).min(until - 1))?
+            .at;
+        let (hits, _) = self.hits(pattern, from, until, cancel)?;
+        Ok((hits, from))
     }
 
     /// The places that match in the rows that begin from `from`, where one begins, to `until`, and

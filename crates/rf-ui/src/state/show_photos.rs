@@ -21,11 +21,11 @@ fn is_picture(entry: &Entry) -> bool {
 impl AppState {
     /// What 보기 ▸ 설정 ▸ 사진 says.
     pub fn photo_settings(&self) -> PhotoSettings {
-        self.photos
+        self.viewers.0
     }
 
     pub fn set_photo_settings(&mut self, settings: PhotoSettings) {
-        self.photos = settings;
+        self.viewers.0 = settings;
     }
 
     /// 사진 뷰어로 보기: the viewer opens with the pictures of pane `side`; with none, a notice
@@ -84,7 +84,7 @@ impl AppState {
     /// Whether 열기 shows row `row` of pane `side` in the photo viewer: a picture, where the
     /// setting says so.
     pub(super) fn opens_in_viewer(&self, side: usize, row: usize) -> bool {
-        self.photos.on_open && self.is_picture_row(side, row)
+        self.viewers.0.on_open && self.is_picture_row(side, row)
     }
 
     /// Whether the item menu offers 사진 뷰어로 보기 for `items`: a picture is among them.
@@ -96,6 +96,6 @@ impl AppState {
     /// menu offers 기본 프로그램으로 열기 too.
     pub(super) fn is_viewed_picture(&self, items: &[(VPath, &Entry)]) -> bool {
         matches!(items, [(path, entry)]
-            if self.photos.on_open && is_picture(entry) && path.as_local().is_some())
+            if self.viewers.0.on_open && is_picture(entry) && path.as_local().is_some())
     }
 }

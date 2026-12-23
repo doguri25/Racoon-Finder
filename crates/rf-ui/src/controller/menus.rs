@@ -626,7 +626,7 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
         "paste-move" => shortcuts.get_paste_move(),
         "open" => shortcuts.get_open(),
         "quick-look" => shortcuts.get_quick_look(),
-        "show-photos" => shortcuts.get_show_photos(),
+        "view" => shortcuts.get_view(),
         "open-terminal" => shortcuts.get_open_terminal(),
         "rename" => shortcuts.get_rename(),
         "trash" => shortcuts.get_trash(),
@@ -671,6 +671,7 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         as_archive: menu.get_as_archive(),
         in_app: menu.get_in_app(),
         photos: menu.get_photos(),
+        text: menu.get_text(),
         shares: menu.get_shares(),
         links: menu
             .get_links()

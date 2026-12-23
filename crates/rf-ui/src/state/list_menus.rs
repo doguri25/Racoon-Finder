@@ -23,7 +23,7 @@
 //! - the item and folder menus: the name of the window's command it runs for the pane the menu
 //!   is of (`pane-menu-command`): `move`, `copy`, `cut`, `copy-files`, `paste-into`,
 //!   `paste-move-into`, `copy-path-N`, `link-N`, `share`, `new-file`, `open`, `open-location`, `run-as-admin`,
-//!   `open-with`, `open-as-archive`, `open-in-app`, `unpack`, `unpack-all`, `unpack-here`, `unpack-named`, `unpack-to`, `pack`, `pack-here`, `quick-look`, `show-photos`, `open-terminal`, `add-favorite`, `rename`, `delete`,
+//!   `open-with`, `open-as-archive`, `open-in-app`, `unpack`, `unpack-all`, `unpack-here`, `unpack-named`, `unpack-to`, `pack`, `pack-here`, `quick-look`, `view`, `open-terminal`, `add-favorite`, `rename`, `delete`,
 //!   `delete-permanently`, `properties`, `system-properties`, `more-options`, in the trash
 //!   `restore`, `restore-elsewhere`, `delete-from-trash`; and `new-folder`, `paste`,
 //!   `paste-move`, `undo`, `redo`, `refresh`, `folder-terminal`, `folder-properties`,
@@ -76,6 +76,8 @@ pub struct ListMenuFacts {
     pub in_app: bool,
     /// A picture is among the items: 사진 뷰어로 보기.
     pub photos: bool,
+    /// One file that may be a text: 텍스트 뷰어로 보기.
+    pub text: bool,
     /// Archives to unpack: 알아서 풀기 and 압축 풀기 ▸, with the title of ‘이름’ 폴더에 풀기.
     pub unpack: Option<String>,
     /// Items to pack: 압축하기… and the title of ‘이름’.zip으로 압축.
@@ -114,6 +116,7 @@ impl Default for ListMenuFacts {
             as_archive: false,
             in_app: false,
             photos: false,
+            text: false,
             unpack: None,
             pack: None,
             shares: false,
@@ -234,10 +237,16 @@ impl Maker<'_> {
             .collect()
     }
 
-    /// 사진 뷰어로 보기, for items with a picture among them.
-    fn photos(&self) -> Option<MenuItem> {
-        let item = || self.command("show-photos", "command-show-photos", "show-photos");
-        self.f.photos.then(item)
+    /// 사진 뷰어로 보기, for items with a picture among them, or 텍스트 뷰어로 보기.
+    fn viewer(&self) -> Option<MenuItem> {
+        let title = if self.f.photos {
+            "command-show-photos"
+        } else if self.f.text {
+            "command-show-text"
+        } else {
+            return None;
+        };
+        Some(self.command("view", title, "view"))
     }
 
     /// 압축하기… and ‘이름’.zip으로 압축, for items that can be packed.
@@ -285,7 +294,7 @@ impl Maker<'_> {
             items.push(self.command("open-location", "command-open-location", "open-location"));
         }
         items.push(self.command("quick-look", "command-quick-look", "quick-look"));
-        items.extend(self.photos());
+        items.extend(self.viewer());
         items.extend([
             MenuItem::separator(),
             self.command("properties", "command-properties", "properties"),
@@ -343,7 +352,7 @@ impl Maker<'_> {
             items.push(self.command("open-with", "command-open-with", ""));
         }
         items.push(self.command("quick-look", "command-quick-look", "quick-look"));
-        items.extend(self.photos());
+        items.extend(self.viewer());
         if f.one_folder {
             items.push(self.command("open-terminal", "command-open-terminal", "open-terminal"));
             if f.system_files {
@@ -575,6 +584,7 @@ pub fn list_menus_words() -> Vec<String> {
                 as_archive: flipped,
                 in_app: flipped,
                 photos: flipped,
+                text: !flipped,
                 unpack: flipped.then(|| "unpack".to_owned()),
                 pack: flipped.then(|| "pack".to_owned()),
                 shares: flipped,

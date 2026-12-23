@@ -1,0 +1,1120 @@
+//! What the text viewer does (VIEW-06): its keys and buttons, the lines that are picked, the
+//! search, the encoding, and which rows of the file its worker reads.
+//!
+//! Nothing here reads a file or knows the window: the controller (`controller::text`) tells how
+//! much room the text has, carries out what comes back ([`TextEffect`]), and hands in what the
+//! worker answers.
+//!
+//! - **What is read.** The rows of some screens around the one that shows ([`Sheet`]), asked for by
+//!   their place in the file. Until they come, what was there stays. One question is open at a
+//!   time: an answer to an older one is dropped.
+//! - **Picking** goes by characters, by words from a double click, and by lines from their
+//!   numbers. It is kept by places in the file, so it reaches over any length of it.
+//! - **Esc** closes the search, leaves the full screen, then closes the window.
+
+use std::ops::Range;
+
+use encoding_rs::Encoding;
+use rf_core::VPath;
+use rf_preview::text::{Hit, Row, TextError};
+use rf_search::ContentPattern;
+use unicode_segmentation::UnicodeSegmentation as _;
+
+use super::text_lines::{Piece, Widths};
+use super::text_search::{Ended, Hits, Point, Search, Searched, Turn};
+use super::text_sheet::{Line, Room, Sheet};
+use crate::keys::TextKey;
+use crate::settings::{TEXT_ZOOMS, TextSettings};
+
+/// The screens of rows that are read before the one that shows, and after it.
+const AROUND: usize = 3;
+/// The largest step of the size of the text, in percent of the app's.
+const ZOOM_STEP: u16 = 10;
+/// What is copied at most, in bytes of the file.
+pub const MOST_COPIED: u64 = 64 * 1024 * 1024;
+/// How far the wheel's delta moves by a line, in logical pixels: a notch is 60, three lines.
+const DELTA_OF_LINE: f32 = 20.0;
+/// How far an arrow moves a text that is not wrapped, in letters.
+const LETTERS: f32 = 8.0;
+/// How far a drag past its side moves it at a time.
+const DRAGGED_LETTERS: f32 = 3.0;
+
+/// Why a file does not show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoText {
+    /// It is stored online only: opening it would download it.
+    OnlineOnly,
+    /// It is in an archive whose password is not known.
+    Locked,
+    /// It is in an archive, and too large to be unpacked into the memory.
+    TooLarge,
+    /// It does not seem to be text.
+    NotText,
+    Unavailable,
+}
+
+/// Where the rows that are asked for are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Around the row that begins at this byte.
+    Row(u64),
+    /// Around the row that has this byte in it.
+    Byte(u64),
+    /// Around the line with this number, from 1; the last one, when there are fewer.
+    Line(u64),
+    /// Before the end of the file.
+    End,
+}
+
+/// Rows a worker reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadRows {
+    /// The number of the question: it comes back with the answer.
+    pub number: u64,
+    pub place: Place,
+    /// How many rows are wanted before the one that is asked for, and from it on.
+    pub around: usize,
+}
+
+/// What is known of the open file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileFacts {
+    pub encoding: &'static Encoding,
+    /// Where its text begins and ends.
+    pub start: u64,
+    pub end: u64,
+    /// The lines that were counted so far, and whether those are all.
+    pub lines: u64,
+    pub counted: bool,
+    /// Another program has written to it.
+    pub stale: bool,
+}
+
+/// What is asked about the open file.
+#[derive(Clone, Debug)]
+pub enum Ask {
+    /// These rows, in the place of those asked for before.
+    Rows(ReadRows),
+    /// This search, in the place of the one before.
+    Search(Search),
+    StopSearch,
+    /// The text from the first place to the second.
+    Copy(Point, Point),
+    /// Whether the file is still the one that was opened.
+    Look,
+}
+
+/// What comes of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Told {
+    /// The file is open, or why it is not.
+    Opened(Result<FileFacts, NoText>),
+    /// The rows of the question numbered `number`; the one that was asked for is `at` among them.
+    Rows {
+        number: u64,
+        rows: Vec<Row>,
+        at: usize,
+        facts: FileFacts,
+    },
+    /// The lines are counted, or the file was looked at.
+    Facts(FileFacts),
+    Found(Hits),
+    /// The text for the clipboard.
+    Copied(String),
+    /// The file cannot be read on.
+    Failed(TextError),
+}
+
+/// What the viewer asks of its controller.
+#[derive(Clone, Debug)]
+pub enum TextEffect {
+    /// Opens the file, in this encoding or in the one it seems to be in, and closes the one before.
+    Open(Option<&'static Encoding>),
+    /// The worker is asked this about the open file.
+    Ask(Ask),
+    /// This text goes to the clipboard.
+    Clipboard(String),
+    FullScreen(bool),
+    /// The list of the encodings opens.
+    ShowEncodings,
+    /// The settings changed.
+    Kept(TextSettings),
+    Close,
+}
+
+/// What the line under the text has room for besides the buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bar {
+    Find,
+    /// The number of a line to go to.
+    Line,
+}
+
+/// Something that is said beside the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// The file changed since it was opened.
+    Changed,
+    /// It cannot be read any more.
+    Gone,
+    /// What is picked is too much to copy.
+    TooMuch,
+    Copied,
+    /// The clipboard does not take it.
+    NotCopied,
+}
+
+impl Note {
+    /// Whether it goes away by itself.
+    pub fn passes(self) -> bool {
+        !matches!(self, Note::Changed | Note::Gone)
+    }
+}
+
+/// What is to show once the rows that were asked for are there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Goal {
+    /// What was at the top.
+    Keep,
+    /// The row that was asked for, at the top.
+    Top,
+    /// The end of the file, at the foot.
+    End,
+    /// This place.
+    Show(Point),
+    /// The line that was asked for, picked.
+    Line,
+}
+
+/// By what picking goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Grain {
+    Character,
+    Word,
+    Row,
+}
+
+/// What is picked: from where it began to where it is now, each a range as long as a grain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Picked {
+    grain: Grain,
+    anchor: (Point, Point),
+    head: (Point, Point),
+}
+
+impl Picked {
+    fn range(&self) -> (Point, Point) {
+        let from = self.anchor.0.min(self.head.0);
+        (from, self.anchor.1.max(self.head.1))
+    }
+}
+
+/// How the search is written.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wording {
+    pub text: String,
+    pub regex: bool,
+    pub exact_case: bool,
+}
+
+#[derive(Debug, Default)]
+struct Finding {
+    wording: Wording,
+    /// The wording is no regular expression.
+    wrong: bool,
+    /// Where the search began, which more letters begin at again.
+    from: Point,
+    searched: Option<Searched>,
+}
+
+/// What shows in the place of the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Showing {
+    /// The file is being read.
+    Reading,
+    Text,
+    /// The file has nothing in it.
+    Empty,
+    No(NoText),
+}
+
+/// A line of the screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenLine {
+    /// The number of its line in the file, where that begins and is known.
+    pub number: Option<u64>,
+    pub piece: Piece,
+    /// What was found in it: where it begins, how long it is, and whether it is the current one.
+    pub marks: Vec<(f32, f32, bool)>,
+    /// What of it is picked: where that begins and how long it is.
+    pub picked: Option<(f32, f32)>,
+}
+
+/// How far a search is, for the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tally {
+    /// Nothing is looked for.
+    Nothing,
+    Wrong,
+    /// So many so far.
+    Looking(usize),
+    /// Which one of how many.
+    All(usize, usize),
+    None,
+    /// More than are counted.
+    Many(usize),
+}
+
+/// The text viewer.
+#[derive(Debug)]
+pub struct TextViewer {
+    path: VPath,
+    settings: TextSettings,
+    /// The encoding that was chosen; none for the one it seems to be in.
+    encoding: Option<&'static Encoding>,
+    opened: Option<Result<FileFacts, NoText>>,
+    sheet: Sheet,
+    /// The last number of a question, and the question that is open.
+    numbers: u64,
+    asked: Option<(u64, Place, Goal)>,
+    /// What shows once a file is open again: a share of the file, or its end.
+    again: Option<Place>,
+    /// What of a line the wheel turned.
+    rolled: f32,
+    picked: Option<Picked>,
+    finding: Finding,
+    bar: Option<Bar>,
+    note: Option<Note>,
+    full_screen: bool,
+}
+
+impl TextViewer {
+    /// The viewer of the file `path`, with characters as wide as `widths` says.
+    pub fn open(
+        path: VPath,
+        settings: TextSettings,
+        widths: Widths,
+    ) -> (TextViewer, Vec<TextEffect>) {
+        let viewer = TextViewer {
+            path,
+            settings,
+            encoding: None,
+            opened: None,
+            sheet: Sheet::new(widths, settings.wrap),
+            numbers: 0,
+            asked: None,
+            again: None,
+            rolled: 0.0,
+            picked: None,
+            finding: Finding::default(),
+            bar: None,
+            note: None,
+            full_screen: false,
+        };
+        (viewer, vec![TextEffect::Open(None)])
+    }
+
+    /// The viewer goes on with the file `path`.
+    pub fn reopen(&mut self, path: VPath) -> Vec<TextEffect> {
+        self.path = path;
+        self.encoding = None;
+        self.again = None;
+        self.bar = None;
+        self.finding = Finding::default();
+        self.open_file()
+    }
+
+    fn open_file(&mut self) -> Vec<TextEffect> {
+        self.opened = None;
+        self.asked = None;
+        self.picked = None;
+        self.note = None;
+        self.finding.searched = None;
+        self.sheet.put(Vec::new(), 0..0);
+        vec![TextEffect::Open(self.encoding)]
+    }
+
+    pub fn path(&self) -> &VPath {
+        &self.path
+    }
+
+    pub fn settings(&self) -> TextSettings {
+        self.settings
+    }
+
+    pub fn full_screen(&self) -> bool {
+        self.full_screen
+    }
+
+    /// The window system took the window into the full screen or out of it.
+    pub fn full_screen_is(&mut self, on: bool) {
+        self.full_screen = on;
+    }
+
+    pub fn bar(&self) -> Option<Bar> {
+        self.bar
+    }
+
+    pub fn wording(&self) -> &Wording {
+        &self.finding.wording
+    }
+
+    pub fn note(&self) -> Option<Note> {
+        self.note
+    }
+
+    /// What is said beside the text was read.
+    pub fn note_seen(&mut self) {
+        self.note = None;
+    }
+
+    /// The text that was copied is on the clipboard, or the clipboard does not take it.
+    pub fn copied(&mut self, done: bool) {
+        self.note = Some(if done { Note::Copied } else { Note::NotCopied });
+    }
+
+    /// The encoding that was chosen; none for the one the file seems to be in.
+    pub fn chosen_encoding(&self) -> Option<&'static Encoding> {
+        self.encoding
+    }
+
+    /// What is known of the file, once it is open.
+    pub fn facts(&self) -> Option<FileFacts> {
+        self.opened.and_then(Result::ok)
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.picked
+            .is_some_and(|picked| picked.range().0 < picked.range().1)
+    }
+
+    /// The text has `room`: how large the app's text is, and how high a line of a size.
+    pub fn room(
+        &mut self,
+        width: f32,
+        height: f32,
+        size: f32,
+        line: fn(f32) -> f32,
+    ) -> Vec<TextEffect> {
+        let size = size * f32::from(self.settings.zoom) / 100.0;
+        let changed = self.sheet.set_room(Room {
+            width: width.max(0.0),
+            height: height.max(0.0),
+            size,
+            line: line(size),
+        });
+        if changed { self.fill() } else { Vec::new() }
+    }
+
+    /// The worker told something of the file that is open, or was to be.
+    pub fn told(&mut self, told: Told) -> Vec<TextEffect> {
+        match told {
+            Told::Opened(opened) => self.opened(opened),
+            Told::Rows {
+                number,
+                rows,
+                at,
+                facts,
+            } => self.rows_came(number, rows, at, facts),
+            Told::Facts(facts) => self.counted(facts),
+            Told::Found(hits) => self.found(hits),
+            Told::Copied(text) => vec![TextEffect::Clipboard(text)],
+            Told::Failed(error) => {
+                self.failed(error);
+                Vec::new()
+            }
+        }
+    }
+
+    /// The file is open, or why it is not.
+    fn opened(&mut self, opened: Result<FileFacts, NoText>) -> Vec<TextEffect> {
+        self.opened = Some(opened);
+        let Ok(facts) = opened else {
+            return Vec::new();
+        };
+        let (place, goal) = match self.again.take() {
+            Some(Place::End) => (Place::End, Goal::End),
+            Some(place) => (place, Goal::Top),
+            None => (Place::Byte(facts.start), Goal::Top),
+        };
+        let mut effects = self.ask(place, goal);
+        if self.bar == Some(Bar::Find) {
+            self.finding.from = Point::default();
+            effects.extend(self.look(None, false));
+        }
+        effects
+    }
+
+    /// Asks for the rows around `place`, for `goal`.
+    fn ask(&mut self, place: Place, goal: Goal) -> Vec<TextEffect> {
+        self.numbers += 1;
+        self.asked = Some((self.numbers, place, goal));
+        vec![TextEffect::Ask(Ask::Rows(ReadRows {
+            number: self.numbers,
+            place,
+            around: self.around(),
+        }))]
+    }
+
+    /// How many rows are held before what shows, and after it.
+    fn around(&self) -> usize {
+        AROUND * (self.sheet.whole_lines() + 1)
+    }
+
+    /// Asks for more rows, when what shows is near the first or the last of them.
+    fn fill(&mut self) -> Vec<TextEffect> {
+        if self.asked.is_some() || !self.sheet.is_short(self.sheet.whole_lines()) {
+            return Vec::new();
+        }
+        self.ask(Place::Row(self.sheet.top().row), Goal::Keep)
+    }
+
+    /// The worker read `rows`, for the question numbered `number`; the one that was asked for is
+    /// `at` among them.
+    fn rows_came(
+        &mut self,
+        number: u64,
+        rows: Vec<Row>,
+        at: usize,
+        facts: FileFacts,
+    ) -> Vec<TextEffect> {
+        let Some((_, place, goal)) = self.asked.filter(|(asked, ..)| *asked == number) else {
+            return Vec::new();
+        };
+        self.asked = None;
+        self.facts_are(facts);
+        let top = self.sheet.top();
+        let asked_for = rows.get(at).map(|row| (row.start, row.next));
+        self.sheet.put(rows, facts.start..facts.end);
+        let begin = |row| Point { row, at: 0 };
+        match goal {
+            Goal::Keep => self.sheet.stand_on(top),
+            Goal::Top => {
+                if let Some((start, _)) = asked_for {
+                    self.sheet.stand_on(begin(start));
+                }
+            }
+            Goal::End => self.sheet.to_end(),
+            Goal::Show(point) => {
+                self.sheet.stand_on(top);
+                self.sheet.show(point);
+            }
+            Goal::Line => {
+                if let Some((start, next)) = asked_for {
+                    self.sheet.stand_on(top);
+                    self.sheet.show(begin(start));
+                    let line = (begin(start), begin(next));
+                    self.picked = Some(Picked {
+                        grain: Grain::Row,
+                        anchor: line,
+                        head: line,
+                    });
+                }
+            }
+        }
+        // Not again for the same rows: there is no more of the file than what came.
+        if goal == Goal::Keep && place == Place::Row(self.sheet.top().row) {
+            Vec::new()
+        } else {
+            self.fill()
+        }
+    }
+
+    fn facts_are(&mut self, facts: FileFacts) {
+        // Once: whoever closes what is said of it has read it.
+        let known = self.facts().is_some_and(|before| before.stale);
+        self.opened = Some(Ok(facts));
+        if facts.stale && !known {
+            self.note = Some(Note::Changed);
+        }
+    }
+
+    /// The worker counted on; the lines that have no number yet get theirs once it is through.
+    fn counted(&mut self, facts: FileFacts) -> Vec<TextEffect> {
+        self.facts_are(facts);
+        let unnumbered = self.sheet.rows().any(|row| row.line.is_none());
+        if facts.counted && unnumbered && self.asked.is_none() {
+            return self.ask(Place::Row(self.sheet.top().row), Goal::Keep);
+        }
+        Vec::new()
+    }
+
+    /// The file could not be read on.
+    fn failed(&mut self, error: TextError) {
+        self.asked = None;
+        self.note = match error {
+            TextError::Changed => Some(Note::Changed),
+            TextError::Gone => Some(Note::Gone),
+            TextError::Cancelled => self.note,
+        };
+    }
+
+    /// The window came to the front: whether the file changed is looked at.
+    pub fn look_again(&mut self) -> Vec<TextEffect> {
+        match self.facts() {
+            Some(facts) if !facts.stale => vec![TextEffect::Ask(Ask::Look)],
+            _ => Vec::new(),
+        }
+    }
+
+    // --- Moving ---------------------------------------------------------------------------------
+
+    fn move_by(&mut self, count: usize, back: bool) -> Vec<TextEffect> {
+        self.sheet.move_by(count, back);
+        self.fill()
+    }
+
+    /// The wheel turned by `x` and `y`, up and to the left when they are more than nothing.
+    pub fn wheel(&mut self, x: f32, y: f32) -> Vec<TextEffect> {
+        self.sheet.move_sideways(-x);
+        if (y > 0.0) == (self.rolled < 0.0) {
+            self.rolled = 0.0;
+        }
+        self.rolled += y / DELTA_OF_LINE;
+        let lines = self.rolled.trunc();
+        self.rolled -= lines;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a wheel turns by few lines"
+        )]
+        let count = lines.abs().min(1e4) as usize;
+        if count == 0 {
+            return Vec::new();
+        }
+        self.move_by(count, lines > 0.0)
+    }
+
+    /// The bar beside the text was taken to `at`, from 0 to 1.
+    pub fn bar_to(&mut self, at: f64) -> Vec<TextEffect> {
+        if at > 0.999 {
+            return self.go_to_end();
+        }
+        self.ask(Place::Byte(self.sheet.byte_of_bar(at)), Goal::Top)
+    }
+
+    fn go_to_end(&mut self) -> Vec<TextEffect> {
+        self.ask(Place::End, Goal::End)
+    }
+
+    fn go_to_start(&mut self) -> Vec<TextEffect> {
+        let start = self.facts().map_or(0, |facts| facts.start);
+        self.ask(Place::Byte(start), Goal::Top)
+    }
+
+    /// Shows `point`, which is read when it is not held.
+    fn show(&mut self, point: Point) -> Vec<TextEffect> {
+        if self.sheet.has(point) {
+            self.sheet.show(point);
+            self.asked = None;
+            return self.fill();
+        }
+        self.ask(Place::Row(point.row), Goal::Show(point))
+    }
+
+    /// Goes to the line whose number was written; whether it is one.
+    pub fn go_to_line(&mut self, number: &str) -> Vec<TextEffect> {
+        let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+        match digits.parse::<u64>() {
+            Ok(line) if self.facts().is_some() => {
+                self.bar = None;
+                self.ask(Place::Line(line.max(1)), Goal::Line)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    // --- Keys -----------------------------------------------------------------------------------
+
+    /// What `key` does. Moving needs an open file.
+    pub fn key(&mut self, key: TextKey) -> Vec<TextEffect> {
+        let page = self.sheet.whole_lines().saturating_sub(1).max(1);
+        let is_open = self.facts().is_some();
+        match key {
+            TextKey::Close => vec![TextEffect::Close],
+            TextKey::Back => self.back(),
+            TextKey::FullScreen => {
+                self.full_screen = !self.full_screen;
+                vec![TextEffect::FullScreen(self.full_screen)]
+            }
+            TextKey::Wrap => self.set(TextSettings {
+                wrap: !self.settings.wrap,
+                ..self.settings
+            }),
+            TextKey::Larger => self.zoom(self.settings.zoom.saturating_add(ZOOM_STEP)),
+            TextKey::Smaller => self.zoom(self.settings.zoom.saturating_sub(ZOOM_STEP)),
+            TextKey::ActualSize => self.zoom(100),
+            TextKey::Reload => self.reload(),
+            TextKey::Encodings => vec![TextEffect::ShowEncodings],
+            _ if !is_open => Vec::new(),
+            TextKey::Up => self.move_by(1, true),
+            TextKey::Down => self.move_by(1, false),
+            TextKey::PageUp => self.move_by(page, true),
+            TextKey::PageDown => self.move_by(page, false),
+            TextKey::First => self.go_to_start(),
+            TextKey::Last => self.go_to_end(),
+            TextKey::Left => self.move_letters(-LETTERS),
+            TextKey::Right => self.move_letters(LETTERS),
+            TextKey::PickUp => self.pick_on(true),
+            TextKey::PickDown => self.pick_on(false),
+            TextKey::PickAll => {
+                self.pick_all();
+                Vec::new()
+            }
+            TextKey::Copy => self.copy(),
+            TextKey::Find => self.open_find(),
+            TextKey::FindNext => self.turn(false),
+            TextKey::FindPrevious => self.turn(true),
+            TextKey::GoToLine => {
+                let effects = self.close_bar();
+                self.bar = Some(Bar::Line);
+                effects
+            }
+        }
+    }
+
+    fn move_letters(&mut self, letters: f32) -> Vec<TextEffect> {
+        self.sheet.move_sideways(letters * 0.6 * self.sheet.size());
+        Vec::new()
+    }
+
+    /// Esc: out of the search, then out of the full screen, then out of the window.
+    fn back(&mut self) -> Vec<TextEffect> {
+        if self.bar.is_some() {
+            return self.close_bar();
+        }
+        if self.full_screen {
+            self.full_screen = false;
+            return vec![TextEffect::FullScreen(false)];
+        }
+        vec![TextEffect::Close]
+    }
+
+    fn zoom(&mut self, zoom: u16) -> Vec<TextEffect> {
+        let zoom = zoom.clamp(*TEXT_ZOOMS.start(), *TEXT_ZOOMS.end());
+        self.set(TextSettings {
+            zoom,
+            ..self.settings
+        })
+    }
+
+    /// The settings are `settings`; the next [`Self::room`] lays the text out by them.
+    fn set(&mut self, settings: TextSettings) -> Vec<TextEffect> {
+        if settings == self.settings {
+            return Vec::new();
+        }
+        if settings.wrap != self.settings.wrap {
+            self.sheet.set_wraps(settings.wrap);
+        }
+        self.settings = settings;
+        let mut effects = vec![TextEffect::Kept(settings)];
+        effects.extend(self.fill());
+        effects
+    }
+
+    /// Reads the file again from its start, at the place that shows; at the end, when that shows:
+    /// a log has grown there.
+    fn reload(&mut self) -> Vec<TextEffect> {
+        let (at, shows) = self.sheet.bar();
+        self.again = match self.facts() {
+            Some(_) if at >= 1.0 && shows < 1.0 => Some(Place::End),
+            Some(_) => Some(Place::Byte(self.sheet.top().row)),
+            None => None,
+        };
+        self.open_file()
+    }
+
+    /// Reads the file in `encoding`, or in the one it seems to be in, at the place that shows.
+    pub fn choose(&mut self, encoding: Option<&'static Encoding>) -> Vec<TextEffect> {
+        self.encoding = encoding;
+        self.reload()
+    }
+
+    // --- Picking --------------------------------------------------------------------------------
+
+    /// The mouse was pressed at a point of the text's room, `x` below 0 on the numbers; `more`
+    /// goes on from what is picked, and `twice` picks a word.
+    pub fn press(&mut self, x: f32, y: f32, more: bool, twice: bool) {
+        let grain = if x < 0.0 {
+            Grain::Row
+        } else if twice {
+            Grain::Word
+        } else {
+            Grain::Character
+        };
+        if self.sheet.is_empty() {
+            return;
+        }
+        let head = self.grain_at(x, y, grain);
+        self.picked = match self.picked {
+            Some(picked) if more => Some(Picked { head, ..picked }),
+            _ => Some(Picked {
+                grain,
+                anchor: head,
+                head,
+            }),
+        };
+    }
+
+    /// The mouse is at a point of the text's room, or beside it, with its button held: what is
+    /// picked reaches there. Above and under the text it moves by a line, and beside a text that
+    /// is not wrapped it moves sideways.
+    pub fn drag(&mut self, x: f32, y: f32, height: f32) -> Vec<TextEffect> {
+        let Some(picked) = self.picked else {
+            return Vec::new();
+        };
+        let effects = if y < 0.0 {
+            self.move_by(1, true)
+        } else if y > height {
+            self.move_by(1, false)
+        } else {
+            Vec::new()
+        };
+        if picked.grain != Grain::Row {
+            if x < 0.0 {
+                self.move_letters(-DRAGGED_LETTERS);
+            } else if x > self.sheet.width() {
+                self.move_letters(DRAGGED_LETTERS);
+            }
+        }
+        let y = y.clamp(0.0, (height - 1.0).max(0.0));
+        let head = self.grain_at(x, y, picked.grain);
+        self.picked = Some(Picked { head, ..picked });
+        effects
+    }
+
+    /// What is picked at a point of the text's room when picking goes by `grain`.
+    fn grain_at(&self, x: f32, y: f32, grain: Grain) -> (Point, Point) {
+        let point = match grain {
+            Grain::Word => self.sheet.character_at(x, y),
+            Grain::Character | Grain::Row => self.sheet.point_at(x, y),
+        };
+        let row = self.sheet.rows().find(|row| row.start == point.row);
+        match (grain, row) {
+            (Grain::Word, Some(row)) => {
+                let word = word_at(&row.text, point.at);
+                let place = |at| Point { row: row.start, at };
+                (place(word.start), place(word.end))
+            }
+            (Grain::Row, Some(row)) => whole_row(row),
+            _ => (point, point),
+        }
+    }
+
+    /// Picks the next line with those that are picked, or the one before (Shift with an arrow);
+    /// the first one of the screen when there is none.
+    fn pick_on(&mut self, back: bool) -> Vec<TextEffect> {
+        let head = self.picked.map(|picked| picked.head.0.row);
+        let rows: Vec<&Row> = self.sheet.rows().collect();
+        let at = head.and_then(|head| rows.iter().position(|row| row.start == head));
+        let row = match (at, back) {
+            (Some(at), true) => rows.get(at.saturating_sub(1)),
+            (Some(at), false) => rows.get(at + 1).or(rows.get(at)),
+            (None, _) => rows.iter().find(|row| row.start == self.sheet.top().row),
+        };
+        let Some(row) = row else {
+            return Vec::new();
+        };
+        let head = whole_row(row);
+        self.picked = Some(match self.picked {
+            Some(picked) if picked.grain == Grain::Row && at.is_some() => Picked { head, ..picked },
+            _ => Picked {
+                grain: Grain::Row,
+                anchor: head,
+                head,
+            },
+        });
+        self.show(head.0)
+    }
+
+    fn pick_all(&mut self) {
+        let Some(facts) = self.facts() else {
+            return;
+        };
+        let place = |row| Point { row, at: 0 };
+        let all = (place(facts.start), place(facts.end));
+        self.picked = Some(Picked {
+            grain: Grain::Row,
+            anchor: all,
+            head: all,
+        });
+    }
+
+    fn copy(&mut self) -> Vec<TextEffect> {
+        let Some(picked) = self.picked.filter(|_| self.has_selection()) else {
+            return Vec::new();
+        };
+        let (from, to) = picked.range();
+        if to.row - from.row > MOST_COPIED {
+            self.note = Some(Note::TooMuch);
+            return Vec::new();
+        }
+        vec![TextEffect::Ask(Ask::Copy(from, to))]
+    }
+
+    // --- Finding --------------------------------------------------------------------------------
+
+    /// Shows the field of the search, and looks for what is picked when that is within a line, or
+    /// for what was looked for last.
+    fn open_find(&mut self) -> Vec<TextEffect> {
+        let opens = self.bar != Some(Bar::Find);
+        let words = self.picked_words();
+        let others = words.filter(|words| *words != self.finding.wording.text);
+        if !opens && others.is_none() {
+            return Vec::new();
+        }
+        self.bar = Some(Bar::Find);
+        self.finding.from = self.origin();
+        if let Some(words) = others {
+            self.finding.wording.text = words;
+        }
+        self.look(None, false)
+    }
+
+    /// What is picked, when it is a part of one row.
+    fn picked_words(&self) -> Option<String> {
+        let (from, to) = self.picked?.range();
+        let row = self.sheet.rows().find(|row| row.start == from.row)?;
+        let words = (from.row == to.row).then(|| row.text.get(from.at..to.at))?;
+        words.filter(|words| !words.is_empty()).map(str::to_owned)
+    }
+
+    /// Where a search begins: at the place it is at, at what is picked, or at the top.
+    fn origin(&self) -> Point {
+        let hit = self.finding.searched.as_ref().and_then(Searched::current);
+        let picked = self.picked.map(|picked| picked.range().0);
+        hit.map(|hit| Point::of(&hit))
+            .or(picked)
+            .unwrap_or_else(|| self.sheet.top())
+    }
+
+    pub fn close_bar(&mut self) -> Vec<TextEffect> {
+        let was = self.bar.take();
+        if was != Some(Bar::Find) {
+            return Vec::new();
+        }
+        self.finding.searched = None;
+        self.finding.wrong = false;
+        vec![TextEffect::Ask(Ask::StopSearch)]
+    }
+
+    /// The search is written so now.
+    pub fn find(&mut self, wording: Wording) -> Vec<TextEffect> {
+        if wording == self.finding.wording && self.finding.searched.is_some() {
+            return Vec::new();
+        }
+        self.finding.wording = wording;
+        self.look(None, false)
+    }
+
+    /// Looks for what is written, from where the search began, or on from `past`.
+    fn look(&mut self, past: Option<Hit>, back: bool) -> Vec<TextEffect> {
+        let Wording {
+            text,
+            regex,
+            exact_case,
+        } = &self.finding.wording;
+        let pattern = ContentPattern::new(text, *regex, !exact_case);
+        self.finding.wrong = pattern.is_err();
+        let Ok(Some(pattern)) = pattern else {
+            self.finding.searched = None;
+            return vec![TextEffect::Ask(Ask::StopSearch)];
+        };
+        self.numbers += 1;
+        self.finding.searched = Some(Searched::new(self.numbers, pattern.clone(), past));
+        vec![TextEffect::Ask(Ask::Search(Search {
+            number: self.numbers,
+            pattern,
+            from: past.map_or(self.finding.from, |hit| Point::of(&hit)),
+            past: past.is_some(),
+            back,
+        }))]
+    }
+
+    /// The worker found something.
+    fn found(&mut self, hits: Hits) -> Vec<TextEffect> {
+        let first = self
+            .finding
+            .searched
+            .as_mut()
+            .and_then(|searched| searched.found(hits));
+        first.map_or_else(Vec::new, |hit| self.show(Point::of(&hit)))
+    }
+
+    /// Goes to the next place that was found, or to the one before.
+    pub fn turn(&mut self, back: bool) -> Vec<TextEffect> {
+        let Some(searched) = self.finding.searched.as_mut() else {
+            // Nothing is looked for: what is picked is, or what is written next.
+            return self.open_find();
+        };
+        match searched.turn(back) {
+            Turn::To(hit) => {
+                searched.go(hit);
+                self.finding.from = Point::of(&hit);
+                self.show(Point::of(&hit))
+            }
+            Turn::Ask => {
+                let current = searched.current();
+                self.look(current, back)
+            }
+            Turn::Stay => Vec::new(),
+        }
+    }
+
+    /// How far the search is.
+    pub fn tally(&self) -> Tally {
+        if self.finding.wrong {
+            return Tally::Wrong;
+        }
+        let Some(searched) = &self.finding.searched else {
+            return Tally::Nothing;
+        };
+        let (count, place) = searched.count();
+        match (searched.ended(), place) {
+            (None, _) => Tally::Looking(count),
+            (Some(Ended::Enough), _) => Tally::Many(count),
+            (Some(Ended::All), Some(place)) => Tally::All(place, count),
+            (Some(Ended::All), None) => Tally::None,
+        }
+    }
+
+    // --- What shows -----------------------------------------------------------------------------
+
+    pub fn showing(&self) -> Showing {
+        match self.opened {
+            None => Showing::Reading,
+            Some(Err(why)) => Showing::No(why),
+            Some(Ok(facts)) if facts.start >= facts.end => Showing::Empty,
+            Some(Ok(_)) if self.sheet.is_empty() => Showing::Reading,
+            Some(Ok(_)) => Showing::Text,
+        }
+    }
+
+    /// Where the screen is in the file, from 0 to 1, and how much of the file it shows.
+    pub fn place(&self) -> (f64, f64) {
+        self.sheet.bar()
+    }
+
+    /// How many digits the longest number of a line may have: four at least.
+    fn digits(&self) -> usize {
+        let last = self.sheet.rows().rev().find_map(|row| row.line);
+        let lines = self
+            .facts()
+            .map_or(0, |facts| facts.lines)
+            .max(last.unwrap_or(0));
+        lines.to_string().len().max(4)
+    }
+
+    /// The characters are as wide as `widths` says from now on: the font is another one.
+    pub fn measure_anew(&mut self, widths: Widths) {
+        self.sheet.measure_anew(widths);
+    }
+
+    /// How wide the longest number of a line may be.
+    pub fn numbers_width(&self) -> f32 {
+        self.sheet.width_of(&"0".repeat(self.digits()))
+    }
+
+    /// How large the characters are, and how high a line is.
+    pub fn sizes(&self) -> (f32, f32) {
+        (self.sheet.size(), self.sheet.line_height())
+    }
+
+    /// The lines of the screen, from the top.
+    pub fn lines(&self) -> Vec<ScreenLine> {
+        let picked = self.picked.map(|picked| picked.range());
+        self.sheet
+            .lines()
+            .map(|line| self.screen_line(line, picked))
+            .collect()
+    }
+
+    fn screen_line(&self, line: Line<'_>, picked: Option<(Point, Point)>) -> ScreenLine {
+        let Line { row, laid, line } = line;
+        let span = laid.span(line);
+        let (left, width) = (self.sheet.left(), self.sheet.width());
+        let place = |range: Range<usize>| {
+            let from = laid.x_of(line, range.start.max(span.start));
+            let to = laid.x_of(line, range.end.min(span.end));
+            // Within the room: what is far outside has no place on a screen.
+            let (from, to) = (
+                (from - left).clamp(-2.0, width),
+                (to - left).clamp(-2.0, width),
+            );
+            (from, to - from)
+        };
+        let is_last = line + 1 == laid.count();
+        let picked = picked.and_then(|(from, to)| {
+            let begin = if from.row < row.start { 0 } else { from.at };
+            let past = to.row > row.start;
+            let end = if past { row.text.len() } else { to.at };
+            let outside = from.row > row.start || to.row < row.start;
+            if outside || begin > span.end || end < span.start || (begin, past) == (end, false) {
+                return None;
+            }
+            let (x, long) = place(begin..end);
+            // The end of the line is picked too: some more shows for it.
+            let more = if past && is_last {
+                0.5 * self.sheet.size()
+            } else {
+                0.0
+            };
+            (long + more > 0.0).then_some((x, long + more))
+        });
+        ScreenLine {
+            number: row.line.filter(|_| row.first && line == 0),
+            piece: laid.piece(&row.text, line, left, width),
+            marks: self
+                .marks(row)
+                .into_iter()
+                .filter(|(range, _)| range.start < span.end && range.end > span.start)
+                .map(|(range, current)| {
+                    let (x, long) = place(range);
+                    (x, long, current)
+                })
+                .collect(),
+            picked,
+        }
+    }
+
+    /// What was found in `row`, and whether each is the current place.
+    fn marks(&self, row: &Row) -> Vec<(Range<usize>, bool)> {
+        let Some(searched) = &self.finding.searched else {
+            return Vec::new();
+        };
+        let current = searched.current().filter(|hit| hit.row == row.start);
+        let mut marks: Vec<_> = searched
+            .pattern()
+            .places_in(&row.text)
+            .into_iter()
+            .filter(|range| current.is_none_or(|hit| hit.at != range.start))
+            .map(|range| (range, false))
+            .collect();
+        if let Some(hit) = current {
+            // In a long line it may go on in the next row.
+            marks.push((hit.at..(hit.at + hit.len).min(row.text.len()), true));
+        }
+        marks
+    }
+}
+
+/// The whole of `row`, with what ends its line.
+fn whole_row(row: &Row) -> (Point, Point) {
+    let place = |row| Point { row, at: 0 };
+    (place(row.start), place(row.next))
+}
+
+/// The word of `text` with the character at byte `at`; the last one, past its end.
+fn word_at(text: &str, at: usize) -> Range<usize> {
+    let words = text.split_word_bound_indices();
+    let mut words = words.map(|(start, word)| start..start + word.len());
+    let end = text.len()..text.len();
+    let mut last = None;
+    words
+        .find(|word| {
+            last = Some(word.clone());
+            word.contains(&at)
+        })
+        .or(last)
+        .unwrap_or(end)
+}

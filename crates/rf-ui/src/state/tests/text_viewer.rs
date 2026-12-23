@@ -1,0 +1,736 @@
+//! What the text viewer does (`state/text_viewer.rs`), with a file that is read step by step as its
+//! worker does (`text.rs`), and with letters of 10 by 20.
+
+use std::fmt::Write as _;
+use std::io::Write as _;
+
+use rf_core::VPath;
+use rf_vfs::{CancelToken, Vfs};
+use tempfile::TempDir;
+
+use crate::keys::TextKey;
+use crate::settings::TextSettings;
+use crate::state::text_lines::Widths;
+use crate::state::text_viewer::{
+    Bar, NoText, Note, Showing, Tally, TextEffect, TextViewer, Told, Wording,
+};
+use crate::text::{self, OpenText};
+
+/// A viewer of a file, in a room of 40 letters by 10 lines, and its worker.
+struct Desk {
+    dir: TempDir,
+    viewer: TextViewer,
+    file: Option<OpenText>,
+    /// What the worker told and the viewer has not heard yet.
+    told: Vec<Told>,
+    /// The effects that are none of the worker's.
+    others: Vec<TextEffect>,
+}
+
+impl Desk {
+    fn new(bytes: &[u8]) -> Desk {
+        Desk::with(bytes, TextSettings::default())
+    }
+
+    fn with(bytes: &[u8], settings: TextSettings) -> Desk {
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, bytes).expect("written");
+        let path = VPath::local(path).expect("a path");
+        // Every character is half as wide as it is high.
+        let widths = Widths::new(Box::new(|text| {
+            0.5 * f32::from(u16::try_from(text.chars().count()).expect("short"))
+        }));
+        let (viewer, effects) = TextViewer::open(path, settings, widths);
+        let mut desk = Desk {
+            dir,
+            viewer,
+            file: None,
+            told: Vec::new(),
+            others: Vec::new(),
+        };
+        desk.act(|viewer| viewer.room(400.0, 200.0, 20.0, |size| size));
+        desk.carry_out(effects);
+        desk
+    }
+
+    /// A viewer of `count` lines, "line 1" and so on, that has read what it wants.
+    fn of_lines(count: usize) -> Desk {
+        let mut text = String::new();
+        for line in 1..=count {
+            let _ = writeln!(text, "line {line}");
+        }
+        let mut desk = Desk::new(text.as_bytes());
+        desk.settle();
+        desk
+    }
+
+    fn carry_out(&mut self, effects: Vec<TextEffect>) {
+        for effect in effects {
+            match effect {
+                TextEffect::Open(encoding) => {
+                    let path = self.viewer.path();
+                    let opened =
+                        text::open(path, encoding, &Vfs::with_local(), &CancelToken::new());
+                    let facts = opened.as_ref().map(OpenText::facts).map_err(|why| *why);
+                    self.file = opened.ok();
+                    self.told = vec![Told::Opened(facts)];
+                }
+                TextEffect::Ask(ask) => {
+                    if let Some(file) = &mut self.file {
+                        file.ask(ask);
+                    }
+                }
+                other => self.others.push(other),
+            }
+        }
+    }
+
+    /// Changes the viewer; the worker does nothing meanwhile.
+    fn act(&mut self, change: impl FnOnce(&mut TextViewer) -> Vec<TextEffect>) {
+        let effects = change(&mut self.viewer);
+        self.carry_out(effects);
+    }
+
+    fn key(&mut self, key: TextKey) {
+        self.act(|viewer| viewer.key(key));
+        self.settle();
+    }
+
+    /// The worker does all that is asked of it, and the viewer hears of it.
+    fn settle(&mut self) {
+        for _ in 0..10_000 {
+            for told in std::mem::take(&mut self.told) {
+                self.act(|viewer| viewer.told(told));
+            }
+            match self.file.as_mut().and_then(OpenText::step) {
+                Some(told) => self.told.extend(told),
+                None if self.told.is_empty() => return,
+                None => {}
+            }
+        }
+        panic!("the viewer asks without end");
+    }
+
+    fn find(&mut self, text: &str) {
+        let wording = Wording {
+            text: text.to_owned(),
+            ..Wording::default()
+        };
+        self.act(|viewer| viewer.find(wording));
+        self.settle();
+    }
+
+    /// The lines of the screen.
+    fn lines(&self) -> Vec<String> {
+        let lines = self.viewer.lines();
+        lines.into_iter().map(|line| line.piece.text).collect()
+    }
+
+    /// The first line of the screen, and its last.
+    fn ends(&self) -> (String, String) {
+        let lines = self.lines();
+        let end = |line: Option<&String>| line.cloned().unwrap_or_default();
+        (end(lines.first()), end(lines.last()))
+    }
+
+    fn numbers(&self) -> Vec<Option<u64>> {
+        let lines = self.viewer.lines();
+        lines.into_iter().map(|line| line.number).collect()
+    }
+
+    fn shows(&self, first: usize) {
+        let expected = (format!("line {first}"), format!("line {}", first + 9));
+        assert_eq!(self.ends(), expected);
+    }
+
+    /// What the clipboard gets for Ctrl+C.
+    fn copied(&mut self) -> Option<String> {
+        self.others.clear();
+        self.key(TextKey::Copy);
+        match self.others.pop() {
+            Some(TextEffect::Clipboard(text)) => {
+                self.viewer.copied(true);
+                Some(text)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn the_first_rows_show_before_the_file_is_counted() {
+    let mut desk = Desk::new("가\n나\n".repeat(3_000_000).as_bytes());
+    assert_eq!(desk.viewer.showing(), Showing::Reading);
+    // Open, and the rows: two steps of the worker.
+    for _ in 0..2 {
+        let told = desk.told.pop().expect("something is told");
+        desk.act(|viewer| viewer.told(told));
+        let told = desk.file.as_mut().and_then(OpenText::step);
+        desk.told = told.expect("something to do");
+    }
+    assert_eq!(desk.viewer.showing(), Showing::Text);
+    assert_eq!(desk.numbers()[..3], [Some(1), Some(2), Some(3)]);
+    assert!(desk.viewer.facts().is_some_and(|facts| !facts.counted));
+    // Its end shows at once too; the numbers come later.
+    desk.told.clear();
+    desk.act(|viewer| viewer.key(TextKey::Last));
+    let told = desk.file.as_mut().and_then(OpenText::step).expect("rows");
+    for told in told {
+        desk.act(|viewer| viewer.told(told));
+    }
+    assert_eq!(desk.ends(), ("가".to_owned(), "나".to_owned()));
+    assert_eq!(desk.numbers(), [None; 10]);
+    desk.settle();
+    assert_eq!(desk.numbers()[9], Some(6_000_000));
+}
+
+#[test]
+fn keys_and_the_wheel_move_by_lines() {
+    let mut desk = Desk::of_lines(1000);
+    desk.shows(1);
+    desk.key(TextKey::Up);
+    desk.shows(1);
+    desk.key(TextKey::Down);
+    desk.shows(2);
+    desk.key(TextKey::PageDown);
+    desk.shows(11);
+    desk.key(TextKey::PageUp);
+    desk.shows(2);
+    // A notch of the wheel is three lines; a touchpad's small steps add up.
+    desk.act(|viewer| viewer.wheel(0.0, -60.0));
+    desk.shows(5);
+    for _ in 0..5 {
+        desk.act(|viewer| viewer.wheel(0.0, -4.0));
+    }
+    desk.shows(6);
+    desk.act(|viewer| viewer.wheel(0.0, 60.0));
+    desk.shows(3);
+    // Far on, past what was read first.
+    for _ in 0..60 {
+        desk.key(TextKey::PageDown);
+    }
+    desk.shows(543);
+    desk.key(TextKey::Last);
+    desk.shows(991);
+    desk.key(TextKey::Down);
+    desk.shows(991);
+    desk.key(TextKey::PageUp);
+    desk.shows(982);
+    desk.key(TextKey::First);
+    desk.shows(1);
+}
+
+#[test]
+fn rows_that_are_not_read_leave_the_old_ones() {
+    let mut desk = Desk::of_lines(1000);
+    desk.act(|viewer| viewer.bar_to(0.5));
+    desk.shows(1);
+    // The next question takes the place of this one: its answer comes too late.
+    let late = desk.file.as_mut().and_then(OpenText::step).expect("rows");
+    desk.act(|viewer| viewer.key(TextKey::Last));
+    for told in late {
+        desk.act(|viewer| viewer.told(told));
+    }
+    desk.shows(1);
+    desk.settle();
+    desk.shows(991);
+    assert_eq!(desk.viewer.place().0.to_bits(), 1.0_f64.to_bits());
+    desk.act(|viewer| viewer.bar_to(0.5));
+    desk.settle();
+    let (at, shows) = desk.viewer.place();
+    assert!((at - 0.5).abs() < 0.01, "at {at}");
+    assert!((shows - 0.01).abs() < 0.001, "shows {shows}");
+    desk.act(|viewer| viewer.bar_to(0.0));
+    desk.settle();
+    desk.shows(1);
+    assert_eq!(desk.viewer.place().0.to_bits(), 0.0_f64.to_bits());
+    desk.act(|viewer| viewer.bar_to(1.0));
+    desk.settle();
+    desk.shows(991);
+}
+
+#[test]
+fn a_file_shorter_than_the_screen_does_not_move() {
+    let mut desk = Desk::of_lines(4);
+    for key in [TextKey::Down, TextKey::PageDown, TextKey::Last] {
+        desk.key(key);
+        assert_eq!(desk.lines(), ["line 1", "line 2", "line 3", "line 4"]);
+        let (at, shows) = desk.viewer.place();
+        assert_eq!(
+            (at.to_bits(), shows.to_bits()),
+            (0.0_f64.to_bits(), 1.0_f64.to_bits())
+        );
+    }
+}
+
+#[test]
+fn a_line_is_gone_to_by_its_number() {
+    let mut desk = Desk::of_lines(1000);
+    desk.key(TextKey::GoToLine);
+    assert_eq!(desk.viewer.bar(), Some(Bar::Line));
+    desk.act(|viewer| viewer.go_to_line("없는 수"));
+    assert_eq!(desk.viewer.bar(), Some(Bar::Line));
+    desk.act(|viewer| viewer.go_to_line("6,00"));
+    desk.settle();
+    assert_eq!(desk.viewer.bar(), None);
+    // A third from the top, and picked.
+    desk.shows(597);
+    assert_eq!(desk.copied().as_deref(), Some("line 600\n"));
+    // On the screen already: it stays where it is.
+    desk.act(|viewer| viewer.go_to_line("598"));
+    desk.settle();
+    desk.shows(597);
+    // Past the end: the last one.
+    desk.act(|viewer| viewer.go_to_line("99999999"));
+    desk.settle();
+    desk.shows(991);
+    assert_eq!(desk.copied().as_deref(), Some("line 1000\n"));
+    desk.act(|viewer| viewer.go_to_line("0"));
+    desk.settle();
+    desk.shows(1);
+}
+
+#[test]
+fn letters_words_and_lines_are_picked() {
+    let mut desk = Desk::new("하나 둘\tthree\r\n넷 다섯\r\n여섯".as_bytes());
+    desk.settle();
+    assert_eq!(desk.copied(), None);
+    // From the second letter of the first line to the first of the second.
+    desk.viewer.press(12.0, 5.0, false, false);
+    assert_eq!(desk.copied(), None);
+    desk.act(|viewer| viewer.drag(11.0, 25.0, 200.0));
+    assert_eq!(desk.copied().as_deref(), Some("나 둘\tthree\r\n넷"));
+    assert_eq!(desk.viewer.note(), Some(Note::Copied));
+    let picked: Vec<_> = desk.viewer.lines().iter().map(|line| line.picked).collect();
+    // To the end of the text, and some more for the end of the line.
+    assert_eq!(picked, [Some((10.0, 130.0)), Some((0.0, 10.0)), None]);
+    // Backwards, from there with Shift.
+    desk.viewer.press(1.0, 1.0, true, false);
+    assert_eq!(desk.copied().as_deref(), Some("하"));
+    // Words from a double click on: the one it began with stays.
+    desk.viewer.press(100.0, 5.0, false, true);
+    assert_eq!(desk.copied().as_deref(), Some("three"));
+    desk.act(|viewer| viewer.drag(35.0, 5.0, 200.0));
+    assert_eq!(desk.copied().as_deref(), Some("둘\tthree"));
+    // Lines by their numbers, with what ends them.
+    desk.viewer.press(-10.0, 25.0, false, false);
+    assert_eq!(desk.copied().as_deref(), Some("넷 다섯\r\n"));
+    desk.key(TextKey::PickDown);
+    assert_eq!(desk.copied().as_deref(), Some("넷 다섯\r\n여섯"));
+    desk.key(TextKey::PickUp);
+    desk.key(TextKey::PickUp);
+    assert_eq!(
+        desk.copied().as_deref(),
+        Some("하나 둘\tthree\r\n넷 다섯\r\n")
+    );
+    desk.key(TextKey::PickAll);
+    assert_eq!(
+        desk.copied().as_deref(),
+        Some("하나 둘\tthree\r\n넷 다섯\r\n여섯")
+    );
+    // Under the last line: the end of the text.
+    desk.viewer.press(4.0, 45.0, false, false);
+    desk.act(|viewer| viewer.drag(0.0, 199.0, 200.0));
+    assert_eq!(desk.copied().as_deref(), Some("여섯"));
+}
+
+#[test]
+fn picking_goes_on_past_the_edge() {
+    let mut desk = Desk::of_lines(1000);
+    desk.viewer.press(0.0, 5.0, false, false);
+    for _ in 0..300 {
+        desk.act(|viewer| viewer.drag(50.0, 230.0, 200.0));
+        desk.settle();
+    }
+    desk.shows(301);
+    let copied = desk.copied().expect("something is picked");
+    assert!(copied.starts_with("line 1\nline 2\n"));
+    assert!(copied.ends_with("\nline 309\nline "), "{copied}");
+    // Shift and the arrows bring what they pick on the screen.
+    desk.viewer.press(-1.0, 199.0, false, false);
+    for _ in 0..5 {
+        desk.key(TextKey::PickDown);
+    }
+    let copied = desk.copied().expect("something is picked");
+    assert_eq!(copied.lines().count(), 6);
+    assert!(desk.lines().contains(&"line 315".to_owned()));
+}
+
+#[test]
+fn too_much_is_not_copied() {
+    let mut desk = Desk::new(&b"0123456789abcde\n".repeat(4 * 1024 * 1024 + 1));
+    desk.settle();
+    desk.key(TextKey::PickAll);
+    assert_eq!(desk.copied(), None);
+    assert_eq!(desk.viewer.note(), Some(Note::TooMuch));
+}
+
+#[test]
+fn what_is_found_is_shown_and_marked() {
+    let mut desk = Desk::of_lines(1000);
+    desk.act(|viewer| viewer.bar_to(0.5));
+    desk.settle();
+    desk.key(TextKey::Find);
+    assert_eq!(desk.viewer.bar(), Some(Bar::Find));
+    // The first from the top of the screen on, of 9, 90 to 99 and 900 to 999.
+    desk.find("LINE 9");
+    assert_eq!(desk.viewer.tally(), Tally::All(12, 111));
+    desk.shows(897);
+    let marks: Vec<_> = desk
+        .viewer
+        .lines()
+        .iter()
+        .map(|line| line.marks.clone())
+        .collect();
+    assert_eq!(marks[3], [(0.0, 60.0, true)]);
+    assert_eq!(marks[4], [(0.0, 60.0, false)]);
+    assert_eq!(marks[2], []);
+    desk.key(TextKey::FindPrevious);
+    assert_eq!(desk.viewer.tally(), Tally::All(11, 111));
+    assert!(desk.lines().contains(&"line 99".to_owned()));
+    for _ in 0..10 {
+        desk.key(TextKey::FindPrevious);
+    }
+    assert_eq!(desk.viewer.tally(), Tally::All(1, 111));
+    assert!(desk.lines().contains(&"line 9".to_owned()));
+    // Round the start of the file.
+    desk.key(TextKey::FindPrevious);
+    assert_eq!(desk.viewer.tally(), Tally::All(111, 111));
+    assert!(desk.lines().contains(&"line 999".to_owned()));
+    desk.key(TextKey::FindNext);
+    assert_eq!(desk.viewer.tally(), Tally::All(1, 111));
+    desk.find("없는 말");
+    assert_eq!(desk.viewer.tally(), Tally::None);
+    desk.find("");
+    assert_eq!(desk.viewer.tally(), Tally::Nothing);
+    desk.act(|viewer| {
+        viewer.find(Wording {
+            text: "(".to_owned(),
+            regex: true,
+            exact_case: false,
+        })
+    });
+    assert_eq!(desk.viewer.tally(), Tally::Wrong);
+    // Esc: the search first, then the window.
+    desk.others.clear();
+    desk.key(TextKey::Back);
+    assert_eq!(desk.viewer.bar(), None);
+    assert_eq!(desk.others.len(), 0);
+    desk.key(TextKey::Back);
+    assert!(matches!(desk.others[..], [TextEffect::Close]));
+}
+
+#[test]
+fn a_search_goes_on_where_more_is_than_is_counted() {
+    let mut desk = Desk::new("가나 가\n".repeat(60_000).as_bytes());
+    desk.settle();
+    desk.key(TextKey::Find);
+    desk.find("가");
+    assert_eq!(desk.viewer.tally(), Tally::Many(100_000));
+    // Before the first: what follows the last place of the file is looked for anew.
+    desk.key(TextKey::FindPrevious);
+    let last = desk.viewer.lines().pop().expect("a last line");
+    assert_eq!(last.number, Some(60_000));
+    assert_eq!(last.marks, [(0.0, 10.0, false), (30.0, 10.0, true)]);
+    desk.key(TextKey::FindPrevious);
+    let last = desk.viewer.lines().pop().expect("a last line");
+    assert_eq!(last.marks, [(30.0, 10.0, false), (0.0, 10.0, true)]);
+}
+
+#[test]
+fn long_lines_are_wrapped_or_go_past_the_edge() {
+    let long = format!("{} end\nnext\n", "0123456789 ".repeat(8));
+    let mut desk = Desk::new(long.as_bytes());
+    desk.settle();
+    let part = "0123456789 0123456789 0123456789 ";
+    assert_eq!(
+        desk.lines(),
+        [part, part, "0123456789 0123456789  end", "next"]
+    );
+    assert_eq!(desk.numbers(), [Some(1), None, None, Some(2)]);
+    desk.key(TextKey::Wrap);
+    assert!(matches!(
+        desk.others[..],
+        [TextEffect::Kept(TextSettings {
+            wrap: false,
+            zoom: 100
+        })]
+    ));
+    assert_eq!(desk.lines().len(), 2);
+    for _ in 0..20 {
+        desk.key(TextKey::Right);
+    }
+    // No further than where half the room is empty.
+    let line = desk.viewer.lines().swap_remove(0);
+    assert!(line.piece.text.ends_with(" end"), "{line:?}");
+    assert!(line.piece.text.len() < 25, "{line:?}");
+    // What is found is brought on the screen.
+    desk.key(TextKey::Find);
+    desk.find("next");
+    assert_eq!(desk.viewer.lines()[1].marks, [(0.0, 40.0, true)]);
+    desk.key(TextKey::Wrap);
+    assert_eq!(desk.lines().len(), 4);
+}
+
+#[test]
+fn the_size_of_the_text_changes_and_the_top_stays() {
+    let mut desk = Desk::of_lines(1000);
+    desk.act(|viewer| viewer.go_to_line("500"));
+    desk.settle();
+    desk.shows(497);
+    for _ in 0..10 {
+        desk.key(TextKey::Larger);
+    }
+    desk.act(|viewer| viewer.room(400.0, 200.0, 20.0, |size| size));
+    desk.settle();
+    assert_eq!(desk.viewer.settings().zoom, 200);
+    assert_eq!(desk.ends(), ("line 497".to_owned(), "line 501".to_owned()));
+    for _ in 0..40 {
+        desk.key(TextKey::Smaller);
+    }
+    assert_eq!(desk.viewer.settings().zoom, 50);
+    desk.act(|viewer| viewer.room(400.0, 200.0, 20.0, |size| size));
+    desk.settle();
+    assert_eq!(desk.ends(), ("line 497".to_owned(), "line 516".to_owned()));
+    desk.key(TextKey::ActualSize);
+    assert_eq!(desk.viewer.settings().zoom, 100);
+}
+
+#[test]
+fn another_encoding_keeps_the_place() {
+    let mut text = String::new();
+    for line in 1..=1000 {
+        let _ = writeln!(text, "{line}번째 줄");
+    }
+    let (bytes, ..) = encoding_rs::EUC_KR.encode(&text);
+    let mut desk = Desk::new(&bytes);
+    desk.settle();
+    assert_eq!(desk.lines()[0], "1번째 줄");
+    desk.act(|viewer| viewer.go_to_line("700"));
+    desk.settle();
+    assert_eq!(desk.lines()[3], "700번째 줄");
+    desk.act(|viewer| viewer.choose(Some(encoding_rs::WINDOWS_1252)));
+    desk.settle();
+    assert!(desk.lines()[3].starts_with("700¹ø"), "{:?}", desk.lines());
+    desk.act(|viewer| viewer.choose(None));
+    desk.settle();
+    assert_eq!(desk.lines()[3], "700번째 줄");
+}
+
+#[test]
+fn a_log_that_has_grown_is_told_and_read_again() {
+    let mut desk = Desk::of_lines(100);
+    desk.key(TextKey::Last);
+    desk.act(TextViewer::look_again);
+    desk.settle();
+    assert_eq!(desk.viewer.note(), None);
+    let path = desk.dir.path().join("a.txt");
+    let mut log = std::fs::File::options()
+        .append(true)
+        .open(&path)
+        .expect("it opens");
+    log.write_all(b"line 101\nline 102\n").expect("written");
+    drop(log);
+    desk.act(TextViewer::look_again);
+    desk.settle();
+    assert_eq!(desk.viewer.note(), Some(Note::Changed));
+    desk.shows(91);
+    // At its end: F5 goes to the end that it has now.
+    desk.key(TextKey::Reload);
+    assert_eq!(desk.viewer.note(), None);
+    desk.shows(93);
+    desk.act(|viewer| viewer.go_to_line("50"));
+    desk.settle();
+    desk.key(TextKey::Reload);
+    desk.shows(47);
+}
+
+#[test]
+fn a_file_that_is_no_text_or_empty_says_so() {
+    let mut desk = Desk::new(b"\x7fELF\0\0\0\x01\0");
+    desk.settle();
+    assert_eq!(desk.viewer.showing(), Showing::No(NoText::NotText));
+    // Nothing to move in; it can be shown as text all the same.
+    desk.key(TextKey::PageDown);
+    desk.key(TextKey::PickAll);
+    assert_eq!(desk.copied(), None);
+    desk.act(|viewer| viewer.choose(Some(encoding_rs::WINDOWS_1252)));
+    desk.settle();
+    assert_eq!(desk.viewer.showing(), Showing::Text);
+    assert_eq!(desk.lines(), ["␡ELF␀␀␀␁␀"]);
+    for empty in [&b""[..], b"\xEF\xBB\xBF"] {
+        let mut desk = Desk::new(empty);
+        desk.settle();
+        assert_eq!(desk.viewer.showing(), Showing::Empty);
+        desk.key(TextKey::Last);
+        desk.key(TextKey::Find);
+        desk.find("a");
+        assert_eq!(desk.viewer.tally(), Tally::None);
+    }
+    std::fs::remove_file(desk.dir.path().join("a.txt")).expect("removed");
+    desk.key(TextKey::Reload);
+    assert_eq!(desk.viewer.showing(), Showing::No(NoText::Unavailable));
+}
+
+/// Numbers that seem to be drawn, the same ones each time.
+struct Draw(u64);
+
+impl Draw {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % end as u64).expect("small")
+    }
+
+    /// A length from 0 to `end`, by tenths.
+    fn length(&mut self, end: u16) -> f32 {
+        let tenths = self.below(usize::from(end) * 10 + 1);
+        f32::from(u16::try_from(tenths).expect("small")) / 10.0
+    }
+
+    /// The lines of a text: short ones and long ones, of many kinds of characters.
+    fn lines(&mut self) -> Vec<String> {
+        const PIECES: [&str; 12] = [
+            "a",
+            " ",
+            "가나",
+            "word ",
+            "\t",
+            "👨\u{200d}👩\u{200d}👧",
+            "e\u{301}",
+            "漢字",
+            "log",
+            "(",
+            "0123456789",
+            "\u{1100}\u{1161}",
+        ];
+        let count = 1 + self.below(60);
+        (0..count)
+            .map(|_| {
+                let long = if self.below(12) == 0 { 400 } else { 12 };
+                let pieces = self.below(long);
+                (0..pieces)
+                    .map(|_| PIECES[self.below(PIECES.len())])
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Something a person does in the viewer.
+    fn act(&mut self, desk: &mut Desk) {
+        const KEYS: [TextKey; 18] = [
+            TextKey::Up,
+            TextKey::Down,
+            TextKey::PageUp,
+            TextKey::PageDown,
+            TextKey::First,
+            TextKey::Last,
+            TextKey::Left,
+            TextKey::Right,
+            TextKey::PickUp,
+            TextKey::PickDown,
+            TextKey::PickAll,
+            TextKey::Copy,
+            TextKey::Find,
+            TextKey::FindNext,
+            TextKey::FindPrevious,
+            TextKey::Wrap,
+            TextKey::Larger,
+            TextKey::Smaller,
+        ];
+        let (x, y) = (self.length(500) - 50.0, self.length(300) - 50.0);
+        let (more, twice) = (self.below(3) == 0, self.below(3) == 0);
+        match self.below(9) {
+            0..=3 => {
+                let key = KEYS[self.below(KEYS.len())];
+                desk.act(|viewer| viewer.key(key));
+            }
+            4 => desk.act(|viewer| {
+                viewer.press(x, y, more, twice);
+                viewer.drag(y, x, 200.0)
+            }),
+            5 => desk.act(|viewer| viewer.wheel(x - 200.0, (y - 100.0) * 3.0)),
+            6 => {
+                let at = f64::from(self.length(1));
+                desk.act(|viewer| viewer.bar_to(at));
+            }
+            7 => {
+                let number = self.below(70).to_string();
+                desk.act(|viewer| viewer.go_to_line(&number));
+            }
+            _ => {
+                let looked_for = ["log", "가", "(", "", "zzz", "[a-e]+"][self.below(6)];
+                let wording = Wording {
+                    text: looked_for.to_owned(),
+                    regex: more,
+                    exact_case: twice,
+                };
+                desk.act(|viewer| viewer.find(wording));
+            }
+        }
+    }
+}
+
+/// Whatever is done, in whatever order the worker answers, the screen shows lines of the file that
+/// follow one another, as many as it has room for.
+#[test]
+fn any_use_of_any_text_leaves_the_lines_in_their_order() {
+    let mut draw = Draw(0x9e37_79b9_7f4a_7c15);
+    for round in 0..250 {
+        let lines = draw.lines();
+        let end = ["\n", "\r\n"][draw.below(2)];
+        let text = lines.join(end);
+        let mut desk = Desk::new(text.as_bytes());
+        for step in 0..60 {
+            draw.act(&mut desk);
+            // The worker does some of what is asked of it, and the window may have another size.
+            if draw.below(3) > 0 {
+                desk.settle();
+            } else if let Some(told) = desk.file.as_mut().and_then(OpenText::step) {
+                desk.told.extend(told);
+            }
+            if draw.below(15) == 0 {
+                let (width, height) = (draw.length(600), draw.length(400));
+                desk.act(|viewer| viewer.room(width, height, 20.0, |size| size));
+            }
+            let (at, shows) = desk.viewer.place();
+            assert!((0.0..=1.0).contains(&at), "{round} {step}: {at}");
+            assert!((0.0..=1.0).contains(&shows), "{round} {step}: {shows}");
+        }
+        desk.act(|viewer| viewer.room(400.0, 200.0, 20.0, |size| size));
+        desk.settle();
+        if text.is_empty() {
+            assert_eq!(desk.viewer.showing(), Showing::Empty);
+            continue;
+        }
+        let shown = desk.viewer.lines();
+        assert!(!shown.is_empty(), "{round}");
+        let mut before = None;
+        for line in &shown {
+            let Some(number) = line.number else { continue };
+            assert!(before.is_none_or(|before| number == before + 1), "{round}");
+            before = Some(number);
+            let own = &lines[usize::try_from(number - 1).expect("small")];
+            let piece = line.piece.text.trim_end();
+            assert!(
+                own.contains('\t') || own.contains(piece),
+                "{round}: {piece}"
+            );
+        }
+        // The first line and the last are reached, and all of it is copied as it is.
+        desk.key(TextKey::First);
+        assert_eq!(desk.viewer.lines()[0].number, Some(1), "{round}");
+        desk.key(TextKey::Last);
+        let last = desk.numbers().into_iter().flatten().last();
+        // A line end at the end of the file begins no other line.
+        let ended = lines.len() > 1 && lines.last().is_some_and(String::is_empty);
+        let whole = u64::try_from(lines.len() - usize::from(ended)).expect("few");
+        let counted = desk.viewer.facts().map(|facts| facts.lines);
+        assert_eq!(counted, Some(whole), "{round}");
+        assert!(last.is_none_or(|last| last == whole), "{round}: {last:?}");
+        desk.key(TextKey::PickAll);
+        assert_eq!(desk.copied().as_deref(), Some(text.as_str()), "{round}");
+    }
+}

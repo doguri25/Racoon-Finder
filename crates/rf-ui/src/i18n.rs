@@ -176,7 +176,7 @@ macro_rules! area {
 }
 
 /// The areas, each a file in every language's folder (a test holds the folders to this list).
-const AREAS: [(&str, &str, &str); 26] = [
+const AREAS: [(&str, &str, &str); 27] = [
     area!("archive"),
     area!("conflict"),
     area!("deep"),
@@ -200,6 +200,7 @@ const AREAS: [(&str, &str, &str); 26] = [
     area!("shell"),
     area!("startup"),
     area!("status"),
+    area!("text"),
     area!("trash"),
     area!("ui"),
     area!("update"),
@@ -2184,11 +2185,12 @@ mod tests {
 
     /// The window components and the function of `ui_bridge` that alone makes each, with its
     /// words: a global is per window, so a window made any other way would show no words.
-    const MADE_BY: [(&str, &str); 5] = [
+    const MADE_BY: [(&str, &str); 6] = [
         ("MainWindow", "new_main_window"),
         ("NoticeWindow", "new_notice_window"),
         ("JobWindow", "new_job_window"),
         ("PhotoWindow", "new_photo_window"),
+        ("TextWindow", "new_text_window"),
         ("JobTray", "new_job_tray"),
     ];
 
@@ -2374,7 +2376,9 @@ mod tests {
 
     /// What English messages say that is the name of a menu, an item or a button, but is not:
     /// the message, and the key of the title its words happen to be.
-    const NOT_A_MENU_NAME: [(&str, &str); 6] = [
+    const NOT_A_MENU_NAME: [(&str, &str); 7] = [
+        // The Japanese encoding, not the key that is held.
+        ("text-encoding-japanese", "view-winx-escape-shift"),
         // Windows' own Settings, and macOS's System Settings.
         ("link-needs-privilege", "view-settings"),
         ("shell-finder-not-allowed", "view-settings"),

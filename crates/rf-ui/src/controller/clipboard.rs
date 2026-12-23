@@ -118,6 +118,8 @@ pub enum Done {
         token: u64,
         result: Result<(), ClipboardFailure>,
     },
+    /// What was picked in the text viewer is on the clipboard, or why not.
+    Picked(Result<(), ClipboardFailure>),
     /// The clipboard was to be emptied if its change count was still `change`: `Ok(true)` it
     /// was, `Ok(false)` something else is there now, or why it could not be
     /// ([`AppState::clipboard_cleared`](crate::state::AppState::clipboard_cleared)).
@@ -173,6 +175,9 @@ pub fn carry_out(work: ClipboardWork, clipboard: &dyn SystemClipboard, os: Os) -
         ClipboardWork::PutText { token, text } => {
             let result = clipboard.put_text(&text).map(drop).map_err(failure);
             Done::Text { token, result }
+        }
+        ClipboardWork::PutPicked(text) => {
+            Done::Picked(clipboard.put_text(&text).map(drop).map_err(failure))
         }
         ClipboardWork::ClearIf(change) => {
             let result = clipboard.clear_if_unchanged(change).map_err(failure);

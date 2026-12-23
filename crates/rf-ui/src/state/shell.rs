@@ -187,6 +187,8 @@ pub struct MenuFacts {
     pub archive: ArchiveWays,
     /// A picture is among the items: 사진 뷰어로 보기.
     pub photos: bool,
+    /// It is one file that may be a text: 텍스트 뷰어로 보기.
+    pub text: bool,
 }
 
 /// What the item menu offers for `items`, on a system that runs a program as administrator or
@@ -213,6 +215,7 @@ pub fn menu_facts(items: &[(VPath, &Entry)], runs_as_admin: bool) -> MenuFacts {
         scattered: false,
         archive: ArchiveWays::default(),
         photos: false,
+        text: false,
     }
 }
 
@@ -270,6 +273,7 @@ impl AppState {
         menu.archive = self.archive_ways(&entries);
         menu.archive.in_app |= self.is_viewed_picture(&entries);
         menu.photos = AppState::has_picture(&entries);
+        menu.text = AppState::has_text(&entries);
         let links = link_facts(
             Os::CURRENT,
             &entries,

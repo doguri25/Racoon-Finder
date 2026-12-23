@@ -1,0 +1,963 @@
+// The text viewer (VIEW-06), a window of its own: the lines of a text with their numbers, the bar
+// of its place in the file, the search over the buttons at the foot. Rust says which lines show and
+// where in them something is found or picked (`state/text_viewer.rs`): the window tells it the
+// keys, the buttons, the wheel and the pointer, how much room there is, and how wide a character is.
+//
+// Every line of the screen is a text of its own, as high as the others, and Rust breaks the lines
+// itself: a file of any length has no height here.
+//
+// It shows the theme of the settings, as `PhotoWindow` does: the globals of a window are its own, so
+// Rust gives it `theme-choice` as it gives the main window.
+
+import { Palette } from "std-widgets.slint";
+import { Theme, SelectedMark } from "theme.slint";
+import { ToolButton, TextButton, Field } from "widgets.slint";
+import { PreviewFont } from "preview.slint";
+import { Shortcuts } from "shortcuts.slint";
+import { Icon } from "icons.slint";
+import { Tr } from "tr.slint";
+
+// What a button of the viewer does.
+export enum TextAct {
+    find,
+    find-next,
+    find-previous,
+    wrap,
+    smaller,
+    larger,
+    reload,
+    full-screen,
+    close-bar,
+}
+
+// What was found in a line: where it begins, and whether it is the place the search is at.
+export struct TextMark {
+    x: length,
+    width: length,
+    current: bool,
+}
+
+// A line of the screen.
+export struct TextLineView {
+    // The number of its line in the file; empty where that goes on from the line above.
+    number: string,
+    text: string,
+    // Where the text begins: left of its room, when some of its first character is out of sight.
+    x: length,
+    marks: [TextMark],
+    // What of it is picked; nothing when it is 0 wide.
+    picked-x: length,
+    picked-width: length,
+}
+
+// The keys of the buttons, as the system writes them.
+export struct TextKeys {
+    find: string,
+    find-next: string,
+    find-previous: string,
+    encodings: string,
+    wrap: string,
+    smaller: string,
+    larger: string,
+    full-screen: string,
+}
+
+// A small button that is on or off, with a sign or an icon on it.
+component Toggle inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> label;
+    in property <string> keys;
+    in property <bool> on;
+    callback clicked();
+
+    width: max(32px, sign.preferred-width + 2 * Theme.gap-s);
+    height: 32px;
+    border-radius: Theme.radius;
+    border-width: root.on ? (Theme.marks ? 2px : 1px) : 0px;
+    border-color: Theme.accent;
+    background: root.on ? Theme.selection : touch.has-hover ? Theme.raised : transparent;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-description: root.keys;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    sign := Text {
+        accessible-role: none;
+        text: root.text;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.icon != "": Icon {
+        width: 18px;
+        height: 18px;
+        name: root.icon;
+        color: Theme.text;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+    Tooltip {
+        text: @markdown("\{Shortcuts.tip(root.label, root.keys)}");
+    }
+}
+
+// The button that says which encoding the file is read in, and opens the list of them.
+component EncodingButton inherits Rectangle {
+    in property <string> text;
+    in property <string> keys;
+    callback clicked();
+
+    width: said.preferred-width + 2 * Theme.gap-s;
+    height: 32px;
+    border-radius: Theme.radius;
+    background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.raised : transparent;
+    accessible-role: button;
+    accessible-label: Tr.text-encoding + ": " + root.text;
+    accessible-description: root.keys;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    said := Text {
+        accessible-role: none;
+        text: root.text;
+        font-size: Theme.font-small;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+    Tooltip {
+        text: @markdown("\{Shortcuts.tip(Tr.text-encoding, root.keys)}");
+    }
+}
+
+// The bar of the place in the file: `at` from 0 at its start to 1 at its end, `shows` how much of
+// it the screen has.
+component PlaceBar inherits Rectangle {
+    in property <float> at;
+    in property <float> shows;
+    callback moved(at: float);
+
+    // Where the thumb is while it is dragged.
+    private property <float> dragged;
+    private property <length> thumb-height: max(28px, root.shows * root.height);
+    private property <length> free: max(1px, root.height - root.thumb-height);
+
+    width: 14px;
+    visible: root.shows < 1;
+
+    thumb := Rectangle {
+        x: touch.pressed || touch.has-hover ? 3px : 5px;
+        y: (touch.pressed ? root.dragged : root.at) * root.free;
+        width: parent.width - 2 * self.x;
+        height: root.thumb-height;
+        border-radius: self.width / 2;
+        background: touch.pressed || touch.has-hover ? Theme.muted : Theme.faint;
+    }
+    touch := TouchArea {
+        // How far under the top of the thumb it was taken.
+        property <length> hold;
+
+        function drag() {
+            root.dragged = clamp((self.mouse-y - self.hold) / root.free, 0, 1);
+            root.moved(root.dragged);
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                // Beside the thumb, its middle comes under the pointer.
+                self.hold = self.mouse-y >= thumb.y && self.mouse-y < thumb.y + thumb.height ? self.mouse-y - root.at * root.free : root.thumb-height / 2;
+                self.drag();
+            }
+        }
+        moved => {
+            self.drag();
+        }
+    }
+}
+
+// A button on what is said beside the text, in the colors of a notice.
+component NoteButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.gap-s;
+        padding-right: Theme.gap-s;
+
+        Text {
+            text: root.text;
+            color: Theme.toast-link;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+    Rectangle {
+        y: Theme.gap-xs;
+        height: parent.height - 2 * Theme.gap-xs;
+        border-radius: Theme.radius;
+        background: touch.pressed ? Theme.toast-pressed : touch.has-hover ? Theme.toast-hover : transparent;
+    }
+}
+
+export component TextWindow inherits Window {
+    in property <string> window-title;
+    // The theme, the density and the size of text of the settings, as the main window has them.
+    in property <int> theme-choice;
+    in property <int> density: 1;
+    in property <int> font-scale: 100;
+    // The lines of the screen, how high each is and how large its characters; how wide the longest
+    // number of a line may be.
+    in property <[TextLineView]> lines;
+    in property <length> line-height: 21px;
+    in property <length> text-size: 14px;
+    in property <length> digits-width;
+    // Where the screen is in the file, and how much of it that is.
+    in property <float> bar-at;
+    in property <float> bar-shows: 1;
+    // Why there is no text; empty while there is.
+    in property <string> message;
+    // The file is being read.
+    in property <bool> reading;
+    // The file's name, what is known of it, and what is said beside the text.
+    in property <string> name;
+    in property <string> facts;
+    in property <string> note;
+    // The note goes away by itself; F5 helps with it.
+    in property <bool> note-passes;
+    in property <bool> note-reloads;
+    in property <string> zoom;
+    in property <bool> shown;
+    in property <bool> wraps;
+    in property <bool> fills-screen;
+    // The search shows, or the field for the number of a line.
+    in property <bool> finds;
+    in property <bool> asks-line;
+    in-out property <string> find-text <=> find-field.text;
+    in property <bool> regex;
+    in property <bool> exact-case;
+    in property <bool> wrong;
+    in property <string> tally;
+    // The names of the encodings, the one the file is read in, and which of them is chosen.
+    in property <string> encoding;
+    in property <[string]> encodings;
+    in property <int> encoding-chosen;
+    in property <TextKeys> keys;
+    // The room of the lines: beside their numbers, and beside the bar.
+    out property <length> number-width: root.digits-width + Theme.gap-m + 2 * Theme.gap-s;
+    out property <length> room-width: max(0px, stage.width - place.width - root.number-width);
+    out property <length> room-height: stage.height;
+    // The size of the app's text.
+    out property <length> base-size: Theme.font-body;
+    // How wide `probe-text` is in the font of the lines, at 100px.
+    in property <string> probe-text;
+    out property <length> probe-width: probe.preferred-width;
+
+    callback act(what: TextAct);
+    // A key while the window has the keys, or a field of it: true when the viewer used it.
+    callback key(text: string, ctrl: bool, shift: bool, alt: bool, meta: bool, in-field: bool) -> bool;
+    callback wheel(x: length, y: length);
+    // The pointer was pressed on the text (`x` below 0 on the numbers), with Shift, or twice; or it
+    // moved, or stays outside, while it is down.
+    callback pressed(x: length, y: length, more: bool, twice: bool);
+    callback dragged(x: length, y: length);
+    callback bar-moved(at: float);
+    callback room-changed();
+    callback font-changed();
+    // What is looked for changed.
+    callback find-changed(text: string, regex: bool, exact-case: bool);
+    callback line-chosen(text: string);
+    callback encoding-picked(index: int);
+    callback note-seen();
+
+    title: root.window-title;
+    icon: @image-url("app-icon.png");
+    preferred-width: 1000px;
+    preferred-height: 720px;
+    min-width: 640px;
+    min-height: 420px;
+    background: Theme.bg;
+    default-font-size: Theme.font-body;
+    default-font-family: Theme.font-ui;
+    forward-focus: keys-of-window;
+
+    // As in the photo viewer's window: the widgets' scheme, and the app's colors from it when the
+    // system's setting is followed.
+    private property <color> widget-background: Palette.background;
+    private property <bool> system-dark: root.widget-background.to-hsv().value < 0.5;
+    public function show-theme() {
+        // Following the system, its scheme comes first, so that `system-dark` is the system's.
+        if (root.theme-choice == 0) {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+        Theme.pick(root.theme-choice, root.system-dark, root.density, root.font-scale);
+        if (root.theme-choice != 0) {
+            Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+        }
+    }
+    changed system-dark => {
+        root.show-theme();
+    }
+    changed theme-choice => {
+        root.show-theme();
+    }
+    changed density => {
+        root.show-theme();
+    }
+    changed font-scale => {
+        root.show-theme();
+    }
+
+    init => {
+        root.show-theme();
+        keys-of-window.focus();
+    }
+
+    changed room-width => {
+        root.room-changed();
+    }
+    changed room-height => {
+        root.room-changed();
+    }
+    changed base-size => {
+        root.room-changed();
+    }
+    private property <string> font: PreviewFont.mono;
+    changed font => {
+        root.font-changed();
+    }
+
+    // The keys go to the field that shows, with all its text picked; or back to the text.
+    public function focus-find() {
+        find-field.take-focus-all();
+    }
+    public function focus-line() {
+        line-field.text = "";
+        line-field.take-focus();
+    }
+    public function focus-text() {
+        keys-of-window.focus();
+    }
+    public function show-encodings() {
+        encodings-list.show();
+    }
+
+    private property <length> bar-height: max(48px, Theme.line(Theme.font-body) + 24px);
+    private property <length> foot: root.bar-height + (root.finds || root.asks-line ? root.bar-height : 0px);
+
+    // Reading takes long enough to say so.
+    private property <bool> late;
+    changed reading => {
+        root.late = false;
+    }
+    Timer {
+        interval: 300ms;
+        running: root.reading && !root.late;
+        triggered => {
+            root.late = true;
+        }
+    }
+    Timer {
+        interval: 3s;
+        running: root.note != "" && root.note-passes;
+        triggered => {
+            root.note-seen();
+        }
+    }
+
+    probe := Text {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        text: root.probe-text;
+        font-size: Theme.font-probe;
+        font-family: PreviewFont.mono;
+        accessible-role: none;
+    }
+
+    keys-of-window := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta, false) ? accept : reject
+        }
+    }
+
+    stage := Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height - root.foot;
+        clip: true;
+
+        // Behind the numbers.
+        Rectangle {
+            x: 0;
+            width: root.shown ? root.number-width - Theme.gap-s : 0px;
+            background: Theme.panel;
+        }
+        for line[index] in root.lines: Rectangle {
+            x: 0;
+            y: index * root.line-height;
+            width: root.number-width + root.room-width;
+            height: root.line-height;
+            accessible-role: text;
+            accessible-label: line.number == "" ? line.text : line.number + ": " + line.text;
+
+            Text {
+                x: 0;
+                width: root.number-width - 2 * Theme.gap-s;
+                height: 100%;
+                text: line.number;
+                color: Theme.muted;
+                font-size: root.text-size;
+                font-family: PreviewFont.mono;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            Rectangle {
+                x: root.number-width;
+                width: root.room-width;
+                height: 100%;
+                clip: true;
+
+                for mark in line.marks: Rectangle {
+                    x: mark.x;
+                    width: max(2px, mark.width);
+                    height: 100%;
+                    border-width: Theme.marks ? 2px : 1px;
+                    border-color: Theme.accent;
+                    border-radius: 2px;
+                    background: Theme.selection;
+                }
+                Text {
+                    x: line.x;
+                    height: 100%;
+                    text: line.text;
+                    color: Theme.text;
+                    font-size: root.text-size;
+                    font-family: PreviewFont.mono;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                // The same text in the colors of what is picked, as far as it is.
+                if line.picked-width > 0px: Rectangle {
+                    x: line.picked-x;
+                    width: line.picked-width;
+                    height: 100%;
+                    clip: true;
+                    background: Theme.text-selection;
+
+                    Text {
+                        x: line.x - parent.x;
+                        height: 100%;
+                        text: line.text;
+                        color: Theme.on-text-selection;
+                        font-size: root.text-size;
+                        font-family: PreviewFont.mono;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+                for mark in line.marks: Rectangle {
+                    x: mark.x;
+                    width: mark.current ? max(2px, mark.width) : 0px;
+                    height: 100%;
+                    clip: true;
+                    border-radius: 2px;
+                    background: Theme.accent;
+
+                    Text {
+                        x: line.x - parent.x;
+                        height: 100%;
+                        text: mark.current ? line.text : "";
+                        color: Theme.on-accent;
+                        font-size: root.text-size;
+                        font-family: PreviewFont.mono;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+        pointer := TouchArea {
+            // Lines are picked, by their numbers.
+            property <bool> on-numbers;
+            // How far the wheel turned, with Ctrl or ⌘ held, since the size of the text changed.
+            property <length> turned;
+
+            enabled: root.shown;
+            mouse-cursor: self.mouse-x < root.number-width ? MouseCursor.default : MouseCursor.text;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    keys-of-window.focus();
+                    self.on-numbers = self.mouse-x < root.number-width;
+                    root.pressed(self.mouse-x - root.number-width, self.mouse-y, event.modifiers.shift, false);
+                }
+            }
+            double-clicked => {
+                root.pressed(self.mouse-x - root.number-width, self.mouse-y, false, true);
+            }
+            moved => {
+                root.dragged(self.mouse-x - root.number-width, self.mouse-y);
+            }
+            scroll-event(event) => {
+                if (event.modifiers.control) {
+                    self.turned += event.delta-y;
+                    if (abs(self.turned / 1px) >= 60) {
+                        root.act(self.turned > 0px ? TextAct.larger : TextAct.smaller);
+                        self.turned = 0px;
+                    }
+                    return accept;
+                }
+                // Shift turns the wheel sideways, where the system does not do it itself.
+                if (event.modifiers.shift && event.delta-x == 0px) {
+                    root.wheel(event.delta-y, 0px);
+                } else {
+                    root.wheel(event.delta-x, event.delta-y);
+                }
+                accept
+            }
+        }
+        // While the pointer is held outside, the text goes on under it.
+        Timer {
+            interval: 40ms;
+            running: pointer.pressed && (pointer.mouse-y < 0px || pointer.mouse-y > stage.height || (!pointer.on-numbers && (pointer.mouse-x < root.number-width || pointer.mouse-x > root.number-width + root.room-width)));
+            triggered => {
+                root.dragged(pointer.mouse-x - root.number-width, pointer.mouse-y);
+            }
+        }
+        place := PlaceBar {
+            x: parent.width - self.width;
+            y: 0;
+            height: parent.height;
+            at: root.bar-at;
+            shows: root.bar-shows;
+            moved(at) => {
+                root.bar-moved(at);
+            }
+        }
+        Text {
+            x: Theme.gap-l;
+            width: parent.width - 2 * Theme.gap-l;
+            height: parent.height;
+            text: root.message != "" ? root.message : root.reading && root.late ? Tr.text-reading : "";
+            color: Theme.muted;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+
+        // What is said beside the text lies over its foot.
+        if root.note != "": Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - Theme.gap-m;
+            width: min(parent.width - 2 * Theme.gap-m, said.preferred-width);
+            height: max(40px, Theme.line(Theme.font-body) + 16px);
+            border-radius: Theme.radius;
+            background: Theme.toast-bg;
+            drop-shadow-blur: 12px;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-color: Theme.shadow-toast;
+            accessible-role: text;
+            accessible-label: root.note;
+
+            TouchArea { }
+            said := HorizontalLayout {
+                padding-left: Theme.gap-l;
+                padding-right: Theme.gap-s;
+                spacing: Theme.gap-s;
+
+                Text {
+                    text: root.note;
+                    color: Theme.toast-text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                if root.note-reloads: NoteButton {
+                    text: Tr.text-reload;
+                    clicked => {
+                        root.act(TextAct.reload);
+                    }
+                }
+                NoteButton {
+                    text: Tr.text-note-close;
+                    clicked => {
+                        root.note-seen();
+                    }
+                }
+            }
+        }
+    }
+
+    // The search, or the number of a line.
+    Rectangle {
+        x: 0;
+        y: root.height - root.foot;
+        width: root.width;
+        height: root.bar-height;
+        visible: root.finds || root.asks-line;
+        background: Theme.panel;
+
+        TouchArea { }
+        Rectangle {
+            y: 0;
+            height: 1px;
+            background: Theme.border;
+        }
+        HorizontalLayout {
+            visible: root.finds;
+            padding-left: Theme.gap-m;
+            padding-right: Theme.gap-m;
+            padding-top: (root.bar-height - 36px) / 2;
+            padding-bottom: self.padding-top;
+            spacing: Theme.gap-xs;
+
+            find-field := Field {
+                icon: "search";
+                hint: Tr.text-find;
+                label: Tr.text-find;
+                wrong: root.wrong;
+                key(event) => {
+                    root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta, true) ? accept : reject
+                }
+                edited(text) => {
+                    root.find-changed(text, root.regex, root.exact-case);
+                }
+                accepted => {
+                    root.act(TextAct.find-next);
+                }
+            }
+            Text {
+                width: max(self.preferred-width, 5 * Theme.font-body);
+                text: root.tally;
+                color: root.wrong ? Theme.text : Theme.muted;
+                font-size: Theme.font-small;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+
+                Toggle {
+                    text: "Aa";
+                    label: Tr.text-exact-case;
+                    on: root.exact-case;
+                    clicked => {
+                        root.find-changed(find-field.text, root.regex, !root.exact-case);
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+
+                Toggle {
+                    text: ".*";
+                    label: Tr.text-regex;
+                    on: root.regex;
+                    clicked => {
+                        root.find-changed(find-field.text, !root.regex, root.exact-case);
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+
+                ToolButton {
+                    icon: "sort-up";
+                    label: Tr.text-find-previous;
+                    keys: root.keys.find-previous;
+                    clicked => {
+                        root.act(TextAct.find-previous);
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+
+                ToolButton {
+                    icon: "sort-down";
+                    label: Tr.text-find-next;
+                    keys: root.keys.find-next;
+                    clicked => {
+                        root.act(TextAct.find-next);
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+
+                ToolButton {
+                    icon: "close";
+                    label: Tr.text-close-bar;
+                    clicked => {
+                        root.act(TextAct.close-bar);
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            visible: root.asks-line;
+            padding-left: Theme.gap-m;
+            padding-right: Theme.gap-m;
+            padding-top: (root.bar-height - 36px) / 2;
+            padding-bottom: self.padding-top;
+            spacing: Theme.gap-xs;
+
+            line-field := Field {
+                hint: Tr.text-line;
+                label: Tr.text-line;
+                key(event) => {
+                    root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta, true) ? accept : reject
+                }
+                accepted(text) => {
+                    root.line-chosen(text);
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+
+                TextButton {
+                    text: Tr.text-line-go;
+                    clicked => {
+                        root.line-chosen(line-field.text);
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+
+                ToolButton {
+                    icon: "close";
+                    label: Tr.text-close-bar;
+                    clicked => {
+                        root.act(TextAct.close-bar);
+                    }
+                }
+            }
+        }
+    }
+
+    bar := Rectangle {
+        x: 0;
+        y: root.height - self.height;
+        width: root.width;
+        height: root.bar-height;
+        background: Theme.panel;
+
+        TouchArea { }
+        Rectangle {
+            y: 0;
+            height: 1px;
+            background: Theme.border;
+        }
+        HorizontalLayout {
+            padding-left: Theme.gap-m;
+            padding-right: Theme.gap-m;
+            spacing: Theme.gap-m;
+
+            Text {
+                min-width: 0px;
+                horizontal-stretch: 1;
+                text: root.name;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                horizontal-stretch: 0;
+                text: root.facts;
+                font-size: Theme.font-small;
+                color: Theme.muted;
+                vertical-alignment: center;
+            }
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                padding-top: (root.bar-height - 32px) / 2;
+                padding-bottom: self.padding-top;
+                spacing: 2px;
+
+                chooser := EncodingButton {
+                    text: root.encoding;
+                    keys: root.keys.encodings;
+                    clicked => {
+                        root.show-encodings();
+                    }
+                }
+                ToolButton {
+                    icon: "search";
+                    label: Tr.text-find;
+                    keys: root.keys.find;
+                    enabled: root.shown;
+                    clicked => {
+                        root.act(TextAct.find);
+                    }
+                }
+                Toggle {
+                    icon: "wrap";
+                    label: Tr.text-wrap;
+                    keys: root.keys.wrap;
+                    on: root.wraps;
+                    clicked => {
+                        root.act(TextAct.wrap);
+                    }
+                }
+                ToolButton {
+                    icon: "minus";
+                    label: Tr.text-smaller;
+                    keys: root.keys.smaller;
+                    clicked => {
+                        root.act(TextAct.smaller);
+                    }
+                }
+                Text {
+                    width: 3.2 * Theme.font-small;
+                    text: root.zoom;
+                    font-size: Theme.font-small;
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                ToolButton {
+                    icon: "plus";
+                    label: Tr.text-larger;
+                    keys: root.keys.larger;
+                    clicked => {
+                        root.act(TextAct.larger);
+                    }
+                }
+                ToolButton {
+                    icon: root.fills-screen ? "full-screen-leave" : "full-screen";
+                    label: root.fills-screen ? Tr.text-full-screen-leave : Tr.text-full-screen;
+                    keys: root.keys.full-screen;
+                    clicked => {
+                        root.act(TextAct.full-screen);
+                    }
+                }
+            }
+        }
+    }
+
+    // The encodings, over the button that names the one the file is read in.
+    encodings-list := PopupWindow {
+        private property <length> row-height: max(32px, Theme.line(Theme.font-body) + 8px);
+
+        x: min(chooser.absolute-position.x, root.width - self.width - Theme.gap-s);
+        y: root.height - root.bar-height - self.height;
+        width: 17 * Theme.font-body;
+        height: root.encodings.length * self.row-height + 2 * Theme.gap-xs;
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            background: Theme.panel;
+            border-width: Theme.marks ? 2px : 1px;
+            border-color: Theme.marks ? Theme.text : Theme.border;
+            border-radius: Theme.radius;
+        }
+        list-keys := FocusScope {
+            property <int> at;
+
+            init => {
+                self.at = root.encoding-chosen;
+                self.focus();
+            }
+            accessible-role: list-item;
+            accessible-label: self.at >= 0 && self.at < root.encodings.length ? root.encodings[self.at] : "";
+            accessible-checkable: true;
+            accessible-checked: self.at == root.encoding-chosen;
+            key-pressed(event) => {
+                if (event.text == Key.DownArrow) {
+                    self.at = min(self.at + 1, root.encodings.length - 1);
+                } else if (event.text == Key.UpArrow) {
+                    self.at = max(self.at - 1, 0);
+                } else if (event.text == Key.Return) {
+                    root.encoding-picked(self.at);
+                    encodings-list.close();
+                } else if (event.text == Key.Escape) {
+                    encodings-list.close();
+                }
+                accept
+            }
+        }
+        for name[index] in root.encodings: Rectangle {
+            x: Theme.gap-xs;
+            y: Theme.gap-xs + index * encodings-list.row-height;
+            width: parent.width - 2 * Theme.gap-xs;
+            height: encodings-list.row-height;
+            border-radius: Theme.radius - 2px;
+            background: list-keys.at == index ? Theme.selection : transparent;
+            accessible-role: list-item;
+            accessible-label: name;
+            accessible-checkable: true;
+            accessible-checked: index == root.encoding-chosen;
+            accessible-action-default => {
+                root.encoding-picked(index);
+                encodings-list.close();
+            }
+
+            if Theme.marks && list-keys.at == index: SelectedMark { }
+            if index == root.encoding-chosen: Icon {
+                x: Theme.gap-s;
+                width: 16px;
+                height: 16px;
+                name: "check";
+                color: Theme.text;
+            }
+            Text {
+                x: 32px;
+                width: parent.width - self.x - Theme.gap-s;
+                height: 100%;
+                text: name;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            TouchArea {
+                changed has-hover => {
+                    if (self.has-hover) {
+                        list-keys.at = index;
+                    }
+                }
+                clicked => {
+                    root.encoding-picked(index);
+                    encodings-list.close();
+                }
+            }
+        }
+    }
+}

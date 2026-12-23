@@ -67,6 +67,7 @@ impl AppState {
         self.set_checkbox_select(settings.checkbox_select);
         self.set_filter_by(settings.filter_by);
         self.set_photo_settings(settings.photos);
+        self.set_text_settings(settings.text);
         effects.extend(self.change_archive_settings(settings.archives));
         effects
     }
