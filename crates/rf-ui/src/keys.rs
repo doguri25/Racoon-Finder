@@ -187,6 +187,8 @@ pub enum Command {
     SystemProperties,
     /// Show the item under the cursor in a popup (빠른 보기, VIEW-01), or close it.
     QuickLook,
+    /// 사진 뷰어로 보기: the photo viewer opens with the pictures of the active pane (VIEW-04).
+    ShowPhotos,
     /// Show or hide the preview panel.
     TogglePreview,
     /// Hide the folder tree, or show it again in the mode it showed in last (LAY-03).
@@ -283,6 +285,7 @@ impl Command {
                 | Command::OpenTerminal
                 | Command::SystemProperties
                 | Command::QuickLook
+                | Command::ShowPhotos
                 | Command::TypeToSelect(_)
         )
     }
@@ -629,6 +632,8 @@ pub enum QuickLookKey {
     Next,
     /// Space, Esc, and the key that opened it: quick look closes.
     Close,
+    /// Enter, and the photo viewer's own key: a picture shows in the photo viewer instead.
+    ShowPhotos,
 }
 
 /// What `text`, held with `mods`, does while quick look shows on `os`; `None` for any other key,
@@ -642,12 +647,96 @@ pub fn quick_look_key(text: &str, mods: Mods, os: Os) -> Option<QuickLookKey> {
             (Key::LeftArrow, QuickLookKey::Previous),
             (Key::RightArrow, QuickLookKey::Next),
             (Key::Escape, QuickLookKey::Close),
+            (Key::Return, QuickLookKey::ShowPhotos),
         ];
         if let Some((_, key)) = plain.into_iter().find(|&(key, _)| char::from(key) == c) {
             return Some(key);
         }
     }
-    (command_for(text, mods, os)? == Command::QuickLook).then_some(QuickLookKey::Close)
+    match command_for(text, mods, os)? {
+        Command::QuickLook => Some(QuickLookKey::Close),
+        Command::ShowPhotos => Some(QuickLookKey::ShowPhotos),
+        _ => None,
+    }
+}
+
+/// What a key does in the photo viewer ([`viewer_key`], VIEW-04).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ViewerKey {
+    Previous,
+    Next,
+    First,
+    Last,
+    Larger,
+    Smaller,
+    /// The photo fits the window.
+    Fit,
+    /// One pixel of the photo for one of the screen.
+    Actual,
+    PanLeft,
+    PanRight,
+    PanUp,
+    PanDown,
+    TurnRight,
+    TurnLeft,
+    FullScreen,
+    /// The slideshow starts or ends.
+    Slideshow,
+    /// The facts of the photo show or hide.
+    Facts,
+    /// Esc: out of the slideshow and the full screen, then out of the window.
+    Back,
+    /// The window closes at once.
+    Close,
+}
+
+/// What `text`, held with `mods`, does in the photo viewer on `os`; `None` for any other key, which
+/// does nothing there: the viewer has a window of its own, so the panes' keys are not its.
+pub fn viewer_key(text: &str, mods: Mods, os: Os) -> Option<ViewerKey> {
+    let mut chars = text.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    let (c, held) = pressed(c, mods);
+    let c = typed_in_hangul(c).unwrap_or(c);
+    let own = if os == Os::MacOs {
+        MACOS_VIEWER
+    } else {
+        WINDOWS_VIEWER
+    };
+    VIEWER
+        .iter()
+        .chain(own)
+        .find(|(chord, _)| chord.matches(c, held))
+        .map(|(_, key)| *key)
+}
+
+/// How `os` writes the key of `key` in the photo viewer, the first of them.
+pub fn viewer_shortcut(key: ViewerKey, os: Os) -> String {
+    let own = if os == Os::MacOs {
+        MACOS_VIEWER
+    } else {
+        WINDOWS_VIEWER
+    };
+    VIEWER
+        .iter()
+        .chain(own)
+        .find(|(_, bound)| *bound == key)
+        .map(|(chord, _)| label(*chord, os))
+        .unwrap_or_default()
+}
+
+/// The letter of the viewer's keys that is on the same key as the Hangul letter `c`: a Mac types
+/// one while its Korean input is on, and the viewer has nothing to type into. The letters are by
+/// their numbers: they are keys here, no words.
+fn typed_in_hangul(c: char) -> Option<char> {
+    match u32::from(c) {
+        // Giyeok, and with Shift.
+        0x3131 | 0x3132 => Some('r'),
+        // Ya.
+        0x3151 => Some('i'),
+        _ => None,
+    }
 }
 
 /// The shortcuts of `os`, in the table's order: a command's first one is the one its menu
@@ -966,6 +1055,8 @@ static WINDOWS: &[(Chord, Command)] = &[
     // Finder's Quick Look; File Explorer's Space selects the cursor's row, which Ctrl+Space
     // does here. While a name is being typed, Space types (`pane_command`).
     (k(Key::Space, NONE), C::QuickLook),
+    // Other file managers of two panes view a file on F3, which File Explorer has for its search.
+    (k(Key::F3, SHIFT), C::ShowPhotos),
     (c('p', ALT), C::TogglePreview),
     (c('b', CTRL), C::ToggleTree),
     (k(Key::F6, NONE), C::FocusTree),
@@ -1112,6 +1203,10 @@ static MACOS: &[(Chord, Command)] = &[
     // ⌘Y.
     (k(Key::Space, NONE), C::QuickLook),
     (c('y', CMD), C::QuickLook),
+    // Finder shows the items chosen on the whole screen with ⌥Space. Option makes the space one
+    // that does not break.
+    (k(Key::Space, ALT), C::ShowPhotos),
+    (c('\u{a0}', ALT), C::ShowPhotos),
     (c('p', CMD_SHIFT), C::TogglePreview),
     // AppKit's Show/Hide Sidebar, then Finder's own.
     (c('s', CTL_CMD), C::ToggleTree),
@@ -1129,6 +1224,66 @@ static MACOS: &[(Chord, Command)] = &[
     (k(Key::Return, CTL), C::ContextMenu),
     // Finder's 이동 ▸ 컴퓨터.
     (c('c', CMD_SHIFT), C::GoComputer),
+];
+
+/// The photo viewer's keys on every system. The arrows go through the photos; with Shift they move
+/// one that is larger than the window.
+static VIEWER: &[(Chord, ViewerKey)] = &[
+    (k(Key::LeftArrow, NONE), ViewerKey::Previous),
+    (k(Key::PageUp, NONE), ViewerKey::Previous),
+    (k(Key::Backspace, NONE), ViewerKey::Previous),
+    (k(Key::RightArrow, NONE), ViewerKey::Next),
+    (k(Key::PageDown, NONE), ViewerKey::Next),
+    (k(Key::Home, NONE), ViewerKey::First),
+    (k(Key::End, NONE), ViewerKey::Last),
+    // The keypad's + and a layout's own; then the + over the = of the US layout.
+    (c('+', NONE), ViewerKey::Larger),
+    (c('=', NONE), ViewerKey::Larger),
+    (c('=', SHIFT), ViewerKey::Larger),
+    (c('-', NONE), ViewerKey::Smaller),
+    (c('0', NONE), ViewerKey::Fit),
+    (c('1', NONE), ViewerKey::Actual),
+    (k(Key::LeftArrow, SHIFT), ViewerKey::PanLeft),
+    (k(Key::RightArrow, SHIFT), ViewerKey::PanRight),
+    (k(Key::UpArrow, SHIFT), ViewerKey::PanUp),
+    (k(Key::DownArrow, SHIFT), ViewerKey::PanDown),
+    (c('r', NONE), ViewerKey::TurnRight),
+    (c('r', SHIFT), ViewerKey::TurnLeft),
+    (k(Key::Space, NONE), ViewerKey::Slideshow),
+    (c('i', NONE), ViewerKey::Facts),
+    (k(Key::Escape, NONE), ViewerKey::Back),
+];
+
+/// The photo viewer's other keys on Windows and Linux: those of Windows' own Photos and of the
+/// browsers, and Ctrl with the keys that zoom.
+static WINDOWS_VIEWER: &[(Chord, ViewerKey)] = &[
+    (k(Key::F11, NONE), ViewerKey::FullScreen),
+    (k(Key::F5, NONE), ViewerKey::Slideshow),
+    (k(Key::Return, ALT), ViewerKey::Facts),
+    (c('+', CTRL), ViewerKey::Larger),
+    (c('=', CTRL), ViewerKey::Larger),
+    (c('=', CTRL_SHIFT), ViewerKey::Larger),
+    (c('-', CTRL), ViewerKey::Smaller),
+    (c('0', CTRL), ViewerKey::Fit),
+    (c('1', CTRL), ViewerKey::Actual),
+    (c('r', CTRL), ViewerKey::TurnRight),
+    (c('w', CTRL), ViewerKey::Close),
+];
+
+/// The photo viewer's other keys on macOS: Preview's (⌘+, ⌘-, ⌘0 for the actual size, ⌘9 to fit,
+/// ⌘R and ⌘L to turn, ⌘I) and the system's for the full screen.
+static MACOS_VIEWER: &[(Chord, ViewerKey)] = &[
+    (c('f', CTL_CMD), ViewerKey::FullScreen),
+    (c('+', CMD), ViewerKey::Larger),
+    (c('=', CMD), ViewerKey::Larger),
+    (c('=', CMD_SHIFT), ViewerKey::Larger),
+    (c('-', CMD), ViewerKey::Smaller),
+    (c('0', CMD), ViewerKey::Actual),
+    (c('9', CMD), ViewerKey::Fit),
+    (c('r', CMD), ViewerKey::TurnRight),
+    (c('l', CMD), ViewerKey::TurnLeft),
+    (c('i', CMD), ViewerKey::Facts),
+    (c('w', CMD), ViewerKey::Close),
 ];
 
 #[cfg(test)]
@@ -1373,6 +1528,7 @@ mod tests {
             (text("u"), CTRL, C::SwapPanes),
             (key(Key::F6), NONE, C::FocusTree),
             (key(Key::Space), NONE, C::QuickLook),
+            (key(Key::F3), SHIFT, C::ShowPhotos),
         ];
         cases.extend(cursor_moves());
         check(Os::Windows, &cases);
@@ -1448,6 +1604,8 @@ mod tests {
             // A layout whose = needs Shift, with + a key of its own.
             (text("+"), CTL_CMD, C::FitColumns),
             (key(Key::Space), NONE, C::QuickLook),
+            (key(Key::Space), ALT, C::ShowPhotos),
+            (text("\u{a0}"), ALT, C::ShowPhotos),
             (text("y"), CMD, C::QuickLook),
             (text("P"), CMD_SHIFT, C::TogglePreview),
             (text("s"), CTL_CMD, C::ToggleTree),
@@ -1992,6 +2150,7 @@ mod tests {
             (C::CursorLeft, Some("←"), Some("←")),
             // Space first; ⌘Y, Finder's other key, is macOS's second.
             (C::QuickLook, Some("Space"), Some("Space")),
+            (C::ShowPhotos, Some("Shift+F3"), Some("⌥Space")),
             (C::OpenTerminal, Some("Shift+F4"), Some("⇧F4")),
             // Neither file manager has a key for them: the item menu has them.
             (C::OpenWith, None, None),
@@ -2270,6 +2429,7 @@ mod tests {
             C::Paste,
             C::Properties,
             C::QuickLook,
+            C::ShowPhotos,
             C::SwitchPane,
             C::ContextMenu,
             C::SystemMenu,
@@ -2485,12 +2645,15 @@ mod tests {
             );
             assert_eq!(ql(os, " ", NONE), Some(QuickLookKey::Close));
             assert_eq!(ql(os, &key(Key::Escape), NONE), Some(QuickLookKey::Close));
+            assert_eq!(
+                ql(os, &key(Key::Return), NONE),
+                Some(QuickLookKey::ShowPhotos)
+            );
             // Anything else does nothing there (and goes nowhere else).
             for (text, mods) in [
                 (key(Key::LeftArrow), SHIFT),
                 (key(Key::RightArrow), ALT),
                 (key(Key::Tab), NONE),
-                (key(Key::Return), NONE),
                 (key(Key::Delete), NONE),
                 (key(Key::F2), NONE),
                 (text("a"), NONE),
@@ -2503,5 +2666,89 @@ mod tests {
         // Finder's ⌘Y closes it as it opened it.
         assert_eq!(ql(Os::MacOs, "y", CMD), Some(QuickLookKey::Close));
         assert_eq!(ql(Os::Windows, "y", CTRL), None);
+    }
+
+    #[test]
+    fn the_photo_viewer_has_keys_of_its_own() {
+        use ViewerKey as V;
+        for os in [Os::Windows, Os::MacOs, Os::Other] {
+            let does = |text: &str, mods: Mods| viewer_key(text, mods, os);
+            for (text, mods, expected) in [
+                (key(Key::LeftArrow), NONE, V::Previous),
+                (key(Key::Backspace), NONE, V::Previous),
+                (key(Key::PageDown), NONE, V::Next),
+                (key(Key::End), NONE, V::Last),
+                (text("+"), NONE, V::Larger),
+                // The US layout's + key, as Slint tells it.
+                (text("+"), SHIFT, V::Larger),
+                (text("="), NONE, V::Larger),
+                (text("-"), NONE, V::Smaller),
+                (key(Key::LeftArrow), SHIFT, V::PanLeft),
+                (text("r"), NONE, V::TurnRight),
+                (text("R"), SHIFT, V::TurnLeft),
+                // Caps Lock, and the Korean input of a Mac.
+                (text("R"), NONE, V::TurnRight),
+                (text("\u{3131}"), NONE, V::TurnRight),
+                (text("\u{3132}"), SHIFT, V::TurnLeft),
+                (text("\u{3151}"), NONE, V::Facts),
+                (text(" "), NONE, V::Slideshow),
+                (key(Key::Escape), NONE, V::Back),
+            ] {
+                assert_eq!(
+                    does(&text, mods),
+                    Some(expected),
+                    "{os:?} {text:?} {mods:?}"
+                );
+            }
+            // The panes' keys are not the viewer's: nothing is deleted or renamed from it.
+            for (text, mods) in [
+                (key(Key::Delete), NONE),
+                (key(Key::F2), NONE),
+                (key(Key::Tab), NONE),
+                (text("c"), CTRL),
+                (text("a"), NONE),
+                (key(Key::LeftArrow), ALT),
+                (String::new(), ALT),
+            ] {
+                assert_eq!(does(&text, mods), None, "{os:?} {text:?} {mods:?}");
+            }
+        }
+        for (os, text, mods, expected) in [
+            (Os::Windows, key(Key::F11), NONE, V::FullScreen),
+            (Os::Windows, text("0"), CTRL, V::Fit),
+            (Os::Windows, text("w"), CTRL, V::Close),
+            (Os::Windows, key(Key::Return), ALT, V::Facts),
+            (Os::Other, key(Key::F5), NONE, V::Slideshow),
+            // Preview's: the actual size is on 0 there.
+            (Os::MacOs, text("0"), CMD, V::Actual),
+            (Os::MacOs, text("9"), CMD, V::Fit),
+            (Os::MacOs, text("l"), CMD, V::TurnLeft),
+            (Os::MacOs, text("f"), CTL_CMD, V::FullScreen),
+        ] {
+            assert_eq!(
+                viewer_key(&text, mods, os),
+                Some(expected),
+                "{os:?} {text:?}"
+            );
+        }
+        assert_eq!(viewer_shortcut(V::Next, Os::Windows), "→");
+        assert_eq!(viewer_shortcut(V::Larger, Os::MacOs), "+");
+        assert_eq!(viewer_shortcut(V::TurnLeft, Os::Windows), "Shift+R");
+        assert_eq!(viewer_shortcut(V::FullScreen, Os::Windows), "F11");
+        assert_eq!(viewer_shortcut(V::FullScreen, Os::MacOs), "⌃⌘F");
+    }
+
+    #[test]
+    fn each_key_of_the_photo_viewer_does_one_thing() {
+        for own in [WINDOWS_VIEWER, MACOS_VIEWER] {
+            let all: Vec<&(Chord, ViewerKey)> = VIEWER.iter().chain(own).collect();
+            for (i, (chord, _)) in all.iter().enumerate() {
+                assert!(
+                    all[i + 1..].iter().all(|(other, _)| other != chord),
+                    "{}",
+                    label(*chord, Os::Windows)
+                );
+            }
+        }
     }
 }

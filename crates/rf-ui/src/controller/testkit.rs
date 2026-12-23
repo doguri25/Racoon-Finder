@@ -20,6 +20,7 @@ use rf_jobs::{
     JobState, Outcome, Progress, Stage, Totals, TransferMode, TransferOptions, TransferSpec,
     UndoRecord,
 };
+use rf_preview::Facts;
 use rf_vfs::ShellPlace;
 use slint::ComponentHandle;
 
@@ -30,10 +31,11 @@ use crate::loader::LoadEvent;
 use crate::notify::{Tray, TrayHost, TrayView};
 use crate::places::{self, Place};
 use crate::settings::{Saver, Settings};
+use crate::state::photo::{Loaded, Photos, Pixels, Read};
 use crate::state::{AppState, Effect, LEFT, TrayCommand};
 use crate::windows;
 use crate::words::JobWork;
-use crate::{ItemMenu, JobWindow, MainWindow, ui_bridge, words};
+use crate::{ItemMenu, JobWindow, MainWindow, PhotoWindow, ui_bridge, words};
 
 /// A shown main window with its controller, reachable as the app's is ([`super::with`]), over
 /// the folders `left` and `right`, whose listings it was given. Its tray icon is a record of
@@ -363,6 +365,38 @@ impl Bench {
             .map(ComponentHandle::clone_strong)
     }
 
+    /// The photo viewer opens with the files `names` of the left folder, at the first (VIEW-04).
+    /// None is read: the reader's answers come through the event loop.
+    pub fn open_photos(&self, names: &[&str]) {
+        let photos = names.iter().map(|name| self.left.join(name));
+        let photos: Vec<VPath> = photos.map(|path| path.expect("a name")).collect();
+        let photos = Photos::new(photos, 0).expect("a photo");
+        self.controller.show_photos(photos);
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// The photo numbered `index` of the open viewer was read: a white one, `width` by `height`.
+    pub fn photo_is_read(&self, index: usize, width: u32, height: u32) {
+        self.photo_came(index, Ok(white(width, height)));
+    }
+
+    /// What came of reading the photo numbered `index` of the open viewer is `read`.
+    pub(super) fn photo_came(&self, index: usize, read: Read) {
+        let c = &self.controller;
+        c.photo_read(c.last_viewer(), index, read);
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// The photo viewer's window, while it is open.
+    pub fn photo_window(&self) -> Option<PhotoWindow> {
+        self.controller.photos.window()
+    }
+
+    #[cfg(test)]
+    pub(super) fn controller(&self) -> &Controller {
+        &self.controller
+    }
+
     /// The controller goes, and the engine shuts down.
     pub fn finish(self) {
         let Bench {
@@ -376,6 +410,25 @@ impl Bench {
         let _ = window.hide();
         let wait = Duration::from_secs(10);
         assert!(jobs.close_down_with_grace(wait, wait), "the engine ends");
+    }
+}
+
+/// A white photo as a worker reads it, with a camera and the time it was taken.
+pub(super) fn white(width: u32, height: u32) -> Loaded {
+    let mut pixels = Pixels::new(width, height);
+    pixels.make_mut_slice().fill([u8::MAX; 4].into());
+    Loaded {
+        width,
+        height,
+        file: 2048,
+        see_through: false,
+        levels: vec![pixels],
+        frames: Vec::new(),
+        facts: Facts {
+            camera: Some("X-T5".to_owned()),
+            iso: Some(400),
+            ..Facts::default()
+        },
     }
 }
 

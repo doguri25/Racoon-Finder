@@ -314,7 +314,8 @@ fn a_smaller_window_keeps_the_keyed_item_in_view() {
     assert_eq!(menu.scroll(0), 0.0);
 }
 
-/// The English 보기 menu at 넉넉하게 and 130 % in the smallest window, 900 × 560.
+/// The English 보기 menu at 넉넉하게 and 130 % in the smallest window, 900 × 560, of an installed
+/// Windows build, whose 설정 has the most rows.
 fn roomy_english_view_menu() -> MenuModel {
     let tokens = theme::scaled(
         theme::builtin(ThemeChoice::Light, false, false),
@@ -328,6 +329,9 @@ fn roomy_english_view_menu() -> MenuModel {
     let facts = ViewMenuFacts {
         columns: ["Size", "Date modified", "Type"].map(String::from).to_vec(),
         system_menu_offered: true,
+        winx: Some(WinxFacts::default()),
+        resident: Some(ResidentFacts::default()),
+        update: Some(UpdateFacts::default()),
         removal_offer: 2,
         tabs: 3,
         active_tab: 1,
@@ -414,7 +418,7 @@ fn a_menu_taller_than_the_window_scrolls_to_every_item() {
 /// 설정 at 보통 and 100 % in the smallest window, 900 × 560: its rows and separators are the
 /// tokens' (rows of `row-height`, separators of `2 × gap-xs + 1`), and its panel may reach the
 /// window's edges, its own padding the only gap. No text is measured. It shows whole on macOS (the
-/// app's own removal at its bottom) with 13 rows and 3 separators, and on an installed Windows
+/// app's own removal at its bottom) with 10 rows and 3 separators, and on an installed Windows
 /// build, which has three rows more (Windows' own menu, 탐색기 대체 (실험적) and the start at
 /// sign-in).
 #[test]
@@ -433,7 +437,7 @@ fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
         removal_offer: 2,
         ..ViewMenuFacts::default()
     };
-    for (facts, rows_and_separators, px) in [(&mac, (13, 3), 443.0), (&windows, (16, 3), 539.0)] {
+    for (facts, rows_and_separators, px) in [(&mac, (10, 3), 347.0), (&windows, (13, 3), 443.0)] {
         let items = korean(facts);
         let rows = sub(&items, &title);
         let separators = rows.iter().filter(|item| item.is_separator()).count();

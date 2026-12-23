@@ -615,6 +615,10 @@ pub const DEFAULT_WINDOW: (u32, u32) = (1280, 800);
 /// (`JobWindow`'s `preferred-width` and `preferred-height`).
 pub const DEFAULT_JOB_WINDOW: (u32, u32) = (720, 620);
 
+/// The size the photo viewer's window opens at without a saved one, in logical pixels
+/// (`PhotoWindow`'s `preferred-width` and `preferred-height`).
+pub const DEFAULT_PHOTO_WINDOW: (u32, u32) = (1000, 720);
+
 /// How much of the window, in logical pixels across and down, has to be on a screen for the
 /// window to count as on it: enough of its title bar to take hold of and drag.
 pub const ON_SCREEN: (u32, u32) = (64, 32);
@@ -659,6 +663,17 @@ pub fn job_placement(saved: SavedPlace, screens: &[Screen]) -> Placement {
         screens,
         DEFAULT_JOB_WINDOW,
         crate::settings::MIN_JOB_WINDOW,
+    )
+}
+
+/// Where the photo viewer's window opens (VIEW-04), as [`job_placement`] at that window's sizes:
+/// [`DEFAULT_PHOTO_WINDOW`] and `settings::MIN_PHOTO_WINDOW`.
+pub fn photo_placement(saved: SavedPlace, screens: &[Screen]) -> Placement {
+    place(
+        saved,
+        screens,
+        DEFAULT_PHOTO_WINDOW,
+        crate::settings::MIN_PHOTO_WINDOW,
     )
 }
 

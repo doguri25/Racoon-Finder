@@ -60,10 +60,7 @@ impl SearchKind {
                 "pdf", "txt", "md", "rtf", "csv", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
                 "hwp", "hwpx", "odt", "ods", "odp", "epub",
             ]),
-            SearchKind::Pictures => Kinds::Extensions(&[
-                "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "bmp", "tiff", "tif",
-                "ico", "svg", "psd",
-            ]),
+            SearchKind::Pictures => Kinds::Extensions(&rf_preview::PictureKind::EXTENSIONS),
             SearchKind::Videos => Kinds::Extensions(&[
                 "mp4", "m4v", "mov", "mkv", "avi", "webm", "wmv", "mpg", "mpeg",
             ]),

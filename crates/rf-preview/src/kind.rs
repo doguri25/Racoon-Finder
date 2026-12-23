@@ -23,25 +23,60 @@ pub enum PictureKind {
     System,
 }
 
+/// The extensions of pictures, and what reads each.
+const KINDS: [(&str, PictureKind); 30] = [
+    ("jpg", PictureKind::Jpeg),
+    ("jpeg", PictureKind::Jpeg),
+    ("jpe", PictureKind::Jpeg),
+    ("jfif", PictureKind::Jpeg),
+    ("png", PictureKind::Png),
+    ("apng", PictureKind::Png),
+    ("gif", PictureKind::Gif),
+    ("webp", PictureKind::WebP),
+    ("bmp", PictureKind::Bmp),
+    ("dib", PictureKind::Bmp),
+    ("ico", PictureKind::Ico),
+    ("tif", PictureKind::Tiff),
+    ("tiff", PictureKind::Tiff),
+    ("svg", PictureKind::Svg),
+    ("svgz", PictureKind::Svg),
+    ("psd", PictureKind::Psd),
+    ("psb", PictureKind::Psd),
+    ("heic", PictureKind::System),
+    ("heif", PictureKind::System),
+    ("hif", PictureKind::System),
+    ("avif", PictureKind::System),
+    ("jxl", PictureKind::System),
+    ("dng", PictureKind::System),
+    ("cr2", PictureKind::System),
+    ("cr3", PictureKind::System),
+    ("nef", PictureKind::System),
+    ("arw", PictureKind::System),
+    ("orf", PictureKind::System),
+    ("rw2", PictureKind::System),
+    ("raf", PictureKind::System),
+];
+
 impl PictureKind {
+    /// Every extension of a picture, in lower case.
+    pub const EXTENSIONS: [&'static str; KINDS.len()] = {
+        let mut extensions = [""; KINDS.len()];
+        let mut at = 0;
+        while at < KINDS.len() {
+            extensions[at] = KINDS[at].0;
+            at += 1;
+        }
+        extensions
+    };
+
     /// The kind of a file called `name`, by its extension; `None` when it is no picture. A dot file
     /// (`.png`) has no extension.
     pub fn of_name(name: &OsStr) -> Option<PictureKind> {
-        let extension = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-        Some(match extension.as_str() {
-            "png" | "apng" => PictureKind::Png,
-            "jpg" | "jpeg" | "jpe" | "jfif" => PictureKind::Jpeg,
-            "gif" => PictureKind::Gif,
-            "webp" => PictureKind::WebP,
-            "bmp" | "dib" => PictureKind::Bmp,
-            "ico" => PictureKind::Ico,
-            "tif" | "tiff" => PictureKind::Tiff,
-            "svg" | "svgz" => PictureKind::Svg,
-            "psd" | "psb" => PictureKind::Psd,
-            "heic" | "heif" | "hif" | "avif" | "jxl" | "dng" | "cr2" | "cr3" | "nef" | "arw"
-            | "orf" | "rw2" | "raf" => PictureKind::System,
-            _ => return None,
-        })
+        let extension = Path::new(name).extension()?;
+        KINDS
+            .iter()
+            .find(|(known, _)| extension.eq_ignore_ascii_case(known))
+            .map(|(_, kind)| *kind)
     }
 
     /// The kind of a file that begins with `bytes` and is called one of `self`: its first bytes

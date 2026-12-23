@@ -139,8 +139,11 @@ export global ItemMenu {
     // One file that is an archive of an app's own, or any archive where they open in their apps:
     // 압축 파일로 열기.
     in property <bool> as-archive;
-    // One archive that opens as a folder: 기본 프로그램으로 열기.
+    // One archive that opens as a folder, or one picture that opens in the photo viewer: 기본
+    // 프로그램으로 열기.
     in property <bool> in-app;
+    // A picture is among the items: 사진 뷰어로 보기.
+    in property <bool> photos;
     // The system shares items through a picker of its own (macOS): 공유….
     in property <bool> shares;
     // The kinds of link 링크 만들기 ▸ offers, in order: a shortcut (an alias on macOS), a symbolic

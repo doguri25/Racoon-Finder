@@ -41,7 +41,7 @@ use crate::hashing::Algorithm;
 use crate::history::{HISTORY_KEY_MENU, HISTORY_MENU, Way};
 use crate::i18n::{self, Localizer};
 use crate::jobs::{JobRow, RecentRow, speed_points};
-use crate::keys::{self, Command, PanelKey};
+use crate::keys::{self, Command, PanelKey, ViewerKey};
 use crate::pack::{PackDraft, PackField, Split};
 use crate::pane::{Asked, Deep, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
 use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, validate};
@@ -64,9 +64,10 @@ use crate::{
     ColumnView, ConfirmView, ConflictView, Crumb, DialogKind, DragPointer, DropAt, DropPlace,
     ErrorView, FactRow, FileRow, FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView,
     ItemMenu, JobGraph, JobRowView, JobTray, JobWindow, LinkEntry, MainWindow, MessageView,
-    NameView, NoticeWindow, PackView, PaneView, PasswordView, PatternView, PickTarget, PickView,
-    PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView, RowKind,
-    SearchView, SectionHead, Shortcuts, TabItem, Theme, Tr, TreeRow, VisitEntry,
+    NameView, NoticeWindow, PackView, PaneView, PasswordView, PatternView, PhotoKeys, PhotoWindow,
+    PickTarget, PickView, PreflightView, PreviewKind, PreviewView, PropertiesView, RecentRowView,
+    RecoveryView, RowKind, SearchView, SectionHead, Shortcuts, TabItem, Theme, Tr, TreeRow,
+    VisitEntry,
 };
 
 /// What separates the parts of a pane's status line in `PaneView.status`:
@@ -1663,7 +1664,7 @@ pub fn outside_window(position: PhysicalPosition<f64>, size: PhysicalSize) -> bo
         || position.y >= f64::from(size.height)
 }
 
-/// The number of `default` among the items 끌어 놓기: … of 보기 ▸ 설정: 0 이동, 1 복사, 2 OS
+/// The number of `default` among the items of 보기 ▸ 설정 ▸ 끌어 놓기: 0 이동, 1 복사, 2 OS
 /// 방식, 3 매번 묻기.
 pub fn drag_default_number(default: DragDefault) -> i32 {
     match default {
@@ -1810,8 +1811,8 @@ pub fn tr_keys() -> impl Iterator<Item = &'static str> {
 
 /// Gives `window` its words in the language of the run (I18N-01): every property of its `Tr`,
 /// from `ui.ftl`. A global is per window, so each window, the tray icon too, is given them right
-/// after it is made: [`new_main_window`], [`new_notice_window`], [`new_job_window`] and
-/// [`new_job_tray`] make them so, and nothing else makes them. When the language changes, the
+/// after it is made: [`new_main_window`], [`new_notice_window`], [`new_job_window`],
+/// [`new_photo_window`] and [`new_job_tray`] make them so, and nothing else makes them. When the language changes, the
 /// controller gives each window that is there its words again (`Controller::reword`).
 pub fn speak<'a, W>(window: &'a W)
 where
@@ -1890,6 +1891,54 @@ pub fn new_job_window() -> Result<JobWindow, slint::PlatformError> {
     Ok(window)
 }
 
+/// The photo viewer's window (VIEW-04), with its words ([`speak`]).
+pub fn new_photo_window() -> Result<PhotoWindow, slint::PlatformError> {
+    let window = PhotoWindow::new()?;
+    speak(&window);
+    Ok(window)
+}
+
+/// The keys on `os` of the photo viewer's buttons.
+pub fn photo_keys(os: Os) -> PhotoKeys {
+    let key = |key: ViewerKey| SharedString::from(keys::viewer_shortcut(key, os));
+    PhotoKeys {
+        previous: key(ViewerKey::Previous),
+        next: key(ViewerKey::Next),
+        smaller: key(ViewerKey::Smaller),
+        larger: key(ViewerKey::Larger),
+        fit: key(ViewerKey::Fit),
+        actual: key(ViewerKey::Actual),
+        turn_left: key(ViewerKey::TurnLeft),
+        turn_right: key(ViewerKey::TurnRight),
+        slideshow: key(ViewerKey::Slideshow),
+        facts: key(ViewerKey::Facts),
+        full_screen: key(ViewerKey::FullScreen),
+    }
+}
+
+/// What shows behind a see-through photo, side by side: four squares, two of each of two light
+/// greys, which tell what is see-through in every theme.
+pub fn see_through_pattern() -> slint::Image {
+    const SQUARE: usize = 8;
+    const LIGHT: slint::Rgb8Pixel = slint::Rgb8Pixel::new(255, 255, 255);
+    const DARK: slint::Rgb8Pixel = slint::Rgb8Pixel::new(222, 222, 222);
+    let mut pixels = slint::SharedPixelBuffer::new(16, 16);
+    for (at, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
+        let (column, row) = (at % (2 * SQUARE) / SQUARE, at / (2 * SQUARE) / SQUARE);
+        *pixel = if column == row { LIGHT } else { DARK };
+    }
+    slint::Image::from_rgb8(pixels)
+}
+
+/// `length` in logical pixels as the screens take it.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a place on a screen: a part of a pixel is lost at most"
+)]
+pub fn length(length: f64) -> f32 {
+    length as f32
+}
+
 /// The tray icon (XFER-15), with the words of its menu ([`speak`]).
 pub fn new_job_tray() -> Result<JobTray, slint::PlatformError> {
     let tray = JobTray::new()?;
@@ -1953,6 +2002,7 @@ pub fn show_shortcuts(window: &MainWindow, os: Os) {
     shown.set_unpack(key(Command::Unpack));
     shown.set_pack(key(Command::Pack));
     shown.set_quick_look(key(Command::QuickLook));
+    shown.set_show_photos(key(Command::ShowPhotos));
     shown.set_cut(key(Command::Cut));
     shown.set_copy(key(Command::Copy));
     shown.set_paste(key(Command::Paste));
@@ -2179,6 +2229,7 @@ pub fn show_item_menu(window: &MainWindow, facts: MenuFacts) {
     menu.set_can_restore(facts.can_restore);
     menu.set_as_archive(facts.archive.as_archive);
     menu.set_in_app(facts.archive.in_app);
+    menu.set_photos(facts.photos);
 }
 
 /// Gives the item menu its 링크 만들기 ▸: the kinds of link `links` offers, named for `os`.
@@ -3193,6 +3244,8 @@ mod tests {
         all_said(&spoken(&notice), &korean, "notice window");
         let jobs = new_job_window().expect("the job window");
         all_said(&spoken(&jobs), &korean, "job window");
+        let photos = new_photo_window().expect("the photo viewer's window");
+        all_said(&spoken(&photos), &korean, "photo viewer");
         let tray = new_job_tray().expect("the tray icon");
         all_said(&spoken(&tray), &korean, "tray icon");
         assert_eq!(
@@ -3288,7 +3341,7 @@ mod tests {
                 windows.push(name);
             }
         }
-        for made in ["MainWindow", "NoticeWindow", "JobWindow"] {
+        for made in ["MainWindow", "NoticeWindow", "JobWindow", "PhotoWindow"] {
             assert!(
                 windows.iter().any(|name| name == made),
                 "{made}: {windows:?}"

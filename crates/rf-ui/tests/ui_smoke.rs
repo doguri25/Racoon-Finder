@@ -27,8 +27,9 @@ use rf_ui::{
     ConfirmView, ConflictView, DialogKind, DragPointer, DropPlace, ErrorView, FactRow, FileRow,
     FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph,
     JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PackView, PaneView,
-    PasswordView, PatternView, PickTarget, PickView, PreflightView, PreviewKind, PreviewView,
-    PropertiesView, RecentRowView, RecoveryView, SearchView, StatusFit, Theme, VisitEntry,
+    PasswordView, PatternView, PhotoAct, PhotoWindow, PickTarget, PickView, PreflightView,
+    PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView, SearchView, StatusFit,
+    Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -6668,19 +6669,14 @@ fn the_view_menu_s_settings_choose_what_a_drop_does() {
             choose_item(&window, sub);
         }
     };
-    // The four defaults are items of 설정 itself.
-    let items = [
-        (0, "끌어 놓기: 이동"),
-        (1, "끌어 놓기: 복사"),
-        (2, "끌어 놓기: OS 방식"),
-        (3, "끌어 놓기: 매번 묻기"),
-    ];
+    // The four defaults are items of 설정 ▸ 끌어 놓기.
+    let items = [(0, "이동"), (1, "복사"), (2, "OS 방식"), (3, "매번 묻기")];
     for (choice, item) in items {
-        open(&["설정"]);
+        open(&["설정", "끌어 놓기"]);
         choose_item(&window, item);
         assert_eq!(calls.take(), [format!("drag-default {choice}")], "{item}");
     }
-    // The default Rust sets has the one mark of 설정, beside the 툴바's in the menu behind it
+    // The default Rust sets has the one mark of the sub-menus, beside the 툴바's in the menu behind it
     // (the others' marks are off).
     window.set_show_tree(false);
     window.set_dual_pane(false);
@@ -6692,22 +6688,21 @@ fn the_view_menu_s_settings_choose_what_a_drop_does() {
     let marked_by = |item: &str| menu_marked(&window, item);
     for (choice, item) in items {
         window.set_drag_default(choice);
-        open(&["설정"]);
+        open(&["설정", "끌어 놓기"]);
         let marks = menu_marks(&window);
         assert_eq!(marks, 2, "{item}");
         assert!(marked_by(item), "the mark is by {item}");
-        for _ in 0..2 {
+        for _ in 0..3 {
             press(&window, Key::Escape);
         }
     }
     // The switch of the undo toast has its mark while it is on.
     window.set_move_undo_toast(true);
-    open(&["설정"]);
+    open(&["설정", "끌어 놓기"]);
     assert_eq!(menu_marks(&window), 3);
     assert!(marked_by("끌어서 옮긴 뒤 되돌리기 알림"));
-    for _ in 0..2 {
-        press(&window, Key::Escape);
-    }
+    choose_item(&window, "끌어서 옮긴 뒤 되돌리기 알림");
+    assert_eq!(calls.take(), ["toggle-move-undo-toast"]);
     // The switches say their commands. The right click's Windows menu is offered on Windows
     // alone.
     let windows_menu = "오른쪽 클릭에 Windows 메뉴 바로 띄우기";
@@ -6717,8 +6712,9 @@ fn the_view_menu_s_settings_choose_what_a_drop_does() {
             .next()
             .is_none()
     );
-    choose_item(&window, "끌어서 옮긴 뒤 되돌리기 알림");
-    assert_eq!(calls.take(), ["toggle-move-undo-toast"]);
+    for _ in 0..2 {
+        press(&window, Key::Escape);
+    }
     // So does the thumbnails' switch (VIEW-09), marked while it is on.
     window.set_move_undo_toast(false);
     window.set_show_thumbnails(true);
@@ -6817,15 +6813,15 @@ fn the_view_menu_s_settings_choose_whether_a_transfer_asks_about_each_failure() 
     let ask = "복사·이동 오류는 파일마다 묻기";
     let marked = || menu_marked(&window, ask);
     // Off at first (XFER-09: a transfer carries on and lists its failures at the end): the item
-    // has no mark, below the switch of the undo toast, and says its command.
+    // has no mark, below the checkboxes' switch, and says its command.
     open();
     assert!(!marked());
     let item = ElementHandle::find_by_accessible_label(&window, ask)
         .next()
         .expect("the item");
-    let above = ElementHandle::find_by_accessible_label(&window, "끌어서 옮긴 뒤 되돌리기 알림")
+    let above = ElementHandle::find_by_accessible_label(&window, "체크박스로 선택")
         .next()
-        .expect("the switch of the undo toast");
+        .expect("the checkboxes' switch");
     assert!(item.absolute_position().y > above.absolute_position().y);
     choose_item(&window, ask);
     assert_eq!(calls.take(), ["toggle-ask-on-error"]);
@@ -8288,6 +8284,7 @@ const ONE_FILE: MenuFacts = MenuFacts {
     can_restore: false,
     scattered: false,
     archive: NO_ARCHIVE,
+    photos: false,
 };
 const ONE_PROGRAM: MenuFacts = MenuFacts {
     runnable: true,
@@ -8302,6 +8299,7 @@ const ONE_FOLDER: MenuFacts = MenuFacts {
     can_restore: false,
     scattered: false,
     archive: NO_ARCHIVE,
+    photos: false,
 };
 const SEVERAL: MenuFacts = MenuFacts {
     one_file: false,
@@ -8312,6 +8310,7 @@ const SEVERAL: MenuFacts = MenuFacts {
     can_restore: false,
     scattered: false,
     archive: NO_ARCHIVE,
+    photos: false,
 };
 
 /// Sets what the item menu offers, as `AppState::item_menu` says it.
@@ -9386,6 +9385,7 @@ fn offer_everything_in(window: &MainWindow, lang: Lang) -> Localizer {
                 as_archive: true,
                 in_app: true,
             },
+            photos: true,
         },
     );
     let menu = window.global::<ItemMenu<'_>>();
@@ -15081,4 +15081,158 @@ fn a_list_of_many_folders_has_a_strip_that_stops_and_closes_it() {
         .remove(0)
         .invoke_accessible_default_action();
     assert_eq!(calls.borrow_mut().split_off(0), ["0 deep-change"]);
+}
+
+/// The photo viewer's window with a photo of several, 400 by 300 in its middle, on the testing
+/// backend, and what it asks for: its buttons, keys, wheel and drags.
+fn photo_window() -> (PhotoWindow, Calls) {
+    i_slint_backend_testing::init_no_event_loop();
+    let window = ui_bridge::new_photo_window().expect("PhotoWindow builds");
+    window.window().set_size(LogicalSize::new(1000.0, 720.0));
+    window.set_keys(ui_bridge::photo_keys(Os::Windows));
+    window.set_name("바다.jpg".into());
+    window.set_place("2 / 9".into());
+    window.set_zoom("50%".into());
+    window.set_shown(true);
+    window.set_several(true);
+    window.set_fits(true);
+    window.set_moves(true);
+    window.set_photo_x(300.0);
+    window.set_photo_y(180.0);
+    window.set_photo_width(400.0);
+    window.set_photo_height(300.0);
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_act(move |what| record.note(format!("{what:?}")));
+    let record = calls.clone();
+    window.on_key(move |text, ctrl, _, _, _| {
+        record.note(format!("key {text} {ctrl}"));
+        true
+    });
+    let record = calls.clone();
+    window.on_wheel(move |x, y, delta| record.note(format!("wheel {x} {y} {delta}")));
+    let record = calls.clone();
+    window.on_dragged(move |x, y| record.note(format!("dragged {x} {y}")));
+    window.show().expect("the window shows");
+    slint::platform::update_timers_and_animations();
+    (window, calls)
+}
+
+/// The buttons of `window` with their names, in the order of the screen.
+fn photo_buttons(window: &PhotoWindow) -> Vec<(ElementHandle, String)> {
+    let mut buttons: Vec<_> = window
+        .root_element()
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Button)
+        .find_all()
+        .into_iter()
+        .map(|button| {
+            let name = button.accessible_label().unwrap_or_default().to_string();
+            (button, name)
+        })
+        .collect();
+    buttons.sort_by(|a, b| {
+        let x = |button: &ElementHandle| button.absolute_position().x;
+        x(&a.0).total_cmp(&x(&b.0))
+    });
+    buttons
+}
+
+#[test]
+fn every_button_has_a_name_for_a_screen_reader() {
+    let (window, calls) = photo_window();
+    let expected = [
+        ("이전 사진", PhotoAct::Previous),
+        ("다음 사진", PhotoAct::Next),
+        ("축소", PhotoAct::Smaller),
+        ("확대", PhotoAct::Larger),
+        ("실제 크기", PhotoAct::Actual),
+        ("왼쪽으로 돌리기", PhotoAct::TurnLeft),
+        ("오른쪽으로 돌리기", PhotoAct::TurnRight),
+        ("슬라이드쇼", PhotoAct::Slideshow),
+        ("사진 정보", PhotoAct::Facts),
+        ("전체 화면", PhotoAct::FullScreen),
+    ];
+    let buttons = photo_buttons(&window);
+    let names: Vec<&str> = buttons.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, expected.map(|(name, _)| name));
+    for ((button, name), (_, act)) in buttons.iter().zip(expected) {
+        assert!(
+            button.accessible_description().is_some(),
+            "{name} has a key"
+        );
+        button.invoke_accessible_default_action();
+        assert_eq!(calls.take(), [format!("{act:?}")], "{name}");
+    }
+    // The photo is an image with its file's name.
+    let photo = ElementHandle::find_by_accessible_label(&window, "바다.jpg")
+        .find(|element| element.accessible_role() == Some(AccessibleRole::Image));
+    assert!(photo.is_some());
+    // The ones with two states say what they do now; those with nothing to do are off.
+    window.set_fits(false);
+    window.set_slideshow(true);
+    window.set_fills_screen(true);
+    window.set_several(false);
+    slint::platform::update_timers_and_animations();
+    let buttons = photo_buttons(&window);
+    let names: Vec<&str> = buttons.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names[4], "창에 맞추기");
+    assert_eq!(names[7], "슬라이드쇼 멈추기");
+    assert_eq!(names[9], "전체 화면 끝내기");
+    for off in [0, 1, 7] {
+        assert_eq!(buttons[off].0.accessible_enabled(), Some(false));
+    }
+}
+
+#[test]
+fn the_buttons_leave_the_full_screen_to_the_photo() {
+    let (window, calls) = photo_window();
+    let wait =
+        |ms| i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(ms));
+    let pointer = |x: f32, y: f32| {
+        let position = LogicalPosition::new(x, y);
+        let moved = WindowEvent::PointerMoved { position };
+        window.window().dispatch_event(moved);
+        slint::platform::update_timers_and_animations();
+    };
+    let shown = || !photo_buttons(&window).is_empty();
+    // In a window they stay, and the photo has the room above them.
+    wait(5000);
+    assert!(shown());
+    assert_eq!(window.get_room_width(), 1000.0);
+    assert!(window.get_room_height() < 720.0);
+    window.set_fills_screen(true);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(window.get_room_height(), 720.0);
+    wait(1500);
+    assert!(shown());
+    wait(1000);
+    assert!(!shown());
+    // A move of the pointer brings them back, for as long as it is on them.
+    pointer(500.0, 300.0);
+    assert!(shown());
+    pointer(500.0, 700.0);
+    wait(5000);
+    assert!(shown());
+    pointer(500.0, 300.0);
+    wait(2500);
+    assert!(!shown());
+    // The wheel zooms at the pointer, a drag moves the photo, and a key is the viewer's.
+    calls.take();
+    let position = LogicalPosition::new(500.0, 300.0);
+    let window = window.window();
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position,
+        delta_x: 0.0,
+        delta_y: 60.0,
+    });
+    assert_eq!(calls.take(), ["wheel 500 300 60"]);
+    let button = slint::platform::PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    let position = LogicalPosition::new(510.0, 280.0);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    assert_eq!(calls.take(), ["dragged 10 -20"]);
+    window.dispatch_event(WindowEvent::KeyPressed { text: "r".into() });
+    assert_eq!(calls.take(), ["key r false"]);
 }

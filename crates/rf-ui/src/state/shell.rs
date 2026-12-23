@@ -185,6 +185,8 @@ pub struct MenuFacts {
     pub scattered: bool,
     /// One file that is an archive or may be one: 압축 파일로 열기, 기본 프로그램으로 열기.
     pub archive: ArchiveWays,
+    /// A picture is among the items: 사진 뷰어로 보기.
+    pub photos: bool,
 }
 
 /// What the item menu offers for `items`, on a system that runs a program as administrator or
@@ -210,6 +212,7 @@ pub fn menu_facts(items: &[(VPath, &Entry)], runs_as_admin: bool) -> MenuFacts {
         can_restore: false,
         scattered: false,
         archive: ArchiveWays::default(),
+        photos: false,
     }
 }
 
@@ -265,6 +268,8 @@ impl AppState {
         menu.can_restore = self.can_restore(side);
         menu.scattered = self.in_one_folder(side).is_none();
         menu.archive = self.archive_ways(&entries);
+        menu.archive.in_app |= self.is_viewed_picture(&entries);
+        menu.photos = AppState::has_picture(&entries);
         let links = link_facts(
             Os::CURRENT,
             &entries,

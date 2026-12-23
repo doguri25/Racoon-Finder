@@ -8,6 +8,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rf_archive::Format;
 use rf_core::{Attributes, Entry, EntryKind, VPath};
+use rf_preview::PictureKind;
 
 use crate::i18n::{number, t, t_static};
 
@@ -222,15 +223,20 @@ pub fn kind_label(entry: &Entry) -> String {
         "ppt" | "pptx" => named("kind-powerpoint"),
         "hwp" | "hwpx" => named("kind-hwp"),
         "exe" | "app" => named("kind-app"),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "bmp" | "tiff" => of_kind("kind-image"),
         "mp3" | "wav" | "flac" | "m4a" => of_kind("kind-audio"),
         "mp4" | "mov" | "mkv" | "avi" => of_kind("kind-video"),
         // An image of a disc and the first piece of a cut file open here too, but are no kind of
         // packed file.
         "iso" | "001" => of_kind("kind-other"),
+        _ if is_picture(entry) => of_kind("kind-image"),
         _ if Format::is_archive_name(entry.shown_name()) => of_kind("kind-archive"),
         _ => of_kind("kind-other"),
     }
+}
+
+/// Whether the file `entry` is a picture, by its name: one the photo viewer opens.
+fn is_picture(entry: &Entry) -> bool {
+    PictureKind::of_name(entry.shown_name()).is_some()
 }
 
 /// The line icon of `entry` in the icon views and the list (`Icon.name`): a folder, a link, an
@@ -248,14 +254,12 @@ pub fn file_icon(entry: &Entry) -> &'static str {
         return "file";
     };
     match ext.to_string_lossy().to_lowercase().as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "bmp" | "tiff" | "ico" | "svg" => {
-            "image"
-        }
         "mp3" | "wav" | "flac" | "m4a" | "ogg" | "aac" => "audio",
         "mp4" | "mov" | "mkv" | "avi" | "webm" => "video",
         "pdf" | "txt" | "md" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "hwp"
         | "hwpx" | "rtf" | "csv" => "document",
         "exe" | "app" | "msi" | "dmg" | "sh" | "bat" | "cmd" => "app",
+        _ if is_picture(entry) => "image",
         _ if Format::is_archive_name(entry.shown_name()) => "archive",
         _ => "file",
     }
@@ -471,6 +475,8 @@ mod tests {
             ("a.heic", "HEIC 이미지"),
             ("a.bmp", "BMP 이미지"),
             ("a.tiff", "TIFF 이미지"),
+            ("로고.svg", "SVG 이미지"),
+            ("IMG_1.CR3", "CR3 이미지"),
             ("a.mp3", "MP3 오디오"),
             ("a.wav", "WAV 오디오"),
             ("a.flac", "FLAC 오디오"),
@@ -516,6 +522,7 @@ mod tests {
             (Entry::new("링크.pdf", EntryKind::Symlink), "link"),
             (Entry::new("fifo", EntryKind::Other), "file"),
             (file("a.JPG"), "image"),
+            (file("포스터.psd"), "image"),
             (file("a.flac"), "audio"),
             (file("a.mkv"), "video"),
             (file("a.tar.gz"), "archive"),

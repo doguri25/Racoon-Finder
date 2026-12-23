@@ -189,6 +189,10 @@ impl Controller {
             "toggle-archives-compose" => {
                 |settings| settings.compose_names = !settings.compose_names
             }
+            "toggle-photos-on-open" => {
+                self.change_photo_settings(|settings| settings.on_open = !settings.on_open);
+                return true;
+            }
             _ => return false,
         };
         self.update(|state| {

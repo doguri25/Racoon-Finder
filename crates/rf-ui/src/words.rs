@@ -34,6 +34,7 @@ use crate::pane::{Asked, Deep, Walk};
 use crate::pick::Validity;
 use crate::search::{Search, SearchError, SearchField, SearchKind};
 use crate::state::drop_rule::{DropChoice, Refusal};
+use crate::state::photo::{Loaded, NoPhoto};
 use crate::state::{ClipboardFailure, Column};
 use crate::update::NoInstall;
 use rf_search::{MAX_FOUND, MAX_PATTERN_CHARS, PatternError};
@@ -3785,6 +3786,117 @@ pub fn preview_online_only() -> &'static str {
 /// What the preview says of a file of an archive that a password locks.
 pub fn preview_locked() -> &'static str {
     t_static("preview-locked")
+}
+
+/// The notice when 사진 뷰어로 보기 finds no picture in the folder.
+pub fn no_photos() -> &'static str {
+    t_static("photo-none")
+}
+
+/// The notice when the window of the photo viewer could not be made.
+pub fn photo_window_failed() -> &'static str {
+    t_static("photo-window-failed")
+}
+
+/// The title of the photo viewer's window, which shows the file called `name`.
+pub fn photo_window_title(name: &str) -> String {
+    t(
+        "photo-window-title",
+        &[
+            ("name", name.into()),
+            ("app", rf_core::identity::DISPLAY_NAME.into()),
+        ],
+    )
+}
+
+/// Which photo of how many shows: `3 / 128`.
+pub fn photo_place(at: usize, count: usize) -> String {
+    format!("{} / {count}", at + 1)
+}
+
+/// How large the photo shows, of its own size: `42%`.
+pub fn photo_zoom(zoom: f64) -> String {
+    format!("{:.0}%", zoom * 100.0)
+}
+
+/// What shows in the place of a photo that does not.
+pub fn no_photo(why: NoPhoto) -> &'static str {
+    match why {
+        NoPhoto::TooLarge => t_static("photo-too-large"),
+        NoPhoto::NoCodec => preview_no_codec(),
+        NoPhoto::OnlineOnly => t_static("photo-online-only"),
+        NoPhoto::Locked => t_static("photo-locked"),
+        NoPhoto::Unavailable => t_static("photo-unavailable"),
+    }
+}
+
+/// The facts of a photo, each with its name: its size, that of its file, and what the camera
+/// wrote.
+pub fn photo_facts(photo: &Loaded) -> Vec<(&'static str, String)> {
+    let facts = &photo.facts;
+    let mut lines = vec![
+        (
+            t_static("photo-fact-size"),
+            preview_image_size(photo.width, photo.height),
+        ),
+        (t_static("photo-fact-file"), format_size(photo.file)),
+    ];
+    if let Some(taken) = facts.taken {
+        let taken = format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            taken.year, taken.month, taken.day, taken.hour, taken.minute
+        );
+        lines.push((t_static("photo-fact-taken"), taken));
+    }
+    if let Some(camera) = &facts.camera {
+        lines.push((t_static("photo-fact-camera"), camera.clone()));
+    }
+    if let Some(lens) = &facts.lens {
+        lines.push((t_static("photo-fact-lens"), lens.clone()));
+    }
+    if let Some((parts, of)) = facts.exposure {
+        let time = exposure_time(parts, of);
+        let time = t("photo-exposure", &[("time", time.into())]);
+        lines.push((t_static("photo-fact-exposure"), time));
+    }
+    if let Some(aperture) = facts.aperture {
+        let aperture = format!("f/{}", one_decimal(aperture));
+        lines.push((t_static("photo-fact-aperture"), aperture));
+    }
+    if let Some(focal) = facts.focal {
+        let focal = format!("{} mm", one_decimal(focal));
+        lines.push((t_static("photo-fact-focal"), focal));
+    }
+    if let Some(iso) = facts.iso {
+        lines.push((t_static("photo-fact-iso"), iso.to_string()));
+    }
+    if let Some((north, east)) = facts.place {
+        // As maps take it.
+        lines.push((
+            t_static("photo-fact-place"),
+            format!("{north:.5}, {east:.5}"),
+        ));
+    }
+    lines
+}
+
+/// The exposure `parts`/`of` of a second as cameras write it: `1/250`, or `2.5` from a quarter of
+/// a second on, where it is no part of one.
+fn exposure_time(parts: u32, of: u32) -> String {
+    let seconds = f64::from(parts) / f64::from(of.max(1));
+    if parts == 1 && of > 1 {
+        format!("1/{of}")
+    } else if seconds > 0.0 && seconds < 0.25 {
+        format!("1/{:.0}", 1.0 / seconds)
+    } else {
+        one_decimal(seconds)
+    }
+}
+
+/// `number` with one decimal, or none where that is 0.
+fn one_decimal(number: f64) -> String {
+    let text = format!("{number:.1}");
+    text.strip_suffix(".0").map_or(text.clone(), str::to_owned)
 }
 
 /// The notice when the preview panel is hidden because the window is too narrow for it; it

@@ -20,6 +20,7 @@ pub mod notify;
 pub mod open;
 pub mod pack;
 pub mod pane;
+pub mod photo;
 pub mod pick;
 pub mod places;
 pub mod preview;

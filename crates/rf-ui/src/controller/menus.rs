@@ -626,6 +626,7 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
         "paste-move" => shortcuts.get_paste_move(),
         "open" => shortcuts.get_open(),
         "quick-look" => shortcuts.get_quick_look(),
+        "show-photos" => shortcuts.get_show_photos(),
         "open-terminal" => shortcuts.get_open_terminal(),
         "rename" => shortcuts.get_rename(),
         "trash" => shortcuts.get_trash(),
@@ -669,6 +670,7 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         pack: pack_title(window, side),
         as_archive: menu.get_as_archive(),
         in_app: menu.get_in_app(),
+        photos: menu.get_photos(),
         shares: menu.get_shares(),
         links: menu
             .get_links()
@@ -772,6 +774,9 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
         pick_from_last: window.get_pick_from_last(),
         open_in: window.get_open_in(),
         archives: crate::windows::with_active(super::Controller::archive_settings)
+            .flatten()
+            .unwrap_or_default(),
+        photos: crate::windows::with_active(super::Controller::photo_settings)
             .flatten()
             .unwrap_or_default(),
         winx: crate::windows::with_active(super::Controller::winx_facts).flatten(),
@@ -902,6 +907,9 @@ fn carry_out_view(window: &MainWindow, id: &MenuId) {
         "drop" => window.invoke_drag_default_chosen(number()),
         "press" => window.invoke_long_press_ms_chosen(number()),
         "open-in" => window.invoke_open_in_chosen(number()),
+        "slideshow" => {
+            crate::windows::with_active(|c| c.slideshow_chosen(number()));
+        }
         // The File Explorer replacement is the app's, not the window's.
         "winx" => {
             crate::windows::with_active(|c| c.winx_chosen(arg, 0));

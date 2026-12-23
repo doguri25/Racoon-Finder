@@ -38,7 +38,7 @@ use rf_archive::NameEncoding;
 use super::archive::encoding_menu;
 use super::menu::MenuItem;
 use super::pane_menus::{HeadMenuFacts, column_items};
-use crate::settings::ArchiveSettings;
+use crate::settings::{ArchiveSettings, PhotoSettings};
 
 /// What the 보기 menu's items show and offer: the active pane's view and the window's
 /// switches, as the window has them as the menu opens.
@@ -107,6 +107,7 @@ pub struct ViewMenuFacts {
     /// Where a folder another program asks the app to open goes (0 새 탭, 1 새 창, 2 활성 패널).
     pub open_in: i32,
     pub archives: ArchiveSettings,
+    pub photos: PhotoSettings,
     /// The group 탐색기 대체 (실험적) of 설정 (WINX-01): `None` where the system does not offer it
     /// (all but Windows).
     pub winx: Option<WinxFacts>,
@@ -176,6 +177,7 @@ impl Default for ViewMenuFacts {
             pick_from_last: false,
             open_in: 0,
             archives: ArchiveSettings::default(),
+            photos: PhotoSettings::default(),
             winx: None,
             system_files: false,
             resident: None,
@@ -616,31 +618,21 @@ impl Maker<'_> {
             .collect()
     }
 
-    /// 설정: what a drop does, the thumbnails, the checkboxes, the long press and its time, the
-    /// undo of a dragged move, the failed items, the picker's start, where a folder another
-    /// program asks the app to open goes (one row, with its choices beside it), Windows' own
-    /// menu first, and the way out of the app.
+    /// 설정: what a drop does, the long press and its time, the thumbnails, the checkboxes, the
+    /// failed items, the picker's start, where a folder another program asks the app to open goes
+    /// (each group of choices in one row, with the choices beside it), Windows' own menu first,
+    /// and the way out of the app.
     fn settings(&self) -> Vec<MenuItem> {
         let f = self.f;
-        let mut settings = self.choices(
-            &[
-                ("drop", "view-drop-move", 0),
-                ("drop", "view-drop-copy", 1),
-                ("drop", "view-drop-system", 2),
-                ("drop", "view-drop-ask", 3),
-            ],
-            f.drag_default,
-        );
-        settings.extend([
+        let mut settings = vec![
+            MenuItem::submenu((self.word)("view-drop-menu"), self.drop()),
+            MenuItem::submenu((self.word)("view-long-press-menu"), self.long_press()),
             MenuItem::separator(),
             self.done("command:toggle-thumbnails", "view-show-thumbnails")
                 .checked_if(f.show_thumbnails),
             self.done("command:toggle-checkboxes", "select-checkboxes")
                 .checked_if(f.checkbox_select),
-            MenuItem::submenu((self.word)("view-long-press-menu"), self.long_press()),
             MenuItem::separator(),
-            self.done("command:toggle-move-undo-toast", "view-move-undo-toast")
-                .checked_if(f.move_undo_toast),
             self.done("command:toggle-ask-on-error", "view-ask-on-error")
                 .checked_if(f.ask_on_error),
             self.done("command:toggle-pick-start", "view-pick-from-last")
@@ -657,7 +649,8 @@ impl Maker<'_> {
                 ),
             ),
             MenuItem::submenu((self.word)("view-archives"), self.archives()),
-        ]);
+            MenuItem::submenu((self.word)("view-photos"), self.photos()),
+        ];
         if let Some(winx) = &f.winx {
             settings.push(MenuItem::submenu((self.word)("view-winx"), self.winx(winx)));
         }
@@ -708,6 +701,25 @@ impl Maker<'_> {
 }
 
 impl Maker<'_> {
+    /// 끌어 놓기: what a drop does without a key, and whether a dragged move offers its undo.
+    fn drop(&self) -> Vec<MenuItem> {
+        let mut items = self.choices(
+            &[
+                ("drop", "view-drop-move", 0),
+                ("drop", "view-drop-copy", 1),
+                ("drop", "view-drop-system", 2),
+                ("drop", "view-drop-ask", 3),
+            ],
+            self.f.drag_default,
+        );
+        items.extend([
+            MenuItem::separator(),
+            self.done("command:toggle-move-undo-toast", "view-move-undo-toast")
+                .checked_if(self.f.move_undo_toast),
+        ]);
+        items
+    }
+
     /// 길게 누르기: whether it opens the menu, and after how long.
     fn long_press(&self) -> Vec<MenuItem> {
         let on = self.f.long_press;
@@ -744,6 +756,24 @@ impl Maker<'_> {
             self.done("command:toggle-archives-compose", "view-archives-compose")
                 .checked_if(a.compose_names),
         ]
+    }
+
+    /// 사진: whether 열기 of a picture shows it in the viewer, and the slideshow's time.
+    fn photos(&self) -> Vec<MenuItem> {
+        let mut items = vec![
+            self.done("command:toggle-photos-on-open", "view-photos-on-open")
+                .checked_if(self.f.photos.on_open),
+            MenuItem::separator(),
+        ];
+        items.extend(self.choices(
+            &[
+                ("slideshow", "view-slideshow-3", 3),
+                ("slideshow", "view-slideshow-5", 5),
+                ("slideshow", "view-slideshow-10", 10),
+            ],
+            i32::from(self.f.photos.slideshow),
+        ));
+        items
     }
 
     /// 탐색기 대체 (실험적): 켜기, Win+E도, 탈출 키 ▸ and Win+E로 열 곳 ▸, all off while a change

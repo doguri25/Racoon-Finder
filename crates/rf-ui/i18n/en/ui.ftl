@@ -58,6 +58,7 @@ command-unpack-beside = Unpack Beside Archive
 # pack.ftl.
 command-pack = Pack…
 command-quick-look = Quick Look
+command-show-photos = View in Photo Viewer
 command-open-terminal = Open in Terminal
 # In a list of many folders: opens the folder an item is in, in a new tab.
 command-open-location = Open File Location
@@ -224,10 +225,11 @@ encoding-chinese-simplified = Simplified Chinese (GBK)
 encoding-chinese-traditional = Traditional Chinese (Big5)
 encoding-western = Western European (CP437)
 view-settings = Settings
-view-drop-move = On Drop: Move
-view-drop-copy = On Drop: Copy
-view-drop-system = On Drop: System Default
-view-drop-ask = On Drop: Ask Each Time
+view-drop-menu = Drag and Drop
+view-drop-move = Move
+view-drop-copy = Copy
+view-drop-system = System Default
+view-drop-ask = Ask Each Time
 view-show-thumbnails = Show Thumbnails
 view-long-press-menu = Long Press
 view-long-press = Long Press Opens Menu
@@ -248,6 +250,12 @@ view-archives = Archives
 view-archives-here = Open as Folders
 view-archives-mac-files = Hide macOS Info Files
 view-archives-compose = Join Split Letters in Names
+# The photo viewer (VIEW-04): where a picture opens, and how long each photo of a slideshow shows.
+view-photos = Photos
+view-photos-on-open = Double-Click Opens the Photo Viewer
+view-slideshow-3 = Slideshow Every 3 Seconds
+view-slideshow-5 = Slideshow Every 5 Seconds
+view-slideshow-10 = Slideshow Every 10 Seconds
 # Replacing File Explorer (Windows only, WINX-01, 07, 08). The last two say why it cannot be turned on.
 view-winx = Replace File Explorer (Experimental)
 view-winx-on = On
@@ -361,6 +369,23 @@ sidebar-insert-here = Insertion Point
 preview-title = Preview
 preview-nothing = Nothing to preview
 toast-close = Dismiss
+
+## The buttons of the photo viewer
+
+photo-previous = Previous Photo
+photo-next = Next Photo
+photo-smaller = Zoom Out
+photo-larger = Zoom In
+photo-fit = Fit to Window
+photo-actual = Actual Size
+photo-turn-left = Rotate Left
+photo-turn-right = Rotate Right
+photo-slideshow = Slideshow
+photo-slideshow-stop = Stop Slideshow
+photo-facts = Photo Info
+photo-full-screen = Full Screen
+photo-full-screen-leave = Exit Full Screen
+photo-reading = Reading the photo…
 
 ## The tray icon's menu
 

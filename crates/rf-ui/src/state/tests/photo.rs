@@ -93,7 +93,6 @@ fn a_photo_fits_the_room_and_a_small_one_is_not_made_larger() {
         y: 150.0,
         width: 800.0,
         height: 300.0,
-        quarters: 0,
     };
     assert_eq!(large.placed(), placed);
     let small = view(100, 50);
@@ -190,12 +189,11 @@ fn a_turn_fits_again() {
     view.actual();
     view.turn(true);
     assert!(view.fits());
-    assert_eq!(view.placed().quarters, 1);
+    assert_eq!(view.quarters(), 1);
     // 600 wide and 1,600 high now, in a room 600 high.
     assert!(near(view.zoom(), 600.0 / 1_600.0));
     let placed = view.placed();
-    // The box is that before the turn, around the same middle.
-    assert!(near(placed.width, 600.0) && near(placed.height, 225.0));
+    assert!(near(placed.width, 225.0) && near(placed.height, 600.0));
     assert!(near(placed.x + placed.width / 2.0, 400.0));
     assert!(near(placed.y + placed.height / 2.0, 300.0));
     // A turned photo moves by the sides it has now.
@@ -205,12 +203,12 @@ fn a_turn_fits_again() {
     assert!(near(placed.x + placed.width / 2.0, 400.0));
     assert!(near(placed.y + placed.height / 2.0, 800.0));
     view.turn(false);
-    assert_eq!(view.placed().quarters, 0);
+    assert_eq!(view.quarters(), 0);
     view.turn(false);
-    assert_eq!(view.placed().quarters, 3);
+    assert_eq!(view.quarters(), 3);
     // Another photo is not turned.
     view.show(10, 10);
-    assert_eq!(view.placed().quarters, 0);
+    assert_eq!(view.quarters(), 0);
 }
 
 #[test]
@@ -244,6 +242,7 @@ fn loaded(side: u32) -> Loaded {
         width: side,
         height: side,
         file: 1,
+        see_through: false,
         levels: vec![Pixels::new(side, side)],
         frames: Vec::new(),
         facts: Facts::default(),
@@ -281,7 +280,7 @@ fn photos_left_behind_stay_while_there_is_room() {
         photos.go(Step::Next);
     }
     held.put(4, Ok(loaded(10)), &photos);
-    assert_eq!(held.missing(photos.wants()), [5, 6, 3]);
+    assert_eq!(held.missing(&photos), [5, 6, 3]);
     held.put(5, Ok(loaded(10)), &photos);
     // The farthest went.
     assert!(held.get(0).is_none());
@@ -299,9 +298,24 @@ fn a_late_answer_is_kept_by_its_photo() {
     assert!(held.get(photos.at()).is_none());
     assert!(matches!(held.get(0), Some(Err(NoPhoto::Unavailable))));
     // Back at it, it is read again: its disk may be there now.
-    held.forget_failure(0);
-    assert!(held.get(0).is_none());
+    photos.go(Step::First);
+    assert_eq!(held.missing(&photos), [0, 1, 2]);
     held.put(0, Ok(loaded(1)), &photos);
-    held.forget_failure(0);
-    assert!(held.get(0).is_some());
+    assert_eq!(held.missing(&photos), [1, 2]);
+    // One that no reading makes better is not.
+    held.put(0, Err(NoPhoto::NoCodec), &photos);
+    assert_eq!(held.missing(&photos), [1, 2]);
+}
+
+#[test]
+fn a_slideshow_reads_on_past_the_end() {
+    let mut four = photos(4, 3);
+    assert_eq!(four.wants(), [3, 2]);
+    four.round(true);
+    assert_eq!(four.wants(), [3, 0, 1, 2]);
+    four.round(false);
+    assert_eq!(four.wants(), [3, 2]);
+    let mut two = photos(2, 0);
+    two.round(true);
+    assert_eq!(two.wants(), [0, 1]);
 }

@@ -123,6 +123,10 @@ pub const MAX_WINDOW: (u32, u32) = (16_384, 16_384);
 /// `min-width`/`min-height`).
 pub const MIN_JOB_WINDOW: (u32, u32) = (520, 460);
 
+/// The smallest size of the photo viewer's window, in logical pixels (`PhotoWindow`'s
+/// `min-width`/`min-height`).
+pub const MIN_PHOTO_WINDOW: (u32, u32) = (640, 420);
+
 /// The theme the windows show (`theme::builtin` gives its tokens): `theme = "system"`,
 /// `"light"`, `"dark"` or `"high-contrast"`. A build before 고대비 reads `"high-contrast"` as
 /// `"system"`, as it reads any value it does not know.
@@ -235,7 +239,7 @@ pub enum LanguageChoice {
     En,
 }
 
-/// What a drop does when no modifier key says (보기 ▸ 설정 ▸ 끌어 놓기: …, DND-02).
+/// What a drop does when no modifier key says (보기 ▸ 설정 ▸ 끌어 놓기, DND-02).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DragDefault {
@@ -370,6 +374,30 @@ impl ArchiveSettings {
         rf_archive::Options {
             hide_mac_files: self.hide_mac_files,
             compose_names: self.compose_names,
+        }
+    }
+}
+
+/// How long each photo of a slideshow shows, in seconds, as 보기 ▸ 설정 ▸ 사진 offers it.
+pub const SLIDESHOW_TIMES: [u16; 3] = [3, 5, 10];
+
+/// What the photo viewer does (보기 ▸ 설정 ▸ 사진, VIEW-04): the table `photos` of the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhotoSettings {
+    /// 열기 of a picture shows it in the viewer; else in its own app, as any other file.
+    #[serde(deserialize_with = "or_default")]
+    pub on_open: bool,
+    /// How long each photo of the slideshow shows, in seconds: one of [`SLIDESHOW_TIMES`].
+    #[serde(deserialize_with = "slideshow_or_default")]
+    pub slideshow: u16,
+}
+
+impl Default for PhotoSettings {
+    fn default() -> PhotoSettings {
+        PhotoSettings {
+            on_open: false,
+            slideshow: 5,
         }
     }
 }
@@ -600,6 +628,13 @@ pub struct Settings {
         deserialize_with = "or_default"
     )]
     pub job_window: Option<WindowPlace>,
+    /// Where the photo viewer's window was, and its size (VIEW-04), as `job_window` keeps the job
+    /// panel's.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub photo_window: Option<WindowPlace>,
     /// The destination picker's recent targets, the last one chosen first, as `VPath::to_uri`.
     #[serde(deserialize_with = "or_default")]
     pub recent_targets: Vec<String>,
@@ -656,6 +691,10 @@ pub struct Settings {
     /// are. A key added beside the others: the version stays.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub archives: ArchiveSettings,
+    /// What the photo viewer does (VIEW-04). A file without the table (0.10.0 and before), or
+    /// with values this version cannot read, has the defaults; not written while they are.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub photos: PhotoSettings,
     /// What Win+E opens (WINX-07): home unless the file says `"this-pc"` or `"last"`. A file
     /// without the key, or with a value this version cannot read, opens home; not written while
     /// it does.
@@ -739,6 +778,7 @@ impl Default for Settings {
             language: LanguageChoice::default(),
             active_window: 0,
             job_window: None,
+            photo_window: None,
             recent_targets: Vec::new(),
             drag_default: DragDefault::default(),
             move_undo_toast: true,
@@ -752,6 +792,7 @@ impl Default for Settings {
             pick_start: PickStart::default(),
             open_in: OpenIn::default(),
             archives: ArchiveSettings::default(),
+            photos: PhotoSettings::default(),
             win_e_opens: WinEOpens::default(),
             replace_explorer: false,
             win_e: false,
@@ -854,6 +895,19 @@ impl WindowPlace {
     /// The window's outer corner, when both of its keys are there.
     pub fn corner(&self) -> Option<(i32, i32)> {
         self.x.zip(self.y)
+    }
+
+    /// The place of a window that was at `place`, if it ever had one: a corner without a size is
+    /// no place, for the window has a size wherever it is. Never maximized: such a window opens at
+    /// a size of its own.
+    fn of(place: Option<WindowPlace>, least: (u32, u32)) -> SavedPlace {
+        let place = place.unwrap_or_default();
+        let size = place.size(least);
+        SavedPlace {
+            position: size.and(place.corner()),
+            size,
+            maximized: false,
+        }
     }
 
     /// The window's size, kept between `least` and [`MAX_WINDOW`]; `None` without one (a
@@ -1160,6 +1214,18 @@ where
 {
     let value = toml::Value::deserialize(deserializer)?;
     Ok(value.as_bool().unwrap_or(true))
+}
+
+/// How long the photos of a slideshow show: one of [`SLIDESHOW_TIMES`], or the default when the
+/// value is anything else.
+fn slideshow_or_default<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    let offered = |seconds: &u16| value.as_integer() == Some(i64::from(*seconds));
+    let found = SLIDESHOW_TIMES.into_iter().find(offered);
+    Ok(found.unwrap_or(PhotoSettings::default().slideshow))
 }
 
 /// Whether the names in archives are composed: as the system's own names are, where the file does
@@ -1684,14 +1750,13 @@ impl Settings {
     /// its size kept between [`MIN_JOB_WINDOW`] and [`MAX_WINDOW`]. Never maximized: that window
     /// opens at a size of its own.
     pub fn job_window_place(&self) -> SavedPlace {
-        let place = self.job_window.unwrap_or_default();
-        let size = place.size(MIN_JOB_WINDOW);
-        SavedPlace {
-            // A corner without a size is no place: the window has a size wherever it is.
-            position: size.and(place.corner()),
-            size,
-            maximized: false,
-        }
+        WindowPlace::of(self.job_window, MIN_JOB_WINDOW)
+    }
+
+    /// Where the photo viewer's window was (VIEW-04), as [`Settings::job_window_place`] tells it of
+    /// the job panel's.
+    pub fn photo_window_place(&self) -> SavedPlace {
+        WindowPlace::of(self.photo_window, MIN_PHOTO_WINDOW)
     }
 
     /// The text of `settings.toml` for these settings. Two settings are the same to save when
@@ -1709,6 +1774,7 @@ impl Settings {
             language: self.language,
             active_window: self.active_window,
             job_window: self.job_window,
+            photo_window: self.photo_window,
             recent_targets: self.recent_targets.clone(),
             drag_default: self.drag_default,
             move_undo_toast: self.move_undo_toast,
@@ -1722,6 +1788,7 @@ impl Settings {
             pick_start: self.pick_start,
             open_in: self.open_in,
             archives: self.archives,
+            photos: self.photos,
             win_e_opens: self.win_e_opens,
             replace_explorer: self.replace_explorer,
             win_e: self.win_e,
@@ -2153,6 +2220,10 @@ mod tests {
             archives: ArchiveSettings {
                 open_here: false,
                 ..ArchiveSettings::default()
+            },
+            photos: PhotoSettings {
+                on_open: true,
+                slideshow: 10,
             },
             win_e_opens: WinEOpens::ThisPc,
             ..Settings::default()
@@ -2658,6 +2729,57 @@ mod tests {
             };
             assert_eq!(load(dir.path()).settings.archives, expected, "{text}");
         }
+    }
+
+    #[test]
+    fn the_photo_viewer_s_settings_round_trip_and_an_older_file_leaves_pictures_to_their_app() {
+        let usual = Settings::default().photos;
+        assert_eq!((usual.on_open, usual.slideshow), (false, 5));
+        let text = Settings::default().to_text().expect("the text");
+        assert!(!text.contains("photo"), "{text}");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(FILE_NAME);
+        let settings = Settings {
+            photos: PhotoSettings {
+                on_open: true,
+                slideshow: 3,
+            },
+            photo_window: Some(WindowPlace::new(Some((-1500, 220)), (640, 480))),
+            ..Settings::default()
+        };
+        settings.save(dir.path()).expect("saved");
+        let loaded = load(dir.path());
+        assert_eq!(loaded, writable(settings));
+        assert_eq!(
+            loaded.settings.photo_window_place(),
+            SavedPlace {
+                position: Some((-1500, 220)),
+                size: Some((640, 480)),
+                maximized: false,
+            }
+        );
+        // A time that is not offered, and what this version cannot read, are the default.
+        for (text, on_open, slideshow) in [
+            ("[photos]\non_open = true\nslideshow = 10\n", true, 10),
+            ("[photos]\non_open = true\nslideshow = 4\n", true, 5),
+            ("[photos]\non_open = 1\nslideshow = \"3\"\n", false, 5),
+            ("photos = 3\nphoto_window = \"left\"\n", false, 5),
+            (
+                "[photo_window]\nx = 1\ny = 2\nwidth = 9\nheight = 9\n",
+                false,
+                5,
+            ),
+        ] {
+            std::fs::write(&file, text).expect("written");
+            let settings = load(dir.path()).settings;
+            let expected = PhotoSettings { on_open, slideshow };
+            assert_eq!(settings.photos, expected, "{text}");
+        }
+        // Never smaller than the window can be.
+        assert_eq!(
+            load(dir.path()).settings.photo_window_place().size,
+            Some(MIN_PHOTO_WINDOW)
+        );
     }
 
     #[test]

@@ -32,6 +32,7 @@ import {
 import { TreeBox, TreeRow, SectionHead, RowKind } from "sidebar.slint";
 import { JobPanel, JobGraph, JobRowView, RecentRowView, HistoryRowView } from "job-panel.slint";
 import { JobWindow } from "job-window.slint";
+import { PhotoWindow, PhotoAct, PhotoFact, PhotoKeys } from "photo-window.slint";
 import { JobTray } from "tray.slint";
 import {
     NameDialog, NameView, ConfirmDialog, ConfirmView, MessageDialog, MessageView, RecoveryDialog,
@@ -51,7 +52,7 @@ import { ItemMenu, LinkEntry, DragPointer, LongPressRing, DropPlace, DropAt, Vis
 export {
     Theme, FileRow, ColumnView, PaneView, TabItem, TabDrop, Crumb, TreeRow, SectionHead, RowKind, JobRowView, RecentRowView, HistoryRowView, StatusFit, JobTray, NameView,
     ConfirmView, MessageView, RecoveryView, PreflightView, ConflictView, ErrorView, PickView, PickTarget,
-    NoticeWindow, JobWindow, JobGraph, Shortcuts, Tr, FolderMenuView, FolderMenuRow, PatternView, SearchView, PasswordView, PreviewView, PreviewKind,
+    NoticeWindow, JobWindow, PhotoWindow, PhotoAct, PhotoFact, PhotoKeys, JobGraph, Shortcuts, Tr, FolderMenuView, FolderMenuRow, PatternView, SearchView, PasswordView, PreviewView, PreviewKind,
     PropertiesView, FactRow, HashRowView, ItemMenu, LinkEntry, DragPointer, LongPressRing, DropPlace, DropAt,
     VisitEntry, IconLines, MenuLevelView, MenuRowView, MenuKeysView, MenuPlace
 }
@@ -373,7 +374,7 @@ export component MainWindow inherits Window {
     callback font-scale-chosen(percent: int);
     // A language was chosen in 보기 ▸ 테마 (the numbers of `language-choice`).
     callback language-chosen(choice: int);
-    // 보기 ▸ 설정 ▸ 끌어 놓기: … chose `choice` (the numbers of `drag-default`).
+    // 보기 ▸ 설정 ▸ 끌어 놓기 chose `choice` (the numbers of `drag-default`).
     callback drag-default-chosen(choice: int);
     // 보기 ▸ 설정 ▸ 길게 누르기 ▸ chose `ms` milliseconds.
     callback long-press-ms-chosen(ms: int);

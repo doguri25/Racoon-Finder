@@ -43,6 +43,8 @@ pub struct Photos {
     at: usize,
     /// The way it went last: the photos that way are read first.
     back: bool,
+    /// A slideshow goes through them: after the last photo comes the first.
+    round: bool,
 }
 
 impl Photos {
@@ -53,6 +55,7 @@ impl Photos {
             list,
             at: at.min(last),
             back: false,
+            round: false,
         })
     }
 
@@ -89,6 +92,12 @@ impl Photos {
         moved
     }
 
+    /// A slideshow goes through the photos (`on`), or no longer does: which are read next follows.
+    pub fn round(&mut self, on: bool) {
+        self.round = on;
+        self.back &= !on;
+    }
+
     /// The next photo of a slideshow, which begins again after the last; false when there is no
     /// other one.
     pub fn go_round(&mut self) -> bool {
@@ -108,28 +117,35 @@ impl Photos {
     /// The photos to have read, the most wanted first: the one shown, two the way it went, and one
     /// the other way.
     pub fn wants(&self) -> Vec<usize> {
-        let ahead = |by: usize| self.at.checked_add(by).filter(|at| *at < self.list.len());
+        let ahead = |by: usize| {
+            let at = self.at + by;
+            let round = self.round && by < self.list.len();
+            (at < self.list.len() || round).then_some(at % self.list.len())
+        };
         let behind = |by: usize| self.at.checked_sub(by);
         let beside = if self.back {
             [behind(1), behind(2), ahead(1)]
         } else {
             [ahead(1), ahead(2), behind(1)]
         };
-        std::iter::once(self.at)
-            .chain(beside.into_iter().flatten())
-            .collect()
+        let mut wants = vec![self.at];
+        for index in beside.into_iter().flatten() {
+            // Going round a short list, the same photo is ahead and behind.
+            if !wants.contains(&index) {
+                wants.push(index);
+            }
+        }
+        wants
     }
 }
 
-/// Where a photo is in its window, in logical pixels: the box it has before it is turned by
-/// `quarters` quarters of a circle, clockwise, around the middle of that box.
+/// Where a photo is in its window, as it is turned, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Placed {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
-    pub quarters: u8,
 }
 
 /// How a photo shows in its window: how large, turned how, and which part of it.
@@ -284,16 +300,21 @@ impl View {
         self.fit();
     }
 
+    /// How many quarters of a circle the photo is turned by, clockwise.
+    pub fn quarters(&self) -> u8 {
+        self.quarters
+    }
+
     /// Where the photo is.
     pub fn placed(&self) -> Placed {
         let by = self.zoom() / self.scale;
-        let (width, height) = (self.photo.0 * by, self.photo.1 * by);
+        let (width, height) = self.turned();
+        let (width, height) = (width * by, height * by);
         Placed {
             x: self.room.0 / 2.0 + self.middle.0 - width / 2.0,
             y: self.room.1 / 2.0 + self.middle.1 - height / 2.0,
             width,
             height,
-            quarters: self.quarters,
         }
     }
 
@@ -318,11 +339,21 @@ pub struct Loaded {
     pub height: u32,
     /// How large its file is.
     pub file: u64,
+    /// Whether what is behind it shows through some of it.
+    pub see_through: bool,
     /// The photo and its halves, the largest first; never empty.
     pub levels: Vec<Pixels>,
     /// The frames of an animation and how long each shows; empty when it does not move.
     pub frames: Vec<(Pixels, Duration)>,
     pub facts: Facts,
+}
+
+impl PartialEq for Loaded {
+    /// The same photo as it was read once: its pixels are not compared.
+    fn eq(&self, other: &Loaded) -> bool {
+        let first = |loaded: &Loaded| loaded.levels.first().map(|level| level.as_bytes().as_ptr());
+        first(self) == first(other)
+    }
 }
 
 impl Loaded {
@@ -348,6 +379,16 @@ pub enum NoPhoto {
     Unavailable,
 }
 
+impl NoPhoto {
+    /// Whether the photo may show when it is read again: its disk is back, its archive was unlocked.
+    fn may_pass(self) -> bool {
+        matches!(
+            self,
+            NoPhoto::OnlineOnly | NoPhoto::Locked | NoPhoto::Unavailable
+        )
+    }
+}
+
 /// What came of reading a photo.
 pub type Read = Result<Loaded, NoPhoto>;
 
@@ -364,6 +405,15 @@ impl Held {
             budget,
             photos: Vec::new(),
         }
+    }
+
+    pub fn budget(&self) -> u64 {
+        self.budget
+    }
+
+    /// Whether there is no room for another photo like `photo` beside it.
+    pub fn filled_by(&self, photo: &Loaded) -> bool {
+        photo.bytes() > self.budget / 2
     }
 
     /// What came of reading the photo numbered `index`; `None` while it is not read.
@@ -400,16 +450,15 @@ impl Held {
         });
     }
 
-    /// Forgets that the photo numbered `index` could not be read, so that it is read again.
-    pub fn forget_failure(&mut self, index: usize) {
-        self.photos
-            .retain(|(at, read)| *at != index || read.is_ok());
-    }
-
-    /// The photos of `wants` that are not read yet, in their order.
-    pub fn missing(&self, wants: Vec<usize>) -> Vec<usize> {
-        let mut wants = wants;
-        wants.retain(|index| self.get(*index).is_none());
+    /// The photos of `photos` to read now, the most wanted first: those that are not read, and the
+    /// one shown when it could not be read and may be now. That one says why until it is.
+    pub fn missing(&self, photos: &Photos) -> Vec<usize> {
+        let mut wants = photos.wants();
+        wants.retain(|index| match self.get(*index) {
+            None => true,
+            Some(Ok(_)) => false,
+            Some(Err(why)) => *index == photos.at() && why.may_pass(),
+        });
         wants
     }
 }

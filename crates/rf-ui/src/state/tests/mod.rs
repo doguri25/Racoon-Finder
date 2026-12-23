@@ -52,6 +52,7 @@ mod search;
 mod select;
 mod session;
 mod shell;
+mod show_photos;
 mod sidebar;
 mod sidebar_menus;
 mod tabs;
@@ -62,6 +63,7 @@ mod undo_list;
 mod unpack;
 mod update;
 mod view;
+mod viewer;
 mod windows;
 
 fn folder(name: &str) -> VPath {

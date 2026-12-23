@@ -128,9 +128,7 @@ impl Controller {
             super::post(self.id, |c| c.update(AppState::tray_unavailable));
             return;
         }
-        if let Some(window) = self.window.upgrade() {
-            let _ = window.hide();
-        }
+        self.hide_window();
         self.look_later();
     }
 

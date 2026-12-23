@@ -16,7 +16,7 @@ use rf_ui::i18n::{self, Arg, Lang, Localizer};
 use rf_ui::places::{self, Place, PlaceKind};
 use rf_ui::settings::LanguageChoice;
 use rf_ui::ui_bridge::{self, tr_keys};
-use rf_ui::{MainWindow, Tr};
+use rf_ui::{MainWindow, PhotoAct, Tr};
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, SharedString};
 use tempfile::TempDir;
@@ -253,10 +253,17 @@ fn switching_the_language_rewords_every_window() {
     slint::platform::update_timers_and_animations();
     let own = bench.job_window().expect("the job panel's own window");
     assert!(own.window().is_visible());
+    bench.open_photos(&["1.png"]);
+    bench.photo_is_read(0, 30, 20);
+    let photos = bench.photo_window().expect("the photo viewer");
+    photos.invoke_act(PhotoAct::Facts);
     all_said(window, &korean, "main window");
     all_said(&own, &korean, "job window");
+    all_said(&photos, &korean, "photo viewer");
     the_rust_words_are_in(window, &korean);
     let (main_before, own_before) = (texts(window), texts(&own));
+    let camera = |words: &Localizer| said(words, "photo-fact-camera", &[]) + ": X-T5";
+    assert_eq!(shown(&photos, &camera(&korean)), 1);
     let copying = said(&korean, "job-doing", &[("work", "copy".into())]);
     assert!(shown(&own, &copying) > 0, "{copying} in the job window");
     let trash = said(&korean, "place-trash", &[]);
@@ -265,11 +272,21 @@ fn switching_the_language_rewords_every_window() {
     window.invoke_show_notice("알림".into());
     assert!(shown(window, "알림") > 0);
 
+    // The viewer takes the new words while it is open.
+    window.invoke_language_chosen(ENGLISH);
+    slint::platform::update_timers_and_animations();
+    all_said(&photos, &english, "photo viewer in English");
+    assert_eq!(shown(&photos, &camera(&english)), 1);
+    no_korean(&photos, "photo viewer");
+    window.invoke_language_chosen(KOREAN);
+    slint::platform::update_timers_and_animations();
+    all_said(&photos, &korean, "photo viewer in Korean again");
+
     // The jobs go on behind the tray icon, in Korean.
     bench.to_tray();
     let tray = bench.tray().expect("the tray icon");
     assert!(tray.status.contains(&copying), "{}", tray.status);
-    assert_eq!(bench.tray_rewords(), 0);
+    let rewords = bench.tray_rewords();
 
     // English, from 보기 ▸ 테마 (with more windows, another window could choose it meanwhile).
     window.invoke_language_chosen(ENGLISH);
@@ -277,7 +294,7 @@ fn switching_the_language_rewords_every_window() {
     assert_eq!(i18n::lang(), Lang::En);
     assert_eq!(bench.settings().language, LanguageChoice::En);
     assert_eq!(window.get_language_choice(), ENGLISH);
-    assert_eq!(bench.tray_rewords(), 1);
+    assert_eq!(bench.tray_rewords(), rewords + 1);
     let tray = bench.tray().expect("the tray icon");
     let copying = said(&english, "job-doing", &[("work", "copy".into())]);
     assert!(tray.status.contains(&copying), "{}", tray.status);

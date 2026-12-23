@@ -207,6 +207,15 @@ fn a_name_says_the_kind_of_a_picture() {
     for none in [".png", "png", "a.txt", "a.", "a.pngx"] {
         assert_eq!(of(none), None, "{none}");
     }
+    // The extensions are each there once, as a file's name has them.
+    let mut known = PictureKind::EXTENSIONS.to_vec();
+    known.sort_unstable();
+    known.dedup();
+    assert_eq!(known.len(), PictureKind::EXTENSIONS.len());
+    for extension in known {
+        assert_eq!(extension, extension.to_lowercase());
+        assert!(of(&format!("a.{extension}")).is_some(), "{extension}");
+    }
 }
 
 #[test]

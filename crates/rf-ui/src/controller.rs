@@ -147,6 +147,8 @@ pub mod menus;
 mod newest;
 mod pack;
 mod persist;
+mod photo;
+mod photo_reader;
 mod pointer;
 mod previewer;
 mod properties;
@@ -172,6 +174,8 @@ use persist::{SaveLedger, WindowKept, logical, look_for, wait_for};
 pub(crate) use persist::{
     density_number, density_of, language_number, language_of, theme_number, theme_of,
 };
+use photo::PhotoPlace;
+pub use photo_reader::PhotoReader;
 pub use previewer::Previewer;
 use properties::{Hasher, Measurer};
 pub use requests::serve_requests;
@@ -1104,7 +1108,7 @@ fn drop_menu_chosen(name: &str, id: WindowId) {
 }
 
 /// The callbacks of a drag of rows: a hover over a place and a drop there, the choice of the
-/// menu of 놓을 때 묻기, and 보기 ▸ 설정 ▸ 끌어 놓기: ….
+/// menu of 놓을 때 묻기, and 보기 ▸ 설정 ▸ 끌어 놓기.
 fn connect_drops(window: &MainWindow, id: WindowId) {
     window.on_drop_check(move |data, place, s, i| {
         with(id, |c| c.drop_check(&data, place, s, i)).unwrap_or(DragAction::None)
@@ -2420,6 +2424,8 @@ pub struct Controller {
     previewer: Previewer,
     /// The models of the preview's view.
     preview: PreviewModels,
+    /// The photo viewer (VIEW-04).
+    photos: PhotoPlace,
     /// The thumbnails of the icon views, and the icon size of Ctrl+wheel and a pinch.
     thumber: Thumber,
     /// The workers of the properties window: what the listing does not tell and the count of
@@ -2480,6 +2486,8 @@ struct Shared {
     cache_dir: Option<PathBuf>,
     /// The size and place of the job panel's own window, of which the app has one.
     job_kept: Rc<RefCell<WindowKept>>,
+    /// Those of the photo viewer's window: each viewer opens where the last one was.
+    photo_kept: Rc<RefCell<WindowKept>>,
 }
 
 impl Shared {
@@ -2489,6 +2497,7 @@ impl Shared {
         Shared {
             jobs,
             job_kept: Rc::new(RefCell::new(WindowKept::job(&settings))),
+            photo_kept: Rc::new(RefCell::new(WindowKept::photo(&settings))),
             ledger: Rc::new(RefCell::new(SaveLedger::new(
                 settings.to_text().unwrap_or_default(),
                 saver.writable(),
@@ -2647,6 +2656,7 @@ impl Controller {
                 )
             },
             preview: PreviewModels::default(),
+            photos: PhotoPlace::new(id, shared.files.readable(), shared.photo_kept),
             thumber,
             measurer: measurer(id, shared.files.readable()),
             hasher: hasher(id, shared.files.readable()),
@@ -2691,6 +2701,7 @@ impl Controller {
             }),
             cache_dir: self.cache_dir.clone(),
             job_kept: Rc::clone(&self.panel.kept),
+            photo_kept: Rc::clone(&self.photos.kept),
         }
     }
 
@@ -2738,6 +2749,7 @@ impl Controller {
             state.set_checkbox_select(settings.checkbox_select);
             state.set_filter_by(settings.filter_by);
             state.set_archive_settings(settings.archives);
+            state.set_photo_settings(settings.photos);
         }
         state.offer_system_menu(rf_platform::shell::SYSTEM_MENU);
         state.set_removal_offer(self.removal.borrow().as_ref().and_then(|c| c.offer));
@@ -2932,8 +2944,9 @@ impl Controller {
     }
 
     /// The app ends, whichever window asked: this window closes for the end too, and shows the
-    /// closing note at once ([`AppState::app_ends`]).
+    /// closing note at once ([`AppState::app_ends`]). Its photo viewer goes at once.
     fn close_for_end(&self) {
+        self.close_photos();
         let closed = self
             .state
             .try_borrow_mut()
@@ -4129,6 +4142,7 @@ impl Controller {
             "view-tiles" => Command::ViewTiles,
             "fit-columns" => Command::FitColumns,
             "quick-look" => Command::QuickLook,
+            "show-photos" => Command::ShowPhotos,
             "cut" => Command::Cut,
             "copy-files" => Command::Copy,
             "paste" => Command::Paste,
@@ -4214,6 +4228,7 @@ impl Controller {
                     self.job_work(effect);
                 }
                 Effect::NewWindow | Effect::OpenWindow { .. } => self.open_window(effect),
+                Effect::ShowPhotos(photos) => self.show_photos(photos),
                 Effect::CloseWindow => self.close_later(),
                 Effect::AskQuit => self.quit_later(),
                 Effect::CheckTrash { .. }
@@ -4482,6 +4497,7 @@ impl Controller {
             | Effect::NewWindow
             | Effect::OpenWindow { .. }
             | Effect::CloseWindow
+            | Effect::ShowPhotos(_)
             | Effect::AskQuit => {}
         }
     }
@@ -4672,6 +4688,7 @@ impl Controller {
             | Effect::OpenWindow { .. }
             | Effect::LookAtAsked { .. }
             | Effect::CloseWindow
+            | Effect::ShowPhotos(_)
             | Effect::AskQuit => {}
         }
     }
@@ -4942,6 +4959,7 @@ impl Controller {
             ui_bridge::speak(own);
             own.set_window_title(words::job_window_title().into());
         }
+        self.reword_photos();
         self.tray.reword();
         for pane in &self.panes {
             pane.reword();
@@ -5508,8 +5526,10 @@ impl Controller {
         }
     }
 
-    /// The window hides, as the app ends after its event loop.
+    /// The window hides, as the app ends after its event loop, as it closes, and behind the tray
+    /// icon. Its photo viewer closes.
     pub fn hide_window(&self) {
+        self.close_photos();
         if let Some(window) = self.window.upgrade() {
             let _ = window.hide();
         }

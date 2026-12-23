@@ -90,6 +90,7 @@ mod requests;
 mod search;
 mod select;
 mod shell;
+mod show_photos;
 mod sidebar;
 pub mod sidebar_menus;
 mod tabs;
@@ -100,6 +101,7 @@ mod unpack;
 mod update;
 mod view;
 pub mod view_menu;
+pub mod viewer;
 pub mod windows;
 
 pub use address::{
@@ -121,8 +123,9 @@ pub use favorites::{RECENT_FOLDERS, RecentAt, Unkept};
 pub use jobs::by_trash;
 use layout::Step;
 pub use layout::{
-    BOTTOM_EDGE, DEFAULT_JOB_WINDOW, DEFAULT_WINDOW, EVEN_SHARE, FRAME, Layout, MAX_SHARE,
-    MIN_SHARE, ON_SCREEN, Placement, SavedPlace, Screen, TreeMode, job_placement, placement,
+    BOTTOM_EDGE, DEFAULT_JOB_WINDOW, DEFAULT_PHOTO_WINDOW, DEFAULT_WINDOW, EVEN_SHARE, FRAME,
+    Layout, MAX_SHARE, MIN_SHARE, ON_SCREEN, Placement, SavedPlace, Screen, TreeMode,
+    job_placement, photo_placement, placement,
 };
 pub use links::{LinkChoice, LinkFacts, link_facts, link_job};
 pub use panel::PanelButton;
@@ -205,6 +208,8 @@ pub enum Effect {
     Follow { generation: u64, link: VPath },
     /// Open the file with the system's default app.
     OpenFile(VPath),
+    /// Show the photos in the photo viewer (VIEW-04).
+    ShowPhotos(photo::Photos),
     /// Something of an archive for its provider or a worker.
     Archive(ArchiveWork),
     /// The folder of the tab with `generation` came back after its watch ended, within
@@ -589,6 +594,7 @@ pub struct AppState {
     environment: Environment,
     /// The archives the panes opened (module `archive`).
     archives: archive::Archives,
+    photos: crate::settings::PhotoSettings,
     /// The views remembered per folder (module `view`).
     views: ViewStore,
     /// What the pattern window works with (module `select`).
@@ -738,6 +744,7 @@ impl AppState {
             completion: None,
             environment: Environment::default(),
             archives: archive::Archives::default(),
+            photos: crate::settings::PhotoSettings::default(),
             views: ViewStore::default(),
             pattern: select::PatternWork::default(),
             search: search::SearchWork::default(),
@@ -990,6 +997,7 @@ impl AppState {
             Command::ViewTiles => self.set_view_mode(side, ViewMode::Tiles),
             Command::FitColumns => self.fit_columns(side),
             Command::QuickLook => self.toggle_quick_look(side),
+            Command::ShowPhotos => self.show_photos(side),
             Command::Copy => self.put_on_clipboard(side, false),
             Command::Cut => self.put_on_clipboard(side, true),
             Command::Paste => self.paste(side, false),
@@ -1068,6 +1076,7 @@ impl AppState {
         if let Some(place) = self.shell_place_of(side) {
             return self.open_row_in_shell(side, row, place);
         }
+        let viewed = self.opens_in_viewer(side, row);
         let tab = self.tab_mut(side);
         match tab.open_target(row) {
             Some(OpenAction::Navigate(folder)) => {
@@ -1083,6 +1092,7 @@ impl AppState {
                 }
                 effects
             }
+            Some(OpenAction::OpenFile(_)) if viewed => self.show_photos(side),
             Some(OpenAction::OpenFile(file)) => {
                 let index = self.panes[side].active();
                 self.open_file(side, index, file)

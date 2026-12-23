@@ -1,0 +1,482 @@
+// The photo viewer (VIEW-04), a window of its own: the photo, its buttons under it, and what the
+// camera wrote beside it. Rust says what shows and where (`state/viewer.rs`): the window tells it
+// the keys, the buttons, the wheel and the drags, and how much room the photo has.
+//
+// In the full screen the photo has the whole of it, on black; the buttons lie over its foot and,
+// with the pointer, go away when the pointer rests for two seconds.
+//
+// It shows the theme of the settings, as `JobWindow` does: the globals of a window are its own, so
+// Rust gives it `theme-choice` as it gives the main window.
+
+import { Palette, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ToolButton } from "widgets.slint";
+import { Tr } from "tr.slint";
+
+// What a button of the viewer does.
+export enum PhotoAct {
+    previous,
+    next,
+    smaller,
+    larger,
+    fit,
+    actual,
+    turn-left,
+    turn-right,
+    slideshow,
+    facts,
+    full-screen,
+}
+
+// A fact of the photo.
+export struct PhotoFact {
+    label: string,
+    value: string,
+}
+
+// The keys of the buttons, as the system writes them.
+export struct PhotoKeys {
+    previous: string,
+    next: string,
+    smaller: string,
+    larger: string,
+    fit: string,
+    actual: string,
+    turn-left: string,
+    turn-right: string,
+    slideshow: string,
+    facts: string,
+    full-screen: string,
+}
+
+// A thin line between two groups of buttons.
+component Divider inherits Rectangle {
+    width: 9px;
+
+    Rectangle {
+        width: 1px;
+        height: 20px;
+        background: Theme.border;
+    }
+}
+
+export component PhotoWindow inherits Window {
+    in property <string> window-title;
+    // The theme, the density and the size of text of the settings, as the main window has them.
+    in property <int> theme-choice;
+    in property <int> density: 1;
+    in property <int> font-scale: 100;
+    // The photo, as it is turned, and where it is in its room.
+    in property <image> photo;
+    in property <length> photo-x;
+    in property <length> photo-y;
+    in property <length> photo-width;
+    in property <length> photo-height;
+    // What shows through a photo that is see-through: a small pattern, side by side.
+    in property <image> behind;
+    in property <bool> see-through;
+    // The photo is being read: the one before it stays until that takes a while.
+    in property <bool> reading;
+    // Why there is no photo; empty while there is one.
+    in property <string> message;
+    // The file's name, which photo of how many it is, and how large it shows.
+    in property <string> name;
+    in property <string> place;
+    in property <string> zoom;
+    // There is a photo to zoom and turn; there are others beside it; it fits its room; some of it
+    // is out of its room.
+    in property <bool> shown;
+    in property <bool> several;
+    in property <bool> fits;
+    in property <bool> moves;
+    in property <bool> slideshow;
+    in property <bool> fills-screen;
+    in property <bool> shows-facts;
+    in property <[PhotoFact]> facts;
+    in property <PhotoKeys> keys;
+    // The room of the photo.
+    out property <length> room-width: stage.width;
+    out property <length> room-height: stage.height;
+    // Where the pointer is in it.
+    out property <length> pointer-x: around.mouse-x;
+    out property <length> pointer-y: around.mouse-y;
+
+    callback act(what: PhotoAct);
+    // A key while the window has the keys; true when the viewer used it.
+    callback key(text: string, ctrl: bool, shift: bool, alt: bool, meta: bool) -> bool;
+    // The wheel turned over a point of the photo's room.
+    callback wheel(x: length, y: length, delta: length);
+    callback dragged(x: length, y: length);
+    callback room-changed();
+
+    title: root.window-title;
+    icon: @image-url("app-icon.png");
+    preferred-width: 1000px;
+    preferred-height: 720px;
+    min-width: 640px;
+    min-height: 420px;
+    background: Theme.bg;
+    default-font-size: Theme.font-body;
+    default-font-family: Theme.font-ui;
+    forward-focus: keys-of-window;
+
+    // As in the job panel's window: the widgets' scheme, and the app's colors from it when the
+    // system's setting is followed.
+    private property <color> widget-background: Palette.background;
+    private property <bool> system-dark: root.widget-background.to-hsv().value < 0.5;
+    public function show-theme() {
+        // Following the system, its scheme comes first, so that `system-dark` is the system's.
+        if (root.theme-choice == 0) {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+        Theme.pick(root.theme-choice, root.system-dark, root.density, root.font-scale);
+        if (root.theme-choice != 0) {
+            Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+        }
+    }
+    changed system-dark => {
+        root.show-theme();
+    }
+    changed theme-choice => {
+        root.show-theme();
+    }
+    changed density => {
+        root.show-theme();
+    }
+    changed font-scale => {
+        root.show-theme();
+    }
+
+    init => {
+        root.show-theme();
+        keys-of-window.focus();
+    }
+
+    changed room-width => {
+        root.room-changed();
+    }
+    changed room-height => {
+        root.room-changed();
+    }
+
+    // The buttons show; in the full screen, while the pointer moves and a while after.
+    private property <bool> awake: true;
+    private property <bool> buttons: !root.fills-screen || root.awake;
+    private property <bool> on-buttons: around.has-hover && around.mouse-y >= bar.y;
+    private property <length> bar-height: max(48px, Theme.line(Theme.font-body) + 24px);
+    private property <length> facts-width: root.shows-facts ? 20 * Theme.font-body : 0px;
+
+    function wake() {
+        root.awake = true;
+        rest.restart();
+    }
+    changed fills-screen => {
+        root.wake();
+    }
+    changed pointer-x => {
+        root.wake();
+    }
+    changed pointer-y => {
+        root.wake();
+    }
+    rest := Timer {
+        interval: 2s;
+        running: root.fills-screen && root.awake && !root.on-buttons;
+        triggered => {
+            root.awake = false;
+        }
+    }
+
+    // Reading takes long enough to say so.
+    private property <bool> late;
+    changed reading => {
+        root.late = false;
+    }
+    Timer {
+        interval: 300ms;
+        running: root.reading && !root.late;
+        triggered => {
+            root.late = true;
+        }
+    }
+
+    keys-of-window := FocusScope {
+        key-pressed(event) => {
+            root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta) ? accept : reject
+        }
+    }
+
+    around := TouchArea {
+        // Where the drag was last.
+        property <length> last-x;
+        property <length> last-y;
+
+        width: root.width;
+        height: root.height;
+        mouse-cursor: root.fills-screen && !root.awake ? MouseCursor.none : !root.moves ? MouseCursor.default : self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                self.last-x = self.mouse-x;
+                self.last-y = self.mouse-y;
+            }
+        }
+        moved => {
+            root.dragged(self.mouse-x - self.last-x, self.mouse-y - self.last-y);
+            self.last-x = self.mouse-x;
+            self.last-y = self.mouse-y;
+        }
+        double-clicked => {
+            root.act(PhotoAct.full-screen);
+        }
+        scroll-event(event) => {
+            if (self.mouse-x >= stage.width || self.mouse-y >= stage.height) {
+                return reject;
+            }
+            if (abs(event.delta-x / 1px) > abs(event.delta-y / 1px)) {
+                root.dragged(event.delta-x, 0px);
+            } else {
+                root.wheel(self.mouse-x, self.mouse-y, event.delta-y);
+            }
+            accept
+        }
+
+        stage := Rectangle {
+            x: 0;
+            y: 0;
+            width: root.width - root.facts-width;
+            height: root.fills-screen ? root.height : root.height - root.bar-height;
+            clip: true;
+            // Black: what lies over a window behind a dialog, with nothing seen through it.
+            background: root.fills-screen ? Theme.scrim.with-alpha(1) : Theme.bg;
+
+            if root.see-through && !(root.reading && root.late): Image {
+                x: root.photo-x;
+                y: root.photo-y;
+                width: root.photo-width;
+                height: root.photo-height;
+                source: root.behind;
+                image-fit: preserve;
+                horizontal-alignment: left;
+                vertical-alignment: top;
+                horizontal-tiling: repeat;
+                vertical-tiling: repeat;
+            }
+            Image {
+                x: root.photo-x;
+                y: root.photo-y;
+                width: root.photo-width;
+                height: root.photo-height;
+                visible: !(root.reading && root.late);
+                source: root.photo;
+                image-fit: fill;
+                accessible-role: image;
+                accessible-label: root.name;
+            }
+            Text {
+                x: Theme.gap-l;
+                width: parent.width - 2 * Theme.gap-l;
+                height: parent.height;
+                text: root.message != "" ? root.message : root.reading && root.late ? Tr.photo-reading : "";
+                color: root.fills-screen ? Theme.toast-text : Theme.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.shows-facts: Rectangle {
+            x: root.width - root.facts-width;
+            y: 0;
+            width: root.facts-width;
+            height: root.fills-screen ? root.height : root.height - root.bar-height;
+            background: Theme.panel;
+
+            // The panel's own: a drag on it moves no photo.
+            TouchArea { }
+            ScrollView {
+                VerticalLayout {
+                    padding: Theme.gap-l;
+                    spacing: Theme.gap-m;
+                    alignment: start;
+
+                    for fact in root.facts: VerticalLayout {
+                        spacing: 2px;
+
+                        Text {
+                            text: fact.label;
+                            font-size: Theme.font-small;
+                            color: Theme.muted;
+                        }
+                        Text {
+                            text: fact.value;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                            accessible-role: text;
+                            accessible-label: fact.label + ": " + fact.value;
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                x: 0;
+                width: 1px;
+                background: Theme.border;
+            }
+        }
+
+        bar := Rectangle {
+            x: 0;
+            y: root.height - self.height;
+            width: root.width;
+            height: root.bar-height;
+            visible: root.buttons;
+            background: Theme.panel;
+
+            TouchArea { }
+            HorizontalLayout {
+                padding-left: Theme.gap-m;
+                padding-right: Theme.gap-m;
+                spacing: 2px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    text: root.name;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    horizontal-stretch: 0;
+                    padding-top: (root.bar-height - 32px) / 2;
+                    padding-bottom: self.padding-top;
+                    spacing: 2px;
+
+                    ToolButton {
+                        icon: "back";
+                        label: Tr.photo-previous;
+                        keys: root.keys.previous;
+                        enabled: root.several;
+                        clicked => {
+                            root.act(PhotoAct.previous);
+                        }
+                    }
+                    ToolButton {
+                        icon: "forward";
+                        label: Tr.photo-next;
+                        keys: root.keys.next;
+                        enabled: root.several;
+                        clicked => {
+                            root.act(PhotoAct.next);
+                        }
+                    }
+                    Divider { }
+                    ToolButton {
+                        icon: "minus";
+                        label: Tr.photo-smaller;
+                        keys: root.keys.smaller;
+                        enabled: root.shown;
+                        clicked => {
+                            root.act(PhotoAct.smaller);
+                        }
+                    }
+                    Text {
+                        width: 3.6 * Theme.font-small;
+                        text: root.zoom;
+                        font-size: Theme.font-small;
+                        color: Theme.muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    ToolButton {
+                        icon: "plus";
+                        label: Tr.photo-larger;
+                        keys: root.keys.larger;
+                        enabled: root.shown;
+                        clicked => {
+                            root.act(PhotoAct.larger);
+                        }
+                    }
+                    // One button for both: the one that changes something.
+                    ToolButton {
+                        icon: root.fits ? "actual" : "fit";
+                        label: root.fits ? Tr.photo-actual : Tr.photo-fit;
+                        keys: root.fits ? root.keys.actual : root.keys.fit;
+                        enabled: root.shown;
+                        clicked => {
+                            root.act(root.fits ? PhotoAct.actual : PhotoAct.fit);
+                        }
+                    }
+                    Divider { }
+                    ToolButton {
+                        icon: "turn-left";
+                        label: Tr.photo-turn-left;
+                        keys: root.keys.turn-left;
+                        enabled: root.shown;
+                        clicked => {
+                            root.act(PhotoAct.turn-left);
+                        }
+                    }
+                    ToolButton {
+                        icon: "turn-right";
+                        label: Tr.photo-turn-right;
+                        keys: root.keys.turn-right;
+                        enabled: root.shown;
+                        clicked => {
+                            root.act(PhotoAct.turn-right);
+                        }
+                    }
+                    Divider { }
+                    ToolButton {
+                        icon: root.slideshow ? "pause" : "play";
+                        label: root.slideshow ? Tr.photo-slideshow-stop : Tr.photo-slideshow;
+                        keys: root.keys.slideshow;
+                        enabled: root.several;
+                        clicked => {
+                            root.act(PhotoAct.slideshow);
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    padding-top: (root.bar-height - 32px) / 2;
+                    padding-bottom: self.padding-top;
+                    spacing: 2px;
+                    alignment: end;
+
+                    Text {
+                        text: root.place;
+                        font-size: Theme.font-small;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                    }
+                    Divider { }
+                    ToolButton {
+                        icon: "info";
+                        label: Tr.photo-facts;
+                        keys: root.keys.facts;
+                        clicked => {
+                            root.act(PhotoAct.facts);
+                        }
+                    }
+                    ToolButton {
+                        icon: root.fills-screen ? "full-screen-leave" : "full-screen";
+                        label: root.fills-screen ? Tr.photo-full-screen-leave : Tr.photo-full-screen;
+                        keys: root.keys.full-screen;
+                        clicked => {
+                            root.act(PhotoAct.full-screen);
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.border;
+            }
+        }
+    }
+}

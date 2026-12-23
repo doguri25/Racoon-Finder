@@ -550,7 +550,7 @@ impl AppState {
         self.drag_mods = mods;
     }
 
-    /// What a drop does without a modifier key (보기 ▸ 설정 ▸ 끌어 놓기: …).
+    /// What a drop does without a modifier key (보기 ▸ 설정 ▸ 끌어 놓기).
     pub fn drag_default(&self) -> DragDefault {
         self.drag_default
     }

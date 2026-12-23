@@ -56,6 +56,7 @@ command-unpack-beside = 압축 파일 옆에 풀기
 # 압축 파일을 만드는 창을 연다 (ARC-03). 묻지 않고 만드는 항목은 pack.ftl의 pack-into.
 command-pack = 압축하기…
 command-quick-look = 빠른 보기
+command-show-photos = 사진 뷰어로 보기
 command-open-terminal = 터미널에서 열기
 # 여러 폴더의 항목을 모은 목록에서: 항목이 든 폴더를 새 탭에 연다.
 command-open-location = 파일 위치 열기
@@ -202,10 +203,11 @@ encoding-chinese-simplified = 중국어 간체 (GBK)
 encoding-chinese-traditional = 중국어 번체 (Big5)
 encoding-western = 서유럽 (CP437)
 view-settings = 설정
-view-drop-move = 끌어 놓기: 이동
-view-drop-copy = 끌어 놓기: 복사
-view-drop-system = 끌어 놓기: OS 방식
-view-drop-ask = 끌어 놓기: 매번 묻기
+view-drop-menu = 끌어 놓기
+view-drop-move = 이동
+view-drop-copy = 복사
+view-drop-system = OS 방식
+view-drop-ask = 매번 묻기
 view-show-thumbnails = 썸네일 보이기
 view-long-press-menu = 길게 누르기
 view-long-press = 길게 눌러 메뉴 열기
@@ -226,6 +228,12 @@ view-archives = 압축 파일
 view-archives-here = 폴더처럼 열기
 view-archives-mac-files = macOS 정보 파일 숨기기
 view-archives-compose = 풀어진 한글 이름 합치기
+# 사진 뷰어 (VIEW-04): 열기가 여는 곳과, 슬라이드쇼에서 사진 한 장이 보이는 시간.
+view-photos = 사진
+view-photos-on-open = 두 번 누르면 사진 뷰어로 열기
+view-slideshow-3 = 슬라이드쇼 3초마다
+view-slideshow-5 = 슬라이드쇼 5초마다
+view-slideshow-10 = 슬라이드쇼 10초마다
 # 탐색기 대체 (Windows에만 있다, WINX-01·07·08). 아래 두 줄은 켤 수 없는 이유.
 view-winx = 탐색기 대체 (실험적)
 view-winx-on = 켜기
@@ -334,6 +342,23 @@ sidebar-insert-here = 끼워 넣을 자리
 preview-title = 미리 보기
 preview-nothing = 미리 볼 항목이 없습니다
 toast-close = 알림 닫기
+
+## 사진 뷰어의 단추
+
+photo-previous = 이전 사진
+photo-next = 다음 사진
+photo-smaller = 축소
+photo-larger = 확대
+photo-fit = 창에 맞추기
+photo-actual = 실제 크기
+photo-turn-left = 왼쪽으로 돌리기
+photo-turn-right = 오른쪽으로 돌리기
+photo-slideshow = 슬라이드쇼
+photo-slideshow-stop = 슬라이드쇼 멈추기
+photo-facts = 사진 정보
+photo-full-screen = 전체 화면
+photo-full-screen-leave = 전체 화면 끝내기
+photo-reading = 사진을 읽는 중…
 
 ## 트레이 아이콘의 메뉴
 
