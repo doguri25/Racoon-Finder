@@ -94,8 +94,11 @@ mod tests {
 
     use rf_core::{EntryKind, VPath};
     use rf_vfs::VisibilityFilter;
+    use slint::ComponentHandle as _;
 
     use super::*;
+    use crate::controller::testkit::Bench;
+    use crate::preview::PreviewImage;
 
     fn request(generation: u64) -> PreviewRequest {
         PreviewRequest {
@@ -104,6 +107,7 @@ mod tests {
                 .expect("a local path"),
             kind: EntryKind::File,
             filter: VisibilityFilter::default(),
+            moves: false,
         }
     }
 
@@ -141,6 +145,67 @@ mod tests {
             },
         );
         (previewer, starts, answers)
+    }
+
+    /// In the app: the frames of an animation follow one another in quick look, each when the one
+    /// before it has had its time, and stop as it closes and while the window does not show.
+    #[test]
+    fn quick_look_goes_through_the_frames_of_an_animation() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let gif = [rf_core::Entry::new("a.gif", EntryKind::File)];
+        let bench = Bench::new(dir.path(), dir.path(), dir.path(), &gif, (1280.0, 800.0));
+        let c = bench.controller();
+        let content = |width: u32, frames: &[u32]| {
+            let pixels = |width| slint::SharedPixelBuffer::new(width, 1);
+            PreviewContent::Image(PreviewImage {
+                pixels: pixels(width),
+                width,
+                height: 1,
+                // Each is over as soon as the timer runs.
+                frames: frames
+                    .iter()
+                    .map(|width| (pixels(*width), Duration::ZERO))
+                    .collect(),
+            })
+        };
+        let answer = |content| {
+            c.update(|state| {
+                let generation = state.preview().expect("the file").generation;
+                let previewed = Previewed {
+                    generation,
+                    content,
+                };
+                state.previewed(previewed, Instant::now())
+            });
+        };
+        let width = || bench.window.get_preview().image.size().width;
+        let later = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+            width()
+        };
+        let quick_look = || bench.window.invoke_command("quick-look".into());
+        quick_look();
+        assert!(bench.window.get_quick_look());
+        answer(content(9, &[]));
+        assert_eq!((width(), later()), (9, 9));
+        answer(content(1, &[1, 2, 3]));
+        assert_eq!(width(), 1);
+        assert_eq!([later(), later(), later()], [2, 3, 1]);
+        // Hidden, it waits; shown again, it goes on.
+        bench.window.hide().expect("hidden");
+        later();
+        assert!(!c.frame_timer.running());
+        bench.window.show().expect("shown");
+        c.redraw();
+        assert!(c.frame_timer.running());
+        c.update(|state| {
+            state.close_quick_look();
+            Vec::new()
+        });
+        assert!(!c.frame_timer.running());
+        assert_eq!(width(), 0);
+        bench.finish();
     }
 
     const WAIT: Duration = Duration::from_secs(10);

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use rf_core::VPath;
 
+use super::motion::Playing;
 use super::photo::{Held, Loaded, NoPhoto, Photos, Pixels, Placed, Read, Step, View, ZOOM_STEP};
 use crate::keys::ViewerKey;
 
@@ -105,9 +106,8 @@ pub struct Viewer {
     since: Option<Instant>,
     /// The next photo was read, and there was no room to keep it.
     next_unkept: bool,
-    /// The frame of an animation that shows, and until when.
-    frame: usize,
-    frame_until: Option<Instant>,
+    /// The frame of an animation that shows.
+    playing: Playing,
 }
 
 impl Viewer {
@@ -130,8 +130,7 @@ impl Viewer {
             slideshow: false,
             since: None,
             next_unkept: false,
-            frame: 0,
-            frame_until: None,
+            playing: Playing::default(),
         };
         let read = viewer.read(Duration::ZERO);
         (viewer, read)
@@ -202,8 +201,9 @@ impl Viewer {
 
     /// The pixels of `loaded` that show it: the frame of an animation, or the level that fits.
     fn pixels<'a>(&self, loaded: &'a Loaded) -> Option<(usize, &'a Pixels)> {
-        if let Some((frame, _)) = loaded.frames.get(self.frame) {
-            return Some((self.frame, frame));
+        let frame = self.playing.frame();
+        if let Some((pixels, _)) = loaded.frames.get(frame) {
+            return Some((frame, pixels));
         }
         let level = self.view.level(loaded.levels.iter().map(Pixels::width));
         Some((level, loaded.levels.get(level)?))
@@ -295,8 +295,7 @@ impl Viewer {
     /// Another photo is the one shown.
     fn arrive(&mut self, now: Instant) {
         self.next_unkept = false;
-        self.frame = 0;
-        self.frame_until = None;
+        self.playing = Playing::default();
         self.since = None;
         if self.held.get(self.photos.at()).is_some() {
             self.appear(now);
@@ -306,14 +305,17 @@ impl Viewer {
     /// The photo it is at was read: it comes on screen.
     fn appear(&mut self, now: Instant) {
         self.since = Some(now);
-        self.frame = 0;
-        let shown = self
-            .loaded()
-            .map(|photo| (photo.width, photo.height, frame_time(photo, 0)));
-        self.frame_until = None;
-        if let Some((width, height, frame)) = shown {
+        let shown = self.loaded().map(|photo| {
+            (
+                photo.width,
+                photo.height,
+                Playing::start(&photo.frames, now),
+            )
+        });
+        self.playing = Playing::default();
+        if let Some((width, height, playing)) = shown {
             self.view.show(width, height);
-            self.frame_until = frame.map(|shows| now + shows);
+            self.playing = playing;
         }
     }
 
@@ -391,20 +393,11 @@ impl Viewer {
 
     /// The next frame of the animation on screen, when it is time.
     fn animate(&mut self, now: Instant) {
-        let Some(until) = self.frame_until.filter(|until| *until <= now) else {
-            return;
-        };
-        let frame = self.frame + 1;
-        let next = self.loaded().and_then(|photo| {
-            let frame = if frame < photo.frames.len() { frame } else { 0 };
-            Some((frame, frame_time(photo, frame)?))
-        });
-        self.frame_until = next.map(|(_, shows)| {
-            // On time, unless it fell behind (the computer slept).
-            let next = until + shows;
-            if next > now { next } else { now + shows }
-        });
-        self.frame = next.map_or(0, |(frame, _)| frame);
+        let mut playing = self.playing;
+        if let Some(photo) = self.loaded() {
+            playing.tick(&photo.frames, now);
+        }
+        self.playing = playing;
     }
 
     /// When [`Viewer::tick`] is to be called; `None` while nothing changes by itself.
@@ -419,7 +412,7 @@ impl Viewer {
                 || self.next_unkept
                 || self.fills_the_room()
         });
-        self.frame_until.into_iter().chain(next).min()
+        self.playing.until().into_iter().chain(next).min()
     }
 
     /// It is `now`: the animation and the slideshow go on.
@@ -448,9 +441,4 @@ impl Viewer {
     pub fn pan(&mut self, x: f64, y: f64) {
         self.view.pan(x, y);
     }
-}
-
-/// How long the frame numbered `frame` of `photo` shows; `None` for a photo that does not move.
-fn frame_time(photo: &Loaded, frame: usize) -> Option<Duration> {
-    photo.frames.get(frame).map(|(_, shows)| *shows)
 }

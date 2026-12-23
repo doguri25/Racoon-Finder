@@ -13,6 +13,9 @@
 //!   [`Limits::PREVIEW`] and made at most [`MAX_SIDE`] pixels on its long side. One past the limits
 //!   is not decoded ([`PreviewContent::TooLarge`]: its size shows). A drawing (SVG) that cannot be
 //!   drawn shows as the text it is.
+//! - Of a picture that can be an animation, quick look asks for the frames too, once it shows
+//!   ([`PreviewRequest::moves`]): they are read within [`MOTION_BYTES`], and one with more stays
+//!   still.
 //! - Any other file is read for its first [`TEXT_BYTES`]: a byte order mark (UTF-8, UTF-16)
 //!   names the encoding, or it is guessed (UTF-8, EUC-KR, `Shift_JIS`, `windows-1252` …;
 //!   [`rf_search::text_encoding`]), and `encoding_rs` decodes it. Bytes that are not text (a NUL, or many control characters) make
@@ -26,7 +29,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::time::Duration;
 
 use rf_core::{Attributes, EntryKind, ErrorKind, VPath};
-use rf_preview::{Limits, PictureKind, Refused, guarded};
+use rf_preview::{Limits, PictureKind, Pixels, Refused, guarded};
 use rf_vfs::{CancelToken, Provider, Vfs, VisibilityFilter};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
@@ -37,6 +40,8 @@ use crate::loader::is_locked;
 pub const PREVIEW_DELAY: Duration = Duration::from_millis(100);
 /// The most pixels an image preview has on its long side; a larger image is made smaller.
 pub const MAX_SIDE: u32 = 1600;
+/// The memory the frames of an animation take at most in quick look.
+pub const MOTION_BYTES: u64 = 128 * 1024 * 1024;
 /// How much of a file a text preview reads: its first 256 KB.
 pub const TEXT_BYTES: usize = 256 * 1024;
 /// The most characters a line of a text preview keeps; the rest of a longer one is cut off.
@@ -54,6 +59,9 @@ pub struct PreviewRequest {
     pub path: VPath,
     pub kind: EntryKind,
     pub filter: VisibilityFilter,
+    /// The frames of its animation are asked for: the picture shows already. The answer for one
+    /// that does not move, or is too long, is [`PreviewContent::Plain`].
+    pub moves: bool,
 }
 
 /// A preview the worker made for the request with `generation`.
@@ -88,13 +96,15 @@ pub enum PreviewContent {
     Unavailable,
 }
 
-/// An image to show: its pixels, at most [`MAX_SIDE`] on the long side, and the size the image
-/// has (turned as its file says to show it).
+/// An image to show: its pixels, at most [`MAX_SIDE`] on the long side, the size the image has
+/// (turned as its file says to show it), and the frames of an animation as large as they are, when
+/// they were asked for ([`PreviewRequest::moves`]).
 #[derive(Clone)]
 pub struct PreviewImage {
     pub pixels: SharedPixelBuffer<Rgba8Pixel>,
     pub width: u32,
     pub height: u32,
+    pub frames: Vec<(SharedPixelBuffer<Rgba8Pixel>, Duration)>,
 }
 
 impl fmt::Debug for PreviewImage {
@@ -103,6 +113,7 @@ impl fmt::Debug for PreviewImage {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("shown", &(self.pixels.width(), self.pixels.height()))
+            .field("frames", &self.frames.len())
             .finish_non_exhaustive()
     }
 }
@@ -113,6 +124,7 @@ impl PartialEq for PreviewImage {
             && (self.pixels.width(), self.pixels.height())
                 == (other.pixels.width(), other.pixels.height())
             && self.pixels.as_bytes() == other.pixels.as_bytes()
+            && self.frames.len() == other.frames.len()
     }
 }
 
@@ -162,19 +174,20 @@ pub fn make_preview(
             MAX_ITEMS_COUNTED,
         );
     }
-    file_preview(provider.as_ref(), &request.path, cancel)
+    file_preview(provider.as_ref(), request, cancel)
 }
 
-/// The preview of the file at `path`: an image by its extension, else its first part as text.
+/// The preview of the file `request` names: an image by its extension, else its first part as text.
 /// `None` when `cancel` stopped it, which it looks at before it opens the file, after it read
 /// it, and between the steps of an image's decoding ([`picture`]). A file stored online
 /// only is not opened: the listing the state went by may be older than a cloud drive taking its
 /// content away, so it asks again first.
 fn file_preview(
     provider: &dyn Provider,
-    path: &VPath,
+    request: &PreviewRequest,
     cancel: &CancelToken,
 ) -> Option<PreviewContent> {
+    let path = &request.path;
     if cancel.is_cancelled() {
         return None;
     }
@@ -199,7 +212,7 @@ fn file_preview(
         return Some(PreviewContent::Unavailable);
     }
     if let Some(kind) = path.file_name().and_then(PictureKind::of_name) {
-        return picture_preview(&mut stream, length, kind, cancel);
+        return picture_preview(&mut stream, length, kind, request.moves, cancel);
     }
     let wanted = usize::try_from(length).map_or(TEXT_BYTES, |length| length.min(TEXT_BYTES));
     let mut head = Vec::with_capacity(wanted);
@@ -226,12 +239,13 @@ fn text_preview(head: &[u8], whole: bool) -> PreviewContent {
     }
 }
 
-/// The preview of the picture `stream` holds (`length` bytes), called one of `kind`; `None` when
-/// `cancel` stopped it.
+/// The preview of the picture `stream` holds (`length` bytes), called one of `kind`, or its frames
+/// (`moves`); `None` when `cancel` stopped it.
 fn picture_preview(
     stream: &mut dyn Read,
     length: u64,
     kind: PictureKind,
+    moves: bool,
     cancel: &CancelToken,
 ) -> Option<PreviewContent> {
     // What is read could be less than the file says it has: nothing is read of one too large.
@@ -244,6 +258,10 @@ fn picture_preview(
         Err(_) if cancel.is_cancelled() => return None,
         Err(_) => return Some(PreviewContent::Unavailable),
     };
+    if moves {
+        let moving = moving(&bytes, kind, cancel).map(PreviewContent::Image);
+        return (!cancel.is_cancelled()).then(|| moving.unwrap_or(PreviewContent::Plain));
+    }
     match picture(&bytes, kind, Limits::PREVIEW, cancel) {
         Ok(image) => Some(PreviewContent::Image(image)),
         Err(Refused::Broken) if kind == PictureKind::Svg && !bytes.is_empty() => {
@@ -264,6 +282,32 @@ fn refusal(refused: Refused) -> Option<PreviewContent> {
     }
 }
 
+/// The animation `bytes` hold, called one of `kind`; `None` when it does not move, is too long or
+/// was stopped.
+fn moving(bytes: &[u8], kind: PictureKind, cancel: &CancelToken) -> Option<PreviewImage> {
+    let frames = rf_preview::motion(bytes, kind, Limits::PREVIEW, MOTION_BYTES, cancel)?;
+    // Each goes as its copy is made, so that no more than one is there twice.
+    let frames: Vec<_> = frames
+        .into_iter()
+        .map(|frame| {
+            let Pixels {
+                width,
+                height,
+                rgba,
+            } = &frame.pixels;
+            let pixels = SharedPixelBuffer::clone_from_slice(rgba, *width, *height);
+            (pixels, frame.shows)
+        })
+        .collect();
+    let (first, _) = frames.first()?;
+    Some(PreviewImage {
+        pixels: first.clone(),
+        width: first.width(),
+        height: first.height(),
+        frames,
+    })
+}
+
 /// The picture `bytes` hold, called one of `kind`, within `limits` and at most [`MAX_SIDE`] pixels
 /// on its long side.
 pub fn picture(
@@ -278,6 +322,7 @@ pub fn picture(
         pixels: SharedPixelBuffer::clone_from_slice(&shown.rgba, shown.width, shown.height),
         width: picture.width,
         height: picture.height,
+        frames: Vec::new(),
     })
 }
 
@@ -548,6 +593,7 @@ mod tests {
             path: vpath(path),
             kind,
             filter: VisibilityFilter::default(),
+            moves: false,
         }
     }
 
@@ -619,6 +665,39 @@ mod tests {
             }
             other => panic!("not an image: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_frames_of_an_animation_come_when_they_are_asked_for() {
+        let dir = scratch();
+        let mut gif = Vec::new();
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+        for shade in [0, 120, 240] {
+            let frame = RgbaImage::from_pixel(20, 10, Rgba([shade, 0, 0, 255]));
+            let delay = image::Delay::from_numer_denom_ms(70, 1);
+            encoder
+                .encode_frame(image::Frame::from_parts(frame, 0, 0, delay))
+                .expect("encoded");
+        }
+        drop(encoder);
+        let gif = write(dir.path(), "a.gif", &gif);
+        let png = write(dir.path(), "a.png", &encoded(30, 20, ImageFormat::Png));
+        let made = |path: &Path, moves| {
+            let asked = PreviewRequest {
+                moves,
+                ..request(path, EntryKind::File)
+            };
+            make_preview(&asked, &Vfs::with_local(), &CancelToken::new()).expect("not stopped")
+        };
+        for (moves, frames) in [(false, 0), (true, 3)] {
+            let PreviewContent::Image(image) = made(&gif, moves) else {
+                panic!("not an image");
+            };
+            assert_eq!((image.width, image.height), (20, 10));
+            assert_eq!(image.frames.len(), frames);
+        }
+        // One that does not move has none.
+        assert_eq!(made(&png, true), PreviewContent::Plain);
     }
 
     #[test]

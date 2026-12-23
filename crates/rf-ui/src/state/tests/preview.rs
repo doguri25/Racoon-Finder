@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::keys::QuickLookKey;
-use crate::preview::{PreviewContent, Previewed};
+use crate::preview::{PreviewContent, PreviewImage, Previewed};
 use crate::words;
 use rf_vfs::Change;
 
@@ -69,19 +69,25 @@ fn the_panel_follows_the_active_pane_s_cursor_the_list_s_own_too() {
     assert_eq!(second.kind, EntryKind::File);
     assert!(second.generation > first.generation);
     // The answer for the folder came late: it is dropped.
-    state.previewed(Previewed {
-        generation: first.generation,
-        content: PreviewContent::Folder {
-            items: 3,
-            more: false,
+    state.previewed(
+        Previewed {
+            generation: first.generation,
+            content: PreviewContent::Folder {
+                items: 3,
+                more: false,
+            },
         },
-    });
+        Instant::now(),
+    );
     assert_eq!(state.preview().expect("shown").content, None);
     let text = PreviewContent::Plain;
-    state.previewed(Previewed {
-        generation: second.generation,
-        content: text.clone(),
-    });
+    state.previewed(
+        Previewed {
+            generation: second.generation,
+            content: text.clone(),
+        },
+        Instant::now(),
+    );
     let shown = state.preview().expect("shown");
     assert_eq!(shown.content, Some(&text));
     assert_eq!(shown.generation, second.generation);
@@ -192,6 +198,96 @@ fn space_opens_quick_look_and_the_arrows_go_from_file_to_file() {
     assert!(state.quick_look_open());
     state.key(Command::QuickLook, NONE, Paging::rows(10), Instant::now());
     assert!(!state.quick_look_open());
+}
+
+/// A picture whose pixels are `width` wide, or an animation: a frame for each of `frames`.
+fn image(width: u32, frames: &[u32]) -> PreviewContent {
+    let pixels = |width| slint::SharedPixelBuffer::new(width, 1);
+    PreviewContent::Image(PreviewImage {
+        pixels: pixels(width),
+        width,
+        height: 1,
+        frames: frames
+            .iter()
+            .map(|width| (pixels(*width), Duration::from_millis(100)))
+            .collect(),
+    })
+}
+
+/// The request for the frames of the item `request` was for.
+fn frames_of(request: &PreviewRequest) -> PreviewRequest {
+    PreviewRequest {
+        moves: true,
+        ..request.clone()
+    }
+}
+
+#[test]
+fn quick_look_moves_an_animation_and_stops_it_when_closed() {
+    let left = vec![file("a.gif"), file("b.jpg"), file("c.png")];
+    let (mut state, effects) = with_panel(left, vec![]);
+    let now = Instant::now();
+    let answer = |state: &mut AppState, to: &PreviewRequest, content| {
+        let generation = to.generation;
+        state.previewed(
+            Previewed {
+                generation,
+                content,
+            },
+            now,
+        );
+        state.follow_preview()
+    };
+    let shown = |state: &AppState| match state.preview().map(|shown| (shown.content, shown.frame)) {
+        Some((Some(PreviewContent::Image(image)), frame)) => (image.frames.len(), frame),
+        other => panic!("no picture: {other:?}"),
+    };
+    // The panel shows it still.
+    let gif = the_preview(&effects);
+    assert!(!gif.moves);
+    assert_eq!(answer(&mut state, &gif, image(9, &[])), []);
+    assert_eq!(state.preview_frame_due(), None);
+
+    // Quick look asks for its frames, once, and keeps the picture meanwhile.
+    press(&mut state, " ", NONE);
+    assert_eq!(state.follow_preview(), [Effect::Preview(frames_of(&gif))]);
+    assert_eq!(state.follow_preview(), []);
+    assert_eq!(shown(&state), (0, 0));
+    assert_eq!(answer(&mut state, &gif, image(9, &[9, 8, 7])), []);
+    assert_eq!(shown(&state), (3, 0));
+    let ms = Duration::from_millis;
+    assert_eq!(state.preview_frame_due(), Some(now + ms(100)));
+    state.next_preview_frame(now + ms(99));
+    assert_eq!(shown(&state), (3, 0));
+    for (at, frame) in [(100, 1), (200, 2), (300, 0), (400, 1)] {
+        state.next_preview_frame(now + ms(at));
+        assert_eq!(shown(&state), (3, frame));
+    }
+
+    // Closed, it is the still picture again, and its frames are let go.
+    state.quick_look_key(QuickLookKey::Close);
+    assert_eq!(state.follow_preview(), []);
+    assert_eq!((shown(&state), state.preview_frame_due()), ((0, 0), None));
+    // Closed while they are read, that stops, and what comes late is nothing.
+    press(&mut state, " ", NONE);
+    assert_eq!(state.follow_preview(), [Effect::Preview(frames_of(&gif))]);
+    state.quick_look_key(QuickLookKey::Close);
+    assert_eq!(state.follow_preview(), [Effect::StopPreview]);
+    assert_eq!(answer(&mut state, &gif, image(9, &[9, 8])), []);
+    assert_eq!(shown(&state), (0, 0));
+
+    // A photo that cannot move is not asked again, one that could and does not only once.
+    press(&mut state, " ", NONE);
+    state.follow_preview();
+    state.quick_look_key(QuickLookKey::Next);
+    let photo = the_preview(&state.follow_preview());
+    assert_eq!(answer(&mut state, &photo, image(5, &[])), []);
+    state.quick_look_key(QuickLookKey::Next);
+    let png = the_preview(&state.follow_preview());
+    let asked = answer(&mut state, &png, image(5, &[]));
+    assert_eq!(asked, [Effect::Preview(frames_of(&png))]);
+    assert_eq!(answer(&mut state, &png, PreviewContent::Plain), []);
+    assert_eq!((shown(&state), state.preview_frame_due()), ((0, 0), None));
 }
 
 #[test]

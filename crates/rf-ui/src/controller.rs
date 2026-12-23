@@ -2424,6 +2424,8 @@ pub struct Controller {
     previewer: Previewer,
     /// The models of the preview's view.
     preview: PreviewModels,
+    /// Runs until the next frame of the animation in quick look.
+    frame_timer: slint::Timer,
     /// The photo viewer (VIEW-04).
     photos: PhotoPlace,
     /// The thumbnails of the icon views, and the icon size of Ctrl+wheel and a pinch.
@@ -2651,11 +2653,14 @@ impl Controller {
                     PREVIEW_DELAY,
                     move |request, cancel| preview::make_preview(request, &vfs, cancel),
                     move |previewed| {
-                        post(id, move |c| c.update(|state| state.previewed(previewed)));
+                        post(id, move |c| {
+                            c.update(|state| state.previewed(previewed, Instant::now()));
+                        });
                     },
                 )
             },
             preview: PreviewModels::default(),
+            frame_timer: slint::Timer::default(),
             photos: PhotoPlace::new(id, shared.files.readable(), shared.photo_kept),
             thumber,
             measurer: measurer(id, shared.files.readable()),
@@ -4903,11 +4908,7 @@ impl Controller {
                 rows.sync(&state.trees()[tree], state.places());
             }
             window.set_tree_cursor(self.sidebar_cursor(state));
-            window.set_preview(self.preview.view(
-                state.preview(),
-                state.show_extensions(),
-                &self.tz.borrow(),
-            ));
+            self.show_preview(&window, state);
             window.set_quick_look(state.quick_look_open());
             ui_bridge::show_item_menu(&window, state.item_menu());
             let links = state.item_links();
@@ -4924,6 +4925,37 @@ impl Controller {
             self.scroll_to(side, row);
         }
         self.schedule_thumbs();
+    }
+
+    /// Shows what the preview panel and quick look show, and the next frame of an animation when it
+    /// is time for it ([`AppState::next_preview_frame`]). A window that does not show moves nothing.
+    fn show_preview(&self, window: &MainWindow, state: &AppState) {
+        window.set_preview(self.preview.view(
+            state.preview(),
+            state.show_extensions(),
+            &self.tz.borrow(),
+        ));
+        let visible = window.window().is_visible();
+        let Some(due) = state.preview_frame_due().filter(|_| visible) else {
+            return self.frame_timer.stop();
+        };
+        let id = self.id;
+        let wait = due.saturating_duration_since(Instant::now());
+        self.frame_timer
+            .start(TimerMode::SingleShot, wait, move || {
+                with(id, Controller::next_preview_frame);
+            });
+    }
+
+    /// The next frame of the animation in quick look.
+    fn next_preview_frame(&self) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        if let Some(state) = self.state.borrow_mut().as_mut() {
+            state.next_preview_frame(Instant::now());
+            self.show_preview(&window, state);
+        }
     }
 
     /// The language of the run changed (I18N-01, [`i18n::switch`]): every window of this

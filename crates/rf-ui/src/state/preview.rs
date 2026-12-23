@@ -20,6 +20,10 @@
 //! back when the window is wide enough; the first time, a notice says so. Turned on by the user
 //! (Alt+P, the menu) while the window is too narrow, it says so every time.
 //!
+//! An animation moves in quick look: once its picture shows there, its frames are asked for (the
+//! same request, [`PreviewRequest::moves`]), and [`AppState::next_preview_frame`] goes through them
+//! until quick look closes, which lets them go. The panel behind shows the same frame.
+//!
 //! Quick look opens on Space (and ⌘Y on macOS; while a name is being typed Space types, see
 //! `keys::pane_command`) over the item, and takes every key while it shows
 //! ([`AppState::quick_look_key`]): ← and → put the cursor on the file before or after, in the
@@ -27,11 +31,13 @@
 //! ⌘Y close it. It closes too when there is nothing left to show, when a window opens over the
 //! main window, and when the active pane, its tab or its folder changes.
 
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use rf_core::{Attributes, Entry, EntryKind, VPath};
+use rf_preview::PictureKind;
 use rf_vfs::VisibilityFilter;
 
+use super::motion::{Frames, Playing};
 use super::{AppState, Effect};
 use crate::keys::QuickLookKey;
 use crate::pane::{TabPlace, next_generation};
@@ -75,6 +81,46 @@ struct Shown {
     generation: u64,
     /// `None` while a worker makes it.
     content: Option<PreviewContent>,
+    motion: Motion,
+}
+
+/// The frames of the animation the preview shows, for quick look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Motion {
+    /// They are not asked for.
+    #[default]
+    Unasked,
+    Asked,
+    /// They are in the image that shows, or it has none.
+    Known(Playing),
+}
+
+impl Shown {
+    /// Whether a worker makes something of it.
+    fn waits(&self) -> bool {
+        self.content.is_none() || self.motion == Motion::Asked
+    }
+
+    /// The frames of the animation, and the one that shows.
+    fn playing(&mut self) -> Option<(&Frames, &mut Playing)> {
+        match (&self.content, &mut self.motion) {
+            (Some(PreviewContent::Image(image)), Motion::Known(playing)) => {
+                Some((&image.frames, playing))
+            }
+            _ => None,
+        }
+    }
+
+    /// The request for it, or for the frames of its animation (`moves`).
+    fn request(&self, moves: bool) -> PreviewRequest {
+        PreviewRequest {
+            generation: self.generation,
+            path: self.target.path.clone(),
+            kind: self.target.kind,
+            filter: self.target.filter,
+            moves,
+        }
+    }
 }
 
 /// What makes an item another one for the preview: a change of any of these is previewed anew.
@@ -105,6 +151,8 @@ pub struct PreviewShown<'a> {
     pub content: Option<&'a PreviewContent>,
     /// The generation of the item's request: a new one for every item shown.
     pub generation: u64,
+    /// The number of the frame that shows of an animation, among those of its image.
+    pub frame: usize,
 }
 
 impl AppState {
@@ -115,7 +163,28 @@ impl AppState {
             entry: &shown.entry,
             content: shown.content.as_ref(),
             generation: shown.generation,
+            frame: match shown.motion {
+                Motion::Known(playing) => playing.frame(),
+                _ => 0,
+            },
         })
+    }
+
+    /// When the next frame of the animation in quick look is to show
+    /// ([`AppState::next_preview_frame`]); `None` while nothing moves.
+    pub fn preview_frame_due(&self) -> Option<Instant> {
+        match self.preview.shown.as_ref()?.motion {
+            Motion::Known(playing) => playing.until(),
+            _ => None,
+        }
+    }
+
+    /// It is `now`: the next frame of the animation in quick look shows, when it is time.
+    pub fn next_preview_frame(&mut self, now: Instant) {
+        let shown = self.preview.shown.as_mut();
+        if let Some((frames, playing)) = shown.and_then(Shown::playing) {
+            playing.tick(frames, now);
+        }
     }
 
     /// Whether quick look shows.
@@ -153,7 +222,7 @@ impl AppState {
 
     /// Whether a name is being typed to select in the active pane at `now`
     /// ([`Tab::typing`](crate::pane::Tab::typing)): a Space then types.
-    pub fn typing(&self, now: std::time::Instant) -> bool {
+    pub fn typing(&self, now: Instant) -> bool {
         self.tab(self.active).typing(now)
     }
 
@@ -169,7 +238,7 @@ impl AppState {
             // Quick look has nothing to show.
             self.preview.quick_look = None;
             return match self.preview.shown.take() {
-                Some(shown) if shown.content.is_none() => vec![Effect::StopPreview],
+                Some(shown) if shown.waits() => vec![Effect::StopPreview],
                 _ => Vec::new(),
             };
         };
@@ -178,27 +247,16 @@ impl AppState {
         {
             // The same item; its other facts (a new attribute) show as they are now.
             shown.entry = entry;
-            return Vec::new();
+            return self.follow_motion();
         }
         let generation = next_generation();
         let mut effects = Vec::new();
         let online_only = target.online_only;
         let content = if matches!(target.kind, EntryKind::File | EntryKind::Dir) && !online_only {
-            effects.push(Effect::Preview(PreviewRequest {
-                generation,
-                path: target.path.clone(),
-                kind: target.kind,
-                filter: target.filter,
-            }));
             None
         } else {
             // The request for the item before is of no use now.
-            if self
-                .preview
-                .shown
-                .as_ref()
-                .is_some_and(|shown| shown.content.is_none())
-            {
+            if self.preview.shown.as_ref().is_some_and(Shown::waits) {
                 effects.push(Effect::StopPreview);
             }
             Some(if online_only {
@@ -207,23 +265,65 @@ impl AppState {
                 PreviewContent::Plain
             })
         };
-        self.preview.shown = Some(Shown {
+        let shown = Shown {
             target,
             entry,
             generation,
             content,
-        });
+            motion: Motion::default(),
+        };
+        if shown.content.is_none() {
+            effects.push(Effect::Preview(shown.request(false)));
+        }
+        self.preview.shown = Some(shown);
         effects
     }
 
-    /// Takes what a worker made of a request ([`Effect::Preview`]): only the one for the item
-    /// shown, by its generation.
-    pub fn previewed(&mut self, previewed: Previewed) -> Vec<Effect> {
-        if let Some(shown) = &mut self.preview.shown
-            && shown.generation == previewed.generation
-            && shown.content.is_none()
-        {
+    /// Asks for the frames of the picture in quick look, when it can be an animation, and lets
+    /// them go once quick look has closed.
+    fn follow_motion(&mut self) -> Vec<Effect> {
+        let open = self.preview.quick_look.is_some();
+        let Some(shown) = &mut self.preview.shown else {
+            return Vec::new();
+        };
+        let Some(PreviewContent::Image(image)) = &mut shown.content else {
+            return Vec::new();
+        };
+        if !open {
+            image.frames = Vec::new();
+            return match std::mem::take(&mut shown.motion) {
+                Motion::Asked => vec![Effect::StopPreview],
+                _ => Vec::new(),
+            };
+        }
+        let moves =
+            PictureKind::of_name(shown.entry.shown_name()).is_some_and(PictureKind::may_move);
+        if !moves || shown.motion != Motion::Unasked {
+            return Vec::new();
+        }
+        shown.motion = Motion::Asked;
+        vec![Effect::Preview(shown.request(true))]
+    }
+
+    /// Takes what a worker made of a request ([`Effect::Preview`]), at `now`: only the one for the
+    /// item shown, by its generation, or the frames of its animation.
+    pub fn previewed(&mut self, previewed: Previewed, now: Instant) -> Vec<Effect> {
+        let Some(shown) = &mut self.preview.shown else {
+            return Vec::new();
+        };
+        if shown.generation != previewed.generation {
+            return Vec::new();
+        }
+        if shown.content.is_none() {
             shown.content = Some(previewed.content);
+        } else if shown.motion == Motion::Asked {
+            shown.motion = Motion::Known(Playing::default());
+            if let PreviewContent::Image(image) = previewed.content
+                && !image.frames.is_empty()
+            {
+                shown.motion = Motion::Known(Playing::start(&image.frames, now));
+                shown.content = Some(PreviewContent::Image(image));
+            }
         }
         Vec::new()
     }

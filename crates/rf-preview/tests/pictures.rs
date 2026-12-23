@@ -896,3 +896,143 @@ fn a_layered_picture_of_another_kind_or_cut_short_is_broken() {
         }
     }
 }
+
+/// Numbers that look random, the same ones each time.
+struct Dice(u64);
+
+impl Dice {
+    /// One below `end`.
+    fn below(&mut self, end: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % end as u64).expect("below a usize")
+    }
+}
+
+/// `bytes` with some of them changed, taken out or cut off.
+fn damaged(bytes: &[u8], dice: &mut Dice) -> Vec<u8> {
+    let mut bytes = bytes.to_vec();
+    for _ in 0..=dice.below(4) {
+        // More of the damage goes to the front, where the sizes are.
+        let end = if dice.below(2) == 0 { 64 } else { usize::MAX };
+        let at = dice.below(bytes.len().min(end));
+        match dice.below(8) {
+            0 => bytes[at] = 0xFF,
+            1 => bytes[at] = 0,
+            2 => bytes[at] ^= 1 << dice.below(8),
+            3 => bytes.insert(at, 0x7F),
+            4 if bytes.len() > 64 => {
+                let end = bytes.len().min(at + 1 + dice.below(16));
+                bytes.drain(at..end);
+            }
+            5 if dice.below(4) == 0 => bytes.truncate(at + 1),
+            _ => bytes[at] = u8::try_from(dice.below(256)).expect("a byte"),
+        }
+    }
+    bytes
+}
+
+/// The PNG `bytes` with the sums of its parts made right, so that a damaged one is read on.
+fn summed(mut bytes: Vec<u8>) -> Vec<u8> {
+    let mut at = 8;
+    while let Some(length) = bytes.get(at..at + 4) {
+        let length = u32::from_be_bytes(length.try_into().expect("four bytes")) as usize;
+        let end = at + 8 + length;
+        if end + 4 > bytes.len() {
+            break;
+        }
+        let sum = crc(&bytes[at + 4..end]).to_be_bytes();
+        bytes[end..end + 4].copy_from_slice(&sum);
+        at = end + 4;
+    }
+    bytes
+}
+
+/// Every kind of picture there is a sample of, each small.
+fn samples() -> Vec<(PictureKind, Vec<u8>)> {
+    let picture = two_halves(24, 16);
+    let facts = [
+        field(Tag::Orientation, Value::Short(vec![6])),
+        words(Tag::Model, "X-T5"),
+        ratios(Tag::ExposureTime, &[(1, 250)]),
+    ];
+    let packed = Layered {
+        packed: true,
+        ..LAYERED
+    };
+    let shapes = r##"<defs><linearGradient id="a"><stop offset="0" stop-color="#f00"/>
+        <stop offset="1" stop-color="#00f"/></linearGradient><g id="b"><circle r="9"/></g></defs>
+        <rect width="50" height="50" fill="url(#a)" opacity=".5"/>
+        <use xlink:href="#b" transform="translate(20 20) scale(2)"/>
+        <path d="M10 10 L90 10 Q50 40 10 10 z" stroke="#0f0" stroke-width="3"/>"##;
+    let mut samples = vec![
+        (PictureKind::Jpeg, photo(24, 16, &facts)),
+        (PictureKind::Gif, moving(4, 12, 50)),
+        (PictureKind::Psd, layered(LAYERED, |_, _| 9)),
+        (PictureKind::Psd, layered(packed, |_, _| 9)),
+        (PictureKind::Svg, drawing(shapes)),
+    ];
+    for (format, kind) in [
+        (ImageFormat::Png, PictureKind::Png),
+        (ImageFormat::WebP, PictureKind::WebP),
+        (ImageFormat::Bmp, PictureKind::Bmp),
+        (ImageFormat::Ico, PictureKind::Ico),
+        (ImageFormat::Tiff, PictureKind::Tiff),
+    ] {
+        samples.push((kind, encoded(&picture, format)));
+    }
+    samples
+}
+
+/// Thousands of damaged pictures: each reads within its bounds or is refused, and none takes long
+/// or ends the program.
+#[test]
+fn damaged_pictures_do_no_harm() {
+    let limits = Limits {
+        file: 1024 * 1024,
+        side: 4096,
+        pixels: 1024 * 1024,
+        bytes: 16 * 1024 * 1024,
+    };
+    let cancel = CancelToken::new();
+    let (mut read, mut refused) = (0, 0);
+    for (at, (kind, sample)) in samples().into_iter().enumerate() {
+        let mut dice = Dice(0x9E37_79B9_7F4A_7C15 + at as u64);
+        for round in 0..400 {
+            let mut bytes = damaged(&sample, &mut dice);
+            if kind == PictureKind::Png {
+                bytes = summed(bytes);
+            }
+            let began = Instant::now();
+            match read_small(&bytes, kind, limits, 256, &cancel) {
+                Ok(picture) => {
+                    let Pixels {
+                        width,
+                        height,
+                        rgba,
+                    } = &picture.pixels;
+                    assert!(*width <= 256 && *height <= 256, "{kind:?} {round}");
+                    assert_eq!(rgba.len(), *width as usize * *height as usize * 4);
+                    read += 1;
+                }
+                Err(_) => refused += 1,
+            }
+            let frames = motion(&bytes, kind, limits, 4 * 1024 * 1024, &cancel);
+            let held: usize = frames
+                .iter()
+                .flatten()
+                .map(|frame| frame.pixels.rgba.len())
+                .sum();
+            assert!(held <= 4 * 1024 * 1024, "{kind:?} {round}");
+            let _ = facts(&bytes, kind);
+            let took = began.elapsed();
+            assert!(took < Duration::from_secs(10), "{kind:?} {round}: {took:?}");
+        }
+    }
+    // Both happen often, so the damage is neither too small nor too large to say anything.
+    assert!(
+        read > 500 && refused > 500,
+        "{read} read, {refused} refused"
+    );
+}

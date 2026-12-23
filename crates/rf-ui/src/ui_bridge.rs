@@ -2253,8 +2253,9 @@ pub fn show_item_links(window: &MainWindow, links: LinkFacts, os: Os) {
 pub struct PreviewModels {
     lines: Rc<VecModel<SharedString>>,
     image: RefCell<slint::Image>,
-    /// The generation of the item whose content `lines` and `image` hold.
-    held: Cell<Option<u64>>,
+    /// The generation of the item whose content `lines` and `image` hold, and which frame of its
+    /// animation: how many it has, and the number of this one.
+    held: Cell<Option<(u64, usize, usize)>>,
 }
 
 impl fmt::Debug for PreviewModels {
@@ -2275,7 +2276,13 @@ impl PreviewModels {
         show_extensions: bool,
         tz: &TimeZone,
     ) -> PreviewView {
-        let held = preview.and_then(|shown| shown.content.map(|_| shown.generation));
+        let held = preview.and_then(|shown| {
+            let frames = match shown.content? {
+                PreviewContent::Image(image) => image.frames.len(),
+                _ => 0,
+            };
+            Some((shown.generation, frames, shown.frame))
+        });
         if self.held.replace(held) != held {
             let content = preview.and_then(|shown| shown.content);
             let lines = match content {
@@ -2287,7 +2294,9 @@ impl PreviewModels {
             self.lines.set_vec(lines);
             *self.image.borrow_mut() = match content {
                 Some(PreviewContent::Image(image)) => {
-                    slint::Image::from_rgba8(image.pixels.clone())
+                    let frame = preview.and_then(|shown| image.frames.get(shown.frame));
+                    let pixels = frame.map_or(&image.pixels, |(pixels, _)| pixels);
+                    slint::Image::from_rgba8(pixels.clone())
                 }
                 _ => slint::Image::default(),
             };

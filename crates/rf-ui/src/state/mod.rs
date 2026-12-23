@@ -74,6 +74,7 @@ mod links;
 pub mod list_menus;
 pub mod long_press;
 pub mod menu;
+pub mod motion;
 pub(crate) mod open_inside;
 mod outside;
 mod pack;

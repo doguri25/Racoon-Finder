@@ -79,6 +79,14 @@ impl PictureKind {
             .map(|(_, kind)| *kind)
     }
 
+    /// Whether a picture of this kind can be an animation ([`motion`](crate::motion)).
+    pub fn may_move(self) -> bool {
+        matches!(
+            self,
+            PictureKind::Gif | PictureKind::Png | PictureKind::WebP
+        )
+    }
+
     /// The kind of a file that begins with `bytes` and is called one of `self`: its first bytes
     /// count more than its name (a photo sent as `IMG_1.HEIC` is often a JPEG). The raw files of
     /// many cameras begin as a TIFF does and hold a small preview in it, so they stay what their
