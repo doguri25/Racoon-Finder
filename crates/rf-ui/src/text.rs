@@ -4,7 +4,7 @@
 //! It goes by steps, each of some megabytes at most, so that what is wanted sooner never waits long
 //! for what takes a while: rows come before a copy, a copy before a search, and the lines are
 //! counted in the time that is left. The thread it runs on is
-//! [`TextReader`](crate::controller::TextReader)'s.
+//! [`FileReader`](crate::file_reader::FileReader)'s.
 
 use std::io::{Cursor, Read as _};
 use std::time::{Duration, Instant, SystemTime};
@@ -14,6 +14,7 @@ use rf_core::{Attributes, VPath};
 use rf_preview::text::{Hit, Spot, TextError, TextFile};
 use rf_vfs::{CancelToken, ReadStream, Vfs};
 
+use crate::file_reader::{OpenFile, Tell};
 use crate::loader::{followed, is_locked};
 use crate::state::text_search::{Ended, Hits, MOST_HITS, Point, Search};
 use crate::state::text_viewer::{Ask, FileFacts, NoText, Place, ReadRows, Told};
@@ -128,21 +129,36 @@ fn unpacked(
     }
 }
 
-impl OpenText {
-    /// What is known of the file.
-    pub fn facts(&self) -> FileFacts {
-        FileFacts {
-            encoding: self.file.encoding(),
-            start: self.file.start(),
-            end: self.file.end(),
-            lines: self.file.lines(),
-            counted: self.file.is_counted(),
-            stale: self.replaced || self.file.is_stale(),
+impl OpenFile for OpenText {
+    /// The encoding that was chosen, or none.
+    type How = Option<&'static Encoding>;
+    type Ask = Ask;
+    type Told = Told;
+
+    const THREAD: &'static str = "rf-ui-text";
+
+    fn open(
+        path: &VPath,
+        encoding: Self::How,
+        vfs: &Vfs,
+        cancel: &CancelToken,
+        tell: &Tell<Told>,
+    ) -> Option<OpenText> {
+        let opened = open(path, encoding, vfs, cancel);
+        let facts = opened.as_ref().map(OpenText::facts).map_err(|why| *why);
+        tell(Told::Opened(facts));
+        opened.ok()
+    }
+
+    fn failed(opened: bool) -> Told {
+        if opened {
+            Told::Failed(TextError::Gone, None)
+        } else {
+            Told::Opened(Err(NoText::Unavailable))
         }
     }
 
-    /// Does `ask` in one of the next steps.
-    pub fn ask(&mut self, ask: Ask) {
+    fn ask(&mut self, ask: Ask) {
         match ask {
             Ask::Rows(rows) => self.rows = Some(rows),
             Ask::Search(search) => self.search = Some(Looking::new(search)),
@@ -152,9 +168,7 @@ impl OpenText {
         }
     }
 
-    /// Takes the next step and gives what came of it, which may be nothing yet; `None` when there
-    /// is nothing left to do.
-    pub fn step(&mut self) -> Option<Vec<Told>> {
+    fn step(&mut self) -> Option<Vec<Told>> {
         if let Some(read) = self.rows.take() {
             match self.page(read) {
                 Ok(Some(told)) => return Some(vec![told]),
@@ -191,6 +205,20 @@ impl OpenText {
             });
         }
         (!self.counted).then(|| self.count())
+    }
+}
+
+impl OpenText {
+    /// What is known of the file.
+    pub fn facts(&self) -> FileFacts {
+        FileFacts {
+            encoding: self.file.encoding(),
+            start: self.file.start(),
+            end: self.file.end(),
+            lines: self.file.lines(),
+            counted: self.file.is_counted(),
+            stale: self.replaced || self.file.is_stale(),
+        }
     }
 
     /// Counts the lines of the next part of the file.

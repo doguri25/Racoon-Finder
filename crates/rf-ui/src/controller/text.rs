@@ -22,15 +22,15 @@ use slint::{
 };
 
 use super::persist::{WindowKept, density_number, theme_number};
-use super::text_reader::TextReader;
 use super::{Controller, post, with};
+use crate::file_reader::FileReader;
 use crate::keys::{self, Mods, TextKey};
 use crate::settings::TextSettings;
+use crate::state::finding::{Tally, Wording};
 use crate::state::text_lines::Widths;
-use crate::state::text_viewer::{
-    Bar, Note, ScreenLine, Showing, Tally, TextEffect, TextViewer, Told, Wording,
-};
+use crate::state::text_viewer::{Bar, Note, ScreenLine, Showing, TextEffect, TextViewer, Told};
 use crate::state::{AppState, ClipboardWork, DOUBLE_CLICK};
+use crate::text::OpenText;
 use crate::windows::WindowId;
 use crate::{TextAct, TextLineView, TextMark, TextWindow, theme, ui_bridge, words};
 
@@ -52,7 +52,7 @@ const SAME_PLACE: f32 = 5.0;
 /// The text viewer of a main window: its window while it is open, and what outlasts that.
 pub(super) struct TextPlace {
     open: RefCell<Option<Open>>,
-    reader: TextReader,
+    reader: FileReader<OpenText>,
     /// Where the window was, which every window shares: the settings keep one place.
     pub(super) kept: Rc<RefCell<WindowKept>>,
     /// What the reader tells: the tests have no event loop that would bring it, and take it here.
@@ -148,7 +148,7 @@ impl TextPlace {
         let (tell, heard) = std::sync::mpsc::channel();
         TextPlace {
             open: RefCell::new(None),
-            reader: TextReader::new(vfs, move |file, told| {
+            reader: FileReader::new(vfs, move |file, told: Told| {
                 #[cfg(test)]
                 let _ = tell.send((file, told.clone()));
                 post(id, move |c| c.text_told(file, told));

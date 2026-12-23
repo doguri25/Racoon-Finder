@@ -1,6 +1,6 @@
 //! What was found in the file of the text viewer (VIEW-06), and which of it is the next one.
 //!
-//! The worker (`controller::text_reader`) goes from where the search began to the end of the file
+//! The worker (`file_reader`) goes from where the search began to the end of the file
 //! and then round from its start, and tells what it finds as it goes. So the first place shows at
 //! once in a file of any length, and going on from place to place needs no reading once they are
 //! all known.

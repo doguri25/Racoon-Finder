@@ -17,11 +17,11 @@ use std::ops::Range;
 use encoding_rs::Encoding;
 use rf_core::VPath;
 use rf_preview::text::{Hit, Row, TextError};
-use rf_search::ContentPattern;
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use super::finding::{Finding, Going, Tally, Wording};
 use super::text_lines::{Piece, Widths};
-use super::text_search::{Ended, Hits, Point, Search, Searched, Turn};
+use super::text_search::{Hits, Point, Search};
 use super::text_sheet::{Line, Room, Sheet};
 use crate::keys::TextKey;
 use crate::settings::{TEXT_ZOOMS, TextSettings};
@@ -211,28 +211,6 @@ impl Picked {
     }
 }
 
-/// How the search is written.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Wording {
-    pub text: String,
-    pub regex: bool,
-    pub exact_case: bool,
-}
-
-#[derive(Debug, Default)]
-struct Finding {
-    wording: Wording,
-    /// The wording is no regular expression.
-    wrong: bool,
-    /// Where the search began, which more letters begin at again.
-    from: Point,
-    /// The first place that is found is not gone to: the file was read again, and what shows stays.
-    stays: bool,
-    searched: Option<Searched>,
-    /// The place the search was at when it was closed: F3 goes on from there.
-    last: Option<Hit>,
-}
-
 /// What shows in the place of the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Showing {
@@ -254,21 +232,6 @@ pub struct ScreenLine {
     pub marks: Vec<(f32, f32, bool)>,
     /// What of it is picked: where that begins and how long it is.
     pub picked: Option<(f32, f32)>,
-}
-
-/// How far a search is, for the window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tally {
-    /// Nothing is looked for.
-    Nothing,
-    Wrong,
-    /// So many so far.
-    Looking(usize),
-    /// Which one of how many.
-    All(usize, usize),
-    None,
-    /// More than are counted.
-    Many(usize),
 }
 
 /// The text viewer.
@@ -339,7 +302,7 @@ impl TextViewer {
         self.asked = None;
         self.picked = None;
         self.note = None;
-        self.finding.searched = None;
+        self.finding.drop_found();
         self.sheet.put(Vec::new(), 0..0);
         vec![TextEffect::Open(self.encoding)]
     }
@@ -366,7 +329,7 @@ impl TextViewer {
     }
 
     pub fn wording(&self) -> &Wording {
-        &self.finding.wording
+        self.finding.wording()
     }
 
     pub fn note(&self) -> Option<Note> {
@@ -450,7 +413,7 @@ impl TextViewer {
         let mut effects = self.ask(place, goal);
         if self.bar == Some(Bar::Find) {
             effects.extend(self.look(None, false));
-            self.finding.stays = true;
+            self.finding.stay();
         }
         effects
     }
@@ -758,7 +721,7 @@ impl TextViewer {
             } else {
                 Place::Byte(self.sheet.top().row)
             });
-            self.finding.from = self.origin();
+            self.finding.begin_at(self.origin());
         }
         self.open_file()
     }
@@ -768,8 +731,7 @@ impl TextViewer {
         self.encoding = encoding;
         let effects = self.reload();
         // The same row has other bytes in its text now.
-        self.finding.from.at = 0;
-        self.finding.last = None;
+        self.finding.rows_changed();
         effects
     }
 
@@ -921,16 +883,14 @@ impl TextViewer {
     fn open_find(&mut self) -> Vec<TextEffect> {
         let opens = self.bar != Some(Bar::Find);
         let words = self.picked_words();
-        let others = words.filter(|words| *words != self.finding.wording.text);
+        let others = words.filter(|words| *words != self.wording().text);
         if !opens && others.is_none() {
             return Vec::new();
         }
         self.bar = Some(Bar::Find);
-        self.finding.from = self.origin();
+        self.finding.begin_at(self.origin());
         if let Some(words) = others {
-            // As they are: no pattern is meant.
-            self.finding.wording.regex = false;
-            self.finding.wording.text = words;
+            self.finding.write_words(words);
         }
         self.look(None, false)
     }
@@ -946,7 +906,7 @@ impl TextViewer {
     /// Where a search begins: at the place it is at, at what is picked on the screen, or at the
     /// top of that.
     fn origin(&self) -> Point {
-        let hit = self.finding.searched.as_ref().and_then(Searched::current);
+        let hit = self.finding.current();
         let picked = self.picked.filter(|_| self.has_selection());
         let picked = picked.map(|picked| picked.range().0);
         hit.map(|hit| Point::of(&hit))
@@ -959,55 +919,30 @@ impl TextViewer {
         if was != Some(Bar::Find) {
             return Vec::new();
         }
-        let searched = self.finding.searched.take();
-        self.finding.last = searched.and_then(|searched| searched.current());
-        self.finding.wrong = false;
+        self.finding.close();
         vec![TextEffect::Ask(Ask::StopSearch)]
     }
 
     /// The search is written so now.
     pub fn find(&mut self, wording: Wording) -> Vec<TextEffect> {
-        if wording == self.finding.wording && self.finding.searched.is_some() {
-            return Vec::new();
+        if self.finding.write(wording) {
+            self.look(None, false)
+        } else {
+            Vec::new()
         }
-        self.finding.wording = wording;
-        self.look(None, false)
     }
 
     /// Looks for what is written, from where the search began, or on from `past`.
     fn look(&mut self, past: Option<Hit>, back: bool) -> Vec<TextEffect> {
-        let Wording {
-            text,
-            regex,
-            exact_case,
-        } = &self.finding.wording;
-        let pattern = ContentPattern::new(text, *regex, !exact_case);
-        self.finding.wrong = pattern.is_err();
-        self.finding.stays = false;
-        let Ok(Some(pattern)) = pattern else {
-            self.finding.searched = None;
-            return vec![TextEffect::Ask(Ask::StopSearch)];
-        };
         self.numbers += 1;
-        self.finding.searched = Some(Searched::new(self.numbers, pattern.clone(), past));
-        vec![TextEffect::Ask(Ask::Search(Search {
-            number: self.numbers,
-            pattern,
-            from: past.map_or(self.finding.from, |hit| Point::of(&hit)),
-            past: past.is_some(),
-            back,
-        }))]
+        let search = self.finding.look(self.numbers, past, back);
+        let ask = search.map_or(Ask::StopSearch, Ask::Search);
+        vec![TextEffect::Ask(ask)]
     }
 
     /// The worker found something.
     fn found(&mut self, hits: Hits) -> Vec<TextEffect> {
-        let first = self
-            .finding
-            .searched
-            .as_mut()
-            .and_then(|searched| searched.found(hits));
-        match first {
-            Some(_) if std::mem::take(&mut self.finding.stays) => Vec::new(),
+        match self.finding.found(hits) {
             Some(hit) => self.show(Point::of(&hit)),
             None => Vec::new(),
         }
@@ -1015,49 +950,28 @@ impl TextViewer {
 
     /// Goes to the next place that was found, or to the one before.
     pub fn turn(&mut self, back: bool) -> Vec<TextEffect> {
-        let Some(searched) = self.finding.searched.as_mut() else {
+        if !self.finding.is_on() {
             // Nothing is looked for: what is picked is, or the search that was closed goes on, or
             // what is written next is looked for.
             let words = self.picked_words();
-            let is_same = words.is_none_or(|words| words == self.finding.wording.text);
-            let last = self.finding.last.take().filter(|_| is_same);
+            let is_same = words.is_none_or(|words| words == self.wording().text);
+            let last = self.finding.take_last().filter(|_| is_same);
             if last.is_none() || self.bar == Some(Bar::Find) {
                 return self.open_find();
             }
             self.bar = Some(Bar::Find);
             return self.look(last, back);
-        };
-        match searched.turn(back) {
-            Turn::To(hit) => {
-                searched.go(hit);
-                self.finding.from = Point::of(&hit);
-                self.show(Point::of(&hit))
-            }
-            Turn::Ask => {
-                let current = searched.current();
-                self.look(current, back)
-            }
-            Turn::Stay => Vec::new(),
+        }
+        match self.finding.turn(back) {
+            Going::To(hit) => self.show(Point::of(&hit)),
+            Going::Look => self.look(self.finding.current(), back),
+            Going::Nowhere => Vec::new(),
         }
     }
 
     /// How far the search is.
     pub fn tally(&self) -> Tally {
-        if self.finding.wrong {
-            return Tally::Wrong;
-        }
-        let Some(searched) = &self.finding.searched else {
-            return Tally::Nothing;
-        };
-        let (count, place) = searched.count();
-        match (searched.ended(), place) {
-            (None, _) => Tally::Looking(count),
-            // Why it was cut short is told in the place of what is known of the file.
-            (Some(Ended::Cut), _) if count == 0 => Tally::Nothing,
-            (Some(Ended::Enough | Ended::Cut), _) => Tally::Many(count),
-            (Some(Ended::All), Some(place)) => Tally::All(place, count),
-            (Some(Ended::All), None) => Tally::None,
-        }
+        self.finding.tally()
     }
 
     // --- What shows -----------------------------------------------------------------------------
@@ -1163,7 +1077,7 @@ impl TextViewer {
 
     /// What was found in `row`, and whether each is the current place.
     fn marks(&self, row: &Row) -> Vec<(Range<usize>, bool)> {
-        let Some(searched) = &self.finding.searched else {
+        let Some(searched) = self.finding.searched() else {
             return Vec::new();
         };
         let current = searched.current().filter(|hit| hit.row == row.start);

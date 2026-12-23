@@ -69,6 +69,7 @@ mod deep;
 mod drag;
 pub mod drop_rule;
 mod favorites;
+pub mod finding;
 mod jobs;
 mod layout;
 mod links;

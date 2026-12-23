@@ -1,6 +1,6 @@
-//! The workers that read the file of the text viewer (VIEW-06): each has one file, and goes on
-//! with what is asked about it step by step ([`OpenText`]), so that a new question never waits for
-//! more than some megabytes.
+//! The workers that read the files of the text viewer (VIEW-06) and of the PDF viewer (VIEW-05):
+//! each has one file, and goes on with what is asked about it step by step ([`OpenFile`]), so that
+//! a new question never waits for more than one of them.
 //!
 //! Another file takes the place of the one before: what is being done with that one stops, and it
 //! is let go, as it is when the viewer closes. Each has a thread of its own, because one may be
@@ -12,44 +12,74 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use encoding_rs::Encoding;
 use rf_core::VPath;
-use rf_preview::text::TextError;
 use rf_vfs::{CancelToken, Vfs};
 
-use crate::state::text_viewer::{Ask, NoText, Told};
-use crate::text::{self, OpenText};
+/// Takes what is told of a file.
+pub type Tell<T> = Arc<dyn Fn(T) + Send + Sync>;
 
-/// Takes what is told of the file with a number ([`TextReader::file`]).
-type Deliver = dyn Fn(u64, Told) + Send + Sync;
+/// A file that a worker has open, and what is asked about it.
+pub trait OpenFile: Sized {
+    /// How it is to be opened.
+    type How: Send + 'static;
+    /// What is asked about it.
+    type Ask: Send + 'static;
+    /// What comes of that.
+    type Told: 'static;
+
+    /// The name of its thread.
+    const THREAD: &'static str;
+
+    /// Opens the file `path`, and tells that it is open, or why it is not. Blocks, until `cancel`
+    /// stops it.
+    fn open(
+        path: &VPath,
+        how: Self::How,
+        vfs: &Vfs,
+        cancel: &CancelToken,
+        tell: &Tell<Self::Told>,
+    ) -> Option<Self>;
+
+    /// What is told when reading it failed for no reason that is known, while it was `opened` or
+    /// before that.
+    fn failed(opened: bool) -> Self::Told;
+
+    /// Does `ask` in one of the next steps.
+    fn ask(&mut self, ask: Self::Ask);
+
+    /// Takes the next step and gives what came of it, which may be nothing yet; `None` when there
+    /// is nothing left to do.
+    fn step(&mut self) -> Option<Vec<Self::Told>>;
+}
+
+/// Takes what is told of the file with a number ([`FileReader::file`]).
+type Deliver<T> = dyn Fn(u64, T) + Send + Sync;
 
 /// Hands files and questions to its workers, which give what comes of them to `deliver` on their
 /// own threads (on the caller's when no thread can be started). What is told of a file that
 /// another one took the place of may still come after that.
-pub struct TextReader {
-    open: Mutex<Open>,
+pub struct FileReader<F: OpenFile> {
+    open: Mutex<Open<F::Ask>>,
     vfs: Vfs,
-    deliver: Arc<Deliver>,
+    deliver: Arc<Deliver<F::Told>>,
 }
 
 /// The file that is open or opening.
-#[derive(Default)]
-struct Open {
+struct Open<A> {
     /// Its number; the next one has the next.
     file: u64,
-    worker: Option<Arc<Worker>>,
+    worker: Option<Arc<Worker<A>>>,
 }
 
 /// What the thread of a file is told.
-#[derive(Default)]
-struct Worker {
-    asks: Mutex<VecDeque<Ask>>,
+struct Worker<A> {
+    asks: Mutex<VecDeque<A>>,
     wake: Condvar,
     /// The file is to be let go: what is done with it stops.
     cancel: CancelToken,
 }
 
-impl Open {
+impl<A> Open<A> {
     /// Lets the file go, and gives the number of the next one.
     fn next_file(&mut self) -> u64 {
         if let Some(worker) = self.worker.take() {
@@ -63,47 +93,54 @@ impl Open {
     }
 }
 
-impl TextReader {
+impl<F: OpenFile> FileReader<F> {
     /// A reader of files as `vfs` reads them.
-    pub fn new(vfs: Vfs, deliver: impl Fn(u64, Told) + Send + Sync + 'static) -> TextReader {
-        TextReader {
-            open: Mutex::default(),
+    pub fn new(vfs: Vfs, deliver: impl Fn(u64, F::Told) + Send + Sync + 'static) -> FileReader<F> {
+        FileReader {
+            open: Mutex::new(Open {
+                file: 0,
+                worker: None,
+            }),
             vfs,
             deliver: Arc::new(deliver),
         }
     }
 
     /// Opens the file `path`, in the place of the one before; what is told of it comes with the
-    /// number of [`TextReader::file`] from now on.
-    pub fn open(&self, path: VPath, encoding: Option<&'static Encoding>) {
+    /// number of [`FileReader::file`] from now on.
+    pub fn open(&self, path: VPath, how: F::How) {
         let mut open = lock(&self.open);
         let file = open.next_file();
-        let worker = Arc::new(Worker::default());
+        let worker = Arc::new(Worker {
+            asks: Mutex::default(),
+            wake: Condvar::new(),
+            cancel: CancelToken::new(),
+        });
         open.worker = Some(Arc::clone(&worker));
         drop(open);
-        let (vfs, deliver) = (self.vfs.clone(), Arc::clone(&self.deliver));
-        let spawned = std::thread::Builder::new()
-            .name("rf-ui-text".to_owned())
-            .spawn(move || {
-                let tell = |told: Told| {
-                    if worker.cancel.is_cancelled() {
-                        return;
-                    }
+        let tell: Tell<F::Told> = {
+            let (cancel, deliver) = (worker.cancel.clone(), Arc::clone(&self.deliver));
+            Arc::new(move |told| {
+                if !cancel.is_cancelled() {
                     let _ = catch_unwind(AssertUnwindSafe(|| deliver(file, told)));
-                };
+                }
+            })
+        };
+        let vfs = self.vfs.clone();
+        let spawned = std::thread::Builder::new()
+            .name(F::THREAD.to_owned())
+            .spawn(move || {
                 let opened = catch_unwind(AssertUnwindSafe(|| {
-                    text::open(&path, encoding, &vfs, &worker.cancel)
+                    F::open(&path, how, &vfs, &worker.cancel, &tell)
                 }));
-                match opened.unwrap_or(Err(NoText::Unavailable)) {
-                    Ok(opened) => {
-                        tell(Told::Opened(Ok(opened.facts())));
-                        worker.run(opened, &tell);
-                    }
-                    Err(why) => tell(Told::Opened(Err(why))),
+                match opened {
+                    Ok(Some(open)) => worker.run(open, &tell),
+                    Ok(None) => {}
+                    Err(_) => tell(F::failed(false)),
                 }
             });
         if spawned.is_err() {
-            (self.deliver)(file, Told::Opened(Err(NoText::Unavailable)));
+            (self.deliver)(file, F::failed(false));
         }
     }
 
@@ -113,7 +150,7 @@ impl TextReader {
     }
 
     /// Asks this about the file.
-    pub fn ask(&self, ask: Ask) {
+    pub fn ask(&self, ask: F::Ask) {
         if let Some(worker) = &lock(&self.open).worker {
             lock(&worker.asks).push_back(ask);
             worker.wake.notify_one();
@@ -126,15 +163,15 @@ impl TextReader {
     }
 }
 
-impl Drop for TextReader {
+impl<F: OpenFile> Drop for FileReader<F> {
     fn drop(&mut self) {
         self.close();
     }
 }
 
-impl std::fmt::Debug for TextReader {
+impl<F: OpenFile> std::fmt::Debug for FileReader<F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TextReader").finish_non_exhaustive()
+        f.debug_struct("FileReader").finish_non_exhaustive()
     }
 }
 
@@ -142,9 +179,9 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-impl Worker {
+impl<A> Worker<A> {
     /// Goes on with the file step by step, until it is to be let go.
-    fn run(&self, mut open: OpenText, tell: &dyn Fn(Told)) {
+    fn run<F: OpenFile<Ask = A>>(&self, mut open: F, tell: &Tell<F::Told>) {
         let mut idle = false;
         while let Some(asks) = self.next(idle) {
             let told = catch_unwind(AssertUnwindSafe(|| {
@@ -154,7 +191,7 @@ impl Worker {
                 open.step()
             }));
             let Ok(told) = told else {
-                tell(Told::Failed(TextError::Gone, None));
+                tell(F::failed(true));
                 return;
             };
             idle = told.is_none();
@@ -166,7 +203,7 @@ impl Worker {
 
     /// What was asked since the last step; it waits for that while the file has nothing left to do
     /// (`idle`). `None` when the file is to be let go.
-    fn next(&self, idle: bool) -> Option<VecDeque<Ask>> {
+    fn next(&self, idle: bool) -> Option<VecDeque<A>> {
         let mut asks = lock(&self.asks);
         loop {
             if self.cancel.is_cancelled() {
@@ -187,7 +224,10 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::state::text_viewer::{Place, ReadRows};
+    use crate::state::text_viewer::{Ask, NoText, Place, ReadRows, Told};
+    use crate::text::OpenText;
+
+    type TextReader = FileReader<OpenText>;
 
     const LONG: Duration = Duration::from_secs(20);
 

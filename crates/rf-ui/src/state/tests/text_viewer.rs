@@ -9,11 +9,13 @@ use rf_preview::text::TextError;
 use rf_vfs::{CancelToken, Vfs};
 use tempfile::TempDir;
 
+use crate::file_reader::OpenFile as _;
 use crate::keys::TextKey;
 use crate::settings::TextSettings;
+use crate::state::finding::{Tally, Wording};
 use crate::state::text_lines::Widths;
 use crate::state::text_viewer::{
-    Bar, FileFacts, NoText, Note, Showing, Tally, TextEffect, TextViewer, Told, Wording,
+    Bar, FileFacts, NoText, Note, Showing, TextEffect, TextViewer, Told,
 };
 use crate::text::{self, OpenText};
 

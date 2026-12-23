@@ -161,7 +161,6 @@ mod system_menu;
 #[doc(hidden)]
 pub mod testkit;
 mod text;
-mod text_reader;
 mod thumber;
 mod tray;
 mod update;
@@ -184,7 +183,6 @@ pub use requests::serve_requests;
 use sorter::Sorter;
 use spring::Spring;
 use text::TextPlace;
-pub use text_reader::TextReader;
 use thumber::Thumber;
 pub use tray::{place_shown, show_at_start, watch_taskbar};
 

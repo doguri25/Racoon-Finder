@@ -7,6 +7,7 @@ use slint::ComponentHandle;
 
 pub mod controller;
 pub mod dialogs;
+pub mod file_reader;
 pub mod files;
 pub mod format;
 pub mod hashing;
