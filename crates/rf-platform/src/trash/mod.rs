@@ -51,6 +51,8 @@ mod localtime;
 mod macos;
 mod parse;
 #[cfg(windows)]
+pub(crate) use self::parse::filetime_to_system;
+#[cfg(windows)]
 mod windows;
 
 #[cfg(unix)]

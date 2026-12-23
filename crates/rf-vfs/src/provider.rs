@@ -461,6 +461,22 @@ pub trait Provider: Send + Sync + Debug {
         true
     }
 
+    /// When the system last saw the item at `path` change (a link itself), which nobody can set: later
+    /// than the time it was modified when that was taken over from another file. `None` when the
+    /// provider cannot tell, as by default.
+    fn changed(&self, path: &VPath) -> Option<SystemTime> {
+        let _ = path;
+        None
+    }
+
+    /// `path` without a link in it, of something that is there: the one path two that lead to the same
+    /// item by way of links have in common. `None` when nothing is there or the provider cannot tell,
+    /// as by default.
+    fn resolved(&self, path: &VPath) -> Option<VPath> {
+        let _ = path;
+        None
+    }
+
     /// Starts watching `dir` (not its subfolders). `sink` runs on a background thread and
     /// is never called after the returned handle is dropped. Dropping the handle waits for a
     /// sink call in progress, so never drop it while holding a lock (or anything else) the sink

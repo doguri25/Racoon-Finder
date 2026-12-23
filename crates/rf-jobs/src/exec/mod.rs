@@ -4,6 +4,7 @@ mod away;
 mod check;
 mod delete;
 mod file;
+mod lately;
 mod link;
 mod pack;
 mod partial;
@@ -42,8 +43,9 @@ use crate::spec::{ConflictPolicy, ErrorPolicy, JobKind, JobSpec, Partial, Transf
 
 use self::away::Places;
 use self::file::Source;
+use self::lately::Lately;
 
-pub use self::away::Patience;
+pub use self::away::{Missing, Patience};
 pub use self::partial::Checkpoints;
 pub(crate) use self::partial::remove_left;
 
@@ -73,9 +75,9 @@ pub enum ExecEvent {
     Progress(Progress),
     /// `true` while the job waits for an answer from its [`Resolver`], `false` once it has one.
     Waiting(bool),
-    /// `true` while the job waits for a drive or a network folder that went away, `false` once that
-    /// is back or the job is cancelled.
-    Away(bool),
+    /// The drives or network folders the job waits for, which are not there; `None` once they are back
+    /// or the job is cancelled.
+    Away(Option<Missing>),
 }
 
 /// What a job runs with: where it finds the providers, who answers its questions, which
@@ -204,12 +206,16 @@ pub fn execute(id: JobId, spec: &JobSpec, env: &ExecEnv<'_>) -> JobReport {
 
 /// Sends `spec` to the executor of its kind.
 fn run(ctx: &mut Ctx<'_>, spec: &JobSpec) {
+    if let JobSpec::Transfer(transfer) = spec {
+        ctx.go_on(transfer);
+        if ctx.find_places(transfer).is_err() {
+            ctx.stop(Stopped::Cancelled);
+            return;
+        }
+    }
     ctx.learn_places(spec);
     match spec {
-        JobSpec::Transfer(transfer) => {
-            ctx.go_on(transfer);
-            transfer::run_transfer(ctx, transfer);
-        }
+        JobSpec::Transfer(transfer) => transfer::run_transfer(ctx, transfer),
         JobSpec::Delete(delete) => delete::run_delete(ctx, delete),
         JobSpec::DeleteCopies(copies) => delete::run_delete_copies(ctx, copies),
         JobSpec::Rename { from, to } => simple::run_rename(ctx, from, to),
@@ -712,6 +718,7 @@ pub(crate) struct Ctx<'e> {
     own_items: Option<HashSet<Vec<String>>>,
     runs: Runs,
     places: Places,
+    lately: Lately,
 }
 
 /// What a transfer has of the runs of it that were cut off before, and leaves for a later one
@@ -727,6 +734,8 @@ struct Runs {
     left: Vec<Partial>,
     /// What the journal knows of the temporary file it knows how far it is of, the last one that did.
     noted: Option<Partial>,
+    /// The last two folders that were found to be two, and not one by two paths.
+    apart: Option<(VPath, VPath)>,
 }
 
 /// The temporary files and markers of a job that their guards could not remove, as warnings
@@ -823,6 +832,7 @@ impl<'e> Ctx<'e> {
             own_items: None,
             runs: Runs::default(),
             places: Places::default(),
+            lately: Lately::default(),
         }
     }
 
@@ -839,7 +849,8 @@ impl<'e> Ctx<'e> {
     /// At the end of the job: the files of earlier runs that this one did not get to are of no more
     /// use and go, unless the app's end cut it off, and the next start goes on.
     fn leave_or_forget(&mut self) {
-        if self.env.control.is_cut_off() {
+        self.tell_of_litter();
+        if self.env.control.is_cut_off() && self.stopped == Stopped::Cancelled {
             return;
         }
         for left in std::mem::take(&mut self.runs.left) {
@@ -882,15 +893,25 @@ impl<'e> Ctx<'e> {
         if failed.cause.kind() == ErrorKind::Cancelled {
             return self.runs.goes_on && self.env.control.is_cut_off() && noted.is_some();
         }
-        // Only what the disk said it has is sure to be there.
-        let left = noted.or_else(|| partial::begun(source, temp));
-        match left.filter(|_| self.judge(failed)) {
-            Some(left) => {
-                self.runs.left.push(left);
-                true
-            }
-            None => false,
+        if !self.judge(failed) {
+            return false;
         }
+        // Only what the disk said it has is sure to be there.
+        match noted.or_else(|| partial::begun(source, temp)) {
+            Some(left) => self.runs.left.push(left),
+            None => self.lately.litter(temp),
+        }
+        true
+    }
+
+    /// Whether the temporary item `temp` stays though its copy `failed`, since its drive went away: it
+    /// is removed once that is back.
+    fn sweeps(&mut self, failed: &mut Failed, temp: &VPath) -> bool {
+        let lost = self.judge(failed);
+        if lost {
+            self.lately.litter(temp);
+        }
+        lost
     }
 
     /// Waits while the job is paused; fails with `Error::Cancelled` once it is cancelled.
@@ -967,11 +988,7 @@ impl<'e> Ctx<'e> {
                 Err(failed) => failed,
             };
             self.report.done.bytes = self.report.done.bytes.saturating_sub(counted);
-            if failed.cause.kind() == ErrorKind::Cancelled {
-                self.stop(Stopped::Cancelled);
-                return Attempt::Stop;
-            }
-            match self.waits_for_place(&mut failed, &mut blips) {
+            match self.is_worth_another_try(&mut failed, &mut blips) {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(_) => {
@@ -1014,6 +1031,28 @@ impl<'e> Ctx<'e> {
                     self.stop(Stopped::Aborted);
                     return Attempt::Stop;
                 }
+            }
+        }
+    }
+
+    /// Whether a step that `failed` is to run again, since a drive was not there and is now, with what
+    /// the job had put on it. Fails once the job is cancelled. See
+    /// [`waits_for_place`](Self::waits_for_place) for `blips`.
+    fn is_worth_another_try(
+        &mut self,
+        failed: &mut Failed,
+        blips: &mut u32,
+    ) -> rf_core::Result<bool> {
+        loop {
+            if failed.cause.kind() == ErrorKind::Cancelled {
+                return Err(Error::Cancelled);
+            }
+            if !self.waits_for_place(failed, blips)? {
+                return Ok(false);
+            }
+            match self.make_good() {
+                Ok(()) => return Ok(true),
+                Err(again) => *failed = again,
             }
         }
     }

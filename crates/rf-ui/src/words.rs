@@ -858,6 +858,7 @@ pub fn failure_reason(reason: &FailureReason) -> String {
         FailureReason::NoFreeName => "failure-no-free-name",
         FailureReason::OntoItself => "failure-onto-itself",
         FailureReason::ChangedWhileMoved => "failure-changed-while-moved",
+        FailureReason::CopyGone => "failure-copy-gone",
         FailureReason::KeptAsTargetFolder => "failure-kept-as-target-folder",
         FailureReason::CannotTellOwnFolder => "failure-cannot-tell-own-folder",
         FailureReason::OtherVolume => "failure-other-volume",
@@ -3359,6 +3360,7 @@ pub fn error_ask_reason(failure: &ItemFailure) -> String {
         Some(FailureReason::NotTheSame) => "error-ask-not-the-same",
         Some(FailureReason::OntoItself) => "error-ask-onto-itself",
         Some(FailureReason::ChangedWhileMoved) => "error-ask-changed-while-moved",
+        Some(FailureReason::CopyGone) => "error-ask-copy-gone",
         Some(FailureReason::OtherVolume) => "error-ask-other-volume",
         _ => return item_failure(failure),
     })
@@ -5066,6 +5068,7 @@ mod tests {
             FailureReason::NoFreeName,
             FailureReason::OntoItself,
             FailureReason::ChangedWhileMoved,
+            FailureReason::CopyGone,
             FailureReason::KeptAsTargetFolder,
             FailureReason::CannotTellOwnFolder,
             FailureReason::OtherVolume,
@@ -5915,6 +5918,7 @@ mod tests {
             FailureReason::NotTheSame,
             FailureReason::OntoItself,
             FailureReason::ChangedWhileMoved,
+            FailureReason::CopyGone,
             FailureReason::OtherVolume,
         ] {
             let listed = failure_reason(&reason);

@@ -82,6 +82,37 @@ impl CopiedBy {
     }
 }
 
+impl UndoRecord {
+    /// All the places that undoing it may look at or change. `None` when one of them is not known: the
+    /// system does not tell where every trash keeps an item.
+    pub(crate) fn paths(&self) -> Option<Vec<&VPath>> {
+        Some(match self {
+            UndoRecord::Copied { created, .. } => created.iter().map(|item| &item.path).collect(),
+            UndoRecord::Moved {
+                moves,
+                created_dirs,
+                removed_dirs,
+                ..
+            } => {
+                let ends = moves.iter().flat_map(|item| [&item.from, &item.to]);
+                ends.chain(created_dirs).chain(removed_dirs).collect()
+            }
+            UndoRecord::Renamed { from, to } => vec![from, to],
+            UndoRecord::Created { path, .. } | UndoRecord::Removed { path, .. } => vec![path],
+            UndoRecord::Trashed { items } => {
+                let ends = items
+                    .iter()
+                    .map(|item| Some([&item.original, item.location.as_ref()?]));
+                ends.collect::<Option<Vec<_>>>()?.concat()
+            }
+            UndoRecord::Restored { items } => items.iter().map(|item| &item.original).collect(),
+            UndoRecord::LinksMade { at: links } | UndoRecord::LinksRemoved { links } => {
+                links.iter().map(|(at, ..)| at).collect()
+            }
+        })
+    }
+}
+
 /// How to reverse one finished job.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]

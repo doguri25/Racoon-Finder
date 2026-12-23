@@ -10,7 +10,7 @@
 use std::io::{self, Read, SeekFrom};
 use std::time::{Duration, Instant, SystemTime};
 
-use rf_core::{EntryKind, Error, ErrorKind, VPath};
+use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath};
 use rf_vfs::{Provider, WriteMode, WriteStream};
 use xxhash_rust::xxh3::Xxh3;
 
@@ -180,38 +180,41 @@ pub(super) fn take_up(
     target: &VPath,
 ) -> Result<Option<(VPath, Begun)>, Failed> {
     let folder = target.parent();
-    let left = ctx
+    // The last one that was noted is the one that got furthest.
+    while let Some(at) = ctx
         .runs
         .left
         .iter()
-        .position(|left| left.source == *from.path && left.temp.parent() == folder);
-    let Some(at) = left else {
-        return Ok(None);
-    };
-    let left = ctx.runs.left.remove(at);
-    let counted = ctx.counted();
-    let unchanged = left.size == from.entry.size && from.entry.modified == Some(left.modified);
-    let begun = if unchanged {
-        read_begun(ctx, from, dst, &left)
-    } else {
-        Ok(None)
-    };
-    match begun {
-        Ok(Some(begun)) => {
-            let temp = left.temp.clone();
-            ctx.runs.noted = Some(left);
-            return Ok(Some((temp, begun)));
-        }
-        Err(mut failed) => {
-            if failed.cause.kind() == ErrorKind::Cancelled || ctx.judge(&mut failed) {
-                ctx.runs.left.push(left);
-                return Err(failed);
+        .rposition(|left| left.source == *from.path && left.temp.parent() == folder)
+    {
+        // What the plan found may be long ago.
+        let now = from.provider.stat(from.path).at(Stage::Read)?;
+        let left = ctx.runs.left.remove(at);
+        let counted = ctx.counted();
+        let is_as_it_was =
+            |entry: &Entry| left.size == entry.size && entry.modified == Some(left.modified);
+        let begun = if is_as_it_was(from.entry) && is_as_it_was(&now) {
+            read_begun(ctx, from, dst, &left)
+        } else {
+            Ok(None)
+        };
+        match begun {
+            Ok(Some(begun)) => {
+                let temp = left.temp.clone();
+                ctx.runs.noted = Some(left);
+                return Ok(Some((temp, begun)));
             }
+            Err(mut failed) => {
+                if failed.cause.kind() == ErrorKind::Cancelled || ctx.judge(&mut failed) {
+                    ctx.runs.left.push(left);
+                    return Err(failed);
+                }
+            }
+            Ok(None) => {}
         }
-        Ok(None) => {}
+        ctx.take_back_to(counted);
+        forget(ctx, &left);
     }
-    ctx.take_back_to(counted);
-    forget(ctx, &left);
     Ok(None)
 }
 

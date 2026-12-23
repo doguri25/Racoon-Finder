@@ -9,6 +9,7 @@ use std::fs::{FileType, Metadata, OpenOptions};
 use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use rf_core::{Entry, EntryKind, Error, Result, Scheme, VPath};
 use rf_platform::{DiskId, Mount, TrashStamp};
@@ -198,6 +199,15 @@ impl Provider for LocalProvider {
 
     fn disk(&self, path: &VPath) -> Option<DiskId> {
         rf_platform::disk_of(&path.to_extended_length()?).ok()
+    }
+
+    fn changed(&self, path: &VPath) -> Option<SystemTime> {
+        rf_platform::changed_at(&path.to_extended_length()?).ok()?
+    }
+
+    fn resolved(&self, path: &VPath) -> Option<VPath> {
+        let real = std::fs::canonicalize(path.to_extended_length()?).ok()?;
+        VPath::local(real).ok()
     }
 
     fn watch(&self, dir: &VPath, sink: WatchSink) -> Result<WatchHandle> {

@@ -639,6 +639,8 @@ fn incomplete(id: u64) -> rf_jobs::IncompleteJob {
         temp_dirs: Vec::new(),
         named: Vec::new(),
         partials: Vec::new(),
+        places: Vec::new(),
+        unswept: Vec::new(),
     }
 }
 

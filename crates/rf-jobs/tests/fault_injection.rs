@@ -329,3 +329,33 @@ fn a_temp_file_that_cannot_be_removed_is_reported() {
         rep.warnings[0].message
     );
 }
+
+/// On a network folder the answer to a rename can be lost, though it is done: the file is there, and it
+/// is not copied or moved again under another name.
+#[test]
+fn a_rename_that_is_done_and_says_that_it_failed_is_done() {
+    for (mode, other_disk) in [
+        (TransferMode::Copy, true),
+        (TransferMode::Move, true),
+        (TransferMode::Move, false),
+    ] {
+        for call in [0, 1] {
+            let f = fx();
+            let files = five_files(&f);
+            let whole = tree(&f.src);
+            // A move tries to rename first.
+            let tries = usize::from(mode == TransferMode::Move && other_disk);
+            let call = call * (tries + 1) + tries;
+            let mut faults = vec![Fault::RenameSaysItFailed { call }];
+            faults.extend(other_disk.then_some(Fault::CrossDevice));
+            let disk = FaultyProvider::local(faults);
+            let job = spec(mode, &files, &f.dst, TransferOptions::default());
+            let report = run_on(&job, &disk.vfs(), &NonInteractive);
+            assert_eq!(tree(&f.dst), whole, "{mode:?} {other_disk} {call}");
+            assert_eq!(report.outcome, Outcome::Completed, "{report:?}");
+            assert_eq!((report.done.files, &*report.failures), (5, &[][..]));
+            let left = usize::from(mode == TransferMode::Copy) * whole.len();
+            assert_eq!(tree(&f.src).len(), left);
+        }
+    }
+}

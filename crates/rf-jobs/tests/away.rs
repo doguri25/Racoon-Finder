@@ -18,7 +18,7 @@ use rf_jobs::testkit::{
 use rf_jobs::{
     Checkpoints, Control, DeleteMethod, DeleteSpec, EngineConfig, ErrorPolicy, ExecEnv, ExecEvent,
     JobEngine, JobEvent, JobId, JobReport, JobSpec, JobState, NonInteractive, Outcome, Patience,
-    TransferMode, TransferOptions, execute,
+    TransferMode, TransferOptions, Verify, execute,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -48,7 +48,8 @@ fn run_away(
     let times = Cell::new(0);
     let waits = Cell::new(false);
     let on_event = |event| {
-        if let ExecEvent::Away(begins) = event {
+        if let ExecEvent::Away(missing) = event {
+            let begins = missing.is_some();
             assert_ne!(waits.replace(begins), begins, "told twice");
             if begins {
                 times.set(times.get() + 1);
@@ -128,6 +129,171 @@ fn what_a_drive_did_not_keep_of_a_file_is_copied_again() {
     assert_eq!(temp_files(&f.dst), Vec::<String>::new());
 }
 
+/// The drive goes before the name of a copy is on it, as a move is about to delete the source. When it
+/// is back, the copy has no name there, or is not there at all.
+#[test]
+fn a_move_deletes_its_source_only_for_a_copy_that_is_there() {
+    for verify in [Verify::No, Verify::Xxh3] {
+        for keeps_the_bytes in [true, false] {
+            let f = fx();
+            write_tree(&f.src, &[("a.txt", "precious")]);
+            let disk = FaultyProvider::local(vec![
+                Fault::CrossDevice,
+                Fault::Drive {
+                    under: v(&f.dst),
+                    after: None,
+                },
+                Fault::DriveGoesAtSyncDir,
+            ]);
+            let options = TransferOptions {
+                verify,
+                ..TransferOptions::default()
+            };
+            let job = spec(TransferMode::Move, &[f.src.join("a.txt")], &f.dst, options);
+            let lose = || {
+                let lost = f.root.join("lost");
+                std::fs::rename(f.dst.join("a.txt"), &lost).unwrap();
+                if keeps_the_bytes {
+                    std::fs::rename(lost, f.dst.join("FOUND.000")).unwrap();
+                }
+                disk.plug_in();
+            };
+            let (report, times) = run_away(&disk, &job, &Control::new(), &lose);
+            assert_whole(&report);
+            assert_eq!((times, report.done.files, report.done.bytes), (1, 1, 8));
+            assert_eq!(std::fs::read(f.dst.join("a.txt")).unwrap(), b"precious");
+            assert_eq!(tree(&f.src).len(), 0);
+            assert_eq!(temp_files(&f.dst), Vec::<String>::new());
+        }
+    }
+}
+
+/// What a drive had not written yet when it was pulled out is made again: folders, files, and the
+/// names of files, whose content it had.
+#[test]
+fn what_a_drive_did_not_keep_of_what_was_done_is_made_again() {
+    let copied = |what: &str| {
+        let f = fx();
+        write_tree(
+            &f.src,
+            &[
+                ("t/", ""),
+                ("t/deep/", ""),
+                ("t/deep/1", "one"),
+                ("t/2", "two"),
+            ],
+        );
+        set_mtime(&f.src.join("t/deep"), 1_000);
+        set_mtime(&f.src.join("t"), 2_000);
+        std::fs::write(f.src.join("z.bin"), pattern(LARGE)).unwrap();
+        let disk = FaultyProvider::local(vec![drive(&f.dst, 3 * MIB)]);
+        let job = copy_of(&f, TransferMode::Copy, &["t", "z.bin"]);
+        let whole = tree(&f.src);
+        let lose = || {
+            let lost = f.dst.join(what);
+            if lost.is_dir() {
+                std::fs::remove_dir_all(lost).unwrap();
+            } else if what == "t/2" {
+                // It has the bytes, under the name they were written to: the first of the job.
+                let last = &temp_files(&f.dst)[0];
+                let number = last.rfind('-').unwrap() + 1;
+                let temp = format!("{}0.rfpart", &last[..number]);
+                std::fs::rename(lost, f.dst.join("t").join(temp)).unwrap();
+            } else {
+                std::fs::remove_file(lost).unwrap();
+            }
+            disk.plug_in();
+        };
+        let (report, times) = run_away(&disk, &job, &Control::new(), &lose);
+        assert_whole(&report);
+        assert_eq!((times, report.done), (1, report.planned), "{what}");
+        assert_eq!(tree(&f.dst), whole, "{what}");
+        assert_eq!(temp_files(&f.dst), Vec::<String>::new(), "{what}");
+        if std::fs::metadata(f.dst.join("t"))
+            .unwrap()
+            .created()
+            .is_ok()
+        {
+            assert_eq!(mtime(&f.dst.join("t")), at(2_000), "{what}");
+            assert_eq!(mtime(&f.dst.join("t/deep")), at(1_000), "{what}");
+        }
+        disk.opened_writes()
+    };
+    // Three files, and the large one gone on with.
+    assert_eq!(copied("t/deep/1"), 5);
+    assert_eq!(copied("t/2"), 5);
+    assert_eq!(copied("t/deep"), 5);
+    assert_eq!(copied("t"), 6);
+}
+
+/// Nothing of the new content follows the old one in one file.
+#[test]
+fn a_source_that_changed_while_the_job_waited_is_copied_anew() {
+    for verify in [Verify::No, Verify::Xxh3] {
+        let f = fx();
+        let (a, mut new) = (f.src.join("a.bin"), pattern(LARGE));
+        std::fs::write(&a, &new).unwrap();
+        set_mtime(&a, 1_000);
+        for byte in &mut new {
+            *byte ^= 1;
+        }
+        let disk = FaultyProvider::local(vec![drive(&f.dst, 3 * MIB + 10)]);
+        let options = TransferOptions {
+            verify,
+            ..TransferOptions::default()
+        };
+        let job = spec(
+            TransferMode::Copy,
+            std::slice::from_ref(&a),
+            &f.dst,
+            options,
+        );
+        let change = || {
+            std::fs::write(&a, &new).unwrap();
+            set_mtime(&a, 2_000);
+            disk.plug_in();
+        };
+        let (report, _) = run_away(&disk, &job, &Control::new(), &change);
+        assert_whole(&report);
+        assert!(std::fs::read(f.dst.join("a.bin")).unwrap() == new);
+        assert_eq!(mtime(&f.dst.join("a.bin")), at(2_000));
+        assert_eq!(temp_files(&f.dst), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn an_undo_waits_for_its_drive() {
+    let f = fx();
+    write_tree(&f.src, &[("a.txt", "a"), ("b.txt", "b")]);
+    for mode in [TransferMode::Copy, TransferMode::Move] {
+        let done = run(&copy_of(&f, mode, &["a.txt", "b.txt"]));
+        assert_whole(&done);
+        let disk = FaultyProvider::local(vec![
+            Fault::Drive {
+                under: v(&f.dst),
+                after: None,
+            },
+            Fault::HoldAtStat {
+                path: v(f.dst.join("b.txt")),
+                call: 0,
+            },
+            Fault::TrashDeletesForGood,
+        ]);
+        let undo = JobSpec::Undo(done.undo.unwrap());
+        let (report, times) = std::thread::scope(|scope| {
+            let job = scope.spawn(|| put_back(&disk, &undo));
+            assert!(disk.wait_held(WAIT));
+            disk.unplug();
+            disk.release();
+            job.join().unwrap()
+        });
+        // Its warnings say that this trash keeps nothing.
+        assert_eq!(report.outcome, Outcome::Completed, "{report:?}");
+        assert_eq!((times, &*report.failures), (1, &[][..]), "{mode:?}");
+        assert_eq!((tree(&f.src).len(), tree(&f.dst).len()), (2, 0));
+    }
+}
+
 #[test]
 fn a_tree_is_copied_and_moved_whole_wherever_its_drive_is_pulled_out() {
     let names: Vec<String> = (0..12).map(|i| format!("t/{}/{i}.txt", i % 3)).collect();
@@ -195,7 +361,7 @@ fn a_delete_waits_for_its_drive() {
     // It is pulled out when the plan is made.
     let on_event = |event| match event {
         ExecEvent::Planned { .. } => disk.unplug(),
-        ExecEvent::Away(true) => {
+        ExecEvent::Away(Some(_)) => {
             times.set(times.get() + 1);
             assert_eq!(tree(&f.src).len(), 2);
             disk.plug_in();

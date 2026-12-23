@@ -50,7 +50,7 @@ use crate::engine::spawn_thread;
 use crate::id::JobId;
 use crate::naming::temp_job;
 use crate::report::Outcome;
-use crate::spec::{JobSpec, Partial, Resumes, TransferItem};
+use crate::spec::{JobSpec, KnownVolume, Partial, Resumes, TransferItem, Unswept};
 
 /// The name of the journal file in the folder it is kept in.
 pub const JOURNAL_FILE: &str = "jobs.journal";
@@ -89,6 +89,11 @@ pub struct IncompleteJob {
     /// The large files a transfer was in the middle of, as they were noted last; those of the runs
     /// before it that it had not got to are among them.
     pub partials: Vec<Partial>,
+    /// The volumes a transfer worked on.
+    pub places: Vec<KnownVolume>,
+    /// The folders of `temp_dirs` that could not be looked through for what the job left there: their
+    /// drive is not there.
+    pub unswept: Vec<VPath>,
 }
 
 impl IncompleteJob {
@@ -105,10 +110,23 @@ impl IncompleteJob {
                         since: self.submitted,
                         named: Vec::new(),
                         partials: Vec::new(),
+                        places: Vec::new(),
+                        unswept: Vec::new(),
                     })
                 });
                 before.named.extend(self.named);
                 before.partials = self.partials;
+                for place in self.places {
+                    if !before.places.contains(&place) {
+                        before.places.push(place);
+                    }
+                }
+                if !self.unswept.is_empty() {
+                    before.unswept.push(Unswept {
+                        job: self.id,
+                        folders: self.unswept,
+                    });
+                }
                 spec.resumes = Some(before);
                 JobSpec::Transfer(spec)
             }
@@ -140,6 +158,11 @@ pub(crate) enum Record {
     /// The transfer is in the middle of a large file and has got as far as `partial` says. A later
     /// note of the same temporary file takes the place of an earlier one.
     Partial { job: JobId, partial: Partial },
+    /// The transfer works on `places`, as far as they will still be known by that later.
+    Places {
+        job: JobId,
+        places: Vec<KnownVolume>,
+    },
     /// The job ended with `outcome`, or with `None` when the user dismissed it from the list of
     /// recovered jobs.
     Finished {
@@ -157,6 +180,7 @@ impl Record {
             | Record::TempDir { job, .. }
             | Record::Named { job, .. }
             | Record::Partial { job, .. }
+            | Record::Places { job, .. }
             | Record::Finished { job, .. } => *job,
         }
     }
@@ -283,6 +307,8 @@ pub(crate) fn recover(dir: &Path) -> rf_core::Result<Recovered> {
             temp_dirs: Vec::new(),
             named: Vec::new(),
             partials: spec.left(),
+            places: Vec::new(),
+            unswept: Vec::new(),
         });
     }
     let last = last_notes(&records);
@@ -308,6 +334,7 @@ pub(crate) fn recover(dir: &Path) -> rf_core::Result<Recovered> {
                 job.partials.retain(|noted| noted.temp != partial.temp);
                 job.partials.push(partial.clone());
             }
+            Record::Places { places, .. } => job.places.clone_from(places),
             _ => {}
         }
         kept.extend_from_slice(line);
@@ -409,16 +436,23 @@ fn sync_entry(dir: &Path, file: &Path) -> io::Result<()> {
     rf_platform::sync_file(&OpenOptions::new().write(true).open(file)?)
 }
 
-/// Removes what `job` left in its temporary folders: each file or link there whose name is a
+/// Removes what `job` left in the folders `dirs`: each file or link there whose name is a
 /// temporary name of this job ([`temp_job`]), with `Provider::delete_leaf`, and nothing else.
 /// A folder stays whatever its name, and so does every item of another job or of the user.
-/// Returns how many items it removed. A folder that cannot be listed and an item that cannot
-/// be removed are skipped, and so is a large file the job was in the middle of
-/// ([`IncompleteJob::partials`]): it is gone on with, or goes when the job is dismissed.
-pub(crate) fn remove_orphans(vfs: &Vfs, job: &IncompleteJob) -> usize {
+/// Returns how many items it removed, and the folders that could not be listed. An item that cannot
+/// be removed is skipped, and so is a large file the job was in the middle of
+/// (one of `partials`): it is gone on with, or goes when the job is dismissed.
+pub(crate) fn remove_orphans(
+    vfs: &Vfs,
+    job: JobId,
+    dirs: &[VPath],
+    partials: &[Partial],
+) -> (usize, Vec<VPath>) {
     let mut removed = 0;
-    for dir in &job.temp_dirs {
+    let mut unswept = Vec::new();
+    for dir in dirs {
         let Ok(provider) = vfs.provider(dir) else {
+            unswept.push(dir.clone());
             continue;
         };
         let mut entries = Vec::new();
@@ -426,22 +460,23 @@ pub(crate) fn remove_orphans(vfs: &Vfs, job: &IncompleteJob) -> usize {
             entries.extend(batch);
         });
         if listed.is_err() {
+            unswept.push(dir.clone());
             continue;
         }
         for entry in entries {
-            if entry.kind == EntryKind::Dir || temp_job(&entry.name) != Some(job.id) {
+            if entry.kind == EntryKind::Dir || temp_job(&entry.name) != Some(job) {
                 continue;
             }
             let Ok(path) = dir.join(&entry.name) else {
                 continue;
             };
-            if job.partials.iter().any(|partial| partial.temp == path) {
+            if partials.iter().any(|partial| partial.temp == path) {
                 continue;
             }
             removed += usize::from(provider.delete_leaf(&path).is_ok());
         }
     }
-    removed
+    (removed, unswept)
 }
 
 /// A way to the journal thread. Clones share the thread.
@@ -868,6 +903,8 @@ mod tests {
             temp_dirs: vec![d],
             named: Vec::new(),
             partials: Vec::new(),
+            places: Vec::new(),
+            unswept: Vec::new(),
         };
         assert_eq!(jobs(t.path()), [want]);
     }
@@ -1079,8 +1116,10 @@ mod tests {
             temp_dirs: vec![dir],
             named: Vec::new(),
             partials: Vec::new(),
+            places: Vec::new(),
+            unswept: Vec::new(),
         };
-        assert_eq!(remove_orphans(&Vfs::with_local(), &job), 2);
+        assert_eq!(swept(&job), 2);
         let mut left: Vec<OsString> = fs::read_dir(t.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())
@@ -1107,6 +1146,11 @@ mod tests {
             .collect()
     }
 
+    /// How many items of `job` are removed from its folders.
+    fn swept(job: &IncompleteJob) -> usize {
+        remove_orphans(&Vfs::with_local(), job.id, &job.temp_dirs, &job.partials).0
+    }
+
     fn incomplete(id: JobId, dir: &Path) -> IncompleteJob {
         IncompleteJob {
             id,
@@ -1116,6 +1160,8 @@ mod tests {
             temp_dirs: vec![v(dir)],
             named: Vec::new(),
             partials: Vec::new(),
+            places: Vec::new(),
+            unswept: Vec::new(),
         }
     }
 
@@ -1237,6 +1283,13 @@ mod tests {
         }
     }
 
+    fn place(folder: &str) -> KnownVolume {
+        KnownVolume {
+            root: remote(&[folder]),
+            id: format!("id of {folder}"),
+        }
+    }
+
     /// What is written of a transfer that goes on, and that it says nothing of one that does not is
     /// pinned in `format_1_is_pinned`.
     #[test]
@@ -1249,8 +1302,13 @@ mod tests {
                     target: remote(&["d", "a (2).txt"]),
                 }],
                 partials: vec![partial_golden(7)],
+                places: vec![place("d")],
+                unswept: vec![Unswept {
+                    job: JobId(9),
+                    folders: vec![remote(&["d"])],
+                }],
             },
-            r#"{"since":{"secs_since_epoch":1000000000,"nanos_since_epoch":500},"named":[{"source":"remote://p/a.txt","target":"remote://p/d/a (2).txt"}],"partials":[{"source":"remote://p/a.txt","size":9,"modified":{"secs_since_epoch":1000000000,"nanos_since_epoch":500},"temp":"remote://p/d/.rf-0000000000000001-0.rfpart","end":7,"xxh3":18446744073709551615}]}"#,
+            r#"{"since":{"secs_since_epoch":1000000000,"nanos_since_epoch":500},"named":[{"source":"remote://p/a.txt","target":"remote://p/d/a (2).txt"}],"partials":[{"source":"remote://p/a.txt","size":9,"modified":{"secs_since_epoch":1000000000,"nanos_since_epoch":500},"temp":"remote://p/d/.rf-0000000000000001-0.rfpart","end":7,"xxh3":18446744073709551615}],"places":[{"root":"remote://p/d","id":"id of d"}],"unswept":[{"job":9,"folders":["remote://p/d"]}]}"#,
         );
     }
 
@@ -1272,6 +1330,8 @@ mod tests {
             since: SystemTime::UNIX_EPOCH,
             named: vec![named("a (2).txt")],
             partials: vec![earlier.clone()],
+            places: vec![place("d"), place("e")],
+            unswept: Vec::new(),
         }));
         let note = |end| Record::Partial {
             job: JobId(1),
@@ -1295,6 +1355,10 @@ mod tests {
                 },
                 note(2),
                 note(7),
+                Record::Places {
+                    job: JobId(1),
+                    places: vec![place("d"), place("f")],
+                },
             ],
         );
         let mut jobs = recover(t.path()).unwrap().jobs;
@@ -1302,7 +1366,10 @@ mod tests {
         let kept = fs::read_to_string(t.path().join(JOURNAL_FILE)).unwrap();
         assert_eq!(kept.matches("{\"Partial\":").count(), 1, "{kept}");
         assert_eq!(recover(t.path()).unwrap().jobs, jobs);
-        let JobSpec::Transfer(rest) = jobs.remove(0).rest() else {
+        // The engine finds that one of its folders cannot be looked through.
+        let mut job = jobs.remove(0);
+        job.unswept = vec![remote(&["d"])];
+        let JobSpec::Transfer(rest) = job.rest() else {
             unreachable!()
         };
         assert_eq!(
@@ -1311,6 +1378,11 @@ mod tests {
                 since: SystemTime::UNIX_EPOCH,
                 named: vec![named("a (2).txt"), named("a (3).txt")],
                 partials: vec![earlier, partial_golden(7)],
+                places: vec![place("d"), place("e"), place("f")],
+                unswept: vec![Unswept {
+                    job: JobId(1),
+                    folders: vec![remote(&["d"])],
+                }],
             })
         );
     }
@@ -1429,6 +1501,13 @@ mod tests {
                     partial: partial_golden(7),
                 },
                 r#"{"v":1,"rec":{"Partial":{"job":1,"partial":{"source":"remote://p/a.txt","size":9,"modified":{"secs_since_epoch":1000000000,"nanos_since_epoch":500},"temp":"remote://p/d/.rf-0000000000000001-0.rfpart","end":7,"xxh3":18446744073709551615}}}}"#,
+            ),
+            (
+                Record::Places {
+                    job: JobId(1),
+                    places: vec![place("d")],
+                },
+                r#"{"v":1,"rec":{"Places":{"job":1,"places":[{"root":"remote://p/d","id":"id of d"}]}}}"#,
             ),
         ]
     }
@@ -1821,10 +1900,7 @@ mod tests {
         fs::write(folder.join("inside.txt"), b"x").unwrap();
         fs::write(t.path().join(temp_name(A, 0)), b"x").unwrap();
         fs::write(t.path().join("keep.txt"), b"x").unwrap();
-        assert_eq!(
-            remove_orphans(&Vfs::with_local(), &incomplete(B, t.path())),
-            0
-        );
+        assert_eq!(swept(&incomplete(B, t.path())), 0);
         assert!(folder.join("inside.txt").is_file());
         assert!(t.path().join(temp_name(A, 0)).is_file());
         assert!(t.path().join("keep.txt").is_file());
@@ -1839,10 +1915,7 @@ mod tests {
         fs::write(target.join("inside.txt"), b"x").unwrap();
         let link = t.path().join(temp_name(B, 0));
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert_eq!(
-            remove_orphans(&Vfs::with_local(), &incomplete(B, t.path())),
-            1
-        );
+        assert_eq!(swept(&incomplete(B, t.path())), 1);
         assert!(fs::symlink_metadata(&link).is_err());
         assert!(target.join("inside.txt").is_file());
     }
@@ -1853,7 +1926,7 @@ mod tests {
         fs::write(t.path().join(temp_name(B, 0)), b"x").unwrap();
         let mut job = incomplete(B, t.path());
         job.temp_dirs.insert(0, v(&t.path().join("gone")));
-        assert_eq!(remove_orphans(&Vfs::with_local(), &job), 1);
+        assert_eq!(swept(&job), 1);
     }
 
     #[test]
@@ -1976,10 +2049,12 @@ mod tests {
             temp_dirs: vec![v(&dst)],
             named: Vec::new(),
             partials: Vec::new(),
+            places: Vec::new(),
+            unswept: Vec::new(),
         };
         assert_eq!(found, std::slice::from_ref(&want));
         assert_eq!(temp_files(&dst).len(), 1);
-        assert_eq!(remove_orphans(&Vfs::with_local(), &want), 1);
+        assert_eq!(swept(&want), 1);
         assert_eq!(temp_files(&dst), Vec::<String>::new());
         assert_eq!(
             fs::read(t.path().join("src/a.bin")).unwrap(),

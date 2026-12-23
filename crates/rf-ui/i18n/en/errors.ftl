@@ -55,6 +55,7 @@ failure-kind-mismatch = An item with the same name exists, and a file and a fold
 failure-no-free-name = Every numbered name is taken as well
 failure-onto-itself = Not moved: the target is the folder it is already in
 failure-changed-while-moved = Left as it was: the item changed while it was moved
+failure-copy-gone = The copy was not at the target any more, so the original was kept
 failure-kept-as-target-folder = Not deleted: the original folder is the target folder
 failure-cannot-tell-own-folder = Not deleted: it can't be told whether the original folder is the target folder
 failure-other-volume = Skipped: the item is on another drive

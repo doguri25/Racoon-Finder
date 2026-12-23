@@ -10,6 +10,7 @@ use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath};
 use rf_vfs::{DataRanges, MetadataPatch, Provider, ReadStream, RenameMode, WriteStream};
 
 use super::check::{self, Sum, Tally};
+use super::lately::Committed;
 use super::partial::{self, Begun, Notes};
 use super::{At, COPY_CHUNK, Ctx, Failed, TempGuard};
 use crate::preflight::check_path_len;
@@ -126,8 +127,8 @@ fn copy_once(ctx: &mut Ctx<'_>, from: Source<'_>, goal: Goal<'_>) -> Result<(), 
     let Goal {
         dst,
         target,
-        commit,
         own_folder,
+        ..
     } = goal;
     match entry.kind {
         EntryKind::File | EntryKind::Symlink => {}
@@ -152,12 +153,18 @@ fn copy_once(ctx: &mut Ctx<'_>, from: Source<'_>, goal: Goal<'_>) -> Result<(), 
         dst.create_symlink(&tmp, &link).at(Stage::Write)?;
         // As for a file: only a link this call made is removed, and only the link.
         let mut guard = TempGuard::new(ctx, dst, &tmp, Some(source));
-        if let Some(folder) = own_folder {
-            refuse_own_folder(src, folder, &tmp, source)?;
+        let mut done = match own_folder {
+            Some(folder) => refuse_own_folder(src, folder, &tmp, source),
+            None => Ok(()),
         }
-        dst.rename(&tmp, target, commit).at(Stage::Commit)?;
-        guard.disarm();
-        return Ok(());
+        .and_then(|()| give_name(ctx, from, goal, &tmp));
+        if done
+            .as_mut()
+            .map_or_else(|failed| ctx.sweeps(failed, &tmp), |()| true)
+        {
+            guard.disarm();
+        }
+        return done;
     }
     // An item that is no regular file by now (a FIFO put in the file's place) is refused by
     // the open itself (`Provider::open_read`).
@@ -220,11 +227,48 @@ fn finish_copy(
     if let Some(folder) = goal.own_folder {
         refuse_own_folder(src, folder, tmp, source)?;
     }
-    dst.rename(tmp, target, goal.commit).at(Stage::Commit)?;
+    give_name(ctx, from, goal, tmp)?;
 
     if let Err(error) = dst.set_metadata(target, &MetadataPatch::attributes_of(entry)) {
         ctx.warn_metadata(error, Some(source), Some(target));
     }
+    Ok(())
+}
+
+/// Gives the finished temporary file `temp` its final name, and remembers it for as long as the drive
+/// may not have kept that. A server can answer with an error and have done it: that is seen here, or
+/// once it is there again (`Ctx::went_through`).
+fn give_name(
+    ctx: &mut Ctx<'_>,
+    from: Source<'_>,
+    goal: Goal<'_>,
+    temp: &VPath,
+) -> Result<(), Failed> {
+    let Goal {
+        dst,
+        target,
+        commit,
+        ..
+    } = goal;
+    let over = match commit {
+        RenameMode::Replace => dst.stat(target).ok(),
+        RenameMode::NoReplace => None,
+    };
+    let file = Committed {
+        source: from.path.clone(),
+        entry: from.entry.clone(),
+        target: target.clone(),
+        temp: temp.clone(),
+        commit,
+        over,
+    };
+    if let Err(error) = dst.rename(temp, target, commit)
+        && !file.has_its_name(dst)
+    {
+        ctx.lately.unsure(file);
+        return Err(Failed::new(Stage::Commit, error));
+    }
+    ctx.lately.file(file);
     Ok(())
 }
 
@@ -310,19 +354,18 @@ fn refuse_own_folder(
         .join(name)
         .map_err(|error| Failed::new(Stage::Commit, error.into()))?;
     match src.stat(&there) {
-        Ok(_) => {
-            let error = Error::Unsupported(format!(
-                "cannot move {source} onto itself: its target folder is its own folder"
-            ));
-            Err(Failed::refused(
-                Stage::Commit,
-                error,
-                FailureReason::OntoItself,
-            ))
-        }
+        Ok(_) => Err(onto_itself(source)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(error) => Err(Failed::new(Stage::Commit, error)),
     }
+}
+
+/// The failure of the move of `source` into its own folder under another path.
+pub(crate) fn onto_itself(source: &VPath) -> Failed {
+    let error = Error::Unsupported(format!(
+        "cannot move {source} onto itself: its target folder is its own folder"
+    ));
+    Failed::refused(Stage::Commit, error, FailureReason::OntoItself)
 }
 
 /// The smallest buffer a file is copied through.

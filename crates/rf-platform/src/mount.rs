@@ -13,6 +13,13 @@ use std::path::{Path, PathBuf};
 pub struct Mount {
     root: PathBuf,
     id: String,
+    lasts: bool,
+}
+
+/// What tells a volume from any other, and whether it will still do so once the system starts anew.
+struct Identity {
+    id: String,
+    lasts: bool,
 }
 
 impl Mount {
@@ -21,6 +28,7 @@ impl Mount {
         Mount {
             root: root.into(),
             id: id.into(),
+            lasts: true,
         }
     }
 
@@ -31,8 +39,8 @@ impl Mount {
     /// It asks the volume, so it takes as long as that takes to answer.
     pub fn of(path: &Path) -> io::Result<Mount> {
         let root = imp::root_of(path)?;
-        let id = imp::identity(&root)?;
-        Ok(Mount { root, id })
+        let Identity { id, lasts } = imp::identity(&root)?;
+        Ok(Mount { root, id, lasts })
     }
 
     /// The top folder of the volume.
@@ -40,11 +48,23 @@ impl Mount {
         &self.root
     }
 
+    /// What tells the volume from any other: [`new`](Self::new) makes this `Mount` again of it and of
+    /// its [`root`](Self::root).
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Whether the volume will have the same [`id`](Self::id) once the system starts anew. One that
+    /// was given none when it was made is told by the number of its device, which may be another then.
+    pub fn lasts(&self) -> bool {
+        self.lasts
+    }
+
     /// Whether the volume is there: its top folder answers, and is of this volume. Where a volume was
     /// mounted on a folder, the folder may stay when it goes, on the volume around it. It takes as
     /// long as the volume takes to answer, which can be a minute for a server that is switched off.
     pub fn is_there(&self) -> bool {
-        imp::identity(&self.root).is_ok_and(|id| id == self.id)
+        imp::identity(&self.root).is_ok_and(|found| found.id == self.id)
     }
 }
 
@@ -65,6 +85,8 @@ mod imp {
     use std::io;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
+
+    use super::Identity;
 
     /// The highest folder above `path` that is on the same volume, by way of the names in `path`: a
     /// link in it that leads to another volume is that volume's top.
@@ -89,18 +111,24 @@ mod imp {
 
     /// The number the file system of `root` gives itself, for one with no better name. It may be made
     /// from the device's, which changes when a drive is put back.
-    fn numbered(root: &Path) -> io::Result<String> {
-        Ok(format!("{:x}", rustix::fs::statvfs(root)?.f_fsid))
+    fn numbered(root: &Path) -> io::Result<Identity> {
+        Ok(Identity {
+            id: format!("{:x}", rustix::fs::statvfs(root)?.f_fsid),
+            lasts: false,
+        })
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub(super) fn identity(root: &Path) -> io::Result<String> {
+    pub(super) fn identity(root: &Path) -> io::Result<Identity> {
         let Some((kind, source)) = mounted_as(fs::metadata(root)?.dev()) else {
             return numbered(root);
         };
         // The name of a device is given anew each time it is put in; what it was formatted with stays.
-        let source = uuid_of(Path::new(&source)).unwrap_or(source);
-        Ok(format!("{kind} {source}"))
+        let given = uuid_of(Path::new(&source));
+        Ok(Identity {
+            lasts: given.is_some() || !source.starts_with("/dev/"),
+            id: format!("{kind} {}", given.unwrap_or(source)),
+        })
     }
 
     /// The kind of the file system with the number `device`, and what it is mounted from.
@@ -134,17 +162,18 @@ mod imp {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn identity(root: &Path) -> io::Result<String> {
+    pub(super) fn identity(root: &Path) -> io::Result<Identity> {
         fs::metadata(root)?;
-        if let Some(uuid) = uuid_of(root) {
-            return Ok(uuid);
+        let lasts = true;
+        if let Some(id) = uuid_of(root) {
+            return Ok(Identity { id, lasts });
         }
         // A network folder has none, and is known by its address (`//user@server/share`).
         let from = source(root)?;
         if from.starts_with("/dev/") {
             return numbered(root);
         }
-        Ok(from)
+        Ok(Identity { id: from, lasts })
     }
 
     /// What the volume `path` is on is mounted from.
@@ -223,6 +252,7 @@ mod imp {
     use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
     use windows::core::PCWSTR;
 
+    use super::Identity;
     use crate::volume::volume_root;
     use crate::win_util::{Quiet, to_io, wide};
 
@@ -238,7 +268,7 @@ mod imp {
     }
 
     /// The number the volume at `root` got when it was formatted, and its file system.
-    pub(super) fn identity(root: &Path) -> io::Result<String> {
+    pub(super) fn identity(root: &Path) -> io::Result<Identity> {
         let _quiet = Quiet::new();
         let root = wide(root.as_os_str());
         let mut serial = 0_u32;
@@ -258,7 +288,10 @@ mod imp {
         .map_err(|e| to_io(&e))?;
         let end = name.iter().position(|&unit| unit == 0);
         let name = String::from_utf16_lossy(&name[..end.unwrap_or(name.len())]);
-        Ok(format!("{name} {serial:08x}"))
+        Ok(Identity {
+            id: format!("{name} {serial:08x}"),
+            lasts: true,
+        })
     }
 }
 

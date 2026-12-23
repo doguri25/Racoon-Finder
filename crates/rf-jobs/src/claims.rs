@@ -5,15 +5,19 @@
 //! as for each in turn. Two that share none do not hold each other up.
 //!
 //! Whatever the setting, a job never overtakes one before it that works on the same items: a copy that
-//! is deleted is copied first.
+//! is deleted is copied first. One item can have several paths (through a link, a second letter for one
+//! network folder), so the disks are asked where each folder really is, and which.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use rf_core::VPath;
+use rf_core::{FileId, VPath, VolumeId};
 use rf_vfs::{DiskId, Vfs};
 use serde::{Deserialize, Serialize};
 
-use crate::spec::{JobSpec, TransferMode};
+use crate::exec::Missing;
+use crate::spec::{JobSpec, SymlinkMode, TransferMode};
 
 /// Which long jobs run at the same time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -39,6 +43,13 @@ const MOST_FOLDERS: usize = 64;
 /// counts.
 const MOST_ITEMS: usize = 10_000;
 
+/// The most items of a copy that follows links of which it is asked whether they are links.
+const MOST_LINKS: usize = 1_000;
+
+/// How long the disks of a job may take to answer. Then the job counts as one with these items, by the
+/// paths it was given, on disks that are not known.
+pub(crate) const ANSWER: Duration = Duration::from_secs(5);
+
 /// What a job works on, as far as another may be in its way.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Claims {
@@ -46,6 +57,17 @@ pub(crate) struct Claims {
     items: Option<Items>,
     /// `None` when a disk of the job is not known.
     disks: Option<BTreeSet<DiskId>>,
+    /// Since when its disks are being asked, until they have answered.
+    asked: Option<Instant>,
+}
+
+/// The paths of a job that its disks are to be asked about.
+#[derive(Debug, Default)]
+pub(crate) struct Paths {
+    read: Vec<VPath>,
+    written: Vec<VPath>,
+    /// Whether what a link among `read` leads to is read in its place.
+    follows: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -55,79 +77,118 @@ struct Items {
 }
 
 impl Claims {
-    /// What `spec` works on, its disks not known yet, and the paths to [`Claims::ask_disks`] about.
-    pub(crate) fn of(spec: &JobSpec) -> (Claims, Vec<VPath>) {
-        let mut items = Items::default();
-        let mut paths = Vec::new();
-        let mut note = |set: &mut Set, path: &VPath| {
-            let path = path.outermost();
-            set.add(&path);
-            paths.push(path);
-        };
+    /// What `spec` works on, and the paths to [`ask`](Self::ask) its disks about.
+    pub(crate) fn of(spec: &JobSpec) -> (Claims, Paths) {
+        let mut paths = Paths::default();
+        let of_disk = |path: &VPath| path.outermost();
         match spec {
             JobSpec::Transfer(transfer) => {
-                for item in &transfer.items {
-                    let taken = transfer.mode == TransferMode::Move;
-                    let from = if taken {
-                        &mut items.written
-                    } else {
-                        &mut items.read
-                    };
-                    note(from, &item.source);
-                    note(&mut items.written, &item.target);
+                let sources = transfer.items.iter().map(|item| of_disk(&item.source));
+                if transfer.mode == TransferMode::Move {
+                    paths.written.extend(sources);
+                } else {
+                    paths.read.extend(sources);
+                    paths.follows = transfer.options.symlinks == SymlinkMode::Follow;
                 }
+                let targets = transfer.items.iter().map(|item| of_disk(&item.target));
+                paths.written.extend(targets);
             }
-            JobSpec::Delete(delete) => {
-                for path in &delete.paths {
-                    note(&mut items.written, path);
-                }
-            }
+            JobSpec::Delete(delete) => paths.written.extend(delete.paths.iter().map(of_disk)),
             JobSpec::DeleteCopies(delete) => {
                 for copy in &delete.copies {
-                    note(&mut items.read, &copy.original);
-                    note(&mut items.written, &copy.made.path);
+                    paths.read.push(of_disk(&copy.original));
+                    paths.written.push(of_disk(&copy.made.path));
                 }
             }
             JobSpec::Pack(pack) => {
-                for path in &pack.sources {
-                    note(&mut items.read, path);
-                }
-                note(&mut items.written, &pack.target);
+                paths.read.extend(pack.sources.iter().map(of_disk));
+                paths.written.push(of_disk(&pack.target));
             }
-            // What an undo does depends on what is there by then, and the trash is on every disk.
+            JobSpec::Undo(record) => match record.paths() {
+                Some(places) => paths.written.extend(places.into_iter().map(of_disk)),
+                None => return Default::default(),
+            },
+            // The trash is on every disk.
             _ => return Default::default(),
         }
+        let items = Items {
+            read: paths.read.iter().collect(),
+            written: paths.written.iter().collect(),
+        };
         if items.read.is_too_wide() || items.written.is_too_wide() {
             return Default::default();
         }
-        let items = Some(items);
-        (Claims { items, disks: None }, paths)
+        let claims = Claims {
+            items: Some(items),
+            disks: None,
+            asked: Some(Instant::now()),
+        };
+        (claims, paths)
     }
 
-    /// Adds the disks of `paths`. It takes as long as they take to answer.
-    pub(crate) fn ask_disks(&mut self, paths: Vec<VPath>, vfs: &Vfs) {
-        if self.items.is_some() {
-            self.disks = disks_of(paths, vfs);
+    /// These claims with what the disks say of `paths`: which disks those are, and where the folders
+    /// really are. It takes as long as they take to answer.
+    #[must_use]
+    pub(crate) fn ask(mut self, mut paths: Paths, vfs: &Vfs) -> Claims {
+        self.asked = None;
+        let Some(items) = &mut self.items else {
+            return self;
+        };
+        let mut finder = Finder::new(vfs);
+        if paths.follows {
+            for path in 0..paths.read.len().min(MOST_LINKS) {
+                if let Some(leads_to) = finder.link(&paths.read[path]) {
+                    items.read.add(&leads_to);
+                    paths.read.push(leads_to);
+                }
+            }
         }
+        finder.find(&mut items.read, &paths.read);
+        finder.find(&mut items.written, &paths.written);
+        self.disks = disks_of(paths.read.into_iter().chain(paths.written), vfs);
+        self
+    }
+
+    /// Whether its disks may answer yet.
+    pub(crate) fn may_answer(&self) -> bool {
+        self.asked.is_some_and(|since| since.elapsed() < ANSWER)
     }
 
     /// Whether a job with these claims waits for one before it with the claims `before`. A job whose
-    /// claims are not known waits for every one, and every one for it. One that is `away`, waiting for
-    /// a drive that went away, uses no disk meanwhile.
+    /// claims are not known waits for every one, and every one for it, and so it is while the disks of
+    /// one of the two may still answer. One that waits for a drive that is `missing` uses no disk
+    /// meanwhile; one behind it that needs that drive waits with it.
     pub(crate) fn wait(
         own: Option<&Claims>,
         before: Option<&Claims>,
-        away: bool,
+        missing: Option<&Missing>,
         scheduling: Scheduling,
     ) -> bool {
         let (Some(own), Some(before)) = (own, before) else {
             return true;
         };
-        match scheduling {
-            Scheduling::InOrder => true,
-            Scheduling::Auto => (!away && own.shares_a_disk(before)) || own.meets(before),
-            Scheduling::Together => own.meets(before),
+        if scheduling == Scheduling::InOrder || own.may_answer() || before.may_answer() {
+            return true;
         }
+        let on_its_disk = match missing {
+            Some(missing) => own.needs(missing),
+            None => scheduling == Scheduling::Auto && own.shares_a_disk(before),
+        };
+        on_its_disk || own.meets(before)
+    }
+
+    /// Whether the job works on one of the drives that are `missing`.
+    fn needs(&self, missing: &Missing) -> bool {
+        let Some(items) = &self.items else {
+            return true;
+        };
+        let disks = self.disks.as_ref();
+        if disks.is_some_and(|own| missing.disks.iter().any(|disk| own.contains(disk))) {
+            return true;
+        }
+        // Without its drive, the system may say that an item is on the disk around it.
+        let roots: Set = missing.roots.iter().collect();
+        items.read.meets(&roots) || items.written.meets(&roots)
     }
 
     fn shares_a_disk(&self, other: &Claims) -> bool {
@@ -149,7 +210,8 @@ impl Claims {
 }
 
 /// The disks of `paths`; `None` when one is not known.
-fn disks_of(paths: Vec<VPath>, vfs: &Vfs) -> Option<BTreeSet<DiskId>> {
+fn disks_of(paths: impl Iterator<Item = VPath>, vfs: &Vfs) -> Option<BTreeSet<DiskId>> {
+    let paths: Vec<_> = paths.collect();
     // An item may itself be where a disk is mounted. Of many, only the folders they are in are asked.
     let each = paths.len() <= MOST_FOLDERS;
     let mut asked = HashSet::new();
@@ -167,18 +229,163 @@ fn disks_of(paths: Vec<VPath>, vfs: &Vfs) -> Option<BTreeSet<DiskId>> {
     asked.iter().map(disk).collect()
 }
 
-/// Items, by the names in their paths. Upper and lower case are the same here, as on most disks: where
-/// they are not, two jobs take turns that need not.
+/// Finds out where folders really are.
+struct Finder<'a> {
+    vfs: &'a Vfs,
+    /// The folders that were asked for what tells them.
+    known: HashMap<VPath, Option<Folder>>,
+}
+
+impl Finder<'_> {
+    fn new(vfs: &Vfs) -> Finder<'_> {
+        Finder {
+            vfs,
+            known: HashMap::new(),
+        }
+    }
+
+    /// What `path` leads to, if it is a link.
+    fn link(&self, path: &VPath) -> Option<VPath> {
+        let provider = self.vfs.provider(path).ok()?;
+        let leads_to = provider.resolved(path)?;
+        let own = provider.resolved(&path.parent()?)?.join(path.file_name()?);
+        (own.ok()? != leads_to).then_some(leads_to)
+    }
+
+    /// Adds to `set`, which has `paths`, the other ways to the folders they are in.
+    fn find(&mut self, set: &mut Set, paths: &[VPath]) {
+        let folders: HashSet<_> = paths.iter().filter_map(VPath::parent).collect();
+        for folder in &folders {
+            self.find_one(set, folder);
+        }
+    }
+
+    fn find_one(&mut self, set: &mut Set, folder: &VPath) -> Option<()> {
+        let names = names_of(folder);
+        let items = Arc::clone(set.folders.get(&names)?);
+        let provider = self.vfs.provider(folder).ok()?;
+        // Of a folder that is not there, the nearest one above it that is.
+        let mut there = folder.clone();
+        let mut missing = Vec::new();
+        let mut place = loop {
+            if let Some(place) = provider.resolved(&there) {
+                break place;
+            }
+            missing.push(there.file_name()?.to_owned());
+            there = there.parent()?;
+        };
+        let mut really = names_of(&place);
+        really.extend(
+            missing
+                .iter()
+                .rev()
+                .map(|name| small(&name.to_string_lossy())),
+        );
+        // What is worked on in `place`.
+        let first = really.get(names_of(&place).len()).cloned();
+        if really != names {
+            set.add_all(really, &items);
+        }
+        if let Some(id) = self.id(&place) {
+            let inside = set.by_id.entry(id).or_default();
+            match first {
+                // It is not known yet which folder that will be, so all in it counts.
+                Some(name) => inside.add_all(&Arc::new(HashSet::from([name]))),
+                None => inside.add_all(&items),
+            }
+        }
+        while let (Some(name), Some(above)) = (place.file_name(), place.parent()) {
+            let name = small(&name.to_string_lossy());
+            if let Some(id) = self.id(&above) {
+                set.by_id.entry(id).or_default().further_in.insert(name);
+            }
+            place = above;
+        }
+        Some(())
+    }
+
+    fn id(&mut self, folder: &VPath) -> Option<Folder> {
+        if let Some(known) = self.known.get(folder) {
+            return *known;
+        }
+        let provider = self.vfs.provider(folder).ok();
+        let entry = provider.and_then(|provider| provider.stat_target(folder).ok());
+        let id = entry.and_then(|entry| entry.identity());
+        self.known.insert(folder.clone(), id);
+        id
+    }
+}
+
+/// What tells a folder, whatever its path.
+type Folder = (VolumeId, FileId);
+
+/// The names of items in one folder. An empty one stands for all there are.
+type Names = HashSet<String>;
+
+fn have_one_in_common(some: &Names, others: &Names) -> bool {
+    let all = |names: &Names| names.contains("");
+    (all(some) && !others.is_empty())
+        || (all(others) && !some.is_empty())
+        || !some.is_disjoint(others)
+}
+
+/// What is worked on in a folder.
+#[derive(Clone, Debug, Default)]
+struct Inside {
+    /// The items in it.
+    items: Arc<Names>,
+    /// The folders in it that there are items further down in.
+    further_in: Names,
+}
+
+impl Inside {
+    fn add_all(&mut self, items: &Arc<Names>) {
+        add_all(&mut self.items, items);
+    }
+
+    fn meets(&self, other: &Inside) -> bool {
+        have_one_in_common(&self.items, &other.items)
+            || have_one_in_common(&self.items, &other.further_in)
+            || have_one_in_common(&self.further_in, &other.items)
+    }
+}
+
+fn add_all(known: &mut Arc<Names>, items: &Arc<Names>) {
+    if known.is_empty() {
+        *known = Arc::clone(items);
+    } else if !Arc::ptr_eq(known, items) {
+        Arc::make_mut(known).extend(items.iter().cloned());
+    }
+}
+
+/// Items, by the names in their paths, and by the folders those are in where these are known. Upper and
+/// lower case are the same here, as on most disks: where they are not, two jobs take turns that need
+/// not.
 #[derive(Clone, Debug, Default)]
 struct Set {
-    folders: HashMap<Vec<String>, HashSet<String>>,
+    folders: HashMap<Vec<String>, Arc<Names>>,
+    by_id: HashMap<Folder, Inside>,
+}
+
+impl<'a> FromIterator<&'a VPath> for Set {
+    fn from_iter<T: IntoIterator<Item = &'a VPath>>(paths: T) -> Set {
+        let mut set = Set::default();
+        for path in paths {
+            set.add(path);
+        }
+        set
+    }
 }
 
 impl Set {
+    fn add_all(&mut self, folder: Vec<String>, items: &Arc<Names>) {
+        add_all(self.folders.entry(folder).or_default(), items);
+    }
+
     fn add(&mut self, path: &VPath) {
         let mut names = names_of(path);
         let name = names.pop().unwrap_or_default();
-        let known = self.folders.entry(names).or_default();
+        let known = Arc::make_mut(self.folders.entry(names).or_default());
         if known.len() < MOST_ITEMS {
             known.insert(name);
         } else {
@@ -202,18 +409,23 @@ impl Set {
 
     /// Whether an item of one of the two is one of the other, or in one.
     fn meets(&self, other: &Set) -> bool {
+        let by_id = |(folder, inside): (&Folder, &Inside)| {
+            let there = other.by_id.get(folder);
+            there.is_some_and(|there| inside.meets(there))
+        };
         self.folders.iter().any(|(folder, names)| {
             let same = other.folders.get(folder);
-            other.holds(folder)
-                || same.is_some_and(|others| {
-                    names.contains("") || others.contains("") || !names.is_disjoint(others)
-                })
+            other.holds(folder) || same.is_some_and(|others| have_one_in_common(names, others))
         }) || other.folders.keys().any(|folder| self.holds(folder))
+            || self.by_id.iter().any(by_id)
     }
 }
 
+fn small(name: &str) -> String {
+    name.to_lowercase()
+}
+
 fn names_of(path: &VPath) -> Vec<String> {
-    let small = |name: &str| name.to_lowercase();
     if let Some(local) = path.as_local() {
         let names = local.components();
         return names
@@ -239,13 +451,11 @@ mod tests {
     /// The claims of a job that reads `read`, changes `written` and is on `disks`.
     fn claims(read: &[&str], written: &[&str], disks: &[&str]) -> Claims {
         let set = |items: &[&str]| {
-            let mut set = Set::default();
-            for item in items {
-                set.add(&path(item));
-            }
-            set
+            let paths: Vec<_> = items.iter().map(|item| path(item)).collect();
+            paths.iter().collect()
         };
         Claims {
+            asked: None,
             items: Some(Items {
                 read: set(read),
                 written: set(written),
@@ -255,10 +465,10 @@ mod tests {
     }
 
     fn waits(own: &Claims, before: &Claims, scheduling: Scheduling) -> bool {
-        let waits = Claims::wait(Some(own), Some(before), false, scheduling);
+        let waits = Claims::wait(Some(own), Some(before), None, scheduling);
         // Which of the two is before the other changes nothing.
         assert_eq!(
-            Claims::wait(Some(before), Some(own), false, scheduling),
+            Claims::wait(Some(before), Some(own), None, scheduling),
             waits,
             "{own:?} {before:?}"
         );
@@ -283,17 +493,120 @@ mod tests {
             assert!(waits(&from_a_to_b, other, InOrder));
         }
         // One whose claims are not known yet, and one that may do anything.
+        let asking = |since: Instant| Claims {
+            asked: Some(since),
+            ..claims(&["d/1"], &["d/2/1"], &["d"])
+        };
+        let long_ago = Instant::now().checked_sub(ANSWER).unwrap();
         for scheduling in [Auto, Together, InOrder] {
-            for away in [false, true] {
-                assert!(Claims::wait(None, Some(&on_c), away, scheduling));
-                assert!(Claims::wait(Some(&on_c), None, away, scheduling));
+            for missing in [None, Some(&Missing::default())] {
+                assert!(Claims::wait(None, Some(&on_c), missing, scheduling));
+                assert!(Claims::wait(Some(&on_c), None, missing, scheduling));
             }
             assert!(waits(&Claims::default(), &on_c, scheduling));
+            assert!(waits(&asking(Instant::now()), &on_c, scheduling));
         }
-        // One that waits for its drive uses no disk, but still works on its items.
-        let away = |own, before| Claims::wait(Some(own), Some(before), true, Auto);
-        assert!(!away(&from_a_to_b, &from_a_to_c) && !away(&from_a_to_b, &unknown));
-        assert!(away(&claims(&[], &["a/y"], &["a"]), &from_a_to_c));
+        assert!(!waits(&asking(long_ago), &on_c, Together));
+    }
+
+    #[test]
+    fn a_job_waits_for_a_drive_together_with_those_that_need_it() {
+        use Scheduling::{Auto, InOrder, Together};
+        let before = claims(&["a/y"], &["stick/y"], &["a", "stick"]);
+        let missing = Missing {
+            roots: vec![path("stick")],
+            disks: vec![DiskId::new("stick")],
+        };
+        let waits = |own: &Claims| {
+            let waits = |how| Claims::wait(Some(own), Some(&before), Some(&missing), how);
+            assert!(waits(InOrder));
+            assert_eq!(waits(Auto), waits(Together), "{own:?}");
+            waits(Auto)
+        };
+        // It uses no disk meanwhile, but still works on its items.
+        assert!(!waits(&claims(&["a/x"], &["b/x"], &["a", "b"])));
+        assert!(waits(&claims(&[], &["a/y"], &["a"])));
+        // On the drive, or on another part of it.
+        assert!(waits(&claims(&["stick/x"], &["b/x"], &["stick", "b"])));
+        assert!(waits(&claims(&["other/x"], &["b/x"], &["stick", "b"])));
+        // Where the drive was the system sees another disk, or none.
+        assert!(waits(&claims(&["b/x"], &["stick/x"], &["b", "root"])));
+        let unknown = |items: &[&str]| Claims {
+            disks: None,
+            ..claims(&[], items, &[])
+        };
+        assert!(waits(&unknown(&["stick/deep/x"])));
+        assert!(!waits(&unknown(&["sticky/x"])));
+    }
+
+    /// Two folders with other names than their own: `link` leads to `real`.
+    #[cfg(unix)]
+    #[test]
+    fn an_item_is_known_by_every_way_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(base.join("real/a/b")).unwrap();
+        std::os::unix::fs::symlink(base.join("real/a"), base.join("link")).unwrap();
+        let vfs = Vfs::with_local();
+        let at = |path: &str| VPath::local(base.join(path)).unwrap();
+        let written = |items: &[&str]| {
+            let paths = Paths {
+                written: items.iter().map(|item| at(item)).collect(),
+                ..Paths::default()
+            };
+            let items = Items {
+                written: paths.written.iter().collect(),
+                ..Items::default()
+            };
+            let claims = Claims {
+                items: Some(items),
+                disks: None,
+                asked: None,
+            };
+            claims.ask(paths, &vfs)
+        };
+        let meets = |own: &str, other: &str, by_names: bool| {
+            let (mut own, other) = (written(&[own]), written(&[other]));
+            let both = waits(&own, &other, Scheduling::Together);
+            // By the folders alone, as where no path tells: two letters for one network folder.
+            let items = own.items.as_mut().unwrap();
+            items.written.folders.clear();
+            assert_eq!(waits(&own, &other, Scheduling::Together), both);
+            // By the names alone, where the disk gives its folders no numbers.
+            let mut own = written(&["link/x"]);
+            own.items.as_mut().unwrap().written.by_id.clear();
+            assert_eq!(waits(&own, &other, Scheduling::Together), by_names);
+            both
+        };
+        // The item itself, what it is in, something in it.
+        assert!(meets("link/x", "real/a/x", true));
+        assert!(meets("link/x", "real/a", true));
+        assert!(meets("link/x", "real/a/x/in/it", true));
+        assert!(meets("link/b/not/there", "real/a/b/not/there", false));
+        assert!(!meets("link/x", "real/a/y", false));
+        assert!(!meets("link/x", "real/x", false));
+        assert!(!meets("link/b/x", "real/a/x", true));
+        // What a link that is followed leads to is read.
+        let read = |follows| {
+            let paths = Paths {
+                read: vec![at("link")],
+                written: Vec::new(),
+                follows,
+            };
+            let items = Items {
+                read: paths.read.iter().collect(),
+                ..Items::default()
+            };
+            let claims = Claims {
+                items: Some(items),
+                disks: None,
+                asked: None,
+            };
+            claims.ask(paths, &vfs)
+        };
+        let changed = written(&["real/a/b"]);
+        assert!(waits(&read(true), &changed, Scheduling::Together));
+        assert!(!waits(&read(false), &changed, Scheduling::Together));
     }
 
     #[test]

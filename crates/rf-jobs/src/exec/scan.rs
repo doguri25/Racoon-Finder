@@ -44,6 +44,8 @@ pub(crate) struct Plan {
     /// Targets the pre-flight review left out, each with the first of its blocking issues; each
     /// fails as `Stage::Preflight` and is not written.
     pub blocked: HashMap<VPath, IssueKind>,
+    /// Where earlier runs of the job have put the items that are not among `items` any more.
+    pub moved: Vec<VPath>,
     /// A move that copies instead and deletes no source, because the folder of one of its
     /// sources cannot be written to (DND-06).
     pub moved_as_copy: bool,
@@ -91,12 +93,14 @@ pub(crate) fn follows_links(spec: &TransferSpec) -> bool {
 pub(crate) fn scan_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) -> Option<Plan> {
     let mut survey = Survey::new(ctx.env.naming_os, follows_links(spec));
     let mut found = Vec::with_capacity(spec.items.len());
+    let mut moved = Vec::new();
     for item in &spec.items {
         let (source, target) = (&item.source, &item.target);
         if spec.mode == TransferMode::Move
             && let Some(path) = was_moved(ctx, item)
         {
-            ctx.report.outputs.push(path);
+            ctx.report.outputs.push(path.clone());
+            moved.push(path);
             continue;
         }
         match ctx.attempt(spec.options.errors, Some(source), Some(target), |ctx| {
@@ -153,6 +157,7 @@ pub(crate) fn scan_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) -> Option<Pl
     Some(Plan {
         items,
         blocked,
+        moved,
         moved_as_copy,
     })
 }

@@ -393,6 +393,7 @@ error-ask-source-cut-short = 복사하는 동안 원본 파일이 줄어들었�
 error-ask-not-the-same = 사본을 세 번 만들었지만 다시 읽으면 원본과 다릅니다
 error-ask-onto-itself = 대상 폴더가 원본이 있는 바로 그 폴더입니다
 error-ask-changed-while-moved = 옮기는 동안 항목이 바뀌었습니다
+error-ask-copy-gone = 사본이 대상에 남아 있지 않습니다
 error-ask-other-volume = 다른 드라이브의 항목이라 함께 옮길 수 없습니다
 error-ask-retry-once = 다시 시도는 한 번에 한 항목만 할 수 있습니다
 # 충돌을 묻는 작업에 아직 남은 항목.

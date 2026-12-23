@@ -55,7 +55,9 @@ impl Again {
 ///
 /// - It got a numbered name, and that is free: it goes there.
 /// - It is at its target or at its numbered name already ([`Place::There`]): a file of its size and
-///   time, or a link to the same. What a move takes away is compared first, byte by byte.
+///   time that the system has seen change since the job was asked for, or a link to the same. A file
+///   that was there before, or on a disk that does not tell, is compared first, byte by byte, and so is
+///   what a move takes away.
 /// - It is a folder that got a numbered name: what is in it goes there.
 ///
 /// What this run itself has put there is another item (`a/report.txt` and `b/report.txt`), and so is
@@ -124,7 +126,8 @@ fn is_there(
             if same_file(existing, from.entry) != Compared::Same {
                 return Ok(false);
             }
-            if !walk.moving {
+            let made = |again: &Again| dst.changed(path).is_some_and(|at| at >= again.since);
+            if !walk.moving && ctx.runs.again.as_ref().is_some_and(made) {
                 ctx.pass_over(from.entry.size, from.path);
             } else if !same_content(ctx, from, dst, path)? {
                 return Ok(false);
@@ -146,9 +149,31 @@ fn is_there(
     }
 }
 
+/// Whether `existing`, at `target`, has come there or changed since the first run of the job was asked
+/// for: the user's work on a copy that run made, or what it has moved there from another item of the
+/// job. What the policy says of what was there before is not about it.
+pub(super) fn is_newer_than_job(
+    ctx: &Ctx<'_>,
+    walk: &Walk<'_>,
+    target: &VPath,
+    existing: &Entry,
+) -> bool {
+    let Some(again) = &ctx.runs.again else {
+        return false;
+    };
+    let changed = ctx
+        .provider(target)
+        .ok()
+        .and_then(|dst| dst.changed(target));
+    let since = |at: Option<SystemTime>| at.is_some_and(|at| at >= again.since);
+    // Two items of a move that go to one name: what the first run moved cannot be told where the disk
+    // does not say when a file changed.
+    since(changed) || since(existing.modified) || (walk.moving && ctx.own_items.is_some())
+}
+
 /// Whether the file `path` of `dst` holds what `from` does. What is read counts as work on `from`,
 /// and is taken back when it does not.
-fn same_content(
+pub(super) fn same_content(
     ctx: &mut Ctx<'_>,
     from: Source<'_>,
     dst: &dyn Provider,

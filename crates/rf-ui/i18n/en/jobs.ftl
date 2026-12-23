@@ -558,6 +558,7 @@ error-ask-source-cut-short = The original file got shorter while it was copied
 error-ask-not-the-same = Three copies in a row didn't read back like the original
 error-ask-onto-itself = The target is the folder the original is in
 error-ask-changed-while-moved = The item changed while it was moved
+error-ask-copy-gone = The copy is not at the target any more
 error-ask-other-volume = The item is on another drive and can't be moved with the others
 error-ask-retry-once = Retry works on one item at a time
 # The items still to come in a job that asks about a conflict.

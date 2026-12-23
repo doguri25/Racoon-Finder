@@ -28,7 +28,7 @@ pub use engine::{
     DefaultLanes, EngineConfig, JOURNAL_GRACE, JobEngine, JobEvent, JobSnapshot, JobState, LaneId,
     LanePolicy,
 };
-pub use exec::{Checkpoints, ExecEnv, ExecEvent, MAX_DEPTH, Patience, execute};
+pub use exec::{Checkpoints, ExecEnv, ExecEvent, MAX_DEPTH, Missing, Patience, execute};
 pub use id::JobId;
 pub use journal::{IncompleteJob, JOURNAL_FILE};
 pub use naming::{MAX_NUMBERED, TEMP_SUFFIX, numbered_name, temp_job, temp_name};
@@ -47,8 +47,8 @@ pub use resolver::{
 pub use rf_platform::LinkKind;
 pub use spec::{
     ConflictPolicy, CopyOf, CreateKind, DeleteCopiesSpec, DeleteMethod, DeleteSpec, ErrorPolicy,
-    JobKind, JobSpec, PackSpec, Partial, Resumes, SymlinkMode, TransferItem, TransferMode,
-    TransferOptions, TransferSpec, Verify,
+    JobKind, JobSpec, KnownVolume, PackSpec, Partial, Resumes, SymlinkMode, TransferItem,
+    TransferMode, TransferOptions, TransferSpec, Unswept, Verify,
 };
 pub use undo::{
     CopiedBy, CreatedItem, MovedItem, TrashedItem, UNDO_LIMIT, UndoHistory, UndoRecord,

@@ -183,6 +183,9 @@ pub enum FailureReason {
     /// `DeleteSource` warning for a folder: the item or a folder above it changed while it was
     /// moved (replaced, or swapped for a link), and is left in place.
     ChangedWhileMoved,
+    /// `DeleteSource`, `NotFound`: the copy a move made is not at the target any more, or not as it
+    /// was made (a drive that went away came back without it), so the source stays.
+    CopyGone,
     /// `DeleteSource` warning, `Unsupported`: a source folder that was merged into the target is
     /// kept, because it is the target folder itself under another path.
     KeptAsTargetFolder,
@@ -287,6 +290,7 @@ impl FailureReason {
             Self::NoFreeName => "no_free_name",
             Self::OntoItself => "onto_itself",
             Self::ChangedWhileMoved => "changed_while_moved",
+            Self::CopyGone => "copy_gone",
             Self::KeptAsTargetFolder => "kept_as_target_folder",
             Self::CannotTellOwnFolder => "cannot_tell_own_folder",
             Self::OtherVolume => "other_volume",

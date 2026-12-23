@@ -153,8 +153,7 @@ fn a_job_that_waits_for_its_drive_is_in_the_way_of_its_items_only() {
     let provider = FaultyProvider::local(vec![gone, on_from, on_drive]);
     let (engine, events) = start(&provider);
     let waits = engine.submit(small(&from, "1", &drive));
-    let away = |event: &JobEvent| matches!(event, JobEvent::State { state, .. } if *state == JobState::Away);
-    wait_for(&events, WAIT, away);
+    wait_until_away(&events);
     // It is on a disk of the job that waits, which does not use it meanwhile.
     let other = engine.submit(small(&from, "2", &from.join("..").join("dst")));
     assert_eq!(finished(&events), other);
@@ -165,6 +164,137 @@ fn a_job_that_waits_for_its_drive_is_in_the_way_of_its_items_only() {
     assert_eq!([finished(&events), finished(&events)], [waits, deleted]);
     assert_eq!(std::fs::read_to_string(drive.join("1")).unwrap(), "1");
     assert!(engine.shutdown(WAIT));
+}
+
+fn wait_until_away(events: &Receiver<JobEvent>) {
+    let away = |event: &JobEvent| matches!(event, JobEvent::State { state, .. } if *state == JobState::Away);
+    wait_for(events, WAIT, away);
+}
+
+/// The drive is not there for the next job either, which would fail at once.
+#[test]
+fn the_next_job_for_a_drive_that_is_away_waits_too() {
+    for scheduling in [Scheduling::Auto, Scheduling::Together] {
+        let f = fx();
+        let (drive, on_drive) = disk(&f, "drive");
+        let gone = Fault::Drive {
+            under: v(&drive),
+            after: Some(0),
+        };
+        let provider = FaultyProvider::local(vec![gone, on_drive]);
+        let (engine, events) = start(&provider);
+        engine.set_scheduling(scheduling);
+        let first = engine.submit(small(&f.src, "1", &drive));
+        wait_until_away(&events);
+        let second = engine.submit(small(&f.src, "2", &drive));
+        // One that only reads from it.
+        std::fs::write(drive.join("3"), "3").unwrap();
+        let third = engine.submit(copy(&[drive.join("3")], &f.dst));
+        std::thread::sleep(MOMENT);
+        assert_eq!(jobs(&engine), (vec![first], vec![second, third]));
+        provider.plug_in();
+        let mut ended = [(); 3].map(|()| finished(&events));
+        ended.sort();
+        let mut all = [first, second, third];
+        all.sort();
+        assert_eq!(ended, all);
+        assert_eq!(std::fs::read_to_string(drive.join("2")).unwrap(), "2");
+        assert!(engine.shutdown(WAIT));
+    }
+}
+
+/// As many jobs as run at once wait for drives, and nothing else waits with them: another copy, and
+/// the undo of one.
+#[test]
+fn jobs_that_wait_for_their_drives_keep_no_other_from_running() {
+    let f = fx();
+    let names = ["w", "x", "y", "z"];
+    let mut faults = Vec::new();
+    for name in names {
+        let (drive, on_drive) = disk(&f, name);
+        std::fs::write(drive.join("a"), "old").unwrap();
+        let under = v(&drive);
+        let after = Some(0);
+        faults.extend([on_drive, Fault::Drive { under, after }]);
+    }
+    let (other, on_other) = disk(&f, "other");
+    std::fs::create_dir(other.join("into")).unwrap();
+    faults.extend([on_other, Fault::TrashDeletesForGood]);
+    let provider = FaultyProvider::local(faults);
+    let gate = Arc::new(Gate::default());
+    let config = EngineConfig::new(provider.vfs(), Arc::clone(&gate) as _);
+    let (engine, events) = JobEngine::start(config);
+    let undone = engine.submit(small(&other, "1", &other.join("into")));
+    assert_eq!(finished(&events), undone);
+    engine.set_scheduling(Scheduling::Together);
+    std::fs::write(f.src.join("a"), "new").unwrap();
+    // They all run and ask before the first of them writes, which pulls all the drives out.
+    let waiting = names.map(|name| engine.submit(copy(&[f.src.join("a")], &f.root.join(name))));
+    gate.wait_for(names.len());
+    gate.open();
+    let begun = Instant::now();
+    while engine.jobs().iter().any(|job| job.state != JobState::Away) {
+        assert!(begun.elapsed() < WAIT, "{:?}", engine.jobs());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.set_scheduling(Scheduling::Auto);
+    let undo = engine.undo().expect("something to undo");
+    assert_eq!(finished(&events), undo);
+    assert!(!other.join("into/1").exists());
+    let more = engine.submit(small(&other, "2", &other.join("into")));
+    assert_eq!(finished(&events), more);
+    assert_eq!(engine.jobs().len(), names.len());
+    provider.plug_in();
+    for _ in waiting {
+        finished(&events);
+    }
+    for name in names {
+        assert_eq!(std::fs::read_dir(f.root.join(name)).unwrap().count(), 2);
+    }
+    assert!(engine.shutdown(WAIT));
+}
+
+/// A folder has two paths, and what is copied by one is not deleted by the other before.
+#[cfg(unix)]
+#[test]
+fn an_item_is_the_same_by_every_path_to_it() {
+    let f = fx();
+    let real = f.root.join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = f.root.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    for (waits_for_drive, scheduling) in [
+        (false, Scheduling::Together),
+        (true, Scheduling::Together),
+        (true, Scheduling::Auto),
+    ] {
+        let fault = if waits_for_drive {
+            Fault::Drive {
+                under: v(&f.dst),
+                after: Some(0),
+            }
+        } else {
+            Fault::Hold { file: 0 }
+        };
+        let provider = FaultyProvider::local(vec![fault]);
+        let (engine, events) = start(&provider);
+        engine.set_scheduling(scheduling);
+        let copied = engine.submit(small(&link, "1", &f.dst));
+        if waits_for_drive {
+            wait_until_away(&events);
+        } else {
+            assert!(provider.wait_held(WAIT));
+        }
+        let deleted = engine.submit(delete(real.join("1")));
+        std::thread::sleep(MOMENT);
+        assert_eq!(jobs(&engine), (vec![copied], vec![deleted]));
+        provider.plug_in();
+        provider.release();
+        assert_eq!([finished(&events), finished(&events)], [copied, deleted]);
+        assert_eq!(std::fs::read_to_string(f.dst.join("1")).unwrap(), "1");
+        std::fs::remove_file(f.dst.join("1")).unwrap();
+        assert!(engine.shutdown(WAIT));
+    }
 }
 
 #[test]

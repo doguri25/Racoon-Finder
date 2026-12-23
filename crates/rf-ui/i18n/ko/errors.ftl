@@ -54,6 +54,7 @@ failure-kind-mismatch = 같은 이름의 항목이 있는데, 파일과 폴더�
 failure-no-free-name = 번호를 붙인 이름도 모두 쓰이고 있습니다
 failure-onto-itself = 대상 폴더가 원본이 있는 바로 그 폴더라 옮기지 않았습니다
 failure-changed-while-moved = 옮기는 동안 항목이 바뀌어 그대로 두었습니다
+failure-copy-gone = 사본이 대상에 남아 있지 않아 원본을 지우지 않았습니다
 failure-kept-as-target-folder = 원본 폴더가 대상 폴더와 같은 폴더라 지우지 않았습니다
 failure-cannot-tell-own-folder = 원본 폴더가 대상 폴더와 같은지 알 수 없어 지우지 않았습니다
 failure-other-volume = 다른 드라이브의 항목이라 건너뛰었습니다

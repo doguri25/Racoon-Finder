@@ -80,9 +80,9 @@ use std::time::{Duration, Instant, SystemTime};
 use rf_core::{Error, ErrorKind, Os};
 use rf_vfs::Vfs;
 
-use crate::claims::{Claims, MOST_TOGETHER, Scheduling};
+use crate::claims::{self, Claims, MOST_TOGETHER, Scheduling};
 use crate::control::Control;
-use crate::exec::{Checkpoints, ExecEnv, ExecEvent, execute, remove_left};
+use crate::exec::{Checkpoints, ExecEnv, ExecEvent, Missing, execute, remove_left};
 use crate::id::JobId;
 use crate::journal::{self, IncompleteJob, JournalHandle, Record, Recovered};
 use crate::progress::Progress;
@@ -500,7 +500,9 @@ impl JobEngine {
             });
         }
         let spec = Arc::new(spec);
-        if lane == LaneId::MAIN {
+        // The other lanes run one job at a time, whatever it works on, but for one that waits for a
+        // drive.
+        if lane == LaneId::MAIN || state.away_in(lane) > 0 {
             self.shared.learn_claims(id, Arc::clone(&spec));
         }
         state.queue.push(QueuedJob {
@@ -625,9 +627,10 @@ impl JobEngine {
     /// are removed on a thread of their own. `false` for a job that is not listed there.
     pub fn dismiss_recovered(&self, id: JobId) -> bool {
         let mut state = self.shared.lock();
-        let Some(job) = state.dismiss(id) else {
+        let Some(job) = state.take_recovered(id) else {
             return false;
         };
+        state.note_dismissed(id);
         self.shared.remove_left(&mut state, job.partials);
         true
     }
@@ -645,8 +648,14 @@ impl JobEngine {
     /// goes on the undo list. A recovered delete of copies that had started runs
     /// [`JobSpec::resumed`]: it may have deleted part of a copied folder.
     pub fn resubmit_recovered(&self, id: JobId) -> Option<JobId> {
-        let job = self.shared.lock().dismiss(id)?;
-        Some(self.submit(job.rest()))
+        let job = self.shared.lock().take_recovered(id)?;
+        let new = self.submit(job.rest());
+        let mut state = self.shared.lock();
+        // Only once the journal has the new job: a crash in between leaves both, and not none.
+        if !state.shut_down {
+            state.note_dismissed(id);
+        }
+        Some(new)
     }
 
     /// Ends the engine, when the app ends: every queued job ends as [`Outcome::Cancelled`],
@@ -828,13 +837,10 @@ impl Shared {
     }
 
     /// Starts a worker of `lane` for one more job, unless one is free for it or the lane has all it
-    /// can have. An error means that the lane has none.
+    /// can have: as many as jobs of it may run at once, and one for each that waits for a drive. An
+    /// error means that the lane has none.
     fn start_worker(self: &Arc<Self>, state: &mut State, lane: LaneId) -> std::io::Result<()> {
-        let most = if lane == LaneId::MAIN {
-            MOST_TOGETHER
-        } else {
-            1
-        };
+        let most = most_at_once(lane) + state.away_in(lane);
         let known = state.workers.get(&lane).map_or(0, Vec::len);
         if known >= most || known > state.jobs_of(lane) {
             return Ok(());
@@ -868,17 +874,35 @@ impl Shared {
                 drop(state);
                 shared.job_ready.notify_all();
             };
-            let (mut claims, paths) = Claims::of(&spec);
-            // Its items count while its disks have not answered.
+            let (claims, paths) = Claims::of(&spec);
             know(claims.clone());
-            claims.ask_disks(paths, &shared.vfs);
-            know(claims);
+            know(claims.ask(paths, &shared.vfs));
         };
         let _ = spawn_thread("rf-jobs-disks".to_owned(), learn);
     }
 
+    /// Lets the others of its lane go past the job `id`, which begins to wait for a drive.
+    fn let_past(self: &Arc<Self>, state: &mut State, id: JobId) {
+        let Some(lane) = state.running_mut(id).map(|job| job.lane) else {
+            return;
+        };
+        let running = state.running.iter();
+        let running = running.map(|job| (job.id, job.lane, &job.spec, &job.claims));
+        let queued = state.queue.iter();
+        let queued = queued.map(|job| (job.id, job.lane, &job.spec, &job.claims));
+        for (id, of, spec, claims) in running.chain(queued) {
+            if of == lane && of != LaneId::MAIN && claims.is_none() {
+                self.learn_claims(id, Arc::clone(spec));
+            }
+        }
+        if state.queue.iter().any(|job| job.lane == lane) && !state.shut_down {
+            // Without another worker they wait for the ones there are.
+            let _ = self.start_worker(state, lane);
+        }
+    }
+
     /// The worker of `lane`: runs its jobs one by one until the engine shuts down.
-    fn work(&self, lane: LaneId) {
+    fn work(self: &Arc<Self>, lane: LaneId) {
         while let Some(job) = self.take(lane) {
             self.run(job);
         }
@@ -895,10 +919,14 @@ impl Shared {
             if state.shut_down {
                 return None;
             }
-            state = self
-                .job_ready
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
+            state = if state.may_learn(lane) {
+                // A disk that does not answer in time is not waited for any longer.
+                let waited = self.job_ready.wait_timeout(state, claims::ANSWER);
+                waited.unwrap_or_else(PoisonError::into_inner).0
+            } else {
+                let waited = self.job_ready.wait(state);
+                waited.unwrap_or_else(PoisonError::into_inner)
+            };
         }
     }
 
@@ -909,7 +937,7 @@ impl Shared {
     ///
     /// A job that ends cancelled when only [`JobEngine::shutdown`] cancelled it gets no
     /// `Finished` record: the app's end cut it off, and the next start recovers it.
-    fn run(&self, job: Taken) {
+    fn run(self: &Arc<Self>, job: Taken) {
         let Taken {
             id,
             spec,
@@ -960,7 +988,7 @@ impl Shared {
     }
 
     /// Takes in what the running job `id` tells, on its worker thread.
-    fn exec_event(&self, id: JobId, event: ExecEvent) {
+    fn exec_event(self: &Arc<Self>, id: JobId, event: ExecEvent) {
         let mut state = self.lock();
         match event {
             ExecEvent::Planned { totals, issues } => {
@@ -977,8 +1005,12 @@ impl Shared {
                 state.broadcast(&JobEvent::Progress { id, progress });
             }
             ExecEvent::Waiting(waiting) => state.update(id, |job| job.waiting = waiting),
-            ExecEvent::Away(away) => {
-                state.update(id, |job| job.away = away);
+            ExecEvent::Away(missing) => {
+                let begins = missing.is_some();
+                state.update(id, |job| job.away = missing);
+                if begins {
+                    self.let_past(&mut state, id);
+                }
                 // One in the queue may have waited for its disk.
                 self.job_ready.notify_all();
             }
@@ -989,7 +1021,7 @@ impl Shared {
     /// not be read or compacted, removes the temporary files of the jobs found, lists them and
     /// announces them. `None` when the journal thread ended without an answer.
     fn finish_recovery(&self, found: Option<rf_core::Result<Recovered>>) {
-        let jobs = match found {
+        let mut jobs = match found {
             Some(Ok(Recovered { jobs, compaction })) => {
                 if let Some(error) = compaction {
                     self.journal_error(error.to_string());
@@ -1005,10 +1037,13 @@ impl Shared {
                 Vec::new()
             }
         };
-        let temp_files_removed = jobs
-            .iter()
-            .map(|job| journal::remove_orphans(&self.vfs, job))
-            .sum();
+        let mut temp_files_removed = 0;
+        for job in &mut jobs {
+            let (removed, unswept) =
+                journal::remove_orphans(&self.vfs, job.id, &job.temp_dirs, &job.partials);
+            temp_files_removed += removed;
+            job.unswept = unswept;
+        }
         let mut state = self.lock();
         state.recovered.clone_from(&jobs);
         state.broadcast(&JobEvent::Recovered {
@@ -1151,23 +1186,44 @@ impl State {
         queued + self.running.iter().filter(|job| job.lane == lane).count()
     }
 
+    /// How many jobs of `lane` wait for a drive.
+    fn away_in(&self, lane: LaneId) -> usize {
+        let running = self.running.iter().filter(|job| job.lane == lane);
+        running.filter(|job| job.away.is_some()).count()
+    }
+
+    /// Whether the disks of a job of `lane` may answer yet.
+    fn may_learn(&self, lane: LaneId) -> bool {
+        let running = self.running.iter().map(|job| (job.lane, &job.claims));
+        let queued = self.queue.iter().map(|job| (job.lane, &job.claims));
+        let mut all = running.chain(queued);
+        all.any(|(of, claims)| of == lane && claims.as_ref().is_some_and(Claims::may_answer))
+    }
+
     /// Where the first queued job of `lane` is that is not paused and that no job before it is in the
-    /// way of.
+    /// way of. One that waits for a drive is none of those that run at once.
     fn next(&self, lane: LaneId) -> Option<usize> {
         let running = self.running.iter().filter(|job| job.lane == lane);
-        let mut before: Vec<_> = running.map(|job| (job.claims.as_ref(), job.away)).collect();
-        if before.len() >= MOST_TOGETHER {
+        let mut before: Vec<_> = running
+            .map(|job| (job.claims.as_ref(), job.away.as_ref()))
+            .collect();
+        if before.len() - self.away_in(lane) >= most_at_once(lane) {
             return None;
         }
+        let scheduling = if lane == LaneId::MAIN {
+            self.scheduling
+        } else {
+            Scheduling::Together
+        };
         let queued = self.queue.iter().enumerate();
         let queued = queued.filter(|(_, job)| job.lane == lane && !job.paused);
         for (index, job) in queued.take(LOOKS_AHEAD) {
             let own = job.claims.as_ref();
             let mut others = before.iter().copied();
-            if !others.any(|(other, away)| Claims::wait(own, other, away, self.scheduling)) {
+            if !others.any(|(other, missing)| Claims::wait(own, other, missing, scheduling)) {
                 return Some(index);
             }
-            before.push((own, false));
+            before.push((own, None));
         }
         None
     }
@@ -1339,16 +1395,27 @@ impl State {
         true
     }
 
-    /// Takes the recovered job `id` off the list and notes in the journal that it was
-    /// dismissed.
-    fn dismiss(&mut self, id: JobId) -> Option<IncompleteJob> {
+    /// Takes the recovered job `id` off the list.
+    fn take_recovered(&mut self, id: JobId) -> Option<IncompleteJob> {
         let index = self.recovered.iter().position(|job| job.id == id)?;
-        let job = self.recovered.remove(index);
+        Some(self.recovered.remove(index))
+    }
+
+    /// Notes in the journal that the recovered job `id` was dismissed: it is not found again.
+    fn note_dismissed(&mut self, id: JobId) {
         self.journal.append(Record::Finished {
             job: id,
             outcome: None,
         });
-        Some(job)
+    }
+}
+
+/// How many jobs of `lane` run at the same time at most.
+fn most_at_once(lane: LaneId) -> usize {
+    if lane == LaneId::MAIN {
+        MOST_TOGETHER
+    } else {
+        1
     }
 }
 
@@ -1394,8 +1461,8 @@ struct RunningJob {
     phase: JobState,
     /// Whether the job waits for an answer from its resolver.
     waiting: bool,
-    /// Whether the job waits for a drive that went away.
-    away: bool,
+    /// The drives the job waits for, which went away.
+    away: Option<Missing>,
     /// Whether the job was paused and not resumed since. It shows once the job is not waiting
     /// for an answer, so a pause made while it planned or waited is kept.
     paused: bool,
@@ -1427,7 +1494,7 @@ impl RunningJob {
             claims: None,
             phase: JobState::Planning,
             waiting: false,
-            away: false,
+            away: None,
             paused: false,
             cancelled: None,
             progress: Progress::default(),
@@ -1440,7 +1507,7 @@ impl RunningJob {
             JobState::Waiting
         } else if self.paused {
             JobState::Paused
-        } else if self.away {
+        } else if self.away.is_some() {
             JobState::Away
         } else {
             self.phase
@@ -1596,11 +1663,12 @@ mod tests {
         let id = JobId(1);
         let (e, events) = taken_up(id);
         e.shared.exec_event(id, PLANNED);
-        e.shared.exec_event(id, ExecEvent::Away(true));
+        e.shared
+            .exec_event(id, ExecEvent::Away(Some(Missing::default())));
         assert_eq!(states(&events), [JobState::Running, JobState::Away]);
         // Paused meanwhile, it is paused also when the drive is back.
         assert!(e.pause(id) && e.resume(id) && e.pause(id));
-        e.shared.exec_event(id, ExecEvent::Away(false));
+        e.shared.exec_event(id, ExecEvent::Away(None));
         assert!(e.resume(id));
         assert_eq!(
             states(&events),

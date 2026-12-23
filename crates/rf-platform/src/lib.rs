@@ -21,6 +21,7 @@ pub mod running;
 pub mod shell;
 pub mod sparse;
 pub mod thumbs;
+pub mod touched;
 pub mod trash;
 pub mod uncached;
 pub mod volume;
@@ -55,6 +56,7 @@ pub use sparse::{DataRanges, data_ranges, file_data_ranges, mark_sparse};
 pub use thumbs::{
     Thumb, ThumbOutcome, bgra_to_rgba_rows, fit_within, os_thumbnail, supports_os_thumbnails,
 };
+pub use touched::changed_at;
 #[cfg(unix)]
 pub use trash::FreedesktopTrash;
 pub use trash::{

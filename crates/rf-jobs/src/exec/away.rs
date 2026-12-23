@@ -3,20 +3,27 @@
 //! A job learns at its start which volumes its items are on ([`Ctx::learn_places`]). When a step
 //! fails, it looks whether they are all there. If one is not, the step did not fail for good: the job
 //! waits until the volume is back, and does the step again. A large file that was being copied goes on
-//! where the disk was last known to have it.
+//! where the disk was last known to have it, and what the drive did not keep of the files before it is
+//! made again ([`super::lately`]).
+//!
+//! A transfer that goes on with what an earlier run left waits for the volumes of that run before it
+//! does anything ([`Ctx::find_places`]).
 
+use std::cell::RefCell;
 use std::collections::HashSet;
-use std::sync::Arc;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rf_core::{ErrorKind, VPath};
-use rf_vfs::{Mount, Provider};
+use rf_vfs::{DiskId, Mount, Provider};
 
 use super::{Cause, Ctx, ExecEvent, Failed};
 use crate::control::Control;
-use crate::spec::JobSpec;
+use crate::journal::{Record, remove_orphans};
+use crate::spec::{JobSpec, KnownVolume, Resumes, TransferSpec};
+use crate::undo::UndoRecord;
 
 /// How long a job goes without looking at a drive that is not there, or seems to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,16 +58,150 @@ const BLIPS: u32 = 3;
 /// when its drive goes, unless that is one of these.
 const MOST_FOLDERS: usize = 64;
 
+/// The volumes a job waits for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Missing {
+    /// Their top folders.
+    pub roots: Vec<VPath>,
+    /// The disks they are on, as far as those are known.
+    pub disks: Vec<DiskId>,
+}
+
 /// The volumes a job works on.
 #[derive(Debug, Default)]
 pub(super) struct Places {
-    mounts: Vec<(Arc<dyn Provider>, Mount)>,
+    volumes: Vec<Volume>,
     /// Whether an error that may mean a lost drive turned out to mean a bad spot on one that is
     /// there: later ones are not waited out again, since there may be thousands.
     settled: bool,
+    /// How often the job has gone on after a volume was not there.
+    waits: u32,
+}
+
+impl Places {
+    /// How often the job has gone on after a volume was not there: what was on it may have changed
+    /// each time.
+    pub(super) fn waits(&self) -> u32 {
+        self.waits
+    }
+
+    fn add(&mut self, provider: Arc<dyn Provider>, mount: Mount) {
+        if self.volumes.iter().all(|known| known.mount != mount) {
+            self.volumes.push(Volume {
+                provider,
+                mount,
+                disk: Arc::default(),
+                asked: RefCell::default(),
+            });
+        }
+    }
+
+    /// Asks which disks the volumes are on, on a thread of its own: it is of use only once one of them
+    /// is gone, and the job does not wait for a disk that does not answer.
+    fn ask_disks(&self) {
+        let unknown = |volume: &&Volume| volume.disk.get().is_none();
+        let asked: Vec<_> = self
+            .volumes
+            .iter()
+            .filter(unknown)
+            .filter_map(|volume| {
+                let provider = Arc::clone(&volume.provider);
+                Some((provider, volume.root()?, Arc::clone(&volume.disk)))
+            })
+            .collect();
+        let ask = move || {
+            for (provider, root, disk) in asked {
+                if let Some(found) = provider.disk(&root) {
+                    let _ = disk.set(found);
+                }
+            }
+        };
+        // Without a thread to be had they stay unknown.
+        let _ = thread::Builder::new()
+            .name("rf-jobs-disks".to_owned())
+            .spawn(ask);
+    }
+}
+
+#[derive(Debug)]
+struct Volume {
+    provider: Arc<dyn Provider>,
+    mount: Mount,
+    /// The disk it is on, once that is known.
+    disk: Arc<OnceLock<DiskId>>,
+    /// Where the answer comes to a question that took too long. It is waited for the next time: a
+    /// server that never answers is asked once.
+    asked: RefCell<Option<Receiver<bool>>>,
+}
+
+impl Volume {
+    /// Whether the volume is there. One that does not answer in time, or before the job is cancelled,
+    /// is not: it is asked on a thread of its own, which ends when the system gives up.
+    fn is_there(&self, control: &Control) -> bool {
+        let still_out = |told: &Receiver<bool>| told.try_recv() == Err(TryRecvError::Empty);
+        // An answer that came since says nothing of now.
+        let asked = self.asked.take().filter(still_out);
+        let Some(told) = asked.or_else(|| self.ask()) else {
+            // No thread to be had: the job itself has to wait for the answer.
+            return self.provider.is_mounted(&self.mount);
+        };
+        let until = Instant::now() + ANSWER;
+        loop {
+            match told.recv_timeout(GLANCE) {
+                Ok(there) => return there,
+                Err(RecvTimeoutError::Disconnected) => return false,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if Instant::now() >= until || control.is_cancelled() {
+                self.asked.replace(Some(told));
+                return false;
+            }
+        }
+    }
+
+    fn ask(&self) -> Option<Receiver<bool>> {
+        let (tell, told) = mpsc::channel();
+        let (provider, mount) = (Arc::clone(&self.provider), self.mount.clone());
+        thread::Builder::new()
+            .name("rf-jobs-look".to_owned())
+            .spawn(move || {
+                let _ = tell.send(provider.is_mounted(&mount));
+            })
+            .ok()?;
+        Some(told)
+    }
+
+    fn root(&self) -> Option<VPath> {
+        VPath::local(self.mount.root()).ok()
+    }
 }
 
 impl Ctx<'_> {
+    /// Waits until the volumes are there that the earlier runs of `spec` worked on: without them it
+    /// would take what those did for gone. Then removes what they left of temporary files where nobody
+    /// could look until now. Fails once the job is cancelled.
+    pub(super) fn find_places(&mut self, spec: &TransferSpec) -> rf_core::Result<()> {
+        let Some(before) = &spec.resumes else {
+            return Ok(());
+        };
+        let Resumes {
+            places,
+            unswept,
+            partials,
+            ..
+        } = &**before;
+        for KnownVolume { root, id } in places {
+            if let (Ok(provider), Some(path)) = (self.provider(root), root.to_extended_length()) {
+                self.places.add(provider, Mount::new(path, id));
+            }
+        }
+        self.wait_until_there()?;
+        for left in unswept {
+            remove_orphans(self.env.vfs, left.job, &left.folders, partials);
+        }
+        Ok(())
+    }
+
     /// Learns which volumes the items of `spec` are on, and go to. A job that is over in one step
     /// learns nothing, and fails when its drive is not there.
     pub(super) fn learn_places(&mut self, spec: &JobSpec) {
@@ -83,18 +224,46 @@ impl Ctx<'_> {
                 note(&pack.target);
                 pack.sources.iter().for_each(note);
             }
+            JobSpec::Undo(record @ (UndoRecord::Moved { .. } | UndoRecord::Copied { .. })) => {
+                record.paths().into_iter().flatten().for_each(note);
+            }
             _ => {}
         }
         for folder in folders {
             let Ok(provider) = self.provider(&folder) else {
                 continue;
             };
-            let Some(mount) = provider.mount(&folder) else {
-                continue;
-            };
-            if self.places.mounts.iter().all(|(_, known)| *known != mount) {
-                self.places.mounts.push((provider, mount));
+            if let Some(mount) = provider.mount(&folder) {
+                self.places.add(provider, mount);
             }
+        }
+        // Whoever listens is told of them.
+        if self.env.on_event.is_some() {
+            self.places.ask_disks();
+        }
+        if matches!(spec, JobSpec::Transfer(_)) {
+            self.note_places();
+        }
+    }
+
+    /// Notes the volumes in the journal, for a later run to wait for ([`find_places`](Self::find_places)).
+    fn note_places(&self) {
+        let Some(journal) = self.env.journal else {
+            return;
+        };
+        let volumes = self.places.volumes.iter();
+        let known = volumes
+            .filter(|volume| volume.mount.lasts())
+            .filter_map(|volume| {
+                let id = volume.mount.id().to_owned();
+                volume.root().map(|root| KnownVolume { root, id })
+            });
+        let places: Vec<_> = known.collect();
+        if !places.is_empty() {
+            journal.append(Record::Places {
+                job: self.id,
+                places,
+            });
         }
     }
 
@@ -122,7 +291,7 @@ impl Ctx<'_> {
                 | ErrorKind::PasswordNeeded
                 | ErrorKind::PasswordWrong
         );
-        if there || self.places.mounts.is_empty() {
+        if there || self.places.volumes.is_empty() {
             return false;
         }
         if !self.all_there() {
@@ -147,8 +316,28 @@ impl Ctx<'_> {
 
     /// Whether every volume of the job is there.
     fn all_there(&self) -> bool {
-        let mut mounts = self.places.mounts.iter();
-        mounts.all(|(provider, mount)| is_there(provider, mount, &self.env.control))
+        let mut volumes = self.places.volumes.iter();
+        volumes.all(|volume| volume.is_there(&self.env.control))
+    }
+
+    /// Whether `error` says that an item is gone, and not the drive it was on.
+    pub(super) fn is_gone(&self, error: &rf_core::Error) -> bool {
+        error.kind() == ErrorKind::NotFound && self.all_there()
+    }
+
+    /// The volumes of the job that are not there, if any are not.
+    fn missing(&self) -> Option<Missing> {
+        let volumes = self.places.volumes.iter();
+        let gone: Vec<_> = volumes
+            .filter(|volume| !volume.is_there(&self.env.control))
+            .collect();
+        (!gone.is_empty()).then(|| Missing {
+            roots: gone.iter().filter_map(|volume| volume.root()).collect(),
+            disks: gone
+                .iter()
+                .filter_map(|volume| volume.disk.get().cloned())
+                .collect(),
+        })
     }
 
     /// Waits for the volumes of the job when `failed` came of one that is not there, and says whether
@@ -163,25 +352,39 @@ impl Ctx<'_> {
             return Ok(false);
         }
         self.check()?;
+        self.places.waits += 1;
         if self.all_there() {
             *blips += 1;
             return Ok(*blips <= BLIPS);
         }
         *blips = 0;
-        self.emit(ExecEvent::Away(true));
-        let back = self.look_until_there();
-        self.emit(ExecEvent::Away(false));
-        back.map(|()| true)
+        self.wait_until_there().map(|()| true)
     }
 
-    fn look_until_there(&self) -> rf_core::Result<()> {
-        loop {
-            self.env.control.rest(self.env.patience.look);
-            self.check()?;
-            if self.all_there() {
-                return Ok(());
+    /// Waits until every volume of the job is there, and tells which are not meanwhile. Fails once the
+    /// job is cancelled.
+    fn wait_until_there(&self) -> rf_core::Result<()> {
+        let mut told = None;
+        let back = loop {
+            let Some(missing) = self.missing() else {
+                break Ok(());
+            };
+            if let Err(cancelled) = self.check() {
+                break Err(cancelled);
             }
+            if told.as_ref() != Some(&missing) {
+                self.emit(ExecEvent::Away(Some(missing.clone())));
+                told = Some(missing);
+            }
+            self.env.control.rest(self.env.patience.look);
+            if let Err(cancelled) = self.check() {
+                break Err(cancelled);
+            }
+        };
+        if told.is_some() {
+            self.emit(ExecEvent::Away(None));
         }
+        back
     }
 }
 
@@ -194,29 +397,36 @@ fn on_disk(path: &VPath) -> VPath {
     path
 }
 
-/// Whether `mount` is there. A volume that does not answer in time, or before the job is cancelled, is
-/// not: it is asked on a thread of its own, which ends when the system gives up.
-fn is_there(provider: &Arc<dyn Provider>, mount: &Mount, control: &Control) -> bool {
-    let (tell, told) = mpsc::channel();
-    let asked = {
-        let (provider, mount) = (Arc::clone(provider), mount.clone());
-        thread::Builder::new()
-            .name("rf-jobs-look".to_owned())
-            .spawn(move || {
-                let _ = tell.send(provider.is_mounted(&mount));
-            })
-    };
-    if asked.is_err() {
-        // No thread to be had: the job itself has to wait for the answer.
-        return provider.is_mounted(mount);
-    }
-    let until = Instant::now() + ANSWER;
-    loop {
-        match told.recv_timeout(GLANCE) {
-            Ok(there) => return there,
-            Err(RecvTimeoutError::Timeout) if Instant::now() < until && !control.is_cancelled() => {
-            }
-            Err(_) => return false,
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::{Fault, FaultyProvider};
+
+    /// The question it has not answered stands, however often the job looks.
+    #[test]
+    fn a_volume_that_does_not_answer_is_asked_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let under = VPath::local(dir.path()).unwrap();
+        let drive = Fault::Drive { under, after: None };
+        let disk = FaultyProvider::local(vec![drive, Fault::DriveIsMute]);
+        disk.unplug();
+        let mut places = Places::default();
+        places.add(Arc::clone(&disk) as _, Mount::new(dir.path(), "the drive"));
+        let volume = &places.volumes[0];
+        // Cancelled, so that nobody waits for the answer here.
+        let cancelled = Control::new();
+        cancelled.cancel();
+        for _ in 0..5 {
+            assert!(!volume.is_there(&cancelled));
         }
+        disk.plug_in();
+        let begun = Instant::now();
+        while !volume.is_there(&Control::new()) {
+            assert!(begun.elapsed() < ANSWER);
+        }
+        // Once then, and once now that it answers.
+        assert!((1..=2).contains(&disk.drive_asked()), "{disk:?}");
+        disk.unplug();
+        assert!(!volume.is_there(&cancelled));
     }
 }

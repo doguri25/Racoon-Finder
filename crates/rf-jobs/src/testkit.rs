@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rf_core::{Entry, Error, Result, Scheme, VPath, VolumeId};
 use rf_vfs::{
@@ -345,6 +345,9 @@ pub enum Fault {
     Crash { file: usize, after: u64 },
     /// Rename number `call` fails with `injected rename failure`.
     FailRename { call: usize },
+    /// Rename number `call` is done and fails all the same (`injected rename failure`), as on a
+    /// network folder whose answer is lost.
+    RenameSaysItFailed { call: usize },
     /// `create_dir` number `call` (counted from 0 like `rename`'s) fails with
     /// `injected create_dir failure` and makes nothing.
     FailCreateDir { call: usize },
@@ -379,6 +382,8 @@ pub enum Fault {
     /// [`FaultyProvider::wait_crashed`], and stops the deleting thread for good. No later code,
     /// no `Drop`, runs on it.
     CrashAt { path: VPath },
+    /// Like [`Fault::CrashAt`], for a `rename` of `path`.
+    CrashAtRename { path: VPath },
     /// Just before the first permanent delete (`delete` with `DeleteMode::Permanent`, or
     /// `delete_leaf`) is passed on, a file `name` with the content `late` appears next to the
     /// item, as if another app wrote it during a move. Once only. If that file cannot be made,
@@ -453,6 +458,9 @@ pub enum Fault {
     DiskIsMute { under: VPath },
     /// While the [`Fault::Drive`] is pulled out, nobody hears whether it is there.
     DriveIsMute,
+    /// The first `sync_dir` of a folder on the [`Fault::Drive`] pulls it out, before anything of the
+    /// folder is written to it.
+    DriveGoesAtSyncDir,
     /// Reading the file `name` fails with the error `code` of the system.
     FailReadAs { name: OsString, code: i32 },
 }
@@ -518,6 +526,8 @@ struct Drive {
     pulled: bool,
     /// What was written to it.
     taken: u64,
+    /// How often it was asked whether it is there.
+    asked: usize,
 }
 
 /// One hold: whether a call has stopped at it, and whether it was let go.
@@ -665,6 +675,11 @@ impl FaultyProvider {
         self.shared.set(|signals| signals.drive.out = true);
     }
 
+    /// How often the [`Fault::Drive`] was asked whether it is there.
+    pub fn drive_asked(&self) -> usize {
+        self.shared.lock().drive.asked
+    }
+
     /// Puts it back.
     pub fn plug_in(&self) {
         self.shared.set(|signals| signals.drive.out = false);
@@ -772,11 +787,12 @@ impl FaultyProvider {
 
     /// Stops this thread for good at a [`Fault::CrashAt`] of `path`, once it has said so.
     fn crash_at(&self, path: &VPath) {
-        let crash = self
-            .faults
-            .iter()
-            .any(|fault| matches!(fault, Fault::CrashAt { path: at } if at == path));
-        if crash {
+        self.crash_if(|fault| matches!(fault, Fault::CrashAt { path: at } if at == path));
+    }
+
+    /// Stops this thread for good if there is a fault that `is_it`, once it has said so.
+    fn crash_if(&self, is_it: impl Fn(&Fault) -> bool) {
+        if self.faults.iter().any(is_it) {
             self.shared.set(|signals| signals.crashed = true);
             loop {
                 std::thread::park();
@@ -896,6 +912,8 @@ impl Provider for FaultyProvider {
         self.hold_if(
             |fault| matches!(fault, Fault::HoldAtStat { path: at, call: nth } if at == path && *nth == call),
         );
+        // It may have been pulled out meanwhile.
+        self.reach(path)?;
         let refused = self.faults.iter().any(|fault| {
             matches!(fault, Fault::FailStat { name } if path.file_name() == Some(name.as_os_str()))
         });
@@ -929,21 +947,29 @@ impl Provider for FaultyProvider {
 
     fn rename(&self, from: &VPath, to: &VPath, mode: RenameMode) -> Result<()> {
         self.reach(from).and_then(|()| self.reach(to))?;
+        self.crash_if(|fault| matches!(fault, Fault::CrashAtRename { path } if path == from));
+        let refused = |from: &VPath| {
+            let error = io::Error::other("injected rename failure");
+            Error::io("rename", from.clone(), error)
+        };
         let call = {
             let mut counters = self.counters();
             counters.renames += 1;
             counters.renames - 1
         };
         if self.faults.contains(&Fault::FailRename { call }) {
-            let error = io::Error::other("injected rename failure");
-            return Err(Error::io("rename", from.clone(), error));
+            return Err(refused(from));
         }
         let commits_a_temp_file = from.file_name().and_then(temp_job).is_some();
         if self.faults.contains(&Fault::CrossDevice) && !commits_a_temp_file {
             let error = io::Error::from(io::ErrorKind::CrossesDevices);
             return Err(Error::io("rename", from.clone(), error));
         }
-        self.inner.rename(from, to, mode)
+        self.inner.rename(from, to, mode)?;
+        if self.faults.contains(&Fault::RenameSaysItFailed { call }) {
+            return Err(refused(from));
+        }
+        Ok(())
     }
 
     fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<Deleted> {
@@ -1047,7 +1073,8 @@ impl Provider for FaultyProvider {
             _ => None,
         });
         match drive {
-            Some(root) => Some(Mount::new(root, "the drive")),
+            // Where no drive is no volume is either.
+            Some(root) => (!self.shared.lock().drive.out).then(|| Mount::new(root, "the drive")),
             None => self.inner.mount(path),
         }
     }
@@ -1071,6 +1098,14 @@ impl Provider for FaultyProvider {
         }
     }
 
+    fn changed(&self, path: &VPath) -> Option<SystemTime> {
+        self.inner.changed(path)
+    }
+
+    fn resolved(&self, path: &VPath) -> Option<VPath> {
+        self.inner.resolved(path)
+    }
+
     fn is_mounted(&self, mount: &Mount) -> bool {
         let drive = self.faults.iter().any(|fault| {
             matches!(fault, Fault::Drive { under, .. } if under.as_local() == Some(mount.root()))
@@ -1078,6 +1113,7 @@ impl Provider for FaultyProvider {
         if !drive {
             return self.inner.is_mounted(mount);
         }
+        self.shared.set(|signals| signals.drive.asked += 1);
         if self.faults.contains(&Fault::DriveIsMute) {
             self.shared.wait_until(|signals| !signals.drive.out);
         }
@@ -1156,6 +1192,13 @@ impl Provider for FaultyProvider {
             let error = io::Error::other("injected sync_dir failure");
             return Err(Error::io("sync_dir", path.clone(), error));
         }
+        if self.faults.contains(&Fault::DriveGoesAtSyncDir) && self.drive(path).is_some() {
+            self.shared.set(|signals| {
+                let first = !std::mem::replace(&mut signals.drive.pulled, true);
+                signals.drive.out |= first;
+            });
+        }
+        self.reach(path)?;
         self.inner.sync_dir(path)
     }
 

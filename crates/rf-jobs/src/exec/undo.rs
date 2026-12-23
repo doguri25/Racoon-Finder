@@ -190,7 +190,7 @@ fn trash_item<'e>(
         let provider = ctx.provider(path).at(Stage::Undo)?;
         let now = match provider.stat(path) {
             Ok(now) => now,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) if ctx.is_gone(&error) => return Ok(None),
             Err(error) => return Err(Failed::new(Stage::Undo, error)),
         };
         check(ctx, &*provider, &now)?;

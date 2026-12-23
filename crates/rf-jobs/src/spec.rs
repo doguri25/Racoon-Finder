@@ -10,6 +10,7 @@ use rf_platform::{LinkKind, TrashItem};
 use rf_vfs::{Lock, NameFolding, PackHow, fold_name};
 use serde::{Deserialize, Serialize};
 
+use crate::id::JobId;
 use crate::undo::{CreatedItem, UndoRecord};
 
 /// Whether a transfer keeps the source.
@@ -171,6 +172,30 @@ pub struct Resumes {
     /// The large files they were in the middle of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub partials: Vec<Partial>,
+    /// The volumes they worked on. The transfer waits until all of them are there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<KnownVolume>,
+    /// The folders they made temporary files in that could not be looked through since: what is left
+    /// of those files goes first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unswept: Vec<Unswept>,
+}
+
+/// A volume a job works on, as the journal notes it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct KnownVolume {
+    /// Its top folder.
+    pub root: VPath,
+    /// What tells it from any other volume that may come to be there ([`Mount::id`](rf_vfs::Mount)).
+    pub id: String,
+}
+
+/// Folders in which a job that was cut off may have left temporary files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unswept {
+    /// The job, whose number the names of its temporary files have.
+    pub job: JobId,
+    pub folders: Vec<VPath>,
 }
 
 /// How far the copy of a large file got, as the journal notes it: a later run goes on from there

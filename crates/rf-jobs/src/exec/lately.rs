@@ -1,0 +1,276 @@
+//! What a job has put on a drive lately (XFER-10). A system writes the names of new files to a drive
+//! some time after it was asked to, so a drive that is pulled out and put back may lack the last ones,
+//! which the job has counted as done. It makes them again before it goes on.
+
+use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+use rf_core::{Entry, EntryKind, ErrorKind, VPath};
+use rf_vfs::{MetadataPatch, Provider, RenameMode};
+
+use super::file::{Source, copy_file};
+use super::{At, Ctx, Failed, transfer};
+use crate::copies::{Compared, same_file};
+use crate::report::Stage;
+
+/// How long ago something was made that a drive has surely kept: every system writes out what it holds
+/// back within half a minute.
+const LATELY: Duration = Duration::from_secs(120);
+
+/// The most items that are remembered.
+const MOST: usize = 20_000;
+
+/// Something the job has made.
+#[derive(Debug)]
+enum Put {
+    File(Box<Committed>),
+    Dir(VPath),
+    /// The folder `path` got what `source`, which `entry` describes, has besides its children.
+    DirDone {
+        source: VPath,
+        entry: Box<Entry>,
+        path: VPath,
+    },
+}
+
+/// A file or link that got its name, or an item that was renamed to its target.
+#[derive(Clone, Debug)]
+pub(super) struct Committed {
+    pub source: VPath,
+    pub entry: Entry,
+    pub target: VPath,
+    /// The name it had before: a temporary one, or its place at the source.
+    pub temp: VPath,
+    pub commit: RenameMode,
+    /// What it replaced.
+    pub over: Option<Entry>,
+}
+
+impl Committed {
+    /// Whether `found`, at the target, is what was there before.
+    fn is_undone(&self, found: &Entry) -> bool {
+        self.over.as_ref().is_some_and(|over| {
+            found.kind == over.kind
+                && found.size == over.size
+                && found.modified == over.modified
+                && same_file(over, &self.entry) != Compared::Same
+        })
+    }
+
+    /// Whether `found`, at the target, is this file.
+    fn is(&self, found: &Entry) -> bool {
+        found.kind == self.entry.kind
+            && (found.kind != EntryKind::File || same_file(found, &self.entry) == Compared::Same)
+            && !self.is_undone(found)
+    }
+
+    /// Whether it is at its target of `dst`, and not where it was before.
+    pub(super) fn has_its_name(&self, dst: &dyn Provider) -> bool {
+        let gone = |error: rf_core::Error| error.kind() == ErrorKind::NotFound;
+        dst.stat(&self.temp).is_err_and(gone)
+            && dst.stat(&self.target).is_ok_and(|found| self.is(&found))
+    }
+
+    /// Whether the item itself was renamed, and not a copy of it.
+    pub(super) fn is_the_source(&self) -> bool {
+        self.temp == self.source
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Lately {
+    /// In the order they were made, so that a folder comes before what is in it.
+    puts: VecDeque<(Instant, Put)>,
+    /// The folders in which something was made again: their times are to be set again.
+    remade: HashSet<VPath>,
+    /// Temporary files the job could not remove, since their drive was gone.
+    litter: Vec<VPath>,
+    /// The item whose rename to its final name answered with an error, which may have done it.
+    unsure: Option<Committed>,
+}
+
+impl Lately {
+    fn note(&mut self, put: Put) {
+        let now = Instant::now();
+        let old = |(at, _): &(Instant, Put)| now.duration_since(*at) > LATELY;
+        while self.puts.len() >= MOST || self.puts.front().is_some_and(old) {
+            self.puts.pop_front();
+        }
+        self.puts.push_back((now, put));
+    }
+
+    pub(super) fn file(&mut self, file: Committed) {
+        self.note(Put::File(Box::new(file)));
+    }
+
+    pub(super) fn dir(&mut self, path: &VPath) {
+        self.note(Put::Dir(path.clone()));
+    }
+
+    pub(super) fn dir_done(&mut self, source: &VPath, entry: &Entry, path: &VPath) {
+        self.note(Put::DirDone {
+            source: source.clone(),
+            entry: Box::new(entry.clone()),
+            path: path.clone(),
+        });
+    }
+
+    pub(super) fn litter(&mut self, temp: &VPath) {
+        self.litter.push(temp.clone());
+    }
+
+    pub(super) fn unsure(&mut self, file: Committed) {
+        self.unsure = Some(file);
+    }
+
+    /// The drive has written out the names in `folder`.
+    pub(super) fn is_kept(&mut self, folder: &VPath) {
+        self.puts.retain(|(_, put)| {
+            let path = match put {
+                Put::File(file) => &file.target,
+                Put::Dir(path) | Put::DirDone { path, .. } => path,
+            };
+            path.parent().as_ref() != Some(folder)
+        });
+    }
+}
+
+impl Ctx<'_> {
+    /// After a wait for a drive: makes again what the job put there lately and what is not there any
+    /// more. What cannot be made again is a failure of its own. Fails only when the job is cancelled or
+    /// the drive went again; the rest is then looked at the next time.
+    pub(super) fn make_good(&mut self) -> Result<(), Failed> {
+        self.sweep()?;
+        let mut puts = std::mem::take(&mut self.lately.puts);
+        while let Some((at, put)) = puts.pop_front() {
+            let counted = self.counted();
+            let made = self.put_again(&put);
+            self.take_back_to(counted);
+            let Err(mut failed) = made else {
+                continue;
+            };
+            if failed.cause.kind() == ErrorKind::Cancelled || self.judge(&mut failed) {
+                puts.push_front((at, put));
+                puts.append(&mut self.lately.puts);
+                self.lately.puts = puts;
+                return Err(failed);
+            }
+            let failure = match &put {
+                Put::File(file) => {
+                    // It was counted when it was made.
+                    self.report.done.files = self.report.done.files.saturating_sub(1);
+                    failed.record(Some(&file.source), Some(&file.target))
+                }
+                Put::Dir(path) | Put::DirDone { path, .. } => failed.record(None, Some(path)),
+            };
+            self.report.failures.push(failure);
+        }
+        self.lately.remade.clear();
+        Ok(())
+    }
+
+    /// Removes the temporary files that could not be removed while their drive was gone.
+    fn sweep(&mut self) -> Result<(), Failed> {
+        while let Some(temp) = self.lately.litter.pop() {
+            let removed = self.provider(&temp).and_then(|dst| dst.delete_leaf(&temp));
+            match removed {
+                // It had not got its final name, then.
+                Ok(()) => self.lately.unsure = self.lately.unsure.take().filter(|f| f.temp != temp),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    let mut failed = Failed::new(Stage::Write, error);
+                    if self.judge(&mut failed) {
+                        self.lately.litter.push(temp);
+                        return Err(failed);
+                    }
+                    let failure = failed.because(crate::report::FailureReason::TempLeftBehind);
+                    self.warn(failure, None, Some(&temp));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// At the end of the job: tells of the temporary files that are still on a drive that is gone.
+    pub(super) fn tell_of_litter(&mut self) {
+        for temp in std::mem::take(&mut self.lately.litter) {
+            let removed = self.provider(&temp).and_then(|dst| dst.delete_leaf(&temp));
+            if let Err(error) = removed {
+                self.leftovers.note(error, None, &temp);
+            }
+        }
+    }
+
+    fn put_again(&mut self, put: &Put) -> Result<(), Failed> {
+        self.check().at(Stage::Write)?;
+        match put {
+            Put::File(file) => self.commit_again(file),
+            Put::Dir(path) => {
+                let dst = self.provider(path).at(Stage::Write)?;
+                match dst.stat(path) {
+                    Ok(_) => return Ok(()),
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Err(Failed::new(Stage::Write, error)),
+                }
+                dst.create_dir(path).at(Stage::Write)?;
+                self.lately.dir(path);
+                self.lately.remade.extend(path.parent());
+                Ok(())
+            }
+            Put::DirDone {
+                source,
+                entry,
+                path,
+            } => {
+                if self.lately.remade.contains(path) {
+                    transfer::finish_dir(self, source, entry, path);
+                    self.lately.dir_done(source, entry, path);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn commit_again(&mut self, file: &Committed) -> Result<(), Failed> {
+        let dst = self.provider(&file.target).at(Stage::Write)?;
+        let commit = match dst.stat(&file.target) {
+            Ok(found) if !file.is_undone(&found) => return Ok(()),
+            Ok(_) => RenameMode::Replace,
+            Err(error) if error.kind() == ErrorKind::NotFound => RenameMode::NoReplace,
+            Err(error) => return Err(Failed::new(Stage::Write, error)),
+        };
+        // The drive may have kept the file under the name it had first.
+        let _ = dst.delete_leaf(&file.temp);
+        let src = self.provider(&file.source).at(Stage::Read)?;
+        let mut entry = src.stat(&file.source).at(Stage::Read)?;
+        entry.name.clone_from(&file.entry.name);
+        let from = Source {
+            provider: &*src,
+            path: &file.source,
+            entry: &entry,
+        };
+        copy_file(self, from, &*dst, &file.target, commit, None)?;
+        self.lately.remade.extend(file.target.parent());
+        Ok(())
+    }
+
+    /// What the last try at `source` did, when it ended with an error and had given the copy, or the
+    /// item itself, its name all the same.
+    pub(super) fn went_through(&mut self, source: &VPath, dst: &dyn Provider) -> Option<Committed> {
+        let file = self.lately.unsure.take_if(|file| file.source == *source)?;
+        if !file.has_its_name(dst) {
+            return None;
+        }
+        if file.is_the_source() {
+            return Some(file);
+        }
+        let attributes = MetadataPatch::attributes_of(&file.entry);
+        if file.entry.kind == EntryKind::File
+            && let Err(error) = dst.set_metadata(&file.target, &attributes)
+        {
+            self.warn_metadata(error, Some(&file.source), Some(&file.target));
+        }
+        self.lately.file(file.clone());
+        Some(file)
+    }
+}

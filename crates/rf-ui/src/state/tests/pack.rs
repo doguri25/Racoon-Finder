@@ -430,6 +430,8 @@ fn a_locked_archive_of_the_last_run_asks_for_its_password() {
         temp_dirs: Vec::new(),
         named: Vec::new(),
         partials: Vec::new(),
+        places: Vec::new(),
+        unswept: Vec::new(),
     };
     let mut open = spec.clone();
     open.how.lock = Lock::None;

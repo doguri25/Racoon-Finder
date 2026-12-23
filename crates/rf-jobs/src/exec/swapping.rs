@@ -6,6 +6,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::SystemTime;
 
 use rf_core::{Entry, Result, Scheme, VPath};
 use rf_vfs::{
@@ -193,6 +194,12 @@ impl Provider for Swapping {
             self.swap();
         }
         self.inner.sync_dir(path)
+    }
+    fn changed(&self, path: &VPath) -> Option<SystemTime> {
+        self.inner.changed(path)
+    }
+    fn resolved(&self, path: &VPath) -> Option<VPath> {
+        self.inner.resolved(path)
     }
     fn fs_name(&self, path: &VPath) -> Option<String> {
         self.inner.fs_name(path)
