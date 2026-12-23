@@ -9,8 +9,13 @@ preview-pages = { $count ->
     [one] { $count } page
    *[other] { $count } pages
 }
-# After the encoding of a text, with " · ". $size: the size of the first part shown (256 KB).
+# After the encoding of a text or preview-bytes, with " · ". $size: the size of the first part
+# shown (256 KB).
 preview-text-first = only the first { $size } shown
+# After the encoding of a table (CSV), with " · ": it has more rows or columns.
+preview-table-part = only the first part of the table shown
+# When a file that is no text shows its bytes.
+preview-bytes = Hexadecimal
 # When the system has no codec that reads the picture (HEIC, AVIF, a camera's raw file).
 preview-no-codec = There is no codec for this picture
 # On Windows.

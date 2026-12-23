@@ -31,6 +31,12 @@ selection = "#F2E5EA"
 # The selected text in a field: the selection's color, and the text.
 text-selection = "#F2E5EA"
 on-text-selection = "#1C2024"
+# What code and data say in the preview (text on the panel, 6:1 and more): what stands between
+# quotes, numbers, the words of the language, and the names of tags and keys.
+code-letters = "#2B6E2F"
+code-number = "#9A4A00"
+code-keyword = "#1F52B8"
+code-tag = "#0B6672"
 toast-bg = "#1C2024"
 toast-text = "#F2F4F7"
 toast-link = "#F2A7C1"

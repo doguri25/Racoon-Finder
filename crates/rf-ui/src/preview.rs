@@ -19,23 +19,27 @@
 //! - Of a PDF file the first page shows, and how many it has ([`PreviewContent::Pages`]).
 //! - Any other file is read for its first [`TEXT_BYTES`]: a byte order mark (UTF-8, UTF-16)
 //!   names the encoding, or it is guessed (UTF-8, EUC-KR, `Shift_JIS`, `windows-1252` …;
-//!   [`rf_search::text_encoding`]), and `encoding_rs` decodes it. Bytes that are not text (a NUL, or many control characters) make
-//!   it [`PreviewContent::Plain`]: its icon, kind, size and date.
+//!   [`rf_search::text_encoding`]), and `encoding_rs` decodes it. Code, a document and a table show
+//!   as such ([`rf_preview::shown`]). Of bytes that are not text (a NUL, or many control
+//!   characters) the first [`SHOWN_BYTES`] show ([`PreviewContent::Bytes`]).
 //! - A folder shows how many items it has, counted on the worker up to [`MAX_ITEMS_COUNTED`].
 //! - Every decoder runs inside `catch_unwind`: a file that makes one fail or panic shows "미리 볼
 //!   수 없습니다" ([`PreviewContent::Unavailable`]), as one that cannot be read does.
 
 use std::fmt;
 use std::io::{Read, Seek, SeekFrom};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rf_core::{Attributes, EntryKind, ErrorKind, VPath};
 use rf_preview::pdf::{self, NoPdf};
+use rf_preview::shown::{Shown, shown};
 use rf_preview::{Limits, PictureKind, Pixels, Refused, guarded};
 use rf_vfs::{CancelToken, Provider, Vfs, VisibilityFilter};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 use crate::loader::{followed, is_locked};
+use crate::marks::Rows;
 
 /// How long the cursor rests on an item before its preview is made: moving on within it asks for
 /// nothing.
@@ -48,12 +52,10 @@ const PAGE_LATEST: Duration = Duration::from_secs(10);
 pub const MOTION_BYTES: u64 = 128 * 1024 * 1024;
 /// How much of a file a text preview reads: its first 256 KB.
 pub const TEXT_BYTES: usize = 256 * 1024;
-/// The most characters a line of a text preview keeps; the rest of a longer one is cut off.
-pub const MAX_LINE_CHARS: usize = 2_000;
+/// How many bytes show of a file that is no text.
+pub const SHOWN_BYTES: usize = 4 * 1024;
 /// How many items of a folder are counted at most ("항목 10000개 이상").
 pub const MAX_ITEMS_COUNTED: usize = 10_000;
-/// How many spaces a tab of a text preview takes.
-const TAB_SPACES: &str = "    ";
 
 /// What the state asks a worker to preview: the item at `path`, of kind `kind`, with the
 /// generation the answer carries. A folder counts its items as the panes show them (`filter`).
@@ -82,6 +84,8 @@ pub enum PreviewContent {
     Image(PreviewImage),
     /// The first part of a text file.
     Text(TextPreview),
+    /// The first bytes of a file that is no text, and whether it has more ([`SHOWN_BYTES`]).
+    Bytes { bytes: Arc<[u8]>, truncated: bool },
     /// The first page of a PDF file, unless it takes too much to draw, and how many pages it has.
     Pages {
         first: Option<PreviewImage>,
@@ -90,7 +94,7 @@ pub enum PreviewContent {
     /// How many items a folder shows: `items`, and `more` when there are more than that
     /// ([`MAX_ITEMS_COUNTED`]).
     Folder { items: usize, more: bool },
-    /// Nothing more than the facts: a file that is no text (or empty), a link, a special file.
+    /// Nothing more than the facts: an empty file, a link, a special file.
     Plain,
     /// A picture or a PDF file too large to decode ([`Limits::PREVIEW`]): its size shows.
     TooLarge,
@@ -138,12 +142,12 @@ impl PartialEq for PreviewImage {
     }
 }
 
-/// The first part of a text file, as lines: the encoding it was read in (as `encoding_rs` names
+/// The first part of a text file, as lines or as a table: the encoding it was read in (as `encoding_rs` names
 /// it: `UTF-8`, `UTF-16LE`, `EUC-KR`), and whether the file goes on past what was read
 /// ([`TEXT_BYTES`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextPreview {
-    pub lines: Vec<String>,
+    pub rows: Rows,
     pub encoding: &'static str,
     pub truncated: bool,
 }
@@ -219,7 +223,7 @@ fn file_preview(
         return Some(PreviewContent::Unavailable);
     }
     if let Some(kind) = path.file_name().and_then(PictureKind::of_name) {
-        return picture_preview(&mut stream, length, kind, request.moves, cancel);
+        return picture_preview(&mut stream, length, kind, request, cancel);
     }
     if length > 0 && path.file_name().is_some_and(pdf::is_named) {
         return pdf_preview(&mut stream, length, cancel);
@@ -237,15 +241,20 @@ fn file_preview(
         return Some(PreviewContent::Plain);
     }
     let whole = u64::try_from(head.len()).is_ok_and(|read| read >= length);
-    Some(text_preview(&head, whole))
+    Some(text_preview(path, &head, whole))
 }
 
-/// What `head`, the first part of a file (`whole` when it is all of it), shows as text.
-fn text_preview(head: &[u8], whole: bool) -> PreviewContent {
-    match guarded(|| read_text(head, whole)) {
+/// What `head`, the first part of the file at `path` (`whole` when it is all of it), shows as text,
+/// or as bytes when it is none.
+fn text_preview(path: &VPath, head: &[u8], whole: bool) -> PreviewContent {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    match guarded(|| read_text(&name, head, whole)) {
         Some(TextRead::Text(text)) => PreviewContent::Text(text),
-        Some(TextRead::Binary) => PreviewContent::Plain,
-        Some(TextRead::Malformed) | None => PreviewContent::Unavailable,
+        Some(TextRead::Binary | TextRead::Malformed) => PreviewContent::Bytes {
+            bytes: head[..head.len().min(SHOWN_BYTES)].into(),
+            truncated: !whole || head.len() > SHOWN_BYTES,
+        },
+        None => PreviewContent::Unavailable,
     }
 }
 
@@ -286,19 +295,19 @@ fn pdf_preview(stream: &mut dyn Read, length: u64, cancel: &CancelToken) -> Opti
 }
 
 /// The preview of the picture `stream` holds (`length` bytes), called one of `kind`, or its frames
-/// (`moves`); `None` when `cancel` stopped it.
+/// when `request` asks for them; `None` when `cancel` stopped it.
 fn picture_preview(
     stream: &mut dyn Read,
     length: u64,
     kind: PictureKind,
-    moves: bool,
+    request: &PreviewRequest,
     cancel: &CancelToken,
 ) -> Option<PreviewContent> {
     let bytes = match loaded(stream, length, cancel) {
         Ok(bytes) => bytes,
         Err(refused) => return refusal(refused),
     };
-    if moves {
+    if request.moves {
         let moving = moving(&bytes, kind, cancel).map(PreviewContent::Image);
         return (!cancel.is_cancelled()).then(|| moving.unwrap_or(PreviewContent::Plain));
     }
@@ -306,7 +315,7 @@ fn picture_preview(
         Ok(image) => Some(PreviewContent::Image(image)),
         Err(Refused::Broken) if kind == PictureKind::Svg && !bytes.is_empty() => {
             let head = &bytes[..bytes.len().min(TEXT_BYTES)];
-            Some(text_preview(head, head.len() == bytes.len()))
+            Some(text_preview(&request.path, head, head.len() == bytes.len()))
         }
         Err(refused) => refusal(refused),
     }
@@ -406,8 +415,8 @@ pub fn count_items(
     })
 }
 
-/// Reads `bytes`, the first part of a file (`whole` when it is all of it), as text.
-pub fn read_text(bytes: &[u8], whole: bool) -> TextRead {
+/// Reads `bytes`, the first part of a file called `name` (`whole` when it is all of it), as text.
+pub fn read_text(name: &str, bytes: &[u8], whole: bool) -> TextRead {
     let Some((encoding, mark)) = rf_search::text_encoding(bytes, whole) else {
         return TextRead::Binary;
     };
@@ -425,35 +434,14 @@ pub fn read_text(bytes: &[u8], whole: bool) -> TextRead {
     if rf_preview::text::is_no_text(&text) {
         return TextRead::Binary;
     }
-    let mut lines: Vec<String> = text.split('\n').map(shown_line).collect();
-    // The line break that ends the text starts no line.
-    if text.ends_with('\n') {
-        lines.pop();
-    }
     TextRead::Text(TextPreview {
-        lines,
+        rows: match shown(name, &text, whole) {
+            Shown::Lines(lines) => Rows::Lines(lines.into()),
+            Shown::Table(table) => Rows::Table(table.into()),
+        },
         encoding: encoding.name(),
         truncated: !whole,
     })
-}
-
-/// A line of a text preview as it shows: without the `\r` of a Windows line break, its tabs as
-/// spaces, and cut off with `…` past [`MAX_LINE_CHARS`].
-fn shown_line(line: &str) -> String {
-    let line = line.strip_suffix('\r').unwrap_or(line);
-    let mut shown = String::with_capacity(line.len());
-    for (i, c) in line.chars().enumerate() {
-        if i == MAX_LINE_CHARS {
-            shown.push('…');
-            break;
-        }
-        if c == '\t' {
-            shown.push_str(TAB_SPACES);
-        } else {
-            shown.push(c);
-        }
-    }
-    shown
 }
 
 #[cfg(test)]
@@ -463,6 +451,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use image::{DynamicImage, ImageBuffer, ImageFormat, Rgba, RgbaImage};
+
+    use rf_preview::shown::{Line, MOST_LETTERS};
 
     use super::*;
 
@@ -493,6 +483,16 @@ mod tests {
                           필요치 않다. 오늘 회의에서는 설계안의 두 번째 판을 검토했습니다.\n\
                           둘째 줄입니다.\r\n셋째 줄\t탭 뒤\n";
 
+    impl TextPreview {
+        /// The letters of its lines.
+        fn lines(&self) -> Vec<String> {
+            match &self.rows {
+                Rows::Lines(lines) => lines.iter().map(Line::text).collect(),
+                other => panic!("no lines: {other:?}"),
+            }
+        }
+    }
+
     fn text(read: TextRead) -> TextPreview {
         match read {
             TextRead::Text(text) => text,
@@ -504,11 +504,11 @@ mod tests {
     fn euc_kr_text_is_told_and_read_in_korean() {
         let (bytes, _, unmappable) = encoding_rs::EUC_KR.encode(KOREAN);
         assert!(!unmappable);
-        let read = text(read_text(&bytes, true));
+        let read = text(read_text("a", &bytes, true));
         assert_eq!(read.encoding, "EUC-KR");
         assert!(!read.truncated);
         assert_eq!(
-            read.lines,
+            read.lines(),
             [
                 "다람쥐 헌 쳇바퀴에 타고파. 키스의 고유조건은 입술끼리 만나야 하고 특별한 기술은 \
                  필요치 않다. 오늘 회의에서는 설계안의 두 번째 판을 검토했습니다.",
@@ -520,13 +520,13 @@ mod tests {
 
     #[test]
     fn utf8_and_utf16_with_a_mark_are_read() {
-        let utf8 = text(read_text(KOREAN.as_bytes(), true));
+        let utf8 = text(read_text("a", KOREAN.as_bytes(), true));
         assert_eq!(utf8.encoding, "UTF-8");
-        assert_eq!(utf8.lines[1], "둘째 줄입니다.");
+        assert_eq!(utf8.lines()[1], "둘째 줄입니다.");
         // UTF-8 with its byte order mark, which does not show.
         let mut marked = vec![0xEF, 0xBB, 0xBF];
         marked.extend_from_slice("첫 줄\n".as_bytes());
-        assert_eq!(text(read_text(&marked, true)).lines, ["첫 줄"]);
+        assert_eq!(text(read_text("a", &marked, true)).lines(), ["첫 줄"]);
         for (mark, encoding, big) in [
             ([0xFF, 0xFE], "UTF-16LE", false),
             ([0xFE, 0xFF], "UTF-16BE", true),
@@ -540,9 +540,9 @@ mod tests {
                 };
                 bytes.extend_from_slice(&pair);
             }
-            let read = text(read_text(&bytes, true));
+            let read = text(read_text("a", &bytes, true));
             assert_eq!(read.encoding, encoding);
-            assert_eq!(read.lines, ["가나다", "abc"]);
+            assert_eq!(read.lines(), ["가나다", "abc"]);
         }
     }
 
@@ -550,52 +550,56 @@ mod tests {
     fn a_part_cut_inside_a_character_reads_up_to_it() {
         let bytes = "가나다라".as_bytes();
         // Cut in the middle of 라 (three bytes in UTF-8): the read stops before it.
-        let read = text(read_text(&bytes[..10], false));
-        assert_eq!(read.lines, ["가나다"]);
+        let read = text(read_text("a", &bytes[..10], false));
+        assert_eq!(read.lines(), ["가나다"]);
         // EUC-KR cut in the middle of a syllable.
         let (euc, _, _) = encoding_rs::EUC_KR.encode(KOREAN);
-        let read = text(read_text(&euc[..euc.len() - 1], false));
+        let read = text(read_text("a", &euc[..euc.len() - 1], false));
         assert_eq!(read.encoding, "EUC-KR");
     }
 
     #[test]
     fn bytes_that_are_no_text_are_told() {
         assert_eq!(
-            read_text(b"PK\x03\x04\x00\x00binary", true),
+            read_text("a", b"PK\x03\x04\x00\x00binary", true),
             TextRead::Binary
         );
         // Control characters without a NUL: more than one in a hundred is no text.
         let mut controls = b"header ".repeat(20);
         controls.extend((1..=6u8).cycle().take(10));
         assert!(!controls.contains(&0));
-        assert_eq!(read_text(&controls, true), TextRead::Binary);
+        assert_eq!(read_text("a", &controls, true), TextRead::Binary);
         // One in more than a hundred is (a bell in a log), and tabs, line breaks, form feeds and
         // escapes are no controls here.
         let mut text = b"a line of a log ".repeat(10);
         text.push(0x07);
         text.extend_from_slice(b"\t\r\n\x0c\x1b[0m end\n");
-        assert!(matches!(read_text(&text, true), TextRead::Text(_)));
+        assert!(matches!(read_text("a", &text, true), TextRead::Text(_)));
         // A mark that names UTF-8 before bytes that are not.
         let mut broken = vec![0xEF, 0xBB, 0xBF];
         broken.extend_from_slice(&[b'a', 0xFF, 0xFE, 0xC3, b'b']);
-        assert_eq!(read_text(&broken, true), TextRead::Malformed);
+        assert_eq!(read_text("a", &broken, true), TextRead::Malformed);
         // UTF-16 with half a unit at its end.
         assert_eq!(
-            read_text(&[0xFF, 0xFE, b'a', 0, b'b'], true),
+            read_text("a", &[0xFF, 0xFE, b'a', 0, b'b'], true),
             TextRead::Malformed
         );
     }
 
     #[test]
     fn long_lines_are_cut_and_the_last_line_break_ends_the_text() {
-        let long = "가".repeat(MAX_LINE_CHARS + 50);
-        let read = text(read_text(format!("{long}\nend\n").as_bytes(), true));
-        assert_eq!(read.lines.len(), 2);
-        assert_eq!(read.lines[0].chars().count(), MAX_LINE_CHARS + 1);
-        assert!(read.lines[0].ends_with('…'));
-        assert_eq!(read.lines[1], "end");
+        let long = "가".repeat(MOST_LETTERS + 50);
+        let read = text(read_text("a", format!("{long}\nend\n").as_bytes(), true));
+        let lines = read.lines();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].chars().count(), MOST_LETTERS + 1);
+        assert!(lines[0].ends_with('…'));
+        assert_eq!(lines[1], "end");
         // An empty line in the middle stays.
-        assert_eq!(text(read_text(b"a\n\nb", true)).lines, ["a", "", "b"]);
+        assert_eq!(
+            text(read_text("a", b"a\n\nb", true)).lines(),
+            ["a", "", "b"]
+        );
     }
 
     #[test]
@@ -652,7 +656,7 @@ mod tests {
         match preview_of(&notes, EntryKind::File) {
             PreviewContent::Text(text) => {
                 assert_eq!(text.encoding, "EUC-KR");
-                assert_eq!(text.lines[1], "둘째 줄입니다.");
+                assert_eq!(text.lines()[1], "둘째 줄입니다.");
             }
             other => panic!("not text: {other:?}"),
         }
@@ -663,7 +667,20 @@ mod tests {
             PreviewContent::Text(_)
         ));
         let zip = write(dir.path(), "a.zip", b"PK\x03\x04\x00\x00\x00");
-        assert_eq!(preview_of(&zip, EntryKind::File), PreviewContent::Plain);
+        // What is no text shows its bytes.
+        let bytes = |shown| match shown {
+            PreviewContent::Bytes { bytes, truncated } => (bytes.len(), truncated),
+            other => panic!("not bytes: {other:?}"),
+        };
+        assert_eq!(bytes(preview_of(&zip, EntryKind::File)), (7, false));
+        let program = write(dir.path(), "a.exe", &[0x4d, 0x5a, 0, 0xff].repeat(5_000));
+        assert_eq!(
+            bytes(preview_of(&program, EntryKind::File)),
+            (SHOWN_BYTES, true)
+        );
+        // So does a text whose mark names an encoding it is not in.
+        let odd = write(dir.path(), "a.log", b"\xef\xbb\xbfa\xff\xfe\xc3b");
+        assert_eq!(bytes(preview_of(&odd, EntryKind::File)), (8, false));
         let empty = write(dir.path(), "empty.txt", b"");
         assert_eq!(preview_of(&empty, EntryKind::File), PreviewContent::Plain);
         let broken = write(dir.path(), "깨진.png", b"\x89PNG\r\n\x1a\nnot really");
@@ -766,7 +783,7 @@ mod tests {
         }
         let half = write(dir.path(), "쓰는 중.svg", &whole.as_bytes()[..30]);
         match preview_of(&half, EntryKind::File) {
-            PreviewContent::Text(text) => assert_eq!(text.lines, [&whole[..30]]),
+            PreviewContent::Text(text) => assert_eq!(text.lines(), [&whole[..30]]),
             other => panic!("not text: {other:?}"),
         }
         let empty = write(dir.path(), "빈.svg", b"");
@@ -804,7 +821,7 @@ mod tests {
         match preview_of(&long, EntryKind::File) {
             PreviewContent::Text(text) => {
                 assert!(text.truncated);
-                let read: usize = text.lines.iter().map(|line| line.len() + 1).sum();
+                let read: usize = text.lines().iter().map(|line| line.len() + 1).sum();
                 assert!(read <= TEXT_BYTES + 1, "{read}");
                 assert!(read > TEXT_BYTES - 20, "{read}");
             }

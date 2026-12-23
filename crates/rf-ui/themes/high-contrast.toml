@@ -40,6 +40,11 @@ selection = "#332B00"
 # black field; the selection's dark olive would be 1.5:1 against it.
 text-selection = "#FFE500"
 on-text-selection = "#000000"
+# No colours in code: its words are bold instead (`marks`).
+code-letters = "#FFFFFF"
+code-number = "#FFFFFF"
+code-keyword = "#FFFFFF"
+code-tag = "#FFFFFF"
 # The notices are white, so that they stand out of the black window.
 toast-bg = "#FFFFFF"
 toast-text = "#000000"

@@ -2,19 +2,34 @@
 
 use super::{Line, Span, Tone};
 
+/// From so many bytes in a row there is room for the whole of a place, and a gap in the middle.
+const WIDE: usize = 16;
+
 /// The row of `bytes`, `width` of them at most, which stand at `at` in their file.
 pub fn line(at: u64, bytes: &[u8], width: usize) -> Line {
-    let mut row = Row(vec![Span::new(format!("{at:08x}  "), Tone::Quiet)]);
+    let wide = width >= WIDE;
+    let place = if wide {
+        format!("{at:08x}  ")
+    } else {
+        format!("{at:04x} ")
+    };
+    let mut row = Row(vec![Span::new(place, Tone::Quiet)]);
     for place in 0..width {
         // The halves of a row stand apart.
-        let blank = if place > 0 && place % 8 == 0 { " " } else { "" };
+        let blank = if wide && place > 0 && place % 8 == 0 {
+            " "
+        } else {
+            ""
+        };
         match bytes.get(place) {
             Some(0) => row.push(&format!("{blank}00 "), Tone::Quiet),
             Some(byte) => row.push(&format!("{blank}{byte:02x} "), Tone::Plain),
             None => row.push(&format!("{blank}   "), Tone::Plain),
         }
     }
-    row.push(" ", Tone::Plain);
+    if wide {
+        row.push(" ", Tone::Plain);
+    }
     for byte in bytes.iter().take(width) {
         match byte {
             0x20..=0x7e => row.push(&char::from(*byte).to_string(), Tone::Letters),

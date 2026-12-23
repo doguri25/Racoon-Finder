@@ -12,6 +12,7 @@ use rf_platform::{DiskSpace, KnownFolder};
 use rf_ui::i18n::{Lang, Localizer};
 use rf_ui::keys::PanelKey;
 use rf_ui::loader::LoadEvent;
+use rf_ui::marks::{Rows, ShownLines, Tones};
 use rf_ui::pane::Pane;
 use rf_ui::places::{Place, PlaceKind};
 use rf_ui::selection::Selection;
@@ -29,8 +30,8 @@ use rf_ui::{
     JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PackView, PaneView,
     PasswordView, PatternView, PdfArea, PdfHeadingView, PdfPageView, PdfPicture, PdfSmallView,
     PdfWindow, PhotoAct, PhotoFact, PhotoWindow, PickTarget, PickView, PreflightView, PreviewKind,
-    PreviewView, PropertiesView, RecentRowView, RecoveryView, SearchView, StatusFit, TextLineView,
-    TextWindow, Theme, VisitEntry,
+    PreviewLine, PreviewView, PropertiesView, RecentRowView, RecoveryView, SearchView, StatusFit,
+    TextLineView, TextWindow, Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -8844,9 +8845,15 @@ fn picture(width: u32, height: u32) -> slint::Image {
     ))
 }
 
-fn lines(texts: &[&str]) -> ModelRc<SharedString> {
-    let lines: Vec<SharedString> = texts.iter().map(|text| (*text).into()).collect();
-    ModelRc::new(slint::VecModel::from(lines))
+/// The rows the file `name` shows that has `text`.
+fn lines(name: &str, text: &str) -> ModelRc<PreviewLine> {
+    use rf_preview::shown::{Shown, shown};
+    let rows = ShownLines::new(Tones::of(&theme::Builtin::Light.tokens()));
+    rows.show(match shown(name, text, true) {
+        Shown::Lines(lines) => Rows::Lines(lines.into()),
+        Shown::Table(table) => Rows::Table(table.into()),
+    });
+    ModelRc::new(rows)
 }
 
 #[test]
@@ -8881,7 +8888,7 @@ fn the_preview_panel_shows_an_image_a_text_and_why_it_shows_nothing() {
 
     // A text, its lines and its encoding.
     window.set_preview(PreviewView {
-        lines: lines(&["첫 줄입니다", "둘째 줄"]),
+        lines: lines("메모.txt", "첫 줄입니다\n둘째 줄\n"),
         ..preview_of(PreviewKind::Text, "메모.txt", "EUC-KR")
     });
     assert_eq!(
@@ -8909,6 +8916,106 @@ fn the_preview_panel_shows_an_image_a_text_and_why_it_shows_nothing() {
     assert!(labelled(&window, "깨진.png", AccessibleRole::Image).is_empty());
 }
 
+/// The bytes 0, 1, 2 …, so many in a row.
+fn byte_rows(count: u8, width: usize) -> ModelRc<PreviewLine> {
+    let rows = ShownLines::new(Tones::of(&theme::Builtin::Light.tokens()));
+    let bytes: Vec<u8> = (0..count).collect();
+    rows.show(Rows::Bytes(bytes.into(), width));
+    ModelRc::new(rows)
+}
+
+#[test]
+fn the_reader_of_the_screen_hears_the_letters_of_a_file() {
+    let window = window();
+    window.set_show_preview(true);
+    let heard = |text: &str| labelled(&window, text, AccessibleRole::Text);
+    // Code: no marks, and those it has itself.
+    window.set_preview(PreviewView {
+        lines: lines("a.rs", "    let a = \"**b**\"; // <u>\n"),
+        ..preview_of(PreviewKind::Text, "a.rs", "UTF-8")
+    });
+    assert_eq!(heard("let a = \"**b**\"; // <u>").len(), 1);
+    // A document: its heading is larger than its text, and what is quoted stands further in.
+    window.set_preview(PreviewView {
+        lines: lines("a.md", "# 제목\n\n본문 **굵게**\n\n> 인용\n"),
+        ..preview_of(PreviewKind::Text, "a.md", "UTF-8")
+    });
+    let [heading, body, quote] = ["제목", "본문 굵게", "인용"].map(|text| {
+        let mut found = heard(text);
+        assert_eq!(found.len(), 1, "{text}");
+        found.remove(0)
+    });
+    assert!(heading.size().height > body.size().height);
+    assert!(quote.absolute_position().x > body.absolute_position().x);
+}
+
+#[test]
+fn a_table_has_its_cells_in_columns_and_scrolls_across() {
+    let window = window();
+    window.set_show_preview(true);
+    let rows = "이름,설명,값\n가,첫째 줄의 긴 설명입니다,1\n나,둘째,2\n";
+    let view = PreviewView {
+        lines: lines("a.csv", rows),
+        columns: ModelRc::new(slint::VecModel::from(vec![4, 26, 2])),
+        ..preview_of(PreviewKind::Text, "a.csv", "UTF-8")
+    };
+    window.set_preview(view.clone());
+    let cell = |text: &str| {
+        let mut found = labelled(&window, text, AccessibleRole::Text);
+        assert_eq!(found.len(), 1, "{text}");
+        found.remove(0).absolute_position()
+    };
+    // One under the other, and each row lower.
+    for column in [
+        ["이름", "가", "나"],
+        ["설명", "첫째 줄의 긴 설명입니다", "둘째"],
+    ] {
+        let [title, first, second] = column.map(cell);
+        assert!((title.x - first.x).abs() < 0.5 && (title.x - second.x).abs() < 0.5);
+        assert!(title.y < first.y && first.y < second.y);
+    }
+    // The wheel moves a table wider than the panel, and another file starts at its left end.
+    assert_eq!(labelled(&window, "값", AccessibleRole::Text).len(), 0);
+    let panel = &labelled(&window, "미리 보기", AccessibleRole::Groupbox)[0];
+    let (at, size) = (panel.absolute_position(), panel.size());
+    let before = cell("설명").x;
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 3.0),
+            delta_x: -60.0,
+            delta_y: 0.0,
+        });
+    assert!(
+        cell("설명").x < before - 30.0,
+        "{} {before}",
+        cell("설명").x
+    );
+    window.set_preview(PreviewView { item: 7, ..view });
+    slint::platform::update_timers_and_animations();
+    assert!((cell("설명").x - before).abs() < 0.5);
+}
+
+#[test]
+fn bytes_stand_in_as_many_columns_as_there_is_room_for() {
+    let window = window();
+    window.set_show_preview(true);
+    window.set_preview(PreviewView {
+        lines: byte_rows(16, 16),
+        bytes_by_eight: byte_rows(16, 8),
+        bytes_by_four: byte_rows(16, 4),
+        bytes: true,
+        ..preview_of(PreviewKind::Text, "a.bin", "16진수")
+    });
+    let shows = |text: &str| labelled(&window, text, AccessibleRole::Text).len();
+    // The panel is narrow; the card of quick look is not.
+    assert_eq!(shows("0004 04 05 06 07 ...."), 1);
+    let wide = "00000000  00 01 02 03 04 05 06 07  08 09 0a 0b 0c 0d 0e 0f  ................";
+    assert_eq!(shows(wide), 0);
+    window.set_quick_look(true);
+    assert_eq!(shows(wide), 1);
+}
+
 #[test]
 fn the_preview_panel_never_takes_the_keys() {
     let window = window();
@@ -8920,7 +9027,7 @@ fn the_preview_panel_never_takes_the_keys() {
     });
     window.set_show_preview(true);
     window.set_preview(PreviewView {
-        lines: lines(&["a", "b", "c"]),
+        lines: lines("a.txt", "a\nb\nc\n"),
         ..preview_of(PreviewKind::Text, "a.txt", "UTF-8")
     });
     // A click in the panel, on its text: the panes keep the keys.
@@ -9009,7 +9116,7 @@ fn quick_look_takes_every_key_while_it_shows() {
     // The text of a text scrolls with ↑ ↓, which stay in quick look.
     looked.borrow_mut().clear();
     window.set_preview(PreviewView {
-        lines: lines(&["줄"; 200]),
+        lines: lines("long.txt", &"줄\n".repeat(200)),
         ..preview_of(PreviewKind::Text, "long.txt", "UTF-8")
     });
     chord(&window, &[&down]);

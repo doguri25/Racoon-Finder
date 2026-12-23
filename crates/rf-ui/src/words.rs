@@ -3750,15 +3750,29 @@ pub fn preview_image_size(width: u32, height: u32) -> String {
 /// What the preview says of a text: the encoding it was read in, and when the file goes on past
 /// its first 256 KB, that only those show: `EUC-KR · 앞 256 KB만 보입니다`.
 pub fn preview_text_note(encoding: &str, truncated: bool) -> String {
-    if truncated {
-        let shown = format_size(u64::try_from(crate::preview::TEXT_BYTES).unwrap_or(u64::MAX));
-        format!(
-            "{encoding} · {}",
-            t("preview-text-first", &[("size", shown.into())])
-        )
-    } else {
-        encoding.to_owned()
-    }
+    let shown = truncated.then_some(crate::preview::TEXT_BYTES);
+    with_the_first(encoding, shown)
+}
+
+/// What the preview says of a table that has more rows or columns than it shows.
+pub fn preview_table_part(encoding: &str) -> String {
+    format!("{encoding} · {}", t_static("preview-table-part"))
+}
+
+/// What the preview says of the bytes of a file that is no text: `16진수 · 앞 4 KB만 보입니다`.
+pub fn preview_bytes_note(truncated: bool) -> String {
+    let shown = truncated.then_some(crate::preview::SHOWN_BYTES);
+    with_the_first(t_static("preview-bytes"), shown)
+}
+
+/// `note`, and that only the first `shown` bytes of the file show.
+fn with_the_first(note: &str, shown: Option<usize>) -> String {
+    let Some(shown) = shown else {
+        return note.to_owned();
+    };
+    let size = format_size(u64::try_from(shown).unwrap_or(u64::MAX));
+    let first = t("preview-text-first", &[("size", size.into())]);
+    format!("{note} · {first}")
 }
 
 /// The facts the preview shows under an item: its kind, its size (`size`, for a file) and when

@@ -102,6 +102,7 @@ Slint 전역 `Theme`의 이름은 색과 `[size]`는 키 그대로, `[font]`는 
 | `on-accent` | 강조색 위의 글자와 아이콘 |
 | `selection` | 선택한 항목의 바탕(글자는 `text`) |
 | `text-selection`, `on-text-selection` | 입력란(이름 바꾸기, 패턴, 경로, 거르기, 위치 고르기)에서 선택한 글자의 바탕과 그 글자. 밝게·어둡게는 `selection`·`text`와 같은 값 |
+| `code-letters`, `code-number`, `code-keyword`, `code-tag` | 미리 보기의 코드와 자료: 따옴표 안의 글자, 숫자, 언어의 예약어, 태그·키의 이름. 주석은 `muted`, 링크는 `accent`다. `panel` 위의 글자이므로 4.5:1을 넘는다. 고대비는 넷 다 `text`와 같고, 예약어를 굵게 보인다(`marks`) |
 | `toast-bg`, `toast-text`, `toast-link` | 창 구석의 알림, 거절된 끌기의 안내, 알림의 동작(되돌리기) |
 | `toast-hover`, `toast-pressed` | 알림 단추에 포인터가 올라갔을 때와 눌렀을 때 덮는 색 |
 | `shadow` | 메뉴, 포인터 옆 안내, 길게 누르기 고리의 그림자 |

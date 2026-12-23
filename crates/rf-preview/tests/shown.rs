@@ -666,7 +666,13 @@ fn bytes_stand_in_rows() {
     assert_eq!(rows[16].text().trim_end().len(), rows[4].text().len() - 13);
     assert!(rows[16].text().ends_with("  end"));
     assert_eq!(
-        hex::line(0x1_2345_6789, b"a", 8).text(),
-        "123456789  61                       a"
+        hex::line(0x1_2345_6789, b"a", 16).text().trim_end(),
+        format!("123456789  61{}a", " ".repeat(48))
+    );
+    // A narrow row leaves out what it can.
+    assert_eq!(hex::line(0x40, b"a\0b", 4).text(), "0040 61 00 62    a.b");
+    assert_eq!(
+        hex::line(0x40, b"abcdefgh", 8).text(),
+        "0040 61 62 63 64 65 66 67 68 abcdefgh"
     );
 }

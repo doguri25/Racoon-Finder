@@ -46,6 +46,12 @@ export global Theme {
     // Behind the selected text in a field, and that text.
     in property <color> text-selection: #F2E5EA;
     in property <color> on-text-selection: #1C2024;
+    // What code and data say: text between quotes, numbers, the words of the language, and the
+    // names of tags and keys.
+    in property <color> code-letters: #2B6E2F;
+    in property <color> code-number: #9A4A00;
+    in property <color> code-keyword: #1F52B8;
+    in property <color> code-tag: #0B6672;
     in property <color> toast-bg: #1C2024;
     in property <color> toast-text: #F2F4F7;
     in property <color> toast-link: #F2A7C1;
@@ -105,6 +111,8 @@ export global Theme {
     // (`font-scale`, in percent: 90, 100, 115 or 130; THEME-07). Rust gives them to that window's
     // `Theme` before this returns, the row height, the gaps and the font sizes scaled.
     callback pick(choice: int, system-dark: bool, density: int, font-scale: int);
+    // The tokens are new: for what Rust colors itself (the pieces of a line of code).
+    callback given();
 
     // The room of a line of text of `size`: 1.5 times it, in whole pixels up. The fonts of the
     // systems draw a line 1.2 to 1.45 times their size; a height that holds text grows with it

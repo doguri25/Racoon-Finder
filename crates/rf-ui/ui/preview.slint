@@ -32,6 +32,25 @@ export enum PreviewKind {
     unavailable,
 }
 
+// A row of a text: a line, or the cells of a table's row.
+export struct PreviewLine {
+    // Its letters without marks, for the reader of the screen.
+    text: string,
+    marked: styled-text,
+    // Letters that are all as wide, as in code.
+    code: bool,
+    // The level of a heading, 1 to 6 (0: none).
+    heading: int,
+    // A rule across, without letters.
+    rule: bool,
+    quoted: bool,
+    // How many lists it is in.
+    indent: int,
+    cells: [string],
+    // The first row of a table, which names its columns.
+    titles: bool,
+}
+
 export struct PreviewView {
     kind: PreviewKind,
     // The item's name as the panes show it, its line icon (`Icon.name`), and whether it is a
@@ -45,7 +64,16 @@ export struct PreviewView {
     // nothing shows.
     note: string,
     image: image,
-    lines: [string],
+    // The rows of a text, a table or the bytes of a file, sixteen in a row; of bytes also eight
+    // and four in a row, for a room that is narrower.
+    lines: [PreviewLine],
+    bytes-by-eight: [PreviewLine],
+    bytes-by-four: [PreviewLine],
+    bytes: bool,
+    // How many letters wide the columns of a table are (none: no table).
+    columns: [int],
+    // Which item it is: another number for each.
+    item: int,
 }
 
 // The fixed width font of a text: the theme's (`font-mono`), or each system's own.
@@ -53,23 +81,85 @@ export global PreviewFont {
     out property <string> mono: Theme.font-mono != "" ? Theme.font-mono : Platform.os == OperatingSystemType.windows ? "Consolas" : Platform.os == OperatingSystemType.macos ? "Menlo" : "DejaVu Sans Mono";
 }
 
-// One line of a text, wrapped between words, and inside a word too long for the room.
+// One line of a text, wrapped between words, and inside a word too long for the room: a line of
+// code in pieces of color, a paragraph, or a heading of a document.
 component TextLine inherits Rectangle {
-    in property <string> text;
+    in property <PreviewLine> line;
     in property <length> font-size;
 
     HorizontalLayout {
-        padding-left: Theme.gap-s;
+        padding-left: Theme.gap-s + root.line.indent * Theme.gap-l;
         padding-right: Theme.gap-s;
+        padding-top: root.line.heading > 0 ? Theme.gap-xs : 0px;
+        padding-bottom: root.line.heading > 0 ? Theme.gap-xs : 0px;
+        spacing: Theme.gap-s;
 
-        Text {
-            text: root.text;
-            font-family: PreviewFont.mono;
-            font-size: root.font-size;
-            color: Theme.text;
+        if root.line.quoted: Rectangle {
+            width: 3px;
+            background: Theme.border;
+        }
+        if root.line.rule: VerticalLayout {
+            padding-top: Theme.gap-s;
+            padding-bottom: Theme.gap-s;
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+        }
+        if root.line.heading > 0: Text {
+            text: root.line.text;
+            font-size: root.font-size * (root.line.heading == 1 ? 1.6 : root.line.heading == 2 ? 1.35 : root.line.heading == 3 ? 1.15 : 1);
+            font-weight: 700;
+            color: root.line.quoted ? Theme.muted : Theme.text;
             wrap: word-wrap;
             min-width: 0px;
         }
+        if root.line.heading == 0 && !root.line.rule: StyledText {
+            text: root.line.marked;
+            default-font-family: root.line.code ? PreviewFont.mono : Theme.font-ui;
+            default-font-size: root.font-size;
+            default-color: root.line.quoted ? Theme.muted : Theme.text;
+            min-width: 0px;
+            accessible-role: text;
+            accessible-label: root.line.text;
+        }
+    }
+}
+
+// One row of a table. A cell wider than its column ends with an ellipsis.
+component TableLine inherits Rectangle {
+    in property <PreviewLine> line;
+    in property <[int]> columns;
+    in property <length> font-size;
+
+    background: root.line.titles ? Theme.raised : transparent;
+
+    HorizontalLayout {
+        alignment: start;
+
+        for cell[at] in root.line.cells: Rectangle {
+            width: root.columns[at] * root.font-size * 0.6 + 2 * Theme.gap-s;
+            height: Theme.line(root.font-size) + Theme.gap-xs;
+
+            Text {
+                x: Theme.gap-s;
+                width: parent.width - 2 * Theme.gap-s;
+                height: parent.height;
+                text: cell;
+                font-size: root.font-size;
+                font-weight: root.line.titles ? 700 : 400;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
     }
 }
 
@@ -78,6 +168,9 @@ component PreviewBody inherits Rectangle {
     in property <PreviewView> view;
     in property <length> icon-size;
     in property <length> text-size;
+    // How many letters of the fixed width font fit in a row (none is wider than 0.61 of its size),
+    // beside the bar that scrolls it.
+    property <float> letters: (root.width - 2 * Theme.gap-s - 14px) / (root.text-size * 0.61);
 
     // A key that scrolls the text (↑ ↓ PageUp PageDown Home End): whether it was one.
     public function scroll-key(event: KeyEvent) -> bool {
@@ -109,10 +202,10 @@ component PreviewBody inherits Rectangle {
     }
 
     // Another item's text starts at its top.
-    changed view => {
-        if (root.view.kind != PreviewKind.text) {
-            lines.content-y = 0px;
-        }
+    property <int> item: root.view.item;
+    changed item => {
+        lines.content-x = 0px;
+        lines.content-y = 0px;
     }
 
     if root.view.kind == PreviewKind.image: Image {
@@ -132,9 +225,16 @@ component PreviewBody inherits Rectangle {
         visible: root.view.kind == PreviewKind.text;
         accessible-label: root.view.name;
 
-        for line in root.view.lines: TextLine {
-            text: line;
-            font-size: root.text-size;
+        for line in !root.view.bytes || root.letters >= 76 ? root.view.lines : root.letters >= 37 ? root.view.bytes-by-eight : root.view.bytes-by-four: VerticalLayout {
+            if root.view.columns.length == 0: TextLine {
+                line: line;
+                font-size: root.text-size;
+            }
+            if root.view.columns.length > 0: TableLine {
+                line: line;
+                columns: root.view.columns;
+                font-size: root.text-size;
+            }
         }
     }
 

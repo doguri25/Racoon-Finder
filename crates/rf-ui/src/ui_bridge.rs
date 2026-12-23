@@ -42,6 +42,7 @@ use crate::history::{HISTORY_KEY_MENU, HISTORY_MENU, Way};
 use crate::i18n::{self, Localizer};
 use crate::jobs::{JobRow, RecentRow, speed_points};
 use crate::keys::{self, Command, PanelKey, PdfKey, TextKey, ViewerKey};
+use crate::marks::{Rows, ShownLines, Tones};
 use crate::pack::{PackDraft, PackField, Split};
 use crate::pane::{Asked, Deep, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
 use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, validate};
@@ -2150,6 +2151,10 @@ where
     shown.set_selection(c(color.selection));
     shown.set_text_selection(c(color.text_selection));
     shown.set_on_text_selection(c(color.on_text_selection));
+    shown.set_code_letters(c(color.code_letters));
+    shown.set_code_number(c(color.code_number));
+    shown.set_code_keyword(c(color.code_keyword));
+    shown.set_code_tag(c(color.code_tag));
     shown.set_toast_bg(c(color.toast_bg));
     shown.set_toast_text(c(color.toast_text));
     shown.set_toast_link(c(color.toast_link));
@@ -2177,6 +2182,7 @@ where
     shown.set_row_height(size.row_height);
     shown.set_radius(size.radius);
     shown.set_radius_large(size.radius_large);
+    shown.invoke_given();
 }
 
 /// The tokens `window` shows (its `Theme` global), as [`show_theme`] gave them: for the tests
@@ -2220,6 +2226,10 @@ where
             selection: c(shown.get_selection()),
             text_selection: c(shown.get_text_selection()),
             on_text_selection: c(shown.get_on_text_selection()),
+            code_letters: c(shown.get_code_letters()),
+            code_number: c(shown.get_code_number()),
+            code_keyword: c(shown.get_code_keyword()),
+            code_tag: c(shown.get_code_tag()),
             toast_bg: c(shown.get_toast_bg()),
             toast_text: c(shown.get_toast_text()),
             toast_link: c(shown.get_toast_link()),
@@ -2298,12 +2308,14 @@ pub fn show_item_links(window: &MainWindow, links: LinkFacts, os: Os) {
         .set_links(ModelRc::new(VecModel::from(entries)));
 }
 
-/// The models the view of the preview panel and quick look keeps between redraws: the lines of
+/// The models the view of the preview panel and quick look keeps between redraws: the rows of
 /// a text and the image of the item shown go to the screen once for each item, not at every
 /// redraw.
-#[derive(Default)]
 pub struct PreviewModels {
-    lines: Rc<VecModel<SharedString>>,
+    lines: Rc<ShownLines>,
+    /// The bytes of a file that is no text, eight and four in a row; `lines` has sixteen.
+    narrow: [Rc<ShownLines>; 2],
+    columns: Rc<VecModel<i32>>,
     image: RefCell<slint::Image>,
     /// The generation of the item whose content `lines` and `image` hold, and which frame of its
     /// animation: how many it has, and the number of this one.
@@ -2320,6 +2332,52 @@ impl fmt::Debug for PreviewModels {
 }
 
 impl PreviewModels {
+    /// The models for `window`, which take the colors of its theme, and those of each it gets
+    /// later.
+    pub fn of(window: &MainWindow) -> PreviewModels {
+        let tones = |window: &MainWindow| Tones::of(&shown_theme(window));
+        let rows = || Rc::new(ShownLines::new(tones(window)));
+        let models = PreviewModels {
+            lines: rows(),
+            narrow: [rows(), rows()],
+            columns: Rc::default(),
+            image: RefCell::default(),
+            held: Cell::default(),
+        };
+        let [eight, four] = models.narrow.clone();
+        let all = [Rc::clone(&models.lines), eight, four];
+        let weak = window.as_weak();
+        window.global::<Theme<'_>>().on_given(move || {
+            if let Some(window) = weak.upgrade() {
+                let tones = tones(&window);
+                for rows in &all {
+                    rows.color(tones);
+                }
+            }
+        });
+        models
+    }
+
+    /// Gives the models the rows of `content`.
+    fn take_rows(&self, content: Option<&PreviewContent>) {
+        let [eight, four] = &self.narrow;
+        let by = |width| match content {
+            Some(PreviewContent::Bytes { bytes, .. }) => Rows::Bytes(Arc::clone(bytes), width),
+            _ => Rows::None,
+        };
+        let rows = match content {
+            Some(PreviewContent::Text(text)) => text.rows.clone(),
+            _ => by(16),
+        };
+        self.columns.set_vec(match &rows {
+            Rows::Table(table) => table.widths.iter().copied().map(i32::from).collect(),
+            _ => Vec::new(),
+        });
+        self.lines.show(rows);
+        eight.show(by(8));
+        four.show(by(4));
+    }
+
     /// The view of `preview`, what the preview shows (`None`: nothing), with the names as the
     /// panes show them (`show_extensions`) and the dates in `tz`.
     pub fn view(
@@ -2337,13 +2395,7 @@ impl PreviewModels {
         });
         if self.held.replace(held) != held {
             let content = preview.and_then(|shown| shown.content);
-            let lines = match content {
-                Some(PreviewContent::Text(text)) => {
-                    text.lines.iter().map(SharedString::from).collect()
-                }
-                _ => Vec::new(),
-            };
-            self.lines.set_vec(lines);
+            self.take_rows(content);
             *self.image.borrow_mut() = match content {
                 Some(PreviewContent::Pages {
                     first: Some(page), ..
@@ -2356,12 +2408,18 @@ impl PreviewModels {
                 _ => slint::Image::default(),
             };
         }
-        let lines = ModelRc::from(Rc::clone(&self.lines));
+        let [eight, four] = &self.narrow;
+        let rows = PreviewView {
+            lines: ModelRc::from(Rc::clone(&self.lines)),
+            bytes_by_eight: ModelRc::from(Rc::clone(eight)),
+            bytes_by_four: ModelRc::from(Rc::clone(four)),
+            columns: ModelRc::from(Rc::clone(&self.columns)),
+            ..PreviewView::default()
+        };
         let Some(shown) = preview else {
             return PreviewView {
                 kind: PreviewKind::None,
-                lines,
-                ..PreviewView::default()
+                ..rows
             };
         };
         let entry = shown.entry;
@@ -2379,10 +2437,16 @@ impl PreviewModels {
                 };
                 (kind, words::preview_pages(*pages))
             }
-            Some(PreviewContent::Text(text)) => (
-                PreviewKind::Text,
-                words::preview_text_note(text.encoding, text.truncated),
-            ),
+            Some(PreviewContent::Text(text)) => {
+                let note = match &text.rows {
+                    Rows::Table(table) if table.more => words::preview_table_part(text.encoding),
+                    _ => words::preview_text_note(text.encoding, text.truncated),
+                };
+                (PreviewKind::Text, note)
+            }
+            Some(PreviewContent::Bytes { truncated, .. }) => {
+                (PreviewKind::Text, words::preview_bytes_note(*truncated))
+            }
             Some(PreviewContent::Folder { items, more }) => {
                 (PreviewKind::Folder, words::preview_items(*items, *more))
             }
@@ -2415,7 +2479,10 @@ impl PreviewModels {
                 .into(),
             note: note.into(),
             image: self.image.borrow().clone(),
-            lines,
+            bytes: matches!(shown.content, Some(PreviewContent::Bytes { .. })),
+            // Any number will do that differs from that of the item before.
+            item: i32::try_from(shown.generation % 0x7fff_ffff).unwrap_or_default(),
+            ..rows
         }
     }
 }
@@ -5132,5 +5199,80 @@ mod tests {
         assert_eq!(note(&listed(&["docs"], 0, false), true), "");
         // The completion list has no such note.
         assert_eq!(note(&listed(&["docs"], 0, true), false), "");
+    }
+
+    /// The preview of a file called `name` with `bytes`, as the worker makes it.
+    fn read(name: &str, bytes: &[u8]) -> PreviewContent {
+        use crate::preview::{TextRead, read_text};
+        match read_text(name, bytes, true) {
+            TextRead::Text(text) => PreviewContent::Text(text),
+            _ => PreviewContent::Bytes {
+                bytes: bytes.into(),
+                truncated: false,
+            },
+        }
+    }
+
+    #[test]
+    fn another_file_leaves_nothing_behind() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = new_main_window().expect("the window");
+        let models = PreviewModels::of(&window);
+        let item = entry("a", EntryKind::File, 1);
+        let view = |generation: u64, content: Option<&PreviewContent>| {
+            let shown = PreviewShown {
+                entry: &item,
+                content,
+                generation,
+                frame: 0,
+            };
+            let view = models.view(Some(shown), true, &TimeZone::UTC);
+            let rows = [&view.lines, &view.bytes_by_eight, &view.bytes_by_four];
+            let rows = rows.map(Model::row_count);
+            (view.kind, rows, view.columns.row_count(), view.bytes, view)
+        };
+        let code = read("a.rs", b"fn main() {}\n\n// end\n");
+        let table = read("a.csv", "이름,값\n가,1\n나,2\n다,3\n".as_bytes());
+        let bytes = read("a.bin", &[0; 40]);
+        let first = view(1, Some(&code));
+        assert_eq!(
+            (first.0, first.1, first.2, first.3),
+            (PreviewKind::Text, [3, 0, 0], 0, false)
+        );
+        let second = view(2, Some(&table));
+        assert_eq!((second.1, second.2, second.3), ([4, 0, 0], 2, false));
+        assert_ne!(first.4.item, second.4.item);
+        let third = view(3, Some(&bytes));
+        assert_eq!((third.1, third.2, third.3), ([3, 5, 10], 0, true));
+        // While the next one is read nothing of the last is there.
+        let next = view(4, None);
+        assert_eq!(
+            (next.0, next.1, next.2, next.3),
+            (PreviewKind::Loading, [0, 0, 0], 0, false)
+        );
+        view(5, Some(&bytes));
+        let nothing = models.view(None, true, &TimeZone::UTC);
+        assert_eq!(nothing.kind, PreviewKind::None);
+        assert_eq!(nothing.bytes_by_four.row_count(), 0);
+    }
+
+    #[test]
+    fn another_theme_colors_the_preview_anew() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = new_main_window().expect("the window");
+        let models = PreviewModels::of(&window);
+        let item = entry("a.rs", EntryKind::File, 1);
+        let code = read("a.rs", b"fn main() {}\n");
+        let shown = PreviewShown {
+            entry: &item,
+            content: Some(&code),
+            generation: 1,
+            frame: 0,
+        };
+        let view = models.view(Some(shown), true, &TimeZone::UTC);
+        let light = view.lines.row_data(0).expect("a row").marked;
+        show_theme(&window, &theme::Builtin::Dark.tokens());
+        let dark = view.lines.row_data(0).expect("a row").marked;
+        assert_ne!(light, dark);
     }
 }

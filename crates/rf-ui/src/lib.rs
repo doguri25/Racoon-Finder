@@ -17,6 +17,7 @@ pub mod instance;
 pub mod jobs;
 pub mod keys;
 pub mod loader;
+pub mod marks;
 pub mod notify;
 pub mod open;
 pub mod pack;

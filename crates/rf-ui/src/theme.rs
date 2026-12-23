@@ -93,6 +93,14 @@ pub struct Colors {
     pub text_selection: Rgba,
     /// The selected text in a field.
     pub on_text_selection: Rgba,
+    /// Text between quotes in code, and what a dump of bytes shows as letters.
+    pub code_letters: Rgba,
+    /// The numbers of code.
+    pub code_number: Rgba,
+    /// The words of a programming language.
+    pub code_keyword: Rgba,
+    /// The names of tags, keys and variables.
+    pub code_tag: Rgba,
     /// The notices in the window's corner, and a refused drop's hint.
     pub toast_bg: Rgba,
     pub toast_text: Rgba,
@@ -117,7 +125,7 @@ pub struct Colors {
 
 impl Colors {
     /// Every color with its key, in the order of `[color]`.
-    pub fn named(&self) -> [(&'static str, Rgba); 27] {
+    pub fn named(&self) -> [(&'static str, Rgba); 31] {
         [
             ("bg", self.bg),
             ("panel", self.panel),
@@ -135,6 +143,10 @@ impl Colors {
             ("selection", self.selection),
             ("text-selection", self.text_selection),
             ("on-text-selection", self.on_text_selection),
+            ("code-letters", self.code_letters),
+            ("code-number", self.code_number),
+            ("code-keyword", self.code_keyword),
+            ("code-tag", self.code_tag),
             ("toast-bg", self.toast_bg),
             ("toast-text", self.toast_text),
             ("toast-link", self.toast_link),
@@ -256,6 +268,10 @@ const COLOR_KEYS: &[&str] = &[
     "selection",
     "text-selection",
     "on-text-selection",
+    "code-letters",
+    "code-number",
+    "code-keyword",
+    "code-tag",
     "toast-bg",
     "toast-text",
     "toast-link",
@@ -336,6 +352,10 @@ pub fn parse(text: &str) -> Result<Tokens, ThemeError> {
             selection: color.color("selection")?,
             text_selection: color.color("text-selection")?,
             on_text_selection: color.color("on-text-selection")?,
+            code_letters: color.color("code-letters")?,
+            code_number: color.color("code-number")?,
+            code_keyword: color.color("code-keyword")?,
+            code_tag: color.color("code-tag")?,
             toast_bg: color.color("toast-bg")?,
             toast_text: color.color("toast-text")?,
             toast_link: color.color("toast-link")?,
@@ -830,8 +850,8 @@ mod tests {
             assert_eq!(tokens.color.text_selection, tokens.color.selection);
         }
         // Every color is counted above: 24 by their values, the accent, the selection and the
-        // fields' text selection.
-        assert_eq!(light.color.named().len(), 27);
+        // fields' text selection; the four of code came with the tokens.
+        assert_eq!(light.color.named().len(), 27 + 4);
         for tokens in [&light, &dark] {
             // The sizes: theme.slint's, and the literals of the screens (13, 15 and 16 px).
             let f = &tokens.font;

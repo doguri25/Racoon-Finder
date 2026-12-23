@@ -2681,7 +2681,7 @@ impl Controller {
                     },
                 )
             },
-            preview: PreviewModels::default(),
+            preview: PreviewModels::of(window),
             frame_timer: slint::Timer::default(),
             photos: PhotoPlace::new(id, shared.files.readable(), shared.photo_kept),
             text: TextPlace::new(id, shared.files.readable(), shared.text_kept),
