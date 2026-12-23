@@ -143,6 +143,9 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
         }
     }
     crew::dismiss(ctx, &mut log);
+    for path in std::mem::take(&mut log.begun) {
+        log.copied(ctx, &path, false, Folder::Existing);
+    }
     if let Some(load) = log.load.take() {
         // The archive gives up its name only when nobody reads it.
         drop(reading);
@@ -384,6 +387,9 @@ struct Ended {
 struct Log {
     /// The items a copy made, as `UndoRecord::Copied` lists them.
     created: Vec<CreatedItem>,
+    /// The folders a copy made and has not finished, which belong in `created` too: a job that
+    /// stops in one leaves it there with what it has copied into it.
+    begun: Vec<VPath>,
     /// How many files a copy or a move replaced.
     overwritten: u64,
     /// The items a move put at their targets, each with everything in it.
@@ -417,6 +423,7 @@ impl Log {
         if folder == Folder::Made {
             return;
         }
+        self.begun.retain(|begun| begun != path);
         if let Ok(entry) = ctx.provider(path).and_then(|dst| dst.stat(path)) {
             self.created
                 .push(CreatedItem::from_entry(path.clone(), &entry));
@@ -431,6 +438,7 @@ impl Log {
     fn into_record(self, moving: bool, by: CopiedBy) -> Option<UndoRecord> {
         let Log {
             created,
+            begun: _,
             overwritten,
             moves,
             created_dirs,
@@ -756,6 +764,9 @@ fn transfer_dir(
         ctx.note_own_item(&opened.path, walk.fs);
         if level.depth() == 0 {
             crew::put_out(ctx, &opened.path, log);
+        }
+        if to.folder == Folder::Existing && log.load.is_none() {
+            log.begun.push(opened.path.clone());
         }
     }
     let folder = if opened.made { Folder::Made } else { to.folder };

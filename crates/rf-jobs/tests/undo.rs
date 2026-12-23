@@ -448,10 +448,13 @@ mod beyond {
 
     use rf_core::{Entry, ErrorKind, Result, Scheme, VPath};
     use rf_jobs::testkit::Node;
-    use rf_jobs::{ConflictPolicy, DeleteMethod, DeleteSpec, ErrorPolicy, JobReport, TrashedItem};
+    use rf_jobs::{
+        ConflictPolicy, Control, DeleteMethod, DeleteSpec, ErrorPolicy, ExecEnv, JobId, JobReport,
+        TrashedItem, execute,
+    };
     use rf_vfs::{
         CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, LinkTarget, LocalProvider,
-        MetadataPatch, Provider, ReadStream, RenameMode, WatchHandle, WatchSink, WriteMode,
+        Medium, MetadataPatch, Provider, ReadStream, RenameMode, WatchHandle, WatchSink, WriteMode,
         WriteStream,
     };
 
@@ -612,6 +615,51 @@ mod beyond {
                 items.iter().map(|item| item.original.clone()).collect()
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// A copy that is cancelled leaves the folder it was in, with what is in it, and the undo takes
+    /// that too; what was in the folder it went into stays.
+    #[test]
+    fn undo_of_a_cancelled_copy_takes_the_folder_it_was_in() {
+        for medium in [Medium::Unknown, Medium::Solid] {
+            let f = fx();
+            write_tree(
+                &f.root,
+                &[("src/whole/a", "A"), ("src/in/", ""), ("dst/in/mine", "M")],
+            );
+            let new = f.src.join("in").join("new");
+            std::fs::create_dir(&new).unwrap();
+            for n in 0..400 {
+                std::fs::write(new.join(n.to_string()), "N").unwrap();
+            }
+            let before = tree(&f.dst);
+            let disk =
+                FaultyProvider::local(vec![Fault::Hold { file: 300 }, Fault::Medium(medium)]);
+            let (vfs, control) = (disk.vfs(), Control::new());
+            let job = copy(&[f.src.join("whole"), f.src.join("in")], &f.dst);
+            let rep = std::thread::scope(|scope| {
+                let running = scope.spawn(|| {
+                    let env = ExecEnv::new(&vfs, &NonInteractive).control(control.clone());
+                    execute(JobId::generate(), &job, &env)
+                });
+                assert!(disk.wait_held(WAIT));
+                control.cancel();
+                disk.release();
+                running.join().unwrap()
+            });
+            assert_eq!(rep.outcome, Outcome::Cancelled);
+            let there = f.dst.join("in").join("new");
+            let copied = tree(&there).len();
+            assert!((1..300).contains(&copied), "{copied}");
+            let Some(record @ UndoRecord::Copied { .. }) = rep.undo else {
+                panic!("{:?}", rep.undo)
+            };
+            let b = Bin::new(&f);
+            let rep = run_on(&JobSpec::Undo(record), &b.vfs(), &NonInteractive);
+            assert_eq!(rep.outcome, Outcome::Completed, "{:?}", rep.failures);
+            assert_eq!(originals(&rep), [v(f.dst.join("whole")), v(there)]);
+            assert_eq!(tree(&f.dst), before);
         }
     }
 
