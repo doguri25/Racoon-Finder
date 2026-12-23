@@ -309,7 +309,13 @@ mod tests {
     fn what_the_panes_hide_counts_and_does_not_show() {
         let (archive, items) = found("a.zip", &zip(&[(".git/config", 5), ("b.txt", 1)]));
         let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
-        assert_eq!(names, ["b.txt"]);
+        // On Windows a dot hides nothing.
+        let shown: &[&str] = if cfg!(windows) {
+            &[".git", "config", "b.txt"]
+        } else {
+            &["b.txt"]
+        };
+        assert_eq!(names, shown);
         assert_eq!((archive.files, archive.folders, archive.bytes), (2, 1, 6));
         assert!(!archive.more);
     }

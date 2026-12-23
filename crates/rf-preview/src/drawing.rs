@@ -11,8 +11,8 @@
 
 use std::io::{Cursor, Read as _};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use image::ImageReader;
 use resvg::tiny_skia::{self, Size};
@@ -49,10 +49,19 @@ const ROOM: u64 = 256 * 1024 * 1024;
 
 /// The system's fonts, looked for once, when the first drawing with words in it comes.
 pub static FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
+    let begun = Instant::now();
     let mut fonts = fontdb::Database::new();
     fonts.load_system_fonts();
+    let _ = FOUND_IN.set(begun.elapsed());
     Arc::new(fonts)
 });
+static FOUND_IN: OnceLock<Duration> = OnceLock::new();
+
+/// How long it took to find [`FONTS`], if that was done yet: with a slow disk that is ten seconds
+/// after the PC was started, which nobody who reads a file can help.
+pub fn finding_fonts() -> Duration {
+    FOUND_IN.get().copied().unwrap_or_default()
+}
 
 pub fn read(bytes: &[u8], limits: Limits, cancel: &CancelToken) -> Result<Picture, Refused> {
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > LONGEST {

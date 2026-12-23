@@ -7,7 +7,7 @@
 
 use std::cmp::Reverse;
 use std::ops::Range;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::{BfString, WritingMode};
@@ -24,6 +24,7 @@ use unicode_normalization::char::compose;
 use super::PageSize;
 use super::outline::{Link, points};
 use crate::apart::Bounds;
+use crate::drawing::finding_fonts;
 
 /// The most letters of a page that are read.
 const MOST_LETTERS: usize = 1_000_000;
@@ -365,6 +366,7 @@ pub fn read(
         shown,
         letters: 0,
         begun: Instant::now(),
+        fonts: finding_fonts(),
     };
     interpret_page(page, &mut context, &mut reader);
     written(joined(reader.lines))
@@ -378,9 +380,17 @@ struct Reader {
     shown: Rect,
     letters: usize,
     begun: Instant,
+    /// How long the fonts of the system took to find before that.
+    fonts: Duration,
 }
 
 impl Reader {
+    /// It took too long, beside finding the fonts of the system.
+    fn is_late(&self) -> bool {
+        let fonts = finding_fonts().saturating_sub(self.fonts);
+        self.begun.elapsed().saturating_sub(fonts) > Bounds::PAGES.latest / 2
+    }
+
     fn letter(&mut self, glyph: &Glyph<'_>, at: Affine, down: bool) {
         let Some(text) = glyph.as_unicode() else {
             return;
@@ -487,8 +497,7 @@ impl<'a> Device<'a> for Reader {
 
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, _: &DrawMode) {
         // What was read by then is better than nothing.
-        let late = self.begun.elapsed() > Bounds::PAGES.latest / 2;
-        if late || self.letters > MOST_LETTERS {
+        if self.is_late() || self.letters > MOST_LETTERS {
             return;
         }
         let down = run.writing_mode() == WritingMode::Vertical;
