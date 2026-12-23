@@ -28,7 +28,7 @@ block2 = "0.6.2"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication", "block2", "NSView", "NSResponder", "NSDragging", "NSEvent", "NSApplication", "NSDraggingItem", "NSDraggingSession", "NSImage", "NSWindow", "NSGraphics", "NSGraphicsContext", "NSPrintInfo", "NSPrintOperation", "NSSharingService"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFString"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDataConsumer", "CGDataProvider", "CGImage", "CGPDFContext", "CGPDFDocument", "CGPDFPage"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSObjCRuntime", "NSFileManager", "NSURL", "NSError", "NSPathUtilities", "NSArray", "NSBundle", "NSGeometry", "NSProcessInfo", "NSData"] }
 objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "CGImageProperties", "CGImageSource", "objc2-core-graphics"] }
 objc2-pdf-kit = { version = "0.3.2", default-features = false, features = ["std", "PDFDocument", "objc2-app-kit"] }

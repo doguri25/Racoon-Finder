@@ -1283,18 +1283,20 @@ mod tests {
             }
             panic!("the keys do not come to the list");
         };
-        press(&window, Key::F4);
+        // Each system has its own keys for these two.
+        let side = || window.invoke_act(PdfAct::Side);
+        side();
         to_the_list();
         press(&window, Key::Escape);
         assert!(!window.get_side_focused());
         to_the_list();
-        press(&window, Key::F4);
+        side();
         assert!(!window.get_side_shows() && !window.get_side_focused());
         press(&window, Key::End);
         assert_eq!(window.get_place(), "30 / 30");
-        press(&window, Key::F4);
+        side();
         to_the_list();
-        press(&window, Key::F5);
+        window.invoke_act(PdfAct::Reload);
         hears(&bench, drawn);
         press(&window, Key::Home);
         assert_eq!(window.get_place(), "1 / 30");

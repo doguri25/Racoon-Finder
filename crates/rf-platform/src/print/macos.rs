@@ -1,6 +1,6 @@
 #![allow(
     unsafe_code,
-    reason = "PDFKit's document and the print operation it makes"
+    reason = "PDFKit's document, the copy of a locked one, and the print operation it makes"
 )]
 
 //! Printing on macOS: `PDFKit` opens the file and makes the print operation
@@ -8,11 +8,18 @@
 //! (`runOperationModalForWindow:…`). The system prints from there on, on the main thread, with a
 //! panel of its own that tells how far it is.
 
+use std::ffi::CStr;
 use std::io;
+use std::ptr::{self, NonNull};
 
 use objc2::AnyThread as _;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::NSPrintInfo;
+use objc2_core_foundation::{CFData, CFMutableData, CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{
+    CGContext, CGDataConsumer, CGDataProvider, CGPDFBox, CGPDFContextClose, CGPDFContextCreate,
+    CGPDFDocument, CGPDFPage,
+};
 use objc2_foundation::{NSData, NSString};
 use objc2_pdf_kit::{PDFDocument, PDFPrintScalingMode};
 
@@ -32,31 +39,74 @@ pub fn print_pages(_owner: Owner, _wish: &Wish<'_>, _pages: &mut dyn Pages) -> i
 /// The PDF file in `bytes`, opened by the system.
 fn opened(bytes: &[u8], password: Option<&str>) -> io::Result<Retained<PDFDocument>> {
     let refused = |why| io::Error::new(io::ErrorKind::InvalidData, why);
-    let data = NSData::with_bytes(bytes);
-    // SAFETY: `data` is a copy of the bytes, which the document keeps.
-    let document = unsafe { PDFDocument::initWithData(PDFDocument::alloc(), &data) }
-        .ok_or_else(|| refused("the system does not read the file"))?;
+    let document = read(bytes).ok_or_else(|| refused("the system does not read the file"))?;
     // SAFETY: a plain question to the live document.
-    if unsafe { document.isLocked() } {
-        let password = password.unwrap_or_default();
-        if !spelled(password).iter().any(|it| unlocks(&document, it)) {
-            return Err(refused("the system does not unlock the file"));
-        }
+    if !unsafe { document.isLocked() } {
+        return Ok(document);
     }
-    Ok(document)
+    let password = password.unwrap_or_default();
+    if unlocks(&document, password) {
+        return Ok(document);
+    }
+    let copy = unlocked(bytes, password.as_bytes()).and_then(|locked| drawn_anew(&locked));
+    copy.and_then(|copy| read(&copy))
+        .ok_or_else(|| refused("the system does not unlock the file"))
 }
 
-/// `password` as the system may want it: as it is, and each byte of its UTF-8 as a letter, which
-/// is what a file is locked with where the system takes the letters for those of Latin-1.
-fn spelled(password: &str) -> [String; 2] {
-    let bytes = password.bytes().map(char::from).collect();
-    [password.to_owned(), bytes]
+fn read(bytes: &[u8]) -> Option<Retained<PDFDocument>> {
+    let data = NSData::with_bytes(bytes);
+    // SAFETY: `data` is a copy of the bytes, which the document keeps.
+    unsafe { PDFDocument::initWithData(PDFDocument::alloc(), &data) }
 }
 
 fn unlocks(document: &PDFDocument, password: &str) -> bool {
     let password = NSString::from_str(password);
     // SAFETY: the live document takes a copy of the live string.
     unsafe { document.unlockWithPassword(&password) }
+}
+
+/// The locked PDF file in `bytes`, opened with the bytes of its password. `PDFKit` opens no file
+/// whose password has a letter outside ASCII, and takes letters, not bytes.
+fn unlocked(bytes: &[u8], password: &[u8]) -> Option<CFRetained<CGPDFDocument>> {
+    let password = [password, &[0]].concat();
+    let password = CStr::from_bytes_with_nul(&password).ok()?;
+    let provider = CGDataProvider::with_cf_data(Some(&CFData::from_bytes(bytes)))?;
+    let document = CGPDFDocument::with_provider(Some(&provider))?;
+    let password = NonNull::new(password.as_ptr().cast_mut())?;
+    // SAFETY: the live document reads the string up to its NUL, and writes nothing to it.
+    let opens = unsafe { CGPDFDocument::unlock_with_password(Some(&document), password) };
+    opens.then_some(document)
+}
+
+/// The pages of `document` as a PDF file without a lock, which is never written to a disk. What
+/// lies over the pages (notes, the fields of a form) is not in it.
+fn drawn_anew(document: &CGPDFDocument) -> Option<Vec<u8>> {
+    let file = CFMutableData::new(None, 0)?;
+    let consumer = CGDataConsumer::with_cf_data(Some(&file))?;
+    // SAFETY: each page says how large it is, and there is nothing to tell of the file.
+    let canvas = unsafe { CGPDFContextCreate(Some(&consumer), ptr::null(), None) }?;
+    let canvas = Some(&*canvas);
+    for number in 1..=CGPDFDocument::number_of_pages(Some(document)) {
+        let page = CGPDFDocument::page(Some(document), number)?;
+        let CGSize { width, height } = CGPDFPage::box_rect(Some(&page), CGPDFBox::CropBox).size;
+        let turned = CGPDFPage::rotation_angle(Some(&page)) % 180 != 0;
+        let area = CGRect {
+            origin: CGPoint::default(),
+            size: if turned {
+                CGSize::new(height, width)
+            } else {
+                CGSize::new(width, height)
+            },
+        };
+        let upright = CGPDFPage::drawing_transform(Some(&page), CGPDFBox::CropBox, area, 0, true);
+        // SAFETY: the rectangle lives until the page has begun.
+        unsafe { CGContext::begin_page(canvas, &raw const area) };
+        CGContext::concat_ctm(canvas, upright);
+        CGContext::draw_pdf_page(canvas, Some(&page));
+        CGContext::end_page(canvas);
+    }
+    CGPDFContextClose(canvas);
+    Some(file.to_vec())
 }
 
 pub fn print_pdf(
@@ -90,7 +140,7 @@ pub fn print_pdf(
                 &window,
                 None,
                 None,
-                std::ptr::null_mut(),
+                ptr::null_mut(),
             );
         }
         Ok(())
@@ -103,7 +153,8 @@ mod tests {
 
     use super::*;
 
-    /// Which locks the system opens, and with which spelling of the password.
+    /// Which locks the system opens: with `PDFKit`, and with the bytes of the password as UTF-8
+    /// and, where it can be written so, as Latin-1.
     #[test]
     fn the_system_opens_each_kind_of_lock() {
         let files: [(&str, &[u8], &str); 7] = [
@@ -138,20 +189,21 @@ mod tests {
         let mut found = String::new();
         let mut all = true;
         for (name, bytes, password) in files {
-            let [plain, bytewise] = spelled(password);
-            let apart = NSString::from_str(password).decomposedStringWithCanonicalMapping();
-            let ways = [plain, bytewise, apart.to_string()];
-            let opens = ways.map(|way| {
-                // SAFETY: as in `opened`.
-                let document = unsafe {
-                    PDFDocument::initWithData(PDFDocument::alloc(), &NSData::with_bytes(bytes))
-                };
-                document.is_some_and(|document| unlocks(&document, &way))
+            let kit = read(bytes).is_some_and(|document| unlocks(&document, password));
+            let utf8 = unlocked(bytes, password.as_bytes()).is_some();
+            let latin: Option<Vec<u8>> = password
+                .chars()
+                .map(|letter| u8::try_from(u32::from(letter)).ok())
+                .collect();
+            let latin = latin.is_some_and(|password| unlocked(bytes, &password).is_some());
+            let pages = opened(bytes, Some(password)).map(|document| {
+                // SAFETY: a plain question to the live document.
+                unsafe { document.pageCount() }
             });
-            all &= opens[0] || opens[1];
-            let _ = writeln!(found, "{name}: {opens:?}");
+            all &= pages.as_ref().is_ok_and(|pages| *pages == 1);
+            let _ = writeln!(found, "{name}: {kit} {utf8} {latin} {pages:?}");
         }
-        assert!(all, "as it is, byte by byte, apart\n{found}");
+        assert!(all, "PDFKit, UTF-8, Latin-1, pages\n{found}");
     }
 
     #[test]
