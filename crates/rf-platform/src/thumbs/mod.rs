@@ -41,6 +41,8 @@ use self::windows as imp;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use self::macos::drawn;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod other;
 #[cfg(windows)]

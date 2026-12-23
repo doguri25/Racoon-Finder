@@ -2270,6 +2270,9 @@ impl PreviewModels {
             Some(PreviewContent::Locked) => {
                 (PreviewKind::Plain, words::preview_locked().to_owned())
             }
+            Some(PreviewContent::NoCodec) => {
+                (PreviewKind::Plain, words::preview_no_codec().to_owned())
+            }
             Some(PreviewContent::TooLarge) => {
                 (PreviewKind::Large, words::preview_too_large().to_owned())
             }

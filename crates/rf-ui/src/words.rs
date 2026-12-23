@@ -3766,6 +3766,16 @@ pub fn preview_facts(kind: &str, size: Option<&str>, modified: Option<&str>) -> 
         .join(" · ")
 }
 
+/// What the preview says of a picture the system has no codec for. Windows gets those of HEIC and
+/// AVIF from the Microsoft Store.
+pub fn preview_no_codec() -> &'static str {
+    if cfg!(windows) {
+        t_static("preview-no-codec-windows")
+    } else {
+        t_static("preview-no-codec")
+    }
+}
+
 /// What the preview says of a file stored online only (a cloud drive's placeholder): it is not
 /// downloaded to be shown.
 pub fn preview_online_only() -> &'static str {

@@ -225,12 +225,31 @@ fn a_name_that_lies_about_its_kind_still_reads() {
 }
 
 #[test]
-fn a_photo_the_system_must_read_is_not_taken_for_its_small_preview() {
-    // Raw files begin as a TIFF does.
+fn a_photo_the_system_must_read_goes_to_it_whatever_it_is_called() {
+    let codecs = cfg!(any(windows, target_os = "macos"));
+    // Raw files begin as a TIFF does, and are not taken for the small preview in them.
     let raw = encoded(&two_halves(8, 8), ImageFormat::Tiff);
-    assert_eq!(shown(&raw, PictureKind::System), Err(Refused::NoCodec));
-    let heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
-    assert_eq!(shown(heic, PictureKind::Jpeg), Err(Refused::NoCodec));
+    let read = shown(&raw, PictureKind::System);
+    if codecs {
+        assert!(read.is_ok(), "{read:?}");
+    } else {
+        assert_eq!(read, Err(Refused::NoCodec));
+    }
+
+    // Stored 128 × 64, and turned by a quarter to show.
+    let heic = include_bytes!("../../rf-platform/src/pictures/turned.heic");
+    for kind in [PictureKind::System, PictureKind::Jpeg] {
+        match read_small(heic, kind, Limits::PREVIEW, 32, &CancelToken::new()) {
+            Ok(photo) => {
+                assert_eq!((photo.width, photo.height), (64, 128));
+                assert_eq!((photo.pixels.width, photo.pixels.height), (16, 32));
+                // The upper left is blue.
+                assert!(matches!(photo.pixels.rgba[..], [r, g, b, 255, ..] if b > r && b > g));
+            }
+            Err(Refused::NoCodec) if !cfg!(target_os = "macos") => {}
+            Err(refused) => panic!("{refused:?}"),
+        }
+    }
 }
 
 #[test]

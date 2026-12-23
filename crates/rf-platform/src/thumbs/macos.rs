@@ -143,6 +143,20 @@ fn rgba_of(image: &CGImage) -> ThumbOutcome {
         // The same every time for this file: not a thumbnail to keep asking for.
         return ThumbOutcome::None;
     }
+    match drawn(image, w, h) {
+        Some(rgba) => ThumbOutcome::Made(Thumb {
+            width: w,
+            height: h,
+            rgba,
+        }),
+        None => ThumbOutcome::Failed("no bitmap for Quick Look's picture".into()),
+    }
+}
+
+/// `image` as `w` × `h` pixels of straight RGBA in sRGB, row by row from the top; `None` without a
+/// bitmap to draw it in.
+pub(crate) fn drawn(image: &CGImage, w: u32, h: u32) -> Option<Vec<u8>> {
+    let (width, height) = (usize::try_from(w).ok()?, usize::try_from(h).ok()?);
     let stride = width * 4;
     let mut rgba = vec![0_u8; stride * height];
     // SAFETY: an immutable `CFString` constant of Core Graphics.
@@ -162,10 +176,7 @@ fn rgba_of(image: &CGImage) -> ThumbOutcome {
                 space.as_deref(),
                 info,
             )
-        };
-        let Some(context) = context else {
-            return ThumbOutcome::Failed("no bitmap for Quick Look's picture".into());
-        };
+        }?;
         let whole = CGRect::new(
             CGPoint::new(0.0, 0.0),
             CGSize::new(CGFloat::from(w), CGFloat::from(h)),
@@ -174,11 +185,7 @@ fn rgba_of(image: &CGImage) -> ThumbOutcome {
         CGContext::draw_image(Some(&context), whole, Some(image));
     }
     unpremultiply(&mut rgba);
-    ThumbOutcome::Made(Thumb {
-        width: w,
-        height: h,
-        rgba,
-    })
+    Some(rgba)
 }
 
 #[cfg(test)]

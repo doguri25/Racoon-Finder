@@ -4,6 +4,7 @@ use std::io::Cursor;
 
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder as _, ImageError, ImageReader, RgbaImage};
+use rf_platform::pictures::{self, Bounds, SystemPicture};
 use rf_vfs::CancelToken;
 
 use crate::{Limits, PictureKind, Pixels, Refused, checkpoint, drawing, guarded, layered};
@@ -61,7 +62,7 @@ fn read_to(
         PictureKind::Psd => {
             layered::read(bytes, limits, cancel).and_then(|picture| shrunk(picture, side))
         }
-        PictureKind::System => Err(Refused::NoCodec),
+        PictureKind::System => by_the_system(bytes, limits, side),
         kind => decoded(bytes, kind, limits, side, cancel),
     })
     .unwrap_or(Err(Refused::Broken))?;
@@ -133,6 +134,37 @@ fn decoded(
         image = within(image, side);
         checkpoint(cancel)?;
     }
+    Ok(turned(image, (width, height), orientation))
+}
+
+/// A picture that a codec of the system reads.
+fn by_the_system(bytes: &[u8], limits: Limits, side: Option<u32>) -> Result<Picture, Refused> {
+    let bounds = Bounds {
+        side: limits.side,
+        pixels: limits.pixels.min(limits.bytes / 4),
+        shown: side,
+    };
+    match pictures::read(bytes, bounds) {
+        SystemPicture::Made(made) => {
+            let image = RgbaImage::from_raw(made.width, made.height, made.rgba)
+                .map(DynamicImage::ImageRgba8)
+                .ok_or(Refused::Broken)?;
+            let orientation =
+                Orientation::from_exif(made.turn).unwrap_or(Orientation::NoTransforms);
+            Ok(turned(image, made.whole, orientation))
+        }
+        SystemPicture::NoCodec => Err(Refused::NoCodec),
+        SystemPicture::TooLarge => Err(Refused::TooLarge),
+        SystemPicture::Broken => Err(Refused::Broken),
+    }
+}
+
+/// `image`, all or a smaller one of a picture of `width` × `height`, turned by `orientation`.
+fn turned(
+    mut image: DynamicImage,
+    (width, height): (u32, u32),
+    orientation: Orientation,
+) -> Picture {
     image.apply_orientation(orientation);
     let quarter = matches!(
         orientation,
@@ -146,11 +178,11 @@ fn decoded(
     } else {
         (width, height)
     };
-    Ok(Picture {
+    Picture {
         pixels: pixels_of(image),
         width,
         height,
-    })
+    }
 }
 
 /// What a decoder may take besides its pixels.

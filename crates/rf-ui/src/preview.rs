@@ -77,6 +77,8 @@ pub enum PreviewContent {
     Plain,
     /// A picture too large to decode ([`Limits::PREVIEW`]): its size shows.
     TooLarge,
+    /// A picture that only a codec of the system reads, and the system has none for it.
+    NoCodec,
     /// A file stored online only (`Attributes::OFFLINE`: a cloud drive's placeholder), which
     /// opening would download: its facts show, and it is not opened.
     OnlineOnly,
@@ -257,7 +259,7 @@ fn refusal(refused: Refused) -> Option<PreviewContent> {
     match refused {
         Refused::TooLarge => Some(PreviewContent::TooLarge),
         Refused::Broken => Some(PreviewContent::Unavailable),
-        Refused::NoCodec => Some(PreviewContent::Plain),
+        Refused::NoCodec => Some(PreviewContent::NoCodec),
         Refused::Stopped => None,
     }
 }
@@ -646,6 +648,18 @@ mod tests {
             preview_of(&heavy, EntryKind::File),
             PreviewContent::TooLarge
         );
+    }
+
+    #[test]
+    fn a_photo_the_system_has_no_codec_for_says_so() {
+        let dir = scratch();
+        let bytes = include_bytes!("../../rf-platform/src/pictures/turned.heic");
+        let photo = write(dir.path(), "IMG_0001.HEIC", bytes);
+        match preview_of(&photo, EntryKind::File) {
+            PreviewContent::Image(image) => assert_eq!((image.width, image.height), (64, 128)),
+            PreviewContent::NoCodec if !cfg!(target_os = "macos") => {}
+            other => panic!("neither: {other:?}"),
+        }
     }
 
     #[test]
