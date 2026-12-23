@@ -9093,7 +9093,8 @@ fn a_song_shows_its_cover_and_its_names() {
     window.global::<Playback<'_>>().set_now(PlayerView {
         playing: false,
         can_seek: false,
-        trouble: "이 형식을 재생하는 코덱이 없습니다".into(),
+        trouble: true,
+        note: "이 형식을 재생하는 코덱이 없습니다".into(),
         ..now
     });
     let why = labelled(
@@ -9103,6 +9104,34 @@ fn a_song_shows_its_cover_and_its_names() {
     );
     assert_eq!(why.len(), 1);
     assert_eq!(labelled(&window, "재생", AccessibleRole::Button).len(), 1);
+}
+
+#[test]
+fn a_song_with_a_long_name_leaves_room_for_the_rest() {
+    let window = window();
+    let (view, now) = media_of("노래.mp3", false);
+    let long = "아주 긴 제목 ".repeat(300);
+    window.set_preview(PreviewView {
+        image: picture(40, 40),
+        headline: long.as_str().into(),
+        byline: long.as_str().into(),
+        ..view
+    });
+    window.global::<Playback<'_>>().set_now(now);
+    for quick_look in [false, true] {
+        window.set_show_preview(!quick_look);
+        window.set_quick_look(quick_look);
+        settle();
+        let names = labelled(&window, &long, AccessibleRole::Text);
+        assert_eq!(names.len(), 2, "with quick look {quick_look}");
+        for name in names {
+            assert!(name.size().height < 90.0, "{:?}", name.size());
+        }
+        let bar = &labelled(&window, "재생 위치", AccessibleRole::Slider)[0];
+        assert!(bar.absolute_position().y < window.window().size().to_logical(1.0).height);
+        let cover = &labelled(&window, "노래.mp3", AccessibleRole::Image)[0];
+        assert_eq!(cover.size(), LogicalSize::new(40.0, 40.0));
+    }
 }
 
 #[test]

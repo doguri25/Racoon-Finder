@@ -23,7 +23,7 @@ use rf_platform::dnd::DropEffect;
 use rf_platform::player::NoPlay;
 use rf_platform::shell::App;
 use rf_platform::{KnownFolder, LinkKind};
-use rf_preview::media::Media;
+use rf_preview::media::{Media, MediaKind};
 use rf_preview::pdf::{NoPage, NoPdf};
 use rf_update::{UpdateError, Version};
 use rf_vfs::{PackFormat, ShellPlace};
@@ -3888,7 +3888,11 @@ pub fn media_byline(about: &Media) -> String {
 
 /// Where a sound or a video is, for the reader of the screen: `3분 5초 중 1분 20초`.
 pub fn media_said(at: Duration, length: Option<Duration>) -> String {
-    let at = took(at);
+    let at = if at < Duration::from_secs(1) {
+        t("duration-seconds", &[("seconds", number(0))])
+    } else {
+        took(at)
+    };
     match length {
         Some(length) => t(
             "media-said",
@@ -3898,15 +3902,26 @@ pub fn media_said(at: Duration, length: Option<Duration>) -> String {
     }
 }
 
-/// Why a sound or a video does not play. Windows gets some of its codecs from the Microsoft Store,
-/// and an edition of it comes without its media features.
-pub fn no_play(why: NoPlay) -> &'static str {
+/// How loud a sound plays, 0 to 100.
+pub fn volume(percent: u8) -> String {
+    format!("{percent}%")
+}
+
+/// What the preview says of a film that plays without its sound.
+pub fn media_silent() -> &'static str {
+    t_static("media-silent")
+}
+
+/// Why a sound or a video (`kind`) does not play. Windows gets some of its codecs of videos from the
+/// Microsoft Store, and an edition of it comes without its media features.
+pub fn no_play(why: NoPlay, kind: MediaKind) -> &'static str {
     t_static(match why {
         NoPlay::NoFeature if cfg!(windows) => "media-no-feature-windows",
         NoPlay::NoFeature => "media-no-feature",
-        NoPlay::NoCodec if cfg!(windows) => "media-no-codec-windows",
+        NoPlay::NoCodec if cfg!(windows) && kind == MediaKind::Video => "media-no-codec-windows",
         NoPlay::NoCodec => "media-no-codec",
         NoPlay::NoSoundDevice => "media-no-sound-device",
+        NoPlay::NotAllowed => "media-not-allowed",
         NoPlay::Broken => "media-broken",
         NoPlay::Gone => "media-gone",
     })

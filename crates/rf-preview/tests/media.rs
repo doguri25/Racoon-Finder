@@ -3,11 +3,11 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Cursor;
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::Duration;
 
-use rf_preview::media::{Media, MediaKind, media};
+use rf_preview::media::{Media, MediaKind, Way, media};
 use rf_vfs::CancelToken;
 
 fn bytes(name: &str) -> Vec<u8> {
@@ -18,7 +18,8 @@ fn bytes(name: &str) -> Vec<u8> {
 fn said(bytes: &[u8], name: &str) -> Media {
     let length = u64::try_from(bytes.len()).expect("a size");
     let mut from = Cursor::new(bytes);
-    media(&mut from, length, OsStr::new(name), &CancelToken::new())
+    let name = OsStr::new(name);
+    media(&mut from, length, name, Way::Anywhere, &CancelToken::new())
 }
 
 fn of(name: &str) -> Media {
@@ -99,6 +100,99 @@ fn what_is_at_the_end_of_a_film_is_found() {
     is_about(film.length, 2.0);
     // One that was made to be sent piece by piece says its size, and its length only perhaps.
     assert_eq!(of("pieces.mp4").size, Some((160, 96)));
+}
+
+/// A film with `EMPTY` bytes that say nothing after its first `head` bytes, and how far on it was
+/// read.
+struct Stretched {
+    film: Vec<u8>,
+    head: u64,
+    at: u64,
+    furthest: u64,
+}
+
+const EMPTY: u64 = 60 << 20;
+
+impl Stretched {
+    fn new(mut film: Vec<u8>, head: usize) -> Stretched {
+        let size = u32::try_from(EMPTY + 8).expect("a box");
+        let mut empty = size.to_be_bytes().to_vec();
+        empty.extend(b"free");
+        film.splice(head..head, empty);
+        let head = u64::try_from(head + 8).expect("a small film");
+        Stretched {
+            film,
+            head,
+            at: 0,
+            furthest: 0,
+        }
+    }
+
+    fn said(&mut self, way: Way) -> Media {
+        (self.at, self.furthest) = (0, 0);
+        let length = u64::try_from(self.film.len()).expect("a small film") + EMPTY;
+        media(self, length, OsStr::new("a.mp4"), way, &CancelToken::new())
+    }
+}
+
+impl Read for Stretched {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        let empty = self.head..self.head + EMPTY;
+        let read = if empty.contains(&self.at) {
+            let left = usize::try_from(empty.end - self.at).unwrap_or(usize::MAX);
+            let read = to.len().min(left);
+            to[..read].fill(0);
+            read
+        } else {
+            let (at, end) = if self.at < self.head {
+                (self.at, usize::try_from(self.head).expect("small"))
+            } else {
+                (self.at - EMPTY, self.film.len())
+            };
+            let at = usize::try_from(at).expect("small").min(end);
+            (&self.film[at..end]).read(to)?
+        };
+        self.at += u64::try_from(read).expect("a size");
+        self.furthest = self.furthest.max(self.at);
+        Ok(read)
+    }
+}
+
+impl Seek for Stretched {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let SeekFrom::Start(at) = to else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+        self.at = at;
+        Ok(at)
+    }
+}
+
+#[test]
+fn a_large_film_in_an_archive_is_read_near_its_start() {
+    let first = |film: &[u8]| {
+        let size = film.first_chunk().expect("a box");
+        usize::try_from(u32::from_be_bytes(*size)).expect("small")
+    };
+    // What it says of itself is at its end: not worth the unpacking of all that is before it.
+    let end = bytes("film-end.mp4");
+    let head = first(&end);
+    let mut film = Stretched::new(end, head);
+    let all = film.said(Way::Anywhere);
+    assert_eq!(all.size, Some((160, 96)));
+    assert_eq!(all.title.as_deref(), Some("바다"));
+    assert!(film.furthest > EMPTY);
+    assert_eq!(film.said(Way::FromStart), Media::default());
+    assert!(film.furthest < 5 << 20, "{}", film.furthest);
+
+    // It is at its start: it says how long and how large it is.
+    let start = bytes("film.mp4");
+    let head = start.len();
+    let mut film = Stretched::new(start, head);
+    let near = film.said(Way::FromStart);
+    assert_eq!(near.size, Some((160, 96)));
+    is_about(near.length, 2.0);
+    assert!(film.furthest < 5 << 20, "{}", film.furthest);
 }
 
 #[test]
@@ -224,4 +318,12 @@ fn a_name_tells_whether_it_is_to_hear_or_to_see() {
     for name in [".mp3", "mp3", "a.ts", "a.mts", "a.mp33", ""] {
         assert_eq!(kind(name), None, "{name}");
     }
+}
+
+/// A list that ends in the head of what is in it.
+#[test]
+fn a_part_that_has_no_room_is_not_there() {
+    let mut film = b"RIFF\x40\0\0\0AVI LIST\x0a\0\0\0INFOINAM\x04\0\0\0name".to_vec();
+    film.resize(200, 0);
+    assert_eq!(said(&film, "film.avi"), Media::default());
 }

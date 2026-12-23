@@ -36,17 +36,19 @@ const PLAYING: Start = Start {
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 11] = [
+const TESTS: [Test; 13] = [
     ("a_system_without_a_player_says_so", no_player),
     ("a_sound_plays_to_its_end", sound),
     ("a_video_shows_its_first_picture_before_it_plays", first),
     ("a_video_stands_upright", upright),
     ("a_video_plays_to_its_end_and_anew", to_the_end),
+    ("a_video_that_ended_goes_back_and_waits_there", goes_back),
     ("a_video_goes_where_it_is_asked_to", seeks),
     ("a_video_begins_where_it_is_asked_to", begins),
     ("a_file_that_plays_can_be_renamed_and_deleted", let_go),
     ("what_is_no_video_does_not_play", broken),
     ("a_file_that_is_not_there_is_gone", gone),
+    ("a_file_that_may_not_be_read_says_so", locked),
     ("players_that_are_dropped_at_once_do_no_harm", dropped),
 ];
 
@@ -233,19 +235,27 @@ fn sound() {
     let path = folder.path().join("소리 하나.wav");
     fs::write(&path, tone(1)).expect("the sound is written");
     let player = Player::open(&path, PLAYING);
-    let now = wait(&player, "the sound opens or fails", |now| {
-        now.stage != Stage::Opening
+    // That nothing can be heard may show before it is known how long it is, or after.
+    let is_deaf = |now: Now| {
+        let is_deaf = now.stage == Stage::Failed(NoPlay::NoSoundDevice);
+        if is_deaf {
+            println!("  (no sound device: code {:?})", player.code());
+        }
+        is_deaf
+    };
+    let now = wait(&player, "how long the sound is is known", |now| {
+        now.length.is_some() || matches!(now.stage, Stage::Failed(_))
     });
-    if now.stage == Stage::Failed(NoPlay::NoSoundDevice) {
-        println!("  (no sound device: code {:?})", player.code());
+    if is_deaf(now) {
         return;
     }
+    assert_eq!(now.stage, Stage::Ready, "code {:?}", player.code());
     assert_eq!(now.video, None);
-    let now = wait(&player, "how long it is is known", |now| {
-        now.length.is_some()
-    });
     assert!(near(now.length.expect("a length"), 1.0), "{now:?}");
     let now = wait(&player, "the sound ends", |now| now.stage != Stage::Ready);
+    if is_deaf(now) {
+        return;
+    }
     assert_eq!(now.stage, Stage::Ended, "code {:?}", player.code());
     assert!(!now.playing);
     assert!(near(now.at, 1.0), "{now:?}");
@@ -316,6 +326,33 @@ fn to_the_end() {
     let later = player.now();
     assert_eq!(later.stage, Stage::Ready, "{now:?}");
     assert!(near(later.at, stands.as_secs_f64()), "{stands:?} {later:?}");
+}
+
+fn goes_back() {
+    if !plays() {
+        return;
+    }
+    let start = Start {
+        at: Duration::from_millis(1500),
+        ..PLAYING
+    };
+    let player = Player::open(&media("film.mp4"), start);
+    wait(&player, "it ends", |now| now.stage == Stage::Ended);
+    player.seek(Duration::from_millis(500));
+    wait(&player, "it is back", |now| {
+        now.stage == Stage::Ready && near(now.at, 0.5)
+    });
+    let begun = Instant::now();
+    while begun.elapsed() < Duration::from_millis(900) {
+        breathe();
+    }
+    let now = player.now();
+    assert_eq!((now.stage, now.playing), (Stage::Ready, false), "{now:?}");
+    assert!(near(now.at, 0.5), "{now:?}");
+    player.play();
+    wait(&player, "it goes on from there", |now| {
+        now.playing && now.at > Duration::from_millis(700)
+    });
 }
 
 fn seeks() {
@@ -442,6 +479,33 @@ fn gone() {
     player.play();
     player.seek(Duration::from_secs(3));
     player.pause();
+}
+
+/// Only on macOS: a file is not so easily closed to its owner on Windows.
+fn locked() {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("closed.mp4");
+        fs::copy(media("film.mp4"), &path).expect("the video is copied");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("it is closed");
+        if fs::File::open(&path).is_ok() {
+            println!("  (this user may read everything)");
+            return;
+        }
+        let player = Player::open(&path, PLAYING);
+        let now = wait(&player, "it fails", |now| {
+            matches!(now.stage, Stage::Failed(_))
+        });
+        assert_eq!(
+            now.stage,
+            Stage::Failed(NoPlay::NotAllowed),
+            "{:?}",
+            player.code()
+        );
+    }
 }
 
 fn dropped() {

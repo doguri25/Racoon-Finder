@@ -39,7 +39,10 @@ media-no-feature-windows = Windows에 미디어 기능이 없습니다. 설정�
 media-no-codec = 이 형식을 재생하는 코덱이 없습니다
 media-no-codec-windows = 이 형식을 재생하는 코덱이 없습니다. HEVC와 AV1 동영상은 Microsoft Store의 비디오 확장이 있어야 재생됩니다
 media-no-sound-device = 소리를 낼 장치가 없습니다
-media-broken = 파일이 손상되어 재생할 수 없습니다
+# 소리만 못 내는 동영상에서. 그림은 재생된다.
+media-silent = 소리를 낼 장치가 없어 소리 없이 재생합니다
+media-not-allowed = 이 파일을 읽을 권한이 없습니다
+media-broken = 재생할 수 없습니다. 파일이 손상되었을 수 있습니다
 media-gone = 파일을 찾을 수 없습니다
 # 화면 낭독기가 재생 위치로 듣는 말. $at, $length: "1분 20초".
 media-said = { $length } 중 { $at }

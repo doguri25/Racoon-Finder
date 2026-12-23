@@ -46,7 +46,10 @@ media-no-feature-windows = Windows has no media features here. Add the Media Fea
 media-no-codec = There is no codec for this format
 media-no-codec-windows = There is no codec for this format. HEVC and AV1 videos need the video extensions from the Microsoft Store
 media-no-sound-device = There is no device to play sound on
-media-broken = The file is damaged and cannot be played
+# Of a video whose pictures play all the same.
+media-silent = There is no device to play sound on, so this plays without its sound
+media-not-allowed = You do not have permission to read this file
+media-broken = This cannot be played. The file may be damaged
 media-gone = The file cannot be found
 # What a screen reader says of the place. $at, $length: "1 min 20 sec".
 media-said = { $at } of { $length }

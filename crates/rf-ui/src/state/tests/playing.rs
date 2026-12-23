@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use rf_platform::player::{NoPlay, Now, Stage};
 use rf_preview::media::{Media, MediaKind};
+use rf_vfs::Change;
 
 use super::*;
 use crate::keys::QuickLookKey;
@@ -93,7 +94,7 @@ fn plays(state: &mut AppState, playing: bool, at: Duration) {
         playing,
         at,
         length: Some(LENGTH),
-        video: None,
+        ..Now::default()
     };
     let time = Instant::now();
     state.player_is(&now, time);
@@ -179,6 +180,97 @@ fn quick_look_goes_on_with_what_the_panel_plays() {
     press(&mut state, " ", NONE);
     assert_eq!(asks(&state.follow_preview()), [PlayerAsk::Play]);
     assert_eq!(player(&state).at, seconds(40));
+}
+
+/// The file `name` of the left pane is written on: it is `size` bytes long now.
+fn grows(state: &mut AppState, name: &str, size: u64) {
+    let generation = state.panes()[LEFT].active_tab().generation();
+    let mut grown = file(name);
+    grown.size = size;
+    state.loaded(LoadEvent::Changes {
+        generation,
+        changes: vec![Change::Upsert(grown)],
+    });
+}
+
+fn asked_for(effects: &[Effect]) -> Vec<Ask> {
+    let ask = |effect: &Effect| match effect {
+        Effect::Preview(request) => Some(request.ask),
+        _ => None,
+    };
+    effects.iter().filter_map(ask).collect()
+}
+
+#[test]
+fn a_file_that_changes_plays_on() {
+    let (mut state, _) = in_quick_look(vec![file("a.mp4")]);
+    plays(&mut state, true, seconds(40));
+    grows(&mut state, "a.mp4", 9_000);
+    let effects = state.follow_preview();
+    assert_eq!(asked_for(&effects), [Ask::First], "its facts are read anew");
+    assert_eq!(asks(&effects), []);
+    // What shows stays until they come.
+    assert!(state.preview().expect("shown").content.is_some());
+    assert_eq!(player(&state).at, seconds(40));
+    assert_eq!(state.follow_preview(), [], "once");
+    // Again before the answer: only the last one is taken.
+    let last = state.preview().expect("shown").generation;
+    grows(&mut state, "a.mp4", 10_000);
+    assert_eq!(asked_for(&state.follow_preview()), [Ask::First]);
+    let late = Previewed {
+        generation: last,
+        content: PreviewContent::Unavailable,
+    };
+    state.previewed(late, Instant::now());
+    assert!(player(&state).playing);
+    let effects = answered(&mut state);
+    assert_eq!(asked_for(&effects), [Ask::Still], "a picture of it as well");
+    assert_eq!(asks(&effects), []);
+    assert_eq!(player(&state).at, seconds(40));
+
+    // It waits, and plays on from there as the file is now.
+    assert_eq!(asked(&state.toggle_player()), PlayerAsk::Pause);
+    match asked(&state.toggle_player()) {
+        PlayerAsk::Open { at, .. } => assert_eq!(at, seconds(40)),
+        other => panic!("not {other:?}"),
+    }
+    assert_eq!(asked(&state.toggle_player()), PlayerAsk::Pause);
+    assert_eq!(asked(&state.toggle_player()), PlayerAsk::Play, "once");
+}
+
+#[test]
+fn the_picture_of_a_video_that_changes_stays_until_another_comes() {
+    let (mut state, _) = in_panel(vec![file("a.mp4")]);
+    let picture = |width| {
+        PreviewContent::Image(PreviewImage {
+            pixels: slint::SharedPixelBuffer::new(width, 2),
+            width,
+            height: 2,
+            frames: Vec::new(),
+        })
+    };
+    let comes = |state: &mut AppState, content| {
+        let generation = state.preview().expect("shown").generation;
+        let made = Previewed {
+            generation,
+            content,
+        };
+        state.previewed(made, Instant::now());
+    };
+    let shows = |state: &AppState| match state.preview().expect("shown").content {
+        Some(PreviewContent::Media(media)) => media.still.as_ref().map(|still| still.width),
+        other => panic!("not {other:?}"),
+    };
+    comes(&mut state, picture(4));
+    grows(&mut state, "a.mp4", 9_000);
+    assert_eq!(asked_for(&answered(&mut state)), [Ask::First, Ask::Still]);
+    assert_eq!(shows(&state), Some(4));
+    comes(&mut state, picture(6));
+    assert_eq!(shows(&state), Some(6));
+    assert_eq!(state.follow_preview(), []);
+    // Hidden items shown: nothing of a file changes.
+    press(&mut state, "h", CTRL);
+    assert_eq!(state.follow_preview(), []);
 }
 
 #[test]
@@ -267,7 +359,7 @@ fn what_the_player_says_late_does_not_undo_what_it_was_asked_for() {
         playing,
         at,
         length: Some(LENGTH),
-        video: None,
+        ..Now::default()
     };
     // Where it was, for a moment.
     state.player_is(&now(true, seconds(5)), time);
@@ -303,7 +395,7 @@ fn the_end_begins_anew() {
         playing: false,
         at: LENGTH,
         length: Some(LENGTH),
-        video: None,
+        ..Now::default()
     };
     let time = Instant::now();
     state.player_is(&end, time);

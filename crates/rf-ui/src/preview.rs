@@ -334,10 +334,9 @@ fn file_preview(
         return font_preview(&mut stream, length, cancel);
     }
     if length > 0
-        && let Some(name) = path.file_name()
-        && let Some(kind) = MediaKind::of_name(name)
+        && let Some(kind) = path.file_name().and_then(MediaKind::of_name)
     {
-        return media::media_preview(&mut stream, length, kind, name, cancel);
+        return media::media_preview(&mut stream, length, kind, path, cancel);
     }
     let wanted = usize::try_from(length).map_or(TEXT_BYTES, |length| length.min(TEXT_BYTES));
     let mut head = Vec::with_capacity(wanted);

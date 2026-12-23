@@ -4,7 +4,8 @@
 //! The kind of the file is told by its first bytes. The tags of a song are read by `lofty`; what
 //! holds a video is read here, no more of it than says how long and how large it is. A file is
 //! read here and there, never whole: [`MOST_READ`] bytes and [`LONGEST_READ`] at most. What it does
-//! not say, or what is damaged, is `None`.
+//! not say, or what is damaged, is `None`. One that is packed is read near its start, unless it is
+//! small ([`Way`]).
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -14,7 +15,7 @@ use std::time::Duration;
 
 use rf_vfs::CancelToken;
 
-use self::bounded::Bounded;
+use self::bounded::{Bounded, Limit};
 use crate::guarded;
 
 mod asf;
@@ -25,13 +26,25 @@ mod riff;
 mod tags;
 mod words;
 
-/// How much of a file is read for what it says of itself, and for how long.
+/// How much of a file is read for what it says of itself, and for how long. Nearly all of it is the
+/// picture of an album, and one of a few megabytes takes a while on a share.
 const MOST_READ: u64 = 32 * 1024 * 1024;
-const LONGEST_READ: Duration = Duration::from_secs(1);
+const LONGEST_READ: Duration = Duration::from_secs(3);
+/// How far a large file is read that is packed.
+const NEAR: u64 = 4 * 1024 * 1024;
 /// The largest picture of an album that is taken, in bytes.
 const LARGEST_COVER: u64 = 16 * 1024 * 1024;
 /// Nothing plays longer than this: a file that says so is damaged.
 const LONGEST: Duration = Duration::from_hours(24 * 365);
+
+/// How a file is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// Here and there: any place of it is as near as another.
+    Anywhere,
+    /// It is packed, in an archive: all that comes before a place is unpacked to come to it.
+    FromStart,
+}
 
 /// Whether a file is to hear or to see.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,14 +186,21 @@ impl Holds {
     }
 }
 
-/// What the file called `name` says of itself, which is `length` bytes long.
+/// What the file called `name` says of itself, which is `length` bytes long and read in this `way`.
 pub fn media(
     from: &mut (impl Read + Seek),
     length: u64,
     name: &OsStr,
+    way: Way,
     cancel: &CancelToken,
 ) -> Media {
-    let mut from = Bounded::new(from, length, cancel);
+    let is_far = way == Way::FromStart && length > MOST_READ;
+    let limit = Limit {
+        most: MOST_READ,
+        latest: LONGEST_READ,
+        reach: if is_far { NEAR } else { u64::MAX },
+    };
+    let mut from = Bounded::new(from, length, limit, cancel);
     let holds = Holds::of(&from.first(16));
     let mut media = Media::default();
     // What cannot be is asked of the next reader, if there is one.

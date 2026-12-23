@@ -62,7 +62,8 @@ impl<R: Read + Seek> Reader<'_, '_, R> {
             u32::MAX => end,
             size => begins.checked_add(u64::from(size))?.min(end),
         };
-        Some(Chunk {
+        // Its head may be all there is room for, or not even that.
+        (ends >= begins).then_some(Chunk {
             kind: *head.first_chunk()?,
             begins,
             ends,

@@ -10,11 +10,14 @@
 //! (`AVPlayerItemVideoOutput` is `Send` and `Sync`).
 
 use std::cell::{Cell, OnceCell};
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use objc2::rc::{Retained, autoreleasepool};
@@ -22,8 +25,8 @@ use objc2::runtime::AnyObject;
 use objc2::{AnyThread as _, MainThreadMarker};
 use objc2_av_foundation::{
     AVAssetReferenceRestrictions, AVAssetTrack, AVError, AVFoundationErrorDomain, AVMediaTypeVideo,
-    AVPlayer, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput, AVURLAsset,
-    AVURLAssetReferenceRestrictionsKey,
+    AVPlayer, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput, AVPlayerTimeControlStatus,
+    AVURLAsset, AVURLAssetReferenceRestrictionsKey,
 };
 use objc2_core_foundation::CGAffineTransform;
 use objc2_core_media::CMTime;
@@ -59,6 +62,8 @@ struct Parts {
     /// Why it does not play, once it has failed and that is known.
     failed: OnceCell<Arc<OnceLock<NoPlay>>>,
     playing: Cell<bool>,
+    /// It played to its end, and was asked for nothing since.
+    ended: Cell<bool>,
     /// The place to go to once the file is open, and then the one it is on its way to.
     first: Cell<Option<Duration>>,
     sought: Cell<Option<(Duration, Instant)>>,
@@ -73,16 +78,32 @@ struct Held {
     video: Option<(u32, u32)>,
 }
 
-/// What the thread that fetches the pictures leaves for the player.
+/// What the player and the thread that fetches the pictures have between them.
 #[derive(Default)]
 struct Pictures {
     ended: AtomicBool,
+    /// Until when there may be another picture; `None` while there is no telling, as it plays. After
+    /// that the thread rests.
+    until: Mutex<Option<Instant>>,
+    thread: OnceLock<Thread>,
     frame: Mutex<Option<PlayerFrame>>,
 }
 
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Pictures {
-    fn frame(&self) -> MutexGuard<'_, Option<PlayerFrame>> {
-        self.frame.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Pictures are looked for from now on, for as long as it `plays`, or else for a moment.
+    fn look(&self, plays: bool) {
+        *lock(&self.until) = (!plays).then(|| Instant::now() + SOUGHT);
+        self.wake();
+    }
+
+    fn wake(&self) {
+        if let Some(thread) = self.thread.get() {
+            thread.unpark();
+        }
     }
 }
 
@@ -114,6 +135,7 @@ impl Player {
     pub(super) fn pause(&self) {
         if let Some(parts) = &self.parts {
             parts.playing.set(false);
+            parts.pictures.look(false);
             // SAFETY: a plain call on the main thread's player.
             unsafe { parts.player.pause() };
         }
@@ -157,13 +179,14 @@ impl Player {
     }
 
     pub(super) fn frame(&self) -> Option<PlayerFrame> {
-        self.parts.as_ref()?.pictures.frame().take()
+        lock(&self.parts.as_ref()?.pictures.frame).take()
     }
 }
 
 impl Drop for Parts {
     fn drop(&mut self) {
-        self.pictures.ended.store(true, Ordering::Relaxed);
+        self.pictures.ended.store(true, Ordering::Release);
+        self.pictures.wake();
         // SAFETY: plain calls on the main thread's player, which lets go of the file.
         unsafe {
             self.player.pause();
@@ -198,6 +221,7 @@ impl Parts {
             item,
             failed: OnceCell::new(),
             playing: Cell::new(false),
+            ended: Cell::new(false),
             first: Cell::new((!start.at.is_zero()).then_some(start.at)),
             sought: Cell::new(None),
             held: Cell::new(None),
@@ -210,12 +234,16 @@ impl Parts {
     }
 
     fn play(&self) {
-        if self.is_at_end() {
+        if self.ended.get() || self.is_at_end() {
             self.seek(Duration::ZERO);
         }
         self.playing.set(true);
-        // SAFETY: a plain call on the main thread's player. It begins once the file is open.
-        unsafe { self.player.play() };
+        self.pictures.look(true);
+        // One that is to begin elsewhere is not heard before it is there (`now`).
+        if self.held.get().is_some() || self.first.get().is_none() {
+            // SAFETY: a plain call on the main thread's player. It begins once the file is open.
+            unsafe { self.player.play() };
+        }
     }
 
     fn seek(&self, at: Duration) {
@@ -223,7 +251,9 @@ impl Parts {
             self.first.set(Some(at));
             return;
         }
+        self.ended.set(false);
         self.sought.set(Some((at, Instant::now())));
+        self.pictures.look(self.playing.get());
         // SAFETY: as above.
         unsafe {
             let near = CMTime::with_seconds(NEAR, PARTS);
@@ -258,6 +288,17 @@ impl Parts {
         stands && length.is_some_and(|length| self.at() + Duration::from_millis(100) >= length)
     }
 
+    /// Whether it stopped by itself where it was to play on: at its end, also when that comes
+    /// before the length the file says it has.
+    fn has_stopped(&self) -> bool {
+        // SAFETY: plain questions to the main thread's player.
+        let stands = unsafe {
+            self.player.rate() == 0.0
+                && self.player.timeControlStatus() == AVPlayerTimeControlStatus::Paused
+        };
+        self.playing.get() && self.sought.get().is_none() && stands
+    }
+
     fn now(&self) -> Now {
         // SAFETY: a plain question to the main thread's item.
         match unsafe { self.item.status() } {
@@ -286,13 +327,19 @@ impl Parts {
             if first.is_some() || !self.playing.get() {
                 self.seek(first.unwrap_or_default());
             }
+            if self.playing.get() {
+                // SAFETY: a plain call on the main thread's player.
+                unsafe { self.player.play() };
+            }
             held
         });
-        let ended = self.playing.get() && self.is_at_end();
-        if ended {
+        let at = self.at();
+        if self.has_stopped() || (self.playing.get() && self.is_at_end()) {
             self.playing.set(false);
+            self.ended.set(true);
+            self.pictures.look(false);
         }
-        let stage = if self.is_at_end() {
+        let stage = if self.ended.get() || self.is_at_end() {
             Stage::Ended
         } else {
             Stage::Ready
@@ -300,9 +347,12 @@ impl Parts {
         Now {
             stage,
             playing: self.playing.get(),
-            at: self.at(),
-            length: held.length,
+            at,
+            // Of some files it is only known as they play.
+            // SAFETY: a plain question to the main thread's item.
+            length: length_of(unsafe { self.item.duration().seconds() }).or(held.length),
             video: held.video,
+            silent: false,
         }
     }
 
@@ -315,11 +365,14 @@ impl Parts {
         let told = Arc::new(OnceLock::new());
         if why == NoPlay::Broken {
             let (path, tell) = (self.path.clone(), Arc::clone(&told));
-            let looks = std::thread::Builder::new()
+            let looks = thread::Builder::new()
                 .name("rf-platform-player".into())
                 .spawn(move || {
-                    let gone = path.try_exists().is_ok_and(|is_there| !is_there);
-                    let _ = tell.set(if gone { NoPlay::Gone } else { NoPlay::Broken });
+                    let _ = tell.set(match File::open(path).map_err(|error| error.kind()) {
+                        Err(io::ErrorKind::NotFound) => NoPlay::Gone,
+                        Err(io::ErrorKind::PermissionDenied) => NoPlay::NotAllowed,
+                        _ => NoPlay::Broken,
+                    });
                 });
             if looks.is_ok() {
                 return told;
@@ -395,19 +448,28 @@ impl Parts {
             output
         };
         let pictures = Arc::clone(&self.pictures);
-        std::thread::Builder::new()
+        let fetcher = thread::Builder::new()
             .name("rf-platform-player".into())
             .spawn(move || {
-                while !pictures.ended.load(Ordering::Relaxed) {
-                    if pictures.frame().is_none()
+                while !pictures.ended.load(Ordering::Acquire) {
+                    if lock(&pictures.frame).is_none()
                         && let Some(frame) = autoreleasepool(|_| next(&output, quarters))
                     {
-                        *pictures.frame() = Some(frame);
+                        *lock(&pictures.frame) = Some(frame);
                     }
-                    std::thread::sleep(PICTURE);
+                    let rests = lock(&pictures.until).is_some_and(|until| Instant::now() > until);
+                    if rests {
+                        thread::park();
+                    } else {
+                        thread::sleep(PICTURE);
+                    }
                 }
-            })
-            .is_ok()
+            });
+        let Ok(fetcher) = fetcher else {
+            return false;
+        };
+        let _ = self.pictures.thread.set(fetcher.thread().clone());
+        true
     }
 }
 

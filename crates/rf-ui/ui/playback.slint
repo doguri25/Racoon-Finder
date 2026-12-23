@@ -25,15 +25,18 @@ export struct PlayerView {
     volume: float,
     volume-said: string,
     muted: bool,
-    // A picture of the video that plays.
-    moving: bool,
-    frame: image,
-    // Why it does not play; empty when it does.
-    trouble: string,
+    // It does not play.
+    trouble: bool,
+    // Why, or what else there is to say of it.
+    note: string,
 }
 
 export global Playback {
     in property <PlayerView> now;
+    // The picture of the video that plays, while there is one. By itself: it changes many times a
+    // second, and nothing else is drawn again for it.
+    in property <bool> moving;
+    in property <image> frame;
     // ▶ or ⏸, or a press on the picture.
     callback toggled();
     // The bars, 0 to 1.
@@ -133,7 +136,7 @@ component PlaceBar inherits TrackBar {
 }
 
 component MuteButton inherits ToolButton {
-    icon: Playback.now.muted ? "speaker-off" : "speaker";
+    icon: Playback.now.muted || Playback.now.volume <= 0 ? "speaker-off" : "speaker";
     label: Playback.now.muted ? Tr.media-unmute : Tr.media-mute;
     clicked => {
         Playback.mute-toggled();
@@ -231,8 +234,8 @@ export component MediaBody inherits Rectangle {
     in property <bool> wide;
     // The pictures of the video that plays show here: in quick look, not in the panel behind it.
     in property <bool> moves;
-    property <bool> moving: root.moves && Playback.now.moving;
-    property <image> picture: root.moving ? Playback.now.frame : root.still;
+    property <bool> moving: root.moves && Playback.moving;
+    property <image> picture: root.moving ? Playback.frame : root.still;
 
     VerticalLayout {
         spacing: Theme.gap-s;
@@ -264,7 +267,7 @@ export component MediaBody inherits Rectangle {
                 color: Theme.muted;
             }
             // A video that waits has a mark to press: the whole picture is.
-            if root.video && Playback.now.shown && !Playback.now.playing && Playback.now.trouble == "" && root.picture.width > 0: Rectangle {
+            if root.video && Playback.now.shown && !Playback.now.playing && !Playback.now.trouble && root.picture.width > 0: Rectangle {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: 56px;
@@ -294,6 +297,9 @@ export component MediaBody inherits Rectangle {
             color: Theme.text;
             horizontal-alignment: center;
             wrap: word-wrap;
+            // What a file says of itself can be as long as it likes.
+            max-lines: 3;
+            overflow: elide;
         }
         if root.byline != "": Text {
             text: root.byline;
@@ -301,9 +307,11 @@ export component MediaBody inherits Rectangle {
             color: Theme.muted;
             horizontal-alignment: center;
             wrap: word-wrap;
+            max-lines: 3;
+            overflow: elide;
         }
-        if Playback.now.trouble != "": Text {
-            text: Playback.now.trouble;
+        if Playback.now.note != "": Text {
+            text: Playback.now.note;
             font-size: root.text-size;
             color: Theme.muted;
             horizontal-alignment: center;

@@ -662,7 +662,7 @@ impl ArchiveProvider {
                 .and_then(|pass| pass.open(at, &passwords))
                 .unwrap_or_else(|| pass::open(&*backend, at, &passwords))
         });
-        ItemStream::open(reopen, size, self.temp())
+        ItemStream::open(reopen, size, self.temp(), self.cancel())
     }
 
     /// The text of the link at `place`.

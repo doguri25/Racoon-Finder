@@ -26,7 +26,9 @@
 //! lets them go. The panel behind shows the same frame.
 //!
 //! A sound or a video plays, in quick look at once and in the panel when it is asked to (module
-//! [`playing`](super::playing)); of a video a picture is asked for once its facts show.
+//! [`playing`](super::playing)); of a video a picture is asked for once its facts show. One that
+//! changes on the disk while it shows (it is still being written) is asked for again, and shows as
+//! it was until the answer comes: what plays goes on.
 //!
 //! Quick look opens on Space (and ⌘Y on macOS; while a name is being typed Space types, see
 //! `keys::pane_command`) over the item, and takes every key while it shows
@@ -38,6 +40,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
+use rf_archive::Format;
 use rf_core::{Attributes, Entry, EntryKind, VPath};
 use rf_preview::PictureKind;
 use rf_preview::media::MediaKind;
@@ -88,6 +91,7 @@ pub(super) struct PreviewWork {
 pub(super) struct Playable {
     pub item: u64,
     pub path: PathBuf,
+    pub kind: MediaKind,
     pub length: Option<Duration>,
 }
 
@@ -100,6 +104,18 @@ struct Shown {
     /// `None` while a worker makes it.
     content: Option<PreviewContent>,
     rest: Rest,
+    renewal: Renewal,
+}
+
+/// How far a sound or a video that changed while it shows is made anew.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Renewal {
+    #[default]
+    None,
+    /// What shows is how it was; a worker reads it again.
+    Asked,
+    /// It is as it is now, all but its picture.
+    ButPicture,
 }
 
 /// What is asked for once the content shows: the frames of an animation, for quick look, or the
@@ -114,9 +130,17 @@ enum Rest {
 }
 
 impl Shown {
+    /// Whether `target` is this sound or video, which changed on the disk.
+    fn may_go_on_as(&self, target: &Target) -> bool {
+        matches!(self.content, Some(PreviewContent::Media(_)))
+            && self.target.path == target.path
+            && self.target.kind == target.kind
+            && !target.online_only
+    }
+
     /// Whether a worker makes something of it.
     fn waits(&self) -> bool {
-        self.content.is_none() || self.rest == Rest::Asked
+        self.content.is_none() || self.rest == Rest::Asked || self.renewal == Renewal::Asked
     }
 
     /// The frames of the animation, and the one that shows.
@@ -147,6 +171,7 @@ struct Target {
     kind: EntryKind,
     size: u64,
     modified: Option<SystemTime>,
+    /// Which items show, of a folder and of an archive; that of any other file says nothing.
     filter: VisibilityFilter,
     /// A file stored online only, which opening would download: it shows its facts alone.
     online_only: bool,
@@ -213,6 +238,7 @@ impl AppState {
         Some(Playable {
             item: shown.generation,
             path: shown.target.path.as_local()?.to_path_buf(),
+            kind: media.kind,
             length: media.about.length,
         })
     }
@@ -285,6 +311,19 @@ impl AppState {
             shown.entry = entry;
             return self.follow_rest();
         }
+        if let Some(shown) = &mut self.preview.shown
+            && shown.may_go_on_as(&target)
+        {
+            let last = std::mem::replace(&mut shown.generation, next_generation());
+            shown.target = target;
+            shown.entry = entry;
+            shown.rest = Rest::Unasked;
+            shown.renewal = Renewal::Asked;
+            let effects = vec![Effect::Preview(shown.request(Ask::First))];
+            let now = shown.generation;
+            self.playing_changed(last, now);
+            return effects;
+        }
         let generation = next_generation();
         let mut effects = Vec::new();
         let online_only = target.online_only;
@@ -307,6 +346,7 @@ impl AppState {
             generation,
             content,
             rest: Rest::default(),
+            renewal: Renewal::None,
         };
         if shown.content.is_none() {
             effects.push(Effect::Preview(shown.request(Ask::First)));
@@ -323,11 +363,15 @@ impl AppState {
         let Some(shown) = &mut self.preview.shown else {
             return Vec::new();
         };
+        if shown.renewal == Renewal::Asked {
+            return Vec::new();
+        }
+        let old_picture = shown.renewal == Renewal::ButPicture;
         let ask = match &mut shown.content {
             Some(PreviewContent::Folder { count, .. }) => Ask::Size(*count),
             Some(PreviewContent::Media(media))
                 if media.kind == MediaKind::Video
-                    && media.still.is_none()
+                    && (media.still.is_none() || old_picture)
                     && shown.target.path.as_local().is_some() =>
             {
                 Ask::Still
@@ -364,9 +408,22 @@ impl AppState {
         if shown.generation != previewed.generation {
             return Vec::new();
         }
-        if shown.content.is_none() {
+        if shown.renewal == Renewal::Asked {
+            shown.renewal = Renewal::None;
+            let last = shown.content.replace(previewed.content);
+            if let (Some(PreviewContent::Media(new)), Some(PreviewContent::Media(last))) =
+                (&mut shown.content, last)
+                && new.kind == MediaKind::Video
+                && new.still.is_none()
+                && last.still.is_some()
+            {
+                new.still = last.still;
+                shown.renewal = Renewal::ButPicture;
+            }
+        } else if shown.content.is_none() {
             shown.content = Some(previewed.content);
         } else if shown.rest == Rest::Asked {
+            shown.renewal = Renewal::None;
             shown.rest = Rest::Known(Playing::default());
             match (&mut shown.content, previewed.content) {
                 (Some(PreviewContent::Media(media)), PreviewContent::Image(still)) => {
@@ -471,12 +528,17 @@ impl AppState {
             return None;
         }
         let entry = tab.visible().get(tab.selection().cursor()?)?;
+        let lists = entry.kind != EntryKind::File || Format::is_archive_name(&entry.name);
         let target = Target {
             path: tab.path_of(entry)?,
             kind: entry.kind,
             size: entry.size,
             modified: entry.modified,
-            filter: tab.filter(),
+            filter: if lists {
+                tab.filter()
+            } else {
+                VisibilityFilter::default()
+            },
             online_only: entry.kind == EntryKind::File
                 && entry.attributes.contains(Attributes::OFFLINE),
         };

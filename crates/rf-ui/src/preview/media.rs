@@ -1,7 +1,6 @@
 //! A sound or a video in the preview: what it says of itself, the picture of its album, and a
 //! picture of a video, which the system makes.
 
-use std::ffi::OsStr;
 use std::io::{Read, Seek};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rf_core::VPath;
 use rf_platform::thumbs::ThumbOutcome;
-use rf_preview::media::{self, MediaKind};
+use rf_preview::media::{self, MediaKind, Way};
 use rf_preview::{Limits, PictureKind, Pixels, guarded};
 use rf_vfs::CancelToken;
 
@@ -21,7 +20,7 @@ use super::{MAX_SIDE, MediaPreview, PreviewContent, PreviewImage, picture, still
 pub(super) const STILL_LATEST: Duration = Duration::from_secs(5);
 /// How large it is asked for, in pixels on its long side.
 const STILL_SIDE: u32 = 1024;
-/// How many calls the system may leave without an answer: no more are made then.
+/// How many calls the system may leave without an answer: no more are made until one has come.
 const MOST_STUCK: usize = 3;
 /// How often the wait for it looks whether it was stopped.
 const LOOK: Duration = Duration::from_millis(20);
@@ -46,17 +45,23 @@ impl Drop for Call {
     }
 }
 
-/// The preview of the sound or the video `stream` holds (`length` bytes), called `name`; `None`
+/// The preview of the sound or the video at `path`, which `stream` holds (`length` bytes); `None`
 /// when `cancel` stopped it. A file that says nothing of itself, or is damaged, still has one: it
 /// may play all the same.
 pub(super) fn media_preview(
     stream: &mut (impl Read + Seek),
     length: u64,
     kind: MediaKind,
-    name: &OsStr,
+    path: &VPath,
     cancel: &CancelToken,
 ) -> Option<PreviewContent> {
-    let mut about = guarded(|| media::media(stream, length, name, cancel)).unwrap_or_default();
+    let name = path.file_name().unwrap_or_default();
+    let way = if path.as_local().is_some() {
+        Way::Anywhere
+    } else {
+        Way::FromStart
+    };
+    let mut about = guarded(|| media::media(stream, length, name, way, cancel)).unwrap_or_default();
     // What it says it is comes from its bytes, whatever name the picture had.
     let cover = about
         .cover
@@ -85,8 +90,15 @@ pub(super) fn still_of(
     let Some(path) = path.as_local().map(Path::to_path_buf) else {
         return none;
     };
-    let Some(call) = Call::begin() else {
-        return none;
+    let since = Instant::now();
+    // The calls for the videos before this one may still be out.
+    let call = loop {
+        match Call::begin() {
+            Some(call) => break call,
+            None if cancel.is_cancelled() => return None,
+            None if since.elapsed() >= latest => return none,
+            None => thread::sleep(LOOK),
+        }
     };
     let (tell, told) = mpsc::channel();
     let started = thread::Builder::new()
@@ -99,7 +111,6 @@ pub(super) fn still_of(
     if started.is_err() {
         return none;
     }
-    let since = Instant::now();
     loop {
         match told.recv_timeout(LOOK) {
             Ok(Some(ThumbOutcome::Made(thumb))) => {
@@ -128,6 +139,7 @@ fn image(pixels: &Pixels) -> Option<PreviewImage> {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::io::Cursor;
     use std::sync::Mutex;
 
@@ -139,11 +151,10 @@ mod tests {
     static TURN: Mutex<()> = Mutex::new(());
 
     fn about(name: &str, bytes: &[u8]) -> MediaPreview {
-        let name = OsStr::new(name);
-        let kind = MediaKind::of_name(name).expect("a sound or a video");
+        let kind = MediaKind::of_name(OsStr::new(name)).expect("a sound or a video");
         let length = u64::try_from(bytes.len()).expect("a small file");
         let mut from = Cursor::new(bytes);
-        match media_preview(&mut from, length, kind, name, &CancelToken::new()) {
+        match media_preview(&mut from, length, kind, &at(name), &CancelToken::new()) {
             Some(PreviewContent::Media(media)) => *media,
             other => panic!("not {other:?}"),
         }
@@ -186,8 +197,8 @@ mod tests {
         let stopped = CancelToken::new();
         stopped.cancel();
         let mut from = Cursor::new([7; 4000]);
-        let name = OsStr::new("a.mp3");
-        let made = media_preview(&mut from, 4000, MediaKind::Sound, name, &stopped);
+        let path = at("a.mp3");
+        let made = media_preview(&mut from, 4000, MediaKind::Sound, &path, &stopped);
         assert_eq!(made, None);
     }
 
@@ -235,10 +246,20 @@ mod tests {
         for _ in 0..MOST_STUCK {
             assert_eq!(ask(&go), Some(PreviewContent::Plain));
         }
-        // No more are made: the answer is there at once.
+        // No more are made, and one waits no longer for its turn than it may.
         let since = Instant::now();
         assert_eq!(ask(&go), Some(PreviewContent::Plain));
-        assert!(since.elapsed() < short, "{:?}", since.elapsed());
+        assert!(since.elapsed() >= short, "{:?}", since.elapsed());
+        assert_eq!(CALLS.load(Ordering::Acquire), MOST_STUCK);
+        // One that comes back meanwhile makes room.
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(50));
+                release.send(()).expect("one waits");
+            });
+            let made = still_of(&at("a.mp4"), |_, _| thumb(16, 9), STILL_LATEST, &go);
+            assert!(matches!(made, Some(PreviewContent::Image(_))), "{made:?}");
+        });
         drop(release);
         while CALLS.load(Ordering::Acquire) > 0 {
             thread::sleep(Duration::from_millis(5));

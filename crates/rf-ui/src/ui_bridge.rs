@@ -2081,30 +2081,38 @@ pub fn show_shortcuts(window: &MainWindow, os: Os) {
 }
 
 /// What the bar of a sound or a video shows (`Playback.now`): `player` is how it is (`None`:
-/// nothing that can play shows), and `picture` that of a video that plays.
-pub fn player_view(player: Option<PlayerShown>, picture: Option<slint::Image>) -> PlayerView {
+/// nothing that can play shows). Its place changes in steps as small as a bar shows, so that a view
+/// equals the last one, and nothing is drawn, for most of the moments it is looked at.
+pub fn player_view(player: Option<PlayerShown>) -> PlayerView {
+    const STEPS: f32 = 1000.0;
     let Some(player) = player else {
         return PlayerView::default();
     };
     let length = player.length.filter(|length| !length.is_zero());
-    let volume = f32::from(player.sound.volume) / 100.0;
-    let heard = if player.sound.muted { 0.0 } else { volume };
+    let heard = if player.sound.muted {
+        0
+    } else {
+        player.sound.volume
+    };
+    let silent = player.silent.then(words::media_silent);
     PlayerView {
         shown: true,
         playing: player.playing,
-        at: length.map_or(0.0, |length| player.at.div_duration_f32(length)),
+        at: length.map_or(0.0, |length| {
+            (player.at.div_duration_f32(length) * STEPS).round() / STEPS
+        }),
         can_seek: length.is_some() && player.trouble.is_none(),
         time: format_play_time(player.at).into(),
         length: length.map(format_play_time).unwrap_or_default().into(),
         said: words::media_said(player.at, length).into(),
-        volume,
-        volume_said: words::percent(heard).into(),
+        volume: f32::from(player.sound.volume) / 100.0,
+        volume_said: words::volume(heard).into(),
         muted: player.sound.muted,
-        moving: picture.is_some(),
-        frame: picture.unwrap_or_default(),
-        trouble: player
+        trouble: player.trouble.is_some(),
+        note: player
             .trouble
-            .map(words::no_play)
+            .map(|why| words::no_play(why, player.kind))
+            .or(silent)
             .unwrap_or_default()
             .into(),
     }

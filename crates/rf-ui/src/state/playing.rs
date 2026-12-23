@@ -6,7 +6,8 @@
 //! shows: another item, a closed quick look and a hidden panel end it
 //! ([`AppState::follow_playing`], which [`AppState::follow_preview`] calls). A window that goes out
 //! of sight silences it, and it stays silent as the window comes back
-//! ([`AppState::player_out_of_sight`]).
+//! ([`AppState::player_out_of_sight`]). A file that changes while it plays (it is still being
+//! written) goes on as it was opened, and is opened anew when it is to play again.
 //!
 //! The state asks ([`PlayerAsk`]) and the controller, which has the player, tells how far it is
 //! ([`AppState::player_is`]). A player answers a little late: for [`SETTLES`] after it was asked for
@@ -19,6 +20,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rf_platform::player::{NoPlay, Now, Stage};
+use rf_preview::media::MediaKind;
 
 use super::{AppState, Effect};
 use crate::settings::MediaSettings;
@@ -59,17 +61,26 @@ pub(super) struct PlayingWork {
 /// The player of the item that shows.
 #[derive(Debug)]
 struct On {
-    /// The number of the item's request.
+    /// The number of the item's request, and the one it had when its file was opened: another one,
+    /// and the file has changed since.
     item: u64,
+    opened: u64,
     /// Quick look plays it, and ends it as it closes.
     in_quick_look: bool,
     playing: bool,
     ended: bool,
     at: Duration,
-    /// As the player says it.
-    length: Option<Duration>,
+    said: Said,
     trouble: Option<NoPlay>,
     asked: Asked,
+}
+
+/// What the player says of the file.
+#[derive(Clone, Copy, Debug, Default)]
+struct Said {
+    length: Option<Duration>,
+    /// Its sound has no device to be heard on.
+    silent: bool,
 }
 
 /// Whether the player was asked for something it may not have done yet.
@@ -85,12 +96,15 @@ enum Asked {
 /// What the screen shows of a sound or a video that plays or could ([`AppState::player`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerShown {
+    pub kind: MediaKind,
     pub playing: bool,
     pub at: Duration,
     pub length: Option<Duration>,
     pub sound: MediaSettings,
     /// Why it does not play.
     pub trouble: Option<NoPlay>,
+    /// A film plays, and there is no device for its sound.
+    pub silent: bool,
 }
 
 impl On {
@@ -148,20 +162,23 @@ impl AppState {
         let item = self.playable()?;
         let work = &self.preview.playing;
         let shown = PlayerShown {
+            kind: item.kind,
             playing: false,
             at: Duration::ZERO,
             length: item.length,
             sound: work.sound,
             trouble: None,
+            silent: false,
         };
         let on = work.on.as_ref().filter(|on| on.item == item.item);
         Some(on.map_or(shown, |on| {
-            let length = on.length.or(item.length);
+            let length = on.said.length.or(item.length);
             PlayerShown {
                 playing: on.playing,
                 at: length.map_or(on.at, |length| on.at.min(length)),
                 length,
                 trouble: on.trouble,
+                silent: on.said.silent,
                 ..shown
             }
         }))
@@ -172,7 +189,8 @@ impl AppState {
         let Some(on) = &mut self.preview.playing.on else {
             return;
         };
-        on.length = now.length.or(on.length);
+        on.said.length = now.length.or(on.said.length);
+        on.said.silent = now.silent;
         match now.stage {
             Stage::Opening => {}
             Stage::Failed(why) => {
@@ -212,13 +230,34 @@ impl AppState {
             Some(on) if !on.in_quick_look => {
                 on.in_quick_look = true;
                 if !on.playing && on.trouble.is_none() {
-                    on.ask(true, if on.ended { Duration::ZERO } else { on.at });
-                    effects.push(Effect::Player(PlayerAsk::Play));
+                    effects.extend(self.play_on());
                 }
             }
             Some(_) => {}
         }
         effects
+    }
+
+    /// The file of the item `last` changed, which is the item `now` since: what plays goes on.
+    pub(super) fn playing_changed(&mut self, last: u64, now: u64) {
+        if let Some(on) = &mut self.preview.playing.on
+            && on.item == last
+        {
+            on.item = now;
+        }
+    }
+
+    /// What waits plays on from there, and from the beginning after its end: as the file is now.
+    fn play_on(&mut self) -> Vec<Effect> {
+        let Some(on) = &mut self.preview.playing.on else {
+            return Vec::new();
+        };
+        let at = if on.ended { Duration::ZERO } else { on.at };
+        if on.item != on.opened {
+            return self.play_from(at);
+        }
+        on.ask(true, at);
+        vec![Effect::Player(PlayerAsk::Play)]
     }
 
     /// Begins to play what shows, from `at` on.
@@ -230,11 +269,12 @@ impl AppState {
         let work = &mut self.preview.playing;
         work.on = Some(On {
             item: item.item,
+            opened: item.item,
             in_quick_look,
             playing: true,
             ended: false,
             at,
-            length: None,
+            said: Said::default(),
             trouble: None,
             asked: Asked::Now,
         });
@@ -248,16 +288,11 @@ impl AppState {
     /// ▶ and ⏸, a press on the picture, P: it plays or waits. What could not play is tried again.
     pub fn toggle_player(&mut self) -> Vec<Effect> {
         match &mut self.preview.playing.on {
-            Some(on) if on.trouble.is_none() => {
-                let at = if on.ended { Duration::ZERO } else { on.at };
-                on.ask(!on.playing, at);
-                let ask = if on.playing {
-                    PlayerAsk::Play
-                } else {
-                    PlayerAsk::Pause
-                };
-                vec![Effect::Player(ask)]
+            Some(on) if on.playing => {
+                on.ask(false, on.at);
+                vec![Effect::Player(PlayerAsk::Pause)]
             }
+            Some(on) if on.trouble.is_none() => self.play_on(),
             _ => self.play_from(Duration::ZERO),
         }
     }

@@ -1,17 +1,28 @@
 //! A file that is read here and there, so much of it and no more.
 
 use std::io::{self, Read, Seek, SeekFrom};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rf_vfs::CancelToken;
 
-use super::{LONGEST_READ, MOST_READ};
-
 /// How much is read at once: what comes next is nearly always near.
 const PIECE: usize = 16 * 1024;
+/// The most that is read at once. Between two readings it is seen whether it may go on, and one of a
+/// share that is slow takes its time.
+const LARGEST_PIECE: usize = 256 * 1024;
 
-/// A file of `length` bytes, of which [`MOST_READ`] are read at most, until [`LONGEST_READ`] has
-/// passed or `cancel` is cancelled. After that every reading fails.
+/// How much of a file may be read.
+#[derive(Clone, Copy)]
+pub(super) struct Limit {
+    /// How many bytes, for how long.
+    pub(super) most: u64,
+    pub(super) latest: Duration,
+    /// What lies further on than this is not read.
+    pub(super) reach: u64,
+}
+
+/// A file of `length` bytes, of which so much is read as `limit` says, until `cancel` is cancelled.
+/// Past that every reading fails.
 pub(super) struct Bounded<'a, R> {
     from: &'a mut R,
     length: u64,
@@ -20,20 +31,20 @@ pub(super) struct Bounded<'a, R> {
     /// The bytes read last, and where they begin.
     piece: Vec<u8>,
     begins: u64,
-    left: u64,
+    limit: Limit,
     since: Instant,
     cancel: &'a CancelToken,
 }
 
 impl<'a, R: Read + Seek> Bounded<'a, R> {
-    pub(super) fn new(from: &'a mut R, length: u64, cancel: &'a CancelToken) -> Self {
+    pub(super) fn new(from: &'a mut R, length: u64, limit: Limit, cancel: &'a CancelToken) -> Self {
         Bounded {
             from,
             length,
             at: 0,
             piece: Vec::new(),
             begins: 0,
-            left: MOST_READ,
+            limit,
             since: Instant::now(),
             cancel,
         }
@@ -77,9 +88,14 @@ impl<'a, R: Read + Seek> Bounded<'a, R> {
 
     /// Reads into `to` from the file itself.
     fn fetch(&mut self, to: &mut [u8]) -> io::Result<usize> {
-        if self.cancel.is_cancelled() || self.since.elapsed() > LONGEST_READ {
+        if self.cancel.is_cancelled() || self.since.elapsed() > self.limit.latest {
             return Err(io::Error::other("it took too long"));
         }
+        if self.at >= self.limit.reach {
+            return Err(io::Error::other("it is too far on"));
+        }
+        let most = to.len().min(LARGEST_PIECE);
+        let to = &mut to[..most];
         self.from.seek(SeekFrom::Start(self.at))?;
         let read = loop {
             match self.from.read(to) {
@@ -87,8 +103,9 @@ impl<'a, R: Read + Seek> Bounded<'a, R> {
                 read => break read?,
             }
         };
-        self.left = self
-            .left
+        self.limit.most = self
+            .limit
+            .most
             .checked_sub(u64::try_from(read).unwrap_or(u64::MAX))
             .ok_or_else(|| io::Error::other("it is too much"))?;
         Ok(read)
@@ -173,12 +190,18 @@ mod tests {
 
     use super::*;
 
+    const LIMIT: Limit = Limit {
+        most: 1 << 20,
+        latest: Duration::from_secs(60),
+        reach: u64::MAX,
+    };
+
     #[test]
     fn it_reads_what_is_there_from_anywhere() {
         let bytes: Vec<u8> = (0..100_000_u32).map(|at| at.to_le_bytes()[0]).collect();
         let cancel = CancelToken::new();
         let mut file = Cursor::new(&bytes);
-        let mut from = Bounded::new(&mut file, 100_000, &cancel);
+        let mut from = Bounded::new(&mut file, 100_000, LIMIT, &cancel);
         assert_eq!(from.first(4), [0, 1, 2, 3]);
         for (at, count) in [
             (7_usize, 3_usize),
@@ -224,12 +247,28 @@ mod tests {
     fn no_more_is_read_than_may_be() {
         let cancel = CancelToken::new();
         let mut endless = Endless;
-        let mut from = Bounded::new(&mut endless, u64::MAX, &cancel);
-        let read = io::copy(&mut from, &mut io::sink());
-        assert!(read.is_err());
-        assert!(from.at() <= MOST_READ, "{}", from.at());
+        let near = Limit {
+            reach: 100_000,
+            ..LIMIT
+        };
+        for (limit, most) in [(LIMIT, LIMIT.most), (near, 200_000)] {
+            let mut from = Bounded::new(&mut endless, u64::MAX, limit, &cancel);
+            let read = io::copy(&mut from, &mut io::sink());
+            assert!(read.is_err());
+            assert!(from.at() <= most, "{}", from.at());
+            // Many bytes at once come in parts, each of which could be the last.
+            let mut from = Bounded::new(&mut endless, u64::MAX, limit, &cancel);
+            let read = from.read(&mut vec![0; 1 << 21]).expect("a part");
+            assert_eq!(read, LARGEST_PIECE);
+        }
+        let short = Limit {
+            latest: Duration::ZERO,
+            ..LIMIT
+        };
+        let mut from = Bounded::new(&mut endless, u64::MAX, short, &cancel);
+        assert_eq!(from.first(4), []);
 
-        let mut from = Bounded::new(&mut endless, u64::MAX, &cancel);
+        let mut from = Bounded::new(&mut endless, u64::MAX, LIMIT, &cancel);
         cancel.cancel();
         assert_eq!(from.first(4), []);
     }

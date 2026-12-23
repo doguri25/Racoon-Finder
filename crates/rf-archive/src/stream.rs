@@ -149,6 +149,8 @@ pub(crate) struct ItemStream {
     from: From,
     restarted: bool,
     temp: PathBuf,
+    /// Ends it: what lies far on takes long to come to.
+    cancel: CancelToken,
 }
 
 enum From {
@@ -159,7 +161,12 @@ enum From {
 }
 
 impl ItemStream {
-    pub(crate) fn open(reopen: Reopen, size: u64, temp: PathBuf) -> io::Result<ItemStream> {
+    pub(crate) fn open(
+        reopen: Reopen,
+        size: u64,
+        temp: PathBuf,
+        cancel: CancelToken,
+    ) -> io::Result<ItemStream> {
         // Now, so that a wrong password fails the open and not the first read.
         let packed = reopen()?;
         let mut stream = ItemStream {
@@ -169,6 +176,7 @@ impl ItemStream {
             from: From::Packed(packed, 0),
             restarted: false,
             temp,
+            cancel,
         };
         if size == 0 {
             stream.check_end()?;
@@ -180,6 +188,9 @@ impl ItemStream {
     /// of them has checked that nothing follows, and with it the sum of the item: a reader that
     /// stops there has a whole item.
     fn read_packed(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.is_cancelled() {
+            return Err(io::Error::other("cancelled"));
+        }
         let From::Packed(packed, given) = &mut self.from else {
             return Ok(0);
         };
@@ -231,7 +242,8 @@ impl ItemStream {
             let again = matches!(self.from, From::Packed(..));
             if again && self.restarted {
                 self.from = From::Start;
-                let mut whole = Checked((self.reopen)()?, self.size);
+                let whole = Checked((self.reopen)()?, self.size);
+                let mut whole = Stoppable(whole, self.cancel.clone());
                 self.from = From::Kept(Spool::fill(&mut whole, &self.temp)?);
                 return Ok(());
             }
@@ -326,7 +338,47 @@ mod tests {
             count.fetch_add(1, Ordering::Relaxed);
             Ok(Box::new(bytes))
         });
-        (ItemStream::open(reopen, size, std::env::temp_dir()), opened)
+        let cancel = CancelToken::new();
+        (
+            ItemStream::open(reopen, size, std::env::temp_dir(), cancel),
+            opened,
+        )
+    }
+
+    /// Bytes without an end, which `cancel` is cancelled in the midst of.
+    struct Endless(CancelToken, u32);
+
+    impl Read for Endless {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.1 += 1;
+            assert!(self.1 <= 20, "it goes on");
+            if self.1 == 20 {
+                self.0.cancel();
+            }
+            Ok(buf.len())
+        }
+    }
+
+    #[test]
+    fn a_long_way_ends_when_it_is_cancelled() {
+        let far = SeekFrom::Start(1 << 40);
+        // On the way to what lies far on, and while the whole of it is kept.
+        for steps_back in [0, 2] {
+            let cancel = CancelToken::new();
+            let of = cancel.clone();
+            let reopen: Reopen = Arc::new(move || Ok(Box::new(Endless(of.clone(), 0))));
+            let mut stream =
+                ItemStream::open(reopen, 1 << 41, std::env::temp_dir(), cancel).expect("open");
+            for _ in 0..steps_back {
+                stream.read_exact(&mut [0; 4]).expect("read");
+                stream.rewind().expect("sought");
+            }
+            if steps_back == 0 {
+                stream.seek(far).expect("sought");
+            }
+            let error = stream.read(&mut [0; 4]).expect_err("stopped");
+            assert_eq!(ArchiveProblem::of(&error), None, "{error}");
+        }
     }
 
     #[test]

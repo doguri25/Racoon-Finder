@@ -34,13 +34,13 @@ use windows::Win32::Graphics::Imaging::{
 use windows::Win32::Media::MediaFoundation::{
     CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFByteStream, IMFMediaEngineClassFactory,
     IMFMediaEngineEx, IMFMediaEngineNotify, MF_E_AUDIO_PLAYBACK_DEVICE_IN_USE,
-    MF_E_AUDIO_PLAYBACK_DEVICE_INVALIDATED, MF_E_AUDIO_SERVICE_NOT_RUNNING, MF_E_INVALIDMEDIATYPE,
-    MF_E_NO_AUDIO_PLAYBACK_DEVICE, MF_E_TOPO_CODEC_NOT_FOUND, MF_E_UNSUPPORTED_BYTESTREAM_TYPE,
-    MF_E_UNSUPPORTED_FORMAT, MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_EVENT_ENDED,
-    MF_MEDIA_ENGINE_EVENT_ERROR, MF_MEDIA_ENGINE_EVENT_FORMATCHANGE,
-    MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_FORCEMUTE,
-    MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION,
-    MFSTARTUP_NOSOCKET,
+    MF_E_AUDIO_PLAYBACK_DEVICE_INVALIDATED, MF_E_AUDIO_SERVICE_NOT_RUNNING,
+    MF_E_CANNOT_CREATE_SINK, MF_E_INVALIDMEDIATYPE, MF_E_NO_AUDIO_PLAYBACK_DEVICE,
+    MF_E_TOPO_CODEC_NOT_FOUND, MF_E_UNSUPPORTED_BYTESTREAM_TYPE, MF_E_UNSUPPORTED_FORMAT,
+    MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR,
+    MF_MEDIA_ENGINE_EVENT_FORMATCHANGE, MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA,
+    MF_MEDIA_ENGINE_FORCEMUTE, MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC,
+    MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION, MFSTARTUP_NOSOCKET,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoIncrementMTAUsage,
@@ -48,6 +48,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows::Win32::System::Power::{
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
 };
 use windows::core::{BSTR, HRESULT, Interface as _, PCSTR, s, w};
 
@@ -341,6 +344,8 @@ fn is_deaf(code: HRESULT) -> bool {
         MF_E_AUDIO_PLAYBACK_DEVICE_IN_USE,
         MF_E_AUDIO_PLAYBACK_DEVICE_INVALIDATED,
         MF_E_AUDIO_SERVICE_NOT_RUNNING,
+        // What a sound alone ends with where there is no device: the engine makes no other sink.
+        MF_E_CANNOT_CREATE_SINK,
     ]
     .contains(&code)
 }
@@ -355,6 +360,7 @@ fn run(
     // Others may write to it, rename it and delete it meanwhile, as `File` opens files.
     let file = File::open(path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => NoPlay::Gone,
+        io::ErrorKind::PermissionDenied => NoPlay::NotAllowed,
         _ => NoPlay::Broken,
     })?;
     let length = file.metadata().map_err(|_| NoPlay::Broken)?.len();
@@ -398,6 +404,7 @@ fn run(
         source: &source,
         shared,
     };
+    let mut is_awake = false;
     loop {
         let mut ask = asked.recv_timeout(if work.is_moving() { PICTURE } else { PLACE });
         loop {
@@ -410,7 +417,23 @@ fn run(
             ask = asked.try_recv().map_err(|_| RecvTimeoutError::Timeout);
         }
         work.look();
+        keep_awake(work.pictures.is_some() && work.wish.playing, &mut is_awake);
     }
+}
+
+/// The screen stays on while a video plays (`wanted`), and not after: what is asked for here ends
+/// with the thread. `is_awake` is what was asked for last.
+fn keep_awake(wanted: bool, is_awake: &mut bool) {
+    if std::mem::replace(is_awake, wanted) == wanted {
+        return;
+    }
+    let state = if wanted {
+        ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED
+    } else {
+        ES_CONTINUOUS
+    };
+    // SAFETY: a plain call, about this thread alone.
+    unsafe { SetThreadExecutionState(state) };
 }
 
 impl Source<'_> {
@@ -494,6 +517,8 @@ impl Work<'_> {
 
     fn go_to(&mut self, at: Duration) {
         self.wish.at = at;
+        // Another engine may have to begin there.
+        lock(&self.shared.now).at = at;
         if self.loaded {
             // SAFETY: a plain call on a live engine.
             let _ = unsafe { self.engine.SetCurrentTime(at.as_secs_f64()) };
@@ -517,8 +542,16 @@ impl Work<'_> {
         } else if event == MF_MEDIA_ENGINE_EVENT_FORMATCHANGE.0 && self.pictures.is_some() {
             self.pictures = self.make_pictures();
         } else if event == MF_MEDIA_ENGINE_EVENT_ENDED.0 {
-            self.ended = true;
-            self.wish.playing = false;
+            // SAFETY: plain calls on a live engine.
+            unsafe {
+                // It may have been sent elsewhere since.
+                if self.engine.IsEnded().as_bool() {
+                    self.ended = true;
+                    self.wish.playing = false;
+                    // Else it would play on from the next place it is sent to.
+                    let _ = self.engine.Pause();
+                }
+            }
         }
         Ok(())
     }
@@ -568,6 +601,7 @@ impl Work<'_> {
         let mut now = lock(&self.shared.now);
         now.stage = Stage::Ready;
         now.video = self.pictures.as_ref().map(|p| (p.width, p.height));
+        now.silent = self.silent && sound;
         Ok(())
     }
 

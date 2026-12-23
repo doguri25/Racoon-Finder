@@ -60,6 +60,8 @@ pub struct Now {
     pub length: Option<Duration>,
     /// The size of the pictures as they are to be shown; `None` for a sound.
     pub video: Option<(u32, u32)>,
+    /// It has a sound that is not heard: there is no device for it.
+    pub silent: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,6 +83,8 @@ pub enum NoPlay {
     NoCodec,
     /// It is only a sound, and there is no device to hear it on.
     NoSoundDevice,
+    /// The user may not read the file.
+    NotAllowed,
     /// The file cannot be read, or is damaged.
     Broken,
     /// The file is not there.

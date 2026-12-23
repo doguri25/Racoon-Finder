@@ -1,8 +1,8 @@
 //! The player of the sound or the video the preview shows (VIEW-03): the window has one, the state
 //! says what it is to do ([`PlayerAsk`]), and a timer looks how far it is and takes its pictures.
 //!
-//! The pictures go to the screen as a property of their own (`Playback.now`): the rest of the
-//! window is not drawn again for them.
+//! The pictures go to the screen as a property of their own (`Playback.frame`), and only new ones:
+//! the rest of the window is not drawn again for them. Once nothing moves any more nobody looks.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -15,7 +15,7 @@ use slint::{ComponentHandle, Rgba8Pixel, SharedPixelBuffer, TimerMode};
 
 use super::{Controller, with};
 use crate::settings::MediaSettings;
-use crate::state::{AppState, PlayerAsk, PlayerShown};
+use crate::state::{AppState, PlayerAsk};
 use crate::windows::WindowId;
 use crate::{MainWindow, Playback, ui_bridge};
 
@@ -25,6 +25,9 @@ const MOVING: Duration = Duration::from_millis(16);
 const STILL: Duration = Duration::from_millis(200);
 /// How often what opens is, and a video whose place was just chosen: its picture comes soon.
 const SOON: Duration = Duration::from_millis(40);
+/// How long it is looked at after anything happened: what a player does of what it was asked for,
+/// and the picture it stops at, come a little later.
+const LINGERS: Duration = Duration::from_secs(1);
 /// A bar that is dragged asks for a place no more often than this.
 const SEEK_GAP: Duration = Duration::from_millis(100);
 
@@ -84,8 +87,10 @@ pub(crate) type Opens = Rc<dyn Fn(&Path, Start) -> Box<dyn Plays>>;
 pub(super) struct PlayerPlace {
     opens: RefCell<Opens>,
     on: RefCell<Option<On>>,
-    /// What the screen shows of the player, and which picture.
-    shown: Cell<Option<(Option<PlayerShown>, u64)>>,
+    /// The number of the last picture of any player here, and of the one the screen shows; 0 for
+    /// none.
+    pictures: Cell<u64>,
+    shown: Cell<u64>,
     timer: slint::Timer,
     /// How often the timer looks.
     pace: Cell<Duration>,
@@ -93,12 +98,13 @@ pub(super) struct PlayerPlace {
 
 struct On {
     player: Box<dyn Plays>,
-    /// The picture of the video that shows, and how many there were.
-    picture: Option<slint::Image>,
-    pictures: u64,
+    /// The picture of the video that shows, and its number.
+    picture: Option<(slint::Image, u64)>,
     /// When it last went to a place that was chosen, and the place it is still to go to.
     sought: Option<Instant>,
     seek: Option<Duration>,
+    /// When it was last asked for something, or did something by itself.
+    busy: Instant,
     /// What went wrong was told.
     told: bool,
 }
@@ -116,6 +122,7 @@ impl PlayerPlace {
         PlayerPlace {
             opens: RefCell::new(Rc::new(|path, start| Box::new(Player::open(path, start)))),
             on: RefCell::default(),
+            pictures: Cell::default(),
             shown: Cell::default(),
             timer: slint::Timer::default(),
             pace: Cell::default(),
@@ -134,11 +141,15 @@ impl PlayerPlace {
         *self.on.borrow_mut() = None;
     }
 
-    /// The picture of the video that shows, while one does, and which one it is.
-    fn picture(&self) -> (Option<slint::Image>, u64) {
-        let on = self.on.borrow();
-        on.as_ref()
-            .map_or((None, 0), |on| (on.picture.clone(), on.pictures))
+    /// The picture of the video that shows, while one does, and its number.
+    fn picture(&self) -> Option<(slint::Image, u64)> {
+        self.on.borrow().as_ref()?.picture.clone()
+    }
+
+    /// The number of another picture.
+    fn next_picture(&self) -> u64 {
+        self.pictures.set(self.pictures.get() + 1);
+        self.pictures.get()
     }
 
     /// Looks every `pace` from now on, for the window `id`.
@@ -166,34 +177,39 @@ impl On {
         }
     }
 
-    /// How far it is at `time`, with its next picture taken; how soon to look again; and which
-    /// picture shows.
-    fn look(&mut self, time: Instant) -> (Now, Duration, u64) {
+    /// How far it is at `time`, with its next picture taken, which `number` numbers; and how soon to
+    /// look again, `None` for not before it is asked for something.
+    fn look(&mut self, time: Instant, number: impl FnOnce() -> u64) -> (Now, Option<Duration>) {
         if let Some(at) = self.seek.take() {
             self.seek(at, time);
+            self.busy = time;
         }
         if let Some(frame) = self.player.frame() {
-            self.picture = image(&frame);
-            self.pictures += 1;
+            self.picture = image(&frame).map(|image| (image, number()));
+            self.busy = time;
         }
         let now = self.player.now();
+        if now.playing || now.stage == Stage::Opening {
+            self.busy = time;
+        }
         if let Stage::Failed(why) = now.stage
             && !self.told
         {
             self.told = true;
             tell_trouble(why, self.player.code());
         }
-        let just_sought = self
-            .sought
-            .is_some_and(|last| time.saturating_duration_since(last) < Duration::from_secs(1));
-        let pace = if now.playing && now.video.is_some() {
-            MOVING
+        let since = |last: Instant| time.saturating_duration_since(last);
+        let just_sought = self.sought.is_some_and(|last| since(last) < LINGERS);
+        let pace = if matches!(now.stage, Stage::Failed(_)) || since(self.busy) > LINGERS {
+            None
+        } else if now.playing && now.video.is_some() {
+            Some(MOVING)
         } else if now.stage == Stage::Opening || just_sought {
-            SOON
+            Some(SOON)
         } else {
-            STILL
+            Some(STILL)
         };
-        (now, pace, self.pictures)
+        (now, pace)
     }
 }
 
@@ -235,9 +251,9 @@ impl Controller {
                 *place.on.borrow_mut() = Some(On {
                     player: opens(&path, start),
                     picture: None,
-                    pictures: 0,
                     sought: None,
                     seek: None,
+                    busy: Instant::now(),
                     told: false,
                 });
                 return place.look_every(SOON, self.id);
@@ -249,6 +265,7 @@ impl Controller {
         let Some(on) = on.as_mut() else {
             return;
         };
+        on.busy = Instant::now();
         match ask {
             PlayerAsk::Play => on.player.play(),
             PlayerAsk::Pause => on.player.pause(),
@@ -264,36 +281,43 @@ impl Controller {
         let Some(window) = self.window.upgrade() else {
             return self.player.close();
         };
-        if !window.window().is_visible() || window.window().is_minimized() {
+        let plays = |state: &AppState| state.player().is_some_and(|player| player.playing);
+        if (!window.window().is_visible() || window.window().is_minimized())
+            && self.state.borrow().as_ref().is_some_and(plays)
+        {
             self.update(AppState::player_out_of_sight);
         }
+        let place = &self.player;
         let time = Instant::now();
-        let looked = self.player.on.borrow_mut().as_mut().map(|on| on.look(time));
-        let Some((now, pace, pictures)) = looked else {
+        let looked = place
+            .on
+            .borrow_mut()
+            .as_mut()
+            .map(|on| on.look(time, || place.next_picture()));
+        let Some((now, pace)) = looked else {
             return;
         };
-        if let Stage::Failed(_) = now.stage {
-            // Nothing comes of it any more.
-            self.player.timer.stop();
-        } else {
-            self.player.look_every(pace, self.id);
+        match pace {
+            Some(pace) => place.look_every(pace, self.id),
+            None => place.timer.stop(),
         }
         if let Some(state) = self.state.borrow_mut().as_mut() {
             state.player_is(&now, time);
-            // What waits is drawn once.
-            if self.player.shown.get() != Some((state.player(), pictures)) {
-                self.show_player(&window, state);
-            }
+            self.show_player(&window, state);
         }
     }
 
-    /// Shows what plays, or could, of the item in the preview.
+    /// Shows what plays, or could, of the item in the preview. What is as it was is not drawn again:
+    /// an equal value changes nothing, and a picture, which equals no other, is set once.
     pub(super) fn show_player(&self, window: &MainWindow, state: &AppState) {
-        let player = state.player();
-        let (picture, number) = self.player.picture();
-        self.player.shown.set(Some((player, number)));
-        let view = ui_bridge::player_view(player, picture);
-        window.global::<Playback<'_>>().set_now(view);
+        let playback = window.global::<Playback<'_>>();
+        playback.set_now(ui_bridge::player_view(state.player()));
+        let picture = self.player.picture();
+        let number = picture.as_ref().map_or(0, |(_, number)| *number);
+        if self.player.shown.replace(number) != number {
+            playback.set_moving(picture.is_some());
+            playback.set_frame(picture.map(|(image, _)| image).unwrap_or_default());
+        }
     }
 }
 
@@ -438,6 +462,14 @@ mod tests {
         bench.window.global::<Playback<'_>>().get_now()
     }
 
+    /// The width of the picture that moves, when one does.
+    fn moving(bench: &Bench) -> Option<u32> {
+        let playback = bench.window.global::<Playback<'_>>();
+        playback
+            .get_moving()
+            .then(|| playback.get_frame().size().width)
+    }
+
     /// So many milliseconds pass for the timers.
     fn wait(milliseconds: u64) {
         mock_elapsed_time(Duration::from_millis(milliseconds));
@@ -455,6 +487,7 @@ mod tests {
             at: Duration::from_secs(seconds),
             length: Some(LENGTH),
             video: Some((4, 2)),
+            silent: false,
         });
     }
 
@@ -464,7 +497,8 @@ mod tests {
         let (bench, fake, _dir) = playing();
         assert_eq!(asks(&fake), ["open a.mp4 0"]);
         let now = shown(&bench);
-        assert!(now.shown && now.playing && !now.moving);
+        assert!(now.shown && now.playing);
+        assert_eq!(moving(&bench), None);
         assert_eq!(now.length, "1:40");
 
         plays_at(&fake, 50);
@@ -477,9 +511,8 @@ mod tests {
         // It is where the player says once that has had its time.
         thread::sleep(Duration::from_millis(450));
         wait(60);
+        assert_eq!(moving(&bench), Some(4));
         let now = shown(&bench);
-        assert!(now.moving);
-        assert_eq!(now.frame.size().width, 4);
         assert_eq!((now.time.as_str(), now.at), ("0:50", 0.5));
         // A picture that is not whole is none.
         *fake.frame.borrow_mut() = Some(PlayerFrame {
@@ -488,14 +521,14 @@ mod tests {
             rgba: vec![9; 31],
         });
         wait(60);
-        assert!(!shown(&bench).moving);
+        assert_eq!(moving(&bench), None);
 
         bench
             .controller()
             .update(|state| state.quick_look_key(QuickLookKey::Close));
         assert_eq!(asks(&fake), ["gone"]);
-        let now = shown(&bench);
-        assert!(!now.shown && !now.moving, "nothing plays");
+        assert!(!shown(&bench).shown, "nothing plays");
+        assert_eq!(moving(&bench), None);
         bench.finish();
     }
 
@@ -549,13 +582,93 @@ mod tests {
         wait(60);
         assert_eq!(asks(&fake), ["open a.mp4 0"]);
         assert!(!shown(&bench).playing);
-        assert_ne!(shown(&bench).trouble, "");
+        assert!(shown(&bench).trouble);
+        assert_ne!(shown(&bench).note, "");
         assert!(!bench.controller().player.timer.running());
 
         bench.window.global::<Playback<'_>>().invoke_toggled();
         assert_eq!(asks(&fake), ["gone", "open a.mp4 0"]);
-        assert_eq!(shown(&bench).trouble, "");
+        assert!(!shown(&bench).trouble);
+        assert_eq!(shown(&bench).note, "");
         assert!(bench.controller().player.timer.running());
+        bench.finish();
+    }
+
+    #[test]
+    fn a_player_that_waits_is_left_alone_and_a_film_that_plays_is_drawn_in_steps() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, fake, _dir) = playing();
+        let place = &bench.controller().player;
+        plays_at(&fake, 50);
+        let ask = |ask| bench.controller().update(ask);
+        ask(AppState::toggle_player);
+        fake.now.set(Now {
+            playing: false,
+            ..fake.now.get()
+        });
+        wait(60);
+        assert!(place.timer.running(), "what it does comes a little later");
+        thread::sleep(LINGERS);
+        wait(300);
+        wait(300);
+        assert!(!place.timer.running(), "nobody looks any more");
+        // What it is asked for is seen again.
+        ask(AppState::toggle_player);
+        assert!(place.timer.running());
+        plays_at(&fake, 50);
+        wait(60);
+        let first = shown(&bench);
+        // A moment later its bar and its words are the same.
+        fake.now.set(Now {
+            at: Duration::from_millis(50_020),
+            ..fake.now.get()
+        });
+        wait(60);
+        assert_eq!(shown(&bench), first);
+        fake.now.set(Now {
+            at: Duration::from_millis(50_300),
+            ..fake.now.get()
+        });
+        wait(60);
+        let now = shown(&bench);
+        assert_eq!((now.time.as_str(), now.at), ("0:50", 0.503));
+        bench.finish();
+    }
+
+    #[test]
+    fn a_picture_is_shown_once_and_another_player_begins_without_one() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, fake, _dir) = playing();
+        let place = &bench.controller().player;
+        let frame = |width: u32| {
+            let rgba = vec![9; usize::try_from(width * 8).expect("a small picture")];
+            *fake.frame.borrow_mut() = Some(PlayerFrame {
+                width,
+                height: 2,
+                rgba,
+            });
+        };
+        plays_at(&fake, 1);
+        frame(4);
+        wait(60);
+        assert_eq!((moving(&bench), place.shown.get()), (Some(4), 1));
+        // Without a new one nothing is set, which the screen would draw.
+        let playback = bench.window.global::<Playback<'_>>();
+        playback.set_moving(false);
+        wait(60);
+        bench.controller().redraw();
+        assert_eq!(moving(&bench), None);
+        // Another player's first picture is not taken for the last one's.
+        fake.now.set(Now {
+            stage: Stage::Failed(NoPlay::Broken),
+            ..Now::default()
+        });
+        wait(60);
+        playback.invoke_toggled();
+        frame(6);
+        plays_at(&fake, 0);
+        wait(60);
+        assert_eq!((moving(&bench), place.shown.get()), (Some(6), 2));
         bench.finish();
     }
 
