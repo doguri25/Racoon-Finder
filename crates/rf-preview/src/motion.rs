@@ -22,6 +22,9 @@ pub struct Frame {
 /// What a frame shows for when its file says nothing, or less than a screen can: what browsers do.
 const USUAL: Duration = Duration::from_millis(100);
 const SHORTEST: Duration = Duration::from_millis(20);
+/// What a frame takes besides its pixels, here and where it is shown: a file can hold a million of
+/// one pixel each.
+const BESIDES: u64 = 256;
 
 /// The frames of the animation `bytes` hold, called one of `kind`. `None` when it does not move,
 /// when its frames take more than `budget` bytes together, when it is damaged, or once `cancel`
@@ -90,7 +93,7 @@ fn all(frames: Frames<'_>, budget: u64, cancel: &CancelToken) -> Option<Vec<Fram
         let Ok(frame) = frame else { break };
         let shows = Duration::from(frame.delay());
         let buffer = frame.into_buffer();
-        taken += u64::try_from(buffer.as_raw().len()).unwrap_or(u64::MAX);
+        taken += u64::try_from(buffer.as_raw().len()).unwrap_or(u64::MAX) + BESIDES;
         if taken > budget {
             return None;
         }

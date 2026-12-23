@@ -4,7 +4,8 @@
 //! header says the size, three sections are skipped by their length, and the merged picture follows,
 //! one channel after the other, as it is or packed by rows (`PackBits`). Grey and RGB of 8 and 16 bits
 //! are read; other colours (CMYK, Lab) need a profile to look right and are refused. A file saved
-//! without "maximize compatibility" keeps a white picture here.
+//! without "maximize compatibility" says that it keeps a white picture here, and the small one it has
+//! for lists of files shows in its place.
 
 use rf_vfs::CancelToken;
 
@@ -30,14 +31,59 @@ impl<'a> Bytes<'a> {
         })
     }
 
-    /// Goes past a section that says its length in `size` bytes.
-    fn skip_section(&mut self, size: usize) -> Result<(), Refused> {
+    /// A section that says its length in `size` bytes.
+    fn section(&mut self, size: usize) -> Result<&'a [u8], Refused> {
         let length = self.number(size)?;
-        self.take(length).map(|_| ())
+        self.take(length)
     }
 }
 
-pub fn read(bytes: &[u8], limits: Limits, cancel: &CancelToken) -> Result<Picture, Refused> {
+/// What is told about a picture besides its pixels: `None` for what is not there.
+fn told(notes: &[u8], number: usize) -> Option<&[u8]> {
+    let mut from = Bytes(notes);
+    loop {
+        from.take(4).ok()?;
+        let found = from.number(2).ok()?;
+        // Its name, whose length counts itself and is made even, as that of the rest is.
+        let name = from.number(1).ok()?;
+        from.take(name + (name + 1) % 2).ok()?;
+        let length = from.number(4).ok()?;
+        let note = from.take(length).ok()?;
+        if found == number {
+            return Some(note);
+        }
+        from.take(length % 2).ok()?;
+    }
+}
+
+/// Whether `notes` say that the merged picture is none.
+fn is_unmerged(notes: &[u8]) -> bool {
+    const VERSION: usize = 1057;
+    told(notes, VERSION).is_some_and(|note| note.get(4) == Some(&0))
+}
+
+/// The small picture `notes` hold, a JPEG.
+fn small(notes: &[u8]) -> Option<&[u8]> {
+    const SMALL: usize = 1036;
+    let mut from = Bytes(told(notes, SMALL)?);
+    let packed = from.number(4).ok()? == 1;
+    // Its size in many ways.
+    from.take(24).ok()?;
+    packed.then_some(from.0)
+}
+
+/// What a file has to show.
+pub enum Layered<'a> {
+    Merged(Picture),
+    /// Only a small picture, a JPEG, of one of this size.
+    Small(&'a [u8], (u32, u32)),
+}
+
+pub fn read<'a>(
+    bytes: &'a [u8],
+    limits: Limits,
+    cancel: &CancelToken,
+) -> Result<Layered<'a>, Refused> {
     let mut from = Bytes(bytes);
     from.take(4)?;
     // Version 2 is the large document (PSB), whose lengths are longer.
@@ -67,10 +113,43 @@ pub fn read(bytes: &[u8], limits: Limits, cancel: &CancelToken) -> Result<Pictur
     if channels < shown || channels > 56 || !matches!(depth, 8 | 16) {
         return Err(Refused::Broken);
     }
-    from.skip_section(4)?;
-    from.skip_section(4)?;
-    from.skip_section(if large { 8 } else { 4 })?;
+    from.section(4)?;
+    let notes = from.section(4)?;
+    if is_unmerged(notes) {
+        let small = small(notes).ok_or(Refused::Broken)?;
+        return Ok(Layered::Small(small, (width, height)));
+    }
+    from.section(if large { 8 } else { 4 })?;
+    let rgba = merged(
+        from,
+        (width, height),
+        (channels, shown),
+        depth,
+        large,
+        cancel,
+    )?;
+    Ok(Layered::Merged(Picture {
+        pixels: Pixels {
+            width,
+            height,
+            rgba,
+        },
+        width,
+        height,
+    }))
+}
 
+/// The pixels of the merged picture `from` holds: `width` × `height` of `channels`, the first
+/// `shown` of which are its colours, with `depth` bits each, in a file with long lengths when it is
+/// `large`.
+fn merged(
+    mut from: Bytes<'_>,
+    (width, height): (u32, u32),
+    (channels, shown): (usize, usize),
+    depth: usize,
+    large: bool,
+    cancel: &CancelToken,
+) -> Result<Vec<u8>, Refused> {
     let (columns, rows) = (width as usize, height as usize);
     let step = depth / 8;
     let row_bytes = columns * step;
@@ -127,15 +206,7 @@ pub fn read(bytes: &[u8], limits: Limits, cancel: &CancelToken) -> Result<Pictur
             }
         }
     }
-    Ok(Picture {
-        pixels: Pixels {
-            width,
-            height,
-            rgba,
-        },
-        width,
-        height,
-    })
+    Ok(rgba)
 }
 
 /// Unpacks a row of `length` bytes (`PackBits`) into `row`.

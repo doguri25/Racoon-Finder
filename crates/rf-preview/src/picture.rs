@@ -3,11 +3,14 @@
 use std::io::Cursor;
 
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder as _, ImageError, ImageReader, RgbaImage};
+use image::{DynamicImage, ImageDecoder as _, ImageError, ImageReader, Rgba, RgbaImage};
 use rf_platform::pictures::{self, Bounds, SystemPicture};
+use rf_platform::thumbs::fit_within;
 use rf_vfs::CancelToken;
 
-use crate::{Limits, PictureKind, Pixels, Refused, checkpoint, drawing, guarded, layered};
+use crate::layered::Layered;
+use crate::tags::Tags;
+use crate::{Limits, PictureKind, Pixels, Refused, checkpoint, drawing, guarded, layered, smaller};
 
 /// A picture as it shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,8 +18,8 @@ pub struct Picture {
     /// Its pixels, turned as the file says to show them.
     pub pixels: Pixels,
     /// The size it has, turned as it shows. The pixels have this size too, unless fewer were asked
-    /// for ([`read_small`]) or it is a drawing, which has no pixels of its own: a small one is drawn
-    /// larger.
+    /// for ([`read_small`]), the file has only a small picture of it (some layered ones), or it is a
+    /// drawing, which has no pixels of its own: a small one is drawn larger.
     pub width: u32,
     pub height: u32,
 }
@@ -59,11 +62,28 @@ fn read_to(
         PictureKind::Svg => {
             drawing::read(bytes, limits, cancel).and_then(|picture| shrunk(picture, side))
         }
-        PictureKind::Psd => {
-            layered::read(bytes, limits, cancel).and_then(|picture| shrunk(picture, side))
-        }
-        PictureKind::System => by_the_system(bytes, limits, side),
-        kind => decoded(bytes, kind, limits, side, cancel),
+        PictureKind::Psd => match layered::read(bytes, limits, cancel)? {
+            Layered::Merged(picture) => shrunk(picture, side),
+            Layered::Small(small, (width, height)) => {
+                let small = decoded(small, PictureKind::Jpeg, limits, side, cancel)?;
+                Ok(Picture {
+                    pixels: small.pixels,
+                    width,
+                    height,
+                })
+            }
+        },
+        PictureKind::System => by_the_system(bytes, false, limits, side),
+        PictureKind::Tiff => match decoded(bytes, PictureKind::Tiff, limits, side, cancel) {
+            // One with a palette, of a fax, packed as a JPEG and others.
+            Err(Refused::NoCodec) => by_the_system(bytes, true, limits, side),
+            read => read,
+        },
+        kind => decoded(bytes, kind, limits, side, cancel).map_err(|refused| match refused {
+            // No system reads what the crate does not of these.
+            Refused::NoCodec => Refused::Broken,
+            refused => refused,
+        }),
     })
     .unwrap_or(Err(Refused::Broken))?;
     checkpoint(cancel)?;
@@ -89,11 +109,40 @@ fn shrunk(picture: Picture, side: Option<u32>) -> Result<Picture, Refused> {
 }
 
 fn within(image: DynamicImage, side: u32) -> DynamicImage {
-    if image.width().max(image.height()) > side {
-        image.thumbnail(side, side)
-    } else {
-        image
+    let from = (image.width(), image.height());
+    if from.0.max(from.1) <= side {
+        return image;
     }
+    if !image.color().has_alpha() {
+        return image.thumbnail(side, side);
+    }
+    let to = fit_within(from.0, from.1, side);
+    let rgba = smaller(&image.into_rgba8(), from, to);
+    // Its size is what was asked for.
+    RgbaImage::from_raw(to.0, to.1, rgba)
+        .unwrap_or_default()
+        .into()
+}
+
+/// `image` with the colours it has, when each of its pixels has them already weighed by its alpha,
+/// as some TIFFs keep them.
+fn unweighed(image: DynamicImage) -> DynamicImage {
+    let mut image = image.into_rgba8();
+    for Rgba([red, green, blue, alpha]) in image.pixels_mut() {
+        let whole = u32::from(*alpha).max(1);
+        for colour in [red, green, blue] {
+            let value = (u32::from(*colour) * 255 + whole / 2) / whole;
+            *colour = u8::try_from(value).unwrap_or(u8::MAX);
+        }
+    }
+    image.into()
+}
+
+/// Whether the TIFF `bytes` hold keeps its colours weighed by their alpha.
+fn is_weighed(bytes: &[u8]) -> bool {
+    const EXTRA_SAMPLES: u16 = 338;
+    let found = |tags: Tags<'_>| tags.value(tags.first()?, EXTRA_SAMPLES)?.number();
+    Tags::of(bytes).and_then(found) == Some(1)
 }
 
 fn pixels_of(image: DynamicImage) -> Pixels {
@@ -128,6 +177,9 @@ fn decoded(
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder).map_err(|error| refusal(&error))?;
     checkpoint(cancel)?;
+    if kind == PictureKind::Tiff && image.color().has_alpha() && is_weighed(bytes) {
+        image = unweighed(image);
+    }
     // Shrunk before it is turned: a turn by a quarter copies the picture, and the bound is the same
     // on both sides, so the result is the same.
     if let Some(side) = side {
@@ -137,14 +189,24 @@ fn decoded(
     Ok(turned(image, (width, height), orientation))
 }
 
-/// A picture that a codec of the system reads.
-fn by_the_system(bytes: &[u8], limits: Limits, side: Option<u32>) -> Result<Picture, Refused> {
+/// A picture that a codec of the system reads, which is a `tiff` or of one of its own kinds.
+fn by_the_system(
+    bytes: &[u8],
+    tiff: bool,
+    limits: Limits,
+    side: Option<u32>,
+) -> Result<Picture, Refused> {
     let bounds = Bounds {
         side: limits.side,
         pixels: limits.pixels.min(limits.bytes / 4),
         shown: side,
     };
-    match pictures::read(bytes, bounds) {
+    let read = if tiff {
+        pictures::read_tiff(bytes, bounds)
+    } else {
+        pictures::read(bytes, bounds)
+    };
+    match read {
         SystemPicture::Made(made) => {
             let image = RgbaImage::from_raw(made.width, made.height, made.rgba)
                 .map(DynamicImage::ImageRgba8)
@@ -197,10 +259,12 @@ pub(crate) fn decoder_limits(limits: Limits) -> image::Limits {
     bounds
 }
 
-/// Why `error` refused a picture: a limit it met, or anything else.
+/// Why `error` refused a picture: a limit it met, a way of keeping pixels the crate does not read,
+/// or anything else.
 fn refusal(error: &ImageError) -> Refused {
     match error {
         ImageError::Limits(_) => Refused::TooLarge,
+        ImageError::Unsupported(_) => Refused::NoCodec,
         _ => Refused::Broken,
     }
 }

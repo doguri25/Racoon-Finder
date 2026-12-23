@@ -54,6 +54,59 @@ fn half(pixels: &Pixels) -> Pixels {
     }
 }
 
+/// The `from.0` × `from.1` pixels of `rgba` at `to.0` × `to.1`, neither side of which is longer nor
+/// 0: each pixel is the mean of what it stands for, by how much of it each covers and by its alpha,
+/// so that what is see-through gives no colour to its edge.
+pub fn smaller(rgba: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+    let (width, height) = (from.0 as usize, from.1 as usize);
+    let (across, down) = (to.0 as usize, to.1 as usize);
+    let all = u64::from(from.0) * u64::from(from.1);
+    let byte = |value: u64| u8::try_from(value).unwrap_or(u8::MAX);
+    let mut made = Vec::with_capacity(across * down * 4);
+    let mut row = vec![[0_u64; 4]; across];
+    let mut sums = row.clone();
+    for (y, line) in rgba.chunks_exact(width * 4).take(height).enumerate() {
+        row.fill([0; 4]);
+        for (x, pixel) in line.as_chunks::<4>().0.iter().enumerate() {
+            let alpha = u64::from(pixel[3]);
+            for (at, part) in parts(x, width, across) {
+                let sum = &mut row[at];
+                for channel in 0..3 {
+                    sum[channel] += u64::from(pixel[channel]) * alpha * part;
+                }
+                sum[3] += alpha * part;
+            }
+        }
+        for (_, part) in parts(y, height, down) {
+            for (sum, more) in sums.iter_mut().zip(&row) {
+                for channel in 0..4 {
+                    sum[channel] += more[channel] * part;
+                }
+            }
+            // The last row that this one stands for a part of.
+            if (y + 1) * down >= (made.len() / 4 / across + 1) * height {
+                for [red, green, blue, alpha] in &mut sums {
+                    let colour = |sum: u64| byte((sum + *alpha / 2) / (*alpha).max(1));
+                    made.extend([colour(*red), colour(*green), colour(*blue)]);
+                    made.push(byte((*alpha + all / 2) / all));
+                }
+                sums.fill([0; 4]);
+            }
+        }
+    }
+    made
+}
+
+/// Which of `to` pixels the one at `at` of `from` is a part of, and how much of it is, in parts of
+/// `from`: two at most when there are no more of them.
+fn parts(at: usize, from: usize, to: usize) -> impl Iterator<Item = (usize, u64)> {
+    let (start, end) = (at * to, (at + 1) * to);
+    (start / from..end.div_ceil(from)).map(move |place| {
+        let part = end.min((place + 1) * from) - start.max(place * from);
+        (place, part as u64)
+    })
+}
+
 /// The mean of four pixels, each weighed by its alpha.
 fn mean(four: [&[u8]; 4]) -> [u8; 4] {
     let sum = |channel: usize| four.iter().map(|p| u32::from(p[channel])).sum::<u32>();

@@ -18,6 +18,9 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 kamadak-exif = "0.6.2"
 # The version Slint draws its icons with.
 resvg = { version = "0.48.1", default-features = false, features = ["raster-images", "system-fonts", "text"] }
+# These two are what `resvg` reads styles and paths with: they tell what a drawing becomes.
+simplecss = "0.2.2"
+svgtypes = "0.16.1"
 # The codecs of the system.
 rf-platform = { version = "0.10.0", path = "../rf-platform" }
 rf-vfs = { version = "0.10.0", path = "../rf-vfs" }

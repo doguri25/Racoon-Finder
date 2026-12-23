@@ -684,7 +684,8 @@ fn fitted(image: &RgbaImage, size: u32) -> Option<RgbaImage> {
     if (width, height) == image.dimensions() {
         return Some(image.clone());
     }
-    Some(image::imageops::thumbnail(image, width, height))
+    let rgba = rf_preview::smaller(image, image.dimensions(), (width, height));
+    RgbaImage::from_raw(width, height, rgba)
 }
 
 /// The long side a picture is made at before it is fitted to a thumbnail.

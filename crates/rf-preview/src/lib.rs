@@ -7,7 +7,8 @@
 //!
 //! - [`read`] gives the pixels, turned as the file says to show them ([`Picture`]); [`read_small`]
 //!   gives no more of them than a small view shows.
-//! - [`levels`] gives the same picture at halves of its size, for a view that is zoomed out.
+//! - [`levels`] gives the same picture at halves of its size, for a view that is zoomed out, and
+//!   [`smaller`] at one size below its own.
 //! - [`motion`] gives the frames of an animation, when they fit a budget.
 //! - [`facts`] gives what the camera wrote into the file: when, with what, how and where.
 //!
@@ -29,10 +30,12 @@ mod levels;
 mod limits;
 mod motion;
 mod picture;
+mod tags;
+mod weight;
 
 pub use facts::{Facts, Taken, facts};
 pub use kind::PictureKind;
-pub use levels::levels;
+pub use levels::{levels, smaller};
 pub use limits::Limits;
 pub use motion::{Frame, motion};
 pub use picture::{Picture, read, read_small};

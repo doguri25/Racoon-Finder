@@ -109,6 +109,15 @@ pub fn read(bytes: &[u8], bounds: Bounds) -> SystemPicture {
     }
 }
 
+/// [`read`] for a TIFF that keeps its pixels in a way this app does not read itself. A camera's raw
+/// file begins the same, and its codec gives it turned already where the one for a TIFF does not.
+pub fn read_tiff(bytes: &[u8], bounds: Bounds) -> SystemPicture {
+    match Start::of(bytes) {
+        Some(Start::Raw) => imp::read(bytes, Start::Tiff, bounds),
+        _ => SystemPicture::Broken,
+    }
+}
+
 /// What a file that a codec of the system reads begins as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Start {
@@ -119,6 +128,12 @@ enum Start {
     JpegXl,
     /// The raw file of a camera. Many begin as a TIFF does.
     Raw,
+    /// A plain TIFF, known by its name.
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "only Windows does not turn it itself")
+    )]
+    Tiff,
 }
 
 impl Start {

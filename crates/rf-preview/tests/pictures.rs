@@ -9,9 +9,14 @@ use exif::experimental::Writer;
 use exif::{Field, In, Rational, Tag, Value};
 use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
-use image::{Delay, DynamicImage, ImageEncoder as _, ImageFormat, Rgba, RgbaImage};
+use image::codecs::png::PngEncoder;
+use image::codecs::webp::WebPEncoder;
+use image::{
+    Delay, DynamicImage, ExtendedColorType, ImageEncoder as _, ImageFormat, Rgba, RgbaImage,
+};
 use rf_preview::{
     Facts, Limits, PictureKind, Pixels, Refused, Taken, facts, levels, motion, read, read_small,
+    smaller,
 };
 use rf_vfs::CancelToken;
 
@@ -426,6 +431,40 @@ fn a_small_view_gets_no_more_pixels_than_it_shows() {
     assert_eq!((read.pixels.width, read.pixels.height), (300, 1));
 }
 
+/// What is see-through is black in most files, and gives none of it to the edge beside it.
+#[test]
+fn a_smaller_picture_keeps_the_colour_of_a_see_through_edge() {
+    let edge = RgbaImage::from_fn(1000, 500, |x, _| Rgba(if x < 501 { RED } else { [0; 4] }));
+    let bytes = encoded(&edge, ImageFormat::Png);
+    let cancel = CancelToken::new();
+    let read = read_small(&bytes, PictureKind::Png, Limits::PREVIEW, 300, &cancel);
+    let pixels = read.expect("a picture").pixels;
+    assert_eq!((pixels.width, pixels.height), (300, 150));
+    for x in 0..300 {
+        let [red, green, blue, alpha] = pixel(&pixels, x, 75);
+        assert!(alpha == 0 || [red, green, blue] == [255, 0, 0], "{x}");
+        // 501 of 1000 is 150.3 of 300: the pixel at the edge is covered by a third.
+        let covered = [255, 77, 0][(x.max(149) - 149).min(2) as usize];
+        assert!(alpha.abs_diff(covered) <= 1, "{x}: {alpha}");
+    }
+}
+
+#[test]
+fn a_smaller_picture_is_the_mean_of_what_it_stands_for() {
+    // 3 pixels at 2: one and a half for each.
+    let grey = |value: u8| [value, value, value, 255];
+    let row = [grey(30), grey(90), grey(150)].concat();
+    let made = smaller(&row, (3, 1), (2, 1));
+    assert_eq!(made, [grey(50), grey(130)].concat());
+    // The same from the top, and as large as it was.
+    assert_eq!(smaller(&row, (1, 3), (1, 2)), made);
+    assert_eq!(smaller(&row, (3, 1), (3, 1)), row);
+    let all: Vec<u8> = (0..7 * 5_u8).flat_map(grey).collect();
+    assert_eq!(smaller(&all, (7, 5), (1, 1)), grey(17));
+    assert_eq!(smaller(&all, (7, 5), (3, 2)).len(), 3 * 2 * 4);
+    assert_eq!(smaller(&all, (7, 5), (7, 5)), all);
+}
+
 #[test]
 fn a_file_past_the_limit_is_refused_by_its_size() {
     let png = encoded(&two_halves(8, 8), ImageFormat::Png);
@@ -579,6 +618,142 @@ fn the_facts_of_a_photo() {
     assert_eq!(read.camera.as_deref(), Some("SONY ILCE-7M4"));
 }
 
+/// Other kinds of files carry the same block, each in its own way.
+#[test]
+fn the_facts_are_read_from_each_kind() {
+    let mut writer = Writer::new();
+    let (camera, iso) = (
+        words(Tag::Model, "ILCE-7M4"),
+        field(Tag::PhotographicSensitivity, Value::Short(vec![800])),
+    );
+    writer.push_field(&camera);
+    writer.push_field(&iso);
+    let image = two_halves(8, 8);
+    for little in [false, true] {
+        let mut exif = Cursor::new(Vec::new());
+        writer.write(&mut exif, little).expect("facts");
+        let exif = exif.into_inner();
+        let mut png = Vec::new();
+        let mut encoder = PngEncoder::new(&mut png);
+        encoder.set_exif_metadata(exif.clone()).expect("facts");
+        encoder
+            .write_image(&image, 8, 8, ExtendedColorType::Rgba8)
+            .expect("a picture");
+        let mut webp = Vec::new();
+        let mut encoder = WebPEncoder::new_lossless(&mut webp);
+        encoder.set_exif_metadata(exif.clone()).expect("facts");
+        encoder
+            .write_image(&image, 8, 8, ExtendedColorType::Rgba8)
+            .expect("a picture");
+        for (bytes, kind) in [
+            (&png, PictureKind::Png),
+            (&webp, PictureKind::WebP),
+            (&exif, PictureKind::Tiff),
+            (&photo_with(8, 8, exif.clone()), PictureKind::Jpeg),
+        ] {
+            let read = facts(bytes, kind);
+            assert_eq!(read.camera.as_deref(), Some("ILCE-7M4"), "{kind:?}");
+            assert_eq!(read.iso, Some(800), "{kind:?}");
+            // Cut short anywhere, it is no harm.
+            for length in 0..bytes.len() {
+                let _ = facts(&bytes[..length], kind);
+            }
+        }
+    }
+}
+
+/// A TIFF of `tags` (number, kind, count and value or place), little end first, with `rest` where
+/// the places begin.
+fn tiff(tags: &[(u16, u16, u32, u32)], rest: &[u8]) -> Vec<u8> {
+    let mut bytes = b"II*\0\x08\0\0\0".to_vec();
+    bytes.extend(u16::try_from(tags.len()).expect("few").to_le_bytes());
+    for (tag, kind, count, value) in tags {
+        bytes.extend(tag.to_le_bytes());
+        bytes.extend(kind.to_le_bytes());
+        bytes.extend(count.to_le_bytes());
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend([0; 4]);
+    bytes.extend(rest);
+    bytes
+}
+
+/// Where the rest of a [`tiff`] of `tags` tags is.
+fn after(tags: u32) -> u32 {
+    8 + 2 + tags * 12 + 4
+}
+
+/// A text of nothing but its ends is copied for each of them by the library that reads such files.
+#[test]
+fn a_long_text_of_nothing_costs_nothing() {
+    let many = 48 * 1024 * 1024;
+    let place = after(4);
+    let tags = [271, 272, 0x8769, 0x8825].map(|tag| (tag, 2, many, place));
+    let bytes = tiff(&tags, &vec![0; many as usize]);
+    let started = Instant::now();
+    assert_eq!(facts(&bytes, PictureKind::Tiff), Facts::default());
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+/// The kinds of TIFF only the system reads: here one with a palette, turned by a quarter.
+#[test]
+fn a_tiff_with_a_palette_is_read_by_the_system() {
+    let place = after(11);
+    let mut palette = [0_u8; 3 * 256 * 2];
+    // Colour 1 is red and colour 2 blue: all the reds come first, then the greens, then the blues.
+    palette[2..4].fill(255);
+    palette[(2 * 256 + 2) * 2..][..2].fill(255);
+    let tags = [
+        (256, 4, 1, 4),
+        (257, 4, 1, 2),
+        (258, 3, 1, 8),
+        (259, 3, 1, 1),
+        (262, 3, 1, 3),
+        (273, 4, 1, place + 1536),
+        (274, 3, 1, 6),
+        (277, 3, 1, 1),
+        (278, 4, 1, 2),
+        (279, 4, 1, 8),
+        (320, 3, 3 * 256, place),
+    ];
+    let bytes = tiff(&tags, &[&palette[..], &[1, 1, 2, 2, 1, 1, 2, 2]].concat());
+    match shown(&bytes, PictureKind::Tiff) {
+        Ok(read) => {
+            assert_eq!((read.width, read.height), (2, 4));
+            // Its left half is on top.
+            assert!(close(pixel(&read.pixels, 0, 0), RED), "{read:?}");
+            assert!(close(pixel(&read.pixels, 1, 3), BLUE), "{read:?}");
+        }
+        Err(Refused::NoCodec) if !cfg!(any(windows, target_os = "macos")) => {}
+        Err(refused) => panic!("{refused:?}"),
+    }
+}
+
+/// One whose colours are weighed by their alpha already is not weighed twice.
+#[test]
+fn a_tiff_with_weighed_colours_has_its_own() {
+    for (weighed, wanted) in [(1, [200, 100, 0, 128]), (2, [100, 50, 0, 128])] {
+        let place = after(10);
+        let tags = [
+            (256, 4, 1, 2),
+            (257, 4, 1, 1),
+            (258, 3, 4, place + 8),
+            (259, 3, 1, 1),
+            (262, 3, 1, 2),
+            (273, 4, 1, place),
+            (277, 3, 1, 4),
+            (278, 4, 1, 1),
+            (279, 4, 1, 8),
+            (338, 3, 1, weighed),
+        ];
+        let rest = [100, 50, 0, 128, 0, 0, 0, 0, 8, 0, 8, 0, 8, 0, 8, 0];
+        let read = shown(&tiff(&tags, &rest), PictureKind::Tiff).expect("a picture");
+        let first = pixel(&read.pixels, 0, 0);
+        assert!(close(first, wanted), "{first:?}");
+        assert_eq!(pixel(&read.pixels, 1, 0)[3], 0);
+    }
+}
+
 #[test]
 fn broken_facts_leave_what_could_be_read() {
     let bytes = photo(
@@ -657,11 +832,17 @@ fn an_animation_gives_its_frames() {
 fn an_animation_past_its_budget_shows_its_first_frame() {
     let bytes = moving(40, 100, 50);
     let cancel = CancelToken::new();
-    let one = 100 * 100 * 4;
+    // Its pixels, and what is kept with them.
+    let one = 100 * 100 * 4 + 256;
     assert_eq!(
         motion(&bytes, PictureKind::Gif, Limits::VIEWER, 39 * one, &cancel),
         None
     );
+    // Many frames of next to nothing take more than their pixels.
+    let tiny = moving(200, 1, 50);
+    let pixels = 200 * 4;
+    let read = motion(&tiny, PictureKind::Gif, Limits::VIEWER, pixels, &cancel);
+    assert!(read.is_none());
     assert!(motion(&bytes, PictureKind::Gif, Limits::VIEWER, 40 * one, &cancel).is_some());
     let first = shown(&bytes, PictureKind::Gif).expect("a picture");
     assert!(close(pixel(&first.pixels, 5, 5), RED));
@@ -756,6 +937,188 @@ fn a_drawing_that_calls_itself_ends() {
     words.push_str("]><svg xmlns=\"http://www.w3.org/2000/svg\"><title>&e11;</title></svg>");
     let _ = shown(words.as_bytes(), PictureKind::Svg);
     assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+/// Drawings whose references lead back to where they began, in more steps than one or in ways that
+/// are handed down: each ended the program.
+#[test]
+fn a_drawing_whose_references_go_round_is_broken() {
+    let tile = r#"width="9" height="9" patternUnits="userSpaceOnUse""#;
+    let shape = |how: &str| format!(r#"<rect width="50" height="50" {how}/>"#);
+    let pattern = |id: &str, how: &str| {
+        let shape = shape(how);
+        format!(r#"<pattern id="{id}" {tile}>{shape}</pattern>"#)
+    };
+    let mask = |id: &str, how: &str| format!(r#"<mask id="{id}">{}</mask>"#, shape(how));
+    let clip = |id: &str, how: &str| format!(r#"<clipPath id="{id}">{}</clipPath>"#, shape(how));
+    let rounds = [
+        [
+            pattern("a", r#"fill="url(#b)""#),
+            pattern("b", r#"fill="url(#c)""#),
+            pattern("c", r#"fill="url(#a)""#),
+            shape(r#"fill="url(#a)""#),
+        ],
+        [
+            pattern("a", r#"fill="url(#b)""#),
+            pattern("b", r#"stroke="url(#a)""#),
+            String::new(),
+            shape(r#"fill="url(#a)""#),
+        ],
+        [
+            mask("a", r#"mask="url(#b)""#),
+            mask("b", r#"mask="url(#c)""#),
+            mask("c", r#"mask="url(#a)""#),
+            shape(r#"mask="url(#a)""#),
+        ],
+        [
+            mask("a", r#"fill="url(#b)""#),
+            pattern("b", r#"style="mask:url(#a)""#),
+            String::new(),
+            shape(r#"mask="url(#a)""#),
+        ],
+        [
+            clip("a", r#"clip-path="url(#b)""#),
+            clip("b", r#"clip-path="url(#c)""#),
+            clip("c", r#"clip-path="url(#a)""#),
+            shape(r#"clip-path="url(#a)""#),
+        ],
+        // What the pattern is in is painted with it, and so is what is in the pattern.
+        [
+            r#"<g fill="url(#a)">"#.to_owned(),
+            pattern("a", ""),
+            shape(""),
+            "</g>".to_owned(),
+        ],
+        [
+            "<style>rect { fill: url(#a) }</style>".to_owned(),
+            pattern("a", ""),
+            String::new(),
+            shape(""),
+        ],
+    ];
+    for round in rounds {
+        let read = shown(&drawing(&round.concat()), PictureKind::Svg);
+        assert_eq!(read, Err(Refused::Broken), "{round:?}");
+    }
+}
+
+/// `text`, packed.
+fn gzipped(text: &[u8]) -> Vec<u8> {
+    let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    packed.write_all(text).expect("packed");
+    packed.finish().expect("packed")
+}
+
+/// Small files that ask for gigabytes, or for hours: none of it may be begun.
+#[test]
+fn a_drawing_that_grows_as_it_is_read_is_refused() {
+    let started = Instant::now();
+    let refused = |name: &str, bytes: &[u8]| {
+        let read = shown(bytes, PictureKind::Svg);
+        assert_eq!(read, Err(Refused::TooLarge), "{name}");
+    };
+    // Each of these has ten of the one before it.
+    let tens = |first: &str, step: &dyn Fn(usize, &str) -> String, how: &str| {
+        let mut all = first.to_owned();
+        for at in 1..14 {
+            let shape = format!(r#"<rect width="9" height="9" {how}="url(#p{})"/>"#, at - 1);
+            all += &step(at, &shape.repeat(10));
+        }
+        let last = format!(r#"<rect width="9" height="9" {how}="url(#p13)"/>"#);
+        drawing(&format!("<defs>{all}</defs>{last}"))
+    };
+    let square = r#"<rect width="9" height="9"/>"#;
+    let patterns = tens(
+        &format!(r#"<pattern id="p0" width="1" height="1">{square}</pattern>"#),
+        &|at, inside| format!(r#"<pattern id="p{at}" width="1" height="1">{inside}</pattern>"#),
+        "fill",
+    );
+    refused("patterns", &patterns);
+    let masks = tens(
+        &format!(r#"<mask id="p0">{square}</mask>"#),
+        &|at, inside| format!(r#"<mask id="p{at}">{inside}</mask>"#),
+        "mask",
+    );
+    refused("masks", &masks);
+    // A long shape, many times.
+    let path = format!("M0 0{}", "h1v1".repeat(250_000));
+    let uses = r##"<use href="#a"/>"##.repeat(5000);
+    let shapes = drawing(&format!(r#"<defs><path id="a" d="{path}"/></defs>{uses}"#));
+    refused("shapes", &gzipped(&shapes));
+    let words = "abcdefgh ".repeat(200_000);
+    let words = drawing(&format!(r#"<text y="20" font-size="10">{words}</text>"#));
+    refused("words", &gzipped(&words));
+    // A name for a text, many times.
+    let name = "a".repeat(100_000);
+    let names = "&a;".repeat(100_000);
+    let names = format!(
+        r#"<!DOCTYPE svg [<!ENTITY a "{name}">]>
+        <svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><title>{names}</title></svg>"#
+    );
+    refused("names", names.as_bytes());
+    // Arcs so large that they are cut into pieces without end.
+    let arcs = [
+        r#"<path d="M0 0A1e300 1e300 0 1 1 1 1"/>"#,
+        r#"<path d="M0 0a1e-30 1 0 1 1 1e30 1"/>"#,
+        r#"<circle r="3e38"/>"#,
+        r#"<rect width="3e38" height="3e38" rx="1e38"/>"#,
+    ];
+    for arc in arcs {
+        refused(arc, &drawing(arc));
+    }
+    let wide = r#"<g font-size="1000em">"#.repeat(12);
+    let close = "</g>".repeat(12);
+    let round = drawing(&format!(r#"{wide}<circle r="1em"/>{close}"#));
+    refused("sizes", &round);
+    // A style for each of many things, written out for each.
+    let things = "a,".repeat(20_000);
+    let rules = "b:c;".repeat(20_000);
+    let styles = drawing(&format!("<style>{things}a{{{rules}}}</style>"));
+    refused("styles", &styles);
+    // One packed twice is no drawing.
+    let twice = gzipped(&gzipped(&drawing("")));
+    assert_eq!(shown(&twice, PictureKind::Svg), Err(Refused::Broken));
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+/// What designers do is not refused with it.
+#[test]
+fn a_drawing_with_references_shows() {
+    let inside = r##"
+        <style>.a, .b { stroke: url(#line) } #c > .a { opacity: .9 }</style>
+        <linearGradient id="base"><stop offset="0" stop-color="red"/><stop offset="1"/></linearGradient>
+        <linearGradient id="line" href="#base" x1="0" x2="0" y2="1"/>
+        <filter id="soft"><feGaussianBlur stdDeviation="1"/></filter>
+        <mask id="mask"><rect width="100%" height="100%" fill="url(#base)"/></mask>
+        <clipPath id="clip"><circle cx="50%" cy="50%" r="40%"/></clipPath>
+        <pattern id="dots" width="5" height="5" patternUnits="userSpaceOnUse">
+            <circle r="1" fill="url(#base)"/></pattern>
+        <marker id="end" markerWidth="4" markerHeight="4"><path d="M0 0L4 2L0 4z"/></marker>
+        <symbol id="sign" viewBox="0 0 10 10"><path class="b" d="M1 1a4 4 0 0 1 8 0z"/></symbol>
+        <rect width="100" height="50" fill="#ff0000"/>
+        <g id="c" clip-path="url(#clip)"><rect class="a" width="100" height="50" fill="url(#dots)"/></g>
+        <g mask="url(#mask)"><use href="#sign" width="20" height="20"/></g>
+        <use xlink:href="#sign" x="30" width="20" height="20" filter="url(#soft)"/>
+        <path d="M5 45H95" stroke="blue" marker-end="url(#end)" stroke-dasharray="2 1"/>
+        <text x="5" y="30" font-size="1.2em">words <tspan font-weight="bold">and</tspan> more</text>"##;
+    let read = shown(&drawing(inside), PictureKind::Svg).expect("a drawing");
+    assert_eq!(pixel(&read.pixels, 4, 480), RED);
+}
+
+/// A drawing whose size is no whole number of pixels is drawn to its edges.
+#[test]
+fn a_drawing_fills_its_pixels() {
+    for size in ["0.01", "0.25", "0.5", "1.4", "10.2", "24"] {
+        let bytes = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}"
+                viewBox="0 0 10 10"><rect width="10" height="10" fill="#ff0000"/></svg>"##
+        );
+        let read = shown(bytes.as_bytes(), PictureKind::Svg).expect("a drawing");
+        assert_eq!((read.pixels.width, read.pixels.height), (1024, 1024));
+        for (x, y) in [(0, 0), (1023, 0), (0, 1023), (1023, 1023)] {
+            assert_eq!(pixel(&read.pixels, x, y), RED, "{size}");
+        }
+    }
 }
 
 /// `deep` groups with `how` in each other, around a square as large as the drawing.
@@ -871,6 +1234,53 @@ fn a_layered_picture_shows_its_merged_one() {
     };
     let read = shown(&layered(grey, |_, _| 77), PictureKind::Psd).expect("a picture");
     assert_eq!(pixel(&read.pixels, 4, 1), [77, 77, 77, 255]);
+}
+
+/// One saved without its merged picture: what it keeps in that one's place is white.
+#[test]
+fn a_layered_picture_without_a_merged_one_shows_its_small_one() {
+    let note = |number: u16, name: &[u8], bytes: &[u8]| {
+        let mut note = b"8BIM".to_vec();
+        note.extend(number.to_be_bytes());
+        note.push(u8::try_from(name.len()).expect("a short name"));
+        note.extend(name);
+        if name.len().is_multiple_of(2) {
+            note.push(0);
+        }
+        note.extend(u32::try_from(bytes.len()).expect("few").to_be_bytes());
+        note.extend(bytes);
+        if bytes.len() % 2 == 1 {
+            note.push(0);
+        }
+        note
+    };
+    let jpeg = encoded(&two_halves(16, 8), ImageFormat::Jpeg);
+    let small = [&[0, 0, 0, 1][..], &[0; 24], &jpeg].concat();
+    let with = |merged: u8, small: &[u8]| {
+        let notes = [
+            note(1000, b"odd", &[1, 2, 3]),
+            note(1057, b"", &[0, 0, 0, 1, merged, 0]),
+            small.to_vec(),
+        ]
+        .concat();
+        let mut bytes = layered(LAYERED, |_, _| 255);
+        // The section of notes: its length and what is in it, after the header and the palette.
+        let length = u32::try_from(notes.len()).expect("few").to_be_bytes();
+        bytes.splice(30..37, [&length[..], &notes].concat());
+        shown(&bytes, PictureKind::Psd)
+    };
+    let small = note(1036, b"four", &small);
+    let read = with(0, &small).expect("a picture");
+    assert_eq!((read.width, read.height), (6, 2));
+    assert_eq!((read.pixels.width, read.pixels.height), (16, 8));
+    assert!(close(pixel(&read.pixels, 2, 4), RED));
+    assert!(close(pixel(&read.pixels, 13, 4), BLUE));
+    let read = with(1, &small).expect("a picture");
+    assert_eq!(
+        (read.pixels.width, pixel(&read.pixels, 0, 0)),
+        (6, [255; 4])
+    );
+    assert_eq!(with(0, &[]), Err(Refused::Broken));
 }
 
 #[test]

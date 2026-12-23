@@ -5,8 +5,9 @@
 
 use std::io::Cursor;
 
-use exif::{DateTime, Exif, In, Reader, Tag, Value};
+use exif::{DateTime, Reader};
 
+use crate::tags::{Tags, Value};
 use crate::{PictureKind, guarded};
 
 /// What a camera wrote about a photo. A fact the file does not hold, or that makes no sense, is
@@ -49,47 +50,116 @@ pub fn facts(bytes: &[u8], kind: PictureKind) -> Facts {
         return Facts::default();
     }
     guarded(|| {
-        let mut reader = Reader::new();
-        reader.continue_on_error(true);
-        let exif = reader
-            .read_from_container(&mut Cursor::new(bytes))
-            .or_else(|error| error.distill_partial_result(|_| {}))
-            .ok()?;
-        Some(of(&exif))
+        let carried;
+        let block = if let Some(block) = carried_plainly(bytes) {
+            block
+        } else {
+            carried = carried_deeply(bytes)?;
+            &carried[..]
+        };
+        of(Tags::of(block)?)
     })
     .flatten()
     .unwrap_or_default()
 }
 
-fn of(exif: &Exif) -> Facts {
-    Facts {
-        taken: taken(exif, Tag::DateTimeOriginal).or_else(|| taken(exif, Tag::DateTimeDigitized)),
-        camera: camera(text(exif, Tag::Make), text(exif, Tag::Model)),
-        lens: text(exif, Tag::LensModel),
-        exposure: fraction(exif, Tag::ExposureTime),
-        aperture: number(exif, Tag::FNumber),
-        focal: number(exif, Tag::FocalLength),
-        iso: value(exif, Tag::PhotographicSensitivity)
-            .and_then(|value| value.get_uint(0))
-            .filter(|iso| *iso > 0),
-        place: place(exif),
+/// The block of a file whose parts say their lengths, or that is such a block itself.
+fn carried_plainly(bytes: &[u8]) -> Option<&[u8]> {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if Tags::of(bytes).is_some() {
+        return Some(bytes);
     }
+    let part = |at: usize, count: usize| bytes.get(at..)?.get(..count);
+    let four = |at: usize| bytes.get(at..)?.first_chunk::<4>().copied();
+    if bytes.starts_with(PNG) {
+        let mut at = PNG.len();
+        loop {
+            let length = usize::try_from(u32::from_be_bytes(four(at)?)).ok()?;
+            if four(at + 4)? == *b"eXIf" {
+                return part(at + 8, length);
+            }
+            // Its length, its name and its checksum besides.
+            at = at.checked_add(length)?.checked_add(12)?;
+        }
+    }
+    if bytes.starts_with(b"RIFF") && part(8, 4)? == b"WEBP" {
+        let mut at = 12;
+        loop {
+            let length = usize::try_from(u32::from_le_bytes(four(at + 4)?)).ok()?;
+            if four(at)? == *b"EXIF" {
+                let block = part(at + 8, length)?;
+                // As a JPEG carries it, which some programs do here too.
+                return Some(block.strip_prefix(b"Exif\0\0").unwrap_or(block));
+            }
+            at = at.checked_add(length.next_multiple_of(2))?.checked_add(8)?;
+        }
+    }
+    None
 }
 
-fn value(exif: &Exif, tag: Tag) -> Option<&Value> {
-    exif.get_field(tag, In::PRIMARY).map(|field| &field.value)
+/// The block of a JPEG or a HEIF: the library takes no more than 128 KB for it.
+fn carried_deeply(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.starts_with(b"\xff\xd8") {
+        return exif::get_exif_attr_from_jpeg(&mut Cursor::new(bytes)).ok();
+    }
+    let mut reader = Reader::new();
+    reader.continue_on_error(true);
+    let exif = reader
+        .read_from_container(&mut Cursor::new(bytes))
+        .or_else(|error| error.distill_partial_result(|_| {}))
+        .ok()?;
+    Some(exif.buf().to_vec())
 }
 
-fn ascii(exif: &Exif, tag: Tag) -> Option<&[u8]> {
-    match value(exif, tag)? {
-        Value::Ascii(texts) => texts.first().map(Vec::as_slice),
-        _ => None,
-    }
+/// The numbers of what is looked for: in the first directory, in the one of how a photo was taken,
+/// and in the one of where.
+mod tag {
+    pub const MAKER: u16 = 0x010f;
+    pub const MODEL: u16 = 0x0110;
+    pub const HOW: u16 = 0x8769;
+    pub const WHERE: u16 = 0x8825;
+
+    pub const EXPOSURE: u16 = 0x829a;
+    pub const APERTURE: u16 = 0x829d;
+    pub const ISO: u16 = 0x8827;
+    pub const TAKEN: u16 = 0x9003;
+    pub const DIGITIZED: u16 = 0x9004;
+    pub const FOCAL: u16 = 0x920a;
+    pub const LENS: u16 = 0xa434;
+
+    pub const NORTH_OR_SOUTH: u16 = 1;
+    pub const NORTH: u16 = 2;
+    pub const EAST_OR_WEST: u16 = 3;
+    pub const EAST: u16 = 4;
+}
+
+fn of(tags: Tags<'_>) -> Option<Facts> {
+    let first = tags.first()?;
+    let told = |tag| tags.value(first, tag);
+    let how = told(tag::HOW).and_then(Value::number);
+    let how = |tag| tags.value(how?, tag);
+    let place = told(tag::WHERE).and_then(Value::number);
+    let place = |tag| tags.value(place?, tag);
+    Some(Facts {
+        taken: taken(how(tag::TAKEN)).or_else(|| taken(how(tag::DIGITIZED))),
+        camera: camera(text(told(tag::MAKER)), text(told(tag::MODEL))),
+        lens: text(how(tag::LENS)),
+        exposure: fraction(how(tag::EXPOSURE)),
+        aperture: number(how(tag::APERTURE)),
+        focal: number(how(tag::FOCAL)),
+        iso: how(tag::ISO).and_then(Value::number).filter(|iso| *iso > 0),
+        place: placed(
+            degrees(place(tag::NORTH), place(tag::NORTH_OR_SOUTH), b"S", 90.0),
+            degrees(place(tag::EAST), place(tag::EAST_OR_WEST), b"W", 180.0),
+        ),
+    })
 }
 
 /// A name: without the spaces some cameras fill it up with, and without what would break a line.
-fn text(exif: &Exif, tag: Tag) -> Option<String> {
-    let text = String::from_utf8_lossy(ascii(exif, tag)?);
+fn text(value: Option<Value<'_>>) -> Option<String> {
+    let text = value?.text()?;
+    // A letter takes four bytes at most.
+    let text = String::from_utf8_lossy(&text[..text.len().min(4 * LONGEST_NAME)]);
     let shown: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -113,8 +183,8 @@ fn camera(maker: Option<String>, model: Option<String>) -> Option<String> {
     }
 }
 
-fn taken(exif: &Exif, tag: Tag) -> Option<Taken> {
-    let date = DateTime::from_ascii(ascii(exif, tag)?).ok()?;
+fn taken(value: Option<Value<'_>>) -> Option<Taken> {
+    let date = DateTime::from_ascii(value?.text()?).ok()?;
     let sound = date.year >= 1800
         && (1..=12).contains(&date.month)
         && (1..=31).contains(&date.day)
@@ -131,43 +201,44 @@ fn taken(exif: &Exif, tag: Tag) -> Option<Taken> {
     })
 }
 
-fn fraction(exif: &Exif, tag: Tag) -> Option<(u32, u32)> {
-    match value(exif, tag)? {
-        Value::Rational(values) => values
-            .first()
-            .filter(|value| value.num > 0 && value.denom > 0)
-            .map(|value| (value.num, value.denom)),
-        _ => None,
-    }
+fn fraction(value: Option<Value<'_>>) -> Option<(u32, u32)> {
+    value?
+        .fraction(0)
+        .filter(|(above, below)| *above > 0 && *below > 0)
 }
 
-fn number(exif: &Exif, tag: Tag) -> Option<f64> {
-    fraction(exif, tag).map(|(above, below)| f64::from(above) / f64::from(below))
+fn number(value: Option<Value<'_>>) -> Option<f64> {
+    fraction(value).map(|(above, below)| f64::from(above) / f64::from(below))
 }
 
-fn place(exif: &Exif) -> Option<(f64, f64)> {
-    let north = degrees(exif, Tag::GPSLatitude, Tag::GPSLatitudeRef, b"S", 90.0)?;
-    let east = degrees(exif, Tag::GPSLongitude, Tag::GPSLongitudeRef, b"W", 180.0)?;
+fn placed(north: Option<f64>, east: Option<f64>) -> Option<(f64, f64)> {
+    let (north, east) = (north?, east?);
     // Where a camera without a fix says it is.
     (north != 0.0 || east != 0.0).then_some((north, east))
 }
 
 /// Degrees, minutes and seconds as degrees, below zero when `side` says `below`.
-fn degrees(exif: &Exif, tag: Tag, side: Tag, below: &[u8], most: f64) -> Option<f64> {
-    let Value::Rational(parts) = value(exif, tag)? else {
-        return None;
-    };
+fn degrees(
+    value: Option<Value<'_>>,
+    side: Option<Value<'_>>,
+    below: &[u8],
+    most: f64,
+) -> Option<f64> {
+    let value = value?;
+    value.fraction(0)?;
     let mut degrees = 0.0;
-    for (part, size) in parts.iter().zip([1.0, 60.0, 3600.0]) {
-        if part.denom == 0 {
+    for (index, size) in [1.0, 60.0, 3600.0].into_iter().enumerate() {
+        // One without minutes or seconds is whole.
+        let (above, under) = value.fraction(index).unwrap_or((0, 1));
+        if under == 0 {
             return None;
         }
-        degrees += part.to_f64() / size;
+        degrees += f64::from(above) / f64::from(under) / size;
     }
-    if parts.is_empty() || !(0.0..=most).contains(&degrees) {
+    if !(0.0..=most).contains(&degrees) {
         return None;
     }
-    Some(if ascii(exif, side) == Some(below) {
+    Some(if side.and_then(Value::text) == Some(below) {
         -degrees
     } else {
         degrees

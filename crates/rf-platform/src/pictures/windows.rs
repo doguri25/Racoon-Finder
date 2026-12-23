@@ -175,6 +175,7 @@ fn turn(
             .or_else(|| noted(frame, w!("/ifd/{ushort=274}")))
             .filter(|turn| (5..=8).contains(turn) && size.0 > size.1)
             .unwrap_or(1),
+        Start::Tiff => noted(frame, w!("/ifd/{ushort=274}")).unwrap_or(1),
         // JPEG XL's own library turns what it gives.
         Start::JpegXl => 1,
     }

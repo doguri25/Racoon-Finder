@@ -4794,6 +4794,8 @@ dependencies = [
  "resvg",
  "rf-platform",
  "rf-vfs",
+ "simplecss",
+ "svgtypes",
  "tempfile",
 ]
 
