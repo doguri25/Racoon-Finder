@@ -184,7 +184,8 @@ fn the_progress_says_when_it_checks_and_never_goes_back() {
             seen.lock().unwrap().push(entry);
         }
     };
-    let vfs = rf_vfs::Vfs::with_local();
+    // A clone is not checked.
+    let vfs = FaultyProvider::local(Vec::new()).vfs();
     let env = ExecEnv::new(&vfs, &NonInteractive).on_event(&note);
     let job = checked(TransferMode::Copy, &[a], &f.dst, Verify::Xxh3);
     let r = execute(JobId::generate(), &job, &env);

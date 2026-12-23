@@ -13,6 +13,7 @@ mod pack;
 mod partial;
 mod repack;
 mod scan;
+mod shortcuts;
 mod simple;
 #[cfg(all(test, unix))]
 mod swapping;
@@ -46,9 +47,11 @@ use crate::resolver::{ErrorAction, PasswordAsk, Resolver};
 use crate::spec::{ConflictPolicy, ErrorPolicy, JobKind, JobSpec, Partial, TransferSpec, Verify};
 
 use self::away::Places;
+
 use self::file::Source;
 use self::hands::Piece;
 use self::lately::Lately;
+use self::shortcuts::Shortcuts;
 
 pub use self::ahead::LargeFiles;
 pub use self::away::{Missing, Patience};
@@ -749,6 +752,7 @@ pub(crate) struct Ctx<'e> {
     coming: HashSet<Vec<String>>,
     runs: Runs,
     places: Places,
+    shortcuts: Shortcuts,
     lately: Lately,
 }
 
@@ -905,6 +909,7 @@ impl<'e> Ctx<'e> {
             coming: HashSet::new(),
             runs: Runs::default(),
             places: Places::default(),
+            shortcuts: Shortcuts::default(),
             lately: Lately::default(),
         }
     }

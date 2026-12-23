@@ -4,6 +4,7 @@ pub mod attrs;
 pub mod bounded;
 pub mod bundle;
 pub mod clipboard;
+pub mod clones;
 pub mod desktop;
 pub mod direct;
 pub mod disk;
@@ -20,6 +21,7 @@ pub mod pictures;
 pub mod player;
 pub mod print;
 pub mod running;
+pub mod server_copy;
 pub mod shell;
 pub mod sparse;
 pub mod thumbs;
@@ -37,6 +39,7 @@ pub use attrs::{
 pub use bundle::{
     TrashBlock, app_bundle_of, can_trash_app_bundle, move_app_bundle_to_trash, trash_block_by_path,
 };
+pub use clones::{Shortcut, clone_file};
 pub use direct::{Block, Direct};
 pub use disk::{DiskId, disk_of};
 pub use fileid::{file_identity, metadata_identity, resolved_file_identity};
@@ -56,6 +59,7 @@ pub use meta::{
 pub use mount::Mount;
 pub use natural::{NaturalKey, natural_cmp, portable_natural_cmp};
 pub use running::hold_named_mutex;
+pub use server_copy::copy_on_server;
 pub use sparse::{DataRanges, data_ranges, file_data_ranges, mark_sparse};
 pub use thumbs::{
     Thumb, ThumbOutcome, bgra_to_rgba_rows, fit_within, os_thumbnail, supports_os_thumbnails,

@@ -12,6 +12,8 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "macos")]
+pub(crate) use self::macos::unlock;
 #[cfg(windows)]
 use self::windows as imp;
 

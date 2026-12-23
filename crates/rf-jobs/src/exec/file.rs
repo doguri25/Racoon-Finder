@@ -14,6 +14,7 @@ use super::check::{self, Sum, Tally};
 use super::desk::Desk;
 use super::lately::Committed;
 use super::partial::{self, Begun, Notes};
+use super::shortcuts::{OnServer, copy_on_server};
 use super::{At, COPY_CHUNK, Ctx, Failed, Temp, TempGuard};
 use crate::preflight::check_path_len;
 use crate::report::{FailureReason, Stage};
@@ -80,6 +81,11 @@ struct Goal<'a> {
 /// back from its disk before it gets its name (see [`check::read_back`]). One that is not what was
 /// written is removed and made again, up to [`check::TRIES`] times in all; that it had to be is a
 /// `Stage::Verify` warning (`CopiedAgain`) once a copy is right.
+///
+/// Where there is a way to copy `from` without reading it, that is taken (see
+/// [`shortcuts`](super::shortcuts)). A copy that shares the blocks of `from` is not checked: what would be
+/// read is what is in `from`. That of a server would have to be fetched for it, so a job that checks its
+/// copies has none made by servers.
 ///
 /// A large file that an earlier run of the job was cut off in is gone on with where it ends, and one
 /// that the app's end cuts off now stays for a later run (see [`partial`]).
@@ -203,6 +209,8 @@ fn copy_once(ctx: &mut Ctx<'_>, from: Source<'_>, goal: Goal<'_>) -> Result<(), 
     let reader = src.open_read(source).map_err(open_failed)?;
     let (tmp, begun) = if let Some(left) = partial::take_up(ctx, from, dst, target)? {
         left
+    } else if let Some(done) = shortcut_once(ctx, from, goal, &tmp) {
+        return done;
     } else {
         let begun = Begun::new(ctx, from, dst, &tmp)?;
         (tmp, begun)
@@ -221,6 +229,43 @@ fn copy_once(ctx: &mut Ctx<'_>, from: Source<'_>, goal: Goal<'_>) -> Result<(), 
     done
 }
 
+/// [`copy_once`] for a file that need not be read for it. `None` when it must be, and nothing was made.
+fn shortcut_once(
+    ctx: &mut Ctx<'_>,
+    from: Source<'_>,
+    goal: Goal<'_>,
+    tmp: &VPath,
+) -> Option<Result<(), Failed>> {
+    let dst = goal.dst;
+    let made = if let Some(cloned) = ctx.shortcuts.clone_file(from, dst, tmp) {
+        // That it was there at once says nothing of how fast the next file is copied.
+        cloned.map(|length| ctx.pass_over(length, from.path))
+    } else {
+        let (before, verify) = (ctx.counted(), ctx.check.by);
+        match copy_on_server(ctx, verify, from, dst, tmp) {
+            OnServer::Tried(copied) => copied,
+            OnServer::No { .. } => {
+                ctx.take_back_to(before);
+                return None;
+            }
+        }
+    };
+    let mut guard = TempGuard::new(ctx, dst, tmp, Some(from.path));
+    let mut done = made.and_then(|()| {
+        if dst.write_out(tmp).at(Stage::Write)?.is_some() {
+            dst.flush_drive(tmp).at(Stage::Write)?;
+        }
+        finish_made(ctx, from, goal, tmp)
+    });
+    if done
+        .as_mut()
+        .map_or_else(|failed| ctx.sweeps(failed, tmp), |()| true)
+    {
+        guard.disarm();
+    }
+    Some(done)
+}
+
 /// The rest of the copy of the file `from`, whose temporary file `tmp` is `begun`: its content, the
 /// check of it, its metadata and its name.
 fn finish_copy(
@@ -231,12 +276,7 @@ fn finish_copy(
     begun: Begun,
     tmp: &VPath,
 ) -> Result<(), Failed> {
-    let Source {
-        provider: src,
-        path: source,
-        ..
-    } = from;
-    let Goal { dst, target, .. } = goal;
+    let dst = goal.dst;
     // The writer is closed before the guard of the caller removes the file (Windows does not remove an
     // open file).
     let large = Large::of(ctx, from, dst, tmp);
@@ -245,16 +285,26 @@ fn finish_copy(
     writer.finish().at(Stage::Write)?;
     drop(reader);
     if let Some(written) = sum {
-        check::read_back(ctx, dst, tmp, source, &written).inspect_err(|failed| {
+        check::read_back(ctx, dst, tmp, from.path, &written).inspect_err(|failed| {
             if let Some(mut notes) = notes {
                 notes.cut_off(ctx, failed);
             }
         })?;
     }
+    finish_made(ctx, from, goal, tmp)
+}
 
-    dress(from, dst, tmp).tell(ctx, source, target);
+/// Gives the temporary file `tmp`, which has the content of `from` and is durable, all else that has, and
+/// its name.
+fn finish_made(
+    ctx: &mut Ctx<'_>,
+    from: Source<'_>,
+    goal: Goal<'_>,
+    tmp: &VPath,
+) -> Result<(), Failed> {
+    dress(from, goal.dst, tmp).tell(ctx, from.path, goal.target);
     if let Some(folder) = goal.own_folder {
-        refuse_own_folder(src, folder, tmp, source)?;
+        refuse_own_folder(from.provider, folder, tmp, from.path)?;
     }
     give_name_and_attributes(ctx, from, goal, tmp)
 }

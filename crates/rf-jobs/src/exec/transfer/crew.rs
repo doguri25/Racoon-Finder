@@ -43,6 +43,7 @@ use crate::exec::desk::Desk;
 use crate::exec::file::Source;
 use crate::exec::hands::{self, Hands, Kept, Piece, Said, Task, Written};
 use crate::exec::scan::{Plan, Planned};
+use crate::exec::shortcuts::Shortcuts;
 use crate::exec::{At, Attempt, Ctx, Failed, Stopped, Temp, fold_path};
 use crate::preflight::{FsKind, check_path_len};
 use crate::report::{FailureReason, Stage};
@@ -245,6 +246,10 @@ impl Desk for Own<'_, '_> {
     fn is_cut_off(&self) -> bool {
         self.ctx.env.control.is_cut_off()
     }
+
+    fn shortcuts(&self) -> &Shortcuts {
+        &self.ctx.shortcuts
+    }
 }
 
 impl Crew {
@@ -258,7 +263,7 @@ impl Crew {
             return None;
         }
         Some(Crew {
-            hands: Hands::new(ctx.env.control.clone(), ctx.check.by),
+            hands: Hands::new(ctx.env.control.clone(), ctx.check.by, ctx.shortcuts.clone()),
             steps: Vec::new(),
             open: 0,
             folders: HashSet::new(),

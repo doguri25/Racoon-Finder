@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use common::*;
 use rf_core::ErrorKind;
-use rf_jobs::testkit::{temp_files, tree};
+use rf_jobs::testkit::{FaultyProvider, temp_files, tree};
 use rf_jobs::{
     Control, ExecEnv, ExecEvent, JobId, NonInteractive, Outcome, Stage, Totals, execute,
 };
@@ -103,7 +103,8 @@ fn cancel_mid_file_removes_the_temp_file() {
             c2.cancel();
         }
     };
-    let (vfs, res) = (Vfs::with_local(), NonInteractive);
+    // A clone would be there at once.
+    let (vfs, res) = (FaultyProvider::local(Vec::new()).vfs(), NonInteractive);
     let r = execute(
         JobId::generate(),
         &copy(std::slice::from_ref(&a), &f.dst),
@@ -135,7 +136,8 @@ fn pause_holds_the_copy_until_resume() {
                     tx.send(()).unwrap();
                 }
             };
-            let (vfs, res) = (Vfs::with_local(), NonInteractive);
+            // A clone would be there at once.
+            let (vfs, res) = (FaultyProvider::local(Vec::new()).vfs(), NonInteractive);
             execute(
                 JobId::generate(),
                 &copy(&[src], &dst),

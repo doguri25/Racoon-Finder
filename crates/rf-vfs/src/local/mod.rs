@@ -7,12 +7,12 @@ mod watch;
 use std::ffi::OsString;
 use std::fs::{FileType, Metadata, OpenOptions};
 use std::io::Read;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use rf_core::{Entry, EntryKind, Error, Result, Scheme, VPath};
-use rf_platform::{DiskId, Medium, Mount, TrashStamp};
+use rf_platform::{DiskId, Medium, Mount, Shortcut, TrashStamp};
 
 use crate::cancel::CancelToken;
 use crate::pack::{MakeMode, MakeStream};
@@ -175,6 +175,19 @@ impl Provider for LocalProvider {
 
     fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>> {
         ops::open_write(path, mode)
+    }
+
+    fn clone_file(&self, from: &VPath, to: &VPath) -> Result<Shortcut> {
+        rf_platform::clone_file(from, to)
+    }
+
+    fn copy_on_server(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        passed: &mut dyn FnMut(u64) -> ControlFlow<()>,
+    ) -> Result<Shortcut> {
+        rf_platform::copy_on_server(from, to, passed)
     }
 
     fn write_out(&self, path: &VPath) -> Result<Option<u64>> {

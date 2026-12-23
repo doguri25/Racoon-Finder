@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs::ReadDir;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -15,7 +15,8 @@ use rf_core::{Entry, Error, Result, Scheme, VPath, VolumeId};
 use rf_vfs::{
     CancelToken, Capabilities, DataRanges, DeleteMode, Deleted, DiskId, DiskSpace, LinkTarget,
     LocalProvider, MakeMode, MakeStream, Medium, MetadataPatch, Mount, Password, Provider,
-    ReadStream, RenameMode, TrashItem, Vfs, WatchHandle, WatchSink, WriteMode, WriteStream,
+    ReadStream, RenameMode, Shortcut, TrashItem, Vfs, WatchHandle, WatchSink, WriteMode,
+    WriteStream,
 };
 
 use crate::conflict::{Conflict, ConflictAnswer};
@@ -471,6 +472,14 @@ pub enum Fault {
     DriveHasCache,
     /// `flush_drive` number `call` (counted from 0) fails with `injected flush failure`.
     FailFlush { call: usize },
+    /// Files can be cloned, whatever the file system under it can. Without it none can.
+    Clones,
+    /// A clone of the file `name` is made and then fails with `injected clone failure`.
+    FailClone { name: OsString },
+    /// Everything is on one server, which copies its own files, a MiB at a time.
+    Server,
+    /// After the first MiB of a file the [`Fault::Server`] gives up.
+    ServerGivesUp,
 }
 
 impl Fault {
@@ -522,6 +531,10 @@ struct Counters {
     late_file_made: bool,
     /// How often `flush_drive` was called.
     flushes: usize,
+    /// How often `clone_file` was called.
+    clones: usize,
+    /// How often `copy_on_server` was called.
+    on_server: usize,
     did: Vec<Did>,
     /// The names a [`Fault::FailDeleteOnce`] has refused a delete of.
     refused_once: HashSet<OsString>,
@@ -724,6 +737,16 @@ impl FaultyProvider {
     /// How often `flush_drive` was called.
     pub fn flushes(&self) -> usize {
         self.counters().flushes
+    }
+
+    /// How often `clone_file` was called.
+    pub fn clones(&self) -> usize {
+        self.counters().clones
+    }
+
+    /// How often `copy_on_server` was called.
+    pub fn on_server(&self) -> usize {
+        self.counters().on_server
     }
 
     /// The names that were given, written out and taken away, in the order that was done.
@@ -1104,6 +1127,67 @@ impl Provider for FaultyProvider {
         let file = self.next_write();
         let inner = self.inner.open_write(path, mode)?;
         Ok(Box::new(self.faulty(inner, path, file)))
+    }
+
+    fn clone_file(&self, from: &VPath, to: &VPath) -> Result<Shortcut> {
+        self.reach(from)?;
+        self.reach(to)?;
+        self.counters().clones += 1;
+        if !self.faults.contains(&Fault::Clones) {
+            return Ok(Shortcut::NotHere);
+        }
+        let mut cloned = self.inner.clone_file(from, to)?;
+        if cloned == Shortcut::NotHere {
+            let mut source = self.inner.open_read(from)?;
+            let mut made = self.inner.open_write(to, WriteMode::CreateNew)?;
+            let length = io::copy(&mut source, &mut made)
+                .map_err(|e| Error::io("clone_file", to.clone(), e))?;
+            made.finish()?;
+            cloned = Shortcut::Taken(length);
+        }
+        let name = from.file_name().unwrap_or_default().to_owned();
+        if self.faults.contains(&Fault::FailClone { name }) {
+            let error = io::Error::other("injected clone failure");
+            return Err(Error::io("clone_file", to.clone(), error));
+        }
+        Ok(cloned)
+    }
+
+    fn copy_on_server(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        passed: &mut dyn FnMut(u64) -> ControlFlow<()>,
+    ) -> Result<Shortcut> {
+        self.reach(from)?;
+        self.reach(to)?;
+        self.counters().on_server += 1;
+        if !self.faults.contains(&Fault::Server) {
+            return Ok(Shortcut::NotHere);
+        }
+        let broken = |e| Error::io("copy_on_server", to.clone(), e);
+        let mut source = self.inner.open_read(from)?;
+        let mut made = self.inner.open_write(to, WriteMode::CreateNew)?;
+        let mut length = 0;
+        loop {
+            let got = io::copy(&mut (&mut source).take(1 << 20), &mut made).map_err(broken)?;
+            if got == 0 {
+                break;
+            }
+            length += got;
+            let goes_on = passed(length).is_continue();
+            if !goes_on || self.faults.contains(&Fault::ServerGivesUp) {
+                drop(made);
+                self.inner.delete_leaf(to)?;
+                return if goes_on {
+                    Ok(Shortcut::NotThis)
+                } else {
+                    Err(Error::Cancelled)
+                };
+            }
+        }
+        made.finish()?;
+        Ok(Shortcut::Taken(length))
     }
 
     fn write_out(&self, path: &VPath) -> Result<Option<u64>> {

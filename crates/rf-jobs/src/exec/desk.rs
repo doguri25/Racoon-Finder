@@ -3,6 +3,7 @@
 use rf_core::VPath;
 
 use super::Ctx;
+use super::shortcuts::Shortcuts;
 use crate::spec::Partial;
 
 /// Whoever hears how the content of a file goes by, and may stop it: the job itself, or a hand that
@@ -20,6 +21,9 @@ pub(super) trait Desk {
 
     /// Whether the job was cancelled to go on another time.
     fn is_cut_off(&self) -> bool;
+
+    /// What the job knows of where there are ways to copy a file without reading it.
+    fn shortcuts(&self) -> &Shortcuts;
 }
 
 impl Desk for Ctx<'_> {
@@ -37,5 +41,9 @@ impl Desk for Ctx<'_> {
 
     fn is_cut_off(&self) -> bool {
         self.env.control.is_cut_off()
+    }
+
+    fn shortcuts(&self) -> &Shortcuts {
+        &self.shortcuts
     }
 }

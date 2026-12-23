@@ -26,7 +26,8 @@ pub use provider::{
 };
 pub use registry::Vfs;
 pub use rf_platform::{
-    Block, DataRanges, DiskId, DiskSpace, Medium, Mount, RootKind, TrashId, TrashItem, TrashStamp,
+    Block, DataRanges, DiskId, DiskSpace, Medium, Mount, RootKind, Shortcut, TrashId, TrashItem,
+    TrashStamp,
 };
 pub use shell::{
     Drive, DriveRow, DriveSource, ShellColumn, ShellPlace, ShellProvider, SystemDrives,

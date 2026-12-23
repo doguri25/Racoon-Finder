@@ -2,12 +2,14 @@
 
 use std::fmt::{self, Debug};
 use std::io::{self, Read, Seek, Write};
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 use rf_core::{Attributes, Entry, EntryKind, Error, Result, Scheme, VPath};
-pub use rf_platform::{DataRanges, DiskId, DiskSpace, Medium, Mount, TrashItem, TrashStamp};
+pub use rf_platform::{
+    DataRanges, DiskId, DiskSpace, Medium, Mount, Shortcut, TrashItem, TrashStamp,
+};
 
 use crate::cancel::CancelToken;
 use crate::pack::{Changes, MakeMode, MakeStream, PackHow, Packing};
@@ -382,6 +384,31 @@ pub trait Provider: Send + Sync + Debug {
     }
     /// The data is durable only after `WriteStream::finish` returns `Ok`.
     fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>>;
+
+    /// Makes `to` a file with the content of `from`, both of this provider, without copying it: the two
+    /// share it until one is written to. What else `to` has is not to be relied on, and like after
+    /// [`WriteStream::leave`] it is durable only after [`write_out`](Self::write_out).
+    ///
+    /// Nothing is replaced, and nothing was made unless the answer is `Taken` or an error: after an error,
+    /// what is at `to` was made by this. The default implementation is `NotHere`.
+    fn clone_file(&self, from: &VPath, to: &VPath) -> Result<Shortcut> {
+        let _ = (from, to);
+        Ok(Shortcut::NotHere)
+    }
+
+    /// Has the server that keeps both `from` and the folder of `to` make `to`, as
+    /// [`clone_file`](Self::clone_file) does, so that the content of `from` does not go to this computer and
+    /// back. `passed` hears from time to time how many bytes of it are done, and says whether to go on: when
+    /// not, this fails with `Error::Cancelled`. The default implementation is `NotHere`.
+    fn copy_on_server(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        passed: &mut dyn FnMut(u64) -> ControlFlow<()>,
+    ) -> Result<Shortcut> {
+        let _ = (from, to, passed);
+        Ok(Shortcut::NotHere)
+    }
 
     /// Writes the file at `path`, which `WriteStream::leave` has closed, out to its drive. `Some` when
     /// the drive may still have some of it in its own cache: it is durable once

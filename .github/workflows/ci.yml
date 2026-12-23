@@ -6,9 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       measure:
-        description: "Only measure how fast files are copied (crates/rf-jobs/examples/pace.rs)"
+        description: "Only measure how fast files are copied (crates/rf-jobs/examples)"
         type: boolean
         default: false
+      gigabytes:
+        description: "How large the large file is that is copied for it, 0 for none"
+        type: number
+        default: 2
 
 permissions:
   contents: read
@@ -52,6 +56,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
+        env:
+          # The disks of macOS can have files share their blocks.
+          RF_TEST_CLONES: ${{ runner.os == 'macOS' && runner.temp || '' }}
       # The hosted runners have a logged-in desktop with a clipboard. Blocking since it passed on
       # every runner (Windows x64, Windows ARM, macOS 15) at fef2842.
       - name: real clipboard round trips
@@ -67,6 +74,46 @@ jobs:
           name: macos-crash-reports
           path: ~/Library/Logs/DiagnosticReports/*.ips
           if-no-files-found: ignore
+
+  # What only some disks can: files that share their blocks (ReFS, which a Dev Drive is), and a server that
+  # copies its own files (this machine is one to itself). The macOS runners have it all in `test`.
+  disks:
+    if: ${{ !inputs.measure }}
+    name: disks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v7
+      - name: make a volume of ReFS and find the share
+        shell: pwsh
+        run: |
+          $disk = "$env:RUNNER_TEMP\refs.vhdx"
+          @"
+          create vdisk file="$disk" maximum=61440 type=expandable
+          attach vdisk
+          create partition primary
+          assign letter=R
+          "@ | Set-Content -Encoding ascii "$env:RUNNER_TEMP\refs.txt"
+          diskpart /s "$env:RUNNER_TEMP\refs.txt"
+          if ($LASTEXITCODE -ne 0) { throw "diskpart: $LASTEXITCODE" }
+          Format-Volume -DriveLetter R -FileSystem ReFS -DevDrive -Force
+          New-Item -ItemType Directory R:\temp | Out-Null
+          fsutil fsinfo volumeinfo R:
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\served" | Out-Null
+          $served = "\\localhost\" + $env:RUNNER_TEMP.Replace(":", "$") + "\served"
+          if (-not (Test-Path $served)) { throw "$served is not there" }
+          "RF_TEST_CLONES=R:\temp", "RF_TEST_SERVER=$served" | Add-Content $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --no-run -p rf-platform -p rf-vfs -p rf-jobs
+      - run: cargo test --locked --no-fail-fast -p rf-platform -p rf-vfs -p rf-jobs
+        env:
+          TMP: R:\temp
+          TEMP: R:\temp
 
   # By hand only: the numbers depend on the machine of the day, so nothing is decided by them here.
   measure:
@@ -84,11 +131,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: measure
-      - run: cargo build --release --locked -p rf-jobs --example pace
+      - run: cargo build --release --locked -p rf-jobs --example pace --example steps
+      - name: what looks at every file
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Get-MpComputerStatus | Format-List AMRunningMode, RealTimeProtectionEnabled
+        continue-on-error: true
       # The folder for temporary files and the one of the user are on two disks where there are two.
       - name: measure
         shell: bash
-        run: ./target/release/examples/pace "$RUNNER_TEMP/pace-from" "$HOME/pace-to" 2 3
+        run: |
+          ./target/release/examples/steps "$RUNNER_TEMP/steps"
+          ./target/release/examples/steps "$HOME/steps"
+          ./target/release/examples/pace "$RUNNER_TEMP/pace-from" "$HOME/pace-to" ${{ inputs.gigabytes }} 3
 
   deny:
     if: ${{ !inputs.measure }}

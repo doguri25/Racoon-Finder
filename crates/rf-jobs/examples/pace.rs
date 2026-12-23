@@ -6,9 +6,10 @@
 //! pace <source-dir> <target-dir> [<GB> [<rounds>]]
 //! ```
 //!
-//! It makes a file of so many GB (2 by default) and 10,000 small ones in the source folder, copies them
+//! It makes a file of so many GB (2 by default, none for 0) and 10,000 small ones in the source folder, copies them
 //! to the target folder again and again, each way in turn, and removes all of it. Both folders are made.
-//! Take a release build.
+//! Only what the app and the system do themselves may be a clone, where the disk can have files share their
+//! blocks. Take a release build.
 
 use std::error::Error;
 use std::fs::{self, File};
@@ -18,6 +19,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use rf_core::VPath;
+use rf_jobs::testkit::{Fault, FaultyProvider};
 use rf_jobs::{
     ExecEnv, JobId, JobSpec, LargeFiles, NonInteractive, Outcome, TransferMode, TransferOptions,
     TransferSpec, Verify, execute,
@@ -55,13 +57,15 @@ fn main() -> Outcomes<()> {
     fs::create_dir_all(&to)?;
     println!("from {:?} to {:?}", medium_of(&from), medium_of(&to));
 
-    let large = from.join("pace-large.bin");
-    fill(&large, gigabytes)?;
-    println!("\nOne file of {gigabytes} GB, MB/s:");
-    in_turn(&large_ways(&large, &to), rounds, &to, |time| {
-        f64::from(gigabytes * 1024) / time.as_secs_f64()
-    })?;
-    fs::remove_file(&large)?;
+    if gigabytes > 0 {
+        let large = from.join("pace-large.bin");
+        fill(&large, gigabytes)?;
+        println!("\nOne file of {gigabytes} GB, MB/s:");
+        in_turn(&large_ways(&large, &to), rounds, &to, |time| {
+            f64::from(gigabytes * 1024) / time.as_secs_f64()
+        })?;
+        fs::remove_file(&large)?;
+    }
 
     let small = from.join("pace-small");
     fill_small(&small)?;
@@ -92,7 +96,8 @@ fn large_ways<'a>(large: &'a Path, to: &'a Path) -> Vec<Way<'a>> {
                 .open(to.join("copy.bin"))?
                 .sync_all()?)
         }),
-        engine("as the app does", large, to, LargeFiles::default()),
+        app(large, to),
+        engine("without a clone", large, to, LargeFiles::default()),
         engine("one after the other", large, to, rule(never, never, None)),
         engine("read ahead", large, to, rule(0, never, None)),
     ];
@@ -106,7 +111,10 @@ fn large_ways<'a>(large: &'a Path, to: &'a Path) -> Vec<Way<'a>> {
 }
 
 fn small_ways<'a>(small: &'a Path, to: &'a Path) -> Vec<Way<'a>> {
-    let mut ways = vec![engine("as the app does", small, to, LargeFiles::default())];
+    let mut ways = vec![
+        app(small, to),
+        engine("without a clone", small, to, LargeFiles::default()),
+    ];
     let mut others: Vec<(&str, Vec<String>)> = Vec::new();
     let (source, target) = (small.display(), to.join("small"));
     let (source, target) = (source.to_string(), target.display().to_string());
@@ -147,25 +155,37 @@ fn way<'a>(name: &str, copy: impl Fn() -> Outcomes<()> + 'a) -> Way<'a> {
     }
 }
 
-/// The engine, which copies `source` as `rule` says.
+/// The engine with all it has.
+fn app<'a>(source: &'a Path, to: &'a Path) -> Way<'a> {
+    way("as the app does", move || {
+        run(&Vfs::with_local(), source, to, LargeFiles::default())
+    })
+}
+
+/// The engine, which copies `source` as `rule` says, and never clones it.
 fn engine<'a>(name: &str, source: &'a Path, to: &'a Path, rule: LargeFiles) -> Way<'a> {
     way(name, move || {
-        let vfs = Vfs::with_local();
-        let options = TransferOptions {
-            verify: Verify::No,
-            ..TransferOptions::default()
-        };
-        let sources = [VPath::local(source)?];
-        let to = VPath::local(to)?;
-        let spec = TransferSpec::into_dir(TransferMode::Copy, &sources, &to, options)?;
-        let env = ExecEnv::new(&vfs, &NonInteractive).large_files(rule);
-        let report = execute(JobId::generate(), &JobSpec::Transfer(spec), &env);
-        if report.outcome == Outcome::Completed {
-            Ok(())
-        } else {
-            Err(format!("{:?}: {:?}", report.outcome, report.failures).into())
-        }
+        // The provider of the tests is that of the app without the clones, and is told what the disk is.
+        let disk = FaultyProvider::local(vec![Fault::Medium(medium_of(to))]);
+        run(&disk.vfs(), source, to, rule)
     })
+}
+
+fn run(vfs: &Vfs, source: &Path, to: &Path, rule: LargeFiles) -> Outcomes<()> {
+    let options = TransferOptions {
+        verify: Verify::No,
+        ..TransferOptions::default()
+    };
+    let sources = [VPath::local(source)?];
+    let to = VPath::local(to)?;
+    let spec = TransferSpec::into_dir(TransferMode::Copy, &sources, &to, options)?;
+    let env = ExecEnv::new(vfs, &NonInteractive).large_files(rule);
+    let report = execute(JobId::generate(), &JobSpec::Transfer(spec), &env);
+    if report.outcome == Outcome::Completed {
+        Ok(())
+    } else {
+        Err(format!("{:?}: {:?}", report.outcome, report.failures).into())
+    }
 }
 
 /// Runs a program of the system, and looks whether all the small files are in `to` then. What it returns

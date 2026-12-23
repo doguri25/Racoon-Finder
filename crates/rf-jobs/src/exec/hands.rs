@@ -21,6 +21,7 @@ use super::check::{self, Sum, Tally, written_half};
 use super::desk::Desk;
 use super::file::{Dressed, Source, dress, open_failed, write_content};
 use super::partial::Begun;
+use super::shortcuts::{OnServer, Shortcuts, copy_on_server};
 use super::{At, Failed};
 use crate::control::Control;
 use crate::report::Stage;
@@ -70,6 +71,34 @@ pub(super) struct Kept {
 pub(super) fn write(desk: &mut dyn Desk, piece: &Piece, verify: Verify) -> Result<Written, Failed> {
     desk.check().at(Stage::Write)?;
     let from = piece.from();
+    if let Some(cloned) = desk.shortcuts().clone_file(from, &*piece.dst, &piece.temp) {
+        piece.made.store(true, Ordering::Release);
+        // There is nothing to check: what would be read is what is in the source.
+        let length = cloned?;
+        let half = written_half(length);
+        desk.count(half, &piece.source, false);
+        return Ok(Written {
+            sum: None,
+            rest: length - half,
+        });
+    }
+    let mut half = Half {
+        desk,
+        halves: verify == Verify::No,
+        seen: 0,
+        again: 0,
+    };
+    match copy_on_server(&mut half, verify, from, &*piece.dst, &piece.temp) {
+        OnServer::No { counted } => half.again = counted,
+        OnServer::Tried(copied) => {
+            piece.made.store(true, Ordering::Release);
+            copied?;
+            return Ok(Written {
+                sum: None,
+                rest: half.rest(),
+            });
+        }
+    }
     // An item that is no regular file by now is refused by the open itself.
     let mut reader = piece.src.open_read(&piece.source).map_err(open_failed)?;
     let writer = piece
@@ -82,11 +111,6 @@ pub(super) fn write(desk: &mut dyn Desk, piece: &Piece, verify: Verify) -> Resul
         at: 0,
         tally: Tally::new(verify),
         notes: None,
-    };
-    let mut half = Half {
-        desk,
-        halves: verify == Verify::No,
-        seen: 0,
     };
     let filled = write_content(&mut half, from, &mut *reader, begun, &piece.temp, None)?;
     let rest = half.rest();
@@ -124,6 +148,8 @@ struct Half<'a> {
     desk: &'a mut dyn Desk,
     halves: bool,
     seen: u64,
+    /// How many of the next bytes are seen again: the server had copied them before it gave up.
+    again: u64,
 }
 
 impl Half<'_> {
@@ -143,6 +169,9 @@ impl Desk for Half<'_> {
     }
 
     fn count(&mut self, n: u64, source: &VPath, first_of_large: bool) {
+        let again = n.min(self.again);
+        self.again -= again;
+        let n = n - again;
         let before = written_half(self.seen);
         self.seen += n;
         let n = if self.halves {
@@ -159,6 +188,10 @@ impl Desk for Half<'_> {
 
     fn is_cut_off(&self) -> bool {
         self.desk.is_cut_off()
+    }
+
+    fn shortcuts(&self) -> &Shortcuts {
+        self.desk.shortcuts()
     }
 }
 
@@ -231,6 +264,7 @@ impl Queue {
 pub(super) struct Hands {
     control: Control,
     verify: Verify,
+    shortcuts: Shortcuts,
     queue: Arc<Queue>,
     threads: Vec<JoinHandle<()>>,
     tell: Sender<Said>,
@@ -247,11 +281,12 @@ impl fmt::Debug for Hands {
 
 impl Hands {
     /// No hands yet: they come as there is something for them to do.
-    pub(super) fn new(control: Control, verify: Verify) -> Hands {
+    pub(super) fn new(control: Control, verify: Verify, shortcuts: Shortcuts) -> Hands {
         let (tell, hear) = mpsc::channel();
         Hands {
             control,
             verify,
+            shortcuts,
             queue: Arc::default(),
             threads: Vec::new(),
             tell,
@@ -282,9 +317,10 @@ impl Hands {
     fn hire(&mut self) {
         let queue = Arc::clone(&self.queue);
         let (control, verify, tell) = (self.control.clone(), self.verify, self.tell.clone());
+        let shortcuts = self.shortcuts.clone();
         let hired = thread::Builder::new()
             .name("rf-jobs-hand".to_owned())
-            .spawn(move || work(&queue, &control, verify, &tell));
+            .spawn(move || work(&queue, (&control, &shortcuts), verify, &tell));
         self.threads.extend(hired);
     }
 
@@ -315,12 +351,18 @@ impl Drop for Hands {
 }
 
 /// What a hand does until there is nothing more to do.
-fn work(queue: &Queue, control: &Control, verify: Verify, tell: &Sender<Said>) {
+fn work(
+    queue: &Queue,
+    (control, shortcuts): (&Control, &Shortcuts),
+    verify: Verify,
+    tell: &Sender<Said>,
+) {
     while let Some(Task { at, piece, written }) = queue.next() {
         let mut desk = Hand {
             at,
             stop: &queue.stop,
             control,
+            shortcuts,
             tell,
         };
         let done = panic::catch_unwind(AssertUnwindSafe(|| match &written {
@@ -345,6 +387,7 @@ struct Hand<'a> {
     at: usize,
     stop: &'a AtomicBool,
     control: &'a Control,
+    shortcuts: &'a Shortcuts,
     tell: &'a Sender<Said>,
 }
 
@@ -372,5 +415,9 @@ impl Desk for Hand<'_> {
 
     fn is_cut_off(&self) -> bool {
         self.control.is_cut_off()
+    }
+
+    fn shortcuts(&self) -> &Shortcuts {
+        self.shortcuts
     }
 }
