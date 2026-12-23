@@ -1063,9 +1063,9 @@ impl JobRows {
     }
 
     /// Whether a job will end by itself: one that is not paused, does not wait for a drive that went
-    /// away, and is not queued in a lane whose job under way is or does. A lane runs one job at a time and passes over only the
-    /// queued jobs that are paused, so a paused job a worker took up holds the jobs queued
-    /// behind it. The lanes are the engine's ([`JobRows::set_lanes`]); a job whose lane is not
+    /// away, and is not queued in a lane whose job under way is or does. A paused job that a worker
+    /// took up holds the jobs queued behind it: one that it is not in the way of has started, and is
+    /// not queued any more. The lanes are the engine's ([`JobRows::set_lanes`]); a job whose lane is not
     /// known (its spec has not come) is taken to wait behind any paused one.
     pub fn going_on(&self) -> bool {
         let lane = |job: &Tracked| job.spec.as_deref().map(|spec| self.lanes.0.lane(spec));

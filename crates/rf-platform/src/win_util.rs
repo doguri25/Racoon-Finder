@@ -37,6 +37,38 @@ pub(crate) fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// Keeps the system from asking the user to put a disk into an empty drive while this thread looks at
+/// one, until it is dropped.
+#[cfg(windows)]
+pub(crate) struct Quiet(windows::Win32::System::Diagnostics::Debug::THREAD_ERROR_MODE);
+
+#[cfg(windows)]
+#[allow(unsafe_code, reason = "the error mode of a thread needs FFI")]
+mod quiet {
+    use windows::Win32::System::Diagnostics::Debug::{
+        SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
+    };
+
+    use super::Quiet;
+
+    impl Quiet {
+        pub(crate) fn new() -> Quiet {
+            let mut before = THREAD_ERROR_MODE(0);
+            // SAFETY: it changes how this thread's errors are shown and writes the old way to a live
+            // variable.
+            let _ = unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, Some(&raw mut before)) };
+            Quiet(before)
+        }
+    }
+
+    impl Drop for Quiet {
+        fn drop(&mut self) {
+            // SAFETY: as in `new`; the old way is put back.
+            let _ = unsafe { SetThreadErrorMode(self.0, None) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

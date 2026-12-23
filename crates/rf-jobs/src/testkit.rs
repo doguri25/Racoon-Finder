@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use rf_core::{Entry, Error, Result, Scheme, VPath, VolumeId};
 use rf_vfs::{
-    CancelToken, Capabilities, DataRanges, DeleteMode, Deleted, DiskSpace, LinkTarget,
+    CancelToken, Capabilities, DataRanges, DeleteMode, Deleted, DiskId, DiskSpace, LinkTarget,
     LocalProvider, MakeMode, MakeStream, MetadataPatch, Mount, Password, Provider, ReadStream,
     RenameMode, TrashItem, Vfs, WatchHandle, WatchSink, WriteMode, WriteStream,
 };
@@ -446,6 +446,11 @@ pub enum Fault {
     /// it then fails as the system fails it, and the paths on it are not found, until
     /// [`FaultyProvider::plug_in`].
     Drive { under: VPath, after: Option<u64> },
+    /// What is at `under` or in it is on the disk `id`; the innermost of several counts.
+    Disk { under: VPath, id: &'static str },
+    /// Which disk what is at `under` or in it is on is not known, and is not told before
+    /// [`FaultyProvider::disks_answer`].
+    DiskIsMute { under: VPath },
     /// While the [`Fault::Drive`] is pulled out, nobody hears whether it is there.
     DriveIsMute,
     /// Reading the file `name` fails with the error `code` of the system.
@@ -500,11 +505,19 @@ struct Signals {
     /// The hold of [`Fault::SecondHoldAt`].
     second: Gate,
     crashed: bool,
-    /// Whether the [`Fault::Drive`] is pulled out now, and whether its byte count has done it.
-    unplugged: bool,
+    drive: Drive,
+    /// Whether the [`Fault::DiskIsMute`] says something.
+    disks_answer: bool,
+}
+
+/// The state of the [`Fault::Drive`].
+#[derive(Debug, Default)]
+struct Drive {
+    /// Whether it is pulled out now, and whether its byte count has done it.
+    out: bool,
     pulled: bool,
     /// What was written to it.
-    on_drive: u64,
+    taken: u64,
 }
 
 /// One hold: whether a call has stopped at it, and whether it was let go.
@@ -528,7 +541,7 @@ fn gone() -> io::Error {
 impl Shared {
     /// Fails when the [`Fault::Drive`] is pulled out.
     fn reach(&self) -> io::Result<()> {
-        if self.lock().unplugged {
+        if self.lock().drive.out {
             Err(gone())
         } else {
             Ok(())
@@ -640,7 +653,7 @@ impl FaultyProvider {
 
     /// Fails with `NotFound` when `path` is on the [`Fault::Drive`] and that is pulled out.
     fn reach(&self, path: &VPath) -> Result<()> {
-        if self.drive(path).is_some() && self.shared.lock().unplugged {
+        if self.drive(path).is_some() && self.shared.lock().drive.out {
             let error = io::Error::from(io::ErrorKind::NotFound);
             return Err(Error::io("reach", path.clone(), error));
         }
@@ -649,12 +662,17 @@ impl FaultyProvider {
 
     /// Pulls the [`Fault::Drive`] out.
     pub fn unplug(&self) {
-        self.shared.set(|signals| signals.unplugged = true);
+        self.shared.set(|signals| signals.drive.out = true);
     }
 
     /// Puts it back.
     pub fn plug_in(&self) {
-        self.shared.set(|signals| signals.unplugged = false);
+        self.shared.set(|signals| signals.drive.out = false);
+    }
+
+    /// Lets the [`Fault::DiskIsMute`] say that it does not know.
+    pub fn disks_answer(&self) {
+        self.shared.set(|signals| signals.disks_answer = true);
     }
 
     /// Where each file that `open_resumed` opened was gone on with, in the order they were opened.
@@ -1034,6 +1052,25 @@ impl Provider for FaultyProvider {
         }
     }
 
+    fn disk(&self, path: &VPath) -> Option<DiskId> {
+        let mute =
+            |fault: &Fault| matches!(fault, Fault::DiskIsMute { under } if path.starts_with(under));
+        if self.faults.iter().any(mute) {
+            self.shared.wait_until(|signals| signals.disks_answer);
+            return None;
+        }
+        let disks = self.faults.iter().filter_map(|fault| match fault {
+            Fault::Disk { under, id } if path.starts_with(under) => Some((under, *id)),
+            _ => None,
+        });
+        match disks
+            .max_by_key(|(under, _)| under.as_local().map(|under| under.components().count()))
+        {
+            Some((_, id)) => Some(DiskId::new(id)),
+            None => self.inner.disk(path),
+        }
+    }
+
     fn is_mounted(&self, mount: &Mount) -> bool {
         let drive = self.faults.iter().any(|fault| {
             matches!(fault, Fault::Drive { under, .. } if under.as_local() == Some(mount.root()))
@@ -1042,9 +1079,9 @@ impl Provider for FaultyProvider {
             return self.inner.is_mounted(mount);
         }
         if self.faults.contains(&Fault::DriveIsMute) {
-            self.shared.wait_until(|signals| !signals.unplugged);
+            self.shared.wait_until(|signals| !signals.drive.out);
         }
-        !self.shared.lock().unplugged
+        !self.shared.lock().drive.out
     }
 
     fn open_resumed(&self, path: &VPath, at: u64) -> Result<Box<dyn WriteStream>> {
@@ -1272,14 +1309,14 @@ impl<S: Write + ?Sized> FaultyWriter<S> {
         let Some(after) = self.drive else {
             return Ok(());
         };
-        let mut signals = self.shared.lock();
-        if signals.on_drive + len > after && !signals.pulled {
-            (signals.unplugged, signals.pulled) = (true, true);
+        let drive = &mut self.shared.lock().drive;
+        if drive.taken + len > after && !drive.pulled {
+            (drive.out, drive.pulled) = (true, true);
         }
-        if signals.unplugged {
+        if drive.out {
             return Err(gone());
         }
-        signals.on_drive += len;
+        drive.taken += len;
         Ok(())
     }
 

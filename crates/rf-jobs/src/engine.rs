@@ -17,6 +17,14 @@
 //! over a queued job that is paused. Different lanes run at the same time, so a rename does not
 //! wait behind a long copy ([`DefaultLanes`]).
 //!
+//! The lane of the long jobs, [`LaneId::MAIN`], alone runs up to four at the same time, each on a
+//! thread of its own: as [`Scheduling`] says, those that share no disk (XFER-02). A job waits there
+//! for each one before it, running or queued, that is in its way, so none overtakes one it may depend
+//! on. What a job works on and on which disks is looked up when it is queued, on a thread
+//! `rf-jobs-disks` that ends with the answer. Until it is known the job waits for every one before it,
+//! and every one behind it for that job; one with none before it starts at once. The shutdown does not
+//! wait for such a thread, which changes nothing: a server that is switched off may keep it for long.
+//!
 //! # Events
 //!
 //! Every subscriber gets every [`JobEvent`] from the moment it subscribed, in the order the
@@ -72,6 +80,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rf_core::{Error, ErrorKind, Os};
 use rf_vfs::Vfs;
 
+use crate::claims::{Claims, MOST_TOGETHER, Scheduling};
 use crate::control::Control;
 use crate::exec::{Checkpoints, ExecEnv, ExecEvent, execute, remove_left};
 use crate::id::JobId;
@@ -81,6 +90,9 @@ use crate::report::{FailureReason, ItemFailure, JobReport, Outcome, Stage, Total
 use crate::resolver::Resolver;
 use crate::spec::{JobKind, JobSpec, Partial};
 use crate::undo::{UNDO_LIMIT, UndoHistory, UndoRecord};
+
+/// How many queued jobs a worker looks at for one that can start. Those behind them wait.
+const LOOKS_AHEAD: usize = 64;
 
 /// How often [`JobEngine::shutdown`] looks whether the threads have ended.
 const SHUTDOWN_POLL: Duration = Duration::from_millis(10);
@@ -111,8 +123,8 @@ where
     thread::Builder::new().name(name).spawn(f)
 }
 
-/// A lane of the engine. The jobs of one lane run one at a time, in queue order; the jobs of
-/// different lanes run at the same time.
+/// A lane of the engine. The jobs of one lane run one at a time, in queue order, but for those of
+/// [`LaneId::MAIN`] ([`Scheduling`]); the jobs of different lanes run at the same time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LaneId(pub u32);
 
@@ -487,10 +499,15 @@ impl JobEngine {
                 at: SystemTime::now(),
             });
         }
+        let spec = Arc::new(spec);
+        if lane == LaneId::MAIN {
+            self.shared.learn_claims(id, Arc::clone(&spec));
+        }
         state.queue.push(QueuedJob {
             id,
-            spec: Arc::new(spec),
+            spec,
             lane,
+            claims: None,
             paused: false,
             origin,
         });
@@ -502,6 +519,13 @@ impl JobEngine {
         drop(state);
         self.shared.job_ready.notify_all();
         id
+    }
+
+    /// Which of the long jobs run at the same time, from now on: one that runs is not stopped.
+    /// [`Scheduling::Auto`] until this is called.
+    pub fn set_scheduling(&self, scheduling: Scheduling) {
+        self.shared.lock().scheduling = scheduling;
+        self.shared.job_ready.notify_all();
     }
 
     /// Pauses the job `id`. A queued job becomes `Paused` and its lane passes over it; a running
@@ -517,6 +541,8 @@ impl JobEngine {
                     id,
                     state: JobState::Paused,
                 });
+                // One behind it may have waited for it.
+                self.shared.job_ready.notify_all();
             }
             return true;
         }
@@ -560,6 +586,7 @@ impl JobEngine {
             state.announce_queue();
             state.end_unrun(&job, true);
             self.shared.remove_left(&mut state, job.spec.left());
+            self.shared.job_ready.notify_all();
             return true;
         }
         state.cancel_running(id, false)
@@ -577,6 +604,7 @@ impl JobEngine {
         let position = position.min(state.queue.len());
         state.queue.insert(position, job);
         state.announce_queue();
+        self.shared.job_ready.notify_all();
         true
     }
 
@@ -667,7 +695,10 @@ impl JobEngine {
             state.journal.clone()
         };
         self.shared.job_ready.notify_all();
-        let workers_ended = |state: &State| state.workers.values().all(JoinHandle::is_finished);
+        let workers_ended = |state: &State| {
+            let mut workers = state.workers.values().flatten();
+            workers.all(JoinHandle::is_finished)
+        };
         self.shared.wait_until(started, timeout, workers_ended);
         journal.shutdown();
         let journal_ended = self.shared.wait_until(Instant::now(), grace, |state| {
@@ -784,8 +815,8 @@ struct Shared {
     naming_os: Os,
     checkpoints: Checkpoints,
     state: Mutex<State>,
-    /// Signalled when a lane may have a job to take: one was queued or resumed, or the engine
-    /// shut down.
+    /// Signalled when a lane may have a job to take: one was queued or resumed, one that was in the
+    /// way of others went or was moved, what one works on became known, or the engine shut down.
     job_ready: Condvar,
 }
 
@@ -796,17 +827,54 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Starts the worker of `lane`, unless it runs already.
+    /// Starts a worker of `lane` for one more job, unless one is free for it or the lane has all it
+    /// can have. An error means that the lane has none.
     fn start_worker(self: &Arc<Self>, state: &mut State, lane: LaneId) -> std::io::Result<()> {
-        if state.workers.contains_key(&lane) {
+        let most = if lane == LaneId::MAIN {
+            MOST_TOGETHER
+        } else {
+            1
+        };
+        let known = state.workers.get(&lane).map_or(0, Vec::len);
+        if known >= most || known > state.jobs_of(lane) {
             return Ok(());
         }
         let shared = Arc::clone(self);
-        let worker = spawn_thread(format!("rf-jobs-lane-{}", lane.0), move || {
-            shared.work(lane);
-        })?;
-        state.workers.insert(lane, worker);
+        let name = match known {
+            0 => format!("rf-jobs-lane-{}", lane.0),
+            _ => format!("rf-jobs-lane-{}-{}", lane.0, known + 1),
+        };
+        match spawn_thread(name, move || shared.work(lane)) {
+            Ok(worker) => state.workers.entry(lane).or_default().push(worker),
+            Err(error) if known == 0 => return Err(error),
+            // The ones there are do the job, later.
+            Err(_) => {}
+        }
         Ok(())
+    }
+
+    /// Finds out what the queued job `id` works on, on a thread of its own. When the system starts
+    /// none it stays unknown, and the job runs in its turn.
+    fn learn_claims(self: &Arc<Self>, id: JobId, spec: Arc<JobSpec>) {
+        let shared = Arc::clone(self);
+        let learn = move || {
+            let know = |claims: Claims| {
+                let mut state = shared.lock();
+                if let Some(job) = state.queued_mut(id) {
+                    job.claims = Some(claims);
+                } else if let Some(job) = state.running_mut(id) {
+                    job.claims = Some(claims);
+                }
+                drop(state);
+                shared.job_ready.notify_all();
+            };
+            let (mut claims, paths) = Claims::of(&spec);
+            // Its items count while its disks have not answered.
+            know(claims.clone());
+            claims.ask_disks(paths, &shared.vfs);
+            know(claims);
+        };
+        let _ = spawn_thread("rf-jobs-disks".to_owned(), learn);
     }
 
     /// The worker of `lane`: runs its jobs one by one until the engine shuts down.
@@ -816,16 +884,12 @@ impl Shared {
         }
     }
 
-    /// The first queued job of `lane` that is not paused, now running, once there is one.
+    /// The first queued job of `lane` that can start ([`State::next`]), now running, once there is one.
     /// `None` once the engine has shut down.
     fn take(&self, lane: LaneId) -> Option<Taken> {
         let mut state = self.lock();
         loop {
-            let next = state
-                .queue
-                .iter()
-                .position(|job| job.lane == lane && !job.paused);
-            if let Some(index) = next {
+            if let Some(index) = state.next(lane) {
                 return Some(state.start(index));
             }
             if state.shut_down {
@@ -891,6 +955,8 @@ impl Shared {
         }
         let report = Arc::new(report);
         state.broadcast(&JobEvent::Finished { id, report });
+        drop(state);
+        self.job_ready.notify_all();
     }
 
     /// Takes in what the running job `id` tells, on its worker thread.
@@ -911,7 +977,11 @@ impl Shared {
                 state.broadcast(&JobEvent::Progress { id, progress });
             }
             ExecEvent::Waiting(waiting) => state.update(id, |job| job.waiting = waiting),
-            ExecEvent::Away(away) => state.update(id, |job| job.away = away),
+            ExecEvent::Away(away) => {
+                state.update(id, |job| job.away = away);
+                // One in the queue may have waited for its disk.
+                self.job_ready.notify_all();
+            }
         }
     }
 
@@ -1025,8 +1095,9 @@ struct State {
     undoing: bool,
     /// A disabled handle without a journal.
     journal: JournalHandle,
-    /// The worker of each lane that has had a job.
-    workers: BTreeMap<LaneId, JoinHandle<()>>,
+    /// The workers of each lane that has had a job.
+    workers: BTreeMap<LaneId, Vec<JoinHandle<()>>>,
+    scheduling: Scheduling,
     /// The journal thread and the recovery thread, with a journal, and the ones that remove what
     /// recovered jobs left.
     journal_threads: Vec<JoinHandle<()>>,
@@ -1044,6 +1115,7 @@ impl State {
             undoing: false,
             journal: JournalHandle::disabled(),
             workers: BTreeMap::new(),
+            scheduling: Scheduling::default(),
             journal_threads: Vec::new(),
             shut_down: false,
         }
@@ -1073,6 +1145,33 @@ impl State {
         self.running.iter_mut().find(|job| job.id == id)
     }
 
+    /// How many jobs of `lane` are queued or running.
+    fn jobs_of(&self, lane: LaneId) -> usize {
+        let queued = self.queue.iter().filter(|job| job.lane == lane).count();
+        queued + self.running.iter().filter(|job| job.lane == lane).count()
+    }
+
+    /// Where the first queued job of `lane` is that is not paused and that no job before it is in the
+    /// way of.
+    fn next(&self, lane: LaneId) -> Option<usize> {
+        let running = self.running.iter().filter(|job| job.lane == lane);
+        let mut before: Vec<_> = running.map(|job| (job.claims.as_ref(), job.away)).collect();
+        if before.len() >= MOST_TOGETHER {
+            return None;
+        }
+        let queued = self.queue.iter().enumerate();
+        let queued = queued.filter(|(_, job)| job.lane == lane && !job.paused);
+        for (index, job) in queued.take(LOOKS_AHEAD) {
+            let own = job.claims.as_ref();
+            let mut others = before.iter().copied();
+            if !others.any(|(other, away)| Claims::wait(own, other, away, self.scheduling)) {
+                return Some(index);
+            }
+            before.push((own, false));
+        }
+        None
+    }
+
     /// The jobs that have not ended, as [`JobEngine::jobs`] lists them.
     fn jobs(&self) -> Vec<JobSnapshot> {
         let running = self.running.iter().map(RunningJob::snapshot);
@@ -1088,16 +1187,14 @@ impl State {
             id,
             spec,
             lane,
+            claims,
             origin,
             ..
         } = self.queue.remove(index);
         let control = Control::new();
-        self.running.push(RunningJob::new(
-            id,
-            Arc::clone(&spec),
-            lane,
-            control.clone(),
-        ));
+        let mut job = RunningJob::new(id, Arc::clone(&spec), lane, control.clone());
+        job.claims = claims;
+        self.running.push(job);
         self.broadcast(&JobEvent::State {
             id,
             state: JobState::Planning,
@@ -1261,6 +1358,8 @@ struct QueuedJob {
     id: JobId,
     spec: Arc<JobSpec>,
     lane: LaneId,
+    /// What it works on, once that is known ([`Shared::learn_claims`]).
+    claims: Option<Claims>,
     paused: bool,
     origin: Origin,
 }
@@ -1288,6 +1387,8 @@ struct RunningJob {
     id: JobId,
     spec: Arc<JobSpec>,
     lane: LaneId,
+    /// As that of a queued job.
+    claims: Option<Claims>,
     /// `Planning` until the plan is made, then `Running`: how far the job has got, paused,
     /// waiting or not.
     phase: JobState,
@@ -1323,6 +1424,7 @@ impl RunningJob {
             id,
             spec,
             lane,
+            claims: None,
             phase: JobState::Planning,
             waiting: false,
             away: false,

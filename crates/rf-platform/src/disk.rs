@@ -1,0 +1,234 @@
+//! Which physical disk something is on, so that jobs that would share one can take turns (XFER-02).
+
+use std::fmt;
+use std::io;
+use std::path::Path;
+
+/// A physical disk, or a server, by what the system calls it now. It is of use only to tell whether
+/// two paths share one, and only until the system starts anew.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DiskId(String);
+
+impl DiskId {
+    /// A disk that something else than this module knows by `id`.
+    pub fn new(id: impl Into<String>) -> DiskId {
+        DiskId(id.into())
+    }
+}
+
+impl fmt::Debug for DiskId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("DiskId").field(&self.0).finish()
+    }
+}
+
+/// The disk `path` is on; when there is nothing at `path`, that of the nearest folder above it that is
+/// there. `path` is the native path (on Windows the extended-length form).
+///
+/// Two partitions of a disk are on one. A network folder is on its server, whatever its share. On
+/// macOS two containers on one disk count as two disks: which disk a container is on is not asked. A
+/// volume over several disks has no one disk, and is an error on Windows.
+///
+/// It asks the volume, so it takes as long as that takes to answer.
+pub fn disk_of(path: &Path) -> io::Result<DiskId> {
+    imp::disk_of(path).map(DiskId)
+}
+
+/// The server in what a network folder is mounted from: `//user@server/share` or `\\server\share`, or
+/// `server:/folder` (NFS), as `//server`. `None` for anything else.
+fn server_of(source: &str) -> Option<String> {
+    let slash = |c: char| c == '/' || c == '\\';
+    let host = match source.strip_prefix("//").or(source.strip_prefix(r"\\")) {
+        Some(address) => address.split(slash).next()?.rsplit('@').next()?,
+        // `C:\` has a letter there, and `/dev/disk1` no colon.
+        None => source.split_once(":/")?.0,
+    };
+    if host.len() < 2 || host.contains(slash) {
+        return None;
+    }
+    Some(format!("//{}", host.to_lowercase()))
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::io;
+    use std::path::Path;
+
+    pub(super) fn disk_of(path: &Path) -> io::Result<String> {
+        let source = crate::mount::source_of(path)?;
+        Ok(super::whole_disk(&source)
+            .or_else(|| super::server_of(&source))
+            .unwrap_or(source))
+    }
+}
+
+/// The disk of a volume that macOS mounts from `source`: `disk3` of `/dev/disk3s1s1`.
+#[cfg(any(test, target_os = "macos"))]
+fn whole_disk(source: &str) -> Option<String> {
+    let number = source.strip_prefix("/dev/disk")?;
+    let end = number
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(number.len());
+    (end > 0).then(|| format!("disk{}", &number[..end]))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod imp {
+    use std::fs;
+    use std::io;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+
+    pub(super) fn disk_of(path: &Path) -> io::Result<String> {
+        let (device, source) = crate::mount::source_of(path)?;
+        if let Some(disk) = whole_disk(device) {
+            return Ok(disk);
+        }
+        // A file system over several devices, or over none, has a number of its own.
+        let below = source.as_ref().filter(|source| source.starts_with("/dev/"));
+        let below = below.and_then(|source| fs::metadata(source).ok());
+        Ok(below
+            .and_then(|below| whole_disk(below.rdev()))
+            .or_else(|| super::server_of(source.as_deref()?))
+            .unwrap_or_else(|| format!("device {device:x}")))
+    }
+
+    /// The name of the disk the block device `device` is, or is a part of.
+    fn whole_disk(device: u64) -> Option<String> {
+        let (major, minor) = (rustix::fs::major(device), rustix::fs::minor(device));
+        let known = fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")).ok()?;
+        let disk = if known.join("partition").exists() {
+            known.parent()?
+        } else {
+            &known
+        };
+        Some(disk.file_name()?.to_string_lossy().into_owned())
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    #![allow(unsafe_code, reason = "disk query FFI")]
+
+    use std::io;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Path, PathBuf};
+
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::{IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER};
+    use windows::core::PCWSTR;
+
+    use crate::volume::volume_root;
+    use crate::win_util::{Quiet, to_io};
+
+    /// The length of `\\?\Volume{GUID}\` with its NUL.
+    const VOLUME_NAME_LEN: usize = 50;
+
+    pub(super) fn disk_of(path: &Path) -> io::Result<String> {
+        let _quiet = Quiet::new();
+        let root = volume_root(path)?;
+        let shown = String::from_utf16_lossy(&root[..root.len().saturating_sub(1)]);
+        let share = crate::clipboard::universal_path(Path::new(&shown));
+        let server = share.map_or_else(
+            || super::server_of(&shown),
+            |share| super::server_of(&share.to_string_lossy()),
+        );
+        if let Some(server) = server {
+            return Ok(server);
+        }
+        number_of(&volume_of(&root)?)
+    }
+
+    /// The device of the volume with the top folder `root`, which ends in NUL.
+    fn volume_of(root: &[u16]) -> io::Result<PathBuf> {
+        let mut name = [0_u16; VOLUME_NAME_LEN];
+        // SAFETY: `root` ends in NUL and outlives the call, and `name` is a writable buffer whose
+        // length the binding passes along.
+        unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut name) }
+            .map_err(|e| to_io(&e))?;
+        let end = name.iter().position(|&unit| unit == 0);
+        let name = String::from_utf16_lossy(&name[..end.unwrap_or(name.len())]);
+        // With the backslash at its end it is the top folder, without it the device.
+        Ok(PathBuf::from(name.trim_end_matches('\\')))
+    }
+
+    /// The kind and the number of the disk `volume` is on.
+    fn number_of(volume: &Path) -> io::Result<String> {
+        // No access is asked for, which needs no rights: the device only says what it is.
+        let volume = std::fs::OpenOptions::new().access_mode(0).open(volume)?;
+        let mut number = STORAGE_DEVICE_NUMBER::default();
+        let size = u32::try_from(size_of::<STORAGE_DEVICE_NUMBER>()).map_err(io::Error::other)?;
+        let mut returned = 0_u32;
+        // SAFETY: the handle belongs to `volume`, which stays open for the call. `number` is a
+        // writable `STORAGE_DEVICE_NUMBER` of `size` bytes, and `returned` a writable count, which a
+        // call without an `OVERLAPPED` needs.
+        unsafe {
+            DeviceIoControl(
+                HANDLE(volume.as_raw_handle()),
+                IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                None,
+                0,
+                Some((&raw mut number).cast()),
+                size,
+                Some(&raw mut returned),
+                None,
+            )
+        }
+        .map_err(|e| to_io(&e))?;
+        Ok(format!("{}:{}", number.DeviceType, number.DeviceNumber))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_disk_of_this_machine_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        let disk = disk_of(&path).unwrap();
+        // What is not there yet is on the disk of the folder it would be in.
+        assert_eq!(disk_of(&path.join("a/b/c.txt")).unwrap(), disk);
+        assert_eq!(disk_of(&path).unwrap(), disk);
+        assert_ne!(disk, DiskId::new("another"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_is_on_no_disk_is_on_one_of_its_own() {
+        let disks = ["/", "/proc", "/dev/shm"].map(|path| disk_of(Path::new(path)).unwrap());
+        assert_ne!(disks[0], disks[1]);
+        assert_ne!(disks[0], disks[2]);
+        assert_ne!(disks[1], disks[2]);
+    }
+
+    #[test]
+    fn the_server_of_a_share_is_its_disk() {
+        for (source, server) in [
+            ("//me@NAS.local/films", Some("//nas.local")),
+            ("//nas.local/other", Some("//nas.local")),
+            (r"\\NAS.local\films\", Some("//nas.local")),
+            ("nas.local:/volume1/films", Some("//nas.local")),
+            (r"C:\", None),
+            ("C:/", None),
+            ("/dev/sda1", None),
+            ("map auto_home", None),
+            ("//", None),
+        ] {
+            assert_eq!(server_of(source).as_deref(), server, "{source}");
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_disk_are_on_it() {
+        assert_eq!(whole_disk("/dev/disk3s1s1").as_deref(), Some("disk3"));
+        assert_eq!(whole_disk("/dev/disk3s5").as_deref(), Some("disk3"));
+        assert_eq!(whole_disk("/dev/disk12").as_deref(), Some("disk12"));
+        assert_eq!(whole_disk("/dev/disk"), None);
+        assert_eq!(whole_disk("//me@nas/films"), None);
+    }
+}

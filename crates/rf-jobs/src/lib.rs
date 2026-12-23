@@ -1,5 +1,6 @@
 //! File operation jobs that run on background threads, never on the caller's thread.
 
+mod claims;
 pub mod conflict;
 pub mod control;
 pub mod copies;
@@ -17,6 +18,7 @@ pub mod spec;
 pub mod testkit;
 pub mod undo;
 
+pub use claims::Scheduling;
 pub use conflict::{Conflict, ConflictAction, ConflictAnswer, Decision, MTIME_TOLERANCE, decide};
 pub use control::Control;
 pub use copies::{

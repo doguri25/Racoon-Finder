@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use rf_core::{Attributes, Entry, EntryKind, Error, Result, Scheme, VPath};
-pub use rf_platform::{DataRanges, DiskSpace, Mount, TrashItem, TrashStamp};
+pub use rf_platform::{DataRanges, DiskId, DiskSpace, Mount, TrashItem, TrashStamp};
 
 use crate::cancel::CancelToken;
 use crate::pack::{Changes, MakeMode, MakeStream, PackHow, Packing};
@@ -442,6 +442,14 @@ pub trait Provider: Send + Sync + Debug {
     /// is not there, the volume of the nearest folder above it. `None` when the provider cannot tell,
     /// as by default, or the volume does not answer. It asks the volume, so it may take a while.
     fn mount(&self, path: &VPath) -> Option<Mount> {
+        let _ = path;
+        None
+    }
+
+    /// The physical disk `path` is on, or the server of a network folder; of a path that is not there,
+    /// that of the nearest folder above it. `None` when the provider cannot tell, as by default. It
+    /// asks the volume, so it may take a while.
+    fn disk(&self, path: &VPath) -> Option<DiskId> {
         let _ = path;
         None
     }

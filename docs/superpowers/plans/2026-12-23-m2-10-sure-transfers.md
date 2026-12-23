@@ -77,15 +77,15 @@
 
 ### Task 4: 디스크별 일정 (XFER-02)
 
-**Files:** Create `crates/rf-platform/src/disk/{mod,windows,macos,linux}.rs`, `crates/rf-jobs/src/claims.rs`. Modify `crates/rf-jobs/src/{engine,lib}.rs`.
+**Files:** Create `crates/rf-platform/src/disk.rs`, `crates/rf-jobs/src/claims.rs`, `crates/rf-jobs/tests/schedule.rs`. Modify `crates/rf-platform/src/{lib,mount,win_util}.rs`, `crates/rf-vfs/src/{lib,provider,local/mod}.rs`, `crates/rf-jobs/src/{engine,lib,testkit}.rs`.
 
 **Interfaces:**
-- Produces: `rf_platform::DiskId(String)`, `rf_platform::disk_of(path: &Path) -> io::Result<DiskId>`; `claims::Scheduling { Auto, Together, InOrder }`, `EngineConfig::disks: Arc<dyn Fn(&VPath) -> Option<DiskId> + Send + Sync>`, `JobEngine::set_scheduling(&self, Scheduling)`
+- Produces: `rf_platform::DiskId(String)`, `rf_platform::disk_of(path: &Path) -> io::Result<DiskId>`; `Provider::disk(&self, path) -> Option<DiskId>`(기본 `None`); `claims::Scheduling { Auto, Together, InOrder }`, `JobEngine::set_scheduling(&self, Scheduling)`
 
-규칙: 큰 작업은 자기가 만지는 디스크를 모두 차지한다. 앞에 있는 작업과 겹치는 디스크가 없고 도는 작업과도 겹치지 않으면 시작한다. 디스크를 모르는 작업은 모두와 겹친다. 디스크를 알아내는 데 2초가 넘으면 모르는 것으로 친다.
+규칙: 큰 작업은 자기가 만지는 디스크를 모두 차지한다. 앞에 있는 작업과 겹치는 디스크가 없고 도는 작업과도 겹치지 않으면 시작한다. 디스크를 모르는 작업은 모두와 겹친다. 디스크를 아직 알아내지 못한 작업도 모르는 것으로 친다.
 
-- [ ] **Step 1: 시험을 먼저 쓴다.** `jobs_on_two_disks_run_together`, `jobs_on_one_disk_run_in_order`, `a_job_behind_one_that_waits_does_not_overtake_it_on_its_disk`, `a_job_of_unknown_disks_runs_alone`, `a_disk_that_does_not_answer_holds_nobody_for_long`, `together_runs_four_at_once`, `the_disk_of_this_machine_is_known`(OS마다).
-- [ ] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: jobs on different disks run together`.
+- [x] **Step 1: 시험을 먼저 쓴다.** 다른 디스크의 작업이 함께 돌고 같은 디스크의 작업은 순서를 지킨다, 멈추거나 취소하거나 옮긴 작업, 답이 없는 디스크, 모르는 디스크, 넷까지 함께, 하나씩, 복사하는 것을 먼저 지우지 않는다(`tests/schedule.rs`); `the_disk_of_this_machine_is_known`(OS마다).
+- [x] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: jobs on different disks run together`.
 
 ### Task 5: 화면과 설정
 
@@ -119,3 +119,8 @@
   - **응답이 없는 서버:** 5초 안에 답이 없으면 없는 것으로 친다. 묻는 일은 다른 스레드가 하므로 취소는 바로 된다.
   - **큰 파일**은 디스크에 내렸다고 적어 둔 자리부터 이어 쓴다. 적은 것이 없으면 처음부터 쓴다.
   - 이름 바꾸기, 만들기처럼 한 번에 끝나는 작업은 기다리지 않고 실패한다.
+- **Task 4.** 큰 작업의 줄(`LaneId::MAIN`)에서 넷까지 함께 돈다. 작업을 받을 때 디스크를 묻지 않고, 다른 스레드가 물어 적어 둔다. 그래서 `submit`은 여전히 아무것도 만지지 않는다.
+  - **디스크의 이름:** Windows는 물리 디스크 번호, macOS는 `disk3`, Linux는 파티션이 든 장치, 네트워크는 서버 이름이다. 한 서버의 공유 폴더 둘은 디스크 하나로 본다.
+  - **답이 없는 디스크:** 시간을 재지 않는다. 모르는 작업은 도는 것이 없을 때만 시작하고, 뒤의 작업도 그 작업을 앞지르지 않는다. 디스크가 답하지 않는 작업이 줄 앞에 있으면 그 작업이 시작해서 연결을 기다린다(Task 3). 연결을 기다리는 작업은 디스크를 쓰지 않는 것으로 치므로, 그동안 뒤의 작업이 먼저 간다.
+  - **같은 항목을 만지는 작업은 어느 설정에서도 순서를 지킨다.** 복사를 걸고 곧바로 원본을 지우면 복사가 먼저다. 이름의 대소문자는 가리지 않는다.
+  - 줄에서 앞의 64개까지만 살핀다.

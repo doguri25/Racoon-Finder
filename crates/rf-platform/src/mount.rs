@@ -49,6 +49,9 @@ impl Mount {
 }
 
 #[cfg(unix)]
+pub(crate) use imp::source_of;
+
+#[cfg(unix)]
 mod imp {
     #![cfg_attr(
         target_os = "macos",
@@ -92,15 +95,28 @@ mod imp {
 
     #[cfg(not(target_os = "macos"))]
     pub(super) fn identity(root: &Path) -> io::Result<String> {
-        let device = fs::metadata(root)?.dev();
-        let device = (rustix::fs::major(device), rustix::fs::minor(device));
-        let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-        let Some((kind, source)) = super::mounted_from(&mounts, device) else {
+        let Some((kind, source)) = mounted_as(fs::metadata(root)?.dev()) else {
             return numbered(root);
         };
         // The name of a device is given anew each time it is put in; what it was formatted with stays.
-        let source = uuid_of(Path::new(source)).unwrap_or_else(|| source.to_owned());
+        let source = uuid_of(Path::new(&source)).unwrap_or(source);
         Ok(format!("{kind} {source}"))
+    }
+
+    /// The kind of the file system with the number `device`, and what it is mounted from.
+    #[cfg(not(target_os = "macos"))]
+    fn mounted_as(device: u64) -> Option<(String, String)> {
+        let device = (rustix::fs::major(device), rustix::fs::minor(device));
+        let mounts = fs::read_to_string("/proc/self/mountinfo").ok()?;
+        let (kind, source) = super::mounted_from(&mounts, device)?;
+        Some((kind.to_owned(), source.to_owned()))
+    }
+
+    /// The number of the file system `path` is on, and what that is mounted from.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn source_of(path: &Path) -> io::Result<(u64, Option<String>)> {
+        let device = fs::metadata(root_of(path)?)?.dev();
+        Ok((device, mounted_as(device).map(|(_, source)| source)))
     }
 
     /// What the file system on `device`, a file below `/dev`, was given when it was made.
@@ -124,6 +140,21 @@ mod imp {
             return Ok(uuid);
         }
         // A network folder has none, and is known by its address (`//user@server/share`).
+        let from = source(root)?;
+        if from.starts_with("/dev/") {
+            return numbered(root);
+        }
+        Ok(from)
+    }
+
+    /// What the volume `path` is on is mounted from.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn source_of(path: &Path) -> io::Result<String> {
+        source(&root_of(path)?)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn source(root: &Path) -> io::Result<String> {
         let stat = rustix::fs::statfs(root)?;
         let bytes: Vec<u8> = stat
             .f_mntfromname
@@ -131,11 +162,7 @@ mod imp {
             .take_while(|&&c| c != 0)
             .map(|&c| u8::from_ne_bytes(c.to_ne_bytes()))
             .collect();
-        let from = String::from_utf8_lossy(&bytes).into_owned();
-        if from.starts_with("/dev/") {
-            return numbered(root);
-        }
-        Ok(from)
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// What the volume at `root` was given when it was made; `None` for one that has none.
@@ -194,13 +221,10 @@ mod imp {
     use std::path::{Path, PathBuf};
 
     use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
-    use windows::Win32::System::Diagnostics::Debug::{
-        SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
-    };
     use windows::core::PCWSTR;
 
     use crate::volume::volume_root;
-    use crate::win_util::{to_io, wide};
+    use crate::win_util::{Quiet, to_io, wide};
 
     /// Length of the buffer for the file-system name (`MAX_PATH + 1`).
     const FS_NAME_LEN: usize = 261;
@@ -235,27 +259,6 @@ mod imp {
         let end = name.iter().position(|&unit| unit == 0);
         let name = String::from_utf16_lossy(&name[..end.unwrap_or(name.len())]);
         Ok(format!("{name} {serial:08x}"))
-    }
-
-    /// Keeps the system from asking the user to put a disk into an empty drive while this thread looks
-    /// at one.
-    struct Quiet(THREAD_ERROR_MODE);
-
-    impl Quiet {
-        fn new() -> Quiet {
-            let mut before = THREAD_ERROR_MODE(0);
-            // SAFETY: it changes how this thread's errors are shown and writes the old way to a live
-            // variable.
-            let _ = unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, Some(&raw mut before)) };
-            Quiet(before)
-        }
-    }
-
-    impl Drop for Quiet {
-        fn drop(&mut self) {
-            // SAFETY: as in `new`; the old way is put back.
-            let _ = unsafe { SetThreadErrorMode(self.0, None) };
-        }
     }
 }
 

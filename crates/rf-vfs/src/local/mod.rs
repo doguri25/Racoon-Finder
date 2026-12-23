@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use rf_core::{Entry, EntryKind, Error, Result, Scheme, VPath};
-use rf_platform::{Mount, TrashStamp};
+use rf_platform::{DiskId, Mount, TrashStamp};
 
 use crate::cancel::CancelToken;
 use crate::pack::{MakeMode, MakeStream};
@@ -194,6 +194,10 @@ impl Provider for LocalProvider {
 
     fn is_mounted(&self, mount: &Mount) -> bool {
         mount.is_there()
+    }
+
+    fn disk(&self, path: &VPath) -> Option<DiskId> {
+        rf_platform::disk_of(&path.to_extended_length()?).ok()
     }
 
     fn watch(&self, dir: &VPath, sink: WatchSink) -> Result<WatchHandle> {
