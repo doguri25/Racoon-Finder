@@ -200,7 +200,13 @@ impl Player {
     }
 
     pub(super) fn frame(&self) -> Option<PlayerFrame> {
-        lock(&self.parts.as_ref()?.pictures.frame).take()
+        let parts = self.parts.as_ref()?;
+        // The pictures are fetched from when the file is open, which is seen in `now`: who only
+        // waits for a picture gets one as well.
+        if parts.held.get().is_none() || parts.opened.get().is_some() {
+            autoreleasepool(|_| parts.now());
+        }
+        lock(&parts.pictures.frame).take()
     }
 }
 
