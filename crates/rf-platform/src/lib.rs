@@ -13,6 +13,7 @@ pub mod links;
 pub mod meta;
 pub mod natural;
 pub mod pictures;
+pub mod player;
 pub mod print;
 pub mod running;
 pub mod shell;
