@@ -4788,11 +4788,15 @@ dependencies = [
 name = "rf-preview"
 version = "0.10.0"
 dependencies = [
+ "encoding_rs",
  "flate2",
  "image",
  "kamadak-exif",
+ "memchr",
  "resvg",
+ "rf-core",
  "rf-platform",
+ "rf-search",
  "rf-vfs",
  "simplecss",
  "svgtypes",

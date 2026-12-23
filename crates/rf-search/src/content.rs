@@ -5,6 +5,7 @@
 //! (a NUL where text has none) is given up at once.
 
 use std::io::{self, Read};
+use std::ops::Range;
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{Encoding, UTF_8};
@@ -28,12 +29,12 @@ pub fn text_encoding(bytes: &[u8], whole: bool) -> Option<(&'static Encoding, us
     if let Some(marked) = Encoding::for_bom(bytes) {
         return Some(marked);
     }
-    guess(bytes, whole).map(|encoding| (encoding, 0))
+    unmarked_encoding(bytes, whole).map(|encoding| (encoding, 0))
 }
 
 /// The encoding of text with no byte order mark that has `bytes` in it, and nothing after them
 /// when `whole`; `None` for bytes that are no text.
-fn guess(bytes: &[u8], whole: bool) -> Option<&'static Encoding> {
+pub fn unmarked_encoding(bytes: &[u8], whole: bool) -> Option<&'static Encoding> {
     if bytes.contains(&0) {
         return None;
     }
@@ -111,6 +112,35 @@ impl ContentPattern {
         }
     }
 
+    /// Where the lines of `text` match, in bytes, from the first on. An empty match (`a*`) is none.
+    pub fn places_in(&self, text: &str) -> Vec<Range<usize>> {
+        let is_end = |c: char| matches!(c, '\n' | '\r');
+        let mut places = Vec::new();
+        let mut from = 0;
+        while let Some(found) = self.regex.find_at(text, from) {
+            if !found.as_str().contains(is_end) {
+                if !found.is_empty() {
+                    places.push(found.range());
+                }
+                // Past an empty one, a match may begin with the next character.
+                let next = text[found.end()..].chars().next().map_or(1, char::len_utf8);
+                from = found.end() + if found.is_empty() { next } else { 0 };
+                if from > text.len() {
+                    break;
+                }
+                continue;
+            }
+            // A match over a line end is none; another one may lie in the line it begins in.
+            let end = found.start() + found.as_str().find(is_end).unwrap_or(0);
+            let start = text[..found.start()].rfind(is_end).map_or(0, |at| at + 1);
+            let within = self.regex.find_iter(&text[start..end.max(start)]);
+            let within = within.map(|found| start + found.start()..start + found.end());
+            places.extend(within.filter(|place| place.start >= from && !place.is_empty()));
+            from = end + 1;
+        }
+        places
+    }
+
     /// Reads `file` until a line matches or it ends. `cancel` is looked at between blocks, and
     /// ends the reading with an error of kind [`io::ErrorKind::Interrupted`].
     pub fn found_in(&self, file: &mut dyn Read, cancel: &CancelToken) -> io::Result<Found> {
@@ -140,7 +170,7 @@ impl ContentPattern {
                 let told = if at_start {
                     text_encoding(bytes, last)
                 } else {
-                    guess(bytes, last).map(|encoding| (encoding, 0))
+                    unmarked_encoding(bytes, last).map(|encoding| (encoding, 0))
                 };
                 let Some((encoding, mark)) = told else {
                     return Ok(Found::NotText);
@@ -207,6 +237,26 @@ mod tests {
         pattern
             .found_in(&mut &*bytes, &CancelToken::new())
             .expect("readable")
+    }
+
+    #[test]
+    fn all_places_of_a_text_are_told_line_by_line() {
+        let places = |text: &str, regex: bool, within: &str| {
+            let places = pattern(text, regex, true).places_in(within);
+            let places = places.into_iter().map(|place| within[place].to_owned());
+            places.collect::<Vec<_>>()
+        };
+        assert_eq!(places("ab", false, "ab AB\r\nxab"), ["ab", "AB", "ab"]);
+        assert_eq!(places("가나", false, "다가나가나"), ["가나", "가나"]);
+        // Empty matches are none, and what follows them is found.
+        assert_eq!(places("b*", true, "가bb나b"), ["bb", "b"]);
+        // What goes over a line end is none, but its first line may match by itself, and so may
+        // the lines after it.
+        assert_eq!(places(r"a\s*b?", true, "xa \nb a\r\nab"), ["a ", "a", "ab"]);
+        assert_eq!(places(r"\s+b", true, "a\nb\n b"), [" b"]);
+        // A line begins with `^` only at its beginning, after such a match too.
+        assert_eq!(places(r"^x|a\s+b|c", true, "xca\nb\nxx"), ["x", "c", "x"]);
+        assert_eq!(places("a", false, ""), [""; 0]);
     }
 
     #[test]

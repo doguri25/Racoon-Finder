@@ -382,7 +382,7 @@ pub fn read_text(bytes: &[u8], whole: bool) -> TextRead {
     if malformed {
         return TextRead::Malformed;
     }
-    if looks_binary(&text) {
+    if rf_preview::text::is_no_text(&text) {
         return TextRead::Binary;
     }
     let mut lines: Vec<String> = text.split('\n').map(shown_line).collect();
@@ -395,20 +395,6 @@ pub fn read_text(bytes: &[u8], whole: bool) -> TextRead {
         encoding: encoding.name(),
         truncated: !whole,
     })
-}
-
-/// Whether `text` holds more control characters than text does: more than one in a hundred,
-/// besides tabs, line breaks, form feeds and escapes.
-fn looks_binary(text: &str) -> bool {
-    let mut all = 0usize;
-    let mut controls = 0usize;
-    for c in text.chars() {
-        all += 1;
-        if c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\u{c}' | '\u{1b}') {
-            controls += 1;
-        }
-    }
-    controls * 100 > all
 }
 
 /// A line of a text preview as it shows: without the `\r` of a Windows line break, its tabs as

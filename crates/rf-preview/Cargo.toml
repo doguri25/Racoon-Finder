@@ -1,6 +1,6 @@
 [package]
 name = "rf-preview"
-description = "Reads pictures within bounds: their pixels, smaller sizes, animations and what a camera wrote."
+description = "Reads pictures and texts within bounds: pixels, animations, what a camera wrote, and the rows of a file of any length."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 # Unpacks `.svgz` up to a bound, which usvg does not keep.
 flate2 = "1.1.10"
+encoding_rs = "0.8.42"
+memchr = "2.8.3"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 kamadak-exif = "0.6.2"
 # The version Slint draws its icons with.
@@ -23,7 +25,10 @@ simplecss = "0.2.2"
 svgtypes = "0.16.1"
 # The codecs of the system.
 rf-platform = { version = "0.10.0", path = "../rf-platform" }
+# How the encoding of a text is told, and what it is searched for.
+rf-search = { version = "0.10.0", path = "../rf-search" }
 rf-vfs = { version = "0.10.0", path = "../rf-vfs" }
 
 [dev-dependencies]
+rf-core = { version = "0.10.0", path = "../rf-core" }
 tempfile = "3.27.0"

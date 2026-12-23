@@ -12,7 +12,7 @@ mod pattern;
 mod query;
 mod walk;
 
-pub use content::{ContentPattern, Found, text_encoding};
+pub use content::{ContentPattern, Found, text_encoding, unmarked_encoding};
 pub use pattern::{
     MAX_PATTERN_CHARS, NamePattern, PATTERN_SIZE_LIMIT, PatternError, PatternSyntax,
 };
