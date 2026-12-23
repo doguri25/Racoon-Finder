@@ -249,6 +249,9 @@ pub enum JobState {
     /// the state it was in before the question again: `Planning` for a question asked while
     /// it planned, `Running` otherwise, or `Paused` if it was paused meanwhile.
     Waiting,
+    /// The job waits for a drive or a network folder that went away, and goes on when it is back.
+    /// Paused meanwhile, it shows as `Paused`.
+    Away,
     /// The job has ended. The engine forgets a job when it ends ([`JobEvent::Finished`]), so
     /// this state is in no snapshot and no event; it is for a list that keeps ended jobs on
     /// show.
@@ -908,6 +911,7 @@ impl Shared {
                 state.broadcast(&JobEvent::Progress { id, progress });
             }
             ExecEvent::Waiting(waiting) => state.update(id, |job| job.waiting = waiting),
+            ExecEvent::Away(away) => state.update(id, |job| job.away = away),
         }
     }
 
@@ -1289,6 +1293,8 @@ struct RunningJob {
     phase: JobState,
     /// Whether the job waits for an answer from its resolver.
     waiting: bool,
+    /// Whether the job waits for a drive that went away.
+    away: bool,
     /// Whether the job was paused and not resumed since. It shows once the job is not waiting
     /// for an answer, so a pause made while it planned or waited is kept.
     paused: bool,
@@ -1319,6 +1325,7 @@ impl RunningJob {
             lane,
             phase: JobState::Planning,
             waiting: false,
+            away: false,
             paused: false,
             cancelled: None,
             progress: Progress::default(),
@@ -1331,6 +1338,8 @@ impl RunningJob {
             JobState::Waiting
         } else if self.paused {
             JobState::Paused
+        } else if self.away {
+            JobState::Away
         } else {
             self.phase
         }
@@ -1478,6 +1487,28 @@ mod tests {
         e.shared.exec_event(id, ExecEvent::Waiting(false));
         assert_eq!(states(&events), [JobState::Waiting, JobState::Paused]);
         assert_eq!(e.jobs()[0].state, JobState::Paused);
+    }
+
+    #[test]
+    fn a_job_that_waits_for_a_drive_says_so() {
+        let id = JobId(1);
+        let (e, events) = taken_up(id);
+        e.shared.exec_event(id, PLANNED);
+        e.shared.exec_event(id, ExecEvent::Away(true));
+        assert_eq!(states(&events), [JobState::Running, JobState::Away]);
+        // Paused meanwhile, it is paused also when the drive is back.
+        assert!(e.pause(id) && e.resume(id) && e.pause(id));
+        e.shared.exec_event(id, ExecEvent::Away(false));
+        assert!(e.resume(id));
+        assert_eq!(
+            states(&events),
+            [
+                JobState::Paused,
+                JobState::Away,
+                JobState::Paused,
+                JobState::Running
+            ]
+        );
     }
 
     #[test]

@@ -188,6 +188,7 @@ pub fn error_kind(kind: ErrorKind) -> &'static str {
         ErrorKind::CrossesDevices => "error-crosses-devices",
         ErrorKind::Busy => "error-busy",
         ErrorKind::TimedOut => "error-timed-out",
+        ErrorKind::Disconnected => "error-disconnected",
         ErrorKind::Interrupted => "error-interrupted",
         ErrorKind::FileTooLarge => "error-file-too-large",
         ErrorKind::Unsupported => "error-unsupported",
@@ -1012,7 +1013,7 @@ pub fn job_title(work: JobWork, state: JobState) -> String {
         JobState::Queued => t_static("job-queued").to_owned(),
         JobState::Paused => t_static("job-paused").to_owned(),
         JobState::Finished(end) => outcome(end, work),
-        // `Planning`, `Running`, `Waiting`, and any state added after this was written.
+        // `Planning`, `Running`, `Waiting`, `Away`, and any state added after this was written.
         _ => work.says("job-doing", &[]),
     }
 }
@@ -1641,6 +1642,11 @@ pub fn job_planning() -> &'static str {
 /// The progress line of a job that waits for the user to answer its question.
 pub fn job_waiting() -> &'static str {
     t_static("job-waiting")
+}
+
+/// The progress line of a job that waits for a drive or a network folder that went away.
+pub fn job_away() -> &'static str {
+    t_static("job-away")
 }
 
 /// What a job that ended did, in the job panel's 최근 완료 (XFER-14): `복사 12개 · 건너뜀 1개 ·
@@ -4575,7 +4581,7 @@ mod tests {
         text.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c))
     }
 
-    const ERROR_KINDS: [ErrorKind; 24] = [
+    const ERROR_KINDS: [ErrorKind; 25] = [
         ErrorKind::NotFound,
         ErrorKind::PermissionDenied,
         ErrorKind::AlreadyExists,
@@ -4588,6 +4594,7 @@ mod tests {
         ErrorKind::CrossesDevices,
         ErrorKind::Busy,
         ErrorKind::TimedOut,
+        ErrorKind::Disconnected,
         ErrorKind::Interrupted,
         ErrorKind::FileTooLarge,
         ErrorKind::Unsupported,
@@ -5486,6 +5493,7 @@ mod tests {
             assert_eq!(job_title(work, JobState::Planning), title);
             // A question does not change the title; the panel shows the question.
             assert_eq!(job_title(work, JobState::Waiting), title);
+            assert_eq!(job_title(work, JobState::Away), title);
             assert_eq!(job_title(work, JobState::Paused), "일시정지됨");
             assert_eq!(job_title(work, JobState::Queued), "대기 중");
         }

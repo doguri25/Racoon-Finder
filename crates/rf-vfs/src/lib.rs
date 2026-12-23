@@ -25,7 +25,7 @@ pub use provider::{
     Password, Provider, ReadStream, Reading, RenameMode, WriteMode, WriteStream,
 };
 pub use registry::Vfs;
-pub use rf_platform::{DataRanges, DiskSpace, RootKind, TrashId, TrashItem, TrashStamp};
+pub use rf_platform::{DataRanges, DiskSpace, Mount, RootKind, TrashId, TrashItem, TrashStamp};
 pub use shell::{
     Drive, DriveRow, DriveSource, ShellColumn, ShellPlace, ShellProvider, SystemDrives,
     SystemTrash, TrashRow, TrashSource, drive_name, trash_entry,

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use rf_core::{Attributes, Entry, EntryKind, Error, Result, Scheme, VPath};
-pub use rf_platform::{DataRanges, DiskSpace, TrashItem, TrashStamp};
+pub use rf_platform::{DataRanges, DiskSpace, Mount, TrashItem, TrashStamp};
 
 use crate::cancel::CancelToken;
 use crate::pack::{Changes, MakeMode, MakeStream, PackHow, Packing};
@@ -437,6 +437,22 @@ pub trait Provider: Send + Sync + Debug {
 
     /// Space on the volume holding `path`; `None` when the provider cannot tell.
     fn space(&self, path: &VPath) -> Result<Option<DiskSpace>>;
+
+    /// The volume `path` is on, for [`is_mounted`](Self::is_mounted) to look for later; of a path that
+    /// is not there, the volume of the nearest folder above it. `None` when the provider cannot tell,
+    /// as by default, or the volume does not answer. It asks the volume, so it may take a while.
+    fn mount(&self, path: &VPath) -> Option<Mount> {
+        let _ = path;
+        None
+    }
+
+    /// Whether `mount`, which [`mount`](Self::mount) gave, is where it was. It may take long to tell
+    /// that it is not.
+    fn is_mounted(&self, mount: &Mount) -> bool {
+        let _ = mount;
+        true
+    }
+
     /// Starts watching `dir` (not its subfolders). `sink` runs on a background thread and
     /// is never called after the returned handle is dropped. Dropping the handle waits for a
     /// sink call in progress, so never drop it while holding a lock (or anything else) the sink

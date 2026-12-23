@@ -4,7 +4,8 @@
 //! every now and then, and the journal notes how much that is and what its hash is
 //! ([`Notes`]). When the app ends in the middle, by itself or by a crash, the temporary file stays.
 //! A later run of the job reads it back, and when it is what the journal says, and the source is what
-//! it was, goes on where it ends ([`take_up`]). Anything else is copied anew.
+//! it was, goes on where it ends ([`take_up`]). Anything else is copied anew. A run that waited for a
+//! drive that went away goes on with its own temporary file in the same way.
 
 use std::io::{self, Read, SeekFrom};
 use std::time::{Duration, Instant, SystemTime};
@@ -54,44 +55,37 @@ pub(super) struct Notes {
     last: Instant,
 }
 
+/// What is true of the new file `temp` for the copy of `from`: nothing is in it. `None` when a later
+/// look at `from` could not tell whether it is still what it was. (The journal cannot hold a time
+/// before 1970.)
+pub(super) fn begun(from: Source<'_>, temp: &VPath) -> Option<Partial> {
+    let modified = from.entry.modified;
+    Some(Partial {
+        source: from.path.clone(),
+        size: from.entry.size,
+        modified: modified.filter(|time| *time >= SystemTime::UNIX_EPOCH)?,
+        temp: temp.clone(),
+        end: 0,
+        xxh3: Xxh3::new().digest(),
+    })
+}
+
 impl Notes {
-    /// The notes of the copy of `from` in the new file `temp`, `None` when there are none to make: the
-    /// job keeps none, the file is small, or a later run could not tell whether the source is still
-    /// what it was. What is in an archive is not gone on with, since it is unpacked from its start
-    /// all the same.
-    pub(super) fn of(ctx: &Ctx<'_>, from: Source<'_>, temp: &VPath) -> Option<Notes> {
+    /// The notes of the copy of a file that `noted` is true of, which `hasher` has read. `None` when
+    /// there are none to make: the job keeps none, or the file is small. What is in an archive is not
+    /// gone on with, since it is unpacked from its start all the same.
+    fn of(ctx: &Ctx<'_>, noted: Partial, hasher: Box<Xxh3>) -> Option<Notes> {
         let rule = ctx.env.checkpoints;
-        if !ctx.runs.goes_on || from.entry.size < rule.from || from.path.holder().is_some() {
+        if !ctx.runs.goes_on || noted.size < rule.from || noted.source.holder().is_some() {
             return None;
         }
-        // The journal cannot hold a time before 1970.
-        let modified = from
-            .entry
-            .modified
-            .filter(|time| *time >= SystemTime::UNIX_EPOCH)?;
-        Some(Notes::going_on(
-            rule,
-            Partial {
-                source: from.path.clone(),
-                size: from.entry.size,
-                modified,
-                temp: temp.clone(),
-                end: 0,
-                xxh3: 0,
-            },
-            Box::default(),
-        ))
-    }
-
-    /// The notes of a file that `noted` is true of, which `hasher` has read.
-    fn going_on(rule: Checkpoints, noted: Partial, hasher: Box<Xxh3>) -> Notes {
-        Notes {
+        Some(Notes {
             rule,
             written: noted.end,
             noted,
             hasher,
             last: Instant::now(),
-        }
+        })
     }
 
     /// Takes in what was written next.
@@ -167,7 +161,7 @@ impl Begun {
                 .at(Stage::Write)?,
             at: 0,
             tally: Tally::new(ctx.check.by),
-            notes: Notes::of(ctx, from, temp),
+            notes: begun(from, temp).and_then(|noted| Notes::of(ctx, noted, Box::default())),
         })
     }
 }
@@ -177,7 +171,8 @@ impl Begun {
 ///
 /// It is read for that, which counts as work on the file: what it holds need not be copied. One that
 /// is of no use is removed, and `None` given; so it is when anything goes wrong with it. Only a cancel
-/// fails, and leaves the file for the next run, or for the end of this one, to deal with.
+/// and a drive that is not there fail, and leave the file for the next try, or for the end of the job,
+/// to deal with.
 pub(super) fn take_up(
     ctx: &mut Ctx<'_>,
     from: Source<'_>,
@@ -204,19 +199,20 @@ pub(super) fn take_up(
     match begun {
         Ok(Some(begun)) => {
             let temp = left.temp.clone();
-            ctx.runs.noted = Some(temp.clone());
-            Ok(Some((temp, begun)))
+            ctx.runs.noted = Some(left);
+            return Ok(Some((temp, begun)));
         }
-        Err(failed) if failed.cause.kind() == ErrorKind::Cancelled => {
-            ctx.runs.left.push(left);
-            Err(failed)
+        Err(mut failed) => {
+            if failed.cause.kind() == ErrorKind::Cancelled || ctx.judge(&mut failed) {
+                ctx.runs.left.push(left);
+                return Err(failed);
+            }
         }
-        Ok(None) | Err(_) => {
-            ctx.take_back_to(counted);
-            forget(ctx, &left);
-            Ok(None)
-        }
+        Ok(None) => {}
     }
+    ctx.take_back_to(counted);
+    forget(ctx, &left);
+    Ok(None)
 }
 
 /// Reads what `left` says of its temporary file and opens the file to be gone on with after that;
@@ -257,15 +253,11 @@ fn read_begun(
         return Ok(None);
     }
     let writer = dst.open_resumed(&left.temp, left.end).at(Stage::Write)?;
-    let notes = ctx
-        .runs
-        .goes_on
-        .then(|| Notes::going_on(ctx.env.checkpoints, left.clone(), hasher));
     Ok(Some(Begun {
         writer,
         at,
         tally,
-        notes,
+        notes: Notes::of(ctx, left.clone(), hasher),
     }))
 }
 

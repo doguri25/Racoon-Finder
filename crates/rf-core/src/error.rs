@@ -1,6 +1,7 @@
 //! Error types shared across crates. The `Display` text is English for logs;
 //! the UI maps the variant to a localized message.
 
+use crate::os::Os;
 use crate::vpath::VPath;
 
 /// Why a path string or `OsStr` could not become a `VPath`.
@@ -132,6 +133,8 @@ pub enum ErrorKind {
     Busy,
     /// The operation took too long, for example on a network share.
     TimedOut,
+    /// The drive or the network location is not there: pulled out, switched off, or out of reach.
+    Disconnected,
     /// The OS interrupted the call; a retry may work.
     Interrupted,
     /// The file is larger than the file system allows.
@@ -175,6 +178,10 @@ impl Error {
                 if let Some(kind) = windows_code_kind(source) {
                     return kind;
                 }
+                let code = source.raw_os_error();
+                if code.is_some_and(|code| says_gone(Os::CURRENT, code)) {
+                    return ErrorKind::Disconnected;
+                }
                 io_kind(source.kind())
             }
             Self::Path(_) => ErrorKind::InvalidPath,
@@ -182,6 +189,48 @@ impl Error {
             Self::Cancelled => ErrorKind::Cancelled,
             Self::MissingEnv(_) => ErrorKind::Other,
         }
+    }
+
+    /// Whether this may have come of a drive that was pulled out or a network location that went out
+    /// of reach, though the system says something as good as "it did not work". A bad spot on a disk
+    /// says the same: whether the drive is there has to be looked at.
+    pub fn may_be_gone(&self) -> bool {
+        let Self::Io { source, .. } = self else {
+            return false;
+        };
+        let code = source.raw_os_error();
+        code.is_some_and(|code| hints_at_gone(Os::CURRENT, code))
+    }
+}
+
+/// Whether the system `os` says with the error `code` that a drive or a network location is not
+/// there.
+fn says_gone(os: Os, code: i32) -> bool {
+    match os {
+        // ERROR_NOT_READY, ERROR_DEV_NOT_EXIST, ERROR_UNEXP_NET_ERR, ERROR_NETNAME_DELETED,
+        // ERROR_NO_SUCH_DEVICE, ERROR_FILE_INVALID (the volume of an open file is another one now),
+        // ERROR_NO_MEDIA_IN_DRIVE, ERROR_DEVICE_NOT_CONNECTED, ERROR_CONNECTION_UNAVAIL,
+        // ERROR_NETWORK_UNREACHABLE, ERROR_HOST_UNREACHABLE, ERROR_CONNECTION_ABORTED,
+        // ERROR_DEVICE_REMOVED
+        Os::Windows => matches!(
+            code,
+            21 | 55 | 59 | 64 | 433 | 1006 | 1112 | 1167 | 1201 | 1231 | 1232 | 1236 | 1617
+        ),
+        // ENXIO, ENODEV, EHOSTDOWN
+        Os::MacOs => matches!(code, 6 | 19 | 64),
+        // ENXIO, ENODEV, EHOSTDOWN, ENOMEDIUM
+        Os::Other => matches!(code, 6 | 19 | 112 | 123),
+    }
+}
+
+/// Whether the error `code` of the system `os` may mean that ([`Error::may_be_gone`]).
+fn hints_at_gone(os: Os, code: i32) -> bool {
+    match os {
+        // ERROR_INVALID_DRIVE, ERROR_GEN_FAILURE, ERROR_BAD_NETPATH, ERROR_BAD_NET_NAME,
+        // ERROR_SEM_TIMEOUT, ERROR_IO_DEVICE
+        Os::Windows => matches!(code, 15 | 31 | 53 | 67 | 121 | 1117),
+        // EIO
+        Os::MacOs | Os::Other => code == 5,
     }
 }
 
@@ -203,6 +252,13 @@ fn io_kind(kind: std::io::ErrorKind) -> ErrorKind {
         Io::CrossesDevices => ErrorKind::CrossesDevices,
         Io::ResourceBusy => ErrorKind::Busy,
         Io::TimedOut => ErrorKind::TimedOut,
+        Io::HostUnreachable
+        | Io::NetworkUnreachable
+        | Io::NetworkDown
+        | Io::NotConnected
+        | Io::ConnectionReset
+        | Io::ConnectionAborted
+        | Io::StaleNetworkFileHandle => ErrorKind::Disconnected,
         Io::Interrupted => ErrorKind::Interrupted,
         Io::FileTooLarge => ErrorKind::FileTooLarge,
         Io::OutOfMemory => ErrorKind::OutOfMemory,
@@ -221,5 +277,38 @@ fn windows_code_kind(error: &std::io::Error) -> Option<ErrorKind> {
         // ERROR_INVALID_NAME, ERROR_BAD_PATHNAME, ERROR_FILENAME_EXCED_RANGE
         123 | 161 | 206 => Some(ErrorKind::InvalidPath),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_errors_of_a_lost_drive_are_told_apart() {
+        // A drive that was pulled out, by each system.
+        assert!(says_gone(Os::Windows, 1167)); // ERROR_DEVICE_NOT_CONNECTED
+        assert!(says_gone(Os::Windows, 64)); // ERROR_NETNAME_DELETED
+        assert!(says_gone(Os::MacOs, 6)); // ENXIO
+        assert!(says_gone(Os::MacOs, 64)); // EHOSTDOWN
+        assert!(says_gone(Os::Other, 19)); // ENODEV
+        assert!(says_gone(Os::Other, 112)); // EHOSTDOWN
+        // The numbers of one system mean something else on another: ENONET of Linux is 64, and
+        // ERROR_DISK_FULL of Windows is 112.
+        assert!(!says_gone(Os::Other, 64));
+        assert!(!says_gone(Os::Windows, 112));
+        // What happens to a file on a drive that is there: not found, denied, taken, in use, full.
+        for code in [2, 3, 5, 32, 33, 39, 80, 112, 183] {
+            assert!(!says_gone(Os::Windows, code), "{code}");
+        }
+        for code in [1, 2, 13, 16, 17, 28, 30] {
+            for os in [Os::MacOs, Os::Other] {
+                assert!(!says_gone(os, code) && !hints_at_gone(os, code), "{code}");
+            }
+        }
+        // A bad spot on a disk says the same as a drive that is pulled out in the middle of a read.
+        assert!(hints_at_gone(Os::Windows, 1117)); // ERROR_IO_DEVICE
+        assert!(hints_at_gone(Os::MacOs, 5) && hints_at_gone(Os::Other, 5)); // EIO
+        assert!(!hints_at_gone(Os::Windows, 5)); // ERROR_ACCESS_DENIED
     }
 }

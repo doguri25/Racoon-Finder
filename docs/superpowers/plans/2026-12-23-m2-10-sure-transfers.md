@@ -67,13 +67,13 @@
 
 ### Task 3: 끊긴 연결 기다리기
 
-**Files:** Create `crates/rf-platform/src/lost.rs`, `crates/rf-jobs/src/exec/away.rs`. Modify `crates/rf-core/src/error.rs`, `crates/rf-jobs/src/{engine,exec/mod,exec/file}.rs`.
+**Files:** Create `crates/rf-platform/src/mount.rs`, `crates/rf-jobs/src/exec/away.rs`, `crates/rf-jobs/tests/away.rs`. Modify `crates/rf-core/src/error.rs`, `crates/rf-vfs/src/{provider,local/mod}.rs`, `crates/rf-jobs/src/{control,engine,testkit}.rs`, `crates/rf-jobs/src/exec/{mod,file,partial}.rs`, `crates/rf-ui/src/{jobs,words}.rs`, `crates/rf-ui/i18n/{ko,en}/{errors,jobs}.ftl`.
 
 **Interfaces:**
-- Produces: `ErrorKind::Disconnected`; `ExecEvent::Away(bool)`, `JobState::Away`; `Ctx::wait_for(&mut self, provider: &dyn Provider, path: &VPath) -> Result<(), Failed>`
+- Produces: `ErrorKind::Disconnected`, `Error::may_be_gone()`; `rf_platform::Mount`(`of(&Path)`, `root()`, `is_there()`), `Provider::{mount(&self, path) -> Option<Mount>, is_mounted(&self, &Mount) -> bool}`; `ExecEvent::Away(bool)`, `JobState::Away`, `Patience { look, settle }`; 안에서만 `Ctx::{learn_places, judge, waits_for_place}`
 
-- [ ] **Step 1: 시험을 먼저 쓴다.** `the_errors_of_a_lost_drive_are_told_apart`(세 OS의 번호), `a_copy_waits_for_its_drive_and_goes_on`, `a_job_that_waits_can_be_cancelled`, `a_missing_file_is_no_lost_drive`.
-- [ ] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: a job waits for a drive that went away`.
+- [x] **Step 1: 시험을 먼저 쓴다.** `the_errors_of_a_lost_drive_are_told_apart`(세 OS의 번호), `a_copy_waits_for_its_drive_and_goes_on`, `a_job_that_waits_can_be_cancelled`, `a_missing_file_is_no_lost_drive`.
+- [x] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: a job waits for a drive that went away`.
 
 ### Task 4: 디스크별 일정 (XFER-02)
 
@@ -113,3 +113,9 @@
   - **이동:** 원본이 없고 대상이 있으면 이미 옮긴 것이다. 원본이 있던 폴더까지 없으면(뽑힌 드라이브) 실패로 알린다.
   - **작업을 버리면** 이어 하려고 남겨 둔 파일을 지운다. 대기열에서 취소해도 같다.
   - 압축 파일에 넣는 작업은 처음부터 다시 한다: 새 압축 파일을 다 만든 뒤에야 바꾸므로 끊긴 작업이 남긴 것이 없다.
+- **Task 3.** 복사·이동·삭제·압축 작업은 시작할 때 자기가 만지는 볼륨을 일련번호(Windows)나 UUID(macOS, Linux)로 기억한다. 한 단계가 실패하면 그 볼륨이 모두 있는지 보고, 없으면 돌아올 때까지 1초마다 본 뒤 그 단계를 다시 한다.
+  - **오류 번호만 믿지 않는다.** 뽑힌 드라이브의 경로는 흔히 "없는 파일"이라고만 한다. 그래서 볼륨이 있는지를 직접 묻는다. 거꾸로 "입출력 오류"는 상한 자리에서도 나므로, 볼륨이 3초 뒤에도 있으면 그 오류로 실패한다. 그 3초는 작업마다 한 번만 기다린다: 죽어 가는 디스크의 파일 수천 개에서 거듭 기다리지 않는다.
+  - **같은 볼륨만 돌아온 것이다.** 같은 드라이브 문자에 다른 USB를 꽂으면 계속 기다린다. 같은 USB를 다른 문자로 꽂아도 기다린다: 작업의 경로는 앞의 문자를 가리킨다.
+  - **응답이 없는 서버:** 5초 안에 답이 없으면 없는 것으로 친다. 묻는 일은 다른 스레드가 하므로 취소는 바로 된다.
+  - **큰 파일**은 디스크에 내렸다고 적어 둔 자리부터 이어 쓴다. 적은 것이 없으면 처음부터 쓴다.
+  - 이름 바꾸기, 만들기처럼 한 번에 끝나는 작업은 기다리지 않고 실패한다.

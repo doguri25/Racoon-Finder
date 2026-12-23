@@ -127,6 +127,8 @@ job-ended =
 
 job-planning = 준비 중
 job-waiting = 답을 기다리는 중
+# 뽑힌 드라이브나 끊긴 네트워크 위치가 돌아오기를 기다린다. 돌아오면 이어서 한다.
+job-away = 연결을 기다리는 중
 # 복사한 파일을 다시 읽어 원본과 견주는 동안, 진행 앞에 붙는다.
 job-checking = 확인하는 중
 job-progress-items = { $done } / { $total } 항목

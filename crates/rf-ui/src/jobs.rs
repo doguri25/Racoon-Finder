@@ -345,7 +345,8 @@ impl Jobs {
 /// What ends the engine: `JobEngine::shutdown`.
 pub trait Shutdown {
     /// Whether a job waits for an answer and every other job a worker has taken up is paused
-    /// or waits too: then no worker ends before the questions are released.
+    /// or waits too, for an answer or a drive: then no worker ends before the questions are
+    /// released, but those that end at once.
     fn only_asking(&self) -> bool;
 
     /// Ends every job and waits up to `timeout` for the workers; `true` if they all ended.
@@ -369,12 +370,17 @@ impl Shutdown for Graced<'_> {
     }
 }
 
+/// Whether a job in this state does nothing until somebody lets it go on, or puts its drive back.
+fn is_held(state: JobState) -> bool {
+    matches!(state, JobState::Paused | JobState::Away)
+}
+
 impl Shutdown for JobEngine {
     fn only_asking(&self) -> bool {
         let jobs = self.jobs();
         let taken_up = || jobs.iter().filter(|job| job.state != JobState::Queued);
         taken_up().any(|job| job.state == JobState::Waiting)
-            && taken_up().all(|job| matches!(job.state, JobState::Waiting | JobState::Paused))
+            && taken_up().all(|job| job.state == JobState::Waiting || is_held(job.state))
     }
 
     fn shutdown(&self, timeout: Duration) -> bool {
@@ -899,7 +905,7 @@ impl JobRows {
                 job.state = state;
                 let working = matches!(
                     state,
-                    JobState::Planning | JobState::Running | JobState::Waiting
+                    JobState::Planning | JobState::Running | JobState::Waiting | JobState::Away
                 );
                 if working && job.started.is_none() {
                     job.started = Some(next);
@@ -1056,8 +1062,8 @@ impl JobRows {
         self.jobs.len()
     }
 
-    /// Whether a job will end by itself: one that is not paused, and is not queued in a lane
-    /// whose job under way is paused. A lane runs one job at a time and passes over only the
+    /// Whether a job will end by itself: one that is not paused, does not wait for a drive that went
+    /// away, and is not queued in a lane whose job under way is or does. A lane runs one job at a time and passes over only the
     /// queued jobs that are paused, so a paused job a worker took up holds the jobs queued
     /// behind it. The lanes are the engine's ([`JobRows::set_lanes`]); a job whose lane is not
     /// known (its spec has not come) is taken to wait behind any paused one.
@@ -1066,11 +1072,11 @@ impl JobRows {
         let held: Vec<Option<LaneId>> = self
             .jobs
             .iter()
-            .filter(|job| job.started.is_some() && job.state == JobState::Paused)
+            .filter(|job| job.started.is_some() && is_held(job.state))
             .map(lane)
             .collect();
         self.jobs.iter().any(|job| match job.state {
-            JobState::Paused | JobState::Finished(_) => false,
+            JobState::Paused | JobState::Away | JobState::Finished(_) => false,
             JobState::Queued if job.started.is_none() => {
                 let own = lane(job);
                 !held
@@ -1177,6 +1183,8 @@ fn row(job: &Tracked, queued: usize) -> JobRow {
     let paused = job.state == JobState::Paused;
     let progress = if waiting {
         words::job_waiting().to_owned()
+    } else if job.state == JobState::Away {
+        words::job_away().to_owned()
     } else if job.state == JobState::Planning {
         words::job_planning().to_owned()
     } else if paused {
@@ -1359,6 +1367,12 @@ mod tests {
         let shown = rows.rows();
         assert!(shown[0].waiting && !shown[0].paused);
         assert_eq!(shown[0].progress, "답을 기다리는 중");
+        // So does a drive that went away, which nobody has to answer.
+        rows.apply(state(1, JobState::Away));
+        let shown = rows.rows();
+        assert!(!shown[0].waiting && !shown[0].paused);
+        assert_eq!(shown[0].progress, "연결을 기다리는 중");
+        assert_eq!(shown[0].title, "복사 중");
         assert_eq!(rows.row_id(0), Some(JobId(1)));
         // The job that waits has the row after it.
         assert_eq!(rows.row_id(1), Some(JobId(2)));
@@ -1852,7 +1866,7 @@ mod tests {
             from: path("a"),
             to: path("b"),
         };
-        let rows_with = |lanes: Option<Arc<dyn LanePolicy>>| {
+        let rows_with = |held, lanes: Option<Arc<dyn LanePolicy>>| {
             let mut rows = JobRows::default();
             if let Some(lanes) = lanes {
                 rows.set_lanes(lanes);
@@ -1870,13 +1884,15 @@ mod tests {
                 });
             }
             rows.apply(state(1, JobState::Running));
-            rows.apply(state(1, JobState::Paused));
+            rows.apply(state(1, held));
             rows.apply(state(2, JobState::Queued));
             rows
         };
-        assert!(rows_with(None).going_on());
-        assert!(rows_with(Some(Arc::new(DefaultLanes))).going_on());
-        assert!(!rows_with(Some(Arc::new(OneLane))).going_on());
+        for held in [JobState::Paused, JobState::Away] {
+            assert!(rows_with(held, None).going_on());
+            assert!(rows_with(held, Some(Arc::new(DefaultLanes))).going_on());
+            assert!(!rows_with(held, Some(Arc::new(OneLane))).going_on());
+        }
     }
 
     #[test]

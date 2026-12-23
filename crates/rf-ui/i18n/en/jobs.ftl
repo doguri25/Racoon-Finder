@@ -153,6 +153,7 @@ job-ended =
 
 job-planning = Preparing
 job-waiting = Waiting for an answer
+job-away = Waiting for the drive or network
 job-checking = Checking
 job-progress-items = { $done } / { $total } { $total ->
         [one] item

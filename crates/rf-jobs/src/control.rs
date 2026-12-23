@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use rf_core::{Error, Result};
 use rf_vfs::CancelToken;
@@ -121,6 +122,16 @@ impl Control {
         } else {
             Ok(())
         }
+    }
+
+    /// Does nothing for `time`, or until the job is cancelled.
+    pub(crate) fn rest(&self, time: Duration) {
+        let cancelled = |state: &mut RunState| *state != RunState::Cancelled;
+        let rested = self
+            .inner
+            .cv
+            .wait_timeout_while(self.lock(), time, cancelled);
+        drop(rested.unwrap_or_else(PoisonError::into_inner));
     }
 
     /// How many times the job has been paused ([`pause`](Self::pause) of a running job). A

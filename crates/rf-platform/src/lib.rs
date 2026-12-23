@@ -11,6 +11,7 @@ pub mod fsops;
 pub mod known;
 pub mod links;
 pub mod meta;
+pub mod mount;
 pub mod natural;
 pub mod pictures;
 pub mod player;
@@ -45,6 +46,7 @@ pub use links::{
 pub use meta::{
     copy_extras, mode_of, origin_mark, put_mode, put_origin_mark, set_attributes, set_times,
 };
+pub use mount::Mount;
 pub use natural::{NaturalKey, natural_cmp, portable_natural_cmp};
 pub use running::hold_named_mutex;
 pub use sparse::{DataRanges, data_ranges, file_data_ranges, mark_sparse};

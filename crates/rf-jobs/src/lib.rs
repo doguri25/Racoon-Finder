@@ -26,7 +26,7 @@ pub use engine::{
     DefaultLanes, EngineConfig, JOURNAL_GRACE, JobEngine, JobEvent, JobSnapshot, JobState, LaneId,
     LanePolicy,
 };
-pub use exec::{Checkpoints, ExecEnv, ExecEvent, MAX_DEPTH, execute};
+pub use exec::{Checkpoints, ExecEnv, ExecEvent, MAX_DEPTH, Patience, execute};
 pub use id::JobId;
 pub use journal::{IncompleteJob, JOURNAL_FILE};
 pub use naming::{MAX_NUMBERED, TEMP_SUFFIX, numbered_name, temp_job, temp_name};

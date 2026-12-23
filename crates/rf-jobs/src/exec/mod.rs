@@ -1,5 +1,6 @@
 //! Running one job to its end on the calling thread: plan, run, report.
 
+mod away;
 mod check;
 mod delete;
 mod file;
@@ -39,6 +40,10 @@ use crate::report::{FailureReason, ItemFailure, JobReport, Outcome, Stage, Total
 use crate::resolver::{ErrorAction, PasswordAsk, Resolver};
 use crate::spec::{ConflictPolicy, ErrorPolicy, JobKind, JobSpec, Partial, TransferSpec, Verify};
 
+use self::away::Places;
+use self::file::Source;
+
+pub use self::away::Patience;
 pub use self::partial::Checkpoints;
 pub(crate) use self::partial::remove_left;
 
@@ -68,6 +73,9 @@ pub enum ExecEvent {
     Progress(Progress),
     /// `true` while the job waits for an answer from its [`Resolver`], `false` once it has one.
     Waiting(bool),
+    /// `true` while the job waits for a drive or a network folder that went away, `false` once that
+    /// is back or the job is cancelled.
+    Away(bool),
 }
 
 /// What a job runs with: where it finds the providers, who answers its questions, which
@@ -81,6 +89,7 @@ pub struct ExecEnv<'a> {
     on_event: Option<&'a dyn Fn(ExecEvent)>,
     journal: Option<&'a JournalHandle>,
     checkpoints: Checkpoints,
+    patience: Patience,
 }
 
 impl<'a> ExecEnv<'a> {
@@ -95,7 +104,15 @@ impl<'a> ExecEnv<'a> {
             on_event: None,
             journal: None,
             checkpoints: Checkpoints::default(),
+            patience: Patience::default(),
         }
+    }
+
+    /// Looks for a drive that went away as `patience` says.
+    #[must_use]
+    pub fn patience(mut self, patience: Patience) -> Self {
+        self.patience = patience;
+        self
     }
 
     /// Names new items by the rule of `os` (`a (2).txt` or `a 2.txt`).
@@ -145,6 +162,7 @@ impl fmt::Debug for ExecEnv<'_> {
             .field("on_event", &self.on_event.is_some())
             .field("journal", &self.journal)
             .field("checkpoints", &self.checkpoints)
+            .field("patience", &self.patience)
             .finish_non_exhaustive()
     }
 }
@@ -186,6 +204,7 @@ pub fn execute(id: JobId, spec: &JobSpec, env: &ExecEnv<'_>) -> JobReport {
 
 /// Sends `spec` to the executor of its kind.
 fn run(ctx: &mut Ctx<'_>, spec: &JobSpec) {
+    ctx.learn_places(spec);
     match spec {
         JobSpec::Transfer(transfer) => {
             ctx.go_on(transfer);
@@ -268,6 +287,8 @@ pub(crate) struct Failed {
     /// Why the job refused the item itself, when it did (see [`FailureReason`]). A failure of
     /// an issue has the issue as its reason without this. Boxed, as `target` is.
     pub reason: Option<Box<FailureReason>>,
+    /// Whether it came of a drive that is not there, once that was looked at ([`Ctx::judge`]).
+    pub lost: Option<bool>,
 }
 
 impl Failed {
@@ -277,6 +298,7 @@ impl Failed {
             cause: Cause::Error(error),
             target: None,
             reason: None,
+            lost: None,
         }
     }
 
@@ -288,6 +310,7 @@ impl Failed {
             cause: Cause::Issue(issue),
             target: None,
             reason: None,
+            lost: None,
         }
     }
 
@@ -368,6 +391,7 @@ impl<T> At<T> for Result<T, Cause> {
             cause,
             target: None,
             reason: None,
+            lost: None,
         })
     }
 }
@@ -687,6 +711,7 @@ pub(crate) struct Ctx<'e> {
     /// (see [`watch_own_items`](Self::watch_own_items)); `None` when no two do.
     own_items: Option<HashSet<Vec<String>>>,
     runs: Runs,
+    places: Places,
 }
 
 /// What a transfer has of the runs of it that were cut off before, and leaves for a later one
@@ -700,8 +725,8 @@ struct Runs {
     again: Option<transfer::Again>,
     /// The large files those were in the middle of, which this run has not got to yet.
     left: Vec<Partial>,
-    /// The temporary file the journal knows how far it is of, the last one that did.
-    noted: Option<VPath>,
+    /// What the journal knows of the temporary file it knows how far it is of, the last one that did.
+    noted: Option<Partial>,
 }
 
 /// The temporary files and markers of a job that their guards could not remove, as warnings
@@ -797,6 +822,7 @@ impl<'e> Ctx<'e> {
             locked: HashSet::new(),
             own_items: None,
             runs: Runs::default(),
+            places: Places::default(),
         }
     }
 
@@ -828,7 +854,7 @@ impl<'e> Ctx<'e> {
                 job: self.id,
                 partial: partial.clone(),
             });
-            self.runs.noted = Some(partial.temp.clone());
+            self.runs.noted = Some(partial.clone());
         }
     }
 
@@ -847,13 +873,24 @@ impl<'e> Ctx<'e> {
         }
     }
 
-    /// Whether the temporary file `temp` stays though its copy `failed`: the app's end cut the copy
-    /// off, and the journal knows how far it is.
-    fn leaves(&self, failed: &Failed, temp: &VPath) -> bool {
-        failed.cause.kind() == ErrorKind::Cancelled
-            && self.runs.goes_on
-            && self.env.control.is_cut_off()
-            && self.runs.noted.as_ref() == Some(temp)
+    /// Whether the temporary file `temp` of `source` stays though its copy `failed`, to be gone on
+    /// with: the app's end cut the copy off, and the journal knows how far it is, or a drive went away,
+    /// and the job copies the file again when that is back.
+    fn leaves(&mut self, failed: &mut Failed, source: Source<'_>, temp: &VPath) -> bool {
+        let noted = self.runs.noted.clone();
+        let noted = noted.filter(|noted| noted.temp == *temp);
+        if failed.cause.kind() == ErrorKind::Cancelled {
+            return self.runs.goes_on && self.env.control.is_cut_off() && noted.is_some();
+        }
+        // Only what the disk said it has is sure to be there.
+        let left = noted.or_else(|| partial::begun(source, temp));
+        match left.filter(|_| self.judge(failed)) {
+            Some(left) => {
+                self.runs.left.push(left);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Waits while the job is paused; fails with `Error::Cancelled` once it is cancelled.
@@ -891,6 +928,9 @@ impl<'e> Ctx<'e> {
     /// the right one `op` runs again. Without one the step fails, and nobody is asked what to do
     /// about it.
     ///
+    /// A step that failed because a drive or a network folder is not there any more is no failure
+    /// either: the job waits until that is back, whatever the policy says, and `op` runs again.
+    ///
     /// `report.done.bytes` keeps only the bytes of steps that worked: a step that fails or is
     /// cancelled takes back what it counted, so a file tried again is counted once. The
     /// progress shown can step back by that much. What a step run inside this one counted
@@ -918,6 +958,7 @@ impl<'e> Ctx<'e> {
         mut op: impl FnMut(&mut Ctx<'e>) -> Result<T, Failed>,
     ) -> Attempt<T> {
         let mut tried = false;
+        let mut blips = 0;
         loop {
             let result = op(self);
             let counted = std::mem::take(&mut self.step_bytes);
@@ -929,6 +970,14 @@ impl<'e> Ctx<'e> {
             if failed.cause.kind() == ErrorKind::Cancelled {
                 self.stop(Stopped::Cancelled);
                 return Attempt::Stop;
+            }
+            match self.waits_for_place(&mut failed, &mut blips) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(_) => {
+                    self.stop(Stopped::Cancelled);
+                    return Attempt::Stop;
+                }
             }
             let mut stays_locked = false;
             if self.interactive

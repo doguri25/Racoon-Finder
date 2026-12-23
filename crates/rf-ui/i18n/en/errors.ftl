@@ -15,6 +15,7 @@ error-read-only = The location is read-only
 error-crosses-devices = Items can't be moved to another drive in one step
 error-busy = Another program is using it
 error-timed-out = It took too long to answer, so it was stopped
+error-disconnected = The drive or network location isn't connected
 error-interrupted = The work was cut off; try again
 error-file-too-large = The file is too large for this location
 error-unsupported = This can't be done with this item or location

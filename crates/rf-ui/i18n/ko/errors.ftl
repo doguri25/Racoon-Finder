@@ -14,6 +14,7 @@ error-read-only = 읽기 전용 위치입니다
 error-crosses-devices = 다른 드라이브로는 한 번에 옮길 수 없습니다
 error-busy = 다른 프로그램이 사용 중입니다
 error-timed-out = 응답이 너무 늦어 중단했습니다
+error-disconnected = 드라이브나 네트워크에 연결되어 있지 않습니다
 error-interrupted = 작업이 중간에 끊겼으니 다시 해 보세요
 error-file-too-large = 파일이 너무 커서 이 위치에 둘 수 없습니다
 error-unsupported = 이 항목이나 위치에서는 할 수 없는 작업입니다

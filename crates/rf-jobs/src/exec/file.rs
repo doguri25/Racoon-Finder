@@ -171,11 +171,12 @@ fn copy_once(ctx: &mut Ctx<'_>, from: Source<'_>, goal: Goal<'_>) -> Result<(), 
     // Only now is there a file of ours at `tmp`. If `CreateNew` failed, whatever is at that
     // path is not ours and stays.
     let mut guard = TempGuard::new(ctx, dst, &tmp, Some(source));
-    let done = finish_copy(ctx, from, goal, reader, begun, &tmp);
-    if done
-        .as_ref()
-        .map_or_else(|failed| ctx.leaves(failed, &tmp), |()| true)
-    {
+    let mut done = finish_copy(ctx, from, goal, reader, begun, &tmp);
+    let stays = match &mut done {
+        Ok(()) => true,
+        Err(failed) => ctx.leaves(failed, from, &tmp),
+    };
+    if stays {
         guard.disarm();
     }
     done

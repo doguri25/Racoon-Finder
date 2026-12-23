@@ -40,6 +40,12 @@ fn file_system_io_kinds_have_their_own_category() {
         (io::ErrorKind::CrossesDevices, ErrorKind::CrossesDevices),
         (io::ErrorKind::ResourceBusy, ErrorKind::Busy),
         (io::ErrorKind::TimedOut, ErrorKind::TimedOut),
+        (io::ErrorKind::HostUnreachable, ErrorKind::Disconnected),
+        (io::ErrorKind::ConnectionReset, ErrorKind::Disconnected),
+        (
+            io::ErrorKind::StaleNetworkFileHandle,
+            ErrorKind::Disconnected,
+        ),
         (io::ErrorKind::Interrupted, ErrorKind::Interrupted),
         (io::ErrorKind::FileTooLarge, ErrorKind::FileTooLarge),
         (io::ErrorKind::OutOfMemory, ErrorKind::OutOfMemory),
@@ -78,6 +84,17 @@ fn windows_os_codes_classify() {
     for (code, kind) in cases {
         assert_eq!(kind_of(io::Error::from_raw_os_error(code)), kind, "{code}");
     }
+}
+
+#[test]
+fn a_drive_that_is_not_there_has_its_own_category() {
+    // ERROR_DEVICE_NOT_CONNECTED and ERROR_IO_DEVICE, ENXIO and EIO.
+    let (gone, maybe) = if cfg!(windows) { (1167, 1117) } else { (6, 5) };
+    let error = |code| Error::io("read", here(), io::Error::from_raw_os_error(code));
+    assert_eq!(error(gone).kind(), ErrorKind::Disconnected);
+    assert_eq!(error(maybe).kind(), ErrorKind::Other);
+    assert!(error(maybe).may_be_gone() && !error(gone).may_be_gone());
+    assert!(!Error::Cancelled.may_be_gone());
 }
 
 #[test]

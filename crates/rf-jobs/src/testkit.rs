@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use rf_core::{Entry, Error, Result, Scheme, VPath, VolumeId};
 use rf_vfs::{
     CancelToken, Capabilities, DataRanges, DeleteMode, Deleted, DiskSpace, LinkTarget,
-    LocalProvider, MakeMode, MakeStream, MetadataPatch, Password, Provider, ReadStream, RenameMode,
-    TrashItem, Vfs, WatchHandle, WatchSink, WriteMode, WriteStream,
+    LocalProvider, MakeMode, MakeStream, MetadataPatch, Mount, Password, Provider, ReadStream,
+    RenameMode, TrashItem, Vfs, WatchHandle, WatchSink, WriteMode, WriteStream,
 };
 
 use crate::conflict::{Conflict, ConflictAnswer};
@@ -441,6 +441,15 @@ pub enum Fault {
     /// `Capabilities::TRASH`: a trash of the test's own, which the user's never sees.
     #[cfg(unix)]
     TrashInto { root: PathBuf },
+    /// The folder `under` is a drive that can be pulled out: [`FaultyProvider::unplug`] does it, and
+    /// so does the first write that takes what was written to it past `after` bytes. What is open on
+    /// it then fails as the system fails it, and the paths on it are not found, until
+    /// [`FaultyProvider::plug_in`].
+    Drive { under: VPath, after: Option<u64> },
+    /// While the [`Fault::Drive`] is pulled out, nobody hears whether it is there.
+    DriveIsMute,
+    /// Reading the file `name` fails with the error `code` of the system.
+    FailReadAs { name: OsString, code: i32 },
 }
 
 impl Fault {
@@ -491,6 +500,11 @@ struct Signals {
     /// The hold of [`Fault::SecondHoldAt`].
     second: Gate,
     crashed: bool,
+    /// Whether the [`Fault::Drive`] is pulled out now, and whether its byte count has done it.
+    unplugged: bool,
+    pulled: bool,
+    /// What was written to it.
+    on_drive: u64,
 }
 
 /// One hold: whether a call has stopped at it, and whether it was let go.
@@ -506,7 +520,21 @@ struct Shared {
     changed: Condvar,
 }
 
+/// What the system says of a file that is open on a drive that was pulled out.
+fn gone() -> io::Error {
+    io::Error::from_raw_os_error(if cfg!(windows) { 1167 } else { 6 })
+}
+
 impl Shared {
+    /// Fails when the [`Fault::Drive`] is pulled out.
+    fn reach(&self) -> io::Result<()> {
+        if self.lock().unplugged {
+            Err(gone())
+        } else {
+            Ok(())
+        }
+    }
+
     /// The signal lock. Every update is one assignment, so a poisoned lock is used as it is.
     fn lock(&self) -> MutexGuard<'_, Signals> {
         self.signals.lock().unwrap_or_else(PoisonError::into_inner)
@@ -592,11 +620,41 @@ impl FaultyProvider {
                 .cloned()
                 .collect(),
             no_holes: self.faults.contains(&Fault::NoHoles),
+            drive: self.drive(path),
             written: 0,
             started: false,
             struck: None,
             shared: Arc::clone(&self.shared),
         }
+    }
+
+    /// When `path` is on the [`Fault::Drive`], how much that takes before it is pulled out.
+    fn drive(&self, path: &VPath) -> Option<u64> {
+        self.faults.iter().find_map(|fault| match fault {
+            Fault::Drive { under, after } if path.starts_with(under) => {
+                Some(after.unwrap_or(u64::MAX))
+            }
+            _ => None,
+        })
+    }
+
+    /// Fails with `NotFound` when `path` is on the [`Fault::Drive`] and that is pulled out.
+    fn reach(&self, path: &VPath) -> Result<()> {
+        if self.drive(path).is_some() && self.shared.lock().unplugged {
+            let error = io::Error::from(io::ErrorKind::NotFound);
+            return Err(Error::io("reach", path.clone(), error));
+        }
+        Ok(())
+    }
+
+    /// Pulls the [`Fault::Drive`] out.
+    pub fn unplug(&self) {
+        self.shared.set(|signals| signals.unplugged = true);
+    }
+
+    /// Puts it back.
+    pub fn plug_in(&self) {
+        self.shared.set(|signals| signals.unplugged = false);
     }
 
     /// Where each file that `open_resumed` opened was gone on with, in the order they were opened.
@@ -791,6 +849,7 @@ impl Provider for FaultyProvider {
         cancel: &CancelToken,
         sink: &mut dyn FnMut(Vec<Entry>),
     ) -> Result<()> {
+        self.reach(dir)?;
         let unlisted = self.faults.contains(&Fault::NoListedIdentity);
         self.inner.list(dir, cancel, &mut |batch: Vec<Entry>| {
             let batch = batch.into_iter().map(|entry| {
@@ -809,6 +868,7 @@ impl Provider for FaultyProvider {
 
     fn stat(&self, path: &VPath) -> Result<Entry> {
         self.hold_at(path);
+        self.reach(path)?;
         let call = {
             let mut counters = self.counters();
             let seen = counters.stats.entry(path.clone()).or_default();
@@ -832,6 +892,7 @@ impl Provider for FaultyProvider {
     }
 
     fn create_dir(&self, path: &VPath) -> Result<()> {
+        self.reach(path)?;
         let call = {
             let mut counters = self.counters();
             counters.created_dirs += 1;
@@ -849,6 +910,7 @@ impl Provider for FaultyProvider {
     }
 
     fn rename(&self, from: &VPath, to: &VPath, mode: RenameMode) -> Result<()> {
+        self.reach(from).and_then(|()| self.reach(to))?;
         let call = {
             let mut counters = self.counters();
             counters.renames += 1;
@@ -867,6 +929,7 @@ impl Provider for FaultyProvider {
     }
 
     fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<Deleted> {
+        self.reach(path)?;
         self.refuse_delete(path)?;
         if mode == DeleteMode::Permanent {
             self.make_late_file(path)?;
@@ -890,12 +953,14 @@ impl Provider for FaultyProvider {
         self.hold_at(path);
         self.hold_at_delete(path);
         self.crash_at(path);
+        self.reach(path)?;
         self.refuse_delete(path)?;
         self.make_late_file(path)?;
         self.inner.delete_leaf(path)
     }
 
     fn open_read(&self, path: &VPath) -> Result<Box<dyn ReadStream>> {
+        self.reach(path)?;
         let inner = self.inner.open_read(path)?;
         let named = |name: &OsString| path.file_name() == Some(name.as_os_str());
         let ranges = self.faults.iter().find_map(|fault| match fault {
@@ -910,16 +975,23 @@ impl Provider for FaultyProvider {
             .faults
             .iter()
             .any(|fault| matches!(fault, Fault::FailRead { name } if named(name)));
+        let fail_read_as = self.faults.iter().find_map(|fault| match fault {
+            Fault::FailReadAs { name, code } if named(name) => Some(*code),
+            _ => None,
+        });
         Ok(Box::new(FaultyReader {
             inner,
             path: path.clone(),
             ranges,
             fail_seek,
             fail_read,
+            fail_read_as,
+            drive: self.drive(path).map(|_| Arc::clone(&self.shared)),
         }))
     }
 
     fn open_read_back(&self, path: &VPath) -> Result<Box<dyn Read + Send>> {
+        self.reach(path)?;
         let call = {
             let mut counters = self.counters();
             counters.read_back += 1;
@@ -945,12 +1017,38 @@ impl Provider for FaultyProvider {
     }
 
     fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>> {
+        self.reach(path)?;
         let file = self.next_write();
         let inner = self.inner.open_write(path, mode)?;
         Ok(Box::new(self.faulty(inner, path, file)))
     }
 
+    fn mount(&self, path: &VPath) -> Option<Mount> {
+        let drive = self.faults.iter().find_map(|fault| match fault {
+            Fault::Drive { under, .. } if path.starts_with(under) => under.as_local(),
+            _ => None,
+        });
+        match drive {
+            Some(root) => Some(Mount::new(root, "the drive")),
+            None => self.inner.mount(path),
+        }
+    }
+
+    fn is_mounted(&self, mount: &Mount) -> bool {
+        let drive = self.faults.iter().any(|fault| {
+            matches!(fault, Fault::Drive { under, .. } if under.as_local() == Some(mount.root()))
+        });
+        if !drive {
+            return self.inner.is_mounted(mount);
+        }
+        if self.faults.contains(&Fault::DriveIsMute) {
+            self.shared.wait_until(|signals| !signals.unplugged);
+        }
+        !self.shared.lock().unplugged
+    }
+
     fn open_resumed(&self, path: &VPath, at: u64) -> Result<Box<dyn WriteStream>> {
+        self.reach(path)?;
         let file = self.next_write();
         let inner = self.inner.open_resumed(path, at)?;
         self.counters().resumed.push(at);
@@ -1070,10 +1168,19 @@ struct FaultyReader {
     ranges: Option<Vec<Range<u64>>>,
     fail_seek: bool,
     fail_read: bool,
+    fail_read_as: Option<i32>,
+    /// Set for a file on the [`Fault::Drive`].
+    drive: Option<Arc<Shared>>,
 }
 
 impl Read for FaultyReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(shared) = &self.drive {
+            shared.reach()?;
+        }
+        if let Some(code) = self.fail_read_as {
+            return Err(io::Error::from_raw_os_error(code));
+        }
         if self.fail_read {
             return Err(io::Error::other("injected read failure"));
         }
@@ -1125,6 +1232,8 @@ struct FaultyWriter<S: ?Sized> {
     faults: Vec<Fault>,
     /// Whether the provider has [`Fault::NoHoles`].
     no_holes: bool,
+    /// When the file is on the [`Fault::Drive`], how much that takes before it is pulled out.
+    drive: Option<u64>,
     /// The bytes passed to the inner stream so far; holes do not count.
     written: u64,
     /// Whether `write` or `write_hole` was called before.
@@ -1157,6 +1266,23 @@ impl<S: Write + ?Sized> FaultyWriter<S> {
         }
     }
 
+    /// Fails when the file is on the [`Fault::Drive`] and that is pulled out, or is by a write of `len`
+    /// bytes more.
+    fn reach(&self, len: u64) -> io::Result<()> {
+        let Some(after) = self.drive else {
+            return Ok(());
+        };
+        let mut signals = self.shared.lock();
+        if signals.on_drive + len > after && !signals.pulled {
+            (signals.unplugged, signals.pulled) = (true, true);
+        }
+        if signals.unplugged {
+            return Err(gone());
+        }
+        signals.on_drive += len;
+        Ok(())
+    }
+
     /// The error that `fault`, one with a byte count other than a crash, fails a write with.
     fn injected(fault: &Fault) -> io::Error {
         match fault {
@@ -1177,7 +1303,9 @@ impl<S: Write + ?Sized> FaultyWriter<S> {
     /// The inner stream, to be finished.
     fn last(&mut self) -> Result<Box<S>> {
         let inner = self.inner.take();
-        let error = if self.has(|fault| matches!(fault, Fault::FailFinish { .. })) {
+        let error = if let Err(gone) = self.reach(0) {
+            gone
+        } else if self.has(|fault| matches!(fault, Fault::FailFinish { .. })) {
             // The inner stream is dropped, so the file is closed without a sync.
             io::Error::other("injected fsync failure")
         } else if let Some(stream) = inner {
@@ -1204,6 +1332,7 @@ impl<S: Write + ?Sized> Write for FaultyWriter<S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.start();
         let len = u64::try_from(buf.len()).unwrap_or(u64::MAX);
+        self.reach(len)?;
         let strike = self
             .faults
             .iter()
@@ -1239,7 +1368,7 @@ impl WriteStream for FaultyWriter<dyn WriteStream> {
     }
 
     fn checkpoint(&mut self) -> Result<bool> {
-        match self.stream() {
+        match self.reach(0).and_then(|()| self.stream()) {
             Ok(stream) => stream.checkpoint(),
             Err(error) => Err(Error::io("checkpoint", self.path.clone(), error)),
         }
@@ -1737,6 +1866,8 @@ mod tests {
             ranges: Some(vec![1..2, 3..4]),
             fail_seek: false,
             fail_read: false,
+            fail_read_as: None,
+            drive: None,
         };
         let found = reader.data_ranges().unwrap();
         assert_eq!(
