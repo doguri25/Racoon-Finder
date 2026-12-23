@@ -4,6 +4,9 @@
 //! Read here and not by a library: the one that finds them copies a text for every NUL in it, which
 //! makes a gigabyte of eight megabytes. Here a value is only looked at where it stands.
 
+/// How a raw file of Panasonic begins.
+pub const PANASONIC: &[u8; 4] = b"IIU\0";
+
 /// The block that holds the values: a whole TIFF, or what a photo of another kind carries.
 #[derive(Clone, Copy)]
 pub struct Tags<'a> {
@@ -45,11 +48,13 @@ pub struct Value<'a> {
 }
 
 impl<'a> Tags<'a> {
-    /// `None` when `bytes` do not begin as such a block does.
+    /// `None` when `bytes` do not begin as such a block does. Two makers of cameras write a mark of
+    /// their own into their raw files, which are the same for the rest: Olympus and
+    /// [Panasonic](PANASONIC).
     pub fn of(bytes: &'a [u8]) -> Option<Tags<'a>> {
-        let little = match bytes.get(..4)? {
-            b"II*\0" => true,
-            b"MM\0*" => false,
+        let little = match bytes.first_chunk()? {
+            b"II*\0" | b"IIRO" | b"IIRS" | PANASONIC => true,
+            b"MM\0*" | b"MMOR" => false,
             _ => return None,
         };
         Some(Tags { bytes, little })

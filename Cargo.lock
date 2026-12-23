@@ -5210,6 +5210,7 @@ dependencies = [
 name = "rf-preview"
 version = "0.11.0"
 dependencies = [
+ "brotli-decompressor",
  "encoding_rs",
  "flate2",
  "hayro",

@@ -31,6 +31,10 @@ pub struct Facts {
     pub place: Option<(f64, f64)>,
 }
 
+/// How a raw file of Fujifilm begins, and where it tells the places of its parts.
+pub(crate) const FUJIFILM: &[u8] = b"FUJIFILMCCD-RAW ";
+pub(crate) const FUJIFILM_PLACES: usize = 84;
+
 /// The longest name of a camera or lens that is kept.
 const LONGEST_NAME: usize = 100;
 
@@ -87,8 +91,14 @@ fn carried_plainly(bytes: &[u8]) -> Option<&[u8]> {
     None
 }
 
-/// The block of a JPEG or a HEIF: the library takes no more than 128 KB for it.
+/// The block of a JPEG or a HEIF: the library takes no more than 128 KB for it. A raw file of
+/// Fujifilm carries a small JPEG that has it.
 fn carried_deeply(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut bytes = bytes;
+    if bytes.starts_with(FUJIFILM) {
+        let place = bytes.get(FUJIFILM_PLACES..)?.first_chunk()?;
+        bytes = bytes.get(usize::try_from(u32::from_be_bytes(*place)).ok()?..)?;
+    }
     if bytes.starts_with(b"\xff\xd8") {
         return exif::get_exif_attr_from_jpeg(&mut Cursor::new(bytes)).ok();
     }
@@ -131,7 +141,11 @@ pub(crate) mod tag {
 
 /// When the photo that `tags` are of was taken.
 pub(crate) fn when(tags: Tags<'_>) -> Option<Moment> {
-    let how = tags.value(tags.first()?, tag::HOW)?.number()?;
+    taken(tags, tags.value(tags.first()?, tag::HOW)?.number()?)
+}
+
+/// The same, as the directory at `how` says, which is the one of how the photo was taken.
+pub(crate) fn taken(tags: Tags<'_>, how: u32) -> Option<Moment> {
     let told = |tag| moment(tags.value(how, tag)?.text()?);
     told(tag::TAKEN).or_else(|| told(tag::DIGITIZED))
 }

@@ -147,8 +147,8 @@ export component FileHead inherits Rectangle {
     // columns; 1 the trash, whose menu offers the trash's (원래 위치, 삭제한 날짜, 크기, 종류,
     // 확장자, NAV-16).
     in property <int> place;
-    // The columns after the name, in their order, and which columns show by number (0 to 10),
-    // for the head's menu.
+    // The columns after the name, in their order, and which columns show by number (that of
+    // `ColumnView.id`), for the head's menu.
     in property <[ColumnView]> columns;
     in property <[bool]> shows;
     // The column the rows are sorted by first (0 name, then as `ColumnView.id`), and the one of

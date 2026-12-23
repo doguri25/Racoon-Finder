@@ -20,6 +20,8 @@ use crate::pdf::{self, Reader};
 use crate::{Limits, PictureKind, guarded, load};
 
 mod heads;
+mod jxl;
+mod raw;
 
 /// How much of a picture is read.
 const MOST_OF_A_PICTURE: u64 = 4 * 1024 * 1024;

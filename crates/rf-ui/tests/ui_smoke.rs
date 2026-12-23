@@ -1653,8 +1653,7 @@ fn every_column_chosen_shows_and_the_list_scrolls_sideways_when_they_overflow() 
 
 /// A song's length, artist and album, a photo's size and date and a document's pages show in their
 /// columns once they are known, and are there for a screen reader; the row of a file that says
-/// nothing, or has not been read, stays empty. The status line counts the files while an order waits
-/// for them.
+/// nothing, or has not been read, stays empty. An order waits for the files it needs.
 #[test]
 fn the_columns_of_a_song_show_and_a_reader_hears_them() {
     let window = window();

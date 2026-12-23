@@ -256,4 +256,29 @@ mod tests {
         assert_eq!(sizes(&bench)[0], pair("b.gif", "10 × 9"));
         bench.finish();
     }
+
+    #[test]
+    fn leaving_the_folder_stops_the_reading() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a folder");
+        let (folder, other) = (dir.path().join("그림"), dir.path().join("빈 폴더"));
+        for folder in [&folder, &other] {
+            std::fs::create_dir(folder).expect("a folder");
+        }
+        let entries = [picture(&folder, "a.gif", 30), picture(&folder, "b.gif", 10)];
+        let bench = Bench::new(dir.path(), &folder, dir.path(), &entries, (1200.0, 800.0));
+        let reads = |bench: &Bench| bench.controller().facts.panes[LEFT].borrow().is_some();
+        bench
+            .window
+            .invoke_sort(0, Column::Dimensions.number(), false);
+        i_slint_backend_testing::mock_elapsed_time(FACTS_BATCH);
+        assert!(reads(&bench), "the order waits for the files");
+        // Whatever was read by now, nobody takes it.
+        let other = rf_core::VPath::local(&other).expect("a path");
+        bench.controller().update(|state| state.go_to(other));
+        i_slint_backend_testing::mock_elapsed_time(FACTS_BATCH);
+        assert!(!reads(&bench));
+        assert!(!bench.controller().facts.harvest.running());
+        bench.finish();
+    }
 }

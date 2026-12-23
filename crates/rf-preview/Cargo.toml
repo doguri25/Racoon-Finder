@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 # Unpacks `.svgz` up to a bound, which usvg does not keep.
 flate2 = "1.1.10"
+# Unpacks what a camera wrote into a JPEG XL. The version `hayro` brings.
+brotli-decompressor = "5.0.3"
 encoding_rs = "0.8.42"
 memchr = "2.8.3"
 # What Slint reads its marked text with.

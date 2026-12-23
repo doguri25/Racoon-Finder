@@ -687,7 +687,7 @@ pub struct StatusFilter<'a> {
 }
 
 /// The parts of a pane's status line, the most worth first: how far the files of an order are read
-/// (`파일 정보를 읽는 중 1,200/5,000`, once that takes a moment), what is selected (`3개 선택`, `크기
+/// (`파일 정보를 읽는 중 1200/5000`, once that takes a moment), what is selected (`3개 선택`, `크기
 /// 1.4 MB`, `+폴더 1개`), then `항목 9개`, then `거르기: *.jpg · 4/9` while a filter hides rows,
 /// then `남은 공간 212 GB`. [`fit_status`] drops them from the right when the pane is narrow.
 ///

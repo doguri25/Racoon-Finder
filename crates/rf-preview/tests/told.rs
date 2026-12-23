@@ -219,6 +219,193 @@ fn a_raw_photo_tells_the_largest_size_in_it() {
     }
 }
 
+/// Nothing in `bytes` that is cut short, or whose bytes are others, brings the reading down.
+fn withstands(bytes: &[u8], name: &str) {
+    for length in 0..bytes.len() {
+        let _ = of(&bytes[..length], name);
+    }
+    let mut bytes = bytes.to_vec();
+    for at in 0..bytes.len() {
+        for other in [0, 0x7f, 0xff] {
+            let was = std::mem::replace(&mut bytes[at], other);
+            let _ = of(&bytes, name);
+            bytes[at] = was;
+        }
+    }
+}
+
+#[test]
+fn a_raw_photo_of_olympus_is_a_tiff_of_another_mark() {
+    let mut bytes = raw();
+    for mark in [b"IIRO", b"IIRS"] {
+        bytes[..4].copy_from_slice(mark);
+        let facts = of(&bytes, "a.orf");
+        assert_eq!(
+            (facts.size, facts.taken),
+            (Some((4000, 6000)), Some(NOON)),
+            "{mark:?}"
+        );
+    }
+}
+
+#[test]
+fn a_raw_photo_of_panasonic_tells_how_much_of_the_sensor_it_is() {
+    const TAGS: u32 = 8;
+    let after = 8 + 2 + TAGS * 12 + 4;
+    let mut bytes = b"IIU\0\x08\0\0\0".to_vec();
+    bytes.extend(directory(&[
+        (2, 3, 1, 3724),
+        (3, 3, 1, 2754),
+        (4, 3, 1, 6),
+        (5, 3, 1, 8),
+        (6, 3, 1, 2742),
+        (7, 3, 1, 3656),
+        (274, 3, 1, 1),
+        (0x8769, 4, 1, after),
+    ]));
+    bytes.extend(directory(&[(0x9003, 2, 20, after + 18)]));
+    bytes.extend(b"2024:05:06 12:07:08\0");
+    let facts = of(&bytes, "a.rw2");
+    assert_eq!((facts.size, facts.taken), (Some((3648, 2736)), Some(NOON)));
+    withstands(&bytes, "a.rw2");
+}
+
+#[test]
+fn a_raw_photo_of_fujifilm_tells_what_its_small_photo_and_its_list_do() {
+    let [(photo, _), ..] = photos(true);
+    let mut bytes = b"FUJIFILMCCD-RAW 0201".to_vec();
+    bytes.resize(100, 0);
+    let list = 100 + u32::try_from(photo.len()).expect("small");
+    bytes[84..88].copy_from_slice(&100_u32.to_be_bytes());
+    bytes[92..96].copy_from_slice(&list.to_be_bytes());
+    bytes.extend(&photo);
+    // One that is not looked for, and the height and the width.
+    bytes.extend(b"\0\0\0\x02\x01\x00\0\x04\x10\x00\x18\x00\x01\x11\0\x04\x0f\xa0\x17\x70");
+    let facts = of(&bytes, "a.raf");
+    assert_eq!((facts.size, facts.taken), (Some((4000, 6000)), Some(NOON)));
+    // The viewer reads the same of it.
+    let shown = rf_preview::facts(&bytes, PictureKind::System);
+    assert_eq!(shown.taken, Some(NOON));
+    // Without the list it is as large as the small one.
+    bytes.truncate(100 + photo.len());
+    assert_eq!(of(&bytes, "a.raf").size, Some(TALL));
+    withstands(&bytes, "a.raf");
+}
+
+/// A box of `kind` that holds `parts`.
+fn boxed(kind: [u8; 4], parts: &[&[u8]]) -> Vec<u8> {
+    let bytes = parts.concat();
+    let size = u32::try_from(bytes.len() + 8).expect("small");
+    [&size.to_be_bytes(), &kind[..], &bytes].concat()
+}
+
+/// A TIFF whose first directory has `tags`, and `rest` after it.
+fn block(tags: &[(u16, u16, u32, u32)], rest: &[u8]) -> Vec<u8> {
+    [b"II*\0\x08\0\0\0", &directory(tags)[..], rest].concat()
+}
+
+#[test]
+fn a_raw_photo_of_canon_keeps_its_directories_in_boxes() {
+    const MARK: &[u8] = b"\x85\xc0\xb6\x87\x82\x0f\x11\xe0\x81\x11\xf4\xce\x46\x2b\x6a\x48";
+    let first = block(&[(256, 3, 1, 6000), (257, 3, 1, 4000), (274, 3, 1, 8)], b"");
+    let how = block(&[(0x9003, 2, 20, 26)], b"2024:05:06 12:07:08\0");
+    let camera = boxed(
+        *b"uuid",
+        &[
+            MARK,
+            &boxed(*b"CNCV", &[b"CanonCR3"]),
+            &boxed(*b"CMT1", &[&first]),
+            &boxed(*b"CMT2", &[&how]),
+        ],
+    );
+    let other = boxed(*b"uuid", &[&[7; 16], &boxed(*b"CMT1", &[&how])]);
+    let bytes = [
+        boxed(*b"ftyp", &[b"crx \0\0\0\x01crx isom"]),
+        boxed(*b"moov", &[&other, &camera]),
+        boxed(*b"mdat", &[&[7; 100]]),
+    ]
+    .concat();
+    let facts = of(&bytes, "a.cr3");
+    assert_eq!((facts.size, facts.taken), (Some((4000, 6000)), Some(NOON)));
+    withstands(&bytes, "a.cr3");
+}
+
+/// The bytes of these numbers, each in so many bits, the lowest first.
+fn bits(numbers: &[(u32, u32)]) -> Vec<u8> {
+    let bits: Vec<bool> = numbers
+        .iter()
+        .flat_map(|(count, number)| (0..*count).map(move |place| (number >> place) & 1 == 1))
+        .collect();
+    let byte = |bits: &[bool]| {
+        let ones = bits.iter().enumerate().filter(|(_, bit)| **bit);
+        ones.fold(0_u8, |byte, (place, _)| byte | (1 << place))
+    };
+    bits.chunks(8).map(byte).collect()
+}
+
+/// `camera(false)`, packed as a JPEG XL keeps it.
+const PACKED: &[u8] = b"\x1b\x43\x00\xf8\x87\x87\x6a\xf7\x6f\x11\x4c\x97\x24\xd9\x08\xeb\
+    \xc6\x6f\x2e\xb4\x4b\x51\x4a\xaa\x92\x04\xa5\x20\xa0\x43\x6b\xab\x11\xe1\xfd\x06\x81\
+    \x19\x10\xfa\xbf\x33\x61\x03\x94\x2c\x47\xcd\xb3\xe6\xb5\xec\xa5\xe6\xed\x01";
+
+#[test]
+fn a_jpeg_xl_tells_its_size_however_it_is_kept() {
+    let picture = |numbers: &[(u32, u32)]| [b"\xff\x0a", &bits(numbers)[..], &[0; 8]].concat();
+    // By eights, whole, and by its shape; the last is all plain and the others are turned or not.
+    let short = picture(&[(1, 1), (5, 2), (3, 0), (5, 4), (1, 1)]);
+    let turned = picture(&[
+        (1, 0),
+        (2, 0),
+        (9, 76),
+        (3, 0),
+        (2, 0),
+        (9, 332),
+        (1, 0),
+        (1, 1),
+        (3, 5),
+    ]);
+    let wide = picture(&[(1, 0), (2, 1), (13, 1079), (3, 5), (1, 0), (1, 0)]);
+    for (bytes, size) in [(&short, WIDE), (&turned, (77, 333)), (&wide, (1920, 1080))] {
+        assert_eq!(of(bytes, "a.jxl").size, Some(size));
+        withstands(bytes, "a.jxl");
+    }
+
+    // In boxes, with what a camera wrote: as it is, and packed.
+    let begin = [
+        boxed(*b"JXL ", &[b"\r\n\x87\n"]),
+        boxed(*b"ftyp", &[b"jxl \0\0\0\0jxl "]),
+    ]
+    .concat();
+    let whole = boxed(*b"jxlc", &[&short]);
+    let parts = [
+        boxed(*b"jxlp", &[&[0; 4], &short]),
+        boxed(*b"jxlp", &[b"\x80\0\0\x01", &turned]),
+    ]
+    .concat();
+    let plain = boxed(*b"Exif", &[&[0; 4], &camera(false)]);
+    let packed = boxed(*b"brob", &[b"Exif", PACKED]);
+    for (picture, facts) in [(&whole, &plain), (&parts, &packed)] {
+        for bytes in [[&begin[..], picture, facts], [&begin[..], facts, picture]] {
+            let bytes = bytes.concat();
+            let facts = of(&bytes, "a.jxl");
+            assert_eq!((facts.size, facts.taken), (Some(WIDE), Some(NOON)));
+            withstands(&bytes, "a.jxl");
+        }
+    }
+    // One that asks for a gigabyte to be unpacked in is left alone.
+    let large = [&begin[..], &whole, &boxed(*b"brob", &[b"Exif\x11", PACKED])].concat();
+    let facts = of(&large, "a.jxl");
+    assert_eq!((facts.size, facts.taken), (Some(WIDE), None));
+}
+
+#[test]
+fn a_png_of_an_iphone_app_tells_its_size() {
+    let picture = picture(ImageFormat::Png);
+    let (head, rest) = picture.split_at(8);
+    let bytes = [head, b"\0\0\0\x04CgBI\x50\0\x20\x02\x2b\xd5\xb3\x7f", rest].concat();
+    assert_eq!(of(&bytes, "a.png").size, Some(WIDE));
+}
+
 #[test]
 fn what_only_the_system_shows_tells_its_size() {
     // 128 by 64 pixels are stored, and a quarter turn.

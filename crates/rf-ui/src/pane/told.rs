@@ -2,29 +2,45 @@
 //! by it.
 //!
 //! The files are read away from the tab (`controller/told.rs`), those of the rows on screen for a
-//! column that shows, and all of the folder for an order: the rows stay in the order they have until
-//! the last of them was read, so that nothing moves under the pointer meanwhile, and are sorted once.
-//! Only files of a disk are read: not those in an archive, the trash or another place.
+//! column that shows, and all of the folder for an order. The rows stay in the order they have until
+//! each of those that nothing was known of when the order was chosen was read, so that nothing moves
+//! under the pointer meanwhile, and are sorted once. A file that comes or changes later holds
+//! nothing up: it is last, or where it was, until it is read. Only files of a disk are read: not
+//! those in an archive, the trash or another place.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+
+use rf_vfs::SortSpec;
 
 use crate::facts::{Known, Stamp, Told};
 use crate::state::ViewMode;
 
 use super::{LoadStatus, Row, Tab, next_generation};
 
-/// The files an order waits for.
+/// The files an order needs that are still to be read.
 #[derive(Debug, Default)]
 pub(super) struct Gathering {
+    /// The order they are for, once its files were looked at.
+    sort: Option<SortSpec>,
     /// It was seen which files are missing since the rows changed last.
     seen: bool,
     /// Those that are still to be read, by the names of their rows.
-    left: HashMap<OsString, Row>,
-    /// How many there were, with those read since.
+    left: HashMap<OsString, Left>,
+    /// How many of them the order waits for, and how many it did at first.
+    held: usize,
     of: usize,
     /// Another number whenever other files are to be read.
     serial: u64,
+}
+
+/// A file that is still to be read.
+#[derive(Debug)]
+struct Left {
+    stamp: Stamp,
+    /// The order waits for it. Any answer ends that, also one from before the file changed: one that
+    /// is being written has another state at every look.
+    holds: bool,
 }
 
 impl Gathering {
@@ -33,27 +49,48 @@ impl Gathering {
         self.seen = false;
     }
 
-    /// `missing` are the files that are to be read now. They are counted with those that were read
-    /// while others were left.
-    fn wait_for(&mut self, missing: Vec<Row>) {
-        let is_left = |row: &Row| {
-            let left = self.left.get(&row.name);
-            left.is_some_and(|left| Stamp::of(left) == Stamp::of(row))
+    /// `missing` are the files that are to be read now. When they are the first of an order, it
+    /// waits for those of which nothing is `known`.
+    fn need(&mut self, missing: &[Row], first: bool, known: &Known) {
+        let before = std::mem::take(&mut self.left);
+        let holds = |row: &Row| {
+            if first {
+                known.of(row).is_none()
+            } else {
+                before.get(&row.name).is_some_and(|left| left.holds)
+            }
         };
-        if missing.len() == self.left.len() && missing.iter().all(is_left) {
-            return;
+        let left = missing.iter().map(|row| {
+            let left = Left {
+                stamp: Stamp::of(row),
+                holds: holds(row),
+            };
+            (row.name.clone(), left)
+        });
+        self.left = left.collect();
+        self.held = self.left.values().filter(|left| left.holds).count();
+        if first {
+            self.of = self.held;
         }
-        let read = if self.left.is_empty() {
-            0
-        } else {
-            self.of - self.left.len()
+        let was_left = |(name, left): (&OsString, &Left)| {
+            before.get(name).is_some_and(|was| was.stamp == left.stamp)
         };
-        self.of = read + missing.len();
-        self.left = missing
-            .into_iter()
-            .map(|row| (row.name.clone(), row))
-            .collect();
-        self.serial = next_generation();
+        if self.left.len() != before.len() || !self.left.iter().all(was_left) {
+            self.serial = next_generation();
+        }
+    }
+
+    /// The file called `name` was read when it was as `stamp` says.
+    fn was_read(&mut self, name: &OsStr, stamp: Stamp) {
+        let Some(left) = self.left.get_mut(name) else {
+            return;
+        };
+        if std::mem::take(&mut left.holds) {
+            self.held -= 1;
+        }
+        if left.stamp == stamp {
+            self.left.remove(name);
+        }
     }
 }
 
@@ -63,14 +100,16 @@ impl Tab {
         &self.known
     }
 
-    /// Sees which files the order of the view waits for; whether it waits for any.
+    /// Sees which files the order of the view needs; whether it waits for any.
     pub(super) fn gather(&mut self) -> bool {
+        let sort = self.view.sort;
         let is_listed = self.status == LoadStatus::Ready && !self.walking();
-        if !self.view.sort.needs_facts() || !is_listed {
+        if !sort.needs_facts() || !is_listed {
             self.gathering = Gathering::default();
             return false;
         }
-        if !std::mem::replace(&mut self.gathering.seen, true) {
+        let first = self.gathering.sort.replace(sort) != Some(sort);
+        if !std::mem::replace(&mut self.gathering.seen, true) || first {
             let missing = if self.location.as_local().is_some() {
                 let filter = self.shown_filter();
                 let rows = self.all.iter().filter(|row| filter.is_visible(row));
@@ -78,15 +117,15 @@ impl Tab {
             } else {
                 Vec::new()
             };
-            self.gathering.wait_for(missing);
+            self.gathering.need(&missing, first, &self.known);
         }
-        !self.gathering.left.is_empty()
+        self.gathering.held > 0
     }
 
     /// How many of how many files were read, while the order of the view waits for them.
     pub fn reading(&self) -> Option<(usize, usize)> {
-        let Gathering { left, of, .. } = &self.gathering;
-        (!left.is_empty()).then(|| (of - left.len(), *of))
+        let Gathering { held, of, .. } = self.gathering;
+        (held > 0).then(|| (of - held, of))
     }
 
     /// The number of what [`Tab::to_read`] gives: another one, and other files are to be read. 0 for
@@ -99,7 +138,7 @@ impl Tab {
         }
     }
 
-    /// The files the order of the view waits for, as the rows lie.
+    /// The files the order of the view needs that are still to be read, as the rows lie.
     pub fn to_read(&self) -> Vec<Row> {
         let left = &self.gathering.left;
         let rows = self.all.iter().filter(|row| left.contains_key(&row.name));
@@ -124,11 +163,8 @@ impl Tab {
         if generation != self.generation || told.is_empty() {
             return false;
         }
-        let left = &mut self.gathering.left;
         for one in &told {
-            if left.get(&one.name).map(|row| Stamp::of(row)) == Some(one.stamp) {
-                left.remove(&one.name);
-            }
+            self.gathering.was_read(&one.name, one.stamp);
         }
         self.known.learn(told);
         self.known.forget_others(&self.all);
@@ -265,9 +301,10 @@ mod tests {
         change(&mut tab, Change::Upsert(longer.clone()));
         assert_eq!(names(&tab), ["b.mp3", "d.mp3", "c.mp3", "a.mp3"]);
         assert_eq!(tab.to_read(), shared([longer.clone()]));
-        // What was read of it before it changed does not end the wait.
+        // What was read of it before it changed is not all that is to be known.
         learn(&mut tab, vec![says(&song("b.mp3"), 10)]);
-        assert_eq!(tab.reading(), Some((0, 1)));
+        assert_eq!(tab.reading(), None, "nothing waits for it");
+        assert_eq!(tab.to_read(), shared([longer.clone()]));
         learn(&mut tab, vec![says(&longer, 60)]);
         assert_eq!(names(&tab), ["d.mp3", "c.mp3", "a.mp3", "b.mp3"]);
         // One that is renamed is known.
@@ -275,6 +312,57 @@ mod tests {
         change(&mut tab, Change::Renamed { from, to });
         assert_eq!(tab.reading(), None);
         assert_eq!(names(&tab), ["d.mp3", "z.mp3", "a.mp3", "b.mp3"]);
+    }
+
+    #[test]
+    fn files_that_keep_coming_and_changing_hold_no_order_up() {
+        let entries = ["a.mp3", "b.mp3", "c.mp3"].map(song);
+        let mut tab = tab(entries.to_vec());
+        tab.set_sort(SortKey::Length);
+        assert_eq!(tab.take_sort_request(), None);
+        let written = |size: u64| {
+            let mut entry = song("d.mp3");
+            entry.size = size;
+            entry
+        };
+        let change = |tab: &mut Tab, size: u64| {
+            let generation = tab.generation();
+            assert!(tab.apply_changes(generation, vec![Change::Upsert(written(size))]));
+            assert_eq!(tab.take_sort_request(), None);
+        };
+        // It comes while the others are read, and is another one at every look.
+        change(&mut tab, 1);
+        assert_eq!(tab.reading(), Some((0, 3)), "it came later");
+        assert_eq!(tab.to_read().len(), 4);
+        let told = entries.iter().zip([30, 10, 20]);
+        let told = told.map(|(row, seconds)| says(row, seconds)).collect();
+        learn(&mut tab, told);
+        assert_eq!(names(&tab), ["b.mp3", "c.mp3", "a.mp3", "d.mp3"]);
+        // The other way round: what is known of it is of a moment ago, and that will do.
+        change(&mut tab, 2);
+        tab.set_sort(SortKey::Length);
+        assert_eq!(tab.take_sort_request(), None);
+        assert_eq!(tab.reading(), Some((0, 1)));
+        change(&mut tab, 3);
+        learn(&mut tab, vec![says(&written(2), 15)]);
+        assert_eq!(names(&tab), ["a.mp3", "c.mp3", "d.mp3", "b.mp3"]);
+        assert_eq!(tab.to_read(), shared([written(3)]), "it is read again");
+        tab.set_sort(SortKey::Length);
+        assert_eq!(tab.take_sort_request(), None);
+        assert_eq!(names(&tab), ["b.mp3", "d.mp3", "c.mp3", "a.mp3"]);
+        // One that goes away is not waited for.
+        tab.set_sort(SortKey::Name);
+        change(&mut tab, 4);
+        let new = song("e.mp3");
+        let generation = tab.generation();
+        assert!(tab.apply_changes(generation, vec![Change::Upsert(new)]));
+        tab.set_sort(SortKey::Length);
+        assert_eq!(tab.take_sort_request(), None);
+        assert_eq!(tab.reading(), Some((0, 1)));
+        assert!(tab.apply_changes(generation, vec![Change::Removed("e.mp3".into())]));
+        assert_eq!(tab.take_sort_request(), None);
+        assert_eq!(tab.reading(), None);
+        assert_eq!(names(&tab), ["b.mp3", "d.mp3", "c.mp3", "a.mp3"]);
     }
 
     #[test]
@@ -328,7 +416,7 @@ mod tests {
         let changes = vec![Change::Upsert(first.clone())];
         assert!(tab.apply_changes(generation, changes));
         assert!(tab.apply_sort(request.run()));
-        assert_eq!(tab.take_sort_request(), None, "it waits for the file");
+        assert_eq!(tab.take_sort_request(), None, "it shows what it knows");
         assert_eq!(names(&tab)[0], "02000.mp3");
         assert!(tab.learn(generation, vec![says(&first, 0)]));
         let request = tab.take_sort_request().expect("once more");

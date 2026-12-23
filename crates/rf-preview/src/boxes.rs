@@ -40,14 +40,18 @@ impl<'f, 'a, R: Read + Seek> Boxes<'f, 'a, R> {
         }
     }
 
-    /// The first one of `kind` that is in no other.
-    pub(crate) fn outermost(&mut self, kind: [u8; 4]) -> Option<Part> {
-        let whole = Part {
+    /// The file itself, in which the outermost ones are.
+    pub(crate) fn whole(&self) -> Part {
+        Part {
             kind: *b"file",
             begins: 0,
             ends: self.from.length(),
-        };
-        self.find(whole, kind)
+        }
+    }
+
+    /// The first one of `kind` that is in no other.
+    pub(crate) fn outermost(&mut self, kind: [u8; 4]) -> Option<Part> {
+        self.find(self.whole(), kind)
     }
 
     /// The box at `at`, which is in one that ends at `end`.
@@ -89,8 +93,12 @@ impl<'f, 'a, R: Read + Seek> Boxes<'f, 'a, R> {
 
     /// What `part` holds, or the first of it.
     pub(crate) fn bytes(&mut self, part: Part) -> Option<Vec<u8>> {
+        self.first_of(part, LARGEST)
+    }
+
+    /// The first `most` bytes of what `part` holds, or all of it when that is less.
+    pub(crate) fn first_of(&mut self, part: Part, most: u64) -> Option<Vec<u8>> {
         self.from.go_to(part.begins);
-        self.from
-            .next((part.ends - part.begins).min(LARGEST), LARGEST)
+        self.from.next((part.ends - part.begins).min(most), most)
     }
 }

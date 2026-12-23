@@ -9,20 +9,22 @@ use crate::PictureKind;
 use crate::bounded::{Bounded, big, little, little_short};
 use crate::boxes::Boxes;
 use crate::facts::{self, tag};
-use crate::tags::{Entry, Tags};
+use crate::tags::{Entry, PANASONIC, Tags};
+
+use super::{jxl, raw};
 
 /// The most parts of a file that are looked at on the way to what is looked for.
 const MOST_PARTS: usize = 4096;
 /// The largest block of what a camera wrote. A JPEG has room for no larger one.
-const LARGEST_BLOCK: u64 = 256 * 1024;
+pub(super) const LARGEST_BLOCK: u64 = 256 * 1024;
 
 /// What is known of a picture so far: a file that ends early tells what came before.
 #[derive(Default)]
-struct Head {
-    size: Option<(u32, u32)>,
+pub(super) struct Head {
+    pub(super) size: Option<(u32, u32)>,
     /// Whether it shows turned by a quarter.
-    turned: bool,
-    taken: Option<Moment>,
+    pub(super) turned: bool,
+    pub(super) taken: Option<Moment>,
 }
 
 /// What the picture says, which is called one of `kind`.
@@ -31,8 +33,8 @@ pub(super) fn read<R: Read + Seek>(from: &mut Bounded<'_, R>, kind: PictureKind)
     let mut head = Head::default();
     // What was found before something was missing stays.
     let _ = match kind.inside(&first) {
-        PictureKind::Jpeg => head.jpeg(from),
-        PictureKind::Png => head.png(from, &first),
+        PictureKind::Jpeg => head.jpeg(from, 0),
+        PictureKind::Png => head.png(from),
         PictureKind::WebP => head.webp(from, &first),
         PictureKind::Gif => head.gif(&first),
         PictureKind::Bmp => head.bmp(&first),
@@ -40,6 +42,9 @@ pub(super) fn read<R: Read + Seek>(from: &mut Bounded<'_, R>, kind: PictureKind)
         PictureKind::Psd => head.psd(&first),
         PictureKind::Tiff => head.tiff(from, false),
         PictureKind::System if Tags::of(&first).is_some() => head.tiff(from, true),
+        PictureKind::System if raw::is_of_fujifilm(&first) => head.fujifilm(from),
+        PictureKind::System if raw::is_of_canon(&first) => head.canon(from),
+        PictureKind::System if jxl::is_one(&first) => head.jxl(from, &first),
         PictureKind::System => head.heif(from),
         PictureKind::Svg => None,
     };
@@ -61,7 +66,7 @@ pub(super) fn read<R: Read + Seek>(from: &mut Bounded<'_, R>, kind: PictureKind)
 }
 
 /// The number in the two bytes of `from` that begin at `at`, the largest first.
-fn big_short(from: &[u8], at: usize) -> Option<u32> {
+pub(super) fn big_short(from: &[u8], at: usize) -> Option<u32> {
     let bytes = from.get(at..)?.first_chunk()?;
     Some(u16::from_be_bytes(*bytes).into())
 }
@@ -88,15 +93,15 @@ fn directory<R: Read + Seek>(
     from.next(2 + entries, LARGEST)
 }
 
-/// The width and the height that `directory` says under these numbers.
-fn size(directory: Tags<'_>, (width, height): (u16, u16)) -> Option<(u32, u32)> {
-    let side = |tag| directory.entry(0, tag)?.number();
+/// The width and the height that the directory at `at` says under these numbers.
+pub(super) fn size(tags: Tags<'_>, at: u32, (width, height): (u16, u16)) -> Option<(u32, u32)> {
+    let side = |tag| tags.entry(at, tag)?.number();
     Some((side(width)?, side(height)?))
 }
 
 impl Head {
     /// Takes what a camera wrote into `block`.
-    fn camera(&mut self, block: &[u8]) {
+    pub(super) fn camera(&mut self, block: &[u8]) {
         let Some(tags) = Tags::of(block) else { return };
         let turn = tags
             .first()
@@ -105,8 +110,13 @@ impl Head {
         self.taken = facts::when(tags);
     }
 
-    fn jpeg<R: Read + Seek>(&mut self, from: &mut Bounded<'_, R>) -> Option<()> {
-        let mut at = 2;
+    /// The JPEG that begins at `begin`.
+    pub(super) fn jpeg<R: Read + Seek>(
+        &mut self,
+        from: &mut Bounded<'_, R>,
+        begin: u64,
+    ) -> Option<()> {
+        let mut at = begin + 2;
         for _ in 0..MOST_PARTS {
             from.go_to(at);
             let mark = from.next(2, 2)?;
@@ -142,23 +152,28 @@ impl Head {
         None
     }
 
-    fn png<R: Read + Seek>(&mut self, from: &mut Bounded<'_, R>, first: &[u8]) -> Option<()> {
-        self.size = Some((big(first, 16)?, big(first, 20)?));
+    fn png<R: Read + Seek>(&mut self, from: &mut Bounded<'_, R>) -> Option<()> {
         let mut at = 8;
         for _ in 0..MOST_PARTS {
             from.go_to(at);
             let part = from.next(8, 8)?;
             let length = u64::from(big(&part, 0)?);
             match &part[4..] {
+                // The first one, but in the pictures of an iPhone app.
+                b"IHDR" => {
+                    let sides = from.next(8, 8)?;
+                    self.size = Some((big(&sides, 0)?, big(&sides, 4)?));
+                }
                 b"eXIf" => {
                     self.camera(&from.next(length, LARGEST_BLOCK)?);
                     break;
                 }
                 // What comes after the pixels is not looked for.
                 b"IDAT" | b"IEND" => break,
-                // Its length, its name and its checksum besides.
-                _ => at += length + 12,
+                _ => {}
             }
+            // Its length, its name and its checksum besides.
+            at += length + 12;
         }
         Some(())
     }
@@ -246,13 +261,18 @@ impl Head {
     fn tiff<R: Read + Seek>(&mut self, from: &mut Bounded<'_, R>, raw: bool) -> Option<()> {
         const INNER: u16 = 330;
         const MOST_INNER: u32 = 16;
+        const SIDES: (u16, u16) = (256, 257);
         const PIXELS: (u16, u16) = (0xa002, 0xa003);
         from.go_to(0);
         let begin = from.next(8, 8)?;
         let tags = Tags::of(&begin)?;
         let first = directory(from, tags, tags.first()?)?;
         let first = tags.with(&first);
-        self.size = size(first, (256, 257));
+        self.size = if begin.starts_with(PANASONIC) {
+            raw::size_of_panasonic(first)
+        } else {
+            size(first, 0, SIDES)
+        };
         self.turned = first
             .entry(0, tag::TURN)
             .and_then(Entry::number)
@@ -265,7 +285,7 @@ impl Head {
         let how = first.entry(0, tag::HOW).and_then(Entry::number);
         if let Some(how) = how.and_then(|how| directory(from, tags, how)) {
             let how = tags.with(&how);
-            larger(size(how, PIXELS));
+            larger(size(how, 0, PIXELS));
             let mut told = |tag| {
                 // `2024:05:06 07:08:09` and its end.
                 let entry = how.entry(0, tag).filter(|entry| entry.count >= 19)?;
@@ -285,7 +305,7 @@ impl Head {
             };
             for place in places {
                 if let Some(found) = directory(from, tags, place) {
-                    larger(size(tags.with(&found), (256, 257)));
+                    larger(size(tags.with(&found), 0, SIDES));
                 }
             }
         }

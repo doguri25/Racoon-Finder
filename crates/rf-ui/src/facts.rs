@@ -20,6 +20,7 @@ use rf_core::{Attributes, Entry, EntryKind, Facts, VPath};
 use rf_preview::{pdf, told};
 use rf_vfs::{CancelToken, Vfs};
 
+use crate::loader::followed;
 use crate::pane::{Paths, Row};
 
 /// How many threads read a list. More would only make a drive that is slow slower for everything
@@ -86,7 +87,7 @@ pub struct Known(Arc<Mutex<Learned>>);
 #[derive(Default)]
 struct Learned {
     of: HashMap<OsString, One>,
-    /// How many times something was learned.
+    /// How many times something new was learned.
     times: u64,
 }
 
@@ -95,7 +96,7 @@ struct Learned {
 struct One {
     stamp: Stamp,
     facts: Arc<Facts>,
-    /// The count of the time it was learned.
+    /// The count of the time it said something else than before.
     learned: u64,
 }
 
@@ -111,11 +112,12 @@ impl Known {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What the file of `entry` said when it was read last. It may have changed since
-    /// ([`Known::missing`]).
+    /// What the file of `entry` said when it was read last. It may have changed since, and is to be
+    /// read again then ([`Known::missing`]); of one that changed and will not be, nothing is known.
     pub fn of(&self, entry: &Entry) -> Option<Arc<Facts>> {
         let learned = self.learned();
-        Some(Arc::clone(&learned.of.get(&entry.name)?.facts))
+        let one = learned.of.get(&entry.name)?;
+        (one.stamp == Stamp::of(entry) || tells(entry)).then(|| Arc::clone(&one.facts))
     }
 
     /// The files among `rows` that have something to tell and were not read as they are now.
@@ -126,18 +128,30 @@ impl Known {
             .collect()
     }
 
-    /// Keeps `told`, in place of what was known of the same files.
+    /// Keeps `told`, in place of what was known of the same files. A file that says what it said
+    /// before changes no row and no order.
     pub fn learn(&self, told: impl IntoIterator<Item = Told>) {
         let mut learned = self.learned();
-        learned.times += 1;
-        let times = learned.times;
+        let times = learned.times + 1;
         for each in told {
+            let before = learned.of.get(&each.name);
+            let is_new = match before {
+                Some(one) => one.facts != each.facts,
+                None => *each.facts != Facts::default(),
+            };
             let one = One {
                 stamp: each.stamp,
                 facts: each.facts,
-                learned: times,
+                learned: if is_new {
+                    times
+                } else {
+                    before.map_or(0, |one| one.learned)
+                },
             };
             learned.of.insert(each.name, one);
+            if is_new {
+                learned.times = times;
+            }
         }
     }
 
@@ -171,14 +185,14 @@ impl Known {
         }
     }
 
-    /// Whether the file of `entry` said something after the first `times`.
+    /// Whether the file of `entry` said something new after the first `times`.
     pub fn is_newer(&self, entry: &Entry, times: u64) -> bool {
         let learned = self.learned();
         let one = learned.of.get(&entry.name);
         one.is_some_and(|one| one.learned > times)
     }
 
-    /// How many times something was learned: another number, and rows may show more.
+    /// How many times something new was learned: another number, and rows may show more.
     pub fn times(&self) -> u64 {
         self.learned().times
     }
@@ -204,11 +218,17 @@ impl fmt::Debug for Known {
 /// Reads one file: what it says, or nothing.
 pub type ReadFacts = Arc<dyn Fn(&VPath, &CancelToken) -> Facts + Send + Sync>;
 
-/// What the file at `path` says, read through `vfs`.
+/// What the file at `path` says, read through `vfs`. One stored online only is not opened: a cloud
+/// drive may have taken its content away since it was listed.
 pub fn read_facts(vfs: &Vfs, path: &VPath, cancel: &CancelToken) -> Facts {
     let read = || {
         let name = path.file_name()?;
-        let mut stream = vfs.provider(path).ok()?.open_read(path).ok()?;
+        let provider = vfs.provider(path).ok()?;
+        let entry = followed(provider.as_ref(), path).ok()?;
+        if entry.attributes.contains(Attributes::OFFLINE) {
+            return None;
+        }
+        let mut stream = provider.open_read(path).ok()?;
         // It may have grown since it was listed.
         let length = stream.seek(SeekFrom::End(0)).ok()?;
         Some(told::told(&mut stream, length, name, cancel))
@@ -571,12 +591,22 @@ mod tests {
         assert_eq!(known.of(&first).expect("it was read").pages, Some(3));
         assert_eq!(missing(&first), 0);
         assert!(known.is_newer(&first, 0) && !known.is_newer(&first, 1));
+        // What it says again changes no row.
+        known.learn([told(&first)]);
+        assert_eq!(known.times(), 1);
         // It changed: it says what it said until it is read again.
         let mut entry = Entry::clone(&first);
         entry.size = 2;
-        let second = Arc::new(entry);
+        let second = Arc::new(entry.clone());
         assert!(known.of(&second).is_some());
         assert_eq!(missing(&second), 1);
+        // One that is only online now is not: nothing is known of it as it is.
+        entry.attributes |= Attributes::OFFLINE;
+        let away = Arc::new(entry);
+        assert_eq!((known.of(&away), missing(&away)), (None, 0));
+        let mut away = Entry::clone(&first);
+        away.attributes |= Attributes::OFFLINE;
+        assert!(known.of(&away).is_some(), "it did not change");
         // Under another name it says the same.
         known.renamed(OsStr::new("a.jpg"), OsStr::new("b.jpg"));
         assert_eq!((known.of(&first), missing(&row("b.jpg"))), (None, 0));
@@ -610,5 +640,24 @@ mod tests {
         };
         assert_eq!(read(&path).size, Some((40, 24)));
         assert_eq!(read(&folder.path().join("none.gif")), Facts::default());
+    }
+
+    #[test]
+    fn a_file_stored_online_only_since_it_was_listed_is_not_opened() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("a.gif");
+        std::fs::write(&path, b"GIF89a\x28\0\x18\0").expect("a file");
+        let opened = Arc::new(AtomicUsize::new(0));
+        let heard = Arc::clone(&opened);
+        let vfs = crate::test_provider::Hooked::vfs(
+            |_, entry| entry.attributes |= Attributes::OFFLINE,
+            move |_| {
+                heard.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        let path = VPath::local(&path).expect("a path");
+        let facts = read_facts(&vfs, &path, &CancelToken::new());
+        assert_eq!(facts, Facts::default());
+        assert_eq!(opened.load(Ordering::SeqCst), 0);
     }
 }
