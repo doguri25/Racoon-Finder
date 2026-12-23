@@ -4,6 +4,11 @@ preview-unavailable = No preview available
 preview-too-large = The file is too large to preview
 # When the count of a folder's items goes past the most it counts.
 preview-items-at-least = { $count } items or more
+# How many pages a PDF document has. $count: with commas.
+preview-pages = { $count ->
+    [one] { $count } page
+   *[other] { $count } pages
+}
 # After the encoding of a text, with " · ". $size: the size of the first part shown (256 KB).
 preview-text-first = only the first { $size } shown
 # When the system has no codec that reads the picture (HEIC, AVIF, a camera's raw file).

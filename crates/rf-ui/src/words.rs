@@ -3737,6 +3737,11 @@ pub fn preview_items(items: usize, more: bool) -> String {
     }
 }
 
+/// How many pages a document in the preview has: `12쪽`.
+pub fn preview_pages(pages: usize) -> String {
+    t("preview-pages", &[("count", grouped_count(pages as u64))])
+}
+
 /// The size of an image in the preview, as its file has it: `3200 × 800`.
 pub fn preview_image_size(width: u32, height: u32) -> String {
     format!("{width} × {height}")
@@ -6067,6 +6072,12 @@ mod tests {
         assert_eq!(files(999), "999 files");
         assert_eq!(files(1000), "1,000 files");
         assert_eq!(files(12_345), "12,345 files");
+        let pages = |n| en.text("preview-pages", &[("count", grouped_count(n))]);
+        assert_eq!(
+            (pages(1), pages(1234)),
+            ("1 page".into(), "1,234 pages".into())
+        );
+        assert_eq!(preview_pages(1234), "1,234쪽");
         // Korean shows the same digits.
         assert_eq!(chosen_kinds(12_345, 0), "파일 12,345개");
         assert_eq!(chosen_kinds(0, 999), "폴더 999개");

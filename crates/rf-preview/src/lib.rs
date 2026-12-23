@@ -23,6 +23,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use rf_vfs::CancelToken;
 
+mod aside;
 mod cost;
 mod drawing;
 mod facts;

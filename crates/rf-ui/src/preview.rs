@@ -16,6 +16,7 @@
 //! - Of a picture that can be an animation, quick look asks for the frames too, once it shows
 //!   ([`PreviewRequest::moves`]): they are read within [`MOTION_BYTES`], and one with more stays
 //!   still.
+//! - Of a PDF file the first page shows, and how many it has ([`PreviewContent::Pages`]).
 //! - Any other file is read for its first [`TEXT_BYTES`]: a byte order mark (UTF-8, UTF-16)
 //!   names the encoding, or it is guessed (UTF-8, EUC-KR, `Shift_JIS`, `windows-1252` …;
 //!   [`rf_search::text_encoding`]), and `encoding_rs` decodes it. Bytes that are not text (a NUL, or many control characters) make
@@ -29,6 +30,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::time::Duration;
 
 use rf_core::{Attributes, EntryKind, ErrorKind, VPath};
+use rf_preview::pdf::{self, NoPdf};
 use rf_preview::{Limits, PictureKind, Pixels, Refused, guarded};
 use rf_vfs::{CancelToken, Provider, Vfs, VisibilityFilter};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
@@ -78,19 +80,25 @@ pub enum PreviewContent {
     Image(PreviewImage),
     /// The first part of a text file.
     Text(TextPreview),
+    /// The first page of a PDF file, unless it takes too much to draw, and how many pages it has.
+    Pages {
+        first: Option<PreviewImage>,
+        pages: usize,
+    },
     /// How many items a folder shows: `items`, and `more` when there are more than that
     /// ([`MAX_ITEMS_COUNTED`]).
     Folder { items: usize, more: bool },
     /// Nothing more than the facts: a file that is no text (or empty), a link, a special file.
     Plain,
-    /// A picture too large to decode ([`Limits::PREVIEW`]): its size shows.
+    /// A picture or a PDF file too large to decode ([`Limits::PREVIEW`]): its size shows.
     TooLarge,
     /// A picture that only a codec of the system reads, and the system has none for it.
     NoCodec,
     /// A file stored online only (`Attributes::OFFLINE`: a cloud drive's placeholder), which
     /// opening would download: its facts show, and it is not opened.
     OnlineOnly,
-    /// A file of an archive that is locked, and the password is not known: opening it asks for it.
+    /// A file of an archive that is locked, and the password is not known, or a locked PDF file:
+    /// opening it asks for it.
     Locked,
     /// It cannot be read, or its content is broken: "미리 볼 수 없습니다".
     Unavailable,
@@ -211,6 +219,9 @@ fn file_preview(
     if let Some(kind) = path.file_name().and_then(PictureKind::of_name) {
         return picture_preview(&mut stream, length, kind, request.moves, cancel);
     }
+    if length > 0 && path.file_name().is_some_and(pdf::is_named) {
+        return pdf_preview(&mut stream, length, cancel);
+    }
     let wanted = usize::try_from(length).map_or(TEXT_BYTES, |length| length.min(TEXT_BYTES));
     let mut head = Vec::with_capacity(wanted);
     let limit = u64::try_from(TEXT_BYTES).unwrap_or(u64::MAX);
@@ -236,6 +247,42 @@ fn text_preview(head: &[u8], whole: bool) -> PreviewContent {
     }
 }
 
+/// The whole of a file (`stream`, `length` bytes) that is not read in parts.
+fn loaded(stream: &mut dyn Read, length: u64, cancel: &CancelToken) -> Result<Vec<u8>, Refused> {
+    // What is read could be less than the file says it has: nothing is read of one too large.
+    if length > Limits::PREVIEW.file {
+        return Err(Refused::TooLarge);
+    }
+    match rf_preview::load(stream, Limits::PREVIEW, cancel) {
+        Ok(bytes) => bytes,
+        Err(_) if cancel.is_cancelled() => Err(Refused::Stopped),
+        Err(_) => Err(Refused::Broken),
+    }
+}
+
+/// The preview of the PDF file `stream` holds (`length` bytes); `None` when `cancel` stopped it.
+fn pdf_preview(stream: &mut dyn Read, length: u64, cancel: &CancelToken) -> Option<PreviewContent> {
+    let bytes = match loaded(stream, length, cancel) {
+        Ok(bytes) => bytes,
+        Err(refused) => return refusal(refused),
+    };
+    let side = u16::try_from(MAX_SIDE).unwrap_or(u16::MAX);
+    Some(match pdf::first(bytes, side, pdf::LATEST, cancel)? {
+        Ok(first) => PreviewContent::Pages {
+            first: first.pixels.ok().map(|page| PreviewImage {
+                pixels: SharedPixelBuffer::clone_from_slice(&page.rgba, page.width, page.height),
+                width: page.width,
+                height: page.height,
+                frames: Vec::new(),
+            }),
+            pages: first.pages,
+        },
+        Err(NoPdf::Locked | NoPdf::WrongPassword | NoPdf::UnknownLock) => PreviewContent::Locked,
+        Err(NoPdf::TooLarge) => PreviewContent::TooLarge,
+        Err(NoPdf::Broken | NoPdf::NoPages) => PreviewContent::Unavailable,
+    })
+}
+
 /// The preview of the picture `stream` holds (`length` bytes), called one of `kind`, or its frames
 /// (`moves`); `None` when `cancel` stopped it.
 fn picture_preview(
@@ -245,15 +292,9 @@ fn picture_preview(
     moves: bool,
     cancel: &CancelToken,
 ) -> Option<PreviewContent> {
-    // What is read could be less than the file says it has: nothing is read of one too large.
-    if length > Limits::PREVIEW.file {
-        return Some(PreviewContent::TooLarge);
-    }
-    let bytes = match rf_preview::load(stream, Limits::PREVIEW, cancel) {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(refused)) => return refusal(refused),
-        Err(_) if cancel.is_cancelled() => return None,
-        Err(_) => return Some(PreviewContent::Unavailable),
+    let bytes = match loaded(stream, length, cancel) {
+        Ok(bytes) => bytes,
+        Err(refused) => return refusal(refused),
     };
     if moves {
         let moving = moving(&bytes, kind, cancel).map(PreviewContent::Image);
@@ -415,6 +456,7 @@ fn shown_line(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::pdf_files::numbered;
     use std::io::Cursor;
     use std::path::{Path, PathBuf};
 
@@ -635,6 +677,34 @@ mod tests {
         // A link or a special file shows its facts only, and is not opened.
         assert_eq!(preview_of(&png, EntryKind::Symlink), PreviewContent::Plain);
         assert_eq!(preview_of(&png, EntryKind::Other), PreviewContent::Plain);
+    }
+
+    #[test]
+    fn a_pdf_shows_its_first_page_and_how_many_it_has() {
+        let dir = scratch();
+        let file = write(dir.path(), "보고서.PDF", &numbered(12));
+        match preview_of(&file, EntryKind::File) {
+            PreviewContent::Pages {
+                first: Some(page),
+                pages: 12,
+            } => {
+                assert_eq!((page.width, page.height), (1200, 1600));
+                assert!(page.pixels.as_bytes().iter().any(|byte| *byte < 100));
+            }
+            other => panic!("not a page: {other:?}"),
+        }
+        let locked = include_bytes!("../../rf-preview/tests/pdf/aes256.pdf");
+        let locked = write(dir.path(), "잠긴.pdf", locked);
+        assert_eq!(preview_of(&locked, EntryKind::File), PreviewContent::Locked);
+        let broken = write(dir.path(), "깨진.pdf", b"%PDF-1.7 not really");
+        let unavailable = PreviewContent::Unavailable;
+        assert_eq!(preview_of(&broken, EntryKind::File), unavailable);
+        let empty = write(dir.path(), "빈.pdf", b"");
+        assert_eq!(preview_of(&empty, EntryKind::File), PreviewContent::Plain);
+        let long = dir.path().join("큰.pdf");
+        let made = std::fs::File::create(&long).expect("made");
+        made.set_len(Limits::PREVIEW.file + 1).expect("made long");
+        assert_eq!(preview_of(&long, EntryKind::File), PreviewContent::TooLarge);
     }
 
     #[test]

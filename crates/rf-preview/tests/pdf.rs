@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use make::Make;
 use rf_preview::Pixels;
 use rf_preview::pdf::{
-    Document, Heading, NoPage, NoPdf, PageSize, PageWords, Part, Password, STACK, Target,
-    pixels_of, read,
+    Document, Heading, NoPage, NoPdf, PageSize, PageWords, Part, Password, STACK, Target, first,
+    is_named, pixels_of, read,
 };
 use rf_search::ContentPattern;
 use rf_vfs::CancelToken;
@@ -688,4 +688,44 @@ fn damaged_files_do_no_harm() {
             }
         });
     reads.expect("a thread").join().expect("no harm");
+}
+
+#[test]
+fn the_first_page_comes_as_large_as_it_is_asked_for() {
+    let cancel = CancelToken::new();
+    let late = Duration::from_secs(60);
+    let mut make = Make::new();
+    make.page(SQUARE, "", "");
+    make.page("", "", "/MediaBox [0 0 100 100]");
+    let bytes = make.done().to_vec();
+    let shown = first(bytes.clone(), 400, late, &cancel).expect("it is not stopped");
+    let shown = shown.expect("it opens");
+    assert_eq!((shown.pages, shown.size), (2, size(600.0, 800.0)));
+    let pixels = shown.pixels.expect("it is drawn");
+    assert_eq!((pixels.width, pixels.height), (300, 400));
+    assert_eq!(pixel(&pixels, 50, 325), RED);
+    assert_eq!(pixel(&pixels, 150, 100), WHITE);
+
+    // What does not show says why, and a page that takes too much still tells how many there are.
+    let refused = |bytes: &[u8]| match first(bytes.to_vec(), 400, late, &cancel) {
+        Some(Err(why)) => why,
+        other => panic!("it is not refused: {other:?}"),
+    };
+    assert_eq!(refused(b"no PDF file"), NoPdf::Broken);
+    assert_eq!(refused(include_bytes!("pdf/aes256.pdf")), NoPdf::Locked);
+    let mut make = Make::new();
+    make.page(&"0 0 m 600 800 l S ".repeat(3_000_000), "", "");
+    let heavy = first(make.done().to_vec(), 400, late, &cancel);
+    let heavy = heavy.expect("it is not stopped").expect("it opens");
+    assert_eq!((heavy.pages, heavy.pixels), (1, Err(NoPage::TooMuch)));
+
+    cancel.cancel();
+    assert_eq!(first(bytes, 400, late, &cancel), None);
+}
+
+#[test]
+fn a_pdf_file_is_known_by_its_name() {
+    let named = |name: &str| is_named(name.as_ref());
+    assert!(named("보고서.pdf") && named("A.B.PDF"));
+    assert!(!named("pdf") && !named(".pdf") && !named("a.pdf.txt"));
 }

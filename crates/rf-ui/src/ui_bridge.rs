@@ -2344,6 +2344,9 @@ impl PreviewModels {
             };
             self.lines.set_vec(lines);
             *self.image.borrow_mut() = match content {
+                Some(PreviewContent::Pages {
+                    first: Some(page), ..
+                }) => slint::Image::from_rgba8(page.pixels.clone()),
                 Some(PreviewContent::Image(image)) => {
                     let frame = preview.and_then(|shown| image.frames.get(shown.frame));
                     let pixels = frame.map_or(&image.pixels, |(pixels, _)| pixels);
@@ -2367,6 +2370,14 @@ impl PreviewModels {
                 PreviewKind::Image,
                 words::preview_image_size(image.width, image.height),
             ),
+            Some(PreviewContent::Pages { first, pages }) => {
+                let kind = if first.is_some() {
+                    PreviewKind::Image
+                } else {
+                    PreviewKind::Plain
+                };
+                (kind, words::preview_pages(*pages))
+            }
             Some(PreviewContent::Text(text)) => (
                 PreviewKind::Text,
                 words::preview_text_note(text.encoding, text.truncated),

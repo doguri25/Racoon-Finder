@@ -9,7 +9,9 @@
 //! [`LATEST`].
 
 use std::cell::OnceCell;
+use std::ffi::OsStr;
 use std::fmt;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,10 +27,12 @@ use rf_vfs::CancelToken;
 use crate::{Pixels, guarded};
 
 mod cost;
+mod first;
 mod fonts;
 mod outline;
 mod words;
 
+pub use first::{First, first};
 use outline::Places;
 pub use outline::{Heading, Link, Target};
 pub use words::{PageWords, Place};
@@ -45,6 +49,12 @@ const MOST_SIDE: u32 = 16_384;
 /// A page is shown no smaller and no larger than this, in points: what is beyond is nobody's page.
 const LEAST_SIDE: f32 = 1.0;
 const LARGEST_SIDE: f32 = 100_000.0;
+
+/// Whether a file called `name` is a PDF file.
+pub fn is_named(name: &OsStr) -> bool {
+    let kind = Path::new(name).extension();
+    kind.is_some_and(|kind| kind.eq_ignore_ascii_case("pdf"))
+}
 
 /// Why a file is not shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

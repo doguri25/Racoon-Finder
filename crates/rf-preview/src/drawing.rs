@@ -10,15 +10,12 @@
 //! ([`NESTED`]). What reading it takes is told before ([`weight`]), and one that takes too much, or
 //! leads back to itself, is refused. So is what painting it takes ([`cost`]): one that takes too much
 //! is drawn smaller, and not at all when that does not help. Both tell the memory well and the time
-//! only roughly: past [`LATEST`] nobody waits for a drawing any more. Nothing stops such a thread, so
-//! while [`MOST_LOST`] of them run, no other drawing is read.
+//! only roughly: past [`LATEST`] nobody waits for a drawing any more ([`aside`]).
 
 use std::io::{Cursor, Read as _};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use image::ImageReader;
 use resvg::tiny_skia::{self, Size};
@@ -26,9 +23,10 @@ use resvg::usvg::roxmltree::Document;
 use resvg::usvg::{ImageHrefResolver, Options, Tree, fontdb};
 use rf_vfs::CancelToken;
 
+use crate::aside::{GivenUp, aside};
 use crate::picture::decoder_limits;
 use crate::weight::Weight;
-use crate::{Limits, Picture, Pixels, Refused, checkpoint, cost, guarded, weight};
+use crate::{Limits, Picture, Pixels, Refused, checkpoint, cost, weight};
 
 /// The longest text of a drawing: past it, reading alone takes seconds.
 const LONGEST: u64 = 32 * 1024 * 1024;
@@ -49,15 +47,6 @@ const NESTED: u32 = 2;
 const STACK: usize = 256 * 1024 * 1024;
 /// How long a drawing may take.
 const LATEST: Duration = Duration::from_secs(15);
-/// How often a wait looks whether it is still wanted.
-const LOOK: Duration = Duration::from_millis(30);
-/// How many threads may run on with a drawing nobody waits for, and how long another drawing waits
-/// for one of them to end.
-const MOST_LOST: u32 = 2;
-const PATIENCE: Duration = Duration::from_secs(2);
-
-/// The threads that run on with a drawing nobody waits for.
-static LOST: AtomicU32 = AtomicU32::new(0);
 
 /// The system's fonts, looked for once, when the first drawing with words in it comes.
 pub static FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
@@ -71,51 +60,14 @@ pub fn read(bytes: &[u8], limits: Limits, cancel: &CancelToken) -> Result<Pictur
         return Err(Refused::TooLarge);
     }
     let (bytes, within) = (bytes.to_vec(), cancel.clone());
-    aside(LATEST, cancel, move || draw(&bytes, limits, &within))
-}
-
-/// What `make` makes on a thread with a large stack, unless it takes longer than `latest` or
-/// `cancel` stops it: it runs on then, and nobody waits for it.
-fn aside<T: Send + 'static>(
-    latest: Duration,
-    cancel: &CancelToken,
-    make: impl FnOnce() -> Result<T, Refused> + Send + 'static,
-) -> Result<T, Refused> {
-    let started = Instant::now();
-    while LOST.load(Ordering::Relaxed) >= MOST_LOST {
-        checkpoint(cancel)?;
-        if started.elapsed() > PATIENCE {
-            return Err(Refused::TooLarge);
-        }
-        thread::sleep(LOOK);
-    }
-    // Without room: what is sent is taken, or the sender learns that nobody waits.
-    let (tell, hear) = mpsc::sync_channel(0);
-    thread::Builder::new()
-        .name("drawing".to_owned())
-        .stack_size(STACK)
-        .spawn(move || {
-            let made = guarded(make).unwrap_or(Err(Refused::Broken));
-            if tell.send(made).is_err() {
-                LOST.fetch_sub(1, Ordering::Relaxed);
-            }
+    let drawn = aside(STACK, LATEST, cancel, move || draw(&bytes, limits, &within));
+    drawn.unwrap_or_else(|given_up| {
+        Err(match given_up {
+            GivenUp::Stopped => Refused::Stopped,
+            GivenUp::Late => Refused::TooLarge,
+            GivenUp::Failed => Refused::Broken,
         })
-        .map_err(|_| Refused::Broken)?;
-    let started = Instant::now();
-    let given_up = loop {
-        match hear.recv_timeout(LOOK) {
-            Ok(made) => return made,
-            Err(RecvTimeoutError::Disconnected) => return Err(Refused::Broken),
-            Err(RecvTimeoutError::Timeout) if cancel.is_cancelled() => break Refused::Stopped,
-            Err(RecvTimeoutError::Timeout) if started.elapsed() > latest => {
-                break Refused::TooLarge;
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-    };
-    // Before `hear` goes, which is what the thread learns it from.
-    LOST.fetch_add(1, Ordering::Relaxed);
-    Err(given_up)
+    })
 }
 
 fn draw(bytes: &[u8], limits: Limits, cancel: &CancelToken) -> Result<Picture, Refused> {
@@ -266,63 +218,4 @@ fn f32_of(pixels: u32) -> f32 {
 #[allow(clippy::cast_precision_loss, reason = "a bound needs no last digit")]
 fn bytes_of(limits: Limits) -> f64 {
     limits.bytes as f64
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Something that does not end until what is given with it is dropped.
-    fn endless() -> (
-        mpsc::Sender<()>,
-        impl FnOnce() -> Result<(), Refused> + Send,
-    ) {
-        let (end, ended) = mpsc::channel::<()>();
-        (end, move || {
-            let _ = ended.recv();
-            Ok(())
-        })
-    }
-
-    #[test]
-    fn a_drawing_that_does_not_end_is_given_up() {
-        let cancel = CancelToken::new();
-        let lost = || LOST.load(Ordering::Relaxed);
-        let soon = Duration::from_millis(100);
-        assert_eq!(aside(LATEST, &cancel, || Ok(1)), Ok(1));
-        let panics = || -> Result<(), Refused> { panic!("a bug of the library's") };
-        assert_eq!(aside(LATEST, &cancel, panics), Err(Refused::Broken));
-
-        let (first, never) = endless();
-        assert_eq!(aside(soon, &cancel, never), Err(Refused::TooLarge));
-        assert_eq!(lost(), 1);
-        // One that is stopped is not waited for either.
-        let (second, never) = endless();
-        let stopped = CancelToken::new();
-        let stop = stopped.clone();
-        let stopping = thread::spawn(move || {
-            thread::sleep(soon);
-            stop.cancel();
-        });
-        let started = Instant::now();
-        assert_eq!(aside(LATEST, &stopped, never), Err(Refused::Stopped));
-        assert!(started.elapsed() < LATEST / 2);
-        stopping.join().expect("a thread");
-        assert_eq!(lost(), 2);
-
-        // Enough of them run on: the next waits a while for one to end.
-        assert_eq!(aside(LATEST, &cancel, || Ok(1)), Err(Refused::TooLarge));
-        assert_eq!(aside(LATEST, &stopped, || Ok(1)), Err(Refused::Stopped));
-        let ending = thread::spawn(move || {
-            thread::sleep(soon);
-            drop(first);
-        });
-        assert_eq!(aside(LATEST, &cancel, || Ok(1)), Ok(1));
-        ending.join().expect("a thread");
-        assert_eq!(lost(), 1);
-        drop(second);
-        while lost() > 0 {
-            thread::sleep(LOOK);
-        }
-    }
 }

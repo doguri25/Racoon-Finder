@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rf_archive::Format;
 use rf_core::{Attributes, Entry, EntryKind, VPath};
-use rf_preview::PictureKind;
+use rf_preview::{PictureKind, pdf};
 
 use crate::i18n::{number, t, t_static};
 
@@ -241,9 +241,7 @@ fn is_picture(entry: &Entry) -> bool {
 
 /// Whether the file `entry` is a PDF file, by its name.
 pub fn is_pdf(entry: &Entry) -> bool {
-    entry
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    pdf::is_named(entry.shown_name())
 }
 
 /// Whether the file `entry` may be a text, by its name: any but those that are known to be something

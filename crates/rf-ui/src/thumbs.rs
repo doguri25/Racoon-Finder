@@ -19,8 +19,8 @@
 //! 3. to the system's provider ([`rf_platform::thumbs::os_thumbnail`] in the app; a fake one in
 //!    the tests), whose picture is made to fit the size asked (Windows may give a bigger one);
 //! 4. when the system makes none, or fails, to the app's own decoder for the picture formats it
-//!    knows ([`PictureKind::of_name`], `rf-preview`): Linux has no provider, so every picture
-//!    there is the app's. It keeps to [`Limits::THUMBNAIL`], and at most [`DECODES`] pictures are
+//!    knows ([`PictureKind::of_name`], `rf-preview`), and for the first page of a PDF file:
+//!    Linux has no provider, so every picture there is the app's. It keeps to [`Limits::THUMBNAIL`], and at most [`DECODES`] pictures are
 //!    decoded at once in the whole app, however many pools there are.
 //!
 //! A thumbnail made is written to the disk cache (a new file only: written to a temporary name
@@ -59,7 +59,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use image::{ImageFormat, RgbaImage};
 use rf_core::{Attributes, EntryKind};
 use rf_platform::thumbs::{ThumbOutcome, fit_within};
-use rf_preview::{Limits, PictureKind, guarded};
+use rf_preview::{Limits, PictureKind, guarded, pdf};
 use rf_vfs::CancelToken;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
@@ -690,9 +690,21 @@ fn fitted(image: &RgbaImage, size: u32) -> Option<RgbaImage> {
 
 /// The long side a picture is made at before it is fitted to a thumbnail.
 const SOURCE: u32 = 1600;
+/// How long the first page of a PDF file may take: less than the watchdog waits.
+const PAGE_LATEST: Duration = Duration::from_secs(4);
 
-/// The app's own thumbnail of the picture at `path` (`len` bytes), by its extension; `None` for
-/// a file that is not a picture it decodes, or is over the preview's file-size cap, or when
+/// Draws a thin edge around a white page, which would not be seen on white.
+fn edge(page: &mut RgbaImage) {
+    let (right, bottom) = (page.width() - 1, page.height() - 1);
+    for (x, y, pixel) in page.enumerate_pixels_mut() {
+        if x == 0 || y == 0 || x == right || y == bottom {
+            *pixel = image::Rgba([190, 190, 190, 255]);
+        }
+    }
+}
+
+/// The app's own thumbnail of the picture or the PDF file at `path` (`len` bytes), by its
+/// extension; `None` for a file that is neither, or is over the preview's file-size cap, or when
 /// `acquire` gives no decode permit.
 fn decoded(
     path: &Path,
@@ -700,7 +712,11 @@ fn decoded(
     size: u32,
     acquire: &dyn Fn() -> Option<Permit>,
 ) -> Option<RgbaImage> {
-    let kind = PictureKind::of_name(path.file_name()?)?;
+    let name = path.file_name()?;
+    let kind = PictureKind::of_name(name);
+    if kind.is_none() && !pdf::is_named(name) {
+        return None;
+    }
     let limits = Limits::THUMBNAIL;
     if len > limits.file {
         return None;
@@ -709,9 +725,18 @@ fn decoded(
     let _permit = acquire()?;
     let cancel = CancelToken::new();
     let bytes = rf_preview::load(&mut file, limits, &cancel).ok()?.ok()?;
-    let picture = rf_preview::read_small(&bytes, kind, limits, SOURCE, &cancel).ok()?;
-    let pixels = picture.pixels;
-    let rgba = RgbaImage::from_raw(pixels.width, pixels.height, pixels.rgba)?;
+    let pixels = if let Some(kind) = kind {
+        let picture = rf_preview::read_small(&bytes, kind, limits, SOURCE, &cancel);
+        picture.ok()?.pixels
+    } else {
+        let side = u16::try_from(size).unwrap_or(u16::MAX);
+        let first = pdf::first(bytes, side, PAGE_LATEST, &cancel)?.ok()?;
+        first.pixels.ok()?
+    };
+    let mut rgba = RgbaImage::from_raw(pixels.width, pixels.height, pixels.rgba)?;
+    if kind.is_none() {
+        edge(&mut rgba);
+    }
     fitted(&rgba, size)
 }
 
@@ -1632,6 +1657,16 @@ mod tests {
             collect(&pool, 1),
             [("red.png".to_owned(), 1, Some((96, 48)))]
         );
+        // The first page of a PDF file too.
+        fs::write(dir.path().join("a.pdf"), crate::pdf_files::numbered(2)).unwrap();
+        let mut item = want(dir.path(), "a.pdf", 0);
+        item.size = 96;
+        pool.want(2, vec![item]);
+        assert_eq!(collect(&pool, 1), [("a.pdf".to_owned(), 2, Some((72, 96)))]);
+        let mut page = RgbaImage::from_pixel(5, 4, image::Rgba([255; 4]));
+        edge(&mut page);
+        let whites = page.pixels().filter(|pixel| pixel.0 == [255; 4]).count();
+        assert_eq!(whites, 3 * 2);
     }
 
     #[test]
