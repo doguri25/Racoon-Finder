@@ -104,6 +104,15 @@ fn a_collection_s_menu_opens_renames_and_removes_it() {
     assert!(enabled(&items).iter().all(|on| *on));
 }
 
+/// A drive that the user takes away has 꺼내기 below what every folder row has (MACX-04).
+#[test]
+fn a_drive_that_is_taken_away_can_be_ejected() {
+    assert_eq!(ids(&row_add_menu(false, &ko)), ["add-this"]);
+    let items = row_add_menu(true, &ko);
+    assert_eq!(ids(&items), ["add-this", "eject"]);
+    assert_eq!(titles(&items)[1..], ["-", "꺼내기"]);
+}
+
 /// The sidebar's menus take the words of the window's language (I18N-01): in English, as the
 /// English window says them.
 #[test]
@@ -134,7 +143,10 @@ fn the_sidebar_s_menus_speak_the_english_window_s_words() {
         titles(&favorites_blank_menu(&en)),
         ["Add Current Folder to Favorites", "New Collection…"]
     );
-    assert_eq!(titles(&row_add_menu(&en)), ["Add This Folder to Favorites"]);
+    assert_eq!(
+        titles(&row_add_menu(false, &en)),
+        ["Add This Folder to Favorites"]
+    );
 }
 
 #[test]
@@ -156,7 +168,7 @@ fn the_empty_part_and_a_folder_row_add_a_favorite() {
     let blank = favorites_blank_menu(&ko);
     assert_eq!(titles(&blank), ["현재 폴더를 즐겨찾기에 추가", "새 모음…"]);
     assert_eq!(ids(&blank), ["add-current", "new-collection"]);
-    let row = row_add_menu(&ko);
+    let row = row_add_menu(false, &ko);
     assert_eq!(titles(&row), ["이 폴더를 즐겨찾기에 추가"]);
     assert_eq!(ids(&row), ["add-this"]);
     for items in [&blank, &row] {

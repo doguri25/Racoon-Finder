@@ -9,6 +9,7 @@
 //! network folder), so the disks are asked where each folder really is, and which.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -74,6 +75,38 @@ pub(crate) struct Paths {
 struct Items {
     read: Set,
     written: Set,
+}
+
+impl JobSpec {
+    /// Whether the job works on something in `folder`, as far as its spec tells: a restore from the trash
+    /// whose place there the system does not tell is not known to.
+    pub fn works_in(&self, folder: &VPath) -> bool {
+        let is_in = |path: &VPath| path.outermost().starts_with(folder);
+        let local = |path: &Path| VPath::local(path).is_ok_and(|path| is_in(&path));
+        match self {
+            JobSpec::Transfer(transfer) => transfer
+                .items
+                .iter()
+                .any(|item| is_in(&item.source) || is_in(&item.target)),
+            JobSpec::Delete(delete) => delete.paths.iter().any(is_in),
+            JobSpec::DeleteCopies(delete) => delete
+                .copies
+                .iter()
+                .any(|copy| is_in(&copy.original) || is_in(&copy.made.path)),
+            JobSpec::Rename { from, to } => is_in(from) || is_in(to),
+            JobSpec::ComposeNames { items, .. } => items.iter().any(is_in),
+            JobSpec::Create { parent, .. } => is_in(parent),
+            JobSpec::MakeLink { links } => links.iter().any(|(_, at, _)| is_in(at)),
+            JobSpec::Pack(pack) => pack.sources.iter().chain([&pack.target]).any(is_in),
+            JobSpec::Undo(record) => record
+                .paths()
+                .is_some_and(|paths| paths.into_iter().any(is_in)),
+            JobSpec::RestoreFromTrash { items } => items
+                .iter()
+                .any(|(item, to)| local(&item.location) || local(to)),
+            JobSpec::DeleteFromTrash { items } => items.iter().any(|item| local(&item.location)),
+        }
+    }
 }
 
 impl Claims {
@@ -445,6 +478,7 @@ fn names_of(path: &VPath) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{DeleteMethod, DeleteSpec, ErrorPolicy, TransferOptions, TransferSpec, UndoRecord};
 
     fn path(of: &str) -> VPath {
         let base = if cfg!(windows) { "C:/" } else { "/" };
@@ -476,6 +510,45 @@ mod tests {
             "{own:?} {before:?}"
         );
         waits
+    }
+
+    #[test]
+    fn a_job_tells_whether_it_works_in_a_folder() {
+        let delete = |of: &str| {
+            JobSpec::Delete(DeleteSpec {
+                paths: vec![path("home/a"), path(of)],
+                method: DeleteMethod::Trash,
+                errors: ErrorPolicy::Continue,
+                retried: false,
+            })
+        };
+        let usb = path("Volumes/USB");
+        assert!(delete("Volumes/USB/photos/1.jpg").works_in(&usb));
+        assert!(delete("Volumes/USB").works_in(&usb));
+        assert!(!delete("Volumes/USB 2/1.jpg").works_in(&usb));
+        assert!(!delete("Volumes").works_in(&usb));
+
+        // What it reads counts as what it writes, and what is in an archive as the archive.
+        let inside = VPath::archive(&path("Volumes/USB/a.zip"));
+        let inside = inside.join("in.txt").unwrap();
+        let copy = |from: &VPath, to: &str| {
+            let options = TransferOptions::default();
+            let from = std::slice::from_ref(from);
+            let spec = TransferSpec::into_dir(TransferMode::Copy, from, &path(to), options);
+            JobSpec::Transfer(spec.unwrap())
+        };
+        assert!(copy(&inside, "home").works_in(&usb));
+        assert!(copy(&path("home/b"), "Volumes/USB").works_in(&usb));
+        assert!(!copy(&path("home/b"), "tmp").works_in(&usb));
+
+        let renamed = |of: &str| {
+            JobSpec::Undo(UndoRecord::Renamed {
+                from: path(of).join("old").unwrap(),
+                to: path(of).join("new").unwrap(),
+            })
+        };
+        assert!(renamed("Volumes/USB").works_in(&usb));
+        assert!(!renamed("home").works_in(&usb));
     }
 
     #[test]

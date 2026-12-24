@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use rf_core::Os;
+use rf_core::{Os, VPath};
 use rf_vfs::Vfs;
 use slint::winit_030::winit::event::WindowEvent as WinitEvent;
 use slint::winit_030::{EventResult, WinitWindowAccessor as _};
@@ -478,6 +478,13 @@ impl Controller {
             open.facts = None;
         }
         self.draw_photo();
+    }
+
+    /// The photo the viewer shows, while it is open.
+    pub(super) fn photo_file(&self) -> Option<VPath> {
+        let open = self.photos.open.borrow();
+        open.as_ref()
+            .map(|open| open.viewer.photos().path().clone())
     }
 
     /// The viewer closes: its photos go, and what is being read stops.

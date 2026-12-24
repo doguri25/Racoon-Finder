@@ -189,6 +189,8 @@ pub struct MenuFacts {
     /// Items of the trash whose original places the trash keeps, all of them: 복원 (the trash's
     /// item menu, NAV-16); 위치를 골라 꺼내기… is offered without it.
     pub can_restore: bool,
+    /// Drives of 내 PC that the user takes away, all of them: 꺼내기.
+    pub can_eject: bool,
     /// Items of a list of what is below a folder that are in more than one folder: the system's
     /// own menu, which takes the items of one, is not offered.
     pub scattered: bool,
@@ -225,6 +227,7 @@ pub fn menu_facts(items: &[(VPath, &Entry)], runs_as_admin: bool) -> MenuFacts {
         one_dir: entry.kind == EntryKind::Dir,
         one_item: true,
         can_restore: false,
+        can_eject: false,
         scattered: false,
         archive: ArchiveWays::default(),
         photos: false,
@@ -261,6 +264,8 @@ pub(super) struct ShellState {
     system_offered: bool,
     /// The system's menu asked for last, until what was chosen there comes back.
     system: Option<SystemAsked>,
+    /// The top folders of the drives that are being ejected ([`AppState::let_go_of`]).
+    pub(super) ejecting: Vec<VPath>,
 }
 
 impl AppState {
@@ -284,6 +289,7 @@ impl AppState {
         let entries = self.target_entries(side);
         let mut menu = menu_facts(&entries, rf_platform::shell::RUNS_AS_ADMIN);
         menu.can_restore = self.can_restore(side);
+        menu.can_eject = self.can_eject(side);
         menu.scattered = self.in_one_folder(side).is_none();
         menu.archive = self.archive_ways(&entries);
         menu.archive.in_app |= self.is_viewed_picture(&entries);

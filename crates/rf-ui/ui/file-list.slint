@@ -65,6 +65,10 @@ export struct FileRow {
     tag: int,
     // Where a cloud drive has its content (`CloudWords`), 0 for an item of no such drive (NAV-17).
     cloud: int,
+    // The colors of the tags that Finder gave it (`TagDots`), and what a screen reader hears of the tags;
+    // 0 and "" for none.
+    dots: int,
+    tags: string,
     // The file's thumbnail, once it came (VIEW-09): the medium icons and larger, the thumbnails
     // and the tiles show it in the place of the icon. Empty (0 × 0) until then, and for a folder.
     thumb: image,
@@ -78,14 +82,14 @@ export struct FileRow {
     way: string,
 }
 
-// What a screen reader hears of an item besides its name: that it was cut, what its tag says, and where a
-// cloud drive has its content.
+// What a screen reader hears of an item besides its name: that it was cut, what its tag says, where a
+// cloud drive has its content, and the tags that Finder gave it.
 export global RowWords {
     pure function joined(first: string, second: string) -> string {
         return first == "" ? second : second == "" ? first : first + ", " + second;
     }
     public pure function description(row: FileRow) -> string {
-        return self.joined(self.joined(row.cut ? Tr.row-cut : "", TagWords.long(row.tag)), CloudWords.long(row.cloud));
+        return self.joined(self.joined(self.joined(row.cut ? Tr.row-cut : "", TagWords.long(row.tag)), CloudWords.long(row.cloud)), row.tags);
     }
 }
 
@@ -548,7 +552,7 @@ export component FileList inherits Rectangle {
                                 name-text := Text {
                                     x: head.pad + root.check-room + step + root.icon-room;
                                     // A name leaves the room of its marks, which follow it.
-                                    width: row.tag > 0 || row.cloud > 0 ? max(0px, min(self.preferred-width, name-end - self.x - mark-sizes.of(row.tag, row.cloud) - 6px)) : name-end - self.x;
+                                    width: row.tag > 0 || row.cloud > 0 || row.dots > 0 ? max(0px, min(self.preferred-width, name-end - self.x - mark-sizes.of(row.tag, row.cloud, row.dots) - 6px)) : name-end - self.x;
                                     height: parent.height;
                                     text: row.group == 1 ? row.way : row.name;
                                     font-family: Theme.font-list;
@@ -566,10 +570,11 @@ export component FileList inherits Rectangle {
                                     weight: 600;
                                     ink: Theme.text;
                                 }
-                                if row.tag > 0 || row.cloud > 0: RowMarks {
+                                if row.tag > 0 || row.cloud > 0 || row.dots > 0: RowMarks {
                                     tag: row.tag;
                                     cloud: row.cloud;
-                                    width: mark-sizes.of(row.tag, row.cloud);
+                                    dots: row.dots;
+                                    width: mark-sizes.of(row.tag, row.cloud, row.dots);
                                     x: name-text.x + name-text.width + 6px;
                                     y: (parent.height - self.height) / 2;
                                 }

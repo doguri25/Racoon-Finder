@@ -157,6 +157,32 @@ impl Tab {
         self.known.missing(rows)
     }
 
+    /// What is known of the tags of the rows.
+    pub fn tagged(&self) -> &Known {
+        &self.tagged
+    }
+
+    /// The items of the rows `first..=last` of the screen whose tags were not read yet, or may be
+    /// others now.
+    pub fn untagged_on_screen(&self, first: usize, last: usize) -> Vec<Row> {
+        if last < first || self.disk_folder().is_none() {
+            return Vec::new();
+        }
+        let rows = self.visible.iter().skip(first).take(last - first + 1);
+        self.tagged.unasked(rows)
+    }
+
+    /// Takes the tags of items of the listing `generation`. `false`, and no change, for those of
+    /// another one.
+    pub fn learn_tags(&mut self, generation: u64, told: Vec<Told>) -> bool {
+        if generation != self.generation || told.is_empty() {
+            return false;
+        }
+        self.tagged.learn(told);
+        self.tagged.forget_others(&self.all);
+        true
+    }
+
     /// Takes what the files of the listing `generation` said. `false`, and no change, for those of
     /// another one.
     pub fn learn(&mut self, generation: u64, told: Vec<Told>) -> bool {

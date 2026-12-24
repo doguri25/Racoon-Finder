@@ -98,6 +98,21 @@ export global CloudWords {
     }
 }
 
+// The colors of the tags that Finder gave a row's item (MACX-04): those of up to three in `dots`, each a
+// digit to the base 8, the first one the lowest (`FileRow.dots`).
+export global TagDots {
+    public pure function count(dots: int) -> int {
+        return dots <= 0 ? 0 : dots < 8 ? 1 : dots < 64 ? 2 : 3;
+    }
+    public pure function width(dots: int) -> length {
+        return dots <= 0 ? 0px : self.count(dots) * 12px - 2px;
+    }
+    public pure function color-of(dots: int, index: int) -> color {
+        let color = floor(dots / (index == 0 ? 1 : index == 1 ? 8 : 64)).mod(8);
+        return color == 1 ? Theme.tag-gray : color == 2 ? Theme.tag-green : color == 3 ? Theme.tag-purple : color == 4 ? Theme.tag-blue : color == 5 ? Theme.tag-yellow : color == 6 ? Theme.tag-red : Theme.tag-orange;
+    }
+}
+
 // The folder of a row in a list of many folders. One that is wider than its place shows its end,
 // which tells the folders apart, after a "…"; the start, which is mostly the same, is left out.
 export component FolderText inherits Rectangle {
@@ -191,21 +206,38 @@ export component CloudMark inherits Rectangle {
     }
 }
 
-// What follows the name of a row: the mark of its cloud drive, then its tag. As wide as those that it
-// has (`MarkSizes`).
+// A dot in the color of a tag. Its edge keeps it apart from a selected row, and a light color from a
+// light list.
+component TagDot inherits Rectangle {
+    width: 10px;
+    height: 10px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: Theme.muted;
+}
+
+// What follows the name of a row: the dots of the tags that Finder gave it, the mark of its cloud drive,
+// then its tag. As wide as those that it has (`MarkSizes`).
 export component RowMarks inherits Rectangle {
     in property <int> tag;
     in property <int> cloud;
+    in property <int> dots;
+    private property <length> dots-room: root.dots > 0 ? TagDots.width(root.dots) + 6px : 0px;
 
     height: Theme.line(Theme.font-small);
 
+    for index in TagDots.count(root.dots): TagDot {
+        x: index * 12px;
+        y: (parent.height - self.height) / 2;
+        background: TagDots.color-of(root.dots, index);
+    }
     if root.cloud > 0: CloudMark {
-        x: 0px;
+        x: root.dots-room;
         y: (parent.height - self.height) / 2;
         cloud: root.cloud;
     }
     if root.tag > 0: RowTag {
-        x: root.cloud > 0 ? 20px : 0px;
+        x: root.dots-room + (root.cloud > 0 ? 20px : 0px);
         y: 0px;
         tag: root.tag;
     }
@@ -217,8 +249,8 @@ export component MarkSizes {
     width: 0px;
     height: 0px;
 
-    public pure function of(tag: int, cloud: int) -> length {
-        return (cloud > 0 ? (tag > 0 ? 20px : 14px) : 0px) + (tag == 3 ? offline.width : tag == 2 ? gone.width : tag == 1 ? split.width : 0px);
+    public pure function of(tag: int, cloud: int, dots: int) -> length {
+        return TagDots.width(dots) + (dots > 0 && (cloud > 0 || tag > 0) ? 6px : 0px) + (cloud > 0 ? (tag > 0 ? 20px : 14px) : 0px) + (tag == 3 ? offline.width : tag == 2 ? gone.width : tag == 1 ? split.width : 0px);
     }
 
     split := RowTag {
@@ -292,6 +324,8 @@ export global ItemMenu {
     // Items of the trash whose original places the trash keeps, all of them: 복원 (the trash's
     // item menu); 위치를 골라 꺼내기… shows without it.
     in property <bool> can-restore;
+    // Drives of 내 PC that the user takes away: 꺼내기.
+    in property <bool> can-eject;
     // One file that is an archive of an app's own, or any archive where they open in their apps:
     // 압축 파일로 열기.
     in property <bool> as-archive;

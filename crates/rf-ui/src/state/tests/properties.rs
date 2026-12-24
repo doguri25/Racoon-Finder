@@ -115,7 +115,7 @@ fn with_nothing_chosen_it_opens_for_the_pane_s_folder_which_a_worker_reads_and_c
     assert_eq!(request.items.len(), 1);
     assert_eq!(request.items[0].path, folder("a"));
     assert_eq!(request.items[0].entry, None);
-    assert!(request.link_targets);
+    assert!(request.single);
     let properties = state.properties().expect("the window");
     assert!(properties.own_folder);
     assert_eq!(properties.count.status, CountStatus::Counting);
@@ -266,7 +266,7 @@ fn stopping_the_count_keeps_what_it_found_and_drops_what_comes_after() {
         state.click_row(LEFT, 0, false, false);
         state.click_row(LEFT, 1, true, false);
     }));
-    assert!(!request.link_targets);
+    assert!(!request.single);
     let found = Tally {
         files: 12_345,
         folders: 678,
@@ -315,7 +315,7 @@ fn a_lone_link_asks_where_it_leads() {
     let request = the_measure(&open_with(&mut state, |state| {
         state.click_row(LEFT, 0, false, false);
     }));
-    assert!(request.link_targets);
+    assert!(request.single);
     assert_eq!(
         state.properties().expect("the window").count.status,
         CountStatus::None

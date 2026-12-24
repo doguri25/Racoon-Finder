@@ -958,6 +958,14 @@ impl AppState {
         Vec::new()
     }
 
+    /// The tags of items of the listing `generation` were read: the tab that shows it takes them.
+    pub fn items_tagged(&mut self, generation: u64, told: Vec<crate::facts::Told>) -> Vec<Effect> {
+        if let Some(tab) = self.tab_by_generation(generation) {
+            tab.learn_tags(generation, told);
+        }
+        Vec::new()
+    }
+
     /// The worker could not do the sort number `serial` of the listing `generation` (it
     /// panicked, or no thread could be started for it): the tab that waits for it shows its rows
     /// in the order they are in, and a notice says the folder could not be sorted.

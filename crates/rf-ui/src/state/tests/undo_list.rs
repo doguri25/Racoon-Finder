@@ -411,6 +411,7 @@ fn the_status_line_borrows_the_room_of_the_deepest_known_drive() {
             free: available,
             available,
         }),
+        ejects: false,
     };
     state.set_places(&[drive("바깥", &outer, 5), drive("안쪽", &inner, 7)]);
     // The drive that holds the folder most closely tells.

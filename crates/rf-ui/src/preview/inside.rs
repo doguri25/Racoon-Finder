@@ -59,7 +59,7 @@ pub fn size_of(dir: &VPath, vfs: &Vfs, cancel: &CancelToken) -> Option<FolderSiz
             path: dir.clone(),
             entry: None,
         }],
-        link_targets: false,
+        single: false,
         online: false,
     };
     let (mut so_far, mut there) = (0, true);
@@ -72,7 +72,9 @@ pub fn size_of(dir: &VPath, vfs: &Vfs, cancel: &CancelToken) -> Option<FolderSiz
             &mut |news| match news {
                 MeasureNews::Counted { tally, .. } => so_far = tally.bytes,
                 MeasureNews::Stated { result, .. } => there = result.is_ok(),
-                MeasureNews::Linked { .. } | MeasureNews::Unlisted { .. } => {}
+                MeasureNews::Linked { .. }
+                | MeasureNews::Tagged { .. }
+                | MeasureNews::Unlisted { .. } => {}
             },
         )
     });

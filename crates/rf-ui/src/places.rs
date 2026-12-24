@@ -52,6 +52,7 @@ pub fn shell_places() -> [Place; 2] {
         path: place.path(),
         kind: PlaceKind::Shell(place),
         space: None,
+        ejects: false,
     })
 }
 
@@ -80,6 +81,9 @@ pub struct Place {
     pub kind: PlaceKind,
     /// The size and free space of a drive, when the system tells; `None` for a favorite.
     pub space: Option<DiskSpace>,
+    /// A drive that the user takes away and 꺼내기 is for
+    /// ([`MountedRoot::ejects`](rf_platform::MountedRoot::ejects)).
+    pub ejects: bool,
 }
 
 impl Place {
@@ -127,6 +131,7 @@ pub fn favorites() -> Vec<Place> {
                 path: rf_platform::known_folder(folder)?,
                 kind: PlaceKind::Favorite(folder),
                 space: None,
+                ejects: false,
             })
         })
         .collect()
@@ -146,6 +151,7 @@ pub fn drives() -> Vec<Place> {
                 path: root.path,
                 kind: PlaceKind::Drive,
                 space,
+                ejects: root.ejects,
             }
         })
         .collect()
@@ -183,6 +189,7 @@ mod tests {
                     path: rf_platform::known_folder(folder)?,
                     kind: PlaceKind::Favorite(folder),
                     space: None,
+                    ejects: false,
                 })
             })
             .collect();
@@ -205,6 +212,7 @@ mod tests {
             path: VPath::local(root).expect("a local path"),
             kind: PlaceKind::Drive,
             space: None,
+            ejects: false,
         };
         let usb = std::env::temp_dir().join("USB");
         let mut volume = Place {
@@ -212,6 +220,7 @@ mod tests {
             path: VPath::local(&usb).expect("a local path"),
             kind: PlaceKind::Drive,
             space: None,
+            ejects: false,
         };
         let mut kept = Place {
             label: "내 문서".to_owned(),

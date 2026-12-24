@@ -5,6 +5,8 @@
 crumb-subfolders = ‘{ $name }’ 하위 폴더
 # 줄 앞 체크박스의 이름(화면 읽기 프로그램). $name: 줄의 이름.
 row-select = { $name } 선택
+# Finder가 단 태그(화면 읽기 프로그램). $names: 태그의 이름들(빨강, 여행).
+row-tags = 태그: { $names }
 # 빠른 보기 아래의 안내. $key: 빠른 보기를 닫는 키(Space).
 quick-look-hint = ← → 이전·다음 파일 · { $key } 닫기
 # 소리와 동영상에서. $play: 재생·일시 정지 키, $back과 $ahead: 앞뒤로 가는 키, $seconds: 한 번에 가는 초.

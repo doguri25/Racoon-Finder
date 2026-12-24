@@ -299,7 +299,9 @@ impl AppState {
             self.preview.quick_look = None;
         }
         let wanted = self.preview_panel_shows() || self.preview.quick_look.is_some();
-        let Some((target, entry)) = self.preview_target().filter(|_| wanted) else {
+        let target = self.preview_target();
+        let target = target.filter(|(target, _)| wanted && !self.is_being_ejected(&target.path));
+        let Some((target, entry)) = target else {
             // Quick look has nothing to show.
             self.preview.quick_look = None;
             return match self.preview.shown.take() {

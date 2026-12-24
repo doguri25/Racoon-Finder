@@ -7,7 +7,7 @@ use std::sync::Arc;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
 // The input method's composition has no public event; Slint's own backends send it this way.
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
-use rf_core::{Cloud, Entry, EntryKind, Facts, Missing, Moment, Os, VPath};
+use rf_core::{Cloud, Entry, EntryKind, Facts, Missing, Moment, Os, Tag, TagColor, VPath};
 use rf_platform::shell::WindowPoint;
 use rf_platform::{DiskSpace, KnownFolder};
 use rf_ui::facts::{Stamp, Told};
@@ -1962,6 +1962,7 @@ fn the_tree_shows_places_and_folders() {
             path: home.clone(),
             kind: PlaceKind::Favorite(KnownFolder::Home),
             space: None,
+            ejects: false,
         },
         Place {
             label: disk_label.clone(),
@@ -1972,6 +1973,7 @@ fn the_tree_shows_places_and_folders() {
                 free: 130 * GB,
                 available: 128 * GB,
             }),
+            ejects: false,
         },
     ];
     let mut tree = Tree::new(VisibilityFilter::default());
@@ -3987,6 +3989,7 @@ fn drag_window() -> (MainWindow, Rc<DragCalls>, [PaneModels; 2], Rc<TreeRows>) {
         path: home,
         kind: PlaceKind::Favorite(KnownFolder::Home),
         space: None,
+        ejects: false,
     }];
     let tree_rows = Rc::new(TreeRows::default());
     tree_rows.sync(&tree, &places);
@@ -8568,6 +8571,7 @@ const ONE_FILE: MenuFacts = MenuFacts {
     one_dir: false,
     one_item: true,
     can_restore: false,
+    can_eject: false,
     scattered: false,
     archive: NO_ARCHIVE,
     photos: false,
@@ -8586,6 +8590,7 @@ const ONE_FOLDER: MenuFacts = MenuFacts {
     one_dir: true,
     one_item: true,
     can_restore: false,
+    can_eject: false,
     scattered: false,
     archive: NO_ARCHIVE,
     photos: false,
@@ -8600,6 +8605,7 @@ const SEVERAL: MenuFacts = MenuFacts {
     one_dir: false,
     one_item: false,
     can_restore: false,
+    can_eject: false,
     scattered: false,
     archive: NO_ARCHIVE,
     photos: false,
@@ -10152,6 +10158,7 @@ fn offer_everything_in(window: &MainWindow, lang: Lang) -> Localizer {
             one_dir: true,
             one_item: true,
             can_restore: true,
+            can_eject: false,
             scattered: false,
             archive: ArchiveWays {
                 as_archive: true,
@@ -11364,6 +11371,100 @@ fn a_file_in_the_cloud_is_marked() {
     }
 }
 
+/// The dots of the tags that Finder gave an item follow its name, before the mark of its cloud drive
+/// and its tag, and cover none of them (MACX-04).
+#[test]
+fn the_tags_of_finder_are_dots_beside_the_name() {
+    let window = window();
+    let models = PaneModels::default();
+    models.set_mark_split_names(true);
+    let tag = |name: &str, color: TagColor| Tag {
+        name: name.into(),
+        color,
+    };
+    let split = "\u{1112}\u{1161}\u{11ab}.txt";
+    let long = format!("{}.txt", "a long name ".repeat(20));
+    let four = [
+        tag("빨강", TagColor::Red),
+        tag("여행", TagColor::None),
+        tag("일", TagColor::Blue),
+        tag("집", TagColor::Yellow),
+        tag("책", TagColor::Gray),
+    ];
+    let says = [
+        ("one.txt", &four[..1], 1, "태그: 빨강"),
+        // One without a color has no dot, and is told all the same.
+        ("plain.txt", &four[1..2], 0, "태그: 여행"),
+        // Three at most.
+        (long.as_str(), &four[..], 3, "태그: 빨강, 여행, 일, 집, 책"),
+        (
+            split,
+            &four[2..4],
+            2,
+            "자모가 풀어진 이름, 이 컴퓨터에 있음, 태그: 일, 집",
+        ),
+        ("none.txt", &four[..0], 0, ""),
+    ];
+    let rows: Vec<Entry> = says
+        .iter()
+        .map(|(name, ..)| {
+            let mut entry = entry(name, EntryKind::File, 10);
+            entry.cloud = (*name == split).then_some(Cloud::Local);
+            entry
+        })
+        .collect();
+    let told: Vec<Told> = rows
+        .iter()
+        .zip(&says)
+        .map(|(row, (_, tags, ..))| Told {
+            name: row.name.clone(),
+            stamp: Stamp::of(row),
+            facts: Arc::new(Facts {
+                tags: tags.to_vec().into(),
+                ..Facts::default()
+            }),
+        })
+        .collect();
+    let mut pane = listed_pane(rows);
+    let generation = pane.active_tab().generation();
+    window.set_left_pane(models.view(&pane, true));
+    assert!(pane.active_tab_mut().learn_tags(generation, told));
+    let modes = [
+        ViewMode::Details,
+        ViewMode::List,
+        ViewMode::SmallIcons,
+        ViewMode::Tiles,
+        ViewMode::LargeIcons,
+        ViewMode::thumbnails(MIN_THUMB_SIZE),
+    ];
+    for mode in modes {
+        pane.active_tab_mut().set_view(FolderView {
+            mode,
+            ..FolderView::default()
+        });
+        window.set_left_pane(models.view(&pane, true));
+        for (name, _, count, said) in says {
+            let row = labelled(&window, name, AccessibleRole::ListItem).remove(0);
+            let described = row.accessible_description().unwrap_or_default();
+            assert_eq!(described, said, "{name} in {mode:?}");
+            let dots = parts_in(&window, name, "TagDot");
+            assert_eq!(dots.len(), count, "{name} in {mode:?}");
+            let text = labelled(&window, name, AccessibleRole::Text).remove(0);
+            let text = edges(&text);
+            let mut others = parts_in(&window, name, "CloudMark");
+            others.extend(tags_in(&window, name));
+            for (at, dot) in dots.iter().enumerate() {
+                let is_beside = |other: &(f32, f32, f32, f32)| {
+                    dot.1 >= other.2 || dot.2 <= other.1 || dot.3 <= other.0
+                };
+                assert!(is_beside(&text), "{dot:?} on {text:?} in {mode:?}");
+                assert!(others.iter().all(|other| dot.2 <= other.1), "{mode:?}");
+                assert!(dots[..at].iter().all(|other| other.2 <= dot.1), "{mode:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn the_text_fields_keep_their_own_clipboard_keys() {
     let window = window();
@@ -11448,6 +11549,7 @@ fn drop_window() -> (MainWindow, Rc<DragCalls>, Rc<TreeRows>) {
         path: VPath::local(base.join(label)).expect("a local path"),
         kind,
         space: None,
+        ejects: false,
     };
     let places = [
         place("홈", PlaceKind::Favorite(KnownFolder::Home)),
@@ -11577,6 +11679,7 @@ fn favorites_state() -> (AppState, Vec<Place>) {
         path: VPath::local(base.join(label)).expect("a local path"),
         kind,
         space: None,
+        ejects: false,
     };
     let places = vec![
         place("홈", PlaceKind::Favorite(KnownFolder::Home)),
@@ -12858,6 +12961,7 @@ fn trees_window(mode: TreeMode) -> (MainWindow, AppState, [Rc<TreeRows>; 2]) {
         path: temp,
         kind: PlaceKind::Drive,
         space: None,
+        ejects: false,
     }]);
     effects.extend(state.set_tree_mode(mode));
     effects.extend(state.follow_active());
@@ -13549,6 +13653,7 @@ fn the_sidebar_lists_the_computer_before_the_drives_and_the_trash_after_them() {
             path: home,
             kind: PlaceKind::Favorite(KnownFolder::Home),
             space: None,
+            ejects: false,
         },
         computer,
         Place {
@@ -13556,6 +13661,7 @@ fn the_sidebar_lists_the_computer_before_the_drives_and_the_trash_after_them() {
             path: disk,
             kind: PlaceKind::Drive,
             space: None,
+            ejects: false,
         },
         trash,
     ];
@@ -13697,6 +13803,7 @@ fn the_computer_shows_its_drives_as_tiles_with_their_bars() {
             free: 25 * 1024 * 1024 * 1024,
             available: 25 * 1024 * 1024 * 1024,
         }),
+        ejects: false,
     }];
     let computer = rf_vfs::ShellPlace::Computer.path();
     let (mut pane, request) = Pane::new(computer.clone(), VisibilityFilter::default());

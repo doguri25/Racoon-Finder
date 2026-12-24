@@ -1140,6 +1140,7 @@ fn a_copy_into_a_folder_of_the_same_name_lists_that_folder_again() {
         path: temp.clone(),
         kind: PlaceKind::Drive,
         space: None,
+        ejects: false,
     }]);
     // The tree lists the temporary folder, `b` and `b/docs`.
     let list = |state: &mut AppState, row: usize, entries: Vec<Entry>| {
@@ -1372,6 +1373,7 @@ fn a_job_that_ends_reads_the_free_space_of_the_drives_it_touched() {
         path: path.clone(),
         kind: PlaceKind::Drive,
         space: None,
+        ejects: false,
     };
     state.set_places(&[drive("임시", &temp), drive("다른 드라이브", &elsewhere)]);
     // A third tab, on the other drive, is left out.

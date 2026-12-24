@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use jiff::tz::TimeZone;
-use rf_core::{Attributes, Cloud, Entry, EntryKind, ErrorKind, Missing, Os, VPath};
+use rf_core::{Attributes, Cloud, Entry, EntryKind, ErrorKind, Missing, Os, Tag, TagColor, VPath};
 use rf_jobs::TransferMode;
 use rf_platform::dnd::{DragMods, DropEffect};
 use rf_platform::shell::{Owner, WindowPoint};
@@ -230,7 +230,7 @@ impl PaneModels {
             None => self.rows.set_parent(&tab.location().to_string()),
         }
         self.rows.set_by_folder(tab.by_folder());
-        self.rows.know(tab.known());
+        self.rows.know(tab.known(), tab.tagged());
         self.rows.sync(tab.visible(), tab.selection());
         self.rows.tell_known();
         self.sync_tabs(pane);
@@ -478,9 +478,38 @@ pub struct FileRows {
     /// row's bar shows (as the sidebar's, [`place_space`]); empty elsewhere
     /// ([`FileRows::set_drives`]).
     drives: RefCell<HashMap<OsString, (SharedString, f32)>>,
-    /// What is known of what is in the files, and how much of it the rows on screen show.
+    /// What is known of what is in the files, and of the tags of the items.
+    known: Told,
+    tagged: Told,
+}
+
+/// What is known of the rows, and how much of it those on screen show: `None` when that has to be
+/// looked at anew.
+#[derive(Default)]
+struct Told {
     known: RefCell<Known>,
-    known_shown: Cell<Option<u64>>,
+    shown: Cell<Option<u64>>,
+}
+
+impl Told {
+    /// From now on the rows show what is `known`.
+    fn follow(&self, known: &Known) {
+        let last = self.known.replace(known.clone());
+        if last != *known {
+            // The rows of another folder may be as they were, and their files not.
+            let nothing = last.times() == 0 && known.times() == 0;
+            self.shown.set(nothing.then_some(0));
+        }
+    }
+
+    /// Which rows are told something else since the last call; `None` for none.
+    fn newer(&self) -> Option<impl Fn(&Entry) -> bool + use<>> {
+        let known = self.known.borrow().clone();
+        let times = known.times();
+        let shown = self.shown.replace(Some(times));
+        (shown != Some(times))
+            .then_some(move |entry: &Entry| shown.is_none_or(|shown| known.is_newer(entry, shown)))
+    }
 }
 
 /// What a shown thumbnail was made for: the size asked, and the length and modification time the
@@ -579,8 +608,8 @@ impl Default for FileRows {
             thumbs: RefCell::default(),
             thumbs_came: Cell::new(0),
             drives: RefCell::new(HashMap::new()),
-            known: RefCell::default(),
-            known_shown: Cell::new(Some(0)),
+            known: Told::default(),
+            tagged: Told::default(),
         }
     }
 }
@@ -801,26 +830,23 @@ impl FileRows {
         self.notify.reset();
     }
 
-    /// From now on the rows show what is `known` of what is in their files. Once they are those of
-    /// the list, [`FileRows::tell_known`] tells it.
-    pub fn know(&self, known: &Known) {
-        let last = self.known.replace(known.clone());
-        if last != *known {
-            // The rows of another folder may be as they were, and their files not.
-            let nothing = last.times() == 0 && known.times() == 0;
-            self.known_shown.set(nothing.then_some(0));
-        }
+    /// From now on the rows show what is `known` of what is in their files, and which tags they are
+    /// `tagged` with. Once they are those of the list, [`FileRows::tell_known`] tells it.
+    pub fn know(&self, known: &Known, tagged: &Known) {
+        self.known.follow(known);
+        self.tagged.follow(tagged);
     }
 
-    /// Tells the list of the rows on screen whose files said something since the last call.
+    /// Tells the list of the rows on screen of which something was learned since the last call.
     pub fn tell_known(&self) {
-        let known = self.known.borrow().clone();
-        let times = known.times();
-        let shown = self.known_shown.replace(Some(times));
-        if shown == Some(times) {
+        let (known, tagged) = (self.known.newer(), self.tagged.newer());
+        if known.is_none() && tagged.is_none() {
             return;
         }
-        let is_new = |entry: &Entry| shown.is_none_or(|shown| known.is_newer(entry, shown));
+        let is_new = |entry: &Entry| {
+            known.as_ref().is_some_and(|is_new| is_new(entry))
+                || tagged.as_ref().is_some_and(|is_new| is_new(entry))
+        };
         let (first, last) = self.on_screen.get();
         let newer: Vec<usize> = {
             let rows = self.rows.borrow();
@@ -840,7 +866,7 @@ impl FileRows {
 
     /// Writes into `row`, that of `entry`, what is known of what is in its file.
     fn tell_facts(&self, row: &mut FileRow, entry: &Entry) {
-        let Some(facts) = self.known.borrow().of(entry) else {
+        let Some(facts) = self.known.known.borrow().of(entry) else {
             return;
         };
         let text = |text: Option<String>| SharedString::from(text.unwrap_or_default());
@@ -851,6 +877,16 @@ impl FileRows {
         row.artist = facts.artist.as_deref().unwrap_or_default().into();
         row.album = facts.album.as_deref().unwrap_or_default().into();
         row.pages = text(facts.pages.map(words::page_count));
+    }
+
+    /// Writes into `row`, that of `entry`, the tags that Finder gave it.
+    fn tell_tags(&self, row: &mut FileRow, entry: &Entry) {
+        if let Some(known) = self.tagged.known.borrow().last(entry)
+            && !known.tags.is_empty()
+        {
+            row.dots = dots(&known.tags);
+            row.tags = words::row_tags(&known.tags).into();
+        }
     }
 
     /// Forgets every thumbnail: each row shows its kind's icon.
@@ -959,6 +995,7 @@ impl Model for FileRows {
             }
         }
         self.tell_facts(&mut file, &shown.entry);
+        self.tell_tags(&mut file, &shown.entry);
         if let Some((info, fill)) = self.drives.borrow().get(&shown.entry.name) {
             file.kind = SharedString::new();
             file.size = info.clone();
@@ -1317,6 +1354,7 @@ pub fn tree_rows(rows: &[TreeRowData], places: &[Place]) -> Vec<(NodeId, TreeRow
                 is_place: place.is_some(),
                 is_drive,
                 is_collection: place.is_some_and(|place| place.kind == PlaceKind::Collection),
+                ejects: place.is_some_and(|place| place.ejects),
                 icon: place
                     .map_or("folder", |place| place_icon(place.kind))
                     .into(),
@@ -1362,6 +1400,7 @@ pub fn found_rows(tree: &Tree, found: &[NodeId]) -> Vec<(NodeId, TreeRow)> {
                 is_place: false,
                 is_drive: false,
                 is_collection: false,
+                ejects: false,
                 icon: "folder".into(),
                 info: info.into(),
                 fill: 0.0,
@@ -1566,11 +1605,34 @@ pub fn file_row(entry: &Entry, selected: bool, tz: &TimeZone, show_extensions: b
             Some(Cloud::Local) => 2,
             Some(Cloud::Kept) => 3,
         },
+        // The tags, which the list knows too.
+        dots: 0,
+        tags: SharedString::new(),
         thumb: slint::Image::default(),
         // The list knows whether it is by folder ([`FileRows`]).
         group: 0,
         way: SharedString::new(),
     }
+}
+
+/// The dots of `tags` as the list takes them (`TagDots`): the colors of the first three that have
+/// one, each a digit to the base 8, the first one the lowest.
+fn dots(tags: &[Tag]) -> i32 {
+    let colors = tags.iter().map(|tag| match tag.color {
+        TagColor::None => 0,
+        TagColor::Gray => 1,
+        TagColor::Green => 2,
+        TagColor::Purple => 3,
+        TagColor::Blue => 4,
+        TagColor::Yellow => 5,
+        TagColor::Red => 6,
+        TagColor::Orange => 7,
+    });
+    let shown = colors.filter(|color| *color != 0).take(3);
+    shown
+        .zip([1, 8, 64])
+        .map(|(color, digit)| color * digit)
+        .sum()
 }
 
 /// The path row of `ancestors` (the root first, the folder itself last).
@@ -2539,6 +2601,7 @@ pub fn show_item_menu(window: &MainWindow, facts: MenuFacts) {
     menu.set_one_item(facts.one_item);
     menu.set_scattered(facts.scattered);
     menu.set_can_restore(facts.can_restore);
+    menu.set_can_eject(facts.can_eject);
     menu.set_as_archive(facts.archive.as_archive);
     menu.set_in_app(facts.archive.in_app);
     menu.set_photos(facts.photos);
@@ -4686,6 +4749,7 @@ mod tests {
                 free: 130 * GB,
                 available: 128 * GB,
             }),
+            ejects: false,
         };
         let (info, fill) = place_space(&drive);
         assert_eq!(info, "128 GB 남음 / 512 GB");
@@ -4705,6 +4769,7 @@ mod tests {
                 free: GB,
                 available: GB,
             }),
+            ejects: false,
         };
         assert_eq!(place_space(&home), (String::new(), 0.0));
     }
@@ -4718,6 +4783,7 @@ mod tests {
             path: root.clone(),
             kind,
             space: None,
+            ejects: false,
         };
         let home = PlaceKind::Favorite(rf_platform::KnownFolder::Home);
         vec![
@@ -4824,6 +4890,7 @@ mod tests {
             path: home,
             kind: PlaceKind::Favorite(rf_platform::KnownFolder::Home),
             space: None,
+            ejects: false,
         };
         tree.set_roots([(place.label.clone(), place.path.clone())]);
         let model = TreeRows::default();
@@ -5101,6 +5168,7 @@ mod tests {
             path: a,
             kind: PlaceKind::Favorite(rf_platform::KnownFolder::Documents),
             space: None,
+            ejects: false,
         };
         let mut tree = Tree::new(VisibilityFilter::default());
         tree.set_roots([(place.label.clone(), place.path.clone())]);

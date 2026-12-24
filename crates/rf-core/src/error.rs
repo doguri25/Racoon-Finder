@@ -253,7 +253,7 @@ fn hints_at_gone(os: Os, code: i32) -> bool {
 }
 
 /// The category of a std I/O error kind.
-fn io_kind(kind: std::io::ErrorKind) -> ErrorKind {
+pub fn io_kind(kind: std::io::ErrorKind) -> ErrorKind {
     use std::io::ErrorKind as Io;
 
     // `io::ErrorKind::InvalidFilename` is stable only since 1.87, above the MSRV; on

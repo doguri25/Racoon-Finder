@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use fluent_bundle::FluentValue;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use rf_core::{Cloud, EntryKind, ErrorKind, Missing, Os, VPath};
+use rf_core::{Cloud, EntryKind, ErrorKind, Missing, Os, Tag, VPath};
 use rf_jobs::{
     Compared, ConflictPolicy, CopiedBy, CopyFound, CreateKind, DeleteMethod, FailureReason,
     IssueKind, ItemFailure, JobKind, JobSpec, JobState, Outcome, Severity, TransferMode,
@@ -21,6 +21,7 @@ use rf_jobs::{
 };
 use rf_platform::desktop::AppMenuWords;
 use rf_platform::dnd::DropEffect;
+use rf_platform::eject::EjectError;
 use rf_platform::player::NoPlay;
 use rf_platform::shell::App;
 use rf_platform::{KnownFolder, LinkKind};
@@ -2209,6 +2210,31 @@ pub fn shell_failed(action: ShellAction, kind: ErrorKind, os: Os) -> String {
                 failed,
                 &[(OS_ARG, os_arg(os)), ("reason", error_kind(kind).into())],
             )
+        }
+    }
+}
+
+/// 꺼내기 of the drive `name` has to wait for a job of the app's.
+pub fn eject_after_job(name: &str) -> String {
+    t("eject-after-job", &[("name", name.into())])
+}
+
+/// The drive `name` has been ejected.
+pub fn eject_done(name: &str) -> String {
+    t("eject-done", &[("name", name.into())])
+}
+
+/// Why the drive `name` was not ejected.
+pub fn eject_failed(name: &str, error: &EjectError) -> String {
+    let name = ("name", name.into());
+    match error {
+        EjectError::InUse { by: Some(program) } => {
+            t("eject-in-use-by", &[name, ("program", program.into())])
+        }
+        EjectError::InUse { by: None } => t("eject-in-use", &[name]),
+        EjectError::Other(error) => {
+            let kind = rf_core::error::io_kind(error.kind());
+            t("eject-failed", &[name, ("reason", error_kind(kind).into())])
         }
     }
 }
@@ -4634,6 +4660,22 @@ pub fn cloud_state(cloud: Cloud) -> &'static str {
         Cloud::Local => t_static("row-local"),
         Cloud::Kept => t_static("row-kept"),
     }
+}
+
+/// The tags that Finder gave an item, for one that has any.
+pub fn fact_tags() -> &'static str {
+    t_static("fact-tags")
+}
+
+/// The names of `tags`, in their order.
+pub fn tag_names(tags: &[Tag]) -> String {
+    let names: Vec<&str> = tags.iter().map(|tag| &*tag.name).collect();
+    names.join(", ")
+}
+
+/// What a screen reader hears of the `tags` of a row (`FileRow.tags`).
+pub fn row_tags(tags: &[Tag]) -> String {
+    t("row-tags", &[("names", tag_names(tags).into())])
 }
 
 /// What a fact of the properties window says while a worker reads it.

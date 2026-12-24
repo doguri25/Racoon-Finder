@@ -124,10 +124,10 @@ use crate::settings::{
 };
 use crate::state::long_press::Spot;
 use crate::state::{
-    AppState, ClipboardFailure, CollectionAsk, Column, DropSpot, Effect, Flight, Hover, JobSeed,
-    LEFT, Layout, LinkFacts, MenuShown, Paging, PathForm, PickedIn, RIGHT, SavedPlace, Screen,
-    ShellWork, Subfolders, TRASH_COMMANDS, TreeMode, Unkept, asked_target, by_trash,
-    dropped_effect, preview_width, start_folders, start_place,
+    AppState, ClipboardFailure, CollectionAsk, Column, DropSpot, EJECT_COMMAND, Effect, Flight,
+    Hover, JobSeed, LEFT, Layout, LinkFacts, MenuShown, Paging, PathForm, PickedIn, RIGHT,
+    SavedPlace, Screen, ShellWork, Subfolders, TRASH_COMMANDS, TreeMode, Unkept, asked_target,
+    by_trash, dropped_effect, preview_width, start_folders, start_place,
 };
 use crate::ui_bridge::{
     self, PaneModels, PickModels, PreviewModels, PropertiesModels, RecentBlock, RecentFolder,
@@ -146,6 +146,7 @@ mod beside;
 pub mod clipboard;
 mod collections;
 mod drops;
+mod eject;
 mod formats;
 mod matcher;
 pub mod menus;
@@ -3296,7 +3297,10 @@ impl Controller {
         let slot = self.tree_rows[tree].slot_at(i);
         if name != "add-this" {
             if let RowSlot::Tree(row) = slot {
-                self.update(|state| state.collection_row_command(tree, row, name));
+                self.update(|state| match name {
+                    EJECT_COMMAND => state.eject_tree_row(tree, row),
+                    _ => state.collection_row_command(tree, row, name),
+                });
             }
             return;
         }
@@ -4298,6 +4302,8 @@ impl Controller {
     fn place_command(&self, name: &str) -> bool {
         if TRASH_COMMANDS.contains(&name) {
             self.update(|state| state.trash_command(name).unwrap_or_default());
+        } else if name == EJECT_COMMAND {
+            self.update(AppState::eject_chosen);
         } else if let Some(asked) = CollectionAsk::of(name) {
             self.update(|state| state.collection_menu(&asked));
         } else {
@@ -4374,8 +4380,7 @@ impl Controller {
                 Effect::ShowText(path) => self.show_text(path),
                 Effect::ShowPdf(path) => self.show_pdf(path),
                 Effect::Player(ask) => self.player_work(ask),
-                Effect::CloseWindow => self.close_later(),
-                Effect::AskQuit => self.quit_later(),
+                Effect::CloseWindow | Effect::AskQuit | Effect::Quit => self.leave(&effect),
                 Effect::CheckTrash { .. }
                 | Effect::CheckCopies { .. }
                 | Effect::CheckFolders(_)
@@ -4389,9 +4394,10 @@ impl Controller {
                 | Effect::ReadSpace { .. } => self.on_worker(effect),
                 Effect::CollectionsChanged(renamed) => self.collections_changed(renamed.as_ref()),
                 Effect::SaveLog { report, folder } => self.save_log(report, folder),
-                Effect::Quit => self.quit(),
                 Effect::Removal(_) | Effect::Update(_) => self.app_work(effect),
-                Effect::Notify(_) | Effect::ToTray | Effect::FromTray => self.desktop(effect),
+                Effect::Notify(_) | Effect::ToTray | Effect::FromTray | Effect::Eject { .. } => {
+                    self.desktop(effect);
+                }
                 Effect::Sort(_)
                 | Effect::SortFound { .. }
                 | Effect::MatchNames(_)
@@ -4464,6 +4470,17 @@ impl Controller {
         }
         // Any change may be one the settings keep (a tab, the hidden items, a recent target).
         self.plan_save();
+    }
+
+    /// Closes the window or ends the app, after the turn of the event loop that asks for it unless
+    /// the app was asked before ([`Effect::Quit`]).
+    fn leave(&self, effect: &Effect) {
+        match effect {
+            Effect::CloseWindow => self.close_later(),
+            Effect::AskQuit => self.quit_later(),
+            Effect::Quit => self.quit(),
+            _ => {}
+        }
     }
 
     /// Carries out a step of what the app does to itself, not to a window: its removal
@@ -4643,6 +4660,7 @@ impl Controller {
             | Effect::Update(_)
             | Effect::Notify(_)
             | Effect::ToTray
+            | Effect::Eject { .. }
             | Effect::FromTray
             | Effect::CollectionsChanged(_)
             | Effect::NewWindow
@@ -4834,6 +4852,7 @@ impl Controller {
             | Effect::Update(_)
             | Effect::Notify(_)
             | Effect::ToTray
+            | Effect::Eject { .. }
             | Effect::FindPlaces
             | Effect::FromTray
             | Effect::NewWindow
@@ -5774,6 +5793,7 @@ impl Controller {
             Effect::Notify(notice) => self.notifier.notify(notice),
             Effect::ToTray => self.hide_in_tray(),
             Effect::FromTray => self.show_in_front(),
+            Effect::Eject { root, name } => self.eject(root, name),
             _ => {}
         }
     }
@@ -6948,6 +6968,7 @@ mod tests {
             path: VPath::local(d.dir.path().join("left")).expect("a local path"),
             kind: places::PlaceKind::Kept,
             space: None,
+            ejects: false,
         }]);
         let mut all = Collections::default();
         all.create("여행").expect("a name");
@@ -6980,6 +7001,7 @@ mod tests {
             path: VPath::local(d.dir.path().join(folder)).expect("a local path"),
             kind: places::PlaceKind::Kept,
             space: None,
+            ejects: false,
         };
         c.set_places(&[kept("one", "left"), kept("two", "right")]);
         slint::platform::update_timers_and_animations();

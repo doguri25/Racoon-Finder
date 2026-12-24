@@ -215,6 +215,7 @@ fn tabs_and_tree_rows_take_their_folders() {
         path: folder("b"),
         kind: PlaceKind::Favorite(rf_platform::KnownFolder::Documents),
         space: None,
+        ejects: false,
     }]);
     state.press_row(LEFT, 2, false, false);
 
@@ -948,6 +949,7 @@ fn the_setting_chooses_a_drop_without_a_key() {
         path,
         kind: PlaceKind::Drive,
         space: None,
+        ejects: false,
     };
     let os_way = |state: &mut AppState| {
         state.press_row(LEFT, 2, false, false);

@@ -7,7 +7,7 @@
 //! ([`Known`]), so what is listed again is read again only where it changed; until then a file that
 //! changed shows and sorts by what it said before.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::{Seek, SeekFrom};
@@ -89,6 +89,11 @@ struct Learned {
     of: HashMap<OsString, One>,
     /// How many times something new was learned.
     times: u64,
+    /// Whether [`Known::unasked`] was called: somebody reads what may change without a new stamp.
+    asked: bool,
+    /// The items that changed since they may have been read last: what is learned of them next may
+    /// be of before, so they are read once more after it.
+    again: HashSet<OsString>,
 }
 
 /// What one file said.
@@ -98,12 +103,17 @@ struct One {
     facts: Arc<Facts>,
     /// The count of the time it said something else than before.
     learned: u64,
+    /// It may say something else now, whatever its stamp is ([`Known::touched`]).
+    stale: bool,
 }
+
+/// How many items that changed while nothing was known of them are kept in mind.
+const MOST_AGAIN: usize = 1000;
 
 impl Learned {
     fn is_current(&self, entry: &Entry) -> bool {
         let one = self.of.get(&entry.name);
-        one.is_some_and(|one| one.stamp == Stamp::of(entry))
+        one.is_some_and(|one| !one.stale && one.stamp == Stamp::of(entry))
     }
 }
 
@@ -128,12 +138,55 @@ impl Known {
             .collect()
     }
 
+    /// The items among `rows` of which nothing was read as they are now, whatever they are: for
+    /// what the system keeps beside an item (its tags).
+    pub fn unasked<'a>(&self, rows: impl Iterator<Item = &'a Row>) -> Vec<Row> {
+        let mut learned = self.learned();
+        learned.asked = true;
+        rows.filter(|row| !learned.is_current(row))
+            .cloned()
+            .collect()
+    }
+
+    /// What was read last beside the item of `entry`, which may have changed since.
+    pub fn last(&self, entry: &Entry) -> Option<Arc<Facts>> {
+        let learned = self.learned();
+        learned
+            .of
+            .get(&entry.name)
+            .map(|one| Arc::clone(&one.facts))
+    }
+
+    /// The system told of a change of the item `name`: what it keeps beside it may be another, with
+    /// the same stamp. Until it is read again it is what it was.
+    pub fn touched(&self, name: &OsStr) {
+        let mut learned = self.learned();
+        if !learned.asked {
+            return;
+        }
+        if let Some(one) = learned.of.get_mut(name) {
+            one.stale = true;
+        }
+        if learned.again.len() >= MOST_AGAIN {
+            learned.again.clear();
+        }
+        learned.again.insert(name.to_owned());
+    }
+
+    /// Everything is to be read again. Until then it is what it was.
+    pub fn all_stale(&self) {
+        let mut learned = self.learned();
+        learned.of.values_mut().for_each(|one| one.stale = true);
+        learned.again.clear();
+    }
+
     /// Keeps `told`, in place of what was known of the same files. A file that says what it said
     /// before changes no row and no order.
     pub fn learn(&self, told: impl IntoIterator<Item = Told>) {
         let mut learned = self.learned();
         let times = learned.times + 1;
         for each in told {
+            let stale = learned.again.remove(&each.name);
             let before = learned.of.get(&each.name);
             let is_new = match before {
                 Some(one) => one.facts != each.facts,
@@ -147,6 +200,7 @@ impl Known {
                 } else {
                     before.map_or(0, |one| one.learned)
                 },
+                stale,
             };
             learned.of.insert(each.name, one);
             if is_new {
@@ -234,6 +288,15 @@ pub fn read_facts(vfs: &Vfs, path: &VPath, cancel: &CancelToken) -> Facts {
         Some(told::told(&mut stream, length, name, cancel))
     };
     read().unwrap_or_default()
+}
+
+/// What the system keeps beside the item at `path`: its tags. Nothing of the item itself is read.
+pub fn read_tags(path: &VPath, _cancel: &CancelToken) -> Facts {
+    let tags = path.as_local().map(rf_platform::tags::tags_of);
+    Facts {
+        tags: tags.unwrap_or_default().into(),
+        ..Facts::default()
+    }
 }
 
 /// The threads that read the files of one listing. They end when this goes: at once, or when the

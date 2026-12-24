@@ -820,6 +820,12 @@ impl Controller {
         self.move_pdf(|_| {});
     }
 
+    /// The file the viewer shows, while it is open.
+    pub(super) fn pdf_file(&self) -> Option<VPath> {
+        let open = self.pdf.open.borrow();
+        open.as_ref().map(|open| open.viewer.path().clone())
+    }
+
     /// The viewer closes, and lets its file go.
     pub(super) fn close_pdf(&self) {
         self.pdf.reader.close();

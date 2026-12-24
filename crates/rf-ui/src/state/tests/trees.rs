@@ -349,6 +349,7 @@ fn a_favorite_s_menu_in_the_right_pane_s_tree_opens_in_that_pane() {
         path: folder("c"),
         kind: PlaceKind::Favorite(rf_platform::KnownFolder::Documents),
         space: None,
+        ejects: false,
     }]);
     let _ = state.set_tree_mode(TreeMode::PerPane);
     // 열기 in the right pane's tree: the right pane shows the favorite, and has the keys.

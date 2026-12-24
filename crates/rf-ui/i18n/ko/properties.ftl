@@ -13,6 +13,8 @@ fact-accessed = 접근한 날짜
 fact-attributes = 속성
 # 클라우드 드라이브의 항목에만 나옵니다. 값은 ui.ftl의 row-online, row-local, row-kept.
 fact-cloud = 클라우드
+# macOS에서 Finder의 태그가 있는 항목에만 나옵니다. 값은 태그의 이름들.
+fact-tags = 태그
 properties-reading = 읽는 중…
 properties-unknown-time = 알 수 없음
 

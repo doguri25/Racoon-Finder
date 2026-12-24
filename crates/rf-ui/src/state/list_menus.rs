@@ -72,6 +72,8 @@ pub struct ListMenuFacts {
     pub scattered: bool,
     /// Items of the trash whose places the trash keeps: 복원.
     pub can_restore: bool,
+    /// Drives of 내 PC that the user takes away: 꺼내기.
+    pub can_eject: bool,
     /// The encoding of the names in the archive the list shows; `None` in a folder.
     pub encoding: Option<NameEncoding>,
     /// One file that opens as an archive when asked to: 압축 파일로 열기.
@@ -124,6 +126,7 @@ impl Default for ListMenuFacts {
             deep: false,
             scattered: false,
             can_restore: false,
+            can_eject: false,
             encoding: None,
             as_archive: false,
             in_app: false,
@@ -465,8 +468,17 @@ pub fn row_menu(
             MenuItem::separator(),
             m.command("delete-from-trash", "command-delete-from-trash", "trash"),
         ],
-        // A drive of 내 PC opens at its top folder; nothing else is done to it here.
-        2 => vec![m.command("open", "command-open", "open")],
+        // A drive of 내 PC opens at its top folder, and one that the user takes away is ejected.
+        2 => {
+            let mut items = vec![m.command("open", "command-open", "open")];
+            if facts.can_eject {
+                items.extend([
+                    MenuItem::separator(),
+                    m.command(super::EJECT_COMMAND, "command-eject", ""),
+                ]);
+            }
+            items
+        }
         0 if facts.encoding.is_some() => m.archive_items(),
         0 | 3 => m.folder_items(),
         // A list of no place the window knows has no menu (none shows).

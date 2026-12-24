@@ -31,6 +31,7 @@ mod deep;
 mod drag;
 mod drag_out;
 mod drop_rule;
+mod eject;
 mod favorites;
 mod follow;
 mod jobs;

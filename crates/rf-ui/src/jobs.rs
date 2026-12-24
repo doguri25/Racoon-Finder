@@ -32,6 +32,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime};
 
 use jiff::tz::TimeZone;
+use rf_core::VPath;
 use rf_jobs::{
     ConflictAnswer, DefaultLanes, EngineConfig, ErrorAnswer, HistoryOrder, JobEngine, JobEvent,
     JobId, JobReport, JobSpec, JobState, LaneId, LanePolicy, Outcome, PreflightAnswer, Progress,
@@ -605,7 +606,7 @@ pub fn save_log(report: &JobReport, folder: &Path, name: &str) -> io::Result<Pat
 
 /// The kind of `error`, met writing a log into `folder`, for its words.
 pub fn log_error(folder: &Path, error: io::Error) -> rf_core::ErrorKind {
-    match rf_core::VPath::local(folder) {
+    match VPath::local(folder) {
         Ok(path) => rf_core::Error::io("save log", path, error).kind(),
         Err(_) => rf_core::ErrorKind::Other,
     }
@@ -1084,6 +1085,12 @@ impl JobRows {
         self.jobs.len()
     }
 
+    /// Whether a job that has not ended works on something in `folder`.
+    pub fn work_in(&self, folder: &VPath) -> bool {
+        let specs = self.jobs.iter().filter_map(|job| job.spec.as_deref());
+        specs.into_iter().any(|spec| spec.works_in(folder))
+    }
+
     /// Whether a job will end by itself: one that is not paused, does not wait for a drive that went
     /// away, and is not queued in a lane whose job under way is or does. A paused job that a worker
     /// took up holds the jobs queued behind it: one that it is not in the way of has started, and is
@@ -1268,7 +1275,6 @@ fn queued_row(job: &Tracked, moves: QueueMoves) -> JobRow {
 mod tests {
     use std::cell::RefCell;
 
-    use rf_core::VPath;
     use rf_jobs::{TransferMode, TransferOptions, TransferSpec};
 
     use super::*;

@@ -184,7 +184,7 @@ mod tests {
             .submit(MeasureRequest {
                 generation: 9,
                 items: Vec::new(),
-                link_targets: false,
+                single: false,
                 online: true,
             })
             .expect("a worker");

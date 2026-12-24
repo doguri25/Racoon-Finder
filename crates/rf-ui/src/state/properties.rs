@@ -98,6 +98,7 @@ impl AppState {
                 unreadable: None,
                 unlisted: None,
                 link: None,
+                tags: Vec::new(),
             }]
         } else {
             chosen
@@ -108,6 +109,7 @@ impl AppState {
                     unreadable: None,
                     unlisted: None,
                     link: None,
+                    tags: Vec::new(),
                 })
                 .collect()
         };
@@ -129,8 +131,9 @@ impl AppState {
                 .entry
                 .as_ref()
                 .is_some_and(|entry| entry.kind == EntryKind::Symlink);
+        let tags = single && rf_platform::tags::SUPPORTED;
         let mut effects = Vec::new();
-        if counts || links {
+        if counts || links || tags {
             let generation = next_generation();
             properties.count.generation = generation;
             properties.measuring = true;
@@ -152,7 +155,7 @@ impl AppState {
                             .filter(|entry| !by_folder || entry.modified.is_some()),
                     })
                     .collect(),
-                link_targets: single,
+                single,
                 online: true,
             }));
         }
@@ -217,6 +220,16 @@ impl AppState {
                     return false;
                 };
                 shown.link = Some(result);
+            }
+            MeasureNews::Tagged {
+                generation,
+                item,
+                tags,
+            } if generation == properties.count.generation => {
+                let Some(shown) = properties.items.get_mut(item) else {
+                    return false;
+                };
+                shown.tags = tags;
             }
             MeasureNews::Unlisted {
                 generation,

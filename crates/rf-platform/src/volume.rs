@@ -70,6 +70,9 @@ pub enum RootKind {
 pub struct MountedRoot {
     pub path: VPath,
     pub kind: RootKind,
+    /// The user takes it away, and [`eject`](crate::eject::eject) lets it go first: an external disk,
+    /// a disk image, a share (macOS alone).
+    pub ejects: bool,
 }
 
 /// The drives and mounted volumes, in this order:
@@ -100,6 +103,7 @@ mod roots {
                 Some(MountedRoot {
                     path: VPath::local(&root).ok()?,
                     kind: RootKind::Letter(letter),
+                    ejects: false,
                 })
             })
             .collect()
@@ -133,6 +137,7 @@ mod roots {
             roots.push(MountedRoot {
                 path,
                 kind: RootKind::System,
+                ejects: false,
             });
         }
         for &(base, depth) in MOUNT_FOLDERS {
@@ -150,9 +155,14 @@ mod roots {
                     .map(ToOwned::to_owned)
                     .unwrap_or_default();
                 if let Ok(path) = VPath::local(&folder) {
+                    #[cfg(target_os = "macos")]
+                    let ejects = crate::eject::ejects(&folder);
+                    #[cfg(not(target_os = "macos"))]
+                    let ejects = false;
                     roots.push(MountedRoot {
                         path,
                         kind: RootKind::Volume(name),
+                        ejects,
                     });
                 }
             }
@@ -202,7 +212,8 @@ mod roots {
                 roots[0],
                 MountedRoot {
                     path: VPath::local("/").unwrap(),
-                    kind: RootKind::System
+                    kind: RootKind::System,
+                    ejects: false,
                 }
             );
             for (i, root) in roots.iter().enumerate() {

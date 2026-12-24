@@ -617,6 +617,12 @@ impl Controller {
         self.change_text(|_| Vec::new());
     }
 
+    /// The file the viewer shows, while it is open.
+    pub(super) fn text_file(&self) -> Option<VPath> {
+        let open = self.text.open.borrow();
+        open.as_ref().map(|open| open.viewer.path().clone())
+    }
+
     /// The viewer closes, and lets its file go.
     pub(super) fn close_text(&self) {
         self.text.reader.close();
@@ -953,6 +959,24 @@ mod tests {
         assert!(line.colored && line.marked == marked);
         assert_eq!(line.marks.row_count(), 2);
         assert!(line.current.width > 0.0);
+        bench.finish();
+    }
+
+    /// A drive that is ejected is let go of by its viewers, and by no others (MACX-04).
+    #[test]
+    fn the_viewer_of_a_file_on_an_ejected_drive_closes() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (bench, dir) = bench(&[("a.txt", "하나")]);
+        opened(&bench, 0);
+        let folder = |name: &str| VPath::local(dir.path().join(name)).expect("a local path");
+        let ejects = |name: &str| {
+            bench.controller().eject(folder(name), name.to_owned());
+            crate::windows::run_posted();
+        };
+        ejects("right");
+        assert!(bench.controller().text.window().is_some());
+        ejects("left");
+        assert!(bench.controller().text.window().is_none());
         bench.finish();
     }
 

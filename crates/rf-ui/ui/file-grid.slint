@@ -77,7 +77,7 @@ component Tile inherits Rectangle {
     in property <bool> checkboxes;
     // The room of the item's marks (`RowMarks`), and what of it its name leaves free.
     in property <length> marks-width;
-    private property <bool> marked: root.item.tag > 0 || root.item.cloud > 0;
+    private property <bool> marked: root.item.tag > 0 || root.item.cloud > 0 || root.item.dots > 0;
     private property <length> marks-room: root.marked ? root.marks-width + 6px : 0px;
     in property <data-transfer> drag-data;
     // What the pointer did, with the modifiers of a press and whether it is on the name
@@ -212,6 +212,7 @@ component Tile inherits Rectangle {
                     width: root.marks-width;
                     tag: root.item.tag;
                     cloud: root.item.cloud;
+                    dots: root.item.dots;
                 }
             }
             if root.item.fill < 0: Text {
@@ -286,6 +287,7 @@ component Tile inherits Rectangle {
                 width: root.marks-width;
                 tag: root.item.tag;
                 cloud: root.item.cloud;
+                dots: root.item.dots;
                 x: parent.width + 6px;
                 y: (parent.height - self.height) / 2;
             }
@@ -304,6 +306,7 @@ component Tile inherits Rectangle {
                 width: root.marks-width;
                 tag: root.item.tag;
                 cloud: root.item.cloud;
+                dots: root.item.dots;
                 x: 0px;
                 y: 0px;
             }
@@ -642,7 +645,7 @@ export component FileGrid inherits Rectangle {
                         drop-here: (drop.has-drag && self.index == drop.target) || self.index == root.outside-target;
                         drag-data: root.drag-data;
                         checkboxes: root.checkboxes;
-                        marks-width: mark-sizes.of(self.item.tag, self.item.cloud);
+                        marks-width: mark-sizes.of(self.item.tag, self.item.cloud, self.item.dots);
                         event(what, ctrl, shift, command) => {
                             root.tile-event(self.index, what, ctrl, shift, command);
                         }
@@ -698,7 +701,7 @@ export component FileGrid inherits Rectangle {
                             drop-here: (drop.has-drag && self.index == drop.target) || self.index == root.outside-target;
                             drag-data: root.drag-data;
                             checkboxes: root.checkboxes;
-                            marks-width: mark-sizes.of(self.item.tag, self.item.cloud);
+                            marks-width: mark-sizes.of(self.item.tag, self.item.cloud, self.item.dots);
                             event(what, ctrl, shift, command) => {
                                 root.tile-event(self.index, what, ctrl, shift, command);
                             }

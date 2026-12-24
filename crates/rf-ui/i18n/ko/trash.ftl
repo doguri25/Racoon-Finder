@@ -124,3 +124,11 @@ copy-kept-original-unknown = 원본을 확인할 수 없어 복사본을 지우�
 copy-kept-copy-changed = 복사본이 바뀌어 지우지 않았습니다
 copy-kept-copy-missing = 복사본이 이미 없습니다
 copy-kept-copy-unknown = 복사본을 확인할 수 없어 지우지 않았습니다
+
+## 꺼내기(내 PC와 사이드바의 외장 디스크, macOS). $name: 디스크의 이름, $program: 디스크를 쓰는 프로그램의 이름, $reason: 이유(errors.ftl).
+
+eject-after-job = ‘{ $name }’의 파일을 쓰는 작업이 끝나야 꺼낼 수 있습니다
+eject-done = ‘{ $name }’을(를) 꺼냈습니다
+eject-in-use-by = ‘{ $name }’을(를) 꺼내지 못했습니다: { $program }에서 쓰고 있습니다
+eject-in-use = ‘{ $name }’을(를) 꺼내지 못했습니다: 다른 프로그램에서 쓰고 있습니다
+eject-failed = ‘{ $name }’을(를) 꺼내지 못했습니다: { $reason }

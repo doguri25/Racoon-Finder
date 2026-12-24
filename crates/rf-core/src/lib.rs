@@ -13,6 +13,6 @@ pub mod winpath;
 pub use app_paths::{AppPaths, BaseDirs, EarlierMove, EarlierPlace, InstallMode};
 pub use entry::{Attributes, Cloud, Entry, EntryKind, FileId, Missing, VolumeId};
 pub use error::{ArchiveProblem, Error, ErrorKind, PathError, Result};
-pub use facts::{Facts, Moment};
+pub use facts::{Facts, Moment, Tag, TagColor};
 pub use os::Os;
 pub use vpath::{Scheme, VPath};

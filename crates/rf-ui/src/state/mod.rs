@@ -72,6 +72,7 @@ mod copies;
 mod deep;
 mod drag;
 pub mod drop_rule;
+mod eject;
 mod favorites;
 pub mod finding;
 mod follow;
@@ -139,6 +140,7 @@ pub use drag::{
     Drag, DragOut, DropOffer, DropSource, DropSpot, Flight, Hover, MOVE_TOAST_TIME, SPRING_DELAY,
     dropped_effect,
 };
+pub use eject::EJECT_COMMAND;
 pub use favorites::{RECENT_FOLDERS, RecentAt, Unkept};
 pub(crate) use follow::Moved;
 pub use jobs::by_trash;
@@ -342,6 +344,10 @@ pub enum Effect {
     /// (`rf_platform::trash_supported`, by [`by_trash`]), then call
     /// [`AppState::trash_checked`].
     CheckTrash { paths: Vec<VPath> },
+    /// Have every window let go of what it has open on the drive `root`, which shows as `name`
+    /// ([`AppState::let_go_of`]), then have the system eject it on a worker. Its answer goes to
+    /// [`AppState::ejected`] of every window, and to [`AppState::eject_said`] of this one.
+    Eject { root: VPath, name: String },
     /// Read again on a worker thread the free space of the folders of `tabs` (with each tab's
     /// generation, for [`AppState::loaded`] as a [`LoadEvent::Space`], which only a tab that
     /// still has that generation takes) and of the drives `drives` (for
@@ -1609,7 +1615,8 @@ impl AppState {
         found: Option<VPath>,
         now: Instant,
     ) -> Vec<Effect> {
-        let Some(target) = found.or_else(|| self.home.clone()) else {
+        let home = self.home_from_ejected(path);
+        let Some(target) = home.or(found).or_else(|| self.home.clone()) else {
             return Vec::new();
         };
         if target == *path {

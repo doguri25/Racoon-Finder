@@ -58,6 +58,8 @@ export struct TreeRow {
     is-drive: bool,
     // A collection, whose menu is its own.
     is-collection: bool,
+    // A drive that the user takes away: its menu has 꺼내기.
+    ejects: bool,
     // The row's icon (`Icon.name`): a place's own (a drive, 내 PC's screen, 휴지통's bin, a
     // collection's stack) or a folder's; empty shows a folder's too.
     icon: string,

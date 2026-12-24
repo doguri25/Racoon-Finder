@@ -126,10 +126,9 @@ impl Controller {
         let mode = state
             .as_ref()
             .map(|state| state.panes()[side].active_tab().view().mode);
-        if mode == Some(ViewMode::Details) {
-            self.facts.shows(side, range.0, range.1);
-            self.schedule_facts();
-        } else {
+        self.facts.shows(side, range.0, range.1);
+        self.schedule_facts();
+        if mode != Some(ViewMode::Details) {
             self.thumber.ranges[side].set(Some(range));
             self.schedule_thumbs();
         }
@@ -170,14 +169,16 @@ impl Controller {
         }
         let mut asked_any = false;
         for side in [LEFT, RIGHT] {
-            // A pane that is not shown (the other one has the window alone) asks for nothing.
-            if !state.layout().shows(side, state.active()) {
+            let tab = state.panes()[side].active_tab();
+            // A pane that is not shown (the other one has the window alone) asks for nothing, nor
+            // does one of a drive that is being ejected.
+            let shows = state.layout().shows(side, state.active());
+            if !shows || state.is_being_ejected(tab.location()) {
                 thumber.pools[side].borrow_mut().take();
                 *thumber.asked[side].borrow_mut() = (0, Vec::new());
                 thumber.rows[side].borrow_mut().clear();
                 continue;
             }
-            let tab = state.panes()[side].active_tab();
             let generation = tab.generation();
             let side_px = tab.view().mode.thumb_side();
             let wants = match (side_px, tab.disk_folder()) {

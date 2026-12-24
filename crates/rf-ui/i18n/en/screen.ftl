@@ -7,6 +7,8 @@
 crumb-subfolders = Subfolders of “{ $name }”
 # The name of a row's checkbox (for screen readers). $name: the row's name.
 row-select = Select { $name }
+# The tags that Finder gave an item (for screen readers). $names: their names (Red, Travel).
+row-tags = Tags: { $names }
 # The hint under Quick Look. $key: the key that closes it (Space).
 quick-look-hint = ← → previous or next file · { $key } to close
 # Of a sound or a video. $play: the key that plays it and pauses it, $back and $ahead: those that go

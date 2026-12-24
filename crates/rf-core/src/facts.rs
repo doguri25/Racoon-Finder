@@ -16,6 +16,44 @@ pub struct Facts {
     pub album: Option<Box<str>>,
     /// The pages of a document.
     pub pages: Option<u32>,
+    /// The tags that Finder gave the item, which are read on their own.
+    pub tags: Box<[Tag]>,
+}
+
+/// A tag that Finder gave an item (macOS): its name, and the color that shows for it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Tag {
+    pub name: Box<str>,
+    pub color: TagColor,
+}
+
+/// The color of a tag. A tag may have none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TagColor {
+    None,
+    Gray,
+    Green,
+    Purple,
+    Blue,
+    Yellow,
+    Red,
+    Orange,
+}
+
+impl TagColor {
+    /// The color that Finder keeps as `number`; none for a number that is no color's.
+    pub fn of(number: u8) -> TagColor {
+        match number {
+            1 => TagColor::Gray,
+            2 => TagColor::Green,
+            3 => TagColor::Purple,
+            4 => TagColor::Blue,
+            5 => TagColor::Yellow,
+            6 => TagColor::Red,
+            7 => TagColor::Orange,
+            _ => TagColor::None,
+        }
+    }
 }
 
 /// A date and a time of a camera's clock, which knows no time zone. Earlier ones are less.

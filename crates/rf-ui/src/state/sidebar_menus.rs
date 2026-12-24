@@ -11,7 +11,8 @@
 //! - [`collection_menu`], the menu of a collection (FIND-07; a right press on its row, the same keys on
 //!   it): it opens here or in the other pane, it gets another name, or it is removed, after a question;
 //! - [`row_add_menu`], the menu of a row that is no favorite but a folder (a drive, a folder of
-//!   the tree, a recent folder; a right press on it): its folder joins the favorites.
+//!   the tree, a recent folder; a right press on it): its folder joins the favorites, and a drive
+//!   that the user takes away is ejected (MACX-04).
 //!
 //! Each makes its items in the window's words (`word`, a key of `ui/tr.slint`) and with the
 //! keys the window shows (`key`, a property of the `Shortcuts` global). Each item's
@@ -20,7 +21,7 @@
 //! did: the favorite's `open`, `open-other`, `rename`, `remove`, `up`, `down`
 //! (`favorite-command`); the empty part's `add-current` and `new-collection`
 //! (`favorites-blank-command`); the row's
-//! `add-this`, and a collection's `open`, `open-other`, `rename` and `remove` (`row-command`).
+//! `add-this` and `eject`, and a collection's `open`, `open-other`, `rename` and `remove` (`row-command`).
 
 use super::menu::MenuItem;
 
@@ -73,9 +74,17 @@ pub fn favorites_blank_menu(word: &dyn Fn(&str) -> String) -> Vec<MenuItem> {
     ]
 }
 
-/// The menu of a folder row of the sidebar that is no favorite, in the words of `word`.
-pub fn row_add_menu(word: &dyn Fn(&str) -> String) -> Vec<MenuItem> {
-    vec![MenuItem::item("add-this", word("sidebar-add-this"))]
+/// The menu of a folder row of the sidebar that is no favorite, in the words of `word`: with
+/// 꺼내기 for a drive that the user takes away (`ejects`).
+pub fn row_add_menu(ejects: bool, word: &dyn Fn(&str) -> String) -> Vec<MenuItem> {
+    let mut items = vec![MenuItem::item("add-this", word("sidebar-add-this"))];
+    if ejects {
+        items.extend([
+            MenuItem::separator(),
+            MenuItem::item(super::EJECT_COMMAND, word("command-eject")),
+        ]);
+    }
+    items
 }
 
 /// The keys of `ui/tr.slint` the menus here name themselves with, for the screen readers: a
@@ -104,7 +113,7 @@ pub fn sidebar_menus_words() -> Vec<String> {
     let _ = favorite_menu(FavoriteMenuFacts::default(), &word, &key);
     let _ = collection_menu(&word, &key);
     let _ = favorites_blank_menu(&word);
-    let _ = row_add_menu(&word);
+    let _ = row_add_menu(true, &word);
     for name in SIDEBAR_MENU_NAMES {
         let _ = word(name);
     }

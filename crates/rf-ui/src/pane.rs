@@ -236,6 +236,8 @@ pub struct Tab {
     /// What is known of what is in the files of `all`, for the columns that show it and for an
     /// order by it.
     known: Known,
+    /// What is known of the tags of the rows ([`Tab::untagged_on_screen`]).
+    tagged: Known,
     /// How much was known when `all` was put in its order ([`Known::times`]).
     ordered: u64,
     /// The files an order waits for.
@@ -355,6 +357,7 @@ impl Tab {
             path_column: None,
             shown_sort: sort,
             known: Known::default(),
+            tagged: Known::default(),
             ordered: 0,
             gathering: Gathering::default(),
             sorting: None,
@@ -886,8 +889,14 @@ impl Tab {
             return false;
         }
         for change in &changes {
-            if let Change::Renamed { from, to } = change {
-                self.known.renamed(from, &to.name);
+            match change {
+                Change::Renamed { from, to } => {
+                    self.known.renamed(from, &to.name);
+                    self.tagged.renamed(from, &to.name);
+                    self.tagged.touched(&to.name);
+                }
+                Change::Upsert(entry) => self.tagged.touched(&entry.name),
+                Change::Removed(_) => {}
             }
         }
         if self.walking() {
@@ -1131,6 +1140,7 @@ impl Tab {
         self.all.clear();
         self.shown_sort = self.order();
         self.known = Known::default();
+        self.tagged = Known::default();
         self.ordered = 0;
         self.gathering = Gathering::default();
         self.visible.clear();
@@ -1155,6 +1165,7 @@ impl Tab {
     /// A request with a new generation for the tab's folder; the rows stay as they are.
     fn start_request(&mut self) -> LoadRequest {
         self.generation = next_generation();
+        self.tagged.all_stale();
         self.reopened = false;
         self.status = LoadStatus::Loading;
         self.incoming.clear();

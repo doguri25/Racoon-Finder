@@ -35,7 +35,8 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant, SystemTime};
 
 use jiff::tz::TimeZone;
-use rf_core::{Attributes, Entry, EntryKind, ErrorKind, FileId, VPath, VolumeId};
+use rf_core::{Attributes, Entry, EntryKind, ErrorKind, FileId, Tag, VPath, VolumeId};
+use rf_platform::tags::tags_of;
 use rf_vfs::{CancelToken, Vfs};
 
 use crate::format::{format_time_in, kind_label, location_text, short_path};
@@ -57,8 +58,8 @@ pub const MAX_HASHED_FILES: usize = 1_000;
 pub struct MeasureRequest {
     pub generation: u64,
     pub items: Vec<MeasureItem>,
-    /// Read where each link among the items leads (the window shows one item).
-    pub link_targets: bool,
+    /// The window shows one item: read where it leads, if it is a link, and its tags.
+    pub single: bool,
     /// Go into the folders stored online only too: their drive gets their lists for that. One that
     /// is left out counts as one that could not be read.
     pub online: bool,
@@ -87,6 +88,12 @@ pub enum MeasureNews {
         generation: u64,
         item: usize,
         result: Result<String, ErrorKind>,
+    },
+    /// Item `item` has these tags of Finder's. Not told of one without any.
+    Tagged {
+        generation: u64,
+        item: usize,
+        tags: Vec<Tag>,
     },
     /// Folder `item`, one of the items, could not be listed: what it holds is not counted.
     Unlisted {
@@ -149,7 +156,18 @@ pub fn measure(
         let link = entry
             .as_ref()
             .is_some_and(|entry| entry.kind == EntryKind::Symlink);
-        if request.link_targets && link {
+        if request.single
+            && let Some(path) = item.path.as_local()
+            && let tags = tags_of(path)
+            && !tags.is_empty()
+        {
+            tell(MeasureNews::Tagged {
+                generation,
+                item: index,
+                tags,
+            });
+        }
+        if request.single && link {
             let result = vfs
                 .provider(&item.path)
                 .and_then(|provider| provider.read_link(&item.path))
@@ -323,6 +341,8 @@ pub struct Item {
     pub unlisted: Option<ErrorKind>,
     /// Where a link leads, once a worker read it.
     pub link: Option<Result<String, ErrorKind>>,
+    /// The tags that Finder gave it, once a worker read them.
+    pub tags: Vec<Tag>,
 }
 
 /// How many of the chosen items are what.
@@ -641,6 +661,9 @@ pub fn facts(properties: &Properties, tz: &TimeZone) -> Vec<Fact> {
             words::cloud_state(cloud).to_owned(),
         ));
     }
+    if !item.tags.is_empty() {
+        facts.push(fact(words::fact_tags(), words::tag_names(&item.tags)));
+    }
     facts
 }
 
@@ -847,7 +870,7 @@ pub fn verdict(properties: &Properties, lines: &[HashLine]) -> Verdict {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use rf_core::{Cloud, Error, Scheme};
+    use rf_core::{Cloud, Error, Scheme, TagColor};
     use rf_vfs::{
         Capabilities, DeleteMode, Deleted, DiskSpace, LinkTarget, Provider, ReadStream, RenameMode,
         WatchHandle, WatchSink, WriteMode, WriteStream,
@@ -1023,11 +1046,11 @@ mod tests {
         (vfs, memory)
     }
 
-    fn request(items: Vec<MeasureItem>, link_targets: bool) -> MeasureRequest {
+    fn request(items: Vec<MeasureItem>, single: bool) -> MeasureRequest {
         MeasureRequest {
             generation: 5,
             items,
-            link_targets,
+            single,
             online: true,
         }
     }
@@ -1341,7 +1364,30 @@ mod tests {
             unreadable: None,
             unlisted: None,
             link: None,
+            tags: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_tags_line_shows_for_an_item_with_tags() {
+        let tag = |name: &str, color| Tag {
+            name: name.into(),
+            color,
+        };
+        let said = |tags| {
+            let item = Item {
+                tags,
+                ..item(file_entry("a.txt", 1, Attributes::empty()))
+            };
+            let properties = Properties::new(1, at(""), false, vec![item]);
+            facts(&properties, &TimeZone::UTC)
+                .into_iter()
+                .find(|fact| fact.label == words::fact_tags())
+                .map(|fact| fact.value)
+        };
+        assert_eq!(said(Vec::new()), None);
+        let tags = vec![tag("빨강", TagColor::Red), tag("여행", TagColor::None)];
+        assert_eq!(said(tags).as_deref(), Some("빨강, 여행"));
     }
 
     #[test]
@@ -1460,6 +1506,7 @@ mod tests {
                 unreadable: None,
                 unlisted: None,
                 link: None,
+                tags: Vec::new(),
             }],
         );
         let place = facts(&properties, &TimeZone::UTC)
@@ -1700,6 +1747,7 @@ mod tests {
                 unreadable: Some(ErrorKind::NotFound),
                 unlisted: None,
                 link: None,
+                tags: Vec::new(),
             }],
         );
         properties.count.status = CountStatus::Done;

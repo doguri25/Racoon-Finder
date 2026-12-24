@@ -16,6 +16,8 @@ fact-accessed = Accessed
 fact-attributes = Attributes
 # Only for an item of a cloud drive. Its values are row-online, row-local and row-kept of ui.ftl.
 fact-cloud = Cloud
+# Only on macOS, for an item that has Finder's tags. Its value is their names.
+fact-tags = Tags
 properties-reading = Reading…
 properties-unknown-time = Unknown
 

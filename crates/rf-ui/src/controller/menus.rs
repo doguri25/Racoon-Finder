@@ -561,10 +561,14 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
         About::AddFolder { tree, row } => {
             let row = usize::try_from(row).ok();
             let row = row.and_then(|row| tree_view(window, tree).row_data(row));
-            if row.is_some_and(|row| row.is_collection) {
+            if row.as_ref().is_some_and(|row| row.is_collection) {
                 (word("collection-menu-name"), collection_menu(&word, &key))
             } else {
-                (word("sidebar-folder-menu-name"), row_add_menu(&word))
+                let ejects = row.is_some_and(|row| row.ejects);
+                (
+                    word("sidebar-folder-menu-name"),
+                    row_add_menu(ejects, &word),
+                )
             }
         }
     }
@@ -679,6 +683,7 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         deep: view.deep,
         scattered: menu.get_scattered(),
         can_restore: menu.get_can_restore(),
+        can_eject: menu.get_can_eject(),
         encoding: name_encoding(window, side),
         unpack: unpack_title(window, side),
         pack: pack_title(window, side),
