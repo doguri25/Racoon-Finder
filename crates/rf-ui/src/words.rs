@@ -7,6 +7,7 @@
 //! screens show these words instead. They say what happened to the user's item, not how the
 //! engine works.
 
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
@@ -16,7 +17,7 @@ use jiff::tz::TimeZone;
 use rf_core::{Cloud, EntryKind, ErrorKind, Missing, Os, Tag, VPath};
 use rf_jobs::{
     Compared, ConflictPolicy, CopiedBy, CopyFound, CreateKind, DeleteMethod, FailureReason,
-    IssueKind, ItemFailure, JobKind, JobSpec, JobState, Outcome, Severity, TransferMode,
+    IssueKind, ItemFailure, JobKind, JobSpec, JobState, MovedItem, Outcome, Severity, TransferMode,
     UndoRecord,
 };
 use rf_platform::desktop::AppMenuWords;
@@ -1071,6 +1072,7 @@ pub fn failure_reason(reason: &FailureReason) -> String {
         FailureReason::LinkNeedsPrivilege => "failure-link-needs-privilege",
         FailureReason::LinkTargetMissing => "failure-link-target-missing",
         FailureReason::ChangedSinceLinked => "failure-changed-since-linked",
+        FailureReason::LeftAside => "failure-left-aside",
         FailureReason::TempLeftBehind => "failure-temp-left-behind",
         FailureReason::TrashItemChanged => "failure-trash-item-changed",
         FailureReason::OriginalFolderGone => "failure-original-folder-gone",
@@ -2067,6 +2069,10 @@ fn detail(spec: &JobSpec, folder: impl Fn(&VPath) -> String) -> String {
         ),
         JobSpec::Rename { from, to } => format!("{} → {}", name_of(from), name_of(to)),
         JobSpec::ComposeNames { items, .. } => items_named(&items.iter().collect::<Vec<_>>()),
+        JobSpec::RenameMany { items, .. } => match items.as_slice() {
+            [one] => format!("{} → {}", name_of(&one.path), one.name),
+            many => item_count(many.len()),
+        },
         JobSpec::Create { parent, name, .. } => {
             format!("{} → {}", name.to_string_lossy(), folder(parent))
         }
@@ -2400,14 +2406,40 @@ pub fn undone(record: &UndoRecord) -> String {
         },
         UndoRecord::Moved { .. } => JobWork::Move,
         UndoRecord::Trashed { .. } => JobWork::Trash,
-        UndoRecord::Renamed { .. } => JobWork::Rename,
-        UndoRecord::RenamedMany { .. } => JobWork::Compose,
+        UndoRecord::RenamedMany { items } if joins_letters(items) => JobWork::Compose,
+        UndoRecord::Renamed { .. } | UndoRecord::RenamedMany { .. } => JobWork::Rename,
         UndoRecord::Created { .. } => JobWork::Create,
         UndoRecord::LinksMade { .. } => JobWork::Link,
         // The record of an undo, or one added after this was written.
         _ => JobWork::Other,
     };
     work.says("job-undone", &[])
+}
+
+/// Whether the names of `items` had or have split letters, and nothing else about them has changed: the
+/// record of a job that joined them, of its undo or of its redo.
+fn joins_letters(items: &[MovedItem]) -> bool {
+    let is = |split: Option<&OsStr>, joined: Option<&OsStr>| {
+        split.and_then(rf_vfs::composed).as_deref() == joined && joined.is_some()
+    };
+    items.iter().all(|item| {
+        let (from, to) = (item.from.file_name(), item.to.file_name());
+        is(from, to) || is(to, from)
+    })
+}
+
+/// What gave the names of `renamed`, and the items by these names: a `redo` gives back those before.
+fn names_given(renamed: &[MovedItem], redo: bool) -> (&'static str, Vec<&VPath>) {
+    let given = renamed
+        .iter()
+        .map(|item| if redo { &item.from } else { &item.to })
+        .collect();
+    let label = if joins_letters(renamed) {
+        t_static("history-compose")
+    } else {
+        t_static("history-rename")
+    };
+    (label, given)
 }
 
 /// The notice of a rename or a create (`spec`) that failed, with why: `이름을 바꾸지 못했습니다:
@@ -2600,13 +2632,9 @@ pub fn history_action(record: &UndoRecord, redo: bool) -> String {
             t_static("history-rename"),
             format!("{} → {}", named(to), named(from)),
         ),
-        // By the names that the job gave.
         (UndoRecord::RenamedMany { items: renamed }, redo) => {
-            let joined: Vec<&VPath> = renamed
-                .iter()
-                .map(|item| if redo { &item.from } else { &item.to })
-                .collect();
-            put(t_static("history-compose"), items(&joined))
+            let (label, given) = names_given(renamed, redo);
+            put(label, items(&given))
         }
         (UndoRecord::Moved { moves, .. }, redo) => {
             let moved: Vec<&VPath> = moves
@@ -2848,6 +2876,11 @@ pub fn compose_in_folders(n: usize) -> String {
 /// Its checkbox: the names of all that is in the folders chosen too.
 pub fn compose_inside() -> &'static str {
     t_static("compose-inside")
+}
+
+/// The notice of a job that gave `n` items other names: `이름 12개를 바꿨습니다`.
+pub fn renamed(n: u64) -> String {
+    t("names-renamed", &[("count", number(n))])
 }
 
 /// The notice of a job that joined the letters of `n` names, or found none to join.
@@ -4918,8 +4951,8 @@ mod tests {
 
     use rf_core::VPath;
     use rf_jobs::{
-        CreateKind, DeleteSpec, ErrorPolicy, PackSpec, TransferItem, TransferMode, TransferOptions,
-        TransferSpec,
+        CreateKind, DeleteSpec, ErrorPolicy, NewName, PackSpec, TransferItem, TransferMode,
+        TransferOptions, TransferSpec,
     };
 
     use rf_vfs::PackHow;
@@ -5180,7 +5213,7 @@ mod tests {
 
         let moved = |count: usize| UndoRecord::Moved {
             moves: (0..count)
-                .map(|i| rf_jobs::MovedItem {
+                .map(|i| MovedItem {
                     from: path(&format!("src/f{i}.txt")),
                     to: path(&format!("dest/f{i}.txt")),
                 })
@@ -5431,6 +5464,7 @@ mod tests {
             FailureReason::NotEmpty,
             FailureReason::TrashLocationUnknown,
             FailureReason::AcrossLocations,
+            FailureReason::LeftAside,
             FailureReason::TempLeftBehind,
             FailureReason::Issue(IssueKind::ReservedName),
         ]
@@ -5733,6 +5767,40 @@ mod tests {
         // A redo is an undo spec too; only the caller knows it asked for a redo.
         let undo = JobSpec::Undo(UndoRecord::Trashed { items: Vec::new() });
         assert_eq!(JobWork::of(&undo), JobWork::Undo);
+    }
+
+    #[test]
+    fn many_names_are_a_rename_and_joined_letters_are_not() {
+        let name = |of: &str| NewName {
+            path: path(of),
+            name: "c".to_owned(),
+        };
+        let many = |names: &[&str]| JobSpec::RenameMany {
+            items: names.iter().map(|of| name(of)).collect(),
+            before: None,
+        };
+        assert_eq!(JobWork::of(&many(&["a"])), JobWork::Rename);
+        assert_eq!(job_detail(&many(&["a"])), "a → c");
+        assert_eq!(job_detail(&many(&["a", "b"])), "항목 2개");
+        // What an undo of many names gives back, by the names themselves.
+        let renamed = |pairs: &[(&str, &str)]| UndoRecord::RenamedMany {
+            items: pairs
+                .iter()
+                .map(|(from, to)| MovedItem {
+                    from: path(from),
+                    to: path(to),
+                })
+                .collect(),
+        };
+        let split = "\u{1112}\u{1161}\u{11ab}";
+        for joined in [[(split, "한")], [("한", split)]] {
+            assert_eq!(
+                undone(&renamed(&joined)),
+                "풀어진 이름 합치기를 되돌렸습니다"
+            );
+        }
+        let both = renamed(&[(split, "한"), ("a", "b")]);
+        assert_eq!(undone(&both), "이름 바꾸기를 되돌렸습니다");
     }
 
     const WORKS: [JobWork; 14] = [

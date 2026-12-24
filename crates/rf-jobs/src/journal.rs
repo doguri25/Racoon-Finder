@@ -47,10 +47,14 @@ use rf_vfs::{CancelToken, Vfs};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::spawn_thread;
+use crate::exec::taken_back;
 use crate::id::JobId;
 use crate::naming::temp_job;
 use crate::report::Outcome;
-use crate::spec::{FolderNames, JobSpec, KnownVolume, Partial, Resumes, TransferItem, Unswept};
+use crate::spec::{
+    FolderNames, JobSpec, KnownVolume, Partial, Resumes, Ring, TransferItem, Unswept,
+};
+use crate::undo::UndoRecord;
 
 /// The name of the journal file in the folder it is kept in.
 pub const JOURNAL_FILE: &str = "jobs.journal";
@@ -93,6 +97,8 @@ pub struct IncompleteJob {
     pub places: Vec<KnownVolume>,
     /// The names that a job that joins their letters was about to give, in that order.
     pub given: Vec<FolderNames>,
+    /// The rings of a job that gives many names, as they were noted last.
+    pub rings: Vec<Ring>,
     /// The folders of `temp_dirs` that could not be looked through for what the job left there: their
     /// drive is not there.
     pub unswept: Vec<VPath>,
@@ -144,6 +150,21 @@ impl IncompleteJob {
                     given,
                 }
             }
+            JobSpec::RenameMany { items, before } => {
+                let mut before = before.unwrap_or_default();
+                before.extend(self.rings);
+                JobSpec::RenameMany {
+                    items,
+                    before: Some(before),
+                }
+            }
+            // An undo has no place for them.
+            JobSpec::Undo(UndoRecord::RenamedMany { items }) if !self.rings.is_empty() => {
+                JobSpec::RenameMany {
+                    items: taken_back(&items),
+                    before: Some(self.rings),
+                }
+            }
             other => other,
         }
     }
@@ -180,6 +201,10 @@ pub(crate) enum Record {
     /// The job is about to join the letters of `names`, in that order. It is written durably before
     /// the first of them.
     Names { job: JobId, names: Vec<FolderNames> },
+    /// The first items of `rings` are about to step aside, or have done so, or their names are about to be
+    /// given back: each ring says which way it goes. A later note of a ring takes the place of an earlier
+    /// one. It is written durably before anything goes that way.
+    Rings { job: JobId, rings: Vec<Ring> },
     /// The job ended with `outcome`, or with `None` when the user dismissed it from the list of
     /// recovered jobs.
     Finished {
@@ -199,6 +224,7 @@ impl Record {
             | Record::Partial { job, .. }
             | Record::Places { job, .. }
             | Record::Names { job, .. }
+            | Record::Rings { job, .. }
             | Record::Finished { job, .. } => *job,
         }
     }
@@ -327,11 +353,14 @@ pub(crate) fn recover(dir: &Path) -> rf_core::Result<Recovered> {
             partials: spec.left(),
             places: Vec::new(),
             given: Vec::new(),
+            rings: Vec::new(),
             unswept: Vec::new(),
         });
     }
     let last = last_notes(&records);
     let mut kept = Vec::new();
+    // Where each ring of each job is among the job's.
+    let mut noted: HashMap<(usize, String), usize> = HashMap::new();
     for (number, (line, record)) in records.iter().enumerate() {
         let Some(&at) = index.get(&record.job()) else {
             continue;
@@ -355,6 +384,18 @@ pub(crate) fn recover(dir: &Path) -> rf_core::Result<Recovered> {
             }
             Record::Places { places, .. } => job.places.clone_from(places),
             Record::Names { names, .. } => job.given.clone_from(names),
+            Record::Rings { rings, .. } => {
+                for ring in rings {
+                    let known = noted
+                        .entry((at, ring.aside.clone()))
+                        .or_insert(job.rings.len());
+                    if let Some(noted) = job.rings.get_mut(*known) {
+                        noted.clone_from(ring);
+                    } else {
+                        job.rings.push(ring.clone());
+                    }
+                }
+            }
             _ => {}
         }
         kept.extend_from_slice(line);
@@ -818,7 +859,7 @@ mod tests {
     use crate::exec::{ExecEnv, execute};
     use crate::resolver::NonInteractive;
     use crate::spec::{
-        ConflictPolicy, CopyOf, CreateKind, DeleteCopiesSpec, SymlinkMode, TransferItem,
+        ConflictPolicy, CopyOf, CreateKind, DeleteCopiesSpec, NewName, SymlinkMode, TransferItem,
         TransferMode, TransferOptions, TransferSpec, Verify,
     };
     use crate::testkit::{Fault, FaultyProvider, temp_files};
@@ -925,6 +966,7 @@ mod tests {
             partials: Vec::new(),
             places: Vec::new(),
             given: Vec::new(),
+            rings: Vec::new(),
             unswept: Vec::new(),
         };
         assert_eq!(jobs(t.path()), [want]);
@@ -1139,6 +1181,7 @@ mod tests {
             partials: Vec::new(),
             places: Vec::new(),
             given: Vec::new(),
+            rings: Vec::new(),
             unswept: Vec::new(),
         };
         assert_eq!(swept(&job), 2);
@@ -1184,6 +1227,7 @@ mod tests {
             partials: Vec::new(),
             places: Vec::new(),
             given: Vec::new(),
+            rings: Vec::new(),
             unswept: Vec::new(),
         }
     }
@@ -1370,6 +1414,90 @@ mod tests {
             },
             r#"{"conflict":"Ask","errors":"Continue","symlinks":"CopyLink","compose":true}"#,
         );
+    }
+
+    fn ring(aside: &str, forth: bool) -> Ring {
+        let names = [("a", "b"), ("b", "a")];
+        Ring {
+            folder: remote(&["d"]),
+            at: remote(&["e"]),
+            names: names
+                .map(|(old, new)| (old.to_owned(), new.to_owned()))
+                .to_vec(),
+            aside: aside.to_owned(),
+            forth,
+        }
+    }
+
+    fn many(before: Option<Vec<Ring>>) -> JobSpec {
+        JobSpec::RenameMany {
+            items: vec![NewName {
+                path: remote(&["d", "a"]),
+                name: "b".to_owned(),
+            }],
+            before,
+        }
+    }
+
+    /// The job that gives many names, one that goes on with it, and the note of a ring.
+    #[test]
+    fn what_gives_many_names_is_pinned() {
+        pinned(
+            &many(None),
+            r#"{"RenameMany":{"items":[{"path":"remote://p/d/a","name":"b"}]}}"#,
+        );
+        pinned(
+            &many(Some(Vec::new())),
+            r#"{"RenameMany":{"items":[{"path":"remote://p/d/a","name":"b"}],"before":[]}}"#,
+        );
+        pinned(
+            &Record::Rings {
+                job: JobId(1),
+                rings: vec![ring("x", true)],
+            },
+            r#"{"Rings":{"job":1,"rings":[{"folder":"remote://p/d","at":"remote://p/e","names":[["a","b"],["b","a"]],"aside":"x","forth":true}]}}"#,
+        );
+    }
+
+    /// Of the notes of one ring the last holds. A job that goes on has them behind those of the runs before,
+    /// and an undo of many names becomes the job that gives the names back.
+    #[test]
+    fn the_last_note_of_a_ring_holds() {
+        let left = |spec: JobSpec| {
+            let t = tempfile::tempdir().unwrap();
+            let records = vec![
+                Record::Submitted {
+                    job: JobId(1),
+                    at: golden_time(),
+                    spec,
+                },
+                Record::Started { job: JobId(1) },
+                Record::Rings {
+                    job: JobId(1),
+                    rings: vec![ring("x", false), ring("y", false)],
+                },
+                Record::Rings {
+                    job: JobId(1),
+                    rings: vec![ring("x", true)],
+                },
+            ];
+            write(t.path(), records);
+            let mut jobs = recover(t.path()).unwrap().jobs;
+            assert_eq!(jobs.len(), 1);
+            jobs.remove(0)
+        };
+        let job = left(many(Some(vec![ring("w", true)])));
+        assert_eq!(job.rings, [ring("x", true), ring("y", false)]);
+        let all = vec![ring("w", true), ring("x", true), ring("y", false)];
+        assert_eq!(job.rest(), many(Some(all)));
+        let undo = JobSpec::Undo(UndoRecord::RenamedMany {
+            items: vec![MovedItem {
+                from: remote(&["d", "b"]),
+                to: remote(&["d", "a"]),
+            }],
+        });
+        let rings = vec![ring("x", true), ring("y", false)];
+        assert_eq!(left(undo).rest(), many(Some(rings)));
     }
 
     /// Of the notes of one temporary file the last holds, and only that is kept; what is left of a
@@ -2137,6 +2265,7 @@ mod tests {
             // As the disk of this machine has it.
             places: found[0].places.clone(),
             given: Vec::new(),
+            rings: Vec::new(),
             unswept: Vec::new(),
         };
         assert_eq!(found, std::slice::from_ref(&want));

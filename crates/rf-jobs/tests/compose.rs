@@ -243,7 +243,17 @@ fn one_undo_brings_every_name_back() {
     assert_eq!((again.planned, again.done), (totals(3, 2), totals(3, 2)));
     assert_eq!(names(&f.src), JOINED);
     assert_eq!(tree(&f.src).len(), before.len());
-    assert_eq!(again.undo, report.undo);
+    // Of the same names, in whatever order they were given.
+    let ends = |report: &JobReport| {
+        let Some(UndoRecord::RenamedMany { items }) = &report.undo else {
+            panic!("no names: {:?}", report.undo);
+        };
+        let ends = items
+            .iter()
+            .map(|item| (item.from.to_uri(), item.to.to_uri()));
+        ends.collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(ends(&again), ends(&report));
 }
 
 /// What has changed since stays as it is and is told; the rest gets its name back.

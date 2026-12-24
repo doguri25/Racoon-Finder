@@ -11,6 +11,9 @@ use crate::id::JobId;
 /// The ending of every temporary file a transfer writes. Crash recovery finds leftovers by it.
 pub const TEMP_SUFFIX: &str = ".rfpart";
 
+/// The ending of the names that items step aside under ([`aside_name`]).
+const ASIDE_SUFFIX: &str = ".rfname";
+
 /// The highest number given to a numbered name.
 pub const MAX_NUMBERED: u32 = 9_999;
 
@@ -67,6 +70,13 @@ fn split_name(name: &OsStr, is_dir: bool) -> (&OsStr, Option<&OsStr>) {
 /// system accepts it and it stays far below the 255-unit name limit.
 pub fn temp_name(job: JobId, seq: u64) -> OsString {
     OsString::from(format!("{TEMP_NAME_START}{job}-{seq}{TEMP_SUFFIX}"))
+}
+
+/// The name under which item number `seq` of the job `job` steps aside while others get the names it
+/// had and is to get: `.rf-{job:016x}-{seq}.rfname`. It is a file or a folder of the user's, so it must
+/// never be taken for what a transfer left: [`temp_job`] does not match it.
+pub fn aside_name(job: JobId, seq: u64) -> String {
+    format!("{TEMP_NAME_START}{job}-{seq}{ASIDE_SUFFIX}")
 }
 
 /// The job a temporary file name belongs to, or `None` for any name [`temp_name`] cannot have

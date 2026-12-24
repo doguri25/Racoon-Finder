@@ -92,6 +92,7 @@ impl Head {
                 return true;
             }
             self.size = size(tags, first, (256, 257));
+            self.camera = facts::camera_of(tags, first);
             let turn = tags.entry(first, tag::TURN);
             self.turned = turn.and_then(Entry::number).is_some_and(facts::is_quarter);
             false

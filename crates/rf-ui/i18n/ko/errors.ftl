@@ -74,6 +74,7 @@ failure-link-not-local = 링크는 이 컴퓨터의 드라이브에서만 만들
 failure-link-needs-privilege = 심볼릭 링크를 만들려면 개발자 모드를 켜거나 관리자 권한으로 실행해야 합니다
 failure-link-target-missing = 링크가 가리키는 대상이 없습니다
 failure-changed-since-linked = 링크가 바뀌었거나 다른 항목으로 대체되어 되돌리지 않았습니다
+failure-left-aside = 이름을 바꾸다가 막혀 임시 이름으로 남았고, 되돌리거나 앱을 다시 켜면 원래 이름을 찾습니다
 failure-temp-left-behind = 임시 파일을 지우지 못해 남아 있습니다
 # 풀려던 파일이 압축 파일이 아닐 때와, 압축 파일 안의 한 항목을 풀 수 없을 때.
 failure-no-archive = 압축 파일이 아니거나 이 앱이 읽을 수 없는 형식입니다

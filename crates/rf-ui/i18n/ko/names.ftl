@@ -15,6 +15,9 @@ name-is-dots = ‘.’과 ‘..’은 이름으로 쓸 수 없습니다
 names-quoted = ‘{ $name }’
 names-more = 외 { $count }개
 
+# 여러 이름을 바꾼 뒤의 알림.
+names-renamed = 이름 { $count }개를 바꿨습니다
+
 ## 풀어진 이름 합치기 (I18N-04): 메뉴의 풀어진 이름 합치기…가 여는 창과 끝난 뒤의 알림.
 
 compose-title = 풀어진 이름 합치기

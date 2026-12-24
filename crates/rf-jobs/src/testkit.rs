@@ -385,6 +385,10 @@ pub enum Fault {
     CrashAt { path: VPath },
     /// Like [`Fault::CrashAt`], for a `rename` of `path`.
     CrashAtRename { path: VPath },
+    /// Like [`Fault::CrashAt`], for rename number `call`.
+    CrashAtRenameNumber { call: usize },
+    /// Every rename from number `from` on fails with `injected rename failure`.
+    FailRenames { from: usize },
     /// Like [`Fault::HoldAt`], for a `rename` of `path` alone, before anything is renamed.
     HoldAtRename { path: VPath },
     /// Just before the first permanent delete (`delete` with `DeleteMode::Permanent`, or
@@ -1166,7 +1170,15 @@ impl Provider for FaultyProvider {
             counters.renames += 1;
             counters.renames - 1
         };
-        if self.faults.contains(&Fault::FailRename { call }) {
+        self.crash_if(
+            |fault| matches!(fault, Fault::CrashAtRenameNumber { call: at } if *at == call),
+        );
+        let fails = |fault: &Fault| match fault {
+            Fault::FailRename { call: at } => *at == call,
+            Fault::FailRenames { from } => *from <= call,
+            _ => false,
+        };
+        if self.faults.iter().any(fails) {
             return Err(refused(from));
         }
         let commits_a_temp_file = from.file_name().and_then(temp_job).is_some();

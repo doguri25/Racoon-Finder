@@ -1,4 +1,5 @@
-//! What a file says of itself, for the columns of a list (NAV-07).
+//! What a file says of itself, for the columns of a list (NAV-07) and for the names that rules give
+//! (REN-03).
 
 use std::time::Duration;
 
@@ -10,10 +11,15 @@ pub struct Facts {
     pub size: Option<(u32, u32)>,
     /// When a photo was taken, by the camera's clock.
     pub taken: Option<Moment>,
+    /// The camera that took a photo: its maker and model.
+    pub camera: Option<Box<str>>,
     /// How long a sound or a video plays.
     pub length: Option<Duration>,
+    pub title: Option<Box<str>>,
     pub artist: Option<Box<str>>,
     pub album: Option<Box<str>>,
+    /// The number of a song in its album.
+    pub track: Option<u32>,
     /// The pages of a document.
     pub pages: Option<u32>,
     /// The tags that Finder gave the item, which are read on their own.

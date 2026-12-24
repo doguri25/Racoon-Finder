@@ -5263,6 +5263,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-rename"
+version = "0.11.0"
+dependencies = [
+ "proptest",
+ "regex",
+ "rf-core",
+ "rf-vfs",
+ "serde",
+ "toml",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "rf-search"
 version = "0.11.0"
 dependencies = [

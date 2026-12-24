@@ -641,6 +641,7 @@ fn incomplete(id: u64) -> rf_jobs::IncompleteJob {
         partials: Vec::new(),
         places: Vec::new(),
         given: Vec::new(),
+        rings: Vec::new(),
         unswept: Vec::new(),
     }
 }

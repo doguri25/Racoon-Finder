@@ -6,7 +6,7 @@
 use std::ffi::{OsStr, OsString};
 
 use rf_core::Os;
-use rf_jobs::{JobId, MAX_NUMBERED, TEMP_SUFFIX, numbered_name, temp_job, temp_name};
+use rf_jobs::{JobId, MAX_NUMBERED, TEMP_SUFFIX, aside_name, numbered_name, temp_job, temp_name};
 
 fn n(name: &str, k: u32, dir: bool, os: Os) -> OsString {
     numbered_name(OsStr::new(name), k, dir, os)
@@ -60,6 +60,15 @@ fn numbers_up_to_the_limit_are_written_in_full() {
 fn a_name_that_is_not_one_path_component_keeps_every_character() {
     assert_eq!(n("dir/a.txt", 2, false, Os::Windows), "dir/a.txt (2)");
     assert_eq!(n("..", 2, false, Os::Windows), ".. (2)");
+}
+
+/// Recovery removes what [`temp_job`] matches; what steps aside is an item of the user's.
+#[test]
+fn an_item_that_steps_aside_is_never_taken_for_a_temporary_file() {
+    let name = aside_name(JobId(0xab), 7);
+    assert_eq!(name, ".rf-00000000000000ab-7.rfname");
+    assert_eq!(temp_job(OsStr::new(&name)), None);
+    assert!(aside_name(JobId(u64::MAX), u64::MAX).len() <= 255);
 }
 
 #[test]

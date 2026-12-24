@@ -1,5 +1,6 @@
 //! The little that a row of a list shows of what is in a file (NAV-07): how large a picture is and
-//! when it was taken, how long a song plays and who plays it, how many pages a document has.
+//! when it was taken, how long a song plays and who plays it, how many pages a document has. The names
+//! that rules give (REN-03) are made of it too.
 //!
 //! Many files are asked, so of each no more is read than says it: the head of a picture, the tags of
 //! a sound or a video. Only a PDF file is read whole, by the program that reads such files, and one
@@ -54,8 +55,10 @@ pub fn told(
         return Facts {
             size: media.size,
             length: media.length,
+            title: media.title.map(Into::into),
             artist: media.artist.map(Into::into),
             album: media.album.map(Into::into),
+            track: media.track,
             ..Facts::default()
         };
     }

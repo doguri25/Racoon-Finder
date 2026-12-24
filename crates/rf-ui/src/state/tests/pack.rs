@@ -432,6 +432,7 @@ fn a_locked_archive_of_the_last_run_asks_for_its_password() {
         partials: Vec::new(),
         places: Vec::new(),
         given: Vec::new(),
+        rings: Vec::new(),
         unswept: Vec::new(),
     };
     let mut open = spec.clone();

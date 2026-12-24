@@ -53,18 +53,33 @@ fn picture(format: ImageFormat) -> Vec<u8> {
 
 /// What a camera writes that was turned by a quarter, at noon.
 fn camera(little: bool) -> Vec<u8> {
+    written(little, &[])
+}
+
+/// The same, by a camera that says what it is.
+fn named_camera(little: bool) -> Vec<u8> {
+    written(
+        little,
+        &[(Tag::Make, "Canon"), (Tag::Model, "Canon EOS R5")],
+    )
+}
+
+fn written(little: bool, texts: &[(Tag, &str)]) -> Vec<u8> {
     let field = |tag, value| Field {
         tag,
         ifd_num: In::PRIMARY,
         value,
     };
-    let fields = [
+    let mut fields = vec![
         field(Tag::Orientation, Value::Short(vec![6])),
         field(
             Tag::DateTimeOriginal,
             Value::Ascii(vec![b"2024:05:06 12:07:08".to_vec()]),
         ),
     ];
+    for (tag, text) in texts {
+        fields.push(field(*tag, Value::Ascii(vec![text.as_bytes().to_vec()])));
+    }
     let mut writer = Writer::new();
     for field in &fields {
         writer.push_field(field);
@@ -80,19 +95,25 @@ fn photos(little: bool) -> [(Vec<u8>, &'static str); 3] {
     let rgba = |encoder: &mut dyn FnMut() -> image::ImageResult<()>| encoder().expect("a photo");
     let mut jpeg = Vec::new();
     let mut encoder = JpegEncoder::new(&mut jpeg);
-    encoder.set_exif_metadata(camera(little)).expect("facts");
+    encoder
+        .set_exif_metadata(named_camera(little))
+        .expect("facts");
     encoder
         .encode_image(&DynamicImage::ImageRgba8(image.clone()).into_rgb8())
         .expect("a photo");
     let (mut png, mut webp) = (Vec::new(), Vec::new());
     rgba(&mut || {
         let mut encoder = PngEncoder::new(&mut png);
-        encoder.set_exif_metadata(camera(little)).expect("facts");
+        encoder
+            .set_exif_metadata(named_camera(little))
+            .expect("facts");
         encoder.write_image(&image, WIDE.0, WIDE.1, ExtendedColorType::Rgba8)
     });
     rgba(&mut || {
         let mut encoder = WebPEncoder::new_lossless(&mut webp);
-        encoder.set_exif_metadata(camera(little)).expect("facts");
+        encoder
+            .set_exif_metadata(named_camera(little))
+            .expect("facts");
         encoder.write_image(&image, WIDE.0, WIDE.1, ExtendedColorType::Rgba8)
     });
     [(jpeg, "a.jpg"), (png, "a.png"), (webp, "a.webp")]
@@ -121,12 +142,15 @@ fn raw() -> Vec<u8> {
     let mut bytes = b"II*\0".to_vec();
     bytes.extend(BEGINS.to_le_bytes());
     bytes.resize(usize::try_from(BEGINS).expect("small"), 7);
-    // Six tags, then what they tell the place of.
-    let after = BEGINS + 2 + 6 * 12 + 4;
+    // Eight tags, then what they tell the place of.
+    let after = BEGINS + 2 + 8 * 12 + 4;
     let (inner, how, date) = (after, after + 30, after + 30 + 18);
+    let (maker, model) = (date + 20, date + 26);
     bytes.extend(directory(&[
         (256, 4, 1, 160),
         (257, 3, 1, 120),
+        (271, 2, 6, maker),
+        (272, 2, 8, model),
         (274, 3, 1, 8),
         (330, 4, 1, inner),
         (0x8769, 4, 1, how),
@@ -134,7 +158,7 @@ fn raw() -> Vec<u8> {
     ]));
     bytes.extend(directory(&[(256, 4, 1, 6000), (257, 4, 1, 4000)]));
     bytes.extend(directory(&[(0x9003, 2, 20, date)]));
-    bytes.extend(b"2024:05:06 12:07:08\0");
+    bytes.extend(b"2024:05:06 12:07:08\0NIKON\0NIKON Z\0");
     bytes
 }
 
@@ -193,6 +217,7 @@ fn a_photo_that_is_turned_tells_the_size_it_shows_in_and_when_it_was_taken() {
             let facts = of(&bytes, name);
             assert_eq!(facts.size, Some(TALL), "{name}");
             assert_eq!(facts.taken, Some(NOON), "{name}");
+            assert_eq!(facts.camera.as_deref(), Some("Canon EOS R5"), "{name}");
             // As the picture itself shows.
             let kind = PictureKind::of_name(OsStr::new(name)).expect("a kind");
             let shown =
@@ -211,6 +236,7 @@ fn a_raw_photo_tells_the_largest_size_in_it() {
     let facts = of(&bytes, "a.nef");
     assert_eq!(facts.size, Some((4000, 6000)));
     assert_eq!(facts.taken, Some(NOON));
+    assert_eq!(facts.camera.as_deref(), Some("NIKON Z"));
     // The same as a TIFF is its first picture.
     assert_eq!(of(&bytes, "a.tif").size, Some((120, 160)));
     let begins = 5 * 1024 * 1024;
@@ -307,7 +333,15 @@ fn block(tags: &[(u16, u16, u32, u32)], rest: &[u8]) -> Vec<u8> {
 #[test]
 fn a_raw_photo_of_canon_keeps_its_directories_in_boxes() {
     const MARK: &[u8] = b"\x85\xc0\xb6\x87\x82\x0f\x11\xe0\x81\x11\xf4\xce\x46\x2b\x6a\x48";
-    let first = block(&[(256, 3, 1, 6000), (257, 3, 1, 4000), (274, 3, 1, 8)], b"");
+    let first = block(
+        &[
+            (256, 3, 1, 6000),
+            (257, 3, 1, 4000),
+            (272, 2, 9, 8 + 2 + 4 * 12 + 4),
+            (274, 3, 1, 8),
+        ],
+        b"EOS R100\0",
+    );
     let how = block(&[(0x9003, 2, 20, 26)], b"2024:05:06 12:07:08\0");
     let camera = boxed(
         *b"uuid",
@@ -327,6 +361,7 @@ fn a_raw_photo_of_canon_keeps_its_directories_in_boxes() {
     .concat();
     let facts = of(&bytes, "a.cr3");
     assert_eq!((facts.size, facts.taken), (Some((4000, 6000)), Some(NOON)));
+    assert_eq!(facts.camera.as_deref(), Some("EOS R100"));
     withstands(&bytes, "a.cr3");
 }
 
@@ -430,6 +465,8 @@ fn songs_and_films_tell_theirs() {
         )
     };
     let song = of("song.mp3");
+    assert_eq!(song.title.as_deref(), Some("봄날"));
+    assert_eq!(song.track, Some(3));
     assert_eq!(song.artist.as_deref(), Some("가수 하나"));
     assert_eq!(song.album.as_deref(), Some("첫 앨범"));
     assert_eq!(song.size, None);

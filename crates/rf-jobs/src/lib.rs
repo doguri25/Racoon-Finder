@@ -33,7 +33,7 @@ pub use exec::{
 };
 pub use id::JobId;
 pub use journal::{IncompleteJob, JOURNAL_FILE};
-pub use naming::{MAX_NUMBERED, TEMP_SUFFIX, numbered_name, temp_job, temp_name};
+pub use naming::{MAX_NUMBERED, TEMP_SUFFIX, aside_name, numbered_name, temp_job, temp_name};
 pub use pieces::{PieceCount, Pieces};
 pub use preflight::{
     CaseIndex, FsKind, INFLATES_BY, INFLATES_FROM, Issue, IssueKind, Severity, check_inflation,
@@ -49,8 +49,8 @@ pub use resolver::{
 pub use rf_platform::LinkKind;
 pub use spec::{
     ConflictPolicy, CopyOf, CreateKind, DeleteCopiesSpec, DeleteMethod, DeleteSpec, ErrorPolicy,
-    FolderNames, JobKind, JobSpec, KnownVolume, PackSpec, Partial, Resumes, SymlinkMode,
-    TransferItem, TransferMode, TransferOptions, TransferSpec, Unswept, Verify,
+    FolderNames, JobKind, JobSpec, KnownVolume, NewName, PackSpec, Partial, Resumes, Ring,
+    SymlinkMode, TransferItem, TransferMode, TransferOptions, TransferSpec, Unswept, Verify,
 };
 pub use undo::{
     CopiedBy, CreatedItem, HistoryOrder, MovedItem, TrashedItem, UNDO_LIMIT, UndoHistory,

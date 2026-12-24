@@ -168,9 +168,9 @@ pub enum UndoRecord {
         from: VPath,
         to: VPath,
     },
-    /// Items that got other names, each in its own folder, in the order they got them: an undo goes
-    /// the other way round. The paths are those of that moment, so that of a folder and what is in it
-    /// that both got names, what came first has the older path of the other.
+    /// Items that got other names, each in its own folder. The paths are as if all of them got theirs at
+    /// once: `from` is where an item was before the job, and `to` is its new name in that same folder,
+    /// also when the folder got another name itself. An item may have got the name of another.
     RenamedMany {
         items: Vec<MovedItem>,
     },

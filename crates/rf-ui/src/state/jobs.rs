@@ -21,12 +21,13 @@ use std::time::{Duration, Instant};
 use rf_core::{EntryKind, ErrorKind, Os, VPath};
 use rf_jobs::{
     CopiedBy, DeleteMethod, DeleteSpec, ErrorPolicy, FailureReason, ItemFailure, JobEvent,
-    JobReport, JobSpec, LanePolicy, Outcome, Stage, TransferMode, TransferOptions, TransferSpec,
-    UndoRecord,
+    JobReport, JobSpec, LanePolicy, MovedItem, Outcome, Stage, TransferMode, TransferOptions,
+    TransferSpec, UndoRecord,
 };
 use rf_vfs::{NameFolding, fold_name};
 
 use super::compose::renamed_items;
+use super::follow::now_of;
 use super::{AppState, Effect, MOVE_TOAST_TIME, RIGHT, ToastAction, UpdateWork};
 use crate::dialogs::{
     Confirm, ConfirmPurpose, ConflictChoice, ConflictQuestion, DeleteWhy, ErrorChoice,
@@ -1263,6 +1264,11 @@ impl AppState {
                 let undo = report.undo.clone().map(ToastAction::Undo);
                 (words::composed(names), undo)
             }
+            (Outcome::Completed, JobWork::Rename) if renames_many(&report.spec) => {
+                let names = report.done.files.saturating_add(report.done.dirs);
+                let undo = report.undo.clone().map(ToastAction::Undo);
+                (words::renamed(names), undo)
+            }
             (Outcome::Completed, JobWork::Redo) => (words::outcome(Outcome::Completed, work), None),
             // Where the items went, with the undo that sends them back to the trash.
             (Outcome::Completed, JobWork::Restore) => return self.restore_toast(report),
@@ -1641,6 +1647,7 @@ pub(super) fn retry_of(report: &JobReport) -> Option<Retry> {
         report.spec,
         JobSpec::Transfer(_)
             | JobSpec::Delete(_)
+            | JobSpec::RenameMany { .. }
             | JobSpec::RestoreFromTrash { .. }
             | JobSpec::DeleteFromTrash { .. }
     );
@@ -1744,9 +1751,14 @@ pub(super) fn top_level_count(spec: &JobSpec) -> usize {
         JobSpec::MakeLink { links } => links.len(),
         JobSpec::Pack(pack) => pack.sources.len(),
         JobSpec::ComposeNames { items, .. } => items.len(),
+        JobSpec::RenameMany { items, .. } => items.len(),
         JobSpec::Undo(record) => record.item_count(),
         _ => 1,
     }
+}
+
+fn renames_many(spec: &JobSpec) -> bool {
+    matches!(spec, JobSpec::RenameMany { .. })
 }
 
 /// The paths of the items the job that left `record` worked on.
@@ -1786,6 +1798,10 @@ fn touched_paths(report: &JobReport) -> Vec<&VPath> {
         // What was in the folders among them as well.
         JobSpec::ComposeNames { items, .. } => {
             paths.extend(items);
+            paths.extend(report.undo.iter().flat_map(record_paths));
+        }
+        JobSpec::RenameMany { items, .. } => {
+            paths.extend(items.iter().map(|item| &item.path));
             paths.extend(report.undo.iter().flat_map(record_paths));
         }
         JobSpec::MakeLink { links } => paths.extend(links.iter().map(|(_, at, _)| at)),
@@ -1837,14 +1853,16 @@ pub(super) fn touched_folders(report: &JobReport) -> Vec<VPath> {
 /// read, each once, with the address it had when the job renamed it.
 pub(super) fn touched_items(report: &JobReport) -> Vec<(VPath, Option<VPath>)> {
     let spec = &report.spec;
+    let many: &[MovedItem] = match &report.undo {
+        Some(UndoRecord::RenamedMany { items }) => items,
+        _ => &[],
+    };
+    let now = now_of(many);
     let mut renamed: HashMap<&VPath, &VPath> = HashMap::new();
-    match (spec, &report.undo) {
-        (JobSpec::Rename { from, to }, _) => renamed.extend([(to, from)]),
-        (JobSpec::Undo(UndoRecord::Renamed { from, to }), _) => renamed.extend([(from, to)]),
-        (_, Some(UndoRecord::RenamedMany { items })) => {
-            renamed.extend(items.iter().map(|item| (&item.to, &item.from)));
-        }
-        _ => {}
+    match spec {
+        JobSpec::Rename { from, to } => renamed.extend([(to, from)]),
+        JobSpec::Undo(UndoRecord::Renamed { from, to }) => renamed.extend([(from, to)]),
+        _ => renamed.extend(now.iter().zip(many.iter().map(|item| &item.from))),
     }
     let read: HashSet<&VPath> = match spec {
         JobSpec::Transfer(transfer) if transfer.mode == TransferMode::Copy => {
@@ -1855,6 +1873,7 @@ pub(super) fn touched_items(report: &JobReport) -> Vec<(VPath, Option<VPath>)> {
     let mut seen = HashSet::new();
     touched_paths(report)
         .into_iter()
+        .chain(&now)
         .filter(|path| !read.contains(path) && seen.insert(*path))
         .map(|path| (path.clone(), renamed.get(path).copied().cloned()))
         .collect()

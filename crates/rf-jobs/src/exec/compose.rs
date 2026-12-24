@@ -2,18 +2,17 @@
 //! (see [`composed`]). Nothing but names changes, and none ever takes the place of another item: a
 //! name that is taken fails with `AlreadyExists`, and both items stay as they are.
 //!
-//! A folder is renamed after what is in it, so that the paths found in it hold until their turn. The
-//! undo goes the other way round.
+//! A folder is renamed after what is in it, so that the paths found in it hold until their turn.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::iter::successors;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath, VolumeId};
-use rf_vfs::{Provider, RenameMode, composed};
+use rf_core::{Entry, EntryKind, Error, VPath, VolumeId};
+use rf_vfs::{Provider, composed};
 
+use super::rename::{Given, count, depth, now_at, rename};
 use super::simple::ERRORS;
 use super::{
     At, Attempt, Ctx, Failed, Level, on_another_volume, other_volume, too_deep, volume_of,
@@ -21,9 +20,6 @@ use super::{
 use crate::report::{ItemFailure, Stage, Totals};
 use crate::spec::FolderNames;
 use crate::undo::{MovedItem, UndoRecord};
-
-/// The names that a job has given, each by the path its item had before.
-type Given = HashMap<VPath, OsString>;
 
 /// What a job has done.
 #[derive(Default)]
@@ -205,63 +201,6 @@ fn by_folder(renames: &[Rename]) -> Vec<FolderNames> {
     folders
 }
 
-/// Gives back the names that a job has changed, the last one first. An item that has its old name
-/// already was given it by a run that was cut off, and is in the record as the others are.
-///
-/// What cannot get its old name back keeps the new one, and what is in it is still looked for there.
-/// The record gives the names forth again.
-pub(super) fn undo(ctx: &mut Ctx<'_>, items: &[MovedItem]) {
-    // Those not undone yet.
-    let mut given: Given = items
-        .iter()
-        .filter_map(|item| Some((item.from.clone(), item.to.file_name()?.to_owned())))
-        .collect();
-    let mut totals = Totals::default();
-    let is_dir: Vec<_> = items
-        .iter()
-        .map(|item| {
-            let is_dir = is_dir_at(ctx, &now_at(&item.from, &given));
-            count(&mut totals, is_dir);
-            is_dir
-        })
-        .collect();
-    ctx.planned(totals);
-    let mut back = Vec::new();
-    for (item, is_dir) in items.iter().zip(is_dir).rev() {
-        let from = in_folder_now(&item.to, &given);
-        let to = in_folder_now(&item.from, &given);
-        if is_back(ctx, &from, &to) {
-            ctx.report.skipped += 1;
-            given.remove(&item.from);
-            back.push(MovedItem { from, to });
-            continue;
-        }
-        match rename(ctx, &from, &to) {
-            Attempt::Done(()) => {}
-            Attempt::Skipped => continue,
-            Attempt::Stop => break,
-        }
-        ctx.item_done(!is_dir, is_dir);
-        given.remove(&item.from);
-        back.push(MovedItem { from, to });
-    }
-    if !back.is_empty() {
-        ctx.report.undo = Some(UndoRecord::RenamedMany { items: back });
-    }
-}
-
-/// One step of a job: `from` is called `to`, which is never replaced.
-fn rename(ctx: &mut Ctx<'_>, from: &VPath, to: &VPath) -> Attempt<()> {
-    ctx.attempt(ERRORS, Some(from), Some(to), |ctx| {
-        ctx.check().at(Stage::Rename)?;
-        let provider = ctx.provider(from).at(Stage::Rename)?;
-        ctx.working_on(from);
-        provider
-            .rename(from, to, RenameMode::NoReplace)
-            .at(Stage::Rename)
-    })
-}
-
 /// The item `path` of the job, where it is now.
 fn look(ctx: &Ctx<'_>, path: &VPath) -> Result<(Arc<dyn Provider>, VPath, Entry), Failed> {
     ctx.check().at(Stage::Plan)?;
@@ -340,55 +279,4 @@ fn flow<T>(attempt: &Attempt<T>) -> ControlFlow<()> {
 /// `path` with its own name joined, when that is split.
 fn joined(path: &VPath) -> Option<VPath> {
     path.parent()?.join(composed(path.file_name()?)?).ok()
-}
-
-/// How many folders `path` is below.
-fn depth(path: &VPath) -> usize {
-    successors(path.parent(), VPath::parent).count()
-}
-
-/// Where the item is that was at `path` before the names of `given` were given.
-fn now_at(path: &VPath, given: &Given) -> VPath {
-    let now = in_folder_now(path, given);
-    let renamed = given
-        .get(path)
-        .and_then(|name| now.parent()?.join(name).ok());
-    renamed.unwrap_or(now)
-}
-
-/// `path` in the folder it was in, where that is now that the names of `given` are given.
-fn in_folder_now(path: &VPath, given: &Given) -> VPath {
-    let moved = || {
-        let parent = path.parent()?;
-        // Nothing above most has got another name.
-        if !successors(path.parent(), VPath::parent).any(|folder| given.contains_key(&folder)) {
-            return None;
-        }
-        now_at(&parent, given).join(path.file_name()?).ok()
-    };
-    moved().unwrap_or_else(|| path.clone())
-}
-
-/// Whether the item that is to go from `from` back to `to` is there already.
-fn is_back(ctx: &Ctx<'_>, from: &VPath, to: &VPath) -> bool {
-    let Ok(provider) = ctx.provider(from) else {
-        return false;
-    };
-    let gone = provider.stat(from).err();
-    gone.is_some_and(|error| error.kind() == ErrorKind::NotFound) && provider.stat(to).is_ok()
-}
-
-/// Whether the item at `path`, if any, is a folder; `false` when it cannot be told.
-fn is_dir_at(ctx: &Ctx<'_>, path: &VPath) -> bool {
-    let entry = ctx.provider(path).and_then(|provider| provider.stat(path));
-    entry.is_ok_and(|entry| entry.kind == EntryKind::Dir)
-}
-
-/// Counts one folder (`is_dir`) or one file in `totals`.
-fn count(totals: &mut Totals, is_dir: bool) {
-    if is_dir {
-        totals.dirs += 1;
-    } else {
-        totals.files += 1;
-    }
 }

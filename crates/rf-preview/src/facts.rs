@@ -155,6 +155,12 @@ pub(crate) fn is_quarter(turn: u32) -> bool {
     (5..=8).contains(&turn)
 }
 
+/// The camera's name, as the directory at `first` says, which is the one of the picture.
+pub(crate) fn camera_of(tags: Tags<'_>, first: u32) -> Option<String> {
+    let told = |tag| tags.value(first, tag)?.text();
+    camera(told(tag::MAKER), told(tag::MODEL))
+}
+
 fn of(tags: Tags<'_>) -> Option<Facts> {
     let first = tags.first()?;
     let told = |tag| tags.value(first, tag);
@@ -164,7 +170,7 @@ fn of(tags: Tags<'_>) -> Option<Facts> {
     let place = |tag| tags.value(place?, tag);
     Some(Facts {
         taken: when(tags),
-        camera: camera(text(told(tag::MAKER)), text(told(tag::MODEL))),
+        camera: camera_of(tags, first),
         lens: text(how(tag::LENS)),
         exposure: fraction(how(tag::EXPOSURE)),
         aperture: number(how(tag::APERTURE)),
@@ -179,7 +185,11 @@ fn of(tags: Tags<'_>) -> Option<Facts> {
 
 /// A name: without the spaces some cameras fill it up with, and without what would break a line.
 fn text(value: Option<Value<'_>>) -> Option<String> {
-    let text = value?.text()?;
+    name(value?.text()?)
+}
+
+/// [`text`] of these bytes.
+fn name(text: &[u8]) -> Option<String> {
     // A letter takes four bytes at most.
     let text = String::from_utf8_lossy(&text[..text.len().min(4 * LONGEST_NAME)]);
     let shown: String = text
@@ -192,8 +202,8 @@ fn text(value: Option<Value<'_>>) -> Option<String> {
 }
 
 /// The camera's name: the model alone when it says its maker already (`Canon EOS R5`).
-fn camera(maker: Option<String>, model: Option<String>) -> Option<String> {
-    let (maker, model) = match (maker, model) {
+pub(crate) fn camera(maker: Option<&[u8]>, model: Option<&[u8]>) -> Option<String> {
+    let (maker, model) = match (maker.and_then(name), model.and_then(name)) {
         (Some(maker), Some(model)) => (maker, model),
         (maker, model) => return model.or(maker),
     };

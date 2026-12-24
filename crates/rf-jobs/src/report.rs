@@ -13,8 +13,8 @@ use crate::copies::CopyFound;
 use crate::id::JobId;
 use crate::preflight::{Issue, IssueKind};
 use crate::spec::{
-    ConflictPolicy, DeleteCopiesSpec, DeleteSpec, JobKind, JobSpec, SymlinkMode, TransferItem,
-    TransferMode, TransferSpec,
+    ConflictPolicy, DeleteCopiesSpec, DeleteSpec, JobKind, JobSpec, NewName, SymlinkMode,
+    TransferItem, TransferMode, TransferSpec,
 };
 use crate::undo::{MovedItem, UndoRecord};
 
@@ -258,6 +258,10 @@ pub enum FailureReason {
     /// temporary name (`.rf-….rfpart`), which the warning's target names; the job ended, so
     /// crash recovery will not look for it.
     TempLeftBehind,
+    /// `Rename`: an item that stepped aside for the names of others could get neither its new name nor its
+    /// old one, and stays under the name of the app that the failure's source has (`.rf-….rfname`). The
+    /// undo gives it its old name, and so does the next start of the app.
+    LeftAside,
     /// `Preflight`, or the stage that checked the name (`Rename`, `Create`, `Conflict`,
     /// `Write`), `InvalidPath` or `FileTooLarge`: the target file system or the OS cannot hold
     /// the item as it is.
@@ -313,6 +317,7 @@ impl FailureReason {
             Self::TrashItemChanged => "trash_item_changed",
             Self::OriginalFolderGone => "original_folder_gone",
             Self::LeftTheTrash => "left_the_trash",
+            Self::LeftAside => "left_aside",
             Self::TempLeftBehind => "temp_left_behind",
             Self::Issue(issue) => issue.name(),
         }
@@ -552,7 +557,7 @@ impl JobReport {
 /// - A delete of copies retries each copy that failed, or that something below it failed
 ///   in, with what its copy job left: it is looked at again before it goes. The retry is
 ///   `DeleteCopiesSpec::resumed`, since this run may have deleted part of a copied folder.
-/// - Links retry each link that failed, as asked.
+/// - Links retry each link that failed, as asked, and many names each name that was not given.
 /// - A rename, a create, an archive or an undo is retried as it was asked, when it has any failure.
 ///   An archive that was made without some of its items is there then, and the retry asks about it.
 /// - A restore from the trash and a delete from it retry each item that failed, with the stamp
@@ -598,10 +603,25 @@ pub fn retry_spec(original: &JobSpec, failed: &[ItemFailure]) -> Option<JobSpec>
                 given: Vec::new(),
             })
         }
+        JobSpec::RenameMany { .. } => {
+            let items: Vec<_> = failed.iter().filter_map(new_name).collect();
+            (!items.is_empty()).then_some(JobSpec::RenameMany {
+                items,
+                before: None,
+            })
+        }
         JobSpec::Rename { .. } | JobSpec::Create { .. } | JobSpec::Pack(_) | JobSpec::Undo(_) => {
             (!failed.is_empty()).then(|| original.clone())
         }
     }
+}
+
+/// The name that the item of `failure` did not get, where it is now.
+fn new_name(failure: &ItemFailure) -> Option<NewName> {
+    Some(NewName {
+        path: failure.source.clone()?,
+        name: failure.target.as_ref()?.file_name()?.to_str()?.to_owned(),
+    })
 }
 
 /// Whether one of `failed` names the item at `location` in the trash as its source, for a reason
@@ -1033,6 +1053,7 @@ mod tests {
             (FailureReason::UnseenThere, "unseen_there"),
             (FailureReason::ArchiveReadOnly, "archive_read_only"),
             (FailureReason::TrashRefused, "trash_refused"),
+            (FailureReason::LeftAside, "left_aside"),
             (FailureReason::TempLeftBehind, "temp_left_behind"),
             (FailureReason::CopyKept(CopyFound::SAME), "copy_kept"),
             (FailureReason::CopyPartlyDeleted, "copy_partly_deleted"),

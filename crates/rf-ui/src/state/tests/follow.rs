@@ -1,7 +1,7 @@
 //! What goes on under its new name when a job renames a folder: tabs, their histories, closed tabs,
 //! favorites, recent folders, and the folders' views.
 
-use rf_jobs::{JobEvent, JobReport, JobSpec, MovedItem, UndoRecord};
+use rf_jobs::{JobEvent, JobReport, JobSpec, MovedItem, NewName, UndoRecord};
 
 use super::jobs::finish;
 use super::*;
@@ -133,6 +133,46 @@ fn a_tab_in_a_joined_folder_follows() {
     });
     assert_eq!(location(&state, LEFT), at("a/j1/j2"));
     assert_eq!(the_load(&effects).path, at("a/j1/j2"));
+}
+
+/// Two folders change names, and so do two folders in one of them: all at once, so that each place goes one
+/// step and not two.
+#[test]
+fn places_follow_names_that_change_places() {
+    let mut state = ready(vec![dir("f"), dir("g")], vec![]);
+    let effects = state.go_to(at("a/f/x"));
+    listed(&mut state, &effects, &at("a/f/x"), vec![]);
+    state.active = RIGHT;
+    let effects = state.go_to(at("a/g"));
+    listed(&mut state, &effects, &at("a/g"), vec![]);
+    let items = [
+        ("a/f/x", "a/f/y"),
+        ("a/f/y", "a/f/x"),
+        ("a/f", "a/g"),
+        ("a/g", "a/f"),
+    ];
+    let spec = JobSpec::RenameMany {
+        items: items
+            .iter()
+            .map(|(from, to)| NewName {
+                path: at(from),
+                name: to.rsplit('/').next().unwrap().to_owned(),
+            })
+            .collect(),
+        before: None,
+    };
+    let items = items.map(|(from, to)| MovedItem {
+        from: at(from),
+        to: at(to),
+    });
+    let _ = finish(&mut state, 1, &spec, JobWork::Rename, |report| {
+        report.outputs = ["a/g/y", "a/g/x", "a/g", "a/f"].map(at).to_vec();
+        report.undo = Some(UndoRecord::RenamedMany {
+            items: items.to_vec(),
+        });
+    });
+    assert_eq!(location(&state, LEFT), at("a/g/y"));
+    assert_eq!(location(&state, RIGHT), at("a/f"));
 }
 
 /// The watch of the folder tells that it is gone, and the tab goes to the folder above, all before the

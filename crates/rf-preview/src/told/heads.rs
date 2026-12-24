@@ -25,6 +25,7 @@ pub(super) struct Head {
     /// Whether it shows turned by a quarter.
     pub(super) turned: bool,
     pub(super) taken: Option<Moment>,
+    pub(super) camera: Option<String>,
 }
 
 /// What the picture says, which is called one of `kind`.
@@ -61,6 +62,7 @@ pub(super) fn read<R: Read + Seek>(from: &mut Bounded<'_, R>, kind: PictureKind)
     Facts {
         size,
         taken: head.taken,
+        camera: head.camera.map(Into::into),
         ..Facts::default()
     }
 }
@@ -99,6 +101,19 @@ pub(super) fn size(tags: Tags<'_>, at: u32, (width, height): (u16, u16)) -> Opti
     Some((side(width)?, side(height)?))
 }
 
+/// The text that `entry` of a file leads to, up to its end or to the first NUL. One of four bytes or
+/// fewer, which stands in the entry itself, is no name of a camera.
+fn text<R: Read + Seek>(from: &mut Bounded<'_, R>, entry: Entry<'_>) -> Option<Vec<u8>> {
+    const LONGEST: u32 = 256;
+    let count = Some(entry.count).filter(|count| *count > 4)?;
+    from.go_to(entry.place()?.into());
+    let count = u64::from(count.min(LONGEST));
+    let mut text = from.next(count, count)?;
+    let end = text.iter().position(|byte| *byte == 0);
+    text.truncate(end.unwrap_or(text.len()));
+    Some(text)
+}
+
 impl Head {
     /// Takes what a camera wrote into `block`.
     pub(super) fn camera(&mut self, block: &[u8]) {
@@ -107,7 +122,13 @@ impl Head {
             .first()
             .and_then(|first| tags.entry(first, tag::TURN)?.number());
         self.turned = turn.is_some_and(facts::is_quarter);
+        self.note(tags);
+    }
+
+    /// Takes from `tags` when a photo was taken, and by what.
+    fn note(&mut self, tags: Tags<'_>) {
         self.taken = facts::when(tags);
+        self.camera = tags.first().and_then(|first| facts::camera_of(tags, first));
     }
 
     /// The JPEG that begins at `begin`.
@@ -277,6 +298,9 @@ impl Head {
             .entry(0, tag::TURN)
             .and_then(Entry::number)
             .is_some_and(facts::is_quarter);
+        let mut named = |tag| text(from, first.entry(0, tag).filter(|entry| entry.kind == 2)?);
+        let (maker, model) = (named(tag::MAKER), named(tag::MODEL));
+        self.camera = facts::camera(maker.as_deref(), model.as_deref());
         let mut larger = |size: Option<(u32, u32)>| {
             if raw && size.map_or(0, area) > self.size.map_or(0, area) {
                 self.size = size;
@@ -338,7 +362,7 @@ impl Head {
         from.seek(SeekFrom::Start(0)).ok()?;
         // How it shows is said above: what the camera wrote of it does not count here.
         let block = facts::of_heif(&mut BufReader::new(from))?;
-        self.taken = facts::when(Tags::of(&block)?);
+        self.note(Tags::of(&block)?);
         Some(())
     }
 }

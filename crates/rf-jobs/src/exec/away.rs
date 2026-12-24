@@ -225,6 +225,7 @@ impl Ctx<'_> {
                 pack.sources.iter().for_each(note);
             }
             JobSpec::ComposeNames { items, .. } => items.iter().for_each(note),
+            JobSpec::RenameMany { items, .. } => items.iter().for_each(|item| note(&item.path)),
             JobSpec::Undo(
                 record @ (UndoRecord::Moved { .. }
                 | UndoRecord::Copied { .. }

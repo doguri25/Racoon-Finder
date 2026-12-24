@@ -18,7 +18,7 @@ use rf_vfs::{DiskId, NameFolding, Vfs, is_within};
 use serde::{Deserialize, Serialize};
 
 use crate::exec::Missing;
-use crate::spec::{JobSpec, SymlinkMode, TransferMode};
+use crate::spec::{JobSpec, NewName, SymlinkMode, TransferMode};
 use crate::undo::UndoRecord;
 
 /// Which long jobs run at the same time.
@@ -98,6 +98,7 @@ impl JobSpec {
                 .any(|copy| is_in(&copy.original) || is_in(&copy.made.path)),
             JobSpec::Rename { from, to } => is_in(from) || is_in(to),
             JobSpec::ComposeNames { items, .. } => items.iter().any(is_in),
+            JobSpec::RenameMany { items, .. } => items.iter().any(|item| is_in(&item.path)),
             JobSpec::Create { parent, .. } => is_in(parent),
             JobSpec::MakeLink { links } => links.iter().any(|(_, at, _)| is_in(at)),
             JobSpec::Pack(pack) => pack.sources.iter().chain([&pack.target]).any(is_in),
@@ -141,6 +142,13 @@ impl Claims {
             }
             JobSpec::ComposeNames { items, .. } => {
                 paths.written.extend(items.iter().map(of_disk));
+            }
+            JobSpec::RenameMany { items, .. } => {
+                let new = |item: &NewName| item.path.parent()?.join(&item.name).ok();
+                let ends = items
+                    .iter()
+                    .flat_map(|item| [Some(of_disk(&item.path)), new(item)]);
+                paths.written.extend(ends.flatten());
             }
             JobSpec::Pack(pack) => {
                 paths.read.extend(pack.sources.iter().map(of_disk));

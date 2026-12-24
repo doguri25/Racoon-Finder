@@ -83,6 +83,35 @@ impl Moved {
         }
     }
 
+    /// Where `places` are after `renames`, all done at once: each item has the name of its target, in the
+    /// folder it was in, wherever that is now. So the names of two may have changed places
+    /// ([`UndoRecord::RenamedMany`]).
+    fn at_once<'a>(renames: &[(&VPath, &VPath)], places: impl Iterator<Item = &'a VPath>) -> Moved {
+        let given: HashMap<Cow<'_, str>, &VPath> = renames
+            .iter()
+            .map(|(from, to)| (path_key(from), *to))
+            .collect();
+        let now = places
+            .filter(|place| any_holder(place, |key| given.contains_key(key)))
+            .filter_map(|place| Some((place.clone(), named_now(place, &given)?)));
+        Moved {
+            now: now.filter(|(was, now)| was != now).collect(),
+            merged: HashSet::new(),
+        }
+    }
+
+    /// [`Moved::by`] for the `renames` that the job of `report` did.
+    fn of<'a>(
+        report: &JobReport,
+        renames: &[(&VPath, &VPath)],
+        places: impl Iterator<Item = &'a VPath>,
+    ) -> Moved {
+        match report.undo {
+            Some(UndoRecord::RenamedMany { .. }) => Moved::at_once(renames, places),
+            _ => Moved::by(renames, places),
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.now.is_empty()
     }
@@ -139,7 +168,7 @@ impl Moved {
         if renames.is_empty() && removed.is_empty() && report.moved_before.is_empty() {
             return Moved::default();
         }
-        let mut moved = Moved::by(&renames, places.clone());
+        let mut moved = Moved::of(report, &renames, places.clone());
         moved.folders(removed, made, &renames, asked, places.clone());
         moved.before(report, removed, places);
         moved
@@ -251,6 +280,32 @@ fn ends(item: &MovedItem) -> (&VPath, &VPath) {
     (&item.from, &item.to)
 }
 
+/// Where the items of [`UndoRecord::RenamedMany`] are now, in their order. The record has each by its new
+/// name in the folder it was in, which may have another name itself.
+pub(super) fn now_of(items: &[MovedItem]) -> Vec<VPath> {
+    let given: HashMap<Cow<'_, str>, &VPath> = items
+        .iter()
+        .map(|item| (path_key(&item.from), &item.to))
+        .collect();
+    let now = |item: &MovedItem| named_now(&item.from, &given).unwrap_or_else(|| item.to.clone());
+    items.iter().map(now).collect()
+}
+
+/// Where `path` is now that the items `given`, by the keys of their paths, have the names of these targets;
+/// `None` when neither it nor a folder it is in has got one.
+fn named_now(path: &VPath, given: &HashMap<Cow<'_, str>, &VPath>) -> Option<VPath> {
+    let Some(parent) = path.parent() else {
+        return Some(VPath::archive(&named_now(&path.holder()?, given)?));
+    };
+    let to = given.get(&path_key(path));
+    match (named_now(&parent, given), to) {
+        (None, None) => None,
+        (None, Some(to)) => Some((*to).clone()),
+        (Some(folder), None) => folder.join(path.file_name()?).ok(),
+        (Some(folder), Some(to)) => folder.join(to.file_name()?).ok(),
+    }
+}
+
 /// Where `path` is after `from` became `to`; `None` when it is neither that nor in it.
 fn after(path: &VPath, from: &VPath, to: &VPath) -> Option<VPath> {
     // As they mostly are written; a path that is deeper than `from` cannot be the same.
@@ -287,7 +342,7 @@ impl AppState {
             if !other {
                 places.extend(self.kept_folders());
             }
-            let moved = Moved::by(&renames, places.iter());
+            let moved = Moved::of(report, &renames, places.iter());
             if !moved.is_empty() {
                 self.take_back(&moved, report.id);
                 effects = self.tabs_follow(&moved, other);

@@ -12,6 +12,7 @@ mod lately;
 mod link;
 mod pack;
 mod partial;
+mod rename;
 mod repack;
 mod scan;
 mod shortcuts;
@@ -60,6 +61,7 @@ pub use self::ahead::LargeFiles;
 pub use self::away::{Missing, Patience};
 pub use self::partial::Checkpoints;
 pub(crate) use self::partial::remove_left;
+pub(crate) use self::rename::{let_go, settle_all, taken_back};
 
 /// The size of the buffer a file is copied through, and so of one progress step.
 pub(crate) const COPY_CHUNK: usize = 1 << 20;
@@ -246,6 +248,9 @@ fn run(ctx: &mut Ctx<'_>, spec: &JobSpec) {
             inside,
             given,
         } => compose::run_compose(ctx, items, *inside, given),
+        JobSpec::RenameMany { items, before } => {
+            rename::run_rename_many(ctx, items, before.as_deref());
+        }
         JobSpec::Create { parent, name, kind } => simple::run_create(ctx, parent, name, *kind),
         JobSpec::MakeLink { links } => link::run_make_links(ctx, links),
         JobSpec::Pack(pack) => pack::run_pack(ctx, pack),

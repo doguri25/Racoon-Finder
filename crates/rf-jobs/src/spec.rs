@@ -196,6 +196,30 @@ pub struct FolderNames {
     pub names: Vec<String>,
 }
 
+/// A new name for an item, in the folder it is in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewName {
+    pub path: VPath,
+    pub name: String,
+}
+
+/// Items of one folder whose new names go round: each gets the name of the next, and the last gets that of
+/// the first. While they get them the first is under a name of the app's, and the journal says where.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ring {
+    /// The folder, as the job calls it.
+    pub folder: VPath,
+    /// Where the folder was then.
+    pub at: VPath,
+    /// The old and the new name of each.
+    pub names: Vec<(String, String)>,
+    /// What the first is called meanwhile.
+    pub aside: String,
+    /// Whether they are to get their new names, all of the job having stepped aside that were to; else
+    /// they are to have their old ones.
+    pub forth: bool,
+}
+
 /// A volume a job works on, as the journal notes it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct KnownVolume {
@@ -432,6 +456,18 @@ pub enum JobSpec {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         given: Vec<FolderNames>,
     },
+    /// Gives each of `items` its new name (REN-05), one that another of them has too. Nothing is ever
+    /// replaced: an item whose name is taken by one that keeps it fails with `AlreadyExists`. Items may be
+    /// in folders among the others. Its kind is [`JobKind::Rename`], and the report's undo record is
+    /// [`UndoRecord::RenamedMany`].
+    RenameMany {
+        items: Vec<NewName>,
+        /// The rings of the runs of this job that were cut off (`JobEngine::resubmit_recovered` sets it):
+        /// the job does what they left, and its undo is of what they did too. `None`, and not written, for
+        /// every other job.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<Vec<Ring>>,
+    },
     Create {
         parent: VPath,
         name: OsString,
@@ -553,7 +589,9 @@ impl JobSpec {
             Self::Delete(_) | Self::DeleteCopies(_) | Self::DeleteFromTrash { .. } => {
                 JobKind::Delete
             }
-            Self::Rename { .. } | Self::ComposeNames { .. } => JobKind::Rename,
+            Self::Rename { .. } | Self::ComposeNames { .. } | Self::RenameMany { .. } => {
+                JobKind::Rename
+            }
             Self::Create { .. } => JobKind::Create,
             Self::MakeLink { .. } => JobKind::Link,
             Self::Pack(_) => JobKind::Pack,
@@ -606,6 +644,14 @@ impl JobSpec {
         }
     }
 
+    /// The rings that runs of this job before it left ([`Ring`]).
+    pub(crate) fn rings_left(&self) -> Vec<Ring> {
+        match self {
+            Self::RenameMany { before, .. } => before.clone().unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether the job can run again as this spec says, after a crash cut it off. It cannot when it
     /// was to lock an archive: the journal has no password, and the archive would be an open one.
     pub fn can_run_again(&self) -> bool {
@@ -615,7 +661,7 @@ impl JobSpec {
     /// Whether the job writes a journal. A rename or a create is one atomic step and needs
     /// none; a transfer or a delete works through many items one by one and keeps one, and so
     /// does an undo, which may move, copy or trash as many, and a job that makes several
-    /// links or joins the letters of many names. A link job leaves no temporary file for recovery to
+    /// links, gives many names or joins the letters of many. A link job leaves no temporary file for recovery to
     /// remove; its journal lines let
     /// the next start say that it was cut off. Run again, it numbers the links that were made
     /// already, as a copy under `ConflictPolicy::AutoRename` does. The jobs on the trash keep
@@ -628,6 +674,7 @@ impl JobSpec {
             | Self::DeleteCopies(_)
             | Self::MakeLink { .. }
             | Self::ComposeNames { .. }
+            | Self::RenameMany { .. }
             | Self::Pack(_)
             | Self::Undo(_) => true,
             _ => false,

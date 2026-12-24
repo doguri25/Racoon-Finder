@@ -82,13 +82,15 @@ use rf_vfs::Vfs;
 
 use crate::claims::{self, Claims, MOST_TOGETHER, Scheduling};
 use crate::control::Control;
-use crate::exec::{Checkpoints, ExecEnv, ExecEvent, LargeFiles, Missing, execute, remove_left};
+use crate::exec::{
+    Checkpoints, ExecEnv, ExecEvent, LargeFiles, Missing, execute, let_go, remove_left, settle_all,
+};
 use crate::id::JobId;
 use crate::journal::{self, IncompleteJob, JournalHandle, Record, Recovered};
 use crate::progress::Progress;
 use crate::report::{FailureReason, ItemFailure, JobReport, Outcome, Stage, Totals};
 use crate::resolver::Resolver;
-use crate::spec::{JobKind, JobSpec, Partial};
+use crate::spec::{JobKind, JobSpec, Partial, Ring};
 use crate::undo::{HistoryOrder, UNDO_LIMIT, UndoHistory, UndoRecord};
 
 /// How many queued jobs a worker looks at for one that can start. Those behind them wait.
@@ -164,6 +166,7 @@ impl LanePolicy for DefaultLanes {
     fn lane(&self, spec: &JobSpec) -> LaneId {
         match spec {
             JobSpec::ComposeNames { items, .. } if items.len() > QUICK_NAMES => LaneId::MAIN,
+            JobSpec::RenameMany { items, .. } if items.len() > QUICK_NAMES => LaneId::MAIN,
             JobSpec::Undo(UndoRecord::RenamedMany { items }) if items.len() > QUICK_NAMES => {
                 LaneId::MAIN
             }
@@ -178,6 +181,7 @@ impl LanePolicy for DefaultLanes {
             | JobSpec::Create { .. }
             | JobSpec::MakeLink { .. }
             | JobSpec::ComposeNames { inside: false, .. }
+            | JobSpec::RenameMany { .. }
             | JobSpec::Undo(
                 UndoRecord::Renamed { .. }
                 | UndoRecord::RenamedMany { .. }
@@ -610,7 +614,8 @@ impl JobEngine {
             let job = state.queue.remove(index);
             state.announce_queue();
             state.end_unrun(&job, true);
-            self.shared.remove_left(&mut state, job.spec.left());
+            let (left, rings) = (job.spec.left(), job.spec.rings_left());
+            self.shared.remove_left(&mut state, left, rings);
             self.shared.job_ready.notify_all();
             return true;
         }
@@ -654,7 +659,9 @@ impl JobEngine {
             return false;
         };
         state.note_dismissed(id);
-        self.shared.remove_left(&mut state, job.partials);
+        let mut rings = job.spec.rings_left();
+        rings.extend(job.rings);
+        self.shared.remove_left(&mut state, job.partials, rings);
         true
     }
 
@@ -993,7 +1000,12 @@ impl Shared {
             && state
                 .running_mut(id)
                 .is_some_and(|job| job.cancelled == Some(CancelledBy::Shutdown));
-        if journaled && !cut_off {
+        // One with an item that stays aside is found again at the next start, which sees to it.
+        let left_aside = report
+            .failures
+            .iter()
+            .any(|failure| failure.reason == Some(FailureReason::LeftAside));
+        if journaled && !cut_off && !left_aside {
             journal.append(Record::Finished {
                 job: id,
                 outcome: Some(report.outcome),
@@ -1069,6 +1081,7 @@ impl Shared {
                 journal::remove_orphans(&self.vfs, job.id, &job.temp_dirs, &job.partials);
             temp_files_removed += removed;
             job.unswept = unswept;
+            settle_all(&self.vfs, &job.rings);
         }
         let mut state = self.lock();
         state.recovered.clone_from(&jobs);
@@ -1078,15 +1091,17 @@ impl Shared {
         });
     }
 
-    /// Removes the large files `left` by a job that is not to run again, on a thread of its own, which
-    /// the shutdown waits for as for the journal's. When the system starts none, they stay.
-    fn remove_left(&self, state: &mut State, left: Vec<Partial>) {
-        if left.is_empty() {
+    /// Removes the large files `left` by a job that is not to run again, and gives the items of its `rings`
+    /// that are still aside a name of their own, on a thread of its own, which the shutdown waits for as
+    /// for the journal's. When the system starts none, they stay.
+    fn remove_left(&self, state: &mut State, left: Vec<Partial>, rings: Vec<Ring>) {
+        if left.is_empty() && rings.is_empty() {
             return;
         }
         let vfs = self.vfs.clone();
         let removal = spawn_thread("rf-jobs-removal".to_owned(), move || {
             remove_left(&vfs, &left);
+            let_go(&vfs, &rings);
         });
         state.journal_threads.extend(removal);
     }

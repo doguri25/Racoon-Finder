@@ -19,6 +19,12 @@ name-is-dots = ‘.’ and ‘..’ can't be used as names
 names-quoted = “{ $name }”
 names-more = and { $count } more
 
+# The notice after many names were changed.
+names-renamed = { $count ->
+        [one] Renamed 1 item
+       *[other] Renamed { $count } items
+    }
+
 ## Joining split names (I18N-04): the window that Join Split Names… of the menu opens, and the
 ## notice at the end.
 

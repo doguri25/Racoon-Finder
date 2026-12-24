@@ -9,6 +9,7 @@ use rf_core::{Entry, EntryKind, VPath};
 use rf_jobs::{JobReport, UndoRecord};
 use rf_vfs::composed;
 
+use super::follow::now_of;
 use super::{AppState, Effect};
 use crate::dialogs::{Confirm, Modal};
 
@@ -60,10 +61,10 @@ pub(crate) fn is_split(entry: &Entry) -> bool {
 pub(super) fn renamed_items(report: &JobReport) -> Option<Vec<VPath>> {
     use rf_jobs::JobSpec;
     match (&report.spec, &report.undo) {
-        (JobSpec::ComposeNames { .. }, _) => Some(report.outputs.clone()),
-        (JobSpec::Undo(_), Some(UndoRecord::RenamedMany { items })) => {
-            Some(items.iter().map(|item| item.to.clone()).collect())
+        (JobSpec::ComposeNames { .. } | JobSpec::RenameMany { .. }, _) => {
+            Some(report.outputs.clone())
         }
+        (JobSpec::Undo(_), Some(UndoRecord::RenamedMany { items })) => Some(now_of(items)),
         _ => None,
     }
 }

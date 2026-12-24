@@ -84,6 +84,7 @@ failure-link-not-local = Links can only be made on this computer's drives
 failure-link-needs-privilege = To make symbolic links, turn on Developer Mode or run as administrator
 failure-link-target-missing = What the link points to is missing
 failure-changed-since-linked = Not undone: the link changed or another item took its place
+failure-left-aside = It is left under a temporary name, and gets its own back when you undo this or restart the app
 failure-temp-left-behind = A temporary file couldn't be deleted and is left behind
 # A file to unpack is no archive, and an item in an archive cannot be unpacked.
 failure-no-archive = It isn't an archive or is in a format that can't be read here
