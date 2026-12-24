@@ -316,7 +316,27 @@ fn read_streams_report_the_ranges_of_their_own_file() {
             .as_ref()
             .is_none_or(|found| found.len == 2 + (4 << 20))
     );
-    assert_eq!(found.map(|found| found.ranges), sparse);
+    // The disk may have made more room for the data since the first question (ReFS does), but
+    // the hole is there and the data is in the ranges.
+    assert_eq!(found.is_some(), sparse.is_some());
+    if let (Some(found), Some(sparse)) = (found, sparse) {
+        for data in &sparse {
+            assert!(
+                found
+                    .ranges
+                    .iter()
+                    .any(|range| range.start <= data.start && data.end <= range.end),
+                "{data:?} is missing in {:?}",
+                found.ranges
+            );
+        }
+        let kept: u64 = found
+            .ranges
+            .iter()
+            .map(|range| range.end - range.start)
+            .sum();
+        assert!(kept < found.len, "no hole in {:?}", found.ranges);
+    }
     // The stream is still at its start.
     let mut first = [0; 1];
     reader.read_exact(&mut first).unwrap();
