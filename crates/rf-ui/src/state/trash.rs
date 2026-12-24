@@ -185,13 +185,16 @@ impl AppState {
         self.relist_shell(ShellPlace::Trash)
     }
 
-    /// The window came to the front: the tabs that show the trash, which cannot be watched, list
-    /// it again, so that what another app put in it or took out shows.
+    /// The window came to the front: the tabs that show the trash or a collection, which cannot be
+    /// watched, list it again, so that what another app put in the trash or took out, or did to an
+    /// item of the collection, shows.
     pub fn window_focused(&mut self) -> Vec<Effect> {
         if self.quitting {
             return Vec::new();
         }
-        self.relist_shell(ShellPlace::Trash)
+        let mut effects = self.relist_shell(ShellPlace::Trash);
+        effects.extend(self.relist_collections());
+        effects
     }
 
     /// What `command` does in pane `side` when the pane shows a place of the shell, in the

@@ -59,7 +59,7 @@ fn only_the_items_own_name_counts_in_a_list_of_what_is_below() {
     models.set_mark_split_names(true);
     let view = models.view(&state.panes()[LEFT], true);
     let marked: Vec<(String, bool)> = slint::Model::iter(&view.rows)
-        .map(|row| (row.name.to_string(), row.split))
+        .map(|row| (row.name.to_string(), row.tag == 1))
         .collect();
     assert_eq!(marked.len(), 2);
     for (name, split) in marked {

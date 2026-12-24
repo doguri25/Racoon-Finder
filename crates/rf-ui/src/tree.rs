@@ -30,16 +30,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rf_core::{Attributes, Entry, EntryKind, Os, VPath};
 use rf_vfs::{SortSpec, VisibilityFilter, sort_entries};
 
+use crate::collections::collection_at;
 use crate::facts::Known;
 use crate::loader::LoadRequest;
 use crate::pane::{Row, next_generation, search_key};
 
 /// Whether `path` is a folder whose folders the tree shows below it: every folder but a place of
-/// the shell (`shell://trash`, `shell://computer`, NAV-16), which is a root without a chevron
-/// and is never listed by the tree (the trash's items are not its folders, and a drive of the
-/// computer is a root of its own).
+/// the shell (`shell://trash`, `shell://computer`, NAV-16) and a collection, which are roots
+/// without a chevron and are never listed by the tree (the trash's items are not its folders, a
+/// drive of the computer is a root of its own, and what a collection keeps is elsewhere).
 pub fn holds_folders(path: &VPath) -> bool {
-    rf_vfs::ShellPlace::of(path).is_none()
+    rf_vfs::ShellPlace::of(path).is_none() && collection_at(path).is_none()
 }
 
 /// A node's place in its [`Tree`]; it stays the same until [`Tree::set_roots`] starts a new
@@ -546,6 +547,7 @@ impl Tree {
             sort: SortSpec::default(),
             deep: None,
             known: Known::default(),
+            kept: None,
         }
     }
 

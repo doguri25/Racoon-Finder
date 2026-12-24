@@ -698,6 +698,25 @@ impl Tab {
         moved.apply(&mut self.location).then(|| self.reload())
     }
 
+    /// The places `gone` are no more: the tab keeps none of them. When it shows one, the request for
+    /// where it goes, which is where it was before, else the folder after, else `home`.
+    fn forget(&mut self, gone: &HashSet<VPath>, home: Option<&VPath>) -> Option<LoadRequest> {
+        self.history.retain(|place| !gone.contains(&place.folder));
+        self.stands_in_for.take_if(|folder| gone.contains(folder));
+        if !gone.contains(&self.location) {
+            return None;
+        }
+        let next = self
+            .history
+            .leave()
+            .or_else(|| home.cloned().map(TabPlace::from));
+        Some(match next {
+            Some(next) => self.load(next),
+            // With nowhere to go it says that the place is not there.
+            None => self.reload(),
+        })
+    }
+
     /// Goes to the folder after this one; `None` when there is none.
     pub fn go_forward(&mut self) -> Option<LoadRequest> {
         let next = self.history.go_forward(self.place())?;
@@ -1086,6 +1105,8 @@ impl Tab {
             sort: self.view.sort,
             deep: self.deep_request(),
             known: self.known.clone(),
+            // The window's state puts them in (`AppState::settle_views`).
+            kept: None,
         }
     }
 
@@ -1306,6 +1327,29 @@ impl Pane {
         self.tabs
             .iter_mut()
             .filter_map(|tab| Some((tab.generation, tab.follow(moved)?)))
+            .collect()
+    }
+
+    /// The places `gone` are no more: no tab keeps one, nor a closed one, which goes when it has no
+    /// other place. The requests of the tabs that showed one, for where they go ([`Tab::forget`]).
+    pub(crate) fn forget(
+        &mut self,
+        gone: &HashSet<VPath>,
+        home: Option<&VPath>,
+    ) -> Vec<LoadRequest> {
+        self.closed.retain_mut(|closed| {
+            closed.history.retain(|place| !gone.contains(&place.folder));
+            if gone.contains(&closed.place.folder) {
+                match closed.history.leave() {
+                    Some(place) => closed.place = place,
+                    None => return false,
+                }
+            }
+            true
+        });
+        self.tabs
+            .iter_mut()
+            .filter_map(|tab| tab.forget(gone, home))
             .collect()
     }
 

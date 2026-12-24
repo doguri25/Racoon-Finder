@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use rf_core::{AppPaths, InstallMode, Os};
 use rf_ledger::{CleanupAction, CleanupReport, LedgerError, SystemBackend};
 
-use crate::{settings, words};
+use crate::{collections, settings, words};
 
 /// The name of the uninstaller the Windows installer puts beside the executable.
 pub const UNINSTALLER: &str = "unins000.exe";
@@ -156,15 +156,27 @@ pub fn report_lines(report: &CleanupReport) -> Vec<String> {
     lines
 }
 
-/// Copies the settings of the app to `to` (or the first free name after it, [`back_up`]).
-/// `Ok(None)` when there are no settings to copy. Nothing is changed when it fails, and the
-/// caller then stops: nothing is deleted before the backup is made.
-pub fn back_up_settings(paths: &AppPaths, to: &Path) -> io::Result<Option<PathBuf>> {
-    back_up(
-        &paths.config_dir().join(settings::FILE_NAME),
-        to,
-        paths.owned_paths(),
-    )
+/// The files that a backup of the settings to `to` copies, each with the name of its copy: the
+/// settings, and the collections beside them when there are any.
+pub fn backups(paths: &AppPaths, to: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let settings = paths.config_dir().join(settings::FILE_NAME);
+    let kept = collections::FILE.path(paths.config_dir());
+    let mut files = vec![(settings, to.to_path_buf())];
+    if kept.exists() {
+        files.push((kept, with_suffix(to, "-collections")));
+    }
+    files
+}
+
+/// Copies the settings of the app to `to` and the collections beside it ([`backups`]), each to the
+/// first free name after its own ([`back_up`]). The copies; none when there is nothing to copy.
+/// Nothing is changed when it fails, and the caller then stops: nothing is deleted before the
+/// backup is made.
+pub fn back_up_settings(paths: &AppPaths, to: &Path) -> io::Result<Vec<PathBuf>> {
+    let files = backups(paths, to).into_iter();
+    files
+        .filter_map(|(from, to)| back_up(&from, &to, paths.owned_paths()).transpose())
+        .collect()
 }
 
 /// How far [`remove`] got.
@@ -288,8 +300,13 @@ fn numbered(path: &Path, number: u32) -> PathBuf {
     if number <= 1 {
         return path.to_path_buf();
     }
+    with_suffix(path, &format!("-{number}"))
+}
+
+/// `path` with `suffix` before its extension.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_stem().map(OsString::from).unwrap_or_default();
-    name.push(format!("-{number}"));
+    name.push(suffix);
     if let Some(extension) = path.extension() {
         name.push(".");
         name.push(extension);
@@ -500,13 +517,23 @@ mod tests {
         // A backup of an earlier removal is not written over.
         std::fs::write(&to, "older").expect("older");
 
-        let copy = back_up_settings(&paths, &to)
-            .expect("copied")
-            .expect("a copy");
+        // The collections go with them.
+        let kept = collections::FILE.path(paths.config_dir());
+        std::fs::write(kept, "version = 1\n").expect("collections");
+
+        let copies = back_up_settings(&paths, &to).expect("copied");
+
+        let [copy, collections] = copies.as_slice() else {
+            panic!("two copies: {}", copies.len());
+        };
+        assert_eq!(
+            std::fs::read_to_string(collections).expect("copy"),
+            "version = 1\n"
+        );
 
         assert_eq!(std::fs::read_to_string(&to).expect("kept"), "older");
         assert_eq!(
-            std::fs::read_to_string(&copy).expect("copy"),
+            std::fs::read_to_string(copy).expect("copy"),
             "theme = \"dark\"\n"
         );
         assert_ne!(
@@ -530,7 +557,8 @@ mod tests {
         let paths = installed_under(root.path());
         paths.ensure_dirs().expect("folders");
         let to = root.path().join("b.toml");
-        assert_eq!(back_up_settings(&paths, &to).expect("no error"), None);
+        let none: [PathBuf; 0] = [];
+        assert_eq!(back_up_settings(&paths, &to).expect("no error"), none);
         assert!(!to.exists());
     }
 }

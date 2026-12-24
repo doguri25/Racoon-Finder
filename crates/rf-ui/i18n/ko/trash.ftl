@@ -55,6 +55,7 @@ shell-blocked =
     { $place ->
         [trash] 휴지통에서는
         [archive] 이 압축 파일 안에서는
+        [collection] 모음에서는
        *[computer] 내 PC에서는
     } { $what ->
         [new_folder] 새 폴더를 만들
@@ -79,6 +80,7 @@ shell-blocked =
         [flat_view] 하위 항목을 모아 볼
         [search] 하위 폴더를 찾아볼
         [pack] 압축할
+        [collect] 모음에 담을
        *[favorite] 즐겨찾기에 추가할
     } 수 없습니다. { $place ->
         [trash] 항목은 복원하거나 영구 삭제할 수 있습니다.
@@ -90,8 +92,10 @@ shell-blocked =
             [share] 먼저 폴더로 복사하세요.
             [link] 먼저 폴더로 복사하세요.
             [pack] 먼저 폴더로 복사하세요.
+            [collect] 먼저 폴더로 복사하세요.
            *[other] 폴더에 있는 ZIP과 7z(나뉜 것 제외)만 안을 고칠 수 있습니다.
         }
+        [collection] 모음은 여러 곳에 있는 항목을 모아 보여 줄 뿐 폴더가 아닙니다.
        *[computer] 드라이브를 열면 그 안에서 할 수 있습니다.
     }
 

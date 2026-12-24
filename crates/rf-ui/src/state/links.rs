@@ -95,8 +95,8 @@ impl AppState {
 
     /// Entry `index` of 링크 만들기 ▸ was chosen, for the items a command acts on in the active
     /// pane: links to them in the folder it shows, or with `pick` (Shift held) in a folder the
-    /// picker finds, as always in a list of what is below a folder, whose items are in folders
-    /// of their own. An entry that is off says why and makes nothing.
+    /// picker finds, as always in a list of what is below a folder and in a collection, whose items
+    /// are in folders of their own. An entry that is off says why and makes nothing.
     pub fn make_links(&mut self, index: usize, pick: bool) -> Vec<Effect> {
         if let Some(refused) = self.blocked_here(self.active, Blocked::Link) {
             return refused;
@@ -119,7 +119,7 @@ impl AppState {
         if targets.is_empty() {
             return Vec::new();
         }
-        if pick || self.tab(side).deep().is_some() {
+        if pick || self.tab(side).gathers() {
             return self.open_link_picker(side, choice.kind);
         }
         let folder = self.tab(side).location().clone();

@@ -1,0 +1,599 @@
+//! The list of a collection ([`crate::collections`]): each of its items is looked at where it is, on
+//! whatever drive. An item that is not there any more has a row too, which says so
+//! ([`Entry::missing`]).
+//!
+//! The drives are asked apart, each by threads of its own, so that one that does not answer (a server
+//! that is gone, a disk that spins up) holds up its own items alone. What is not known after
+//! [`PATIENCE`] shows by its name, and is filled in when the answer comes. Nothing watches the items.
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use rf_core::{Entry, EntryKind, ErrorKind, Missing, VPath};
+use rf_vfs::{CancelToken, Change, Vfs};
+
+use super::{LoadEvent, LoadRequest, Worker, emit, why_missing};
+use crate::collections::{Items, Kept, MOST_ITEMS, row_name};
+use crate::pane::put_in_order;
+
+/// How long the list waits for its items before it shows those it knows.
+const PATIENCE: Duration = Duration::from_secs(1);
+/// How often what came in since is shown, and how often a tab that left is noticed.
+const TICK: Duration = Duration::from_millis(100);
+/// The most threads that ask one drive: a server answers several questions at once.
+const ASK_ONE_DRIVE: usize = 4;
+/// So many items of a drive make another thread for it worth its while.
+const ITEMS_FOR_ONE: usize = 64;
+/// The most drives that are asked apart; those beyond are asked together.
+const DRIVES: usize = 32;
+
+/// The row of `item` by what is kept of it alone.
+fn row_of(item: &Kept) -> Entry {
+    let kind = if item.dir {
+        EntryKind::Dir
+    } else {
+        EntryKind::File
+    };
+    let mut entry = Entry::new(row_name(&item.path), kind);
+    entry.label = item.path.file_name().map(OsStr::to_os_string);
+    entry
+}
+
+/// The row of `item` as it is now. Blocks.
+fn look(vfs: &Vfs, item: &Kept) -> Entry {
+    match vfs
+        .provider(&item.path)
+        .and_then(|provider| provider.stat(&item.path))
+    {
+        Ok(mut entry) => {
+            // By the name it is known by, whatever case or form of it the disk says.
+            entry.label = item.path.file_name().map(OsStr::to_os_string);
+            entry.name = row_name(&item.path);
+            entry
+        }
+        Err(error) => {
+            let mut entry = row_of(item);
+            entry.missing = match error.kind() {
+                ErrorKind::NotFound | ErrorKind::NotADirectory => {
+                    Some(why_missing(vfs, &item.path))
+                }
+                ErrorKind::Disconnected | ErrorKind::TimedOut => Some(Missing::Offline),
+                // It is there, and does not let itself be looked at.
+                _ => None,
+            };
+            entry
+        }
+    }
+}
+
+/// Which of `paths` can be put in a collection, and how many others cannot. Blocks.
+pub(super) fn to_keep(vfs: &Vfs, paths: &[VPath]) -> (Vec<Kept>, usize) {
+    // What is beyond the room of a collection is not worth a look.
+    let (looked_at, rest) = paths.split_at(paths.len().min(MOST_ITEMS));
+    let mut items = Vec::with_capacity(paths.len());
+    for path in looked_at {
+        // A drive has no parent.
+        if path.as_local().is_none() || path.parent().is_none() {
+            continue;
+        }
+        let found = vfs.provider(path).and_then(|provider| provider.stat(path));
+        let dir = match found {
+            Ok(entry) => entry.kind == EntryKind::Dir,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidPath
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => false,
+        };
+        let path = path.clone();
+        items.push(Kept { path, dir });
+    }
+    let gone = looked_at.len() - items.len();
+    items.extend(rest.iter().cloned().map(|path| Kept { path, dir: false }));
+    (items, gone)
+}
+
+/// What tells the drive of `path` from others by the path alone, without a look at a disk that may not
+/// answer: the drive or the share on Windows, and the folder that drives are usually mounted on
+/// elsewhere; empty for the disk of the system there.
+fn drive_of(path: &Path) -> PathBuf {
+    let parts: Vec<&OsStr> = path
+        .components()
+        .filter_map(|part| match part {
+            Component::Prefix(prefix) => Some(prefix.as_os_str()),
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    let is = |at: usize, name: &str| parts.get(at).is_some_and(|part| *part == name);
+    let taken = if cfg!(windows) || is(0, "Volumes") || is(0, "mnt") {
+        if cfg!(windows) { 1 } else { 2 }
+    } else if is(0, "media") {
+        3
+    } else if is(0, "run") && is(1, "media") {
+        4
+    } else {
+        0
+    };
+    parts.iter().take(taken).collect()
+}
+
+/// Items that are asked for together.
+#[derive(Debug, Default)]
+struct Asked {
+    /// Their places among the items.
+    places: Vec<usize>,
+    /// They are all on one drive that can be unplugged or out of reach.
+    removable: bool,
+}
+
+/// The items of each drive.
+fn by_drive(items: &[Kept]) -> Vec<Asked> {
+    let mut drives: Vec<Asked> = Vec::new();
+    let mut known: HashMap<PathBuf, usize> = HashMap::new();
+    for (at, item) in items.iter().enumerate() {
+        let drive = item.path.as_local().map(drive_of).unwrap_or_default();
+        let removable = !drive.as_os_str().is_empty();
+        let next = known.len().min(DRIVES - 1);
+        let number = *known.entry(drive).or_insert(next);
+        if number == drives.len() {
+            drives.push(Asked {
+                places: Vec::new(),
+                removable,
+            });
+        }
+        drives[number].places.push(at);
+    }
+    if known.len() > DRIVES {
+        drives[DRIVES - 1].removable = false;
+    }
+    drives
+}
+
+/// Has every item of `items` looked at, on threads of their own: each comes with its place, as soon as
+/// it is known.
+fn ask(vfs: &Vfs, items: &Arc<Items>, cancel: &CancelToken) -> Receiver<(usize, Entry)> {
+    let (tell, told) = mpsc::channel();
+    for asked in by_drive(items.list()) {
+        let hands = asked
+            .places
+            .len()
+            .div_ceil(ITEMS_FOR_ONE)
+            .min(ASK_ONE_DRIVE);
+        // The next one to ask for, and whether the drive turned out not to be there.
+        let shared = Arc::new((asked, AtomicUsize::new(0), AtomicBool::new(false)));
+        for _ in 0..hands {
+            let (vfs, items, cancel) = (vfs.clone(), Arc::clone(items), cancel.clone());
+            let (shared, tell) = (Arc::clone(&shared), tell.clone());
+            let asks = move || {
+                let (asked, next, offline) = &*shared;
+                while let Some(&at) = asked.places.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    let item = &items.list()[at];
+                    let entry = if offline.load(Ordering::Relaxed) {
+                        let mut entry = row_of(item);
+                        entry.missing = Some(Missing::Offline);
+                        entry
+                    } else {
+                        look(&vfs, item)
+                    };
+                    // Each question to a server that is gone may take long: one is enough.
+                    if asked.removable && entry.missing == Some(Missing::Offline) {
+                        offline.store(true, Ordering::Relaxed);
+                    }
+                    if tell.send((at, entry)).is_err() {
+                        return;
+                    }
+                }
+            };
+            // Without a thread the items show by what is kept of them.
+            let _ = std::thread::Builder::new()
+                .name("rf-ui-collected".into())
+                .spawn(asks);
+        }
+    }
+    told
+}
+
+impl Worker {
+    /// The work of a `request` for the collection of `items`: one [`LoadEvent::Listed`], and
+    /// [`LoadEvent::Changes`] for what is known only later.
+    pub(super) fn send_collected(&self, request: &LoadRequest, items: &Arc<Items>) {
+        let generation = request.generation;
+        let told = ask(&self.vfs, items, &self.cancel);
+        let mut left = items.list().len();
+        let mut known: Vec<Option<Entry>> = vec![None; left];
+        let start = Instant::now();
+        while left > 0 && start.elapsed() < PATIENCE {
+            match told.recv_timeout(TICK) {
+                Ok((at, entry)) => {
+                    known[at] = Some(entry);
+                    left -= 1;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if self.cancel.is_cancelled() {
+                return;
+            }
+        }
+        let mut entries: Vec<Entry> = known
+            .into_iter()
+            .zip(items.list())
+            .map(|(known, item)| known.unwrap_or_else(|| row_of(item)))
+            .collect();
+        put_in_order(&mut entries, request.sort, &request.known);
+        emit(
+            &self.shared,
+            LoadEvent::Listed {
+                generation,
+                entries,
+            },
+        );
+        while left > 0 && !self.cancel.is_cancelled() {
+            let first = match told.recv_timeout(TICK) {
+                Ok(first) => first,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            // What comes within a moment goes in one piece.
+            std::thread::sleep(TICK);
+            let changes: Vec<Change> = std::iter::once(first)
+                .chain(told.try_iter())
+                .map(|(_, entry)| Change::Upsert(entry))
+                .collect();
+            left -= changes.len();
+            if !self.cancel.is_cancelled() {
+                emit(
+                    &self.shared,
+                    LoadEvent::Changes {
+                        generation,
+                        changes,
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::mpsc::Sender;
+
+    use rf_core::{Error, Result, Scheme, VPath};
+    use rf_vfs::{
+        Capabilities, DeleteMode, Deleted, DiskSpace, LocalProvider, Provider, ReadStream,
+        RenameMode, SortSpec, WatchHandle, WatchSink, WriteMode, WriteStream,
+    };
+
+    use super::*;
+    use crate::collections::collection_path;
+    use crate::facts::Known;
+    use crate::loader::{LoadTicket, Loader};
+
+    /// How long a test waits for what should come.
+    const WAIT: Duration = Duration::from_secs(20);
+    /// How long a test waits for what should not come.
+    const QUIET: Duration = Duration::from_millis(300);
+
+    /// The disks of a test: what is asked of them, and the local one's answer, but that the names
+    /// with `held` in them wait for the test, and that nothing below `away` is there.
+    #[derive(Debug)]
+    struct Disks {
+        local: LocalProvider,
+        asked: Mutex<Vec<VPath>>,
+        gate: Mutex<Receiver<()>>,
+        away: Option<PathBuf>,
+    }
+
+    impl Disks {
+        fn new(away: Option<PathBuf>) -> (Arc<Disks>, Sender<()>) {
+            let (open, gate) = mpsc::channel();
+            let disks = Disks {
+                local: LocalProvider::new(),
+                asked: Mutex::default(),
+                gate: Mutex::new(gate),
+                away,
+            };
+            (Arc::new(disks), open)
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.lock().expect("no test panicked").len()
+        }
+    }
+
+    impl Provider for Disks {
+        fn scheme(&self) -> Scheme {
+            Scheme::Local
+        }
+
+        fn capabilities(&self, path: &VPath) -> Capabilities {
+            self.local.capabilities(path)
+        }
+
+        fn stat(&self, path: &VPath) -> Result<Entry> {
+            self.asked.lock().expect("alone").push(path.clone());
+            let name = path.shown_name().unwrap_or_default();
+            if name.to_string_lossy().contains("held") {
+                // Bounded, so that a failing test cannot leave a thread waiting for ever.
+                let _ = self.gate.lock().expect("alone").recv_timeout(WAIT);
+            }
+            let on_it = |away: &PathBuf| path.as_local().is_some_and(|at| at.starts_with(away));
+            if self.away.as_ref().is_some_and(on_it) {
+                let gone = std::io::ErrorKind::NetworkUnreachable;
+                return Err(Error::io("stat", path.clone(), gone.into()));
+            }
+            self.local.stat(path)
+        }
+
+        fn list(
+            &self,
+            dir: &VPath,
+            cancel: &CancelToken,
+            sink: &mut dyn FnMut(Vec<Entry>),
+        ) -> Result<()> {
+            self.local.list(dir, cancel, sink)
+        }
+
+        fn create_dir(&self, path: &VPath) -> Result<()> {
+            self.local.create_dir(path)
+        }
+
+        fn create_file(&self, path: &VPath) -> Result<()> {
+            self.local.create_file(path)
+        }
+
+        fn rename(&self, from: &VPath, to: &VPath, mode: RenameMode) -> Result<()> {
+            self.local.rename(from, to, mode)
+        }
+
+        fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<Deleted> {
+            self.local.delete(path, mode)
+        }
+
+        fn open_read(&self, path: &VPath) -> Result<Box<dyn ReadStream>> {
+            self.local.open_read(path)
+        }
+
+        fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>> {
+            self.local.open_write(path, mode)
+        }
+
+        fn space(&self, path: &VPath) -> Result<Option<DiskSpace>> {
+            self.local.space(path)
+        }
+
+        fn watch(&self, dir: &VPath, sink: WatchSink) -> Result<WatchHandle> {
+            self.local.watch(dir, sink)
+        }
+    }
+
+    fn at(path: &Path) -> VPath {
+        VPath::local(path).expect("a local path")
+    }
+
+    fn file(path: &Path) -> Kept {
+        Kept {
+            path: at(path),
+            dir: false,
+        }
+    }
+
+    /// Lists the collection of `items` on `disks`.
+    fn list(disks: Arc<Disks>, items: Vec<Kept>) -> (LoadTicket, Receiver<LoadEvent>) {
+        let mut vfs = Vfs::new();
+        vfs.register(disks);
+        let (tell, told) = mpsc::channel();
+        let request = LoadRequest {
+            generation: 1,
+            path: collection_path("모음"),
+            sort: SortSpec::default(),
+            deep: None,
+            known: Known::default(),
+            kept: Some(Arc::new(items.into_iter().collect())),
+        };
+        let ticket = Loader::new(vfs).request(request, move |event| {
+            // The test may have stopped listening.
+            let _ = tell.send(event);
+        });
+        (ticket, told)
+    }
+
+    /// The label of each row, its size, and why it is not there.
+    type Seen = Vec<(String, u64, Option<Missing>)>;
+
+    fn seen<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Seen {
+        let seen = entries.into_iter().map(|entry| {
+            let name = entry.shown_name().to_string_lossy().into_owned();
+            (name, entry.size, entry.missing)
+        });
+        seen.collect()
+    }
+
+    fn listed(told: &Receiver<LoadEvent>) -> Vec<Entry> {
+        match told.recv_timeout(WAIT).expect("a list") {
+            LoadEvent::Listed { entries, .. } => entries,
+            other => panic!("not a list: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_collection_lists_items_of_many_folders() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("one/sub")).expect("made");
+        std::fs::create_dir(root.join("two")).expect("made");
+        std::fs::write(root.join("one/b.txt"), "12345").expect("written");
+        std::fs::write(root.join("two/a.txt"), "1").expect("written");
+        std::fs::write(root.join("two/b.txt"), "123").expect("written");
+        let sub = Kept {
+            path: at(&root.join("one/sub")),
+            dir: true,
+        };
+        let files = ["one/b.txt", "two/a.txt", "two/b.txt"].map(|name| file(&root.join(name)));
+        let items = [vec![sub.clone()], files.to_vec()].concat();
+        let (disks, _open) = Disks::new(None);
+        let (_ticket, told) = list(disks, items);
+        let entries = listed(&told);
+        let names: Vec<_> = entries.iter().map(|entry| entry.name.clone()).collect();
+        // By name, the folder first, and two of one name are two rows, each at its own address.
+        assert_eq!(names[..2], [row_name(&sub.path), row_name(&files[1].path)]);
+        assert_eq!(names.len(), 4);
+        assert!(names.contains(&row_name(&files[0].path)));
+        assert!(names.contains(&row_name(&files[2].path)));
+        let labels: Vec<_> = seen(&entries).into_iter().map(|row| row.0).collect();
+        assert_eq!(labels, ["sub", "a.txt", "b.txt", "b.txt"]);
+        // Nothing else comes: nothing watches the items.
+        assert!(told.recv_timeout(QUIET).is_err());
+    }
+
+    #[test]
+    fn what_is_gone_is_told() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = dir.path();
+        std::fs::write(root.join("here"), "123").expect("written");
+        let away = root.join("server");
+        let items = [root.join("gone"), root.join("here"), away.join("on it")];
+        let (disks, _open) = Disks::new(Some(away));
+        let (_ticket, told) = list(disks, items.iter().map(|path| file(path)).collect());
+        assert_eq!(
+            seen(&listed(&told)),
+            [
+                ("gone".to_owned(), 0, Some(Missing::Gone)),
+                ("here".to_owned(), 3, None),
+                ("on it".to_owned(), 0, Some(Missing::Offline)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_drive_that_does_not_answer_holds_nothing_up() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = dir.path();
+        for name in ["a", "held"] {
+            std::fs::write(root.join(name), "123").expect("written");
+        }
+        let (disks, open) = Disks::new(None);
+        let items = ["a", "held"].map(|name| file(&root.join(name)));
+        let start = Instant::now();
+        let (_ticket, told) = list(disks, items.to_vec());
+        let first = seen(&listed(&told));
+        assert!(start.elapsed() >= PATIENCE, "it waits a moment for all");
+        // It shows by its name until the drive answers.
+        assert_eq!(
+            first,
+            [("a".to_owned(), 3, None), ("held".to_owned(), 0, None)]
+        );
+        open.send(()).expect("the drive waits");
+        match told.recv_timeout(WAIT).expect("the rest") {
+            LoadEvent::Changes { changes, .. } => {
+                let [Change::Upsert(entry)] = changes.as_slice() else {
+                    panic!("not the one item: {changes:?}");
+                };
+                assert_eq!(entry.name, row_name(&items[1].path));
+                assert_eq!(seen([entry]), [("held".to_owned(), 3, None)]);
+            }
+            other => panic!("not the rest: {other:?}"),
+        }
+        // That was all.
+        assert!(told.recv_timeout(QUIET).is_err());
+    }
+
+    #[test]
+    fn the_work_stops_for_a_tab_that_left() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (disks, open) = Disks::new(None);
+        // One thread asks for them, and waits at the first.
+        let items = (0..ITEMS_FOR_ONE).map(|n| file(&dir.path().join(format!("held {n}"))));
+        let (ticket, told) = list(Arc::clone(&disks), items.collect());
+        let deadline = Instant::now() + WAIT;
+        while disks.asked() == 0 {
+            assert!(Instant::now() < deadline, "nothing was asked");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(ticket);
+        // The drive answers, and nothing more is asked of it.
+        open.send(()).expect("the drive waits");
+        drop(open);
+        assert!(told.recv_timeout(QUIET).is_err(), "nothing is told");
+        while Arc::strong_count(&disks) > 1 {
+            assert!(Instant::now() < deadline, "the threads end");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The first one was asked for, and the folder above it to tell why it is not there.
+        assert!(disks.asked() <= 2, "{} questions", disks.asked());
+    }
+
+    #[test]
+    fn one_question_is_enough_for_a_server_that_is_gone() {
+        let server = if cfg!(windows) {
+            r"\\server\share"
+        } else {
+            "/mnt/server"
+        };
+        let (disks, _open) = Disks::new(Some(PathBuf::from(server)));
+        let items: Vec<Kept> = (0..20)
+            .map(|n| file(&Path::new(server).join(n.to_string())))
+            .collect();
+        let (_ticket, told) = list(Arc::clone(&disks), items);
+        let entries = listed(&told);
+        assert_eq!(entries.len(), 20);
+        let away = |entry: &Entry| entry.missing == Some(Missing::Offline);
+        assert!(entries.iter().all(away));
+        assert_eq!(disks.asked(), 1);
+    }
+
+    #[test]
+    fn the_drives_are_asked_apart() {
+        let root = if cfg!(windows) { r"\\nas\" } else { "/mnt/" };
+        let of = |drives: usize| -> Vec<Kept> {
+            let paths = (0..drives * 2).map(|n| format!("{root}{}/{n}", n % drives));
+            paths.map(|path| file(Path::new(&path))).collect()
+        };
+        let asked = by_drive(&of(3));
+        assert_eq!(asked.len(), 3);
+        assert_eq!(asked[1].places, [1, 4]);
+        assert!(asked.iter().all(|one| one.removable));
+        // The last ones share their threads, and one of them says nothing of the others.
+        let asked = by_drive(&of(DRIVES + 2));
+        assert_eq!(asked.len(), DRIVES);
+        assert_eq!(asked[DRIVES - 1].places.len(), 6);
+        assert!(!asked[DRIVES - 1].removable);
+        assert!(asked[0].removable);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drives_are_told_apart_by_their_paths() {
+        let drive = |path: &str| drive_of(Path::new(path));
+        assert_eq!(drive("/home/a/b"), drive("/etc/c"));
+        assert_ne!(drive("/mnt/nas/a"), drive("/mnt/usb/a"));
+        assert_eq!(drive("/mnt/nas/a"), drive("/mnt/nas/b/c"));
+        assert_ne!(drive("/Volumes/USB/a"), drive("/Users/a"));
+        assert_ne!(drive("/media/me/A/x"), drive("/media/me/B/x"));
+        assert_ne!(drive("/run/media/me/A/x"), drive("/run/media/me/B/x"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drives_are_told_apart_by_their_paths() {
+        let drive = |path: &str| drive_of(Path::new(path));
+        assert_eq!(drive(r"C:\a\b"), drive(r"C:\c"));
+        assert_ne!(drive(r"C:\a"), drive(r"D:\a"));
+        assert_ne!(drive(r"\\server\one\a"), drive(r"\\server\two\a"));
+        assert_eq!(drive(r"\\server\one\a"), drive(r"\\server\one\b\c"));
+    }
+}

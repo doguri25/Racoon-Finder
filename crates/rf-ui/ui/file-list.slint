@@ -19,7 +19,7 @@ import { Icon, StateBadge } from "icons.slint";
 import { FileHead, ColumnView } from "file-head.slint";
 import { ScrollCue, EdgeScroll, SelectBox } from "widgets.slint";
 import { AppMenuArea } from "menu.slint";
-import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt, SplitTag } from "list-parts.slint";
+import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt, RowTag, TagWords, TagSizes } from "list-parts.slint";
 import { Tr } from "tr.slint";
 
 export { ColumnView }
@@ -60,8 +60,9 @@ export struct FileRow {
     // Cut to the clipboard (Ctrl+X), until it is pasted, the cut is cancelled or the clipboard
     // holds something else: it shows dimmed (DND-10).
     cut: bool,
-    // The letters of its name are split, and the lists mark such names (I18N-04).
-    split: bool,
+    // The tag beside its name (`TagWords`), 0 for none: the letters of the name are split, and the
+    // lists mark such names (I18N-04); or the item of a collection is not there.
+    tag: int,
     // The file's thumbnail, once it came (VIEW-09): the medium icons and larger, the thumbnails
     // and the tiles show it in the place of the icon. Empty (0 × 0) until then, and for a folder.
     thumb: image,
@@ -69,14 +70,13 @@ export struct FileRow {
     select: string,
 }
 
-// What a screen reader hears of an item besides its name: that it was cut, and that the letters of its
-// name are split.
+// What a screen reader hears of an item besides its name: that it was cut, and what its tag says.
 export global RowWords {
     public pure function description(row: FileRow) -> string {
-        if (row.cut && row.split) {
-            return Tr.row-cut + ", " + Tr.row-split;
+        if (row.cut && row.tag > 0) {
+            return Tr.row-cut + ", " + TagWords.long(row.tag);
         }
-        return row.cut ? Tr.row-cut : row.split ? Tr.row-split : "";
+        return row.cut ? Tr.row-cut : TagWords.long(row.tag);
     }
 }
 
@@ -138,7 +138,7 @@ export global Cells {
 
 export component FileList inherits Rectangle {
     in property <[FileRow]> rows;
-    // What the list shows (`PaneView.place`): 0 a folder, 1 the trash, 2 the computer; its
+    // What the list shows (`PaneView.place`): 0 a folder, 1 the trash, 2 the computer, 3 a collection; its
     // head's menu offers what that place has (NAV-16), as the list's menus do (Rust makes their
     // items from the pane's view).
     in property <int> place;
@@ -300,10 +300,8 @@ export component FileList inherits Rectangle {
     }
 
     settle := ListSettle { }
-    // The room of the mark of a split name.
-    tag-size := SplitTag {
-        visible: false;
-    }
+    // The room of the tag beside a name.
+    tag-sizes := TagSizes { }
 
     // How far the columns reach past the list's right edge; 0 while they fit.
     private property <length> overflow: max(0px, head.content-width - list.visible-width);
@@ -519,7 +517,7 @@ export component FileList inherits Rectangle {
                             // child).
                             Rectangle {
                                 min-width: head.content-width;
-                                opacity: row.cut ? Theme.dim-cut : row.hidden ? Theme.dim-hidden : 1;
+                                opacity: row.cut ? Theme.dim-cut : row.hidden || row.tag > 1 ? Theme.dim-hidden : 1;
 
                                 Icon {
                                     x: head.pad + root.check-room;
@@ -531,8 +529,8 @@ export component FileList inherits Rectangle {
                                 }
                                 name-text := Text {
                                     x: head.pad + root.check-room + root.icon-room;
-                                    // A split name leaves the room of its mark, which follows it.
-                                    width: row.split ? max(0px, min(self.preferred-width, head.name-end - self.x - tag-size.width - 6px)) : head.name-end - self.x;
+                                    // A name leaves the room of its tag, which follows it.
+                                    width: row.tag > 0 ? max(0px, min(self.preferred-width, head.name-end - self.x - tag-sizes.of(row.tag) - 6px)) : head.name-end - self.x;
                                     height: parent.height;
                                     text: row.name;
                                     font-family: Theme.font-list;
@@ -540,7 +538,8 @@ export component FileList inherits Rectangle {
                                     vertical-alignment: center;
                                     overflow: elide;
                                 }
-                                if row.split: SplitTag {
+                                if row.tag > 0: RowTag {
+                                    tag: row.tag;
                                     x: name-text.x + name-text.width + 6px;
                                     y: (parent.height - self.height) / 2;
                                 }

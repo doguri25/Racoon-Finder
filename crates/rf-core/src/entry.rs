@@ -41,6 +41,15 @@ pub enum EntryKind {
     Other,
 }
 
+/// Why an item that a list keeps a reference to is not there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Missing {
+    /// It was removed, renamed or moved: the drive is there, and the item is not on it.
+    Gone,
+    /// The drive or the share that it is on is not there now.
+    Offline,
+}
+
 /// Identifies a volume: the Windows volume serial number, or `st_dev` on Unix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct VolumeId(pub u64);
@@ -82,11 +91,14 @@ pub struct Entry {
     /// When the item was sent to the trash, for an item of the trash; `None` elsewhere, and
     /// when the trash does not tell.
     pub deleted: Option<SystemTime>,
+    /// Why the item is not there, when a reference that a collection keeps to it is all there is;
+    /// `None` for an item that is there.
+    pub missing: Option<Missing>,
 }
 
 impl Entry {
-    /// An entry with size 0, no times, no attributes, no IDs, and no label, origin or time of
-    /// deletion.
+    /// An entry of an item that is there, with size 0, no times, no attributes, no IDs, and no label,
+    /// origin or time of deletion.
     pub fn new(name: impl Into<OsString>, kind: EntryKind) -> Entry {
         Entry {
             name: name.into(),
@@ -101,6 +113,7 @@ impl Entry {
             label: None,
             origin: None,
             deleted: None,
+            missing: None,
         }
     }
 

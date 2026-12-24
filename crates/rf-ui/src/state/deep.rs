@@ -55,10 +55,13 @@ impl AppState {
     }
 
     /// Ctrl+Shift+B (⇧⌘B), or the 보기 menu's 하위 항목 모아 보기: pane `side` shows everything
-    /// below its folder, or the folder again when it does already. The trash and 내 PC are no
-    /// folders: a notice says so.
+    /// below its folder, or the folder again when it does already. The trash, 내 PC and a collection
+    /// are no folders: a notice says so.
     pub(super) fn toggle_flat_view(&mut self, side: usize) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_here(side, Blocked::FlatView) {
+        if let Some(refused) = self
+            .blocked_here(side, Blocked::FlatView)
+            .or_else(|| self.blocked_in_collection(side, Blocked::FlatView))
+        {
             return refused;
         }
         let folders = self.flat_with_folders;
@@ -125,13 +128,13 @@ impl AppState {
         true
     }
 
-    /// Ctrl+Enter (⌘↩), or 파일 위치 열기 in the item menu of a list of what is below a folder:
-    /// the folder the one item chosen in pane `side` is in opens in a new tab, with the item
+    /// Ctrl+Enter (⌘↩), or 파일 위치 열기 in the item menu of a list of what is below a folder, and of
+    /// a collection: the folder the one item chosen in pane `side` is in opens in a new tab, with the item
     /// selected, and the list stays in its tab. A hidden item that a search was asked for shows
     /// in no folder while hidden items do not: a notice says so. Nothing in a folder's own list,
     /// whose folder shows already, and nothing for several items.
     pub(super) fn open_location(&mut self, side: usize) -> Vec<Effect> {
-        if self.tab(side).deep().is_none() {
+        if !self.tab(side).gathers() {
             return Vec::new();
         }
         let chosen = self.chosen_entries(side);

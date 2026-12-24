@@ -1,0 +1,38 @@
+# 모음 (FIND-07): 여러 폴더의 항목을 옮기지 않고 한 목록으로 묶는다.
+
+# 사이드바의 머리, 그리고 주소 칸에서 모음의 이름 앞에 온다(모음\사진).
+place-collections = 모음
+
+## 담기와 빼기. $name: 모음의 이름.
+
+# $count: 담은 항목의 수.
+collection-kept = ‘{ $name }’ 모음에 { $count }개를 담았습니다
+collection-has-them = 이미 ‘{ $name }’ 모음에 있습니다
+# 원본이 없거나, 드라이브이거나, 이 앱이 다루지 못하는 경로를 끌어다 놓거나 붙여넣었을 때. $left: 담지 못한 수.
+collection-left-out = { $count ->
+        [0] ‘{ $name }’ 모음에 담을 수 있는 항목이 없습니다. 파일과 폴더만 담을 수 있습니다
+       *[other] ‘{ $name }’ 모음에 { $count }개를 담았습니다. { $left }개는 담을 수 없는 항목이라 건너뛰었습니다
+    }
+# $most: 모음 하나에 담을 수 있는 수, $all: 모든 모음에 담을 수 있는 수.
+collection-full = { $count ->
+        [0] ‘{ $name }’ 모음에 더 담을 수 없습니다. 모음 하나에 { $most }개, 모든 모음에 { $all }개까지 담습니다
+       *[other] ‘{ $name }’ 모음에 { $count }개를 담고 { $left }개는 담지 못했습니다. 모음 하나에 { $most }개, 모든 모음에 { $all }개까지 담습니다
+    }
+collection-taken-out = 모음에서 { $count }개를 뺐습니다. 원본은 그대로입니다
+collection-put-back = 모음에 { $count }개를 다시 담았습니다
+collection-nothing-gone = 이 모음에는 없어진 항목이 없습니다
+
+## 모음에서 할 수 없는 일 (나머지는 trash.ftl의 shell-blocked)
+
+collection-deletes-nothing = 모음에서는 원본을 영구 삭제하지 않습니다. 원본이 있는 폴더에서 삭제하세요
+collection-moves-nothing = 모음으로는 옮길 수 없습니다. 원본을 그대로 두고 담으려면 붙여넣으세요
+collection-gone = 이 모음은 이제 없습니다
+original-gone = 원본을 찾을 수 없습니다. 다른 앱이 옮겼거나 지웠을 수 있습니다
+original-offline = 원본이 있는 드라이브나 서버에 연결되어 있지 않습니다. 연결한 다음 새로 고치세요
+
+## 모음을 적어 두는 파일
+
+collections-not-saved = 모음을 저장하지 못했습니다. 다음 실행 때 지금 바꾼 모음이 돌아오지 않을 수 있습니다
+collections-unreadable = 모음 파일을 읽지 못해 모음 없이 시작했습니다. 이번에 만든 모음은 저장하지 않습니다
+# $path: 파일을 옮겨 둔 곳.
+collections-backed-up = 모음 파일을 읽을 수 없어 따로 옮겨 두고 모음 없이 시작했습니다: { $path }

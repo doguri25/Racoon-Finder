@@ -59,7 +59,8 @@ use super::favorites::Unkept;
 use super::jobs::submit;
 use super::links::link_job;
 use super::windows::WindowId;
-use super::{AppState, Effect, MenuShown, load};
+use super::{AppState, Collecting, Effect, MenuShown, load};
+use crate::collections::collection_at;
 use crate::jobs::JobEffect;
 use crate::pane::{Pane, next_generation};
 use crate::pick::{PickRequest, Validity, moving, validate};
@@ -213,6 +214,9 @@ pub enum Hover {
     Keeps { index: Option<usize>, count: usize },
     /// The list of favorites does not take the drag, for this reason.
     NoKeep(Unkept),
+    /// The collection `name` takes the items (FIND-07): a drop there puts them in it, whatever the
+    /// keys, and moves nothing.
+    Collects { name: String },
     /// Nothing here takes drops; or the drag is none the window knows, or a window shows over
     /// the main one.
     Nothing,
@@ -224,14 +228,15 @@ impl Hover {
     /// copy, else as a link.
     pub fn effect(&self, allowed: Effects) -> Option<DropEffect> {
         let Hover::Takes(offer) = self else {
-            // An addition to the favorites shows as a link where the drag allows one (File
-            // Explorer's "pin"), else as a copy: never as a move, which the other app would
-            // finish by deleting what it dragged.
-            return match self {
-                Hover::Keeps { .. } if allowed.contains(DropEffect::Link) => Some(DropEffect::Link),
-                Hover::Keeps { .. } if allowed.contains(DropEffect::Copy) => Some(DropEffect::Copy),
-                _ => None,
-            };
+            // An addition to the favorites or to a collection shows as a link where the drag allows
+            // one (File Explorer's "pin"), else as a copy: never as a move, which the other app
+            // would finish by deleting what it dragged.
+            if !matches!(self, Hover::Keeps { .. } | Hover::Collects { .. }) {
+                return None;
+            }
+            return [DropEffect::Link, DropEffect::Copy]
+                .into_iter()
+                .find(|effect| allowed.contains(*effect));
         };
         match offer.choice {
             DropChoice::Do(effect) => Some(effect),
@@ -596,6 +601,17 @@ impl AppState {
         if let DropSpot::Favorites { index } = spot {
             return self.keep_hover_rows(id, index, mods);
         }
+        if let Some(collection) = self.collection_spot(spot) {
+            let Some(drag) = self.drag_ref(id) else {
+                return Hover::Nothing;
+            };
+            let hover = self.collect_hover(&collection, &drag.request.sources);
+            let shown = matches!(hover, Hover::Collects { .. }).then_some(collection);
+            if let Some(drag) = self.drag_mut(id) {
+                drag.shown = shown;
+            }
+            return hover;
+        }
         match self.offer_with(id, spot, mods, allowed) {
             Some(offer) => Hover::Takes(offer),
             None => self
@@ -757,6 +773,9 @@ impl AppState {
         if let DropSpot::Favorites { index } = spot {
             return self.keep_dropped_rows(id, index, mods);
         }
+        if let Some(collection) = self.collection_spot(spot) {
+            return self.collect_rows(id, spot, &collection);
+        }
         let shown = self.drag_ref(id).and_then(|drag| drag.shown.clone());
         let live = self.modal.is_none() && !self.quitting;
         let Some(offer) = self.offer_with(id, spot, mods, allowed) else {
@@ -835,6 +854,65 @@ impl AppState {
             return vec![menu];
         };
         self.drop_transfer(mode, &drag.request.sources, &offer.folder, side)
+    }
+
+    /// The collection that takes what is dropped on `spot`: that of a pane, but on the row of a folder,
+    /// that of a tab, and one in the sidebar.
+    pub(super) fn collection_spot(&self, spot: DropSpot) -> Option<VPath> {
+        self.spot_folder(spot)
+            .filter(|folder| collection_at(folder).is_some())
+    }
+
+    /// What the collection at `collection` makes of the items `sources` that are dragged over it.
+    pub(super) fn collect_hover(&self, collection: &VPath, sources: &[VPath]) -> Hover {
+        if self.modal.is_some() || self.quitting {
+            return Hover::Nothing;
+        }
+        let Some(collection) = self.collections().at(collection) else {
+            return Hover::Nothing;
+        };
+        // An item of an archive has no place of its own on a disk.
+        if sources.iter().all(|source| source.as_local().is_none()) {
+            return Hover::Refused(Validity::FromArchive);
+        }
+        let items = collection.items();
+        if sources.iter().all(|source| items.has(source)) {
+            return Hover::Refused(Validity::InCollection);
+        }
+        Hover::Collects {
+            name: collection.name().to_owned(),
+        }
+    }
+
+    /// The drag whose payload carries `id` was dropped on `spot`, which is the collection at
+    /// `collection`: its items are put in, once a worker has looked at them, and stay where they are.
+    fn collect_rows(&mut self, id: u64, spot: DropSpot, collection: &VPath) -> Vec<Effect> {
+        let Some(drag) = self.drag_ref(id) else {
+            return Vec::new();
+        };
+        let elsewhere = |shown: &VPath| shown != collection;
+        match self.collect_hover(collection, &drag.request.sources) {
+            Hover::Collects { .. } if drag.shown.as_ref().is_some_and(elsewhere) => {
+                vec![Effect::Notice(words::drop_moved().to_owned())]
+            }
+            Hover::Collects { name } => {
+                let Some((drag, _)) = self.take_drag(id) else {
+                    return Vec::new();
+                };
+                self.collect(Collecting {
+                    name,
+                    paths: drag.request.sources,
+                    left_out: 0,
+                    into: self.shows_new_items(self.drop_side(spot), collection),
+                })
+            }
+            // A drop back where the drag began is one the user gave up.
+            Hover::Refused(_) if matches!(spot, DropSpot::Pane { side, .. } if self.drag_side(id) == Some(side)) => {
+                Vec::new()
+            }
+            Hover::Refused(why) => vec![Effect::Notice(words::drop_refused(why))],
+            _ => Vec::new(),
+        }
     }
 
     /// The menu of 놓을 때 묻기 chose `mode` (여기로 이동, 여기로 복사), or nothing (취소, and Esc
@@ -1080,7 +1158,10 @@ impl AppState {
             DropSpot::Pane { side, row } => {
                 let tab = self.panes.get(side)?.active_tab();
                 match row.and_then(|row| tab.visible().get(row)) {
-                    Some(entry) if entry.kind == EntryKind::Dir => tab.path_of(entry),
+                    // A folder that is not there (any more), in a collection, takes nothing.
+                    Some(entry) if entry.kind == EntryKind::Dir && entry.missing.is_none() => {
+                        tab.path_of(entry)
+                    }
                     _ => Some(tab.location().clone()),
                 }
             }

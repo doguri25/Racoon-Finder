@@ -160,6 +160,8 @@ pub enum Validity {
     /// The 휴지통 of the sidebar, under a drag of another app: it takes this window's rows alone
     /// (that app sends its own items to the trash).
     ForeignToTrash,
+    /// A collection that has all the items already.
+    InCollection,
     /// The location is read-only: a warning, the job may still fail.
     NotWritable,
     /// The files need more room than is free there: a warning. With folders among the items

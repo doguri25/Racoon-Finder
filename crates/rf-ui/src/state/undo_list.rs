@@ -80,7 +80,7 @@ impl AppState {
             let (can, shown) = if redo_list {
                 (self.can_redo(), records.len().min(HISTORY_SHOWN))
             } else {
-                (self.can_undo(), records.len().min(HISTORY_SHOWN))
+                (self.can_undo_job(), records.len().min(HISTORY_SHOWN))
             };
             records
                 .iter()

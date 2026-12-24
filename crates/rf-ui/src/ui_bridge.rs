@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use jiff::tz::TimeZone;
-use rf_core::{Attributes, Entry, EntryKind, ErrorKind, Os, VPath};
+use rf_core::{Attributes, Entry, EntryKind, ErrorKind, Missing, Os, VPath};
 use rf_jobs::TransferMode;
 use rf_platform::dnd::{DragMods, DropEffect};
 use rf_platform::shell::{Owner, WindowPoint};
@@ -28,6 +28,7 @@ use slint::{
     SharedString, VecModel,
 };
 
+use crate::collections::collection_at;
 use crate::controller::{self, Controller};
 use crate::dialogs::{
     Confirm, ConflictChoice, ConflictQuestion, Counting, ErrorChoice, ErrorQuestion, Failures,
@@ -221,7 +222,7 @@ impl PaneModels {
     /// knowledge of the drive, while the pane has not read its own.
     pub fn view_with(&self, pane: &Pane, active: bool, drive_free: Option<u64>) -> PaneView {
         let tab = pane.active_tab();
-        self.rows.set_folder(tab.location().as_local());
+        self.rows.set_folder(tab.disk_folder());
         let deep = tab.deep();
         match deep {
             // Each row tells the folder it is in by its way from the list's.
@@ -296,6 +297,9 @@ impl PaneModels {
                 .map_or_else(SharedString::new, |deep| words::deep_empty(deep).into()),
             loading: tab.status() == LoadStatus::Loading,
             error: match tab.status() {
+                LoadStatus::Failed(ErrorKind::NotFound) if tab.is_collection() => {
+                    words::collection_gone().into()
+                }
                 LoadStatus::Failed(kind) => words::error_kind(kind).into(),
                 LoadStatus::Loading | LoadStatus::Ready => SharedString::new(),
             },
@@ -355,8 +359,9 @@ impl PaneModels {
                         width,
                         before: *before,
                         align_end: shown.column.align_end(),
-                        // The path is the same on every row of a folder, but not below it.
-                        sortable: (tab.deep().is_some() || shown.column != Column::Path)
+                        // The path is the same on every row of a folder, but not below it, nor in a
+                        // collection.
+                        sortable: (tab.gathers() || shown.column != Column::Path)
                             && shown.column.sort_key().is_some(),
                     };
                     *before += width;
@@ -670,8 +675,8 @@ impl FileRows {
 }
 
 impl FileRows {
-    /// The rows are of the local folder `folder` (`None`: not a local one) from now on: in
-    /// another folder than before, no thumbnail shows until it comes for that folder.
+    /// The names of the rows lead on from the local folder `folder` ([`Tab::disk_folder`]; `None`:
+    /// they are of no disk) from now on: in another folder than before, no thumbnail shows until it comes for that folder.
     pub fn set_folder(&self, folder: Option<&Path>) {
         if self.folder.borrow().as_deref() == folder {
             return;
@@ -917,7 +922,9 @@ impl Model for FileRows {
             self.extensions.get(),
         );
         file.cut = shown.cut;
-        file.split = self.marks_split.get() && crate::state::is_split(&shown.entry);
+        if file.tag == 0 && self.marks_split.get() && crate::state::is_split(&shown.entry) {
+            file.tag = 1;
+        }
         file.path = self.folder_of(&shown.entry);
         self.tell_facts(&mut file, &shown.entry);
         if let Some((info, fill)) = self.drives.borrow().get(&shown.entry.name) {
@@ -1486,8 +1493,12 @@ pub fn file_row(entry: &Entry, selected: bool, tz: &TimeZone, show_extensions: b
         selected,
         hidden: entry.attributes.contains(Attributes::HIDDEN),
         cut: false,
-        // The list looks at it where it marks such names ([`FileRows::set_mark_split_names`]).
-        split: false,
+        // The list looks at split names where it marks them ([`FileRows::set_mark_split_names`]).
+        tag: match entry.missing {
+            None => 0,
+            Some(Missing::Gone) => 2,
+            Some(Missing::Offline) => 3,
+        },
         thumb: slint::Image::default(),
     }
 }
@@ -1498,7 +1509,11 @@ pub fn crumbs(ancestors: &[VPath]) -> Vec<Crumb> {
         .iter()
         .zip(0..)
         .map(|(path, index)| {
-            let label = folder_label(path);
+            let label = if collection_at(path).is_some() {
+                location_text(path)
+            } else {
+                folder_label(path)
+            };
             Crumb {
                 subfolders: words::crumb_subfolders(&label).into(),
                 label: label.into(),
@@ -1526,9 +1541,10 @@ pub fn place_space(place: &Place) -> (String, f32) {
 }
 
 /// What the screen knows the place of `folder` by (`PaneView.place`): 0 a folder, 1 the trash,
-/// 2 the computer.
+/// 2 the computer, 3 a collection.
 pub fn place_number(folder: &VPath) -> i32 {
     match rf_vfs::ShellPlace::of(folder) {
+        None if collection_at(folder).is_some() => 3,
         None => 0,
         Some(rf_vfs::ShellPlace::Trash) => 1,
         Some(rf_vfs::ShellPlace::Computer) => 2,

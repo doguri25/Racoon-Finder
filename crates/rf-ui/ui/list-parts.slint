@@ -77,10 +77,24 @@ export global LongPressRing {
     in-out property <length> y;
 }
 
-// The mark of a name whose letters are split (I18N-04), beside it: it looks like any other name,
-// and is another one to the programs of the other system. As wide as its word; a list has one that
-// does not show, for the room the names leave it.
-export component SplitTag inherits Rectangle {
+// What a row's tag says, by its number (`FileRow.tag`): 1 the letters of the name are split, 2 the item
+// is not where it was, 3 its drive is not connected.
+export global TagWords {
+    public pure function short(tag: int) -> string {
+        return tag == 1 ? Tr.split-tag : tag == 2 ? Tr.gone-tag : tag == 3 ? Tr.offline-tag : "";
+    }
+    // As a screen reader hears it.
+    public pure function long(tag: int) -> string {
+        return tag == 1 ? Tr.row-split : tag == 2 ? Tr.row-gone : tag == 3 ? Tr.row-offline : "";
+    }
+}
+
+// The tag of a row, beside its name (`TagWords`): a name whose letters are split (I18N-04) looks like
+// any other, and is another one to the programs of the other system; the item of a collection may not
+// be there. As wide as its word (`TagSizes`).
+export component RowTag inherits Rectangle {
+    in property <int> tag: 1;
+
     width: word.preferred-width + 8px;
     height: Theme.line(Theme.font-small);
     border-width: 1px;
@@ -90,12 +104,33 @@ export component SplitTag inherits Rectangle {
     word := Text {
         x: 4px;
         height: parent.height;
-        text: Tr.split-tag;
+        text: TagWords.short(root.tag);
         font-family: Theme.font-list;
         font-size: Theme.font-small;
         color: Theme.muted;
         vertical-alignment: center;
         accessible-role: none;
+    }
+}
+
+// How wide the tags are, for the room the names leave them: a list has one, which does not show.
+export component TagSizes {
+    visible: false;
+    width: 0px;
+    height: 0px;
+
+    public pure function of(tag: int) -> length {
+        return tag == 3 ? offline.width : tag == 2 ? gone.width : tag == 1 ? split.width : 0px;
+    }
+
+    split := RowTag {
+        tag: 1;
+    }
+    gone := RowTag {
+        tag: 2;
+    }
+    offline := RowTag {
+        tag: 3;
     }
 }
 

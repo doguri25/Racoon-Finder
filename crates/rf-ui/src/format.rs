@@ -5,7 +5,7 @@ mod pattern;
 mod style;
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
 use std::time::{Duration, SystemTime};
 
 use jiff::Timestamp;
@@ -17,6 +17,7 @@ use rf_preview::media::MediaKind;
 use rf_preview::{PictureKind, pdf};
 
 pub use self::style::{Style, style, use_style};
+use crate::collections::collection_at;
 use crate::i18n::{t, t_static};
 
 /// A byte count for the size column and the status line: `"{n} 바이트"` below 1 KB (in the
@@ -163,10 +164,13 @@ pub fn short_path(path: &str, max: usize) -> String {
 
 /// The name of a folder in a tab or the path row: its own name (the archive's for its inside), or
 /// for a root the path without its last separator (`/`, `C:`, `\\server\share`); a place of the shell by its
-/// name (`휴지통`, `내 PC`), never its `shell://` address.
+/// name (`휴지통`, `내 PC`), never its `shell://` address; and a collection by its name.
 pub fn folder_label(path: &VPath) -> String {
     if let Some(place) = shell_place_at(path) {
         return crate::words::shell_place(place).to_owned();
+    }
+    if let Some(name) = collection_at(path) {
+        return name.to_owned();
     }
     if let Some(name) = path.shown_name() {
         return name.to_string_lossy().into_owned();
@@ -187,11 +191,15 @@ pub fn shell_place_at(path: &VPath) -> Option<rf_vfs::ShellPlace> {
 }
 
 /// The text of the path field for `path`, as the user reads and types it: the path itself, and
-/// a place of the shell by its name (`휴지통`, `내 PC`), which the field takes back.
+/// a place of the shell by its name (`휴지통`, `내 PC`) or a collection by its own after what they are
+/// called (`모음\사진`), which the field takes back.
 pub fn location_text(path: &VPath) -> String {
-    match shell_place_at(path) {
-        Some(place) => crate::words::shell_place(place).to_owned(),
-        None => path.to_string(),
+    if let Some(place) = shell_place_at(path) {
+        crate::words::shell_place(place).to_owned()
+    } else if let Some(name) = collection_at(path) {
+        format!("{}{MAIN_SEPARATOR}{name}", crate::words::collections())
+    } else {
+        path.to_string()
     }
 }
 

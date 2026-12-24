@@ -99,6 +99,8 @@ use slint::{
     CloseRequestResponse, ComponentHandle, DataTransfer, ModelRc, SharedString, TimerMode, VecModel,
 };
 
+use crate::collections::{Collections, Loaded, collection_path};
+use crate::config_file::Saver;
 use crate::dialogs::Modal;
 use crate::files::Files;
 use crate::format::folder_label;
@@ -118,7 +120,7 @@ use crate::properties::{MeasureNews, Tally};
 use crate::resolver::Question;
 use crate::search::{SearchField, SearchKind};
 use crate::settings::{
-    FilterBy, FontScale, Look, OnError, PickStart, Saver, Session, Settings, Waiting, WindowSession,
+    FilterBy, FontScale, Look, OnError, PickStart, Session, Settings, Waiting, WindowSession,
 };
 use crate::state::long_press::Spot;
 use crate::state::{
@@ -140,6 +142,7 @@ use crate::{
 mod archive;
 mod beside;
 pub mod clipboard;
+mod collections;
 mod drops;
 mod formats;
 mod matcher;
@@ -171,6 +174,8 @@ mod update;
 mod winx;
 
 use clipboard::{Clipper, Done, OsClipboard};
+use collections::KeptCollections;
+pub use collections::LastCollections;
 use drops::{DropTarget, WindowDrops};
 use formats::WrittenBy;
 pub(crate) use formats::write_by;
@@ -336,6 +341,8 @@ pub struct Startup {
     pub settings: Settings,
     /// Writes them back (or, when the file there could not be read, writes nothing).
     pub saver: Saver,
+    /// The collections of the last run ([`crate::collections::load`]).
+    pub collections: Loaded,
     /// How the app reaches files, its jobs among it.
     pub files: Files,
     /// The app's folder for logs, where a job's log goes unless the user chooses another.
@@ -379,6 +386,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         hidden,
         settings,
         saver,
+        collections,
         files,
         log_dir,
         cache_dir,
@@ -391,7 +399,9 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         resident: resident_offer,
         update: update_way,
     } = startup;
+    let (collections, collections_backup) = KeptCollections::of(collections, &saver);
     let mut shared = Shared::new(jobs, files, settings.clone(), saver);
+    shared.collections = Rc::new(collections);
     winx::set_run(
         winx_offer,
         Rc::clone(&shared.settings),
@@ -430,6 +440,10 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     if let Some(backup) = settings_backup {
         // Runs once the event loop does, that is, once the window is open.
         post(id, move |c| c.notice(&words::settings_backed_up(&backup)));
+    }
+    if let Some(backup) = collections_backup {
+        let text = words::collections_backed_up(&backup);
+        post(id, move |c| c.notice(&text));
     }
     // The File Explorer replacement the settings ask for is made again where it is not the one
     // in place, or put back where they do not ask for it (WINX-01), on a worker, from whatever
@@ -687,6 +701,11 @@ pub fn final_settings() -> Option<String> {
     with(id, Controller::final_settings).flatten()
 }
 
+/// The collections to write as the app ends, when this run changed them.
+pub fn final_collections() -> Option<LastCollections> {
+    with(windows::active()?, |c| c.collections.last()).flatten()
+}
+
 /// How long the app's end waits for the clipboard to be emptied of a cut cancelled with Esc
 /// that it may still hold ([`AppState::cut_left_on_clipboard`]).
 pub const CLEAR_AT_END: Duration = Duration::from_millis(500);
@@ -711,8 +730,8 @@ const PRINT_WAIT: Duration = Duration::from_secs(20);
 
 /// What the app's end does on a worker, after the windows' part ([`End`]): the cancelled cuts
 /// the clipboard may still hold are emptied (waiting [`CLEAR_AT_END`] at most for them all; one
-/// that stays is noted in the log), `last`, the text of the settings, is written (waiting
-/// [`FINAL_SAVE_WAIT`] at most), the update's check or download, told to stop, ends (waiting
+/// that stays is noted in the log), `last`, the text of the settings, and the collections are
+/// written (waiting [`FINAL_SAVE_WAIT`] at most for both), the update's check or download, told to stop, ends (waiting
 /// [`update::STOP_WAIT`] at most: curl does not outlive the app, nor what it wrote), then the
 /// engine shuts down and the jobs' questions are released ([`Jobs::close_down`]), the copies made
 /// of files in archives to open them are deleted ([`Files::delete_copies`]), and the last
@@ -725,6 +744,7 @@ fn end_work(end: End) {
         saver,
         notifier,
         last,
+        collections,
         cleared,
         update,
         files,
@@ -740,8 +760,12 @@ fn end_work(end: End) {
     }
     // First: they do not wait for the engine, and an end forced while it shuts down does not
     // lose them.
+    let until = Instant::now() + FINAL_SAVE_WAIT;
     if let Some(text) = last {
         let _ = saver.save_within(text, FINAL_SAVE_WAIT);
+    }
+    if let Some(collections) = collections {
+        collections.save_within(until.saturating_duration_since(Instant::now()));
     }
     update.wait(update::STOP_WAIT);
     jobs.close_down(QUIT_TIMEOUT);
@@ -794,6 +818,8 @@ struct End {
     notifier: OsNotifier,
     /// The last text of the settings, unless an end took it before.
     last: Option<String>,
+    /// The collections, when this run changed them.
+    collections: Option<LastCollections>,
     /// The answers of the clipboard's workers to the emptying of the cancelled cuts, one for
     /// each window that had one due.
     cleared: Vec<Receiver<Result<bool, ClipboardFailure>>>,
@@ -1553,6 +1579,7 @@ fn recent_block(state: &AppState, tree: usize) -> RecentBlock {
 fn hover_folder(hover: &Hover) -> String {
     match hover {
         Hover::Takes(offer) => folder_label(&offer.folder),
+        Hover::Collects { name } => name.clone(),
         Hover::Refused(_)
         | Hover::NoPaths
         | Hover::Keeps { .. }
@@ -1566,6 +1593,7 @@ fn hover_folder(hover: &Hover) -> String {
 fn hover_words(hover: &Hover, folder: &str) -> String {
     match hover {
         Hover::Takes(offer) => words::drop_badge(offer.choice, folder),
+        Hover::Collects { .. } => words::drop_collects(folder),
         Hover::Refused(validity) => words::drop_refused(*validity),
         Hover::NoPaths => words::drop_no_paths().to_owned(),
         Hover::Keeps { .. } => words::drop_keeps().to_owned(),
@@ -2383,6 +2411,8 @@ pub struct Controller {
     save_timer: Rc<slint::Timer>,
     /// Whether a failed save has been told (once is enough).
     save_failure_told: Rc<Cell<bool>>,
+    /// The collections, and what writes them.
+    collections: Rc<KeptCollections>,
     /// The id of the drag whose payload the window holds.
     shown_drag: Cell<u64>,
     /// What the item menu's 링크 만들기 ▸ holds: set again only when it changed, so that a menu
@@ -2502,6 +2532,7 @@ struct Shared {
     ledger: Rc<RefCell<SaveLedger>>,
     save_timer: Rc<slint::Timer>,
     save_failure_told: Rc<Cell<bool>>,
+    collections: Rc<KeptCollections>,
     notifier: OsNotifier,
     tray: Rc<Tray>,
     request_stop: Rc<RefCell<Option<RequestStop>>>,
@@ -2538,6 +2569,11 @@ impl Shared {
                 saver.writable(),
             ))),
             settings: Rc::new(RefCell::new(settings)),
+            collections: Rc::new(KeptCollections::new(
+                Collections::default(),
+                saver.writable(),
+                &saver,
+            )),
             saver,
             save_timer: Rc::new(slint::Timer::default()),
             save_failure_told: Rc::new(Cell::new(false)),
@@ -2661,6 +2697,7 @@ impl Controller {
             saver: shared.saver,
             save_timer: shared.save_timer,
             save_failure_told: shared.save_failure_told,
+            collections: shared.collections,
             shown_drag: Cell::new(0),
             shown_links: Cell::new(LinkFacts::default()),
             spring: Spring::new(move |spot| {
@@ -2718,6 +2755,7 @@ impl Controller {
             ledger: Rc::clone(&self.ledger),
             save_timer: Rc::clone(&self.save_timer),
             save_failure_told: Rc::clone(&self.save_failure_told),
+            collections: Rc::clone(&self.collections),
             notifier: self.notifier.clone(),
             tray: Rc::clone(&self.tray),
             request_stop: Rc::clone(&self.request_stop),
@@ -2766,8 +2804,9 @@ impl Controller {
         // folded.
         effects.extend(state.restore_sidebar(&self.settings.borrow()));
         // The tabs show the views remembered for their folders, and ask for their listings in
-        // their orders.
+        // their orders; those of collections, with the items.
         state.set_views(self.settings.borrow().views());
+        state.start_collections(self.collections.all());
         {
             let settings = self.settings.borrow();
             state.set_drag_default(settings.drag_default);
@@ -2797,6 +2836,8 @@ impl Controller {
         let ending = self.quitting.borrow().is_some();
         if !self.saver.writable() && !ending {
             effects.push(Effect::Notice(words::settings_unreadable().to_owned()));
+        } else if !self.collections.writable() && !ending {
+            effects.push(Effect::Notice(words::collections_unreadable().to_owned()));
         }
         let places = self.places.borrow().clone();
         if !places.is_empty() {
@@ -2962,6 +3003,7 @@ impl Controller {
             saver: self.saver.clone(),
             notifier: self.notifier.clone(),
             last,
+            collections: self.collections.last(),
             cleared,
             update,
             files: self.files.clone(),
@@ -3262,8 +3304,9 @@ impl Controller {
         };
         let action = match &hover {
             Hover::Takes(offer) => ui_bridge::drop_action(offer.choice),
-            // The folders join the favorites: a copy cursor, a plus, for an addition.
-            Hover::Keeps { .. } => DragAction::Copy,
+            // The folders join the favorites, or the items the collection: a copy cursor, a plus,
+            // for an addition.
+            Hover::Keeps { .. } | Hover::Collects { .. } => DragAction::Copy,
             Hover::Refused(_) | Hover::NoPaths | Hover::NoKeep(_) | Hover::Nothing => {
                 DragAction::None
             }
@@ -3284,6 +3327,7 @@ impl Controller {
         window.invoke_drop_hint(hint.into(), !takes);
         let rest = match hover {
             Hover::Takes(offer) if takes => Some((spot, offer.folder.clone())),
+            Hover::Collects { name } if takes => Some((spot, collection_path(name))),
             _ => None,
         };
         self.spring.hover(rest);
@@ -4283,12 +4327,14 @@ impl Controller {
                 | Effect::CheckCopies { .. }
                 | Effect::CheckFolders(_)
                 | Effect::KeepDropped { .. }
+                | Effect::Collect(_)
                 | Effect::FindExisting { .. }
                 | Effect::InspectTarget { .. }
                 | Effect::FindPlaces
                 | Effect::LookAtAsked { .. }
                 | Effect::Recheck(_)
                 | Effect::ReadSpace { .. } => self.on_worker(effect),
+                Effect::CollectionsChanged(renamed) => self.collections_changed(renamed.as_ref()),
                 Effect::SaveLog { report, folder } => self.save_log(report, folder),
                 Effect::Quit => self.quit(),
                 Effect::Removal(_) | Effect::Update(_) => self.app_work(effect),
@@ -4482,6 +4528,7 @@ impl Controller {
                 sources,
                 index,
             } => keep_dropped(generation, sources, index, id),
+            Effect::Collect(asked) => self.collect(asked),
             Effect::FindExisting { generation, path } => self.find_existing(generation, path),
             Effect::InspectTarget {
                 generation,
@@ -4544,6 +4591,7 @@ impl Controller {
             | Effect::Notify(_)
             | Effect::ToTray
             | Effect::FromTray
+            | Effect::CollectionsChanged(_)
             | Effect::NewWindow
             | Effect::OpenWindow { .. }
             | Effect::CloseWindow
@@ -4723,6 +4771,8 @@ impl Controller {
             | Effect::CheckCopies { .. }
             | Effect::CheckFolders(_)
             | Effect::KeepDropped { .. }
+            | Effect::Collect(_)
+            | Effect::CollectionsChanged(_)
             | Effect::InspectTarget { .. }
             | Effect::ReadSpace { .. }
             | Effect::SaveLog { .. }
@@ -6070,6 +6120,9 @@ mod tests {
         let jobs = engine_in(dir.path());
         let config = dir.path().join("config");
         let saver = Saver::new(config.clone(), true);
+        let collections = KeptCollections::new(Collections::default(), true, &saver);
+        assert!(collections.last().is_none(), "nothing changed");
+        collections.change(Arc::default());
         // A notification on its way to the system.
         let (sent, shown) = std::sync::mpsc::channel();
         let notifier = OsNotifier::new(move |title, _| {
@@ -6096,6 +6149,7 @@ mod tests {
             saver: saver.clone(),
             notifier: notifier.clone(),
             last: Some("theme = \"dark\"\n".to_owned()),
+            collections: collections.last(),
             cleared: vec![cleared],
             update: update::Stopping::default(),
             files: files.clone(),
@@ -6112,6 +6166,7 @@ mod tests {
             std::fs::read_to_string(config.join(settings::FILE_NAME)).expect("the settings"),
             "theme = \"dark\"\n"
         );
+        assert!(crate::collections::FILE.path(&config).is_file());
         // Without a text to write (taken by an end before), and with a clipboard that never
         // answers two windows' cuts, it waits a moment for the clipboard and ends the engine.
         let (_never, unanswered) = std::sync::mpsc::channel();
@@ -6122,6 +6177,7 @@ mod tests {
             saver,
             notifier,
             last: None,
+            collections: None,
             cleared: vec![unanswered, unanswered_too],
             update: update::Stopping::default(),
             files,

@@ -20,10 +20,13 @@
 //! the icons, the thumbnails and the tiles left to right and then down (row-major,
 //! [`grid_shape`]), 목록 top to bottom and then right (column-major).
 
+use std::sync::Arc;
+
 use rf_core::VPath;
 use rf_vfs::{ShellPlace, SortBy, SortKey, SortOrder, SortSpec};
 
 use super::{AppState, Effect};
+use crate::collections::collection_at;
 use crate::dialogs::{Confirm, Modal};
 use crate::pane::Pane;
 use crate::selection::Pick;
@@ -608,6 +611,8 @@ impl FolderView {
         match ShellPlace::of(folder) {
             Some(ShellPlace::Trash) => FolderView::trash(),
             Some(ShellPlace::Computer) => FolderView::computer(),
+            // Its items are in many folders.
+            None if collection_at(folder).is_some() => FolderView::default().below(),
             None => FolderView::default(),
         }
     }
@@ -878,7 +883,7 @@ impl AppState {
     /// that lists it sorts it so. A list of what is below the folder starts from the folder's
     /// view too ([`FolderView::below`]). A sort a tab needs ([`Tab::take_sort_request`]) becomes
     /// an [`Effect::Sort`], and an order chosen while such a list is still being found an
-    /// [`Effect::SortFound`].
+    /// [`Effect::SortFound`]. The listing of a collection is asked for with its items as they are now.
     ///
     /// [`Tab::take_sort_request`]: crate::pane::Tab::take_sort_request
     pub fn settle_views(&mut self, effects: &mut Vec<Effect>) {
@@ -895,6 +900,13 @@ impl AppState {
                     _ => None,
                 });
                 tab.settle_view(view, request);
+            }
+        }
+        for effect in effects.iter_mut() {
+            if let Effect::Load(request) = effect
+                && let Some(collection) = self.collections.at(&request.path)
+            {
+                request.kept = Some(Arc::clone(collection.items()));
             }
         }
         for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {

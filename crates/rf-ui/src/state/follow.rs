@@ -81,6 +81,55 @@ impl Moved {
     }
 }
 
+impl Moved {
+    /// Where the items `places` are after the job of `report`, which renamed or moved them, by itself or
+    /// with a folder that they are in. An item that a move left out, or that it has copied and not
+    /// removed, is where it was.
+    ///
+    /// A tab does not follow a move, only what is kept of an item itself does.
+    pub(crate) fn items<'a>(report: &JobReport, places: impl Iterator<Item = &'a VPath>) -> Moved {
+        let Some(UndoRecord::Moved {
+            moves,
+            removed_dirs,
+            copied_dirs,
+            ..
+        }) = &report.undo
+        else {
+            let renames = renames(report);
+            if renames.is_empty() {
+                return Moved::default();
+            }
+            return Moved::by(renames.into_iter(), places.cloned());
+        };
+        let places: HashSet<&VPath> = places.collect();
+        let moves = || moves.iter().map(|item| (&item.from, &item.to));
+        let mut moved = Moved::by(moves(), places.iter().map(|place| (*place).clone()));
+        // A folder that went to another drive, or into one that was there, went item by item: what was
+        // in it has moved above, and it itself was made again, or its items went where a folder was.
+        let gone: HashSet<&VPath> = removed_dirs
+            .iter()
+            .filter(|dir| places.contains(dir))
+            .collect();
+        if gone.is_empty() {
+            return moved;
+        }
+        let made = || copied_dirs.iter().map(|dir| (&dir.from, &dir.to));
+        for (from, to) in made() {
+            if gone.contains(from) {
+                moved.0.insert(from.clone(), to.clone());
+            }
+        }
+        for (from, to) in moves().chain(made()) {
+            if let (Some(from), Some(to)) = (from.parent(), to.parent())
+                && gone.contains(&from)
+            {
+                moved.0.entry(from).or_insert(to);
+            }
+        }
+        moved
+    }
+}
+
 /// `path` and all that it is in: the folders above it, and the files of the archives.
 fn with_holders(path: &VPath) -> impl Iterator<Item = VPath> + use<> {
     successors(Some(path.clone()), |path| {
@@ -139,6 +188,21 @@ impl AppState {
         // The session is saved with the new names; nothing more is listed.
         if self.quitting {
             effects.clear();
+        }
+        effects
+    }
+
+    /// The place `from`, which is no item of a disk, goes by `to` now: the tabs that show it stay, and
+    /// what is kept of it does, unless the window that renamed it (`other`) has seen to that.
+    pub(super) fn follow_place(&mut self, from: &VPath, to: &VPath, other: bool) -> Vec<Effect> {
+        let mut places = self.places_of_tabs();
+        if !other {
+            places.extend(self.kept_folders());
+        }
+        let moved = Moved::by(std::iter::once((from, to)), places.into_iter());
+        let mut effects = self.tabs_follow(&moved, other);
+        if !other {
+            effects.extend(self.kept_follow(&moved));
         }
         effects
     }
@@ -221,7 +285,10 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use rf_jobs::{JobSpec, MovedItem};
+
     use super::*;
+    use crate::collections::{Collections, Kept};
 
     fn at(parts: &str) -> VPath {
         let path = parts
@@ -251,6 +318,97 @@ mod tests {
         assert_eq!(moved.now(&at("a/b/c")), Some(&at("A/B/C")));
         assert_eq!(moved.now(&at("ab")), None);
         assert_eq!(moved.now(&at("x")), None);
+    }
+
+    fn item(from: &str, to: &str) -> MovedItem {
+        MovedItem {
+            from: at(from),
+            to: at(to),
+        }
+    }
+
+    /// The items `kept` of a collection after a job that left `undo`.
+    fn followed(kept: &[&str], undo: UndoRecord) -> Vec<VPath> {
+        let mut all = Collections::default();
+        all.create("모음").expect("a new name");
+        let items = kept.iter().map(|name| Kept {
+            path: at(name),
+            dir: false,
+        });
+        all.add("모음", items.collect());
+        let spec = JobSpec::Rename {
+            from: at("any"),
+            to: at("name"),
+        };
+        let mut report = JobReport::new(JobId::generate(), &spec);
+        report.undo = Some(undo);
+        let moved = Moved::items(&report, all.places());
+        let changed = all.follow(&moved);
+        let items = all.get("모음").expect("a collection").items();
+        assert_eq!(changed.is_empty(), moved.is_empty());
+        items.list().iter().map(|item| item.path.clone()).collect()
+    }
+
+    fn a_move(moves: &[(&str, &str)], gone: &[&str], made: &[(&str, &str)]) -> UndoRecord {
+        UndoRecord::Moved {
+            moves: moves.iter().map(|(from, to)| item(from, to)).collect(),
+            created_dirs: made.iter().map(|(_, to)| at(to)).collect(),
+            removed_dirs: gone.iter().map(|dir| at(dir)).collect(),
+            overwritten: 0,
+            copied_dirs: made.iter().map(|(from, to)| item(from, to)).collect(),
+        }
+    }
+
+    #[test]
+    fn a_kept_item_follows_a_rename() {
+        let undo = UndoRecord::Renamed {
+            from: at("a"),
+            to: at("b"),
+        };
+        assert_eq!(
+            followed(&["a/x", "a", "ab"], undo),
+            [at("b/x"), at("b"), at("ab")]
+        );
+    }
+
+    #[test]
+    fn a_kept_file_follows_a_move() {
+        // On one drive a folder goes as a whole.
+        let undo = a_move(&[("a/d", "b/d"), ("a/x", "b/x (2)")], &[], &[]);
+        assert_eq!(
+            followed(&["a/d/e/f", "a/x", "a/y"], undo),
+            [at("b/d/e/f"), at("b/x (2)"), at("a/y")]
+        );
+    }
+
+    #[test]
+    fn a_file_in_a_merged_folder_follows() {
+        // `d` is in `b` already; `s` in it is not and is made there, as on another drive.
+        let undo = a_move(
+            &[("a/d/x", "b/d/x"), ("a/d/s/y", "b/d/s/y")],
+            &["a/d/s", "a/d"],
+            &[("a/d/s", "b/d/s")],
+        );
+        assert_eq!(
+            followed(&["a/d", "a/d/x", "a/d/s", "a/d/s/y"], undo),
+            [at("b/d"), at("b/d/x"), at("b/d/s"), at("b/d/s/y")]
+        );
+    }
+
+    #[test]
+    fn what_the_move_left_stays() {
+        // `y` failed, so that its folder stays too.
+        let undo = a_move(&[("a/d/x", "b/d/x")], &[], &[("a/d", "b/d")]);
+        assert_eq!(
+            followed(&["a/d", "a/d/x", "a/d/y"], undo),
+            [at("a/d"), at("b/d/x"), at("a/d/y")]
+        );
+    }
+
+    #[test]
+    fn two_items_that_become_one_are_kept_once() {
+        let undo = a_move(&[("a/x", "b/x")], &[], &[]);
+        assert_eq!(followed(&["b/x", "a/x"], undo), [at("b/x")]);
     }
 
     #[test]

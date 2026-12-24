@@ -25,12 +25,13 @@ use rf_vfs::ShellPlace;
 use slint::ComponentHandle;
 
 use super::{Controller, connect};
+use crate::config_file::Saver;
 use crate::format::shell_place_at;
 use crate::jobs::{self, Jobs};
 use crate::loader::LoadEvent;
 use crate::notify::{Tray, TrayHost, TrayView};
 use crate::places::{self, Place};
-use crate::settings::{Saver, Settings};
+use crate::settings::Settings;
 use crate::state::photo::{Loaded, Photos, Pixels, Read};
 use crate::state::{AppState, Effect, LEFT, TrayCommand};
 use crate::windows;

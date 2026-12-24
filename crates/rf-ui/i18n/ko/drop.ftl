@@ -6,6 +6,8 @@ drop-badge-move = 이동 → { $folder }
 drop-badge-copy = 복사 → { $folder }
 drop-badge-ask = 놓을 때 묻기 → { $folder }
 drop-badge-link = 링크 만들기: { $folder }
+# $folder: 모음의 이름. 항목은 제자리에 있고 모음에 담기기만 한다.
+drop-badge-collect = 모음에 담기 → { $folder }
 # 누른 키가 놓기를 막을 때.
 drop-badge-refused = 여기에는 놓을 수 없습니다
 
@@ -20,6 +22,7 @@ drop-refused-in-archive = 여기에 놓을 수 없습니다: 이 압축 파일�
 # 즐겨찾기나 휴지통 위로 압축 파일 안의 항목을 끌 때.
 drop-refused-from-archive = 여기에 놓을 수 없습니다: 압축 파일 안의 항목은 폴더에만 놓을 수 있습니다
 drop-refused-deep-list = 여기에 놓을 수 없습니다: 하위 폴더까지 모은 목록입니다. 폴더 위에 놓으세요
+drop-refused-in-collection = 여기에 놓을 수 없습니다: 항목이 이미 이 모음에 있습니다
 drop-refused-foreign-to-trash = 여기에 놓을 수 없습니다: 다른 앱에서 끌어 온 항목은 그 앱에서 휴지통으로 보내세요
 
 ## 다른 앱에서 끌어 온 항목

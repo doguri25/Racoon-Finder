@@ -110,7 +110,7 @@ impl Tab {
         }
         let first = self.gathering.sort.replace(sort) != Some(sort);
         if !std::mem::replace(&mut self.gathering.seen, true) || first {
-            let missing = if self.location.as_local().is_some() {
+            let missing = if self.disk_folder().is_some() {
                 let filter = self.shown_filter();
                 let rows = self.all.iter().filter(|row| filter.is_visible(row));
                 self.known.missing(rows)
@@ -150,7 +150,7 @@ impl Tab {
     pub fn unread_on_screen(&self, first: usize, last: usize) -> Vec<Row> {
         let shows = self.view.mode == ViewMode::Details
             && self.view.columns.iter().any(|it| it.column.needs_facts());
-        if !shows || last < first || self.location.as_local().is_none() {
+        if !shows || last < first || self.disk_folder().is_none() {
             return Vec::new();
         }
         let rows = self.visible.iter().skip(first).take(last - first + 1);

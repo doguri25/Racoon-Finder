@@ -129,6 +129,11 @@ impl Controller {
         // closed yet: the removal may still stop.
         let text = if backup { self.settings_text() } else { None };
         let saver = self.saver.clone();
+        let collections = if backup {
+            self.collections.last()
+        } else {
+            None
+        };
         let started = std::thread::Builder::new()
             .name("rf-ui-remove".to_owned())
             .spawn(move || {
@@ -145,7 +150,12 @@ impl Controller {
                     });
                 }
                 let documents = documents_folder();
-                let saved = || text.and_then(|text| saver.save_within(text, FINAL_SAVE_WAIT));
+                let saved = || {
+                    if let Some(collections) = collections {
+                        collections.save_within(FINAL_SAVE_WAIT);
+                    }
+                    text.and_then(|text| saver.save_within(text, FINAL_SAVE_WAIT))
+                };
                 match back_up_first(&context.paths, backup, documents.as_deref(), saved) {
                     Ok(copy) => post(id, move |c| c.removal_continue(copy)),
                     Err(text) => post(id, move |c| {
@@ -167,18 +177,21 @@ impl Controller {
             return;
         };
         // From here on nothing writes into the folders being deleted: no thumbnail, no look at
-        // requests, no save of the settings, and no job.
+        // requests, no save of the settings or the collections, and no job.
         self.thumber.stop();
         let mut end = self.end_parts();
         end.last = None;
-        let saver = self.saver.clone();
+        end.collections = None;
+        let savers = [self.saver.clone(), self.collections.saver()];
         let backed_up = copy.map(|copy| words::removal_backup_done(&copy));
         let started = std::thread::Builder::new()
             .name("rf-ui-remove-app".to_owned())
             .spawn(move || {
                 end_work(end);
-                if !saver.stop_within(FINAL_SAVE_WAIT) {
-                    // A write of the settings still hangs and could make the folder again.
+                // Both, whether the first one stops or not.
+                let hangs = savers.map(|saver| !saver.stop_within(FINAL_SAVE_WAIT));
+                if hangs.contains(&true) {
+                    // A write of one of them still hangs and could make the folder again.
                     return stopped(
                         backed_up,
                         vec![words::removal_save_pending().to_owned()],
@@ -263,6 +276,7 @@ fn back_up_first(
     };
     let to = removal::backup_target(documents);
     removal::back_up_settings(paths, &to)
+        .map(|copies| copies.into_iter().next())
         .map_err(|error| words::cleanup_backup_failed(&to, &error.to_string()))
 }
 

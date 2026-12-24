@@ -128,10 +128,21 @@ impl AppState {
         self.jobs.sample_speeds(now)
     }
 
-    /// Whether Undo can start now: there is something to undo, and no undo or redo is under
-    /// way (one runs at a time).
+    /// Whether Undo has something to do now: items were just taken out of a collection
+    /// ([`ToastAction::PutBack`]), or a job can be undone.
     pub fn can_undo(&self) -> bool {
+        self.can_put_back() || self.can_undo_job()
+    }
+
+    /// Whether the undo of a job can start now: there is one to undo, and no undo or redo is under
+    /// way (one runs at a time).
+    pub(super) fn can_undo_job(&self) -> bool {
         self.history.top.is_some() && !self.jobs.undo_running()
+    }
+
+    /// Whether the notice of items taken out of a collection shows.
+    fn can_put_back(&self) -> bool {
+        matches!(&self.toast, Some((_, ToastAction::PutBack { .. })))
     }
 
     /// Whether Redo can start now.
@@ -800,6 +811,7 @@ impl AppState {
                 Vec::new()
             }
             ToastAction::RestoreElsewhere(items) => self.restore_elsewhere_items(items),
+            ToastAction::PutBack { name, items } => self.put_back(&name, items),
         }
     }
 
@@ -813,7 +825,12 @@ impl AppState {
             Some((_, ToastAction::Undo(record))) => {
                 !self.jobs.undo_running() && self.history.top.as_ref() == Some(record)
             }
-            Some((_, ToastAction::Details(_) | ToastAction::RestoreElsewhere(_))) => true,
+            Some((
+                _,
+                ToastAction::Details(_)
+                | ToastAction::RestoreElsewhere(_)
+                | ToastAction::PutBack { .. },
+            )) => true,
         }
     }
 
@@ -955,14 +972,16 @@ impl AppState {
     }
 
     /// The job of `report` ended, of this window or another one: what it touched below the
-    /// folder of a tab that lists what is there is looked at again, since no watch follows such
-    /// a list.
-    pub(super) fn items_changed(&mut self, report: &JobReport) -> Vec<Effect> {
-        let deep = |tab: &Tab| tab.deep().is_some();
-        if self.quitting || !self.panes.iter().flat_map(Pane::tabs).any(deep) {
+    /// folder of a tab that lists what is there is looked at again, and a collection is listed again
+    /// when it touched its items, since no watch follows such a list; but for the collections
+    /// `listed`, which have just been asked for.
+    pub(super) fn items_changed(&mut self, report: &JobReport, listed: &[VPath]) -> Vec<Effect> {
+        let mut tabs = self.panes.iter().flat_map(Pane::tabs);
+        if self.quitting || !tabs.any(Tab::gathers) {
             return Vec::new();
         }
         let touched = touched_items(report);
+        let mut effects = self.relist_touched(&touched, listed);
         let tabs = self
             .panes
             .iter_mut()
@@ -971,9 +990,9 @@ impl AppState {
             tabs.for_each(|tab| tab.note_touched(&touched));
             return Vec::new();
         }
-        tabs.filter_map(|tab| tab.recheck(&touched))
-            .map(Effect::Recheck)
-            .collect()
+        let rechecks = tabs.filter_map(|tab| tab.recheck(&touched));
+        effects.extend(rechecks.map(Effect::Recheck));
+        effects
     }
 
     /// Tells of the job that ended: see [`AppState::job_event`].
@@ -988,9 +1007,10 @@ impl AppState {
         let dragged = self.dragged_moves.remove(&report.id);
         // The folders it has renamed have their new names from here on.
         let mut effects = self.follow_renames(&report, false);
+        let listed = self.collections_follow(&report, &mut effects);
         let touched = touched_folders(&report);
         effects.extend(self.folders_changed(&touched));
-        effects.extend(self.items_changed(&report));
+        effects.extend(self.items_changed(&report, &listed));
         effects.extend(self.archives_changed(&report));
         effects.extend(self.trash_changed(&report.spec));
         // A move a paste submitted empties the clipboard once it has moved everything.
@@ -1237,7 +1257,7 @@ impl AppState {
         else {
             return Vec::new();
         };
-        let shows = |side: &usize| self.tab(*side).name_of(output).is_some();
+        let shows = |side: &usize| self.name_in(self.tab(*side), output).is_some();
         match [self.active, RIGHT - self.active].into_iter().find(shows) {
             Some(side) => self.select_outputs(side, slice::from_ref(output), marks),
             None => Vec::new(),
@@ -1257,7 +1277,7 @@ impl AppState {
         };
         let shows = |side: &usize| {
             let tab = self.tab(*side);
-            items.iter().any(|item| tab.name_of(item).is_some())
+            items.iter().any(|item| self.name_in(tab, item).is_some())
         };
         let sides = [self.active, RIGHT - self.active];
         match origin.or_else(|| sides.into_iter().find(shows)) {
@@ -1314,20 +1334,21 @@ impl AppState {
     /// `marks` (the tabs' selection epochs then, if they were noted) tell, or when the tab was
     /// not there then: what the user chose stays, so that a key pressed right then (Delete) acts
     /// on it.
-    fn select_outputs(
+    pub(super) fn select_outputs(
         &mut self,
         side: usize,
         outputs: &[VPath],
         marks: Option<&[(u64, u64)]>,
     ) -> Vec<Effect> {
-        let tab = self.tab_mut(side);
+        let tab = self.tab(side);
         let names: Vec<OsString> = outputs
             .iter()
-            .filter_map(|output| tab.name_of(output))
+            .filter_map(|output| self.name_in(tab, output))
             .collect();
         if names.is_empty() {
             return Vec::new();
         }
+        let tab = self.tab_mut(side);
         let untouched =
             marks.is_none_or(|marks| marks.contains(&(tab.id(), tab.selection_epoch())));
         if !untouched {
@@ -1364,7 +1385,7 @@ impl AppState {
         self.toast_token += 1;
         let token = self.toast_token;
         let label = match &action {
-            Some(ToastAction::Undo(_)) => words::undo_action(),
+            Some(ToastAction::Undo(_) | ToastAction::PutBack { .. }) => words::undo_action(),
             Some(ToastAction::Details(_)) => words::details_action(),
             Some(ToastAction::RestoreElsewhere(_)) => words::restore_elsewhere_action(),
             None => "",
@@ -1430,6 +1451,7 @@ impl AppState {
         if let Some(refused) = self
             .blocked_here(self.active, Blocked::NewFile)
             .or_else(|| self.blocked_in_deep(self.active, Blocked::NewFile))
+            .or_else(|| self.blocked_in_collection(self.active, Blocked::NewFile))
         {
             return refused;
         }
@@ -1492,9 +1514,15 @@ impl AppState {
     }
 
     /// Ctrl+Z, or the toolbar's button: the last job is undone, when one can be. The button
-    /// of a toast on screen does nothing from then on: the history has moved.
+    /// of a toast on screen does nothing from then on: the history has moved. While the notice of
+    /// items taken out of a collection shows, they are put back instead, and no job is undone.
     pub(super) fn undo(&mut self) -> Vec<Effect> {
-        if self.can_undo() {
+        if self.can_put_back()
+            && let Some((_, ToastAction::PutBack { name, items })) = self.toast.take()
+        {
+            return self.put_back(&name, items);
+        }
+        if self.can_undo_job() {
             self.toast = None;
             vec![Effect::Job(JobEffect::Undo)]
         } else {

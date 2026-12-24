@@ -432,8 +432,9 @@ impl AppState {
     /// sync turns off when its rows have no such folder, or its listing failed.
     fn sync_enter(&mut self, other: usize, name: &OsStr, mut then: SyncWait) -> Vec<Effect> {
         let tab = self.tab(other);
-        // Its rows are not its folder's own: a folder of that name may be anywhere below it.
-        if tab.deep().is_some() || matches!(tab.status(), LoadStatus::Failed(_)) {
+        // Its rows are not its folder's own: a folder of that name may be anywhere below it, or
+        // anywhere at all (a collection).
+        if tab.gathers() || matches!(tab.status(), LoadStatus::Failed(_)) {
             return self.stop_sync(words::sync_cannot_follow().to_owned());
         }
         let folder = same_folder(tab.all(), name, Os::CURRENT)
@@ -464,8 +465,9 @@ impl AppState {
             return Vec::new();
         }
         let other = RIGHT - side;
-        // A list of what is below a folder goes to that folder first, whatever the step.
-        if self.tab(other).deep().is_some() {
+        // A list of what is below a folder goes to that folder first, whatever the step, and a
+        // collection is in no folder.
+        if self.tab(other).gathers() {
             return self.sync_lost();
         }
         let generation = self.tab(other).generation();

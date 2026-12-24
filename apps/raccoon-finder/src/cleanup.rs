@@ -22,8 +22,7 @@ use std::time::Duration;
 
 use rf_core::{AppPaths, InstallMode};
 use rf_ledger::{CleanupAction, CleanupReport, LedgerError, SystemBackend};
-use rf_ui::removal::{self, back_up};
-use rf_ui::{instance, settings, words};
+use rf_ui::{instance, removal, words};
 
 /// How long `--cleanup` waits for a running app to end: the app takes the request within a
 /// moment, but ends only once its jobs have, or the user has answered its question.
@@ -103,7 +102,7 @@ pub fn parse(args: &[OsString]) -> Result<Option<Command>, Usage> {
 /// One step of a clean removal, in the order it runs ([`plan_with_backup`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// Copy the settings file `from` to `to` (a name taken gets `-2`, `-3`, … before its
+    /// Copy the settings file `from`, or that of the collections, to `to` (a name taken gets `-2`, `-3`, … before its
     /// extension).
     BackupSettings { from: PathBuf, to: PathBuf },
     /// A step of [`rf_ledger::plan_cleanup`].
@@ -123,10 +122,8 @@ pub fn plan_with_backup(
     }
     let mut steps = Vec::new();
     if let Some(to) = backup {
-        steps.push(Step::BackupSettings {
-            from: paths.config_dir().join(settings::FILE_NAME),
-            to,
-        });
+        let copies = removal::backups(paths, &to).into_iter();
+        steps.extend(copies.map(|(from, to)| Step::BackupSettings { from, to }));
     }
     steps.extend(
         rf_ledger::plan_cleanup(paths)?
@@ -208,10 +205,13 @@ pub fn cleanup(
         }
     };
     if let Some(to) = backup {
-        let from = paths.config_dir().join(settings::FILE_NAME);
-        match back_up(&from, &to, paths.owned_paths()) {
-            Ok(Some(copy)) => say(out, &words::cleanup_backup_done(&copy)),
-            Ok(None) => say(out, words::cleanup_backup_none()),
+        match removal::back_up_settings(paths, &to) {
+            Ok(copies) if copies.is_empty() => say(out, words::cleanup_backup_none()),
+            Ok(copies) => {
+                for copy in &copies {
+                    say(out, &words::cleanup_backup_done(copy));
+                }
+            }
             Err(error) => {
                 // Nothing has been deleted: the settings are still where they were.
                 say(out, &words::cleanup_backup_failed(&to, &error.to_string()));
@@ -296,6 +296,8 @@ mod tests {
 
     use rf_core::{BaseDirs, Os};
     use rf_ledger::FakeBackend;
+    use rf_ui::removal::back_up;
+    use rf_ui::settings;
 
     use super::*;
 

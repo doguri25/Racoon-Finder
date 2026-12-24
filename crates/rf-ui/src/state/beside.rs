@@ -160,7 +160,7 @@ impl AppState {
         let mut effects = self.follow_renames(report, true);
         let touched = super::jobs::touched_folders(report);
         effects.extend(self.folders_changed(&touched));
-        effects.extend(self.items_changed(report));
+        effects.extend(self.items_changed(report, &[]));
         effects.extend(self.archives_changed(report));
         effects.extend(self.trash_changed(&report.spec));
         if !self.quitting {

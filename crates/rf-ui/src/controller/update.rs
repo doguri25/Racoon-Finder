@@ -1055,7 +1055,7 @@ mod tests {
         let settings = windows::with_active(|c| Rc::clone(&c.settings)).expect("a window");
         settings.borrow_mut().resident = true;
         let offer = crate::resident::Offer::Ready(PathBuf::from("app.exe"));
-        let saver = crate::settings::Saver::new(PathBuf::new(), false);
+        let saver = crate::config_file::Saver::new(PathBuf::new(), false);
         resident::set_run(Some(offer), Rc::clone(&settings), saver.clone());
         pass(update::LOOK_AGAIN);
         pass(update::LOOK_AGAIN);

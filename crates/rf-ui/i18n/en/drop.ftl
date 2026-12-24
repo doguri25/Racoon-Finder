@@ -7,6 +7,8 @@ drop-badge-move = Move → { $folder }
 drop-badge-copy = Copy → { $folder }
 drop-badge-ask = Ask on Drop → { $folder }
 drop-badge-link = Create Link: { $folder }
+# $folder: the name of a collection. The items stay where they are, and are only put in it.
+drop-badge-collect = Add to Collection → { $folder }
 # When the keys held refuse the drop.
 drop-badge-refused = Can't drop here
 
@@ -24,6 +26,7 @@ drop-refused-in-archive = Can't drop here: this archive can only be read
 # While items of an archive are dragged over the favorites or the Recycle Bin or Trash.
 drop-refused-from-archive = Can't drop here: items of an archive only go into a folder
 drop-refused-deep-list = Can't drop here: this list shows all subfolders. Drop on a folder in it
+drop-refused-in-collection = Can't drop here: the items are already in this collection
 drop-refused-foreign-to-trash = Can't drop here: move items from another app to the { $os ->
         [windows] Recycle Bin
        *[other] Trash

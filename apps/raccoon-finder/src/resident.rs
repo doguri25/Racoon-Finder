@@ -169,7 +169,7 @@ mod tests {
         paths.ensure_dirs().expect("folders");
         let fake = FakeBackend::new();
         let slot = resident::change(Path::new(EXE)).expect("a change").target;
-        let in_the_way = paths.config_dir().join(settings::TEMP_FILE_NAME);
+        let in_the_way = settings::FILE.temp_path(paths.config_dir());
         std::fs::create_dir_all(&in_the_way).expect("a folder");
         let (exit, said) = call(&paths, Switch::On, &fake);
         assert_eq!(exit, Exit::Failed);

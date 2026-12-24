@@ -21,9 +21,10 @@ use std::rc::Rc;
 
 use super::Controller;
 use super::winx::write_now;
+use crate::config_file::Saver;
 use crate::registration::RegistrationError;
 use crate::resident::{self, Offer, ResidentError};
-use crate::settings::{Saver, Settings};
+use crate::settings::Settings;
 use crate::state::view_menu::ResidentFacts;
 use crate::{windows, words};
 

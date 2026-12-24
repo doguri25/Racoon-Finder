@@ -35,6 +35,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use rf_core::{ErrorKind, Os, VPath};
@@ -42,6 +43,7 @@ use rf_jobs::{CreatedItem, JobId, JobSpec, TransferMode, UndoRecord};
 use rf_platform::dnd::DragMods;
 use rf_vfs::{SortKey, SortSpec, VisibilityFilter};
 
+use crate::collections::{Collections, Kept};
 use crate::dialogs::{Failures, Modal};
 use crate::hashing::HashRequest;
 use crate::jobs::{History, JobEffect, JobRows, RecentJobs, SharedReport};
@@ -64,6 +66,7 @@ mod address;
 mod archive;
 mod beside;
 mod clipboard;
+mod collections;
 mod compose;
 mod copies;
 mod deep;
@@ -129,6 +132,7 @@ pub use clipboard::{
     CLEAR_TRIES, ClipboardFailure, ClipboardWork, CutLeft, InsideItems, PathForm, PickedIn,
     file_url, path_text,
 };
+pub use collections::{Collecting, Renamed};
 pub(crate) use compose::is_split;
 pub use copies::copy_origins;
 pub use drag::{
@@ -309,6 +313,12 @@ pub enum Effect {
         sources: Vec<VPath>,
         index: Option<usize>,
     },
+    /// Find out on a worker thread which of these paths can be put in a collection, then call
+    /// [`AppState::collected`].
+    Collect(Collecting),
+    /// This window changed the collections ([`AppState::collections`]), or gave one another name:
+    /// save them, and hand them to the other windows ([`AppState::set_collections`]).
+    CollectionsChanged(Option<Renamed>),
     /// List the names of folders for a list of the address bar
     /// ([`Loader::list_names`](crate::loader::Loader::list_names)); they come back to
     /// [`AppState::loaded`].
@@ -466,6 +476,12 @@ pub enum ToastAction {
     /// Take these items out of the trash to a folder the user chooses (위치를 골라 꺼내기…): a
     /// restore found their original folders gone.
     RestoreElsewhere(Vec<rf_vfs::TrashItem>),
+    /// Put these items, which were taken out of the collection `name`, back in it, each at the place
+    /// it had.
+    PutBack {
+        name: String,
+        items: Vec<(usize, Kept)>,
+    },
 }
 
 /// What the photo viewer, the text viewer and the PDF viewer do and how they show things.
@@ -518,6 +534,8 @@ pub struct AppState {
     places: Vec<Place>,
     /// The favorites the user keeps and the folders visited last (module `favorites`).
     kept: favorites::Kept,
+    /// The collections, which the windows share (module `collections`).
+    collections: Arc<Collections>,
     /// The folders the picker offers as recent targets, the last one chosen first.
     recent: Vec<VPath>,
     /// Where a tab goes when its folder and every parent of it are gone.
@@ -730,6 +748,7 @@ impl AppState {
             pick_tree: Tree::new(filter),
             places: Vec::new(),
             kept: favorites::Kept::default(),
+            collections: Arc::default(),
             recent: Vec::new(),
             home,
             auto_reloads: HashMap::new(),
@@ -932,11 +951,13 @@ impl AppState {
         }
         // A list of the shell (휴지통, 내 PC) does some commands its own way, and refuses those
         // its capabilities leave out, saying why; so does the inside of an archive; a list of what
-        // is below a folder refuses to make items, which would be in no folder the user can tell.
+        // is below a folder refuses to make items, which would be in no folder the user can tell; and
+        // a collection, which is no folder, does the same, and takes items out for Delete.
         let refused = self
             .shell_refusal(side, &command)
             .or_else(|| self.archive_refusal(side, &command))
-            .or_else(|| self.deep_refusal(side, &command));
+            .or_else(|| self.deep_refusal(side, &command))
+            .or_else(|| self.collection_refusal(side, &command));
         let effects = refused.unwrap_or_else(|| self.command(side, command, mods, paging, now));
         Some(effects)
     }
@@ -1113,13 +1134,17 @@ impl AppState {
         if let Some(place) = self.shell_place_of(side) {
             return self.open_row_in_shell(side, row, place);
         }
+        let missing = self.tab(side).visible().get(row);
+        if let Some(missing) = missing.and_then(|entry| entry.missing) {
+            return vec![Effect::Notice(words::original_missing(missing).to_owned())];
+        }
         let viewed = self.opens_in_viewer(side, row);
         let tab = self.tab_mut(side);
         match tab.open_target(row) {
             Some(OpenAction::Navigate(folder)) => {
-                // A folder from a list of what is below another may be many folders down: no
-                // one move of the other pane follows it there.
-                let deep = tab.deep().is_some();
+                // A folder from a list of what is below another may be many folders down, and one from
+                // a collection anywhere: no one move of the other pane follows it there.
+                let deep = tab.gathers();
                 let name = folder.file_name().map(std::ffi::OsStr::to_os_string);
                 let mut effects = load(self.navigate_shown(side, folder));
                 if deep {
@@ -1475,6 +1500,7 @@ impl AppState {
         );
         let looked = matches!(event, LoadEvent::Rechecked { .. });
         let generation = event.generation();
+        let event = self.still_collected(event);
         let finished = matches!(
             event,
             LoadEvent::Listed { .. }
@@ -1492,7 +1518,7 @@ impl AppState {
             Handled::Applied { tab } => {
                 // The trees' nodes of the folder take its folders, once the listing is whole;
                 // a reveal that lacked one of them may go on. The rows of a list of what is
-                // below the folder are not its folders.
+                // below the folder are not its folders, nor are those of a collection.
                 let mut effects = Vec::new();
                 let target = &mut self.panes[side].tabs_mut()[tab];
                 let next = if looked {
@@ -1504,7 +1530,7 @@ impl AppState {
                 };
                 effects.extend(next.map(Effect::Recheck));
                 let listed = &self.panes[side].tabs()[tab];
-                if new_rows && listed.status() == LoadStatus::Ready && listed.deep().is_none() {
+                if new_rows && listed.status() == LoadStatus::Ready && !listed.gathers() {
                     let (folder, entries) = (listed.location(), listed.all());
                     let before = [LEFT, RIGHT].map(|tree| self.trees[tree].selected());
                     let picked = self.pick_tree.selected();

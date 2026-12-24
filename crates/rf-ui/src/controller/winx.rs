@@ -26,7 +26,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::Controller;
-use crate::settings::{EscapeKey, Saver, Settings, WinEOpens};
+use crate::config_file::Saver;
+use crate::settings::{EscapeKey, Settings, WinEOpens};
 use crate::state::view_menu::WinxFacts;
 use crate::winx::{self, Offer, Options, WinxError};
 use crate::{windows, words};

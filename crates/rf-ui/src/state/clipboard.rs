@@ -44,7 +44,8 @@ use rf_jobs::{
 use rf_platform::clipboard::{ClipboardFiles, DropEffect, is_device_path};
 
 use super::jobs::submit;
-use super::{AppState, Effect, Paging};
+use super::{AppState, Collecting, Effect, Paging};
+use crate::collections::collection_at;
 use crate::keys::{Command, Mods};
 use crate::pane::Tab;
 use crate::pick::goes_into_itself;
@@ -586,12 +587,15 @@ impl AppState {
             .selection()
             .user_cursor()
             .and_then(|row| tab.visible().get(row))
-            .filter(|entry| entry.kind == EntryKind::Dir)
+            .filter(|entry| entry.kind == EntryKind::Dir && entry.missing.is_none())
             .and_then(|entry| tab.path_of(entry));
         if row_folder.is_none()
             && let Some(refused) = self.blocked_in_deep(side, Blocked::Paste)
         {
             return refused;
+        }
+        if row_folder.is_none() && force_move && tab.is_collection() {
+            return vec![Effect::Notice(words::collection_moves_nothing().to_owned())];
         }
         let folder = row_folder.unwrap_or_else(|| tab.location().clone());
         self.read_for_paste(side, folder, force_move)
@@ -600,7 +604,7 @@ impl AppState {
     /// Asks the worker for the clipboard's files, for a paste into `folder` asked in pane
     /// `side`.
     fn read_for_paste(&mut self, side: usize, folder: VPath, force_move: bool) -> Vec<Effect> {
-        if !self.takes_items(&folder) {
+        if !self.takes_items(&folder) && collection_at(&folder).is_none() {
             return Vec::new();
         }
         let token = self.clipboard.next_token();
@@ -675,6 +679,15 @@ impl AppState {
             };
             return vec![Effect::Notice(notice)];
         }
+        // A collection keeps what is pasted and moves nothing: a cut stays a cut, for a folder.
+        if let Some(name) = collection_at(&to.folder) {
+            return self.collect(Collecting {
+                name: name.to_owned(),
+                paths: sources,
+                left_out,
+                into: Some((to.side, to.mark)),
+            });
+        }
         let mode = if moves {
             TransferMode::Move
         } else {
@@ -711,6 +724,9 @@ impl AppState {
         self.clipboard
             .own
             .take_if(|own| own.change.is_some_and(|own| own != change));
+        if collection_at(&to.folder).is_some() {
+            return vec![Effect::Notice(words::archive_blocked(Blocked::Collect))];
+        }
         let moves = cut || to.force_move && paths.iter().all(|path| self.changes(path));
         let mode = if moves {
             TransferMode::Move

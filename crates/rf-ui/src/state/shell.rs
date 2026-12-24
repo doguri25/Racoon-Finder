@@ -47,6 +47,7 @@ use super::archive::ArchiveWays;
 use super::deep::common_folder;
 use super::links::{LinkFacts, link_facts};
 use super::{AppState, Effect, RIGHT};
+use crate::collections::collection_at;
 use crate::words::{self, Blocked, ShellAction};
 
 /// What a worker is to ask of the system (`crate::open::shell`).
@@ -307,10 +308,9 @@ impl AppState {
             return self.app_menu(side);
         }
         // Items of several folders, and the part without rows of a list of what is below a
-        // folder, have no menu of the system's.
+        // folder or of a collection, have no menu of the system's.
         let row = self.menu_row(side);
-        if self.in_one_folder(side).is_none() || (row.is_none() && self.tab(side).deep().is_some())
-        {
+        if self.in_one_folder(side).is_none() || (row.is_none() && self.tab(side).gathers()) {
             return self.app_menu(side);
         }
         match row {
@@ -344,15 +344,15 @@ impl AppState {
         let shift = self.drag_mods.shift;
         let side = side.min(RIGHT);
         // The system's menu knows no list of the shell (휴지통, 내 PC) and nothing in an archive, and
-        // the part without rows of a list of what is below a folder stands for no folder: the app's
-        // shows there.
+        // the part without rows of a list of what is below a folder, or of a collection, stands for
+        // no folder: the app's shows there.
         if self.modal.is_some()
             || self.quitting
             || self.quick_look_open()
             || !self.system_menu_now(shift)
             || self.shell_place_of(side).is_some()
             || self.in_archive(side)
-            || (row.is_none() && self.tab(side).deep().is_some())
+            || (row.is_none() && self.tab(side).gathers())
         {
             return None;
         }
@@ -380,9 +380,9 @@ impl AppState {
             return Vec::new();
         }
         let side = self.active;
-        let deep_blank = blank && self.tab(side).deep().is_some();
+        let no_folder = blank && self.tab(side).gathers();
         // The menu leaves it out for such items; others may be chosen by now.
-        if deep_blank || self.in_one_folder(side).is_none() {
+        if no_folder || self.in_one_folder(side).is_none() {
             return vec![Effect::Notice(words::system_menu_moved().to_owned())];
         }
         if blank {
@@ -450,11 +450,11 @@ impl AppState {
 
     /// The folder the items a command acts on in pane `side` are in, and their names there, in
     /// the order of its rows; the pane's folder with no name for none. `None` when they are in
-    /// more than one folder, as those of a list of what is below a folder may be.
+    /// more than one folder, as those of a list of what is below a folder and of a collection may be.
     fn in_one_folder(&self, side: usize) -> Option<(VPath, Vec<OsString>)> {
         let items = self.target_entries(side);
         let tab = self.tab(side);
-        if tab.deep().is_none() || items.is_empty() {
+        if !tab.gathers() || items.is_empty() {
             let names = items.iter().map(|(_, entry)| entry.name.clone()).collect();
             return Some((tab.location().clone(), names));
         }
@@ -622,7 +622,7 @@ impl AppState {
     }
 
     /// The one item a command acts on in pane `side`, if there is exactly one.
-    fn single_target(&self, side: usize) -> Option<(VPath, EntryKind)> {
+    pub(super) fn single_target(&self, side: usize) -> Option<(VPath, EntryKind)> {
         match self.target_entries(side).as_slice() {
             [(path, entry)] => Some((path.clone(), entry.kind)),
             _ => None,
@@ -738,12 +738,13 @@ impl AppState {
     }
 
     /// The one folder chosen in pane `side`, or the link chosen that may lead to one, or else
-    /// the folder the pane shows; the file's own for a file of a list of what is below that.
+    /// the folder the pane shows; the file's own for a file of a list of what is below that, and of a
+    /// collection.
     fn folder_chosen(&self, side: usize) -> VPath {
         let tab = self.tab(side);
         let folder = match self.single_target(side) {
             Some((folder, EntryKind::Dir | EntryKind::Symlink)) => Some(folder),
-            Some((file, _)) if tab.deep().is_some() => file.parent(),
+            Some((file, _)) if tab.gathers() => file.parent(),
             _ => None,
         };
         folder.unwrap_or_else(|| tab.location().clone())
@@ -752,7 +753,10 @@ impl AppState {
     /// 터미널에서 열기 in the menu of the part of a list without rows: a terminal in the
     /// folder the active pane shows, whatever is chosen.
     pub fn folder_terminal(&mut self) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_here(self.active, Blocked::Terminal) {
+        if let Some(refused) = self
+            .blocked_here(self.active, Blocked::Terminal)
+            .or_else(|| self.blocked_in_collection(self.active, Blocked::Terminal))
+        {
             return refused;
         }
         if self.modal.is_some() || self.quitting {
@@ -777,10 +781,15 @@ impl AppState {
         self.in_system_files(folder)
     }
 
-    /// `folder` of the active pane in the system's own file manager. The trash and 내 PC are no
-    /// folders: a notice says so.
+    /// `folder` of the active pane in the system's own file manager. The trash, 내 PC and a
+    /// collection are no folders: a notice says so.
     fn in_system_files(&mut self, folder: VPath) -> Vec<Effect> {
         if let Some(refused) = self.blocked_here(self.active, Blocked::SystemFiles) {
+            return refused;
+        }
+        if collection_at(&folder).is_some()
+            && let Some(refused) = self.blocked_in_collection(self.active, Blocked::SystemFiles)
+        {
             return refused;
         }
         if self.modal.is_some() || self.quitting {

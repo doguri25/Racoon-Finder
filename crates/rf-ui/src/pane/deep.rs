@@ -15,7 +15,7 @@
 //! [`LoadEvent::Found`]: crate::loader::LoadEvent::Found
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rf_core::{Entry, VPath};
@@ -23,6 +23,7 @@ use rf_search::{Kinds, Query, Scope, Walked, item_path};
 use rf_vfs::{Change, SortSpec, VisibilityFilter};
 
 use super::{INLINE_SORT_ROWS, LoadStatus, Row, Tab, merge_changes, put_in_order};
+use crate::collections;
 use crate::loader::LoadRequest;
 use crate::search::Search;
 
@@ -184,12 +185,35 @@ impl Deep {
     }
 }
 
+/// What the rows of a list are named by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Named {
+    /// Their names in the list's folder.
+    Name,
+    /// Their way from there: a list of what is below it.
+    Way,
+    /// Their whole paths: the list of a collection ([`collections::row_name`]).
+    Path,
+}
+
+impl Named {
+    /// How the rows of a list of `folder` are named, or of what is below it (`deep`).
+    fn of(folder: &VPath, deep: bool) -> Named {
+        if collections::collection_at(folder).is_some() {
+            Named::Path
+        } else if deep {
+            Named::Way
+        } else {
+            Named::Name
+        }
+    }
+}
+
 /// Where the rows of a tab are: what [`Tab::path_of`] makes their addresses of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
     location: VPath,
-    /// The rows are named by their way from there.
-    deep: bool,
+    named: Named,
 }
 
 impl Paths {
@@ -197,22 +221,22 @@ impl Paths {
     pub fn in_folder(folder: VPath) -> Paths {
         Paths {
             location: folder,
-            deep: false,
+            named: Named::Name,
         }
     }
 
     /// The address of the item `entry`, a row there.
     pub fn of(&self, entry: &Entry) -> Option<VPath> {
-        row_path(&self.location, self.deep, entry)
+        row_path(&self.location, self.named, entry)
     }
 }
 
-/// The address of the row `entry` of a list of `folder`, or of what is below it (`deep`).
-fn row_path(folder: &VPath, deep: bool, entry: &Entry) -> Option<VPath> {
-    if deep {
-        item_path(folder, &entry.name)
-    } else {
-        folder.join(&entry.name).ok()
+/// The address of the row `entry` of a list of `folder`, whose rows are `named`.
+fn row_path(folder: &VPath, named: Named, entry: &Entry) -> Option<VPath> {
+    match named {
+        Named::Name => folder.join(&entry.name).ok(),
+        Named::Way => item_path(folder, &entry.name),
+        Named::Path => collections::row_path(&entry.name),
     }
 }
 
@@ -220,6 +244,28 @@ impl Tab {
     /// What the tab lists of what is below its folder; `None` for the folder itself.
     pub fn deep(&self) -> Option<&Deep> {
         self.deep.as_ref()
+    }
+
+    /// Whether the tab lists a collection ([`crate::collections`]).
+    pub fn is_collection(&self) -> bool {
+        collections::collection_at(&self.location).is_some()
+    }
+
+    /// Whether the tab's rows are items of many folders, each at its own address: a list of what is
+    /// below its folder, or a collection.
+    pub fn gathers(&self) -> bool {
+        self.deep.is_some() || self.is_collection()
+    }
+
+    /// The folder of a disk that the names of the rows lead on from: the one the tab shows, or the
+    /// empty path for a collection, whose rows are named by their whole paths. `None` for a place that
+    /// is on no disk.
+    pub fn disk_folder(&self) -> Option<&Path> {
+        if self.is_collection() {
+            Some(Path::new(""))
+        } else {
+            self.location.as_local()
+        }
     }
 
     /// Where the tab is, as the history keeps it.
@@ -241,9 +287,15 @@ impl Tab {
         self.deep.as_ref().is_some_and(Deep::going)
     }
 
-    /// Which hidden items the tab's rows show: those the window shows, and those a search asks
-    /// for.
+    /// Which hidden items the tab's rows show: those the window shows, those a search asks
+    /// for, and all of a collection, which has only what the user put there.
     pub(super) fn shown_filter(&self) -> VisibilityFilter {
+        if self.is_collection() {
+            return VisibilityFilter {
+                show_hidden: true,
+                show_system: true,
+            };
+        }
         match self.deep.as_ref().map(Deep::asked) {
             Some(Asked::Search(search)) => search.visibility(self.filter),
             _ => self.filter,
@@ -306,20 +358,28 @@ impl Tab {
 
     /// The address of the item `entry`, a row of the tab.
     pub fn path_of(&self, entry: &Entry) -> Option<VPath> {
-        row_path(&self.location, self.deep.is_some(), entry)
+        row_path(&self.location, self.named(), entry)
     }
 
     /// Where the rows of the tab are, for a thread that makes the addresses of many.
     pub fn paths(&self) -> Paths {
         Paths {
             location: self.location.clone(),
-            deep: self.deep.is_some(),
+            named: self.named(),
         }
     }
 
+    fn named(&self) -> Named {
+        Named::of(&self.location, self.deep.is_some())
+    }
+
     /// The name a row of the tab has for the item at `path`: `None` for one the tab's list does
-    /// not reach (whether it has such a row is another matter).
+    /// not reach (whether it has such a row is another matter; a collection can have any item of a
+    /// disk).
     pub fn name_of(&self, path: &VPath) -> Option<OsString> {
+        if self.is_collection() {
+            return path.as_local().map(|_| collections::row_name(path));
+        }
         let mut names = vec![path.file_name()?.to_owned()];
         let mut folder = path.parent()?;
         while folder != self.location {

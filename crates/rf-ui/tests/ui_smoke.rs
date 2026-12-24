@@ -7,7 +7,7 @@ use std::sync::Arc;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
 // The input method's composition has no public event; Slint's own backends send it this way.
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
-use rf_core::{Entry, EntryKind, Facts, Moment, Os, VPath};
+use rf_core::{Entry, EntryKind, Facts, Missing, Moment, Os, VPath};
 use rf_platform::shell::WindowPoint;
 use rf_platform::{DiskSpace, KnownFolder};
 use rf_ui::facts::{Stamp, Told};
@@ -10892,6 +10892,65 @@ fn a_cut_item_tells_screen_readers_in_every_view() {
 /// A name whose Hangul letters are split looks as any other: a tag beside it, or on the picture of a
 /// larger icon, tells it, and so do screen readers.
 #[test]
+fn a_missing_item_is_marked() {
+    let window = window();
+    let models = PaneModels::default();
+    let missing = |name: &str, why: Missing| {
+        let mut entry = entry(name, EntryKind::File, 0);
+        entry.missing = Some(why);
+        entry
+    };
+    let mut pane = listed_pane(vec![
+        entry("a.txt", EntryKind::File, 10),
+        missing("gone.txt", Missing::Gone),
+        missing("offline.txt", Missing::Offline),
+    ]);
+    let says = [
+        ("a.txt", ""),
+        ("gone.txt", "원래 자리에 없는 항목"),
+        ("offline.txt", "드라이브가 연결되지 않은 항목"),
+    ];
+    let row = |name: &str| labelled(&window, name, AccessibleRole::ListItem).remove(0);
+    for mode in [ViewMode::Details, ViewMode::Tiles, ViewMode::LargeIcons] {
+        pane.active_tab_mut().set_view(FolderView {
+            mode,
+            ..FolderView::default()
+        });
+        window.set_left_pane(models.view(&pane, true));
+        for (name, said) in says {
+            assert_eq!(
+                row(name).accessible_description().unwrap_or_default(),
+                said,
+                "{name} in {mode:?}"
+            );
+            let tags = tags_in(&window, name).len();
+            assert_eq!(tags, usize::from(!said.is_empty()), "{name} in {mode:?}");
+            // It shows dimmed.
+            let text = labelled(&window, name, AccessibleRole::Text).remove(0);
+            let is_dimmed = text.computed_opacity() < 1.0;
+            assert_eq!(is_dimmed, !said.is_empty(), "{name} in {mode:?}");
+        }
+    }
+}
+
+/// Top, left, right and bottom.
+fn edges(element: &ElementHandle) -> (f32, f32, f32, f32) {
+    let (at, size) = (element.absolute_position(), element.size());
+    (at.y, at.x, at.x + size.width, at.y + size.height)
+}
+
+/// Where the tags are that show in the row or tile of the item `name`.
+fn tags_in(window: &MainWindow, name: &str) -> Vec<(f32, f32, f32, f32)> {
+    let row = labelled(window, name, AccessibleRole::ListItem).remove(0);
+    let (top, left, right, bottom) = edges(&row);
+    ElementHandle::find_by_element_type_name(window, "RowTag")
+        .filter(|tag| tag.computed_opacity() > 0.0 && tag.size().width > 0.0)
+        .map(|tag| edges(&tag))
+        .filter(|tag| tag.0 >= top && tag.3 <= bottom && tag.1 >= left && tag.2 <= right)
+        .collect()
+}
+
+#[test]
 fn a_split_name_is_marked() {
     let window = window();
     let models = PaneModels::default();
@@ -10902,20 +10961,7 @@ fn a_split_name_is_marked() {
         entry("한글.txt", EntryKind::File, 10),
         entry(&long, EntryKind::File, 10),
     ]);
-    // Top, left, right and bottom.
-    let place = |element: &ElementHandle| {
-        let (at, size) = (element.absolute_position(), element.size());
-        (at.y, at.x, at.x + size.width, at.y + size.height)
-    };
     let row = |name: &str| labelled(&window, name, AccessibleRole::ListItem).remove(0);
-    let tags_in = |name: &str| -> Vec<_> {
-        let (top, left, right, bottom) = place(&row(name));
-        ElementHandle::find_by_element_type_name(&window, "SplitTag")
-            .filter(|tag| tag.computed_opacity() > 0.0 && tag.size().width > 0.0)
-            .map(|tag| place(&tag))
-            .filter(|tag| tag.0 >= top && tag.3 <= bottom && tag.1 >= left && tag.2 <= right)
-            .collect()
-    };
     let described = |name: &str| row(name).accessible_description().unwrap_or_default();
     let modes = [
         ViewMode::Details,
@@ -10934,10 +10980,10 @@ fn a_split_name_is_marked() {
             models.set_mark_split_names(marks);
             window.set_left_pane(models.view(&pane, true));
             for name in [&split, &long] {
-                let tags = tags_in(name);
+                let tags = tags_in(&window, name);
                 assert_eq!(tags.len(), usize::from(marks), "{name} in {mode:?}");
                 let text = labelled(&window, name, AccessibleRole::Text).remove(0);
-                let text = place(&text);
+                let text = edges(&text);
                 for tag in tags {
                     let beside = tag.1 >= text.2 || tag.3 <= text.0;
                     assert!(beside, "{tag:?} on {text:?} in {mode:?}");
@@ -10949,7 +10995,7 @@ fn a_split_name_is_marked() {
                 };
                 assert_eq!(described(name), says, "{mode:?}");
             }
-            assert_eq!(tags_in("한글.txt"), [], "{mode:?}");
+            assert_eq!(tags_in(&window, "한글.txt"), [], "{mode:?}");
             assert_eq!(described("한글.txt"), "", "{mode:?}");
         }
     }

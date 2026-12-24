@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use fluent_bundle::FluentValue;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use rf_core::{EntryKind, ErrorKind, Os, VPath};
+use rf_core::{EntryKind, ErrorKind, Missing, Os, VPath};
 use rf_jobs::{
     Compared, ConflictPolicy, CopiedBy, CopyFound, CreateKind, DeleteMethod, FailureReason,
     IssueKind, ItemFailure, JobKind, JobSpec, JobState, Outcome, Severity, TransferMode,
@@ -28,6 +28,7 @@ use rf_preview::pdf::{NoPage, NoPdf};
 use rf_update::{UpdateError, Version};
 use rf_vfs::{PackFormat, ShellPlace};
 
+use crate::collections::{Added, MOST_IN_ALL, MOST_ITEMS};
 use crate::format::{
     Rounding, format_moment, format_play_time, format_size, format_size_rounded, grouped,
     short_path, style,
@@ -843,6 +844,103 @@ pub fn shell_place(place: ShellPlace) -> &'static str {
         ShellPlace::Trash => "place-trash",
         ShellPlace::Computer => "place-computer",
     })
+}
+
+/// What the collections are called together: over them in the sidebar, and before the name of one in
+/// the path field (`모음\사진`).
+pub fn collections() -> &'static str {
+    t_static("place-collections")
+}
+
+/// The notice when `what` cannot be done in a collection, which is no folder: `모음에서는 새 폴더를 만들
+/// 수 없습니다. 모음은 여러 곳에 있는 항목을 모아 보여 줄 뿐 폴더가 아닙니다.`
+pub fn collection_blocked(what: Blocked) -> String {
+    blocked("collection", what)
+}
+
+/// The notice of a delete for good in a collection.
+pub fn collection_deletes_nothing() -> &'static str {
+    t_static("collection-deletes-nothing")
+}
+
+/// The notice of a paste that would move the items into a collection.
+pub fn collection_moves_nothing() -> &'static str {
+    t_static("collection-moves-nothing")
+}
+
+/// The notice when the collection that something was meant for is no more, and what a tab says that
+/// shows it.
+pub fn collection_gone() -> &'static str {
+    t_static("collection-gone")
+}
+
+/// The notice when `n` items were taken out of a collection.
+pub fn collection_taken_out(n: usize) -> String {
+    t("collection-taken-out", &[("count", count(n))])
+}
+
+/// The notice when `n` items that were taken out of a collection are in it again.
+pub fn collection_put_back(n: usize) -> String {
+    t("collection-put-back", &[("count", count(n))])
+}
+
+/// The notice of 없는 항목 모두 빼기 when the collection has no such item.
+pub fn collection_nothing_gone() -> &'static str {
+    t_static("collection-nothing-gone")
+}
+
+/// The notice when items were put in the collection `name`: what became of them, and that `left_out`
+/// others are none that a collection can have.
+pub fn collected(name: &str, done: Added, left_out: usize) -> String {
+    let Added {
+        added,
+        already,
+        over,
+    } = done;
+    let key = if over > 0 {
+        "collection-full"
+    } else if added == 0 && left_out == 0 && already > 0 {
+        "collection-has-them"
+    } else if left_out > 0 {
+        "collection-left-out"
+    } else {
+        "collection-kept"
+    };
+    t(
+        key,
+        &[
+            ("name", name.into()),
+            ("count", count(added)),
+            ("left", count(over + left_out)),
+            ("most", count(MOST_ITEMS)),
+            ("all", count(MOST_IN_ALL)),
+        ],
+    )
+}
+
+/// The notice when an item of a collection that is not there is opened, by why it is not.
+pub fn original_missing(why: Missing) -> &'static str {
+    t_static(match why {
+        Missing::Gone => "original-gone",
+        Missing::Offline => "original-offline",
+    })
+}
+
+/// The notice when the collections could not be written.
+pub fn collections_not_saved() -> &'static str {
+    t_static("collections-not-saved")
+}
+
+/// The notice at the start when the file of the collections is there but could not be read (or set
+/// aside).
+pub fn collections_unreadable() -> &'static str {
+    t_static("collections-unreadable")
+}
+
+/// The notice at the start when the file of the collections could not be used and was moved to
+/// `backup`.
+pub fn collections_backed_up(backup: &std::path::Path) -> String {
+    t("collections-backed-up", &[("path", shown_path(backup))])
 }
 
 /// Why a job refused an item, or part of one: one sentence for each rule of the jobs, or for
@@ -2730,6 +2828,7 @@ pub enum Blocked {
     FlatView,
     Search,
     Pack,
+    Collect,
 }
 
 impl Blocked {
@@ -2749,6 +2848,7 @@ impl Blocked {
             | Blocked::SystemFiles
             | Blocked::Share
             | Blocked::Pack
+            | Blocked::Collect
             | Blocked::Favorite => true,
             Blocked::Copy
             | Blocked::Transfer
@@ -2800,6 +2900,7 @@ fn blocked(place: &'static str, what: Blocked) -> String {
         Blocked::FlatView => "flat_view",
         Blocked::Search => "search",
         Blocked::Pack => "pack",
+        Blocked::Collect => "collect",
     };
     t(
         "shell-blocked",
@@ -3502,6 +3603,7 @@ pub fn pick_problem(validity: Validity, mode: TransferMode, at_least: bool) -> S
         Validity::ShellPlace
         | Validity::ForeignToTrash
         | Validity::DeepList
+        | Validity::InCollection
         | Validity::FromArchive => "pick-problem-shell-place",
         Validity::InArchive => "pick-problem-in-archive",
         Validity::NotWritable => "pick-problem-not-writable",
@@ -3608,6 +3710,12 @@ pub fn drop_badge(choice: DropChoice, folder: &str) -> String {
         }
     };
     t(key, &[("folder", folder.into())])
+}
+
+/// What a drop on the collection `name` does, beside the pointer (FIND-07): the items are put in it,
+/// and nothing is moved.
+pub fn drop_collects(name: &str) -> String {
+    t("drop-badge-collect", &[("folder", name.into())])
 }
 
 /// The name of a kind of link in the item menu's 링크 만들기 ▸: the shortcut of Windows (바로
@@ -3797,6 +3905,7 @@ pub fn drop_refused(validity: Validity) -> String {
         Validity::InArchive => "drop-refused-in-archive",
         Validity::FromArchive => "drop-refused-from-archive",
         Validity::DeepList => "drop-refused-deep-list",
+        Validity::InCollection => "drop-refused-in-collection",
         Validity::ForeignToTrash => "drop-refused-foreign-to-trash",
         // A place that takes them with a warning is no refusal; a drop never takes items out of
         // the trash.

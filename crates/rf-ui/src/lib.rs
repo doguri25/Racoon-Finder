@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use slint::ComponentHandle;
 
+pub mod collections;
+pub mod config_file;
 pub mod controller;
 pub mod dialogs;
 pub mod facts;
@@ -166,16 +168,7 @@ pub enum RunError {
 /// instead hide while its jobs go on behind the tray icon; the app ends the same way once they
 /// have ended ([`notify`]).
 pub fn run(start: StartRequest) -> Result<(), RunError> {
-    // The app's own end runs also when the system ends the event loop under the app (macOS ⌘Q,
-    // the Dock's 종료), from the loop's `exiting`. A backend that cannot start this way is left
-    // to the window, which then tells why it cannot open.
-    let _ = slint::BackendSelector::new()
-        .with_winit_custom_application_handler(LoopHooks)
-        .select();
-    // The windows' Wayland app id and X11 class (only there; once a backend is selected): the
-    // name of the Linux menu entry, installer/linux/app.desktop's StartupWMClass, so a dock
-    // matches the windows to its icon.
-    let _ = slint::set_xdg_app_id(rf_core::identity::BUNDLE_ID);
+    select_backend();
     let paths = rf_core::AppPaths::detect()?;
     // As early as the install mode is known, and for the whole life of the process: the
     // installer of an update can wait for an installed copy to end (`update::mark_running`).
@@ -185,8 +178,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     // when it does not answer, and has not ended a while later (one that is ending lets the lock
     // go only at the end of its end), does this one say that it runs.
     let ask = |dir: &std::path::Path| instance::ask_to_show(dir, instance::SHOW_WAIT);
-    let hidden = start.resident;
-    let asked = start.into_request();
+    let (hidden, asked) = (start.resident, start.into_request());
     let endpoint = rf_ipc::Endpoint::for_app(&paths);
     let started = match (&asked, &endpoint) {
         // The start at sign-in asks nothing of an app that runs already: it is there.
@@ -232,7 +224,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     // once, and the window needs its size and theme before its first frame.
     let loaded = settings::load(paths.config_dir());
     controller::write_by(loaded.settings.format);
-    let saver = settings::Saver::new(paths.config_dir().to_owned(), loaded.writable);
+    let saver = config_file::Saver::new(paths.config_dir().to_owned(), loaded.writable);
     let window = ui_bridge::new_main_window()?;
     window.set_app_title(rf_core::identity::DISPLAY_NAME.into());
     let files = files_of(&paths, &loaded.settings);
@@ -243,14 +235,15 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
         controller::post_question,
     )
     .map_err(RunError::Thread)?;
-    let scheduling = loaded.settings.transfers.scheduling;
-    jobs.engine().set_scheduling(scheduling);
+    jobs.engine()
+        .set_scheduling(loaded.settings.transfers.scheduling);
     let exe = std::env::current_exe().ok();
     let startup = controller::Startup {
         start: asked,
         hidden,
         settings: loaded.settings,
         saver: saver.clone(),
+        collections: collections::load(paths.config_dir()),
         files: files.clone(),
         log_dir: rf_core::VPath::local(paths.log_dir()).ok(),
         cache_dir: paths.cache_dir().to_owned(),
@@ -283,22 +276,23 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     // `None` when the end through the close button has taken them already: every window's
     // place and tabs, from the window active last of those that show their folders.
     let last = controller::final_settings();
+    let kept = controller::final_collections();
     // Stops the listings and the watches before the windows go.
     drop(requests);
     controller::end();
-    if !jobs.is_closed() || last.is_some() {
+    if !jobs.is_closed() || last.is_some() || kept.is_some() {
         // The event loop ended some other way than the window's close button: write the
         // settings and end the engine here, on a thread of its own as everywhere, and wait.
         let (closing, saving, writing) = (jobs.clone(), saver.clone(), last.clone());
-        let copied = files.clone();
+        let (keeping, copied) = (kept.clone(), files.clone());
         match std::thread::Builder::new()
             .name("rf-ui-quit".to_owned())
-            .spawn(move || finish(&closing, &saving, writing, &copied))
+            .spawn(move || finish(&closing, &saving, writing, keeping, &copied))
         {
             Ok(thread) => {
                 let _ = thread.join();
             }
-            Err(_) => finish(&jobs, &saver, last, &files),
+            Err(_) => finish(&jobs, &saver, last, kept, &files),
         }
     }
     // The server lives as long as the lock: until then a second start is told that the app
@@ -307,6 +301,20 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     drop(lock);
     result?;
     Ok(())
+}
+
+/// Selects what draws the windows and runs the event loop.
+fn select_backend() {
+    // The app's own end runs also when the system ends the event loop under the app (macOS ⌘Q,
+    // the Dock's 종료), from the loop's `exiting`. A backend that cannot start this way is left
+    // to the window, which then tells why it cannot open.
+    let _ = slint::BackendSelector::new()
+        .with_winit_custom_application_handler(LoopHooks)
+        .select();
+    // The windows' Wayland app id and X11 class (only there; once a backend is selected): the
+    // name of the Linux menu entry, installer/linux/app.desktop's StartupWMClass, so a dock
+    // matches the windows to its icon.
+    let _ = slint::set_xdg_app_id(rf_core::identity::BUNDLE_ID);
 }
 
 /// How the app reaches files, with what `settings` say of archives. What an earlier run took out of
@@ -354,12 +362,22 @@ impl slint::winit_030::CustomApplicationHandler for LoopHooks {
 }
 
 /// The end of the app after the event loop, when the close button did not end it: `last`, the
-/// text of the settings, is written (waiting [`controller::FINAL_SAVE_WAIT`] at most), then the
+/// text of the settings, and `kept`, the collections when they changed, are written (waiting
+/// [`controller::FINAL_SAVE_WAIT`] at most for each), then the
 /// engine shuts down, unless it has, and the copies `files` made to open files of archives are
 /// deleted. Blocks.
-fn finish(jobs: &jobs::Jobs, saver: &settings::Saver, last: Option<String>, files: &files::Files) {
+fn finish(
+    jobs: &jobs::Jobs,
+    saver: &config_file::Saver,
+    last: Option<String>,
+    kept: Option<controller::LastCollections>,
+    files: &files::Files,
+) {
     if let Some(text) = last {
         let _ = saver.save_within(text, controller::FINAL_SAVE_WAIT);
+    }
+    if let Some(kept) = kept {
+        kept.save_within(controller::FINAL_SAVE_WAIT);
     }
     if !jobs.is_closed() {
         jobs.close_down(jobs::QUIT_TIMEOUT);

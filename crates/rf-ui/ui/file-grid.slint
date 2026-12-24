@@ -28,7 +28,7 @@ import { Icon, StateBadge } from "icons.slint";
 import { FileRow, RowWords } from "file-list.slint";
 import { ScrollCue, EdgeScroll, SelectBox } from "widgets.slint";
 import { AppMenuArea } from "menu.slint";
-import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt, SplitTag } from "list-parts.slint";
+import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt, RowTag, TagSizes } from "list-parts.slint";
 import { Tr } from "tr.slint";
 
 // What the pointer did to an item.
@@ -75,9 +75,10 @@ component Tile inherits Rectangle {
     // The items start with a checkbox (NAV-15): in the corner of a large icon, before the icon of
     // the others.
     in property <bool> checkboxes;
-    // The room of the mark of a split name (`SplitTag`), and what of it this item's name leaves free.
+    // The room of the item's tag (`RowTag`), and what of it its name leaves free.
     in property <length> tag-width;
-    private property <length> tag-room: root.item.split ? root.tag-width + 6px : 0px;
+    private property <bool> tagged: root.item.tag > 0;
+    private property <length> tag-room: root.tagged ? root.tag-width + 6px : 0px;
     in property <data-transfer> drag-data;
     // What the pointer did, with the modifiers of a press and whether it is on the name
     // (`command` "name"). Then the item menu is wanted at the point (`x`, `y`) of the window,
@@ -155,7 +156,7 @@ component Tile inherits Rectangle {
 
     // Hidden items show dimmed, cut ones dimmer still (the theme's strengths).
     Rectangle {
-        opacity: root.item.cut ? Theme.dim-cut : root.item.hidden ? Theme.dim-hidden : 1;
+        opacity: root.item.cut ? Theme.dim-cut : root.item.hidden || root.item.tag > 1 ? Theme.dim-hidden : 1;
 
         if !root.pictured: Icon {
             x: root.big ? (parent.width - self.width) / 2 : 8px + root.check-room;
@@ -194,7 +195,9 @@ component Tile inherits Rectangle {
                     color: Theme.text;
                     overflow: elide;
                 }
-                if root.item.split: SplitTag { }
+                if root.tagged: RowTag {
+                    tag: root.item.tag;
+                }
             }
             if root.item.fill < 0: Text {
                 text: root.item.kind;
@@ -239,7 +242,7 @@ component Tile inherits Rectangle {
         }
         if !root.big && !root.tiled: Text {
             x: root.name-x;
-            width: root.item.split ? max(0px, min(self.preferred-width, parent.width - self.x - 6px - root.tag-room)) : parent.width - self.x - 6px;
+            width: root.tagged ? max(0px, min(self.preferred-width, parent.width - self.x - 6px - root.tag-room)) : parent.width - self.x - 6px;
             height: parent.height;
             text: root.item.name;
             font-family: Theme.font-list;
@@ -247,14 +250,15 @@ component Tile inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
 
-            if root.item.split: SplitTag {
+            if root.tagged: RowTag {
+                tag: root.item.tag;
                 x: parent.width + 6px;
                 y: (parent.height - self.height) / 2;
             }
         }
         // Over the upper right corner of a larger icon or picture: under it the name has its lines
         // to itself.
-        if root.big && root.item.split: Rectangle {
+        if root.big && root.tagged: Rectangle {
             x: min(parent.width - self.width - 4px, (parent.width + root.icon-size) / 2 - self.width / 2);
             y: 4px;
             width: root.tag-width;
@@ -262,7 +266,8 @@ component Tile inherits Rectangle {
             border-radius: 4px;
             background: Theme.panel;
 
-            tag := SplitTag {
+            tag := RowTag {
+                tag: root.item.tag;
                 x: 0px;
                 y: 0px;
             }
@@ -346,10 +351,8 @@ export component FileGrid inherits Rectangle {
     // The first and the last item on screen changed (a scroll, another size, other rows).
     callback visible-changed(first: int, last: int);
 
-    // The room of the mark of a split name.
-    tag-size := SplitTag {
-        visible: false;
-    }
+    // The room of the tag beside a name.
+    tag-sizes := TagSizes { }
 
     private property <bool> columnar: root.mode == 1;
     private property <length> pad: 8px;
@@ -603,7 +606,7 @@ export component FileGrid inherits Rectangle {
                         drop-here: (drop.has-drag && self.index == drop.target) || self.index == root.outside-target;
                         drag-data: root.drag-data;
                         checkboxes: root.checkboxes;
-                        tag-width: tag-size.width;
+                        tag-width: tag-sizes.of(self.item.tag);
                         event(what, ctrl, shift, command) => {
                             root.tile-event(self.index, what, ctrl, shift, command);
                         }
@@ -659,7 +662,7 @@ export component FileGrid inherits Rectangle {
                             drop-here: (drop.has-drag && self.index == drop.target) || self.index == root.outside-target;
                             drag-data: root.drag-data;
                             checkboxes: root.checkboxes;
-                            tag-width: tag-size.width;
+                            tag-width: tag-sizes.of(self.item.tag);
                             event(what, ctrl, shift, command) => {
                                 root.tile-event(self.index, what, ctrl, shift, command);
                             }

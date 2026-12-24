@@ -143,6 +143,7 @@ shell-blocked =
         [flat_view] show everything below
         [search] search
         [pack] pack
+        [collect] add to a collection
        *[favorite] add to Favorites
     } in { $place ->
         [trash] the { $os ->
@@ -157,8 +158,10 @@ shell-blocked =
             [share] Copy it to a folder first.
             [link] Copy it to a folder first.
             [pack] Copy it to a folder first.
+            [collect] Copy it to a folder first.
            *[other] Only the inside of a ZIP or 7z in a folder, not split, can be changed.
         }
+        [collection] a collection. It lists items of other folders and is no folder itself.
        *[computer] { $os ->
             [windows] This PC
            *[other] Computer

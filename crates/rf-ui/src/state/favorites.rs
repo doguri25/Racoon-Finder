@@ -34,6 +34,7 @@ use rf_platform::dnd::DragMods;
 
 use super::drop_rule;
 use super::{AppState, Effect, Hover, Moved, load};
+use crate::collections::collection_at;
 use crate::dialogs::{Modal, NameDialog};
 use crate::format::folder_label;
 use crate::pick::Validity;
@@ -355,6 +356,10 @@ impl AppState {
                 place,
                 Blocked::Favorite,
             ))];
+        }
+        if collection_at(folder).is_some() {
+            let text = words::collection_blocked(Blocked::Favorite);
+            return vec![Effect::Notice(text)];
         }
         let list = self.shown_as_list();
         if let Some(there) = list

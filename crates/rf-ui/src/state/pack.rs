@@ -50,11 +50,22 @@ impl AppState {
         };
         let settings = self.archive_settings();
         let how = (settings.pack_format, settings.pack_strength);
-        let folder = self.tab(side).location().clone();
+        let folder = self.folder_to_pack_in(side, &sources);
         let serial = self.next_pack();
         let draft = PackDraft::new(sources, name, folder, how, side, serial);
         self.open(Modal::Pack(Box::new(draft)));
         Vec::new()
+    }
+
+    /// The folder an archive of `sources`, chosen in pane `side`, goes to: the one the pane shows. A
+    /// collection is none, so the one the first of them is in.
+    fn folder_to_pack_in(&self, side: usize, sources: &[VPath]) -> VPath {
+        let tab = self.tab(side);
+        sources
+            .first()
+            .filter(|_| tab.is_collection())
+            .and_then(VPath::parent)
+            .unwrap_or_else(|| tab.location().clone())
     }
 
     /// Another number for the next window.
@@ -73,7 +84,7 @@ impl AppState {
         let Some((sources, name)) = self.items_to_pack(side) else {
             return vec![Effect::Notice(words::nothing_to_pack().to_owned())];
         };
-        let folder = self.tab(side).location().clone();
+        let folder = self.folder_to_pack_in(side, &sources);
         self.pack_at_once(sources, &name, &folder, side)
     }
 

@@ -180,7 +180,7 @@ impl Controller {
             let tab = state.panes()[side].active_tab();
             let generation = tab.generation();
             let side_px = tab.view().mode.thumb_side();
-            let wants = match (side_px, tab.location().as_local()) {
+            let wants = match (side_px, tab.disk_folder()) {
                 (Some(side_px), Some(folder)) => {
                     let (first, last) = thumber.ranges[side].get().unwrap_or((0, FIRST_SCREEN - 1));
                     let size = physical(side_px, scale);

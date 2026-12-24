@@ -44,7 +44,8 @@ use rf_platform::dnd::{DragMods, DropEffect, DroppedItems, Effects};
 use super::clipboard::local_paths;
 use super::drag::{AskedDrop, DropOffer, Hover, allowed_at, ask_menu, asked, dropped_effect};
 use super::drop_rule::DropChoice;
-use super::{AppState, DropSource, DropSpot, Effect};
+use super::{AppState, Collecting, DropSource, DropSpot, Effect};
+use crate::collections::{collection_at, collection_path};
 use crate::dialogs::stem_end;
 use crate::pick::{Validity, goes_into_itself};
 use crate::words;
@@ -133,6 +134,7 @@ impl AppState {
             Hover::Takes(offer) if !matches!(offer.choice, DropChoice::Refuse(_)) => {
                 Some(offer.folder.clone())
             }
+            Hover::Collects { name } => Some(collection_path(name)),
             _ => None,
         };
         if let Some(outside) = self.outside.as_mut() {
@@ -204,6 +206,21 @@ impl AppState {
         }
         let shown = hovered.and_then(|outside| outside.shown);
         let offer = match self.foreign_hover(&sources, spot, mods, allowed) {
+            // A collection moves nothing either: the other app is told that nothing was done.
+            Hover::Collects { name } => {
+                let path = collection_path(&name);
+                if shown.is_some_and(|shown| shown != path) {
+                    return (None, vec![Effect::Notice(words::drop_moved().to_owned())]);
+                }
+                let into = self.shows_new_items(self.drop_side(spot), &path);
+                let effects = self.collect(Collecting {
+                    name,
+                    paths: sources,
+                    left_out,
+                    into,
+                });
+                return (None, effects);
+            }
             Hover::Takes(offer) if shown.as_ref().is_none_or(|shown| *shown == offer.folder) => {
                 offer
             }
@@ -285,21 +302,14 @@ impl AppState {
                 sources,
             )
         });
-        match outside {
-            Some((Some(id), mods, allowed, _)) => {
-                self.offer_with(id, spot, mods, allowed).is_some()
-            }
+        let hover = match outside {
+            Some((Some(id), mods, allowed, _)) => self.hover_with(id, spot, mods, allowed),
             Some((None, mods, allowed, sources)) => {
-                matches!(
-                    self.foreign_hover(&sources, spot, mods, allowed),
-                    Hover::Takes(_)
-                )
+                self.foreign_hover(&sources, spot, mods, allowed)
             }
-            None => {
-                let id = self.drag_id();
-                self.drop_offer(id, spot).is_some()
-            }
-        }
+            None => self.drop_hover(self.drag_id(), spot),
+        };
+        matches!(hover, Hover::Takes(_) | Hover::Collects { .. })
     }
 
     /// The id of a drag of rows, when a drag of the system's is one ([`AppState::drop_source`]):
@@ -362,6 +372,9 @@ impl AppState {
         let Some(first) = sources.first() else {
             return Hover::NoPaths;
         };
+        if collection_at(&folder).is_some() {
+            return self.collect_hover(&folder, sources);
+        }
         // The 휴지통 of the sidebar takes this window's rows alone.
         if self.trash_spot(spot) {
             return Hover::Refused(Validity::ForeignToTrash);

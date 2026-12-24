@@ -46,7 +46,7 @@
 //! alone: the app starts with the defaults and does not save over it ([`Loaded::writable`]), so
 //! a save never replaces a file that was not backed up first.
 //!
-//! [`Saver`] writes them atomically, on worker threads, one at a time: to `settings.toml.tmp` in
+//! [`Saver`](crate::config_file::Saver) writes them atomically, on worker threads, one at a time: to `settings.toml.tmp` in
 //! the same folder, synced to the disk, then renamed over the old file, so a crash leaves the
 //! old settings or the new ones, never half a file.
 //!
@@ -67,12 +67,8 @@
 //! Folders are stored as `VPath::to_uri`, which reads back losslessly with `VPath::parse`.
 
 use std::cell::RefCell;
-use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, TryLockError, mpsc};
-use std::time::{Duration, Instant};
 
 use rf_core::{Os, VPath};
 use rf_jobs::{Scheduling, TransferMode, Verify};
@@ -81,6 +77,7 @@ use rf_vfs::{PackFormat, SortBy, SortOrder, SortSpec, Strength};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::config_file::{ConfigFile, Rename, local_now, rename_retrying};
 use crate::state::{
     Column, DEFAULT_THUMB_SIZE, FolderView, Layout, SavedPlace, ShownColumn, StoredView, TreeMode,
     UnknownParts, ViewMode, ViewStore,
@@ -88,9 +85,6 @@ use crate::state::{
 
 /// The name of the settings file in the config folder.
 pub const FILE_NAME: &str = "settings.toml";
-/// The start of the name a settings file that cannot be used is moved to; the time of the move
-/// follows ([`backup_name`]).
-pub const BACKUP_PREFIX: &str = "settings.toml.bak-";
 /// The version of the settings file this build writes (INST-08). Version 0 is a file without the
 /// key; 1 added the key; 2 replaced `[layout] hide_tree` (a flag) with `tree`, the folder tree's
 /// mode (LAY-03); 3 moved what was the one window's (its place and size, its tabs, its layout,
@@ -104,18 +98,13 @@ pub const BACKUP_PREFIX: &str = "settings.toml.bak-";
 /// version 3 opens the windows of that list, and keeps the keys of the version 2 build's window
 /// as keys it does not know. No build goes back from version 3 to version 2.
 pub const SETTINGS_VERSION: u32 = 3;
-/// The file a save writes before it takes the place of the settings file.
-pub const TEMP_FILE_NAME: &str = "settings.toml.tmp";
-/// A settings file larger than this is no file this app wrote; it is treated as broken. The
-/// views of a thousand folders of the longest paths kept (`state::MAX_FOLDER_URI`) stay below
-/// it.
-const MAX_FILE_SIZE: u64 = 4 * 1024 * 1024;
-
-/// How many times a save tries to put its file in place. On Windows an antivirus, an indexer
-/// or a sync tool that has the old file open makes the rename fail for a moment.
-const RENAME_TRIES: u32 = if cfg!(windows) { 3 } else { 1 };
-/// The pause between two tries of the rename.
-const RENAME_PAUSE: Duration = Duration::from_millis(50);
+/// The file: [`crate::config_file`] reads and writes it. One of more than 4 MB is no file this app
+/// wrote; it is treated as broken. The views of a thousand folders of the longest paths kept
+/// (`state::MAX_FOLDER_URI`) stay below it.
+pub const FILE: ConfigFile = ConfigFile {
+    name: FILE_NAME,
+    limit: 4 * 1024 * 1024,
+};
 
 /// The smallest window size, in logical pixels (the main window's `min-width`/`min-height`).
 pub const MIN_WINDOW: (u32, u32) = (900, 560);
@@ -1987,7 +1976,7 @@ pub struct Loaded {
     /// could not be read (an I/O error) or could not be moved to its backup: a save would
     /// replace it unread, so the run keeps what it changes to itself.
     pub writable: bool,
-    /// Where the settings file that could not be used was moved to ([`BACKUP_PREFIX`]): the
+    /// Where the settings file that could not be used was moved to ([`ConfigFile::backup_name`]): the
     /// window tells of it once it is open ([`crate::words::settings_backed_up`]).
     pub backup: Option<PathBuf>,
 }
@@ -2152,22 +2141,19 @@ impl Settings {
         Ok(text)
     }
 
-    /// Writes the settings to `config_dir` at once ([`write_text`]). Blocks on the disk.
+    /// Writes the settings to `config_dir` at once ([`ConfigFile::write`]). Blocks on the disk.
     pub fn save(&self, config_dir: &Path) -> io::Result<()> {
-        write_text(config_dir, &self.to_text()?)
+        FILE.write(config_dir, &self.to_text()?)
     }
 
     /// Whether [`Settings::save`] can write to `config_dir`, for a change that must not be made
     /// without it: the settings there are written as they are, and where there are none yet,
     /// only a file that goes at once. Blocks on the disk.
     pub fn try_save(&self, config_dir: &Path) -> io::Result<()> {
-        if config_dir.join(FILE_NAME).exists() {
+        if FILE.path(config_dir).exists() {
             return self.save(config_dir);
         }
-        std::fs::create_dir_all(config_dir)?;
-        let temp = config_dir.join(TEMP_FILE_NAME);
-        let written = write_synced(&temp, self.to_text()?.as_bytes());
-        written.and(std::fs::remove_file(&temp))
+        FILE.try_write(config_dir, &self.to_text()?)
     }
 }
 
@@ -2196,57 +2182,12 @@ fn folder_views_text(views: &[FolderViewSettings]) -> io::Result<String> {
     })
 }
 
-/// Writes `text` as `settings.toml` in `config_dir` (made if missing), atomically: to
-/// `settings.toml.tmp` there, synced to the disk with `rf_platform::sync_file`, then renamed
-/// over the old file (tried again a few times on Windows), and the folder synced. The
-/// temporary file is removed when a step fails.
-///
-/// Blocks on the disk: call it on a worker thread ([`Saver`]).
-pub fn write_text(config_dir: &Path, text: &str) -> io::Result<()> {
-    std::fs::create_dir_all(config_dir)?;
-    let temp = config_dir.join(TEMP_FILE_NAME);
-    let written = write_synced(&temp, text.as_bytes())
-        .and_then(|()| rename_retrying(&temp, &config_dir.join(FILE_NAME)));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
-        return written;
-    }
-    // Makes the rename durable. A folder that cannot be synced leaves, after a power loss, the
-    // old settings at worst, never half a file: nothing more to do then.
-    let _ = rf_platform::sync_dir(config_dir);
-    Ok(())
-}
-
-/// Writes `bytes` to a new file at `path` and makes it durable.
-fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = File::create(path)?;
-    file.write_all(bytes)?;
-    rf_platform::sync_file(&file)
-}
-
-/// Renames `from` over `to`, [`RENAME_TRIES`] times at most.
-fn rename_retrying(from: &Path, to: &Path) -> io::Result<()> {
-    let mut tries = RENAME_TRIES;
-    loop {
-        match std::fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(error) => {
-                tries -= 1;
-                if tries == 0 {
-                    return Err(error);
-                }
-                std::thread::sleep(RENAME_PAUSE);
-            }
-        }
-    }
-}
-
 /// Reads `settings.toml` in `config_dir`. Without one (the first run) the settings are the
 /// defaults. A file of an older version is migrated ([`migrate`]) in memory; the file itself
 /// is upgraded by the next save. A file of a newer version is read as well as it can be and
 /// kept as it is (the keys it does not know in `extra`). One that cannot be used (it does not
 /// parse, is not text, is too large, or a newer version's that even the tolerant read cannot
-/// use) is moved to `settings.toml.bak-<YYYYMMDD-HHMMSS>` ([`BACKUP_PREFIX`], local time, a
+/// use) is moved to `settings.toml.bak-<YYYYMMDD-HHMMSS>` ([`ConfigFile::backup_name`], local time, a
 /// name taken gets `-2`, `-3`, …) and the settings are the defaults, with [`Loaded::backup`]
 /// telling where it went. One that cannot be read (an I/O error), or that cannot be moved,
 /// stays where it is, and the settings are the defaults but not [`Loaded::writable`]: a save
@@ -2258,20 +2199,14 @@ pub fn load(config_dir: &Path) -> Loaded {
     load_with(config_dir, &local_now, &rename_retrying)
 }
 
-/// The local time, as the name of a backup shows it.
-fn local_now() -> jiff::civil::DateTime {
-    jiff::Zoned::now().datetime()
-}
-
 /// [`load`] with the clock and the move of a file that cannot be used given: the tests set the
 /// time and make the move fail.
 fn load_with(
     config_dir: &Path,
     now: &dyn Fn() -> jiff::civil::DateTime,
-    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    rename: Rename<'_>,
 ) -> Loaded {
-    let path = config_dir.join(FILE_NAME);
-    let unusable = match read_small(&path) {
+    let unusable = match FILE.read(config_dir) {
         Ok(text) => match parse(&text) {
             Some(settings) => {
                 return Loaded {
@@ -2296,10 +2231,7 @@ fn load_with(
         },
     };
     let backup = unusable
-        .then(|| {
-            let to = backup_path(config_dir, &backup_name(now()), BACKUP_TRIES)?;
-            rename(&path, &to).is_ok().then_some(to)
-        })
+        .then(|| FILE.set_aside(config_dir, now(), rename))
         .flatten();
     Loaded {
         settings: Settings::default(),
@@ -2321,26 +2253,6 @@ fn parse(text: &str) -> Option<Settings> {
     };
     doc.try_into().ok()
 }
-
-/// The name a settings file is moved to at `at`: `settings.toml.bak-20261106-143207`.
-pub fn backup_name(at: jiff::civil::DateTime) -> String {
-    format!("{BACKUP_PREFIX}{}", at.strftime("%Y%m%d-%H%M%S"))
-}
-
-/// The first of `name`, `name-2`, `name-3`, … (at most `tries` names) in `config_dir` that
-/// nothing is at: a backup is never put over another file. `None` when every name is taken, so
-/// the file cannot be backed up.
-fn backup_path(config_dir: &Path, name: &str, tries: u32) -> Option<PathBuf> {
-    (1..=tries)
-        .map(|number| match number {
-            1 => config_dir.join(name),
-            _ => config_dir.join(format!("{name}-{number}")),
-        })
-        .find(|path| std::fs::symlink_metadata(path).is_err())
-}
-
-/// How many names [`backup_path`] tries before it gives up.
-const BACKUP_TRIES: u32 = 1000;
 
 /// How the windows look by the settings: the theme, the density and the size of the text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2373,134 +2285,15 @@ pub fn peek_language(config_dir: &Path) -> LanguageChoice {
 /// The settings of `settings.toml` in `config_dir`, read and left as it is: `None` without a
 /// file or for one [`load`] would not take.
 fn peek(config_dir: &Path) -> Option<Settings> {
-    read_small(&config_dir.join(FILE_NAME))
-        .ok()
-        .and_then(|text| parse(&text))
-}
-
-/// The text of the file at `path`; `InvalidData` for one larger than [`MAX_FILE_SIZE`] or not
-/// UTF-8.
-fn read_small(path: &Path) -> io::Result<String> {
-    let mut text = String::new();
-    File::open(path)?
-        .take(MAX_FILE_SIZE + 1)
-        .read_to_string(&mut text)?;
-    if text.len() as u64 > MAX_FILE_SIZE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "settings too large",
-        ));
-    }
-    Ok(text)
-}
-
-/// Writes the settings to the config folder on worker threads, one write at a time. Every
-/// write has a number in the order it was asked for, and a write whose number is below that of
-/// one already written is skipped: the settings asked for last are the ones that stay, even
-/// when an earlier write waited longer. Clones share the order.
-///
-/// A saver that may not write ([`Loaded::writable`]) writes nothing and reports success.
-#[derive(Clone, Debug)]
-pub struct Saver {
-    config_dir: Arc<PathBuf>,
-    writable: bool,
-    /// The number of the last write done; held while a write runs.
-    written: Arc<Mutex<u64>>,
-    next: Arc<AtomicU64>,
-}
-
-impl Saver {
-    pub fn new(config_dir: PathBuf, writable: bool) -> Saver {
-        Saver {
-            config_dir: Arc::new(config_dir),
-            writable,
-            written: Arc::new(Mutex::new(0)),
-            next: Arc::new(AtomicU64::new(1)),
-        }
-    }
-
-    /// The folder the settings go to.
-    pub fn config_dir(&self) -> &Path {
-        &self.config_dir
-    }
-
-    /// Whether this saver writes at all.
-    pub fn writable(&self) -> bool {
-        self.writable
-    }
-
-    /// Writes `text` ([`Settings::to_text`]) on a new worker thread and returns at once; `done`
-    /// gets the result there, `Ok` too when a later write made this one needless. `Err` when
-    /// the thread could not start: nothing was written then.
-    pub fn save_in_background(
-        &self,
-        text: String,
-        done: impl FnOnce(io::Result<()>) + Send + 'static,
-    ) -> io::Result<()> {
-        let number = self.next.fetch_add(1, Ordering::SeqCst);
-        let saver = self.clone();
-        std::thread::Builder::new()
-            .name("rf-ui-settings".to_owned())
-            .spawn(move || done(saver.write(number, &text)))
-            .map(drop)
-    }
-
-    /// Writes `text` on a worker thread, after any write in progress, and waits up to `wait`
-    /// for it: its result, or `None` when it has not ended by then (a hung network home; the
-    /// write goes on, and the file is the old one or the new one either way). For the app's
-    /// end, which must not hang on a disk. Blocks: call it on a worker thread.
-    pub fn save_within(&self, text: String, wait: Duration) -> Option<io::Result<()>> {
-        let (sent, result) = mpsc::channel();
-        let started = self.save_in_background(text, move |done| {
-            let _ = sent.send(done);
-        });
-        if let Err(error) = started {
-            return Some(Err(error));
-        }
-        result.recv_timeout(wait).ok()
-    }
-
-    /// Writes nothing from now on, however many saves are asked for: waits up to `wait` for a
-    /// write under way to end (it has, when this returns `true`), and the saves after it are
-    /// skipped. For the removal of the app, which must not find its folder written again. Blocks.
-    pub fn stop_within(&self, wait: Duration) -> bool {
-        let deadline = Instant::now() + wait;
-        loop {
-            match self.written.try_lock() {
-                Ok(mut written) => {
-                    *written = u64::MAX;
-                    return true;
-                }
-                Err(TryLockError::Poisoned(poisoned)) => {
-                    *poisoned.into_inner() = u64::MAX;
-                    return true;
-                }
-                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(TryLockError::WouldBlock) => return false,
-            }
-        }
-    }
-
-    fn write(&self, number: u64, text: &str) -> io::Result<()> {
-        if !self.writable {
-            return Ok(());
-        }
-        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
-        if *written > number {
-            return Ok(());
-        }
-        *written = number;
-        write_text(&self.config_dir, text)
-    }
+    FILE.read(config_dir).ok().and_then(|text| parse(&text))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::time::Duration;
 
     use super::*;
+    use crate::config_file::Saver;
     use crate::state::MAX_COLUMN_WIDTH;
     use crate::state::{
         Column, FolderView, Layout, MAX_THUMB_SIZE, MIN_THUMB_SIZE, TreeMode, ViewMode, ViewStore,
@@ -2680,7 +2473,7 @@ mod tests {
                     .into_string()
                     .expect("text")
             })
-            .filter(|name| name.starts_with(BACKUP_PREFIX))
+            .filter(|name| name.starts_with("settings.toml.bak-"))
             .collect();
         names.sort();
         names
@@ -2704,7 +2497,7 @@ mod tests {
 
         settings.save(dir.path()).expect("saved");
         assert!(dir.path().join(FILE_NAME).is_file());
-        assert!(!dir.path().join(TEMP_FILE_NAME).exists());
+        assert!(!FILE.temp_path(dir.path()).exists());
         let loaded = load(dir.path());
 
         assert_eq!(loaded, writable(settings.clone()));
@@ -4851,7 +4644,7 @@ mod tests {
             std::fs::read_to_string(dir.path().join(format!("{STAMPED}-3"))).expect("moved"),
             "theme = [[["
         );
-        assert_eq!(backup_name(at()), STAMPED);
+        assert_eq!(FILE.backup_name(at()), STAMPED);
     }
 
     #[test]
@@ -4860,12 +4653,6 @@ mod tests {
         for taken in [STAMPED.to_owned(), format!("{STAMPED}-2")] {
             std::fs::write(dir.path().join(taken), "older").expect("written");
         }
-        assert_eq!(
-            backup_path(dir.path(), STAMPED, 3),
-            Some(dir.path().join(format!("{STAMPED}-3")))
-        );
-        assert_eq!(backup_path(dir.path(), STAMPED, 2), None);
-        assert_eq!(backup_path(dir.path(), STAMPED, 0), None);
     }
 
     #[test]
@@ -4925,10 +4712,7 @@ mod tests {
     #[test]
     fn a_huge_file_is_moved_to_a_backup() {
         let dir = tempfile::tempdir().expect("a temp dir");
-        let huge = format!(
-            "# {}\n",
-            "x".repeat(usize::try_from(MAX_FILE_SIZE).unwrap())
-        );
+        let huge = format!("# {}\n", "x".repeat(usize::try_from(FILE.limit).unwrap()));
         std::fs::write(dir.path().join(FILE_NAME), huge).expect("written");
         assert_eq!(load(dir.path()).settings, Settings::default());
         assert_eq!(backups(dir.path()).len(), 1);
@@ -4971,7 +4755,7 @@ mod tests {
             "theme = [[["
         );
         assert_eq!(backups(dir.path()), Vec::<String>::new());
-        assert!(!dir.path().join(TEMP_FILE_NAME).exists());
+        assert!(!FILE.temp_path(dir.path()).exists());
     }
 
     #[test]
@@ -5608,119 +5392,12 @@ mod tests {
     }
 
     #[test]
-    fn the_saver_keeps_the_last_settings_asked_for() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let saver = Saver::new(dir.path().to_owned(), true);
-        let (sent, received) = mpsc::channel();
-        for theme in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::System] {
-            let sent = sent.clone();
-            let settings = Settings {
-                theme,
-                ..Settings::default()
-            };
-            saver
-                .save_in_background(settings.to_text().expect("text"), move |result| {
-                    let _ = sent.send(result.is_ok());
-                })
-                .expect("the thread starts");
-        }
-        let last = Settings {
-            theme: ThemeChoice::Dark,
-            windows: vec![WindowSession {
-                show_hidden: true,
-                ..WindowSession::default()
-            }],
-            ..Settings::default()
-        };
-        let text = last.to_text().expect("text");
-        assert!(matches!(
-            saver.save_within(text, Duration::from_secs(10)),
-            Some(Ok(()))
-        ));
-        for _ in 0..3 {
-            assert!(received.recv().expect("each write reports"));
-        }
-        assert_eq!(load(dir.path()), writable(last));
-    }
-
-    #[test]
-    fn a_stopped_saver_writes_nothing_more() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let saver = Saver::new(dir.path().to_owned(), true);
-        let first = Settings {
-            theme: ThemeChoice::Dark,
-            ..Settings::default()
-        };
-        assert!(matches!(
-            saver.save_within(first.to_text().expect("text"), Duration::from_secs(10)),
-            Some(Ok(()))
-        ));
-
-        assert!(saver.stop_within(Duration::from_secs(10)));
-
-        // A save asked for after that reports success and writes nothing, and a folder that was
-        // deleted is not made again.
-        let later = Settings {
-            theme: ThemeChoice::Light,
-            ..Settings::default()
-        };
-        assert!(matches!(
-            saver.save_within(later.to_text().expect("text"), Duration::from_secs(10)),
-            Some(Ok(()))
-        ));
-        assert_eq!(load(dir.path()), writable(first));
-        std::fs::remove_dir_all(dir.path()).expect("deleted");
-        assert!(matches!(
-            saver.save_within(later.to_text().expect("text"), Duration::from_secs(10)),
-            Some(Ok(()))
-        ));
-        assert!(!dir.path().exists());
-        // The tempdir's own drop finds nothing to delete; that is fine.
-    }
-
-    #[test]
-    fn a_saver_stops_once_a_write_under_way_ends_and_gives_up_on_a_hung_one() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let saver = Saver::new(dir.path().to_owned(), true);
-        let hung = saver.written.lock().expect("not poisoned");
-
-        let started = Instant::now();
-        assert!(!saver.stop_within(Duration::from_millis(100)));
-        assert!(started.elapsed() < Duration::from_secs(5));
-
-        drop(hung);
-        assert!(saver.stop_within(Duration::from_secs(10)));
-    }
-
-    #[test]
-    fn the_last_save_does_not_wait_for_a_hung_write() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let saver = Saver::new(dir.path().to_owned(), true);
-        let text = full(dir.path()).to_text().expect("text");
-        // A write that hangs (a network home that stopped answering) holds the saver.
-        let hung = saver.written.lock().expect("not poisoned");
-
-        let started = Instant::now();
-        let result = saver.save_within(text, Duration::from_millis(200));
-
-        assert!(result.is_none(), "it does not wait for the write");
-        assert!(started.elapsed() < Duration::from_secs(5));
-        // The write goes on once the hung one ends.
-        drop(hung);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while load(dir.path()) != writable(full(dir.path())) {
-            assert!(Instant::now() < deadline, "the write ends");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    #[test]
     fn a_save_that_fails_leaves_no_temp_file() {
         let dir = tempfile::tempdir().expect("a temp dir");
         // A folder in the place of the file: the rename cannot replace it.
         std::fs::create_dir(dir.path().join(FILE_NAME)).expect("made");
         std::fs::write(dir.path().join(FILE_NAME).join("x"), "x").expect("written");
         assert!(full(dir.path()).save(dir.path()).is_err());
-        assert!(!dir.path().join(TEMP_FILE_NAME).exists());
+        assert!(!FILE.temp_path(dir.path()).exists());
     }
 }

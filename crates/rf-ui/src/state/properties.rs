@@ -63,7 +63,10 @@ impl AppState {
     /// 속성 in the menu of the part of a list without rows: the properties window for the
     /// folder the active pane shows, whatever is chosen in it, as File Explorer's.
     pub fn folder_properties(&mut self) -> Vec<Effect> {
-        if let Some(refused) = self.blocked_here(self.active, Blocked::Properties) {
+        if let Some(refused) = self
+            .blocked_here(self.active, Blocked::Properties)
+            .or_else(|| self.blocked_in_collection(self.active, Blocked::Properties))
+        {
             return refused;
         }
         if self.modal.is_some() || self.quitting {
@@ -81,10 +84,10 @@ impl AppState {
         } else {
             Vec::new()
         };
-        // The items of a list of what is below a folder are in folders of their own: the one
-        // they are all in, else the pane's.
+        // The items of a list of what is below a folder, and of a collection, are in folders of their
+        // own: the one they are all in, else the pane's.
         let folder = common_folder(&chosen)
-            .filter(|_| self.tab(side).deep().is_some())
+            .filter(|_| self.tab(side).gathers())
             .unwrap_or(folder);
         let own_folder = chosen.is_empty();
         let items: Vec<Item> = if own_folder {

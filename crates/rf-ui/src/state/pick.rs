@@ -586,10 +586,11 @@ impl AppState {
             file_bytes: 0,
             folder_count: 0,
             other_count: 0,
-            // The items of a list of what is below a folder are in folders of their own.
+            // The items of a list of what is below a folder, and of a collection, are in folders of
+            // their own.
             from_dir: items
                 .first()
-                .filter(|_| self.tab(side).deep().is_some())
+                .filter(|_| self.tab(side).gathers())
                 .and_then(|(path, _)| path.parent())
                 .unwrap_or_else(|| self.tab(side).location().clone()),
             archives: Some(self.changeable().clone()),
@@ -609,12 +610,12 @@ impl AppState {
     }
 
     /// The items a command acts on in pane `side`, with their rows: those chosen
-    /// ([`AppState::chosen_entries`]). In a list of what is below a folder, an item inside a
-    /// folder that is chosen too is left out: what is done to the folder is done to it, and once
+    /// ([`AppState::chosen_entries`]). In a list of what is below a folder, and in a collection, an
+    /// item inside a folder that is chosen too is left out: what is done to the folder is done to it, and once
     /// the folder is moved or deleted it is not there to do it to again.
     pub(super) fn target_entries(&self, side: usize) -> Vec<(VPath, &Entry)> {
         let mut chosen = self.chosen_entries(side);
-        if self.tab(side).deep().is_none() {
+        if !self.tab(side).gathers() {
             return chosen;
         }
         let folders: HashSet<&Path> = chosen

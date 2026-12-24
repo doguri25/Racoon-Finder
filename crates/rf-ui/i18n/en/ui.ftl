@@ -364,6 +364,11 @@ row-cut = Cut item
 row-split = Name with split Hangul letters
 # The tag beside a name whose Hangul letters are split. It must be short.
 split-tag = Jamo
+# An item of a collection that is no longer where it was, and one whose drive is not connected.
+row-gone = No longer where it was
+gone-tag = Missing
+row-offline = Drive not connected
+offline-tag = Offline
 
 ## Tabs
 

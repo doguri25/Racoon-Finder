@@ -206,10 +206,11 @@ mod tests {
     use super::super::testkit::TrayRecord;
     use super::super::{Shared, open_windows, quit_requested};
     use super::*;
+    use crate::config_file::Saver;
     use crate::jobs::Jobs;
     use crate::notify::{ICON_TRIES, Tray};
     use crate::resident::Offer;
-    use crate::settings::{Saver, Session, Settings, WindowSession};
+    use crate::settings::{Session, Settings, WindowSession};
     use crate::ui_bridge;
 
     /// A start at sign-in with two windows, the second active last, over a tray icon that only

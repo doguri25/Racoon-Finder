@@ -11,7 +11,7 @@ pub mod vpath;
 pub mod winpath;
 
 pub use app_paths::{AppPaths, BaseDirs, EarlierMove, EarlierPlace, InstallMode};
-pub use entry::{Attributes, Entry, EntryKind, FileId, VolumeId};
+pub use entry::{Attributes, Entry, EntryKind, FileId, Missing, VolumeId};
 pub use error::{ArchiveProblem, Error, ErrorKind, PathError, Result};
 pub use facts::{Facts, Moment};
 pub use os::Os;

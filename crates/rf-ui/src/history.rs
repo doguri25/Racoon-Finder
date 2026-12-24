@@ -78,6 +78,18 @@ impl<P> History<P> {
         self.back.pop()
     }
 
+    /// Only the folders that `keeps` says yes to stay.
+    pub fn retain(&mut self, keeps: impl Fn(&P) -> bool) {
+        self.back.retain(&keeps);
+        self.forward.retain(&keeps);
+    }
+
+    /// Takes out the folder to go to when the current one is no more, and is to be in no list: where
+    /// Back goes, else where Forward goes.
+    pub fn leave(&mut self) -> Option<P> {
+        self.back.pop().or_else(|| self.forward.pop())
+    }
+
     /// Every folder, to change it in its place (one that has got another name).
     pub fn places_mut(&mut self) -> impl Iterator<Item = &mut P> {
         self.back.iter_mut().chain(&mut self.forward)

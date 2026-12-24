@@ -559,7 +559,7 @@ impl AppState {
     fn preview_target(&self) -> Option<(Target, Entry)> {
         let tab = self.tab(self.active);
         // The rows of a list of the shell (the trash's items, the drives) are no files to read.
-        if !crate::tree::holds_folders(tab.location()) {
+        if rf_vfs::ShellPlace::of(tab.location()).is_some() {
             return None;
         }
         let entry = tab.visible().get(tab.selection().cursor()?)?;

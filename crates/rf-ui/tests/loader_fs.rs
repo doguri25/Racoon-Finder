@@ -42,6 +42,7 @@ fn request(path: VPath) -> LoadRequest {
         sort: SortSpec::default(),
         deep: None,
         known: Known::default(),
+        kept: None,
     }
 }
 

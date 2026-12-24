@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use rf_archive::Format;
-use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, VPath};
+use rf_core::{Entry, EntryKind, Error, ErrorKind, Missing, Os, VPath};
 use rf_jobs::{CopyFound, CreatedItem};
 use rf_search::{LookedAgain, MAX_FOUND, Step, Walked, look_again, walk};
 use rf_vfs::{
@@ -36,11 +36,14 @@ use rf_vfs::{
     trash_entry,
 };
 
+use crate::collections::{Items, Kept, collection_at};
 use crate::facts::Known;
 use crate::format::shell_place_at;
 use crate::pane::{DeepRequest, OpenAction, Recheck, Row, put_in_order, shared};
 use crate::pick::TargetFacts;
 use crate::settings::Found;
+
+mod collected;
 
 /// What a tab asks the [`Loader`] for: the listing of `path` in the order `sort`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +58,9 @@ pub struct LoadRequest {
     pub deep: Option<Arc<DeepRequest>>,
     /// What is known of the files, for an order by it: a folder that is listed again comes in it.
     pub known: Known,
+    /// The items of the collection `path` is ([`crate::collections`]); `None` for any other path, and for
+    /// a collection that is no more.
+    pub kept: Option<Arc<Items>>,
 }
 
 /// What the address bar asks the [`Loader`] for ([`Loader::list_names`]): the names of the
@@ -325,6 +331,7 @@ impl Loader {
             sort: SortSpec::default(),
             deep: None,
             known: Known::default(),
+            kept: None,
         };
         let rule = NameRule {
             start: NameStart::new(&prefix, os),
@@ -505,6 +512,14 @@ impl Loader {
         rf_jobs::check_copy(&self.vfs, made, at, original, cancel)
     }
 
+    /// Which of `paths` can be put in a collection (FIND-07), and how many others cannot: those that
+    /// are not there, and drives. What does not let itself be looked at can.
+    ///
+    /// Blocks (a slow drive); call it on a worker thread.
+    pub fn items_to_keep(&self, paths: &[VPath]) -> (Vec<Kept>, usize) {
+        collected::to_keep(&self.vfs, paths)
+    }
+
     /// What is at `path`, a folder of the last run that a tab is to show again: the folder (or
     /// a link to one); nothing, while the folders that held it are there; or nothing because
     /// its drive, share or volume is not there ([`Found::Offline`]): no folder above it is there
@@ -520,19 +535,10 @@ impl Loader {
         if is_folder(&self.vfs, path) {
             return Found::Folder;
         }
-        let on_disk = path.outermost();
-        let mut above = path.above();
-        while let Some(folder) = above {
-            if is_folder(&self.vfs, &folder) {
-                let mounts = match (on_disk.as_local(), folder.as_local()) {
-                    (Some(path), Some(nearest)) => volume_not_there(path, nearest),
-                    _ => false,
-                };
-                return if mounts { Found::Offline } else { Found::Gone };
-            }
-            above = folder.above();
+        match why_missing(&self.vfs, path) {
+            Missing::Gone => Found::Gone,
+            Missing::Offline => Found::Offline,
         }
-        Found::Offline
     }
 
     /// What is at `path`, a place a request from outside names (WINX-05): a folder, which a
@@ -732,6 +738,10 @@ impl From<Found> for Looked {
 /// Whether `path` is a folder, or a link to one. A place in an archive whose list is locked is
 /// taken for one: only its password tells.
 fn is_folder(vfs: &Vfs, path: &VPath) -> bool {
+    // The window knows which collections there are, and has asked for one of them.
+    if collection_at(path).is_some() {
+        return true;
+    }
     let Ok(provider) = vfs.provider(path) else {
         return false;
     };
@@ -743,6 +753,27 @@ fn is_folder(vfs: &Vfs, path: &VPath) -> bool {
         Ok(_) => false,
         Err(error) => is_locked(error.kind()),
     }
+}
+
+/// Why nothing is at `path`, by the nearest folder above it that is there. Blocks.
+fn why_missing(vfs: &Vfs, path: &VPath) -> Missing {
+    let on_disk = path.outermost();
+    let mut above = path.above();
+    while let Some(folder) = above {
+        if is_folder(vfs, &folder) {
+            let mounts = match (on_disk.as_local(), folder.as_local()) {
+                (Some(path), Some(nearest)) => volume_not_there(path, nearest),
+                _ => false,
+            };
+            return if mounts {
+                Missing::Offline
+            } else {
+                Missing::Gone
+            };
+        }
+        above = folder.above();
+    }
+    Missing::Offline
 }
 
 /// What the file `path` is, or the one that a link there leads to: that one is read, so its size,
@@ -1009,7 +1040,21 @@ impl Worker {
             sort,
             ref deep,
             ref known,
+            ref kept,
         } = *request;
+        if collection_at(path).is_some() {
+            return match kept {
+                Some(items) => {
+                    self.send_collected(request, items);
+                    Ok(())
+                }
+                None => Err(Error::io(
+                    "list a collection",
+                    path.clone(),
+                    std::io::ErrorKind::NotFound.into(),
+                )),
+            };
+        }
         let provider = self.vfs.provider(path)?;
         if let Mode::Names(rule) = &self.mode {
             return self.send_names(provider.as_ref(), path, generation, rule);

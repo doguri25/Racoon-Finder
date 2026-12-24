@@ -49,7 +49,7 @@ removal-title = Remove { $app } Completely
 removal-message = This removes { $app } from this computer: the settings, caches and logs below and the system changes the app recorded are deleted, and then the app itself is moved to the Trash (you'll be told if it can't be). Deleted data can't be brought back.
 removal-backup-label = Back up the settings to the Documents folder
 # $file: the name of the backup file.
-removal-backup-note = With the backup on, the settings are copied to { $file } in the Documents folder before anything is deleted. A file of that name is not replaced: the copy takes another name. If the backup fails, nothing is deleted.
+removal-backup-note = With the backup on, the settings are copied to { $file } in the Documents folder before anything is deleted, and the collections beside it. A file of that name is not replaced: the copy takes another name. If the backup fails, nothing is deleted.
 removal-button = Remove Completely
 removal-jobs-title = Jobs are running
 removal-with-jobs =

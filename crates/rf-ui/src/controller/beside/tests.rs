@@ -22,13 +22,14 @@ use slint::{ComponentHandle, Model as _};
 
 use super::super::drops::WindowDrops;
 use super::super::{Controller, Early, connect, testkit, window_focused};
+use crate::config_file::Saver;
 use crate::dialogs::{ConfirmPurpose, ConflictChoice, Modal};
 use crate::instance::{self, InstanceLock, RequestStop};
 use crate::jobs::{JobEffect, Jobs};
 use crate::keys::{Command, Mods};
 use crate::loader::{LoadEvent, Looked};
 use crate::resolver::Question;
-use crate::settings::{Density, DragDefault, OpenIn, Saver, Session, Settings, ThemeChoice};
+use crate::settings::{Density, DragDefault, OpenIn, Session, Settings, ThemeChoice};
 use crate::state::{AppState, Column, DropSource, Effect, LEFT, Paging, RIGHT};
 use crate::ui_bridge;
 use crate::windows::{self, WindowId, with};
