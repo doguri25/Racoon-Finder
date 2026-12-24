@@ -373,9 +373,10 @@ component PreviewBody inherits Rectangle {
             // Each pixel is one of the screen's. One drawn for another room fills the width of this
             // one until the next comes.
             if root.is-drawn: Image {
-                x: 0;
+                x: (parent.width - self.width) / 2;
                 y: 0;
-                width: root.view.image.width == document.across ? document.across * 1phx : parent.width;
+                // The last one of a program that is gone (a note says so) is no larger than it is.
+                width: root.view.image.width == document.across ? document.across * 1phx : root.view.note != "" ? min(parent.width, root.view.image.width * 1phx) : parent.width;
                 height: self.width * root.view.image.height / root.view.image.width;
                 source: root.view.image;
                 accessible-role: image;

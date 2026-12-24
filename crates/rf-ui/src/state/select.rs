@@ -148,7 +148,9 @@ impl AppState {
         let old = tab.generation();
         let request = tab.reload();
         self.relisted(old, request.generation);
-        vec![Effect::Load(request)]
+        let mut effects = vec![Effect::Load(request)];
+        effects.extend(self.look_again_at_document());
+        effects
     }
 
     /// Whether the rows show a checkbox that selects them (NAV-15).

@@ -2805,7 +2805,10 @@ impl PreviewModels {
 fn document_kind_and_note(document: &DocumentPreview) -> (PreviewKind, String) {
     let (kind, note) = match document {
         DocumentPreview::Nobody => (PreviewKind::Plain, words::preview_document_nobody()),
-        DocumentPreview::FromInternet => (PreviewKind::Plain, words::preview_document_internet()),
+        DocumentPreview::Withheld(why) => {
+            (PreviewKind::Plain, words::preview_document_withheld(*why))
+        }
+        DocumentPreview::Paused => (PreviewKind::Plain, words::preview_document_paused()),
         DocumentPreview::Drawn { by, picture, ended } => match (by, picture) {
             (Drawer::System, None) => (PreviewKind::Loading, words::preview_document_opening()),
             (Drawer::System, Some(_)) => (PreviewKind::Image, words::preview_document_page()),

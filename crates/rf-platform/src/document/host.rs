@@ -7,8 +7,10 @@
 //! window are told.
 //!
 //! The window is in a place that no screen shows, never comes to the front and takes no keys. The
-//! handler itself runs in a process of the system's (`prevhost.exe`) or of its own.
+//! handler itself runs in a process of the system's (`prevhost.exe`, which may do little) or of its
+//! own, never in this one: what is in a document would have all the rights of the user here.
 
+use std::cell::Cell;
 use std::ffi::{OsStr, c_void};
 use std::io;
 use std::path::PathBuf;
@@ -18,16 +20,19 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, COLOR_WINDOW, CreateCompatibleDC, CreateDIBSection,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetSysColorBrush, HBITMAP, HDC, HGDIOBJ,
-    MapWindowPoints, SelectObject,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetSysColorBrush,
+    HBITMAP, HDC, HGDIOBJ, HMONITOR, MapWindowPoints, SelectObject,
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, CLSIDFromString, CoCreateInstance, STGM_READ,
+    CLSCTX_LOCAL_SERVER, CLSIDFromString, CoCreateInstance, STGM_READ,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
+    MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
+};
 use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithFile, IInitializeWithStream};
 use windows::Win32::UI::Shell::{
     IInitializeWithItem, IPreviewHandler, IShellItem, SHCreateItemFromParsingName,
@@ -35,16 +40,18 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CWP_SKIPINVISIBLE, ChildWindowFromPointEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetClientRect, GetSystemMetrics, MSG, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PM_NOREMOVE, PM_REMOVE, PW_RENDERFULLCONTENT, PeekMessageW,
-    PostMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassExW, SM_CXVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
+    DispatchMessageW, GA_PARENT, GWL_STYLE, GetAncestor, GetClientRect, GetScrollInfo,
+    GetWindowLongPtrW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_NOREMOVE,
+    PM_REMOVE, PW_RENDERFULLCONTENT, PeekMessageW, PostMessageW, PostThreadMessageW, QS_ALLINPUT,
+    RegisterClassExW, SB_BOTTOM, SB_ENDSCROLL, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
+    SB_TOP, SB_VERT, SCROLLINFO, SIF_ALL, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
     SWP_NOZORDER, SetWindowPos, ShowWindow, TranslateMessage, WHEEL_DELTA, WM_DISPLAYCHANGE,
-    WM_MOUSEWHEEL, WM_NULL, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    WM_MOUSEWHEEL, WM_NULL, WM_VSCROLL, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_VSCROLL,
 };
-use windows::core::{HSTRING, Interface, PCWSTR, w};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, w};
 
+use super::beside::{Area, Screen, place};
 use super::pace::Pace;
 use super::{Document, Order, Size, Turn};
 use crate::shell::enter_apartment;
@@ -55,13 +62,28 @@ use crate::win_util::wide;
 const CLASS: PCWSTR = w!("rf-platform-document");
 /// How long after the last change of the size the document gets it.
 const SETTLES: Duration = Duration::from_millis(150);
-/// How far right of every screen the window is.
-const APART: i32 = 200;
 /// How far a step of the wheel goes, in pixels of a screen that is not scaled: three lines.
 const STEP: u32 = 48;
 /// The most steps one message tells, and how many it takes from one end of a document to the other.
 const MOST_STEPS: i32 = 240;
-const WHOLE: i32 = MOST_STEPS * 8;
+const WHOLE: i32 = MOST_STEPS * 64;
+/// How many lines a step is where a bar of the system's turns the document, and the most that one
+/// order has the bar say.
+const LINES_IN_A_STEP: i32 = 3;
+const MOST_PULLS: usize = 300;
+/// How many looks in a row may see nothing at all.
+const MOST_MISSED: u32 = 10;
+
+thread_local! {
+    /// How large the window of this thread is, for the time when the screens change.
+    static SIZE: Cell<Option<Size>> = const { Cell::new(None) };
+}
+
+pub(super) fn see_pixels() {
+    // The app sees them so too, from its first window on. It fails when that is settled already.
+    // SAFETY: a constant of the system's.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
 
 /// Wakes the thread that shows the document.
 #[derive(Clone, Copy, Debug)]
@@ -96,6 +118,7 @@ pub(super) fn show(
     let mut pace = Pace::new(Instant::now());
     // The last size that was asked for, and since when: while an edge is dragged there are many.
     let mut wanted: Option<(Size, Instant)> = None;
+    let mut missed = 0;
     loop {
         handle_messages();
         loop {
@@ -116,12 +139,22 @@ pub(super) fn show(
             pace.resized(Instant::now());
         }
         if pace.wait(Instant::now()).is_zero() {
-            let picture = canvas.picture_of(&window)?;
-            if pace.is_wiped(&picture) {
-                shown.is_there()?;
-            }
-            if let Some(news) = pace.saw(picture, Instant::now()) {
-                on_picture(news)?;
+            match canvas.picture_of(&window) {
+                Ok(picture) => {
+                    missed = 0;
+                    if pace.is_wiped(&picture) {
+                        shown.is_there()?;
+                    }
+                    if let Some(news) = pace.saw(picture, Instant::now()) {
+                        on_picture(news)?;
+                    }
+                }
+                Err(_) if missed < MOST_MISSED => {
+                    missed += 1;
+                    shown.is_there()?;
+                    pace.missed(Instant::now());
+                }
+                Err(error) => return Err(error),
             }
         }
         let now = Instant::now();
@@ -178,7 +211,8 @@ impl Window {
         // SAFETY: the class names a procedure of this program and a constant, both of which outlive
         // it. A second try fails, and the window is made of the first.
         unsafe { RegisterClassExW(&raw const class) };
-        let (left, top) = nowhere();
+        SIZE.set(Some(size));
+        let (left, top) = place(&screens(), size);
         // SAFETY: a window of the class above, which this thread owns; the call keeps nothing.
         let window = unsafe {
             CreateWindowExW(
@@ -202,7 +236,8 @@ impl Window {
     }
 
     fn resize(&self, size: Size) -> io::Result<()> {
-        let (left, top) = nowhere();
+        SIZE.set(Some(size));
+        let (left, top) = place(&screens(), size);
         let (width, height) = (i32::from(size.width()), i32::from(size.height()));
         // SAFETY: the window of this struct, on the thread that owns it.
         unsafe {
@@ -223,33 +258,26 @@ impl Window {
         let mut area = RECT::default();
         // SAFETY: the window of this struct, and a live variable for its size.
         let _ = unsafe { GetClientRect(self.0, &raw mut area) };
-        // SAFETY: the window of this struct.
-        let dpi = unsafe { GetDpiForWindow(self.0) }.max(96);
-        let step = i32::try_from(STEP * dpi / 96).unwrap_or(1);
-        let mut steps = turn.steps((area.bottom / step - 1).max(1), WHOLE);
-        while steps != 0 {
-            let now = steps.clamp(-MOST_STEPS, MOST_STEPS);
-            self.wheel(
-                now,
-                POINT {
-                    x: area.right / 2,
-                    y: area.bottom / 2,
-                },
-            );
-            steps -= now;
+        let middle = POINT {
+            x: area.right / 2,
+            y: area.bottom / 2,
+        };
+        let (target, at) = self.under(middle);
+        match self.barred(target) {
+            Some(barred) => pull(barred, turn),
+            None => self.wheel(turn, area.bottom, target, at),
         }
     }
 
-    /// Turns the wheel by `steps`, down when they are more than 0, over the point `at`.
-    fn wheel(&self, steps: i32, at: POINT) {
-        let mut target = self.0;
-        let mut inside = at;
-        // The window that is under the point: the handler's, or one in it.
+    /// The window that is under the point `at` of this one, the handler's or one in it, and where the
+    /// point is in that.
+    fn under(&self, at: POINT) -> (HWND, POINT) {
+        let (mut target, mut inside) = (self.0, at);
         loop {
             // SAFETY: a window and a point in it.
             let child = unsafe { ChildWindowFromPointEx(target, inside, CWP_SKIPINVISIBLE) };
             if child.is_invalid() || child == target {
-                break;
+                return (target, inside);
             }
             // SAFETY: two windows, and one live point that is changed.
             unsafe {
@@ -257,16 +285,83 @@ impl Window {
             };
             target = child;
         }
+    }
+
+    /// `inner`, or the first window around it within this one, that goes up and down by a bar of the
+    /// system's. What the bar tells it is sure to turn it, while the wheel does nothing on a computer
+    /// whose mouse has none.
+    fn barred(&self, inner: HWND) -> Option<HWND> {
+        let mut window = inner;
+        while window != self.0 && !window.is_invalid() {
+            if bar_of(window).is_some() {
+                return Some(window);
+            }
+            // SAFETY: a question about a window, which may be gone.
+            window = unsafe { GetAncestor(window, GA_PARENT) };
+        }
+        None
+    }
+
+    /// Turns the wheel over the point `at` of the window `target` as far as `turn` says, where a page
+    /// is `height` pixels.
+    fn wheel(&self, turn: Turn, height: i32, target: HWND, at: POINT) {
+        // SAFETY: the window of this struct.
+        let dpi = unsafe { GetDpiForWindow(self.0) }.max(96);
+        let step = i32::try_from(STEP * dpi / 96).unwrap_or(1);
+        let mut steps = turn.steps((height / step - 1).max(1), WHOLE);
+        let mut on_screen = at;
         // SAFETY: a window and the screen, and one live point that is changed.
-        unsafe { MapWindowPoints(Some(target), None, std::slice::from_mut(&mut inside)) };
-        let turned = i16::try_from(-steps * i32::try_from(WHEEL_DELTA).unwrap_or(120));
-        let wheel = usize::from(turned.unwrap_or(0).cast_unsigned()) << 16;
+        unsafe { MapWindowPoints(Some(target), None, std::slice::from_mut(&mut on_screen)) };
         // A place on the screen is told in 16 bits each way, down first.
         let half = |place| i16::try_from(place).unwrap_or(0).cast_unsigned();
-        let place = (u32::from(half(inside.y)) << 16) | u32::from(half(inside.x));
+        let place = (u32::from(half(on_screen.y)) << 16) | u32::from(half(on_screen.x));
         let place = LPARAM(isize::try_from(place).unwrap_or(0));
-        // SAFETY: a message with two numbers; the window may be another program's, or gone.
-        let _ = unsafe { PostMessageW(Some(target), WM_MOUSEWHEEL, WPARAM(wheel), place) };
+        while steps != 0 {
+            let now = steps.clamp(-MOST_STEPS, MOST_STEPS);
+            let turned = i16::try_from(-now * i32::try_from(WHEEL_DELTA).unwrap_or(120));
+            let wheel = usize::from(turned.unwrap_or(0).cast_unsigned()) << 16;
+            // SAFETY: a message with two numbers; the window may be another program's, or gone.
+            let _ = unsafe { PostMessageW(Some(target), WM_MOUSEWHEEL, WPARAM(wheel), place) };
+            steps -= now;
+        }
+    }
+}
+
+/// The bar by which `window` goes up and down, when the system draws it one and there is more in the
+/// window than shows.
+fn bar_of(window: HWND) -> Option<SCROLLINFO> {
+    // SAFETY: a question about a window, which may be gone.
+    let style = unsafe { GetWindowLongPtrW(window, GWL_STYLE) };
+    let has_one = isize::try_from(WS_VSCROLL.0).is_ok_and(|bar| style & bar != 0);
+    let mut bar = SCROLLINFO {
+        cbSize: u32::try_from(size_of::<SCROLLINFO>()).unwrap_or(0),
+        fMask: SIF_ALL,
+        ..SCROLLINFO::default()
+    };
+    // SAFETY: a question about a window, answered in a live variable that tells its size.
+    let told = has_one && unsafe { GetScrollInfo(window, SB_VERT, &raw mut bar) }.is_ok();
+    let all = i64::from(bar.nMax) - i64::from(bar.nMin);
+    (told && all > i64::from(bar.nPage)).then_some(bar)
+}
+
+/// Tells `window` what its bar would when somebody turned it so.
+fn pull(window: HWND, turn: Turn) {
+    let either = |count: i32, down, up| (if count > 0 { down } else { up }, count.unsigned_abs());
+    let (told, times) = match turn {
+        Turn::Steps(steps) => either(
+            steps.saturating_mul(LINES_IN_A_STEP),
+            SB_LINEDOWN,
+            SB_LINEUP,
+        ),
+        Turn::Pages(pages) => either(pages, SB_PAGEDOWN, SB_PAGEUP),
+        Turn::Start => (SB_TOP, 1),
+        Turn::End => (SB_BOTTOM, 1),
+    };
+    let times = usize::try_from(times).map_or(MOST_PULLS, |times| times.min(MOST_PULLS));
+    for told in std::iter::repeat_n(told, times).chain([SB_ENDSCROLL]) {
+        let told = WPARAM(usize::try_from(told.0).unwrap_or(0));
+        // SAFETY: a message with a number; the window may be another program's, or gone.
+        let _ = unsafe { PostMessageW(Some(window), WM_VSCROLL, told, LPARAM(0)) };
     }
 }
 
@@ -277,17 +372,35 @@ impl Drop for Window {
     }
 }
 
-/// A place right of every screen.
-fn nowhere() -> (i32, i32) {
-    // SAFETY: they have no preconditions.
-    let (left, width, top) = unsafe {
-        (
-            GetSystemMetrics(SM_XVIRTUALSCREEN),
-            GetSystemMetrics(SM_CXVIRTUALSCREEN),
-            GetSystemMetrics(SM_YVIRTUALSCREEN),
-        )
-    };
-    (left + width + APART, top)
+/// The screens there are now.
+fn screens() -> Vec<Screen> {
+    let mut screens: Vec<Screen> = Vec::new();
+    let list = LPARAM((&raw mut screens).expose_provenance().cast_signed());
+    // SAFETY: the procedure below gets a list that lives until the call returns, and nothing else
+    // uses it meanwhile.
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(note), list) };
+    screens
+}
+
+/// Notes one screen in the list at `list`.
+unsafe extern "system" fn note(screen: HMONITOR, _: HDC, area: *mut RECT, list: LPARAM) -> BOOL {
+    let (mut dpi, mut down) = (96, 96);
+    // SAFETY: the screen that the system tells of, and two live variables.
+    let _ = unsafe { GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut down) };
+    let list = std::ptr::with_exposed_provenance_mut::<Vec<Screen>>(list.0.cast_unsigned());
+    // SAFETY: the list of `screens`, which waits for this call, and the edges of the screen, which
+    // the system gives for as long as it takes.
+    let (list, area) = unsafe { (&mut *list, *area) };
+    list.push(Screen {
+        area: Area {
+            left: area.left,
+            top: area.top,
+            right: area.right,
+            bottom: area.bottom,
+        },
+        dpi: u16::try_from(dpi).unwrap_or(96),
+    });
+    true.into()
 }
 
 unsafe extern "system" fn procedure(
@@ -296,9 +409,11 @@ unsafe extern "system" fn procedure(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if message == WM_DISPLAYCHANGE {
-        let (left, top) = nowhere();
+    if message == WM_DISPLAYCHANGE
+        && let Some(size) = SIZE.get()
+    {
         // A screen may have come where it was.
+        let (left, top) = place(&screens(), size);
         // SAFETY: the window whose procedure this is, on its thread.
         let _ = unsafe {
             SetWindowPos(
@@ -422,15 +537,9 @@ impl Shown {
         let class = HSTRING::from(document.handler.class());
         // SAFETY: a string that ends in 0 and outlives the call.
         let class = unsafe { CLSIDFromString(&class) }?;
-        // Most run in a process of the system's. One that does not is no worse off here, where nothing
-        // but the document is.
         // SAFETY: a live class, and nobody that holds what is made.
-        let apart = unsafe { CoCreateInstance(&raw const class, None, CLSCTX_LOCAL_SERVER) };
-        let handler: IPreviewHandler = match apart {
-            Ok(handler) => handler,
-            // SAFETY: as above.
-            Err(_) => unsafe { CoCreateInstance(&raw const class, None, CLSCTX_INPROC_SERVER) }?,
-        };
+        let handler: IPreviewHandler =
+            unsafe { CoCreateInstance(&raw const class, None, CLSCTX_LOCAL_SERVER) }?;
         give(&handler, document)?;
         let shown = Shown(handler);
         let area = rect(document.size);
@@ -442,30 +551,40 @@ impl Shown {
         Ok(shown)
     }
 
+    /// Tells the handler how large its window is now. An error only when its program has ended:
+    /// some take no other size, and what they drew shows.
     fn fill(&self, size: Size) -> io::Result<()> {
         let area = rect(size);
         // SAFETY: a live handler and size.
-        unsafe { self.0.SetRect(&raw const area) }.map_err(told)
+        unless_gone(unsafe { self.0.SetRect(&raw const area) }).map(|_| ())
     }
 
     /// An error when the program of the handler has ended.
     fn is_there(&self) -> io::Result<()> {
         // SAFETY: a question to a live handler.
-        match unsafe { self.0.QueryFocus() }.map_err(told) {
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Err(error),
-            _ => Ok(()),
-        }
+        unless_gone(unsafe { self.0.QueryFocus() }).map(|_| ())
+    }
+}
+
+/// What a handler gave, or nothing when it could not: an error is only that its program has ended.
+fn unless_gone<T>(answer: windows::core::Result<T>) -> io::Result<Option<T>> {
+    match answer.map_err(told) {
+        Ok(given) => Ok(Some(given)),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Err(error),
+        Err(_) => Ok(None),
     }
 }
 
 /// What a handler answers with, told apart from its program having ended under the question
 /// ([`io::ErrorKind::BrokenPipe`]).
 fn told(error: windows::core::Error) -> io::Error {
-    /// `RPC_E_DISCONNECTED`, `RPC_E_SERVERFAULT`, `CO_E_OBJNOTCONNECTED`, `RPC_S_SERVER_UNAVAILABLE`
-    /// and `RPC_S_CALL_FAILED`.
-    const GONE: [u32; 5] = [
+    /// `RPC_E_DISCONNECTED`, `RPC_E_SERVERFAULT`, `RPC_E_SERVER_DIED`, `RPC_E_SERVER_DIED_DNE`,
+    /// `CO_E_OBJNOTCONNECTED`, `RPC_S_SERVER_UNAVAILABLE` and `RPC_S_CALL_FAILED`.
+    const GONE: [u32; 7] = [
         0x8001_0108,
         0x8001_0105,
+        0x8001_0007,
+        0x8001_0012,
         0x8004_01FD,
         0x8007_06BA,
         0x8007_06BE,
@@ -484,31 +603,33 @@ impl Drop for Shown {
 }
 
 /// Hands `document` to `handler` in the first way that it takes: its bytes, or a copy of the file.
+/// One whose program ends over the document is asked for no other way.
 fn give(handler: &IPreviewHandler, document: &Document) -> io::Result<()> {
-    if let Ok(takes) = handler.cast::<IInitializeWithStream>() {
+    if let Some(takes) = unless_gone(handler.cast::<IInitializeWithStream>())? {
         // SAFETY: the bytes, which it copies.
         let stream = unsafe { SHCreateMemStream(Some(&document.bytes)) };
-        // SAFETY: a live handler and stream.
-        let given = stream.map(|stream| unsafe { takes.Initialize(&stream, STGM_READ.0) });
-        if matches!(given, Some(Ok(()))) {
-            return Ok(());
+        if let Some(stream) = stream {
+            // SAFETY: a live handler and stream.
+            let given = unsafe { takes.Initialize(&stream, STGM_READ.0) };
+            if unless_gone(given)?.is_some() {
+                return Ok(());
+            }
         }
     }
     let copy = wide(copy_of(document)?.as_os_str());
     let copy = PCWSTR(copy.as_ptr());
-    if let Ok(takes) = handler.cast::<IInitializeWithFile>() {
+    if let Some(takes) = unless_gone(handler.cast::<IInitializeWithFile>())? {
         // SAFETY: a live handler, and a path that ends in 0 and outlives the call.
-        if unsafe { takes.Initialize(copy, STGM_READ.0) }.is_ok() {
+        let given = unsafe { takes.Initialize(copy, STGM_READ.0) };
+        if unless_gone(given)?.is_some() {
             return Ok(());
         }
     }
-    let takes = handler.cast::<IInitializeWithItem>()?;
-    // SAFETY: a path that ends in 0 and outlives the call, and a live handler.
-    unsafe {
-        let item: IShellItem = SHCreateItemFromParsingName(copy, None)?;
-        takes.Initialize(&item, STGM_READ.0)?;
-    }
-    Ok(())
+    let takes = handler.cast::<IInitializeWithItem>().map_err(told)?;
+    // SAFETY: a path that ends in 0 and outlives the call.
+    let item: IShellItem = unsafe { SHCreateItemFromParsingName(copy, None) }?;
+    // SAFETY: a live handler and item.
+    unsafe { takes.Initialize(&item, STGM_READ.0) }.map_err(told)
 }
 
 /// A copy of the document under its own name, in the folder that whoever asked removes.
@@ -518,4 +639,131 @@ fn copy_of(document: &Document) -> io::Result<PathBuf> {
     std::fs::create_dir_all(&document.copies)?;
     std::fs::write(&copy, &document.bytes)?;
     Ok(copy)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ES_AUTOVSCROLL, ES_MULTILINE, GW_CHILD, GW_HWNDNEXT, GetClassNameW, GetWindow,
+        WINDOW_STYLE, WS_CHILD, WS_VISIBLE,
+    };
+
+    use super::super::handler_of;
+    use super::*;
+
+    /// Handles what comes until `done`, for 5 seconds at most; whether it was.
+    fn until(done: impl Fn() -> bool) -> bool {
+        let latest = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < latest {
+            handle_messages();
+            if done() {
+                return true;
+            }
+            wait(Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// The class and the bar of `window` and of all in it, a line each.
+    fn tree(window: HWND, depth: usize) -> String {
+        let mut name = [0; 100];
+        // SAFETY: a live window of this test's, or one in it, and room for its class.
+        let length = unsafe { GetClassNameW(window, &mut name) };
+        let name = String::from_utf16_lossy(&name[..usize::try_from(length).unwrap_or(0)]);
+        let bar = bar_of(window).map(|bar| (bar.nMin, bar.nMax, bar.nPage, bar.nPos));
+        let mut lines = format!("{:depth$}{name} {bar:?}\n", "");
+        // SAFETY: as above.
+        let mut child = unsafe { GetWindow(window, GW_CHILD) };
+        while let Ok(window) = child {
+            let _ = write!(lines, "{}", tree(window, depth + 2));
+            // SAFETY: as above.
+            child = unsafe { GetWindow(window, GW_HWNDNEXT) };
+        }
+        lines
+    }
+
+    /// Turns what `window` shows every way, and back.
+    fn turns(window: &Window, what: &str) {
+        let log = |line: &str| {
+            let _ = writeln!(io::stderr(), "{what}: {line}");
+        };
+        let middle = POINT { x: 200, y: 200 };
+        let barred = || window.barred(window.under(middle).0);
+        let there = until(|| barred().is_some());
+        log(&tree(window.0, 0));
+        assert!(there, "{what} has a bar");
+        let at = || barred().and_then(bar_of).map_or(-1, |bar| bar.nPos);
+        // The wheel is not sure to do it; the log says whether it does here.
+        let (target, inside) = window.under(middle);
+        window.wheel(Turn::Steps(2), 400, target, inside);
+        let wheel = until(|| at() > 0);
+        log(&format!("the wheel turns it: {wheel}, to {}", at()));
+        window.turn(Turn::Start);
+        assert!(until(|| at() == 0), "{what}: {}", at());
+        window.turn(Turn::Steps(1));
+        assert!(until(|| at() > 0), "{what} goes down");
+        let line = at();
+        window.turn(Turn::Pages(1));
+        assert!(until(|| at() > line), "{what} goes on by a page");
+        let page = at();
+        window.turn(Turn::End);
+        assert!(until(|| at() > page), "{what} goes to its end");
+        let end = at();
+        window.turn(Turn::Pages(-1));
+        assert!(until(|| at() < end), "{what} goes back by a page");
+        window.turn(Turn::Start);
+        assert!(until(|| at() == 0), "{what} goes to its start");
+        log(&format!(
+            "three lines {line}, then a page {page}, the end {end}"
+        ));
+    }
+
+    #[test]
+    fn a_window_with_a_bar_of_the_system_s_is_turned_by_it() {
+        let window = Window::new(Size::of(400, 400)).unwrap();
+        let text = (1..=300).fold(String::new(), |text, row| text + &format!("row {row}\r\n"));
+        let style = u32::try_from(ES_MULTILINE | ES_AUTOVSCROLL).unwrap();
+        // SAFETY: a control of the system's in the window of this test, which owns it; the text ends
+        // in 0 and is copied.
+        let edit = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                w!("EDIT"),
+                &HSTRING::from(text),
+                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WINDOW_STYLE(style),
+                0,
+                0,
+                400,
+                400,
+                Some(window.0),
+                None,
+                None,
+                None,
+            )
+        };
+        edit.unwrap();
+        turns(&window, "a text");
+    }
+
+    #[test]
+    fn rich_text_is_turned_as_the_handler_of_the_system_shows_it() {
+        let _com = enter_apartment().unwrap();
+        let copies = tempfile::tempdir().unwrap();
+        let rows = (1..=300).fold(String::new(), |text, row| {
+            text + &format!(r"Row {row} of the document\par ")
+        });
+        let document = Document {
+            name: "a.rtf".into(),
+            bytes: format!(r"{{\rtf1\ansi {rows}}}").into_bytes(),
+            handler: handler_of(OsStr::new("a.rtf")).unwrap(),
+            size: Size::of(600, 700),
+            copies: copies.path().to_path_buf(),
+        };
+        let window = Window::new(document.size).unwrap();
+        let _shown = Shown::new(&document, &window).unwrap();
+        turns(&window, "rich text");
+    }
 }

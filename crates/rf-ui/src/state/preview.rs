@@ -59,7 +59,7 @@ use crate::keys::QuickLookKey;
 use crate::pane::{TabPlace, next_generation};
 use crate::preview::{
     Ask, DocumentAsk, DocumentNews, DocumentPreview, Drawer, PreviewContent, PreviewRequest,
-    Previewed,
+    Previewed, reads_well,
 };
 use crate::selection::Pick;
 use crate::words;
@@ -449,7 +449,7 @@ impl AppState {
             }
             Some(PreviewContent::Document(DocumentPreview::Drawn { by, .. })) => {
                 // In a window that waits out of sight no program is kept for it; what it drew stays.
-                if self.folders_rest && *by != Drawer::System {
+                if self.background && *by != Drawer::System {
                     return match std::mem::take(&mut shown.rest) {
                         Rest::Unasked => Vec::new(),
                         _ => vec![Effect::StopPreview],
@@ -558,10 +558,33 @@ impl AppState {
                     shown.pictures += 1;
                 }
                 DocumentNews::Over(_) if picture.is_some() => *ended = true,
+                DocumentNews::Over(_) if reads_well(shown.entry.shown_name()) => {
+                    shown.content = None;
+                    shown.rest = Rest::Unasked;
+                    return vec![Effect::Preview(shown.request(Ask::Letters))];
+                }
                 DocumentNews::Over(content) => shown.content = Some(content),
             }
         }
         Vec::new()
+    }
+
+    /// The user may have let the document that shows through since it was kept from its program: no
+    /// listing tells of that. It is looked at again, and shows as it was meanwhile.
+    pub(super) fn look_again_at_document(&mut self) -> Option<Effect> {
+        let shown = self.preview.shown.as_mut()?;
+        let is_kept = matches!(
+            shown.content,
+            Some(PreviewContent::Document(
+                DocumentPreview::Withheld(_) | DocumentPreview::Paused
+            ))
+        );
+        if !is_kept || shown.renewal == Renewal::Asked {
+            return None;
+        }
+        shown.generation = next_generation();
+        shown.renewal = Renewal::Asked;
+        Some(Effect::Preview(shown.request(Ask::First)))
     }
 
     /// Goes somewhere else in the document that shows, when a program draws it.

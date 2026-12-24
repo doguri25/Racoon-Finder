@@ -53,6 +53,12 @@ impl Pace {
         self.blank_until = now + BLANK;
     }
 
+    /// A look at `now` saw nothing at all.
+    #[cfg(windows)]
+    pub(super) fn missed(&mut self, now: Instant) {
+        self.next = now + LATER;
+    }
+
     /// What a look at `now` saw: the picture, when it is to be told.
     pub(super) fn saw(&mut self, picture: Thumb, now: Instant) -> Option<&Thumb> {
         let is_new = self.told.as_ref() != Some(&picture);

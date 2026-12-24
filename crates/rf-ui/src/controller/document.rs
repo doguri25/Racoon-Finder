@@ -9,10 +9,11 @@
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use rf_platform::document::{Document, Order, Size, Turn};
-use rf_preview::document::{News, Show};
+use rf_preview::document::{News, Show, is_crowded};
 use rf_vfs::{CancelToken, Vfs};
 use slint::ComponentHandle as _;
 
@@ -21,13 +22,16 @@ use super::{Controller, WindowId, post, with};
 use crate::files::Files;
 use crate::keys;
 use crate::preview::{
-    DocumentAsk, DocumentNews, PreviewContent, document_bytes, handler_drew, handler_fell, still,
+    DocumentAsk, DocumentNews, PreviewContent, document_bytes, handler_drew, handler_fell,
+    kept_from, still,
 };
 use crate::state::DocumentOrder;
 use crate::{DocumentPlace, MainWindow};
 
 /// How long a document is wanted before a program is started for it.
 const DOCUMENT_DELAY: Duration = Duration::from_millis(250);
+/// How often the worker looks whether another program may run ([`is_crowded`]).
+const CROWDED_LOOK: Duration = Duration::from_millis(50);
 /// How large one is until the screen has told.
 const USUAL: (u32, u32) = (480, 640);
 /// How far the screen scrolls for a step of the wheel, in its own pixels.
@@ -97,7 +101,17 @@ struct Opener {
 impl Opener {
     /// Has the document of `ask` drawn, for the window `id`; `None` when `cancel` stopped it before.
     fn open(&self, id: WindowId, ask: &DocumentAsk, cancel: &CancelToken) -> Option<Opened> {
+        while is_crowded() {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            thread::sleep(CROWDED_LOOK);
+        }
         let by = document_bytes(&ask.path, &self.vfs, cancel)?.and_then(|bytes| {
+            // Another file may have come to that name since it showed first.
+            if let Some(kept) = kept_from(&ask.handler, &ask.path) {
+                return Err(PreviewContent::Document(kept));
+            }
             let size = *locked(&self.size);
             let document = Document {
                 name: ask.path.file_name().unwrap_or_default().to_owned(),
@@ -188,23 +202,26 @@ fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Hands what becomes of the document of `ask` to the state of the window `id`.
 fn to_state(id: WindowId, ask: &DocumentAsk) -> OnNews {
-    let (generation, handler) = (ask.generation, ask.handler.clone());
+    let ask = ask.clone();
     Box::new(move |news| {
-        let news = match news {
-            News::Picture(picture) => {
-                handler_drew(&handler);
-                DocumentNews::Picture(still(&picture))
-            }
-            News::Refused => DocumentNews::Over(PreviewContent::Unavailable),
-            News::Fell => {
-                handler_fell(&handler);
-                DocumentNews::Over(PreviewContent::Unavailable)
-            }
-        };
+        let (generation, news) = (ask.generation, news_of(&ask, news));
         post(id, move |c| {
             c.update(|state| state.document_news(generation, news));
         });
     })
+}
+
+/// What `news` of the document of `ask` is to the state. What it says of the handler is noted.
+fn news_of(ask: &DocumentAsk, news: News) -> DocumentNews {
+    match news {
+        News::Picture(picture) => {
+            handler_drew(&ask.handler);
+            return DocumentNews::Picture(still(&picture));
+        }
+        News::Refused => {}
+        News::Fell => handler_fell(&ask.handler, &ask.path),
+    }
+    DocumentNews::Over(PreviewContent::Unavailable)
 }
 
 impl Controller {
@@ -249,7 +266,9 @@ impl Controller {
 
     /// The screen has room for a document of `size` in the panel, or in quick look (`wide`).
     fn document_place(&self, wide: bool, size: Size) {
-        self.documents.places[usize::from(wide)].set(size);
+        let window = self.window.upgrade();
+        let scale = window.map_or(1.0, |window| window.window().scale_factor());
+        self.documents.places[usize::from(wide)].set(size.at(scale));
         let shown_wide = self
             .state
             .borrow()
@@ -452,6 +471,43 @@ mod tests {
         // Nothing shows: nothing is drawn.
         bench.window.invoke_command("toggle-preview".into());
         assert_eq!(said(), ["gone"]);
+    }
+
+    /// What a program tells, as the state gets it; and what it says of the handler.
+    #[test]
+    fn a_handler_that_falls_with_two_documents_draws_no_third() {
+        let (bench, opener, told, dir) = bench();
+        let folder = dir.path().join("left");
+        // One of this test's own: what is noted of it holds for the whole run.
+        let handler = Handler::of("{A42C2CCB-67D3-46FA-ABE6-7D2F3488C7A5}").expect("a class");
+        let ask = |name: &str| DocumentAsk {
+            generation: 1,
+            path: rf_core::VPath::local(folder.join(name)).expect("a local path"),
+            handler: handler.clone(),
+        };
+        let over = DocumentNews::Over(PreviewContent::Unavailable);
+        let open = |name: &str| {
+            let opened = opener.open(bench.controller().id, &ask(name), &CancelToken::new());
+            opened.expect("not stopped").by.err()
+        };
+        let pixels = rf_preview::Pixels {
+            width: 2,
+            height: 1,
+            rgba: vec![9; 8],
+        };
+        assert_eq!(news_of(&ask("a.docx"), News::Fell), over);
+        assert_eq!(news_of(&ask("b.docx"), News::Refused), over);
+        assert_eq!(open("a.docx"), None);
+        // What it draws between them clears it.
+        let drawn = news_of(&ask("b.docx"), News::Picture(pixels));
+        assert!(matches!(drawn, DocumentNews::Picture(picture) if picture.width == 2));
+        news_of(&ask("b.docx"), News::Fell);
+        assert_eq!(open("a.docx"), None);
+        news_of(&ask("a.docx"), News::Fell);
+        let paused = PreviewContent::Document(DocumentPreview::Paused);
+        assert_eq!(open("a.docx"), Some(paused));
+        let said = told.try_iter().collect::<Vec<String>>();
+        assert_eq!(said, ["open a.docx", "gone", "open a.docx", "gone"]);
     }
 
     #[test]

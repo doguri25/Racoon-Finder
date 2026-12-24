@@ -7,7 +7,7 @@ use super::*;
 use crate::keys::QuickLookKey;
 use crate::preview::{
     Ask, DocumentAsk, DocumentNews, DocumentPreview, Drawer, FolderSize, ItemCount, PreviewContent,
-    PreviewImage, Previewed,
+    PreviewImage, Previewed, Withheld,
 };
 use crate::words;
 use rf_platform::document::{Handler, Turn};
@@ -518,6 +518,14 @@ fn a_handler() -> Handler {
     Handler::of("{A42C2CCB-67D3-46FA-ABE6-7D2F3488C7A3}").expect("a class")
 }
 
+/// What a file of a few letters shows.
+fn some_text() -> PreviewContent {
+    match crate::preview::read_text("a.txt", b"a few letters", true) {
+        crate::preview::TextRead::Text(text) => PreviewContent::Text(text),
+        other => panic!("no text: {other:?}"),
+    }
+}
+
 /// A document that `by` draws, of which there is `picture`.
 fn drawn(by: Drawer, picture: Option<PreviewContent>, ended: bool) -> PreviewContent {
     let picture = picture.map(|picture| match picture {
@@ -574,12 +582,13 @@ fn a_document_is_drawn_by_its_program_for_as_long_as_it_shows() {
     state.quick_look_key(QuickLookKey::Close);
     assert_eq!(state.follow_preview(), []);
 
-    // A window that waits behind the tray icon keeps no program; what it drew stays.
-    state.folders_rest = true;
+    // A window that waits behind the tray icon keeps no program, not while jobs go on there either;
+    // what it drew stays.
+    state.background = true;
     assert_eq!(state.follow_preview(), [Effect::StopPreview]);
     assert_eq!(state.follow_preview(), []);
     assert_eq!(content(&state), Some(latest));
-    state.folders_rest = false;
+    state.background = false;
     assert_eq!(state.follow_preview(), [show]);
 
     // A program that ends leaves its last picture.
@@ -603,6 +612,90 @@ fn a_document_is_drawn_by_its_program_for_as_long_as_it_shows() {
     answered(&mut state, &again, drawn(program(), None, false));
     press(&mut state, "p", ALT);
     assert_eq!(state.follow_preview(), [Effect::StopPreview]);
+}
+
+#[test]
+fn a_document_that_was_let_through_shows_once_the_user_is_back() {
+    let (mut state, effects) = with_panel(vec![file("a.docx")], vec![]);
+    let first = the_preview(&effects);
+    let kept = PreviewContent::Document(DocumentPreview::Withheld(Withheld::Downloaded));
+    assert_eq!(answered(&mut state, &first, kept.clone()), []);
+    let content = |state: &AppState| state.preview().and_then(|shown| shown.content.cloned());
+    // The window comes to the front, or its folder is listed again: it is looked at, and shows as it
+    // was until that is done.
+    let again = the_preview(&state.window_focused());
+    assert_ne!(again.generation, first.generation);
+    assert_eq!(state.window_focused(), [], "once at a time");
+    assert_eq!(state.follow_preview(), []);
+    assert_eq!(content(&state), Some(kept.clone()));
+    assert_eq!(answered(&mut state, &again, kept.clone()), []);
+    let refreshed = state.refresh(LEFT);
+    let again = refreshed.iter().find_map(|effect| match effect {
+        Effect::Preview(request) => Some(request.clone()),
+        _ => None,
+    });
+    let again = again.expect("looked at");
+    let asked = answered(
+        &mut state,
+        &again,
+        drawn(Drawer::Program(a_handler()), None, false),
+    );
+    assert!(matches!(
+        &asked[..],
+        [Effect::Document(DocumentOrder::Show(ask))] if ask.generation == again.generation
+    ));
+    // One that shows is not looked at again.
+    assert_eq!(state.window_focused(), []);
+}
+
+#[test]
+fn a_letter_that_no_program_draws_shows_what_it_says() {
+    let (mut state, effects) = with_panel(vec![file("a.eml")], vec![]);
+    let first = the_preview(&effects);
+    let program = || drawn(Drawer::Program(a_handler()), None, false);
+    answered(&mut state, &first, program());
+    let over = DocumentNews::Over(PreviewContent::Unavailable);
+    let asked = the_preview(&state.document_news(first.generation, over));
+    assert_eq!(
+        (asked.ask, asked.generation),
+        (Ask::Letters, first.generation)
+    );
+    assert_eq!(state.follow_preview(), []);
+    let text = some_text();
+    answered(&mut state, &asked, text.clone());
+    assert_eq!(state.preview().and_then(|shown| shown.content), Some(&text));
+}
+
+#[test]
+fn enter_in_quick_look_opens_a_document_in_its_app() {
+    let left = vec![file("a.xlsm"), file("server.key"), file("b.docx")];
+    let (mut state, effects) = with_panel(left, vec![]);
+    let first = the_preview(&effects);
+    answered(
+        &mut state,
+        &first,
+        drawn(Drawer::Program(a_handler()), None, false),
+    );
+    press(&mut state, " ", NONE);
+    let opened = state.quick_look_key(QuickLookKey::View);
+    assert!(
+        matches!(&opened[..], [Effect::OpenFile(_)]),
+        "not as a text: {opened:?}"
+    );
+    assert!(!state.quick_look_open());
+    // One that shows as the text it is opens as that.
+    press(&mut state, &special(Key::DownArrow), NONE);
+    let key = the_preview(&state.follow_preview());
+    answered(&mut state, &key, some_text());
+    press(&mut state, " ", NONE);
+    let opened = state.quick_look_key(QuickLookKey::View);
+    assert_eq!(opened, [Effect::ShowText(key.path)]);
+    // Before it is known what it shows, a document is one.
+    press(&mut state, &special(Key::DownArrow), NONE);
+    the_preview(&state.follow_preview());
+    press(&mut state, " ", NONE);
+    let opened = state.quick_look_key(QuickLookKey::View);
+    assert!(matches!(&opened[..], [Effect::OpenFile(_)]), "{opened:?}");
 }
 
 #[test]

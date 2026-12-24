@@ -6,13 +6,17 @@
 //! is. So the app starts itself once more for each document ([`begin`]): that program has the window,
 //! where nobody sees it, and tells the app pictures of what is drawn there. The app ends it when nobody
 //! looks at the document any more, or when no picture comes ([`LATEST`]).
+//!
+//! One that is told to end may still be starting a large program, which would stay for minutes if it were
+//! cut off then. So it has a while to end by itself ([`Patience`]), and as few of them run at a time that
+//! whoever goes from document to document does not fill the computer with them ([`is_crowded`]).
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,18 +27,21 @@ use rf_platform::thumbs::Thumb;
 use serde::{Deserialize, Serialize};
 
 use crate::Pixels;
-use crate::apart::{NOT_ME, VERSION, command, hear, program, send};
+use crate::apart::{NOT_ME, VERSION, command, hear, hear_at_most, program, send};
 
 /// What the program is started with to show a document, followed by its version.
 const OPTION: &str = "--show-document";
 /// How long the first picture may take: a large program may start for it.
 pub const LATEST: Duration = Duration::from_secs(10);
-/// How long the program has to end by itself once it is told to: its handler gives back what it has.
-const LEAVES: Duration = Duration::from_secs(2);
-/// How long it lives on by itself, with nobody there who could end it.
-const ALONE: Duration = Duration::from_secs(5);
+/// How long the program has to end by itself once it is told to: its handler starts first, if it has
+/// not yet, and gives back what it has.
+const LEAVES: Duration = Duration::from_secs(15);
 /// How often one that is to end is looked at.
-const LOOK: Duration = Duration::from_millis(20);
+const LOOK: Duration = Duration::from_millis(50);
+/// How many programs run at once.
+const MOST_AT_ONCE: usize = 4;
+/// The largest picture, in bytes: no side is longer than that of a [`Size`].
+const LARGEST: u64 = 4096 * 4096 * 4;
 
 /// What the program is told first; the bytes of the document come with it.
 #[derive(Serialize, Deserialize)]
@@ -63,7 +70,8 @@ pub enum News {
     Picture(Pixels),
     /// The program that shows such documents does not show this one. Nothing comes after this.
     Refused,
-    /// That program hangs, or has ended by itself. Nothing comes after this.
+    /// That program drew nothing in time, or has ended by itself. Nothing comes after this. One that
+    /// hangs later is not told of: its last picture stays.
     Fell,
 }
 
@@ -78,8 +86,10 @@ pub fn begin(args: &[OsString]) -> Option<ExitCode> {
     if args.get(1).is_none_or(|version| version != VERSION) {
         return Some(ExitCode::from(NOT_ME));
     }
+    document::see_pixels();
     let ends = || {
-        thread::sleep(ALONE);
+        // Nobody is there who could end it.
+        thread::sleep(LEAVES);
         bounded::end(1);
     };
     let shown = serve(io::stdin(), io::stdout(), ends, document::show);
@@ -144,6 +154,23 @@ enum Event {
     Over,
 }
 
+/// How long a program is waited for.
+#[derive(Clone, Copy, Debug)]
+struct Patience {
+    /// For its first picture.
+    first: Duration,
+    /// For its end, once it is told to.
+    end: Duration,
+}
+
+/// Whether so many programs run, those that are about to end among them, that another is to wait.
+pub fn is_crowded() -> bool {
+    RUNNING.load(Ordering::Acquire) >= MOST_AT_ONCE
+}
+
+/// How many programs run.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
 /// A document that is shown, until this is dropped.
 #[derive(Debug)]
 pub struct Show {
@@ -159,22 +186,27 @@ impl Show {
     /// programs are ended at once. It is an error
     /// when the program cannot be started, and in one that never called
     /// [`apart::begin`](crate::apart::begin).
-    pub fn open(document: Document, on_news: impl Fn(News) + Send + 'static) -> io::Result<Show> {
-        let program = program().ok_or(io::ErrorKind::NotFound)?;
-        Show::start(&mut command(program, OPTION), document, LATEST, on_news)
-    }
-
-    fn start(
-        command: &mut Command,
+    pub fn open(
         mut document: Document,
-        latest: Duration,
         on_news: impl Fn(News) + Send + 'static,
     ) -> io::Result<Show> {
+        let program = program().ok_or(io::ErrorKind::NotFound)?;
         document.copies = copies_in(&document.copies);
-        let mut run = Run {
-            child: command.spawn()?,
-            copies: document.copies.clone(),
+        let patience = Patience {
+            first: LATEST,
+            end: LEAVES,
         };
+        Show::start(&mut command(program, OPTION), document, patience, on_news)
+    }
+
+    /// Has `command` show `document`, whose copy goes to `document.copies` itself.
+    fn start(
+        command: &mut Command,
+        document: Document,
+        patience: Patience,
+        on_news: impl Fn(News) + Send + 'static,
+    ) -> io::Result<Show> {
+        let mut run = Run::new(command.spawn()?, document.copies.clone());
         let pipes = run.child.stdin.take().zip(run.child.stdout.take());
         let (mut to, mut from) = pipes.ok_or(io::ErrorKind::BrokenPipe)?;
         let (tell, events) = mpsc::channel();
@@ -196,6 +228,9 @@ impl Show {
                 }
             });
         })?;
+        let (orders, ordered) = mpsc::channel::<Order>();
+        // By itself: a program that hangs takes nothing, and a document may be more than the pipe
+        // holds. Its end ends this too.
         named().spawn(move || {
             let hello = Hello {
                 name: document.name,
@@ -203,14 +238,20 @@ impl Show {
                 size: document.size,
                 copies: document.copies,
             };
-            let hangs = send(&mut to, &hello, &document.bytes).is_ok() && {
-                drop(document.bytes);
-                pass_on(&events, &mut to, latest) == Passed::Late
-            };
-            // It hears that nobody is there any more.
-            drop(to);
-            if !hangs {
-                run.end();
+            let mut sent = send(&mut to, &hello, &document.bytes);
+            drop(document.bytes);
+            while sent.is_ok()
+                && let Ok(order) = ordered.recv()
+            {
+                sent = send(&mut to, &order, &[]);
+            }
+            // Without the pipe it hears that nobody is there any more.
+        })?;
+        named().spawn(move || {
+            let passed = pass_on(&events, &orders, patience.first);
+            drop(orders);
+            if passed == Passed::Done {
+                run.end(patience.end);
             }
         })?;
         Ok(show)
@@ -233,7 +274,7 @@ impl Drop for Show {
 /// Tells `on_news` what comes over `from`, to the end of it.
 fn listen(from: &mut impl Read, on_news: impl Fn(News)) {
     let end = loop {
-        match hear(from) {
+        match hear_at_most(from, LARGEST) {
             Ok((Said::Picture(width, height), rgba)) => {
                 match Pixels::sized((width, height), rgba) {
                     Some(picture) => on_news(News::Picture(picture)),
@@ -256,7 +297,7 @@ enum Passed {
 }
 
 /// Passes on the orders until it is over, or until nobody hears them.
-fn pass_on(events: &Receiver<Event>, to: &mut impl Write, latest: Duration) -> Passed {
+fn pass_on(events: &Receiver<Event>, orders: &Sender<Order>, latest: Duration) -> Passed {
     let begun = Instant::now();
     let mut is_shown = false;
     loop {
@@ -267,7 +308,7 @@ fn pass_on(events: &Receiver<Event>, to: &mut impl Write, latest: Duration) -> P
         };
         match event {
             Ok(Event::Shown) => is_shown = true,
-            Ok(Event::Order(order)) if send(to, &order, &[]).is_ok() => {}
+            Ok(Event::Order(order)) if orders.send(order).is_ok() => {}
             Err(RecvTimeoutError::Timeout) => return Passed::Late,
             _ => return Passed::Done,
         }
@@ -278,7 +319,28 @@ fn pass_on(events: &Receiver<Event>, to: &mut impl Write, latest: Duration) -> P
 fn copies_in(folder: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
-    folder.join(format!("document-{}-{next}", std::process::id()))
+    folder.join(format!("{}{next}", of_this_run()))
+}
+
+/// How the names of the folders of copies begin that this run of the app makes.
+fn of_this_run() -> String {
+    format!("document-{}-", std::process::id())
+}
+
+/// The folders of copies that documents left in `folder` in this run of the app, or have there now: a
+/// handler that has its copy open keeps it. For the end of the app, which removes them.
+pub fn copies_left_in(folder: &Path) -> Vec<PathBuf> {
+    let own = of_this_run();
+    let Ok(items) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    items
+        .filter_map(|item| item.ok().map(|item| item.path()))
+        .filter(|item| {
+            let name = item.file_name().and_then(std::ffi::OsStr::to_str);
+            name.is_some_and(|name| name.starts_with(&own))
+        })
+        .collect()
 }
 
 /// The program that shows a document, and the folder of the copy it may make.
@@ -288,10 +350,15 @@ struct Run {
 }
 
 impl Run {
-    /// Waits a while for it to end by itself.
-    fn end(&mut self) {
+    fn new(child: Child, copies: PathBuf) -> Run {
+        RUNNING.fetch_add(1, Ordering::AcqRel);
+        Run { child, copies }
+    }
+
+    /// Waits for it to end by itself, `latest` at most.
+    fn end(&mut self, latest: Duration) {
         let begun = Instant::now();
-        while begun.elapsed() < LEAVES {
+        while begun.elapsed() < latest {
             if !matches!(self.child.try_wait(), Ok(None)) {
                 return;
             }
@@ -305,8 +372,9 @@ impl Drop for Run {
         // It may have ended already.
         let _ = self.child.kill();
         let _ = self.child.wait();
-        // Most handlers want no copy, and one that still has it open keeps it: whoever gave
-        // the folder removes what is left there.
+        RUNNING.fetch_sub(1, Ordering::AcqRel);
+        // Most handlers want no copy, and one that still has it open keeps it: the end of the app
+        // removes what is left there ([`copies_left_in`]).
         let _ = std::fs::remove_dir_all(&self.copies);
     }
 }
@@ -423,6 +491,36 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_that_none_can_be_is_not_read() {
+        let mut pipe = Vec::new();
+        send(&mut pipe, &Said::Picture(8192, 8192), &[]).expect("sent");
+        // As many bytes as it says it has.
+        pipe[4..12].copy_from_slice(&(8192_u64 * 8192 * 4).to_le_bytes());
+        let (tell, news) = mpsc::channel();
+        listen(&mut &pipe[..], |news| tell.send(news).unwrap());
+        drop(tell);
+        assert_eq!(news.iter().collect::<Vec<_>>(), [News::Fell]);
+    }
+
+    #[test]
+    fn only_the_copies_of_this_run_are_left_to_it() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let own = [copies_in(folder.path()), copies_in(folder.path())];
+        assert_ne!(own[0], own[1]);
+        for name in ["document-1-0", "document-", "abc"] {
+            std::fs::create_dir(folder.path().join(name)).expect("a folder");
+        }
+        assert_eq!(copies_left_in(folder.path()).len(), 0);
+        for folder in &own {
+            std::fs::create_dir(folder).expect("a folder");
+        }
+        let mut left = copies_left_in(folder.path());
+        left.sort();
+        assert_eq!(left, own);
+        assert_eq!(copies_left_in(&folder.path().join("none")).len(), 0);
+    }
+
+    #[test]
     fn only_the_option_and_the_version_make_it_show() {
         let args = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
         let not_me = Some(ExitCode::from(NOT_ME));
@@ -446,17 +544,24 @@ mod tests {
             command
         }
 
-        /// Starts `script` for a document, and gives what it tells, and the file it wrote its number
-        /// in.
-        fn started(script: &str, folder: &Path) -> (Show, Receiver<News>, PathBuf) {
+        /// Starts `script` for a document of `length` bytes, whose copy is in `folder`, and gives what
+        /// it tells, and the file it wrote its number in.
+        fn started(script: &str, folder: &Path, length: usize) -> (Show, Receiver<News>, PathBuf) {
             let number = folder.join("number");
+            let mut document = document(&folder.join("copies"));
+            document.bytes.resize(length, 0);
+            std::fs::create_dir(&document.copies).expect("a folder");
+            std::fs::write(document.copies.join(&document.name), b"a copy").expect("written");
             let script = format!("echo $$ > '{}'; {script}", number.display());
             let (tell, news) = mpsc::channel();
             let on_news = move |news| {
                 let _ = tell.send(news);
             };
-            let latest = Duration::from_millis(600);
-            let show = Show::start(&mut shell(&script), document(folder), latest, on_news);
+            let patience = Patience {
+                first: Duration::from_millis(600),
+                end: Duration::from_secs(1),
+            };
+            let show = Show::start(&mut shell(&script), document, patience, on_news);
             (show.expect("started"), news, number)
         }
 
@@ -479,22 +584,26 @@ mod tests {
 
         #[test]
         fn one_that_says_nothing_is_ended() {
-            let folder = tempfile::tempdir().expect("a folder");
-            let begun = Instant::now();
-            let (_show, news, number) = started("exec sleep 60", folder.path());
-            // Once, and with no more patience than it was given.
-            assert_eq!(news.iter().collect::<Vec<_>>(), [News::Fell]);
-            assert!(begun.elapsed() < LEAVES);
-            assert!(is_gone(&number));
+            // One that takes the document, and one that does not, which is more than a pipe holds.
+            for length in [10, 4 << 20] {
+                let folder = tempfile::tempdir().expect("a folder");
+                let begun = Instant::now();
+                let (_show, news, number) = started("exec sleep 60", folder.path(), length);
+                // Once, and with no more patience than it was given.
+                assert_eq!(news.iter().collect::<Vec<_>>(), [News::Fell]);
+                assert!(begun.elapsed() < Duration::from_secs(5));
+                assert!(is_gone(&number));
+                assert!(!folder.path().join("copies").exists());
+            }
         }
 
         #[test]
         fn one_that_falls_is_told_of_at_once() {
             let folder = tempfile::tempdir().expect("a folder");
-            let begun = Instant::now();
-            let (_show, news, number) = started("exit 3", folder.path());
+            let (_show, news, number) = started("exit 3", folder.path(), 10);
             assert_eq!(news.recv(), Ok(News::Fell));
-            assert!(begun.elapsed() < Duration::from_millis(500));
+            // Not only once the time for its first picture was over.
+            assert_eq!(news.iter().count(), 0);
             assert!(is_gone(&number));
         }
 
@@ -502,19 +611,24 @@ mod tests {
         fn one_that_nobody_looks_at_ends_with_its_copy() {
             let folder = tempfile::tempdir().expect("a folder");
             // It hears that it is left, and leaves; and one that does not is ended.
-            for script in ["cat > /dev/null", "trap '' TERM; exec sleep 60"] {
-                let (show, news, number) = started(script, folder.path());
-                let copies = || {
-                    let found = std::fs::read_dir(folder.path()).expect("a list");
-                    let names = found.map(|entry| entry.expect("an entry").file_name());
-                    names.filter(|name| name != "number").collect::<Vec<_>>()
-                };
+            for (script, length) in [
+                ("cat > /dev/null", 10),
+                ("trap '' TERM; exec sleep 60", 10),
+                ("exec sleep 60", 4 << 20),
+            ] {
+                let (show, news, number) = started(script, folder.path(), length);
+                let copies = folder.path().join("copies");
+                assert!(copies.exists());
                 let begun = Instant::now();
                 drop(show);
                 assert!(begun.elapsed() < Duration::from_millis(100));
                 assert!(is_gone(&number), "{script}");
                 assert_eq!(news.iter().count(), 0, "nobody hears of it");
-                assert_eq!(copies(), Vec::<OsString>::new(), "{script}");
+                let begun = Instant::now();
+                while copies.exists() && begun.elapsed() < Duration::from_secs(5) {
+                    thread::sleep(LOOK);
+                }
+                assert!(!copies.exists(), "{script}");
                 std::fs::remove_file(&number).expect("removed");
             }
         }

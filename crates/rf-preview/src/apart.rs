@@ -142,11 +142,19 @@ pub(crate) fn send(to: &mut impl Write, message: &impl Serialize, bytes: &[u8]) 
 
 /// Reads what [`send`] wrote.
 pub(crate) fn hear<T: DeserializeOwned>(from: &mut impl Read) -> io::Result<(T, Vec<u8>)> {
+    hear_at_most(from, MOST_BYTES)
+}
+
+/// The same, with no more than `most` bytes: more are an error, and are not read.
+pub(crate) fn hear_at_most<T: DeserializeOwned>(
+    from: &mut impl Read,
+    most: u64,
+) -> io::Result<(T, Vec<u8>)> {
     let (mut length, mut more) = ([0; 4], [0; 8]);
     from.read_exact(&mut length)?;
     from.read_exact(&mut more)?;
     let (length, more) = (u32::from_le_bytes(length), u64::from_le_bytes(more));
-    if length > LONGEST_MESSAGE || more > MOST_BYTES {
+    if length > LONGEST_MESSAGE || more > most {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut all = |length: u64| {

@@ -41,7 +41,7 @@ use crate::jobs::JobRow;
 use crate::pack::PackProblem;
 use crate::pane::{Asked, Deep, Flat, Walk};
 use crate::pick::Validity;
-use crate::preview::{ArchivePreview, FolderSize, FontPreview, ItemCount};
+use crate::preview::{ArchivePreview, FolderSize, FontPreview, ItemCount, Withheld};
 use crate::search::{Search, SearchError, SearchField, SearchKind};
 use crate::state::drop_rule::{DropChoice, Refusal};
 use crate::state::finding::Tally;
@@ -4100,9 +4100,18 @@ pub fn preview_document_nobody() -> &'static str {
     t_static("preview-document-nobody")
 }
 
-/// What it says of one from the internet, which Windows hands to no such program.
-pub fn preview_document_internet() -> &'static str {
-    t_static("preview-document-internet")
+/// What it says of one that Windows hands to no such program, and what to do about it.
+pub fn preview_document_withheld(why: Withheld) -> &'static str {
+    t_static(match why {
+        Withheld::Downloaded => "preview-document-internet",
+        Withheld::InDownloaded => "preview-document-archive",
+        Withheld::Far => "preview-document-far",
+    })
+}
+
+/// What it says while the program that draws such ones is not asked.
+pub fn preview_document_paused() -> &'static str {
+    t_static("preview-document-paused")
 }
 
 /// What it says under the last picture of one whose program is gone.

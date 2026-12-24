@@ -194,6 +194,7 @@ impl AppState {
         }
         let mut effects = self.relist_shell(ShellPlace::Trash);
         effects.extend(self.relist_collections());
+        effects.extend(self.look_again_at_document());
         effects
     }
 

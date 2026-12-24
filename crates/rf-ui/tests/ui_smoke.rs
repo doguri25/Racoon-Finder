@@ -9446,6 +9446,20 @@ fn a_document_fills_its_room_and_turns() {
         assert!((shown[0].size().width - width).abs() < 1.5);
     }
     assert_eq!(shows(opening, AccessibleRole::Text).len(), 0);
+    // Its program is gone: the last picture is no larger than it is.
+    let ended = "문서를 보여 주던 프로그램이 멈췄습니다";
+    window.set_preview(PreviewView {
+        image: picture(50, 80),
+        ..preview_of(PreviewKind::Document, "보고서.docx", ended)
+    });
+    settle();
+    let last = shows("보고서.docx", AccessibleRole::Image);
+    assert_eq!(last[0].size(), LogicalSize::new(50.0, 80.0));
+    window.set_preview(PreviewView {
+        image: picture(side(across), side(down)),
+        ..preview_of(PreviewKind::Document, "보고서.docx", "")
+    });
+    settle();
 
     let shown = shows("보고서.docx", AccessibleRole::Image);
     let (x, y) = middle(&shown[0]);

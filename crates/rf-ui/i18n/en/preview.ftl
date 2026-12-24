@@ -41,6 +41,11 @@ preview-document-page = First page
 preview-document-nobody = No program on this computer previews this kind of document
 # “Unblock” is what the properties window of Windows says.
 preview-document-internet = Documents from the internet are not previewed. If you trust the file, choose “Unblock” in the OS properties window
+preview-document-archive = Documents in archives from the internet are not previewed. If you trust the archive, choose “Unblock” in its OS properties window
+# The way is that of the window “Internet Options” of Windows.
+preview-document-far = Documents on servers that Windows counts as the internet are not previewed. If you trust the server, add its address under Internet Options ▸ Security ▸ Local intranet
+# When a handler hung or fell with two documents in a row. It is asked again after 10 minutes.
+preview-document-paused = The program that shows these documents keeps stopping. Select the file again in a few minutes
 preview-document-ended = The program that showed the document has stopped
 preview-online-only = Online-only files are not previewed
 preview-locked = Password-protected files are not previewed

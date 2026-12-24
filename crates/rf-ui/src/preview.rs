@@ -58,7 +58,8 @@ mod inside;
 mod media;
 
 pub use document::{
-    DocumentAsk, DocumentNews, DocumentPreview, Drawer, document_bytes, handler_drew, handler_fell,
+    DocumentAsk, DocumentNews, DocumentPreview, Drawer, Withheld, document_bytes, handler_drew,
+    handler_fell, kept_from, reads_well,
 };
 pub use inside::SHOWN_ITEMS;
 
@@ -107,6 +108,8 @@ pub enum Ask {
     /// The first page of the document as the system draws it, as an image. The answer when there is
     /// none is [`PreviewContent::Plain`].
     Page,
+    /// Its content as its letters say it, and not as a program draws it.
+    Letters,
 }
 
 /// A preview the worker made for the request with `generation`.
@@ -372,7 +375,10 @@ fn file_preview(
     }
     let whole = u64::try_from(head.len()).is_ok_and(|read| read >= length);
     let text = text_preview(path, &head, whole);
-    Some(document::document_preview(path, &text).unwrap_or(text))
+    if request.ask == Ask::Letters {
+        return Some(text);
+    }
+    Some(document::document_preview(path, length, &text).unwrap_or(text))
 }
 
 /// What `head`, the first part of the file at `path` (`whole` when it is all of it), shows as text,

@@ -82,8 +82,8 @@ fn sketch(picture: &Pixels) -> String {
     lines
 }
 
-/// Waits for a picture that is `wanted`.
-fn picture(news: &Receiver<News>, wanted: impl Fn(&str) -> bool) -> String {
+/// Waits for a picture that is `wanted`; an error when the document is over before.
+fn picture(news: &Receiver<News>, wanted: impl Fn(&str) -> bool) -> Result<String, News> {
     let begun = Instant::now();
     let mut last = String::new();
     while let Some(left) = (LATEST * 2).checked_sub(begun.elapsed()) {
@@ -91,10 +91,13 @@ fn picture(news: &Receiver<News>, wanted: impl Fn(&str) -> bool) -> String {
             Ok(News::Picture(picture)) => {
                 last = sketch(&picture);
                 if wanted(&last) {
-                    return last;
+                    return Ok(last);
                 }
             }
-            Ok(end) => panic!("{end:?} after {:?}", begun.elapsed()),
+            Ok(end) => {
+                log(&format!("{end:?} after {:?}", begun.elapsed()));
+                return Err(end);
+            }
             Err(_) => break,
         }
     }
@@ -116,34 +119,42 @@ fn a_document_is_shown_by_a_program_of_its_own() {
         assert_eq!(left(), 0);
         return;
     };
-    let begun = Instant::now();
-    let (show, news) = shown(handler, copies.path());
-    let first = picture(&news, |sketch| sketch.contains('r'));
-    log(&format!(
-        "the first page after {:?}:\n{first}",
-        begun.elapsed()
-    ));
+    // The first start of a handler may take a computer that is busy longer than the app waits.
+    let (show, news) = (0..3)
+        .find_map(|_| {
+            let begun = Instant::now();
+            let (show, news) = shown(handler.clone(), copies.path());
+            let first = picture(&news, |sketch| sketch.contains('r')).ok()?;
+            let took = begun.elapsed();
+            log(&format!("the first page after {took:?}:\n{first}"));
+            Some((show, news))
+        })
+        .expect("a first page");
 
     show.order(Order::Turn(Turn::Pages(1)));
     let second = picture(&news, |sketch| {
         sketch.contains('#') && !sketch.contains('r')
     });
+    let second = second.expect("it goes on");
     log(&format!("the second:\n{second}"));
+    show.order(Order::Turn(Turn::End));
+    let last = picture(&news, |sketch| *sketch != second);
+    log(&format!("the end:\n{}", last.expect("it goes on")));
     show.order(Order::Turn(Turn::Start));
-    picture(&news, |sketch| sketch.contains('r'));
+    picture(&news, |sketch| sketch.contains('r')).expect("it goes on");
 
     show.order(Order::Size(Size::of(300, 400)));
     let small = picture(&news, |sketch| {
         sketch.lines().next().is_some_and(|row| row.len() == 29)
     });
-    log(&format!("smaller:\n{small}"));
+    log(&format!("smaller:\n{}", small.expect("it goes on")));
 
     drop(show);
     let begun = Instant::now();
     // The last who could tell something of it goes.
     while news.recv().is_ok() {}
     log(&format!("it ended after {:?}", begun.elapsed()));
-    assert!(begun.elapsed() < Duration::from_secs(4));
+    assert!(begun.elapsed() < Duration::from_secs(12), "by itself");
     let begun = Instant::now();
     while left() > 0 && begun.elapsed() < Duration::from_secs(4) {
         std::thread::sleep(Duration::from_millis(50));

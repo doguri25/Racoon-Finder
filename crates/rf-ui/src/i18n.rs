@@ -2282,7 +2282,11 @@ mod tests {
     ];
 
     /// Messages whose " ▸ " path is the system's own settings, not the app's menus.
-    const NAMES_THE_SYSTEM_S: [&str; 2] = ["shell-finder-not-allowed", "pane-privacy-way"];
+    const NAMES_THE_SYSTEM_S: [&str; 3] = [
+        "shell-finder-not-allowed",
+        "pane-privacy-way",
+        "preview-document-far",
+    ];
 
     /// The keys of `ui.ftl` whose words are the titles of menus and their items: those the
     /// screens give an element as its `title` (the items of the tray's menu, which the system

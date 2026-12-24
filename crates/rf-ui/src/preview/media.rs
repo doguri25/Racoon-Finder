@@ -77,9 +77,9 @@ pub(super) fn media_preview(
     })))
 }
 
-/// The picture of the file at `path` as `made` makes it, some `side` pixels on its long side, or [`PreviewContent::Plain`] when it makes
-/// none within `latest`; `None` when `cancel` stopped the wait for it. The call has a thread of its
-/// own: what it asks may never answer, and the previews go on.
+/// The picture of the file at `path` as `made` makes it, some `side` pixels on its long side, or
+/// [`PreviewContent::Plain`] when it makes none within `latest`; `None` when `cancel` stopped the wait
+/// for it. The call has a thread of its own: what it asks may never answer, and the previews go on.
 pub(super) fn still_of(
     path: &VPath,
     made: impl Fn(&Path, u32) -> ThumbOutcome + Send + 'static,

@@ -34,6 +34,11 @@ preview-document-page = 첫 쪽
 preview-document-nobody = 이 컴퓨터에는 이 문서를 미리 보여 주는 프로그램이 없습니다
 # '차단 해제'는 Windows의 속성 창에 있는 말이다.
 preview-document-internet = 인터넷에서 받은 문서는 미리 보지 않습니다. 믿을 수 있는 파일이면 OS 속성 창에서 '차단 해제'를 고르세요
+preview-document-archive = 인터넷에서 받은 압축 파일에 든 문서는 미리 보지 않습니다. 믿을 수 있는 파일이면 압축 파일의 OS 속성 창에서 '차단 해제'를 고르세요
+# 길은 Windows의 '인터넷 옵션' 창의 것이다.
+preview-document-far = Windows가 인터넷으로 보는 서버의 문서는 미리 보지 않습니다. 믿을 수 있는 서버면 인터넷 옵션 ▸ 보안 ▸ 로컬 인트라넷에 주소를 더하세요
+# 처리기가 문서 둘에서 잇달아 멈추거나 꺼졌을 때. 10분 뒤에 다시 부른다.
+preview-document-paused = 이런 문서를 보여 주는 프로그램이 잇달아 멈췄습니다. 몇 분 뒤에 다시 골라 보세요
 preview-document-ended = 문서를 보여 주던 프로그램이 멈췄습니다
 preview-online-only = 온라인 전용 파일은 미리 보지 않습니다
 preview-locked = 암호로 잠긴 파일이라 미리 볼 수 없습니다

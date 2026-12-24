@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rf_archive::ArchiveProvider;
+use rf_preview::document::copies_left_in;
 use rf_vfs::Vfs;
 
 /// The folder of the archive provider's files, in the one given to [`Files::new`].
@@ -90,21 +91,22 @@ impl Files {
         Ok(folder)
     }
 
-    /// Where copies go that others make, and delete again, for a program to read: what they leave
-    /// goes as the other copies do.
+    /// Where copies go that documents in the preview make for a program to read, and delete again:
+    /// what they leave goes as the other copies do.
     pub fn place_of_copies(&self) -> &Path {
         &self.copies.place
     }
 
     /// Deletes the copies made to be opened, as far as the apps that have them open let it. Blocks.
     pub fn delete_copies(&self) {
-        let made = std::mem::take(
+        let mut made = std::mem::take(
             &mut *self
                 .copies
                 .made
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         );
+        made.extend(copies_left_in(&self.copies.place));
         if made.is_empty() {
             return;
         }
@@ -208,6 +210,14 @@ mod tests {
         assert!(temp.join(OPEN).join("other").exists());
         // Once is enough.
         files.delete_copies();
+        // What a document in the preview left goes too, though the app made nothing itself.
+        let own = temp
+            .join(OPEN)
+            .join(format!("document-{}-0", std::process::id()));
+        fs::create_dir(&own).expect("a folder");
+        copy_in(&own);
+        files.delete_copies();
+        assert!(!own.exists() && temp.join(OPEN).join("other").exists());
     }
 
     #[test]

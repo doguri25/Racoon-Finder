@@ -4,9 +4,11 @@
 //! file in the PDF viewer (`show_pdf`), and any other file in the text viewer.
 
 use rf_core::{Entry, EntryKind, VPath};
+use rf_platform::document::is_named as is_document;
 
 use super::{AppState, Effect};
 use crate::format;
+use crate::preview::PreviewContent;
 use crate::settings::TextSettings;
 
 /// Whether `entry` is a file that the text viewer may read: a link is, whose end only the reading
@@ -36,7 +38,7 @@ impl AppState {
     }
 
     /// The viewer that suits the item under the cursor of pane `side`, which quick look shows, or the
-    /// app of a sound or a video; what none of them shows stays in quick look.
+    /// app of a sound, a video or a document; what none of them shows stays in quick look.
     pub(super) fn view_shown(&mut self, side: usize) -> Vec<Effect> {
         let tab = self.tab(side);
         let Some(row) = tab.selection().cursor() else {
@@ -47,7 +49,7 @@ impl AppState {
         }
         let entry = tab.visible().get(row).filter(|entry| is_file(entry));
         if let Some(entry) = entry
-            && format::media_kind(entry).is_some()
+            && (format::media_kind(entry).is_some() || self.shows_document(entry))
         {
             let Some(path) = tab.path_of(entry) else {
                 return Vec::new();
@@ -64,6 +66,16 @@ impl AppState {
             Some(path) => self.show_text(path),
             None => Vec::new(),
         }
+    }
+
+    /// Whether `entry`, which quick look shows, is a document of another program; one that is written
+    /// in letters, and shows them, is a text.
+    fn shows_document(&self, entry: &Entry) -> bool {
+        is_document(entry.shown_name())
+            && !matches!(
+                self.preview().and_then(|shown| shown.content),
+                Some(PreviewContent::Text(_))
+            )
     }
 
     fn show_text(&mut self, path: VPath) -> Vec<Effect> {

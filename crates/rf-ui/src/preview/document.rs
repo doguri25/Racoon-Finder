@@ -3,36 +3,42 @@
 //!
 //! - On Windows the preview handler that whoever installed the program installed with it draws it, in
 //!   a program apart ([`rf_preview::document`]): the picture comes later, and others when the document
-//!   is turned. A handler that hung or fell twice in a row ([`STRIKES`]) is not asked again until the
-//!   app ends (REL-05).
+//!   is turned. A handler that hung or fell with two documents in a row ([`STRIKES`]) is not asked
+//!   again for a while ([`PAUSE`], REL-05).
 //! - On macOS the system draws the first page ([`page_of`]).
 //! - What nobody draws shows its facts, or its letters when it is written in some (an e-mail, a
 //!   certificate called `server.key`).
 
 use std::ffi::OsStr;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
-use rf_core::VPath;
-use rf_platform::document::{self, DRAWS_PAGES, HAS_HANDLERS, Handler};
+use rf_core::{Attributes, VPath};
+use rf_platform::document::{self, DRAWS_PAGES, HAS_HANDLERS, Handler, Trust};
+use rf_preview::Limits;
 use rf_vfs::{CancelToken, Vfs};
 
-use super::{MAX_SIDE, PreviewContent, PreviewImage, loaded, media, refusal};
+use super::{MAX_SIDE, PreviewContent, PreviewImage, followed, loaded, media, refusal};
 use crate::loader::is_locked;
 
 /// How long the system may take for the first page.
 const PAGE_LATEST: Duration = Duration::from_secs(10);
-/// How often in a row a handler may hang or fall.
-const STRIKES: u8 = 2;
+/// With how many documents in a row a handler may hang or fall.
+const STRIKES: usize = 2;
+/// How long after the last of them it is not asked: a large program that took too long to start, on a
+/// computer that was busy, may be there by then.
+const PAUSE: Duration = Duration::from_mins(10);
 
 /// A document of another program.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DocumentPreview {
     /// No program of this computer shows one like it.
     Nobody,
-    /// It was downloaded, or is on a server of the internet: Windows hands no such file to a handler.
-    FromInternet,
+    /// Windows hands no such file to a handler.
+    Withheld(Withheld),
+    /// The program that shows them hung or fell with the last ones: it is not asked for a while.
+    Paused,
     Drawn {
         by: Drawer,
         /// How it looks now; `None` until it is drawn.
@@ -40,6 +46,17 @@ pub enum DocumentPreview {
         /// The program that drew it is gone: the picture stays as it is.
         ended: bool,
     },
+}
+
+/// Why a document is not handed to the program that shows such ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Withheld {
+    /// It was downloaded, and nobody let it through since.
+    Downloaded,
+    /// It is in an archive of which that is so.
+    InDownloaded,
+    /// It is on a server that Windows takes for one of the internet.
+    Far,
 }
 
 /// Who draws a document.
@@ -69,8 +86,13 @@ pub enum DocumentNews {
     Over(PreviewContent),
 }
 
-/// The preview of the document at `path`, which shows as `text` by itself; `None` when that shows.
-pub(super) fn document_preview(path: &VPath, text: &PreviewContent) -> Option<PreviewContent> {
+/// The preview of the document at `path`, a file of `length` bytes which shows as `text` by itself;
+/// `None` when that shows.
+pub(super) fn document_preview(
+    path: &VPath,
+    length: u64,
+    text: &PreviewContent,
+) -> Option<PreviewContent> {
     let name = path.file_name()?;
     if !document::is_named(name) {
         return None;
@@ -79,45 +101,63 @@ pub(super) fn document_preview(path: &VPath, text: &PreviewContent) -> Option<Pr
     if is_text && !is_marked_up(name) {
         return None;
     }
-    let drawn = |by| {
-        PreviewContent::Document(DocumentPreview::Drawn {
-            by,
-            picture: None,
-            ended: false,
-        })
-    };
-    let shown = if DRAWS_PAGES && path.as_local().is_some() {
-        drawn(Drawer::System)
+    let by = if DRAWS_PAGES && path.as_local().is_some() {
+        Drawer::System
     } else if HAS_HANDLERS {
         match document::handler_of(name) {
-            Some(_) if !is_trusted(path) => PreviewContent::Document(DocumentPreview::FromInternet),
-            Some(handler) if FALLS.is_out(&handler) => PreviewContent::Unavailable,
-            Some(handler) => drawn(Drawer::Program(handler)),
+            Some(handler) => match kept_from(&handler, path) {
+                Some(_) if is_text && reads_well(name) => return None,
+                Some(kept) => return Some(PreviewContent::Document(kept)),
+                None => Drawer::Program(handler),
+            },
             None if is_text => return None,
-            None => PreviewContent::Document(DocumentPreview::Nobody),
+            None => return Some(PreviewContent::Document(DocumentPreview::Nobody)),
         }
     } else if is_text {
         return None;
     } else {
-        PreviewContent::Plain
+        return Some(PreviewContent::Plain);
     };
-    Some(shown)
+    if length > Limits::PREVIEW.file {
+        return Some(PreviewContent::TooLarge);
+    }
+    Some(PreviewContent::Document(DocumentPreview::Drawn {
+        by,
+        picture: None,
+        ended: false,
+    }))
 }
 
 /// Whether a document called `name` is written in letters that nobody wants to read.
 fn is_marked_up(name: &OsStr) -> bool {
-    let extension = Path::new(name).extension().and_then(OsStr::to_str);
-    extension.is_some_and(|extension| {
-        extension.eq_ignore_ascii_case("rtf") || extension.eq_ignore_ascii_case("eml")
-    })
+    is_called(name, "rtf") || reads_well(name)
 }
 
-/// Whether the document may be handed to a handler. What is in an archive comes from where the
-/// archive does.
-fn is_trusted(path: &VPath) -> bool {
-    path.outermost()
-        .as_local()
-        .is_some_and(document::is_trusted)
+/// Whether one called `name` is written in letters that tell what is in it when nobody draws it.
+pub fn reads_well(name: &OsStr) -> bool {
+    is_called(name, "eml")
+}
+
+fn is_called(name: &OsStr, extension: &str) -> bool {
+    let own = Path::new(name).extension().and_then(OsStr::to_str);
+    own.is_some_and(|own| own.eq_ignore_ascii_case(extension))
+}
+
+/// What shows when the document at `path` is not to be handed to `handler`; `None` when it may be.
+/// It looks at the file: a worker's.
+pub fn kept_from(handler: &Handler, path: &VPath) -> Option<DocumentPreview> {
+    // What is in an archive comes from where the archive does.
+    let file = path.outermost();
+    let withheld = match file.as_local().map_or(Trust::Far, document::trust_of) {
+        Trust::Trusted if FALLS.is_out(handler, Instant::now()) => {
+            return Some(DocumentPreview::Paused);
+        }
+        Trust::Trusted => return None,
+        Trust::Downloaded if path.as_local().is_some() => Withheld::Downloaded,
+        Trust::Downloaded => Withheld::InDownloaded,
+        Trust::Far => Withheld::Far,
+    };
+    Some(DocumentPreview::Withheld(withheld))
 }
 
 /// The first page of the document at `path` as the system draws it; `None` when `cancel` stopped the
@@ -127,7 +167,8 @@ pub(super) fn page_of(path: &VPath, cancel: &CancelToken) -> Option<PreviewConte
 }
 
 /// The bytes of the document at `path`, or what shows when there are none; `None` when `cancel`
-/// stopped it.
+/// stopped it. A cloud drive may have taken its content away since it showed first: that is not
+/// fetched.
 pub fn document_bytes(
     path: &VPath,
     vfs: &Vfs,
@@ -135,15 +176,20 @@ pub fn document_bytes(
 ) -> Option<Result<Vec<u8>, PreviewContent>> {
     let read = || {
         let provider = vfs.provider(path)?;
+        let now = followed(provider.as_ref(), path)?;
+        if now.attributes.contains(Attributes::OFFLINE) {
+            return Ok(Err(PreviewContent::OnlineOnly));
+        }
         let _reading = provider.reading(&[path], false, cancel);
         let mut stream = provider.open_read(path)?;
         // One that grew too large since is not read to its end either.
-        Ok::<_, rf_core::Error>(loaded(&mut stream, 0, cancel))
+        let bytes = loaded(&mut stream, 0, cancel);
+        let refused = |refused| refusal(refused).unwrap_or(PreviewContent::Unavailable);
+        Ok::<_, rf_core::Error>(bytes.map_err(refused))
     };
     match read() {
         _ if cancel.is_cancelled() => None,
-        Ok(Ok(bytes)) => Some(Ok(bytes)),
-        Ok(Err(refused)) => refusal(refused).map(Err),
+        Ok(read) => Some(read),
         Err(error) if is_locked(error.kind()) => Some(Err(PreviewContent::Locked)),
         Err(_) => Some(Err(PreviewContent::Unavailable)),
     }
@@ -152,34 +198,56 @@ pub fn document_bytes(
 /// The handlers that hung or fell in this run of the app.
 static FALLS: Falls = Falls(Mutex::new(Vec::new()));
 
-/// How often in a row each handler hung or fell.
-struct Falls(Mutex<Vec<(Handler, u8)>>);
+/// The handlers that hung or fell, and have drawn nothing since.
+struct Falls(Mutex<Vec<Fallen>>);
+
+struct Fallen {
+    handler: Handler,
+    /// The documents it did so with, each once: one that is broken says little of the handler.
+    with: Vec<VPath>,
+    /// When it did with the last of them.
+    last: Instant,
+}
 
 impl Falls {
-    fn is_out(&self, handler: &Handler) -> bool {
-        let falls = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        falls
-            .iter()
-            .any(|(fell, times)| fell == handler && *times >= STRIKES)
+    fn is_out(&self, handler: &Handler, now: Instant) -> bool {
+        let falls = self.lock();
+        let fallen = falls.iter().find(|fallen| fallen.handler == *handler);
+        fallen.is_some_and(|fallen| {
+            fallen.with.len() >= STRIKES && now.duration_since(fallen.last) < PAUSE
+        })
     }
 
-    fn fell(&self, handler: &Handler) {
-        let mut falls = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        match falls.iter_mut().find(|(fell, _)| fell == handler) {
-            Some((_, times)) => *times = times.saturating_add(1),
-            None => falls.push((handler.clone(), 1)),
+    fn fell(&self, handler: &Handler, path: &VPath, now: Instant) {
+        let mut falls = self.lock();
+        // What was long ago counts no more.
+        falls.retain(|fallen| now.duration_since(fallen.last) < PAUSE);
+        match falls.iter_mut().find(|fallen| fallen.handler == *handler) {
+            Some(fallen) if fallen.with.contains(path) => {}
+            Some(fallen) => {
+                fallen.with.push(path.clone());
+                fallen.last = now;
+            }
+            None => falls.push(Fallen {
+                handler: handler.clone(),
+                with: vec![path.clone()],
+                last: now,
+            }),
         }
     }
 
     fn drew(&self, handler: &Handler) {
-        let mut falls = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        falls.retain(|(fell, _)| fell != handler);
+        self.lock().retain(|fallen| fallen.handler != *handler);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<Fallen>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// `handler` hung, or fell.
-pub fn handler_fell(handler: &Handler) {
-    FALLS.fell(handler);
+/// `handler` hung, or fell, with the document at `path`.
+pub fn handler_fell(handler: &Handler, path: &VPath) {
+    FALLS.fell(handler, path, Instant::now());
 }
 
 /// `handler` drew a document.
@@ -250,18 +318,35 @@ mod tests {
         }
     }
 
+    fn on_a_server(name: &str) -> VPath {
+        VPath::new(rf_core::Scheme::Remote, "nas", &[name]).expect("a path")
+    }
+
     #[test]
-    fn a_handler_that_fell_twice_in_a_row_is_out() {
+    fn a_handler_that_fell_with_two_documents_in_a_row_is_out_for_a_while() {
         let falls = Falls(Mutex::default());
-        let [one, other] = ["{A42C2CCB-67D3-46FA-ABE6-7D2F3488C7A3}"; 2].map(Handler::of);
-        let (one, other) = (one.expect("a class"), other.expect("a class"));
-        assert!(!falls.is_out(&one));
-        falls.fell(&one);
+        let handler = |class| Handler::of(class).expect("a class");
+        let one = handler("{A42C2CCB-67D3-46FA-ABE6-7D2F3488C7A3}");
+        let other = handler("{A42C2CCB-67D3-46FA-ABE6-7D2F3488C7A4}");
+        let at = |name| on_a_server(name);
+        let begun = Instant::now();
+        falls.fell(&one, &at("a.docx"), begun);
         falls.drew(&one);
-        falls.fell(&one);
-        assert!(!falls.is_out(&one));
-        falls.fell(&other);
-        assert!(falls.is_out(&one));
+        falls.fell(&one, &at("a.docx"), begun);
+        // The same one again says nothing new.
+        falls.fell(&one, &at("a.docx"), begun);
+        assert!(!falls.is_out(&one, begun));
+        falls.fell(&other, &at("a.xlsx"), begun);
+        falls.fell(&one, &at("b.docx"), begun);
+        assert!(falls.is_out(&one, begun));
+        assert!(!falls.is_out(&other, begun));
+        // Then it is asked again, and may fall once more.
+        let later = begun + PAUSE;
+        assert!(!falls.is_out(&one, later));
+        falls.fell(&one, &at("c.docx"), later);
+        assert!(!falls.is_out(&one, later));
+        falls.fell(&one, &at("d.docx"), later);
+        assert!(falls.is_out(&one, later));
     }
 
     #[test]
@@ -277,5 +362,30 @@ mod tests {
         let stopped = CancelToken::new();
         stopped.cancel();
         assert_eq!(read("a.docx", &stopped), None);
+        let file = std::fs::File::create(folder.path().join("large.docx")).expect("made");
+        file.set_len(Limits::PREVIEW.file + 1).expect("as large");
+        assert_eq!(read("large.docx", &go), Some(Err(PreviewContent::TooLarge)));
+    }
+
+    #[test]
+    fn one_that_is_too_large_is_handed_to_nobody() {
+        let path = on_a_server("a.docx");
+        let bytes = PreviewContent::Bytes {
+            bytes: ZIP.into(),
+            truncated: true,
+        };
+        let shown = document_preview(&path, Limits::PREVIEW.file + 1, &bytes);
+        let drawn = matches!(
+            shown,
+            Some(PreviewContent::Document(DocumentPreview::Drawn { .. }))
+        );
+        assert!(!drawn, "{shown:?}");
+    }
+
+    #[test]
+    fn a_letter_reads_well_when_nobody_draws_it() {
+        assert!(reads_well(OsStr::new("a.EML")));
+        assert!(!reads_well(OsStr::new("a.rtf")));
+        assert!(!reads_well(OsStr::new("eml")));
     }
 }
