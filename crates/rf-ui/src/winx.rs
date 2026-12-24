@@ -12,12 +12,13 @@
 //! [`changes`] is that table, a pure function of [`Options`]. Every change goes through the
 //! ledger (`rf_ledger`, group [`GROUP`]), which records what each value held before: [`disable`]
 //! puts back exactly that, a value another program had put there included, and the clean
-//! removal (`--cleanup`) does the same with the whole ledger.
+//! removal (`--cleanup`) does the same with the whole ledger. A command that runs the launcher is
+//! the app's even when the ledger has lost it ([`adopt`]): it goes too, with nothing in its place.
 
 use std::path::{Path, PathBuf};
 
 use rf_core::{AppPaths, InstallMode};
-use rf_ledger::{Change, Ledger, LedgerError, RevertReport, SystemBackend, Value};
+use rf_ledger::{Change, Ledger, LedgerError, RevertReport, SystemBackend, Target, Value};
 pub use rf_platform::shell::associations_changed;
 
 use crate::registration::{self, RegistrationError};
@@ -33,6 +34,9 @@ pub const OFFERED: bool = rf_platform::desktop::REPLACE_EXPLORER;
 /// How long the launcher waits for the app, in milliseconds: `--wait-ms` of the registered
 /// command. There is no setting for it.
 pub const WAIT_MS: u32 = 3000;
+
+/// The name of the launcher's file on Windows, the one system with a registration.
+const LAUNCHER: &str = "rf-open.exe";
 
 /// Where the classes of the current user live, under `HKEY_CURRENT_USER`.
 const CLASSES: &str = r"Software\Classes";
@@ -263,11 +267,74 @@ pub fn disable(ledger: &mut Ledger) -> RevertReport {
     ledger.revert_group(GROUP)
 }
 
+/// Has the ledger know of a registration that the app made and the ledger does not say so, whatever
+/// its options and wherever the app was then.
+pub fn adopt(ledger: &mut Ledger) -> Result<(), LedgerError> {
+    adopt_under(ledger, CLASSES)
+}
+
+/// [`adopt`] with the table of [`changes_under`] `base`.
+fn adopt_under(ledger: &mut Ledger, base: &str) -> Result<(), LedgerError> {
+    // Of the whole table, where it would be.
+    let whole = Options::new(PathBuf::from(LAUNCHER), true, EscapeKey::Shift);
+    let table = changes_under(base, &whole);
+    // Each command, and the value that has the shell run it.
+    let (pairs, _) = table.as_chunks::<2>();
+    for [command, delegate] in pairs {
+        let live = ledger.value_of(&command.target)?;
+        if !live
+            .as_ref()
+            .and_then(Value::text)
+            .is_some_and(|text| runs_launcher(&text))
+        {
+            continue;
+        }
+        let ours = Change {
+            target: command.target.clone(),
+            value: live,
+        };
+        if ledger.adopt(GROUP, ours, keys_below(base, &command.target))? {
+            ledger.adopt(GROUP, delegate.clone(), Vec::new())?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `command` is one of the table's: it runs a launcher, whatever its folder, with the
+/// argument that every command of [`changes_under`] gives first.
+fn runs_launcher(command: &str) -> bool {
+    command
+        .strip_prefix('"')
+        .and_then(|rest| rest.split_once('"'))
+        .is_some_and(|(program, arguments)| {
+            program.ends_with(LAUNCHER) && arguments.starts_with(" --escape ")
+        })
+}
+
+/// The registry keys below the classes under `base` down to the key of `target`: those that the
+/// registration may have made on the way.
+fn keys_below(base: &str, target: &Target) -> Vec<String> {
+    let Target::Registry { key, .. } = target else {
+        return Vec::new();
+    };
+    let classes = format!(r"HKCU\{base}\");
+    let Some(below) = key.strip_prefix(&classes) else {
+        return Vec::new();
+    };
+    let ends = below.match_indices('\\').map(|(end, _)| end);
+    ends.chain([below.len()])
+        .map(|end| format!("{classes}{}", &below[..end]))
+        .collect()
+}
+
 /// Makes the registration of `options` the one in place ([`enable`]), or puts it back for
 /// `None` ([`disable`], where an entry that could not be put back is [`WinxError::Revert`]).
 /// Also says whether the ledger's group changed: then the shell should hear of it
 /// ([`associations_changed`]), even when the result is an error.
 pub fn turn(ledger: &mut Ledger, options: Option<&Options>) -> (Result<(), WinxError>, bool) {
+    if let Err(error) = adopt(ledger) {
+        return (Err(RegistrationError::from(error).into()), false);
+    }
     registration::watch(ledger, GROUP, |ledger| match options {
         Some(options) => enable(ledger, options),
         None => Ok(registration::put_back(ledger, GROUP)?),
@@ -290,10 +357,10 @@ mod tests {
     use super::*;
 
     /// A launcher where an installed app would have it, with no product name in it.
-    const LAUNCHER: &str = r"C:\Program Files\Finder\rf-open.exe";
+    const INSTALLED: &str = r"C:\Program Files\Finder\rf-open.exe";
 
     fn options(win_e: bool) -> Options {
-        Options::new(PathBuf::from(LAUNCHER), win_e, EscapeKey::Shift)
+        Options::new(PathBuf::from(INSTALLED), win_e, EscapeKey::Shift)
     }
 
     /// The Windows layout of an installed app under `root`: pure path logic on every host.
@@ -394,6 +461,50 @@ mod tests {
         assert_eq!(
             changes(&none)[0].value,
             text(r#""C:\Program Files\Finder\rf-open.exe" --escape none --wait-ms 3000 "%1""#)
+        );
+    }
+
+    /// The app's data folder was deleted, and the ledger with it: the commands that run the
+    /// launcher are the app's, and go when the replacement is off; another program's stay.
+    #[test]
+    fn a_registration_the_ledger_has_lost_is_turned_off_too() {
+        let old = Options::new(PathBuf::from(r"D:\Old\rf-open.exe"), true, EscapeKey::Ctrl);
+        let theirs = Some(Value::Str(r#""C:\Other\files.exe" "%1""#.to_owned()));
+        let drive = target(r"Drive\shell\open\command", "");
+        for wanted in [None, Some(options(false))] {
+            let dir = tempfile::tempdir().expect("a temp dir");
+            let fake = FakeBackend::new();
+            for change in changes(&old) {
+                fake.set(&change.target, change.value);
+            }
+            fake.set(&drive, theirs.clone());
+            fake.set(
+                &target(r"Drive\shell\open\command", "DelegateExecute"),
+                None,
+            );
+            let (mut ledger, _) =
+                Ledger::open(&installed(dir.path()), Box::new(fake.clone())).expect("opened");
+            let (result, _) = turn(&mut ledger, wanted.as_ref());
+            assert!(result.is_ok(), "{result:?}");
+            if let Some(wanted) = &wanted {
+                assert!(is_current(&ledger, wanted));
+                assert!(turn(&mut ledger, None).0.is_ok());
+            }
+            assert_eq!(ledger.entries(), []);
+            assert_eq!(fake.get(&drive), theirs);
+            for change in changes(&old) {
+                let left = fake.get(&change.target);
+                assert!(change.target == drive || left.is_none(), "{change:?}");
+            }
+        }
+        assert_eq!(
+            keys_below(CLASSES, &target(r"Directory\shell\open\command", "")),
+            [
+                r"HKCU\Software\Classes\Directory",
+                r"HKCU\Software\Classes\Directory\shell",
+                r"HKCU\Software\Classes\Directory\shell\open",
+                r"HKCU\Software\Classes\Directory\shell\open\command",
+            ]
         );
     }
 
@@ -560,7 +671,7 @@ mod tests {
 
     #[test]
     fn the_start_finds_what_it_can_offer_and_a_worker_settles_it() {
-        let launcher = PathBuf::from(LAUNCHER);
+        let launcher = PathBuf::from(INSTALLED);
         assert_eq!(
             offer(InstallMode::Installed, Some(launcher.clone())),
             Offer::Ready(launcher.clone())
@@ -702,6 +813,26 @@ mod tests {
             let report = disable(&mut ledger);
             assert!(report.is_clean(), "{report:?}");
             assert_eq!(ledger.entries(), []);
+            assert!(Cleanup::gone(&root), r"HKCU\{root} still exists");
+
+            // Again, and the ledger's file is lost: another ledger learns what is there from the
+            // registry itself, and takes it all away.
+            enable_under(&mut ledger, &root, &on).expect("registered");
+            std::fs::remove_file(Ledger::file_path(&cleanup.paths)).expect("lost");
+            let (mut ledger, _) = Ledger::open(&cleanup.paths, os_backend()).expect("opened");
+            assert_eq!(ledger.entries(), []);
+            adopt_under(&mut ledger, &root).expect("taken in");
+            assert_eq!(ledger.entries().len(), count);
+            let report = disable(&mut ledger);
+            assert!(report.is_clean(), "{report:?}");
+            // Nothing is left below the classes' own key, which goes only when it is empty.
+            let key = format!(r"HKCU\{root}");
+            let probe = Change::registry(&key, "probe", None).expect("a change");
+            let before = rf_ledger::change::Before {
+                value: None,
+                created_keys: vec![key],
+            };
+            backend.restore(&probe, &before).expect("removed");
             assert!(Cleanup::gone(&root), r"HKCU\{root} still exists");
         }
     }

@@ -10,7 +10,8 @@
 //! all be there yet.
 //!
 //! An app with no window on the screen is in the menu bar of macOS alone, not in the Dock
-//! ([`follow_dock`], MACX-06): it is there again as a window shows ([`super::window_shown`]).
+//! ([`follow_dock`], MACX-06): it is there again as a window shows ([`super::window_shown`]). A
+//! window in the full screen of macOS leaves that before it hides ([`Controller::hide_behind`]).
 //!
 //! No window stays behind an icon that is not there. The system may refuse one, at sign-in above
 //! all, and a taskbar made anew has none of the icons the one before had ([`watch_taskbar`]):
@@ -21,8 +22,9 @@
 //! [`Tray::look`]: crate::notify::Tray::look
 
 use std::io;
+use std::time::Duration;
 
-use rf_platform::desktop::TaskbarWatch;
+use rf_platform::desktop::{FullScreenEnd, TaskbarWatch};
 use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
 
@@ -31,6 +33,16 @@ use crate::MainWindow;
 use crate::notify::{IconLook, TrayView};
 use crate::state::{AppState, TrayCommand};
 use crate::windows::{self, WindowId};
+
+/// How long a window that leaves the full screen of macOS is waited for before it hides all the
+/// same: the animation takes under a second.
+const FULL_SCREEN_WAIT: Duration = Duration::from_secs(3);
+
+/// A window that hides once it has left the full screen ([`Controller::hide_behind`]).
+pub(super) struct Hiding {
+    _end: FullScreenEnd,
+    _wait: slint::Timer,
+}
 
 /// Hears of a taskbar made anew for as long as the watch lives: the icon it lost comes back.
 pub fn watch_taskbar() -> io::Result<TaskbarWatch> {
@@ -95,9 +107,8 @@ impl Controller {
         }
         self.wait_in_tray();
         let hides = resident::start_hidden();
-        if hides && let Some(window) = self.window.upgrade() {
-            let _ = window.hide();
-            follow_dock();
+        if hides {
+            self.hide_behind();
         }
         hides
     }
@@ -143,8 +154,44 @@ impl Controller {
             super::post(self.id, |c| c.update(AppState::tray_unavailable));
             return;
         }
-        self.hide_window();
+        self.hide_behind();
         self.look_later();
+    }
+
+    /// The window hides behind the icon, which shows. One in the full screen of macOS, a Space of
+    /// its own that would stay behind black and empty, leaves that first and hides once it has.
+    fn hide_behind(&self) {
+        let leaves = cfg!(target_os = "macos")
+            && self.window.upgrade().is_some_and(|window| {
+                let left = window.window().with_winit_window(|winit| {
+                    let full = winit.fullscreen().is_some();
+                    if full {
+                        winit.set_fullscreen(None);
+                    }
+                    full
+                });
+                left == Some(true)
+            });
+        if !leaves {
+            self.hide_window();
+            return;
+        }
+        let id = self.id;
+        // Posted: the notification comes from within the window's own work.
+        let hide = move || {
+            super::post(id, |c| {
+                // Once, and not when the window was asked for meanwhile.
+                if c.hiding.take().is_some() && (c.behind_tray() || resident::start_hidden()) {
+                    c.hide_window();
+                }
+            });
+        };
+        let wait = slint::Timer::default();
+        wait.start(slint::TimerMode::SingleShot, FULL_SCREEN_WAIT, hide);
+        *self.hiding.borrow_mut() = Some(Hiding {
+            _end: rf_platform::desktop::after_full_screen(hide),
+            _wait: wait,
+        });
     }
 
     /// The window shows, in front (`Effect::FromTray`). The first of those a start at sign-in
@@ -160,8 +207,11 @@ impl Controller {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        // Before it comes in front, which an app that is not in the Dock does without its menu bar.
+        self.hiding.take();
+        // Before it comes in front, which an app that is not in the Dock does without its menu bar,
+        // and one that ⌘H hid not at all.
         rf_platform::desktop::show_in_dock(true);
+        rf_platform::desktop::come_forward();
         let _ = window.show();
         window.window().with_winit_window(|winit| {
             winit.set_minimized(false);
@@ -326,7 +376,7 @@ mod tests {
                 Saver::new(PathBuf::new(), false),
             );
             drop(self.window);
-            let grace = std::time::Duration::from_secs(5);
+            let grace = Duration::from_secs(5);
             assert!(self.jobs.close_down_with_grace(grace, grace));
         }
     }
@@ -544,6 +594,39 @@ mod tests {
             ask();
             windows::run_posted();
             assert_eq!(windows::count(), 3, "asked before the folders: {early}");
+            start.end();
+        }
+    }
+
+    /// The places of one ask that do not open are told of, also when the ask is what started the
+    /// app, before its window has its folders.
+    #[test]
+    fn places_beyond_the_most_are_told_of_at_the_start_too() {
+        i_slint_backend_testing::init_no_event_loop();
+        for early in [false, true] {
+            let start = Start::new();
+            let folder = start.folder.as_local().expect("a local path");
+            let requests = (0..25)
+                .map(|n| OpenRequest {
+                    target: OpenTarget::Path(folder.join(format!("gone{n}"))),
+                    select: Vec::new(),
+                    source: Source::Start,
+                })
+                .collect();
+            if !early {
+                start.find_folders();
+            }
+            with(start.active, |c| c.open_requests(requests));
+            if early {
+                start.find_folders();
+            }
+            let told = crate::words::places_left_out(super::super::MOST_PLACES, 5);
+            let shown = i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+                &start.window,
+                &told,
+            )
+            .count();
+            assert_ne!(shown, 0, "early: {early}");
             start.end();
         }
     }

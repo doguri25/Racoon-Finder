@@ -85,17 +85,15 @@ impl LaunchAgents {
             io_error("write", file, error)
         })
     }
+}
 
-    /// Removes the file, and the folder with it when nothing else is in it.
-    fn remove(&self, file: &Path) -> Result<(), LedgerError> {
-        match fs::remove_file(file) {
-            Ok(()) => {
-                let _ = fs::remove_dir(&self.folder);
-                Ok(())
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(io_error("remove_file", file, error)),
+/// Removes the file. The folder stays, empty too: it is the user's.
+fn remove(file: &Path) -> Result<(), LedgerError> {
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            Err(io_error("remove_file", file, error))
         }
+        _ => Ok(()),
     }
 }
 
@@ -164,28 +162,34 @@ impl SystemBackend for LaunchAgents {
             (Target::Service { name, .. }, Some(program)) => {
                 self.write(&file, &agent(name, program)?)
             }
-            _ => self.remove(&file),
+            _ => remove(&file),
         }
     }
 
     /// Whatever `before` says, which a tampered ledger file may have: there is nothing to put
     /// back.
     fn restore(&mut self, change: &Change, _before: &Before) -> Result<(), LedgerError> {
-        self.remove(&self.file(change)?)
+        remove(&self.file(change)?)
     }
 
     fn is_applied(&mut self, change: &Change) -> Result<bool, LedgerError> {
         let file = self.file(change)?;
-        let there = match fs::read(&file) {
-            Ok(content) => Some(content),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(io_error("read", &file, error)),
-        };
+        let gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
         match (&change.target, &change.value) {
             (Target::Service { name, .. }, Some(program)) => {
-                Ok(there == Some(agent(name, program)?.into_bytes()))
+                let wanted = agent(name, program)?;
+                match fs::read(&file) {
+                    Ok(content) => Ok(content == wanted.as_bytes()),
+                    Err(error) if gone(&error) => Ok(false),
+                    Err(error) => Err(io_error("read", &file, error)),
+                }
             }
-            _ => Ok(there.is_none()),
+            // Whatever is there, one that cannot be read too.
+            _ => match fs::symlink_metadata(&file) {
+                Ok(_) => Ok(false),
+                Err(error) if gone(&error) => Ok(true),
+                Err(error) => Err(io_error("symlink_metadata", &file, error)),
+            },
         }
     }
 }
@@ -248,11 +252,30 @@ mod tests {
         assert_eq!(fs::read_dir(&folder).expect("the folder").count(), 1);
         assert!(ledger.in_place("waiting").expect("asked"));
 
-        // Another start knows it, and takes it away, with the folder it was alone in.
+        // Another start knows it, and takes it away; the folder is the user's.
         let mut ledger = open();
         assert_eq!(ledger.revert_group("waiting").failed.len(), 0);
-        assert!(!folder.exists());
+        assert_eq!(fs::read_dir(&folder).expect("the folder").count(), 0);
         assert_eq!(ledger.entries(), []);
+
+        // One whose text is not the app's any more is still the app's by its name.
+        ledger
+            .apply("waiting", change("/Apps/The.app/a"))
+            .expect("made");
+        fs::write(&file, "rewritten").expect("written");
+        assert!(!ledger.in_place("waiting").expect("asked"));
+        assert_eq!(ledger.revert_group("waiting").reverted.len(), 1);
+        assert!(!file.exists());
+
+        // So is one that the ledger does not know: it learns of it, and takes it away.
+        let any = || change("/Apps/The.app/a");
+        assert!(!ledger.adopt("waiting", any(), Vec::new()).expect("asked"));
+        fs::write(&file, "of an earlier copy").expect("written");
+        assert!(ledger.adopt("waiting", any(), Vec::new()).expect("asked"));
+        assert!(!ledger.adopt("waiting", any(), Vec::new()).expect("asked"));
+        let mut ledger = open();
+        assert_eq!(ledger.revert_group("waiting").reverted.len(), 1);
+        assert!(!file.exists());
     }
 
     #[test]

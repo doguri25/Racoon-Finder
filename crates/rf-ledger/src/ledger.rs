@@ -477,6 +477,79 @@ impl Ledger {
         Ok(ApplyOutcome::Recorded(id))
     }
 
+    /// Records `change` for `group` as made with nothing there before, when the system holds it
+    /// and the ledger does not know: what the app left there itself before its data folder was
+    /// deleted, or what another program gave back to it. Only the caller can tell the app's own
+    /// value from another's that says the same. `created_keys` are the registry keys to go with
+    /// it, if nothing is left in them. Says whether it was recorded; the system is not changed.
+    ///
+    /// Without this, a change the ledger has lost could never be put back: [`Ledger::apply`]
+    /// would find it made already, and a revert knows only what is recorded.
+    pub fn adopt(
+        &mut self,
+        group: &str,
+        change: Change,
+        created_keys: Vec<String>,
+    ) -> Result<bool, LedgerError> {
+        if self.portable {
+            return Ok(false);
+        }
+        if !is_valid_group(group) {
+            return Err(LedgerError::InvalidGroup(group.to_owned()));
+        }
+        change.validate()?;
+        let known = self
+            .entries
+            .iter()
+            .any(|entry| entry.change.target.same_slot(&change.target));
+        if known || self.next_id == u64::MAX || !self.is_there(&change)? {
+            return Ok(false);
+        }
+        self.entries.push(LedgerEntry {
+            id: EntryId(self.next_id),
+            group: group.to_owned(),
+            state: EntryState::Applied,
+            change,
+            before: Before {
+                value: None,
+                created_keys,
+            },
+        });
+        if let Err(error) = self.persist() {
+            self.entries.pop();
+            return Err(error);
+        }
+        self.next_id += 1;
+        Ok(true)
+    }
+
+    /// Whether the system holds `change`; of a target that is the app's own
+    /// ([`Target::is_own`]), whether anything is there.
+    fn is_there(&mut self, change: &Change) -> Result<bool, LedgerError> {
+        if !change.target.is_own() {
+            return self.backend.is_applied(change);
+        }
+        let gone = Change {
+            target: change.target.clone(),
+            value: None,
+        };
+        Ok(!self.backend.is_applied(&gone)?)
+    }
+
+    /// What the system holds at `target` now, as the backend tells a value before a change.
+    /// Nothing in portable mode, where the system is not asked.
+    pub fn value_of(&mut self, target: &Target) -> Result<Option<Value>, LedgerError> {
+        if self.portable {
+            return Ok(None);
+        }
+        let asked = Change {
+            target: target.clone(),
+            value: None,
+        };
+        asked.validate()?;
+        Ok(self.backend.capture(&asked)?.value)
+    }
+
     /// Whether the system holds every change recorded for `group` right now: another program, or
     /// the user, may have changed or removed one since. In portable mode nothing is recorded and
     /// the system is not asked.
@@ -509,7 +582,8 @@ impl Ledger {
     /// holds nothing, which is what its apply leaves if it died half-way. A setting is someone
     /// else's only when it holds none of these: the entry is dropped as `skipped` and the
     /// system is left alone, and so is every older entry for that setting, which is dropped as
-    /// `skipped` without asking the system.
+    /// `skipped` without asking the system. A setting that is the app's own by its name
+    /// ([`Target::is_own`]) is never someone else's.
     ///
     /// An entry that fails stays recorded, and so do the older entries for the same setting:
     /// the system still holds the newer value, so they could not be told apart from a value
@@ -561,6 +635,7 @@ impl Ledger {
                 // The app's value, the entry's before-state (then its restore already happened
                 // and is done again) or, for a `Pending` entry, the nothing a half-done apply
                 // leaves. Only anything else is someone else's.
+                None if entry.change.target.is_own() => true,
                 None => match holds(self.backend.as_mut(), entry) {
                     Ok(found) => found != Holds::Other,
                     Err(e) => {

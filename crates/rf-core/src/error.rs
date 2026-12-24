@@ -236,7 +236,7 @@ fn says_gone(os: Os, code: i32) -> bool {
 fn kept_private(os: Os, op: &str, code: i32) -> bool {
     let reads = matches!(
         op,
-        "read_dir" | "list_trash" | "open_read" | "open_read_back"
+        "read_dir" | "list_trash" | "open_read" | "open_read_back" | "stat"
     );
     os == Os::MacOs && reads && code == 1
 }
@@ -334,7 +334,13 @@ mod tests {
     fn what_macos_keeps_private_is_told_from_what_its_permissions_refuse() {
         const EPERM: i32 = 1;
         const EACCES: i32 = 13;
-        for op in ["read_dir", "list_trash", "open_read", "open_read_back"] {
+        for op in [
+            "read_dir",
+            "list_trash",
+            "open_read",
+            "open_read_back",
+            "stat",
+        ] {
             assert!(kept_private(Os::MacOs, op, EPERM), "{op}");
             assert!(!kept_private(Os::MacOs, op, EACCES), "{op}");
             // Elsewhere the number means something else, or nothing the user can allow.

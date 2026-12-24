@@ -966,9 +966,10 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub escape_key: EscapeKey,
     /// The app starts at sign-in and waits behind its tray icon, where its last window hides as
-    /// it closes (WINX-04, Windows only): off unless the file says `true`. The user's `Run` key
-    /// holds the start (`crate::resident`, through the ledger); this says that it should, and is
-    /// saved only once the ledger has it. Not written while off.
+    /// it closes (WINX-04 and MACX-06, not on Linux): off unless the file says `true`. The user's
+    /// `Run` key, or a launch agent on macOS, holds the start (`crate::resident`, through the
+    /// ledger); this says that it should, and is saved only once the ledger has it. Not written
+    /// while off.
     #[serde(skip_serializing_if = "is_false", deserialize_with = "or_default")]
     pub resident: bool,
     /// The app is the file viewer of macOS, where the other programs show files (MACX-01): off

@@ -90,6 +90,28 @@ pub enum Value {
     },
 }
 
+impl Value {
+    /// The text of a string value, as the app writes one ([`Value::Str`]) or as the registry is
+    /// read back ([`Value::Raw`], up to its first NUL).
+    pub fn text(&self) -> Option<String> {
+        /// `REG_SZ` and `REG_EXPAND_SZ`.
+        const TEXTS: [u32; 2] = [1, 2];
+        match self {
+            Self::Str(text) | Self::ExpandStr(text) => Some(text.clone()),
+            Self::Raw { ty, data } if TEXTS.contains(ty) => {
+                let (units, _) = data.as_chunks::<2>();
+                let units: Vec<u16> = units
+                    .iter()
+                    .map(|unit| u16::from_le_bytes(*unit))
+                    .take_while(|unit| *unit != 0)
+                    .collect();
+                String::from_utf16(&units).ok()
+            }
+            _ => None,
+        }
+    }
+}
+
 /// A target and the value to set it to (`None` removes the setting).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
@@ -232,6 +254,17 @@ impl Target {
             }
             (a, b) => a == b,
         }
+    }
+
+    /// Whether nobody but the app has a reason to write here, whatever is there: a launch agent
+    /// of its own name. Taking the change back takes it away even when its content is not what
+    /// the app wrote.
+    pub fn is_own(&self) -> bool {
+        matches!(
+            self,
+            Self::Service { service: ServiceKind::LaunchAgent, name }
+                if owns_domain(name) && name != rf_core::identity::BUNDLE_ID
+        )
     }
 
     fn validate(&self) -> Result<(), LedgerError> {

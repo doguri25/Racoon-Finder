@@ -83,12 +83,18 @@ pub fn parse_url(url: &str) -> Option<Asked> {
     asked
 }
 
-/// The path that `value` of a URL's query holds: absolute, on this computer, without `..`.
+/// The most bytes of a path that another program names. The system itself takes 1,024
+/// (`PATH_MAX`); a longer one is no place, but would be shown as one, with every folder on its way.
+const LONGEST: usize = 4096;
+
+/// The path that `value` of a URL's query holds: absolute, on this computer, without `..`, and no
+/// longer than [`LONGEST`].
 fn path_of(value: &str) -> Option<PathBuf> {
-    let text = percent_decoded(value)?;
+    // Three characters stand for a byte at most.
+    let text = percent_decoded(value).filter(|_| value.len() <= 3 * LONGEST)?;
     let names_whole = text.starts_with('/') && !text.starts_with("//") && !text.contains('\0');
     let climbs = text.split('/').any(|part| part == "..");
-    (names_whole && !climbs).then(|| PathBuf::from(text))
+    (names_whole && !climbs && text.len() <= LONGEST).then(|| PathBuf::from(text))
 }
 
 /// `text` with each `%XX` as the byte it stands for; `None` when one is cut or no hex, or when the
@@ -152,6 +158,27 @@ mod tests {
             parse_url(&url("open?path=/a..b/...")),
             Some(open("/a..b/..."))
         );
+    }
+
+    #[test]
+    fn a_path_longer_than_any_place_is_nothing() {
+        let deep = |length: usize| "/a".repeat(length / 2);
+        let longest = deep(LONGEST);
+        assert_eq!(
+            parse_url(&url(&format!("open?path={longest}"))),
+            Some(open(&longest))
+        );
+        let written_out = longest.replace('a', "%61").replace('/', "%2F");
+        assert_eq!(
+            parse_url(&url(&format!("open?path={written_out}"))),
+            Some(open(&longest))
+        );
+        for length in [LONGEST + 2, 1 << 20] {
+            for key in ["path", "select"] {
+                let long = url(&format!("open?{key}={}", deep(length)));
+                assert_eq!(parse_url(&long), None, "{length}");
+            }
+        }
     }
 
     #[test]

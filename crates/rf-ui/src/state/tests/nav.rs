@@ -18,6 +18,13 @@ fn enter_goes_to_the_settings_where_macos_keeps_the_folder_from_the_app() {
         assert_eq!(effects, []);
         let enter = special(Key::Return);
         assert_eq!(press(&mut state, &enter, NONE).expect("effects"), settings);
+        // On macOS, the one system with such a folder, Return is another command, and ⌘↓ opens.
+        let down = special(Key::DownArrow);
+        for (key, mods) in [(&enter, NONE), (&down, CTRL)] {
+            let command = keys::command_for(key, mods, Os::MacOs).expect("a shortcut");
+            let effects = state.key(command, mods, Paging::rows(10), Instant::now());
+            assert_eq!(effects.expect("effects"), settings);
+        }
         assert_eq!(state.open_privacy_settings(LEFT), settings);
         // Back from the settings: the folder is listed again.
         let again = the_load(&state.retry(LEFT));

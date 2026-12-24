@@ -68,6 +68,9 @@ impl Controller {
     /// worker; a single one is looked at as every request's path is.
     fn take_asked(&self, asked: Asked) {
         match asked {
+            // A click on the app's icon in the Dock: the system has brought the windows back as they
+            // were, a viewer in front of this one too. Only when none is in sight does one show.
+            Asked::Show if rf_platform::desktop::any_window_in_sight() => {}
             Asked::Show => self.show_asked(),
             Asked::Open(items) if items.len() > 1 => {
                 spawn_worker(self.id, "rf-ui-asked", move || {
@@ -84,7 +87,7 @@ impl Controller {
     }
 
     /// Opens the places of one ask, [`MOST_PLACES`] at most; the user is told of the others.
-    fn open_requests(&self, mut requests: Vec<OpenRequest>) {
+    pub(super) fn open_requests(&self, mut requests: Vec<OpenRequest>) {
         let left = requests.len().saturating_sub(MOST_PLACES);
         requests.truncate(MOST_PLACES);
         let among = requests.len() > 1;
@@ -92,7 +95,7 @@ impl Controller {
             self.open_request_as(request, among);
         }
         if left > 0 {
-            self.update(|state| state.asked_too_many(MOST_PLACES, left));
+            self.tell_left_out(left);
         }
     }
 }

@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use rf_core::{AppPaths, InstallMode, identity};
-use rf_ledger::{Change, Ledger, ServiceKind, SystemBackend, Value};
+use rf_ledger::{Change, Ledger, LedgerError, ServiceKind, SystemBackend, Target, Value};
 
 use crate::registration::{self, RegistrationError};
 
@@ -98,8 +98,11 @@ fn agent(exe: &Path) -> Result<Change, ResidentError> {
         path: exe.to_str().ok_or_else(refused)?.to_owned(),
         args: vec![ARGUMENT.to_owned()],
     };
-    let name = format!("{}.{GROUP}", identity::BUNDLE_ID);
-    Change::service(ServiceKind::LaunchAgent, &name, Some(program)).map_err(|_| refused())
+    Change::service(ServiceKind::LaunchAgent, &agent_name(), Some(program)).map_err(|_| refused())
+}
+
+fn agent_name() -> String {
+    format!("{}.{GROUP}", identity::BUNDLE_ID)
 }
 
 /// The start at sign-in of Windows: the value [`identity::DATA_DIR_NAME`] of the `Run` key, the
@@ -118,6 +121,32 @@ fn run_value(exe: &Path) -> Result<Change, ResidentError> {
         .map_err(|_| refused())
 }
 
+/// Has the ledger know of a start at sign-in that the app made and the ledger does not say so,
+/// wherever the app was then: the agent of the app's own name, or the app's value of the `Run` key
+/// when it runs a program with [`ARGUMENT`].
+pub fn adopt(ledger: &mut Ledger) -> Result<(), LedgerError> {
+    let left = if cfg!(target_os = "macos") {
+        // What it says does not matter: it goes, or gives way to the one asked for.
+        Change::service(ServiceKind::LaunchAgent, &agent_name(), None)?
+    } else {
+        let slot = Target::Registry {
+            key: RUN_KEY.to_owned(),
+            name: identity::DATA_DIR_NAME.to_owned(),
+        };
+        let value = ledger.value_of(&slot)?;
+        let is_ours = |text: String| text.ends_with(&format!("\" {ARGUMENT}"));
+        if !value.as_ref().and_then(Value::text).is_some_and(is_ours) {
+            return Ok(());
+        }
+        Change {
+            target: slot,
+            value,
+        }
+    };
+    ledger.adopt(GROUP, left, Vec::new())?;
+    Ok(())
+}
+
 /// Has `exe` start at sign-in, or, with `None`, puts back what was there before: on the
 /// ledger of `paths` with `backend`, for a worker thread of the app ([`registration::settle`]).
 /// The very start already in place changes nothing; that of another place (the app moved) is put
@@ -132,6 +161,7 @@ pub fn settle(
 
 /// [`settle`] on `ledger`, which the caller has opened.
 pub fn turn(ledger: &mut Ledger, exe: Option<&Path>) -> Result<(), ResidentError> {
+    adopt(ledger).map_err(RegistrationError::from)?;
     match exe {
         Some(exe) => registration::make(ledger, GROUP, vec![change(exe)?])?,
         None => registration::put_back(ledger, GROUP)?,
@@ -232,8 +262,9 @@ mod tests {
         let replaced = winx::settle(&paths, Box::new(fake.clone()), Some(&options));
         assert!(replaced.result.is_ok());
 
-        // A value another program had put there comes back.
-        for before in [None, command("theirs.exe")] {
+        // A value another program had put there comes back; an agent has none but the app's.
+        let theirs = (!cfg!(target_os = "macos")).then(|| Value::Str("theirs.exe".to_owned()));
+        for before in [None, theirs] {
             fake.set(&slot(), before.clone());
             let on = settle(&paths, Box::new(fake.clone()), Some(Path::new(EXE)));
             assert!(on.result.is_ok() && on.changed && on.held);
@@ -250,6 +281,29 @@ mod tests {
             .0;
         assert!(winx::is_current(&ledger, &options));
         assert!(ledger.entries().iter().all(|entry| entry.group != GROUP));
+    }
+
+    /// The app's data folder was deleted, and the ledger with it: the start at sign-in that is
+    /// still there is the app's, and goes when it is off, or is made anew when it is on.
+    #[test]
+    fn a_login_start_the_ledger_has_lost_is_turned_off_too() {
+        for left in [EXE, r"D:\Old\finder.exe"] {
+            let root = tempfile::tempdir().expect("a temp dir");
+            let paths = layout(root.path(), false);
+            let fake = FakeBackend::new();
+            fake.set(&slot(), command(left));
+            let off = settle(&paths, Box::new(fake.clone()), None);
+            assert!(off.result.is_ok() && !off.held);
+            assert_eq!(fake.get(&slot()), None, "{left}");
+
+            fake.set(&slot(), command(left));
+            let on = settle(&paths, Box::new(fake.clone()), Some(Path::new(EXE)));
+            assert!(on.result.is_ok() && on.held);
+            assert_eq!(fake.get(&slot()), command(EXE), "{left}");
+            let off = settle(&paths, Box::new(fake.clone()), None);
+            assert!(off.result.is_ok() && !off.held);
+            assert_eq!(fake.get(&slot()), None, "{left}");
+        }
     }
 
     #[test]

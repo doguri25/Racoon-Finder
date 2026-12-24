@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use rf_core::VPath;
 use rf_ipc::{Endpoint, OpenRequest, Request, Server};
 
+use super::asked::MOST_PLACES;
 use super::{Controller, Early, find_folders, find_places, resident, spawn_worker, with};
 use crate::instance::{self, RequestStop};
 use crate::state::Effect;
@@ -89,6 +90,16 @@ impl Controller {
                 state.open_asked(request, win_e)
             }
         });
+    }
+
+    /// The user is told that `left` places of one ask did not open: with those that do, once the
+    /// window shows its folders.
+    pub(super) fn tell_left_out(&self, left: usize) {
+        if self.has_state() {
+            self.update(|state| state.asked_too_many(MOST_PLACES, left));
+        } else {
+            self.early.borrow_mut().push(Early::LeftOut(left));
+        }
     }
 
     /// Looks at the path of `asked` ([`Effect::LookAtAsked`]), a place another program asked the

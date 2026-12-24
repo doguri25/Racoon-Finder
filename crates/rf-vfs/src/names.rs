@@ -123,6 +123,24 @@ pub fn composed(name: &OsStr) -> Option<OsString> {
     joined.then(|| out.into_iter().collect::<String>().into())
 }
 
+/// The ways to write `name` that macOS takes for one: as it is, with its split letters joined
+/// ([`composed`]), and with all of them split. A program may name a file in one form that its folder
+/// holds in another.
+pub fn spellings(name: &OsStr) -> Vec<OsString> {
+    let mut all = vec![name.to_os_string()];
+    let joined = composed(name);
+    let split = name
+        .to_str()
+        .filter(|text| !text.is_ascii())
+        .map(|text| text.nfd().collect::<String>().into());
+    for other in joined.into_iter().chain(split) {
+        if !all.contains(&other) {
+            all.push(other);
+        }
+    }
+    all
+}
+
 /// The rule the local provider's own guards compare two spellings by: case everywhere, as a
 /// volume that ignores case may be mounted on any system (a file identity decides then), and
 /// the Unicode form too on macOS, whose volumes ignore it.
@@ -138,6 +156,21 @@ mod tests {
 
     fn fold(name: &str, folding: NameFolding) -> String {
         fold_name(OsStr::new(name), folding)
+    }
+
+    #[test]
+    fn a_name_is_spelled_in_the_forms_that_macos_takes_for_one() {
+        let spelled = |name: &str| spellings(OsStr::new(name));
+        assert_eq!(spelled("a.txt"), ["a.txt"]);
+        assert_eq!(spelled(NFC), [NFC, NFD]);
+        assert_eq!(spelled(NFD), [NFD, NFC]);
+        // Half of it split, as a name typed after a split one is.
+        let mixed = format!("{NFD}{NFC}");
+        let (joined, split) = (format!("{NFC}{NFC}"), format!("{NFD}{NFD}"));
+        assert_eq!(
+            spelled(&mixed),
+            [mixed.as_str(), joined.as_str(), split.as_str()]
+        );
     }
 
     #[test]

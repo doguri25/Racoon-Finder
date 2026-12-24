@@ -3,6 +3,11 @@
 //! macOS ([`crate::viewer`]) and the start at sign-in ([`crate::resident`]). This is what they have
 //! in common: a table made the one in place, whole or not at all, and put back whole; and one
 //! change of the ledger at a time in the process, whichever the group ([`settle`]).
+//!
+//! The ledger may lose what it knew: the user deletes the app's data folder and starts anew. What
+//! the app had registered is still there then, and nothing recorded says so: it could not be turned
+//! off. Each table therefore knows the app's own values when it sees them, and has the ledger take
+//! them in first ([`Ledger::adopt`]); the clean removal does so for all of them ([`adopt_all`]).
 
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -10,6 +15,23 @@ use std::sync::{Mutex, PoisonError};
 use rf_core::AppPaths;
 use rf_ledger::{Change, EntryId, EntryState, Ledger, LedgerError, SystemBackend};
 use rf_platform::TrashBlock;
+
+use crate::{resident, viewer, winx};
+
+/// Has the ledger know of everything the app has registered with this system and the ledger has
+/// lost, for the clean removal ([`rf_ledger::run_cleanup`]).
+pub fn adopt_all(ledger: &mut Ledger) -> Result<(), LedgerError> {
+    if winx::OFFERED {
+        winx::adopt(ledger)?;
+    }
+    if viewer::OFFERED {
+        viewer::adopt(ledger)?;
+    }
+    if resident::OFFERED {
+        resident::adopt(ledger)?;
+    }
+    Ok(())
+}
 
 /// Why a table was not left in place, or not put back.
 #[derive(Debug, thiserror::Error)]

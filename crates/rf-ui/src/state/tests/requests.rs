@@ -25,6 +25,24 @@ fn asked(target: OpenTarget, select: Vec<PathBuf>) -> OpenRequest {
     }
 }
 
+/// macOS hands a name on with its letters split, and the folder may have it either way.
+#[test]
+fn an_item_named_in_the_other_unicode_form_is_selected_on_macos() {
+    const JOINED: &str = "사진.jpg";
+    let split = "\u{1109}\u{1161}\u{110c}\u{1175}\u{11ab}.jpg";
+    let here = folder("pictures");
+    let named =
+        |name: &str, os| crate::state::requests::names_in(&here, &[local(&here).join(name)], os);
+    for (given, there) in [(split, JOINED), (JOINED, split), (split, split)] {
+        let mut state = ready(vec![file("a.txt"), file(there)], Vec::new());
+        state.panes[LEFT]
+            .active_tab_mut()
+            .select_names(&named(given, Os::MacOs));
+        assert_eq!(selected(&state, LEFT), [1]);
+    }
+    assert_eq!(named(split, Os::Other), [OsString::from(split)]);
+}
+
 /// The left pane's tabs' folders, and the one that shows.
 fn left_tabs(state: &AppState) -> (Vec<VPath>, usize) {
     let pane = &state.panes()[LEFT];
@@ -273,7 +291,7 @@ fn the_items_to_select_are_those_right_in_the_folder() {
         local(&c).join("x y.txt"),
     ];
     assert_eq!(
-        crate::state::requests::names_in(&c, &select),
+        crate::state::requests::names_in(&c, &select, Os::Windows),
         [OsString::from("y.txt"), OsString::from("x y.txt")]
     );
     assert_eq!(

@@ -22,7 +22,7 @@ use objc2_foundation::{
     NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSString,
 };
 
-use super::{Asked, parse_url};
+use super::{Asked, LONGEST, parse_url};
 use crate::clipboard::{file_paths, on_board, path_of};
 
 /// A name of four letters, as Apple events have for their kinds and parts.
@@ -119,10 +119,14 @@ impl Ear {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// Hands `asked` on, unless it names nothing: a script may ask for things that are no files.
-    fn ask(&self, asked: Asked) {
-        let names_none = match &asked {
-            Asked::Open(paths) | Asked::Reveal(paths) => paths.is_empty(),
+    /// Hands `asked` on, unless it names nothing: a script may ask for things that are no files, or
+    /// for paths that are longer than any ([`LONGEST`]).
+    fn ask(&self, mut asked: Asked) {
+        let names_none = match &mut asked {
+            Asked::Open(paths) | Asked::Reveal(paths) => {
+                paths.retain(|path| path.as_os_str().len() <= LONGEST);
+                paths.is_empty()
+            }
             Asked::Show => false,
         };
         if !names_none {

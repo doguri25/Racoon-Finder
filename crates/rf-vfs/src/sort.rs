@@ -715,9 +715,12 @@ mod tests {
     fn folders_that_differ_in_case_alone_stay_apart() {
         let mut list = rows(&["a/2", "A/1", "a/", "A/3", "A/", "a/B/1", "A/b/2", "a/1"]);
         sort_entries(&mut list, &by_folder(SortOrder::Ascending));
+        // Which of the two comes first is the system's to say.
+        let mut halves = [&list[..4], &list[4..]].map(named);
+        halves.sort_unstable();
         assert_eq!(
-            named(&list),
-            ["A/", "A/1", "A/3", "A/b/2", "a/", "a/1", "a/2", "a/B/1"]
+            halves,
+            [["A/", "A/1", "A/3", "A/b/2"], ["a/", "a/1", "a/2", "a/B/1"],]
         );
     }
 

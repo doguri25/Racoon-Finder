@@ -14,12 +14,12 @@
 //!
 //! [`Loader::look_at_asked`]: crate::loader::Loader::look_at_asked
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
-use rf_core::VPath;
+use rf_core::{Os, VPath};
 use rf_ipc::{OpenRequest, OpenTarget, Source};
-use rf_vfs::ShellPlace;
+use rf_vfs::{NameFolding, ShellPlace, spellings};
 
 use super::{AppState, Effect, load};
 use crate::loader::Looked;
@@ -126,7 +126,7 @@ impl AppState {
     /// as they show: those of a request from outside, once a new window shows its folder.
     pub fn select_asked(&mut self, select: &[PathBuf]) -> Vec<Effect> {
         let side = self.active;
-        let names = names_in(self.tab(side).location(), select);
+        let names = names_in(self.tab(side).location(), select, Os::CURRENT);
         if names.is_empty() {
             return Vec::new();
         }
@@ -298,8 +298,16 @@ pub fn win_e_target(opens: WinEOpens) -> OpenTarget {
 }
 
 /// The names of the items of `select` that are right in `folder`, in their order; the others
-/// are left out.
-pub fn names_in(folder: &VPath, select: &[PathBuf]) -> Vec<OsString> {
+/// are left out. Where `os` takes the two Unicode forms of a name for one (macOS), each comes in all
+/// its spellings: the system hands paths on with their letters split, whatever the folder has.
+pub fn names_in(folder: &VPath, select: &[PathBuf], os: Os) -> Vec<OsString> {
+    let spelled = |name: &OsStr| {
+        if NameFolding::of(os).ignores_form() {
+            spellings(name)
+        } else {
+            vec![name.to_os_string()]
+        }
+    };
     select
         .iter()
         .filter(|path| {
@@ -307,6 +315,7 @@ pub fn names_in(folder: &VPath, select: &[PathBuf]) -> Vec<OsString> {
                 .and_then(|parent| VPath::local(parent).ok())
                 .is_some_and(|parent| parent == *folder)
         })
-        .filter_map(|path| path.file_name().map(ToOwned::to_owned))
+        .filter_map(|path| path.file_name())
+        .flat_map(spelled)
         .collect()
 }

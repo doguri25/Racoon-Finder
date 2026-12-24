@@ -5,7 +5,7 @@
 error-not-found = 찾을 수 없습니다
 error-permission-denied = 권한이 없습니다
 # macOS: 항목의 권한이 아니라 시스템 설정에서 허락하지 않아 막힌 것.
-error-privacy-denied = macOS가 이 앱이 읽지 못하게 막았습니다(전체 디스크 접근 권한)
+error-privacy-denied = macOS가 이 앱의 접근을 막았습니다(전체 디스크 접근 권한)
 error-already-exists = 같은 이름의 항목이 이미 있습니다
 error-invalid-path = 쓸 수 없는 이름이나 경로입니다
 error-not-a-directory = 경로에 폴더가 아닌 항목이 있습니다

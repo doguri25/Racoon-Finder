@@ -328,7 +328,7 @@ view-resident-blocked = { $os ->
        *[other] Start at Sign-In (Unavailable in a Portable Copy)
     }
 # macOS only (MACX-01). The words are those of the other apps' menus.
-view-file-viewer = Show "Reveal in Finder" of Other Apps Here
+view-file-viewer = Open "Reveal in Finder" from Other Apps Here
 view-file-viewer-not-installed = Take "Reveal in Finder" (Move the App to Applications First)
 # Windows only.
 view-system-menu-first = Right-Click Shows Windows Menu
@@ -361,7 +361,7 @@ pane-loading = Loading…
 pane-cannot-open = Can't open this folder
 pane-retry = Try Again
 # A folder that macOS keeps from the app (Full Disk Access). The names are those of macOS.
-pane-privacy-way = Turn this app on in System Settings ▸ Privacy & Security ▸ Full Disk Access. You may have to restart the app afterwards.
+pane-privacy-way = Turn this app on in System Settings ▸ Privacy & Security ▸ Full Disk Access. If it is on already, remove it from the list (−) and add it again (+). You may have to restart the app afterwards.
 pane-privacy-settings = Open System Settings
 # The strip above a list of many folders: stop reading them; close the list and show the folder.
 deep-stop = Stop

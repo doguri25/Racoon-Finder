@@ -1261,10 +1261,12 @@ impl AppState {
     }
 
     /// What Enter does in pane `side` while it shows that macOS keeps its folder from the app: it
-    /// opens the settings, as the button there does. `None` for anything else.
+    /// opens the settings, as the button there does. That key is 이름 바꾸기 on macOS, and nothing
+    /// is there to rename. `None` for anything else.
     fn privacy_way(&mut self, side: usize, command: &Command) -> Option<Vec<Effect>> {
         let kept = self.tab(side).status() == LoadStatus::Failed(ErrorKind::PrivacyDenied);
-        (kept && *command == Command::Open).then(|| self.open_privacy_settings(side))
+        let enter = matches!(command, Command::Open | Command::Rename);
+        (kept && enter).then(|| self.open_privacy_settings(side))
     }
 
     /// 시스템 설정 열기 of a folder that macOS keeps from the app (MACX-05), in pane `side`.

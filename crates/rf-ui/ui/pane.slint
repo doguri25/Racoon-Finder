@@ -1598,12 +1598,28 @@ export component Pane inherits Rectangle {
                 horizontal-alignment: center;
             }
 
-            if root.view.error != "": VerticalLayout {
+            // What does not fit a low pane is left out, the buttons last: the heading first, then the
+            // way to the settings, which the button there opens too.
+            if root.view.error != "": refusal := VerticalLayout {
+                // Side by side where two buttons fit in either language.
+                private property <bool> wide: refusal.width >= 26 * Theme.font-body;
+                private property <length> buttons: root.view.private-folder && !wide ? 2 * 32px + Theme.gap-s : 32px;
+                // The room that why, the way and the heading need at most, each with the gap by it.
+                private property <length> why-room: 2 * Theme.gap-s + refusal.room-of(30) + buttons;
+                private property <length> way-room: root.view.private-folder ? refusal.room-of(95) : 0px;
+                private property <bool> tells-way: refusal.height >= why-room + way-room;
+                private property <bool> full: refusal.height >= why-room + way-room + 2 * Theme.gap-l + Theme.font-heading;
+
+                // How high a text of `ems` times the text's size in all gets at the most.
+                pure function room-of(ems: float) -> length {
+                    return (ems * Theme.font-body / max(1px, refusal.width - 2 * Theme.gap-l) + 0.7) * 1.25 * Theme.font-body + Theme.gap-s;
+                }
+
                 alignment: center;
-                padding: Theme.gap-l;
+                padding: full ? Theme.gap-l : Theme.gap-s;
                 spacing: Theme.gap-s;
 
-                Text {
+                if full: Text {
                     text: Tr.pane-cannot-open;
                     font-size: Theme.font-heading;
                     font-weight: 700;
@@ -1617,17 +1633,15 @@ export component Pane inherits Rectangle {
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
-                if root.view.private-folder: Text {
+                if root.view.private-folder && tells-way: Text {
                     text: Tr.pane-privacy-way;
                     color: Theme.muted;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
-                // One below the other, which fits the narrowest pane in either language. Enter opens
-                // the settings and F5 tries again, as the buttons do.
-                if root.view.private-folder: HorizontalLayout {
+                // Enter opens the settings and F5 tries again, as the buttons do.
+                if root.view.private-folder && !wide: HorizontalLayout {
                     alignment: center;
-                    padding-top: Theme.gap-s;
 
                     OutlineButton {
                         text: Tr.pane-privacy-settings;
@@ -1640,8 +1654,16 @@ export component Pane inherits Rectangle {
                 }
                 HorizontalLayout {
                     alignment: center;
-                    padding-top: root.view.private-folder ? 0px : Theme.gap-s;
+                    spacing: Theme.gap-s;
 
+                    if root.view.private-folder && wide: OutlineButton {
+                        text: Tr.pane-privacy-settings;
+                        keys: Shortcuts.open;
+                        button-height: 32px;
+                        clicked => {
+                            root.privacy-settings();
+                        }
+                    }
                     OutlineButton {
                         text: Tr.pane-retry;
                         keys: Shortcuts.refresh;

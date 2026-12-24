@@ -420,6 +420,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         Rc::clone(&shared.settings),
         shared.saver.clone(),
     );
+    resident::follow_restart(&settings);
     viewer::set_run(
         viewer_offer,
         Rc::clone(&shared.settings),
@@ -2526,6 +2527,8 @@ pub struct Controller {
     notifier: OsNotifier,
     /// The tray icon while the window is hidden, and for as long as a resident app runs.
     tray: Rc<Tray>,
+    /// The window hides once it has left the full screen of macOS ([`Controller::hide_in_tray`]).
+    hiding: RefCell<Option<tray::Hiding>>,
     /// Stops the look for a second start's requests to show the window, as the app ends.
     request_stop: Rc<RefCell<Option<RequestStop>>>,
     /// The worker of the app's end, once [`Controller::quit`] started it.
@@ -2650,6 +2653,8 @@ enum Early {
         /// It is one of several asked for at once ([`AppState::open_asked_among`]).
         among: bool,
     },
+    /// So many places of one ask did not open ([`AppState::asked_too_many`]).
+    LeftOut(usize),
     /// The items to select in the folder this window opened at ([`AppState::select_asked`]): a
     /// place another program asked the app to open in a new window, or the command line's.
     Select(Vec<PathBuf>),
@@ -2760,6 +2765,7 @@ impl Controller {
             log_dir: RefCell::new(shared.log_dir),
             notifier: shared.notifier,
             tray: shared.tray,
+            hiding: RefCell::new(None),
             request_stop: shared.request_stop,
             quitting: shared.quitting,
             removal: shared.removal,
@@ -2904,6 +2910,7 @@ impl Controller {
                     asked.push((request, showed, among));
                     Vec::new()
                 }
+                Early::LeftOut(left) => state.asked_too_many(MOST_PLACES, left),
                 Early::Select(select) => state.select_asked(&select),
             });
         }

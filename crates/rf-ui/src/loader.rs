@@ -746,8 +746,8 @@ impl From<Found> for Looked {
     }
 }
 
-/// Whether `path` is a folder, or a link to one. A place in an archive whose list is locked is
-/// taken for one: only its password tells.
+/// Whether `path` is a folder, or a link to one. A place that does not tell is taken for one
+/// ([`may_be_folder`]).
 fn is_folder(vfs: &Vfs, path: &VPath) -> bool {
     // The window knows which collections there are, and has asked for one of them.
     if collection_at(path).is_some() {
@@ -762,8 +762,15 @@ fn is_folder(vfs: &Vfs, path: &VPath) -> bool {
             .stat_target(path)
             .is_ok_and(|target| target.kind == EntryKind::Dir),
         Ok(_) => false,
-        Err(error) => is_locked(error.kind()),
+        Err(error) => may_be_folder(error.kind()),
     }
+}
+
+/// Whether a place that a look at failed with `kind` is taken for a folder, whose pane then tells
+/// what is in the way: one in an archive whose list is locked, as only its password tells; and one
+/// in a folder that macOS keeps from the app, which hides even what kind of item it is.
+fn may_be_folder(kind: ErrorKind) -> bool {
+    is_locked(kind) || kind == ErrorKind::PrivacyDenied
 }
 
 /// Why nothing is at `path`, by the nearest folder above it that is there. Blocks.
@@ -1424,6 +1431,17 @@ mod tests {
             looked_at(t.path(), &["x.txt"], &[there, back].concat()),
             ["-X.txt", "+x.txt"]
         );
+    }
+
+    /// Its pane then says what is in the way, instead of "없습니다".
+    #[test]
+    fn a_place_that_does_not_tell_is_taken_for_a_folder() {
+        for kind in [ErrorKind::PrivacyDenied, ErrorKind::PasswordNeeded] {
+            assert!(may_be_folder(kind), "{kind:?}");
+        }
+        for kind in [ErrorKind::NotFound, ErrorKind::PermissionDenied] {
+            assert!(!may_be_folder(kind), "{kind:?}");
+        }
     }
 
     /// A file that cannot be read at the moment (another program holds it) may still hold what

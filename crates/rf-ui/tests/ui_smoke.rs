@@ -5558,8 +5558,8 @@ fn a_folder_that_macos_keeps_private_has_a_button_to_the_settings() {
         refused(true);
         let button = |key: &str| labelled(&window, &say(key), AccessibleRole::Button);
         let text = |key: &str| labelled(&window, &say(key), AccessibleRole::Text).remove(0);
-        // From the top: what happened, why, the way to the settings, and the two buttons, each
-        // below the one before it and all of them inside the pane, over its status bar.
+        // From the top: what happened, why, the way to the settings, and the two buttons, all of
+        // them inside the pane, over its status bar.
         let shown = [
             text("pane-cannot-open"),
             text("error-privacy-denied"),
@@ -5584,6 +5584,81 @@ fn a_folder_that_macos_keeps_private_has_a_button_to_the_settings() {
         refused(false);
         assert!(button("pane-privacy-settings").is_empty());
         assert_eq!(button("pane-retry").len(), 1);
+    }
+}
+
+/// In a low pane (the panes one above the other, the job row under them) the page of a folder that
+/// macOS keeps from the app leaves its heading and the way in words out before its buttons.
+#[test]
+fn a_private_folder_keeps_its_buttons_in_a_low_pane() {
+    let (window, _calls, _models, _tree) = drag_window();
+    let rows = Rc::new(slint::VecModel::from(vec![job_row("복사 중")]));
+    ui_bridge::follow_theme(&window);
+    window.set_dual_pane(true);
+    let sizes = [
+        ((1200.0, 720.0), 1, 100),
+        ((900.0, 560.0), 1, 100),
+        ((900.0, 560.0), 2, 130),
+    ];
+    for ((width, height), density, scale) in sizes {
+        window.window().set_size(LogicalSize::new(width, height));
+        window.set_density(density);
+        window.set_font_scale(scale);
+        window.invoke_show_theme();
+        for (stacked, job) in [(false, false), (false, true), (true, false), (true, true)] {
+            window.set_stacked(stacked);
+            window.set_job_rows(if job {
+                ModelRc::from(Rc::clone(&rows))
+            } else {
+                ModelRc::default()
+            });
+            for lang in [Lang::Ko, Lang::En] {
+                let words = Localizer::new(lang);
+                ui_bridge::speak_in(&window, &words);
+                let say = |key: &str| words.text(key, &[]);
+                window.set_left_pane(PaneView {
+                    error: say("error-privacy-denied").into(),
+                    private_folder: true,
+                    ..window.get_left_pane()
+                });
+                slint::platform::update_timers_and_animations();
+                let case = format!("{width}x{height} {scale}% {stacked} {job} {lang:?}");
+                let pane = labelled(&window, &say("pane-left"), AccessibleRole::Groupbox);
+                let (top, left, right, bottom) = edges(&pane[0]);
+                let shown = [
+                    ("pane-cannot-open", AccessibleRole::Text),
+                    ("error-privacy-denied", AccessibleRole::Text),
+                    ("pane-privacy-way", AccessibleRole::Text),
+                    ("pane-privacy-settings", AccessibleRole::Button),
+                    ("pane-retry", AccessibleRole::Button),
+                ]
+                .map(|(key, role)| (key, labelled(&window, &say(key), role)));
+                for (key, found) in &shown[1..] {
+                    assert!(
+                        *key == "pane-privacy-way" || found.len() == 1,
+                        "{case}: {key}"
+                    );
+                }
+                for (key, element) in shown
+                    .iter()
+                    .filter_map(|(key, found)| found.first().map(|element| (key, element)))
+                {
+                    let (y, x, end, below) = edges(element);
+                    assert!(
+                        y >= top && below <= bottom && x >= left && end <= right,
+                        "{case}: {key} {y}..{below} in {top}..{bottom}"
+                    );
+                }
+                // A pane of the usual height tells the way, and in a larger window all of it.
+                if !stacked && !job {
+                    let first = usize::from(scale != 100);
+                    assert!(
+                        shown[first..].iter().all(|(_, found)| found.len() == 1),
+                        "{case}"
+                    );
+                }
+            }
+        }
     }
 }
 

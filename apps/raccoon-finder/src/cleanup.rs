@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use rf_core::{AppPaths, InstallMode};
 use rf_ledger::{CleanupAction, CleanupReport, LedgerError, SystemBackend};
-use rf_ui::{instance, removal, words};
+use rf_ui::{instance, registration, removal, words};
 
 /// How long `--cleanup` waits for a running app to end: the app takes the request within a
 /// moment, but ends only once its jobs have, or the user has answered its question.
@@ -221,7 +221,7 @@ pub fn cleanup(
     }
     // The lock file is in a folder that is about to go, and Windows cannot delete an open file.
     drop(lock);
-    match rf_ledger::run_cleanup(paths, backend) {
+    match rf_ledger::run_cleanup(paths, backend, registration::adopt_all) {
         Ok(report) => finish(&report, out),
         Err(error) => {
             say(out, &words::cleanup_failed(&error.to_string()));

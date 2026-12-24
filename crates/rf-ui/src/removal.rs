@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use rf_core::{AppPaths, InstallMode, Os};
 use rf_ledger::{CleanupAction, CleanupReport, LedgerError, SystemBackend};
 
-use crate::{collections, settings, words};
+use crate::{collections, registration, settings, words};
 
 /// The name of the uninstaller the Windows installer puts beside the executable.
 pub const UNINSTALLER: &str = "unins000.exe";
@@ -200,7 +200,7 @@ pub fn remove(
     backend: Box<dyn SystemBackend>,
     trash: impl FnOnce() -> io::Result<PathBuf>,
 ) -> Outcome {
-    let report = match rf_ledger::run_cleanup(paths, backend) {
+    let report = match rf_ledger::run_cleanup(paths, backend, registration::adopt_all) {
         Ok(report) => report,
         Err(error) => {
             return Outcome::Incomplete {

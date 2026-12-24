@@ -5228,6 +5228,7 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "tempfile",
+ "unicode-normalization",
  "windows",
  "windows-core",
  "x11rb",

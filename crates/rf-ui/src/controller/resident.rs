@@ -8,6 +8,9 @@
 //! with it ([`Controller::follow_resident`]): the tray icon shows, and the last window hides
 //! behind it as it closes.
 //!
+//! While the mode is on, macOS does not start the app by itself at sign-in too, as one that ran as
+//! the user signed out ([`follow_restart`]): that start would show the windows.
+//!
 //! At the start ([`at_start`]) a setting that is on has the start at sign-in made again when it
 //! is not the one in place (the app moved), and a setting that is off has what the ledger still
 //! holds of one put back, quietly.
@@ -96,6 +99,11 @@ pub(super) fn set_run(offer: Option<Offer>, settings: Rc<RefCell<Settings>>, sav
         run.offer = offer;
         run.keep = Some((settings, saver));
     });
+}
+
+/// The system starts the app again at the next sign-in only while the app does not do so itself.
+pub(super) fn follow_restart(settings: &Settings) {
+    rf_platform::desktop::may_start_again_at_login(!is_on(settings));
 }
 
 fn set_busy(busy: bool) {
@@ -208,6 +216,7 @@ impl Controller {
     /// The window's state learns whether the app is resident ([`is_on`]).
     pub(super) fn follow_resident(&self) {
         let on = is_on(&self.settings.borrow());
+        follow_restart(&self.settings.borrow());
         if self.state.borrow().is_some() {
             self.update(|state| state.resident_changed(on));
         }

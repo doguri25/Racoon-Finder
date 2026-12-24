@@ -330,17 +330,42 @@ jobs:
           open -a "$app"
           looks "0 1" "opened again"
           [ "$(pid)" = "$first" ] || { echo "::error::another app started"; exit 1; }
-          # The close button: only where the runner lets a script press it.
-          if osascript -e "tell application \"System Events\" to tell (first process whose unix id is $first) to click (first button of window 1 whose subrole is \"AXCloseButton\")"; then
+          # What a person does with the window: only where the runner lets a script do it.
+          to_window() { osascript -e "tell application \"System Events\" to tell (first process whose unix id is $first) to $1"; }
+          close='click (first button of window 1 whose subrole is "AXCloseButton")'
+          if to_window "$close"; then
             looks "1 0" "its window closed"
             open -a "$app"
             looks "0 1" "opened once more"
+            # Hidden with ⌘H, it is asked for again.
+            to_window "set visible to false"
+            looks "0 0" "hidden"
+            open -a "$app"
+            looks "0 1" "opened after it was hidden"
+            # Closed in the full screen: it leaves that first, which takes a moment.
+            to_window 'set value of attribute "AXFullScreen" of window 1 to true'
+            sleep 3
+            echo "in the full screen: $(to_window 'get value of attribute "AXFullScreen" of window 1')"
+            if to_window "$close"; then
+              looks "1 0" "its window closed in the full screen"
+              open -a "$app"
+              looks "0 1" "opened after the full screen"
+              echo "in the full screen: $(to_window 'get value of attribute "AXFullScreen" of window 1')"
+            else
+              echo "::warning::the close button of the window in the full screen could not be pressed"
+            fi
           else
             echo "::warning::the close button of the window could not be pressed"
           fi
           "$exe" --quit
           "$exe" --resident-setting off
           [ ! -e "$agent" ] || { echo "::error::the launch agent is still there"; exit 1; }
+          # The app's data folder is deleted, and with it what the app wrote down of the agent.
+          "$exe" --resident-setting on
+          [ -e "$agent" ] || { echo "::error::there is no launch agent"; exit 1; }
+          rm -rf "${HOME:?}/Library/Application Support/$(ident BUNDLE_ID)"
+          "$exe" --resident-setting off
+          [ ! -e "$agent" ] || { echo "::error::the launch agent of a deleted data folder is still there"; exit 1; }
           launchctl bootout "gui/$UID/$label" || true
 
       - name: Package (Linux)

@@ -6,21 +6,27 @@
 //! Notifications through the User Notifications framework (see the module above).
 //!
 //! The system shows nothing of an app's notification while that app is in front, unless the
-//! notification center's delegate says how to present it: the app stays in front after its
-//! window hides behind the menu bar icon, so a delegate of its own ([`Presenter`]) has every
-//! notification shown as a banner and kept in the list, wherever the app is.
+//! notification center's delegate says how to present it: another window of the app may be in
+//! front, so a delegate of its own ([`Presenter`]) has every notification shown as a banner and
+//! kept in the list, wherever the app is.
 
+use std::fmt;
 use std::io;
+use std::ptr::NonNull;
 use std::sync::Once;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 
 use block2::{DynBlock, RcBlock};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{Bool, ProtocolObject};
 use objc2::{AllocAnyThread, MainThreadMarker, define_class, msg_send};
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-use objc2_foundation::{NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSWindowDidExitFullScreenNotification,
+};
+use objc2_foundation::{
+    NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSString,
+};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
     UNNotificationPresentationOptions, UNNotificationRequest, UNUserNotificationCenter,
@@ -150,8 +156,96 @@ pub fn show_in_dock(shown: bool) {
     } else {
         NSApplicationActivationPolicy::Accessory
     };
-    if app.activationPolicy() != policy {
-        app.setActivationPolicy(policy);
+    if app.activationPolicy() == policy {
+        return;
+    }
+    // An app in front without a window has the keyboard to itself, and its menu bar does not answer
+    // when it comes back: hidden, it gives way to the app used before.
+    if !shown && app.isActive() {
+        app.hide(None);
+    }
+    app.setActivationPolicy(policy);
+}
+
+/// See [`super::come_forward`].
+pub fn come_forward() {
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(main);
+    if app.isHidden() {
+        app.unhide(None);
+    }
+    #[expect(
+        deprecated,
+        reason = "`activate` came with macOS 14, and it only asks: the user chose the app's own icon"
+    )]
+    app.activateIgnoringOtherApps(true);
+}
+
+/// See [`super::any_window_in_sight`].
+pub fn any_window_in_sight() -> bool {
+    MainThreadMarker::new().is_some_and(|main| {
+        // The icon in the menu bar is a window too, which can never be the main one.
+        let windows = NSApplication::sharedApplication(main).windows();
+        windows.iter().any(|window| {
+            window.isVisible() && !window.isMiniaturized() && window.canBecomeMainWindow()
+        })
+    })
+}
+
+/// See [`super::may_start_again_at_login`].
+pub fn may_start_again_at_login(may: bool) {
+    /// Whether the app has told the system not to: the calls are counted.
+    static REFUSED: AtomicBool = AtomicBool::new(false);
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    if REFUSED.swap(!may, Ordering::Relaxed) != may {
+        return;
+    }
+    let app = NSApplication::sharedApplication(main);
+    if may {
+        app.enableRelaunchOnLogin();
+    } else {
+        app.disableRelaunchOnLogin();
+    }
+}
+
+/// See [`super::after_full_screen`].
+pub struct FullScreenEnd {
+    observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+}
+
+impl FullScreenEnd {
+    pub fn new(on_left: impl Fn() + 'static) -> FullScreenEnd {
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| on_left());
+        // SAFETY: the notification is of any window. Without a queue the block runs where the
+        // notification is posted, for a window on the main thread, and is not sent to another.
+        let observer = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(NSWindowDidExitFullScreenNotification),
+                None,
+                None,
+                &block,
+            )
+        };
+        FullScreenEnd { observer }
+    }
+}
+
+impl fmt::Debug for FullScreenEnd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FullScreenEnd").finish_non_exhaustive()
+    }
+}
+
+impl Drop for FullScreenEnd {
+    fn drop(&mut self) {
+        // SAFETY: the observer is the one that `new` got from this center.
+        unsafe {
+            NSNotificationCenter::defaultCenter().removeObserver((*self.observer).as_ref());
+        }
     }
 }
 

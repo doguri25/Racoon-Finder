@@ -54,7 +54,7 @@ use crate::words::{self, JobWork};
 /// An item of the tray icon's menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TrayCommand {
-    /// 창 열기 (and a click on the icon): the window shows again.
+    /// 창 열기 (and a click on the icon, on Windows): the window shows again.
     Open,
     /// 탐색기 열기 (Finder 열기): home in the system's own file manager (WINX-08).
     SystemFiles,

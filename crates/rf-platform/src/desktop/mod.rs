@@ -11,8 +11,7 @@
 //!   notification area's (`Shell_NotifyIconW`).
 //! - **macOS:** the User Notifications framework (`UNUserNotificationCenter`), which asks the user
 //!   once whether the app may notify. A delegate of the app's has each notification shown as a
-//!   banner and in the list even while the app is in front, as it still is after its window hid
-//!   behind the menu bar icon. Only an app bundle may use it (outside one it raises an
+//!   banner and in the list even while the app is in front, with another of its windows, say. Only an app bundle may use it (outside one it raises an
 //!   Objective-C exception, which would end the app), so a program run outside a bundle, as by
 //!   `cargo run`, gets `io::ErrorKind::Unsupported` and nothing is asked. The tray icon is an icon
 //!   of the menu bar (`NSStatusItem`).
@@ -74,14 +73,69 @@ pub const FILE_VIEWER: bool = cfg!(target_os = "macos");
 pub const RESIDENT: bool = TRAY;
 
 /// Has the app be in the Dock and in ⌘Tab, with its own menu bar (`shown`), or in none of them
-/// while its windows wait behind its menu bar icon (macOS, MACX-06). To be called on the thread of
-/// the event loop, before a window shows and after the last one hides. Nothing elsewhere: a
-/// window that is hidden is in no taskbar.
+/// while its windows wait behind its menu bar icon (macOS, MACX-06): the app used before comes in
+/// front then. To be called on the thread of the event loop, before a window shows and after the
+/// last one hides. Nothing elsewhere: a window that is hidden is in no taskbar.
 pub fn show_in_dock(shown: bool) {
     #[cfg(target_os = "macos")]
     imp::show_in_dock(shown);
     #[cfg(not(target_os = "macos"))]
     let _ = shown;
+}
+
+/// Brings the app in front of the others, with its windows that ⌘H had hidden (macOS). To be called
+/// on the thread of the event loop, before a window shows for something the user chose: the system
+/// brings no window of a hidden app in front, and a click on the app's own menu bar icon does not
+/// make it the active one. Nothing elsewhere: there a window comes in front by itself.
+pub fn come_forward() {
+    #[cfg(target_os = "macos")]
+    imp::come_forward();
+}
+
+/// Whether a window of the app is on the screen, not minimized and not hidden, on macOS: a click on
+/// the app's icon in the Dock then brings all of them back as they were, by itself. `false`
+/// elsewhere. For the thread of the event loop.
+pub fn any_window_in_sight() -> bool {
+    #[cfg(target_os = "macos")]
+    let sees = imp::any_window_in_sight();
+    #[cfg(not(target_os = "macos"))]
+    let sees = false;
+    sees
+}
+
+/// Whether the system may start the app again by itself at the next sign-in, as one that ran as the
+/// user signed out ("로그인할 때 윈도우 다시 열기", macOS): not while the app starts then in
+/// another way ([`RESIDENT`]), which would show the windows that are to wait. For the thread of the
+/// event loop, once that has begun. Nothing elsewhere.
+pub fn may_start_again_at_login(may: bool) {
+    #[cfg(target_os = "macos")]
+    imp::may_start_again_at_login(may);
+    #[cfg(not(target_os = "macos"))]
+    let _ = may;
+}
+
+/// Hears of a window that has left the full screen, until it is dropped ([`after_full_screen`]).
+#[derive(Debug)]
+pub struct FullScreenEnd {
+    #[cfg(target_os = "macos")]
+    _end: imp::FullScreenEnd,
+}
+
+/// Calls `on_left`, on this thread, each time a window of the app has left the full screen of macOS
+/// for good, its animation included. A window that hides before then leaves an empty, black Space
+/// behind. Never calls elsewhere, where a full screen is a size of the window like any other.
+pub fn after_full_screen(on_left: impl Fn() + 'static) -> FullScreenEnd {
+    #[cfg(target_os = "macos")]
+    {
+        FullScreenEnd {
+            _end: imp::FullScreenEnd::new(on_left),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on_left;
+        FullScreenEnd {}
+    }
 }
 
 /// Hears of a taskbar made anew, until it is dropped ([`watch_taskbar`]).

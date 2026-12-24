@@ -243,11 +243,13 @@ impl Controller {
         // The places other programs asked this window to open before it showed its folders:
         // the heir opens them.
         let mut asked = Vec::new();
+        let mut left_out = Vec::new();
         for early in self.early.take() {
             match early {
                 Early::Question(question) => inheritance.early.push(question),
                 Early::Inherit(earlier) => inheritance.take(*earlier),
                 Early::Asked { request, among, .. } => asked.push((request, among)),
+                Early::LeftOut(left) => left_out.push(left),
                 Early::Event(_) | Early::Seed(_) | Early::Started(_) | Early::Select(_) => {}
             }
         }
@@ -268,6 +270,9 @@ impl Controller {
             heir.inherit(inheritance);
             for (request, among) in asked {
                 heir.open_request_as(request, among);
+            }
+            for left in left_out {
+                heir.tell_left_out(left);
             }
         });
         if ready.is_none() {

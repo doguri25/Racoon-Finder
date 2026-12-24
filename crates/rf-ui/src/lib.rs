@@ -465,5 +465,8 @@ fn show_notice(message: &str, look: settings::Look) -> Result<(), slint::Platfor
             let _ = window.hide();
         }
     });
+    // A start at sign-in that cannot go on is in no Dock and behind the other apps.
+    rf_platform::desktop::show_in_dock(true);
+    rf_platform::desktop::come_forward();
     window.run()
 }

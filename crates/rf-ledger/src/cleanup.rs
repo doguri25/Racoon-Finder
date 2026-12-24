@@ -64,7 +64,8 @@ impl CleanupReport {
 /// Lists what [`run_cleanup`] would do, in this order, without changing anything: it reads the
 /// ledger file and folder listings only, and calls no backend.
 ///
-/// 1. `Revert` for every recorded change, newest first (`Pending` ones too).
+/// 1. `Revert` for every recorded change, newest first (`Pending` ones too). What the system
+///    holds of the app without a record is not looked for here.
 /// 2. `ClearDomain` for the app's preferences domain if the layout has a preferences file
 ///    (macOS), even when the file is gone: the preferences daemon may still hold the values.
 /// 3. `Delete` for each of [`AppPaths::owned_paths`] that is there, link or not, in that order.
@@ -140,8 +141,9 @@ fn plan(paths: &AppPaths) -> Result<Vec<(CleanupAction, Option<String>)>, Ledger
     Ok(plan)
 }
 
-/// Runs a clean uninstall: reverts every recorded system change, newest first, then runs the
-/// other steps of [`plan_cleanup`] in order (PRD INST-04).
+/// Runs a clean uninstall: has `own` record what the app left in the system without a record
+/// ([`Ledger::adopt`]), reverts every recorded system change, newest first, then runs the other
+/// steps of [`plan_cleanup`] in order (PRD INST-04).
 ///
 /// The order is the point. While a change is recorded, the ledger file is the only record that
 /// something is still owed, so nothing is cleared or deleted unless the revert settled every
@@ -151,8 +153,8 @@ fn plan(paths: &AppPaths) -> Result<Vec<(CleanupAction, Option<String>)>, Ledger
 /// settles only those, then deletes. The ledger file itself is deleted only with the data
 /// folder, once it records nothing.
 ///
-/// A ledger file that [`Ledger::open`] refuses stops everything with that error: nothing is
-/// reverted or deleted. A step after the revert that fails is reported in `failed`, and the
+/// A ledger file that [`Ledger::open`] refuses stops everything with that error, and so does an
+/// error of `own`: nothing is reverted or deleted. A step after the revert that fails is reported in `failed`, and the
 /// steps after it still run; running this again retries what is left. A shared temp folder
 /// that cannot be listed is such a step (`ListTemp`): it does not keep the app's own folders.
 ///
@@ -166,8 +168,10 @@ fn plan(paths: &AppPaths) -> Result<Vec<(CleanupAction, Option<String>)>, Ledger
 pub fn run_cleanup(
     paths: &AppPaths,
     backend: Box<dyn SystemBackend>,
+    own: impl FnOnce(&mut Ledger) -> Result<(), LedgerError>,
 ) -> Result<CleanupReport, LedgerError> {
     let (mut ledger, _settled) = Ledger::open(paths, backend)?;
+    own(&mut ledger)?;
     let mut report = CleanupReport {
         reverted: ledger.revert_all(),
         ..CleanupReport::default()

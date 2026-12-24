@@ -7,12 +7,14 @@
 //! moved needs no other. The requests come as Apple events ([`rf_platform::asked`]).
 //!
 //! Another file manager may take the value for itself. The app's start does not take it back: it
-//! has the setting follow what is there ([`settle`]), and only the user's click makes it.
+//! has the setting follow what is there ([`settle`]), and only the user's click makes it. A value
+//! that names the app is the app's, whether the ledger knows of it or not ([`adopt`]): that file
+//! manager may give back what it had found, and the ledger may be gone with the app's data.
 
 use std::path::Path;
 
 use rf_core::{AppPaths, InstallMode};
-use rf_ledger::{Change, Ledger, SystemBackend};
+use rf_ledger::{Change, Ledger, LedgerError, SystemBackend};
 
 use crate::registration::{self, RegistrationError, Settled};
 
@@ -69,7 +71,14 @@ pub fn settle(
     registration::settle(paths, backend, GROUP, |ledger| turn(ledger, want, by))
 }
 
+/// Has the ledger know that the app is the file viewer, when it is and the ledger does not say so.
+pub fn adopt(ledger: &mut Ledger) -> Result<(), LedgerError> {
+    ledger.adopt(GROUP, Change::macos_file_viewer(), Vec::new())?;
+    Ok(())
+}
+
 fn turn(ledger: &mut Ledger, want: bool, by: By) -> Result<(), RegistrationError> {
+    adopt(ledger)?;
     if !want {
         return registration::put_back(ledger, GROUP);
     }
@@ -151,6 +160,26 @@ mod tests {
             assert_eq!(turn(true, By::User), (true, ours.clone()));
             fake.set(&slot, theirs.clone());
             assert_eq!(turn(false, By::User), (false, theirs));
+        }
+    }
+
+    /// The app's data folder was deleted, or another file manager took the place and gave it back
+    /// later: the ledger knows nothing of the value, which is the app's all the same.
+    #[test]
+    fn a_viewer_the_ledger_has_lost_is_turned_off_too() {
+        let slot = Change::macos_file_viewer().target;
+        let ours = Some(text(identity::BUNDLE_ID));
+        let start = |want, by| {
+            let root = tempfile::tempdir().expect("a temp dir");
+            let fake = FakeBackend::new();
+            fake.set(&slot, ours.clone());
+            let settled = settle(&layout(root.path()), Box::new(fake.clone()), want, by);
+            assert!(settled.result.is_ok(), "{:?}", settled.result);
+            (settled.held, fake.get(&slot))
+        };
+        for by in [By::Start, By::User] {
+            assert_eq!(start(true, by), (true, ours.clone()));
+            assert_eq!(start(false, by), (false, None));
         }
     }
 

@@ -129,8 +129,8 @@ pub struct ViewMenuFacts {
     pub winx: Option<WinxFacts>,
     /// The system has a file manager of its own: 탐색기로 열기 of the active pane's folder.
     pub system_files: bool,
-    /// 로그인할 때 시작하고 트레이에 남기 of 설정 (WINX-04): `None` where the system does not offer
-    /// it (all but Windows).
+    /// 로그인할 때 시작하고 트레이에 남기 of 설정 (WINX-04, MACX-06): `None` where the system does not
+    /// offer it (Linux).
     pub resident: Option<ResidentFacts>,
     /// 다른 앱의 'Finder에서 보기'를 여기서 열기 of 설정 (MACX-01): `None` where the system has no
     /// file viewer to choose (all but macOS).

@@ -37,7 +37,7 @@ fn as_deletes(paths: &[PathBuf]) -> Vec<CleanupAction> {
 }
 
 fn cleanup(fx: &Fx) -> rf_ledger::CleanupReport {
-    run_cleanup(&fx.paths, Box::new(fx.fake.clone())).unwrap()
+    run_cleanup(&fx.paths, Box::new(fx.fake.clone()), |_| Ok(())).unwrap()
 }
 
 #[test]
@@ -60,6 +60,44 @@ fn dry_run_lists_reverts_then_deletes_and_changes_nothing() {
     assert_eq!(fx.fake.calls().len(), calls);
     assert!(deletes.iter().all(|p| p.exists()));
     assert_eq!(Ledger::inspect(&fx.paths).unwrap().len(), 2);
+}
+
+/// What the app left in the system before its data folder was deleted goes with the cleanup too,
+/// when the app can tell that it is its own.
+#[test]
+fn what_the_ledger_has_lost_goes_with_the_cleanup() {
+    let fx = installed();
+    for (n, value) in [(1, "mine"), (2, "theirs"), (3, "mine")] {
+        fx.fake.set(&slot(n), s(value));
+    }
+    let mut l = fx.open();
+    assert_eq!(l.value_of(&slot(1)).unwrap(), s("mine"));
+    // It has what was before it, so it stays the entry of its slot.
+    l.apply("g", set(&slot(3), "new")).unwrap();
+    drop(l);
+    let mut adopted = Vec::new();
+    let report = run_cleanup(&fx.paths, Box::new(fx.fake.clone()), |ledger| {
+        for n in 1..=3 {
+            adopted.push(ledger.adopt("g", set(&slot(n), "mine"), Vec::new())?);
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(adopted, [true, false, false]);
+    assert!(report.is_complete());
+    let left = [1, 2, 3].map(|n| fx.fake.get(&slot(n)));
+    assert_eq!(left, [None, s("theirs"), s("mine")]);
+}
+
+#[test]
+fn a_portable_copy_adopts_nothing_and_asks_the_system_nothing() {
+    let fx = portable();
+    fx.fake.set(&slot(1), s("mine"));
+    let mut l = fx.open();
+    assert!(!l.adopt("g", set(&slot(1), "mine"), Vec::new()).unwrap());
+    assert_eq!(l.value_of(&slot(1)).unwrap(), None);
+    assert_eq!(l.entries(), []);
+    assert_eq!(fx.fake.calls(), []);
 }
 
 #[test]
@@ -168,7 +206,7 @@ fn cleanup_refuses_to_delete_when_the_ledger_is_unreadable() {
     let readable = std::fs::read(&file).unwrap();
     std::fs::write(&file, b"{").unwrap();
     assert!(matches!(
-        run_cleanup(&fx.paths, Box::new(fx.fake.clone())),
+        run_cleanup(&fx.paths, Box::new(fx.fake.clone()), |_| Ok(())),
         Err(LedgerError::Corrupt { .. })
     ));
     assert!(matches!(
@@ -186,7 +224,7 @@ fn cleanup_refuses_to_delete_when_the_ledger_is_unreadable() {
     std::fs::write(&file, &newer).unwrap();
     let calls = fx.fake.calls().len();
     assert!(matches!(
-        run_cleanup(&fx.paths, Box::new(fx.fake.clone())),
+        run_cleanup(&fx.paths, Box::new(fx.fake.clone()), |_| Ok(())),
         Err(LedgerError::UnsupportedFormat { .. })
     ));
     assert!(matches!(
@@ -562,7 +600,7 @@ fn cleanup_deletes_the_earlier_folder_the_app_runs_on() {
         plan_cleanup(&paths).unwrap(),
         [CleanupAction::Delete(local.earlier.clone())]
     );
-    let r = run_cleanup(&paths, Box::new(fx.fake.clone())).unwrap();
+    let r = run_cleanup(&paths, Box::new(fx.fake.clone()), |_| Ok(())).unwrap();
     assert!(r.is_complete(), "{r:?}");
     assert!(local.earlier.symlink_metadata().is_err());
     assert!(local.current.symlink_metadata().is_err());

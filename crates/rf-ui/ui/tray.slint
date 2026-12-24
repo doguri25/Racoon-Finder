@@ -1,7 +1,8 @@
 // The icon of the system's tray (the notification area on Windows, the menu bar on macOS)
 // while the window is hidden and its jobs go on (XFER-15): its tooltip says how far they have
 // got, the menu bar shows the first one's percent beside it, and its menu opens the window,
-// opens home in the system's own file manager where there is one (WINX-08), pauses or resumes every job, or ends the app. A click on the icon opens the window too.
+// opens home in the system's own file manager where there is one (WINX-08), pauses or resumes every
+// job, or ends the app. A click on the icon opens the window too on Windows, and the menu on macOS.
 // Rust makes it when the window hides and drops it when the window shows again; a resident app
 // (WINX-04) has it for as long as it runs, and its menu pauses jobs only while some go on. It has no
 // window of its own, and its globals are its own: its words (`Tr`) are filled as it is made
