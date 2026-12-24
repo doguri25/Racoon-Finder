@@ -1331,7 +1331,7 @@ impl FolderViewSettings {
                     {
                         continue;
                     }
-                    columns.push(ShownColumn::sized(column, width));
+                    columns.push(ShownColumn::saved(column, width));
                 }
                 columns
             }
@@ -1413,7 +1413,7 @@ impl FolderViewSettings {
         let widths = if columns.is_some() {
             view.columns
                 .iter()
-                .map(ShownColumn::chosen_width)
+                .map(ShownColumn::width_to_save)
                 .chain(unknown.columns.iter().map(|&(_, width)| width))
                 .collect()
         } else {
@@ -3150,6 +3150,18 @@ mod tests {
         let wider = crate::format::Style::new(FormatSettings::default(), Some(&region));
         crate::format::use_style(wider);
         assert_eq!(widths(&view), [161, 72, 200]);
+        // The user can make it as wide as it was, or nearly so: that width is told apart in the file.
+        let mut view = view;
+        for (width, saved) in [(127, 127), (126, 127), (125, 125)] {
+            view.set_width(Column::Modified, width);
+            assert_eq!(widths(&view), [width, 72, 200]);
+            let mut stored = entry.stored();
+            stored.view = view.clone();
+            let read = FolderViewSettings::of(&stored).stored().view;
+            assert_eq!(widths(&read), [saved, 72, 200]);
+        }
+        view.set_width(Column::Modified, 161);
+        assert_eq!(view.columns[0].width_to_save(), 0);
         crate::format::use_style(crate::format::Style::default());
     }
 

@@ -168,7 +168,10 @@ fn watches_come_and_go_during_renames() {
                 scope.spawn(|| {
                     let folder = VPath::local(name.join("in").join("deep")).unwrap();
                     while !done.load(Ordering::SeqCst) {
-                        drop(watch_dir(&folder, Box::new(|_| {})));
+                        // The folder may be under its other name, but no rename ends the start of a watch.
+                        if let Err(error) = watch_dir(&folder, Box::new(|_| {})) {
+                            assert!(!error.to_string().contains("before it watched"), "{error}");
+                        }
                     }
                 });
             }

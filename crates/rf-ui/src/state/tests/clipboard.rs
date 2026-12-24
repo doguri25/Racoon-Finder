@@ -15,6 +15,7 @@ use super::jobs::finish;
 use super::*;
 use crate::jobs::{JobEffect, Started};
 use crate::keys::Command;
+use crate::settings::TransferSettings;
 use crate::words::{self, JobWork};
 
 fn in_a(name: &str) -> VPath {
@@ -113,9 +114,11 @@ pub(super) fn files(paths: &[VPath], effect: Option<DropEffect>, change: u64) ->
     }
 }
 
+/// As the settings have it when nobody changed them: names are joined on macOS alone.
 fn auto_rename() -> TransferOptions {
     TransferOptions {
         conflict: ConflictPolicy::AutoRename,
+        compose: TransferSettings::default().compose_names,
         ..TransferOptions::default()
     }
 }

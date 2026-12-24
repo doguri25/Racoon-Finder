@@ -886,6 +886,11 @@ impl JobRows {
         self.jobs.is_empty()
     }
 
+    /// The jobs that have not ended, of this window or another one.
+    pub fn ids(&self) -> Vec<JobId> {
+        self.jobs.iter().map(|job| job.id).collect()
+    }
+
     /// The jobs this window started (or took over), which have not ended.
     pub fn own(&self) -> Vec<JobId> {
         self.jobs

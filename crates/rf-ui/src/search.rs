@@ -365,16 +365,15 @@ fn start_of(day: Date, now: &Zoned) -> Option<SystemTime> {
     Some(SystemTime::from(start.timestamp()))
 }
 
-/// The bytes `text` says: a number, `1.5` or `1,000` among them, and a unit in any case, with or
+/// The bytes `text` says: a number, `1.5` or `1,000` among them with the marks that the windows write
+/// ([`crate::format::Style`]), and a unit in any case, with or
 /// without a space between them; without one it counts units of `plain` bytes. `KB` is what the windows
-/// write with that name ([`crate::format::Style`]), `KiB` always 1024 bytes.
+/// write with that name, `KiB` always 1024 bytes.
 pub fn read_size(text: &str, plain: u64) -> Option<u64> {
-    let end = text
-        .find(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
-        .unwrap_or(text.len());
-    let (number, unit) = text.split_at(end);
+    let style = style();
+    let (whole, part, unit) = style.read_number(text)?;
     let unit = unit.trim().to_lowercase();
-    let kb = u128::from(style().thousand());
+    let kb = u128::from(style.thousand());
     let unit: u128 = match unit.as_str() {
         "" => plain.into(),
         "b" | "byte" | "bytes" => 1,
@@ -389,18 +388,9 @@ pub fn read_size(text: &str, plain: u64) -> Option<u64> {
         other if is_word(words::search_word_bytes(), other) => 1,
         _ => return None,
     };
-    let (whole, part) = number.split_once('.').unwrap_or((number, ""));
-    // Commas part groups of three digits; `1,5` is no `15`, wherever a comma means `1.5`.
-    let mut groups = whole.split(',');
-    let first = groups.next().unwrap_or_default();
-    let grouped = whole.contains(',');
-    if grouped && (first.is_empty() || first.len() > 3 || groups.any(|group| group.len() != 3)) {
-        return None;
-    }
-    let whole = whole.replace(',', "");
     // Twelve digits tell a byte of a terabyte.
     let part = &part[..part.len().min(12)];
-    if whole.is_empty() && part.is_empty() || part.contains([',', '.']) {
+    if whole.is_empty() && part.is_empty() {
         return None;
     }
     let digits = |text: &str| {
@@ -583,6 +573,24 @@ mod tests {
             1 << 20,
         ];
         assert_eq!(read, expected.map(Some));
+        // So are its marks: what would be another number elsewhere is none here.
+        let german = rf_platform::Region {
+            group: ".".to_owned(),
+            groups: [3, 3],
+            decimal: ",".to_owned(),
+            ..rf_platform::Region::default()
+        };
+        use_style(Style::new(FormatSettings::default(), Some(&german)));
+        for (text, bytes) in [
+            ("1,5 GB", Some(3 << 29)),
+            ("1.500 TB", Some(1_500 << 40)),
+            ("1.024,5 KB", Some((1024 << 10) + 512)),
+            ("1.5 GB", None),
+            ("1,500.5 KB", None),
+            ("1,5,5", None),
+        ] {
+            assert_eq!(read_size(text, 1), bytes, "{text}");
+        }
         use_style(Style::default());
     }
 

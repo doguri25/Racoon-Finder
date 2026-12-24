@@ -256,7 +256,8 @@ impl AppState {
     /// ([`AppState::items_changed`]). When the job did something to the file of the archive itself
     /// (or to a folder it is in), both kinds list again: another archive may be there now, or none.
     pub(super) fn archives_changed(&mut self, report: &JobReport) -> Vec<Effect> {
-        if self.quitting {
+        let mut tabs = self.panes.iter().flat_map(Pane::tabs);
+        if self.quitting || !tabs.any(|tab| tab.location().holder().is_some()) {
             return Vec::new();
         }
         let (inside, files): (Vec<VPath>, Vec<VPath>) = touched_items(report)

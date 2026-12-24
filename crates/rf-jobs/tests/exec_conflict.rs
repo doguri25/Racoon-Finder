@@ -9,14 +9,16 @@ use std::path::{Path, PathBuf};
 
 use common::*;
 use rf_core::{ErrorKind, Os};
-use rf_jobs::testkit::{ResolverCall, ScriptedResolver, temp_files, tree, write_tree};
+use rf_jobs::testkit::{
+    Fault, FaultyProvider, ResolverCall, ScriptedResolver, temp_files, tree, write_tree,
+};
 use rf_jobs::{
     Conflict, ConflictAction, ConflictAnswer, ConflictPolicy, ErrorAction, ErrorAnswer,
     ErrorPolicy, ExecEnv, ExecEvent, FailureReason, Issue, ItemFailure, JobId, JobReport, JobSpec,
     NonInteractive, Outcome, PreflightAnswer, Resolver, Stage, TransferMode, TransferOptions,
     execute,
 };
-use rf_vfs::Vfs;
+use rf_vfs::{NameFolding, Vfs};
 
 fn with(policy: ConflictPolicy) -> TransferOptions {
     TransferOptions {
@@ -904,6 +906,39 @@ fn an_overwrite_for_all_does_not_reach_the_items_of_the_job() {
     let r = run_on(&job, &Vfs::with_local(), &this);
     assert_eq!((r.outcome, this.calls().len()), (Outcome::Completed, 1));
     assert_eq!(read(&f.dst.join("report.txt")), "2");
+}
+
+/// Two names in one folder that differ in case alone are one on a disk that does not tell case apart.
+#[test]
+fn a_retry_asks_too_when_two_names_differ_in_case_alone() {
+    if NameFolding::of(Os::CURRENT).ignores_case() {
+        return;
+    }
+    for (disk, policy) in [
+        ("NTFS", ConflictPolicy::Ask),
+        ("ext4", ConflictPolicy::Overwrite),
+    ] {
+        let f = fx();
+        write_tree(&f.src, &[("both/a.txt", "small"), ("both/A.txt", "large")]);
+        let faults = vec![
+            Fault::FsName(disk.to_owned()),
+            Fault::CrossDevice,
+            Fault::OtherVolume { under: v(&f.dst) },
+            Fault::FailRead {
+                name: "A.txt".into(),
+            },
+        ];
+        let faulty = FaultyProvider::local(faults);
+        let options = with(ConflictPolicy::Overwrite);
+        let job = spec(TransferMode::Move, &[f.src.join("both")], &f.dst, options);
+        let go_on = ScriptedResolver::new().on_preflight(PreflightAnswer::Proceed);
+        let report = run_on(&job, &faulty.vfs(), &go_on);
+        assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+        let Some(JobSpec::Transfer(retry)) = report.retry_spec() else {
+            panic!("{report:?}")
+        };
+        assert_eq!(retry.options.conflict, policy, "{disk}");
+    }
 }
 
 /// A job that does part of such a job again cannot tell what that one put at the target from what

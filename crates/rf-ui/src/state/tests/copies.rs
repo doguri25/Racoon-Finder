@@ -229,6 +229,50 @@ fn copies_are_traced_to_their_sources() {
     assert_eq!(origins[0].0, in_b("a.txt"));
 }
 
+/// A copy that joins the letters of names puts its items under the joined ones.
+#[test]
+fn copies_with_joined_names_are_traced_too() {
+    let split = "\u{1112}\u{1161}\u{11ab}";
+    let numbered = numbered_name(std::ffi::OsStr::new("한.txt"), 2, false, Os::CURRENT);
+    let item = |name: &str| TransferItem {
+        source: in_a(name),
+        target: in_b(name),
+    };
+    let mut spec = TransferSpec {
+        mode: TransferMode::Copy,
+        items: vec![item(split), item(&format!("{split}.txt"))],
+        options: TransferOptions {
+            compose: true,
+            ..TransferOptions::default()
+        },
+        retried: false,
+        to_open: false,
+        resumes: None,
+    };
+    let inside = in_b("한").join("x").expect("a name");
+    let created = [
+        made(in_b("한"), true),
+        made(inside, false),
+        made(folder("b").join(&numbered).expect("a name"), false),
+    ];
+    let sources = |spec: &TransferSpec| -> Vec<Option<VPath>> {
+        let origins = copy_origins(spec, &created).into_iter();
+        origins.map(|(_, from)| from).collect()
+    };
+    let found = [
+        Some(in_a(split)),
+        Some(in_a(split).join("x").expect("a name")),
+        Some(in_a(&format!("{split}.txt"))),
+    ];
+    assert_eq!(sources(&spec), found);
+    // Both forms were copied: it can be either.
+    spec.items.push(item("한.txt"));
+    assert_eq!(sources(&spec)[2], None);
+    spec.items.pop();
+    spec.options.compose = false;
+    assert_eq!(sources(&spec), [None, None, None]);
+}
+
 #[test]
 fn an_undo_the_trash_refused_offers_the_copies_once_their_originals_are_found() {
     let mut state = ready(vec![file("a.txt"), file("b.txt")], vec![]);

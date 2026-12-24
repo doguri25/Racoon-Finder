@@ -4,6 +4,7 @@
 //! system, so each can be tested on any host and run before a job writes anything.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry as Slot;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 
@@ -425,15 +426,22 @@ impl CaseIndex {
     /// The key is the lossy text of the name lower-cased, after an NFC normalization on
     /// `Apfs` and `HfsPlus`; a name that is not text is compared by its lossy form.
     pub fn insert(&mut self, dir: &VPath, name: &OsStr) -> Option<OsString> {
+        self.note(dir, name).filter(|first| first != name)
+    }
+
+    /// Does what [`insert`](Self::insert) does, and returns the first spelling also when that is
+    /// `name` itself: two items of the job have it, such as two whose letters it joins.
+    pub(crate) fn note(&mut self, dir: &VPath, name: &OsStr) -> Option<OsString> {
         if !self.fs.case_insensitive() {
             return None;
         }
-        let first = self
-            .dirs
-            .entry(dir.clone())
-            .or_default()
-            .entry(fold_name(name, self.fs))
-            .or_insert_with(|| name.to_os_string());
-        (first != name).then(|| first.clone())
+        let names = self.dirs.entry(dir.clone()).or_default();
+        match names.entry(fold_name(name, self.fs)) {
+            Slot::Vacant(slot) => {
+                slot.insert(name.to_os_string());
+                None
+            }
+            Slot::Occupied(first) => Some(first.get().clone()),
+        }
     }
 }

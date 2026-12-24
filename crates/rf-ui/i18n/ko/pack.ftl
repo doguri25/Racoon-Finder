@@ -18,7 +18,7 @@ pack-wrong-no-password = 암호를 걸던 압축 파일이므로 암호를 다�
 pack-wrong-password-once = 확인 칸에 암호를 한 번 더 적어 주세요
 pack-wrong-passwords-differ = 두 암호가 서로 다릅니다
 pack-wrong-no-piece = 한 조각의 크기를 적어 주세요
-pack-wrong-piece = 한 조각의 크기는 50이나 1.5 GB처럼 1 MB 이상으로 적어 주세요
+pack-wrong-piece = 한 조각의 크기는 50이나 { $size }처럼 1 MB 이상으로 적어 주세요
 
 ## 고를 압축 수준이 없는 형식
 

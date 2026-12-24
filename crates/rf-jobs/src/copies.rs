@@ -10,12 +10,13 @@
 //! checks what it trashes against what the copy left in the same way.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::collections::hash_map::Entry as Slot;
+use std::ffi::{OsStr, OsString};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath};
-use rf_vfs::{CancelToken, Provider, Vfs};
+use rf_vfs::{CancelToken, Provider, Vfs, composed};
 
 use crate::conflict::MTIME_TOLERANCE;
 use crate::exec::MAX_DEPTH;
@@ -141,7 +142,8 @@ pub fn compare_with_made(
 /// Each is looked at as it is, a link as the link. They must be of one kind (a copy that
 /// followed a link is compared with what the link leads to). A file must be of the copy's size,
 /// and changed when the copy says (a copy keeps its source's time; within [`MTIME_TOLERANCE`]),
-/// and a link lead where the copy's does. A folder must hold, under the same names, everything
+/// and a link lead where the copy's does. A folder must hold, under the same names or under one whose
+/// letters the copy joined, everything
 /// the copy holds, each the same way, down to [`MAX_DEPTH`] levels; what the original has more
 /// does not matter. An original that is, at any level, the copy's own item (the same volume
 /// and file ID: a link to the copy, a linked folder above it, a hard link) cannot be told, as
@@ -402,16 +404,13 @@ impl Compare<'_> {
         ) else {
             return Compared::Unknown;
         };
-        let found: HashMap<&OsStr, &Entry> = found
-            .iter()
-            .map(|entry| (entry.name.as_os_str(), entry))
-            .collect();
+        let found = Originals::of(&found);
         for child in &copied {
-            let Some(&there) = found.get(child.name.as_os_str()) else {
+            let Some(there) = found.of_copy(&child.name) else {
                 return Compared::Changed;
             };
             let (Ok(copy_child), Ok(original_child)) =
-                (copy.join(&child.name), original.join(&child.name))
+                (copy.join(&child.name), original.join(&there.name))
             else {
                 return Compared::Unknown;
             };
@@ -442,6 +441,44 @@ impl Compare<'_> {
             .list(dir, self.cancel, &mut |batch| entries.extend(batch))
             .ok()?;
         (!self.cancel.is_cancelled()).then_some(entries)
+    }
+}
+
+/// The items of a folder, to find there what the copies of them were made of.
+pub(crate) struct Originals<'a> {
+    by_name: HashMap<&'a OsStr, &'a Entry>,
+    /// Those with split letters by their joined names; `None` for a name that two of them have.
+    joined: HashMap<OsString, Option<&'a Entry>>,
+}
+
+impl<'a> Originals<'a> {
+    pub(crate) fn of(entries: &'a [Entry]) -> Originals<'a> {
+        let mut joined = HashMap::new();
+        for entry in entries {
+            let Some(name) = composed(&entry.name) else {
+                continue;
+            };
+            match joined.entry(name) {
+                Slot::Vacant(slot) => {
+                    slot.insert(Some(entry));
+                }
+                Slot::Occupied(mut slot) => {
+                    slot.insert(None);
+                }
+            }
+        }
+        let by_name = entries
+            .iter()
+            .map(|entry| (entry.name.as_os_str(), entry))
+            .collect();
+        Originals { by_name, joined }
+    }
+
+    /// What the copy called `name` is of: the item of that name, or the only one that gets it when its
+    /// letters are joined, as a copy can have them (`TransferOptions::compose`).
+    pub(crate) fn of_copy(&self, name: &OsStr) -> Option<&'a Entry> {
+        let same = self.by_name.get(name).copied();
+        same.or_else(|| self.joined.get(name).copied().flatten())
     }
 }
 

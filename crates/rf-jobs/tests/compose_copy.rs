@@ -15,8 +15,9 @@ use rf_jobs::testkit::{
     wait_for, write_tree,
 };
 use rf_jobs::{
-    ConflictAction, ConflictAnswer, ConflictPolicy, EngineConfig, JobEngine, JobEvent, JobReport,
-    JobSpec, NonInteractive, Outcome, Resumes, TransferMode, TransferOptions, UndoRecord,
+    ConflictAction, ConflictAnswer, ConflictPolicy, CopyOf, DeleteCopiesSpec, EngineConfig,
+    JobEngine, JobEvent, JobReport, JobSpec, NonInteractive, Outcome, PreflightAnswer, Resumes,
+    Stage, TransferMode, TransferOptions, UndoRecord,
 };
 use rf_vfs::NameFolding;
 
@@ -191,6 +192,17 @@ fn both_forms(f: &Fx, in_a_folder: bool) -> Vec<PathBuf> {
     }
 }
 
+/// What a run left that was asked for at `since`, and wrote nothing about what it did.
+fn cut_off(since: SystemTime) -> Resumes {
+    Resumes {
+        since,
+        named: Vec::new(),
+        partials: Vec::new(),
+        places: Vec::new(),
+        unswept: Vec::new(),
+    }
+}
+
 /// The texts of the files at the target, in the order of the texts.
 fn texts(f: &Fx, in_a_folder: bool) -> Vec<String> {
     let folder = if in_a_folder {
@@ -251,6 +263,139 @@ fn two_forms_that_become_one_meet_the_rule() {
             assert_eq!(texts(&f, in_a_folder), ["split", "whole"]);
         }
     }
+}
+
+/// What the job has put there is nowhere else after a move: a retry of the item that failed asks before
+/// it goes over it, whatever the policy.
+#[test]
+fn a_retry_asks_before_it_overwrites_what_the_job_has_put_there() {
+    if !both_forms_fit() {
+        return;
+    }
+    for bad in ["한글.txt".to_owned(), format!("{HANGUL}.txt")] {
+        for mode in [TransferMode::Copy, TransferMode::Move] {
+            let f = fx();
+            let items = both_forms(&f, true);
+            let fault = Fault::FailRead {
+                name: (&bad).into(),
+            };
+            let faulty = disk(&f, "NTFS", true, &[fault]);
+            let job = job(&f, mode, &items, ConflictPolicy::Overwrite);
+            let report = run_on(&job, &faulty.vfs(), &NonInteractive);
+            assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+            assert_eq!(texts(&f, true).len(), 1);
+            let retry = report.retry_spec().expect("it can be tried again");
+            let JobSpec::Transfer(again) = &retry else {
+                panic!("{retry:?}")
+            };
+            assert_eq!(again.options.conflict, ConflictPolicy::Ask);
+            let sound = disk(&f, "NTFS", true, &[]);
+            let asked =
+                ScriptedResolver::new().on_conflict(ConflictAnswer::once(ConflictAction::Rename));
+            let report = run_on(&retry, &sound.vfs(), &asked);
+            assert_eq!(report.failures, []);
+            assert_eq!(texts(&f, true), ["split", "whole"], "{mode:?} {bad}");
+        }
+    }
+}
+
+/// A retry of a job whose items all have names of their own keeps to what the user said.
+#[test]
+fn a_retry_keeps_the_policy_where_no_name_is_there_twice() {
+    let f = fx();
+    let items = split_items(&f);
+    let fault = Fault::FailRead {
+        name: "a.txt".into(),
+    };
+    let faulty = disk(&f, "NTFS", true, &[fault]);
+    let job = job(&f, TransferMode::Move, &items, ConflictPolicy::Overwrite);
+    let report = run_on(&job, &faulty.vfs(), &NonInteractive);
+    let Some(JobSpec::Transfer(retry)) = report.retry_spec() else {
+        panic!("{report:?}")
+    };
+    assert_eq!(retry.items.len(), 1);
+    assert_eq!(retry.options.conflict, ConflictPolicy::Overwrite);
+}
+
+/// What the disk cannot take is left out, and not the other form, which has the same name there.
+#[test]
+fn only_the_form_that_does_not_fit_is_left_out() {
+    // A file on Windows has its whole length on the disk.
+    if !both_forms_fit() || cfg!(windows) {
+        return;
+    }
+    for in_a_folder in [false, true] {
+        for mode in [TransferMode::Copy, TransferMode::Move] {
+            let f = fx();
+            let items = both_forms(&f, in_a_folder);
+            let folder = if in_a_folder { "both" } else { "" };
+            let split = f.src.join(folder).join(format!("{HANGUL}.txt"));
+            let file = std::fs::File::options().write(true).open(split).unwrap();
+            file.set_len(5 << 30).unwrap();
+            let disk = disk(&f, "FAT32", true, &[]);
+            let skip = ScriptedResolver::new().on_preflight(PreflightAnswer::SkipBlocked);
+            let job = job(&f, mode, &items, ConflictPolicy::Ask);
+            let report = run_on(&job, &disk.vfs(), &skip);
+            let failed: Vec<_> = report
+                .failures
+                .iter()
+                .map(|failure| failure.stage)
+                .collect();
+            assert_eq!(failed, [Stage::Preflight], "{mode:?} {in_a_folder}");
+            assert_eq!(texts(&f, in_a_folder), ["whole"]);
+        }
+    }
+}
+
+/// The copies of a copy job as `report` has them, to be deleted for good, each with its original.
+fn copies_of(report: &JobReport, originals: &[PathBuf]) -> JobSpec {
+    let Some(UndoRecord::Copied { created, at, .. }) = report.undo.clone() else {
+        panic!("{:?}", report.undo)
+    };
+    assert_eq!(created.len(), originals.len());
+    let originals = originals.iter().map(v);
+    let copies = created.into_iter().zip(originals);
+    JobSpec::DeleteCopies(DeleteCopiesSpec {
+        copies: copies
+            .map(|(made, original)| CopyOf { made, original })
+            .collect(),
+        at,
+        resumed: false,
+    })
+}
+
+/// A copy whose names were joined holds what its original holds, and can go where there is no trash.
+#[test]
+fn copies_with_joined_names_can_be_deleted() {
+    let f = fx();
+    let items = split_items(&f);
+    let before = tree(&f.src);
+    let disk = disk(&f, "NTFS", true, &[]);
+    let copied = run_with(
+        &job(&f, TransferMode::Copy, &items, ConflictPolicy::Ask),
+        &disk,
+    );
+    let gone = run_on(&copies_of(&copied, &items), &disk.vfs(), &NonInteractive);
+    assert_eq!(gone.failures, []);
+    assert_eq!(names(&f), Vec::<String>::new());
+    assert_eq!(tree(&f.src), before);
+}
+
+/// With both forms in the original a copy is that of the one with its very name, or of none.
+#[test]
+fn a_copy_that_may_be_of_two_items_stays() {
+    if !both_forms_fit() {
+        return;
+    }
+    let f = fx();
+    let items = both_forms(&f, true);
+    let disk = disk(&f, "NTFS", true, &[]);
+    let job = job(&f, TransferMode::Copy, &items, ConflictPolicy::AutoRename);
+    let copied = run_on(&job, &disk.vfs(), &NonInteractive);
+    assert_eq!(texts(&f, true).len(), 2);
+    let kept = run_on(&copies_of(&copied, &items), &disk.vfs(), &NonInteractive);
+    assert_eq!(kept.failures.len(), 1, "{:?}", kept.failures);
+    assert_eq!(texts(&f, true), ["split", "whole"]);
 }
 
 /// What is there already under the joined name is a name that is taken.
@@ -359,13 +504,7 @@ fn what_an_earlier_run_moved_is_never_written_over() {
         let JobSpec::Transfer(mut transfer) = job else {
             unreachable!()
         };
-        transfer.resumes = Some(Box::new(Resumes {
-            since,
-            named: Vec::new(),
-            partials: Vec::new(),
-            places: Vec::new(),
-            unswept: Vec::new(),
-        }));
+        transfer.resumes = Some(Box::new(cut_off(since)));
         let fault = if change_times {
             Vec::new()
         } else {
@@ -378,6 +517,31 @@ fn what_an_earlier_run_moved_is_never_written_over() {
         assert_eq!(report.failures, []);
         assert_eq!(asked.calls().len(), 1);
         assert_eq!(texts(&f, true), ["split", "whole"]);
+    }
+}
+
+/// An item that is gone was moved by the run that was cut off: to its joined name if that run copied it,
+/// and as it was with one rename. The other form there is another item.
+#[test]
+fn a_move_that_goes_on_finds_the_form_it_has_moved() {
+    if !both_forms_fit() {
+        return;
+    }
+    let split = format!("{HANGUL}.txt");
+    for (apart, moved) in [(true, "한글.txt"), (false, &split)] {
+        let f = fx();
+        let source = f.src.join(&split);
+        std::fs::write(&source, "moved").unwrap();
+        let job = job(&f, TransferMode::Move, &[source], ConflictPolicy::Ask);
+        let JobSpec::Transfer(mut transfer) = job else {
+            unreachable!()
+        };
+        transfer.resumes = Some(Box::new(cut_off(SystemTime::now())));
+        std::fs::remove_file(f.src.join(&split)).unwrap();
+        write_tree(&f.dst, &[("한글.txt", "1"), (&split, "2")]);
+        let disk = disk(&f, "NTFS", apart, &[]);
+        let report = run_with(&JobSpec::Transfer(transfer), &disk);
+        assert_eq!(report.outputs, [v(f.dst.join(moved))], "{apart}");
     }
 }
 

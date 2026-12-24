@@ -1,13 +1,13 @@
 //! What goes on under its new name when a job renames a folder: tabs, their histories, closed tabs,
 //! favorites, recent folders, and the folders' views.
 
-use rf_jobs::{JobReport, JobSpec, MovedItem, UndoRecord};
+use rf_jobs::{JobEvent, JobReport, JobSpec, MovedItem, UndoRecord};
 
 use super::jobs::finish;
 use super::*;
 use crate::history::Way;
 use crate::jobs::Started;
-use crate::settings::Favorite;
+use crate::settings::{Favorite, Settings};
 use crate::state::ViewMode;
 use crate::words::JobWork;
 
@@ -28,6 +28,17 @@ fn renamed(state: &mut AppState, id: u64, from: &str, to: &str) -> Vec<Effect> {
     finish(state, id, &rename(from, to), JobWork::Rename, |report| {
         done(report, from, to);
     })
+}
+
+/// The job number `id` of `spec`, asked for in the left pane.
+fn started(id: u64, spec: &JobSpec, work: JobWork) -> Started {
+    Started {
+        id: JobId(id),
+        spec: Some(Arc::new(spec.clone())),
+        work,
+        origin: Some(LEFT),
+        via_history: false,
+    }
 }
 
 fn done(report: &mut JobReport, from: &str, to: &str) {
@@ -106,6 +117,7 @@ fn a_tab_in_a_joined_folder_follows() {
     let spec = JobSpec::ComposeNames {
         items: vec![at("a/s1")],
         inside: true,
+        given: Vec::new(),
     };
     // What is in a folder has its name before the folder has.
     let items = [("a/s1/s2", "a/s1/j2"), ("a/s1", "a/j1")];
@@ -133,11 +145,8 @@ fn a_tab_that_was_sent_away_during_the_job_comes_back() {
         listed(&mut state, &effects, &at("a/sub"), vec![]);
         let spec = rename("a/sub", "a/new");
         state.track(Started {
-            id: JobId(1),
-            spec: Some(Arc::new(spec.clone())),
-            work: JobWork::Rename,
             origin: Some(RIGHT),
-            via_history: false,
+            ..started(1, &spec, JobWork::Rename)
         });
         let generation = state.panes()[LEFT].active_tab().generation();
         let _ = state.loaded(LoadEvent::Vanished { generation });
@@ -151,7 +160,7 @@ fn a_tab_that_was_sent_away_during_the_job_comes_back() {
         }
         let mut report = JobReport::new(JobId(1), &spec);
         done(&mut report, "a/sub", "a/new");
-        let effects = state.job_event(rf_jobs::JobEvent::Finished {
+        let effects = state.job_event(JobEvent::Finished {
             id: JobId(1),
             report: Arc::new(report),
         });
@@ -170,6 +179,75 @@ fn a_tab_that_was_sent_away_during_the_job_comes_back() {
 
 /// A folder that is deleted is no renamed one, and a move takes the folder to another place, where the
 /// user may not want to go.
+/// A tab left a folder that another program deleted, while a job ran that has nothing to do with it. What
+/// a later job does to a folder of that name is no way back.
+#[test]
+fn a_tab_comes_back_by_no_job_that_began_after_it_left() {
+    let mut state = ready(vec![dir("sub")], vec![]);
+    let long = rename("a/x1", "a/x2");
+    state.track(started(9, &long, JobWork::Copy));
+    let effects = state.go_to(at("a/sub"));
+    listed(&mut state, &effects, &at("a/sub"), vec![]);
+    let gone = state.panes()[LEFT].active_tab().generation();
+    let _ = state.loaded(LoadEvent::Vanished { generation: gone });
+    let effects = state.found_existing(gone, &at("a/sub"), Some(at("a")), Instant::now());
+    listed(&mut state, &effects, &at("a"), vec![dir("sub")]);
+    let _ = renamed(&mut state, 2, "a/sub", "a/new");
+    assert_eq!(location(&state, LEFT), at("a"));
+}
+
+/// Two windows at one folder with a view of its own: both show it as before under its new name, whichever
+/// hears first that the job has ended.
+#[test]
+fn a_renamed_folder_keeps_its_view_in_every_window() {
+    let update = |state: &mut AppState, change: &dyn Fn(&mut AppState) -> Vec<Effect>| {
+        let mut effects = change(state);
+        state.note_visits();
+        state.settle_views(&mut effects);
+    };
+    let share = |from: &AppState, to: &mut AppState| {
+        let mut settings = Settings::default();
+        from.save_sidebar(&mut settings);
+        settings.set_views(from.views());
+        update(to, &|state| state.take_shared(&settings));
+    };
+    let mode = |state: &AppState| state.panes()[LEFT].active_tab().view().mode;
+    for owner_first in [true, false] {
+        let (mut owner, mut other) = (ready(vec![], vec![]), ready(vec![], vec![]));
+        update(&mut owner, &|state| {
+            state.set_view_mode(LEFT, ViewMode::Tiles)
+        });
+        share(&owner, &mut other);
+        assert_eq!([mode(&owner), mode(&other)], [ViewMode::Tiles; 2]);
+        let spec = rename("a", "z");
+        owner.track(started(1, &spec, JobWork::Rename));
+        other.track_other(started(1, &spec, JobWork::Rename));
+        let mut report = JobReport::new(JobId(1), &spec);
+        done(&mut report, "a", "z");
+        let report = Arc::new(report);
+        let ended = |state: &mut AppState| {
+            let report = Arc::clone(&report);
+            state.job_event(JobEvent::Finished {
+                id: JobId(1),
+                report,
+            })
+        };
+        if !owner_first {
+            update(&mut other, &ended);
+            assert_eq!(mode(&other), ViewMode::Tiles);
+        }
+        update(&mut owner, &ended);
+        share(&owner, &mut other);
+        if owner_first {
+            update(&mut other, &ended);
+        }
+        for state in [&owner, &other] {
+            assert_eq!(location(state, LEFT), at("z"));
+            assert_eq!(mode(state), ViewMode::Tiles, "{owner_first}");
+        }
+    }
+}
+
 #[test]
 fn a_tab_in_a_folder_that_is_moved_goes_to_the_folder_above() {
     let mut state = ready(vec![dir("sub")], vec![]);

@@ -129,6 +129,7 @@ pub use clipboard::{
     CLEAR_TRIES, ClipboardFailure, ClipboardWork, CutLeft, InsideItems, PathForm, PickedIn,
     file_url, path_text,
 };
+pub(crate) use compose::is_split;
 pub use copies::copy_origins;
 pub use drag::{
     Drag, DragOut, DropOffer, DropSource, DropSpot, Flight, Hover, MOVE_TOAST_TIME, SPRING_DELAY,

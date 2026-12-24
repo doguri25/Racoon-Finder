@@ -337,6 +337,9 @@ impl AppState {
 /// - it is beside such a target, under the target's name with a number
 ///   ([`rf_jobs::numbered_name`]): that item's source.
 ///
+/// A target is also the one with its letters joined, when the copy joined them. An item in a merged folder
+/// that had split letters itself is not found under its joined name, and its copy stays.
+///
 /// A path that more than one item could have made, or none, has no source (`None`). A merged
 /// folder's item that took a numbered name is taken for the source of its literal name; the
 /// worker's look at the original catches it, as that differs.
@@ -355,35 +358,43 @@ fn original_of(spec: &TransferSpec, made: &CreatedItem) -> Option<VPath> {
         [] => None,
         _ => Some(None),
     };
-    let targets = spec
-        .items
-        .iter()
-        .filter(|item| item.target == *path)
-        .collect();
-    if let Some(item) = only(targets) {
+    let ends = |item: &rf_jobs::TransferItem| {
+        let whole = if spec.options.compose {
+            joined(&item.target)
+        } else {
+            None
+        };
+        [Some(item.target.clone()), whole].into_iter().flatten()
+    };
+    let matching = |fits: &dyn Fn(&VPath) -> bool| {
+        let items = spec.items.iter();
+        only(
+            items
+                .filter(|item| ends(item).any(|end| fits(&end)))
+                .collect(),
+        )
+    };
+    if let Some(item) = matching(&|end| end == path) {
         return item.map(|item| item.source);
     }
-    let holders = spec
-        .items
-        .iter()
-        .filter(|item| path.starts_with(&item.target))
-        .collect();
-    if let Some(item) = only(holders) {
-        return item.and_then(|item| below(&item.source, &item.target, path));
+    if let Some(item) = matching(&|end| path.starts_with(end)) {
+        let item = item?;
+        return ends(&item).find_map(|end| below(&item.source, &end, path));
     }
     let (folder, name) = (path.parent()?, path.file_name()?);
-    let numbered = spec
-        .items
-        .iter()
-        .filter(|item| {
-            item.target.parent().as_ref() == Some(&folder)
-                && item.target.file_name().is_some_and(|base| {
-                    (2..=MAX_NUMBERED)
-                        .any(|n| numbered_name(base, n, made.is_dir, Os::CURRENT) == name)
-                })
-        })
-        .collect();
-    only(numbered).flatten().map(|item| item.source)
+    let numbered = |end: &VPath| {
+        end.parent().as_ref() == Some(&folder)
+            && end.file_name().is_some_and(|base| {
+                (2..=MAX_NUMBERED).any(|n| numbered_name(base, n, made.is_dir, Os::CURRENT) == name)
+            })
+    };
+    matching(&numbered).flatten().map(|item| item.source)
+}
+
+/// `target` with the letters of its name joined; `None` when none are split.
+fn joined(target: &VPath) -> Option<VPath> {
+    let name = rf_vfs::composed(target.file_name()?)?;
+    target.parent()?.join(name).ok()
 }
 
 /// The path below `source` where `path` is below `target`.

@@ -96,23 +96,30 @@ struct Running {
 /// thread's first `ReadDirectoryChangesW` watches the folder; a first call that fails (a file
 /// system without change notifications) fails the start with its error.
 pub(super) fn start(dir: &Path, handler: DirEventHandler) -> io::Result<Watcher> {
-    let (armed, first) = mpsc::sync_channel(1);
-    let running = Running::start(open(dir)?, handler, Start::Tells(armed))?;
     let watch = Arc::new(Watch {
         folder: dir.to_path_buf(),
-        state: Mutex::new(State::Running(running)),
+        state: Mutex::new(State::Over),
     });
+    // It is known before its folder is open, and locked until it watches: a rename that the folder is
+    // in the way of waits for that, and closes it then.
+    let mut state = lock(&watch.state);
     let mut watches = lock(&WATCHES);
     watches.retain(|watch| watch.strong_count() > 0);
     watches.push(Arc::downgrade(&watch));
     drop(watches);
-    let watcher = Watcher { watch };
-    // A thread that ended without a word (a panic) watches nothing; dropping the watcher then
-    // joins it, as it does a thread whose first call failed.
+    let (armed, first) = mpsc::sync_channel(1);
+    let running = Running::start(open(dir)?, handler, Start::Tells(armed))?;
+    // A thread that ended without a word (a panic) watches nothing.
     let first = first
         .recv()
         .unwrap_or_else(|_| Err(io::Error::other("the watch thread ended before it watched")));
-    first.map(|()| watcher)
+    if let Err(error) = first {
+        running.stop();
+        return Err(error);
+    }
+    *state = State::Running(running);
+    drop(state);
+    Ok(Watcher { watch })
 }
 
 /// Opens the folder `dir` to watch it.
@@ -218,10 +225,10 @@ impl fmt::Debug for State {
 
 impl Drop for Watcher {
     /// Blocks until the watch thread is gone: one 10 ms pause or more while it still runs; see
-    /// `DirWatch`.
+    /// `DirWatch`. A rename that the folder is in the way of waits for that too.
     fn drop(&mut self) {
-        let state = std::mem::replace(&mut *lock(&self.watch.state), State::Over);
-        if let State::Running(running) = state {
+        let mut state = lock(&self.watch.state);
+        if let State::Running(running) = std::mem::replace(&mut *state, State::Over) {
             running.stop();
         }
     }

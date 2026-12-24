@@ -19,7 +19,7 @@ pack-wrong-no-password = This archive was to have a password, so enter it again
 pack-wrong-password-once = Enter the password once more to confirm it
 pack-wrong-passwords-differ = The passwords don't match
 pack-wrong-no-piece = Enter the size of a part
-pack-wrong-piece = Enter 1 MB or more for a part, such as 50 or 1.5 GB
+pack-wrong-piece = Enter 1 MB or more for a part, such as 50 or { $size }
 
 ## The formats without a choice of how small
 

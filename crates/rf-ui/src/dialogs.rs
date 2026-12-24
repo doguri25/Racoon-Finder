@@ -1018,6 +1018,7 @@ impl Confirm {
             ConfirmPurpose::ComposeNames { items, inside, .. } => Some(JobSpec::ComposeNames {
                 items: items.clone(),
                 inside: *inside || self.checked,
+                given: Vec::new(),
             }),
             ConfirmPurpose::DeleteCopies { spec, .. } => Some(JobSpec::DeleteCopies(spec.clone())),
             ConfirmPurpose::RetryDeleteForGood { spec, .. } => Some(JobSpec::Delete(spec.clone())),

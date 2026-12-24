@@ -20,8 +20,8 @@ use rf_jobs::testkit::{
 use rf_jobs::{
     ConflictPolicy, CreateKind, DefaultLanes, DeleteMethod, DeleteSpec, EngineConfig, ErrorAction,
     ErrorAnswer, ErrorPolicy, IncompleteJob, JobEngine, JobEvent, JobId, JobSnapshot, JobSpec,
-    JobState, LaneId, LanePolicy, NonInteractive, Outcome, Stage, TransferItem, TransferMode,
-    TransferOptions, TransferSpec, UndoRecord, retry_spec,
+    JobState, LaneId, LanePolicy, MovedItem, NonInteractive, Outcome, Stage, TransferItem,
+    TransferMode, TransferOptions, TransferSpec, UndoRecord, retry_spec,
 };
 use rf_vfs::Vfs;
 
@@ -354,6 +354,11 @@ fn a_panic_in_a_job_does_not_stop_the_lane() {
 #[test]
 fn default_lanes_keep_quick_jobs_off_the_main_lane() {
     let f = fx();
+    let composing = |count: usize, inside: bool| JobSpec::ComposeNames {
+        items: vec![v(&f.dst); count],
+        inside,
+        given: Vec::new(),
+    };
     assert_eq!(
         DefaultLanes.lane(&JobSpec::Rename {
             from: v(&f.src),
@@ -372,9 +377,19 @@ fn default_lanes_keep_quick_jobs_off_the_main_lane() {
     assert_eq!(DefaultLanes.lane(&copy(&[], &f.dst)), LaneId::MAIN);
     // Joining the letters of names is quick, unless it has to look for them.
     for (inside, lane) in [(false, LaneId::QUICK), (true, LaneId::MAIN)] {
-        let items = vec![v(&f.dst)];
-        let spec = JobSpec::ComposeNames { items, inside };
-        assert_eq!(DefaultLanes.lane(&spec), lane);
+        assert_eq!(DefaultLanes.lane(&composing(1, inside)), lane);
+    }
+    // Or many are to be given or given back.
+    for (count, lane) in [(100, LaneId::QUICK), (101, LaneId::MAIN)] {
+        assert_eq!(DefaultLanes.lane(&composing(count, false)), lane);
+        let item = MovedItem {
+            from: v(&f.dst),
+            to: v(&f.dst),
+        };
+        let undo = JobSpec::Undo(UndoRecord::RenamedMany {
+            items: vec![item; count],
+        });
+        assert_eq!(DefaultLanes.lane(&undo), lane);
     }
     let del = JobSpec::Delete(DeleteSpec {
         paths: vec![],

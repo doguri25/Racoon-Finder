@@ -157,9 +157,16 @@ pub trait LanePolicy: Send + Sync + fmt::Debug {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DefaultLanes;
 
+/// The most names a job gives in the lane of the quick ones: on a server each takes its time.
+const QUICK_NAMES: usize = 100;
+
 impl LanePolicy for DefaultLanes {
     fn lane(&self, spec: &JobSpec) -> LaneId {
         match spec {
+            JobSpec::ComposeNames { items, .. } if items.len() > QUICK_NAMES => LaneId::MAIN,
+            JobSpec::Undo(UndoRecord::RenamedMany { items }) if items.len() > QUICK_NAMES => {
+                LaneId::MAIN
+            }
             JobSpec::Rename { from: path, .. }
             | JobSpec::Create { parent: path, .. }
             | JobSpec::Undo(

@@ -653,7 +653,8 @@ mod imp {
     }
 
     /// Folders that are open below `from` are in its way, also when this program has them open only to
-    /// watch them. Those are closed for the moment then.
+    /// watch them. Those are closed for the moment then, and what looks at them because of that (a
+    /// scanner, the search of Windows) gets a moment to be done.
     pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
         let is_in_use = |error: &io::Error| {
             [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION]
@@ -663,10 +664,21 @@ mod imp {
         match move_file(from, to) {
             Err(error) if is_in_use(&error) => {
                 let let_go = crate::watch::let_go_below(from);
-                if let_go.is_empty() {
-                    return Err(error);
+                // Tried again without any too: the last one may have been closed just then.
+                let waits: &[u64] = if let_go.is_empty() {
+                    &[]
+                } else {
+                    &[10, 20, 40, 80]
+                };
+                let mut done = move_file(from, to);
+                for &wait in waits {
+                    if !done.as_ref().is_err_and(is_in_use) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(wait));
+                    done = move_file(from, to);
                 }
-                move_file(from, to)
+                done
             }
             done => done,
         }

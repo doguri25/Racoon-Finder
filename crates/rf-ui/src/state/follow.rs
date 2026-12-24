@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::iter::successors;
 
 use rf_core::VPath;
-use rf_jobs::{JobReport, UndoRecord};
+use rf_jobs::{JobId, JobReport, UndoRecord};
 
 use super::{AppState, Effect};
 use crate::history::Way;
@@ -25,6 +25,8 @@ pub(super) struct Left {
     folder: VPath,
     /// Where it went.
     went: VPath,
+    /// The jobs that ran then and have not ended: one of them may have renamed the folder.
+    jobs: Vec<JobId>,
 }
 
 /// Where places are now, by where they were before a job gave folders other names: those that the
@@ -123,16 +125,17 @@ impl AppState {
             }
             let moved = Moved::by(renames.into_iter(), places.into_iter());
             if !moved.is_empty() {
-                self.take_back(&moved);
-                effects = self.tabs_follow(&moved);
+                self.take_back(&moved, report.id);
+                effects = self.tabs_follow(&moved, other);
                 if !other {
                     effects.extend(self.kept_follow(&moved));
                 }
             }
         }
-        if self.jobs.is_empty() {
-            self.kept.left.clear();
+        for left in &mut self.kept.left {
+            left.jobs.retain(|job| *job != report.id);
         }
+        self.kept.left.retain(|left| !left.jobs.is_empty());
         // The session is saved with the new names; nothing more is listed.
         if self.quitting {
             effects.clear();
@@ -143,11 +146,13 @@ impl AppState {
     /// The tab `tab` has left `folder`, which was not there any more, for `went`. While a job runs, it
     /// may have renamed it.
     pub(super) fn note_left(&mut self, tab: u64, folder: &VPath, went: &VPath) {
-        if !self.jobs.is_empty() {
+        let jobs = self.jobs.ids();
+        if !jobs.is_empty() {
             self.kept.left.push(Left {
                 tab,
                 folder: folder.clone(),
                 went: went.clone(),
+                jobs,
             });
         }
     }
@@ -162,13 +167,13 @@ impl AppState {
             .collect()
     }
 
-    /// The tabs that left a folder that `moved` knows, and have gone nowhere since, are in it again,
-    /// under its old name.
-    fn take_back(&mut self, moved: &Moved) {
+    /// The tabs that left a folder that `moved` knows while `job` ran, which has moved it, and have gone
+    /// nowhere since, are in it again, under its old name.
+    fn take_back(&mut self, moved: &Moved, job: JobId) {
         // The last one first: a tab may have left the folder that it had gone to.
         for at in (0..self.kept.left.len()).rev() {
             let left = &self.kept.left[at];
-            if moved.now(&left.folder).is_none() {
+            if moved.now(&left.folder).is_none() || !left.jobs.contains(&job) {
                 continue;
             }
             let left = self.kept.left.remove(at);
@@ -189,7 +194,10 @@ impl AppState {
     }
 
     /// The tabs' places are where `moved` says. Those that show such a folder list it again.
-    fn tabs_follow(&mut self, moved: &Moved) -> Vec<Effect> {
+    ///
+    /// When another window did the job, it may have told already what the folders' views are now, by which
+    /// a folder had none under its old name: such a tab gets the view that is remembered.
+    fn tabs_follow(&mut self, moved: &Moved, other: bool) -> Vec<Effect> {
         let requests: Vec<_> = self
             .panes
             .iter_mut()
@@ -198,6 +206,12 @@ impl AppState {
         requests
             .into_iter()
             .map(|(old, request)| {
+                if other
+                    && self.views.knows(&request.path)
+                    && let Some(tab) = self.tab_by_generation(request.generation)
+                {
+                    tab.unsettle_view();
+                }
                 self.relisted(old, request.generation);
                 Effect::Load(request)
             })

@@ -40,7 +40,7 @@ use super::{
     At, Attempt, Ctx, Failed, Level, MAX_DEPTH, Parent, Stopped, Walking, folder_to_check,
     on_another_volume, other_volume, repack, too_deep, volume_of,
 };
-use crate::copies::{self, Compared, CopyFound};
+use crate::copies::{self, Compared, CopyFound, Originals};
 use crate::report::{FailureReason, Stage, Totals};
 use crate::spec::{CopyOf, DeleteCopiesSpec, DeleteMethod, DeleteSpec, ErrorPolicy};
 use crate::undo::{TrashedItem, UndoRecord};
@@ -476,6 +476,18 @@ impl Recheck {
         };
         Err(copy_kept(path, found))
     }
+}
+
+/// What is in `twin`, the original of the folder that `copied` are in, if one of these may have another
+/// name there: its letters were joined. Nothing when none has, or it cannot be listed: each is then looked
+/// for under its own name.
+fn listed_for(ctx: &Ctx<'_>, twin: &VPath, copied: &[Entry]) -> Vec<Entry> {
+    if copied.iter().all(|child| child.name.is_ascii()) {
+        return Vec::new();
+    }
+    let provider = ctx.provider(twin);
+    let listed = provider.and_then(|provider| ctx.list(&*provider, twin));
+    listed.unwrap_or_default()
 }
 
 /// How the original folder `twin` of an emptied copied folder is: `Same` while it is a folder,
@@ -1013,6 +1025,8 @@ fn delete_dir(
         entry: &before,
     };
     let mut all_gone = true;
+    let listed = twin.map(|twin| listed_for(ctx, twin, &children));
+    let originals = listed.as_deref().map(Originals::of);
     for child in &children {
         let child_path = match path.join(&child.name) {
             Ok(child_path) => child_path,
@@ -1026,8 +1040,10 @@ fn delete_dir(
                 continue;
             }
         };
-        // The original of the child: the item of the same name in this folder's original.
-        let child_twin = twin.and_then(|twin| twin.join(&child.name).ok());
+        // The original of the child: the item in this folder's original that it was made of.
+        let original = originals.as_ref().and_then(|all| all.of_copy(&child.name));
+        let name = original.map_or(&child.name, |original| &original.name);
+        let child_twin = twin.and_then(|twin| twin.join(name).ok());
         all_gone &= delete_entry(
             ctx,
             walk,

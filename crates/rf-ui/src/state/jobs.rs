@@ -1573,7 +1573,7 @@ pub(super) fn retry_of(report: &JobReport) -> Option<Retry> {
         .filter(|failure| !(trash && failure.reason == Some(FailureReason::TrashRefused)))
         .cloned()
         .collect();
-    let spec = rf_jobs::retry_spec(&report.spec, &failed)?;
+    let spec = report.retry_of(&failed)?;
     Some(Retry {
         job: report.id,
         spec,

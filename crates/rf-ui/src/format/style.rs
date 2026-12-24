@@ -110,6 +110,54 @@ impl Style {
         text
     }
 
+    /// The number that `text` begins with, written as [`Style::number`] does or without groups: its
+    /// digits, those after its decimal mark, and what comes after it in `text`. `None` when a mark is not
+    /// where this style has it: `1,5` is no `15`, wherever a comma means `1.5`.
+    pub fn read_number<'a>(&self, text: &'a str) -> Option<(String, String, &'a str)> {
+        let mut groups = vec![String::new()];
+        let mut part = None;
+        let mut rest = text;
+        while let Some(c) = rest.chars().next() {
+            let mut after = &rest[c.len_utf8()..];
+            if c.is_ascii_digit() {
+                part.as_mut()
+                    .or(groups.last_mut())
+                    .into_iter()
+                    .for_each(|digits: &mut String| digits.push(c));
+            } else if let Some(more) = strip_mark(rest, &self.decimal)
+                && part.is_none()
+            {
+                part = Some(String::new());
+                after = more;
+            } else if let Some(more) = strip_mark(rest, &self.group)
+                && part.is_none()
+                // The space before a unit parts no digits.
+                && (!c.is_whitespace() || more.starts_with(|c: char| c.is_ascii_digit()))
+            {
+                groups.push(String::new());
+                after = more;
+            } else if ['.', ','].contains(&c) {
+                return None;
+            } else {
+                break;
+            }
+            rest = after;
+        }
+        let fits = |[last, before]: [u8; 2]| {
+            let [last, before] = [last, before].map(usize::from);
+            let (first, others) = groups.split_first()?;
+            let (end, middle) = others.split_last()?;
+            let fits = (1..=before).contains(&first.len())
+                && middle.iter().all(|group| group.len() == before)
+                && end.len() == last;
+            fits.then_some(())
+        };
+        if groups.len() > 1 && fits(self.groups).or_else(|| fits([3, 3])).is_none() {
+            return None;
+        }
+        Some((groups.concat(), part.unwrap_or_default(), rest))
+    }
+
     /// `bytes` in the largest unit that keeps the number below the next: `1.4 MB`, `214 KB`.
     pub fn size(&self, bytes: u64, rounding: Rounding) -> String {
         let (step, units) = units(self.sizes);
@@ -150,6 +198,19 @@ impl Style {
     pub fn date_cells(&self) -> usize {
         self.date_cells
     }
+}
+
+/// `text` after the mark `mark` that it begins with. Any space is one that parts groups, and so is any
+/// apostrophe: there are several, and the keys have one.
+fn strip_mark<'a>(text: &'a str, mark: &str) -> Option<&'a str> {
+    let first = mark.chars().next()?;
+    if first.is_whitespace() {
+        return text.strip_prefix(char::is_whitespace);
+    }
+    if ['\'', '\u{2019}'].contains(&first) {
+        return text.strip_prefix(['\'', '\u{2019}']);
+    }
+    text.strip_prefix(mark)
 }
 
 /// How many bytes the first unit of `sizes` has, each one after it that many of the one before, and the
@@ -312,6 +373,46 @@ mod tests {
                 ..FormatSettings::default()
             }
         }
+    }
+
+    /// What the windows write is what they read.
+    #[test]
+    fn a_size_that_was_written_is_read_again() {
+        let regions = [
+            region(",", [3, 3], "."),
+            region(".", [3, 3], ","),
+            region("\u{a0}", [3, 3], ","),
+            region("\u{2019}", [3, 3], "."),
+            region(",", [3, 2], "."),
+            region("", [0, 0], ","),
+        ];
+        for region in regions {
+            for sizes in [SizeStyle::Kb, SizeStyle::Kib, SizeStyle::Decimal] {
+                let settings = FormatSettings {
+                    sizes,
+                    ..FormatSettings::default()
+                };
+                use_style(Style::new(settings, Some(&region)));
+                let step = style().thousand();
+                for (bytes, exact) in [
+                    (999, 999),
+                    (step * 3 / 2, step * 3 / 2),
+                    (step * step * 23 / 10 + 5, step * step * 23 / 10),
+                    (1_023 * 1_000 * 1_000, 0),
+                    (step.pow(4) * 1_500, step.pow(4) * 1_500),
+                    (step.pow(4) * 1_234_567, step.pow(4) * 1_234_567),
+                ] {
+                    let shown = format_size(bytes);
+                    let read = crate::search::read_size(&shown, 1);
+                    let read = read.unwrap_or_else(|| panic!("{shown} is not read"));
+                    assert_eq!(format_size(read), shown);
+                    if exact != 0 {
+                        assert!(read.abs_diff(exact) <= 1, "{shown} is {read}, not {exact}");
+                    }
+                }
+            }
+        }
+        use_style(Style::default());
     }
 
     #[test]

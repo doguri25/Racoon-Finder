@@ -50,7 +50,7 @@ use crate::engine::spawn_thread;
 use crate::id::JobId;
 use crate::naming::temp_job;
 use crate::report::Outcome;
-use crate::spec::{JobSpec, KnownVolume, Partial, Resumes, TransferItem, Unswept};
+use crate::spec::{FolderNames, JobSpec, KnownVolume, Partial, Resumes, TransferItem, Unswept};
 
 /// The name of the journal file in the folder it is kept in.
 pub const JOURNAL_FILE: &str = "jobs.journal";
@@ -91,6 +91,8 @@ pub struct IncompleteJob {
     pub partials: Vec<Partial>,
     /// The volumes a transfer worked on.
     pub places: Vec<KnownVolume>,
+    /// The names that a job that joins their letters was about to give, in that order.
+    pub given: Vec<FolderNames>,
     /// The folders of `temp_dirs` that could not be looked through for what the job left there: their
     /// drive is not there.
     pub unswept: Vec<VPath>,
@@ -130,6 +132,18 @@ impl IncompleteJob {
                 spec.resumes = Some(before);
                 JobSpec::Transfer(spec)
             }
+            JobSpec::ComposeNames {
+                items,
+                inside,
+                mut given,
+            } => {
+                given.extend(self.given);
+                JobSpec::ComposeNames {
+                    items,
+                    inside,
+                    given,
+                }
+            }
             other => other,
         }
     }
@@ -163,6 +177,9 @@ pub(crate) enum Record {
         job: JobId,
         places: Vec<KnownVolume>,
     },
+    /// The job is about to join the letters of `names`, in that order. It is written durably before
+    /// the first of them.
+    Names { job: JobId, names: Vec<FolderNames> },
     /// The job ended with `outcome`, or with `None` when the user dismissed it from the list of
     /// recovered jobs.
     Finished {
@@ -181,6 +198,7 @@ impl Record {
             | Record::Named { job, .. }
             | Record::Partial { job, .. }
             | Record::Places { job, .. }
+            | Record::Names { job, .. }
             | Record::Finished { job, .. } => *job,
         }
     }
@@ -308,6 +326,7 @@ pub(crate) fn recover(dir: &Path) -> rf_core::Result<Recovered> {
             named: Vec::new(),
             partials: spec.left(),
             places: Vec::new(),
+            given: Vec::new(),
             unswept: Vec::new(),
         });
     }
@@ -335,6 +354,7 @@ pub(crate) fn recover(dir: &Path) -> rf_core::Result<Recovered> {
                 job.partials.push(partial.clone());
             }
             Record::Places { places, .. } => job.places.clone_from(places),
+            Record::Names { names, .. } => job.given.clone_from(names),
             _ => {}
         }
         kept.extend_from_slice(line);
@@ -904,6 +924,7 @@ mod tests {
             named: Vec::new(),
             partials: Vec::new(),
             places: Vec::new(),
+            given: Vec::new(),
             unswept: Vec::new(),
         };
         assert_eq!(jobs(t.path()), [want]);
@@ -1117,6 +1138,7 @@ mod tests {
             named: Vec::new(),
             partials: Vec::new(),
             places: Vec::new(),
+            given: Vec::new(),
             unswept: Vec::new(),
         };
         assert_eq!(swept(&job), 2);
@@ -1161,6 +1183,7 @@ mod tests {
             named: Vec::new(),
             partials: Vec::new(),
             places: Vec::new(),
+            given: Vec::new(),
             unswept: Vec::new(),
         }
     }
@@ -1291,6 +1314,13 @@ mod tests {
         }
     }
 
+    fn names(folder: &str) -> FolderNames {
+        FolderNames {
+            folder: remote(&[folder]),
+            names: ["a", "b"].map(str::to_owned).to_vec(),
+        }
+    }
+
     /// What is written of a transfer that goes on, and that it says nothing of one that does not is
     /// pinned in `format_1_is_pinned`.
     #[test]
@@ -1321,8 +1351,17 @@ mod tests {
             &JobSpec::ComposeNames {
                 items: vec![remote(&["d"])],
                 inside: true,
+                given: Vec::new(),
             },
             r#"{"ComposeNames":{"items":["remote://p/d"],"inside":true}}"#,
+        );
+        pinned(
+            &JobSpec::ComposeNames {
+                items: vec![remote(&["d"])],
+                inside: true,
+                given: vec![names("d")],
+            },
+            r#"{"ComposeNames":{"items":["remote://p/d"],"inside":true,"given":[{"folder":"remote://p/d","names":["a","b"]}]}}"#,
         );
         pinned(
             &TransferOptions {
@@ -1529,6 +1568,13 @@ mod tests {
                     places: vec![place("d")],
                 },
                 r#"{"v":1,"rec":{"Places":{"job":1,"places":[{"root":"remote://p/d","id":"id of d"}]}}}"#,
+            ),
+            (
+                Record::Names {
+                    job: JobId(1),
+                    names: vec![names("d")],
+                },
+                r#"{"v":1,"rec":{"Names":{"job":1,"names":[{"folder":"remote://p/d","names":["a","b"]}]}}}"#,
             ),
         ]
     }
@@ -2090,6 +2136,7 @@ mod tests {
             partials: Vec::new(),
             // As the disk of this machine has it.
             places: found[0].places.clone(),
+            given: Vec::new(),
             unswept: Vec::new(),
         };
         assert_eq!(found, std::slice::from_ref(&want));

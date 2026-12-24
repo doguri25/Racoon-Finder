@@ -13,7 +13,7 @@ mod mover;
 mod put;
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::io;
 use std::ops::ControlFlow;
@@ -30,7 +30,7 @@ use self::crew::{Crew, Taken};
 use self::mover::move_entry;
 use super::file::{Dressed, Source, check_link, copy_again, copy_file, give_extras, name_made};
 use super::repack;
-use super::scan::{Plan, Planned, follow_link, follows_links, name_there, scan_transfer};
+use super::scan::{Blocked, Plan, Planned, follow_link, follows_links, name_there, scan_transfer};
 use super::{
     At, Attempt, Ctx, Failed, Identity, Level, Parent, Temp, fold_path, folder_identity,
     folder_to_check, link_loop, too_deep,
@@ -76,7 +76,7 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
     };
     let moving = spec.mode == TransferMode::Move && !plan.moved_as_copy;
     let mut log = Log::default();
-    if spec.repeats_a_name() {
+    if ctx.report.one_name {
         ctx.watch_own_items();
         // What an earlier run has moved is nowhere else any more.
         if let Some(fs) = plan.items.first().map(|planned| planned.fs) {
@@ -249,8 +249,8 @@ struct Walk {
     errors: ErrorPolicy,
     /// Whether links are followed (a copy in Follow mode).
     follow: bool,
-    /// The targets the pre-flight review left out, with the issue of each.
-    blocked: Rc<HashMap<VPath, IssueKind>>,
+    /// What the pre-flight review left out.
+    blocked: Rc<Blocked>,
     /// The kind of file system the targets are on.
     fs: FsKind,
     /// Whether the job takes away what it has put at its target.
@@ -261,22 +261,17 @@ struct Walk {
 
 impl Walk {
     /// Sees to it that the job knows what it puts at its targets itself, when two of `children`,
-    /// the items of one folder, get one name there because their letters are joined: the second
-    /// never overwrites the first (see [`Ctx::policy_at`]).
-    fn mind_joined(&self, ctx: &mut Ctx<'_>, children: &[Entry]) {
-        if !self.joins || ctx.own_items.is_some() {
+    /// the items of one folder, have one name there: they differ in case alone, or their letters are
+    /// joined. The second never overwrites the first (see [`Ctx::policy_at`]). The plan has looked for
+    /// that too, but not in a folder that it could not list, nor for what has come since.
+    fn mind_one_name(&self, ctx: &mut Ctx<'_>, children: &[Entry]) {
+        if ctx.report.one_name || !(self.joins || self.fs.case_insensitive()) {
             return;
         }
-        let split = children
-            .iter()
-            .any(|child| rf_vfs::composed(&child.name).is_some());
-        let mut seen = HashSet::new();
-        if split
-            && children
-                .iter()
-                .any(|child| !seen.insert(fold_name(&name_there(&child.name, true), self.fs)))
-        {
-            ctx.watch_own_items();
+        let mut seen = HashSet::with_capacity(children.len());
+        let mut names = children.iter().map(|child| &child.name);
+        if names.any(|name| !seen.insert(fold_name(&name_there(name, self.joins), self.fs))) {
+            ctx.found_one_name();
         }
     }
 }
@@ -519,7 +514,7 @@ fn flow<T>(attempt: &Attempt<T>) -> Flow {
 ///
 /// - Deeper than [`MAX_DEPTH`](super::MAX_DEPTH): fails as `Stage::Plan` and is not entered
 ///   (see [`too_deep`]).
-/// - A target the pre-flight review left out (found under its planned path, also below a
+/// - An item the pre-flight review left out (found under its planned target, also below a
 ///   folder written under a numbered name): fails as `Stage::Preflight` with its issue,
 ///   without a question, since the user chose to skip it.
 fn refused(
@@ -533,7 +528,11 @@ fn refused(
     if let Some(failed) = too_deep(ctx, level, walk.errors, source, Some(target)) {
         return Some(flow(&failed));
     }
-    if let Some(issue) = walk.blocked.get(to.planned) {
+    if walk.blocked.is_empty() {
+        return None;
+    }
+    let item = (to.planned.clone(), source.clone());
+    if let Some(issue) = walk.blocked.get(&item) {
         let failure =
             Failed::issue(Stage::Preflight, issue.clone()).record(Some(source), Some(target));
         ctx.report.failures.push(failure);
@@ -794,7 +793,7 @@ fn transfer_dir(
             log.begun.push(opened.path.clone());
         }
     }
-    walk.mind_joined(ctx, &opened.children);
+    walk.mind_one_name(ctx, &opened.children);
     let folder = if opened.made { Folder::Made } else { to.folder };
     let here = level.enter(opened.identity);
     let held = opened.children.len();

@@ -13,8 +13,8 @@ use crate::copies::CopyFound;
 use crate::id::JobId;
 use crate::preflight::{Issue, IssueKind};
 use crate::spec::{
-    DeleteCopiesSpec, DeleteSpec, JobKind, JobSpec, SymlinkMode, TransferItem, TransferMode,
-    TransferSpec,
+    ConflictPolicy, DeleteCopiesSpec, DeleteSpec, JobKind, JobSpec, SymlinkMode, TransferItem,
+    TransferMode, TransferSpec,
 };
 use crate::undo::UndoRecord;
 
@@ -381,6 +381,10 @@ pub struct JobReport {
     /// of its sources cannot be written to (DND-06). A move to another volume copies and then
     /// deletes, and is still a move.
     pub copied_instead_of_moved: bool,
+    /// Whether two items of the transfer have one name at their target: items of two folders, or two
+    /// whose names differ only in what the disk there does not tell apart. A retry then cannot tell
+    /// what is there from what this job has put there, and asks before it overwrites it.
+    pub one_name: bool,
     pub started: SystemTime,
     pub elapsed: Duration,
     /// How to reverse the job, when it can be reversed.
@@ -408,6 +412,7 @@ impl JobReport {
             issues: Vec::new(),
             outputs: Vec::new(),
             copied_instead_of_moved: false,
+            one_name: false,
             started: SystemTime::now(),
             elapsed: Duration::ZERO,
             undo: None,
@@ -424,10 +429,23 @@ impl JobReport {
         self.done.bytes.saturating_mul(1_000) / millis
     }
 
-    /// The job to submit to try again what went wrong in this job: [`retry_spec`] of its spec
-    /// and its failures. `None` when there is nothing to retry.
+    /// The job to submit to try again what went wrong in this job: [`retry_of`](Self::retry_of) all
+    /// its failures. `None` when there is nothing to retry.
     pub fn retry_spec(&self) -> Option<JobSpec> {
-        retry_spec(&self.spec, &self.failures)
+        self.retry_of(&self.failures)
+    }
+
+    /// The job that tries `failed`, failures of this job, again: [`retry_spec`] of its spec, which asks
+    /// before it overwrites what this job may have put there ([`one_name`](Self::one_name)).
+    pub fn retry_of(&self, failed: &[ItemFailure]) -> Option<JobSpec> {
+        let mut retry = retry_spec(&self.spec, failed)?;
+        if let JobSpec::Transfer(spec) = &mut retry
+            && self.one_name
+            && spec.options.conflict.overwrites()
+        {
+            spec.options.conflict = ConflictPolicy::Ask;
+        }
+        Some(retry)
     }
 
     /// Writes the log of the job (XFER-14, "save the log") to `out`, one record per line, in
@@ -561,11 +579,22 @@ pub fn retry_spec(original: &JobSpec, failed: &[ItemFailure]) -> Option<JobSpec>
                 .collect();
             (!items.is_empty()).then_some(JobSpec::DeleteFromTrash { items })
         }
-        JobSpec::Rename { .. }
-        | JobSpec::ComposeNames { .. }
-        | JobSpec::Create { .. }
-        | JobSpec::Pack(_)
-        | JobSpec::Undo(_) => (!failed.is_empty()).then(|| original.clone()),
+        JobSpec::ComposeNames { inside, .. } => {
+            let mut seen = HashSet::new();
+            let items: Vec<_> = failed
+                .iter()
+                .filter_map(|failure| failure.source.clone())
+                .filter(|item| seen.insert(item.clone()))
+                .collect();
+            (!items.is_empty()).then_some(JobSpec::ComposeNames {
+                items,
+                inside: *inside,
+                given: Vec::new(),
+            })
+        }
+        JobSpec::Rename { .. } | JobSpec::Create { .. } | JobSpec::Pack(_) | JobSpec::Undo(_) => {
+            (!failed.is_empty()).then(|| original.clone())
+        }
     }
 }
 

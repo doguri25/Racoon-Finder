@@ -917,7 +917,7 @@ impl Model for FileRows {
             self.extensions.get(),
         );
         file.cut = shown.cut;
-        file.split = self.marks_split.get() && rf_vfs::composed(&shown.entry.name).is_some();
+        file.split = self.marks_split.get() && crate::state::is_split(&shown.entry);
         file.path = self.folder_of(&shown.entry);
         self.tell_facts(&mut file, &shown.entry);
         if let Some((info, fill)) = self.drives.borrow().get(&shown.entry.name) {

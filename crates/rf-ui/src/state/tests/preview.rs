@@ -340,6 +340,30 @@ fn a_folder_shows_its_count_and_then_its_size() {
     assert_eq!(state.follow_preview(), [Effect::StopPreview]);
 }
 
+/// While the app ends nothing is asked for, and while the tabs' folders rest the count waits for them.
+#[test]
+fn a_folder_is_counted_again_only_while_the_window_shows() {
+    let (mut state, effects) = with_panel(mixed(), vec![]);
+    let first = the_preview(&effects);
+    let changed = [folder("a").join("d1").unwrap()];
+    assert_eq!(state.folder_preview_wakes(), None);
+    state.folders_rest = true;
+    assert_eq!(state.folder_preview_changed(&changed), None);
+    let effects = state.wake_folders();
+    let asked: Vec<&PreviewRequest> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Preview(request) => Some(request),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.len(), 1);
+    assert_eq!((&asked[0].path, asked[0].ask), (&first.path, Ask::First));
+    assert_eq!(state.folder_preview_wakes(), None);
+    state.quitting = true;
+    assert_eq!(state.folder_preview_changed(&changed), None);
+}
+
 /// What a job did in the folder that shows need not change the folder's own entry: it is counted again.
 #[test]
 fn a_folder_is_counted_again_when_a_job_changed_what_is_in_it() {

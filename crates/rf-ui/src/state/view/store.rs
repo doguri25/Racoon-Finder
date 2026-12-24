@@ -168,6 +168,11 @@ impl ViewStore {
         }
     }
 
+    /// Whether `folder` has a view that is remembered, its own or one from above.
+    pub(crate) fn knows(&self, folder: &VPath) -> bool {
+        matches!(self.source(folder), Source::Entry(_))
+    }
+
     /// Where the view of `folder` comes from.
     fn source(&self, folder: &VPath) -> Source {
         if rf_vfs::ShellPlace::of(folder) == Some(rf_vfs::ShellPlace::Computer) {

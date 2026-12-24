@@ -28,6 +28,7 @@ fn compose(items: &[PathBuf], inside: bool) -> JobSpec {
     JobSpec::ComposeNames {
         items: items.iter().map(v).collect(),
         inside,
+        given: Vec::new(),
     }
 }
 
@@ -352,6 +353,91 @@ fn a_job_that_was_cut_off_does_the_rest() {
     assert_eq!(now, JOINED);
 }
 
+/// The undo of a job that went on after a crash gives back the names the run before the crash gave
+/// too, wherever that was: before the first name, among them, and with a name left that was taken.
+#[test]
+fn the_undo_of_a_job_that_was_cut_off_is_of_all_its_names() {
+    let points = [
+        format!("{FOLDER}/{PHOTO}/{HANGUL}.txt"),
+        format!("{FOLDER}/{PHOTO}"),
+        format!("{FOLDER}/plain/{HANGUL}.txt"),
+        FOLDER.to_owned(),
+    ];
+    for taken in [false, true] {
+        if taken && !both_forms_fit() {
+            return;
+        }
+        for point in &points {
+            let f = fx();
+            let folder = split_tree(&f.src);
+            if taken {
+                std::fs::write(folder.join("한글.txt"), "whole").unwrap();
+            }
+            let before = tree(&f.src);
+            let path = v(f.src.join(point));
+            let disk = FaultyProvider::local(vec![Fault::CrashAtRename { path }]);
+            let (killed, _events) = engine(&f, &disk);
+            let id = killed.submit(compose(std::slice::from_ref(&folder), true));
+            assert!(disk.wait_crashed(WAIT));
+            std::mem::forget(killed);
+
+            let (engine, events, _, _) = restart(&f.root.join("state"), WAIT);
+            let again = engine.resubmit_recovered(id).expect("it can go on");
+            let report = wait_finished(&events, again, WAIT);
+            assert_eq!(report.failures.len(), usize::from(taken));
+            let record = report.undo.as_ref().expect("a record");
+            assert_eq!(record.item_count(), 5 - usize::from(taken), "{point}");
+            assert!(shutdown_with_grace(&engine, WAIT, WAIT));
+            let back = undo(&report);
+            assert_eq!(back.outcome, Outcome::Completed, "{:?}", back.failures);
+            assert_eq!(tree(&f.src), before, "{point} {taken}");
+        }
+    }
+}
+
+/// An item and the folder it is in, both of the job: after the folder has got its name, the item is
+/// found where it is now, by a retry and by a run after a crash.
+#[test]
+fn an_item_in_another_is_found_again() {
+    if !both_forms_fit() {
+        return;
+    }
+    let f = fx();
+    let folder = split_tree(&f.src);
+    let taken = folder.join(format!("{HANGUL}.txt"));
+    std::fs::write(folder.join("한글.txt"), "whole").unwrap();
+    let items = [folder.clone(), folder.join(PHOTO), taken];
+    let report = run(&compose(&items, false));
+    assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+    assert_eq!(report.done, totals(0, 2));
+    std::fs::remove_file(f.src.join("폴더").join("한글.txt")).unwrap();
+    let report = run(&report.retry_spec().expect("it can be tried again"));
+    assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
+    assert_eq!(report.done, totals(1, 0));
+
+    let f = fx();
+    let folder = split_tree(&f.src);
+    let items = [folder.clone(), folder.join(PHOTO), folder.join("plain")];
+    let last = f.src.join("폴더");
+    let disk = FaultyProvider::local(vec![Fault::CrashAtRename { path: v(&folder) }]);
+    let (killed, _events) = engine(&f, &disk);
+    let id = killed.submit(compose(&items, false));
+    assert!(disk.wait_crashed(WAIT));
+    std::mem::forget(killed);
+    // As if it had been cut off right after the last name.
+    std::fs::rename(&folder, &last).unwrap();
+    let (engine, events, _, _) = restart(&f.root.join("state"), WAIT);
+    let again = engine.resubmit_recovered(id).expect("it can go on");
+    let report = wait_finished(&events, again, WAIT);
+    assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
+    assert_eq!(
+        report.outputs,
+        [v(&last), v(last.join("사진")), v(last.join("plain"))]
+    );
+    assert_eq!(report.undo.as_ref().map(UndoRecord::item_count), Some(2));
+    assert!(shutdown_with_grace(&engine, WAIT, WAIT));
+}
+
 /// An undo that was cut off passes over what it had done.
 #[test]
 fn an_undo_that_was_cut_off_does_the_rest() {
@@ -368,6 +454,11 @@ fn an_undo_that_was_cut_off_does_the_rest() {
     assert_eq!(back.outcome, Outcome::Completed, "{:?}", back.failures);
     assert_eq!((back.done, back.skipped), (totals(3, 0), 2));
     assert_eq!(tree(&f.src), before);
+    // The redo is of all of them.
+    let again = undo(&back);
+    assert_eq!(again.outcome, Outcome::Completed, "{:?}", again.failures);
+    assert_eq!(again.done, totals(3, 2));
+    assert_eq!(names(&f.src), JOINED);
 }
 
 #[test]
@@ -396,6 +487,7 @@ fn an_item_of_an_archive_is_refused() {
     let spec = JobSpec::ComposeNames {
         items: vec![item.clone()],
         inside: true,
+        given: Vec::new(),
     };
     let report = run(&spec);
     assert_eq!(report.outcome, Outcome::CompletedWithErrors);

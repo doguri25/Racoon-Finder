@@ -6,7 +6,7 @@
 //! undo goes the other way round.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::iter::successors;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -19,10 +19,27 @@ use super::{
     At, Attempt, Ctx, Failed, Level, on_another_volume, other_volume, too_deep, volume_of,
 };
 use crate::report::{ItemFailure, Stage, Totals};
+use crate::spec::FolderNames;
 use crate::undo::{MovedItem, UndoRecord};
 
 /// The names that a job has given, each by the path its item had before.
 type Given = HashMap<VPath, OsString>;
+
+/// What a job has done.
+#[derive(Default)]
+struct Done {
+    /// In the order it was done.
+    items: Vec<MovedItem>,
+    given: Given,
+}
+
+impl Done {
+    fn note(&mut self, from: VPath, to: VPath) {
+        let name = to.file_name().map(OsStr::to_owned);
+        self.given.extend(name.map(|name| (from.clone(), name)));
+        self.items.push(MovedItem { from, to });
+    }
+}
 
 /// A name to give.
 struct Rename {
@@ -65,15 +82,73 @@ impl Found {
 /// off: the job goes on with that. An item of an archive is refused (`Unsupported`).
 ///
 /// The outputs are where `items` are in the end, and the record that undoes the job is
-/// [`UndoRecord::RenamedMany`], also after a cancel.
-pub(crate) fn run_compose(ctx: &mut Ctx<'_>, items: &[VPath], inside: bool) {
+/// [`UndoRecord::RenamedMany`], also after a cancel. It has what runs of the job that were cut off did
+/// of `before`, the names they were giving.
+pub(crate) fn run_compose(
+    ctx: &mut Ctx<'_>,
+    items: &[VPath],
+    inside: bool,
+    before: &[FolderNames],
+) {
+    let mut done = done_of(ctx, before);
+    compose(ctx, items, inside, &mut done);
+    // A folder has got its name after what is in it: that is somewhere else now.
+    for failure in &mut ctx.report.failures {
+        let ItemFailure { source, target, .. } = failure;
+        for path in [source, target].into_iter().flatten() {
+            *path = now_at(path, &done.given);
+        }
+    }
+    if !done.items.is_empty() {
+        ctx.report.undo = Some(UndoRecord::RenamedMany { items: done.items });
+    }
+}
+
+/// What of `before` is done: the folder has the item under its new name, and none under the old one. The
+/// folders are looked at from the outside in, each where it is now, and one that cannot be listed has
+/// nothing done in it.
+fn done_of(ctx: &Ctx<'_>, before: &[FolderNames]) -> Done {
+    let mut done = Done::default();
+    let mut listed: HashMap<VPath, HashSet<OsString>> = HashMap::new();
+    for FolderNames { folder, names } in before.iter().rev() {
+        let there = now_at(folder, &done.given);
+        let there = listed.entry(there).or_insert_with_key(|folder| {
+            let found = ctx
+                .provider(folder)
+                .and_then(|provider| ctx.list(&*provider, folder));
+            let found = found.unwrap_or_default().into_iter();
+            found.map(|entry| entry.name).collect()
+        });
+        for name in names.iter().rev() {
+            let Ok(from) = folder.join(name) else {
+                continue;
+            };
+            // A run that went on with the job had it in its plan again.
+            if done.given.contains_key(&from) || there.contains(OsStr::new(name)) {
+                continue;
+            }
+            if let Some(to) = joined(&from)
+                && to.file_name().is_some_and(|name| there.contains(name))
+            {
+                done.note(from, to);
+            }
+        }
+    }
+    done.items.reverse();
+    done
+}
+
+/// Plans and does what [`run_compose`] says, and notes in `done` what is done.
+fn compose(ctx: &mut Ctx<'_>, items: &[VPath], inside: bool, done: &mut Done) {
     let mut found = Found::default();
     let mut tops = Vec::with_capacity(items.len());
     // What is in another item first.
     let mut order: Vec<_> = items.iter().enumerate().collect();
     order.sort_by_cached_key(|(_, item)| std::cmp::Reverse(depth(item)));
     for (at, item) in order {
-        let looked = ctx.attempt(ERRORS, Some(item), None, |ctx| look(ctx, item));
+        let looked = ctx.attempt(ERRORS, Some(item), None, |ctx| {
+            look(ctx, &now_at(item, &done.given))
+        });
         let (provider, path, entry) = match looked {
             Attempt::Done(looked) => looked,
             Attempt::Skipped => continue,
@@ -93,7 +168,9 @@ pub(crate) fn run_compose(ctx: &mut Ctx<'_>, items: &[VPath], inside: bool) {
         count(&mut totals, rename.is_dir);
     }
     ctx.planned(totals);
-    let (mut items, mut given) = (Vec::new(), Given::new());
+    if !found.renames.is_empty() {
+        ctx.note_names(by_folder(&found.renames));
+    }
     for Rename { from, to, is_dir } in found.renames {
         match rename(ctx, &from, &to) {
             Attempt::Done(()) => {}
@@ -101,26 +178,35 @@ pub(crate) fn run_compose(ctx: &mut Ctx<'_>, items: &[VPath], inside: bool) {
             Attempt::Stop => break,
         }
         ctx.item_done(!is_dir, is_dir);
-        given.extend(to.file_name().map(|name| (from.clone(), name.to_owned())));
-        items.push(MovedItem { from, to });
+        done.note(from, to);
     }
     tops.sort_by_key(|(at, _)| *at);
-    let ends = tops.iter().map(|(_, path)| now_at(path, &given));
+    let ends = tops.iter().map(|(_, path)| now_at(path, &done.given));
     ctx.report.outputs.extend(ends);
-    // A folder has got its name after what is in it: that is somewhere else now.
-    for failure in &mut ctx.report.failures {
-        let ItemFailure { source, target, .. } = failure;
-        for path in [source, target].into_iter().flatten() {
-            *path = now_at(path, &given);
+}
+
+/// What `renames` change, in their order.
+fn by_folder(renames: &[Rename]) -> Vec<FolderNames> {
+    let mut folders: Vec<FolderNames> = Vec::new();
+    for rename in renames {
+        // A name that is split is text.
+        let name = rename.from.file_name().and_then(OsStr::to_str);
+        let (Some(folder), Some(name)) = (rename.from.parent(), name) else {
+            continue;
+        };
+        match folders.last_mut() {
+            Some(last) if last.folder == folder => last.names.push(name.to_owned()),
+            _ => folders.push(FolderNames {
+                folder,
+                names: vec![name.to_owned()],
+            }),
         }
     }
-    if !items.is_empty() {
-        ctx.report.undo = Some(UndoRecord::RenamedMany { items });
-    }
+    folders
 }
 
 /// Gives back the names that a job has changed, the last one first. An item that has its old name
-/// already was given it by a run that was cut off.
+/// already was given it by a run that was cut off, and is in the record as the others are.
 ///
 /// What cannot get its old name back keeps the new one, and what is in it is still looked for there.
 /// The record gives the names forth again.
@@ -147,6 +233,7 @@ pub(super) fn undo(ctx: &mut Ctx<'_>, items: &[MovedItem]) {
         if is_back(ctx, &from, &to) {
             ctx.report.skipped += 1;
             given.remove(&item.from);
+            back.push(MovedItem { from, to });
             continue;
         }
         match rename(ctx, &from, &to) {

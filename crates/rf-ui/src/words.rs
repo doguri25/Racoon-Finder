@@ -300,7 +300,11 @@ pub fn pack_problem(problem: &PackProblem) -> String {
         PackProblem::PasswordOnce => t_static("pack-wrong-password-once"),
         PackProblem::PasswordsDiffer => t_static("pack-wrong-passwords-differ"),
         PackProblem::NoPiece => t_static("pack-wrong-no-piece"),
-        PackProblem::BadPiece => t_static("pack-wrong-piece"),
+        PackProblem::BadPiece => {
+            let unit = style().thousand().pow(3);
+            let size = format_size(unit + unit / 2);
+            return t("pack-wrong-piece", &[("size", size.into())]);
+        }
     };
     words.to_owned()
 }
@@ -5380,6 +5384,7 @@ mod tests {
         let compose = JobSpec::ComposeNames {
             items: vec![path("a"), path("b")],
             inside: true,
+            given: Vec::new(),
         };
         assert_eq!(JobWork::of(&compose), JobWork::Compose);
         assert_eq!(job_detail(&compose), "항목 2개");

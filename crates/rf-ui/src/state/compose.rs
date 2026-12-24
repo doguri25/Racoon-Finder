@@ -3,6 +3,8 @@
 //! in which there may be some; a window asks ([`Confirm::compose_names`]), and a job does it
 //! (`JobSpec::ComposeNames`), with one undo for all of its names.
 
+use std::path::Path;
+
 use rf_core::{Entry, EntryKind, VPath};
 use rf_jobs::{JobReport, UndoRecord};
 use rf_vfs::composed;
@@ -45,9 +47,11 @@ impl AppState {
     }
 }
 
-/// Whether the letters of the item's name are split.
-fn is_split(entry: &Entry) -> bool {
-    composed(&entry.name).is_some()
+/// Whether the letters of the item's name are split: its own, not those of the folders it is in, which
+/// the name of a row has too in a list of what is below a folder.
+pub(crate) fn is_split(entry: &Entry) -> bool {
+    let name = Path::new(&entry.name).file_name();
+    name.is_some_and(|name| composed(name).is_some())
 }
 
 /// The items to select once the job of `report` has given names or taken them back, where they are

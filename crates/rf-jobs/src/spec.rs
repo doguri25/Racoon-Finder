@@ -188,6 +188,14 @@ pub struct Resumes {
     pub unswept: Vec<Unswept>,
 }
 
+/// Items of one folder whose letters are joined, by the names they had.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderNames {
+    /// Where the folder was then.
+    pub folder: VPath,
+    pub names: Vec<String>,
+}
+
 /// A volume a job works on, as the journal notes it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct KnownVolume {
@@ -418,6 +426,11 @@ pub enum JobSpec {
     ComposeNames {
         items: Vec<VPath>,
         inside: bool,
+        /// The names that runs of this job were giving when they were cut off
+        /// (`JobEngine::resubmit_recovered` sets it): the undo of this one is of those they gave too.
+        /// Empty, and not written, for every other job.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        given: Vec<FolderNames>,
     },
     Create {
         parent: VPath,

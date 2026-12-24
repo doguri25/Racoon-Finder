@@ -354,6 +354,7 @@ impl AppState {
                 tab.leave_when_gone();
             }
         }
+        effects.extend(self.folder_preview_wakes());
         effects
     }
 

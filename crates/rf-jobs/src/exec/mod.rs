@@ -45,7 +45,9 @@ use crate::preflight::{FsKind, IssueKind, fold_name};
 use crate::progress::{PROGRESS_INTERVAL, Progress, SPEED_WINDOW, SpeedMeter};
 use crate::report::{FailureReason, ItemFailure, JobReport, Outcome, Stage, Totals};
 use crate::resolver::{ErrorAction, PasswordAsk, Resolver};
-use crate::spec::{ConflictPolicy, ErrorPolicy, JobKind, JobSpec, Partial, TransferSpec, Verify};
+use crate::spec::{
+    ConflictPolicy, ErrorPolicy, FolderNames, JobKind, JobSpec, Partial, TransferSpec, Verify,
+};
 
 use self::away::Places;
 
@@ -239,7 +241,11 @@ fn run(ctx: &mut Ctx<'_>, spec: &JobSpec) {
         JobSpec::Delete(delete) => delete::run_delete(ctx, delete),
         JobSpec::DeleteCopies(copies) => delete::run_delete_copies(ctx, copies),
         JobSpec::Rename { from, to } => simple::run_rename(ctx, from, to),
-        JobSpec::ComposeNames { items, inside } => compose::run_compose(ctx, items, *inside),
+        JobSpec::ComposeNames {
+            items,
+            inside,
+            given,
+        } => compose::run_compose(ctx, items, *inside, given),
         JobSpec::Create { parent, name, kind } => simple::run_create(ctx, parent, name, *kind),
         JobSpec::MakeLink { links } => link::run_make_links(ctx, links),
         JobSpec::Pack(pack) => pack::run_pack(ctx, pack),
@@ -970,6 +976,18 @@ impl<'e> Ctx<'e> {
         }
     }
 
+    /// Notes in the journal that the job is about to join the letters of `names`, and waits until that is
+    /// written: a later run that goes on with the job knows from it what this one did.
+    fn note_names(&self, names: Vec<FolderNames>) {
+        if let Some(journal) = self.env.journal {
+            // The journal's own error handler has the failure.
+            let _ = journal.append_durable(Record::Names {
+                job: self.id,
+                names,
+            });
+        }
+    }
+
     /// Whether the temporary file `temp` of `source` stays though its copy `failed`, to be gone on
     /// with: the app's end cut the copy off, and the journal knows how far it is, or a drive went away,
     /// and the job copies the file again when that is back.
@@ -1204,6 +1222,15 @@ impl<'e> Ctx<'e> {
     /// folder), so an item can find there what the job itself has just put there.
     pub(crate) fn watch_own_items(&mut self) {
         self.own_items = Some(HashSet::new());
+    }
+
+    /// As [`watch_own_items`](Self::watch_own_items), when that is found out in the middle of the job;
+    /// a retry of it has to know too.
+    pub(crate) fn found_one_name(&mut self) {
+        self.report.one_name = true;
+        if self.own_items.is_none() {
+            self.watch_own_items();
+        }
     }
 
     /// Notes that the job has put an item at `path`, on a file system `fs`: a file, or a folder

@@ -626,7 +626,7 @@ fn move_dir(
             to: opened.path.clone(),
         });
     }
-    walk.mind_joined(ctx, &opened.children);
+    walk.mind_one_name(ctx, &opened.children);
     let folder = if opened.made { Folder::Made } else { to.folder };
     let here = level.enter(None);
     let origin = Rc::new(Origin::new(source.clone(), before, parent.cloned()));

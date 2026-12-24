@@ -82,6 +82,8 @@ pub(super) struct PreviewWork {
     /// The notice that the panel hid for the window's width has shown (once is enough while the
     /// window hides it by itself).
     cramped_told: bool,
+    /// A job changed what is in the folder that shows while the folders of the tabs rested.
+    recount: bool,
     /// What plays of the item (module `playing`).
     pub(super) playing: PlayingWork,
 }
@@ -358,17 +360,34 @@ impl AppState {
 
     /// A job changed what is in `folders`. The folder that shows is counted anew when that is it, or is in
     /// it; it shows as it was meanwhile.
+    ///
+    /// While the folders of the tabs rest it waits for them ([`AppState::folder_preview_wakes`]).
     pub(super) fn folder_preview_changed(&mut self, folders: &[VPath]) -> Option<Effect> {
-        let shown = self.preview.shown.as_mut()?;
+        let shown = self.preview.shown.as_mut().filter(|_| !self.quitting)?;
         let path = &shown.target.path;
         let counts = shown.target.kind == EntryKind::Dir
             && folders.iter().any(|folder| folder.starts_with(path));
-        counts.then(|| {
-            shown.generation = next_generation();
-            shown.rest = Rest::Unasked;
-            shown.renewal = Renewal::Asked;
-            Effect::Preview(shown.request(Ask::First))
-        })
+        if !counts {
+            return None;
+        }
+        if self.folders_rest {
+            self.preview.recount = true;
+            return None;
+        }
+        shown.generation = next_generation();
+        shown.rest = Rest::Unasked;
+        shown.renewal = Renewal::Asked;
+        Some(Effect::Preview(shown.request(Ask::First)))
+    }
+
+    /// The folders of the tabs rest no longer: the folder that shows is counted anew if a job changed what
+    /// is in it meanwhile.
+    pub(super) fn folder_preview_wakes(&mut self) -> Option<Effect> {
+        if !std::mem::take(&mut self.preview.recount) {
+            return None;
+        }
+        let folder = self.preview.shown.as_ref()?.target.path.clone();
+        self.folder_preview_changed(&[folder])
     }
 
     /// Asks for the size of the folder that shows, for a picture of a video, and for the frames of

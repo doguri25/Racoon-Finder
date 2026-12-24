@@ -46,9 +46,8 @@ pub(crate) struct Planned {
 #[derive(Debug)]
 pub(crate) struct Plan {
     pub items: Vec<Planned>,
-    /// Targets the pre-flight review left out, each with the first of its blocking issues; each
-    /// fails as `Stage::Preflight` and is not written.
-    pub blocked: Rc<HashMap<VPath, IssueKind>>,
+    /// What the pre-flight review left out; each fails as `Stage::Preflight` and is not written.
+    pub blocked: Rc<Blocked>,
     /// Where earlier runs of the job have put the items that are not among `items` any more.
     pub moved: Vec<VPath>,
     /// A move that copies instead and deletes no source, because the folder of one of its
@@ -139,7 +138,7 @@ pub(crate) fn scan_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) -> Option<Pl
         };
         survey.joins = joins;
         if planned.rename {
-            survey.count_alone(&planned.entry, &item.target, scanned.folder);
+            survey.count_alone(&item.source, &planned.entry, &item.target, scanned.folder);
         } else {
             let before = survey.totals.bytes;
             let walked = survey.walk(
@@ -162,9 +161,10 @@ pub(crate) fn scan_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) -> Option<Pl
     }
     survey.check_space(ctx);
     survey.check_inflation();
+    ctx.report.one_name = survey.one_name || spec.repeats_a_name();
     ctx.report.issues = survey.issues;
     ctx.planned(survey.totals);
-    let blocked = Rc::new(review(ctx)?);
+    let blocked = Rc::new(review(ctx, survey.blocked)?);
     Some(Plan {
         items,
         blocked,
@@ -306,35 +306,27 @@ fn lands_inside(source: &VPath, target: &VPath, fs: FsKind) -> bool {
 }
 
 /// Asks the resolver about the issues in the report, if there are any and the job may ask
-/// (a job that may not goes on as planned). The answer gives the targets to leave out: none to
-/// go on, those with a blocking issue other than a lack of space to skip them. `None` when the
-/// answer cancels the job, which cancels its control.
-fn review(ctx: &mut Ctx<'_>) -> Option<HashMap<VPath, IssueKind>> {
-    let mut blocked = HashMap::new();
+/// (a job that may not goes on as planned). The answer gives the items to leave out: none to
+/// go on, those of `blocked` to skip them. `None` when the answer cancels the job, which cancels its
+/// control.
+fn review(ctx: &mut Ctx<'_>, blocked: Blocked) -> Option<Blocked> {
     if ctx.report.issues.is_empty() || !ctx.interactive {
-        return Some(blocked);
+        return Some(Blocked::new());
     }
     let answer = ctx.waiting(|| ctx.env.resolver.preflight(ctx.id, &ctx.report.issues));
     match answer {
-        PreflightAnswer::Proceed => {}
-        PreflightAnswer::SkipBlocked => {
-            let skipped = ctx.report.issues.iter().filter(|issue| {
-                issue.kind.severity() == Severity::Blocking
-                    && !matches!(issue.kind, IssueKind::NotEnoughSpace { .. })
-            });
-            for issue in skipped {
-                blocked
-                    .entry(issue.target.clone())
-                    .or_insert_with(|| issue.kind.clone());
-            }
-        }
+        PreflightAnswer::Proceed => Some(Blocked::new()),
+        PreflightAnswer::SkipBlocked => Some(blocked),
         PreflightAnswer::Cancel => {
             ctx.env.control.cancel();
-            return None;
+            None
         }
     }
-    Some(blocked)
 }
+
+/// The items whose names or sizes their target cannot take, by their planned target and their source,
+/// each with the first issue of it. Two items can have one target, and only the second an issue there.
+pub(crate) type Blocked = HashMap<(VPath, VPath), IssueKind>;
 
 /// A top-level target folder: the file system it is on and the bytes the job copies into it.
 #[derive(Debug)]
@@ -370,6 +362,10 @@ struct Survey {
     /// The names going into each target folder, for each kind of file system.
     cases: HashMap<FsKind, CaseIndex>,
     issues: Vec<Issue>,
+    /// What has a blocking one of those.
+    blocked: Blocked,
+    /// Whether two items have one name in one folder.
+    one_name: bool,
     totals: Totals,
 }
 
@@ -383,6 +379,8 @@ impl Survey {
             packed: Vec::new(),
             cases: HashMap::new(),
             issues: Vec::new(),
+            blocked: Blocked::new(),
+            one_name: false,
             totals: Totals::default(),
         }
     }
@@ -424,6 +422,7 @@ impl Survey {
         if level.depth() > MAX_DEPTH {
             return Ok(());
         }
+        let item = source;
         let (source, entry) = if entry.kind == EntryKind::Symlink && self.follow {
             match follow_link(src, source) {
                 Ok((_, found))
@@ -452,14 +451,14 @@ impl Survey {
                 let more = still_needs(ctx, &source, size, &entry, target);
                 let needed = &mut self.folders[folder].needed;
                 *needed = needed.saturating_add(more);
-                self.check(target, fs);
+                self.check(item, target, fs);
                 if let Some(kind) = check_size(size, fs) {
-                    self.issue(target, kind);
+                    self.issue(item, target, kind);
                 }
             }
             EntryKind::Dir => {
                 self.totals.dirs += 1;
-                self.check(target, fs);
+                self.check(item, target, fs);
                 ctx.check()?;
                 let children = match ctx.list(src, &source) {
                     Ok(children) => children,
@@ -489,22 +488,22 @@ impl Survey {
         Ok(())
     }
 
-    /// Counts `entry`, which a move takes to `target` in the top-level folder number `folder`
-    /// with one rename, as one file or folder of no bytes, and checks its name. What is under
-    /// it is on that file system already, and is not walked.
-    fn count_alone(&mut self, entry: &Entry, target: &VPath, folder: usize) {
+    /// Counts `entry`, the item `source`, which a move takes to `target` in the top-level folder
+    /// number `folder` with one rename, as one file or folder of no bytes, and checks its name. What is
+    /// under it is on that file system already, and is not walked.
+    fn count_alone(&mut self, source: &VPath, entry: &Entry, target: &VPath, folder: usize) {
         if entry.kind == EntryKind::Dir {
             self.totals.dirs += 1;
         } else {
             self.totals.files += 1;
         }
         let fs = self.folders[folder].fs;
-        self.check(target, fs);
+        self.check(source, target, fs);
     }
 
-    /// Checks the name and the whole path of `target` on `fs`, and its name against the other
-    /// names that go into the same folder.
-    fn check(&mut self, target: &VPath, fs: FsKind) {
+    /// Checks the name and the whole path of `target`, where `source` goes, on `fs`, and its name
+    /// against the other names that go into the same folder.
+    fn check(&mut self, source: &VPath, target: &VPath, fs: FsKind) {
         let Some(name) = target.file_name() else {
             return;
         };
@@ -512,16 +511,23 @@ impl Survey {
         found.extend(check_path_len(target, self.os));
         if let Some(parent) = target.parent() {
             let index = self.cases.entry(fs).or_insert_with(|| CaseIndex::new(fs));
-            if let Some(other) = index.insert(&parent, name) {
-                found.push(IssueKind::CaseCollision { other });
+            if let Some(other) = index.note(&parent, name) {
+                self.one_name = true;
+                if other != name {
+                    found.push(IssueKind::CaseCollision { other });
+                }
             }
         }
         for kind in found {
-            self.issue(target, kind);
+            self.issue(source, target, kind);
         }
     }
 
-    fn issue(&mut self, target: &VPath, kind: IssueKind) {
+    fn issue(&mut self, source: &VPath, target: &VPath, kind: IssueKind) {
+        if kind.severity() == Severity::Blocking {
+            let item = (target.clone(), source.clone());
+            self.blocked.entry(item).or_insert_with(|| kind.clone());
+        }
         self.issues.push(Issue {
             target: target.clone(),
             kind,

@@ -543,13 +543,22 @@ impl ShownColumn {
 
     /// `column`, `width` logical pixels wide, between [`MIN_COLUMN_WIDTH`] and [`MAX_COLUMN_WIDTH`]. At
     /// 0 and at its default width it is as [`ShownColumn::new`] makes it, and goes on with the dates when
-    /// they are written otherwise. So it does at the width a date column had before 0.12.0, which wrote
-    /// the width of every column.
+    /// they are written otherwise.
     pub fn sized(column: Column, width: u32) -> ShownColumn {
-        let usual = [0, column.own_width(), column.default_width()].contains(&width);
+        let usual = [0, column.default_width()].contains(&width);
         ShownColumn {
             column,
             chosen: (!usual).then(|| width.clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH)),
+        }
+    }
+
+    /// `column` at the width that the settings say. Versions before 0.12.0 wrote the width of every column,
+    /// so one that has the width it had there goes on with the dates, as at its default width now.
+    pub fn saved(column: Column, width: u32) -> ShownColumn {
+        if width == column.own_width() {
+            ShownColumn::new(column)
+        } else {
+            ShownColumn::sized(column, width)
         }
     }
 
@@ -558,9 +567,12 @@ impl ShownColumn {
         self.chosen.unwrap_or_else(|| self.column.default_width())
     }
 
-    /// The width the user gave it; 0 for its default.
-    pub fn chosen_width(&self) -> u32 {
-        self.chosen.unwrap_or(0)
+    /// The width the user gave it, as the settings say it; 0 for its default. The one that
+    /// [`ShownColumn::saved`] takes for the default is a pixel wider there.
+    pub fn width_to_save(&self) -> u32 {
+        let own = self.column.own_width();
+        self.chosen
+            .map_or(0, |width| width + u32::from(width == own))
     }
 }
 

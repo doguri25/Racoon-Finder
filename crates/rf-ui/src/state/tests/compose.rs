@@ -4,6 +4,7 @@
 use rf_jobs::{JobSpec, MovedItem, Outcome, UndoRecord};
 use rf_vfs::Change;
 
+use super::deep::{a_file, choose as choose_below, flat};
 use super::drag::the_submit;
 use super::jobs::finish;
 use super::*;
@@ -15,6 +16,14 @@ const SPLIT: &str = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}";
 
 fn at(name: &str) -> VPath {
     folder("a").join(name).expect("a name")
+}
+
+fn joining(items: Vec<VPath>, inside: bool) -> JobSpec {
+    JobSpec::ComposeNames {
+        items,
+        inside,
+        given: Vec::new(),
+    }
 }
 
 /// Two files with split names, one with a whole name, and a folder.
@@ -38,6 +47,28 @@ fn window_asked(state: &AppState) -> &Confirm {
     match state.modal() {
         Some(Modal::Confirm(confirm)) => confirm,
         other => panic!("a question, got {other:?}"),
+    }
+}
+
+/// In a list of what is below a folder the name of a row has the folders it is in too.
+#[test]
+fn only_the_items_own_name_counts_in_a_list_of_what_is_below() {
+    let [whole, split] = [format!("{SPLIT}/whole.txt"), format!("docs/{SPLIT}.txt")];
+    let mut state = flat(vec![a_file(&whole), a_file(&split)]);
+    let models = crate::ui_bridge::PaneModels::default();
+    models.set_mark_split_names(true);
+    let view = models.view(&state.panes()[LEFT], true);
+    let marked: Vec<(String, bool)> = slint::Model::iter(&view.rows)
+        .map(|row| (row.name.to_string(), row.split))
+        .collect();
+    assert_eq!(marked.len(), 2);
+    for (name, split) in marked {
+        assert_eq!(split, name != "whole.txt", "{name}");
+    }
+    for (name, offered) in [(&whole, false), (&split, true)] {
+        choose_below(&mut state, &[name]);
+        let entries = state.target_entries(LEFT);
+        assert_eq!(state.joins_names(LEFT, &entries), offered, "{name}");
     }
 }
 
@@ -71,7 +102,7 @@ fn the_window_says_how_many() {
     let (spec, side) = the_submit(&state.confirm_accepted());
     let items = vec![at(&split[0]), at(&split[1]), at("whole")];
     let inside = false;
-    assert_eq!(spec, JobSpec::ComposeNames { items, inside });
+    assert_eq!(spec, joining(items, inside));
     assert_eq!((side, state.modal()), (Some(LEFT), None));
 }
 
@@ -90,7 +121,7 @@ fn what_is_in_the_folders_is_joined_when_the_user_wants_it() {
         }
         let (spec, _) = the_submit(&state.confirm_accepted());
         let items = vec![at("docs"), at(&split[0])];
-        assert_eq!(spec, JobSpec::ComposeNames { items, inside });
+        assert_eq!(spec, joining(items, inside));
     }
     // With folders alone the window is about what is in them, and there is nothing to choose.
     choose(&mut state, &["docs"]);
@@ -100,7 +131,7 @@ fn what_is_in_the_folders_is_joined_when_the_user_wants_it() {
     assert_eq!(window.check, "");
     let (spec, _) = the_submit(&state.confirm_accepted());
     let (items, inside) = (vec![at("docs")], true);
-    assert_eq!(spec, JobSpec::ComposeNames { items, inside });
+    assert_eq!(spec, joining(items, inside));
 }
 
 /// The words of the toast of `effects`, and what its button says.
@@ -173,10 +204,7 @@ fn the_joined_items_stay_selected() {
 #[test]
 fn a_job_that_found_nothing_to_join_says_so() {
     let (mut state, _) = window();
-    let spec = JobSpec::ComposeNames {
-        items: vec![at("docs")],
-        inside: true,
-    };
+    let spec = joining(vec![at("docs")], true);
     let effects = finish(&mut state, 1, &spec, JobWork::Compose, |report| {
         report.outputs = vec![at("docs")];
     });
