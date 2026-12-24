@@ -281,18 +281,22 @@ mod tests {
     #[test]
     fn the_places_of_the_items_are_read() {
         let places = read(SAMPLE).unwrap();
-        let place = |item: &str| places[item].to_str().unwrap();
-        assert_eq!(place("a.txt"), "Users/me/Desktop/a.txt");
-        // The second of its name has another one in the trash.
-        assert_eq!(place("a 12.34.56.txt"), "Users/me/Documents/일/a.txt");
-        assert_eq!(place("사진"), "Users/me/사진 모음/사진");
-        // At the top of the volume.
-        assert_eq!(place("top.txt"), "top.txt");
+        let expected = [
+            ("a.txt", "Users/me/Desktop/a.txt"),
+            // The second of its name has another one in the trash.
+            ("a 12.34.56.txt", "Users/me/Documents/일/a.txt"),
+            ("사진", "Users/me/사진 모음/사진"),
+            // At the top of the volume.
+            ("top.txt", "top.txt"),
+        ];
+        for (item, place) in expected {
+            assert_eq!(places[item], Path::new(place));
+        }
         // One that was moved here by hand has no place, nor has one with half of it, or a wrong one.
         for name in ["moved.txt", "half.txt", "up.txt", "slash.txt"] {
             assert!(!places.contains_key(name), "{name}");
         }
-        assert_eq!(places.len(), 4);
+        assert_eq!(places.len(), expected.len());
     }
 
     #[test]
