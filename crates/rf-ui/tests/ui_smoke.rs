@@ -27,13 +27,14 @@ use rf_ui::theme;
 use rf_ui::tree::Tree;
 use rf_ui::ui_bridge::{self, FileRows, PaneModels, RecentBlock, RecentFolder, RowSlot, TreeRows};
 use rf_ui::{
-    ConfirmView, ConflictView, DialogKind, DragPointer, DropPlace, ErrorView, FactRow, FileRow,
-    FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph,
-    JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PackView, PaneView,
-    PasswordView, PatternView, PdfArea, PdfHeadingView, PdfPageView, PdfPicture, PdfSmallView,
-    PdfWindow, PhotoAct, PhotoFact, PhotoWindow, PickTarget, PickView, Playback, PlayerView,
-    PreflightView, PreviewKind, PreviewLine, PreviewView, PropertiesView, RecentRowView,
-    RecoveryView, SearchView, StatusFit, TextLineView, TextWindow, Theme, VisitEntry,
+    ConfirmView, ConflictView, DialogKind, DocumentPlace, DragPointer, DropPlace, ErrorView,
+    FactRow, FileRow, FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, IconLines,
+    ItemMenu, JobGraph, JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView,
+    PackView, PaneView, PasswordView, PatternView, PdfArea, PdfHeadingView, PdfPageView,
+    PdfPicture, PdfSmallView, PdfWindow, PhotoAct, PhotoFact, PhotoWindow, PickTarget, PickView,
+    Playback, PlayerView, PreflightView, PreviewKind, PreviewLine, PreviewView, PropertiesView,
+    RecentRowView, RecoveryView, SearchView, StatusFit, TextLineView, TextWindow, Theme,
+    VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -9397,6 +9398,77 @@ fn a_song_shows_its_cover_and_its_names() {
     );
     assert_eq!(why.len(), 1);
     assert_eq!(labelled(&window, "재생", AccessibleRole::Button).len(), 1);
+}
+
+#[test]
+fn a_document_fills_its_room_and_turns() {
+    let window = window();
+    let calls = Calls::default();
+    let rooms = Rc::new(RefCell::new(Vec::new()));
+    let place = window.global::<DocumentPlace<'_>>();
+    let record = Rc::clone(&rooms);
+    place.on_room(move |wide, across, down| record.borrow_mut().push((wide, across, down)));
+    let record = calls.clone();
+    place.on_wheel(move |delta| record.note(format!("wheel {delta}")));
+    let record = calls.clone();
+    place.on_key(move |text| record.note(format!("key {}", text.as_str().escape_unicode())));
+
+    // While its program starts, the panel says so and tells how large the document may be.
+    let opening = "문서를 여는 중입니다";
+    window.set_preview(preview_of(PreviewKind::Document, "보고서.docx", opening));
+    window.set_show_preview(true);
+    settle();
+    let shows = |text: &str, role| labelled(&window, text, role);
+    assert_eq!(shows(opening, AccessibleRole::Text).len(), 1);
+    assert_eq!(shows("보고서.docx", AccessibleRole::Image).len(), 0);
+    // Quick look has a room of its own.
+    let room = |wide: bool| {
+        let rooms = rooms.borrow();
+        let told = rooms.iter().rfind(|(of, _, _)| *of == wide);
+        told.map(|(_, across, down)| (*across, *down))
+            .expect("a room")
+    };
+    let (across, down) = room(false);
+    assert!(across > 100 && down > 100, "{across} {down}");
+    assert!(room(true).0 > across, "{:?} {across}", room(true));
+    // Its picture fills that, pixel for pixel; one for a smaller room meanwhile fills the width.
+    let side = |side: i32| u32::try_from(side).expect("a length");
+    for part in [1, 2] {
+        window.set_preview(PreviewView {
+            image: picture(side(across) / part, side(down) / part),
+            ..preview_of(PreviewKind::Document, "보고서.docx", "")
+        });
+        settle();
+        let shown = shows("보고서.docx", AccessibleRole::Image);
+        assert_eq!(shown.len(), 1);
+        #[expect(clippy::cast_precision_loss, reason = "a length in the window")]
+        let width = across as f32;
+        assert!((shown[0].size().width - width).abs() < 1.5);
+    }
+    assert_eq!(shows(opening, AccessibleRole::Text).len(), 0);
+
+    let shown = shows("보고서.docx", AccessibleRole::Image);
+    let (x, y) = middle(&shown[0]);
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(x, y),
+            delta_x: 0.0,
+            delta_y: -60.0,
+        });
+    assert_eq!(calls.take(), ["wheel -60"]);
+
+    // Its keys turn the document in quick look.
+    window.set_show_preview(false);
+    window.set_quick_look(true);
+    settle();
+    let [page_down, home, left] =
+        [Key::PageDown, Key::Home, Key::LeftArrow].map(|key| char::from(key).to_string());
+    for key in [&page_down, &home, &left] {
+        chord(&window, &[key]);
+    }
+    let said = [page_down, home].map(|key| format!("key {}", key.escape_unicode()));
+    assert_eq!(calls.take(), said);
 }
 
 #[test]

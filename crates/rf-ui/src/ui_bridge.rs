@@ -50,7 +50,7 @@ use crate::pack::{PackDraft, PackField, Split};
 use crate::pane::{Asked, Deep, Flat, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
 use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, validate};
 use crate::places::{Place, PlaceKind, recent_slot};
-use crate::preview::{FontPreview, PreviewContent};
+use crate::preview::{DocumentPreview, Drawer, FontPreview, PreviewContent};
 use crate::properties::{self, Properties, Verdict};
 use crate::search::{SearchError, SearchField, SearchKind};
 use crate::selection::Selection;
@@ -2711,6 +2711,9 @@ impl PreviewModels {
                 PreviewContent::Image(image) => image.frames.len(),
                 // Its picture may come after the rest.
                 PreviewContent::Media(media) => usize::from(media.still.is_some()),
+                PreviewContent::Document(DocumentPreview::Drawn { picture, .. }) => {
+                    usize::from(picture.is_some())
+                }
                 _ => 0,
             };
             Some((shown.generation, frames, shown.frame))
@@ -2725,6 +2728,10 @@ impl PreviewModels {
                     }
                     | PreviewContent::Font(FontPreview {
                         letters: Some(page),
+                        ..
+                    })
+                    | PreviewContent::Document(DocumentPreview::Drawn {
+                        picture: Some(page),
                         ..
                     }),
                 ) => slint::Image::from_rgba8(page.pixels.clone()),
@@ -2794,6 +2801,26 @@ impl PreviewModels {
     }
 }
 
+/// The same of a document of another program.
+fn document_kind_and_note(document: &DocumentPreview) -> (PreviewKind, String) {
+    let (kind, note) = match document {
+        DocumentPreview::Nobody => (PreviewKind::Plain, words::preview_document_nobody()),
+        DocumentPreview::FromInternet => (PreviewKind::Plain, words::preview_document_internet()),
+        DocumentPreview::Drawn { by, picture, ended } => match (by, picture) {
+            (Drawer::System, None) => (PreviewKind::Loading, words::preview_document_opening()),
+            (Drawer::System, Some(_)) => (PreviewKind::Image, words::preview_document_page()),
+            (Drawer::Program(_), None) => {
+                (PreviewKind::Document, words::preview_document_opening())
+            }
+            (Drawer::Program(_), Some(_)) if *ended => {
+                (PreviewKind::Document, words::preview_document_ended())
+            }
+            (Drawer::Program(_), Some(_)) => (PreviewKind::Document, ""),
+        },
+    };
+    (kind, note.to_owned())
+}
+
 /// As what `content` shows, and what is said under it.
 fn kind_and_note(content: Option<&PreviewContent>) -> (PreviewKind, String) {
     match content {
@@ -2834,6 +2861,7 @@ fn kind_and_note(content: Option<&PreviewContent>) -> (PreviewKind, String) {
         Some(PreviewContent::Media(media)) => {
             (PreviewKind::Media, words::preview_media(&media.about))
         }
+        Some(PreviewContent::Document(document)) => document_kind_and_note(document),
         Some(PreviewContent::Font(font)) => {
             let kind = if font.letters.is_some() {
                 PreviewKind::Image

@@ -156,8 +156,8 @@ pub use panel::PanelButton;
 pub use playing::{PLAYER_STEP, PlayerAsk, PlayerShown};
 pub use pointer::{DOUBLE_CLICK, RowPress, SWIPE_DISTANCE, SlowClick, SlowTarget};
 pub use preview::{
-    PREVIEW_MAX_WIDTH, PREVIEW_MIN_WIDTH, PREVIEW_MIN_WINDOW, PREVIEW_SHARE, PreviewShown,
-    preview_width,
+    DocumentOrder, PREVIEW_MAX_WIDTH, PREVIEW_MIN_WIDTH, PREVIEW_MIN_WINDOW, PREVIEW_SHARE,
+    PreviewShown, preview_width,
 };
 pub use removal::{RemovalStop, RemovalWork};
 pub use requests::{StartPlace, asked_target, place_of, start_place};
@@ -206,8 +206,12 @@ pub enum Effect {
     /// asked for before ([`make_preview`](crate::preview::make_preview)), then hand it to
     /// [`AppState::previewed`].
     Preview(PreviewRequest),
-    /// Stop the preview asked for last: nothing it would show shows any more.
+    /// Stop the preview asked for last: nothing it would show shows any more, nor what a program
+    /// draws of a document.
     StopPreview,
+    /// Something for the program that draws the document in the preview. What becomes of it goes to
+    /// [`AppState::document_news`].
+    Document(DocumentOrder),
     /// Something for the player of the sound or the video that shows (module `playing`).
     Player(PlayerAsk),
     /// Find out on the measure worker what the properties window's listing does not tell

@@ -145,6 +145,7 @@ mod asked;
 mod beside;
 pub mod clipboard;
 mod collections;
+mod document;
 mod drops;
 mod eject;
 mod formats;
@@ -994,6 +995,7 @@ fn connect(window: &MainWindow, id: WindowId) {
     window.connect_panel(id);
     connect_quick_look(window, id);
     playing::connect_player(window, id);
+    document::connect_document(window, id);
     window.on_split_changed(move |share| {
         with(id, |c| {
             c.update(|state| {
@@ -2500,6 +2502,7 @@ pub struct Controller {
     matcher: Matcher,
     /// Makes the previews of the preview panel and quick look, the newest request only.
     previewer: Previewer,
+    documents: document::Documents,
     /// The models of the preview's view.
     preview: PreviewModels,
     /// Runs until the next frame of the animation in quick look.
@@ -2753,6 +2756,7 @@ impl Controller {
             sorter: sorter_for(id),
             matcher: matcher_for(id),
             previewer: previewer(id, shared.files.readable()),
+            documents: document::Documents::new(id, &shared.files),
             preview: PreviewModels::of(window),
             frame_timer: slint::Timer::default(),
             player: playing::PlayerPlace::new(),
@@ -4386,7 +4390,7 @@ impl Controller {
                 Effect::ShowPhotos(photos) => self.show_photos(photos),
                 Effect::ShowText(path) => self.show_text(path),
                 Effect::ShowPdf(path) => self.show_pdf(path),
-                Effect::Player(ask) => self.player_work(ask),
+                Effect::Player(_) | Effect::Document(_) => self.preview_work(effect),
                 Effect::CloseWindow | Effect::AskQuit | Effect::Quit => self.leave(&effect),
                 Effect::CheckTrash { .. }
                 | Effect::CheckCopies { .. }
@@ -4477,6 +4481,17 @@ impl Controller {
         }
         // Any change may be one the settings keep (a tab, the hidden items, a recent target).
         self.plan_save();
+    }
+
+    /// What plays or is drawn in the preview by something of its own: a player, or the program of a
+    /// document.
+    fn preview_work(&self, effect: Effect) {
+        match effect {
+            Effect::Player(ask) => self.player_work(ask),
+            Effect::Document(order) => self.document_work(order),
+            // [`Controller::apply`] gives it no other one.
+            _ => {}
+        }
     }
 
     /// Closes the window or ends the app, after the turn of the event loop that asks for it unless
@@ -4627,6 +4642,7 @@ impl Controller {
             | Effect::MatchNames(_)
             | Effect::Preview(_)
             | Effect::StopPreview
+            | Effect::Document(_)
             | Effect::Measure(_)
             | Effect::StopMeasure
             | Effect::Hash(_)
@@ -4831,6 +4847,7 @@ impl Controller {
             | Effect::MatchNames(_)
             | Effect::Preview(_)
             | Effect::StopPreview
+            | Effect::Document(_)
             | Effect::Measure(_)
             | Effect::StopMeasure
             | Effect::Hash(_)
@@ -5122,6 +5139,7 @@ impl Controller {
             &self.tz.borrow(),
         ));
         self.show_player(window, state);
+        self.documents.follow_place(state.quick_look_open());
         let visible = window.window().is_visible();
         let Some(due) = state.preview_frame_due().filter(|_| visible) else {
             return self.frame_timer.stop();
@@ -5271,8 +5289,14 @@ impl Controller {
             Effect::MatchNames(request) => {
                 let _ = self.matcher.submit(request);
             }
-            Effect::Preview(request) => self.preview_on_worker(request),
-            Effect::StopPreview => self.previewer.stop(),
+            Effect::Preview(request) => {
+                self.documents.leave_all_but(Some(request.generation));
+                self.preview_on_worker(request);
+            }
+            Effect::StopPreview => {
+                self.documents.leave_all_but(None);
+                self.previewer.stop();
+            }
             // As a sort; the properties window says so.
             Effect::Measure(request) => {
                 let _ = self.measurer.submit(request);

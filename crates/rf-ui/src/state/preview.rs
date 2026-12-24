@@ -31,6 +31,10 @@
 //! it was until the answer comes: what plays goes on. So is a folder once a job has changed something in
 //! it, which its own entry need not tell ([`AppState::folder_preview_changed`]).
 //!
+//! A document of another program shows once that program has drawn it: it is asked to
+//! ([`DocumentOrder::Show`]) and tells what it draws ([`AppState::document_news`]) for as long as the
+//! document shows. The end of that is [`Effect::StopPreview`], or the request for another item.
+//!
 //! Quick look opens on Space (and ⌘Y on macOS; while a name is being typed Space types, see
 //! `keys::pane_command`) over the item, and takes every key while it shows
 //! ([`AppState::quick_look_key`]): ← and → put the cursor on the file before or after, in the
@@ -43,6 +47,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use rf_archive::Format;
 use rf_core::{Attributes, Entry, EntryKind, VPath};
+use rf_platform::document::Turn;
 use rf_preview::PictureKind;
 use rf_preview::media::MediaKind;
 use rf_vfs::VisibilityFilter;
@@ -52,7 +57,10 @@ use super::playing::PlayingWork;
 use super::{AppState, Effect};
 use crate::keys::QuickLookKey;
 use crate::pane::{TabPlace, next_generation};
-use crate::preview::{Ask, PreviewContent, PreviewRequest, Previewed};
+use crate::preview::{
+    Ask, DocumentAsk, DocumentNews, DocumentPreview, Drawer, PreviewContent, PreviewRequest,
+    Previewed,
+};
 use crate::selection::Pick;
 use crate::words;
 
@@ -69,6 +77,14 @@ pub const PREVIEW_MAX_WIDTH: f32 = 360.0;
 pub fn preview_width(window_width: f32) -> Option<f32> {
     (window_width >= PREVIEW_MIN_WINDOW)
         .then(|| (window_width * PREVIEW_SHARE).clamp(PREVIEW_MIN_WIDTH, PREVIEW_MAX_WIDTH))
+}
+
+/// Something for the program that draws the document that shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DocumentOrder {
+    /// It is to draw this one, in the place of the one before.
+    Show(DocumentAsk),
+    Turn(Turn),
 }
 
 /// What the preview shows, where quick look opened, and whether the window has room for the
@@ -108,6 +124,8 @@ struct Shown {
     content: Option<PreviewContent>,
     rest: Rest,
     renewal: Renewal,
+    /// How many pictures of a document came.
+    pictures: usize,
 }
 
 /// How far a sound, a video or a folder that changed while it shows is made anew.
@@ -141,9 +159,22 @@ impl Shown {
             && !target.online_only
     }
 
-    /// Whether a worker makes something of it.
+    /// Whether a worker makes something of it, or a program draws it.
     fn waits(&self) -> bool {
-        self.content.is_none() || self.rest == Rest::Asked || self.renewal == Renewal::Asked
+        self.content.is_none()
+            || self.rest == Rest::Asked
+            || self.renewal == Renewal::Asked
+            || self.is_drawn_by_a_program()
+    }
+
+    fn is_drawn_by_a_program(&self) -> bool {
+        matches!(
+            self.content,
+            Some(PreviewContent::Document(DocumentPreview::Drawn {
+                by: Drawer::Program(_),
+                ..
+            }))
+        )
     }
 
     /// The frames of the animation, and the one that shows.
@@ -196,7 +227,8 @@ pub struct PreviewShown<'a> {
     pub content: Option<&'a PreviewContent>,
     /// The generation of the item's request: a new one for every item shown.
     pub generation: u64,
-    /// The number of the frame that shows of an animation, among those of its image.
+    /// The number of the frame that shows of an animation, among those of its image; how many
+    /// pictures came so far of a document that a program draws.
     pub frame: usize,
 }
 
@@ -209,6 +241,7 @@ impl AppState {
             content: shown.content.as_ref(),
             generation: shown.generation,
             frame: match shown.rest {
+                _ if shown.pictures > 0 => shown.pictures,
                 Rest::Known(playing) => playing.frame(),
                 _ => 0,
             },
@@ -352,6 +385,7 @@ impl AppState {
             content,
             rest: Rest::default(),
             renewal: Renewal::None,
+            pictures: 0,
         };
         if shown.content.is_none() {
             effects.push(Effect::Preview(shown.request(Ask::First)));
@@ -392,8 +426,8 @@ impl AppState {
         self.folder_preview_changed(&[folder])
     }
 
-    /// Asks for the size of the folder that shows, for a picture of a video, and for the frames of
-    /// the picture in quick look, when it can be an animation; lets them go once quick look has
+    /// Asks for the size of the folder that shows, for a picture of a video or a document, and for the
+    /// frames of the picture in quick look, when it can be an animation; lets them go once quick look has
     /// closed.
     fn follow_rest(&mut self) -> Vec<Effect> {
         let open = self.preview.quick_look.is_some();
@@ -412,6 +446,28 @@ impl AppState {
                     && shown.target.path.as_local().is_some() =>
             {
                 Ask::Still
+            }
+            Some(PreviewContent::Document(DocumentPreview::Drawn { by, .. })) => {
+                // In a window that waits out of sight no program is kept for it; what it drew stays.
+                if self.folders_rest && *by != Drawer::System {
+                    return match std::mem::take(&mut shown.rest) {
+                        Rest::Unasked => Vec::new(),
+                        _ => vec![Effect::StopPreview],
+                    };
+                }
+                if shown.rest != Rest::Unasked {
+                    return Vec::new();
+                }
+                let Drawer::Program(handler) = by else {
+                    shown.rest = Rest::Asked;
+                    return vec![Effect::Preview(shown.request(Ask::Page))];
+                };
+                shown.rest = Rest::Known(Playing::default());
+                return vec![Effect::Document(DocumentOrder::Show(DocumentAsk {
+                    generation: shown.generation,
+                    path: shown.target.path.clone(),
+                    handler: handler.clone(),
+                }))];
             }
             Some(PreviewContent::Image(image)) if !open => {
                 image.frames = Vec::new();
@@ -466,6 +522,12 @@ impl AppState {
                 (Some(PreviewContent::Media(media)), PreviewContent::Image(still)) => {
                     media.still = Some(still);
                 }
+                (Some(PreviewContent::Document(document)), page) => match (document, page) {
+                    (DocumentPreview::Drawn { picture, .. }, PreviewContent::Image(page)) => {
+                        *picture = Some(page);
+                    }
+                    _ => shown.content = Some(PreviewContent::Unavailable),
+                },
                 (content, PreviewContent::Image(image)) if !image.frames.is_empty() => {
                     shown.rest = Rest::Known(Playing::start(&image.frames, now));
                     *content = Some(PreviewContent::Image(image));
@@ -474,6 +536,39 @@ impl AppState {
                 // There is nothing more of it.
                 _ => {}
             }
+        }
+        Vec::new()
+    }
+
+    /// What becomes of the document that a program draws: only of the one that shows, by its
+    /// generation.
+    pub fn document_news(&mut self, generation: u64, news: DocumentNews) -> Vec<Effect> {
+        let shown = self.preview.shown.as_mut();
+        let Some(shown) = shown.filter(|shown| shown.generation == generation) else {
+            return Vec::new();
+        };
+        if let Some(PreviewContent::Document(DocumentPreview::Drawn { picture, ended, .. })) =
+            &mut shown.content
+        {
+            match news {
+                DocumentNews::Picture(now) => {
+                    *picture = Some(now);
+                    // It may be drawn again, after a rest.
+                    *ended = false;
+                    shown.pictures += 1;
+                }
+                DocumentNews::Over(_) if picture.is_some() => *ended = true,
+                DocumentNews::Over(content) => shown.content = Some(content),
+            }
+        }
+        Vec::new()
+    }
+
+    /// Goes somewhere else in the document that shows, when a program draws it.
+    pub fn turn_document(&mut self, turn: Turn) -> Vec<Effect> {
+        let shown = self.preview.shown.as_ref();
+        if shown.is_some_and(Shown::is_drawn_by_a_program) {
+            return vec![Effect::Document(DocumentOrder::Turn(turn))];
         }
         Vec::new()
     }

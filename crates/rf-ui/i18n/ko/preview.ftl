@@ -28,6 +28,13 @@ preview-bytes = 16진수
 preview-no-codec = 이 그림을 읽는 코덱이 없습니다
 # Windows에서.
 preview-no-codec-windows = 이 그림을 읽는 코덱이 없습니다. HEIC와 AVIF는 Microsoft Store의 HEIF 이미지 확장과 HEVC·AV1 비디오 확장이 있어야 보입니다
+preview-document-opening = 문서를 여는 중입니다
+# macOS가 그리는 것은 문서의 첫 쪽뿐이다.
+preview-document-page = 첫 쪽
+preview-document-nobody = 이 컴퓨터에는 이 문서를 미리 보여 주는 프로그램이 없습니다
+# '차단 해제'는 Windows의 속성 창에 있는 말이다.
+preview-document-internet = 인터넷에서 받은 문서는 미리 보지 않습니다. 믿을 수 있는 파일이면 OS 속성 창에서 '차단 해제'를 고르세요
+preview-document-ended = 문서를 보여 주던 프로그램이 멈췄습니다
 preview-online-only = 온라인 전용 파일은 미리 보지 않습니다
 preview-locked = 암호로 잠긴 파일이라 미리 볼 수 없습니다
 # 소리의 비트레이트. $rate: 초당 킬로비트.

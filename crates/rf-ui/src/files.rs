@@ -90,6 +90,12 @@ impl Files {
         Ok(folder)
     }
 
+    /// Where copies go that others make, and delete again, for a program to read: what they leave
+    /// goes as the other copies do.
+    pub fn place_of_copies(&self) -> &Path {
+        &self.copies.place
+    }
+
     /// Deletes the copies made to be opened, as far as the apps that have them open let it. Blocks.
     pub fn delete_copies(&self) {
         let made = std::mem::take(

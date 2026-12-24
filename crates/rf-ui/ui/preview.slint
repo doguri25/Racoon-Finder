@@ -7,7 +7,7 @@
 // The panel never takes the keys: nothing in it takes focus, and its text scrolls with the
 // wheel. Quick look takes every key while it shows and hands it to Rust (`key`), which uses
 // ← → Space Esc (and ⌘Y on macOS), and P M ↑ ↓ Shift+← Shift+→ for a sound or a video, and lets
-// no other one reach the panes; ↑ ↓ PageUp PageDown Home End scroll its text.
+// no other one reach the panes; ↑ ↓ PageUp PageDown Home End scroll its text, or its document.
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
@@ -26,6 +26,8 @@ export enum PreviewKind {
     text,
     // A sound or a video.
     media,
+    // The picture that another program draws of a document, as large as its room.
+    document,
     folder,
     // The facts alone: a file that is no text, a link, a special file.
     plain,
@@ -87,6 +89,15 @@ export struct PreviewView {
     byline: string,
     // Which item it is: another number for each.
     item: int,
+}
+
+// The document of another program that shows: Rust has it drawn as large as its room.
+export global DocumentPlace {
+    // How large the room is, in quick look (`wide`) or in the panel, in pixels of the screen.
+    callback room(wide: bool, width: int, height: int);
+    // The wheel turned over it (up: more than 0), and a key that scrolls.
+    callback wheel(delta: length);
+    callback key(text: string);
 }
 
 // The fixed width font of a text: the theme's (`font-mono`), or each system's own.
@@ -288,23 +299,31 @@ component PreviewBody inherits Rectangle {
     in property <bool> wide;
     in property <bool> moves: true;
     // What it says is under it.
-    out property <bool> noted: root.view.note != "" && (root.view.kind == PreviewKind.image || root.is-text || root.view.kind == PreviewKind.media);
+    out property <bool> noted: root.view.note != "" && (root.view.kind == PreviewKind.image || root.is-text || root.view.kind == PreviewKind.media || root.is-drawn);
     in property <length> icon-size;
     in property <length> text-size;
     property <bool> is-text: root.view.kind == PreviewKind.text;
+    // A document of which there is a picture.
+    property <bool> is-drawn: root.view.kind == PreviewKind.document && root.view.image.width > 0;
     property <string> scroll-text;
     property <int> scroll-count;
 
     // A key that scrolls the text (↑ ↓ PageUp PageDown Home End, and Shift+← → across): whether it
     // was one.
     public function scroll-key(event: KeyEvent) -> bool {
-        if (!root.is-text || event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
+        if ((!root.is-text && root.view.kind != PreviewKind.document) || event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
             return false;
         }
         let along = event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.PageUp || event.text == Key.PageDown || event.text == Key.Home || event.text == Key.End;
         let across = event.modifiers.shift && (event.text == Key.LeftArrow || event.text == Key.RightArrow);
         if (!along && !across) {
             return false;
+        }
+        if (!root.is-text) {
+            if (along) {
+                DocumentPlace.key(event.text);
+            }
+            return along;
         }
         root.scroll-text = event.text;
         root.scroll-count += 1;
@@ -323,6 +342,46 @@ component PreviewBody inherits Rectangle {
         image-fit: contain;
         accessible-role: image;
         accessible-label: root.view.name;
+    }
+
+    if root.view.kind == PreviewKind.document: document := TouchArea {
+        private property <int> across: floor(self.width / 1phx);
+        private property <int> down: floor(self.height / 1phx);
+
+        // It takes the wheel, and lets a press be one on the panel.
+        enabled: root.is-drawn;
+        init => {
+            DocumentPlace.room(root.wide, self.across, self.down);
+        }
+        changed across => {
+            DocumentPlace.room(root.wide, self.across, self.down);
+        }
+        changed down => {
+            DocumentPlace.room(root.wide, self.across, self.down);
+        }
+        scroll-event(event) => {
+            if (event.modifiers.control || event.delta-y == 0) {
+                return reject;
+            }
+            DocumentPlace.wheel(event.delta-y);
+            accept
+        }
+
+        Rectangle {
+            clip: true;
+
+            // Each pixel is one of the screen's. One drawn for another room fills the width of this
+            // one until the next comes.
+            if root.is-drawn: Image {
+                x: 0;
+                y: 0;
+                width: root.view.image.width == document.across ? document.across * 1phx : parent.width;
+                height: self.width * root.view.image.height / root.view.image.width;
+                source: root.view.image;
+                accessible-role: image;
+                accessible-label: root.view.name;
+            }
+        }
     }
 
     // Each item has a list of its own, which begins at its top: a list keeps the row it began with
@@ -353,7 +412,7 @@ component PreviewBody inherits Rectangle {
         moves: root.moves;
     }
 
-    if root.view.kind != PreviewKind.image && !root.is-text && root.view.kind != PreviewKind.media: VerticalLayout {
+    if root.view.kind != PreviewKind.image && !root.is-text && root.view.kind != PreviewKind.media && !root.is-drawn: VerticalLayout {
         alignment: center;
         spacing: Theme.gap-m;
 

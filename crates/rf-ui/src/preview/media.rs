@@ -19,7 +19,7 @@ use super::{MAX_SIDE, MediaPreview, PreviewContent, PreviewImage, picture, still
 /// How long the system may take for the picture of a video.
 pub(super) const STILL_LATEST: Duration = Duration::from_secs(5);
 /// How large it is asked for, in pixels on its long side.
-const STILL_SIDE: u32 = 1024;
+pub(super) const STILL_SIDE: u32 = 1024;
 /// How many calls the system may leave without an answer: no more are made until one has come.
 const MOST_STUCK: usize = 3;
 /// How often the wait for it looks whether it was stopped.
@@ -77,12 +77,13 @@ pub(super) fn media_preview(
     })))
 }
 
-/// The picture of the video at `path` as `made` makes it, or [`PreviewContent::Plain`] when it makes
+/// The picture of the file at `path` as `made` makes it, some `side` pixels on its long side, or [`PreviewContent::Plain`] when it makes
 /// none within `latest`; `None` when `cancel` stopped the wait for it. The call has a thread of its
 /// own: what it asks may never answer, and the previews go on.
 pub(super) fn still_of(
     path: &VPath,
     made: impl Fn(&Path, u32) -> ThumbOutcome + Send + 'static,
+    side: u32,
     latest: Duration,
     cancel: &CancelToken,
 ) -> Option<PreviewContent> {
@@ -104,7 +105,7 @@ pub(super) fn still_of(
     let started = thread::Builder::new()
         .name("rf-ui-still".to_owned())
         .spawn(move || {
-            let outcome = guarded(|| made(&path, STILL_SIDE));
+            let outcome = guarded(|| made(&path, side));
             drop(call);
             let _ = tell.send(outcome);
         });
@@ -207,7 +208,7 @@ mod tests {
         let _turn = TURN.lock();
         let go = CancelToken::new();
         let of = |outcome: fn() -> ThumbOutcome| {
-            still_of(&at("a.mp4"), move |_, _| outcome(), STILL_LATEST, &go)
+            still_of(&at("a.mp4"), move |_, _| outcome(), 9, STILL_LATEST, &go)
         };
         match of(|| thumb(16, 9)) {
             Some(PreviewContent::Image(image)) => assert_eq!((image.width, image.height), (16, 9)),
@@ -240,7 +241,7 @@ mod tests {
                 let _ = held.lock().map(|held| held.recv());
                 ThumbOutcome::None
             };
-            still_of(&at("a.mp4"), stuck, short, cancel)
+            still_of(&at("a.mp4"), stuck, 9, short, cancel)
         };
         let go = CancelToken::new();
         for _ in 0..MOST_STUCK {
@@ -257,7 +258,7 @@ mod tests {
                 thread::sleep(Duration::from_millis(50));
                 release.send(()).expect("one waits");
             });
-            let made = still_of(&at("a.mp4"), |_, _| thumb(16, 9), STILL_LATEST, &go);
+            let made = still_of(&at("a.mp4"), |_, _| thumb(16, 9), 9, STILL_LATEST, &go);
             assert!(matches!(made, Some(PreviewContent::Image(_))), "{made:?}");
         });
         drop(release);
@@ -272,7 +273,10 @@ mod tests {
             let _ = held.recv_timeout(Duration::from_millis(200));
             ThumbOutcome::None
         };
-        assert_eq!(still_of(&at("a.mp4"), slow, STILL_LATEST, &stopped), None);
+        assert_eq!(
+            still_of(&at("a.mp4"), slow, 9, STILL_LATEST, &stopped),
+            None
+        );
         while CALLS.load(Ordering::Acquire) > 0 {
             thread::sleep(Duration::from_millis(5));
         }

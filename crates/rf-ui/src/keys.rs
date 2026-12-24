@@ -17,6 +17,7 @@
 //! gives the character Shift makes (`">"` for ⇧⌘.) and leaves Option out (`"v"` for ⌥⌘V).
 
 use rf_core::Os;
+use rf_platform::document::Turn;
 use slint::platform::Key;
 
 use crate::state::menu::MenuKey;
@@ -688,6 +689,26 @@ pub fn quick_look_key(text: &str, mods: Mods, os: Os) -> Option<QuickLookKey> {
         Some(Command::View) => Some(QuickLookKey::View),
         _ => bound(PLAYER.iter(), &plain_letter(text), mods),
     }
+}
+
+/// Where a key goes in a document that another program draws, in quick look: ↑ ↓ `PageUp`
+/// `PageDown` Home End.
+pub fn document_turn(text: &str) -> Option<Turn> {
+    let mut chars = text.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    [
+        (Key::UpArrow, Turn::Steps(-1)),
+        (Key::DownArrow, Turn::Steps(1)),
+        (Key::PageUp, Turn::Pages(-1)),
+        (Key::PageDown, Turn::Pages(1)),
+        (Key::Home, Turn::Start),
+        (Key::End, Turn::End),
+    ]
+    .into_iter()
+    .find(|&(key, _)| char::from(key) == c)
+    .map(|(_, turn)| turn)
 }
 
 /// `text` with a Hangul letter as the one on the same key ([`typed_in_hangul`]).

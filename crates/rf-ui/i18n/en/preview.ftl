@@ -35,6 +35,13 @@ preview-bytes = Hexadecimal
 preview-no-codec = There is no codec for this picture
 # On Windows.
 preview-no-codec-windows = There is no codec for this picture. HEIC and AVIF need the HEIF Image Extensions and the HEVC or AV1 Video Extensions from the Microsoft Store
+preview-document-opening = Opening the document
+# macOS draws only the first page of a document.
+preview-document-page = First page
+preview-document-nobody = No program on this computer previews this kind of document
+# “Unblock” is what the properties window of Windows says.
+preview-document-internet = Documents from the internet are not previewed. If you trust the file, choose “Unblock” in the OS properties window
+preview-document-ended = The program that showed the document has stopped
 preview-online-only = Online-only files are not previewed
 preview-locked = Password-protected files are not previewed
 # The bitrate of a sound. $rate: kilobits a second.

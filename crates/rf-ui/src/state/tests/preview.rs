@@ -5,8 +5,12 @@ use std::time::Duration;
 
 use super::*;
 use crate::keys::QuickLookKey;
-use crate::preview::{Ask, FolderSize, ItemCount, PreviewContent, PreviewImage, Previewed};
+use crate::preview::{
+    Ask, DocumentAsk, DocumentNews, DocumentPreview, Drawer, FolderSize, ItemCount, PreviewContent,
+    PreviewImage, Previewed,
+};
 use crate::words;
+use rf_platform::document::{Handler, Turn};
 use rf_vfs::Change;
 
 /// The one request for a preview among `effects`.
@@ -507,6 +511,121 @@ fn a_space_while_a_name_is_typed_types_and_otherwise_opens_quick_look() {
     assert!(!state.typing(at(2_200)));
     key(&mut state, " ", 2_200);
     assert!(state.quick_look_open());
+}
+
+/// The class of a preview handler.
+fn a_handler() -> Handler {
+    Handler::of("{A42C2CCB-67D3-46FA-ABE6-7D2F3488C7A3}").expect("a class")
+}
+
+/// A document that `by` draws, of which there is `picture`.
+fn drawn(by: Drawer, picture: Option<PreviewContent>, ended: bool) -> PreviewContent {
+    let picture = picture.map(|picture| match picture {
+        PreviewContent::Image(picture) => picture,
+        other => panic!("no picture: {other:?}"),
+    });
+    PreviewContent::Document(DocumentPreview::Drawn { by, picture, ended })
+}
+
+/// The picture in `image(width, &[])`.
+fn page(width: u32) -> PreviewImage {
+    match image(width, &[]) {
+        PreviewContent::Image(picture) => picture,
+        other => panic!("no picture: {other:?}"),
+    }
+}
+
+fn answered(state: &mut AppState, to: &PreviewRequest, content: PreviewContent) -> Vec<Effect> {
+    let generation = to.generation;
+    let previewed = Previewed {
+        generation,
+        content,
+    };
+    state.previewed(previewed, Instant::now());
+    state.follow_preview()
+}
+
+#[test]
+fn a_document_is_drawn_by_its_program_for_as_long_as_it_shows() {
+    let left = vec![file("a.docx"), file("b.docx"), file("c.txt")];
+    let (mut state, effects) = with_panel(left, vec![]);
+    let content = |state: &AppState| state.preview().and_then(|shown| shown.content.cloned());
+    let program = || Drawer::Program(a_handler());
+    let first = the_preview(&effects);
+    let ask = DocumentAsk {
+        generation: first.generation,
+        path: first.path.clone(),
+        handler: a_handler(),
+    };
+    let show = Effect::Document(DocumentOrder::Show(ask));
+    // Once it is known who draws it, that is asked for, once.
+    let asked = answered(&mut state, &first, drawn(program(), None, false));
+    assert_eq!(asked, std::slice::from_ref(&show));
+    assert_eq!(state.follow_preview(), []);
+    state.document_news(first.generation, DocumentNews::Picture(page(9)));
+    state.document_news(first.generation, DocumentNews::Picture(page(8)));
+    let latest = drawn(program(), Some(image(8, &[])), false);
+    assert_eq!(content(&state), Some(latest.clone()));
+    let turn = Effect::Document(DocumentOrder::Turn(Turn::Pages(1)));
+    assert_eq!(state.turn_document(Turn::Pages(1)), [turn]);
+    // Quick look shows the same one.
+    press(&mut state, " ", NONE);
+    assert_eq!(state.follow_preview(), []);
+    state.quick_look_key(QuickLookKey::Close);
+    assert_eq!(state.follow_preview(), []);
+
+    // A window that waits behind the tray icon keeps no program; what it drew stays.
+    state.folders_rest = true;
+    assert_eq!(state.follow_preview(), [Effect::StopPreview]);
+    assert_eq!(state.follow_preview(), []);
+    assert_eq!(content(&state), Some(latest));
+    state.folders_rest = false;
+    assert_eq!(state.follow_preview(), [show]);
+
+    // A program that ends leaves its last picture.
+    let over = || DocumentNews::Over(PreviewContent::Unavailable);
+    state.document_news(first.generation, over());
+    let last = drawn(program(), Some(image(8, &[])), true);
+    assert_eq!(content(&state), Some(last.clone()));
+    // Another item: what comes late of the first is nothing.
+    press(&mut state, &special(Key::DownArrow), NONE);
+    let second = the_preview(&state.follow_preview());
+    state.document_news(first.generation, DocumentNews::Picture(page(7)));
+    assert_eq!(content(&state), None);
+    answered(&mut state, &second, drawn(program(), None, false));
+    // One that never drew it leaves nothing to look at.
+    state.document_news(second.generation, over());
+    assert_eq!(content(&state), Some(PreviewContent::Unavailable));
+    assert_eq!(state.turn_document(Turn::Start), []);
+    // Hidden, the panel lets the program go.
+    press(&mut state, &special(Key::UpArrow), NONE);
+    let again = the_preview(&state.follow_preview());
+    answered(&mut state, &again, drawn(program(), None, false));
+    press(&mut state, "p", ALT);
+    assert_eq!(state.follow_preview(), [Effect::StopPreview]);
+}
+
+#[test]
+fn the_system_draws_the_first_page_of_a_document() {
+    let left = vec![file("a.pages"), file("b.pages")];
+    let (mut state, effects) = with_panel(left, vec![]);
+    let first = the_preview(&effects);
+    let unknown = || drawn(Drawer::System, None, false);
+    let asked = the_preview(&answered(&mut state, &first, unknown()));
+    assert_eq!((asked.ask, asked.generation), (Ask::Page, first.generation));
+    assert_eq!(answered(&mut state, &asked, image(6, &[])), []);
+    let content = state.preview().expect("shown").content.cloned();
+    let page = drawn(Drawer::System, Some(image(6, &[])), false);
+    assert_eq!(content, Some(page));
+    // There is only that page.
+    assert_eq!(state.turn_document(Turn::Steps(1)), []);
+    // One that it cannot draw.
+    press(&mut state, &special(Key::DownArrow), NONE);
+    let second = the_preview(&state.follow_preview());
+    answered(&mut state, &second, unknown());
+    answered(&mut state, &second, PreviewContent::Plain);
+    let content = state.preview().expect("shown").content.cloned();
+    assert_eq!(content, Some(PreviewContent::Unavailable));
 }
 
 #[test]

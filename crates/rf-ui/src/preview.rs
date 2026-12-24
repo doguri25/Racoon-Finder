@@ -21,6 +21,8 @@
 //!   ([`PreviewContent::Media`]); both play ([`crate::state::PlayerAsk`]). The picture of a video is
 //!   the system's, which may take its time: it is asked for once the rest shows ([`Ask::Still`]).
 //! - Of an archive the first items show, and how much is in it ([`PreviewContent::Archive`]).
+//! - A document of another program (Word, Excel, 한글) shows as that program draws it, or as macOS
+//!   does ([`PreviewContent::Document`]).
 //! - Any other file is read for its first [`TEXT_BYTES`]: a byte order mark (UTF-8, UTF-16)
 //!   names the encoding, or it is guessed (UTF-8, EUC-KR, `Shift_JIS`, `windows-1252` …;
 //!   [`rf_search::text_encoding`]), and `encoding_rs` decodes it. Code, a document and a table show
@@ -51,9 +53,13 @@ use crate::loader::{followed, is_locked};
 use crate::marks::Rows;
 use crate::words;
 
+mod document;
 mod inside;
 mod media;
 
+pub use document::{
+    DocumentAsk, DocumentNews, DocumentPreview, Drawer, document_bytes, handler_drew, handler_fell,
+};
 pub use inside::SHOWN_ITEMS;
 
 /// How long the cursor rests on an item before its preview is made: moving on within it asks for
@@ -98,6 +104,9 @@ pub enum Ask {
     /// A picture of the video, as an image: what it says of itself shows already. The answer when
     /// there is none is [`PreviewContent::Plain`].
     Still,
+    /// The first page of the document as the system draws it, as an image. The answer when there is
+    /// none is [`PreviewContent::Plain`].
+    Page,
 }
 
 /// A preview the worker made for the request with `generation`.
@@ -132,6 +141,8 @@ pub enum PreviewContent {
     Font(FontPreview),
     /// A sound or a video.
     Media(Box<MediaPreview>),
+    /// A document that another program wrote.
+    Document(DocumentPreview),
     /// Nothing more than the facts: an empty file, a link, a special file.
     Plain,
     /// A picture or a PDF file too large to decode ([`Limits::PREVIEW`]): its size shows.
@@ -265,7 +276,16 @@ pub fn make_preview(
         return Some(PreviewContent::Plain);
     }
     if request.ask == Ask::Still {
-        return media::still_of(&request.path, os_thumbnail, media::STILL_LATEST, cancel);
+        return media::still_of(
+            &request.path,
+            os_thumbnail,
+            media::STILL_SIDE,
+            media::STILL_LATEST,
+            cancel,
+        );
+    }
+    if request.ask == Ask::Page {
+        return document::page_of(&request.path, cancel);
     }
     let Ok(provider) = vfs.provider(&request.path) else {
         return Some(PreviewContent::Unavailable);
@@ -351,7 +371,8 @@ fn file_preview(
         return Some(PreviewContent::Plain);
     }
     let whole = u64::try_from(head.len()).is_ok_and(|read| read >= length);
-    Some(text_preview(path, &head, whole))
+    let text = text_preview(path, &head, whole);
+    Some(document::document_preview(path, &text).unwrap_or(text))
 }
 
 /// What `head`, the first part of the file at `path` (`whole` when it is all of it), shows as text,
@@ -428,7 +449,7 @@ fn font_preview(
 }
 
 /// `pixels` as an image that is as large as they are.
-fn still(pixels: &Pixels) -> PreviewImage {
+pub(crate) fn still(pixels: &Pixels) -> PreviewImage {
     let Pixels {
         width,
         height,

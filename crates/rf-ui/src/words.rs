@@ -4085,6 +4085,31 @@ pub fn preview_unavailable() -> &'static str {
     t_static("preview-unavailable")
 }
 
+/// What the preview says of a document while the program that draws it starts.
+pub fn preview_document_opening() -> &'static str {
+    t_static("preview-document-opening")
+}
+
+/// What it says under the first page of one, which is all that macOS draws.
+pub fn preview_document_page() -> &'static str {
+    t_static("preview-document-page")
+}
+
+/// What it says when no program of the computer draws such documents.
+pub fn preview_document_nobody() -> &'static str {
+    t_static("preview-document-nobody")
+}
+
+/// What it says of one from the internet, which Windows hands to no such program.
+pub fn preview_document_internet() -> &'static str {
+    t_static("preview-document-internet")
+}
+
+/// What it says under the last picture of one whose program is gone.
+pub fn preview_document_ended() -> &'static str {
+    t_static("preview-document-ended")
+}
+
 /// What the preview says of an image file too large to decode (over 50 MB): its size shows
 /// beside it.
 pub fn preview_too_large() -> &'static str {
