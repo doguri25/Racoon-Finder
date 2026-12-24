@@ -47,7 +47,7 @@ fn job_of(f: &Fx, compared: &Compared, plan: &Plan, trash: bool) -> JobSpec {
         left: v(&f.src),
         right: v(&f.dst),
         work: plan.work(compared),
-        trash,
+        trash: [trash; 2],
         errors: ErrorPolicy::Continue,
         verify: Verify::No,
     }))
@@ -227,10 +227,14 @@ fn what_changed_since_the_comparison_stays() {
             "only right.txt",
             "right",
         ];
-        let since = Some(FailureReason::ChangedSinceCompared);
+        let reason = |name: &str| match name {
+            // Where nothing brings them back these are not looked at, for not everything came.
+            "only right.txt" | "right" if !trash => FailureReason::KeptForWhatDidNotCome,
+            _ => FailureReason::ChangedSinceCompared,
+        };
         assert_eq!(
             reasons(&done),
-            stays.map(|it| (it.to_owned(), since.clone()))
+            stays.map(|it| (it.to_owned(), Some(reason(it))))
         );
         // No retry of it can help.
         assert_eq!(done.retry_spec(), None);
@@ -254,6 +258,190 @@ fn what_changed_since_the_comparison_stays() {
         assert_eq!(done.outcome, Outcome::Completed, "{:?}", done.failures);
         assert_eq!(both(&f)[1], both(&f)[0]);
     }
+}
+
+/// Runs `job` on `disk` until that holds it, does `meanwhile`, and lets it go on.
+#[cfg(unix)]
+fn run_held(disk: &Arc<FaultyProvider>, job: &JobSpec, meanwhile: impl FnOnce()) -> JobReport {
+    let vfs = disk.vfs();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| run_on(job, &vfs, &NonInteractive));
+        assert!(disk.wait_held(WAIT));
+        meanwhile();
+        disk.release();
+        running.join().unwrap()
+    })
+}
+
+/// A file is saved while the one that is to take its place is being written.
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_saved_during_its_copy_stays() {
+    for trash in [true, false] {
+        for size in [10, 5 << 20] {
+            let f = fx();
+            put(&f.src, "a.txt", &"new ".repeat(size / 4), 2000);
+            put(&f.dst, "a.txt", "old", 1000);
+            let spec = job(&f, Mode::Update, trash);
+            let disk = with_trash(&f, vec![Fault::Hold { file: 0 }]);
+            let done = run_held(&disk, &spec, || put(&f.dst, "a.txt", "own", 1500));
+            let since = FailureReason::ChangedSinceCompared;
+            assert_eq!(reasons(&done), [("a.txt".to_owned(), Some(since))]);
+            let there = tree(&f.dst);
+            let own = Node::File(b"own".to_vec());
+            assert_eq!(
+                there.into_iter().collect::<Vec<_>>(),
+                [("a.txt".into(), own)]
+            );
+        }
+    }
+}
+
+/// A folder is deleted for good, and while that goes on a file in it is saved and another one is made.
+#[cfg(unix)]
+#[test]
+fn only_what_was_looked_at_goes_for_good() {
+    let f = two();
+    let spec = job(&f, Mode::Mirror, false);
+    let path = v(f.dst.join("right"));
+    // Counted, looked at, and then taken away.
+    let disk = with_trash(&f, vec![Fault::HoldAtStat { path, call: 2 }]);
+    let done = run_held(&disk, &spec, || {
+        put(&f.dst, "right/b.txt", "Right b", 1001);
+        put(&f.dst, "right/new/c.txt", "", 1000);
+    });
+    let since = Some(FailureReason::ChangedSinceCompared);
+    assert_eq!(
+        reasons(&done),
+        ["b.txt", "new"].map(|it| (it.to_owned(), since.clone()))
+    );
+    let there = tree(&f.dst.join("right"));
+    let there: Vec<_> = there.into_keys().collect();
+    assert_eq!(there, ["b.txt", "new", "new/c.txt"]);
+    assert_eq!(done.retry_spec(), None);
+}
+
+/// A file in it is open in another program: the retry knows what is left of the folder.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_went_in_part_goes_with_a_retry() {
+    let f = two();
+    let spec = job(&f, Mode::Mirror, false);
+    let name = "a.txt".into();
+    let disk = with_trash(&f, vec![Fault::FailDeleteOnce { name }]);
+    let done = run_on(&spec, &disk.vfs(), &NonInteractive);
+    assert_eq!(done.failures.len(), 1, "{:?}", done.failures);
+    let left = tree(&f.dst.join("right"));
+    assert_eq!(left.into_keys().collect::<Vec<_>>(), ["deep", "deep/a.txt"]);
+    let retry = done.retry_spec().expect("a failure a retry gets past");
+    let again = run_on(&retry, &disk.vfs(), &NonInteractive);
+    assert_eq!(again.outcome, Outcome::Completed, "{:?}", again.failures);
+    assert_eq!(both(&f)[1], both(&f)[0]);
+
+    // What came into it since is not the job's to delete.
+    let f = two();
+    let spec = job(&f, Mode::Mirror, false);
+    let name = "a.txt".into();
+    let disk = with_trash(&f, vec![Fault::FailDeleteOnce { name }]);
+    let done = run_on(&spec, &disk.vfs(), &NonInteractive);
+    put(&f.dst, "right/new.txt", "", 1000);
+    let retry = done.retry_spec().expect("a failure a retry gets past");
+    let again = run_on(&retry, &disk.vfs(), &NonInteractive);
+    let since = Some(FailureReason::ChangedSinceCompared);
+    assert_eq!(reasons(&again), [("right".to_owned(), since)]);
+    assert!(f.dst.join("right/new.txt").exists());
+}
+
+/// A file was moved to another folder on the left side, and cannot be read there: the one on the right
+/// is the last there is.
+#[cfg(unix)]
+#[test]
+fn nothing_goes_for_good_before_everything_has_come() {
+    for trash in [true, false] {
+        let f = fx();
+        put(&f.src, "new/a.txt", "the only one", 1000);
+        put(&f.dst, "old/a.txt", "the only one", 1000);
+        let spec = job(&f, Mode::Mirror, trash);
+        let name = "a.txt".into();
+        let disk = with_trash(&f, vec![Fault::FailRead { name }]);
+        let done = run_on(&spec, &disk.vfs(), &NonInteractive);
+        assert_eq!(f.dst.join("old/a.txt").exists(), !trash);
+        let kept = ("old".to_owned(), Some(FailureReason::KeptForWhatDidNotCome));
+        let told = [("a.txt".to_owned(), None), kept];
+        assert_eq!(reasons(&done), told[..if trash { 1 } else { 2 }]);
+        // It does not go by itself either.
+        assert_eq!(done.retry_of(&done.failures[1..]), None);
+        let retry = done.retry_spec().expect("a failure a retry may get past");
+        let again = run_with_trash(&f, &retry);
+        assert_eq!(again.outcome, Outcome::Completed, "{:?}", again.failures);
+        assert_eq!(both(&f)[1], both(&f)[0]);
+    }
+}
+
+/// The comparison took two names for two that are one to the disk: here one file has both.
+#[cfg(unix)]
+#[test]
+fn what_was_copied_is_not_deleted_by_its_other_name() {
+    for (left, right) in [("Report.txt", "report.txt"), ("Straße", "STRASSE")] {
+        for trash in [true, false] {
+            for text in ["the same", "another"] {
+                let f = fx();
+                put(&f.src, left, "the same", 1000);
+                put(&f.dst, right, text, 1000);
+                let spec = job(&f, Mode::Mirror, trash);
+                // Unless the disk does take the two for one.
+                if !f.dst.join(left).exists() {
+                    std::fs::hard_link(f.dst.join(right), f.dst.join(left)).unwrap();
+                }
+                let done = run_with_trash(&f, &spec);
+                let stays = std::fs::read(f.dst.join(right)).unwrap();
+                assert_eq!(stays, text.as_bytes());
+                assert_eq!(done.outcome == Outcome::Completed, text == "the same");
+            }
+        }
+    }
+}
+
+/// A folder is a link to another place by the time the job comes to it.
+#[cfg(unix)]
+#[test]
+fn nothing_is_done_behind_a_link_that_took_the_place_of_a_folder() {
+    for trash in [true, false] {
+        let f = two();
+        write_tree(&f.src, &[("in/deeper/new.txt", "")]);
+        write_tree(&f.dst, &[("in/deeper/old.txt", "")]);
+        let spec = job(&f, Mode::Mirror, trash);
+        let away = f.root.join("away");
+        std::fs::rename(f.dst.join("in"), &away).unwrap();
+        std::os::unix::fs::symlink(&away, f.dst.join("in")).unwrap();
+        let before = picture(&away);
+        let done = run_with_trash(&f, &spec);
+        assert_eq!(picture(&away), before);
+        let since = Some(FailureReason::ChangedSinceCompared);
+        let told = reasons(&done);
+        let told = told.iter().filter(|(_, why)| *why == since);
+        assert_eq!(told.count(), if trash { 5 } else { 3 });
+        assert!(f.dst.join("left/deep/a.txt").exists());
+    }
+}
+
+/// The copies are done and something is still being deleted when one of them is changed: the undo sees it.
+#[cfg(unix)]
+#[test]
+fn a_copy_that_changed_while_the_rest_was_deleted_stays_with_the_undo() {
+    let f = fx();
+    put(&f.src, "new/a.txt", "copied", 1000);
+    put(&f.dst, "old.txt", "", 1000);
+    let spec = job(&f, Mode::Mirror, false);
+    let path = v(f.dst.join("old.txt"));
+    let disk = with_trash(&f, vec![Fault::HoldAtDelete { path }]);
+    let done = run_held(&disk, &spec, || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(f.dst.join("new/a.txt"), "changed").unwrap();
+    });
+    assert_eq!(done.outcome, Outcome::Completed, "{:?}", done.failures);
+    run_with_trash(&f, &JobSpec::Undo(done.undo.expect("a record")));
+    assert_eq!(std::fs::read(f.dst.join("new/a.txt")).unwrap(), b"changed");
 }
 
 /// What a job was to do and what is done already, be it by an earlier run of it.
@@ -304,6 +492,36 @@ fn what_the_trash_refuses_stays() {
     let done = run_with_trash(&f, &JobSpec::Sync(retry));
     assert_eq!(done.outcome, Outcome::Completed, "{:?}", done.failures);
     assert_eq!(both(&f)[1], before[0]);
+}
+
+/// The trash of one side keeps what gives way there, though the other side has none.
+#[cfg(unix)]
+#[test]
+fn each_side_has_a_trash_of_its_own_or_none() {
+    let f = two();
+    let before = both(&f);
+    let JobSpec::Sync(mut spec) = job(&f, Mode::Both, true) else {
+        panic!("a sync");
+    };
+    spec.trash = [true, false];
+    let spec = JobSpec::Sync(spec);
+    assert!(!spec.undoable());
+    let done = run_with_trash(&f, &spec);
+    assert_eq!(done.outcome, Outcome::Completed, "{:?}", done.failures);
+    let Some(UndoRecord::Synced { steps, .. }) = &done.undo else {
+        panic!("{:?}", done.undo);
+    };
+    let [
+        UndoRecord::Trashed { items },
+        UndoRecord::Copied { overwritten, .. },
+    ] = &**steps
+    else {
+        panic!("{steps:?}");
+    };
+    let sent: Vec<_> = items.iter().map(|item| name_of(&item.original)).collect();
+    assert_eq!((sent, *overwritten), (vec!["older.txt".to_owned()], 2));
+    run_with_trash(&f, &JobSpec::Undo(done.undo.expect("a record")));
+    assert_eq!(both(&f)[0], before[0]);
 }
 
 /// Without a trash what gives way and what is deleted is gone, and the undo says so of each.

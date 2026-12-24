@@ -1,0 +1,1208 @@
+// The window that compares two folders and makes them alike (SYNC-01 to SYNC-04): the two folders,
+// how they are compared and what is to become of them, the kinds of rows to show, the table with what is
+// to be done with each row, and the sums of it over the buttons at the foot.
+//
+// Rust keeps the table (`compare.rs`, `compare/table.rs`): the window tells it the keys, the buttons and
+// the pointer. A row is made as it comes into sight, for there may be hundreds of thousands.
+//
+// It shows the theme of the settings, as `PhotoWindow` does: the globals of a window are its own, so
+// Rust gives it `theme-choice` as it gives the main window.
+
+import { ListView, Palette } from "std-widgets.slint";
+import { Theme, SelectedMark } from "theme.slint";
+import { Icon } from "icons.slint";
+import { ToolButton, OutlineButton, PrimaryButton, ProgressBar, CheckBox, Segment, SegmentTrack } from "widgets.slint";
+import { ConfirmDialog, ConfirmView } from "dialogs.slint";
+import { ListScroll, ListSettle } from "list-parts.slint";
+import { ViewerNote } from "viewer-parts.slint";
+import { DialogKeys } from "shortcuts.slint";
+import { Tr } from "tr.slint";
+
+// How the two sides of a row are beside one another.
+export enum CompareSign {
+    only-left,
+    left-newer,
+    differs,
+    right-newer,
+    only-right,
+    trouble,
+    same,
+    // A folder of both sides: what is in it has rows of its own.
+    folder,
+}
+
+// What is to be done with a row.
+export enum CompareDoes {
+    nothing,
+    to-right,
+    to-left,
+    delete,
+    choose,
+}
+
+// What a button of the window does.
+export enum CompareAct {
+    swap,
+    keep,
+    again,
+    stop,
+    sync,
+}
+
+// A line of the table.
+export struct CompareRow {
+    name: string,
+    // How many folders it is in.
+    depth: int,
+    icon: string,
+    folds: bool,
+    folded: bool,
+    picked: bool,
+    // Of each side: nothing where it is not there.
+    left-size: string,
+    left-time: string,
+    right-size: string,
+    right-time: string,
+    sign: CompareSign,
+    does: CompareDoes,
+    act: string,
+    // The user chose it.
+    by-hand: bool,
+    // Why nothing can be done with it.
+    note: string,
+    // What a screen reader says after the name.
+    spoken: string,
+    // Where it is.
+    place: string,
+}
+
+// A button that shows the rows of a kind, or leaves them out.
+export struct CompareKind {
+    sign: CompareSign,
+    // The kind, and how many rows are of it.
+    name: string,
+    count: string,
+    shown: bool,
+}
+
+// A line of the menu of what is picked.
+export struct CompareChoice {
+    title: string,
+    keys: string,
+}
+
+// The keys of the buttons, as the system writes them.
+export struct CompareKeys {
+    again: string,
+    sync: string,
+}
+
+// The look of a kind: a color and a picture for each, so that neither has to tell them apart alone.
+global Signs {
+    public pure function icon(sign: CompareSign) -> string {
+        if (sign == CompareSign.only-left) {
+            return "only-left";
+        }
+        if (sign == CompareSign.left-newer) {
+            return "newer-left";
+        }
+        if (sign == CompareSign.differs) {
+            return "differs";
+        }
+        if (sign == CompareSign.right-newer) {
+            return "newer-right";
+        }
+        if (sign == CompareSign.only-right) {
+            return "only-right";
+        }
+        if (sign == CompareSign.trouble) {
+            return "warning";
+        }
+        return sign == CompareSign.same ? "same" : "";
+    }
+
+    // The colors that code has in the previews: each theme has them apart from one another.
+    public pure function color(sign: CompareSign) -> color {
+        if (sign == CompareSign.only-left || sign == CompareSign.only-right) {
+            return Theme.code-keyword;
+        }
+        if (sign == CompareSign.left-newer || sign == CompareSign.right-newer) {
+            return Theme.code-letters;
+        }
+        if (sign == CompareSign.differs || sign == CompareSign.trouble) {
+            return Theme.warning;
+        }
+        return Theme.muted;
+    }
+}
+
+// One of the two folders: its name over the way to it.
+component FolderBox inherits Rectangle {
+    in property <string> side;
+    in property <string> name;
+    in property <string> place;
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+    height: Theme.line(Theme.font-body) + Theme.line(Theme.font-small) + 14px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.panel;
+    accessible-role: text;
+    accessible-label: "\{root.side}: \{root.name}";
+    accessible-description: root.place;
+
+    Icon {
+        x: Theme.gap-m;
+        name: "folder";
+        color: Theme.folder;
+    }
+    VerticalLayout {
+        x: Theme.gap-m + 28px;
+        width: root.width - self.x - Theme.gap-l;
+        alignment: center;
+
+        Text {
+            text: root.name;
+            color: Theme.text;
+            font-weight: 600;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Text {
+            text: root.place;
+            color: Theme.muted;
+            font-size: Theme.font-small;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+    Tooltip {
+        text: @markdown("\{root.place}");
+    }
+}
+
+// Shows the rows of a kind, or leaves them out.
+component KindButton inherits Rectangle {
+    in property <CompareKind> kind;
+    // There is no room for its name: its picture and its number say it, close together.
+    in property <bool> compact;
+    in property <bool> focused;
+    callback clicked();
+
+    height: 30px;
+    horizontal-stretch: 0;
+    border-radius: 15px;
+    border-width: Theme.marks && root.kind.shown ? 2px : 1px;
+    border-color: root.kind.shown ? Theme.accent : Theme.border;
+    background: root.kind.shown ? Theme.selection : touch.has-hover ? Theme.raised : transparent;
+    accessible-role: checkbox;
+    accessible-label: root.kind.name;
+    accessible-description: root.kind.count;
+    accessible-checkable: true;
+    accessible-checked: root.kind.shown;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    // One that shows has a frame as well: the ring is outside it.
+    if root.focused: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 18px;
+    }
+    HorizontalLayout {
+        padding-left: root.compact ? 7px : 10px;
+        padding-right: root.compact ? 8px : Theme.gap-m;
+        spacing: root.compact ? 4px : 6px;
+
+        Icon {
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            name: Signs.icon(root.kind.sign);
+            color: Signs.color(root.kind.sign);
+        }
+        if !root.compact: Text {
+            text: root.kind.name;
+            color: Theme.text;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            text: root.kind.count;
+            color: Theme.text;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+    if root.compact: Tooltip {
+        text: @markdown("\{root.kind.name}");
+    }
+}
+
+// The widths of the table's columns. The name has the rest.
+struct Columns {
+    size: length,
+    time: length,
+    act: length,
+}
+
+// The size and the time of one side.
+component SideCells inherits HorizontalLayout {
+    in property <Columns> columns;
+    in property <string> size;
+    in property <string> time;
+    in property <color> color: Theme.muted;
+
+    spacing: Theme.gap-s;
+
+    Text {
+        width: root.columns.size;
+        text: root.size;
+        color: root.color;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    if root.columns.time > 0px: Text {
+        width: root.columns.time;
+        text: root.time;
+        color: root.color;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+component HeadText inherits Text {
+    height: 100%;
+    color: Theme.muted;
+    font-size: Theme.font-small;
+    font-weight: 600;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component TableRow inherits Rectangle {
+    in property <CompareRow> line;
+    in property <Columns> columns;
+    in property <bool> even;
+    // The keys are on it.
+    in property <bool> current;
+    callback pressed(more: bool, through: bool);
+    callback menu-asked(x: length, y: length);
+    callback fold-toggled();
+    callback opened();
+
+    // However deep it is, half the room is for its name.
+    private property <length> indent: Theme.gap-s + min(root.line.depth * 18px, name-cell.width / 2);
+
+    background: root.line.picked ? Theme.selection : root.even ? transparent : Theme.raised;
+    accessible-role: list-item;
+    accessible-label: root.line.name;
+    accessible-description: root.line.spoken;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.line.picked;
+    accessible-expandable: root.line.folds;
+    accessible-expanded: root.line.folds && !root.line.folded;
+    accessible-action-default => {
+        root.pressed(false, false);
+    }
+    accessible-action-expand => {
+        root.fold-toggled();
+    }
+
+    if Theme.marks && root.line.picked: SelectedMark { }
+    if root.current: Rectangle {
+        border-width: 1px;
+        border-color: Theme.accent;
+        border-radius: 3px;
+    }
+
+    TouchArea {
+        double-clicked => {
+            root.opened();
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                if (event.button == PointerEventButton.left) {
+                    root.pressed(event.modifiers.control, event.modifiers.shift);
+                } else if (event.button == PointerEventButton.right) {
+                    root.menu-asked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        // The bar that scrolls the list lies at the end.
+        padding-right: Theme.gap-l;
+        spacing: Theme.gap-m;
+
+        name-cell := Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            clip: true;
+
+            if root.line.folds: Rectangle {
+                x: root.indent - 4px;
+                width: 22px;
+                height: 100%;
+
+                Icon {
+                    width: 14px;
+                    height: 14px;
+                    name: root.line.folded ? "chevron-right" : "chevron-down";
+                    color: Theme.muted;
+                }
+                TouchArea {
+                    clicked => {
+                        root.fold-toggled();
+                    }
+                }
+            }
+            Icon {
+                x: root.indent + 20px;
+                width: 18px;
+                height: 18px;
+                name: root.line.icon;
+                color: root.line.icon == "folder" ? Theme.folder : Theme.muted;
+            }
+            // The whole of it, where some is left out.
+            if name-text.preferred-width > name-text.width || root.indent < Theme.gap-s + root.line.depth * 18px: Tooltip {
+                text: @markdown("\{root.line.place}");
+            }
+            HorizontalLayout {
+                x: root.indent + 46px;
+                width: parent.width - self.x;
+                spacing: Theme.gap-s;
+
+                name-text := Text {
+                    text: root.line.name;
+                    color: root.line.sign == CompareSign.same ? Theme.muted : Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                if root.line.note != "": Text {
+                    text: root.line.note;
+                    color: Theme.muted;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    accessible-role: none;
+                }
+            }
+        }
+        SideCells {
+            columns: root.columns;
+            size: root.line.left-size;
+            time: root.line.left-time;
+            color: root.line.sign == CompareSign.left-newer ? Theme.text : Theme.muted;
+        }
+        Rectangle {
+            width: root.columns.act;
+            horizontal-stretch: 0;
+
+            Icon {
+                x: 0px;
+                width: 18px;
+                height: 18px;
+                name: Signs.icon(root.line.sign);
+                color: Signs.color(root.line.sign);
+            }
+            if root.line.act != "": Rectangle {
+                x: 24px;
+                width: parent.width - self.x;
+                height: parent.height - 6px;
+                border-radius: 6px;
+                border-width: root.line.by-hand ? 1px : 0px;
+                border-color: Theme.accent;
+                background: act-touch.pressed ? Theme.pressed : act-touch.has-hover ? (root.line.picked ? Theme.pressed : Theme.border) : transparent;
+
+                Icon {
+                    x: 6px;
+                    width: 16px;
+                    height: 16px;
+                    name: root.line.does == CompareDoes.to-right ? "move" : root.line.does == CompareDoes.to-left ? "to-left" : root.line.does == CompareDoes.delete ? "delete" : root.line.does == CompareDoes.choose ? "warning" : "minus";
+                    color: root.line.does == CompareDoes.nothing ? Theme.muted : root.line.does == CompareDoes.choose || root.line.does == CompareDoes.delete ? Theme.warning : Theme.text;
+                }
+                Text {
+                    x: 28px;
+                    width: parent.width - self.x - 4px;
+                    height: 100%;
+                    text: root.line.act;
+                    color: root.line.does == CompareDoes.nothing ? Theme.muted : Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                act-touch := TouchArea {
+                    clicked => {
+                        root.menu-asked(self.absolute-position.x, self.absolute-position.y + self.height);
+                    }
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                            root.menu-asked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                    }
+                }
+            }
+        }
+        SideCells {
+            columns: root.columns;
+            size: root.line.right-size;
+            time: root.line.right-time;
+            color: root.line.sign == CompareSign.right-newer ? Theme.text : Theme.muted;
+        }
+    }
+}
+
+export component CompareWindow inherits Window {
+    in property <string> window-title;
+    // The theme, the density and the size of text of the settings, as the main window has them.
+    in property <int> theme-choice;
+    in property <int> density: 1;
+    in property <int> font-scale: 100;
+    in property <string> left-name;
+    in property <string> left-place;
+    in property <string> right-name;
+    in property <string> right-place;
+    // 0: by size and time, 1: by the contents too.
+    in property <int> basis;
+    // 0 업데이트, 1 똑같이 만들기, 2 양쪽 맞추기, and what that does.
+    in property <int> mode;
+    in property <string> mode-says;
+    in property <[CompareKind]> kinds;
+    // The names and the numbers of the kinds in one, to tell whether they fit.
+    in property <string> kinds-text;
+    in property <[CompareRow]> rows;
+    // The line the keys are on; -1 for none.
+    in property <int> current: -1;
+    // Why there is no table; empty while there is.
+    in property <string> message;
+    // The folders are being compared: how far that is, in words and of 1 (below 0 while that is not known).
+    in property <bool> comparing;
+    in property <string> stage;
+    in property <float> stage-part: -1;
+    // What the job would do, or how far it is.
+    in property <string> foot;
+    // How far the job is, of 1; below 0 while there is none.
+    in property <float> job-part: -1;
+    // Something is under way, and can be stopped.
+    in property <bool> busy;
+    in property <bool> can-stop;
+    in property <bool> can-sync;
+    in property <bool> keeps;
+    in property <bool> can-keep;
+    in property <string> note;
+    in property <bool> asks;
+    in property <ConfirmView> question;
+    in property <[CompareChoice]> choices;
+    in property <CompareKeys> keys;
+    // How wide a date is in the smallest size of text of the settings that is not made smaller (100).
+    in property <length> date-width: 126px;
+    // How many lines show at a time.
+    out property <int> page: max(1, floor(lines.visible-height / Theme.row-height));
+
+    callback act(what: CompareAct);
+    callback basis-chosen(which: int);
+    callback mode-chosen(which: int);
+    callback kind-toggled(which: int);
+    // A key while the table has the keys: true when the window used it.
+    callback key(text: string, ctrl: bool, shift: bool, alt: bool, meta: bool) -> bool;
+    callback row-pressed(line: int, more: bool, through: bool);
+    callback row-opened(line: int);
+    callback fold-toggled(line: int);
+    // The menu of line `line` is to open at a place of the window.
+    callback menu-asked(line: int, x: length, y: length);
+    callback choice-made(which: int);
+    callback answered(yes: bool);
+    callback note-seen();
+
+    title: root.window-title;
+    icon: @image-url("app-icon.png");
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    min-width: 760px;
+    min-height: 520px;
+    background: Theme.bg;
+    default-font-size: Theme.font-body;
+    default-font-family: Theme.font-ui;
+    forward-focus: keys-of-window;
+
+    // As in the photo viewer's window: the widgets' scheme, and the app's colors from it when the
+    // system's setting is followed.
+    private property <color> widget-background: Palette.background;
+    private property <bool> system-dark: root.widget-background.to-hsv().value < 0.5;
+    public function show-theme() {
+        // Following the system, its scheme comes first, so that `system-dark` is the system's.
+        if (root.theme-choice == 0) {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+        Theme.pick(root.theme-choice, root.system-dark, root.density, root.font-scale);
+        if (root.theme-choice != 0) {
+            Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+        }
+    }
+    changed system-dark => {
+        root.show-theme();
+    }
+    changed theme-choice => {
+        root.show-theme();
+    }
+    changed density => {
+        root.show-theme();
+    }
+    changed font-scale => {
+        root.show-theme();
+    }
+
+    init => {
+        root.show-theme();
+        keys-of-window.focus();
+    }
+    changed asks => {
+        if (!root.asks) {
+            keys-of-window.focus();
+        }
+    }
+
+    public function focus-table() {
+        root.stop = root.table;
+        keys-of-window.focus();
+    }
+
+    // The line `line` shows whole.
+    public function show-line(line: int) {
+        let y = ListScroll.into-view(line * Theme.row-height, Theme.row-height, lines.content-y, lines.visible-height);
+        if (y > 0) {
+            return;
+        }
+        settle.start(y);
+        lines.content-y = y;
+    }
+    public function show-top() {
+        settle.stop();
+        lines.content-y = 0px;
+    }
+
+    // The menu of what is picked opens at a place of the window, or by the line the keys are on.
+    public function show-menu(x: length, y: length) {
+        root.menu-x = x;
+        root.menu-y = y;
+        choice-list.show();
+    }
+    public function show-menu-of-line(line: int) {
+        root.show-menu(lines.absolute-position.x + root.width / 2, lines.absolute-position.y + lines.content-y + (line + 1) * Theme.row-height);
+    }
+    private property <length> menu-x;
+    private property <length> menu-y;
+
+    // Where the keys are, as Tab goes round.
+    private property <int> stop;
+    private property <int> table: 0;
+    private property <int> swap-stop: 1;
+    private property <int> basis-stop: 2;
+    private property <int> mode-stop: 3;
+    private property <int> kinds-stop: 4;
+    private property <int> keep-stop: 5;
+    private property <int> again-stop: 6;
+    private property <int> sync-stop: 7;
+    // Which kind the keys are on.
+    private property <int> kind-at;
+
+    // The kinds are gone with the table: the keys go to its place.
+    changed kinds-text => {
+        if (!root.is-there(root.stop)) {
+            root.stop = root.table;
+        }
+    }
+
+    // What the keys are on, for a screen reader: the window keeps the focus itself, so nothing else would
+    // tell it.
+    pure function stop-name() -> string {
+        if (root.stop == root.swap-stop) {
+            return Tr.compare-swap;
+        }
+        if (root.stop == root.basis-stop) {
+            return Tr.compare-basis + ": " + (root.basis == 0 ? Tr.compare-by-time : Tr.compare-by-content);
+        }
+        if (root.stop == root.mode-stop) {
+            return Tr.compare-mode + ": " + (root.mode == 0 ? Tr.compare-mode-update : root.mode == 1 ? Tr.compare-mode-mirror : Tr.compare-mode-both);
+        }
+        if (root.stop == root.kinds-stop && root.kinds.length > 0) {
+            return root.kinds[min(root.kind-at, root.kinds.length - 1)].name;
+        }
+        if (root.stop == root.keep-stop) {
+            return Tr.compare-keep;
+        }
+        if (root.stop == root.again-stop) {
+            return root.busy ? Tr.compare-stop : Tr.compare-again;
+        }
+        if (root.stop == root.sync-stop) {
+            return Tr.compare-sync;
+        }
+        return root.current >= 0 && root.current < root.rows.length ? root.rows[root.current].name : root.message != "" ? root.message : Tr.compare-table;
+    }
+    pure function stop-says() -> string {
+        if (root.stop == root.mode-stop) {
+            return root.mode-says;
+        }
+        if (root.stop == root.kinds-stop && root.kinds.length > 0) {
+            return root.kinds[min(root.kind-at, root.kinds.length - 1)].count;
+        }
+        if (root.stop == root.sync-stop) {
+            return root.foot;
+        }
+        return root.stop == root.table && root.current >= 0 && root.current < root.rows.length ? root.rows[root.current].spoken : "";
+    }
+
+    // Not while a job is put together or runs.
+    private property <bool> can-change: !root.busy || root.comparing;
+
+    pure function is-there(stop: int) -> bool {
+        (stop != root.kinds-stop || root.kinds.length > 0) && (stop != root.keep-stop || root.can-keep)
+    }
+
+    function step(step: int) {
+        root.stop = DialogKeys.cycle(root.stop, step, 8);
+        // The two that may be missing are beside each other.
+        if (!root.is-there(root.stop)) {
+            root.stop = DialogKeys.cycle(root.stop, step, 8);
+        }
+        if (!root.is-there(root.stop)) {
+            root.stop = DialogKeys.cycle(root.stop, step, 8);
+        }
+    }
+
+    // ← and → on a row of choices.
+    function sideways(step: int) {
+        if (root.stop == root.basis-stop) {
+            root.basis-chosen(DialogKeys.cycle(root.basis, step, 2));
+        } else if (root.stop == root.mode-stop) {
+            root.mode-chosen(DialogKeys.cycle(root.mode, step, 3));
+        } else if (root.stop == root.kinds-stop) {
+            root.kind-at = DialogKeys.cycle(min(root.kind-at, root.kinds.length - 1), step, root.kinds.length);
+        }
+    }
+
+    function press-stop() {
+        if (root.stop == root.swap-stop) {
+            root.act(CompareAct.swap);
+        } else if (root.stop == root.kinds-stop) {
+            root.kind-toggled(min(root.kind-at, root.kinds.length - 1));
+        } else if (root.stop == root.keep-stop) {
+            root.act(CompareAct.keep);
+        } else if (root.stop == root.again-stop) {
+            root.act(root.busy ? CompareAct.stop : CompareAct.again);
+        } else if (root.stop == root.sync-stop) {
+            root.act(CompareAct.sync);
+        }
+    }
+
+    // Comparing takes long enough to say so; until then what showed before stays.
+    private property <bool> late;
+    changed comparing => {
+        root.late = false;
+    }
+    Timer {
+        interval: 300ms;
+        running: root.comparing && !root.late;
+        triggered => {
+            root.late = true;
+        }
+    }
+    // Each note has its time, also one that comes in the place of another.
+    changed note => {
+        if (root.note != "") {
+            note-timer.restart();
+        }
+    }
+    note-timer := Timer {
+        interval: 5s;
+        running: root.note != "";
+        triggered => {
+            root.note-seen();
+        }
+    }
+
+    settle := ListSettle { }
+
+    private property <float> font-factor: Theme.font-body / 14px;
+    private property <length> size-room: 5.5 * Theme.font-body;
+    private property <length> time-room: root.date-width * root.font-factor;
+    private property <length> act-room: 24px + 28px + 9.5 * Theme.font-body;
+    // The dates show while a name has room beside them.
+    private property <Columns> columns: {
+        size: root.size-room,
+        time: root.width >= 2 * (root.size-room + root.time-room) + root.act-room + 16 * Theme.font-body + 100px ? root.time-room : 0px,
+        act: root.act-room,
+    };
+
+    keys-of-window := FocusScope {
+        width: 0px;
+        height: 0px;
+        accessible-role: list-item;
+        accessible-label: root.stop-name();
+        accessible-description: root.stop-says();
+        accessible-checkable: root.stop == root.kinds-stop || root.stop == root.keep-stop;
+        accessible-checked: root.stop == root.keep-stop ? root.keeps : root.kinds.length > 0 && root.kinds[min(root.kind-at, root.kinds.length - 1)].shown;
+        key-pressed(event) => {
+            let step = DialogKeys.tab-step(event);
+            if (step != 0) {
+                root.step(step);
+                return accept;
+            }
+            if (root.stop != root.table && DialogKeys.plain(event)) {
+                if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                    root.sideways(event.text == Key.LeftArrow ? -1 : 1);
+                    return accept;
+                }
+                if (DialogKeys.presses(event)) {
+                    root.press-stop();
+                    return accept;
+                }
+                if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                    root.stop = root.table;
+                }
+            }
+            root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta) ? accept : reject
+        }
+    }
+
+    VerticalLayout {
+        padding: Theme.gap-l;
+        spacing: Theme.gap-m;
+
+        HorizontalLayout {
+            spacing: Theme.gap-s;
+
+            FolderBox {
+                side: Tr.compare-left;
+                name: root.left-name;
+                place: root.left-place;
+            }
+            VerticalLayout {
+                alignment: center;
+
+                Rectangle {
+                    width: 36px;
+                    height: 36px;
+                    border-width: root.stop == root.swap-stop ? 2px : 0px;
+                    border-color: Theme.accent;
+                    border-radius: Theme.radius + 2px;
+
+                    ToolButton {
+                        icon: "swap";
+                        label: Tr.compare-swap;
+                        enabled: root.can-change;
+                        clicked => {
+                            root.act(CompareAct.swap);
+                        }
+                    }
+                }
+            }
+            FolderBox {
+                side: Tr.compare-right;
+                name: root.right-name;
+                place: root.right-place;
+            }
+        }
+        // Each is placed by hand: what a layout makes room for may not depend on the room of the window.
+        Rectangle {
+            // The names of the two rows of ways, which fall away where the ways alone fit.
+            private property <bool> named: self.width >= mode-title.preferred-width + basis-title.preferred-width + basis-track.preferred-width + mode-track.preferred-width + 2 * Theme.gap-s + 2 * Theme.gap-m;
+
+            height: basis-track.preferred-height;
+
+            basis-title := Text {
+                x: 0px;
+                height: 100%;
+                visible: parent.named;
+                text: Tr.compare-basis;
+                color: Theme.muted;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            basis-track := SegmentTrack {
+                x: parent.named ? basis-title.preferred-width + Theme.gap-s : 0px;
+                width: self.preferred-width;
+                label: Tr.compare-basis;
+                focused: root.stop == root.basis-stop;
+
+                for title[index] in [Tr.compare-by-time, Tr.compare-by-content]: Segment {
+                    text: title;
+                    chosen: root.basis == index;
+                    enabled: root.can-change;
+                    clicked => {
+                        root.basis-chosen(index);
+                    }
+                }
+            }
+            mode-title := Text {
+                x: basis-track.x + basis-track.width + 2 * Theme.gap-m;
+                height: 100%;
+                visible: parent.named;
+                text: Tr.compare-mode;
+                color: Theme.muted;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            mode-track := SegmentTrack {
+                x: parent.named ? mode-title.x + mode-title.preferred-width + Theme.gap-s : basis-track.x + basis-track.width + Theme.gap-m;
+                width: self.preferred-width;
+                label: Tr.compare-mode;
+                focused: root.stop == root.mode-stop;
+
+                for title[index] in [Tr.compare-mode-update, Tr.compare-mode-mirror, Tr.compare-mode-both]: Segment {
+                    text: title;
+                    chosen: root.mode == index;
+                    enabled: root.can-change;
+                    clicked => {
+                        root.mode-chosen(index);
+                    }
+                }
+            }
+        }
+        Text {
+            text: root.mode-says;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            height: 30px;
+
+            kind-row := HorizontalLayout {
+                x: 0px;
+                // The names of the kinds fit, each with its picture and the room round it.
+                property <bool> fits: kinds-probe.preferred-width + root.kinds.length * (58px + Theme.gap-s) < root.width - 2 * Theme.gap-l;
+
+                height: 30px;
+                alignment: start;
+                spacing: Theme.gap-s;
+                accessible-role: groupbox;
+                accessible-label: Tr.compare-kinds;
+
+                for kind[index] in root.kinds: KindButton {
+                    kind: kind;
+                    compact: !kind-row.fits;
+                    focused: root.stop == root.kinds-stop && index == min(root.kind-at, root.kinds.length - 1);
+                    clicked => {
+                        root.kind-toggled(index);
+                    }
+                }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 0px;
+            border-width: root.stop == root.table && !root.asks ? 2px : 1px;
+            border-color: root.stop == root.table && !root.asks ? Theme.accent : Theme.border;
+            border-radius: Theme.radius;
+            background: Theme.panel;
+            clip: true;
+
+            VerticalLayout {
+                padding: 2px;
+
+                // The heads of the columns, each over its own: the places are those of a `TableRow`, from
+                // its end.
+                Rectangle {
+                    private property <length> right-x: self.width - Theme.gap-l - root.side-room;
+                    private property <length> act-x: self.right-x - Theme.gap-m - root.columns.act;
+                    private property <length> left-x: self.act-x - Theme.gap-m - root.side-room;
+
+                    height: max(28px, Theme.line(Theme.font-small) + 10px);
+
+                    HeadText {
+                        x: Theme.gap-m;
+                        width: parent.left-x - self.x - Theme.gap-m;
+                        text: Tr.column-name;
+                    }
+                    HeadText {
+                        x: parent.left-x;
+                        width: root.side-room;
+                        text: Tr.compare-left;
+                        horizontal-alignment: right;
+                    }
+                    HeadText {
+                        x: parent.act-x;
+                        width: root.columns.act;
+                        text: Tr.compare-act;
+                    }
+                    HeadText {
+                        x: parent.right-x;
+                        width: root.side-room;
+                        text: Tr.compare-right;
+                        horizontal-alignment: right;
+                    }
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.border;
+                    }
+                }
+                lines := ListView {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    visible: root.message == "" && !(root.comparing && root.late);
+                    accessible-role: list;
+                    accessible-label: Tr.compare-table;
+                    scrolled => {
+                        settle.stop();
+                    }
+                    changed content-y => {
+                        let y = settle.corrected(self.content-y);
+                        if (y != self.content-y) {
+                            self.content-y = y;
+                        }
+                    }
+
+                    for row[index] in root.rows: TableRow {
+                        height: Theme.row-height;
+                        line: row;
+                        columns: root.columns;
+                        even: Math.mod(index, 2) == 0;
+                        current: index == root.current && root.stop == root.table;
+                        pressed(more, through) => {
+                            root.focus-table();
+                            root.row-pressed(index, more, through);
+                        }
+                        menu-asked(x, y) => {
+                            root.focus-table();
+                            root.menu-asked(index, x, y);
+                        }
+                        fold-toggled => {
+                            root.fold-toggled(index);
+                        }
+                        opened => {
+                            root.row-opened(index);
+                        }
+                    }
+                }
+            }
+            // Why there is no table, or how far the comparison is.
+            if root.message != "" || (root.comparing && root.late): VerticalLayout {
+                alignment: center;
+                spacing: Theme.gap-m;
+                padding: Theme.gap-l;
+
+                Text {
+                    text: root.comparing && root.late ? root.stage : root.message;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+                if root.comparing && root.late && root.stage-part >= 0: HorizontalLayout {
+                    alignment: center;
+
+                    ProgressBar {
+                        width: min(320px, root.width / 2);
+                        value: root.stage-part;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.gap-m;
+
+            Text {
+                height: Theme.line(Theme.font-body);
+                horizontal-stretch: 1;
+                text: root.foot;
+                // How far a sync is says the bar, or each percent would be read out.
+                accessible-live-region: root.job-part >= 0 ? AccessibleLiveness.off : AccessibleLiveness.polite;
+                color: Theme.text;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.job-part >= 0: VerticalLayout {
+                alignment: center;
+
+                ProgressBar {
+                    width: 220px;
+                    value: root.job-part;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.gap-s;
+
+            if root.can-keep: CheckBox {
+                horizontal-stretch: 0;
+                text: Tr.compare-keep;
+                checked: root.keeps;
+                enabled: root.can-change;
+                focused: root.stop == root.keep-stop;
+                toggled => {
+                    root.act(CompareAct.keep);
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            OutlineButton {
+                text: root.busy ? Tr.compare-stop : Tr.compare-again;
+                enabled: !root.busy || root.can-stop;
+                keys: root.busy ? "" : root.keys.again;
+                focused: root.stop == root.again-stop;
+                clicked => {
+                    root.act(root.busy ? CompareAct.stop : CompareAct.again);
+                }
+            }
+            PrimaryButton {
+                button-height: 36px;
+                text: Tr.compare-sync;
+                enabled: root.can-sync;
+                focused: root.stop == root.sync-stop;
+                clicked => {
+                    root.act(CompareAct.sync);
+                }
+            }
+        }
+    }
+    // How wide one side of the table is.
+    private property <length> side-room: root.columns.size + (root.columns.time > 0px ? root.columns.time + Theme.gap-s : 0px);
+
+    kinds-probe := Text {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        text: root.kinds-text;
+        font-weight: 600;
+        accessible-role: none;
+    }
+
+    if root.note != "": ViewerNote {
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height - 110px;
+        room: root.width;
+        note: root.note;
+        seen => {
+            root.note-seen();
+        }
+    }
+
+    if root.asks: Rectangle {
+        background: Theme.scrim;
+
+        TouchArea { }
+        ConfirmDialog {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            view: root.question;
+            accepted => {
+                root.answered(true);
+            }
+            cancelled => {
+                root.answered(false);
+            }
+        }
+    }
+
+    choice-list := PopupWindow {
+        private property <length> row-height: max(32px, Theme.line(Theme.font-body) + 8px);
+
+        x: clamp(root.menu-x, Theme.gap-s, root.width - self.width - Theme.gap-s);
+        y: clamp(root.menu-y, Theme.gap-s, root.height - self.height - Theme.gap-s);
+        width: 21 * Theme.font-body;
+        height: root.choices.length * self.row-height + 2 * Theme.gap-xs;
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            background: Theme.panel;
+            border-width: Theme.marks ? 2px : 1px;
+            border-color: Theme.marks ? Theme.text : Theme.border;
+            border-radius: Theme.radius;
+        }
+        list-keys := FocusScope {
+            property <int> at: 0;
+
+            init => {
+                self.focus();
+            }
+            accessible-role: list-item;
+            accessible-label: self.at < root.choices.length ? root.choices[self.at].title : "";
+            key-pressed(event) => {
+                if (event.text == Key.DownArrow) {
+                    self.at = DialogKeys.cycle(self.at, 1, root.choices.length);
+                } else if (event.text == Key.UpArrow) {
+                    self.at = DialogKeys.cycle(self.at, -1, root.choices.length);
+                } else if (DialogKeys.presses(event)) {
+                    choice-list.close();
+                    root.choice-made(self.at);
+                } else if (event.text == Key.Escape) {
+                    choice-list.close();
+                }
+                accept
+            }
+        }
+        for choice[index] in root.choices: Rectangle {
+            x: Theme.gap-xs;
+            y: Theme.gap-xs + index * choice-list.row-height;
+            width: parent.width - 2 * Theme.gap-xs;
+            height: choice-list.row-height;
+            border-radius: Theme.radius - 2px;
+            background: list-keys.at == index ? Theme.selection : transparent;
+            accessible-role: list-item;
+            accessible-label: choice.title;
+            accessible-description: choice.keys;
+            accessible-action-default => {
+                choice-list.close();
+                root.choice-made(index);
+            }
+
+            if Theme.marks && list-keys.at == index: SelectedMark { }
+            HorizontalLayout {
+                padding-left: Theme.gap-m;
+                padding-right: Theme.gap-m;
+                spacing: Theme.gap-m;
+
+                Text {
+                    text: choice.title;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    accessible-role: none;
+                }
+                Text {
+                    text: choice.keys;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+            TouchArea {
+                changed has-hover => {
+                    if (self.has-hover) {
+                        list-keys.at = index;
+                    }
+                }
+                clicked => {
+                    choice-list.close();
+                    root.choice-made(index);
+                }
+            }
+        }
+    }
+}

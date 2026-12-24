@@ -28,14 +28,14 @@ use rf_ui::theme;
 use rf_ui::tree::Tree;
 use rf_ui::ui_bridge::{self, FileRows, PaneModels, RecentBlock, RecentFolder, RowSlot, TreeRows};
 use rf_ui::{
-    ConfirmView, ConflictView, DialogKind, DocumentPlace, DragPointer, DropPlace, ErrorView,
-    FactRow, FileRow, FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, IconLines,
-    ItemMenu, JobGraph, JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView,
-    PackView, PaneView, PasswordView, PatternView, PdfArea, PdfHeadingView, PdfPageView,
-    PdfPicture, PdfSmallView, PdfWindow, PhotoAct, PhotoFact, PhotoWindow, PickTarget, PickView,
-    Playback, PlayerView, PreflightView, PreviewKind, PreviewLine, PreviewView, PropertiesView,
-    RecentRowView, RecoveryView, SearchView, StatusFit, TextLineView, TextWindow, Theme,
-    VisitEntry,
+    CompareChoice, CompareDoes, CompareKind, CompareRow, CompareSign, CompareWindow, ConfirmView,
+    ConflictView, DialogKind, DocumentPlace, DragPointer, DropPlace, ErrorView, FactRow, FileRow,
+    FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph,
+    JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PackView, PaneView,
+    PasswordView, PatternView, PdfArea, PdfHeadingView, PdfPageView, PdfPicture, PdfSmallView,
+    PdfWindow, PhotoAct, PhotoFact, PhotoWindow, PickTarget, PickView, Playback, PlayerView,
+    PreflightView, PreviewKind, PreviewLine, PreviewView, PropertiesView, RecentRowView,
+    RecoveryView, SearchView, StatusFit, TextLineView, TextWindow, Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -8580,6 +8580,7 @@ const ONE_FILE: MenuFacts = MenuFacts {
     text: false,
     pdf: false,
     joins: false,
+    compares: false,
 };
 const ONE_PROGRAM: MenuFacts = MenuFacts {
     runnable: true,
@@ -8599,6 +8600,7 @@ const ONE_FOLDER: MenuFacts = MenuFacts {
     text: false,
     pdf: false,
     joins: false,
+    compares: false,
 };
 const SEVERAL: MenuFacts = MenuFacts {
     one_file: false,
@@ -8614,6 +8616,7 @@ const SEVERAL: MenuFacts = MenuFacts {
     text: false,
     pdf: false,
     joins: false,
+    compares: false,
 };
 
 /// Sets what the item menu offers, as `AppState::item_menu` says it.
@@ -10255,6 +10258,7 @@ fn offer_everything_in(window: &MainWindow, lang: Lang) -> Localizer {
             text: false,
             pdf: false,
             joins: true,
+            compares: true,
         },
     );
     let menu = window.global::<ItemMenu<'_>>();
@@ -17868,4 +17872,396 @@ fn the_names_window_makes_only_the_rows_in_sight() {
     let still = made(&names);
     assert!(still.contains(&"05001.txt".into()), "{still:?}");
     assert!(still.len() < 60);
+}
+
+/// The window that compares two folders, `size` wide and high, with a folder that both have, what is
+/// in it, and a folder of one side alone, on the testing backend; and what it asks for.
+fn compare_window(size: (f32, f32)) -> (CompareWindow, Calls) {
+    i_slint_backend_testing::init_no_event_loop();
+    let window = ui_bridge::new_compare_window().expect("CompareWindow builds");
+    window.window().set_size(LogicalSize::new(size.0, size.1));
+    window.set_left_name("원본".into());
+    window.set_right_name("백업".into());
+    window.set_mode_says("왼쪽에 새로 생긴 것과 바뀐 것을 오른쪽으로 복사합니다.".into());
+    let kind = |sign, name: &str, shown| CompareKind {
+        sign,
+        name: name.into(),
+        count: "2".into(),
+        shown,
+    };
+    window.set_kinds(ModelRc::from([
+        kind(CompareSign::OnlyLeft, "왼쪽에만", true),
+        kind(CompareSign::Same, "같음", false),
+    ]));
+    window.set_kinds_text("왼쪽에만 2같음 2".into());
+    let row = |name: &str, depth, sign| CompareRow {
+        name: name.into(),
+        depth,
+        sign,
+        icon: "file".into(),
+        ..CompareRow::default()
+    };
+    window.set_rows(ModelRc::from([
+        CompareRow {
+            icon: "folder".into(),
+            folds: true,
+            ..row("문서", 0, CompareSign::Folder)
+        },
+        CompareRow {
+            left_size: "51 KB".into(),
+            left_time: "2026-12-20 15:30".into(),
+            does: CompareDoes::ToRight,
+            act: "오른쪽으로 복사".into(),
+            spoken: "왼쪽에만, 오른쪽으로 복사".into(),
+            picked: true,
+            ..row("보고서.docx", 1, CompareSign::OnlyLeft)
+        },
+        CompareRow {
+            icon: "folder".into(),
+            folds: true,
+            folded: true,
+            act: "그대로 두기".into(),
+            ..row("옛 자료", 0, CompareSign::OnlyRight)
+        },
+    ]));
+    window.set_foot("오른쪽으로 1개 (51 KB)".into());
+    window.set_can_keep(true);
+    window.set_keeps(true);
+    window.set_can_sync(true);
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_act(move |what| record.note(format!("{what:?}")));
+    let record = calls.clone();
+    window.on_basis_chosen(move |which| record.note(format!("basis {which}")));
+    let record = calls.clone();
+    window.on_mode_chosen(move |which| record.note(format!("mode {which}")));
+    let record = calls.clone();
+    window.on_kind_toggled(move |which| record.note(format!("kind {which}")));
+    let record = calls.clone();
+    window.on_key(move |text, ctrl, shift, _, _| {
+        record.note(format!("key {text:?} {ctrl} {shift}"));
+        true
+    });
+    let record = calls.clone();
+    window.on_row_pressed(move |line, more, through| {
+        record.note(format!("pressed {line} {more} {through}"));
+    });
+    let record = calls.clone();
+    window.on_row_opened(move |line| record.note(format!("opened {line}")));
+    let record = calls.clone();
+    window.on_fold_toggled(move |line| record.note(format!("fold {line}")));
+    let record = calls.clone();
+    window.on_menu_asked(move |line, _, _| record.note(format!("menu {line}")));
+    let record = calls.clone();
+    window.on_choice_made(move |which| record.note(format!("choice {which}")));
+    let record = calls.clone();
+    window.on_answered(move |yes| record.note(format!("answered {yes}")));
+    let record = calls.clone();
+    window.on_note_seen(move || record.note("seen"));
+    window.show().expect("the window shows");
+    settle();
+    calls.take();
+    (window, calls)
+}
+
+/// Presses `key` alone in the window of the comparison, and what it asked for then.
+fn pressed(window: &CompareWindow, calls: &Calls, key: Key) -> Vec<String> {
+    let text = SharedString::from(special(key));
+    let own = window.window();
+    own.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    own.dispatch_event(WindowEvent::KeyReleased { text });
+    settle();
+    calls.take()
+}
+
+#[test]
+fn the_keys_go_round_the_window_that_compares_folders() {
+    let (window, calls) = compare_window((1000.0, 640.0));
+    let press = |key| pressed(&window, &calls, key);
+    // The table has them first, and Rust knows what they do there.
+    assert_eq!(press(Key::DownArrow).len(), 1);
+    assert_eq!(press(Key::Tab), Vec::<String>::new());
+    assert_eq!(press(Key::Space), ["Swap"]);
+    press(Key::Tab);
+    assert_eq!(press(Key::RightArrow), ["basis 1"]);
+    press(Key::Tab);
+    assert_eq!(press(Key::LeftArrow), ["mode 2"]);
+    press(Key::Tab);
+    press(Key::RightArrow);
+    assert_eq!(press(Key::Return), ["kind 1"]);
+    press(Key::Tab);
+    assert_eq!(press(Key::Space), ["Keep"]);
+    press(Key::Tab);
+    assert_eq!(press(Key::Return), ["Again"]);
+    press(Key::Tab);
+    assert_eq!(press(Key::Return), ["Sync"]);
+    // On, and what cannot be reached is passed over.
+    press(Key::Tab);
+    assert!(press(Key::Space)[0].starts_with("key"));
+    window.set_can_keep(false);
+    window.set_kinds(ModelRc::default());
+    for _ in 0..4 {
+        press(Key::Tab);
+    }
+    assert_eq!(press(Key::Return), ["Again"]);
+    // An arrow leads back to the table, whose key it is.
+    assert!(press(Key::DownArrow)[0].starts_with("key"));
+    assert!(press(Key::Return)[0].starts_with("key"));
+}
+
+#[test]
+fn a_screen_reader_learns_what_the_comparison_shows() {
+    let (window, calls) = compare_window((1000.0, 640.0));
+    let one = |label: &str, role| {
+        let found = labelled_in(&window, label, role);
+        assert_eq!(found.len(), 1, "{label}");
+        found.into_iter().next().expect("one")
+    };
+    let row = one("보고서.docx", AccessibleRole::ListItem);
+    assert_eq!(
+        row.accessible_description().as_deref(),
+        Some("왼쪽에만, 오른쪽으로 복사")
+    );
+    assert_eq!(row.accessible_item_selected(), Some(true));
+    row.invoke_accessible_default_action();
+    assert_eq!(calls.take(), ["pressed 1 false false"]);
+    let folder = one("옛 자료", AccessibleRole::ListItem);
+    folder.invoke_accessible_expand_action();
+    assert_eq!(calls.take(), ["fold 2"]);
+    for (label, asks) in [("내용까지", "basis 1"), ("똑같이 만들기", "mode 1")] {
+        one(label, AccessibleRole::RadioButton).invoke_accessible_default_action();
+        assert_eq!(calls.take(), [asks]);
+    }
+    for (label, asks) in [("다시 비교", "Again"), ("동기화", "Sync")] {
+        one(label, AccessibleRole::Button).invoke_accessible_default_action();
+        assert_eq!(calls.take(), [asks]);
+    }
+    // While something goes on, the button stops it.
+    window.set_busy(true);
+    window.set_can_stop(true);
+    one("중지", AccessibleRole::Button).invoke_accessible_default_action();
+    assert_eq!(calls.take(), ["Stop"]);
+}
+
+#[test]
+fn the_pointer_picks_folds_and_asks_in_the_comparison() {
+    let (window, calls) = compare_window((1000.0, 640.0));
+    let own = window.window();
+    let row = |label: &str| {
+        let found = labelled_in(&window, label, AccessibleRole::ListItem);
+        found.into_iter().next().expect("the row")
+    };
+    let click = |x: f32, y: f32, button| {
+        let position = LogicalPosition::new(x, y);
+        own.dispatch_event(WindowEvent::PointerMoved { position });
+        own.dispatch_event(WindowEvent::PointerPressed { position, button });
+        own.dispatch_event(WindowEvent::PointerReleased { position, button });
+        settle();
+        calls.take()
+    };
+    let left = slint::platform::PointerEventButton::Left;
+    let right = slint::platform::PointerEventButton::Right;
+    let (x, y) = middle(&row("보고서.docx"));
+    assert_eq!(click(x, y, left), ["pressed 1 false false"]);
+    assert_eq!(click(x, y, left), ["pressed 1 false false", "opened 1"]);
+    assert_eq!(click(x, y, right), ["menu 1"]);
+    // The little arrow folds, and does not pick.
+    let at = row("옛 자료").absolute_position();
+    let (_, y) = middle(&row("옛 자료"));
+    assert_eq!(click(at.x + 15.0, y, left), ["fold 2"]);
+    // What is to be done opens the menu of its row.
+    let act = ElementHandle::find_by_element_id(&window, "TableRow::act-touch").next();
+    let (x, y) = middle(&act.expect("the action"));
+    assert_eq!(click(x, y, left), ["menu 1"]);
+}
+
+#[test]
+fn the_menu_and_the_question_of_the_comparison_take_the_keys() {
+    let (window, calls) = compare_window((1000.0, 640.0));
+    let choice = |title: &str| CompareChoice {
+        title: title.into(),
+        keys: SharedString::default(),
+    };
+    window.set_choices(ModelRc::from([
+        choice("오른쪽으로 복사"),
+        choice("그대로 두기"),
+    ]));
+    window.invoke_show_menu_of_line(1);
+    settle();
+    calls.take();
+    assert_eq!(
+        pressed(&window, &calls, Key::DownArrow),
+        Vec::<String>::new()
+    );
+    assert_eq!(pressed(&window, &calls, Key::Return), ["choice 1"]);
+    // It closed, and the table has the keys again.
+    assert!(pressed(&window, &calls, Key::DownArrow)[0].starts_with("key"));
+
+    window.set_question(ConfirmView {
+        serial: 1,
+        title: "동기화하면서 2개를 삭제할까요?".into(),
+        question: "계속할까요?".into(),
+        ok_text: "동기화".into(),
+        cancel_text: "취소".into(),
+        ..ConfirmView::default()
+    });
+    window.set_asks(true);
+    settle();
+    calls.take();
+    // A key that is still held since it brought the question up does not answer it, and neither does the
+    // shortcut that asked for the sync.
+    let own = window.window();
+    let enter = SharedString::from(special(Key::Return));
+    let control = SharedString::from(special(Key::Control));
+    own.dispatch_event(WindowEvent::KeyPressRepeated {
+        text: enter.clone(),
+    });
+    own.dispatch_event(WindowEvent::KeyPressed {
+        text: control.clone(),
+    });
+    pressed(&window, &calls, Key::Return);
+    own.dispatch_event(WindowEvent::KeyReleased { text: control });
+    settle();
+    assert_eq!(calls.take(), Vec::<String>::new());
+    assert_eq!(pressed(&window, &calls, Key::Return), ["answered true"]);
+    assert_eq!(pressed(&window, &calls, Key::Escape), ["answered false"]);
+    window.set_asks(false);
+    settle();
+    assert!(pressed(&window, &calls, Key::DownArrow)[0].starts_with("key"));
+}
+
+/// The window has the focus itself: what the keys are on is said by what has it.
+#[test]
+fn a_screen_reader_follows_the_keys_in_the_comparison() {
+    let (window, calls) = compare_window((1000.0, 640.0));
+    let said = || {
+        let found = ElementHandle::find_by_element_id(&window, "CompareWindow::keys-of-window");
+        let keys = found.into_iter().next().expect("what has the keys");
+        let says = keys.accessible_description().unwrap_or_default();
+        (
+            keys.accessible_label().unwrap_or_default().to_string(),
+            says.to_string(),
+        )
+    };
+    window.set_current(1);
+    let (name, says) = said();
+    assert_eq!(name, "보고서.docx");
+    assert_eq!(says, "왼쪽에만, 오른쪽으로 복사");
+    let mut names = Vec::new();
+    for _ in 0..7 {
+        pressed(&window, &calls, Key::Tab);
+        names.push(said().0);
+    }
+    assert_eq!(
+        names,
+        [
+            "왼쪽과 오른쪽 바꾸기",
+            "비교 기준: 크기와 날짜",
+            "동기화 방식: 업데이트",
+            "왼쪽에만",
+            "삭제한 것과 바뀐 옛 파일을 휴지통에 남기기",
+            "다시 비교",
+            "동기화",
+        ]
+    );
+    assert_eq!(said().1, "오른쪽으로 1개 (51 KB)");
+}
+
+/// Once a job is put together or runs, the ways do not change, and they show it.
+#[test]
+fn the_ways_are_off_while_a_sync_runs() {
+    let (window, calls) = compare_window((1000.0, 640.0));
+    let off = |label: &str, role| {
+        let one = labelled_in(&window, label, role);
+        one[0].invoke_accessible_default_action();
+        (one[0].accessible_enabled(), calls.take())
+    };
+    let ways = [
+        ("내용까지", AccessibleRole::RadioButton),
+        ("똑같이 만들기", AccessibleRole::RadioButton),
+        (
+            "삭제한 것과 바뀐 옛 파일을 휴지통에 남기기",
+            AccessibleRole::Checkbox,
+        ),
+    ];
+    window.set_busy(true);
+    for (label, role) in ways {
+        assert_eq!(off(label, role), (Some(false), Vec::new()), "{label}");
+    }
+    // A comparison starts anew with another way.
+    window.set_comparing(true);
+    for (label, role) in ways {
+        let (enabled, asked) = off(label, role);
+        assert_eq!((enabled, asked.len()), (Some(true), 1), "{label}");
+    }
+}
+
+/// The kinds go with the table while the keys are on one of them.
+#[test]
+fn the_keys_go_to_the_table_when_the_kinds_are_gone() {
+    let (window, calls) = compare_window((1000.0, 640.0));
+    for _ in 0..4 {
+        pressed(&window, &calls, Key::Tab);
+    }
+    assert_eq!(pressed(&window, &calls, Key::Space), ["kind 0"]);
+    window.set_kinds(ModelRc::default());
+    window.set_kinds_text(SharedString::default());
+    settle();
+    assert!(pressed(&window, &calls, Key::Space)[0].starts_with("key"));
+}
+
+/// However deep an item is, there is room for its name, and the date beside it is not written over.
+#[test]
+fn an_item_in_many_folders_has_room_for_its_name() {
+    let (window, _calls) = compare_window((760.0, 520.0));
+    let mut row = window.get_rows().row_data(1).expect("a row");
+    row.depth = 60;
+    row.name = "a name that is long enough to go on for a while.txt".into();
+    window.set_rows(ModelRc::from([row]));
+    settle();
+    let found = |id: &str| {
+        let found = ElementHandle::find_by_element_id(&window, id);
+        let one = found.into_iter().next().expect("one");
+        (one.absolute_position().x, one.size().width)
+    };
+    let (cell_at, cell) = found("TableRow::name-cell");
+    let (name_at, name) = found("TableRow::name-text");
+    assert!(name >= 30.0, "{name}");
+    assert!(name_at + name <= cell_at + cell + 0.5);
+}
+
+/// In the smallest window, with the largest text, in the language with the longer words, every way and
+/// every button is whole.
+#[test]
+fn the_window_that_compares_folders_fits_where_it_is_smallest() {
+    let (window, _calls) = compare_window((760.0, 520.0));
+    for (lang, scale) in [(Lang::Ko, 100), (Lang::Ko, 130), (Lang::En, 130)] {
+        let words = Localizer::new(lang);
+        ui_bridge::speak_in(&window, &words);
+        window.set_font_scale(scale);
+        settle();
+        let mut seen = 0;
+        for role in [
+            AccessibleRole::Button,
+            AccessibleRole::RadioButton,
+            AccessibleRole::Checkbox,
+        ] {
+            let found = window
+                .root_element()
+                .query_descendants()
+                .match_predicate(move |element| element.accessible_role() == Some(role))
+                .find_all();
+            for element in found {
+                let (at, size) = (element.absolute_position(), element.size());
+                let label = element.accessible_label().unwrap_or_default();
+                assert!(
+                    at.x >= 0.0 && at.x + size.width <= 760.0 && at.y + size.height <= 520.0,
+                    "{label} in {lang:?} at {scale} %: {at:?} {size:?}"
+                );
+                seen += 1;
+            }
+        }
+        // The two rows of ways, the kinds, and the buttons.
+        assert!(seen >= 10, "{seen}");
+    }
 }

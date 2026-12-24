@@ -620,6 +620,9 @@ impl Maker<'_> {
                 .with_shortcut(key("sync-navigation"))
                 .checked_if(f.sync_navigation)
                 .enabled_if(f.dual_pane),
+            // Not `done`: its window takes the keys. With one pane it is for two folders chosen.
+            MenuItem::item("command:compare-folders", (self.word)("command-compare"))
+                .with_shortcut(key("compare-folders")),
             // The windows (LAY-07): another beside this one, at its folders and layout, this
             // one closed, and the app ended with every window. Not `done`: the new window takes
             // the keys, and a closed one needs none.

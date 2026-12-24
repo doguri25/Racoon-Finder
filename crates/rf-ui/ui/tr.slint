@@ -32,6 +32,7 @@ export global Tr {
     in property <string> command-rename;
     in property <string> command-rename-many;
     in property <string> command-compose-names;
+    in property <string> command-compare;
     in property <string> command-undo;
     in property <string> command-redo;
     in property <string> command-cut;
@@ -585,6 +586,25 @@ export global Tr {
     in property <string> batch-next;
     in property <string> batch-presets;
     in property <string> batch-apply;
+
+    // The window that compares two folders (SYNC-01 to 04).
+    in property <string> compare-swap;
+    in property <string> compare-basis;
+    in property <string> compare-by-time;
+    in property <string> compare-by-content;
+    in property <string> compare-mode;
+    in property <string> compare-mode-update;
+    in property <string> compare-mode-mirror;
+    in property <string> compare-mode-both;
+    in property <string> compare-kinds;
+    in property <string> compare-table;
+    in property <string> compare-left;
+    in property <string> compare-right;
+    in property <string> compare-act;
+    in property <string> compare-keep;
+    in property <string> compare-again;
+    in property <string> compare-stop;
+    in property <string> compare-sync;
     in property <string> failures-retry;
     in property <string> error-ask-apply-all;
     in property <string> error-ask-stop;

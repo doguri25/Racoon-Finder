@@ -67,6 +67,7 @@ failure-overwritten = 덮어쓴 파일의 예전 내용은 되살릴 수 없습�
 failure-changed-since-copy = 복사한 뒤 바뀌어 되돌리지 않았습니다
 failure-copy-partly-deleted = 복사본의 일부를 이미 지웠을 수 있어 나머지는 안전하게 비교할 수 없으므로 남겨 두었습니다
 failure-changed-since-compared = 폴더를 비교한 뒤에 바뀌어 그대로 두었습니다
+failure-kept-for-what-did-not-come = 복사하지 못한 것이 있어, 완전히 삭제하지 않고 그대로 두었습니다
 failure-changed-since-created = 만든 뒤 다른 종류로 바뀌어 되돌리지 않았습니다
 failure-not-empty = 만든 뒤 내용이 생겨 되돌리지 않았습니다
 failure-trash-location-unknown = 휴지통의 어디에 들어갔는지 알 수 없어 되돌릴 수 없습니다

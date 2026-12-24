@@ -67,6 +67,10 @@ impl Controller {
         if self.photo_file().is_some_and(|path| is_there(&path)) {
             self.close_photos();
         }
+        let compared = self.compare.folders();
+        if compared.is_some_and(|folders| folders.iter().any(is_there)) {
+            self.close_compare();
+        }
         self.update(|state| state.let_go_of(roots));
         self.schedule_facts();
         self.schedule_thumbs();

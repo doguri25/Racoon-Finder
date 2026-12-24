@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use rf_core::{ErrorKind, VPath};
 use rf_platform::LinkKind;
+use rf_sync::Delete;
 use serde::{Deserialize, Serialize};
 
 use crate::copies::CopyFound;
@@ -221,6 +222,9 @@ pub enum FailureReason {
     /// comparison of the folders saw, or something has come to a place that was free. It is left as it
     /// is; the folders are to be compared again.
     ChangedSinceCompared,
+    /// A sync would have deleted the item for good, and not everything that it was to copy came: what did
+    /// not may be nowhere else.
+    KeptForWhatDidNotCome,
     /// `Undo`, `Unsupported`: an item a create job made is no longer of the kind it made, and is
     /// left in place.
     ChangedSinceCreated,
@@ -310,6 +314,7 @@ impl FailureReason {
             Self::CopyKept(_) => "copy_kept",
             Self::CopyPartlyDeleted => "copy_partly_deleted",
             Self::ChangedSinceCompared => "changed_since_compared",
+            Self::KeptForWhatDidNotCome => "kept_for_what_did_not_come",
             Self::ChangedSinceCreated => "changed_since_created",
             Self::NotEmpty => "not_empty",
             Self::TrashLocationUnknown => "trash_location_unknown",
@@ -412,6 +417,9 @@ pub struct JobReport {
     /// whose names differ only in what the disk there does not tell apart. A retry then cannot tell
     /// what is there from what this job has put there, and asks before it overwrites it.
     pub one_name: bool,
+    /// What a sync has left of the folders it was to delete for good, where all of it is what it looked
+    /// at: a retry knows them again by that.
+    pub left: Vec<Delete>,
     pub started: SystemTime,
     pub elapsed: Duration,
     /// How to reverse the job, when it can be reversed.
@@ -441,6 +449,7 @@ impl JobReport {
             moved_before: Vec::new(),
             copied_instead_of_moved: false,
             one_name: false,
+            left: Vec::new(),
             started: SystemTime::now(),
             elapsed: Duration::ZERO,
             undo: None,
@@ -473,7 +482,34 @@ impl JobReport {
         {
             spec.options.conflict = ConflictPolicy::Ask;
         }
+        if let JobSpec::Sync(spec) = &mut retry {
+            self.mind_what_is_left(spec, failed);
+            if spec.work.is_empty() {
+                return None;
+            }
+        }
         Some(retry)
+    }
+
+    /// Makes `retry`, which tries `failed` of this sync again, know what this one has left of what it was
+    /// to delete, and keep what it kept back ([`FailureReason::KeptForWhatDidNotCome`]) unless all that
+    /// did not come comes with it.
+    fn mind_what_is_left(&self, retry: &mut SyncSpec, failed: &[ItemFailure]) {
+        let comes = |failure: &ItemFailure| {
+            retry_helps(failure, SymlinkMode::CopyLink, false) && failed.contains(failure)
+        };
+        let mut copies = self.failures.iter().filter(|it| it.target.is_some());
+        if !copies.all(comes) {
+            let kept = Some(FailureReason::KeptForWhatDidNotCome);
+            let kept = self.failures.iter().filter(|it| it.reason == kept);
+            let kept: HashSet<_> = kept.filter_map(|it| it.source.as_ref()).collect();
+            retry.work.deletes.retain(|it| !kept.contains(&it.path));
+        }
+        for delete in &mut retry.work.deletes {
+            if let Some(left) = self.left.iter().find(|left| left.path == delete.path) {
+                delete.seen = left.seen;
+            }
+        }
     }
 
     /// Writes the log of the job (XFER-14, "save the log") to `out`, one record per line, in

@@ -403,8 +403,15 @@ fn give_name(
         RenameMode::Replace => dst.stat(target).ok(),
         RenameMode::NoReplace => None,
     };
-    let (commit, sent) = if commit == RenameMode::Replace && ctx.replaced_goes_to_trash() {
-        (RenameMode::NoReplace, ctx.send_replaced(dst, target)?)
+    // The copy took its time: what gives way in a sync is looked at once more.
+    let (commit, sent) = if commit == RenameMode::Replace && ctx.sync.is_some() {
+        if !ctx.still_gives_way(dst, target)? {
+            (RenameMode::NoReplace, None)
+        } else if ctx.replaced_goes_to_trash(target) {
+            (RenameMode::NoReplace, ctx.send(dst, target)?)
+        } else {
+            (commit, None)
+        }
     } else {
         (commit, None)
     };

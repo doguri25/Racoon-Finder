@@ -20,6 +20,7 @@ use rf_core::Os;
 use rf_platform::document::Turn;
 use slint::platform::Key;
 
+use crate::compare::Way;
 use crate::state::menu::MenuKey;
 
 /// The modifier keys held with a key. On macOS `ctrl` is Command, `alt` Option and `meta`
@@ -208,6 +209,9 @@ pub enum Command {
     SameFolderInOther,
     /// Going into a folder in one pane goes into the folder of the same name in the other.
     SyncNavigation,
+    /// The two folders chosen, or those of the two panes, are compared in a window of their own
+    /// (SYNC-01).
+    CompareFolders,
     /// 내 PC in the active pane (NAV-16): Finder's 이동 ▸ 컴퓨터, ⇧⌘C, on macOS; File Explorer
     /// and Linux have no key for it, nor any system for the trash.
     GoComputer,
@@ -913,6 +917,57 @@ fn text_bindings(os: Os) -> impl Iterator<Item = &'static (Chord, TextKey)> {
     TEXT.iter().chain(own)
 }
 
+/// What a key does in the window that compares two folders ([`compare_key`], SYNC-02).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CompareKey {
+    /// To another row; with `true` those on the way are picked too.
+    Move(Way, bool),
+    /// The folder folds, or the keys go to the one the row is in; and the other way round.
+    Fold,
+    Unfold,
+    PickAll,
+    /// What is picked is copied to that side.
+    ToRight,
+    ToLeft,
+    Delete,
+    /// What is picked stays as it is, or goes by the plan again.
+    Skip,
+    /// The menu of what is picked.
+    Menu,
+    /// The panes of the main window show the item.
+    Show,
+    /// The folders are compared again.
+    Again,
+    Sync,
+    /// Esc: stops the comparison under way, or closes the window.
+    Back,
+    /// The window closes at once.
+    Close,
+}
+
+/// What `text`, held with `mods`, does on `os` in the window that compares two folders; `None` for any
+/// other key, which does nothing there.
+pub fn compare_key(text: &str, mods: Mods, os: Os) -> Option<CompareKey> {
+    bound(compare_bindings(os), text, mods)
+}
+
+/// How `os` writes the key of `key` there, the first of them.
+pub fn compare_shortcut(key: CompareKey, os: Os) -> String {
+    compare_bindings(os)
+        .find(|(_, bound)| *bound == key)
+        .map(|(chord, _)| label(*chord, os))
+        .unwrap_or_default()
+}
+
+fn compare_bindings(os: Os) -> impl Iterator<Item = &'static (Chord, CompareKey)> {
+    let own = if os == Os::MacOs {
+        MACOS_COMPARE
+    } else {
+        WINDOWS_COMPARE
+    };
+    own.iter().chain(COMPARE)
+}
+
 /// What a key does in the PDF viewer ([`pdf_key`], VIEW-05).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PdfKey {
@@ -1322,6 +1377,7 @@ static WINDOWS: &[(Chord, Command)] = &[
     (k(Key::F6, NONE), C::FocusTree),
     (k(Key::F9, NONE), C::SameFolderInOther),
     (k(Key::F9, SHIFT), C::SyncNavigation),
+    (k(Key::F9, CTRL), C::CompareFolders),
     (k(Key::F12, NONE), C::ToggleDualPane),
     (k(Key::F12, SHIFT), C::ToggleSplit),
     (c('u', CTRL), C::SwapPanes),
@@ -1474,6 +1530,7 @@ static MACOS: &[(Chord, Command)] = &[
     (k(Key::F6, NONE), C::FocusTree),
     (k(Key::F9, NONE), C::SameFolderInOther),
     (k(Key::F9, SHIFT), C::SyncNavigation),
+    (k(Key::F9, CMD), C::CompareFolders),
     (k(Key::F12, NONE), C::ToggleDualPane),
     (k(Key::F12, SHIFT), C::ToggleSplit),
     (c('u', CMD), C::SwapPanes),
@@ -1610,6 +1667,59 @@ static MACOS_TEXT: &[(Chord, TextKey)] = &[
     (c('e', CMD), TextKey::Encodings),
     (c('f', CTL_CMD), TextKey::FullScreen),
     (c('w', CMD), TextKey::Close),
+];
+
+/// The keys of the window that compares two folders, on every system. The arrows are those of a tree.
+static COMPARE: &[(Chord, CompareKey)] = &[
+    (k(Key::UpArrow, NONE), CompareKey::Move(Way::Up, false)),
+    (k(Key::DownArrow, NONE), CompareKey::Move(Way::Down, false)),
+    (k(Key::PageUp, NONE), CompareKey::Move(Way::PageUp, false)),
+    (
+        k(Key::PageDown, NONE),
+        CompareKey::Move(Way::PageDown, false),
+    ),
+    (k(Key::Home, NONE), CompareKey::Move(Way::Top, false)),
+    (k(Key::End, NONE), CompareKey::Move(Way::Bottom, false)),
+    (k(Key::UpArrow, SHIFT), CompareKey::Move(Way::Up, true)),
+    (k(Key::DownArrow, SHIFT), CompareKey::Move(Way::Down, true)),
+    (k(Key::PageUp, SHIFT), CompareKey::Move(Way::PageUp, true)),
+    (
+        k(Key::PageDown, SHIFT),
+        CompareKey::Move(Way::PageDown, true),
+    ),
+    (k(Key::Home, SHIFT), CompareKey::Move(Way::Top, true)),
+    (k(Key::End, SHIFT), CompareKey::Move(Way::Bottom, true)),
+    (k(Key::LeftArrow, NONE), CompareKey::Fold),
+    (k(Key::RightArrow, NONE), CompareKey::Unfold),
+    (k(Key::Space, NONE), CompareKey::Skip),
+    (k(Key::Delete, NONE), CompareKey::Delete),
+    (k(Key::Menu, NONE), CompareKey::Menu),
+    (k(Key::Escape, NONE), CompareKey::Back),
+];
+
+/// Its other keys on Windows and Linux.
+static WINDOWS_COMPARE: &[(Chord, CompareKey)] = &[
+    (k(Key::RightArrow, CTRL), CompareKey::ToRight),
+    (k(Key::LeftArrow, CTRL), CompareKey::ToLeft),
+    (c('a', CTRL), CompareKey::PickAll),
+    (k(Key::F10, SHIFT), CompareKey::Menu),
+    (k(Key::Return, NONE), CompareKey::Show),
+    (k(Key::F5, NONE), CompareKey::Again),
+    (k(Key::Return, CTRL), CompareKey::Sync),
+    (c('w', CTRL), CompareKey::Close),
+];
+
+/// Its other keys on macOS, those of the lists there.
+static MACOS_COMPARE: &[(Chord, CompareKey)] = &[
+    (k(Key::RightArrow, CMD), CompareKey::ToRight),
+    (k(Key::LeftArrow, CMD), CompareKey::ToLeft),
+    (k(Key::Backspace, CMD), CompareKey::Delete),
+    (c('a', CMD), CompareKey::PickAll),
+    (k(Key::Return, CTL), CompareKey::Menu),
+    (k(Key::Return, NONE), CompareKey::Show),
+    (c('r', CMD), CompareKey::Again),
+    (k(Key::Return, CMD), CompareKey::Sync),
+    (c('w', CMD), CompareKey::Close),
 ];
 
 /// The PDF viewer's keys on every system.
@@ -1920,6 +2030,7 @@ mod tests {
             (text("b"), CTRL, C::ToggleTree),
             (key(Key::F9), NONE, C::SameFolderInOther),
             (key(Key::F9), SHIFT, C::SyncNavigation),
+            (key(Key::F9), CTRL, C::CompareFolders),
             (key(Key::F12), NONE, C::ToggleDualPane),
             (key(Key::F12), SHIFT, C::ToggleSplit),
             (text("u"), CTRL, C::SwapPanes),
@@ -2009,6 +2120,7 @@ mod tests {
             (text("s"), CMD_OPT, C::ToggleTree),
             (key(Key::F9), NONE, C::SameFolderInOther),
             (key(Key::F9), SHIFT, C::SyncNavigation),
+            (key(Key::F9), CMD, C::CompareFolders),
             (key(Key::F12), NONE, C::ToggleDualPane),
             (key(Key::F12), SHIFT, C::ToggleSplit),
             (text("u"), CMD, C::SwapPanes),
@@ -2107,11 +2219,12 @@ mod tests {
 
     /// The commands only a dual-pane file manager has: they get keys no file manager of the
     /// system uses (PRD KEY-01 (2)).
-    const DUAL_PANE: [Command; 7] = [
+    const DUAL_PANE: [Command; 8] = [
         C::CopyTo,
         C::MoveTo,
         C::SameFolderInOther,
         C::SyncNavigation,
+        C::CompareFolders,
         C::ToggleDualPane,
         C::ToggleSplit,
         C::SwapPanes,
@@ -2511,6 +2624,7 @@ mod tests {
             (C::Unpack, Some("Ctrl+Shift+X"), Some("⇧⌘X")),
             (C::Pack, Some("Alt+F5"), Some("⌥F5")),
             (C::SyncNavigation, Some("Shift+F9"), Some("⇧F9")),
+            (C::CompareFolders, Some("Ctrl+F9"), Some("⌘F9")),
             (C::ToggleHidden, Some("Ctrl+H"), Some("⇧⌘.")),
             (C::NextTab, Some("Ctrl+Tab"), Some("⌃⇥")),
             (C::ClearSelection, Some("Esc"), Some("⎋")),
@@ -3133,6 +3247,38 @@ mod tests {
         assert_eq!(text_shortcut(T::FindPrevious, Os::Windows), "Shift+F3");
         assert_eq!(text_shortcut(T::FindNext, Os::MacOs), "\u{2318}G");
         assert_eq!(text_shortcut(T::Wrap, Os::Windows), "Alt+Z");
+    }
+
+    #[test]
+    fn the_window_that_compares_two_folders_has_keys_of_its_own() {
+        use CompareKey as C;
+        for os in [Os::Windows, Os::MacOs, Os::Other] {
+            for (text, mods, expected) in [
+                (key(Key::DownArrow), NONE, C::Move(Way::Down, false)),
+                (key(Key::DownArrow), SHIFT, C::Move(Way::Down, true)),
+                (key(Key::LeftArrow), NONE, C::Fold),
+                (text(" "), NONE, C::Skip),
+                (key(Key::Delete), NONE, C::Delete),
+                (key(Key::Return), NONE, C::Show),
+                (key(Key::Escape), NONE, C::Back),
+            ] {
+                let does = compare_key(&text, mods, os);
+                assert_eq!(does, Some(expected), "{os:?} {text:?} {mods:?}");
+            }
+            // Nothing starts with a letter alone.
+            assert_eq!(compare_key("a", NONE, os), None);
+        }
+        for (key, windows, macos) in [
+            (C::ToRight, "Ctrl+→", "⌘→"),
+            (C::ToLeft, "Ctrl+←", "⌘←"),
+            (C::Delete, "Delete", "⌘⌫"),
+            (C::Again, "F5", "⌘R"),
+            (C::Sync, "Ctrl+Enter", "⌘↩"),
+            (C::Menu, "Shift+F10", "⌃↩"),
+        ] {
+            assert_eq!(compare_shortcut(key, Os::Windows), windows);
+            assert_eq!(compare_shortcut(key, Os::MacOs), macos);
+        }
     }
 
     #[test]

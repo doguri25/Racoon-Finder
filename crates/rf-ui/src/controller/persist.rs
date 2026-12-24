@@ -446,6 +446,11 @@ impl WindowKept {
         WindowKept::own(settings.pdf_window_place())
     }
 
+    /// What the settings say of the window that compares two folders (SYNC-01), likewise.
+    pub(super) fn compare(settings: &Settings) -> WindowKept {
+        WindowKept::own(settings.compare_window_place())
+    }
+
     fn own(saved: SavedPlace) -> WindowKept {
         WindowKept {
             size: saved.size,
@@ -456,8 +461,8 @@ impl WindowKept {
     }
 
     /// The place the settings keep of the job panel's own window (`job_window`) and of those of the
-    /// viewers (`photo_window`, `text_window`, `pdf_window`): its last size and corner of its own;
-    /// `None` before it had a size.
+    /// viewers (`photo_window`, `text_window`, `pdf_window`, `compare_window`): its last size and corner
+    /// of its own; `None` before it had a size.
     fn own_place(&self) -> Option<WindowPlace> {
         self.size.map(|size| WindowPlace::new(self.position, size))
     }
@@ -705,6 +710,7 @@ impl Controller {
         settings.photo_window = self.photos.kept.borrow().own_place();
         settings.text_window = self.text.kept.borrow().own_place();
         settings.pdf_window = self.pdf.kept.borrow().own_place();
+        settings.compare_window = self.compare.kept.borrow().own_place();
         (settings.windows, settings.active_window) = self.window_parts()?;
         let text = settings.to_text().ok()?;
         Some((settings, text))
@@ -1058,6 +1064,9 @@ impl Controller {
         if let Some(own) = self.pdf.window() {
             own.set_theme_choice(theme_number(theme));
         }
+        if let Some(own) = self.compare.window() {
+            own.set_theme_choice(theme_number(theme));
+        }
         self.plan_save();
     }
 
@@ -1113,6 +1122,9 @@ impl Controller {
         if let Some(own) = self.pdf.window() {
             own.set_density(number);
         }
+        if let Some(own) = self.compare.window() {
+            own.set_density(number);
+        }
         self.plan_save();
     }
 
@@ -1136,6 +1148,9 @@ impl Controller {
             own.set_font_scale(percent);
         }
         if let Some(own) = self.pdf.window() {
+            own.set_font_scale(percent);
+        }
+        if let Some(own) = self.compare.window() {
             own.set_font_scale(percent);
         }
         self.plan_save();
@@ -1162,6 +1177,9 @@ impl Controller {
             own.invoke_show_theme();
         }
         if let Some(own) = self.pdf.window() {
+            own.invoke_show_theme();
+        }
+        if let Some(own) = self.compare.window() {
             own.invoke_show_theme();
         }
     }

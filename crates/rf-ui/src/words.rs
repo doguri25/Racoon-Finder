@@ -32,8 +32,10 @@ use rf_update::{UpdateError, Version};
 use rf_vfs::{PackFormat, ShellPlace};
 
 mod batch;
+mod compare;
 
 pub use batch::*;
+pub use compare::*;
 
 use crate::collections::{Added, BadName, LONGEST_NAME, MOST_COLLECTIONS, MOST_IN_ALL, MOST_ITEMS};
 use crate::format::{
@@ -1074,6 +1076,7 @@ pub fn failure_reason(reason: &FailureReason) -> String {
         // the same.
         FailureReason::CopyPartlyDeleted => "failure-copy-partly-deleted",
         FailureReason::ChangedSinceCompared => "failure-changed-since-compared",
+        FailureReason::KeptForWhatDidNotCome => "failure-kept-for-what-did-not-come",
         FailureReason::ChangedSinceCreated => "failure-changed-since-created",
         FailureReason::NotEmpty => "failure-not-empty",
         FailureReason::TrashLocationUnknown => "failure-trash-location-unknown",
@@ -5492,6 +5495,7 @@ mod tests {
             FailureReason::Overwritten,
             FailureReason::ChangedSinceCopy,
             FailureReason::ChangedSinceCompared,
+            FailureReason::KeptForWhatDidNotCome,
             FailureReason::ChangedSinceCreated,
             FailureReason::NotEmpty,
             FailureReason::TrashLocationUnknown,
@@ -5856,7 +5860,7 @@ mod tests {
                     copies,
                     deletes,
                 },
-                trash: true,
+                trash: [true; 2],
                 errors: ErrorPolicy::Continue,
                 verify: rf_jobs::Verify::default(),
             }))

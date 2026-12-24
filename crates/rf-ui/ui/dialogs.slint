@@ -755,6 +755,11 @@ export component ConfirmDialog inherits DialogFrame {
                 return accept;
             }
             if (event.text == Key.Return) {
+                // A key that is held down since before the question, or that brought it up with others
+                // (Ctrl+Enter pressed twice), does not answer what nobody has read.
+                if (event.repeat || event.modifiers.control || event.modifiers.meta) {
+                    return accept;
+                }
                 if (root.on-button >= 0) {
                     root.press(root.on-button);
                 } else if (root.view.alt-text != "") {

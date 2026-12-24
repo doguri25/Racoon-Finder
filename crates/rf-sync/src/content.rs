@@ -163,7 +163,9 @@ impl Look<'_> {
 
     fn files(&self, row: &Row, left: &VPath, right: &VPath) -> Read2 {
         let size = row.left.as_ref().map_or(0, |found| found.size);
-        if size == 0 {
+        // One that nothing could be told of but its name has no size and no time in the list.
+        let told = [&row.left, &row.right].into_iter().flatten();
+        if size == 0 && told.into_iter().all(|found| found.modified.is_some()) {
             return Read2::Alike;
         }
         let files = File::open(self.disks.0, left, Side::Left)

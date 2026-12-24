@@ -1,6 +1,8 @@
 //! What is to be done to make two folders alike (SYNC-02, SYNC-03): what the way chosen says of each
 //! row, what the user says otherwise, and the work that comes of both.
 
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::time::SystemTime;
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath};
@@ -70,10 +72,8 @@ pub enum Seen {
     Folder {
         /// The items below it, folders too.
         items: u64,
-        /// What the files below it are long together.
-        bytes: u64,
-        /// The latest time of a file below it.
-        newest: Option<SystemTime>,
+        /// What their names, kinds, sizes and times come to together ([`mark`]).
+        marks: u64,
     },
 }
 
@@ -90,6 +90,22 @@ impl Seen {
         entry: &Entry,
         cancel: &CancelToken,
     ) -> rf_core::Result<Option<Seen>> {
+        Seen::look(provider, path, entry, cancel, &mut |_, _| {})
+    }
+
+    /// [`Seen::now`], which shows `see` each item below `path` with the folder it is in, also those that
+    /// no comparison shows.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Seen::now`].
+    pub fn look(
+        provider: &dyn Provider,
+        path: &VPath,
+        entry: &Entry,
+        cancel: &CancelToken,
+        see: &mut dyn FnMut(&VPath, &Entry),
+    ) -> rf_core::Result<Option<Seen>> {
         let mut inside = match entry.kind {
             EntryKind::Dir => Below::default(),
             kind => return Ok(alone(kind, entry.size, entry.modified)),
@@ -99,10 +115,11 @@ impl Seen {
             let mut told = true;
             let listed = provider.list(&folder, cancel, &mut |batch| {
                 for entry in batch {
+                    see(&folder, &entry);
                     if leaves_out(&entry.name, false) {
                         continue;
                     }
-                    inside.add(entry.kind, entry.size, entry.modified);
+                    inside.add(&entry.name, entry.kind, entry.size, entry.modified);
                     if entry.kind != EntryKind::Dir {
                         continue;
                     }
@@ -127,31 +144,49 @@ impl Seen {
 #[derive(Clone, Copy, Debug, Default)]
 struct Below {
     items: u64,
-    bytes: u64,
-    newest: Option<SystemTime>,
+    marks: u64,
 }
 
 impl Below {
-    fn add(&mut self, kind: EntryKind, size: u64, modified: Option<SystemTime>) {
+    /// The items come in any order, so their marks are added up.
+    fn add(&mut self, name: &OsStr, kind: EntryKind, size: u64, modified: Option<SystemTime>) {
         self.items += 1;
-        if kind == EntryKind::File {
-            self.bytes += size;
-            self.newest = self.newest.max(kept(modified));
-        }
+        self.marks = self.marks.wrapping_add(mark(name, kind, size, modified));
     }
 
     fn seen(self) -> Seen {
-        let Below {
-            items,
-            bytes,
-            newest,
-        } = self;
-        Seen::Folder {
-            items,
-            bytes,
-            newest,
+        let Below { items, marks } = self;
+        Seen::Folder { items, marks }
+    }
+}
+
+/// A number of an item that is another one once the item is: the same in every run of the app, for the
+/// journal keeps it (FNV-1a, whose last bits are mixed so that the sum of several tells them apart).
+fn mark(name: &OsStr, kind: EntryKind, size: u64, modified: Option<SystemTime>) -> u64 {
+    let mut mark = 0xcbf2_9ce4_8422_2325_u64;
+    let mut take = |bytes: &[u8]| {
+        for byte in bytes {
+            mark = (mark ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    take(name.as_encoded_bytes());
+    // The time of a folder is another one with each item that comes or goes, which have marks themselves.
+    match kind {
+        EntryKind::Dir => take(b"/"),
+        EntryKind::Symlink => take(b"/link"),
+        EntryKind::File | EntryKind::Other => {
+            take(b"/file");
+            take(&size.to_le_bytes());
         }
     }
+    let since = kept(modified).filter(|_| kind != EntryKind::Dir);
+    let since = since.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok());
+    if let Some(since) = since {
+        take(&since.as_nanos().to_le_bytes());
+    }
+    mark = (mark ^ (mark >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    mark = (mark ^ (mark >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    mark ^ (mark >> 31)
 }
 
 /// What a file or a link is seen to be; `None` for anything else.
@@ -243,8 +278,9 @@ impl Sum {
 pub struct Sums {
     pub to_right: Sum,
     pub to_left: Sum,
-    /// So many of the files that go have one in their place already.
-    pub replaced: u64,
+    /// So many of the files that go there have one in their place already.
+    pub replaced_right: u64,
+    pub replaced_left: u64,
     pub deleted_left: Sum,
     pub deleted_right: Sum,
     /// What the user has to choose for.
@@ -348,6 +384,78 @@ impl Plan {
         }
     }
 
+    /// Does what the user chose in `then`, the plan of the earlier comparison `was` of the same folders by
+    /// the same mode, with what is as it was then. What was left alone stays so whatever it is now, and so
+    /// does what is new in a folder that was. Gives how many choices came to nothing, for the item is
+    /// another one beside the other side by now.
+    pub fn choose_as(&mut self, compared: &Compared, was: &Compared, then: &Plan) -> usize {
+        let usual = Plan::of(was, then.mode);
+        if usual == *then {
+            return 0;
+        }
+        let places = was.rows.iter().enumerate();
+        let places = places.map(|(at, row)| ((row.parent, row.name.as_os_str()), at));
+        let places: HashMap<(Option<usize>, &OsStr), usize> = places.collect();
+        // Of each row the one it was, and what becomes of new ones in it once the user chose for it.
+        let mut before: Vec<Option<usize>> = Vec::with_capacity(compared.rows.len());
+        let mut inside: Vec<Option<Act>> = Vec::with_capacity(compared.rows.len());
+        let mut lost = 0;
+        for (at, row) in compared.rows.iter().enumerate() {
+            let folder = row.parent.map(|folder| before[folder]);
+            let old = match folder {
+                None => places.get(&(None, row.name.as_os_str())),
+                Some(folder) => {
+                    folder.and_then(|folder| places.get(&(Some(folder), row.name.as_os_str())))
+                }
+            };
+            let old = old.copied();
+            before.push(old);
+            let known = old.map(|old| (&was.rows[old], then.acts[old], usual.acts[old]));
+            let act = match known {
+                Some((_, act, usual)) if act == usual => None,
+                Some((_, Act::Leave, _)) => Some(Act::Leave),
+                Some((old, act, _)) => {
+                    let as_it_was = row.trouble.is_none()
+                        && (row.state, row.is_dir()) == (old.state, old.is_dir());
+                    lost += usize::from(!as_it_was && row.state != State::Same);
+                    as_it_was.then_some(act)
+                }
+                None => row.parent.and_then(|folder| inside[folder]),
+            };
+            inside.push(act.filter(|_| row.is_dir()).map(|act| match act {
+                Act::ToRight | Act::ToLeft => act,
+                // It was not there to be looked at.
+                _ => Act::Leave,
+            }));
+            if let Some(act) = act {
+                self.acts[at] = act;
+            }
+        }
+        self.settle(&compared.rows);
+        lost
+    }
+
+    /// Makes each folder that one side alone has go where something in it goes, and stay for what stays
+    /// in it.
+    fn settle(&mut self, rows: &[Row]) {
+        for at in (0..rows.len()).rev() {
+            let Some(folder) = rows[at].parent else {
+                continue;
+            };
+            if !matches!(rows[folder].state, State::OnlyLeft | State::OnlyRight) {
+                continue;
+            }
+            let own = self.acts[folder];
+            match self.acts[at] {
+                act @ (Act::ToRight | Act::ToLeft) => self.acts[folder] = act,
+                act if matches!(own, Act::DeleteLeft | Act::DeleteRight) && act != own => {
+                    self.acts[folder] = Act::Leave;
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Leaves each folder from the row `from` on that was to be deleted while something in it stays.
     fn keep_what_holds_something(&mut self, rows: &[Row], from: usize) {
         for at in (from..rows.len()).rev() {
@@ -379,8 +487,12 @@ impl Plan {
             if let Some(found) = found {
                 sum.add(found);
             }
-            let goes = matches!(act, Act::ToRight | Act::ToLeft);
-            sums.replaced += u64::from(goes && row.left.is_some() && row.right.is_some());
+            let replaces = u64::from(row.left.is_some() && row.right.is_some());
+            match act {
+                Act::ToRight => sums.replaced_right += replaces,
+                Act::ToLeft => sums.replaced_left += replaces,
+                _ => {}
+            }
         }
         sums
     }
@@ -493,8 +605,11 @@ fn delete(below: &[Row], side: Side, path: VPath) -> Option<Delete> {
     let found = top.side(side)?;
     let seen = if found.kind == EntryKind::Dir {
         let mut inside = Below::default();
-        for found in below.iter().filter_map(|row| row.side(side)) {
-            inside.add(found.kind, found.size, found.modified);
+        for row in below {
+            if let Some(found) = row.side(side) {
+                let name = row.name_on(side);
+                inside.add(name, found.kind, found.size, found.modified);
+            }
         }
         inside.seen()
     } else {

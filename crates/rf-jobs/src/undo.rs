@@ -85,7 +85,7 @@ impl CopiedBy {
 impl UndoRecord {
     /// All the places that undoing it may look at or change. `None` when one of them is not known: the
     /// system does not tell where every trash keeps an item.
-    pub(crate) fn paths(&self) -> Option<Vec<&VPath>> {
+    pub fn paths(&self) -> Option<Vec<&VPath>> {
         Some(match self {
             UndoRecord::Copied { created, .. } => created.iter().map(|item| &item.path).collect(),
             UndoRecord::Moved {

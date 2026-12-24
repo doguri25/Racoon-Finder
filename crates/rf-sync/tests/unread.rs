@@ -20,6 +20,8 @@ struct Fails {
     name: &'static str,
     /// The drive goes as it is read.
     drive_goes: bool,
+    /// What cannot be read of the folder is passed over, and the list ends as if it were whole.
+    silent: bool,
 }
 
 impl Fails {
@@ -47,13 +49,20 @@ impl Provider for Fails {
     ) -> Result<()> {
         // Some of what is in it comes before the error.
         let mut one = true;
-        LocalProvider.list(dir, cancel, &mut |batch| {
+        LocalProvider.list(dir, cancel, &mut |mut batch| {
+            // As it is listed when nothing can be told of it but its name.
+            for entry in batch.iter_mut().filter(|entry| entry.name == "bare") {
+                *entry = Entry::new(entry.name.clone(), entry.kind);
+            }
             if self.fails(dir).is_ok() {
                 sink(batch);
             } else if std::mem::take(&mut one) {
                 sink(batch.into_iter().take(1).collect());
             }
         })?;
+        if self.silent {
+            return Ok(());
+        }
         self.fails(dir)
     }
     fn stat(&self, path: &VPath) -> Result<Entry> {
@@ -120,6 +129,7 @@ fn a_folder_that_cannot_be_read_takes_nothing_with_it() {
             let vfs = on(Fails {
                 name: "closed",
                 drive_goes: false,
+                silent: false,
             });
             let compared = two.try_compare(&vfs).unwrap();
             let rows = picture(&compared);
@@ -151,8 +161,43 @@ fn a_drive_that_goes_ends_the_comparison() {
     let vfs = on(Fails {
         name: "closed",
         drive_goes: true,
+        silent: false,
     });
-    assert!(matches!(two.try_compare(&vfs), Err(Refused::Io(Left, _))));
+    // Both sides are on it: either may be the first to see that.
+    assert!(matches!(two.try_compare(&vfs), Err(Refused::Io(_, _))));
+}
+
+/// A list passes over what is not there any more by the time it is looked at: that of the last folder may
+/// end short without an error, and what is missing in it is on the drive.
+#[test]
+fn a_drive_that_goes_without_a_word_ends_the_comparison_too() {
+    let two = Two::new();
+    two.both("a", "", 0).both("b", "", 0);
+    let vfs = on(Fails {
+        name: "left",
+        drive_goes: true,
+        silent: true,
+    });
+    assert!(matches!(two.try_compare(&vfs), Err(Refused::Io(_, _))));
+}
+
+#[test]
+fn files_that_nothing_is_known_of_are_not_alike() {
+    let mut two = Two::new();
+    two.put(Left, "bare", "one", 0).put(Right, "bare", "two", 0);
+    for (content, name, says) in [
+        (false, "", "bare Differs"),
+        (true, "", "bare Differs Changing"),
+        (true, "bare", "bare Differs Unread(Left, PermissionDenied)"),
+    ] {
+        two.ask.content = content;
+        let vfs = on(Fails {
+            name,
+            drive_goes: false,
+            silent: false,
+        });
+        assert_eq!(picture(&two.try_compare(&vfs).unwrap()), [says]);
+    }
 }
 
 #[test]
@@ -163,6 +208,7 @@ fn a_compared_folder_that_cannot_be_read_is_an_error() {
         let vfs = on(Fails {
             name,
             drive_goes: false,
+            silent: false,
         });
         match two.try_compare(&vfs) {
             Err(Refused::Io(told, _)) => assert_eq!(told, side),
@@ -179,6 +225,7 @@ fn a_file_that_cannot_be_read_is_not_taken_for_another() {
     let vfs = on(Fails {
         name: "closed",
         drive_goes: false,
+        silent: false,
     });
     let compared = two.try_compare(&vfs).unwrap();
     assert_eq!(

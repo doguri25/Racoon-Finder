@@ -1500,11 +1500,7 @@ mod tests {
             size: 3,
             modified: Some(golden_time()),
         };
-        let folder = Seen::Folder {
-            items: 2,
-            bytes: 3,
-            newest: None,
-        };
+        let folder = Seen::Folder { items: 2, marks: 3 };
         let deletes = [("b", folder), ("c", Seen::Link { modified: None })];
         let job = JobSpec::Sync(Box::new(SyncSpec {
             left: remote(&["l"]),
@@ -1526,13 +1522,13 @@ mod tests {
                     })
                     .to_vec(),
             },
-            trash: true,
+            trash: [false, true],
             errors: ErrorPolicy::Continue,
             verify: Verify::default(),
         }));
         pinned(
             &job,
-            r#"{"Sync":{"left":"remote://p/l","right":"remote://p/r","work":{"folders":[{"from":"remote://p/l/d","to":"remote://p/r/d"}],"copies":[{"from":"remote://p/l/a","to":"remote://p/r/a","over":{"File":{"size":3,"modified":{"secs_since_epoch":1000000000,"nanos_since_epoch":500}}}}],"deletes":[{"path":"remote://p/r/b","seen":{"Folder":{"items":2,"bytes":3,"newest":null}}},{"path":"remote://p/r/c","seen":{"Link":{"modified":null}}}]},"trash":true,"errors":"Continue","verify":"No"}}"#,
+            r#"{"Sync":{"left":"remote://p/l","right":"remote://p/r","work":{"folders":[{"from":"remote://p/l/d","to":"remote://p/r/d"}],"copies":[{"from":"remote://p/l/a","to":"remote://p/r/a","over":{"File":{"size":3,"modified":{"secs_since_epoch":1000000000,"nanos_since_epoch":500}}}}],"deletes":[{"path":"remote://p/r/b","seen":{"Folder":{"items":2,"marks":3}}},{"path":"remote://p/r/c","seen":{"Link":{"modified":null}}}]},"trash":[false,true],"errors":"Continue","verify":"No"}}"#,
         );
     }
 

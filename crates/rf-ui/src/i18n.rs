@@ -174,11 +174,12 @@ macro_rules! area {
 }
 
 /// The areas, each a file in every language's folder (a test holds the folders to this list).
-const AREAS: [(&str, &str, &str); 31] = [
+const AREAS: [(&str, &str, &str); 32] = [
     area!("appmenu"),
     area!("archive"),
     area!("batch"),
     area!("collections"),
+    area!("compare"),
     area!("conflict"),
     area!("deep"),
     area!("drop"),
@@ -1614,7 +1615,12 @@ mod tests {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut asked = 0;
         let mut kept = 0;
-        for file in ["words.rs", "words/batch.rs", "format.rs"] {
+        for file in [
+            "words.rs",
+            "words/batch.rs",
+            "words/compare.rs",
+            "format.rs",
+        ] {
             let source = std::fs::read_to_string(src.join(file)).expect("a Rust file");
             // The code outside the tests.
             let moved = source.split("#[cfg(test)]").next().unwrap_or_default();
@@ -2194,13 +2200,14 @@ mod tests {
 
     /// The window components and the function of `ui_bridge` that alone makes each, with its
     /// words: a global is per window, so a window made any other way would show no words.
-    const MADE_BY: [(&str, &str); 7] = [
+    const MADE_BY: [(&str, &str); 8] = [
         ("MainWindow", "new_main_window"),
         ("NoticeWindow", "new_notice_window"),
         ("JobWindow", "new_job_window"),
         ("PhotoWindow", "new_photo_window"),
         ("TextWindow", "new_text_window"),
         ("PdfWindow", "new_pdf_window"),
+        ("CompareWindow", "new_compare_window"),
         ("JobTray", "new_job_tray"),
     ];
 
@@ -2250,7 +2257,7 @@ mod tests {
             found.is_empty(),
             "windows made without their words (call ui_bridge::{{new_main_window, \
              new_notice_window, new_job_window, new_photo_window, new_text_window, \
-             new_pdf_window, new_job_tray}}): {found:#?}"
+             new_pdf_window, new_compare_window, new_job_tray}}): {found:#?}"
         );
         assert_eq!(makers, MADE_BY.len());
     }

@@ -30,6 +30,7 @@ command-rename = 이름 바꾸기
 # 여러 항목일 때의 말.
 command-rename-many = 이름 한꺼번에 바꾸기…
 command-compose-names = 풀어진 이름 합치기…
+command-compare = 두 폴더 비교…
 command-undo = 되돌리기
 command-redo = 다시 실행
 command-cut = 잘라내기
@@ -678,6 +679,25 @@ batch-to = 새 이름
 batch-next = 다음 문제
 batch-presets = 프리셋
 batch-apply = 적용
+
+# 두 폴더를 비교하는 창 (SYNC-01~04). 줄의 종류, 진행, 묻는 말은 compare.ftl에 있다.
+compare-swap = 왼쪽과 오른쪽 바꾸기
+compare-basis = 비교 기준
+compare-by-time = 크기와 날짜
+compare-by-content = 내용까지
+compare-mode = 동기화 방식
+compare-mode-update = 업데이트
+compare-mode-mirror = 똑같이 만들기
+compare-mode-both = 양쪽 맞추기
+compare-kinds = 보일 종류
+compare-table = 비교 결과
+compare-left = 왼쪽
+compare-right = 오른쪽
+compare-act = 할 일
+compare-keep = 삭제한 것과 바뀐 옛 파일을 휴지통에 남기기
+compare-again = 다시 비교
+compare-stop = 중지
+compare-sync = 동기화
 # 처리하지 못한 항목의 창: 실패한 항목만 다시 한다(XFER-09).
 failures-retry = 다시 시도
 # 파일마다 묻는 창(XFER-09).

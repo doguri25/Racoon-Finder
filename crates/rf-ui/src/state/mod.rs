@@ -69,6 +69,7 @@ pub mod batch_menus;
 mod beside;
 mod clipboard;
 mod collections;
+mod compare;
 mod compose;
 mod copies;
 mod deep;
@@ -247,6 +248,8 @@ pub enum Effect {
     ShowText(VPath),
     /// Show the file in the PDF viewer (VIEW-05).
     ShowPdf(VPath),
+    /// Compare the two folders in the window for it (SYNC-01).
+    Compare(VPath, VPath),
     /// Something of an archive for its provider or a worker.
     Archive(ArchiveWork),
     /// The folder of the tab with `generation` came back after its watch ended, within
@@ -1063,6 +1066,7 @@ impl AppState {
             Command::SwapPanes => self.swap_panes(),
             Command::SameFolderInOther => self.same_folder_in_other(side),
             Command::SyncNavigation => self.toggle_sync(),
+            Command::CompareFolders => self.compare_folders(side),
             Command::ViewDetails => self.set_view_mode(side, ViewMode::Details),
             Command::ViewList => self.set_view_mode(side, ViewMode::List),
             Command::ViewSmallIcons => self.set_view_mode(side, ViewMode::SmallIcons),

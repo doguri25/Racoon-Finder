@@ -463,6 +463,22 @@ fn split_names_are_joined_from_the_item_menu() {
     assert_eq!(without.len() + 1, items.len());
 }
 
+/// 두 폴더 비교… is for two folders, after what else is done with folders.
+#[test]
+fn two_folders_are_compared_from_the_item_menu() {
+    let compares = |compares: bool| ListMenuFacts {
+        compares,
+        joins: true,
+        ..everything()
+    };
+    let items = row(&compares(true), WINDOWS);
+    let ids = ids(&items);
+    let at = ids.iter().position(|id| *id == "compare-folders");
+    assert_eq!(ids[at.expect("the item") - 1], "compose-names");
+    assert!(titled(&items, "두 폴더 비교…").enabled);
+    assert_eq!(row(&compares(false), WINDOWS).len() + 1, items.len());
+}
+
 #[test]
 fn a_list_of_no_known_place_has_no_item_menu() {
     for place in [-1, 4] {

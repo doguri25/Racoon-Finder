@@ -974,7 +974,7 @@ fn a_sync_is_told_and_what_the_trash_refused_is_left() {
                 }],
                 ..rf_sync::Work::default()
             },
-            trash: true,
+            trash: [true; 2],
             errors: ErrorPolicy::Continue,
             verify: Verify::default(),
         }))

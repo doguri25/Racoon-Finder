@@ -44,7 +44,7 @@ use crate::hashing::Algorithm;
 use crate::history::{HISTORY_KEY_MENU, HISTORY_MENU, Way};
 use crate::i18n::{self, Localizer};
 use crate::jobs::{JobRow, RecentRow, speed_points};
-use crate::keys::{self, Command, PanelKey, PdfKey, QuickLookKey, TextKey, ViewerKey};
+use crate::keys::{self, Command, CompareKey, PanelKey, PdfKey, QuickLookKey, TextKey, ViewerKey};
 use crate::marks::{Rows, ShownLines, Tones};
 use crate::pack::{PackDraft, PackField, Split};
 use crate::pane::{Asked, Deep, Flat, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
@@ -65,13 +65,13 @@ use crate::tree::{NodeId, Tree, TreeRowData};
 use crate::windows::WindowId;
 use crate::words;
 use crate::{
-    ColumnView, ConfirmView, ConflictView, Crumb, DialogKind, DragPointer, DropAt, DropPlace,
-    ErrorView, FactRow, FileRow, FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView,
-    ItemMenu, JobGraph, JobRowView, JobTray, JobWindow, LinkEntry, MainWindow, MessageView,
-    NameView, NoticeWindow, PackView, PaneView, PasswordView, PatternView, PdfKeys, PdfWindow,
-    PhotoKeys, PhotoWindow, PickTarget, PickView, PlayerView, PreflightView, PreviewKind,
-    PreviewView, PropertiesView, RecentRowView, RecoveryView, RowKind, SearchView, SectionHead,
-    Shortcuts, TabItem, TextKeys, TextWindow, Theme, Tr, TreeRow, VisitEntry,
+    ColumnView, CompareKeys, CompareWindow, ConfirmView, ConflictView, Crumb, DialogKind,
+    DragPointer, DropAt, DropPlace, ErrorView, FactRow, FileRow, FolderMenuRow, FolderMenuView,
+    HashRowView, HistoryRowView, ItemMenu, JobGraph, JobRowView, JobTray, JobWindow, LinkEntry,
+    MainWindow, MessageView, NameView, NoticeWindow, PackView, PaneView, PasswordView, PatternView,
+    PdfKeys, PdfWindow, PhotoKeys, PhotoWindow, PickTarget, PickView, PlayerView, PreflightView,
+    PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView, RowKind, SearchView,
+    SectionHead, Shortcuts, TabItem, TextKeys, TextWindow, Theme, Tr, TreeRow, VisitEntry,
 };
 
 /// What separates the parts of a pane's status line in `PaneView.status`:
@@ -2094,8 +2094,8 @@ pub fn tr_keys() -> impl Iterator<Item = &'static str> {
 /// Gives `window` its words in the language of the run (I18N-01): every property of its `Tr`,
 /// from `ui.ftl`. A global is per window, so each window, the tray icon too, is given them right
 /// after it is made: [`new_main_window`], [`new_notice_window`], [`new_job_window`],
-/// [`new_photo_window`], [`new_text_window`], [`new_pdf_window`] and [`new_job_tray`] make them
-/// so, and nothing else makes them. When the language changes, the controller gives each window
+/// [`new_photo_window`], [`new_text_window`], [`new_pdf_window`], [`new_compare_window`] and
+/// [`new_job_tray`] make them so, and nothing else makes them. When the language changes, the controller gives each window
 /// that is there its words again (`Controller::reword`).
 pub fn speak<'a, W>(window: &'a W)
 where
@@ -2193,6 +2193,29 @@ pub fn new_pdf_window() -> Result<PdfWindow, slint::PlatformError> {
     let window = PdfWindow::new()?;
     speak(&window);
     Ok(window)
+}
+
+/// The window that compares two folders (SYNC), with its words ([`speak`]).
+pub fn new_compare_window() -> Result<CompareWindow, slint::PlatformError> {
+    let window = CompareWindow::new()?;
+    speak(&window);
+    size_dates(&window);
+    Ok(window)
+}
+
+/// The dates of `window` have the room they need as they are written now.
+pub fn size_dates(window: &CompareWindow) {
+    let width = Column::Modified.default_width();
+    window.set_date_width(f32::from(u16::try_from(width).unwrap_or(u16::MAX)));
+}
+
+/// The keys on `os` of the buttons of the window that compares two folders.
+pub fn compare_keys(os: Os) -> CompareKeys {
+    let key = |key: CompareKey| SharedString::from(keys::compare_shortcut(key, os));
+    CompareKeys {
+        again: key(CompareKey::Again),
+        sync: key(CompareKey::Sync),
+    }
 }
 
 /// The keys on `os` of the PDF viewer's buttons.
@@ -2316,6 +2339,7 @@ pub fn show_shortcuts(window: &MainWindow, os: Os) {
     shown.set_swap_panes(key(Command::SwapPanes));
     shown.set_same_folder(key(Command::SameFolderInOther));
     shown.set_sync_navigation(key(Command::SyncNavigation));
+    shown.set_compare_folders(key(Command::CompareFolders));
     shown.set_view_details(key(Command::ViewDetails));
     shown.set_view_list(key(Command::ViewList));
     shown.set_view_small_icons(key(Command::ViewSmallIcons));
@@ -2636,6 +2660,7 @@ pub fn show_item_menu(window: &MainWindow, facts: MenuFacts) {
     menu.set_text(facts.text);
     menu.set_pdf(facts.pdf);
     menu.set_joins(facts.joins);
+    menu.set_compares(facts.compares);
 }
 
 /// Gives the item menu its 링크 만들기 ▸: the kinds of link `links` offers, named for `os`.
@@ -3820,6 +3845,8 @@ mod tests {
         all_said(&spoken(&text), &korean, "text viewer");
         let pdf = new_pdf_window().expect("the PDF viewer's window");
         all_said(&spoken(&pdf), &korean, "PDF viewer");
+        let compare = new_compare_window().expect("the window that compares two folders");
+        all_said(&spoken(&compare), &korean, "comparison");
         let tray = new_job_tray().expect("the tray icon");
         all_said(&spoken(&tray), &korean, "tray icon");
         assert_eq!(
@@ -3922,6 +3949,7 @@ mod tests {
             "PhotoWindow",
             "TextWindow",
             "PdfWindow",
+            "CompareWindow",
         ] {
             assert!(
                 windows.iter().any(|name| name == made),

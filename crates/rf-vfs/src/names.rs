@@ -86,6 +86,18 @@ pub fn fold_name(name: &OsStr, folding: NameFolding) -> String {
     }
 }
 
+/// A key that two names share when any file system may take them for one: case does not count, neither
+/// that of one letter for two (`ß` and `SS`) nor of a final sigma, nor any form of a letter. Two names of
+/// one key may well be two items: it only finds what is to be looked at.
+pub fn loosest_name(name: &OsStr) -> String {
+    let text = name.to_string_lossy();
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let text: String = text.nfkc().collect();
+    text.to_uppercase().to_lowercase().nfkc().collect()
+}
+
 /// Whether `path` is `folder` or something in it on a file system that tells names apart by `folding`:
 /// a folder that the user typed in small letters is the same one there. A link that leads there is not
 /// followed. Of addresses that are not local every letter counts.
@@ -203,6 +215,25 @@ mod tests {
         let inside = place("films").join("a.mp4").unwrap();
         assert!(is_within(&inside, &place("films"), folding));
         assert!(!is_within(&inside, &place("Films"), folding));
+    }
+
+    #[test]
+    fn names_that_any_disk_may_take_for_one_have_one_loosest_name() {
+        let loosest = |name: &str| loosest_name(OsStr::new(name));
+        for (one, other) in [
+            ("Report.txt", "REPORT.TXT"),
+            ("Straße", "STRASSE"),
+            (NFC, NFD),
+            // ﬁ of one letter, and the wide A of East Asian text.
+            ("\u{fb01}le", "file"),
+            ("\u{ff21}", "a"),
+            // Σ has two small letters.
+            ("ΟΔΟΣ", "οδος"),
+        ] {
+            assert_eq!(loosest(one), loosest(other), "{one}");
+        }
+        assert_ne!(loosest("a.txt"), loosest("b.txt"));
+        assert_ne!(loosest("resume"), loosest("résumé"));
     }
 
     #[test]

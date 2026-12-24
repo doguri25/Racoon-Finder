@@ -407,6 +407,7 @@ export component CheckBox inherits Rectangle {
     in property <bool> checked;
     // The keys of the dialog are on this box: a ring shows it.
     in property <bool> focused: false;
+    in property <bool> enabled: true;
     callback toggled();
 
     min-height: 36px;
@@ -414,8 +415,11 @@ export component CheckBox inherits Rectangle {
     accessible-label: root.text;
     accessible-checkable: true;
     accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
     accessible-action-default => {
-        root.toggled();
+        if (root.enabled) {
+            root.toggled();
+        }
     }
 
     HorizontalLayout {
@@ -429,8 +433,8 @@ export component CheckBox inherits Rectangle {
                 height: 18px;
                 border-radius: 4px;
                 border-width: root.checked ? 0 : 1.5px;
-                border-color: Theme.muted;
-                background: root.checked ? Theme.accent : transparent;
+                border-color: root.enabled ? Theme.muted : Theme.disabled;
+                background: !root.checked ? transparent : root.enabled ? Theme.accent : Theme.disabled;
 
                 if root.checked: Icon {
                     width: 14px;
@@ -452,12 +456,13 @@ export component CheckBox inherits Rectangle {
         Text {
             accessible-role: none;
             text: root.text;
-            color: Theme.text;
+            color: root.enabled ? Theme.text : Theme.disabled;
             vertical-alignment: center;
         }
     }
 
     TouchArea {
+        enabled: root.enabled;
         clicked => {
             root.toggled();
         }
@@ -545,13 +550,14 @@ export component Segment inherits Rectangle {
     in property <bool> chosen;
     // Room at each side of the text: less where many parts share a row.
     in property <length> margin: 12px;
+    in property <bool> enabled: true;
     callback clicked();
 
     height: 30px;
     min-width: shown.preferred-width + 2 * root.margin;
     horizontal-stretch: 0;
     border-radius: 6px;
-    background: root.chosen ? Theme.panel : touch.has-hover ? Theme.pressed : transparent;
+    background: root.chosen ? Theme.panel : touch.has-hover && root.enabled ? Theme.pressed : transparent;
     drop-shadow-blur: root.chosen ? 3px : 0px;
     drop-shadow-color: Theme.shadow-small;
     // The chosen part has a frame in a theme with marks, where its color and shadow may not
@@ -562,20 +568,24 @@ export component Segment inherits Rectangle {
     accessible-label: root.label;
     accessible-checkable: true;
     accessible-checked: root.chosen;
+    accessible-enabled: root.enabled;
     accessible-action-default => {
-        root.clicked();
+        if (root.enabled) {
+            root.clicked();
+        }
     }
 
     shown := Text {
         accessible-role: none;
         text: root.text;
-        color: root.chosen ? Theme.text : Theme.muted;
+        color: !root.enabled ? Theme.disabled : root.chosen ? Theme.text : Theme.muted;
         font-weight: root.chosen ? 600 : 400;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
 
     touch := TouchArea {
+        enabled: root.enabled;
         clicked => {
             root.clicked();
         }

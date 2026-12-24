@@ -22,6 +22,7 @@
 //! that is there. The log is no file of the user's that a job changes: like the settings, it is
 //! written here and not through the engine.
 
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
@@ -776,6 +777,9 @@ struct Tracked {
     id: JobId,
     work: JobWork,
     spec: Option<Arc<JobSpec>>,
+    /// What a sync works on: which way it goes is told by all of its items, and its row is drawn anew ten
+    /// times a second.
+    synced: OnceCell<String>,
     origin: Option<usize>,
     via_history: bool,
     state: JobState,
@@ -846,6 +850,7 @@ impl JobRows {
                 id,
                 work,
                 spec,
+                synced: OnceCell::new(),
                 origin,
                 via_history,
                 state: JobState::Queued,
@@ -1164,6 +1169,7 @@ impl JobRows {
                 id,
                 work: JobWork::Other,
                 spec: None,
+                synced: OnceCell::new(),
                 origin: None,
                 via_history: false,
                 state: JobState::Queued,
@@ -1185,12 +1191,22 @@ fn items(totals: Totals) -> u64 {
 }
 
 /// `done / total` from 0 to 1, in steps of 1/10000; 0 when `total` is 0.
-fn fraction(done: u64, total: u64) -> f32 {
+pub(crate) fn fraction(done: u64, total: u64) -> f32 {
     if total == 0 {
         return 0.0;
     }
     let steps = u128::from(done.min(total)) * 10_000 / u128::from(total);
     f32::from(u16::try_from(steps).unwrap_or(10_000)) / 10_000.0
+}
+
+/// How far `progress` is, from 0 to 1: by the bytes, or by the items where there are none.
+pub(crate) fn part_done(progress: &Progress) -> f32 {
+    let Progress { done, total, .. } = progress;
+    if total.bytes > 0 {
+        fraction(done.bytes, total.bytes)
+    } else {
+        fraction(items(*done), items(*total))
+    }
 }
 
 /// The row of `job`, with `queued` jobs waiting behind the running ones.
@@ -1203,11 +1219,7 @@ fn row(job: &Tracked, queued: usize) -> JobRow {
         checking,
         ..
     } = &job.progress;
-    let fraction = if total.bytes > 0 {
-        fraction(done.bytes, total.bytes)
-    } else {
-        fraction(items(*done), items(*total))
-    };
+    let fraction = part_done(&job.progress);
     let waiting = job.state == JobState::Waiting;
     let paused = job.state == JobState::Paused;
     let progress = if waiting {
@@ -1248,10 +1260,14 @@ fn row(job: &Tracked, queued: usize) -> JobRow {
 
 /// What `job` works on ([`words::job_detail`]), once its spec is known.
 fn detail(job: &Tracked) -> String {
-    job.spec
-        .as_deref()
-        .map(words::job_detail)
-        .unwrap_or_default()
+    match job.spec.as_deref() {
+        Some(spec @ JobSpec::Sync(_)) => {
+            let synced = job.synced.get_or_init(|| words::job_detail(spec));
+            synced.clone()
+        }
+        Some(spec) => words::job_detail(spec),
+        None => String::new(),
+    }
 }
 
 /// The row of `job`, which waits in the queue and can be moved as `moves` says: `대기 중`, or

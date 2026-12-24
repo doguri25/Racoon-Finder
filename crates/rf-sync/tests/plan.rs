@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 
 use common::{Two, at};
 use proptest::prelude::*;
-use rf_core::VPath;
+use rf_core::{EntryKind, VPath};
 use rf_sync::Side::{Left, Right};
-use rf_sync::{Act, Choice, Compared, Mode, Offers, Plan, Seen, State, Work};
+use rf_sync::{Act, Choice, Compared, Found, Mode, Offers, Plan, Seen, State, Work};
 use rf_vfs::{CancelToken, Vfs};
 
 /// A file of every state, and folders that one side alone has.
@@ -107,13 +107,17 @@ fn a_plan_is_told_in_numbers_and_with_what_was_seen() {
     let sums = plan.sums(&compared);
     let right = sums.to_right;
     assert_eq!((right.files, right.folders, right.bytes), (6, 2, 18));
-    assert_eq!((sums.replaced, sums.to_choose, sums.troubles), (3, 0, 0));
+    assert_eq!(
+        (sums.replaced_right, sums.to_choose, sums.troubles),
+        (3, 0, 0)
+    );
     let deleted = sums.deleted_right;
     assert_eq!((deleted.files, deleted.folders, deleted.bytes), (3, 2, 12));
     assert_eq!(sums.deletes(), 5);
     assert!(sums.to_left.is_empty() && sums.deleted_left.is_empty() && !sums.is_empty());
     let both = Plan::of(&compared, Mode::Both).sums(&compared);
-    assert_eq!((both.to_choose, both.deletes(), both.replaced), (1, 0, 2));
+    assert_eq!((both.to_choose, both.deletes()), (1, 0));
+    assert_eq!((both.replaced_right, both.replaced_left), (1, 1));
 
     let work = plan.work(&compared);
     assert_eq!(work.copies[0].over, None);
@@ -124,12 +128,8 @@ fn a_plan_is_told_in_numbers_and_with_what_was_seen() {
     };
     assert_eq!(over, Some(file(4, 0)));
     let seen: Vec<_> = work.deletes.iter().map(|it| it.seen).collect();
-    let folder = Seen::Folder {
-        items: 3,
-        bytes: 9,
-        newest: Some(at(70)),
-    };
-    assert_eq!(seen, [folder, file(3, 0)]);
+    assert!(matches!(seen[0], Seen::Folder { items: 3, .. }));
+    assert_eq!(seen[1..], [file(3, 0)]);
 }
 
 /// What `path` is now, as a job looks at it before it takes it away.
@@ -160,8 +160,29 @@ fn what_is_to_be_deleted_is_known_again_until_it_changes() {
     assert_ne!(now(&old.path), Some(old.seen));
     two.put(Right, "old/in/b.txt", "two", 50);
     assert_eq!(now(&old.path), Some(old.seen));
+    // One of the same size behind one that is newer, a new name, and a time of another.
+    two.put(Right, "old/a.txt", "two", 10);
+    assert_ne!(now(&old.path), Some(old.seen));
+    two.put(Right, "old/a.txt", "one", 0);
+    let folder = two.folder(Right).join("old");
+    std::fs::rename(folder.join("a.txt"), folder.join("A.txt")).unwrap();
+    assert_ne!(now(&old.path), Some(old.seen));
+    std::fs::rename(folder.join("A.txt"), folder.join("a.txt")).unwrap();
+    assert_eq!(now(&old.path), Some(old.seen));
     two.put(Right, "old/in/new.txt", "", 0);
     assert_ne!(now(&old.path), Some(old.seen));
+}
+
+/// The journal keeps what a folder was, and another run of the app has to come to the same.
+#[test]
+fn the_marks_of_a_folder_are_the_same_in_every_run() {
+    let two = Two::new();
+    two.put(Right, "old/a.txt", "one", 0);
+    two.put(Right, "old/in/b.txt", "two", 50);
+    let compared = two.compared();
+    let work = Plan::of(&compared, Mode::Mirror).work(&compared);
+    let marks = 5_097_259_452_763_911_488;
+    assert_eq!(work.deletes[0].seen, Seen::Folder { items: 3, marks });
 }
 
 #[test]
@@ -226,6 +247,60 @@ fn a_folder_goes_along_with_what_is_below_it() {
     for one in ["make left/old", "right/old/deep > left/old/deep"] {
         assert!(told.iter().any(|it| it == one), "{told:?}");
     }
+}
+
+#[test]
+fn what_the_user_chose_outlasts_another_comparison() {
+    let two = all_states();
+    two.put(Right, "older/file", "abc", 0)
+        .put(Right, "older/keep", "abc", 0);
+    let was = two.compared();
+    let mut then = Plan::of(&was, Mode::Mirror);
+    for (path, choice) in [
+        ("right", Choice::Leave),
+        ("left newer", Choice::ToLeft),
+        ("right newer", Choice::ToLeft),
+        ("differs", Choice::Leave),
+        ("old/deep", Choice::ToLeft),
+        ("older/keep", Choice::Leave),
+        ("new/a", Choice::Delete),
+    ] {
+        then.choose(&was, row(&was, path), choice);
+    }
+    let again = |two: &Two| {
+        let compared = two.compared();
+        let mut plan = Plan::of(&compared, Mode::Mirror);
+        let lost = plan.choose_as(&compared, &was, &then);
+        (told(two, &plan.work(&compared)), lost)
+    };
+    // Nothing changed: the plan is the one it was.
+    assert_eq!(again(&two), (told(&two, &then.work(&was)), 0));
+
+    // What was left alone is so whatever became of it, with what is new in a folder it is in.
+    two.put(Left, "right", "newer than the right one", 200)
+        .put(Right, "older/new", "abc", 0)
+        .put(Left, "new/a/more", "abc", 0)
+        .put(Right, "old/deep/more", "abc", 0)
+        // What was to go to the left is the newer one there now.
+        .put(Left, "right newer", "changed", 300)
+        // And this is alike.
+        .put(Left, "left newer", "abcd", 0);
+    let (work, lost) = again(&two);
+    assert_eq!(lost, 1);
+    assert_eq!(
+        work,
+        [
+            "make right/new",
+            "make left/old",
+            "left/new/b > right/new/b",
+            "right/old/deep > left/old/deep",
+            "left/left > right/left",
+            "left/right newer > right/right newer over it",
+            "delete left/new/a/file",
+            "delete right/old/file",
+            "delete right/older/file",
+        ]
+    );
 }
 
 #[test]
@@ -340,6 +415,15 @@ fn choice() -> impl Strategy<Value = Choice> {
     ])
 }
 
+/// What a comparison looks at: not the time of a folder, which Windows may tell late in a listing.
+fn looked_at(found: Option<&Found>) -> Option<Found> {
+    let mut found = found?.clone();
+    if found.kind == EntryKind::Dir {
+        found.modified = None;
+    }
+    Some(found)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
 
@@ -372,7 +456,8 @@ proptest! {
                 state => state,
             };
             prop_assert_eq!(other.state, state);
-            prop_assert_eq!((&other.left, &other.right), (&row.right, &row.left));
+            prop_assert_eq!(looked_at(other.left.as_ref()), looked_at(row.right.as_ref()));
+            prop_assert_eq!(looked_at(other.right.as_ref()), looked_at(row.left.as_ref()));
         }
     }
 
@@ -430,6 +515,6 @@ proptest! {
             _ => 1,
         });
         prop_assert_eq!(sums.deletes(), gone.sum::<u64>());
-        prop_assert_eq!(sums.replaced, work.copies.iter().filter(|it| it.over.is_some()).count() as u64);
+        prop_assert_eq!(sums.replaced_right + sums.replaced_left, work.copies.iter().filter(|it| it.over.is_some()).count() as u64);
     }
 }

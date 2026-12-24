@@ -7,23 +7,30 @@
 //! ([`rf_sync::Seen`]). Anything else stays, and its item fails with `ChangedSinceCompared`. What is
 //! the same as what goes there already is passed over, so a job that was cut off can run again.
 //!
+//! What goes for good is looked at closer, for nothing brings it back: each item as its turn comes
+//! ([`Looked`]), and only once everything that was to be copied has come. A file that was moved to
+//! another folder is one to copy and one to delete, and the one to delete may be the last there is.
+//!
 //! What gives way and what is deleted goes to the trash, so one undo brings both folders back
 //! ([`UndoRecord::Synced`]). A run that goes on after one that was cut off does not know what that one
 //! did, and its undo takes back only what it did itself; what the first one replaced is in the trash.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath};
-use rf_sync::{Delete, Folder, Seen};
-use rf_vfs::{Deleted, Provider};
+use rf_sync::{Delete, Folder, Seen, Work};
+use rf_vfs::{Deleted, Provider, loosest_name};
 
-use super::delete::{count_all, delete_for_good, deleted_not_trashed, sent_stamp, trash_one};
+use super::delete::{
+    Looked, count_all, delete_for_good, deleted_not_trashed, sent_stamp, trash_one,
+};
 use super::file::Source;
 use super::{At, Attempt, Ctx, Failed, Stopped, transfer, undo};
 use crate::copies::{Compared, same_file};
-use crate::report::{FailureReason, Stage, Totals};
+use crate::report::{FailureReason, ItemFailure, Stage, Totals};
 use crate::spec::{
     ConflictPolicy, SymlinkMode, SyncSpec, TransferItem, TransferMode, TransferOptions,
     TransferSpec,
@@ -37,16 +44,26 @@ pub(super) struct Syncing {
     roots: [VPath; 2],
     /// What gives way at each place, as the comparison saw it.
     over: HashMap<VPath, Seen>,
-    /// Whether that goes to the trash.
-    trash: bool,
+    /// Of each of the two folders whether that goes to the trash.
+    trash: [bool; 2],
     /// What went there.
     sent: Vec<TrashedItem>,
+    /// The folder that was last found to be in its place, and when.
+    above: RefCell<Option<(VPath, Instant)>>,
 }
 
+/// For so long a folder that was found in its place is taken to be there.
+const IN_PLACE_FOR: Duration = Duration::from_secs(1);
+
 impl Syncing {
+    /// Which of the two folders `path` is in.
+    fn side_of(&self, path: &VPath) -> Option<usize> {
+        self.roots.iter().position(|root| path.starts_with(root))
+    }
+
     /// The one of the two folders that `path` is in.
     pub(super) fn root_of(&self, path: &VPath) -> Option<&VPath> {
-        self.roots.iter().find(|root| path.starts_with(root))
+        self.side_of(path).map(|side| &self.roots[side])
     }
 }
 
@@ -73,6 +90,7 @@ pub(crate) fn run_sync(ctx: &mut Ctx<'_>, spec: &SyncSpec) {
         over: over.collect(),
         trash: spec.trash,
         sent: Vec::new(),
+        above: RefCell::new(None),
     });
     let Some(beside) = beside(ctx, spec) else {
         ctx.stop(Stopped::Cancelled);
@@ -86,10 +104,19 @@ pub(crate) fn run_sync(ctx: &mut Ctx<'_>, spec: &SyncSpec) {
         copied = copy(ctx, spec);
     }
     let created = finish_folders(ctx, made).chain(copied.0).collect();
+    // What is changed of it from now on, while the rest is deleted, is the user's.
+    let at = Some(SystemTime::now()).filter(|now| *now >= SystemTime::UNIX_EPOCH);
     let mut deleted = Vec::new();
     if ctx.stopped == Stopped::No {
+        let all_came = ctx.report.failures.is_empty();
+        let one_name = under_one_name(work);
         for delete in &work.deletes {
-            if take_away(ctx, spec, delete, &mut deleted).is_break() {
+            if !all_came && !spec.trashes(&delete.path) {
+                ctx.report.failures.push(kept_back(&delete.path));
+                continue;
+            }
+            let twin = one_name.get(&delete.path);
+            if take_away(ctx, spec, delete, twin, &mut deleted).is_break() {
                 break;
             }
         }
@@ -98,7 +125,7 @@ pub(crate) fn run_sync(ctx: &mut Ctx<'_>, spec: &SyncSpec) {
     let copied = UndoRecord::Copied {
         created,
         overwritten: copied.1,
-        at: Some(SystemTime::now()).filter(|now| *now >= SystemTime::UNIX_EPOCH),
+        at,
         by: CopiedBy::Copy,
     };
     let steps = [
@@ -109,6 +136,33 @@ pub(crate) fn run_sync(ctx: &mut Ctx<'_>, spec: &SyncSpec) {
         UndoRecord::Trashed { items: deleted },
     ];
     ctx.report.undo = synced(steps);
+}
+
+/// The failure of what would go for good from `path` although something did not come.
+fn kept_back(path: &VPath) -> ItemFailure {
+    let error = Error::Unsupported(format!(
+        "{path} would go for good, and not everything was copied; left as it is"
+    ));
+    let mut failure = ItemFailure::new(Stage::Delete, Some(path), None, &error);
+    failure.reason = Some(FailureReason::KeptForWhatDidNotCome);
+    failure
+}
+
+/// What is to be deleted and what is copied in the same folder under a name that some disk takes for the
+/// same (`Straße` and `STRASSE`): the comparison may tell apart what the disk does not.
+fn under_one_name(work: &Work) -> HashMap<VPath, VPath> {
+    let key = |path: &VPath| Some((path.parent()?, loosest_name(path.file_name()?)));
+    let deletes = work.deletes.iter().map(|delete| &delete.path);
+    let deletes: HashMap<_, _> = deletes
+        .filter_map(|path| Some((key(path)?, path)))
+        .collect();
+    if deletes.is_empty() {
+        return HashMap::new();
+    }
+    let folders = work.folders.iter().map(|folder| &folder.to);
+    let come = work.copies.iter().map(|copy| &copy.to).chain(folders);
+    come.filter_map(|to| Some(((*deletes.get(&key(to)?)?).clone(), to.clone())))
+        .collect()
 }
 
 /// The record of a sync that did `steps`, or of its undo; `None` when none of them did anything.
@@ -135,7 +189,7 @@ fn beside(ctx: &Ctx<'_>, spec: &SyncSpec) -> Option<Totals> {
         ..Totals::default()
     };
     for delete in &spec.work.deletes {
-        if spec.trash {
+        if spec.trashes(&delete.path) {
             // Each goes there whole.
             let is_dir = matches!(delete.seen, Seen::Folder { .. });
             totals.dirs += u64::from(is_dir);
@@ -158,6 +212,7 @@ fn make_folders(ctx: &mut Ctx<'_>, spec: &SyncSpec) -> Vec<(Folder, Entry)> {
             let entry = ctx.provider(from).at(Stage::Read)?.stat(from);
             let entry = entry.at(Stage::Read)?;
             let dst = ctx.provider(to).at(Stage::Write)?;
+            ctx.check_way_to(&*dst, to)?;
             ctx.working_on(from);
             match dst.create_dir(to) {
                 Ok(()) => Ok(Some(entry)),
@@ -248,6 +303,7 @@ pub(super) fn settle(
     target: &VPath,
     existing: Option<&Entry>,
 ) -> Result<Taken, Failed> {
+    ctx.check_way_to(dst, target)?;
     let Some(existing) = existing else {
         return Ok(Taken::Free);
     };
@@ -288,8 +344,40 @@ fn look(
     Seen::now(provider, path, entry, &cancel).at(Stage::Delete)
 }
 
+/// [`look`], which shows `see` the item and each one below it.
+fn look_into(
+    ctx: &Ctx<'_>,
+    provider: &dyn Provider,
+    path: &VPath,
+    entry: &Entry,
+    see: &mut dyn FnMut(&VPath, &Entry),
+) -> Result<Option<Seen>, Failed> {
+    see(path, entry);
+    let cancel = ctx.env.control.cancel_token();
+    let seen = Seen::look(provider, path, entry, &cancel, &mut |folder, entry| {
+        if let Ok(path) = folder.join(&entry.name) {
+            see(&path, entry);
+        }
+    });
+    seen.at(Stage::Delete)
+}
+
+/// What is left at `path` of what `looked` holds, for a retry to know it again by. `None` when there is
+/// anything else, or nothing.
+fn left_of(ctx: &Ctx<'_>, path: &VPath, looked: &Looked) -> Option<Delete> {
+    let provider = ctx.provider(path).ok()?;
+    let now = provider.stat(path).ok()?;
+    let mut is_known = true;
+    let seen = look_into(ctx, &*provider, path, &now, &mut |path, entry| {
+        is_known &= looked.holds(path, entry);
+    });
+    let seen = seen.ok()?.filter(|_| is_known)?;
+    let path = path.clone();
+    Some(Delete { path, seen })
+}
+
 /// The failure of an item that is not what the comparison saw: it stays as it is.
-fn changed(stage: Stage, path: &VPath) -> Failed {
+pub(super) fn changed(stage: Stage, path: &VPath) -> Failed {
     let error = Error::Unsupported(format!(
         "{path} changed since the folders were compared; left as it is"
     ));
@@ -297,35 +385,69 @@ fn changed(stage: Stage, path: &VPath) -> Failed {
 }
 
 impl Ctx<'_> {
-    /// Whether what a copy replaces goes to the trash, so that the copy is a new item and an undo
-    /// brings the other back.
-    pub(super) fn replaced_goes_to_trash(&self) -> bool {
-        self.sync.as_ref().is_some_and(|sync| sync.trash)
+    /// Whether what a copy replaces at `target` goes to the trash, so that the copy is a new item and an
+    /// undo brings the other back.
+    pub(super) fn replaced_goes_to_trash(&self, target: &VPath) -> bool {
+        let goes = |sync: &Syncing| Some(sync.trash[sync.side_of(target)?]);
+        self.sync.as_ref().and_then(goes) == Some(true)
     }
 
-    /// Sends what is at `target` of `dst` to the trash, once more only if it is what the comparison
-    /// saw: a copy that took its time is about to take its place. `None` when nothing is there any more,
-    /// or the trash did not keep it.
-    pub(super) fn send_replaced(
-        &mut self,
+    /// Fails when a folder between the one that is made alike and `path` of `provider` is none any more.
+    /// They all were folders as the two were compared: what a link in the place of one leads to is not in
+    /// the two, and nothing is written or deleted there.
+    fn check_way_to(&self, provider: &dyn Provider, path: &VPath) -> Result<(), Failed> {
+        let Some(sync) = &self.sync else {
+            return Ok(());
+        };
+        let (Some(root), Some(above)) = (sync.root_of(path), path.parent()) else {
+            return Ok(());
+        };
+        let known = sync.above.borrow();
+        if known
+            .as_ref()
+            .is_some_and(|(folder, when)| *folder == above && when.elapsed() < IN_PLACE_FOR)
+        {
+            return Ok(());
+        }
+        drop(known);
+        let mut folder = Some(above.clone());
+        while let Some(path_of) = folder.filter(|folder| folder != root) {
+            match provider.stat(&path_of) {
+                Ok(entry) if entry.kind != EntryKind::Dir => {
+                    return Err(changed(Stage::Conflict, path));
+                }
+                Ok(_) => {}
+                // What is to be done there says why it cannot be.
+                Err(_) => return Ok(()),
+            }
+            folder = path_of.parent();
+        }
+        *sync.above.borrow_mut() = Some((above, Instant::now()));
+        Ok(())
+    }
+
+    /// Whether anything is at `target` of `dst` that a copy is to take the place of. Fails when it is not
+    /// what the comparison saw there.
+    pub(super) fn still_gives_way(
+        &self,
         dst: &dyn Provider,
         target: &VPath,
-    ) -> Result<Option<TrashedItem>, Failed> {
+    ) -> Result<bool, Failed> {
         let now = match dst.stat(target) {
             Ok(now) => now,
-            Err(error) if self.is_gone(&error) => return Ok(None),
+            Err(error) if self.is_gone(&error) => return Ok(false),
             Err(error) => return Err(Failed::new(Stage::Commit, error)),
         };
         let seen = self.sync.as_ref().and_then(|sync| sync.over.get(target));
         if seen.is_none() || look(self, dst, target, &now)?.as_ref() != seen {
             return Err(changed(Stage::Conflict, target));
         }
-        self.send(dst, target)
+        Ok(true)
     }
 
     /// Sends `path` of `provider` to the trash. `None`: it deleted it for good instead, which is warned
     /// of.
-    fn send(
+    pub(super) fn send(
         &mut self,
         provider: &dyn Provider,
         path: &VPath,
@@ -368,37 +490,56 @@ impl Ctx<'_> {
 enum Gone {
     /// It was not there any more.
     Before,
+    /// It is what was copied there, under another spelling of its name.
+    IsTheCopy,
     /// It is in the trash, if that kept it.
     Sent(Option<TrashedItem>),
-    /// It is what the comparison saw, and to be deleted for good.
-    ToGo(Entry),
+    /// It is what the comparison saw, with all of this in it, and to be deleted for good.
+    ToGo(Entry, Looked),
 }
 
 /// Deletes the item of `delete` if it is still what the comparison saw, with all that is below it: to
-/// the trash, where it goes to `deleted`, or for good. One that is gone is passed over.
+/// the trash, where it goes to `deleted`, or for good. One that is gone is passed over, and so is one that
+/// is no other than `twin`, which was copied there.
 fn take_away(
     ctx: &mut Ctx<'_>,
     spec: &SyncSpec,
     delete: &Delete,
+    twin: Option<&VPath>,
     deleted: &mut Vec<TrashedItem>,
 ) -> ControlFlow<()> {
     let path = &delete.path;
     let gone = ctx.attempt(spec.errors, Some(path), None, |ctx| {
         ctx.check().at(Stage::Delete)?;
         let provider = ctx.provider(path).at(Stage::Delete)?;
+        ctx.check_way_to(&*provider, path)?;
         let now = match provider.stat(path) {
             Ok(now) => now,
             Err(error) if ctx.is_gone(&error) => return Ok(Gone::Before),
             Err(error) => return Err(Failed::new(Stage::Delete, error)),
         };
         ctx.working_on(path);
-        if look(ctx, &*provider, path, &now)? != Some(delete.seen) {
+        if let Some(there) = twin.and_then(|twin| provider.stat(twin).ok()) {
+            match (there.identity(), now.identity()) {
+                (Some(there), Some(this)) if there != this => {}
+                (Some(_), Some(_)) => return Ok(Gone::IsTheCopy),
+                _ => return Err(changed(Stage::Delete, path)),
+            }
+        }
+        let mut looked = Looked::default();
+        let trashes = spec.trashes(path);
+        let seen = look_into(ctx, &*provider, path, &now, &mut |path, entry| {
+            if !trashes {
+                looked.add(path, entry);
+            }
+        });
+        if seen? != Some(delete.seen) {
             return Err(changed(Stage::Delete, path));
         }
-        Ok(if spec.trash {
+        Ok(if trashes {
             Gone::Sent(ctx.send(&*provider, path)?)
         } else {
-            Gone::ToGo(now)
+            Gone::ToGo(now, looked)
         })
     });
     match gone {
@@ -407,8 +548,17 @@ fn take_away(
             let is_dir = matches!(delete.seen, Seen::Folder { .. });
             ctx.item_done(!is_dir, is_dir);
         }
-        Attempt::Done(Gone::ToGo(now)) => return delete_for_good(ctx, spec.errors, path, &now),
-        Attempt::Done(Gone::Before) => ctx.report.skipped += 1,
+        Attempt::Done(Gone::ToGo(now, looked)) => {
+            let flow = delete_for_good(ctx, spec.errors, path, &now, &looked);
+            if flow != ControlFlow::Continue(true) {
+                let left = left_of(ctx, path, &looked);
+                ctx.report.left.extend(left);
+            }
+            if flow.is_break() {
+                return ControlFlow::Break(());
+            }
+        }
+        Attempt::Done(Gone::Before | Gone::IsTheCopy) => ctx.report.skipped += 1,
         Attempt::Skipped => {}
         Attempt::Stop => return ControlFlow::Break(()),
     }

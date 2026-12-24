@@ -169,7 +169,6 @@ impl<'a> Reading<'a> {
         let mount = provider.mount(root);
         let mut waiting = VecDeque::from([(0, root.clone(), top.volume_id)]);
         let mut nodes = vec![Node::new(top)];
-        let mut unread = false;
         while let Some((at, path, volume)) = waiting.pop_front() {
             self.check()?;
             let first = nodes.len();
@@ -201,7 +200,6 @@ impl<'a> Reading<'a> {
                 // What came before the error is not all there is.
                 nodes.truncate(first);
                 nodes[at].inside = Inside::Unread(error.kind());
-                unread = true;
                 continue;
             }
             nodes[at].inside = Inside::Items(first..nodes.len());
@@ -219,13 +217,12 @@ impl<'a> Reading<'a> {
                 }
             }
         }
-        // A drive that was pulled out leaves folder after folder unread, each for itself.
-        if unread {
-            provider.stat_target(root).map_err(gone)?;
-            if mount.is_some_and(|mount| !provider.is_mounted(&mount)) {
-                let away = std::io::ErrorKind::NotFound.into();
-                return Err(gone(rf_core::Error::io("list", root.clone(), away)));
-            }
+        // A drive that was pulled out leaves folder after folder unread, each for itself, or the last one
+        // short without a word: a list passes over what is gone by the time it looks at it.
+        provider.stat_target(root).map_err(gone)?;
+        if mount.is_some_and(|mount| !provider.is_mounted(&mount)) {
+            let away = std::io::ErrorKind::NotFound.into();
+            return Err(gone(rf_core::Error::io("list", root.clone(), away)));
         }
         Ok(nodes)
     }

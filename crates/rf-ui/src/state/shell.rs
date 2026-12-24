@@ -204,6 +204,8 @@ pub struct MenuFacts {
     pub pdf: bool,
     /// A folder is among the items, or a name with split letters, on a disk: 풀어진 이름 합치기….
     pub joins: bool,
+    /// They are two folders on disks: 두 폴더 비교….
+    pub compares: bool,
 }
 
 /// What the item menu offers for `items`, on a system that runs a program as administrator or
@@ -234,6 +236,7 @@ pub fn menu_facts(items: &[(VPath, &Entry)], runs_as_admin: bool) -> MenuFacts {
         text: false,
         pdf: false,
         joins: false,
+        compares: false,
     }
 }
 
@@ -299,6 +302,7 @@ impl AppState {
         menu.text = AppState::has_text(&entries);
         menu.pdf = AppState::has_pdf(&entries);
         menu.joins = self.joins_names(side, &entries);
+        menu.compares = AppState::compares(&entries);
         let links = link_facts(
             Os::CURRENT,
             &entries,

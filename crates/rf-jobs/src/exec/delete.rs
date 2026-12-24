@@ -30,6 +30,8 @@
 //! that the job takes out of it (see [`repack`]), and nothing in it can be swapped meanwhile.
 
 use std::cell::Cell;
+use std::collections::HashSet;
+use std::hash::{BuildHasher, RandomState};
 use std::ops::ControlFlow;
 use std::time::SystemTime;
 
@@ -38,7 +40,7 @@ use rf_vfs::{Changes, DeleteMode, Deleted, Provider, TrashStamp};
 
 use super::{
     At, Attempt, Ctx, Failed, Level, MAX_DEPTH, Parent, Stopped, Walking, folder_to_check,
-    on_another_volume, other_volume, repack, too_deep, volume_of,
+    on_another_volume, other_volume, repack, sync, too_deep, volume_of,
 };
 use crate::copies::{self, Compared, CopyFound, Originals};
 use crate::report::{FailureReason, Stage, Totals};
@@ -74,6 +76,7 @@ pub(crate) fn run_delete(ctx: &mut Ctx<'_>, spec: &DeleteSpec) {
                     errors: spec.errors,
                     guard: None,
                     recheck: None,
+                    looked: None,
                 };
                 let (path, entry, parent) = (&item.path, &item.entry, item.parent());
                 let deleted = delete_entry(ctx, walk, path, entry, Level::TOP, parent, None);
@@ -221,6 +224,7 @@ pub(crate) fn run_delete_copies(ctx: &mut Ctx<'_>, spec: &DeleteCopiesSpec) {
                         at: spec.at,
                     }),
                     recheck: Some(&recheck),
+                    looked: None,
                 };
                 let original = Some(&copy.original);
                 delete_entry(ctx, walk, path, &now, Level::TOP, None, original)
@@ -414,6 +418,48 @@ struct Walk<'a> {
     errors: ErrorPolicy,
     guard: Option<Guard>,
     recheck: Option<&'a Recheck>,
+    /// What a sync has looked at: nothing else goes.
+    looked: Option<&'a Looked>,
+}
+
+/// What a sync deletes for good: the items that its look at them found, as they were then. While it goes
+/// through them, which may take minutes, somebody may save a file there or put another in; that stays,
+/// and so do the folders it is in.
+#[derive(Debug, Default)]
+pub(super) struct Looked {
+    /// A number of each item: a million of them are still only a few megabytes.
+    items: HashSet<u64>,
+    by: RandomState,
+}
+
+impl Looked {
+    pub(super) fn add(&mut self, path: &VPath, entry: &Entry) {
+        self.items.insert(self.number(path, entry));
+    }
+
+    /// Whether `path` is one of the items and still as it was, `now` being what it is.
+    pub(super) fn holds(&self, path: &VPath, now: &Entry) -> bool {
+        self.items.contains(&self.number(path, now))
+    }
+
+    /// Of a folder only that it is one: its time is another one once something in it is gone.
+    fn number(&self, path: &VPath, entry: &Entry) -> u64 {
+        let size = if entry.kind == EntryKind::File {
+            entry.size
+        } else {
+            0
+        };
+        let time = entry.modified.filter(|_| entry.kind != EntryKind::Dir);
+        self.by.hash_one((path, entry.kind, size, time))
+    }
+}
+
+/// Whether the walk may take `path`, which is `now`, as far as a look of a sync goes.
+fn as_looked(walk: Walk<'_>, path: &VPath, now: &Entry) -> Result<(), Failed> {
+    match walk.looked {
+        Some(looked) if !looked.holds(path, now) => Err(sync::changed(Stage::Delete, path)),
+        _ => Ok(()),
+    }
 }
 
 /// What a delete of copies holds each item of one copy to besides the [`Guard`], once the job
@@ -626,22 +672,22 @@ pub(super) fn count_all(ctx: &Ctx<'_>, path: &VPath, totals: &mut Totals) -> rf_
     count_tree(ctx, &*provider, path, &entry, Level::TOP, None, totals)
 }
 
-/// Deletes `path`, which `entry` describes, for good, with everything below it.
+/// Deletes `path`, which `entry` describes, for good, with everything below it that `looked` holds. Goes on
+/// with whether all of it is gone.
 pub(super) fn delete_for_good(
     ctx: &mut Ctx<'_>,
     errors: ErrorPolicy,
     path: &VPath,
     entry: &Entry,
-) -> ControlFlow<()> {
+    looked: &Looked,
+) -> Flow {
     let walk = Walk {
         errors,
         guard: None,
         recheck: None,
+        looked: Some(looked),
     };
-    match delete_entry(ctx, walk, path, entry, Level::TOP, None, None) {
-        ControlFlow::Break(()) => ControlFlow::Break(()),
-        ControlFlow::Continue(_) => ControlFlow::Continue(()),
-    }
+    delete_entry(ctx, walk, path, entry, Level::TOP, None, None)
 }
 
 /// Counts `entry` as one folder or one file (a link and anything else included).
@@ -939,6 +985,7 @@ fn delete_leaf(
         {
             return Err(changed_copy(path));
         }
+        as_looked(walk, path, &now)?;
         let looked = match walk.recheck {
             Some(recheck) => recheck.allows(ctx, &*provider, path, &now, twin)?,
             None => false,
@@ -979,9 +1026,9 @@ fn delete_leaf(
 /// unknown: a folder on another volume (a mount point) fails as `Stage::Delete` with
 /// `Unsupported`. After the listing it is checked once more against what `stat` found before
 /// it: if it, or a folder above it, was swapped for a link while it was listed, the listing
-/// came from somewhere else, and the step fails before any child is touched. Under a `guard`
+/// came from somewhere else, and the step fails before any child is touched. Under a [`Guard`]
 /// (a delete of copies, at `level` of its walk), what `stat` finds before the listing must pass
-/// it, or the folder is kept as a changed copy.
+/// it, or the folder is kept as a changed copy; and one that is not what a sync looked at stays.
 fn open_dir(
     ctx: &mut Ctx<'_>,
     provider: &dyn Provider,
@@ -989,7 +1036,7 @@ fn open_dir(
     entry: &Entry,
     level: Level<'_>,
     parent: Option<Parent<'_>>,
-    guard: Option<Guard>,
+    walk: Walk<'_>,
 ) -> Result<Option<(Entry, Vec<Entry>)>, Failed> {
     let own = restat(provider, path, entry);
     let Some(before) = checked(provider, parent, level, own)? else {
@@ -999,11 +1046,12 @@ fn open_dir(
     if on_another_volume(above, before.volume_id) {
         return Err(other_volume(Stage::Delete, path));
     }
-    if let Some(guard) = guard
+    if let Some(guard) = walk.guard
         && !guard.allows(level, &before)
     {
         return Err(changed_copy(path));
     }
+    as_looked(walk, path, &before)?;
     ctx.working_on(path);
     let child = below_a_path(level);
     let listed = ctx.list(provider, path).at(Stage::Delete);
@@ -1025,8 +1073,8 @@ fn open_dir(
 /// once more, as for a leaf, and it is removed with `Provider::remove_dir`, which removes only
 /// an empty folder. A folder with a child that failed or stayed is kept without a failure of
 /// its own; one that another program put a file in meanwhile fails to be removed
-/// (`DirectoryNotEmpty`) and keeps that file, and under a [`Guard`] it is kept as a changed
-/// copy.
+/// (`DirectoryNotEmpty`) and keeps that file: under a [`Guard`] it is kept as a changed copy, and by
+/// a sync as changed since its look.
 fn delete_dir(
     ctx: &mut Ctx<'_>,
     walk: Walk<'_>,
@@ -1042,7 +1090,7 @@ fn delete_dir(
     let opened = ctx.attempt(walk.errors, Some(path), None, |ctx| {
         ctx.check().at(Stage::Delete)?;
         let provider = ctx.provider(path).at(Stage::Delete)?;
-        open_dir(ctx, &*provider, path, entry, level, parent, walk.guard)
+        open_dir(ctx, &*provider, path, entry, level, parent, walk)
     });
     let (before, children) = match opened {
         Attempt::Done(Some(opened)) => opened,
@@ -1104,12 +1152,16 @@ fn delete_dir(
             recheck.allows(ctx, &*provider, path, &now, twin)?;
         }
         // Its own time changed as its items went; only an item put in since can stop it now.
-        let removed = match provider.remove_dir(path) {
-            Err(error) if walk.guard.is_some() && error.kind() == ErrorKind::DirectoryNotEmpty => {
+        let removed = provider.remove_dir(path);
+        let is_filled = |error: &Error| error.kind() == ErrorKind::DirectoryNotEmpty;
+        if removed.as_ref().is_err_and(is_filled) {
+            if walk.guard.is_some() {
                 return Err(changed_copy(path));
             }
-            removed => removed,
-        };
+            if walk.looked.is_some() {
+                return Err(sync::changed(Stage::Delete, path));
+            }
+        }
         unless_gone(removed.at(Stage::Delete), below_a_path(level))
     });
     match removed {

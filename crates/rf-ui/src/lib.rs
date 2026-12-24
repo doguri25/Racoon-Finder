@@ -7,6 +7,7 @@ use slint::ComponentHandle;
 
 pub mod batch;
 pub mod collections;
+pub mod compare;
 pub mod config_file;
 pub mod controller;
 pub mod dialogs;

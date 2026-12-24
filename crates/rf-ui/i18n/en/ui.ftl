@@ -31,6 +31,7 @@ command-rename = Rename
 # For several items.
 command-rename-many = Rename Items…
 command-compose-names = Join Split Names…
+command-compare = Compare Folders…
 command-undo = Undo
 command-redo = Redo
 command-cut = Cut
@@ -715,6 +716,29 @@ batch-to = New
 batch-next = Next Problem
 batch-presets = Presets
 batch-apply = Apply
+
+# The window that compares two folders (SYNC-01 to 04). The kinds of rows, the progress and what is asked
+# are in compare.ftl.
+compare-swap = Swap Left and Right
+compare-basis = Compare By
+compare-by-time = Size and Date
+compare-by-content = Contents Too
+compare-mode = Sync Method
+compare-mode-update = Update
+compare-mode-mirror = Mirror
+compare-mode-both = Two-Way
+compare-kinds = Kinds to Show
+compare-table = Comparison
+compare-left = Left
+compare-right = Right
+compare-act = Action
+compare-keep = { $os ->
+        [windows] Keep Deleted and Replaced Files in the Recycle Bin
+       *[other] Keep Deleted and Replaced Files in the Trash
+    }
+compare-again = Compare Again
+compare-stop = Stop
+compare-sync = Sync
 # The window of the items that failed: only those are done again (XFER-09).
 failures-retry = Retry
 # The window that asks about each failure (XFER-09).

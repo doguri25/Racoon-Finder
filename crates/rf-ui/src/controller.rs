@@ -146,6 +146,7 @@ mod batch;
 mod beside;
 pub mod clipboard;
 mod collections;
+mod compare;
 mod composed;
 mod document;
 mod drops;
@@ -186,6 +187,7 @@ pub use asked::{MOST_PLACES, hear_others};
 use clipboard::{Clipper, Done, OsClipboard};
 use collections::KeptCollections;
 pub use collections::LastCollections;
+use compare::ComparePlace;
 use composed::Composed;
 use drops::{DropTarget, WindowDrops};
 use formats::WrittenBy;
@@ -2523,6 +2525,8 @@ pub struct Controller {
     text: TextPlace,
     /// The PDF viewer (VIEW-05).
     pdf: PdfPlace,
+    /// The comparison of two folders (SYNC).
+    compare: ComparePlace,
     /// The thumbnails of the icon views, and the icon size of Ctrl+wheel and a pinch.
     thumber: Thumber,
     /// What is in the files of the lists, for the columns that show it.
@@ -2596,6 +2600,8 @@ struct Shared {
     text_kept: Rc<RefCell<WindowKept>>,
     /// Those of the PDF viewer's window.
     pdf_kept: Rc<RefCell<WindowKept>>,
+    /// Those of the window that compares two folders.
+    compare_kept: Rc<RefCell<WindowKept>>,
 }
 
 impl Shared {
@@ -2608,6 +2614,7 @@ impl Shared {
             photo_kept: Rc::new(RefCell::new(WindowKept::photo(&settings))),
             text_kept: Rc::new(RefCell::new(WindowKept::text(&settings))),
             pdf_kept: Rc::new(RefCell::new(WindowKept::pdf(&settings))),
+            compare_kept: Rc::new(RefCell::new(WindowKept::compare(&settings))),
             ledger: Rc::new(RefCell::new(SaveLedger::new(
                 settings.to_text().unwrap_or_default(),
                 saver.writable(),
@@ -2773,6 +2780,7 @@ impl Controller {
             photos: PhotoPlace::new(id, shared.files.readable(), shared.photo_kept),
             text: TextPlace::new(id, shared.files.readable(), shared.text_kept),
             pdf: PdfPlace::new(id, shared.files.readable(), shared.pdf_kept),
+            compare: ComparePlace::new(id, shared.files.readable(), shared.compare_kept),
             thumber,
             facts: FactsReader::new(),
             batch: batch::BatchPlace::new(id),
@@ -2824,6 +2832,7 @@ impl Controller {
             photo_kept: Rc::clone(&self.photos.kept),
             text_kept: Rc::clone(&self.text.kept),
             pdf_kept: Rc::clone(&self.pdf.kept),
+            compare_kept: Rc::clone(&self.compare.kept),
         }
     }
 
@@ -2969,6 +2978,7 @@ impl Controller {
                 | JobEvent::Queue { .. }
         );
         if quiet {
+            self.compare_follows(&event);
             let history = redraws_history(&event);
             let effects = match self.state.borrow_mut().as_mut() {
                 Some(state) => state.job_event(event),
@@ -2985,11 +2995,18 @@ impl Controller {
         // to date now. Whether the window is in front decides whether the end is notified.
         let history = self.jobs.history();
         let active = self.window_active();
+        let ended = match &event {
+            JobEvent::Finished { report, .. } => Some(Arc::clone(report)),
+            _ => None,
+        };
         self.update(|state| {
             state.set_history(history);
             state.set_window_active(active);
             state.job_event(event)
         });
+        if let Some(report) = ended {
+            self.compare_ended(&report);
+        }
     }
 
     /// A question of a job.
@@ -4286,6 +4303,7 @@ impl Controller {
             "swap-panes" => Command::SwapPanes,
             "same-folder" => Command::SameFolderInOther,
             "toggle-sync" => Command::SyncNavigation,
+            "compare-folders" => Command::CompareFolders,
             "view-details" => Command::ViewDetails,
             "view-list" => Command::ViewList,
             "view-small-icons" => Command::ViewSmallIcons,
@@ -4341,6 +4359,7 @@ impl Controller {
         }
         let started = self.jobs.carry_out(effect)?;
         self.tell_started(&started);
+        self.compare_started(&started);
         if started.work == words::JobWork::Open {
             Controller::show_job_later(started.id);
         }
@@ -4401,8 +4420,8 @@ impl Controller {
                 }
                 Effect::NewWindow | Effect::OpenWindow { .. } => self.open_window(effect),
                 Effect::ShowPhotos(photos) => self.show_photos(photos),
-                Effect::ShowText(path) => self.show_text(path),
-                Effect::ShowPdf(path) => self.show_pdf(path),
+                Effect::ShowText(_) | Effect::ShowPdf(_) => self.open_viewer(effect),
+                Effect::Compare(left, right) => self.show_compare(left, right),
                 Effect::Player(_) | Effect::Document(_) => self.preview_work(effect),
                 Effect::CloseWindow | Effect::AskQuit | Effect::Quit => self.leave(&effect),
                 Effect::CheckTrash { .. }
@@ -4604,25 +4623,32 @@ impl Controller {
         }
     }
 
+    /// Looks whether the copies of `asked` are still those of their originals.
+    fn check_copies(&self, asked: Effect) {
+        let Effect::CheckCopies { token, copies, at } = asked else {
+            return;
+        };
+        let id = self.id;
+        let loader = self.loader.clone();
+        let cancel = self.checks.borrow_mut().start();
+        spawn_worker(id, "rf-ui-originals", move || {
+            let found: Vec<_> = copies
+                .iter()
+                .map(|(made, original)| loader.check_copy(made, at, original, &cancel))
+                .collect();
+            post(id, move |c| {
+                c.update(|state| state.copies_checked(token, &found));
+            });
+        });
+    }
+
     /// Carries out an effect whose work blocks, on a worker thread of its own: its result comes
     /// back to the state on the UI thread.
     fn on_worker(&self, effect: Effect) {
         let id = self.id;
         match effect {
             Effect::CheckTrash { paths } => check_trash(id, paths),
-            Effect::CheckCopies { token, copies, at } => {
-                let loader = self.loader.clone();
-                let cancel = self.checks.borrow_mut().start();
-                spawn_worker(id, "rf-ui-originals", move || {
-                    let found: Vec<_> = copies
-                        .iter()
-                        .map(|(made, original)| loader.check_copy(made, at, original, &cancel))
-                        .collect();
-                    post(id, move |c| {
-                        c.update(|state| state.copies_checked(token, &found));
-                    });
-                });
-            }
+            asked @ Effect::CheckCopies { .. } => self.check_copies(asked),
             Effect::ReadSpace { tabs, drives } => self.read_space(tabs, drives),
             Effect::Recheck(asked) => self.look_again(asked),
             Effect::FindPlaces => find_places(id),
@@ -4705,6 +4731,7 @@ impl Controller {
             | Effect::ShowPhotos(_)
             | Effect::ShowText(_)
             | Effect::ShowPdf(_)
+            | Effect::Compare(..)
             | Effect::Player(_)
             | Effect::AskQuit => {}
         }
@@ -4899,6 +4926,7 @@ impl Controller {
             | Effect::ShowPhotos(_)
             | Effect::ShowText(_)
             | Effect::ShowPdf(_)
+            | Effect::Compare(..)
             | Effect::Player(_)
             | Effect::AskQuit => {}
         }
@@ -5212,6 +5240,7 @@ impl Controller {
         self.reword_photos();
         self.reword_text();
         self.reword_pdf();
+        self.reword_compare();
         self.tray.reword();
         for pane in &self.panes {
             pane.reword();
@@ -5786,12 +5815,22 @@ impl Controller {
         }
     }
 
-    /// The windows of the viewers close, and what plays ends.
+    /// The viewer of the file that `effect` names opens.
+    fn open_viewer(&self, effect: Effect) {
+        match effect {
+            Effect::ShowText(path) => self.show_text(path),
+            Effect::ShowPdf(path) => self.show_pdf(path),
+            _ => {}
+        }
+    }
+
+    /// The windows of the viewers and that of the comparison close, and what plays ends.
     fn close_viewers(&self) {
         self.player.close();
         self.close_photos();
         self.close_text();
         self.close_pdf();
+        self.close_compare();
     }
 
     /// The window hides, as the app ends after its event loop, as it closes, and behind the tray

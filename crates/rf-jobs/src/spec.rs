@@ -440,11 +440,19 @@ pub struct SyncSpec {
     pub left: VPath,
     pub right: VPath,
     pub work: Work,
-    /// Whether what gives way and what is deleted goes to the trash, and stays where that refuses it.
-    /// Otherwise it is gone for good.
-    pub trash: bool,
+    /// Of the left folder and of the right one: whether what gives way there and what is deleted goes to
+    /// the trash, and stays where that refuses it. Otherwise it is gone for good.
+    pub trash: [bool; 2],
     pub errors: ErrorPolicy,
     pub verify: Verify,
+}
+
+impl SyncSpec {
+    /// Whether what gives way or is deleted at `path`, which is in one of the two folders, goes to the
+    /// trash.
+    pub(crate) fn trashes(&self, path: &VPath) -> bool {
+        self.trash[usize::from(!path.starts_with(&self.left))]
+    }
 }
 
 /// A request to the engine.
@@ -633,9 +641,10 @@ impl JobSpec {
             Self::Delete(delete) => delete.method != DeleteMethod::Permanent,
             Self::DeleteCopies(_) | Self::DeleteFromTrash { .. } => false,
             Self::Sync(sync) => {
-                let SyncSpec { work, trash, .. } = &**sync;
-                let replaces = || work.copies.iter().any(|copy| copy.over.is_some());
-                *trash || (work.deletes.is_empty() && !replaces())
+                let work = &sync.work;
+                let mut copies = work.copies.iter();
+                copies.all(|copy| copy.over.is_none() || sync.trashes(&copy.to))
+                    && work.deletes.iter().all(|it| sync.trashes(&it.path))
             }
             _ => true,
         }

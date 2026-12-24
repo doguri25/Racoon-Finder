@@ -742,7 +742,7 @@ fn was_put(
         let made = commit == Some(RenameMode::NoReplace);
         load.file(leaf.source, leaf.entry, &path, made);
     } else if let Some(commit) = commit {
-        let replaced = commit == RenameMode::Replace && !ctx.replaced_goes_to_trash();
+        let replaced = commit == RenameMode::Replace && !ctx.replaced_goes_to_trash(&path);
         log.copied(ctx, &path, replaced, leaf.folder);
     }
     // Before `item_done`, which may call the listener: a committed file is in the outputs and the log

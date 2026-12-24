@@ -10,7 +10,8 @@ export component Icon inherits Path {
     // pause, play, speaker, speaker-off, check, unpack, by-folder,
     // sort-up, sort-down, chevron-right, chevron-down, warning, pin, cloud, checked, cut, hidden, those of the
     // photo viewer (minus, fit, actual, turn-left, turn-right, info, full-screen,
-    // full-screen-leave), of the PDF viewer (side, fit-page, pairs), and the kinds
+    // full-screen-leave), of the PDF viewer (side, fit-page, pairs), of the window that compares two
+    // folders (swap, to-left, only-left, only-right, newer-left, newer-right, same, differs), and the kinds
     // of files of the icon views: image, audio, video, archive, document, app. Anything else
     // draws nothing.
     in property <string> name;
@@ -54,6 +55,32 @@ export component Icon inherits Path {
         }
         if (name == "move") {
             return "M5 12h14M13 6l6 6-6 6";
+        }
+        if (name == "to-left") {
+            return "M19 12H5M11 6l-6 6 6 6";
+        }
+        if (name == "swap") {
+            return "M7 8h12M15.5 4.5L19 8l-3.5 3.5 M17 16H5M8.5 12.5L5 16l3.5 3.5";
+        }
+        if (name == "only-left") {
+            // Here a sheet, there none.
+            return "M4 6h6.5v12H4z M15 12h5";
+        }
+        if (name == "only-right") {
+            return "M13.5 6H20v12h-6.5z M4 12h5";
+        }
+        if (name == "newer-left") {
+            // Beside the other sheet an arrow up: the newer of the two.
+            return "M7 18V6M3.5 9.5L7 6l3.5 3.5 M14.5 6H20v12h-5.5z";
+        }
+        if (name == "newer-right") {
+            return "M4 6h5.5v12H4z M17 18V6M13.5 9.5L17 6l3.5 3.5";
+        }
+        if (name == "same") {
+            return "M5 9h14M5 15h14";
+        }
+        if (name == "differs") {
+            return "M5 9h14M5 15h14 M15.5 5l-7 14";
         }
         if (name == "delete") {
             return "M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3";
