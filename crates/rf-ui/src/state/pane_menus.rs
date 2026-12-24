@@ -43,7 +43,7 @@ use super::menu::MenuItem;
 /// What the menu of a pane's column heads shows, as the pane has it as the menu opens.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HeadMenuFacts {
-    /// What the list shows (`PaneView.place`): 0 a folder, 1 the trash, 2 내 PC.
+    /// What the list shows (`PaneView.place`): 0 a folder, 1 the trash, 2 내 PC, 3 a collection.
     pub place: i32,
     /// Which columns show, by their numbers (`PaneView.shows`).
     pub shows: Vec<bool>,
@@ -82,10 +82,10 @@ pub const FILE_COLUMNS: [(&str, u8); 6] = [
 
 /// The columns after the name that a list of `place` offers (`(title, number)`), shown or hidden
 /// by `column:N`, in the order of the heads' menu: the trash's own first, then the size, the
-/// dates of a folder, the kind, the extension, and a folder's attributes and path. What is in its
-/// files is in a sub-menu ([`FILE_COLUMNS`]).
+/// dates of a folder, the kind, the extension, and a folder's attributes and path; a collection has a
+/// folder's. What is in its files is in a sub-menu ([`FILE_COLUMNS`]).
 fn offered_columns(place: i32) -> Vec<(&'static str, usize)> {
-    let (folder, trash) = (place == 0, place == 1);
+    let (folder, trash) = (matches!(place, 0 | 3), place == 1);
     [
         // The trash's (NAV-16): where an item was, and when it was trashed.
         trash.then_some(("column-original", 9)),
@@ -146,7 +146,7 @@ pub fn column_items(
             MenuItem::item(id(&format!("column:{n}")), word(title)).checked_if(shows(n))
         })
         .collect();
-    if facts.place == 0 {
+    if matches!(facts.place, 0 | 3) {
         let of_files = FILE_COLUMNS.map(|(title, n)| {
             MenuItem::item(id(&format!("column:{n}")), word(title)).checked_if(shows(n.into()))
         });
@@ -263,7 +263,7 @@ pub fn pane_menus_words() -> Vec<String> {
         key.to_owned()
     };
     let key = |name: &str| name.to_owned();
-    for place in 0..3 {
+    for place in 0..4 {
         let facts = HeadMenuFacts {
             place,
             shows: vec![true; Column::COUNT],

@@ -109,8 +109,12 @@ pub enum MenuShown {
     /// 패널에 열기, 이름 바꾸기, 즐겨찾기에서 제거, 위로, 아래로; what it chooses goes to
     /// [`AppState::favorite_command`].
     Favorite { index: usize },
+    /// The menu of the collection at row `row` of the tree with the keys (the menu key on it): 열기,
+    /// 반대 패널에 열기, 이름 바꾸기, 모음 지우기…; what it chooses goes to
+    /// [`AppState::collection_row_command`].
+    Collection { row: usize },
     /// The menu of the sidebar's empty part (the menu key on any other row): 현재 폴더를
-    /// 즐겨찾기에 추가; what it chooses goes to [`AppState::favorites_blank_command`].
+    /// 즐겨찾기에 추가, 새 모음…; what it chooses goes to [`AppState::favorites_blank_command`].
     FavoritesBlank,
     /// The visit history's menu of the active pane under 뒤로 and 앞으로 (its key, NAV-04): the
     /// folders ahead, the current one and those behind ([`AppState::history_entries`]); what it

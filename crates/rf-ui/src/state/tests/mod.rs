@@ -23,6 +23,7 @@ mod archive;
 mod beside;
 mod between_windows;
 mod clipboard;
+mod collection_menus;
 mod collections;
 mod compose;
 mod copies;

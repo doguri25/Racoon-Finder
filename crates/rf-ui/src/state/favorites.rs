@@ -33,7 +33,7 @@ use rf_core::VPath;
 use rf_platform::dnd::DragMods;
 
 use super::drop_rule;
-use super::{AppState, Effect, Hover, Moved, load};
+use super::{AppState, CollectionAsk, Effect, Hover, Moved, load};
 use crate::collections::collection_at;
 use crate::dialogs::{Modal, NameDialog};
 use crate::format::folder_label;
@@ -130,7 +130,8 @@ impl Look {
 }
 
 impl AppState {
-    /// The places of the sidebar, in order: the favorites, then 내 PC, the drives and 휴지통.
+    /// The places of the sidebar, in order: the favorites, the collections, then 내 PC, the drives
+    /// and 휴지통.
     pub fn places(&self) -> &[Place] {
         &self.places
     }
@@ -320,13 +321,56 @@ impl AppState {
 
     /// The favorites changed: the sidebar's places and the tree's roots follow.
     fn favorites_changed(&mut self) -> Vec<Effect> {
-        let rest: Vec<Place> = self
-            .places
-            .drain(..)
-            .filter(|place| !place.kind.is_favorite())
-            .collect();
-        self.places = self.shown_favorites().into_iter().chain(rest).collect();
+        self.places = self.places_with(self.found_places());
         self.reroot_places()
+    }
+
+    /// 내 PC, the drives and 휴지통, as they are among the places now.
+    fn found_places(&self) -> Vec<Place> {
+        let found = self.places.iter().filter(|place| place.kind.is_found());
+        found.cloned().collect()
+    }
+
+    /// The places of the sidebar with `found` after the favorites and the collections.
+    pub(super) fn places_with(&self, found: Vec<Place>) -> Vec<Place> {
+        let collections = self.collections().iter().map(|one| Place {
+            label: one.name().to_owned(),
+            path: one.path(),
+            kind: PlaceKind::Collection,
+            space: None,
+        });
+        self.shown_favorites()
+            .into_iter()
+            .chain(collections)
+            .chain(found)
+            .collect()
+    }
+
+    /// The sidebar lists the collections there are now. The folders that are open in its trees stay
+    /// open, and the cursor of the keys stays on its row, or on the one that came in its place.
+    pub(super) fn place_collections(&mut self) -> Vec<Effect> {
+        // The places are still to be found: they come with the collections.
+        if self.places.is_empty() {
+            return Vec::new();
+        }
+        let new = self.places_with(self.found_places());
+        let root = |place: &Place| (place.path.clone(), place.kind);
+        if new.iter().map(root).eq(self.places.iter().map(root)) {
+            return Vec::new();
+        }
+        self.places = new;
+        let cursor = self.tree_cursor_row();
+        let roots = super::pick::tree_roots(&self.places);
+        let mut effects = self.with_tree(super::LEFT, |tree| tree.change_roots(roots.clone()));
+        effects.extend(self.with_tree(super::RIGHT, |tree| tree.change_roots(roots)));
+        if let Some(row) = cursor
+            && self.tree_cursor_row().is_none()
+        {
+            let tree = &self.trees[self.tree_keys];
+            let last = tree.rows().len().saturating_sub(1);
+            self.tree_cursor = tree.node_at(row.min(last));
+        }
+        effects
     }
 
     /// Starts the sidebar's trees again from the places as roots, and the picker's when one is
@@ -476,13 +520,14 @@ impl AppState {
     }
 
     /// An item of the menu of the sidebar's empty part: `add-current` keeps the folder the
-    /// active pane shows.
+    /// active pane shows, `new-collection` asks for the name of a new collection.
     pub fn favorites_blank_command(&mut self, name: &str) -> Vec<Effect> {
         match name {
             "add-current" => {
                 let folder = self.tab(self.active).location().clone();
                 self.favorite_add(&folder)
             }
+            "new-collection" => self.collection_menu(&CollectionAsk::New),
             _ => Vec::new(),
         }
     }

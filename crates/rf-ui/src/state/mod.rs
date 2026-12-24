@@ -43,7 +43,7 @@ use rf_jobs::{CreatedItem, JobId, JobSpec, TransferMode, UndoRecord};
 use rf_platform::dnd::DragMods;
 use rf_vfs::{SortKey, SortSpec, VisibilityFilter};
 
-use crate::collections::{Collections, Kept};
+use crate::collections::{Collections, Kept, collection_at};
 use crate::dialogs::{Failures, Modal};
 use crate::hashing::HashRequest;
 use crate::jobs::{History, JobEffect, JobRows, RecentJobs, SharedReport};
@@ -132,7 +132,7 @@ pub use clipboard::{
     CLEAR_TRIES, ClipboardFailure, ClipboardWork, CutLeft, InsideItems, PathForm, PickedIn,
     file_url, path_text,
 };
-pub use collections::{Collecting, Renamed};
+pub use collections::{Collecting, CollectionAsk, Renamed};
 pub(crate) use compose::is_split;
 pub use copies::copy_origins;
 pub use drag::{
@@ -1284,12 +1284,8 @@ impl AppState {
             .filter(|place| place.kind.is_favorite())
             .cloned()
             .collect();
-        let drives = places.iter().filter(|place| !place.kind.is_favorite());
-        let new: Vec<Place> = self
-            .shown_favorites()
-            .into_iter()
-            .chain(drives.cloned())
-            .collect();
+        let found = places.iter().filter(|place| place.kind.is_found());
+        let new = self.places_with(found.cloned().collect());
         // The same places found again (F5 in 내 PC) take their new spaces, and the trees stay as
         // the user opened them; other places start them again.
         let root = |place: &Place| (place.label.clone(), place.path.clone(), place.kind);
@@ -1641,7 +1637,9 @@ impl AppState {
                 || path.to_string(),
                 |name| name.to_string_lossy().into_owned(),
             );
-            let text = if sync_lost {
+            let text = if collection_at(path).is_some() {
+                words::collection_gone().to_owned()
+            } else if sync_lost {
                 words::folder_vanished_sync_off(&name, to_parent)
             } else if path.holder().is_some() && path.parent().is_none() {
                 words::archive_vanished(&name, to_parent)

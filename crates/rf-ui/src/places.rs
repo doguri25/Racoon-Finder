@@ -22,6 +22,9 @@ pub enum PlaceKind {
     /// A folder the user keeps under "즐겨찾기" (NAV-05), once they have edited the list: added,
     /// dropped in, renamed or moved.
     Kept,
+    /// A collection (FIND-07), under "모음", which shows while there is one. It is a list, as the
+    /// places of the shell are.
+    Collection,
     /// A drive or mounted volume, under "드라이브".
     Drive,
     /// A place of the shell (NAV-16): 내 PC, first under "드라이브", or 휴지통, after the drives.
@@ -33,6 +36,11 @@ impl PlaceKind {
     /// Whether the place is listed under "즐겨찾기": a well-known folder or one the user keeps.
     pub fn is_favorite(self) -> bool {
         matches!(self, PlaceKind::Favorite(_) | PlaceKind::Kept)
+    }
+
+    /// Whether the system has it, not the user's own lists: 내 PC, a drive or 휴지통.
+    pub fn is_found(self) -> bool {
+        matches!(self, PlaceKind::Drive | PlaceKind::Shell(_))
     }
 }
 
@@ -49,7 +57,7 @@ pub fn shell_places() -> [Place; 2] {
 
 /// The position among the `rows` of the sidebar's folder tree, whose roots are `places`, where
 /// the group "최근 폴더" shows: right before the first row of a place that is no favorite (the
-/// drives, under "드라이브"), else after the last row. The group is made of rows that are no folders
+/// first collection, or the drives, under "드라이브"), else after the last row. The group is made of rows that are no folders
 /// of the tree, so the tree's own rows keep their numbers and the window's list has the group's
 /// rows between them.
 pub fn recent_slot(rows: &[TreeRowData], places: &[Place]) -> usize {
@@ -87,7 +95,7 @@ impl Place {
                     self.label = drive_label(&kind);
                 }
             }
-            PlaceKind::Kept => {}
+            PlaceKind::Kept | PlaceKind::Collection => {}
         }
     }
 }

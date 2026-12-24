@@ -23,6 +23,7 @@ use std::ffi::OsString;
 use rf_core::{ErrorKind, VPath};
 use rf_jobs::{ConflictPolicy, LinkKind, SymlinkMode, TransferMode, TransferOptions, TransferSpec};
 
+use crate::collections::collection_at;
 use crate::format::{folder_label, short_path};
 use crate::i18n::Spoken;
 use crate::jobs::SharedReport;
@@ -402,7 +403,8 @@ fn grouped(
         .filter_map(|(head, folders)| {
             let items: Vec<Target> = folders
                 .into_iter()
-                .filter(|(_, path)| seen.insert(path.clone()))
+                // A collection is no folder: nothing goes into it from here.
+                .filter(|(_, path)| collection_at(path).is_none() && seen.insert(path.clone()))
                 .map(|(label, path)| Target {
                     note: short_path(&path.to_string(), NOTE_CHARS),
                     validity: validate(req, &path, None),
@@ -895,6 +897,18 @@ mod tests {
             title.to_owned(),
             labels.iter().map(|&label| label.to_owned()).collect(),
         )
+    }
+
+    /// A pane or a tab that shows a collection is no folder to offer.
+    #[test]
+    fn a_collection_is_no_quick_target() {
+        let req = request(TransferMode::Copy);
+        let kept = crate::collections::collection_path("여행");
+        let tabs = [kept.clone(), folder("b")];
+        let groups = quick_targets(&req, &kept, &tabs, &[], &[]);
+        assert_eq!(shown(&groups), [group("열린 탭", &["b"])]);
+        let picker = Picker::new(req, 0, groups);
+        assert_eq!(picker.target, Some(folder("b")));
     }
 
     /// The picker's heads and folder names follow a change of the language (I18N-01): the heads

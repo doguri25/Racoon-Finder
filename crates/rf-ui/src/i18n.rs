@@ -2257,7 +2257,7 @@ mod tests {
     /// `Tr` keys of the path it names, joined by " ▸ ". The Korean message names the same path,
     /// so the window's titles and the messages agree in both languages.
     /// A message that names two things (자세히 in 최근 완료) has an entry for each.
-    const NAMED_IN_MESSAGES: [(&str, &[&str]); 13] = [
+    const NAMED_IN_MESSAGES: [(&str, &[&str]); 15] = [
         (
             "tab-moved-to-hidden",
             &["toolbar-view", "view-layout", "view-dual-pane"],
@@ -2273,6 +2273,8 @@ mod tests {
         ("error-ask-retry-once", &["error-ask-retry"]),
         ("job-panel-recent-head", &["job-panel-recent"]),
         ("drop-badge-link", &["command-create-link"]),
+        ("drop-badge-collect", &["command-collect"]),
+        ("collection-empty", &["command-collect"]),
         ("resident-on", &["tray-quit"]),
     ];
 

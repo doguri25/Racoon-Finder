@@ -16,14 +16,42 @@
 //! through it (the cursor is then in the group, on no row of the tree): ↓ from the head goes into
 //! the group, → opens a folded one and ← folds it, ↩ on the head folds or opens it and on a
 //! folder shows it. On a favorite's row the menu key (Shift+F10, macOS ⌃↩) opens its menu, F2
-//! (macOS ↩) renames it and Delete takes it out of the list; on any other row the menu key opens
-//! the menu of the sidebar's empty part.
+//! (macOS ↩) renames it and Delete takes it out of the list; on a collection's (FIND-07) they do the
+//! same, but that Delete asks first; on any other row the menu key opens the menu of the sidebar's
+//! empty part.
 
 use super::favorites::RecentAt;
 use super::{AppState, Effect, MenuShown};
 use crate::keys::TreeKey;
 
+/// What a row of the sidebar is that the user made, has a menu of its own, and can be given another
+/// name.
+enum Own {
+    /// The favorite with this place in their list.
+    Favorite(usize),
+    /// The collection with this name.
+    Collection(String),
+}
+
 impl AppState {
+    /// What of the user's the row `row` of the tree with the keys is.
+    fn own_of_row(&self, row: usize) -> Option<Own> {
+        let favorite = self.favorite_of_row(row).map(Own::Favorite);
+        favorite.or_else(|| {
+            self.collection_of_row(self.tree_keys, row)
+                .map(Own::Collection)
+        })
+    }
+
+    /// An item of the menu of `own`, by its key; nothing for a row that is none of the user's.
+    fn own_command(&mut self, own: Option<Own>, command: &str) -> Vec<Effect> {
+        match own {
+            Some(Own::Favorite(index)) => self.favorite_command(index, command),
+            Some(Own::Collection(name)) => self.collection_command(&name, command),
+            None => Vec::new(),
+        }
+    }
+
     /// The row of the keyboard cursor in the tree that had the keys last
     /// ([`AppState::tree_with_keys`]), while it shows.
     pub fn tree_cursor_row(&self) -> Option<usize> {
@@ -129,7 +157,7 @@ impl AppState {
         let open = expandable && here.expanded;
         // The group of recent folders lies right before this row of the tree.
         let slot = self.recent_slot();
-        let favorite = self.favorite_of_row(row);
+        let own = self.own_of_row(row);
         let mut effects = Vec::new();
         let to = match key {
             TreeKey::Up if slot == Some(row) => return self.enter_recent(false),
@@ -158,28 +186,17 @@ impl AppState {
                 .and_then(|node| node.parent)
                 .and_then(|parent| self.trees[tree].row_of(parent))
                 .unwrap_or(row),
-            TreeKey::Open => {
+            TreeKey::OpenOrRename if own.is_some() => return self.own_command(own, "rename"),
+            TreeKey::Open | TreeKey::OpenOrRename => {
                 effects = self.open_tree_row(tree, row);
                 row
             }
-            TreeKey::OpenOrRename => {
-                if let Some(index) = favorite {
-                    return self.favorite_command(index, "rename");
-                }
-                effects = self.open_tree_row(tree, row);
-                row
-            }
-            TreeKey::Rename => {
-                return favorite
-                    .map_or_else(Vec::new, |index| self.favorite_command(index, "rename"));
-            }
-            TreeKey::Remove => {
-                return favorite
-                    .map_or_else(Vec::new, |index| self.favorite_command(index, "remove"));
-            }
+            TreeKey::Rename => return self.own_command(own, "rename"),
+            TreeKey::Remove => return self.own_command(own, "remove"),
             TreeKey::Menu => {
-                let shown = match favorite {
-                    Some(index) => MenuShown::Favorite { index },
+                let shown = match own {
+                    Some(Own::Favorite(index)) => MenuShown::Favorite { index },
+                    Some(Own::Collection(_)) => MenuShown::Collection { row },
                     None => MenuShown::FavoritesBlank,
                 };
                 return vec![Effect::ShowMenu(shown)];

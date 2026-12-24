@@ -118,6 +118,19 @@ impl LastCollections {
 }
 
 impl Controller {
+    /// The names of the collections, for 보기 ▸ 모음 ▸.
+    pub(super) fn collection_names(&self) -> Vec<String> {
+        let all = self.collections.all();
+        all.iter().map(|one| one.name().to_owned()).collect()
+    }
+
+    /// The names of those that the items of pane `side` can go into, for 모음에 담기 ▸.
+    pub(super) fn collections_to_fill(&self, side: usize) -> Vec<String> {
+        let state = self.state.borrow();
+        let state = state.as_ref();
+        state.map_or_else(Vec::new, |state| state.collections_to_fill(side))
+    }
+
     /// This window changed the collections, and gave one another name when `renamed` says so: they
     /// are saved, and every other window shows them.
     pub(super) fn collections_changed(&self, renamed: Option<&Renamed>) {

@@ -114,6 +114,7 @@ fn the_item_menu_has_its_items_in_their_order_with_their_keys() {
             "터미널에서 열기",
             SYSTEM_FILES,
             "즐겨찾기에 추가",
+            "모음에 담기",
             "이름 바꾸기",
             "-",
             "휴지통으로 보내기",
@@ -144,6 +145,7 @@ fn the_item_menu_has_its_items_in_their_order_with_their_keys() {
             "open-terminal",
             "open-system-files",
             "add-favorite",
+            "",
             "rename",
             "delete",
             "delete-permanently",
@@ -237,6 +239,7 @@ fn the_item_menu_offers_what_the_items_and_the_system_allow() {
             "-",
             "열기",
             "빠른 보기",
+            "모음에 담기",
             "이름 바꾸기",
             "-",
             "휴지통으로 보내기",
@@ -457,7 +460,7 @@ fn split_names_are_joined_from_the_item_menu() {
 
 #[test]
 fn a_list_of_no_known_place_has_no_item_menu() {
-    for place in [-1, 3] {
+    for place in [-1, 4] {
         let items = row(
             &ListMenuFacts {
                 place,
@@ -571,7 +574,7 @@ fn the_folder_s_menu_follows_the_place_and_the_toolbar() {
     );
     assert_eq!(titles(&pc), ["되돌리기", "다시 실행", "-", "새로 고침"]);
     // The toolbar hidden: the pointer's way back to it, at the end of every place's.
-    for place in 0..3 {
+    for place in 0..4 {
         let hidden = blank(
             &ListMenuFacts {
                 place,
@@ -772,6 +775,92 @@ fn a_folder_opens_in_the_system_s_file_manager_where_there_is_one() {
         ..folder
     };
     assert_eq!(shown(&linux), [false, false]);
+}
+
+#[test]
+fn the_items_go_into_a_collection_from_their_menu() {
+    let with = |collections: &[&str]| {
+        let facts = ListMenuFacts {
+            collections: collections.iter().map(|&name| name.to_owned()).collect(),
+            ..ListMenuFacts::default()
+        };
+        let items = row(&facts, WINDOWS);
+        let ways = titled(&items, "모음에 담기")
+            .children()
+            .expect("a sub-menu");
+        ways.to_vec()
+    };
+    let ways = with(&["여행", "a: b"]);
+    assert_eq!(titles(&ways), ["여행", "a: b", "-", "새 모음…"]);
+    assert_eq!(ids(&ways), ["collect:여행", "collect:a: b", "collect-new"]);
+    assert_eq!(titles(&with(&[])), ["새 모음…"]);
+    // What an archive holds is no file of the disk, and neither the trash nor 내 PC has items for it.
+    let mut others = vec![ListMenuFacts {
+        encoding: Some(NameEncoding::Auto),
+        ..everything()
+    }];
+    others.extend([1, 2].map(|place| ListMenuFacts {
+        place,
+        ..everything()
+    }));
+    for facts in others {
+        let items = row(&facts, WINDOWS);
+        assert!(!titles(&items).contains(&"모음에 담기"), "{facts:?}");
+    }
+}
+
+/// In a collection the commands act on the originals, but for the one that takes them out of the list;
+/// nothing is deleted for good, or made in a list that is no folder.
+#[test]
+fn a_collection_s_items_and_its_empty_part_have_menus_of_their_own() {
+    let kept = |facts: ListMenuFacts| ListMenuFacts { place: 3, ..facts };
+    let items = row(&kept(ListMenuFacts::default()), WINDOWS);
+    let shown = ids(&items);
+    for present in [
+        "move",
+        "copy",
+        "cut",
+        "copy-files",
+        "open-location",
+        "rename",
+        "properties",
+    ] {
+        assert!(shown.contains(&present), "{present} in {shown:?}");
+    }
+    for absent in ["paste-into", "delete-permanently", "new-file"] {
+        assert!(!shown.contains(&absent), "{absent} in {shown:?}");
+    }
+    let out = titled(&items, "모음에서 빼기");
+    assert_eq!((out.id.as_str(), &*out.shortcut), ("delete", "<trash>"));
+    let trash = titled(&items, "원본을 휴지통으로 보내기");
+    assert_eq!(
+        (trash.id.as_str(), &*trash.shortcut),
+        ("trash-originals", "")
+    );
+    // A folder in it takes a paste.
+    assert!(ids(&row(&kept(everything()), WINDOWS)).contains(&"paste-into"));
+
+    for can_paste in [false, true] {
+        let facts = kept(ListMenuFacts {
+            can_paste,
+            ..ListMenuFacts::default()
+        });
+        let blank = blank(&facts, MACOS);
+        assert_eq!(
+            titles(&blank),
+            [
+                "붙여넣기",
+                "없는 항목 모두 빼기",
+                "-",
+                "되돌리기",
+                "다시 실행",
+                "-",
+                "새로 고침"
+            ]
+        );
+        assert_eq!(ids(&blank)[..2], ["paste", "take-out-missing"]);
+        assert_eq!(blank[0].enabled, can_paste);
+    }
 }
 
 #[test]

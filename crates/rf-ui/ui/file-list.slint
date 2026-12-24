@@ -19,7 +19,7 @@ import { Icon, StateBadge } from "icons.slint";
 import { FileHead, ColumnView } from "file-head.slint";
 import { ScrollCue, EdgeScroll, SelectBox } from "widgets.slint";
 import { AppMenuArea } from "menu.slint";
-import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt, RowTag, TagWords, TagSizes } from "list-parts.slint";
+import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt, RowTag, TagWords, TagSizes, FolderText } from "list-parts.slint";
 import { Tr } from "tr.slint";
 
 export { ColumnView }
@@ -178,6 +178,10 @@ export component FileList inherits Rectangle {
     // 0 off, 1 on, 2 for some.
     in property <bool> checkboxes;
     in property <int> select-state;
+
+    // Which of the columns has the folder of each row, from 1 on, in a list of many folders; 0 in
+    // any other.
+    in property <int> path-column;
 
     // A click on the head of column `column` (with Shift: `then`).
     callback sort(column: int, then: bool);
@@ -547,12 +551,18 @@ export component FileList inherits Rectangle {
                                     x: head.col-x(c);
                                     width: head.w(c);
                                     height: parent.height;
-                                    text: Cells.text(row, column.id);
+                                    text: c + 1 == root.path-column ? "" : Cells.text(row, column.id);
                                     font-family: Theme.font-list;
                                     color: Theme.muted;
                                     horizontal-alignment: column.align-end ? right : left;
                                     vertical-alignment: center;
                                     overflow: elide;
+                                }
+                                if root.path-column > 0: FolderText {
+                                    x: head.col-x(root.path-column - 1);
+                                    width: head.w(root.path-column - 1);
+                                    height: parent.height;
+                                    text: row.path;
                                 }
                             }
 

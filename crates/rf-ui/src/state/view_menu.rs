@@ -2,10 +2,10 @@
 //! pane shows its folder (its view mode, order and columns, which its column heads change too),
 //! the theme with the density and the size of the text (테마 ▸) and the language of the windows
 //! (I18N-01, at once), the hidden items and the extensions of the names, the toolbar itself
-//! (LAY-10), the folder tree (폴더 트리 ▸, LAY-03) and the preview panel, where the job panel shows
-//! (작업 패널 ▸, LAY-09), the layout and the commands between the panes (배치 ▸), the tabs, 경로
-//! 복사 of the active pane's items, its folder in the system's own file manager (탐색기로 열기,
-//! WINX-08), and 설정 (what a drop does, the thumbnails, the checkboxes,
+//! (LAY-10), the folder tree with the collections in it (폴더 트리 ▸, LAY-03; 모음 ▸, FIND-07) and the
+//! preview panel, where the job panel shows (작업 패널 ▸, LAY-09), the layout and the commands
+//! between the panes (배치 ▸), the tabs, 경로 복사 of the active pane's items, its folder in the
+//! system's own file manager (탐색기로 열기, WINX-08), and 설정 (what a drop does, the thumbnails, the checkboxes,
 //! the long press, the undo of a dragged move, whether a copy or a move asks about each item
 //! that fails, what they check and which run at the same time, where the destination picker starts,
 //! where a folder from outside opens, how archives open and what shows of them, on
@@ -17,6 +17,7 @@
 //! property of the `Shortcuts` global). Each item's [`MenuId`](super::menu::MenuId) says what
 //! it does, which the glue (`controller::menus`) carries out with the window's own callbacks:
 //!
+//! - `collection:NAME`: the active pane shows the collection of that name;
 //! - `command:NAME`, `view:NAME` and `tab:NAME`: the window's `command`, `view-command` and
 //!   `tab-command` for the active pane;
 //! - `theme:N`, `density:N`, `scale:N`, `language:N`, `drop:N` and `press:N`: the choice of a
@@ -54,7 +55,7 @@ use crate::settings::{
 )]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewMenuFacts {
-    /// What the active pane shows (NAV-16): 0 a folder, 1 the trash, 2 내 PC.
+    /// What the active pane shows (NAV-16): 0 a folder, 1 the trash, 2 내 PC, 3 a collection.
     pub place: i32,
     /// Its view mode (0 자세히 … 7 타일).
     pub mode: i32,
@@ -67,6 +68,8 @@ pub struct ViewMenuFacts {
     pub deep_folders: bool,
     /// The encoding of the names in the archive it shows; `None` in a folder.
     pub encoding: Option<NameEncoding>,
+    /// The names of the collections.
+    pub collections: Vec<String>,
     pub sort_key: i32,
     pub sort_ascending: bool,
     /// The second key of the order, −1 for none.
@@ -149,6 +152,7 @@ impl Default for ViewMenuFacts {
             deep_flat: false,
             deep_folders: false,
             encoding: None,
+            collections: Vec::new(),
             sort_key: 0,
             sort_ascending: true,
             then_key: -1,
@@ -306,6 +310,25 @@ struct Maker<'a> {
 }
 
 impl Maker<'_> {
+    /// Whether the list has the dates of a folder's items, and what is in their files.
+    fn lists_files(&self) -> bool {
+        matches!(self.f.place, 0 | 3)
+    }
+
+    /// The collections, and a new one, which the pane shows then.
+    fn collections(&self) -> Vec<MenuItem> {
+        let names = self.f.collections.iter();
+        let mut items: Vec<MenuItem> = names
+            .map(|name| MenuItem::item(format!("collection:{name};done"), name.as_str()))
+            .collect();
+        if !items.is_empty() {
+            items.push(MenuItem::separator());
+        }
+        let new = (self.word)("command-new-collection");
+        items.push(MenuItem::item("command:new-collection", new));
+        items
+    }
+
     /// An item of a sub-menu: the keys go to the panes once the menu has closed.
     fn done(&self, id: &str, title: &str) -> MenuItem {
         MenuItem::item(format!("{id};done"), (self.word)(title))
@@ -359,7 +382,7 @@ impl Maker<'_> {
             MenuItem::item("view:focus-size", (self.word)("view-thumb-size"))
                 .enabled_if(f.mode == 6),
             self.done("view:apply-below", "view-apply-to-subfolders")
-                .enabled_if(!f.deep),
+                .enabled_if(!f.deep && f.place != 3),
             self.done("view:reset-view", "view-reset-to-default")
                 .enabled_if(f.own_view),
         ]);
@@ -373,11 +396,12 @@ impl Maker<'_> {
         view_mode
     }
 
-    /// The keys of the order, as a click on a head (the folder's dates, the trash's original
-    /// place and time of deletion, and where an item is in a list of many folders). What is in the
+    /// The keys of the order, as a click on a head (the dates of a folder's items and a collection's,
+    /// the trash's original place and time of deletion, and where an item is in a list of many folders). What is in the
     /// files of a folder is in a sub-menu ([`Self::sort_by_facts`]).
     fn sort_columns(&self) -> Vec<(&'static str, i32)> {
-        let (folder, trash) = (self.f.place == 0, self.f.place == 1);
+        let (folder, trash) = (self.lists_files(), self.f.place == 1);
+        let gathers = self.f.deep || self.f.place == 3;
         [
             Some(("column-name", 0)),
             Some(("column-size", 1)),
@@ -386,7 +410,7 @@ impl Maker<'_> {
             folder.then_some(("column-accessed", 7)),
             Some(("column-kind", 3)),
             Some(("column-extension", 5)),
-            self.f.deep.then_some(("column-path", 8)),
+            gathers.then_some(("column-path", 8)),
             trash.then_some(("column-original", 9)),
             trash.then_some(("column-deleted", 10)),
         ]
@@ -395,10 +419,11 @@ impl Maker<'_> {
         .collect()
     }
 
-    /// 파일 정보 ▸ of an order, in a folder: its items are what `item` makes of a column.
+    /// 파일 정보 ▸ of an order, in a folder or a collection: its items are what `item` makes of a column.
     fn sort_by_facts(&self, item: impl Fn(&'static str, i32) -> MenuItem) -> Option<MenuItem> {
         let items = FILE_COLUMNS.map(|(title, n)| item(title, n.into()));
-        (self.f.place == 0).then(|| MenuItem::submenu((self.word)("view-file-facts"), items.into()))
+        self.lists_files()
+            .then(|| MenuItem::submenu((self.word)("view-file-facts"), items.into()))
     }
 
     /// 정렬: the key and its direction, the second key (2차 정렬 ▸) and the folders first.
@@ -503,7 +528,8 @@ impl Maker<'_> {
         theme
     }
 
-    /// The folder tree (LAY-03): one shared tree, a tree for each pane, or none, and F6 to it.
+    /// The folder tree (LAY-03): one shared tree, a tree for each pane, or none, F6 to it, and the
+    /// collections it lists, which are reached here with the tree hidden too.
     fn tree(&self) -> Vec<MenuItem> {
         let f = self.f;
         let tree_mode = match (f.show_tree, f.tree_per_pane) {
@@ -523,6 +549,8 @@ impl Maker<'_> {
             MenuItem::item("command:focus-tree", (self.word)("view-focus-tree"))
                 .with_shortcut((self.key)("focus-tree"))
                 .enabled_if(f.show_tree),
+            MenuItem::separator(),
+            MenuItem::submenu((self.word)("sidebar-collections"), self.collections()),
         ]
     }
 
@@ -948,7 +976,7 @@ pub fn view_menu_words() -> Vec<String> {
         key.to_owned()
     };
     let none = |_: &str| String::new();
-    for place in 0..3 {
+    for place in 0..4 {
         for flipped in [false, true] {
             let facts = ViewMenuFacts {
                 place,

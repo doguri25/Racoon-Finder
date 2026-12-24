@@ -1,8 +1,9 @@
 // The sidebar: a folder tree, the shared one or a pane's own (LAY-03; `TreeBox`, at the end,
 // is one with the keys it takes). Its roots are the places, the user's folders under
-// "즐겨찾기", 내 PC and the drives under "드라이브", and 휴지통 last (NAV-16); each folder opens
-// into its folders, listed the first time it opens (내 PC and 휴지통 are lists, with no folders
-// below them). A drop on 휴지통 sends the dragged rows to the trash. The rows are a virtualized ListView, so a folder with hundreds of subfolders
+// "즐겨찾기", the collections under "모음" while there is one (FIND-07), 내 PC and the drives under
+// "드라이브", and 휴지통 last (NAV-16); each folder opens
+// into its folders, listed the first time it opens (내 PC, 휴지통 and the collections are lists, with
+// no folders below them). A drop on 휴지통 sends the dragged rows to the trash. The rows are a virtualized ListView, so a folder with hundreds of subfolders
 // scrolls as freely as one with a few. The main window's tree takes dragged rows into the
 // folder of the row under the pointer (`accepts-drops`), tells where the pointer is
 // (`DragPointer`), and scrolls under a drag held near its top or bottom (DND-08); the picker's
@@ -26,11 +27,12 @@ import { ScrollCue, EdgeScroll } from "widgets.slint";
 import { AppMenuArea } from "menu.slint";
 import { Tr } from "tr.slint";
 
-// The head above a row: the first favorite starts "즐겨찾기", the first of 내 PC and the drives
-// "드라이브"; 휴지통 comes after them under no head.
+// The head above a row: the first favorite starts "즐겨찾기", the first collection "모음", the first of
+// 내 PC and the drives "드라이브"; 휴지통 comes after them under no head.
 export enum SectionHead {
     none,
     favorites,
+    collections,
     drives,
 }
 
@@ -54,8 +56,10 @@ export struct TreeRow {
     head: SectionHead,
     is-place: bool,
     is-drive: bool,
-    // The row's icon (`Icon.name`): a place's own (a drive, 내 PC's screen, 휴지통's bin) or a
-    // folder's; empty shows a folder's too.
+    // A collection, whose menu is its own.
+    is-collection: bool,
+    // The row's icon (`Icon.name`): a place's own (a drive, 내 PC's screen, 휴지통's bin, a
+    // collection's stack) or a folder's; empty shows a folder's too.
     icon: string,
     info: string,
     fill: float,
@@ -122,8 +126,8 @@ component TreeItem inherits Rectangle {
     callback favorite-pressed();
     // Dragging this favorite began or ended.
     callback reorder-changed(dragging: bool);
-    // A right press on the row, which has a menu (a favorite's, or the one that adds the folder
-    // of another folder row), at (`x`, `y`) of the window.
+    // A right press on the row, which has a menu (a favorite's, a collection's, or the one that adds
+    // the folder of another folder row), at (`x`, `y`) of the window.
     callback menu-wanted(x: length, y: length);
 
     // The head of a section, and of the group of recent folders: a line of small text with 6px
@@ -175,7 +179,7 @@ component TreeItem inherits Rectangle {
     if root.item.head != SectionHead.none: Text {
         x: 18px;
         y: root.head-height - self.height - 4px;
-        text: root.item.head == SectionHead.favorites ? Tr.sidebar-favorites : Tr.sidebar-drives;
+        text: root.item.head == SectionHead.favorites ? Tr.sidebar-favorites : root.item.head == SectionHead.collections ? Tr.sidebar-collections : Tr.sidebar-drives;
         font-size: Theme.font-small;
         font-weight: 700;
         color: Theme.muted;
@@ -525,9 +529,9 @@ export component Sidebar inherits Rectangle {
     // The left button went down on favorite `index`.
     callback favorite-pressed(index: int);
     // The menu of favorite `index`, of the empty part of the list, or of row `index` of the
-    // list (its place in it), a folder that is no favorite, is wanted at (`x`, `y`) of the
-    // window (a right press there; for the first two, the tree's menu keys), which the app
-    // draws.
+    // list (its place in it), a collection or a folder that is no favorite, is wanted at (`x`, `y`)
+    // of the window (a right press there; but for a folder that is no favorite, the tree's menu keys
+    // too), which the app draws.
     callback favorite-menu-wanted(index: int, x: length, y: length);
     callback blank-menu-wanted(x: length, y: length);
     callback folder-menu-wanted(index: int, x: length, y: length);
@@ -575,6 +579,11 @@ export component Sidebar inherits Rectangle {
     // The menu of favorite `index`, from the keyboard, by row `row` (its place in the list).
     public function show-favorite-menu(index: int, row: int) {
         root.favorite-menu-wanted(index, root.absolute-position.x + 24px, root.absolute-position.y + root.row-y(row));
+    }
+
+    // The menu of row `row` (its place in the list), a collection, from the keyboard.
+    public function show-folder-menu(row: int) {
+        root.folder-menu-wanted(row, root.absolute-position.x + 24px, root.absolute-position.y + root.row-y(row));
     }
 
     // The menu of the empty part, from the keyboard.
@@ -811,6 +820,9 @@ export component TreeBox inherits FocusScope {
     }
     public function show-favorite-menu(index: int, row: int) {
         sidebar.show-favorite-menu(index, row);
+    }
+    public function show-folder-menu(row: int) {
+        sidebar.show-folder-menu(row);
     }
     public function show-blank-menu() {
         sidebar.show-blank-menu();

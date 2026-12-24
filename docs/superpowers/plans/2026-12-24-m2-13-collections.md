@@ -7,7 +7,7 @@
 **Architecture:**
 - **모음 하나는 이름이 있는 참조의 목록**이고 주소는 `collection://<이름>`이다(`Scheme::Collection`은 `VPath`에 이미 있다). 이름이 곧 주소라서 탭, 방문 기록, 즐겨찾기, 폴더마다의 보기 방식이 따로 배울 것 없이 모음을 기억하고, 모음의 이름을 바꾸면 M2-12의 따라가기(`Moved`)가 그대로 듣는다.
 - **보관:** 설정 폴더의 `collections.toml`. 설정 파일은 자주 다시 쓰므로 거기 넣지 않는다. 쓰는 방법(임시 파일, 내리기, 이름 바꾸기)과 못 쓰는 파일을 다루는 방법은 `settings.toml`과 같다.
-- **목록:** 줄의 이름(`Entry::name`)은 원본의 주소(`VPath::to_uri`)이고 보이는 이름(`label`)은 원본의 이름이다. `Tab::path_of`가 그 주소를 돌려주므로 복사, 이동, 이름 바꾸기, 미리 보기는 원본에 그대로 듣는다. 하위 항목 모아 보기가 이미 여러 폴더의 줄을 이렇게 다룬다.
+- **목록:** 줄의 이름(`Entry::name`)은 원본의 온전한 경로이고 보이는 이름(`label`)은 원본의 이름이다. `Tab::path_of`가 그 주소를 돌려주므로 복사, 이동, 이름 바꾸기, 미리 보기는 원본에 그대로 듣는다. 하위 항목 모아 보기가 이미 여러 폴더의 줄을 이렇게 다룬다.
 
 **Tech Stack:** 새 크레이트는 없다.
 
@@ -51,8 +51,8 @@
 - `Moved`는 이동도 안다(`Moved::with_moves`): `UndoRecord::Moved`의 `moves`와 `copied_dirs`. 탭은 지금처럼 이름 바꾸기만 따라가고, 모음은 둘 다 따라간다.
 - 파일의 모양: `version = 1`, `[[collection]]`마다 `name`과 `items = [{ at = "local:…", dir = true }]`. 모르는 키는 남겨서 되쓴다. 읽을 수 없는 주소의 항목도 남긴다.
 
-- [ ] **Step 1: 시험을 먼저 쓴다.** `collections.rs`의 `names_are_told_apart_as_the_disk_would_not`(`사진`의 두 형태, `Work`와 `work`), `an_item_is_kept_once`, `what_was_taken_out_goes_back_to_its_place`, `the_file_is_read_as_it_was_written`, `what_a_newer_version_wrote_stays`, `a_broken_file_is_moved_aside`; `follow.rs`의 `a_kept_file_follows_a_move`, `a_file_in_a_merged_folder_follows`, `what_the_move_left_stays`.
-- [ ] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: collections and the file they are kept in`.
+- [x] **Step 1: 시험을 먼저 쓴다.** `collections.rs`의 `names_are_told_apart_as_the_disk_would_not`(`사진`의 두 형태, `Work`와 `work`), `an_item_is_kept_once`, `what_was_taken_out_goes_back_to_its_place`, `the_file_is_read_as_it_was_written`, `what_a_newer_version_wrote_stays`, `a_broken_file_is_moved_aside`; `follow.rs`의 `a_kept_file_follows_a_move`, `a_file_in_a_merged_folder_follows`, `what_the_move_left_stays`.
+- [x] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: collections and the file they are kept in`.
 
 ### Task 2: 모음의 목록
 
@@ -64,8 +64,8 @@
 - 일꾼은 드라이브(공유 폴더)마다 따로 본다. 1초가 되면 그때까지 안 것으로 `Listed`를 보내고, 나머지는 이름만 있는 줄로 넣었다가 `Changes`로 채운다. 떠난 탭의 일꾼은 다음 항목에서 멈춘다.
 - 경로 열(`Column::Path`)이 이름 다음에 저절로 보이고, 정렬은 이름(`label`)과 폴더로 된다. `.deep().is_some()`을 묻는 곳 가운데 "줄마다 폴더가 다르다"는 뜻인 곳은 `gathers()`로 바꾼다.
 
-- [ ] **Step 1: 시험을 먼저 쓴다.** `loader`의 `a_collection_lists_items_of_many_folders`, `what_is_gone_is_told`, `a_drive_that_does_not_answer_holds_nothing_up`(시험용 공급자가 `stat`을 붙든다), `the_work_stops_for_a_tab_that_left`; `pane`의 `rows_of_one_name_stay_apart`, `a_row_is_at_its_own_address`; `ui_smoke`의 `a_missing_item_is_marked`.
-- [ ] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: a pane can list a collection`.
+- [x] **Step 1: 시험을 먼저 쓴다.** `loader`의 `a_collection_lists_items_of_many_folders`, `what_is_gone_is_told`, `a_drive_that_does_not_answer_holds_nothing_up`(시험용 공급자가 `stat`을 붙든다), `the_work_stops_for_a_tab_that_left`; `pane`의 `rows_of_one_name_stay_apart`, `a_row_is_at_its_own_address`; `ui_smoke`의 `a_missing_item_is_marked`.
+- [x] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: a pane can list a collection`.
 
 ### Task 3: 모음에서 할 수 있는 일
 
@@ -79,8 +79,8 @@
 - 다시 읽는 때: 앱의 작업이 그 항목에 닿았을 때(닿은 것만 다시 본다), 창이 앞으로 올 때, F5. 감시는 하지 않는다.
 - 창이 여럿이면 `take_shared`와 함께 `Collections`도 나눈다. 저장은 앱에 하나인 `Saver`가 차례대로 한다.
 
-- [ ] **Step 1: 시험을 먼저 쓴다.** `delete_takes_out_and_leaves_the_original`, `undo_after_taking_out_puts_it_back_and_undoes_no_job`, `undo_goes_back_to_the_jobs_once_the_notice_is_gone`, `what_is_pasted_is_kept_and_the_cut_stays`, `a_drop_keeps_and_moves_nothing`, `what_cannot_be_kept_is_told`, `a_renamed_original_is_followed`, `a_moved_original_is_followed`, `a_deleted_original_shows_as_missing`, `another_window_shows_the_same`, `a_renamed_collection_keeps_its_tabs_and_view`, `the_tabs_of_a_removed_collection_go_back`.
-- [ ] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: keeping items in collections`.
+- [x] **Step 1: 시험을 먼저 쓴다.** `delete_takes_out_and_leaves_the_original`, `undo_after_taking_out_puts_it_back_and_undoes_no_job`, `undo_goes_back_to_the_jobs_once_the_notice_is_gone`, `what_is_pasted_is_kept_and_the_cut_stays`, `a_drop_keeps_and_moves_nothing`, `what_cannot_be_kept_is_told`, `a_renamed_original_is_followed`, `a_moved_original_is_followed`, `a_deleted_original_shows_as_missing`, `another_window_shows_the_same`, `a_renamed_collection_keeps_its_tabs_and_view`, `the_tabs_of_a_removed_collection_go_back`.
+- [x] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: keeping items in collections`.
 
 ### Task 4: 사이드바와 메뉴
 
@@ -92,13 +92,28 @@
 - 모음 지우기는 묻는다: "모음 '이름'을 지울까요? 담긴 항목 N개의 원본은 그대로입니다."
 - 경로 줄은 "모음 › 이름"이고, 주소창에 `모음\이름`을 적어 갈 수 있다.
 
-- [ ] **Step 1: 시험을 먼저 쓴다.** `the_sidebar_shows_the_collections`, `there_is_no_head_without_a_collection`, `a_new_collection_takes_the_chosen_items`, `removing_one_asks_and_leaves_the_originals`, `the_address_of_a_collection_is_read_back`, 두 언어의 메뉴 문구, 끌어서 사이드바의 모음에 놓기(`ui_smoke`).
-- [ ] **Step 2:** 구현하고 통과시킨다. 앱에서 세 폴더의 파일을 끌어 담고, 옮기고, 지우고, 되돌려 보고 스크린숏으로 확인한다. 커밋 `feat: collections in the sidebar and the menus`.
+- [x] **Step 1: 시험을 먼저 쓴다.** `the_sidebar_shows_the_collections`, `there_is_no_head_without_a_collection`, `a_new_collection_takes_the_chosen_items`, `removing_one_asks_and_leaves_the_originals`, `the_address_of_a_collection_is_read_back`, 두 언어의 메뉴 문구, 끌어서 사이드바의 모음에 놓기(`ui_smoke`).
+- [x] **Step 2:** 구현하고 통과시킨다. 앱에서 세 폴더의 파일을 끌어 담고, 옮기고, 지우고, 되돌려 보고 스크린숏으로 확인한다. 커밋 `feat: collections in the sidebar and the menus`.
 
 ### Task 5: 측정, 리뷰, 문서
 
 - [ ] **Step 1:** 1만 개가 든 모음을 여는 시간, 담고 저장하는 시간, 1만 개를 옮긴 작업이 끝날 때 창이 하는 일의 시간을 잰다.
 - [ ] **Step 2:** 코드 리뷰를 맡기고, 심각과 중요를 고친다.
 - [ ] **Step 3:** 이 문서에 수치와 리뷰를 적고, docs/ux/keyboard.md에 손으로 볼 것을 더한다. 커밋 `docs: what M2-13 measured`.
+
+## 만들면서 바뀐 것
+
+- **줄의 이름은 주소(URI)가 아니라 시스템의 온전한 경로다**(`row_name`, `row_path`). 거르기와 정렬이 이름을 볼 때 `%20` 같은 것이 끼어들지 않는다.
+- **`Entry::missing`은 `Option<Missing>`이다.** 꼬리표가 둘이다: "없음"(`Gone`)과 "연결 안 됨"(`Offline`: 드라이브나 공유 폴더가 지금 없다). "없는 항목 모두 빼기"는 `Gone`만 뺀다: 뽑아 둔 드라이브의 항목이 한꺼번에 사라지지 않는다.
+- `LoadRequest::kept`는 `Option<Arc<Items>>`이고 `Collection::items()`가 그대로 빌려준다. 1만 개를 베끼지 않는다.
+- **답하지 않는 드라이브 하나를 기다리는 스레드는 모두 합쳐 4개까지다**(`Asking`). 목록을 몇 번 다시 읽어도 늘지 않는다.
+- 경로 줄은 `모음\이름`(Windows 밖에서는 `모음/이름`) 한 조각이다. "모음"만으로는 갈 곳이 없어서 나누지 않았다. 탭의 이름은 모음의 이름이다.
+- 끌어 놓기에 `DropSpot::Collection`을 따로 두지 않았다. 사이드바의 모음은 나무의 한 줄이고 그 경로가 모음의 주소다. 배지는 "모음에 담기 → 이름"이다.
+- 저장하고 알리는 일은 `Effect::CollectionsChanged(Option<Renamed>)`, 끌어 놓은 것을 일꾼이 보는 일은 `Effect::Collect(Collecting)`이다. 앱이 끝날 때 파일에 마지막 변경이 없으면 한 번 더 쓴다.
+- **"모음 ▸"은 보기 ▸ 폴더 트리 ▸ 안에 있다.** 보기 메뉴의 맨 위에는 가장 작은 창에서 한 줄도 더 들어가지 않는다. 사이드바의 빈 곳 메뉴에도 "새 모음…"이 있다: 첫 모음을 만들 때는 사이드바에 모음의 머리가 아직 없다.
+- 완전 삭제와 `--cleanup --backup-settings`의 백업은 모음도 설정 옆에 `<이름>-collections.<확장자>`로 남긴다.
+- 사이드바의 순서는 만든 순서다.
+- 위치 고르기 창의 "열린 탭"과 "반대편 패널"에는 모음이 나오지 않는다. 모음은 복사와 이동의 대상이 아니다.
+- **앱에서 써 보고 고친 것 넷:** 다음 실행 때 모음 탭이 홈으로 바뀌던 것(`Loader::look_at`이 모음을 "드라이브 없음"으로 보았다), 좁은 경로 열이 앞부분만 보여 같은 이름의 두 파일을 가를 수 없던 것(이제 끝이 보인다: "…/coltry/업무"), 빈 모음의 안내 글이 좁은 패널에서 양쪽이 잘리던 것, 없는 항목을 빼고도 "원본은 그대로입니다"라고 하던 것.
 
 ## 진행 기록

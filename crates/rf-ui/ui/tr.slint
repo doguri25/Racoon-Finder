@@ -61,6 +61,11 @@ export global Tr {
     in property <string> command-open-location;
     in property <string> command-system-files;
     in property <string> command-add-favorite;
+    in property <string> command-collect;
+    in property <string> command-new-collection;
+    in property <string> command-take-out;
+    in property <string> command-take-out-missing;
+    in property <string> command-trash-originals;
     in property <string> command-trash;
     in property <string> command-delete-permanently;
     in property <string> command-properties;
@@ -318,16 +323,19 @@ export global Tr {
     in property <string> tree-title;
     in property <string> sidebar-open-other;
     in property <string> sidebar-remove-favorite;
+    in property <string> sidebar-remove-collection;
     in property <string> sidebar-move-up;
     in property <string> sidebar-move-down;
     in property <string> sidebar-add-current;
     in property <string> sidebar-add-this;
-    // The names of the menus of a favorite, of the sidebar's empty part and of a folder row that
-    // is no favorite, for the screen readers.
+    // The names of the menus of a favorite, of the sidebar's empty part, of a folder row that is no
+    // favorite and of a collection, for the screen readers.
     in property <string> favorite-menu-name;
     in property <string> sidebar-menu-name;
     in property <string> sidebar-folder-menu-name;
+    in property <string> collection-menu-name;
     in property <string> sidebar-favorites;
+    in property <string> sidebar-collections;
     in property <string> sidebar-drives;
     in property <string> sidebar-insert-here;
 

@@ -5,8 +5,8 @@
 use crate::i18n::{Lang, Localizer};
 use crate::state::menu::{MenuItem, depth_of};
 use crate::state::sidebar_menus::{
-    FavoriteMenuFacts, SIDEBAR_MENU_NAMES, favorite_menu, favorites_blank_menu, row_add_menu,
-    sidebar_menus_words,
+    FavoriteMenuFacts, SIDEBAR_MENU_NAMES, collection_menu, favorite_menu, favorites_blank_menu,
+    row_add_menu, sidebar_menus_words,
 };
 
 /// Each command's own name in angle brackets, for its key.
@@ -85,6 +85,25 @@ fn a_favorite_s_menu_has_its_items_in_their_order_with_their_keys() {
     assert_eq!(depth_of(&items), 0);
 }
 
+#[test]
+fn a_collection_s_menu_opens_renames_and_removes_it() {
+    let items = collection_menu(&ko, &key);
+    assert_eq!(
+        titles(&items),
+        [
+            "열기",
+            "반대 패널에 열기",
+            "-",
+            "이름 바꾸기",
+            "모음 지우기…"
+        ]
+    );
+    assert_eq!(ids(&items), ["open", "open-other", "rename", "remove"]);
+    let shortcuts: Vec<&str> = items.iter().map(|item| item.shortcut.as_str()).collect();
+    assert_eq!(shortcuts, ["<open>", "", "", "<rename>", "<trash>"]);
+    assert!(enabled(&items).iter().all(|on| *on));
+}
+
 /// The sidebar's menus take the words of the window's language (I18N-01): in English, as the
 /// English window says them.
 #[test]
@@ -113,7 +132,7 @@ fn the_sidebar_s_menus_speak_the_english_window_s_words() {
     );
     assert_eq!(
         titles(&favorites_blank_menu(&en)),
-        ["Add Current Folder to Favorites"]
+        ["Add Current Folder to Favorites", "New Collection…"]
     );
     assert_eq!(titles(&row_add_menu(&en)), ["Add This Folder to Favorites"]);
 }
@@ -135,8 +154,8 @@ fn the_first_and_the_last_favorite_do_not_move_past_the_ends() {
 #[test]
 fn the_empty_part_and_a_folder_row_add_a_favorite() {
     let blank = favorites_blank_menu(&ko);
-    assert_eq!(titles(&blank), ["현재 폴더를 즐겨찾기에 추가"]);
-    assert_eq!(ids(&blank), ["add-current"]);
+    assert_eq!(titles(&blank), ["현재 폴더를 즐겨찾기에 추가", "새 모음…"]);
+    assert_eq!(ids(&blank), ["add-current", "new-collection"]);
     let row = row_add_menu(&ko);
     assert_eq!(titles(&row), ["이 폴더를 즐겨찾기에 추가"]);
     assert_eq!(ids(&row), ["add-this"]);

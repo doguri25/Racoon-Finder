@@ -20,10 +20,12 @@ use rf_jobs::JobReport;
 use rf_vfs::Change;
 
 use super::follow::Moved;
-use super::{AppState, Effect, ToastAction};
+use super::{AppState, Effect, ToastAction, load};
 use crate::collections::{
-    BadName, Collections, Items, Kept, collection_at, collection_path, row_name, row_path,
+    BadName, Collection, Collections, Items, Kept, collection_at, collection_path, row_name,
+    row_path,
 };
+use crate::dialogs::{Confirm, Modal, NameDialog};
 use crate::keys::Command;
 use crate::loader::{LoadEvent, LoadRequest};
 use crate::pane::{LoadStatus, Pane, Tab};
@@ -47,6 +49,40 @@ pub struct Collecting {
 pub struct Renamed {
     pub from: String,
     pub to: String,
+}
+
+/// What a menu asks about collections ([`AppState::collection_menu`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CollectionAsk {
+    /// 모음에 담기 ▸: the items chosen go into this one.
+    Add(String),
+    /// The same with 새 모음….
+    AddToNew,
+    /// 보기 ▸ 모음 ▸ 새 모음….
+    New,
+    /// 보기 ▸ 모음 ▸: the pane shows this one.
+    Show(String),
+    /// 없는 항목 모두 빼기.
+    TakeOutMissing,
+    /// 원본을 휴지통으로 보내기.
+    TrashOriginals,
+}
+
+impl CollectionAsk {
+    /// What the window's command `name` asks; `None` for one that is not about collections.
+    pub fn of(name: &str) -> Option<CollectionAsk> {
+        Some(match name {
+            "collect-new" => CollectionAsk::AddToNew,
+            "new-collection" => CollectionAsk::New,
+            "take-out-missing" => CollectionAsk::TakeOutMissing,
+            "trash-originals" => CollectionAsk::TrashOriginals,
+            _ => match name.split_once(':')? {
+                ("collect", name) => CollectionAsk::Add(name.to_owned()),
+                ("collection", name) => CollectionAsk::Show(name.to_owned()),
+                _ => return None,
+            },
+        })
+    }
 }
 
 /// What a collection with other items than before asks of the tabs that show it.
@@ -79,6 +115,8 @@ impl AppState {
     /// says so.
     pub fn start_collections(&mut self, collections: Arc<Collections>) {
         self.collections = collections;
+        // None of it asks for anything: no pane shows a folder yet.
+        let _ = self.place_collections();
     }
 
     /// Another window changed the collections, and gave one another name when `renamed` says so: the
@@ -105,6 +143,7 @@ impl AppState {
             effects = self.follow_place(&from, &to, other);
         }
         effects.extend(self.leave_collections(&old));
+        effects.extend(self.place_collections());
         if self.quitting {
             return Vec::new();
         }
@@ -288,13 +327,19 @@ impl AppState {
         let Some(name) = self.collection_of(side) else {
             return Vec::new();
         };
+        let tab = self.tab(side);
+        let mut gone = tab
+            .all()
+            .iter()
+            .filter(|row| row.missing == Some(Missing::Gone));
+        let gone = gone.any(|row| tab.path_of(row).is_some_and(|path| paths.contains(&path)));
         let mut all = Arc::clone(&self.collections);
         let items = Arc::make_mut(&mut all).take_out(&name, paths);
         if items.is_empty() {
             return Vec::new();
         }
         let mut effects = self.change_collections(all, None);
-        let text = words::collection_taken_out(items.len());
+        let text = words::collection_taken_out(items.len(), gone);
         effects.push(self.toast(text, Some(ToastAction::PutBack { name, items })));
         effects
     }
@@ -326,17 +371,156 @@ impl AppState {
         if let Some(refused) = self.blocked_here(side, Blocked::Collect) {
             return refused;
         }
-        let chosen = self.chosen_entries(side).into_iter();
-        let items: Vec<Kept> = chosen
-            .map(|(path, entry)| Kept {
-                path,
-                dir: entry.kind == EntryKind::Dir,
-            })
-            .collect();
+        let items = self.chosen_items(side);
         if items.is_empty() {
             return Vec::new();
         }
         self.put_in(name, items, 0, None)
+    }
+
+    /// 새 모음…: the window that asks for its name opens. With `chosen` the items chosen in the active
+    /// pane go into it (모음에 담기 ▸ 새 모음…); without, the pane shows it as it is made
+    /// (보기 ▸ 모음 ▸ 새 모음…).
+    fn collection_asked(&mut self, chosen: bool) -> Vec<Effect> {
+        if self.modal.is_some() || self.quitting {
+            return Vec::new();
+        }
+        let items = if chosen {
+            if let Some(refused) = self.blocked_here(self.active, Blocked::Collect) {
+                return refused;
+            }
+            let items = self.chosen_items(self.active);
+            if items.is_empty() {
+                return Vec::new();
+            }
+            items
+        } else {
+            Vec::new()
+        };
+        let name = self.collections.free_name(words::collection_new_name());
+        // There may be too many already.
+        if let Err(why) = self.collections.check_new(&name) {
+            return vec![Effect::Notice(words::collection_name_refused(why))];
+        }
+        self.open(Modal::Name(NameDialog::new_collection(&name, items)));
+        Vec::new()
+    }
+
+    /// The name window of a new collection was confirmed with `name`, which it can have
+    /// ([`Collections::check_new`]).
+    pub(super) fn collection_made(&mut self, name: &str, items: Vec<Kept>) -> Vec<Effect> {
+        let Ok((name, mut effects)) = self.new_collection(name) else {
+            return Vec::new();
+        };
+        effects.extend(if items.is_empty() {
+            self.go_to(collection_path(&name))
+        } else {
+            self.put_in(&name, items, 0, None)
+        });
+        effects
+    }
+
+    /// The name window of the collection `from` was confirmed with `to`, which it can have
+    /// ([`Collections::check_rename`]).
+    pub(super) fn collection_renamed(&mut self, from: &str, to: &str) -> Vec<Effect> {
+        // Another window may have removed it, or renamed it first.
+        if self.collections.get(from).is_none() {
+            return vec![Effect::Notice(words::collection_gone().to_owned())];
+        }
+        self.rename_collection(from, to).unwrap_or_default()
+    }
+
+    /// The collection that row `row` of tree `tree` is: its name.
+    pub(super) fn collection_of_row(&self, tree: usize, row: usize) -> Option<String> {
+        let shown = self.trees.get(tree)?;
+        let node = shown.node(shown.node_at(row)?)?;
+        collection_at(&node.path).map(str::to_owned)
+    }
+
+    /// An item of the menu of row `row` of tree `tree`, when it is a collection: `open`, `open-other`,
+    /// `rename`, `remove`.
+    pub fn collection_row_command(
+        &mut self,
+        tree: usize,
+        row: usize,
+        command: &str,
+    ) -> Vec<Effect> {
+        let Some(name) = self.collection_of_row(tree, row) else {
+            return Vec::new();
+        };
+        self.activate_tree_pane(tree);
+        self.collection_command(&name, command)
+    }
+
+    /// An item of the menu of the collection `name`, or its key.
+    pub(super) fn collection_command(&mut self, name: &str, command: &str) -> Vec<Effect> {
+        if self.modal.is_some() || self.quitting {
+            return Vec::new();
+        }
+        let Some(collection) = self.collections.get(name) else {
+            return vec![Effect::Notice(words::collection_gone().to_owned())];
+        };
+        let (name, path) = (collection.name().to_owned(), collection.path());
+        let count = collection.items().list().len();
+        match command {
+            "open" => self.go_to(path),
+            "open-other" => {
+                let other = super::RIGHT - self.active;
+                load(self.navigate_shown(other, path))
+            }
+            "rename" => {
+                self.open(Modal::Name(NameDialog::collection(&name)));
+                Vec::new()
+            }
+            "remove" => {
+                self.open(Modal::Confirm(Confirm::remove_collection(&name, count)));
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// 원본을 휴지통으로 보내기: the originals of the items chosen in the collection that the active pane
+    /// shows go to the trash, as Delete sends them there in their folders.
+    fn trash_originals(&mut self) -> Vec<Effect> {
+        let side = self.active;
+        if self.modal.is_some() || self.quitting || self.collection_of(side).is_none() {
+            return Vec::new();
+        }
+        self.trash(side)
+    }
+
+    /// The items chosen in pane `side`, as a collection keeps them.
+    fn chosen_items(&self, side: usize) -> Vec<Kept> {
+        let chosen = self.chosen_entries(side).into_iter();
+        let kept = chosen.map(|(path, entry)| Kept {
+            path,
+            dir: entry.kind == EntryKind::Dir,
+        });
+        kept.collect()
+    }
+
+    /// The collections that the items of pane `side` can go into, by their names: all but the one it
+    /// shows.
+    pub fn collections_to_fill(&self, side: usize) -> Vec<String> {
+        let shown = self.collection_of(side);
+        let names = self.collections.iter().map(Collection::name);
+        names
+            .filter(|name| shown.as_deref() != Some(*name))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// What a menu asks about collections, for the active pane.
+    pub fn collection_menu(&mut self, asked: &CollectionAsk) -> Vec<Effect> {
+        match asked {
+            CollectionAsk::Add(name) => self.add_to_collection(self.active, name),
+            CollectionAsk::AddToNew => self.collection_asked(true),
+            CollectionAsk::New => self.collection_asked(false),
+            CollectionAsk::Show(name) => self.collection_command(name, "open"),
+            CollectionAsk::TakeOutMissing => self.take_out_missing(self.active),
+            CollectionAsk::TrashOriginals => self.trash_originals(),
+        }
     }
 
     /// Has a worker look at what [`Collecting`] names, to put it in.

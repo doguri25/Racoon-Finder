@@ -89,6 +89,40 @@ export global TagWords {
     }
 }
 
+// The folder of a row in a list of many folders. One that is wider than its place shows its end,
+// which tells the folders apart, after a "…"; the start, which is mostly the same, is left out.
+export component FolderText inherits Rectangle {
+    in property <string> text;
+    property <length> cut: whole.preferred-width > root.width ? dots.preferred-width : 0px;
+
+    dots := Text {
+        x: 0px;
+        width: self.preferred-width;
+        height: parent.height;
+        accessible-role: none;
+        visible: root.cut > 0px;
+        text: "…";
+        font-family: Theme.font-list;
+        color: Theme.muted;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: root.cut;
+        width: max(0px, parent.width - self.x);
+        clip: true;
+
+        whole := Text {
+            x: min(0px, parent.width - self.width);
+            width: self.preferred-width;
+            height: parent.height;
+            text: root.text;
+            font-family: Theme.font-list;
+            color: Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
 // The tag of a row, beside its name (`TagWords`): a name whose letters are split (I18N-04) looks like
 // any other, and is another one to the programs of the other system; the item of a collection may not
 // be there. As wide as its word (`TagSizes`).

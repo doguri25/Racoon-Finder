@@ -23,6 +23,7 @@ use rf_jobs::{
 };
 use rf_vfs::TrashItem;
 
+use crate::collections::{BadName, Kept};
 use crate::i18n::Spoken;
 use crate::pack::PackDraft;
 use crate::pick::Picker;
@@ -149,6 +150,19 @@ pub enum NamePurpose {
     /// A new name for the favorite at `index` of the sidebar's list, which is a label only: no
     /// folder is renamed.
     Favorite { index: usize },
+    /// A new collection (FIND-07), which gets `items`.
+    NewCollection { items: Vec<Kept> },
+    /// A new name for the collection `name`.
+    Collection { name: String },
+}
+
+/// Why a name window refuses a name that is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The folder does not take it.
+    Item(ErrorKind),
+    /// No collection can have it.
+    Collection(BadName),
 }
 
 /// The window that asks for a name.
@@ -168,7 +182,7 @@ pub struct NameDialog {
     /// A name the window refused (it is taken), with why: the warning shows, in the language
     /// of the moment, and the name is not asked for, while the field holds it
     /// ([`NameDialog::refuse`]).
-    pub refused: Option<(String, ErrorKind)>,
+    pub refused: Option<(String, Refused)>,
 }
 
 /// What [`NameDialog::check`] makes of the field.
@@ -226,13 +240,42 @@ impl NameDialog {
     /// The window for a new name of the favorite at `index` of the sidebar's list, now called
     /// `name`: all of the name is selected.
     pub fn favorite(index: usize, name: &str) -> NameDialog {
+        NameDialog::label(NamePurpose::Favorite { index }, name)
+    }
+
+    /// The window for the name of a new collection, which gets `items`. It starts with `name`.
+    pub fn new_collection(name: &str, items: Vec<Kept>) -> NameDialog {
+        NameDialog::label(NamePurpose::NewCollection { items }, name)
+    }
+
+    /// The window for a new name of the collection `name`.
+    pub fn collection(name: &str) -> NameDialog {
+        let purpose = NamePurpose::Collection {
+            name: name.to_owned(),
+        };
+        NameDialog::label(purpose, name)
+    }
+
+    /// The window for `purpose`, a name that no file has, starting with `name`, all of it selected.
+    fn label(purpose: NamePurpose, name: &str) -> NameDialog {
         NameDialog {
-            purpose: NamePurpose::Favorite { index },
+            purpose,
             select_end: name.len(),
             text: name.to_owned(),
             initial: name.to_owned(),
             refused: None,
         }
+    }
+
+    /// Whether the name is a label that the app keeps, of a favorite or a collection, and no name in a
+    /// file system.
+    pub fn is_label(&self) -> bool {
+        matches!(
+            self.purpose,
+            NamePurpose::Favorite { .. }
+                | NamePurpose::NewCollection { .. }
+                | NamePurpose::Collection { .. }
+        )
     }
 
     /// The window for a new name of `from`, a folder when `is_dir`; `None` for a path without
@@ -268,7 +311,12 @@ impl NameDialog {
     /// The name the field holds cannot be had, for `why`: the window says so
     /// ([`words::error_kind`]) and asks for nothing until the name changes.
     pub fn refuse(&mut self, why: ErrorKind) {
-        self.refused = Some((self.text.clone(), why));
+        self.refused = Some((self.text.clone(), Refused::Item(why)));
+    }
+
+    /// The same for the name of a collection ([`words::collection_name_refused`]).
+    pub fn refuse_collection(&mut self, why: BadName) {
+        self.refused = Some((self.text.clone(), Refused::Collection(why)));
     }
 
     pub fn title(&self) -> &'static str {
@@ -279,6 +327,8 @@ impl NameDialog {
             NamePurpose::NewFile { .. } => words::new_file_title(),
             NamePurpose::Rename { .. } => words::rename_title(),
             NamePurpose::Favorite { .. } => words::favorite_rename_title(),
+            NamePurpose::NewCollection { .. } => words::collection_new_title(),
+            NamePurpose::Collection { .. } => words::collection_rename_title(),
         }
     }
 
@@ -295,19 +345,25 @@ impl NameDialog {
         if self.text.trim().is_empty() {
             return NameCheck::Empty;
         }
-        // A favorite's name is a label, not a name in a file system: any text will do.
-        let is_label = matches!(self.purpose, NamePurpose::Favorite { .. });
-        if !is_label && let Some(problem) = name_problem(&self.text, Os::CURRENT) {
+        // Any text will do for a label.
+        if !self.is_label()
+            && let Some(problem) = name_problem(&self.text, Os::CURRENT)
+        {
             return NameCheck::Invalid(problem);
         }
         if let Some((text, why)) = &self.refused
             && *text == self.text
         {
-            return NameCheck::Invalid(words::error_kind(*why).to_owned());
+            return NameCheck::Invalid(match *why {
+                Refused::Item(why) => words::error_kind(why).to_owned(),
+                Refused::Collection(why) => words::collection_name_refused(why),
+            });
         }
         if matches!(
             self.purpose,
-            NamePurpose::Rename { .. } | NamePurpose::Favorite { .. }
+            NamePurpose::Rename { .. }
+                | NamePurpose::Favorite { .. }
+                | NamePurpose::Collection { .. }
         ) && self.text == self.initial
         {
             return NameCheck::Unchanged;
@@ -350,8 +406,10 @@ impl NameDialog {
                 },
                 None,
             ))),
-            // A favorite is renamed by the state, with no job: see `AppState::name_confirmed`.
-            NamePurpose::Favorite { .. } => Ok(None),
+            // The state keeps these names, with no job: see `AppState::label_confirmed`.
+            NamePurpose::Favorite { .. }
+            | NamePurpose::NewCollection { .. }
+            | NamePurpose::Collection { .. } => Ok(None),
             NamePurpose::Rename { from, origin } => {
                 let to = from
                     .parent()
@@ -593,6 +651,8 @@ pub enum ConfirmPurpose {
     ApplyViewBelow { folder: VPath, view: FolderView },
     /// Open this file of an archive, which runs as it opens.
     OpenProgram(VPath),
+    /// 모음 지우기…: this collection goes, and what it lists stays where it is.
+    RemoveCollection(String),
     /// 완전 삭제…: the list of what goes was shown. Its checkbox, [`Confirm::checked`], is 설정
     /// 백업.
     RemoveApp,
@@ -805,6 +865,21 @@ impl Confirm {
             ..ConfirmWords::default()
         });
         Confirm::spoken(ConfirmPurpose::OpenProgram(file), true, words)
+    }
+
+    /// The question before the collection `name`, which lists `count` items, is removed.
+    pub fn remove_collection(name: &str, count: usize) -> Confirm {
+        let words = Spoken::new(|| ConfirmWords {
+            title: words::collection_remove_title().to_owned(),
+            message: words::collection_remove(name, count),
+            ok: words::collection_remove_button().to_owned(),
+            ..ConfirmWords::default()
+        });
+        Confirm::spoken(
+            ConfirmPurpose::RemoveCollection(name.to_owned()),
+            true,
+            words,
+        )
     }
 
     /// The question before the copies of `spec` are deleted for good: the copies an undo of
@@ -1033,6 +1108,7 @@ impl Confirm {
             ConfirmPurpose::Quit
             | ConfirmPurpose::ApplyViewBelow { .. }
             | ConfirmPurpose::OpenProgram(_)
+            | ConfirmPurpose::RemoveCollection(_)
             | ConfirmPurpose::RemoveApp
             | ConfirmPurpose::RemoveAppWithJobs { .. }
             | ConfirmPurpose::NewVersion(_)

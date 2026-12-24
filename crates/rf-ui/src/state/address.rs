@@ -43,6 +43,7 @@ use rf_core::{ErrorKind, Os, VPath};
 use rf_vfs::{ShellPlace, VisibilityFilter};
 
 use super::{AppState, Effect, Layout, load};
+use crate::collections::{Collection, collection_at, collection_path};
 use crate::dialogs::Modal;
 use crate::keys::ListKey;
 use crate::loader::{FolderName, LoadEvent, NameStart, NamesRequest, name_starts_with};
@@ -507,6 +508,9 @@ pub fn read_typed(text: &str, os: Os, var: &dyn Fn(&str) -> Option<String>) -> T
     if let Some(place) = shell_place_named(text) {
         return Typed::Folder(place.path());
     }
+    if let Some(name) = collection_named(text, os) {
+        return Typed::Folder(collection_path(name));
+    }
     let path = match read_file_url(text, os) {
         Some(FileUrl::Path(path)) => path,
         Some(FileUrl::Remote) => return Typed::Remote,
@@ -539,6 +543,15 @@ pub fn shell_place_named(text: &str) -> Option<ShellPlace> {
             .collect();
         folded == shown || folded == place.path().to_uri()
     })
+}
+
+/// The name of the collection (FIND-07) that `text` gives, as the path field shows it (`모음\사진`, or
+/// `모음/사진`): there may be none of this name. A path that starts with no separator is no other place.
+fn collection_named(text: &str, os: Os) -> Option<&str> {
+    let (all, name) = text.split_once(|c| is_separator(c, os))?;
+    let name = name.trim();
+    let is_named = all.trim().to_lowercase() == words::collections().to_lowercase();
+    (is_named && !name.is_empty()).then_some(name)
 }
 
 /// `text` split after its last separator on `os` (the separator stays with the first part):
@@ -860,6 +873,12 @@ impl AppState {
             }
         };
         match typed {
+            Typed::Folder(folder) if collection_at(&folder).is_some() => {
+                match self.collections().at(&folder).map(Collection::path) {
+                    Some(there) => load(self.navigate_shown(side, there)),
+                    None => vec![Effect::Notice(words::collection_gone().to_owned())],
+                }
+            }
             Typed::Folder(folder) => load(self.navigate_shown(side, folder)),
             Typed::Remote => vec![Effect::Notice(words::remote_location().to_owned())],
             Typed::Invalid => vec![Effect::Notice(words::cannot_open(ErrorKind::InvalidPath))],

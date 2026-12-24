@@ -1009,6 +1009,12 @@ fn a_folder_of_the_last_run_is_there_gone_or_offline() {
         );
     }
 
+    // A collection is on no drive that could be away: its tab comes back as it was.
+    assert_eq!(
+        loader.look_at(&rf_ui::collections::collection_path("여행")),
+        Found::Folder
+    );
+
     // A request from outside (WINX-05) opens a folder, or the folder of another item, which it
     // selects there; nothing at all is gone.
     assert_eq!(loader.look_at_asked(&local(&here)), Looked::Folder);

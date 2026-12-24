@@ -9,8 +9,8 @@
 //! The menus: the 보기 menu ([`view_menu`]); the menus of a pane's list and of what it does
 //! ([`crate::state::list_menus`]): the item menu, the folder's, the drop's, the apps' and the
 //! visit history's; the menus of a pane's column heads and of a tab, and the 선택 menu
-//! ([`crate::state::pane_menus`]); and the menus of the sidebar's tree: a favorite's, its empty
-//! part's and a folder row's ([`crate::state::sidebar_menus`]). Every menu of the window is
+//! ([`crate::state::pane_menus`]); and the menus of the sidebar's tree: a favorite's, a collection's,
+//! its empty part's and a folder row's ([`crate::state::sidebar_menus`]). Every menu of the window is
 //! one of these: Slint opens none of its own.
 //!
 //! A menu's words are the window's (`Tr`, `Shortcuts`) as it opens, and again after a switch of
@@ -42,12 +42,13 @@ use crate::state::pane_menus::{
     HeadMenuFacts, TabMenuFacts, filter_menu, head_menu, select_menu, tab_menu,
 };
 use crate::state::sidebar_menus::{
-    FavoriteMenuFacts, favorite_menu, favorites_blank_menu, row_add_menu,
+    FavoriteMenuFacts, collection_menu, favorite_menu, favorites_blank_menu, row_add_menu,
 };
 use crate::state::view_menu::{ViewMenuFacts, view_menu};
 use crate::ui_bridge;
 use crate::{
     ItemMenu, MainWindow, MenuKeysView, MenuLevelView, MenuRowView, PaneView, Shortcuts, Theme,
+    TreeRow,
 };
 use rf_platform::shell::SYSTEM_FILES;
 
@@ -87,7 +88,7 @@ enum About {
     /// `favorites:TREE`: the menu of the empty part of tree `tree`'s sidebar.
     FavoritesBlank { tree: i32 },
     /// `add-folder:TREE:ROW`: the menu of row `row` of tree `tree`'s list (its place in the list),
-    /// a folder that is no favorite.
+    /// a folder that is no favorite, or a collection.
     AddFolder { tree: i32, row: i32 },
 }
 
@@ -557,7 +558,15 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
             favorite_menu(favorite_facts(window, tree, index), &word, &key),
         ),
         About::FavoritesBlank { .. } => (word("sidebar-menu-name"), favorites_blank_menu(&word)),
-        About::AddFolder { .. } => (word("sidebar-folder-menu-name"), row_add_menu(&word)),
+        About::AddFolder { tree, row } => {
+            let row = usize::try_from(row).ok();
+            let row = row.and_then(|row| tree_view(window, tree).row_data(row));
+            if row.is_some_and(|row| row.is_collection) {
+                (word("collection-menu-name"), collection_menu(&word, &key))
+            } else {
+                (word("sidebar-folder-menu-name"), row_add_menu(&word))
+            }
+        }
     }
 }
 
@@ -570,15 +579,20 @@ fn pane_view(window: &MainWindow, side: i32) -> PaneView {
     }
 }
 
-/// What the menu of favorite `index` offers, from the rows tree `tree` shows now: whether it moves
-/// up and down. Neither where the tree shows no such favorite.
-fn favorite_facts(window: &MainWindow, tree: i32, index: i32) -> FavoriteMenuFacts {
-    let rows = if tree == 1 {
+/// The rows that tree `tree` shows: 0 the shared one or the left pane's, 1 the right pane's.
+fn tree_view(window: &MainWindow, tree: i32) -> ModelRc<TreeRow> {
+    if tree == 1 {
         window.get_right_tree()
     } else {
         window.get_tree()
-    };
-    rows.iter()
+    }
+}
+
+/// What the menu of favorite `index` offers, from the rows tree `tree` shows now: whether it moves
+/// up and down. Neither where the tree shows no such favorite.
+fn favorite_facts(window: &MainWindow, tree: i32, index: i32) -> FavoriteMenuFacts {
+    tree_view(window, tree)
+        .iter()
         .find(|row| row.is_favorite && row.favorite == index)
         .map_or_else(FavoriteMenuFacts::default, |row| FavoriteMenuFacts {
             can_up: row.can_up,
@@ -680,6 +694,10 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
             .iter()
             .map(|link| (link.title.to_string(), link.enabled))
             .collect(),
+        collections: crate::windows::with_window(window, |c| {
+            c.collections_to_fill(usize::from(side == 1))
+        })
+        .unwrap_or_default(),
         can_undo: menu.get_can_undo(),
         can_redo: menu.get_can_redo(),
         toolbar_shown: menu.get_toolbar_shown(),
@@ -736,6 +754,8 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
         deep_flat: view.deep_flat,
         deep_folders: view.deep_folders,
         encoding: name_encoding(window, active_side(window)),
+        collections: crate::windows::with_window(window, super::Controller::collection_names)
+            .unwrap_or_default(),
         sort_key: view.sort_key,
         sort_ascending: view.sort_ascending,
         then_key: view.then_key,
@@ -898,6 +918,8 @@ fn carry_out_view(window: &MainWindow, id: &MenuId) {
                 window.invoke_app_menu_keys_later("tree".into());
             }
         }
+        // The whole of it is the command: a name may have a colon.
+        "collection" => window.invoke_command(action.into()),
         "view" => {
             window.invoke_view_command(side, arg.into());
             if arg == "focus-size" {

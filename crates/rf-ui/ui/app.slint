@@ -596,7 +596,7 @@ export component MainWindow inherits Window {
     // The left button went down on favorite `index` of the sidebar, which a drag of it may
     // follow; an item of the menu of favorite `index` in tree `tree`'s sidebar (open,
     // open-other, rename, remove, up, down); an item of the menu of the empty part of tree
-    // `tree`'s sidebar (add-current).
+    // `tree`'s sidebar (add-current, new-collection).
     callback favorite-pressed(index: int);
     callback favorite-command(tree: int, index: int, name: string);
     callback favorites-blank-command(tree: int, name: string);
@@ -1063,6 +1063,16 @@ export component MainWindow inherits Window {
             shared-tree.show-favorite-menu(index, row);
         } else {
             pane-tree-left.show-favorite-menu(index, row);
+        }
+    }
+    // Shows the menu of row `row` of tree `tree`'s list, a collection (the menu key on it).
+    public function show-folder-menu(tree: int, row: int) {
+        if (tree == 1) {
+            pane-tree-right.show-folder-menu(row);
+        } else if (shared-tree.shows) {
+            shared-tree.show-folder-menu(row);
+        } else {
+            pane-tree-left.show-folder-menu(row);
         }
     }
     public function show-favorites-blank-menu(tree: int) {

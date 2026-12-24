@@ -390,9 +390,10 @@ impl Collections {
         changed
     }
 
-    /// The name for a collection that the file calls `name`. A file that was changed by hand may have a
-    /// name that no collection can have, or one twice: the items stay, under a name that is free.
-    fn free_name(&self, name: &str) -> String {
+    /// `name`, or the first name with a number after it that no collection has. A file that was changed
+    /// by hand may have a name that no collection can have, or one twice: the items stay, under this
+    /// name.
+    pub(crate) fn free_name(&self, name: &str) -> String {
         if let Ok(name) = self.new_name(name, None) {
             return name;
         }
@@ -710,9 +711,10 @@ mod tests {
 
     #[test]
     fn what_a_newer_version_wrote_stays() {
+        // In single quotes: a path of Windows has backslashes.
         let text = format!(
             "version = 7\nshown = \"tiles\"\n\n[[collection]]\nname = \"모음\"\ncolor = 3\nitems = [\n  \
-             {{ at = \"{}\" }},\n  {{ at = \"remote://server/a\" }},\n  {{ at = \"{}\", note = \"x\" }},\n]\n",
+             {{ at = '{}' }},\n  {{ at = \"remote://server/a\" }},\n  {{ at = '{}', note = \"x\" }},\n]\n",
             at("a").to_uri(),
             at("b").to_uri()
         );
@@ -734,7 +736,7 @@ mod tests {
 
     #[test]
     fn a_file_changed_by_hand_loses_no_item() {
-        let item = |name: &str| format!("items = [{{ at = \"{}\" }}]", at(name).to_uri());
+        let item = |name: &str| format!("items = [{{ at = '{}' }}]", at(name).to_uri());
         let text = format!(
             "[[collection]]\nname = \"A\"\n{}\n[[collection]]\nname = \"a\"\n{}\n",
             item("x"),

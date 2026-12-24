@@ -29,11 +29,40 @@ collection-taken-out = { $count ->
         [one] Removed 1 item from the collection. The original stays where it is
        *[other] Removed { $count } items from the collection. The originals stay where they are
     }
+# When the original of one of them is missing.
+collection-taken-out-gone = { $count ->
+        [one] Removed 1 item from the collection
+       *[other] Removed { $count } items from the collection
+    }
 collection-put-back = { $count ->
         [one] Put 1 item back in the collection
        *[other] Put { $count } items back in the collection
     }
 collection-nothing-gone = No item of this collection is missing
+
+# In the place of the list of a collection without items.
+collection-empty = This collection is empty. Drop files or folders here, or use Add to Collection in their menu
+
+## Making, renaming and deleting one
+
+collection-new-title = New Collection
+# The name the window for a new collection starts with. One that is taken gets a number.
+collection-new-name = New Collection
+collection-rename-title = Rename Collection
+collection-name-empty = Enter a name for the collection
+# $most: how many characters it can have.
+collection-name-long = A collection's name can have up to { $most } characters
+collection-name-taken = Another collection has this name
+# $most: how many collections there can be.
+collection-too-many = There can be up to { $most } collections
+collection-remove-title = Delete Collection
+# $count: how many items it lists.
+collection-remove = { $count ->
+        [0] Delete “{ $name }”? It has no items
+        [one] Delete “{ $name }”? The original of its item stays where it is
+       *[other] Delete “{ $name }”? The originals of its { $count } items stay where they are
+    }
+collection-remove-button = Delete
 
 ## What can't be done in a collection (the rest is shell-blocked in trash.ftl)
 

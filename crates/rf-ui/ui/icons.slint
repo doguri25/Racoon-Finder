@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 
 export component Icon inherits Path {
     // One of: logo, back, forward, up, new-folder, copy, move, delete, rename, undo,
-    // list-view, select, search, folder, file, link, drive, computer, restore, star, plus, close,
+    // list-view, select, search, folder, file, link, drive, computer, collection, restore, star, plus, close,
     // pause, play, speaker, speaker-off, check, unpack,
     // sort-up, sort-down, chevron-right, chevron-down, warning, pin, cut, hidden, those of the
     // photo viewer (minus, fit, actual, turn-left, turn-right, info, full-screen,
@@ -110,6 +110,10 @@ export component Icon inherits Path {
         if (name == "computer") {
             // A screen on its stand: 내 PC.
             return "M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z M9 21h6M12 17v4";
+        }
+        if (name == "collection") {
+            // Two sheets behind a third: 모음, items of many folders in one list.
+            return "M5 10h14a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z M6 7h12M8 4h8";
         }
         if (name == "restore") {
             // An arrow back up out of a tray: 복원.

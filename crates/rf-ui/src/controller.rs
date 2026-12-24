@@ -124,10 +124,10 @@ use crate::settings::{
 };
 use crate::state::long_press::Spot;
 use crate::state::{
-    AppState, ClipboardFailure, Column, DropSpot, Effect, Flight, Hover, JobSeed, LEFT, Layout,
-    LinkFacts, MenuShown, Paging, PathForm, PickedIn, RIGHT, SavedPlace, Screen, ShellWork,
-    Subfolders, TRASH_COMMANDS, TreeMode, Unkept, asked_target, by_trash, dropped_effect,
-    preview_width, start_folders, start_place,
+    AppState, ClipboardFailure, CollectionAsk, Column, DropSpot, Effect, Flight, Hover, JobSeed,
+    LEFT, Layout, LinkFacts, MenuShown, Paging, PathForm, PickedIn, RIGHT, SavedPlace, Screen,
+    ShellWork, Subfolders, TRASH_COMMANDS, TreeMode, Unkept, asked_target, by_trash,
+    dropped_effect, preview_width, start_folders, start_place,
 };
 use crate::ui_bridge::{
     self, PaneModels, PickModels, PreviewModels, PropertiesModels, RecentBlock, RecentFolder,
@@ -3251,15 +3251,19 @@ impl Controller {
     }
 
     /// An item of the menu of row `i` of tree `tree`'s list, which is no favorite
-    /// (`add-this`: its folder joins the favorites).
+    /// (`add-this`: its folder joins the favorites; the others are a collection's).
     fn row_command(&self, tree: usize, i: i32, name: &str) {
         let Some(i) = index(i) else {
             return;
         };
+        let slot = self.tree_rows[tree].slot_at(i);
         if name != "add-this" {
+            if let RowSlot::Tree(row) = slot {
+                self.update(|state| state.collection_row_command(tree, row, name));
+            }
             return;
         }
-        match self.tree_rows[tree].slot_at(i) {
+        match slot {
             RowSlot::Tree(row) => self.update(|state| state.favorite_add_tree_row(tree, row)),
             RowSlot::Recent(n) => self.update(|state| state.favorite_add_recent(n)),
             RowSlot::RecentHead => {}
@@ -4155,8 +4159,8 @@ impl Controller {
         if self.toggle_command(name) {
             return;
         }
-        if TRASH_COMMANDS.contains(&name) {
-            return self.update(|state| state.trash_command(name).unwrap_or_default());
+        if self.place_command(name) {
+            return;
         }
         match name {
             "paste-into" => return self.update(|state| state.paste_from_menu(false)),
@@ -4251,6 +4255,18 @@ impl Controller {
                 .key(command, Mods::default(), Paging::rows(1), Instant::now())
                 .unwrap_or_default()
         });
+    }
+
+    /// The commands of the menus of the trash and about collections: true when `name` was one of them.
+    fn place_command(&self, name: &str) -> bool {
+        if TRASH_COMMANDS.contains(&name) {
+            self.update(|state| state.trash_command(name).unwrap_or_default());
+        } else if let Some(asked) = CollectionAsk::of(name) {
+            self.update(|state| state.collection_menu(&asked));
+        } else {
+            return false;
+        }
+        true
     }
 
     /// Carries out `effect` on the job engine, and follows the job it started, if any, in every
@@ -4845,6 +4861,13 @@ impl Controller {
                 });
                 let row = row.map_or(0, |row| self.tree_rows[tree].display_of(row));
                 window.invoke_show_favorite_menu(tree_number(tree), number(index), number(row));
+            }
+            MenuShown::Collection { row } => {
+                let state = self.state.borrow();
+                let tree = state.as_ref().map_or(LEFT, AppState::tree_with_keys);
+                drop(state);
+                let row = self.tree_rows[tree].display_of(row);
+                window.invoke_show_folder_menu(tree_number(tree), number(row));
             }
             MenuShown::FavoritesBlank => {
                 let tree = self
@@ -6881,8 +6904,20 @@ mod tests {
     fn the_keys_open_the_sidebar_s_menus() {
         let d = Dragging::new();
         let c = &d.controller;
+        // 즐겨찾기 one, then the collection 여행.
+        c.set_places(&[Place {
+            label: "one".to_owned(),
+            path: VPath::local(d.dir.path().join("left")).expect("a local path"),
+            kind: places::PlaceKind::Kept,
+            space: None,
+        }]);
+        let mut all = Collections::default();
+        all.create("여행").expect("a name");
+        c.update(|state| state.set_collections(Arc::new(all), None));
+        slint::platform::update_timers_and_animations();
         for (menu, name) in [
             (MenuShown::Favorite { index: 0 }, "favorite-menu-name"),
+            (MenuShown::Collection { row: 1 }, "collection-menu-name"),
             (MenuShown::FavoritesBlank, "sidebar-menu-name"),
         ] {
             c.show_menu(menu);

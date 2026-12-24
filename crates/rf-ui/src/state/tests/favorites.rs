@@ -29,7 +29,7 @@ fn known(which: KnownFolder, name: &str) -> Place {
 }
 
 /// A state whose sidebar lists the known folders 문서 and 사진 and the drive 디스크.
-fn with_places() -> AppState {
+pub(super) fn with_places() -> AppState {
     let mut state = two_panes();
     state.set_places(&[
         known(KnownFolder::Documents, "docs-known"),

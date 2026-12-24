@@ -28,7 +28,7 @@ use rf_preview::pdf::{NoPage, NoPdf};
 use rf_update::{UpdateError, Version};
 use rf_vfs::{PackFormat, ShellPlace};
 
-use crate::collections::{Added, MOST_IN_ALL, MOST_ITEMS};
+use crate::collections::{Added, BadName, LONGEST_NAME, MOST_COLLECTIONS, MOST_IN_ALL, MOST_ITEMS};
 use crate::format::{
     Rounding, format_moment, format_play_time, format_size, format_size_rounded, grouped,
     short_path, style,
@@ -874,9 +874,15 @@ pub fn collection_gone() -> &'static str {
     t_static("collection-gone")
 }
 
-/// The notice when `n` items were taken out of a collection.
-pub fn collection_taken_out(n: usize) -> String {
-    t("collection-taken-out", &[("count", count(n))])
+/// The notice when `n` items were taken out of a collection. It says that the originals stay, unless
+/// one of them was `gone` already.
+pub fn collection_taken_out(n: usize, gone: bool) -> String {
+    let key = if gone {
+        "collection-taken-out-gone"
+    } else {
+        "collection-taken-out"
+    };
+    t(key, &[("count", count(n))])
 }
 
 /// The notice when `n` items that were taken out of a collection are in it again.
@@ -916,6 +922,58 @@ pub fn collected(name: &str, done: Added, left_out: usize) -> String {
             ("all", count(MOST_IN_ALL)),
         ],
     )
+}
+
+/// What a collection without items says in the place of its list.
+pub fn collection_empty() -> &'static str {
+    t_static("collection-empty")
+}
+
+/// The title of the window that names a new collection.
+pub fn collection_new_title() -> &'static str {
+    t_static("collection-new-title")
+}
+
+/// The name that the window starts with; one that is taken gets a number.
+pub fn collection_new_name() -> &'static str {
+    t_static("collection-new-name")
+}
+
+/// The title of the window that asks for a collection's new name.
+pub fn collection_rename_title() -> &'static str {
+    t_static("collection-rename-title")
+}
+
+/// Why no collection can have the name: `같은 이름의 모음이 이미 있습니다`.
+pub fn collection_name_refused(why: BadName) -> String {
+    let key = match why {
+        BadName::Empty => "collection-name-empty",
+        BadName::TooLong => "collection-name-long",
+        BadName::Taken => "collection-name-taken",
+        BadName::TooMany => "collection-too-many",
+    };
+    let most = match why {
+        BadName::TooMany => MOST_COLLECTIONS,
+        BadName::Empty | BadName::TooLong | BadName::Taken => LONGEST_NAME,
+    };
+    t(key, &[("most", count(most))])
+}
+
+/// The title of the question before a collection is removed, what it asks of the collection `name` with
+/// `n` items, and its button.
+pub fn collection_remove_title() -> &'static str {
+    t_static("collection-remove-title")
+}
+
+pub fn collection_remove(name: &str, n: usize) -> String {
+    t(
+        "collection-remove",
+        &[("name", name.into()), ("count", count(n))],
+    )
+}
+
+pub fn collection_remove_button() -> &'static str {
+    t_static("collection-remove-button")
 }
 
 /// The notice when an item of a collection that is not there is opened, by why it is not.

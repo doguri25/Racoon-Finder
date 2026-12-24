@@ -69,6 +69,13 @@ command-system-files = { $os ->
        *[other] 탐색기로 열기
     }
 command-add-favorite = 즐겨찾기에 추가
+# 모음(FIND-07): 여러 폴더의 항목을 옮기지 않고 한 목록에 모은 것. 메뉴에서 모음을 고른다.
+command-collect = 모음에 담기
+command-new-collection = 새 모음…
+# 모음의 메뉴에서: 목록에서만 뺀다. 원본은 그대로 있다.
+command-take-out = 모음에서 빼기
+command-take-out-missing = 없는 항목 모두 빼기
+command-trash-originals = 원본을 휴지통으로 보내기
 command-trash = 휴지통으로 보내기
 command-delete-permanently = 영구 삭제
 # 앱의 속성 창.
@@ -365,15 +372,19 @@ tab-menu-name = 탭 메뉴
 tree-title = 폴더 트리
 sidebar-open-other = 반대 패널에 열기
 sidebar-remove-favorite = 즐겨찾기에서 제거
+sidebar-remove-collection = 모음 지우기…
 sidebar-move-up = 위로
 sidebar-move-down = 아래로
 sidebar-add-current = 현재 폴더를 즐겨찾기에 추가
 sidebar-add-this = 이 폴더를 즐겨찾기에 추가
-# 화면 낭독기가 듣는 메뉴의 이름: 즐겨찾기 줄, 사이드바의 빈 곳, 즐겨찾기가 아닌 폴더 줄의 메뉴.
+# 화면 낭독기가 듣는 메뉴의 이름: 즐겨찾기 줄, 사이드바의 빈 곳, 즐겨찾기가 아닌 폴더 줄, 모음의 메뉴.
 favorite-menu-name = 즐겨찾기 메뉴
 sidebar-menu-name = 사이드바 메뉴
 sidebar-folder-menu-name = 사이드바 폴더 메뉴
+collection-menu-name = 모음 메뉴
 sidebar-favorites = 즐겨찾기
+# 사이드바에서 모음들의 머리이고, 보기 메뉴에서 모음을 고르는 항목.
+sidebar-collections = 모음
 # 내 PC와 드라이브 위의 머리 (내 PC 줄과 같은 말이 되지 않게).
 sidebar-drives = 드라이브
 # 즐겨찾기 사이에 끌어 놓을 자리의 표시.

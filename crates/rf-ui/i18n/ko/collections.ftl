@@ -19,8 +19,33 @@ collection-full = { $count ->
        *[other] ‘{ $name }’ 모음에 { $count }개를 담고 { $left }개는 담지 못했습니다. 모음 하나에 { $most }개, 모든 모음에 { $all }개까지 담습니다
     }
 collection-taken-out = 모음에서 { $count }개를 뺐습니다. 원본은 그대로입니다
+# 뺀 것 가운데 원본이 없는 항목이 있을 때.
+collection-taken-out-gone = 모음에서 { $count }개를 뺐습니다
 collection-put-back = 모음에 { $count }개를 다시 담았습니다
 collection-nothing-gone = 이 모음에는 없어진 항목이 없습니다
+
+# 빈 모음의 목록 자리에 나온다.
+collection-empty = 빈 모음입니다. 파일이나 폴더를 끌어다 놓거나 메뉴의 ‘모음에 담기’로 담으세요
+
+## 만들기, 이름 바꾸기, 지우기
+
+collection-new-title = 새 모음
+# 새 모음의 이름 칸에 처음 들어 있는 이름. 이미 있으면 뒤에 번호가 붙는다.
+collection-new-name = 새 모음
+collection-rename-title = 모음 이름 바꾸기
+collection-name-empty = 모음의 이름을 입력하세요
+# $most: 쓸 수 있는 글자 수.
+collection-name-long = 모음의 이름은 { $most }자까지 쓸 수 있습니다
+collection-name-taken = 같은 이름의 모음이 이미 있습니다
+# $most: 만들 수 있는 모음의 수.
+collection-too-many = 모음은 { $most }개까지 만들 수 있습니다
+collection-remove-title = 모음 지우기
+# $count: 담긴 항목의 수.
+collection-remove = { $count ->
+        [0] ‘{ $name }’ 모음을 지울까요? 담긴 항목이 없습니다
+       *[other] ‘{ $name }’ 모음을 지울까요? 담긴 항목 { $count }개의 원본은 그대로 있습니다
+    }
+collection-remove-button = 지우기
 
 ## 모음에서 할 수 없는 일 (나머지는 trash.ftl의 shell-blocked)
 

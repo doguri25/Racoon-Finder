@@ -24,7 +24,7 @@ use crate::state::{Collecting, Renamed};
 use crate::words::{Blocked, JobWork};
 
 /// `path` with `/` between its folders, in the folder of the tests.
-fn at(path: &str) -> VPath {
+pub(super) fn at(path: &str) -> VPath {
     let mut parts = path.split('/');
     let first = folder(parts.next().expect("a name"));
     parts.fold(first, |path, name| path.join(name).expect("a name"))
@@ -57,7 +57,7 @@ fn missing(path: &str, why: Missing) -> Entry {
 }
 
 /// The panes of [`two_panes`] with the collection `모음1` of `paths`, which the left one shows.
-fn showing(paths: &[&str]) -> AppState {
+pub(super) fn showing(paths: &[&str]) -> AppState {
     let mut state = two_panes();
     let mut all = Collections::default();
     all.create("모음1").expect("a name");
@@ -71,7 +71,7 @@ fn showing(paths: &[&str]) -> AppState {
 }
 
 /// Answers the load of a collection among `effects` with its items.
-fn answer(state: &mut AppState, effects: &[Effect]) {
+pub(super) fn answer(state: &mut AppState, effects: &[Effect]) {
     let request = the_load(effects);
     let collection = state.collections().at(&request.path).expect("it is there");
     let entries = collection.items().list().iter().map(row).collect();
@@ -81,7 +81,7 @@ fn answer(state: &mut AppState, effects: &[Effect]) {
     });
 }
 
-fn kept(state: &AppState, name: &str) -> Vec<VPath> {
+pub(super) fn kept(state: &AppState, name: &str) -> Vec<VPath> {
     let items = state.collections().get(name).expect("it is there").items();
     items.list().iter().map(|item| item.path.clone()).collect()
 }
@@ -95,7 +95,7 @@ fn labels(state: &AppState) -> Vec<String> {
         .collect()
 }
 
-fn notices(effects: &[Effect]) -> Vec<&str> {
+pub(super) fn notices(effects: &[Effect]) -> Vec<&str> {
     effects
         .iter()
         .filter_map(|effect| match effect {
@@ -105,20 +105,20 @@ fn notices(effects: &[Effect]) -> Vec<&str> {
         .collect()
 }
 
-fn asks_a_job(effects: &[Effect]) -> bool {
+pub(super) fn asks_a_job(effects: &[Effect]) -> bool {
     effects
         .iter()
         .any(|effect| matches!(effect, Effect::Job(_)))
 }
 
-fn saves(effects: &[Effect]) -> bool {
+pub(super) fn saves(effects: &[Effect]) -> bool {
     effects
         .iter()
         .any(|effect| matches!(effect, Effect::CollectionsChanged(_)))
 }
 
 /// What `effects` ask a worker to look at for a collection.
-fn collecting(effects: &[Effect]) -> Collecting {
+pub(super) fn collecting(effects: &[Effect]) -> Collecting {
     let mut asked = effects.iter().filter_map(|effect| match effect {
         Effect::Collect(asked) => Some(asked.clone()),
         _ => None,
@@ -162,7 +162,7 @@ fn delete_takes_out_and_leaves_the_original() {
     assert!(loads(&effects).is_empty(), "the rows go without a listing");
     assert_eq!(kept(&state, "모음1"), [at("d/3.txt")]);
     assert_eq!(labels(&state), ["3.txt"]);
-    assert_eq!(notices(&effects), [words::collection_taken_out(2)]);
+    assert_eq!(notices(&effects), [words::collection_taken_out(2, false)]);
     // For good it deletes nothing at all.
     state.click_row(LEFT, 0, false, false);
     let effects = press(&mut state, &special(Key::Delete), SHIFT).expect("a command");
@@ -503,7 +503,7 @@ fn a_deleted_original_shows_as_missing() {
     // All that are gone go at once, not what is on a drive that is away.
     let effects = state.take_out_missing(LEFT);
     assert_eq!(kept(&state, "모음1"), [at("c/2.txt"), at("d/3.txt")]);
-    assert_eq!(notices(&effects), [words::collection_taken_out(1)]);
+    assert_eq!(notices(&effects), [words::collection_taken_out(1, true)]);
     assert_eq!(
         state.take_out_missing(LEFT),
         [Effect::Notice(words::collection_nothing_gone().to_owned())]
@@ -660,4 +660,28 @@ fn a_tab_at_a_collection_that_is_gone_says_so() {
     let tab = state.panes()[LEFT].active_tab();
     assert_eq!(tab.status(), LoadStatus::Failed(ErrorKind::NotFound));
     assert_eq!(*tab.location(), collection_path("없음"));
+
+    // One that comes back with the app goes home, as a tab at a folder that is gone.
+    let _ = state.new_collection("여행").expect("a name");
+    let effects = state.go_to(collection_path("여행"));
+    answer(&mut state, &effects);
+    let effects = state.add_tab(LEFT);
+    answer(&mut state, &effects);
+    let _ = state.close_tab(LEFT, 0);
+    state.collections = Arc::default();
+    let effects = state.reopen_tab(LEFT);
+    let generation = the_load(&effects).generation;
+    let effects = state.loaded(LoadEvent::Failed {
+        generation,
+        kind: ErrorKind::NotFound,
+    });
+    let path = collection_path("여행");
+    let look = Effect::FindExisting {
+        generation,
+        path: path.clone(),
+    };
+    assert_eq!(effects, [look]);
+    let effects = state.found_existing(generation, &path, None, Instant::now());
+    assert_eq!(the_load(&effects).path, folder("home"));
+    assert_eq!(notices(&effects), [words::collection_gone()]);
 }

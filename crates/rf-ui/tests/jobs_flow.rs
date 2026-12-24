@@ -534,7 +534,7 @@ fn rename_onto_existing_name_reports_and_keeps_both() {
             assert_eq!(dialog.text, typed);
             assert_eq!(
                 dialog.refused.as_ref().map(|(_, why)| *why),
-                Some(ErrorKind::AlreadyExists)
+                Some(rf_ui::dialogs::Refused::Item(ErrorKind::AlreadyExists))
             );
             assert_eq!(
                 dialog.check(),

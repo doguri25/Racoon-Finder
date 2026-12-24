@@ -205,6 +205,19 @@ fn the_trash_and_this_pc_offer_their_own_columns() {
     );
 }
 
+/// A collection lists files of folders: it has their columns.
+#[test]
+fn a_collection_offers_the_columns_of_a_folder() {
+    let heads = |place| {
+        let facts = HeadMenuFacts {
+            place,
+            ..folder_heads()
+        };
+        head_menu(&facts, &ko, &key)
+    };
+    assert_eq!(heads(3), heads(0));
+}
+
 #[test]
 fn the_heads_menu_turns_off_what_one_column_or_none_cannot_do() {
     let one = head_menu(

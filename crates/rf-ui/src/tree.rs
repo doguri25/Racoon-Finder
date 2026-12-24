@@ -183,6 +183,42 @@ impl Tree {
         requests
     }
 
+    /// Makes `roots` the roots of the tree, of which it has most already: a root of the same folder
+    /// keeps its node, with what is open below it, and the others come closed, or go.
+    pub fn change_roots(
+        &mut self,
+        roots: impl IntoIterator<Item = (String, VPath)>,
+    ) -> Vec<LoadRequest> {
+        let mut before = std::mem::take(&mut self.roots);
+        for (index, (label, path)) in roots.into_iter().enumerate() {
+            let kept = before.iter().position(|&id| self.nodes[id].path == path);
+            let id = if let Some(at) = kept {
+                before.remove(at)
+            } else {
+                let children = (!holds_folders(&path)).then(Vec::new);
+                self.nodes.push(TreeNode {
+                    children,
+                    ..TreeNode::new(path, String::new(), 0, None, Attributes::empty())
+                });
+                self.nodes.len() - 1
+            };
+            self.nodes[id].root = Some(index);
+            self.nodes[id].label = label;
+            self.roots.push(id);
+        }
+        for gone in before {
+            self.forget(gone);
+        }
+        self.refresh();
+        let requests = if self.selected.is_none() && self.waiting.is_none() {
+            self.reveal_target()
+        } else {
+            Vec::new()
+        };
+        self.refresh();
+        requests
+    }
+
     /// Gives the roots, which `roots` names in their order, the labels it has for them: the
     /// same places under their names in the language of the moment (I18N-01). The tree stays
     /// as it is, its folders open or not; a root `roots` does not have at its place keeps its

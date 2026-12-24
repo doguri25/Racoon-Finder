@@ -5,10 +5,12 @@
 //!   Shift+F10, macOS's ⌃↩, a long press): move and copy first (OPS-05), then the clipboard,
 //!   and 속성 last, as in File Explorer, each command with its key (KEY-03); in the trash
 //!   (NAV-16) 복원, 위치를 골라 꺼내기… and 영구 삭제… alone, in an archive what only reads (ARC-01),
-//!   and 열기 alone on a drive of 내 PC;
+//!   and 열기 alone on a drive of 내 PC; in a collection (FIND-07) 모음에서 빼기 and 원본을 휴지통으로
+//!   보내기 in the place of what deletes in a folder;
 //! - [`blank_menu`], the menu of the part of the list without items, the folder's: a new folder
 //!   or file there, a paste, 되돌리기 and 다시 실행, 새로 고침 (NAV-13), a terminal there (OPS-11)
-//!   and the folder's own 속성, and 툴바 보이기 while the toolbar is hidden (LAY-10);
+//!   and the folder's own 속성, and 툴바 보이기 while the toolbar is hidden (LAY-10); a collection's has
+//!   a paste, which adds, and 없는 항목 모두 빼기;
 //! - [`drop_menu`], the menu of a drop that asks what to do (놓을 때 묻기, DND-04);
 //! - [`open_with_menu`], the apps that can open a file (연결 프로그램, macOS);
 //! - [`visits_menu`], the visit history under 뒤로 and 앞으로 (NAV-04).
@@ -25,10 +27,12 @@
 //!   `paste-move-into`, `copy-path-N`, `link-N`, `share`, `new-file`, `open`, `open-location`, `run-as-admin`,
 //!   `open-with`, `open-as-archive`, `open-in-app`, `unpack`, `unpack-all`, `unpack-here`, `unpack-named`, `unpack-to`, `pack`, `pack-here`, `quick-look`, `view`, `open-terminal`, `add-favorite`, `rename`, `compose-names`, `delete`,
 //!   `delete-permanently`, `properties`, `system-properties`, `more-options`, in the trash
-//!   `restore`, `restore-elsewhere`, `delete-from-trash`; and `new-folder`, `paste`,
+//!   `restore`, `restore-elsewhere`, `delete-from-trash`, about collections `collect:NAME` (모음에 담기),
+//!   `collect-new`, `trash-originals`; and `new-folder`, `paste`,
 //!   `paste-move`, `undo`, `redo`, `refresh`, `folder-terminal`, `folder-properties`,
-//!   `folder-more-options`, `toggle-toolbar`, in the trash `empty-trash`. Each gives the keys to
-//!   the panes once the menu has closed, as the menus Slint drew did;
+//!   `folder-more-options`, `toggle-toolbar`, in the trash `empty-trash`, in a collection
+//!   `take-out-missing`. Each gives the keys to the panes once the menu has closed, as the menus Slint
+//!   drew did;
 //! - the drop's: `move`, `copy`, `link`, `pack` or `cancel` (`drop-menu-chosen`);
 //! - the apps': `app:N` (`open-with-chosen`);
 //! - the visits': `visit:WAY:N` (`visit-chosen`).
@@ -47,7 +51,7 @@ use super::view_menu::PATH_FORMS;
 )]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListMenuFacts {
-    /// What the list shows (`PaneView.place`): 0 a folder, 1 the trash, 2 내 PC.
+    /// What the list shows (`PaneView.place`): 0 a folder, 1 the trash, 2 내 PC, 3 a collection.
     pub place: i32,
     /// One file: 연결 프로그램으로 열기….
     pub one_file: bool,
@@ -91,6 +95,8 @@ pub struct ListMenuFacts {
     /// The kinds of link 링크 만들기 ▸ offers, each its title and whether it can be made now;
     /// none for no 링크 만들기 ▸.
     pub links: Vec<(String, bool)>,
+    /// The names of the collections that the items can go into: 모음에 담기 ▸.
+    pub collections: Vec<String>,
     /// Something to undo, or to do again, and no undo or redo under way.
     pub can_undo: bool,
     pub can_redo: bool,
@@ -127,6 +133,7 @@ impl Default for ListMenuFacts {
             pack: None,
             shares: false,
             links: Vec::new(),
+            collections: Vec::new(),
             can_undo: false,
             can_redo: false,
             toolbar_shown: true,
@@ -310,9 +317,45 @@ impl Maker<'_> {
         items
     }
 
-    /// The menu of a folder's items.
+    /// 모음에 담기 ▸: the collections, and a new one.
+    fn collect(&self) -> MenuItem {
+        let mut ways: Vec<MenuItem> = self
+            .f
+            .collections
+            .iter()
+            .map(|name| MenuItem::item(format!("collect:{name}"), name.as_str()))
+            .collect();
+        if !ways.is_empty() {
+            ways.push(MenuItem::separator());
+        }
+        ways.push(self.command("collect-new", "command-new-collection", ""));
+        MenuItem::submenu((self.word)("command-collect"), ways)
+    }
+
+    /// What takes the items away: into the trash or for good in a folder; out of the list in a
+    /// collection, whose originals go to the trash only by a command that says so.
+    fn deletes(&self) -> [MenuItem; 2] {
+        if self.f.place == 3 {
+            return [
+                self.command("delete", "command-take-out", "trash"),
+                self.command("trash-originals", "command-trash-originals", ""),
+            ];
+        }
+        [
+            self.command("delete", "command-trash", "trash"),
+            self.command(
+                "delete-permanently",
+                "command-delete-permanently",
+                "delete-permanently",
+            ),
+        ]
+    }
+
+    /// The menu of a folder's items, and of a collection's.
     fn folder_items(&self) -> Vec<MenuItem> {
         let f = self.f;
+        // The items of many folders: the list has no folder of its own.
+        let gathers = f.deep || f.place == 3;
         let mut items = vec![
             self.command("move", "command-move-to", "move-to"),
             self.command("copy", "command-copy-to", "copy-to"),
@@ -323,7 +366,7 @@ impl Maker<'_> {
         }
         items.push(self.command("copy-files", "command-copy", "copy"));
         // Into the folder chosen; into the list's own but in a list of many folders.
-        if !f.deep || f.one_dir {
+        if !gathers || f.one_dir {
             items.extend(self.paste("paste-into", "paste-move-into"));
         }
         items.push(self.copy_path());
@@ -341,14 +384,14 @@ impl Maker<'_> {
         if f.shares {
             items.push(self.command("share", "command-share", ""));
         }
-        if !f.deep {
+        if !gathers {
             items.push(self.new_file());
         }
         items.extend([
             MenuItem::separator(),
             self.command("open", "command-open", "open"),
         ]);
-        if f.deep && f.one_item {
+        if gathers && f.one_item {
             items.push(self.command("open-location", "command-open-location", "open-location"));
         }
         if f.runnable {
@@ -370,19 +413,15 @@ impl Maker<'_> {
         if f.one_dir {
             items.push(self.command("add-favorite", "command-add-favorite", ""));
         }
+        items.push(self.collect());
         items.extend(self.pack());
         items.push(self.command("rename", "command-rename", "rename"));
         if f.joins {
             items.push(self.command("compose-names", "command-compose-names", ""));
         }
+        items.push(MenuItem::separator());
+        items.extend(self.deletes());
         items.extend([
-            MenuItem::separator(),
-            self.command("delete", "command-trash", "trash"),
-            self.command(
-                "delete-permanently",
-                "command-delete-permanently",
-                "delete-permanently",
-            ),
             MenuItem::separator(),
             // The app's own window (OPS-06), then the system's.
             self.command("properties", "command-properties", "properties"),
@@ -426,7 +465,7 @@ pub fn row_menu(
         // A drive of 내 PC opens at its top folder; nothing else is done to it here.
         2 => vec![m.command("open", "command-open", "open")],
         0 if facts.encoding.is_some() => m.archive_items(),
-        0 => m.folder_items(),
+        0 | 3 => m.folder_items(),
         // A list of no place the window knows has no menu (none shows).
         _ => Vec::new(),
     }
@@ -451,6 +490,14 @@ pub fn blank_menu(
     if facts.place == 1 {
         items.extend([
             m.command("empty-trash", "command-empty-trash", ""),
+            MenuItem::separator(),
+        ]);
+    }
+    if facts.place == 3 {
+        items.extend([
+            m.command("paste", "command-paste", "paste")
+                .enabled_if(facts.can_paste),
+            m.command("take-out-missing", "command-take-out-missing", ""),
             MenuItem::separator(),
         ]);
     }
@@ -581,7 +628,7 @@ pub fn list_menus_words() -> Vec<String> {
         key.to_owned()
     };
     let key = |name: &str| name.to_owned();
-    for place in 0..3 {
+    for place in 0..4 {
         for flipped in [false, true] {
             let facts = ListMenuFacts {
                 place,
@@ -601,6 +648,7 @@ pub fn list_menus_words() -> Vec<String> {
                 pack: flipped.then(|| "pack".to_owned()),
                 shares: flipped,
                 links: vec![("link".to_owned(), true)],
+                collections: vec!["collection".to_owned()],
                 toolbar_shown: flipped,
                 ..ListMenuFacts::default()
             };

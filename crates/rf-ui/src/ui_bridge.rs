@@ -265,6 +265,7 @@ impl PaneModels {
             thumb_size: thumb_size_number(view.mode),
             columns: ModelRc::from(Rc::clone(&self.columns)),
             shows: ModelRc::from(Rc::clone(&self.shows)),
+            path_column: path_column(tab),
             sort_key: sort_column(sort.primary.key),
             sort_ascending: sort.primary.order == SortOrder::Ascending,
             then_key: sort.secondary.map_or(-1, |by| sort_column(by.key)),
@@ -292,9 +293,7 @@ impl PaneModels {
             deep_search: deep.is_some_and(|deep| matches!(deep.asked(), Asked::Search(_))),
             deep_folders: deep
                 .is_some_and(|deep| matches!(deep.asked(), Asked::Flat { folders: true })),
-            deep_empty: deep
-                .filter(|_| tab.unfiltered() == 0)
-                .map_or_else(SharedString::new, |deep| words::deep_empty(deep).into()),
+            deep_empty: empty_text(tab).into(),
             loading: tab.status() == LoadStatus::Loading,
             error: match tab.status() {
                 LoadStatus::Failed(ErrorKind::NotFound) if tab.is_collection() => {
@@ -333,6 +332,7 @@ impl PaneModels {
                     active: i == pane.active(),
                     pinned: each.pinned(),
                     in_archive: each.location().holder().is_some(),
+                    in_collection: each.is_collection(),
                     can_close_others: unpinned.iter().any(|&other| other != i),
                     can_close_right: unpinned.last().is_some_and(|&last| last > i),
                 })
@@ -1191,31 +1191,58 @@ impl Model for TreeRows {
     }
 }
 
-/// The section of the sidebar a place of `kind` is in: "즐겨찾기" for the favorites, "드라이브" for
-/// 내 PC and the drives; 휴지통 after them, under no head of its own.
+/// Which of the columns that `tab` shows after the name has the folder of each row, from 1 on, in a list
+/// of many folders; 0 in any other, and when it does not show.
+fn path_column(tab: &Tab) -> i32 {
+    let mut columns = tab.view().columns.iter();
+    let at = columns.position(|shown| shown.column == Column::Path);
+    at.filter(|_| tab.gathers())
+        .and_then(|at| i32::try_from(at + 1).ok())
+        .unwrap_or(0)
+}
+
+/// What the list of `tab` says in the place of its rows when it has none: a list of what is below a
+/// folder, and a collection. Nothing in a folder.
+fn empty_text(tab: &Tab) -> &'static str {
+    if tab.unfiltered() > 0 {
+        return "";
+    }
+    match tab.deep() {
+        Some(deep) => words::deep_empty(deep),
+        None if tab.is_collection() && tab.status() == LoadStatus::Ready => {
+            words::collection_empty()
+        }
+        None => "",
+    }
+}
+
+/// The section of the sidebar a place of `kind` is in: "즐겨찾기" for the favorites, "모음" for the
+/// collections, "드라이브" for 내 PC and the drives; 휴지통 after them, under no head of its own.
 fn section_of(kind: PlaceKind) -> SectionHead {
     match kind {
         PlaceKind::Favorite(_) | PlaceKind::Kept => SectionHead::Favorites,
+        PlaceKind::Collection => SectionHead::Collections,
         PlaceKind::Drive | PlaceKind::Shell(rf_vfs::ShellPlace::Computer) => SectionHead::Drives,
         PlaceKind::Shell(rf_vfs::ShellPlace::Trash) => SectionHead::None,
     }
 }
 
 /// The icon of the row of a place of `kind` (`Icon.name`): a drive's, 내 PC's screen, 휴지통's
-/// bin; a folder's for the others.
+/// bin, a collection's stack; a folder's for the others.
 fn place_icon(kind: PlaceKind) -> &'static str {
     match kind {
         PlaceKind::Drive => "drive",
         PlaceKind::Shell(rf_vfs::ShellPlace::Computer) => "computer",
         PlaceKind::Shell(rf_vfs::ShellPlace::Trash) => "delete",
+        PlaceKind::Collection => "collection",
         PlaceKind::Favorite(_) | PlaceKind::Kept => "folder",
     }
 }
 
 /// The sidebar rows of the tree rows `rows`, whose roots are `places` in order, each with its
 /// node. A place shows whether it is a drive, and a drive how full it is; the first favorite
-/// carries the head "즐겨찾기" and the first place after them of 내 PC and the drives "드라이브"
-/// ([`section_of`]); 휴지통 comes last, under no head. A row shows a chevron when it has
+/// carries the head "즐겨찾기", the first collection "모음", and the first place after them of 내 PC and
+/// the drives "드라이브" ([`section_of`]); 휴지통 comes last, under no head. A row shows a chevron when it has
 /// folders below it, or may have.
 pub fn tree_rows(rows: &[TreeRowData], places: &[Place]) -> Vec<(NodeId, TreeRow)> {
     // The section of the last place.
@@ -1257,6 +1284,7 @@ pub fn tree_rows(rows: &[TreeRowData], places: &[Place]) -> Vec<(NodeId, TreeRow
                 head,
                 is_place: place.is_some(),
                 is_drive,
+                is_collection: place.is_some_and(|place| place.kind == PlaceKind::Collection),
                 icon: place
                     .map_or("folder", |place| place_icon(place.kind))
                     .into(),
@@ -1301,6 +1329,7 @@ pub fn found_rows(tree: &Tree, found: &[NodeId]) -> Vec<(NodeId, TreeRow)> {
                 head: SectionHead::None,
                 is_place: false,
                 is_drive: false,
+                is_collection: false,
                 icon: "folder".into(),
                 info: info.into(),
                 fill: 0.0,
@@ -4578,6 +4607,8 @@ mod tests {
         vec![
             place("홈", home),
             place("문서", home),
+            place("여행", PlaceKind::Collection),
+            place("계약서", PlaceKind::Collection),
             place("시스템 디스크", PlaceKind::Drive),
             place("USB", PlaceKind::Drive),
         ]
@@ -4617,17 +4648,22 @@ mod tests {
                 ..data(5, "빈 폴더", 1, None)
             },
             data(1, "문서", 0, Some(1)),
-            data(2, "시스템 디스크", 0, Some(2)),
-            data(3, "USB", 0, Some(3)),
+            data(6, "여행", 0, Some(2)),
+            data(7, "계약서", 0, Some(3)),
+            data(2, "시스템 디스크", 0, Some(4)),
+            data(3, "USB", 0, Some(5)),
         ];
         let mut rows = rows;
         rows[2].hidden = true;
         let shown = tree_rows(&rows, &places());
         // A hidden folder shows at half strength, as in the list.
         let hidden: Vec<bool> = shown.iter().map(|(_, row)| row.hidden).collect();
-        assert_eq!(hidden, [false, false, true, false, false, false]);
+        assert_eq!(
+            hidden,
+            [false, false, true, false, false, false, false, false]
+        );
         let ids: Vec<NodeId> = shown.iter().map(|(id, _)| *id).collect();
-        assert_eq!(ids, [0, 4, 5, 1, 2, 3]);
+        assert_eq!(ids, [0, 4, 5, 1, 6, 7, 2, 3]);
         let heads: Vec<SectionHead> = shown.iter().map(|(_, row)| row.head).collect();
         assert_eq!(
             heads,
@@ -4636,10 +4672,23 @@ mod tests {
                 SectionHead::None,
                 SectionHead::None,
                 SectionHead::None,
+                SectionHead::Collections,
+                SectionHead::None,
                 SectionHead::Drives,
                 SectionHead::None,
             ]
         );
+        // Without a collection there is no head for them.
+        let without: Vec<SectionHead> = [rows[0].clone(), rows[6].clone()]
+            .iter()
+            .flat_map(|row| tree_rows(std::slice::from_ref(row), &places()))
+            .map(|(_, row)| row.head)
+            .collect();
+        assert_eq!(without, [SectionHead::Favorites, SectionHead::Drives]);
+        let collection = &shown[4].1;
+        assert!(collection.is_collection && collection.is_place && !collection.is_favorite);
+        assert_eq!(collection.icon, "collection");
+        assert!(!shown[3].1.is_collection && !shown[6].1.is_collection);
         let home = &shown[0].1;
         assert!(home.is_place && !home.is_drive && home.expandable && home.expanded);
         let project = &shown[1].1;
@@ -4647,7 +4696,7 @@ mod tests {
         assert!(project.selected && !project.is_place && project.expandable);
         let empty = &shown[2].1;
         assert!(!empty.expandable && !empty.expanded);
-        assert!(shown[4].1.is_drive && shown[4].1.is_place);
+        assert!(shown[6].1.is_drive && shown[6].1.is_place);
     }
 
     #[test]

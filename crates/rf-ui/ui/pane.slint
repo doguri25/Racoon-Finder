@@ -202,6 +202,8 @@ export struct TabItem {
     pinned: bool,
     // It shows what is in an archive.
     in-archive: bool,
+    // It shows a collection.
+    in-collection: bool,
     // The tab's menu can close other tabs, or tabs to its right: there are some that are not
     // pinned.
     can-close-others: bool,
@@ -239,6 +241,9 @@ export struct PaneView {
     // 8 path, 9 original place, 10 deleted).
     columns: [ColumnView],
     shows: [bool],
+    // Which of `columns` has the folder of each row, from 1 on, in a list of many folders; 0 in any
+    // other.
+    path-column: int,
     // The column the rows are sorted by first and its direction, the column of the second key
     // (-1 for none) and its direction, and whether folders come first.
     sort-key: int,
@@ -403,8 +408,8 @@ component TabButton inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 16px;
             height: 16px;
-            name: root.tab.pinned ? "pin" : root.tab.in-archive ? "archive" : "folder";
-            color: root.tab.pinned ? Theme.accent : Theme.folder;
+            name: root.tab.pinned ? "pin" : root.tab.in-archive ? "archive" : root.tab.in-collection ? "collection" : "folder";
+            color: root.tab.pinned ? Theme.accent : root.tab.in-collection ? Theme.muted : Theme.folder;
         }
         Text {
             accessible-role: none;
@@ -1462,6 +1467,7 @@ export component Pane inherits Rectangle {
                 place: root.view.place;
                 cursor: root.view.cursor;
                 columns: root.view.columns;
+                path-column: root.view.path-column;
                 shows: root.view.shows;
                 sort-key: root.view.sort-key;
                 sort-ascending: root.view.sort-ascending;
@@ -1570,12 +1576,13 @@ export component Pane inherits Rectangle {
             }
 
             if root.view.deep-empty != "" && (!root.view.deep-going || root.loading-shown) && root.view.error == "": Text {
+                x: Theme.gap-l;
                 y: 64px;
-                height: 24px;
+                width: max(0px, parent.width - 2 * self.x);
                 text: root.view.deep-empty;
                 color: Theme.muted;
                 horizontal-alignment: center;
-                overflow: elide;
+                wrap: word-wrap;
             }
 
             if !root.view.deep && root.view.loading && root.loading-shown && root.view.rows.length == 0 && root.view.error == "": Text {

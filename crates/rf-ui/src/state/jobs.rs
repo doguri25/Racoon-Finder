@@ -279,20 +279,8 @@ impl AppState {
             return Vec::new();
         };
         text.clone_into(&mut dialog.text);
-        // A favorite's name is a label the state keeps: no job renames anything.
-        if let NamePurpose::Favorite { index } = dialog.purpose {
-            return match dialog.check() {
-                NameCheck::Ready => {
-                    let name = dialog.text.clone();
-                    self.close();
-                    self.favorite_rename(index, &name)
-                }
-                NameCheck::Unchanged => {
-                    self.close();
-                    Vec::new()
-                }
-                _ => Vec::new(),
-            };
+        if dialog.is_label() {
+            return self.label_confirmed();
         }
         let for_picker = matches!(dialog.purpose, NamePurpose::PickFolder { .. });
         if self.refuse_taken() {
@@ -318,6 +306,43 @@ impl AppState {
                 Vec::new()
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// The name window was confirmed with a name that the state keeps ([`NameDialog::is_label`]): no
+    /// job renames anything. One that no collection can have keeps the window open with its warning.
+    fn label_confirmed(&mut self) -> Vec<Effect> {
+        let Some(Modal::Name(dialog)) = &mut self.modal else {
+            return Vec::new();
+        };
+        match dialog.check() {
+            NameCheck::Ready => {}
+            NameCheck::Unchanged => {
+                self.close();
+                return Vec::new();
+            }
+            NameCheck::Empty | NameCheck::Invalid(_) => return Vec::new(),
+        }
+        let name = dialog.text.clone();
+        let can_be = match &dialog.purpose {
+            NamePurpose::NewCollection { .. } => self.collections.check_new(&name),
+            NamePurpose::Collection { name: from } => self.collections.check_rename(from, &name),
+            _ => Ok(()),
+        };
+        if let Err(why) = can_be {
+            dialog.refuse_collection(why);
+            return Vec::new();
+        }
+        let purpose = dialog.purpose.clone();
+        self.close();
+        match purpose {
+            NamePurpose::Favorite { index } => self.favorite_rename(index, &name),
+            NamePurpose::NewCollection { items } => self.collection_made(&name, items),
+            NamePurpose::Collection { name: from } => self.collection_renamed(&from, &name),
+            NamePurpose::NewFolder { .. }
+            | NamePurpose::NewFile { .. }
+            | NamePurpose::Rename { .. }
+            | NamePurpose::PickFolder { .. } => Vec::new(),
         }
     }
 
@@ -608,6 +633,11 @@ impl AppState {
                 let file = file.clone();
                 self.close();
                 AppState::copy_out(file)
+            }
+            ConfirmPurpose::RemoveCollection(name) => {
+                let name = name.clone();
+                self.close();
+                self.remove_collection(&name)
             }
             ConfirmPurpose::RemoveApp => {
                 let backup = confirm.checked;

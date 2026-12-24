@@ -71,6 +71,16 @@ command-system-files = { $os ->
        *[other] Open in File Explorer
     }
 command-add-favorite = Add to Favorites
+# Collections (FIND-07): items of many folders in one list, without moving them. The menu lists them.
+command-collect = Add to Collection
+command-new-collection = New Collection…
+# In a collection's menu: out of the list only. The originals stay.
+command-take-out = Remove from Collection
+command-take-out-missing = Remove All Missing Items
+command-trash-originals = { $os ->
+        [windows] Move Originals to Recycle Bin
+       *[other] Move Originals to Trash
+    }
 command-trash = { $os ->
         [windows] Move to Recycle Bin
        *[other] Move to Trash
@@ -392,16 +402,20 @@ tab-menu-name = Tab Menu
 tree-title = Folder Tree
 sidebar-open-other = Open in Other Pane
 sidebar-remove-favorite = Remove from Favorites
+sidebar-remove-collection = Delete Collection…
 sidebar-move-up = Move Up
 sidebar-move-down = Move Down
 sidebar-add-current = Add Current Folder to Favorites
 sidebar-add-this = Add This Folder to Favorites
-# The names screen readers hear for the menus of a favorite, of the sidebar's empty part and
-# of a folder row that is no favorite.
+# The names screen readers hear for the menus of a favorite, of the sidebar's empty part, of a
+# folder row that is no favorite and of a collection.
 favorite-menu-name = Favorite Menu
 sidebar-menu-name = Sidebar Menu
 sidebar-folder-menu-name = Sidebar Folder Menu
+collection-menu-name = Collection Menu
 sidebar-favorites = Favorites
+# The head over the collections in the sidebar, and the item of the View menu that lists them.
+sidebar-collections = Collections
 # The head over This PC (or Computer) and the drives: not the name of its first row.
 sidebar-drives = Drives
 # Where a dragged favorite would go, between the others.

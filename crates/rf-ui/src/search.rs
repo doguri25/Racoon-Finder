@@ -580,7 +580,12 @@ mod tests {
             decimal: ",".to_owned(),
             ..rf_platform::Region::default()
         };
-        use_style(Style::new(FormatSettings::default(), Some(&german)));
+        // The default is what the system's own file manager counts, 1000 on macOS.
+        let settings = FormatSettings {
+            sizes: SizeStyle::Kb,
+            ..FormatSettings::default()
+        };
+        use_style(Style::new(settings, Some(&german)));
         for (text, bytes) in [
             ("1,5 GB", Some(3 << 29)),
             ("1.500 TB", Some(1_500 << 40)),

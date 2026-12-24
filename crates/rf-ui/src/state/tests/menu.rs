@@ -825,6 +825,37 @@ fn the_view_menu_has_the_encodings_in_an_archive_and_how_archives_open() {
 }
 
 /// The trash sorts and shows its own columns; 내 PC has no view mode or order to choose.
+/// The collections are reached without the sidebar, which can be hidden: each by its name, and a new
+/// one. In one, what concerns a folder alone is off.
+#[test]
+fn the_view_menu_has_the_collections() {
+    let with = korean(&ViewMenuFacts {
+        collections: vec!["여행".into(), "a;b".into()],
+        ..ViewMenuFacts::default()
+    });
+    let ways = sub(sub(&with, "폴더 트리"), "모음");
+    assert_eq!(titles(ways), ["여행", "a;b", "-", "새 모음…"]);
+    let ids: Vec<&str> = [0, 1, 3].map(|at| ways[at].id.as_str()).to_vec();
+    assert_eq!(
+        ids,
+        [
+            "collection:여행;done",
+            "collection:a;b;done",
+            "command:new-collection"
+        ]
+    );
+    let none = korean(&ViewMenuFacts::default());
+    assert_eq!(titles(sub(sub(&none, "폴더 트리"), "모음")), ["새 모음…"]);
+
+    let shown = korean(&ViewMenuFacts {
+        place: 3,
+        ..ViewMenuFacts::default()
+    });
+    let folder = korean(&ViewMenuFacts::default());
+    assert!(shown[0].enabled && shown[1].enabled && shown[2].enabled);
+    assert_eq!(sub(&shown, "열"), sub(&folder, "열"));
+}
+
 #[test]
 fn the_view_menu_follows_the_place_the_pane_shows() {
     let trash = korean(&ViewMenuFacts {

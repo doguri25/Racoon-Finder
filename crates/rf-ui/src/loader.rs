@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use rf_archive::Format;
-use rf_core::{Entry, EntryKind, Error, ErrorKind, Missing, Os, VPath};
+use rf_core::{Entry, EntryKind, Error, ErrorKind, Missing, Os, Scheme, VPath};
 use rf_jobs::{CopyFound, CreatedItem};
 use rf_search::{LookedAgain, MAX_FOUND, Step, Walked, look_again, walk};
 use rf_vfs::{
@@ -251,12 +251,17 @@ impl LoadEvent {
 #[derive(Clone, Debug)]
 pub struct Loader {
     vfs: Vfs,
+    /// The threads that ask the drives for the items of collections.
+    asking: collected::Asking,
 }
 
 impl Loader {
     /// A loader that reaches folders through `vfs`.
     pub fn new(vfs: Vfs) -> Loader {
-        Loader { vfs }
+        Loader {
+            vfs,
+            asking: collected::Asking::default(),
+        }
     }
 
     /// Lists and watches `request.path` on a new worker thread and returns at once; may be
@@ -360,6 +365,7 @@ impl Loader {
         };
         let worker = Worker {
             vfs: self.vfs.clone(),
+            asking: self.asking.clone(),
             mode,
             cancel: ticket.cancel.clone(),
             shared,
@@ -525,10 +531,14 @@ impl Loader {
     /// its drive, share or volume is not there ([`Found::Offline`]): no folder above it is there
     /// (a Windows drive or share that is not connected), or it lies where the system puts
     /// removable and network volumes and the nearest folder there is at or above that place
-    /// ([`volume_not_there`]: an unplugged one's folder goes).
+    /// ([`volume_not_there`]: an unplugged one's folder goes). A collection is on no drive: its tab
+    /// shows it, and tells itself when there is no such collection any more.
     ///
     /// Blocks (a slow or sleeping drive, a network folder); call it on a worker thread.
     pub fn look_at(&self, path: &VPath) -> Found {
+        if path.scheme() == Scheme::Collection {
+            return Found::Folder;
+        }
         if self.vfs.provider(path).is_err() {
             return Found::Offline;
         }
@@ -992,6 +1002,7 @@ impl NameRule {
 /// The worker thread's part of one request.
 struct Worker {
     vfs: Vfs,
+    asking: collected::Asking,
     mode: Mode,
     cancel: CancelToken,
     shared: Arc<Mutex<Shared>>,

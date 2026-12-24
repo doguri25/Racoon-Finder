@@ -6357,6 +6357,7 @@ fn the_view_menu_fits_the_smallest_window_in_both_languages() {
         for (sub, then) in [
             ("view-sort", "view-then-sort"),
             ("view-columns", "view-column-order"),
+            ("tree-title", "sidebar-collections"),
             ("view-settings", "view-open-in"),
         ] {
             open(&[sub, then]);
@@ -10551,6 +10552,154 @@ fn the_sidebar_s_menus_show_where_the_right_press_was_and_say_what_was_chosen() 
     assert_eq!(calls.take(), ["blank 0 add-current"]);
 }
 
+/// What an empty collection says is read whole in a narrow pane.
+#[test]
+fn the_text_of_an_empty_collection_takes_the_lines_it_needs() {
+    let window = window();
+    let (mut state, _places) = favorites_state();
+    let mut all = rf_ui::collections::Collections::default();
+    all.create("여행").expect("a name");
+    state.set_collections(Arc::new(all), None);
+    for effect in state.go_to(rf_ui::collections::collection_path("여행")) {
+        if let Effect::Load(request) = effect {
+            let _ = state.loaded(LoadEvent::Listed {
+                generation: request.generation,
+                entries: Vec::new(),
+            });
+        }
+    }
+    let size = |width: f32| {
+        window.window().set_size(LogicalSize::new(width, 700.0));
+        window.set_left_pane(PaneModels::default().view(&state.panes()[0], true));
+        let text = rf_ui::words::collection_empty();
+        let shown = labelled(&window, text, AccessibleRole::Text).remove(0);
+        let pane = labelled(&window, "왼쪽 패널", AccessibleRole::Groupbox).remove(0);
+        let (left, right) = (shown.absolute_position().x, pane.absolute_position().x);
+        assert!(left > right, "it starts in the pane");
+        assert!(left + shown.size().width < right + pane.size().width);
+        shown.size().height
+    };
+    let (wide, narrow) = (size(2400.0), size(900.0));
+    assert!(narrow >= 2.0 * wide, "{narrow} of lines of {wide}");
+}
+
+/// The folder of an item shows its end when its column is narrow, which tells two items of one name
+/// apart, and from its start when there is room.
+#[test]
+fn the_folder_of_an_item_shows_its_end_in_a_narrow_column() {
+    let window = window();
+    window.window().set_size(LogicalSize::new(2400.0, 800.0));
+    let (mut state, _places) = favorites_state();
+    let mut all = rf_ui::collections::Collections::default();
+    all.create("여행").expect("a name");
+    let base = std::env::temp_dir().join("a folder whose name is long, as many are");
+    let items: Vec<rf_ui::collections::Kept> = ["one", "two"]
+        .map(|folder| rf_ui::collections::Kept {
+            path: VPath::local(base.join(folder).join("계약서.txt")).expect("a local path"),
+            dir: false,
+        })
+        .to_vec();
+    all.add("여행", items.clone());
+    state.set_collections(Arc::new(all), None);
+    let effects = state.go_to(rf_ui::collections::collection_path("여행"));
+    let request = effects.iter().find_map(|effect| match effect {
+        Effect::Load(request) => Some(request.clone()),
+        _ => None,
+    });
+    let _ = state.loaded(LoadEvent::Listed {
+        generation: request.expect("a listing").generation,
+        entries: items
+            .iter()
+            .map(|item| {
+                let mut row = entry("", EntryKind::File, 1);
+                row.name = rf_ui::collections::row_name(&item.path);
+                row.label = item.path.file_name().map(std::ffi::OsStr::to_os_string);
+                row
+            })
+            .collect(),
+    });
+    let mut shown = |width: u32| {
+        let _ = state.set_column_width(0, Column::Path, width);
+        window.set_left_pane(PaneModels::default().view(&state.panes()[0], true));
+        ["one", "two"].map(|folder| {
+            let text = base.join(folder).display().to_string();
+            let cell = labelled(&window, &text, AccessibleRole::Text).remove(0);
+            let head = labelled(&window, "경로", AccessibleRole::Button).remove(0);
+            let left = cell.absolute_position().x - head.absolute_position().x;
+            (left, left + cell.size().width)
+        })
+    };
+    for (start, end) in shown(120) {
+        assert!(start < 0.0, "its start is left out: {start}");
+        assert!(
+            (60.0..=121.0).contains(&end),
+            "its end is in the column: {end}"
+        );
+    }
+    for (start, _) in shown(900) {
+        assert!(
+            (0.0..20.0).contains(&start),
+            "it starts in the column: {start}"
+        );
+    }
+}
+
+/// The sidebar's menus with the collections 여행 and 계약서 between the favorites and the drives.
+fn collections_window() -> (MainWindow, Calls) {
+    let (window, calls) = sidebar_window();
+    let (mut state, _places) = favorites_state();
+    let mut all = rf_ui::collections::Collections::default();
+    for name in ["여행", "계약서"] {
+        all.create(name).expect("a name");
+    }
+    state.set_collections(Arc::new(all), None);
+    let rows = Rc::new(TreeRows::default());
+    rows.sync(state.tree(), state.places());
+    window.set_tree(ModelRc::from(rows));
+    (window, calls)
+}
+
+/// The collections have a head and an icon of their own between the favorites and the drives, no
+/// chevron, and a menu that opens, renames and removes one.
+#[test]
+fn the_sidebar_lists_the_collections_with_their_menu() {
+    use slint::platform::PointerEventButton;
+    let (window, calls) = collections_window();
+    let at = |label: &str, role| centre_of(&window, label, role).y;
+    let rows = ["문서", "여행", "계약서", "디스크"].map(|row| at(row, AccessibleRole::ListItem));
+    assert!(rows.is_sorted(), "{rows:?}");
+    let head = at("모음", AccessibleRole::Text);
+    assert!(rows[0] < head && head < rows[1], "{head} in {rows:?}");
+    assert_eq!(labelled(&window, "모음", AccessibleRole::Text).len(), 1);
+    let row = labelled(&window, "여행", AccessibleRole::ListItem).remove(0);
+    assert_eq!(row.accessible_expandable(), Some(false));
+    let shown = Model::row_data(&window.get_tree(), 2).expect("a row");
+    assert_eq!(
+        (shown.label.as_str(), shown.icon.as_str()),
+        ("여행", "collection")
+    );
+
+    let keys = window.global::<rf_ui::Shortcuts<'_>>();
+    for (item, name) in [
+        (format!("열기  ({})", keys.get_open()), "open"),
+        ("반대 패널에 열기".to_owned(), "open-other"),
+        (format!("이름 바꾸기  ({})", keys.get_rename()), "rename"),
+        (format!("모음 지우기…  ({})", keys.get_trash()), "remove"),
+    ] {
+        let press_at = centre_of(&window, "계약서", AccessibleRole::ListItem);
+        button_at(&window, press_at, PointerEventButton::Right);
+        assert_eq!(shown_menu(&window).as_deref(), Some("모음 메뉴"));
+        assert!(menu_starts_at(&window, press_at));
+        choose_item(&window, &item);
+        assert_eq!(calls.take(), [format!("row 0 3 {name}")], "{item}");
+    }
+    // The keys open it by its row.
+    window.invoke_show_folder_menu(0, 2);
+    assert_eq!(shown_menu(&window).as_deref(), Some("모음 메뉴"));
+    choose_item(&window, "반대 패널에 열기");
+    assert_eq!(calls.take(), ["row 0 2 open-other"]);
+}
+
 /// The keys open a favorite's menu by its row, at the left of the list, and the menu of the
 /// sidebar's empty part at its top left, as the menus Slint drew from the keys did.
 #[test]
@@ -10715,7 +10864,10 @@ fn heads_in(window: &MainWindow, words: &Localizer) {
 /// (넉넉하게, 130 %).
 fn largest_look_window() -> MainWindow {
     let (window, _calls, tree_rows) = drop_window();
-    let (state, _places) = favorites_state();
+    let (mut state, _places) = favorites_state();
+    let mut all = rf_ui::collections::Collections::default();
+    all.create("여행").expect("a name");
+    state.set_collections(Arc::new(all), None);
     tree_rows.set_recent(RecentBlock {
         folded: false,
         folders: vec![RecentFolder {
@@ -10794,6 +10946,7 @@ fn the_menus_of_the_panes_and_the_sidebar_fit_the_smallest_window_in_both_langua
         // The sidebar's: a favorite's, a folder's, the empty part's.
         for (label, name) in [
             ("문서", "favorite-menu-name"),
+            ("여행", "collection-menu-name"),
             ("USB", "sidebar-folder-menu-name"),
         ] {
             right_on(&labelled(&window, label, AccessibleRole::ListItem).remove(0));
