@@ -21,6 +21,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle as _, Model as _, ModelRc, SharedString, VecModel,
 };
 
+use super::held_keys::HeldKeys;
 use super::persist::{WindowKept, density_number, theme_number};
 use super::photo_reader::PhotoReader;
 use super::{Controller, post, with};
@@ -249,7 +250,9 @@ impl Controller {
             with(id, Controller::close_photos);
             CloseRequestResponse::HideWindow
         });
+        let mut held = HeldKeys::default();
         window.window().on_winit_window_event(move |window, event| {
+            held.before(window, event);
             match event {
                 WinitEvent::Focused(true) => {
                     with(id, Controller::look_at_system_theme);

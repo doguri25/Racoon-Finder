@@ -33,43 +33,14 @@ pub fn medium_of(path: &Path) -> Medium {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    #![allow(unsafe_code, reason = "I/O Kit FFI")]
+    #![allow(unsafe_code, reason = "the kinds of what a dictionary holds")]
 
-    use std::ffi::{CStr, CString, c_char, c_void};
     use std::path::Path;
-    use std::ptr::NonNull;
 
-    use objc2_core_foundation::{CFDictionary, CFRetained, CFString, CFType};
+    use objc2_core_foundation::{CFDictionary, CFString, CFType};
 
     use super::Medium;
-
-    /// The main port of I/O Kit when nobody asks for another (`kIOMainPortDefault`).
-    const MAIN_PORT: u32 = 0;
-
-    /// The registry's plane of what serves what (`kIOServicePlane`).
-    const SERVICES: &CStr = c"IOService";
-
-    /// Looks at what an entry is served by, and at what that is served by
-    /// (`kIORegistryIterateRecursively | kIORegistryIterateParents`).
-    const UPWARDS: u32 = 1 | 2;
-
-    #[link(name = "IOKit", kind = "framework")]
-    unsafe extern "C" {
-        fn IOBSDNameMatching(
-            port: u32,
-            options: u32,
-            name: *const c_char,
-        ) -> Option<NonNull<CFDictionary>>;
-        fn IOServiceGetMatchingService(port: u32, matching: NonNull<CFDictionary>) -> u32;
-        fn IORegistryEntrySearchCFProperty(
-            entry: u32,
-            plane: *const c_char,
-            key: &CFString,
-            allocator: *const c_void,
-            options: u32,
-        ) -> Option<NonNull<CFType>>;
-        fn IOObjectRelease(object: u32) -> i32;
-    }
+    use crate::devices::Device;
 
     pub(super) fn medium_of(path: &Path) -> Medium {
         let Ok(source) = crate::mount::source_of(path) else {
@@ -78,7 +49,7 @@ mod imp {
         if crate::disk::server_of(&source).is_some() {
             return Medium::Network;
         }
-        let said = source.strip_prefix("/dev/").and_then(medium_type);
+        let said = Device::of(&source).and_then(|device| medium_type(&device));
         match said.as_deref() {
             Some("Solid State") => Medium::Solid,
             Some("Rotational") => Medium::Spinning,
@@ -86,32 +57,9 @@ mod imp {
         }
     }
 
-    /// The `Medium Type` of the device that `volume`, a name such as `disk3s1s1`, is on.
-    fn medium_type(volume: &str) -> Option<String> {
-        let name = CString::new(volume).ok()?;
-        // SAFETY: a string that ends in NUL and outlives the call. The dictionary it gives is ours,
-        // and goes with the next call.
-        let matching = unsafe { IOBSDNameMatching(MAIN_PORT, 0, name.as_ptr()) }?;
-        // SAFETY: the dictionary just made, which the call releases.
-        let entry = unsafe { IOServiceGetMatchingService(MAIN_PORT, matching) };
-        if entry == 0 {
-            return None;
-        }
-        let key = CFString::from_static_str("Device Characteristics");
-        // SAFETY: a live entry, a plane that ends in NUL, a live string and the usual allocator.
-        let found = unsafe {
-            IORegistryEntrySearchCFProperty(
-                entry,
-                SERVICES.as_ptr(),
-                &key,
-                std::ptr::null(),
-                UPWARDS,
-            )
-        };
-        // SAFETY: the entry got above, which nothing uses any more.
-        let _ = unsafe { IOObjectRelease(entry) };
-        // SAFETY: what the search found is ours to release.
-        let found = unsafe { CFRetained::from_raw(found?) };
+    /// The `Medium Type` of the disk that `device` is on.
+    fn medium_type(device: &Device) -> Option<String> {
+        let found = device.says("Device Characteristics")?;
         let device = found.downcast::<CFDictionary>().ok()?;
         // SAFETY: the properties of a device have strings for keys, and objects for values.
         let device = unsafe { device.cast_unchecked::<CFString, CFType>() };

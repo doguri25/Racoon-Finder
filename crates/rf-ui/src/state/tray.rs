@@ -305,10 +305,10 @@ impl AppState {
         self.come_back()
     }
 
-    /// Whether the app asks before it ends ([`AppState::quit_asked`]): jobs run, and it does not end
-    /// already.
+    /// Whether the app is not to end at once: jobs run, for which it asks first
+    /// ([`AppState::quit_asked`]), or it removes itself, and ends when that is done.
     pub fn asks_before_end(&self) -> bool {
-        !self.quitting && self.jobs.active() > 0
+        self.removing || (!self.quitting && self.jobs.active() > 0)
     }
 
     /// The app is asked to end with every window: 끝내기 (Ctrl+Q, 보기 ▸ 배치 ▸ 끝내기) or the

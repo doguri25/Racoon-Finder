@@ -463,6 +463,12 @@ impl FactsPool {
         std::mem::take(&mut self.shared.work().ready)
     }
 
+    /// Whether as many threads as may were reading when it was made, so that it has none of its own:
+    /// what it is asked for says nothing at once.
+    pub fn nobody_reads(&self) -> bool {
+        self.workers == 0
+    }
+
     /// Whether nothing is to be read, is being read or waits to be taken.
     pub fn is_idle(&self) -> bool {
         let work = self.shared.work();

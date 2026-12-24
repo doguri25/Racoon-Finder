@@ -664,7 +664,7 @@ fn switching_the_language_rewords_an_open_tab_menu_and_favorite_menu() {
         path: VPath::local(dir.path().join("left")).expect("a local path"),
         kind: PlaceKind::Kept,
         space: None,
-        ejects: false,
+        ejects: None,
     };
     bench.set_places(&[kept, system_drive()]);
     slint::platform::update_timers_and_animations();
@@ -746,7 +746,7 @@ fn system_drive() -> Place {
         path: VPath::local(path).expect("a local root"),
         kind: PlaceKind::Drive,
         space: None,
-        ejects: false,
+        ejects: None,
     }
 }
 

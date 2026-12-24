@@ -23,6 +23,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle as _, Model as _, ModelRc, SharedString, VecModel,
 };
 
+use super::held_keys::HeldKeys;
 use super::persist::{WindowKept, density_number, theme_number};
 use super::{Controller, post, with};
 use crate::file_reader::FileReader;
@@ -379,7 +380,9 @@ impl Controller {
             with(id, Controller::close_text);
             CloseRequestResponse::HideWindow
         });
+        let mut held = HeldKeys::default();
         window.window().on_winit_window_event(move |window, event| {
+            held.before(window, event);
             match event {
                 WinitEvent::Focused(true) => {
                     with(id, Controller::look_at_system_theme);
@@ -970,7 +973,9 @@ mod tests {
         opened(&bench, 0);
         let folder = |name: &str| VPath::local(dir.path().join(name)).expect("a local path");
         let ejects = |name: &str| {
-            bench.controller().eject(folder(name), name.to_owned());
+            bench
+                .controller()
+                .eject(vec![folder(name)], name.to_owned());
             crate::windows::run_posted();
         };
         ejects("right");

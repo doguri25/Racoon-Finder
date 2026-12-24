@@ -1354,7 +1354,7 @@ pub fn tree_rows(rows: &[TreeRowData], places: &[Place]) -> Vec<(NodeId, TreeRow
                 is_place: place.is_some(),
                 is_drive,
                 is_collection: place.is_some_and(|place| place.kind == PlaceKind::Collection),
-                ejects: place.is_some_and(|place| place.ejects),
+                ejects: place.is_some_and(|place| place.ejects.is_some()),
                 icon: place
                     .map_or("folder", |place| place_icon(place.kind))
                     .into(),
@@ -4749,7 +4749,7 @@ mod tests {
                 free: 130 * GB,
                 available: 128 * GB,
             }),
-            ejects: false,
+            ejects: None,
         };
         let (info, fill) = place_space(&drive);
         assert_eq!(info, "128 GB 남음 / 512 GB");
@@ -4769,7 +4769,7 @@ mod tests {
                 free: GB,
                 available: GB,
             }),
-            ejects: false,
+            ejects: None,
         };
         assert_eq!(place_space(&home), (String::new(), 0.0));
     }
@@ -4783,7 +4783,7 @@ mod tests {
             path: root.clone(),
             kind,
             space: None,
-            ejects: false,
+            ejects: None,
         };
         let home = PlaceKind::Favorite(rf_platform::KnownFolder::Home);
         vec![
@@ -4890,7 +4890,7 @@ mod tests {
             path: home,
             kind: PlaceKind::Favorite(rf_platform::KnownFolder::Home),
             space: None,
-            ejects: false,
+            ejects: None,
         };
         tree.set_roots([(place.label.clone(), place.path.clone())]);
         let model = TreeRows::default();
@@ -5168,7 +5168,7 @@ mod tests {
             path: a,
             kind: PlaceKind::Favorite(rf_platform::KnownFolder::Documents),
             space: None,
-            ejects: false,
+            ejects: None,
         };
         let mut tree = Tree::new(VisibilityFilter::default());
         tree.set_roots([(place.label.clone(), place.path.clone())]);

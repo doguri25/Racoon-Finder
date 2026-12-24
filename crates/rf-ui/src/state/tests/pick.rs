@@ -99,7 +99,7 @@ fn places() -> Vec<Place> {
         path: folder("b"),
         kind: PlaceKind::Favorite(rf_platform::KnownFolder::Documents),
         space: None,
-        ejects: false,
+        ejects: None,
     }]
 }
 
@@ -603,7 +603,7 @@ fn with_items_and_their_folder() -> (AppState, LoadRequest) {
         path: folder("a"),
         kind: PlaceKind::Favorite(rf_platform::KnownFolder::Documents),
         space: None,
-        ejects: false,
+        ejects: None,
     }]);
     press(&mut state, &special(Key::F8), NONE);
     let request = tree_loads(&state.pick_tree_toggled(0)).remove(0);

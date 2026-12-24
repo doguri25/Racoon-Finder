@@ -1962,7 +1962,7 @@ fn the_tree_shows_places_and_folders() {
             path: home.clone(),
             kind: PlaceKind::Favorite(KnownFolder::Home),
             space: None,
-            ejects: false,
+            ejects: None,
         },
         Place {
             label: disk_label.clone(),
@@ -1973,7 +1973,7 @@ fn the_tree_shows_places_and_folders() {
                 free: 130 * GB,
                 available: 128 * GB,
             }),
-            ejects: false,
+            ejects: None,
         },
     ];
     let mut tree = Tree::new(VisibilityFilter::default());
@@ -3989,7 +3989,7 @@ fn drag_window() -> (MainWindow, Rc<DragCalls>, [PaneModels; 2], Rc<TreeRows>) {
         path: home,
         kind: PlaceKind::Favorite(KnownFolder::Home),
         space: None,
-        ejects: false,
+        ejects: None,
     }];
     let tree_rows = Rc::new(TreeRows::default());
     tree_rows.sync(&tree, &places);
@@ -11371,6 +11371,20 @@ fn a_file_in_the_cloud_is_marked() {
     }
 }
 
+fn tags_with_and_without_a_color() -> [Tag; 5] {
+    [
+        ("빨강", TagColor::Red),
+        ("여행", TagColor::None),
+        ("일", TagColor::Blue),
+        ("집", TagColor::Yellow),
+        ("책", TagColor::Gray),
+    ]
+    .map(|(name, color)| Tag {
+        name: name.into(),
+        color,
+    })
+}
+
 /// The dots of the tags that Finder gave an item follow its name, before the mark of its cloud drive
 /// and its tag, and cover none of them (MACX-04).
 #[test]
@@ -11378,19 +11392,9 @@ fn the_tags_of_finder_are_dots_beside_the_name() {
     let window = window();
     let models = PaneModels::default();
     models.set_mark_split_names(true);
-    let tag = |name: &str, color: TagColor| Tag {
-        name: name.into(),
-        color,
-    };
     let split = "\u{1112}\u{1161}\u{11ab}.txt";
     let long = format!("{}.txt", "a long name ".repeat(20));
-    let four = [
-        tag("빨강", TagColor::Red),
-        tag("여행", TagColor::None),
-        tag("일", TagColor::Blue),
-        tag("집", TagColor::Yellow),
-        tag("책", TagColor::Gray),
-    ];
+    let four = tags_with_and_without_a_color();
     let says = [
         ("one.txt", &four[..1], 1, "태그: 빨강"),
         // One without a color has no dot, and is told all the same.
@@ -11463,6 +11467,23 @@ fn the_tags_of_finder_are_dots_beside_the_name() {
             }
         }
     }
+    // A column without room for a name and its marks shows the name, and still tells of them.
+    pane.active_tab_mut().set_view(FolderView::default());
+    window.set_checkbox_select(true);
+    window.window().set_size(LogicalSize::new(640.0, 500.0));
+    window.set_left_pane(models.view(&pane, true));
+    let mut without = 0;
+    for (name, _, count, said) in says {
+        let row = labelled(&window, name, AccessibleRole::ListItem).remove(0);
+        assert_eq!(row.accessible_description().unwrap_or_default(), said);
+        let text = edges(&labelled(&window, name, AccessibleRole::Text).remove(0));
+        assert!(text.2 - text.1 >= 20.0, "{name} in {text:?}");
+        let dots = parts_in(&window, name, "TagDot");
+        assert!(dots.is_empty() || dots.len() == count, "{name}");
+        assert!(dots.iter().all(|dot| dot.1 >= text.2), "{name}");
+        without += usize::from(dots.len() < count);
+    }
+    assert!(without > 0, "the column is narrow");
 }
 
 #[test]
@@ -11549,7 +11570,7 @@ fn drop_window() -> (MainWindow, Rc<DragCalls>, Rc<TreeRows>) {
         path: VPath::local(base.join(label)).expect("a local path"),
         kind,
         space: None,
-        ejects: false,
+        ejects: None,
     };
     let places = [
         place("홈", PlaceKind::Favorite(KnownFolder::Home)),
@@ -11679,7 +11700,7 @@ fn favorites_state() -> (AppState, Vec<Place>) {
         path: VPath::local(base.join(label)).expect("a local path"),
         kind,
         space: None,
-        ejects: false,
+        ejects: None,
     };
     let places = vec![
         place("홈", PlaceKind::Favorite(KnownFolder::Home)),
@@ -12961,7 +12982,7 @@ fn trees_window(mode: TreeMode) -> (MainWindow, AppState, [Rc<TreeRows>; 2]) {
         path: temp,
         kind: PlaceKind::Drive,
         space: None,
-        ejects: false,
+        ejects: None,
     }]);
     effects.extend(state.set_tree_mode(mode));
     effects.extend(state.follow_active());
@@ -13653,7 +13674,7 @@ fn the_sidebar_lists_the_computer_before_the_drives_and_the_trash_after_them() {
             path: home,
             kind: PlaceKind::Favorite(KnownFolder::Home),
             space: None,
-            ejects: false,
+            ejects: None,
         },
         computer,
         Place {
@@ -13661,7 +13682,7 @@ fn the_sidebar_lists_the_computer_before_the_drives_and_the_trash_after_them() {
             path: disk,
             kind: PlaceKind::Drive,
             space: None,
-            ejects: false,
+            ejects: None,
         },
         trash,
     ];
@@ -13803,7 +13824,7 @@ fn the_computer_shows_its_drives_as_tiles_with_their_bars() {
             free: 25 * 1024 * 1024 * 1024,
             available: 25 * 1024 * 1024 * 1024,
         }),
-        ejects: false,
+        ejects: None,
     }];
     let computer = rf_vfs::ShellPlace::Computer.path();
     let (mut pane, request) = Pane::new(computer.clone(), VisibilityFilter::default());

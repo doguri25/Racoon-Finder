@@ -117,8 +117,6 @@ struct Store<'a> {
     blocks: Vec<u32>,
     /// The first node of the tree.
     top: u32,
-    /// How many nodes the tree has.
-    nodes: u32,
 }
 
 struct Record<'a> {
@@ -156,7 +154,6 @@ impl<'a> Store<'a> {
             bytes,
             blocks,
             top: 0,
-            nodes: 0,
         };
         for _ in 0..info.number()? {
             let length = info.array::<1>()?[0];
@@ -165,9 +162,6 @@ impl<'a> Store<'a> {
             if name == b"DSDB" {
                 let mut tree = Reader(store.block(block)?);
                 store.top = tree.number()?;
-                let _levels = tree.number()?;
-                let _records = tree.number()?;
-                store.nodes = tree.number()?;
                 return Some(store);
             }
         }
@@ -180,24 +174,25 @@ impl<'a> Store<'a> {
     }
 
     fn each_record(&self, mut on_record: impl FnMut(Record<'a>)) -> Option<()> {
-        // Every node is met once in a tree, so more steps than nodes are a ring.
-        let mut left = self.nodes;
-        self.node(self.top, 0, &mut left, &mut on_record)?;
-        (left == 0).then_some(())
+        // Every node is met once in a tree and has bytes of its own, so that all of them together are
+        // no longer than the file. More is a ring, or a node with several above it.
+        let mut left = self.bytes.len();
+        self.node(self.top, 0, &mut left, &mut on_record)
     }
 
     fn node(
         &self,
         number: u32,
         level: u32,
-        left: &mut u32,
+        left: &mut usize,
         on_record: &mut dyn FnMut(Record<'a>),
     ) -> Option<()> {
-        *left = left.checked_sub(1)?;
         if level > MOST_LEVELS {
             return None;
         }
-        let mut node = Reader(self.block(number)?);
+        let block = self.block(number)?;
+        *left = left.checked_sub(block.len())?;
+        let mut node = Reader(block);
         let last = node.number()?;
         for _ in 0..node.number()? {
             if last != 0 {
@@ -380,5 +375,49 @@ mod tests {
         assert_ne!(bytes[place..place + 4], [0; 4]);
         bytes[place..place + 4].copy_from_slice(&store.top.to_be_bytes());
         assert_eq!(read(&bytes), None);
+    }
+
+    /// Nodes that name the one below them many times over would be read for years, by no more than a
+    /// few levels.
+    #[test]
+    fn a_node_with_many_above_it_is_given_up() {
+        const SIZE: usize = 4096;
+        let number = |value: usize| u32::try_from(value).unwrap().to_be_bytes();
+        let mut bytes = vec![0; 4 + SIZE * 12];
+        let mut put = |block: usize, at: usize, values: &[[u8; 4]]| {
+            let from = 4 + block * SIZE + at;
+            bytes[from..from + values.len() * 4].copy_from_slice(values.as_flattened());
+        };
+        put(0, 0, &[*b"Bud1", number(SIZE), number(SIZE), number(SIZE)]);
+        // Eleven blocks of 4 KB: this list, the head of the tree, and nine nodes.
+        let blocks: Vec<[u8; 4]> = (1..12).map(|block| number(block * SIZE + 12)).collect();
+        put(1, 0, &[number(11), number(0)]);
+        put(1, 8, &blocks);
+        put(1, 8 + 256 * 4, &[number(1)]);
+        let name = 8 + 256 * 4 + 4;
+        put(2, 0, &[number(2)]);
+        for node in 3..12 {
+            // The last node has nothing below it and no records.
+            let below = if node < 11 { node } else { 0 };
+            let count = if below == 0 { 0 } else { 200 };
+            put(node, 0, &[number(below), number(count)]);
+            for child in 0..count {
+                // The next node, and a record: a name of nothing, and a `bool`.
+                put(
+                    node,
+                    8 + child * 17,
+                    &[number(below), [0; 4], *b"aaaa", *b"bool"],
+                );
+            }
+        }
+        bytes[4 + SIZE + name] = 4;
+        bytes[4 + SIZE + name + 1..][..4].copy_from_slice(b"DSDB");
+        bytes[4 + SIZE + name + 5..][..4].copy_from_slice(&number(1));
+        bytes[..4].copy_from_slice(&number(1));
+        assert_eq!(Store::open(&bytes).unwrap().top, 2);
+
+        let since = std::time::Instant::now();
+        assert_eq!(read(&bytes), None);
+        assert!(since.elapsed() < Duration::from_secs(5));
     }
 }

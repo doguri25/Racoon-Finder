@@ -874,7 +874,7 @@ mod tests {
             path: path.clone(),
             kind: PlaceKind::Favorite(rf_platform::KnownFolder::Home),
             space: None,
-            ejects: false,
+            ejects: None,
         }
     }
 

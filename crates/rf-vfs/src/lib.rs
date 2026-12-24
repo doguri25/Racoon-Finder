@@ -16,7 +16,7 @@ pub mod watch;
 pub use cancel::CancelToken;
 pub use filter::VisibilityFilter;
 pub use local::LocalProvider;
-pub use names::{NameFolding, composed, fold_name, name_text, spellings};
+pub use names::{NameFolding, composed, fold_name, is_within, name_text, spellings};
 pub use pack::{
     Changes, Lock, MakeMode, MakeStream, PackError, PackFormat, PackHow, Packing, Strength,
 };

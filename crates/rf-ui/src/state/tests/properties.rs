@@ -93,6 +93,15 @@ fn alt_enter_opens_the_window_for_the_chosen_items() {
     assert_eq!(cursor(&state, LEFT), Some(2));
 }
 
+/// What stops as the window of one file closes: where files have tags, a worker reads them.
+fn reading_stops() -> Vec<Effect> {
+    if rf_platform::tags::SUPPORTED {
+        vec![Effect::StopMeasure]
+    } else {
+        Vec::new()
+    }
+}
+
 #[test]
 fn command_i_opens_it_on_macos_and_closing_it_forgets_it() {
     let mut state = ready(vec![sized("a.txt", 3)], vec![]);
@@ -102,7 +111,7 @@ fn command_i_opens_it_on_macos_and_closing_it_forgets_it() {
     state.key(command, CTRL, Paging::rows(10), Instant::now());
     assert_eq!(state.modal(), Some(&Modal::Properties));
     state.dialog_cancelled();
-    assert_eq!(state.follow_properties(), []);
+    assert_eq!(state.follow_properties(), reading_stops());
     assert!(state.properties().is_none());
 }
 
@@ -194,7 +203,9 @@ fn the_news_of_a_closed_window_is_dropped_and_its_work_stops() {
         total: 3,
     }));
     state.dialog_cancelled();
-    assert_eq!(state.follow_properties(), [Effect::StopHashes]);
+    let mut stopped = reading_stops();
+    stopped.push(Effect::StopHashes);
+    assert_eq!(state.follow_properties(), stopped);
     assert!(!state.hash_news(HashNews::Hashed {
         generation: hash.generation,
         results: vec![(0, Ok("ab".to_owned()))],

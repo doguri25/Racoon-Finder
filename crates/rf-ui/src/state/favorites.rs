@@ -271,7 +271,7 @@ impl AppState {
                     path: favorite.folder()?,
                     kind: PlaceKind::Kept,
                     space: None,
-                    ejects: false,
+                    ejects: None,
                 })
             })
             .collect()
@@ -339,7 +339,7 @@ impl AppState {
             path: one.path(),
             kind: PlaceKind::Collection,
             space: None,
-            ejects: false,
+            ejects: None,
         });
         self.shown_favorites()
             .into_iter()

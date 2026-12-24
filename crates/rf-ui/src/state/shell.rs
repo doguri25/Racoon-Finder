@@ -264,7 +264,7 @@ pub(super) struct ShellState {
     system_offered: bool,
     /// The system's menu asked for last, until what was chosen there comes back.
     system: Option<SystemAsked>,
-    /// The top folders of the drives that are being ejected ([`AppState::let_go_of`]).
+    /// The top folders of the volumes that are being ejected ([`AppState::let_go_of`]).
     pub(super) ejecting: Vec<VPath>,
 }
 

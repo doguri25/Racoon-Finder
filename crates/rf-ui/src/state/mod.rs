@@ -141,6 +141,7 @@ pub use drag::{
     dropped_effect,
 };
 pub use eject::EJECT_COMMAND;
+pub(crate) use eject::is_on;
 pub use favorites::{RECENT_FOLDERS, RecentAt, Unkept};
 pub(crate) use follow::Moved;
 pub use jobs::by_trash;
@@ -344,10 +345,10 @@ pub enum Effect {
     /// (`rf_platform::trash_supported`, by [`by_trash`]), then call
     /// [`AppState::trash_checked`].
     CheckTrash { paths: Vec<VPath> },
-    /// Have every window let go of what it has open on the drive `root`, which shows as `name`
-    /// ([`AppState::let_go_of`]), then have the system eject it on a worker. Its answer goes to
-    /// [`AppState::ejected`] of every window, and to [`AppState::eject_said`] of this one.
-    Eject { root: VPath, name: String },
+    /// Have every window let go of what it has open on the disk whose volumes are at `roots`, which
+    /// shows as `name` ([`AppState::let_go_of`]), then have the system eject it on a worker. Its answer
+    /// goes to [`AppState::ejected`] of every window, and to [`AppState::eject_said`] of this one.
+    Eject { roots: Vec<VPath>, name: String },
     /// Read again on a worker thread the free space of the folders of `tabs` (with each tab's
     /// generation, for [`AppState::loaded`] as a [`LoadEvent::Space`], which only a tab that
     /// still has that generation takes) and of the drives `drives` (for

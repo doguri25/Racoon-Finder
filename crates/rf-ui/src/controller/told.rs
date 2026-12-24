@@ -86,12 +86,23 @@ impl Reads {
         {
             *reading = None;
         }
-        let reading = reading.get_or_insert_with(|| Reading {
-            generation: tab.generation(),
-            pool: FactsPool::new(tab.paths(), read),
-            sight: Vec::new(),
-            number: 0,
-        });
+        if reading.is_none() {
+            let pool = FactsPool::new(tab.paths(), read);
+            // With all the threads held by a drive that does not answer, what is only to be shown is
+            // asked for again as the list is drawn anew. An order does not wait that long.
+            if pool.nobody_reads() && number == 0 {
+                return;
+            }
+            *reading = Some(Reading {
+                generation: tab.generation(),
+                pool,
+                sight: Vec::new(),
+                number: 0,
+            });
+        }
+        let Some(reading) = reading.as_mut() else {
+            return;
+        };
         if reading.sight != sight {
             reading.pool.sight(sight.clone());
             reading.sight = sight;

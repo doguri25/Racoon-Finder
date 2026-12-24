@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use rf_core::{Error, Result, VPath};
 
+use crate::disk::DiskId;
+
 /// Byte counts of one volume.
 ///
 /// Only `available <= free` and `available <= total` are guaranteed. `free <= total` is not:
@@ -70,9 +72,9 @@ pub enum RootKind {
 pub struct MountedRoot {
     pub path: VPath,
     pub kind: RootKind,
-    /// The user takes it away, and [`eject`](crate::eject::eject) lets it go first: an external disk,
-    /// a disk image, a share (macOS alone).
-    pub ejects: bool,
+    /// For a volume the user takes away, which [`eject`](crate::eject::eject) lets go first (an external
+    /// disk, a disk image, a share; macOS alone): the disk it is on, which goes with all its volumes.
+    pub ejects: Option<DiskId>,
 }
 
 /// The drives and mounted volumes, in this order:
@@ -103,7 +105,7 @@ mod roots {
                 Some(MountedRoot {
                     path: VPath::local(&root).ok()?,
                     kind: RootKind::Letter(letter),
-                    ejects: false,
+                    ejects: None,
                 })
             })
             .collect()
@@ -137,7 +139,7 @@ mod roots {
             roots.push(MountedRoot {
                 path,
                 kind: RootKind::System,
-                ejects: false,
+                ejects: None,
             });
         }
         for &(base, depth) in MOUNT_FOLDERS {
@@ -158,7 +160,7 @@ mod roots {
                     #[cfg(target_os = "macos")]
                     let ejects = crate::eject::ejects(&folder);
                     #[cfg(not(target_os = "macos"))]
-                    let ejects = false;
+                    let ejects = None;
                     roots.push(MountedRoot {
                         path,
                         kind: RootKind::Volume(name),
@@ -213,7 +215,7 @@ mod roots {
                 MountedRoot {
                     path: VPath::local("/").unwrap(),
                     kind: RootKind::System,
-                    ejects: false,
+                    ejects: None,
                 }
             );
             for (i, root) in roots.iter().enumerate() {

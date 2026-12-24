@@ -1,13 +1,16 @@
 //! The macOS trash: Finder first, so that "Put Back" works, then `NSFileManager`; and the trash
 //! as a place, read from `~/.Trash` and the `.Trashes/<uid>` folder of each other volume.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::fs::Metadata;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use objc2::rc::{Retained, autoreleasepool};
@@ -26,6 +29,17 @@ const FINDER_FILE: &str = ".DS_Store";
 /// the request timed out, or there is no Finder. The next trash request then skips Finder
 /// instead of waiting for the same failure again.
 static FINDER_UNUSABLE: AtomicBool = AtomicBool::new(false);
+
+/// What this process put in the trash without Finder, which keeps no record of those: each item by its
+/// device and its number there.
+static PUT_HERE: Mutex<BTreeMap<(u64, u64), PutHere>> = Mutex::new(BTreeMap::new());
+
+struct PutHere {
+    original: PathBuf,
+    /// Its time of change in the trash, which tells it from an item that was taken out since and came
+    /// back another way.
+    changed: Option<SystemTime>,
+}
 
 /// How long to wait for `osascript` before it is killed and Finder counts as unusable.
 const FINDER_DEADLINE: Duration = Duration::from_secs(20);
@@ -211,9 +225,28 @@ fn via_file_manager(local: &Path) -> io::Result<Option<PathBuf>> {
     NSFileManager::defaultManager()
         .trashItemAtURL_resultingItemURL_error(&url, Some(&mut resulting))
         .map_err(|e| io::Error::other(e.localizedDescription().to_string()))?;
-    Ok(resulting
+    let location = resulting
         .and_then(|moved| moved.path())
-        .map(|moved| PathBuf::from(moved.to_string())))
+        .map(|moved| PathBuf::from(moved.to_string()));
+    if let Some(meta) = location
+        .as_deref()
+        .and_then(|at| at.symlink_metadata().ok())
+    {
+        let mut items = PUT_HERE.lock().unwrap_or_else(PoisonError::into_inner);
+        let item = PutHere {
+            original: local.to_path_buf(),
+            changed: changed_at(&meta),
+        };
+        items.insert((meta.dev(), meta.ino()), item);
+    }
+    Ok(location)
+}
+
+/// Where the item of the trash that `meta` is of was, when this process put it there without Finder.
+fn put_here_from(meta: &Metadata) -> Option<PathBuf> {
+    let items = PUT_HERE.lock().unwrap_or_else(PoisonError::into_inner);
+    let item = items.get(&(meta.dev(), meta.ino()))?;
+    (item.changed == changed_at(meta)).then(|| item.original.clone())
 }
 
 /// The user's trash folders: `~/.Trash` first, then `<volume>/.Trashes/<uid>` of each other
@@ -244,7 +277,7 @@ fn trash_dirs() -> Vec<PathBuf> {
 }
 
 /// The time `meta` last changed state (`st_ctime`), which a move into the trash sets.
-fn changed_at(meta: &std::fs::Metadata) -> Option<SystemTime> {
+fn changed_at(meta: &Metadata) -> Option<SystemTime> {
     let seconds = u64::try_from(meta.ctime()).ok()?;
     let nanos = u32::try_from(meta.ctime_nsec()).ok()?;
     SystemTime::UNIX_EPOCH.checked_add(Duration::new(seconds, nanos))
@@ -253,11 +286,17 @@ fn changed_at(meta: &std::fs::Metadata) -> Option<SystemTime> {
 /// Where the items of the trash folder `dir` were, by Finder's own file there.
 fn places(dir: &Path) -> Places {
     let mut bytes = Vec::new();
-    // Without a file that can be read whole there are none.
-    let written = std::fs::File::open(dir.join(FINDER_FILE)).and_then(|file| {
-        let written = file.metadata()?.modified()?;
+    // Without a file that can be read whole there are none. A pipe of that name, on a disk of someone
+    // else's, would be waited for.
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.read(true).custom_flags(libc::O_NONBLOCK);
+    let written = file.open(dir.join(FINDER_FILE)).and_then(|file| {
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         file.take(MOST_BYTES).read_to_end(&mut bytes)?;
-        Ok(written)
+        meta.modified()
     });
     Places::new(
         volume_of(dir),
@@ -276,7 +315,7 @@ fn volume_of(dir: &Path) -> PathBuf {
 }
 
 /// Every item of the user's trash folders but Finder's own `.DS_Store`, with the places that Finder
-/// has written down in it (see [`TrashItem::original`]). The home trash must be readable: macOS lets only an
+/// has written down in it, or that this process put it there from (see [`TrashItem::original`]). The home trash must be readable: macOS lets only an
 /// app with Full Disk Access list it, and its error is the result; another volume's trash that
 /// cannot be read is passed over.
 pub fn list() -> Result<Vec<TrashItem>> {
@@ -311,7 +350,8 @@ pub fn list() -> Result<Vec<TrashItem>> {
             };
             let is_dir = meta.is_dir();
             let deleted = changed_at(&meta);
-            let original = deleted.and_then(|trashed| places.of(&name, trashed));
+            let original = put_here_from(&meta)
+                .or_else(|| deleted.and_then(|trashed| places.of(&name, trashed)));
             items.push(TrashItem {
                 id: TrashId::of(&location),
                 name: original
@@ -386,6 +426,38 @@ mod tests {
         ] {
             assert_eq!(volume_of(Path::new(trash)), Path::new(volume));
         }
+    }
+
+    /// `NSFileManager` keeps no record of where an item was.
+    #[test]
+    fn an_item_put_here_without_finder_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir
+            .path()
+            .join(format!("put here {}.txt", std::process::id()));
+        std::fs::write(&file, "a").unwrap();
+        let location = autoreleasepool(|_| via_file_manager(&file))
+            .unwrap()
+            .unwrap();
+        let known = || put_here_from(&location.symlink_metadata().unwrap());
+        assert_eq!(known().as_deref(), Some(file.as_path()));
+        // Once it was somewhere else in between it may have come from there.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::rename(&location, &file).unwrap();
+        std::fs::rename(&file, &location).unwrap();
+        assert_eq!(known(), None);
+        std::fs::remove_file(&location).unwrap();
+    }
+
+    /// A pipe in the place of Finder's file, on a disk of someone else's, is not waited for.
+    #[test]
+    fn what_is_no_file_of_finder_s_is_passed_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join(FINDER_FILE);
+        let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(made.success());
+        let none = places(dir.path()).of(OsStr::new("a.txt"), SystemTime::UNIX_EPOCH);
+        assert_eq!(none, None);
     }
 
     /// A link to a folder goes as the link; the folder and what is in it stay.

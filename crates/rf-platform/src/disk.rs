@@ -25,9 +25,9 @@ impl fmt::Debug for DiskId {
 /// The disk `path` is on; when there is nothing at `path`, that of the nearest folder above it that is
 /// there. `path` is the native path (on Windows the extended-length form).
 ///
-/// Two partitions of a disk are on one. A network folder is on its server, whatever its share. On
-/// macOS two containers on one disk count as two disks: which disk a container is on is not asked. A
-/// volume over several disks has no one disk, and is an error on Windows.
+/// Two partitions of a disk are on one, and so are the volumes of the APFS containers on it. A network
+/// folder is on its server, whatever its share. A volume over several disks has no one disk: it is
+/// an error on Windows, and on the first of them elsewhere.
 ///
 /// It asks the volume, so it takes as long as that takes to answer.
 pub fn disk_of(path: &Path) -> io::Result<DiskId> {
@@ -58,9 +58,14 @@ mod imp {
     use std::io;
     use std::path::Path;
 
+    use crate::devices::Device;
+
     pub(super) fn disk_of(path: &Path) -> io::Result<String> {
         let source = crate::mount::source_of(path)?;
-        Ok(super::whole_disk(&source)
+        let disk = Device::of(&source).and_then(Device::disk);
+        Ok(disk
+            .map(|number| format!("device {number:x}"))
+            .or_else(|| super::whole_disk(&source))
             .or_else(|| super::server_of(&source))
             .unwrap_or(source))
     }

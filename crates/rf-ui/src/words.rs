@@ -2219,6 +2219,11 @@ pub fn eject_after_job(name: &str) -> String {
     t("eject-after-job", &[("name", name.into())])
 }
 
+/// A job was not started: the disk it would work on is being ejected.
+pub fn eject_under_way() -> &'static str {
+    t_static("eject-under-way")
+}
+
 /// The drive `name` has been ejected.
 pub fn eject_done(name: &str) -> String {
     t("eject-done", &[("name", name.into())])

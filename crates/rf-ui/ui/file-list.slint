@@ -537,7 +537,15 @@ export component FileList inherits Rectangle {
                             // strengths). Its least width is the row's (a ListView's content is
                             // as wide as its rows' least width, which a row takes from such a
                             // child).
-                            Rectangle {
+                            line := Rectangle {
+                                // The marks of a name, unless they leave no room for the name: the
+                                // tag with its word goes first, then the others. The row still tells
+                                // of them (its description).
+                                private property <length> most-marks: name-end - name-text.x - min(name-text.preferred-width, 24px) - 6px;
+                                private property <int> tag: mark-sizes.of(row.tag, row.cloud, row.dots) <= self.most-marks ? row.tag : 0;
+                                private property <length> marks: mark-sizes.of(self.tag, row.cloud, row.dots);
+                                private property <bool> marked: self.marks > 0px && self.marks <= self.most-marks;
+
                                 min-width: head.content-width;
                                 opacity: row.cut ? Theme.dim-cut : row.hidden || row.tag > 1 ? Theme.dim-hidden : 1;
 
@@ -552,7 +560,7 @@ export component FileList inherits Rectangle {
                                 name-text := Text {
                                     x: head.pad + root.check-room + step + root.icon-room;
                                     // A name leaves the room of its marks, which follow it.
-                                    width: row.tag > 0 || row.cloud > 0 || row.dots > 0 ? max(0px, min(self.preferred-width, name-end - self.x - mark-sizes.of(row.tag, row.cloud, row.dots) - 6px)) : name-end - self.x;
+                                    width: line.marked ? min(self.preferred-width, name-end - self.x - line.marks - 6px) : name-end - self.x;
                                     height: parent.height;
                                     text: row.group == 1 ? row.way : row.name;
                                     font-family: Theme.font-list;
@@ -570,11 +578,11 @@ export component FileList inherits Rectangle {
                                     weight: 600;
                                     ink: Theme.text;
                                 }
-                                if row.tag > 0 || row.cloud > 0 || row.dots > 0: RowMarks {
-                                    tag: row.tag;
+                                if line.marked: RowMarks {
+                                    tag: line.tag;
                                     cloud: row.cloud;
                                     dots: row.dots;
-                                    width: mark-sizes.of(row.tag, row.cloud, row.dots);
+                                    width: line.marks;
                                     x: name-text.x + name-text.width + 6px;
                                     y: (parent.height - self.height) / 2;
                                 }

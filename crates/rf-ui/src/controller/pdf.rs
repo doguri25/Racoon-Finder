@@ -24,6 +24,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle as _, Image, Model as _, ModelRc, SharedString, VecModel,
 };
 
+use super::held_keys::HeldKeys;
 use super::persist::{WindowKept, density_number, theme_number};
 use super::{Controller, post, with};
 use crate::file_reader::FileReader;
@@ -609,7 +610,9 @@ impl Controller {
             with(id, Controller::close_pdf);
             CloseRequestResponse::HideWindow
         });
+        let mut held = HeldKeys::default();
         window.window().on_winit_window_event(move |window, event| {
+            held.before(window, event);
             match event {
                 WinitEvent::Focused(true) => {
                     with(id, Controller::look_at_system_theme);

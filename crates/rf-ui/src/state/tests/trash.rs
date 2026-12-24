@@ -828,7 +828,7 @@ fn drive(label: &str, name: &str, available: u64, total: u64) -> Place {
             free: available,
             available,
         }),
-        ejects: false,
+        ejects: None,
     }
 }
 
@@ -891,7 +891,7 @@ fn system_drive() -> Place {
         path: VPath::local(path).expect("a local root"),
         kind: PlaceKind::Drive,
         space: None,
-        ejects: false,
+        ejects: None,
     }
 }
 
@@ -989,7 +989,7 @@ fn the_sidebar_has_the_places_and_a_drop_on_the_trash_sends_the_items_there() {
             path: folder("home"),
             kind: PlaceKind::Favorite(rf_platform::KnownFolder::Home),
             space: None,
-            ejects: false,
+            ejects: None,
         },
         my_pc,
         drive("시스템 디스크", "root", 50, 100),
@@ -1343,7 +1343,7 @@ fn finding_the_same_drives_again_keeps_the_sidebar_as_it_was() {
         path: folder("home"),
         kind: PlaceKind::Favorite(rf_platform::KnownFolder::Home),
         space: None,
-        ejects: false,
+        ejects: None,
     };
     let [my_pc, bin] = shell_places();
     let places = |available: u64| {

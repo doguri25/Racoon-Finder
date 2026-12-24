@@ -148,6 +148,7 @@ mod collections;
 mod drops;
 mod eject;
 mod formats;
+mod held_keys;
 mod matcher;
 pub mod menus;
 mod newest;
@@ -185,6 +186,7 @@ pub use collections::LastCollections;
 use drops::{DropTarget, WindowDrops};
 use formats::WrittenBy;
 pub(crate) use formats::write_by;
+use held_keys::HeldKeys;
 use matcher::Matcher;
 use newest::Outcome;
 use pdf::PdfPlace;
@@ -1779,7 +1781,9 @@ fn winit_mouse_button(state: ElementState, button: MouseButton, id: WindowId) ->
 /// on it, as while a dialog shows (`drops-blocked`, [`Controller::app_menu_shows`]): the press
 /// that closes the menu does nothing else.
 fn watch_winit_events(window: &MainWindow, id: WindowId) {
+    let mut held = HeldKeys::default();
     window.window().on_winit_window_event(move |window, event| {
+        held.before(window, event);
         if pressed_by_user(event) {
             windows::user_pressed();
         }
@@ -4313,11 +4317,13 @@ impl Controller {
     }
 
     /// Carries out `effect` on the job engine, and follows the job it started, if any, in every
-    /// window.
-    fn job_work(&self, effect: jobs::JobEffect) {
-        let Some(started) = self.jobs.carry_out(effect) else {
-            return;
-        };
+    /// window. Gives what is to be said when it may not start ([`Controller::held_by_eject`]).
+    fn job_work(&self, effect: jobs::JobEffect) -> Option<Effect> {
+        let held = self.held_by_eject(&effect);
+        if held.is_some() {
+            return held;
+        }
+        let started = self.jobs.carry_out(effect)?;
         self.tell_started(&started);
         if started.work == words::JobWork::Open {
             Controller::show_job_later(started.id);
@@ -4325,6 +4331,7 @@ impl Controller {
         if let Some(state) = self.state.borrow_mut().as_mut() {
             state.track(started);
         }
+        None
     }
 
     /// Changes the state with `f`, drops the address bar's lists that the change left behind,
@@ -4373,7 +4380,7 @@ impl Controller {
             match effect {
                 Effect::Job(effect) => {
                     job_asked = true;
-                    self.job_work(effect);
+                    on_screen.extend(self.job_work(effect));
                 }
                 Effect::NewWindow | Effect::OpenWindow { .. } => self.open_window(effect),
                 Effect::ShowPhotos(photos) => self.show_photos(photos),
@@ -5662,7 +5669,9 @@ impl Controller {
             with(id, Controller::dock_jobs);
             CloseRequestResponse::HideWindow
         });
+        let mut held = HeldKeys::default();
         own.window().on_winit_window_event(move |window, event| {
+            held.before(window, event);
             match event {
                 // As the main window does: coming to the front, it looks at the system's high
                 // contrast setting again, for both windows.
@@ -5793,7 +5802,7 @@ impl Controller {
             Effect::Notify(notice) => self.notifier.notify(notice),
             Effect::ToTray => self.hide_in_tray(),
             Effect::FromTray => self.show_in_front(),
-            Effect::Eject { root, name } => self.eject(root, name),
+            Effect::Eject { roots, name } => self.eject(roots, name),
             _ => {}
         }
     }
@@ -6968,7 +6977,7 @@ mod tests {
             path: VPath::local(d.dir.path().join("left")).expect("a local path"),
             kind: places::PlaceKind::Kept,
             space: None,
-            ejects: false,
+            ejects: None,
         }]);
         let mut all = Collections::default();
         all.create("여행").expect("a name");
@@ -7001,7 +7010,7 @@ mod tests {
             path: VPath::local(d.dir.path().join(folder)).expect("a local path"),
             kind: places::PlaceKind::Kept,
             space: None,
-            ejects: false,
+            ejects: None,
         };
         c.set_places(&[kept("one", "left"), kept("two", "right")]);
         slint::platform::update_timers_and_animations();

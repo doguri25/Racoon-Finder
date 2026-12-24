@@ -25,7 +25,7 @@ fn known(which: KnownFolder, name: &str) -> Place {
         path: folder(name),
         kind: PlaceKind::Favorite(which),
         space: None,
-        ejects: false,
+        ejects: None,
     }
 }
 

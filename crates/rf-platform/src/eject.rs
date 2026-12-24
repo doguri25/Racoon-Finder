@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::io;
+use std::path::Path;
 
 use rf_core::VPath;
 
@@ -30,17 +31,40 @@ impl fmt::Display for EjectError {
 
 impl std::error::Error for EjectError {}
 
-/// Ejects the disk whose volume is mounted at `root`, with every volume on it. Waits until what
-/// was to be written is written: not for the UI thread. Files that are closed just now, by this
-/// process or another, do not keep it.
+/// Ejects the disk whose volumes are mounted at `roots`, all of them
+/// ([`MountedRoot::ejects`](crate::MountedRoot::ejects) tells which are on one). Waits until what was
+/// to be written is written: not for the UI thread. Files that are closed just now, by this process
+/// or another, do not keep it.
 ///
 /// # Errors
-/// When a program uses it, or the system refuses. The volume is still there then.
-pub fn eject(root: &VPath) -> Result<(), EjectError> {
-    let Some(local) = root.as_local() else {
-        return Err(EjectError::Other(io::ErrorKind::Unsupported.into()));
-    };
-    imp::eject(local)
+/// When a program uses it, or the system refuses. Some of the volumes may have gone even then:
+/// [`is_mounted`] tells.
+pub fn eject(roots: &[VPath]) -> Result<(), EjectError> {
+    let locals: Option<Vec<&Path>> = roots.iter().map(VPath::as_local).collect();
+    match locals {
+        Some(locals) if !locals.is_empty() => imp::eject(locals),
+        _ => Err(EjectError::Other(io::ErrorKind::Unsupported.into())),
+    }
+}
+
+/// Whether a volume is mounted at `root`: a folder that is there and on another one than the folder
+/// it is in. It waits for the volume: not for the UI thread.
+pub fn is_mounted(root: &VPath) -> bool {
+    root.as_local().is_some_and(imp::is_mounted)
+}
+
+/// The device of the folder at `local` and that of the one it is in differ. A volume that does not
+/// answer as it should is there.
+#[cfg(unix)]
+fn is_on_its_own(local: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let device = |path: &Path| std::fs::symlink_metadata(path).map(|meta| meta.dev());
+    match (device(local), local.parent().map(device)) {
+        (Ok(own), Some(Ok(above))) => own != above,
+        (Err(error), _) => error.kind() != io::ErrorKind::NotFound,
+        _ => true,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -65,7 +89,10 @@ mod imp {
         NSURLVolumeIsRemovableKey,
     };
 
+    pub(super) use super::is_on_its_own as is_mounted;
+
     use super::EjectError;
+    use crate::disk::{DiskId, disk_of};
 
     /// How long the system may take to write what waits, and to answer.
     const DEADLINE: Duration = Duration::from_secs(120);
@@ -86,26 +113,36 @@ mod imp {
         text: String,
     }
 
-    pub(super) fn eject(local: &Path) -> Result<(), EjectError> {
-        let since = Instant::now();
-        loop {
-            let Some(refusal) = attempt(local)? else {
-                return Ok(());
-            };
-            let ours = refusal.by.and_then(|id| u32::try_from(id).ok()) == Some(std::process::id());
-            let in_use = refusal.busy || refusal.by.is_some();
-            if in_use && since.elapsed() < if ours { OURS } else { OTHERS } {
-                std::thread::sleep(PAUSE);
-                continue;
-            }
-            return Err(if in_use {
-                EjectError::InUse {
-                    by: refusal.by.and_then(name_of),
+    pub(super) fn eject(mut roots: Vec<&Path>) -> Result<(), EjectError> {
+        // Since when something keeps the disk, and what does.
+        let mut kept: Option<(Instant, EjectError)> = None;
+        // The system takes the whole disk by any of its volumes. One that is in use may have stayed
+        // alone, and what was asked for first is not there to ask for again.
+        while let Some(&root) = roots.iter().find(|root| is_mounted(root)) {
+            let refusal = match attempt(root) {
+                Ok(None) => {
+                    roots.retain(|other| *other != root);
+                    continue;
                 }
-            } else {
-                EjectError::Other(io::Error::other(refusal.text))
-            });
+                Ok(Some(refusal)) => refusal,
+                Err(error) => return Err(kept.map_or(error, |(_, before)| before)),
+            };
+            if !(refusal.busy || refusal.by.is_some()) {
+                let error = EjectError::Other(io::Error::other(refusal.text));
+                return Err(kept.map_or(error, |(_, before)| before));
+            }
+            let ours = refusal.by.and_then(|id| u32::try_from(id).ok()) == Some(std::process::id());
+            let since = kept.map_or_else(Instant::now, |(since, _)| since);
+            let error = EjectError::InUse {
+                by: refusal.by.and_then(name_of),
+            };
+            if since.elapsed() >= if ours { OURS } else { OTHERS } {
+                return Err(error);
+            }
+            kept = Some((since, error));
+            std::thread::sleep(PAUSE);
         }
+        Ok(())
     }
 
     /// Asks once: `None` when the disk went.
@@ -157,13 +194,11 @@ mod imp {
         (!name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned())
     }
 
-    /// Whether the volume at `local` is on something the user takes away: an external disk, a card,
-    /// a disk image, a share of another computer.
-    pub(crate) fn ejects(local: &Path) -> bool {
+    /// The disk of the volume at `local`, when that is on something the user takes away: an external
+    /// disk, a card, a disk image, a share of another computer.
+    pub(crate) fn ejects(local: &Path) -> Option<DiskId> {
         autoreleasepool(|_| {
-            let Some(url) = file_url(local) else {
-                return false;
-            };
+            let url = file_url(local)?;
             // SAFETY: constants of Foundation's.
             let (ejectable, removable, internal, on_this_mac) = unsafe {
                 (
@@ -173,10 +208,17 @@ mod imp {
                     NSURLVolumeIsLocalKey,
                 )
             };
-            flag(&url, ejectable) == Some(true)
+            let is_share = flag(&url, on_this_mac) == Some(false);
+            let taken_away = is_share
+                || flag(&url, ejectable) == Some(true)
                 || flag(&url, removable) == Some(true)
-                || flag(&url, internal) == Some(false)
-                || flag(&url, on_this_mac) == Some(false)
+                || flag(&url, internal) == Some(false);
+            // Of a server's shares each goes alone.
+            let alone = || DiskId::new(local.to_string_lossy());
+            taken_away.then(|| {
+                let disk = if is_share { None } else { disk_of(local).ok() };
+                disk.unwrap_or_else(alone)
+            })
         })
     }
 
@@ -195,6 +237,8 @@ mod imp {
 
     #[cfg(test)]
     mod tests {
+        use std::fmt::Arguments;
+        use std::io::Write;
         use std::process::Command;
 
         use rf_core::VPath;
@@ -202,72 +246,100 @@ mod imp {
         use super::super::*;
         use crate::mounted_roots;
 
+        /// Puts what this machine did in the log, that of a test that passes too.
+        fn log(line: Arguments<'_>) {
+            let _ = writeln!(io::stderr(), "{line}");
+        }
+
+        /// Runs `program` and gives what it said; `None`, and the reason in the log, when it failed.
+        fn ran(program: &str, args: &[&str]) -> Option<String> {
+            let output = Command::new(program).args(args).output().unwrap();
+            if !output.status.success() {
+                let said = String::from_utf8_lossy(&output.stderr).into_owned();
+                log(format_args!("{program} {args:?}: {said}"));
+                return None;
+            }
+            Some(String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+
         /// A disk image of this test's own, which is detached whatever happens.
         struct Image {
             _folder: tempfile::TempDir,
-            root: std::path::PathBuf,
+            /// Its device file.
+            device: String,
+            roots: Vec<VPath>,
         }
 
         impl Image {
-            /// Mounts a new image under `/Volumes`; `None` where the machine has no images.
-            fn mounted() -> Option<Image> {
+            /// Mounts a new image of `size` whose partitions have the file systems `systems`, under
+            /// `/Volumes`; `None` where the machine has no images.
+            fn mounted(name: &str, size: &str, systems: &[&str]) -> Option<Image> {
                 let folder = tempfile::tempdir().unwrap();
                 let file = folder.path().join("eject.dmg");
-                let name = format!("eject-{}", std::process::id());
-                let made = Command::new("hdiutil")
-                    .args(["create", "-size", "4m", "-fs", "HFS+", "-volname", &name])
-                    .arg(&file)
-                    .output()
-                    .unwrap();
-                let attached = Command::new("hdiutil")
-                    .args(["attach", "-nobrowse"])
-                    .arg(&file)
-                    .output()
-                    .unwrap();
-                if !(made.status.success() && attached.status.success()) {
-                    let said = String::from_utf8_lossy(&attached.stderr).into_owned();
-                    println!("no disk image here: {said}");
-                    return None;
-                }
-                Some(Image {
+                let file = file.to_str().unwrap();
+                let name = format!("{name}-{}", std::process::id());
+                ran(
+                    "hdiutil",
+                    &["create", "-size", size, "-layout", "NONE", file],
+                )?;
+                let attached = ran("hdiutil", &["attach", "-nomount", file])?;
+                let device = attached.split_whitespace().next()?.to_owned();
+                let mut image = Image {
                     _folder: folder,
-                    root: std::path::Path::new("/Volumes").join(name),
-                })
+                    device,
+                    roots: Vec::new(),
+                };
+                let share = format!("{}%", 100 / systems.len());
+                let names: Vec<String> = (0..systems.len())
+                    .map(|part| format!("{name}-{part}"))
+                    .collect();
+                let mut args = vec!["partitionDisk", &image.device, "GPT"];
+                for (system, name) in systems.iter().zip(&names) {
+                    args.extend([*system, name, &share]);
+                }
+                ran("diskutil", &args)?;
+                let volumes = Path::new("/Volumes");
+                let roots = names.iter().map(|name| VPath::local(volumes.join(name)));
+                image.roots = roots.collect::<Result<_, _>>().unwrap();
+                Some(image)
             }
         }
 
         impl Drop for Image {
             fn drop(&mut self) {
-                if self.root.exists() {
-                    let _ = Command::new("hdiutil")
-                        .args(["detach", "-force"])
-                        .arg(&self.root)
-                        .output();
+                if self.roots.is_empty() || self.roots.iter().any(is_mounted) {
+                    let _ = ran("hdiutil", &["detach", "-force", &self.device]);
                 }
             }
         }
 
+        fn listed(path: &VPath) -> Option<crate::MountedRoot> {
+            let roots = mounted_roots();
+            roots.into_iter().find(|mounted| mounted.path == *path)
+        }
+
         #[test]
         fn a_disk_image_ejects_once_nothing_uses_it() {
-            let Some(image) = Image::mounted() else {
+            let Some(image) = Image::mounted("eject", "20m", &["HFS+"]) else {
                 return;
             };
-            let root = VPath::local(&image.root).unwrap();
-            let listed = |path: &VPath| {
-                let roots = mounted_roots();
-                roots.into_iter().find(|mounted| mounted.path == *path)
+            let [root] = image.roots.as_slice() else {
+                panic!("one volume");
             };
-            assert!(listed(&root).unwrap().ejects);
+            let disk = listed(root).unwrap().ejects;
+            log(format_args!("the disk of the image: {disk:?}"));
+            assert!(disk.is_some_and(|disk| format!("{disk:?}").contains("device ")));
             let system = VPath::local("/").unwrap();
-            assert!(!listed(&system).unwrap().ejects, "the system's own disk");
+            let own = listed(&system).unwrap().ejects;
+            assert_eq!(own, None, "the system's own disk");
 
             // Another program has a file open there.
-            let file = image.root.join("a.txt");
+            let file = root.as_local().unwrap().join("a.txt");
             std::fs::write(&file, b"a").unwrap();
             let mut other = Command::new("tail").arg("-f").arg(&file).spawn().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(500));
-            let refused = eject(&root);
-            println!("while tail reads: {refused:?}");
+            let refused = eject(&image.roots);
+            log(format_args!("while tail reads: {refused:?}"));
             let _ = other.kill();
             let _ = other.wait();
             assert!(matches!(refused, Err(EjectError::InUse { .. })));
@@ -279,10 +351,39 @@ mod imp {
                 std::thread::sleep(std::time::Duration::from_millis(700));
                 drop(open);
             });
-            eject(&root).unwrap();
+            eject(&image.roots).unwrap();
             closes.join().unwrap();
-            assert!(!file.exists());
-            assert!(listed(&root).is_none());
+            assert!(!file.exists() && !is_mounted(root));
+            assert_eq!(listed(root), None);
+        }
+
+        #[test]
+        fn all_the_volumes_of_a_disk_go_together() {
+            let Some(image) = Image::mounted("parts", "200m", &["HFS+", "ExFAT", "APFS"]) else {
+                return;
+            };
+            let disks: Vec<_> = image.roots.iter().map(listed).collect();
+            log(format_args!("the volumes of one disk: {disks:?}"));
+            let disk = disks[0].as_ref().unwrap().ejects.clone();
+            assert!(disk.is_some());
+            for other in &disks {
+                assert_eq!(other.as_ref().unwrap().ejects, disk);
+            }
+
+            // One that is in use keeps the disk, whichever of its volumes was asked for first.
+            let open = std::fs::File::create(image.roots[1].as_local().unwrap().join("a")).unwrap();
+            let refused = eject(&image.roots);
+            let left: Vec<bool> = image.roots.iter().map(is_mounted).collect();
+            log(format_args!(
+                "while a file of the second is open: {refused:?}, {left:?}"
+            ));
+            assert!(matches!(refused, Err(EjectError::InUse { .. })));
+            assert!(left[1]);
+            drop(open);
+            eject(&image.roots).unwrap();
+            assert!(!image.roots.iter().any(is_mounted));
+            // What has gone is gone: nothing is left to do.
+            eject(&image.roots).unwrap();
         }
     }
 }
@@ -294,8 +395,16 @@ mod imp {
 
     use super::EjectError;
 
-    pub(super) fn eject(_local: &Path) -> Result<(), EjectError> {
+    pub(super) fn eject(_roots: Vec<&Path>) -> Result<(), EjectError> {
         Err(EjectError::Other(io::ErrorKind::Unsupported.into()))
+    }
+
+    #[cfg(unix)]
+    pub(super) use super::is_on_its_own as is_mounted;
+
+    #[cfg(not(unix))]
+    pub(super) fn is_mounted(local: &Path) -> bool {
+        local.exists()
     }
 }
 
@@ -306,11 +415,23 @@ mod tests {
     #[test]
     fn a_place_that_is_no_disk_does_not_eject() {
         let place = VPath::parse("shell://computer").unwrap();
-        assert!(matches!(eject(&place), Err(EjectError::Other(_))));
+        assert!(matches!(eject(&[place]), Err(EjectError::Other(_))));
+        assert!(matches!(eject(&[]), Err(EjectError::Other(_))));
         #[cfg(not(target_os = "macos"))]
         {
             let system = VPath::local(std::env::temp_dir()).unwrap();
-            assert!(matches!(eject(&system), Err(EjectError::Other(_))));
+            assert!(matches!(eject(&[system]), Err(EjectError::Other(_))));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_of_the_disk_is_no_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = VPath::local(dir.path()).unwrap();
+        assert!(!is_mounted(&folder));
+        assert!(!is_mounted(&folder.join("none").unwrap()));
+        assert!(is_mounted(&VPath::local("/").unwrap()));
+        assert!(is_mounted(&VPath::local("/dev").unwrap()));
     }
 }

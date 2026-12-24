@@ -13,12 +13,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rf_core::{FileId, VPath, VolumeId};
-use rf_vfs::{DiskId, Vfs};
+use rf_core::{FileId, Os, VPath, VolumeId};
+use rf_vfs::{DiskId, NameFolding, Vfs, is_within};
 use serde::{Deserialize, Serialize};
 
 use crate::exec::Missing;
 use crate::spec::{JobSpec, SymlinkMode, TransferMode};
+use crate::undo::UndoRecord;
 
 /// Which long jobs run at the same time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -79,9 +80,11 @@ struct Items {
 
 impl JobSpec {
     /// Whether the job works on something in `folder`, as far as its spec tells: a restore from the trash
-    /// whose place there the system does not tell is not known to.
+    /// whose place there the system does not tell is known only to work where the items were. Names
+    /// are told apart as the usual volumes of this system do.
     pub fn works_in(&self, folder: &VPath) -> bool {
-        let is_in = |path: &VPath| path.outermost().starts_with(folder);
+        let folding = NameFolding::of(Os::CURRENT);
+        let is_in = |path: &VPath| is_within(&path.outermost(), folder, folding);
         let local = |path: &Path| VPath::local(path).is_ok_and(|path| is_in(&path));
         match self {
             JobSpec::Transfer(transfer) => transfer
@@ -98,6 +101,9 @@ impl JobSpec {
             JobSpec::Create { parent, .. } => is_in(parent),
             JobSpec::MakeLink { links } => links.iter().any(|(_, at, _)| is_in(at)),
             JobSpec::Pack(pack) => pack.sources.iter().chain([&pack.target]).any(is_in),
+            JobSpec::Undo(UndoRecord::Trashed { items }) => items
+                .iter()
+                .any(|item| is_in(&item.original) || item.location.as_ref().is_some_and(is_in)),
             JobSpec::Undo(record) => record
                 .paths()
                 .is_some_and(|paths| paths.into_iter().any(is_in)),
@@ -478,7 +484,9 @@ fn names_of(path: &VPath) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DeleteMethod, DeleteSpec, ErrorPolicy, TransferOptions, TransferSpec, UndoRecord};
+    use crate::{
+        DeleteMethod, DeleteSpec, ErrorPolicy, TransferOptions, TransferSpec, TrashedItem,
+    };
 
     fn path(of: &str) -> VPath {
         let base = if cfg!(windows) { "C:/" } else { "/" };
@@ -549,6 +557,22 @@ mod tests {
         };
         assert!(renamed("Volumes/USB").works_in(&usb));
         assert!(!renamed("home").works_in(&usb));
+        // Another spelling of the folder, where the system takes it for the same.
+        let same = NameFolding::of(Os::CURRENT).ignores_case();
+        assert_eq!(delete("volumes/usb/1.jpg").works_in(&usb), same);
+
+        // Where the system put an item is not always known; where it was is.
+        let trashed = |of: &str| {
+            JobSpec::Undo(UndoRecord::Trashed {
+                items: vec![TrashedItem {
+                    original: path(of),
+                    location: None,
+                    stamp: None,
+                }],
+            })
+        };
+        assert!(trashed("Volumes/USB/a").works_in(&usb));
+        assert!(!trashed("home/a").works_in(&usb));
     }
 
     #[test]

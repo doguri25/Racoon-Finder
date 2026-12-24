@@ -648,7 +648,7 @@ pub(super) fn drive(label: &str, path: &VPath) -> Place {
         path: path.clone(),
         kind: PlaceKind::Drive,
         space: None,
-        ejects: false,
+        ejects: None,
     }
 }
 

@@ -224,6 +224,7 @@ copy-kept-copy-unknown = Not deleted: the copy couldn't be checked
 ## Eject (an external disk of This PC and of the sidebar, macOS). $name: the disk's name, $program: the name of the program that uses it, $reason: why (errors.ftl).
 
 eject-after-job = “{ $name }” can be ejected once the job that uses its files has finished
+eject-under-way = The job didn't start because its disk is being ejected
 eject-done = “{ $name }” was ejected
 eject-in-use-by = Couldn't eject “{ $name }”: { $program } is using it
 eject-in-use = Couldn't eject “{ $name }”: another program is using it

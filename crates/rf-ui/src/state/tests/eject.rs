@@ -4,27 +4,30 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use rf_core::VPath;
-use rf_jobs::{JobId, JobSpec, TransferMode, TransferOptions, TransferSpec};
+use rf_core::{Os, VPath};
+use rf_jobs::{JobId, JobSpec, TransferMode, TransferOptions, TransferSpec, UndoRecord};
+use rf_platform::DiskId;
 use rf_platform::eject::EjectError;
-use rf_vfs::ShellPlace;
+use rf_vfs::{NameFolding, ShellPlace};
 
+use super::deep::{a_file, found, run};
 use super::drag::toasts;
 use super::*;
-use crate::jobs::Started;
-use crate::pane::Pane;
+use crate::jobs::{JobEffect, Started};
+use crate::pane::{Pane, Walk};
 use crate::places::{Place, PlaceKind, shell_places};
 use crate::state::EJECT_COMMAND;
 use crate::words::JobWork;
 
-/// A drive of the sidebar at the temporary folder's `name`.
-fn drive(label: &str, name: &str, ejects: bool) -> Place {
+/// A drive of the sidebar at the temporary folder's `name`, on the disk `disk` when it can be taken
+/// away.
+fn drive(label: &str, name: &str, disk: Option<&str>) -> Place {
     Place {
         label: label.to_owned(),
         path: folder(name),
         kind: PlaceKind::Drive,
         space: None,
-        ejects,
+        ejects: disk.map(DiskId::new),
     }
 }
 
@@ -35,9 +38,9 @@ fn with_drives() -> AppState {
     let [computer, trash] = shell_places();
     state.set_places(&[
         computer,
-        drive("시스템", "root", false),
-        drive("USB", "usb", true),
-        drive("카드", "card", true),
+        drive("시스템", "root", None),
+        drive("USB", "usb", Some("disk 4")),
+        drive("카드", "card", Some("disk 5")),
         trash,
     ]);
     let request = the_load(&state.go_to(ShellPlace::Computer.path()));
@@ -48,9 +51,20 @@ fn with_drives() -> AppState {
 /// The effect that ejects the drive `label` at the temporary folder's `name`.
 fn ejects(label: &str, name: &str) -> Effect {
     Effect::Eject {
-        root: folder(name),
+        roots: vec![folder(name)],
         name: label.to_owned(),
     }
+}
+
+/// A copy of a file into `folder`.
+fn copy_into(folder: &VPath) -> JobSpec {
+    let transfer = TransferSpec::into_dir(
+        TransferMode::Copy,
+        &[super::folder("b").join("b.txt").expect("a name")],
+        folder,
+        TransferOptions::default(),
+    );
+    JobSpec::Transfer(transfer.expect("a transfer"))
 }
 
 /// The row of the tree that shows `path`.
@@ -70,6 +84,23 @@ fn show(state: &mut AppState, side: usize, path: &VPath, entries: Vec<Entry>) {
         generation: request.generation,
         entries,
     });
+}
+
+#[test]
+fn a_drive_that_is_a_favorite_too_ejects_from_its_own_row() {
+    let mut state = with_drives();
+    let usb = tree_row(&state, &folder("usb"));
+    state.favorite_add_tree_row(LEFT, usb);
+    let rows: Vec<usize> = (0..state.trees[LEFT].rows().len())
+        .filter(|row| {
+            let tree = &state.trees[LEFT];
+            let node = tree.node_at(*row).and_then(|id| tree.node(id));
+            node.is_some_and(|node| node.path == folder("usb"))
+        })
+        .collect();
+    assert_eq!(rows.len(), 2, "the favorite and the drive");
+    let drive = *rows.last().expect("the drive's row");
+    assert_eq!(state.eject_tree_row(LEFT, drive), [ejects("USB", "usb")]);
 }
 
 #[test]
@@ -105,27 +136,157 @@ fn only_the_drives_the_user_takes_away_eject() {
 fn a_job_that_uses_the_drive_holds_it_back() {
     let mut state = with_drives();
     let inside = folder("usb").join("사진").expect("a name");
-    let transfer = TransferSpec::into_dir(
-        TransferMode::Copy,
-        &[folder("b").join("b.txt").expect("a name")],
-        &inside,
-        TransferOptions::default(),
-    );
-    let spec = JobSpec::Transfer(transfer.expect("a transfer"));
     state.track(Started {
         id: JobId(1),
-        spec: Some(Arc::new(spec)),
+        spec: Some(Arc::new(copy_into(&inside))),
         work: JobWork::Copy,
         origin: Some(RIGHT),
         via_history: false,
     });
     let row = tree_row(&state, &folder("usb"));
-    let effects = state.eject_tree_row(LEFT, row);
+    let mut effects = state.eject_tree_row(LEFT, row);
     let said = "‘USB’의 파일을 쓰는 작업이 끝나야 꺼낼 수 있습니다";
     assert_eq!(effects, [Effect::Notice(said.to_owned())]);
+    // So is one that began after it was asked for.
+    assert_eq!(state.eject_waits(&[folder("usb")], "USB"), effects.pop());
+    assert_eq!(state.eject_waits(&[folder("card")], "카드"), None);
     // The other drive is not the job's.
     let row = tree_row(&state, &folder("card"));
     assert_eq!(state.eject_tree_row(LEFT, row), [ejects("카드", "card")]);
+}
+
+#[test]
+fn the_volumes_of_one_disk_go_together() {
+    let mut state = with_drives();
+    let [computer, trash] = shell_places();
+    state.set_places(&[
+        computer,
+        drive("시스템", "root", None),
+        drive("작업", "work", Some("disk 4")),
+        drive("보관", "store", Some("disk 4")),
+        drive("카드", "card", Some("disk 5")),
+        trash,
+    ]);
+    let request = the_load(&state.go_to(ShellPlace::Computer.path()));
+    state.list_computer(request.generation);
+    let both = [folder("work"), folder("store")];
+    let whole = Effect::Eject {
+        roots: both.to_vec(),
+        name: "작업, 보관".to_owned(),
+    };
+    let row = tree_row(&state, &folder("store"));
+    assert_eq!(
+        state.eject_tree_row(LEFT, row),
+        std::slice::from_ref(&whole)
+    );
+    // Both chosen ask for their disk once.
+    state.click_row(LEFT, 1, false, false);
+    state.click_row(LEFT, 3, false, true);
+    assert_eq!(state.eject_chosen(), [whole, ejects("카드", "card")]);
+
+    // A job on the one keeps the other too.
+    state.track(Started {
+        id: JobId(1),
+        spec: Some(Arc::new(copy_into(&folder("store")))),
+        work: JobWork::Copy,
+        origin: Some(RIGHT),
+        via_history: false,
+    });
+    let row = tree_row(&state, &folder("work"));
+    let effects = state.eject_tree_row(LEFT, row);
+    let said = "‘작업, 보관’의 파일을 쓰는 작업이 끝나야 꺼낼 수 있습니다";
+    assert_eq!(effects, [Effect::Notice(said.to_owned())]);
+
+    // One of them went, the other is in use: only what showed the first goes home.
+    show(&mut state, LEFT, &folder("work"), vec![]);
+    show(&mut state, RIGHT, &folder("store"), vec![]);
+    state.let_go_of(&both);
+    let effects = state.ejected(&both, &both[..1]);
+    assert_eq!(the_load(&effects).path, folder("home"));
+    let right = state.panes()[RIGHT].active_tab().location();
+    assert_eq!(*right, folder("store"));
+    assert!(!state.is_being_ejected(right));
+}
+
+#[test]
+fn no_job_begins_on_a_drive_that_is_going() {
+    let mut state = with_drives();
+    let usb = folder("usb");
+    let submit = |folder: &VPath| JobEffect::Submit {
+        spec: copy_into(folder),
+        origin: None,
+    };
+    let made = |folder: &VPath| UndoRecord::Renamed {
+        from: folder.join("a").expect("a name"),
+        to: folder.join("b").expect("a name"),
+    };
+    let none = |_| None;
+    assert!(state.may_run(&submit(&usb), none));
+    state.let_go_of(std::slice::from_ref(&usb));
+    assert!(!state.may_run(&submit(&usb.join("사진").expect("a name")), none));
+    assert!(state.may_run(&submit(&folder("card")), none));
+    // What an undo and a redo would do is known to the history.
+    let (there, elsewhere) = (made(&usb), made(&folder("card")));
+    let history = |redone: bool| {
+        let next = if redone { &elsewhere } else { &there };
+        Some(next.clone())
+    };
+    assert!(!state.may_run(&JobEffect::Undo, history));
+    assert!(state.may_run(&JobEffect::Redo, history));
+    assert!(state.may_run(&JobEffect::Undo, none));
+    assert!(state.may_run(&JobEffect::Cancel(JobId(1)), history));
+    state.ejected(std::slice::from_ref(&usb), &[]);
+    assert!(state.may_run(&submit(&usb), none));
+}
+
+#[test]
+fn walks_and_counts_that_come_to_the_drive_stop() {
+    let mut state = with_drives();
+    let usb = folder("usb");
+    // The left list walks the drive, and a tab behind it the folder that the drives are in.
+    let above = usb.parent().expect("a folder");
+    let walks = |state: &mut AppState, path: &VPath| {
+        show(state, LEFT, path, vec![dir("사진")]);
+        let request = the_load(&run(state, Command::FlatView));
+        state.loaded(found(&request, vec![a_file("사진/a.jpg")], None));
+    };
+    walks(&mut state, &above);
+    state.add_tab(LEFT);
+    walks(&mut state, &usb);
+    // And another one somewhere else.
+    show(&mut state, RIGHT, &folder("b"), vec![dir("c")]);
+    let elsewhere = the_load(&run(&mut state, Command::FlatView));
+    let walk_of = |state: &AppState, side: usize, tab: usize| {
+        let tab = &state.panes()[side].tabs()[tab];
+        tab.deep().expect("a walk").walk()
+    };
+    assert_ne!(walk_of(&state, LEFT, 0), Walk::Stopped);
+    state.let_go_of(std::slice::from_ref(&usb));
+    assert_eq!(walk_of(&state, LEFT, 0), Walk::Stopped);
+    assert_eq!(walk_of(&state, LEFT, 1), Walk::Stopped);
+    assert_ne!(walk_of(&state, RIGHT, 0), Walk::Stopped);
+    let right = state.panes()[RIGHT].active_tab().generation();
+    assert_eq!(right, elsewhere.generation);
+    state.ejected(std::slice::from_ref(&usb), &[]);
+
+    // The window that counts what is in the drive's folder.
+    show(&mut state, LEFT, &usb, vec![file("a.txt")]);
+    let counts = state.folder_properties();
+    assert!(matches!(counts.as_slice(), [Effect::Measure(_)]));
+    assert_eq!(state.let_go_of(&[folder("card")]), []);
+    let effects = state.let_go_of(std::slice::from_ref(&usb));
+    assert_eq!(effects, [Effect::StopMeasure]);
+}
+
+/// The system takes both spellings for one folder, so that a tab may be at either.
+#[test]
+fn a_folder_of_the_drive_is_known_by_another_spelling() {
+    let same = NameFolding::of(Os::CURRENT).ignores_case();
+    let mut state = with_drives();
+    state.let_go_of(&[folder("usb")]);
+    assert!(state.is_being_ejected(&folder("usb")));
+    assert_eq!(state.is_being_ejected(&folder("USB")), same);
+    assert!(!state.is_being_ejected(&folder("usb 2")));
 }
 
 #[test]
@@ -146,20 +307,21 @@ fn the_tabs_go_home_once_the_drive_went() {
     let before = places(&state);
 
     // It did not go: everything is where it was, and it can be asked for again.
-    state.let_go_of(&usb);
+    let it = std::slice::from_ref(&usb);
+    state.let_go_of(it);
     let row = tree_row(&state, &usb);
     assert_eq!(state.eject_tree_row(LEFT, row), [], "it is being ejected");
-    assert_eq!(state.ejected(&usb, false), []);
+    assert_eq!(state.ejected(it, &[]), []);
     assert_eq!(places(&state), before);
     assert_eq!(state.eject_tree_row(LEFT, row), [ejects("USB", "usb")]);
 
     // The folder of the active tab goes before the answer comes: not to the folder above the drive.
-    state.let_go_of(&usb);
+    state.let_go_of(it);
     let gone = state.panes()[RIGHT].active_tab().generation();
     let above = usb.parent();
     let effects = state.found_existing(gone, &usb, above, Instant::now());
     assert_eq!(the_load(&effects).path, home);
-    let effects = state.ejected(&usb, true);
+    let effects = state.ejected(it, it);
     let asked: Vec<VPath> = loads(&effects).iter().map(|it| it.path.clone()).collect();
     assert_eq!(asked, std::slice::from_ref(&home));
     assert_eq!(places(&state), [home.clone(), folder("usb 2"), home]);
@@ -174,11 +336,12 @@ fn nothing_of_the_drive_is_previewed_while_it_goes() {
     state.toggle_quick_look(LEFT);
     state.follow_preview();
     assert!(state.preview().is_some() && state.quick_look_open());
-    state.let_go_of(&usb);
+    let it = std::slice::from_ref(&usb);
+    state.let_go_of(it);
     assert_eq!(state.follow_preview(), [Effect::StopPreview]);
     assert!(state.preview().is_none() && !state.quick_look_open());
     // It stays: quick look does not open again by itself, and does when it is asked to.
-    state.ejected(&usb, false);
+    state.ejected(it, &[]);
     state.toggle_quick_look(LEFT);
     state.follow_preview();
     assert!(state.preview().is_some() && state.quick_look_open());

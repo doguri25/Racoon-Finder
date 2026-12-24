@@ -284,8 +284,11 @@ fn a_failed_backup_puts_back_the_windows_and_the_job_questions_that_were_open() 
         [Effect::Removal(RemovalWork::Run { backup: false })]
     );
 
-    // While it works nothing shows, and a question that comes meanwhile is kept, not lost.
+    // While it works nothing shows, and a question that comes meanwhile is kept, not lost. The
+    // system's quit does not cut it off (macOS).
     assert_eq!(state.modal(), None);
+    assert!(state.asks_before_end());
+    assert_eq!(state.quit_asked(true), []);
     state.question(question(9));
     assert_eq!(state.modal(), None);
 

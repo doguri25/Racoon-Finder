@@ -14,6 +14,8 @@ pub const SUPPORTED: bool = cfg!(target_os = "macos");
 const MOST_BYTES: usize = 64 * 1024;
 /// The most tags that are read of an item.
 const MOST_TAGS: usize = 100;
+/// The most letters that are taken of a tag's name.
+const MOST_LETTERS: usize = 255;
 
 /// The tags of the item at `path`, in their order; a final link's own. None for an item without
 /// any, or when they could not be read. The content of an item that only a cloud drive has is not
@@ -31,7 +33,7 @@ fn tag(text: &str) -> Option<Tag> {
         Some((name, number)) => (name, number.parse().map_or(TagColor::None, TagColor::of)),
         None => (text, TagColor::None),
     };
-    let name = name.trim();
+    let name: String = name.trim().chars().take(MOST_LETTERS).collect();
     (!name.is_empty()).then(|| Tag {
         name: name.into(),
         color,
@@ -269,6 +271,14 @@ mod tests {
     }
 
     #[test]
+    fn a_name_without_end_is_cut() {
+        let name = "가".repeat(1000);
+        let short = tag(&format!("{name}\n6")).unwrap();
+        assert_eq!(short.name.chars().count(), MOST_LETTERS);
+        assert_eq!(short.color, TagColor::Red);
+    }
+
+    #[test]
     fn what_is_no_list_gives_nothing() {
         assert_eq!(read(b""), None);
         assert_eq!(read(b"bplist00"), None);
@@ -338,6 +348,10 @@ mod tests {
         for _ in 0..1000 {
             assert_eq!(tags_of(&file).len(), 2);
         }
-        println!("1,000 items with tags: {:?}", since.elapsed());
+        let took = since.elapsed();
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("1,000 items with tags: {took:?}\n"),
+        );
     }
 }

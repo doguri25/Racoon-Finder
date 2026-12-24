@@ -8,6 +8,8 @@ pub mod clipboard;
 pub mod clones;
 pub mod cloud;
 pub mod desktop;
+#[cfg(target_os = "macos")]
+mod devices;
 pub mod direct;
 pub mod disk;
 pub mod dnd;

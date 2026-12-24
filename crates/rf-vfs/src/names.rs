@@ -8,8 +8,9 @@
 
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
+use std::path::Component;
 
-use rf_core::Os;
+use rf_core::{Os, VPath};
 use unicode_normalization::char::{canonical_combining_class, compose};
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
@@ -85,6 +86,26 @@ pub fn fold_name(name: &OsStr, folding: NameFolding) -> String {
     }
 }
 
+/// Whether `path` is `folder` or something in it on a file system that tells names apart by `folding`:
+/// a folder that the user typed in small letters is the same one there. A link that leads there is not
+/// followed. Of addresses that are not local every letter counts.
+pub fn is_within(path: &VPath, folder: &VPath, folding: NameFolding) -> bool {
+    if path.starts_with(folder) {
+        return true;
+    }
+    let (Some(path), Some(folder)) = (path.as_local(), folder.as_local()) else {
+        return false;
+    };
+    let mut parts = path.components();
+    let same = |one: Component<'_>, other: Component<'_>| {
+        fold_name(one.as_os_str(), folding) == fold_name(other.as_os_str(), folding)
+    };
+    folding.ignores_case()
+        && folder
+            .components()
+            .all(|part| parts.next().is_some_and(|other| same(part, other)))
+}
+
 /// `name` with its split letters joined: the jamo of a Hangul syllable (`ㅎㅏㄴ` as macOS writes `한`)
 /// and the marks after a letter. `None` when nothing in it is split, or when it is not Unicode.
 ///
@@ -148,6 +169,8 @@ pub(crate) const LOCAL_GUARD: NameFolding = NameFolding::of(Os::CURRENT).ignorin
 
 #[cfg(test)]
 mod tests {
+    use rf_core::Scheme;
+
     use super::*;
 
     /// 한글 composed (NFC) and decomposed (NFD).
@@ -156,6 +179,30 @@ mod tests {
 
     fn fold(name: &str, folding: NameFolding) -> String {
         fold_name(OsStr::new(name), folding)
+    }
+
+    #[test]
+    fn a_folder_holds_what_is_below_it_however_it_is_spelled() {
+        let folder = VPath::local(std::env::temp_dir().join("Usb")).unwrap();
+        let inside = |name: &str| {
+            let above = std::env::temp_dir().join(name);
+            VPath::local(above.join("a.txt")).unwrap()
+        };
+        for os in [Os::Windows, Os::MacOs, Os::Other] {
+            let folding = NameFolding::of(os);
+            let same = folding.ignores_case();
+            assert!(is_within(&folder, &folder, folding));
+            assert!(is_within(&inside("Usb"), &folder, folding));
+            assert_eq!(is_within(&inside("USB"), &folder, folding), same);
+            assert!(!is_within(&inside("Usb 2"), &folder, folding));
+            assert!(!is_within(&folder, &inside("Usb"), folding));
+        }
+        // An address has one spelling.
+        let place = |folder: &str| VPath::new(Scheme::Remote, "nas", &[folder]).unwrap();
+        let folding = NameFolding::of(Os::Windows);
+        let inside = place("films").join("a.mp4").unwrap();
+        assert!(is_within(&inside, &place("films"), folding));
+        assert!(!is_within(&inside, &place("Films"), folding));
     }
 
     #[test]
