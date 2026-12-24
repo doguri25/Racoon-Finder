@@ -7,6 +7,7 @@
 // scrolled to after a long jump.
 
 import { Theme } from "theme.slint";
+import { Tr } from "tr.slint";
 
 // What a drag is over: a pane's list, a pane's tab, a row of the tree, or the list of favorites
 // between its items (or its empty part).
@@ -74,6 +75,28 @@ export global LongPressRing {
     // Where the press is, in the window.
     in-out property <length> x;
     in-out property <length> y;
+}
+
+// The mark of a name whose letters are split (I18N-04), beside it: it looks like any other name,
+// and is another one to the programs of the other system. As wide as its word; a list has one that
+// does not show, for the room the names leave it.
+export component SplitTag inherits Rectangle {
+    width: word.preferred-width + 8px;
+    height: Theme.line(Theme.font-small);
+    border-width: 1px;
+    border-radius: 4px;
+    border-color: Theme.muted;
+
+    word := Text {
+        x: 4px;
+        height: parent.height;
+        text: Tr.split-tag;
+        font-family: Theme.font-list;
+        font-size: Theme.font-small;
+        color: Theme.muted;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
 }
 
 // Whether the pointer of a drag is still where a list last saw it (`saw`, from the list's own
@@ -148,6 +171,8 @@ export global ItemMenu {
     in property <bool> text;
     // It is one PDF file: PDF 뷰어로 보기.
     in property <bool> pdf;
+    // A folder is among the items, or a name with split Hangul letters: 풀어진 이름 합치기….
+    in property <bool> joins;
     // The system shares items through a picker of its own (macOS): 공유….
     in property <bool> shares;
     // The kinds of link 링크 만들기 ▸ offers, in order: a shortcut (an alias on macOS), a symbolic

@@ -15,9 +15,10 @@
 //! whether a right click shows Windows' menu first (`system_menu_first`, OPS-05) and whether the
 //! icon views show thumbnails (`show_thumbnails`, VIEW-09), whether a long press opens the menu
 //! (`long_press`, with its delay `long_press_ms`, PICK-02), whether the rows show checkboxes
-//! (`checkbox_select`, NAV-15), how the filter box takes its text (`filter_by`, FIND-01), what a copy or a move does about an item that fails
-//! (`on_error`, XFER-09), which transfers are read back, by what they are compared and which jobs run
-//! at the same time (`[transfers]`, XFER-08, XFER-02), where the destination picker starts (`pick_start`, PICK-05) and where
+//! (`checkbox_select`, NAV-15), whether they mark a name whose letters are split
+//! (`mark_split_names`, I18N-04), how the filter box takes its text (`filter_by`, FIND-01), what a copy or a move does about an item that fails
+//! (`on_error`, XFER-09), which transfers are read back, by what they are compared, which jobs run
+//! at the same time and whether copies join split names (`[transfers]`, XFER-08, XFER-02, I18N-04), where the destination picker starts (`pick_start`, PICK-05) and where
 //! a folder another program asks the app to open goes (`open_in`, WINX-05), and on Windows
 //! whether the app stands in for File Explorer (`replace_explorer`, WINX-01), Win+E too
 //! (`win_e`, WINX-07), with the key that escapes to File Explorer (`escape_key`, WINX-08), and
@@ -451,8 +452,12 @@ pub enum VerifyWith {
     Sha256,
 }
 
+/// Whether the lists mark split names when the user has not said (I18N-04): but on macOS, where nearly
+/// every Hangul name is split and none is in the way.
+pub const MARKS_SPLIT_NAMES: bool = !cfg!(target_os = "macos");
+
 /// How copies and moves are done (보기 ▸ 설정 ▸ 복사와 이동): the table `transfers` of the file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TransferSettings {
     #[serde(deserialize_with = "or_default")]
@@ -462,6 +467,23 @@ pub struct TransferSettings {
     /// Which long jobs run at the same time (XFER-02): `"auto"`, `"together"` or `"in-order"`.
     #[serde(deserialize_with = "or_default")]
     pub scheduling: Scheduling,
+    /// A copy to a disk of Windows joins the letters of split names (I18N-04).
+    #[serde(deserialize_with = "joined_or_default")]
+    pub compose_names: bool,
+}
+
+impl Default for TransferSettings {
+    /// Names are joined on macOS alone. Its own disks take both forms of a name for one, so that
+    /// nothing there tells the user that the other system will not; elsewhere they are two names,
+    /// and none is changed unasked.
+    fn default() -> TransferSettings {
+        TransferSettings {
+            verify: Verified::default(),
+            verify_with: VerifyWith::default(),
+            scheduling: Scheduling::default(),
+            compose_names: cfg!(target_os = "macos"),
+        }
+    }
 }
 
 impl TransferSettings {
@@ -874,6 +896,14 @@ pub struct Settings {
     /// The rows of 자세히, 목록 and 아이콘 start with a checkbox that selects them (NAV-15).
     #[serde(deserialize_with = "or_default")]
     pub checkbox_select: bool,
+    /// The lists mark a name whose letters are split (I18N-04): [`MARKS_SPLIT_NAMES`] in a file
+    /// without the key (0.11.0 and before) or with a value this version cannot read; not written
+    /// while it is that.
+    #[serde(
+        skip_serializing_if = "is_usual_mark",
+        deserialize_with = "mark_or_default"
+    )]
+    pub mark_split_names: bool,
     /// How the filter box takes its text (FIND-01): wildcards unless the file says `"text"` or
     /// `"regex"`. A file without the key (0.8.0 and before), or with a value this version cannot
     /// read, takes wildcards; not written while it does. A key added beside the others: the
@@ -1016,6 +1046,7 @@ impl Default for Settings {
             long_press: true,
             long_press_ms: LONG_PRESS_DEFAULT_MS,
             checkbox_select: false,
+            mark_split_names: MARKS_SPLIT_NAMES,
             filter_by: FilterBy::default(),
             on_error: OnError::default(),
             pick_start: PickStart::default(),
@@ -1488,6 +1519,33 @@ where
     let zoom = value.as_integer().and_then(|zoom| u16::try_from(zoom).ok());
     let zoom = zoom.filter(|zoom| TEXT_ZOOMS.contains(zoom));
     Ok(zoom.unwrap_or(TextSettings::default().zoom))
+}
+
+/// Whether copies join split names: as [`TransferSettings::default`] says, unless the file says.
+fn joined_or_default<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    let usual = TransferSettings::default().compose_names;
+    Ok(value.as_bool().unwrap_or(usual))
+}
+
+/// Whether split names are marked: [`MARKS_SPLIT_NAMES`], unless the file says.
+fn mark_or_default<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(value.as_bool().unwrap_or(MARKS_SPLIT_NAMES))
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde calls it with a reference"
+)]
+fn is_usual_mark(mark: &bool) -> bool {
+    *mark == MARKS_SPLIT_NAMES
 }
 
 /// Whether the names in archives are composed: as the system's own names are, where the file does
@@ -2058,6 +2116,7 @@ impl Settings {
             long_press: self.long_press,
             long_press_ms: self.long_press_ms,
             checkbox_select: self.checkbox_select,
+            mark_split_names: self.mark_split_names,
             filter_by: self.filter_by,
             on_error: self.on_error,
             pick_start: self.pick_start,
@@ -2993,23 +3052,47 @@ mod tests {
                 verify: Verified::Never,
                 verify_with: VerifyWith::Sha256,
                 scheduling: Scheduling::InOrder,
+                compose_names: true,
             },
             ..Settings::default()
         };
         settings.save(dir.path()).expect("saved");
         let file = dir.path().join(FILE_NAME);
         let text = std::fs::read_to_string(&file).expect("read");
-        let table = "[transfers]\nverify = \"never\"\nverify_with = \"sha256\"\nscheduling = \"in-order\"\n";
+        let table = "[transfers]\nverify = \"never\"\nverify_with = \"sha256\"\nscheduling = \"in-order\"\ncompose_names = true\n";
         assert!(text.contains(table), "{text}");
         assert_eq!(load(dir.path()), writable(settings));
         // One value this version cannot read costs no other, and neither does a missing one.
-        let text = "[transfers]\nverify = \"sometimes\"\nscheduling = \"together\"\n";
+        let text =
+            "[transfers]\nverify = \"sometimes\"\nscheduling = \"together\"\ncompose_names = 2\n";
         std::fs::write(&file, text).expect("written");
         let expected = TransferSettings {
             scheduling: Scheduling::Together,
             ..TransferSettings::default()
         };
         assert_eq!(load(dir.path()).settings.transfers, expected);
+    }
+
+    #[test]
+    fn whether_split_names_are_marked_is_kept() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(FILE_NAME);
+        // Not written while it is as usual: a 0.11.0 file saves as it did.
+        let usual = Settings::default().to_text().expect("the text");
+        assert!(!usual.contains("mark_split_names"), "{usual}");
+        let settings = Settings {
+            mark_split_names: !MARKS_SPLIT_NAMES,
+            ..Settings::default()
+        };
+        settings.save(dir.path()).expect("saved");
+        assert_eq!(load(dir.path()), writable(settings));
+        for text in ["theme = \"dark\"\n", "mark_split_names = \"some\"\n"] {
+            std::fs::write(&file, text).expect("written");
+            assert_eq!(
+                load(dir.path()).settings.mark_split_names,
+                MARKS_SPLIT_NAMES
+            );
+        }
     }
 
     #[test]

@@ -33,7 +33,7 @@ use rf_core::VPath;
 use rf_platform::dnd::DragMods;
 
 use super::drop_rule;
-use super::{AppState, Effect, Hover, load};
+use super::{AppState, Effect, Hover, Moved, load};
 use crate::dialogs::{Modal, NameDialog};
 use crate::format::folder_label;
 use crate::pick::Validity;
@@ -94,6 +94,8 @@ pub(super) struct Kept {
     pub(super) visited: [Option<VPath>; 2],
     /// The keyboard cursor, while it is in the group (and then on no row of the tree).
     pub(super) cursor: Option<RecentAt>,
+    /// The tabs that left a folder that was gone while a job ran (module `follow`).
+    pub(super) left: Vec<super::follow::Left>,
 }
 
 /// How the look at the folders stands.
@@ -707,6 +709,50 @@ impl AppState {
             return self.look_at_folders();
         }
         Vec::new()
+    }
+
+    /// The folders of the lists that every window shares, for the module `follow`: the favorites, the
+    /// recent folders and targets, and those that have a view.
+    pub(super) fn kept_folders(&self) -> impl Iterator<Item = VPath> {
+        let favorites = self.kept.favorites.iter().filter_map(Favorite::folder);
+        let recent = self.kept.recent.iter().chain(&self.recent).cloned();
+        favorites.chain(recent).chain(self.views.folders())
+    }
+
+    /// The folders of those lists are where `moved` says. A favorite that is called as its folder was
+    /// gets the new name.
+    pub(super) fn kept_follow(&mut self, moved: &Moved) -> Vec<Effect> {
+        self.views.follow(moved);
+        for list in [&mut self.kept.recent, &mut self.recent] {
+            let mut seen = HashSet::new();
+            for folder in &mut *list {
+                moved.apply(folder);
+            }
+            list.retain(|folder| seen.insert(folder.clone()));
+        }
+        for folder in self.kept.visited.iter_mut().flatten() {
+            moved.apply(folder);
+        }
+        if !self.kept.edited {
+            return Vec::new();
+        }
+        let name_of = |folder: &VPath| {
+            let name = folder.file_name();
+            name.map(|name| name.to_string_lossy().into_owned())
+        };
+        let list = self.kept.favorites.iter().map(|favorite| {
+            let Some((was, now)) = favorite
+                .folder()
+                .and_then(|was| Some((moved.now(&was)?, was)))
+                .map(|(now, was)| (was, now))
+            else {
+                return favorite.clone();
+            };
+            let as_folder = name_of(&was).is_some_and(|name| name == favorite.name);
+            let name = name_of(now).filter(|_| as_folder);
+            Favorite::new(name.unwrap_or_else(|| favorite.name.clone()), now)
+        });
+        self.keep(list.collect(), None)
     }
 
     /// Whether a worker found the recent folder or favorite `folder` gone: its row dims.

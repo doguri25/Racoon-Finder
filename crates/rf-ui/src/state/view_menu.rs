@@ -105,6 +105,7 @@ pub struct ViewMenuFacts {
     pub drag_default: i32,
     pub show_thumbnails: bool,
     pub checkbox_select: bool,
+    pub mark_split_names: bool,
     pub long_press: bool,
     pub long_press_ms: i32,
     pub move_undo_toast: bool,
@@ -178,6 +179,7 @@ impl Default for ViewMenuFacts {
             drag_default: 2,
             show_thumbnails: true,
             checkbox_select: false,
+            mark_split_names: true,
             long_press: true,
             long_press_ms: 500,
             move_undo_toast: true,
@@ -639,8 +641,8 @@ impl Maker<'_> {
             .collect()
     }
 
-    /// 설정: what a drop does, the long press and its time, the thumbnails, the checkboxes, the
-    /// failed items, the picker's start, where a folder another program asks the app to open goes
+    /// 설정: what a drop does, the long press and its time, the thumbnails, the checkboxes, the mark of
+    /// split names, the failed items, the picker's start, where a folder another program asks the app to open goes
     /// (each group of choices in one row, with the choices beside it), Windows' own menu first,
     /// and the way out of the app.
     fn settings(&self) -> Vec<MenuItem> {
@@ -653,6 +655,8 @@ impl Maker<'_> {
                 .checked_if(f.show_thumbnails),
             self.done("command:toggle-checkboxes", "select-checkboxes")
                 .checked_if(f.checkbox_select),
+            self.done("command:toggle-split-names", "view-split-names")
+                .checked_if(f.mark_split_names),
             MenuItem::separator(),
             MenuItem::submenu((self.word)("view-transfers"), self.transfers()),
             MenuItem::submenu(
@@ -760,8 +764,8 @@ impl Maker<'_> {
         items
     }
 
-    /// 복사와 이동: what they do about an item that fails, where their window starts, which are read back
-    /// and compared and by what, and which jobs run at the same time.
+    /// 복사와 이동: what they do about an item that fails, where their window starts, whether they join
+    /// split names, which are read back and compared and by what, and which jobs run at the same time.
     fn transfers(&self) -> Vec<MenuItem> {
         let t = self.f.transfers;
         let verify =
@@ -804,6 +808,8 @@ impl Maker<'_> {
                 .checked_if(self.f.ask_on_error),
             self.done("command:toggle-pick-start", "view-pick-from-last")
                 .checked_if(self.f.pick_from_last),
+            self.done("command:toggle-transfers-compose", "view-transfers-compose")
+                .checked_if(t.compose_names),
             MenuItem::separator(),
             MenuItem::submenu((self.word)("view-verify"), checks),
             MenuItem::submenu((self.word)("view-order"), orders),

@@ -18,3 +18,29 @@ name-is-dots = ‘.’ and ‘..’ can't be used as names
 
 names-quoted = “{ $name }”
 names-more = and { $count } more
+
+## Joining split names (I18N-04): the window that Join Split Names… of the menu opens, and the
+## notice at the end.
+
+compose-title = Join Split Names
+compose-button = Join
+# When $count of the items chosen have names of split Hangul letters.
+compose-names =
+    Join the split Hangul letters in { $count ->
+        [one] 1 name
+       *[other] { $count } names
+    }?
+    The letters and the files' contents stay the same, and you can undo it.
+# When the names chosen are all whole, and $count of the items are folders.
+compose-in-folders =
+    Find the names with split Hangul letters in { $count ->
+        [one] 1 folder
+       *[other] { $count } folders
+    } and join them?
+    The letters and the files' contents stay the same, and you can undo it.
+compose-inside = Join the names in the folders too
+compose-done = { $count ->
+        [one] 1 name joined
+       *[other] { $count } names joined
+    }
+compose-nothing = There are no names with split Hangul letters

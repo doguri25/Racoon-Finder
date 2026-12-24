@@ -16,6 +16,7 @@ history-redo-section = Can Be Redone ({ $count })
 ## The rows of the history (words::history_action): they show as "head: what was done".
 
 history-rename = Rename
+history-compose = Join Split Names
 history-move = Move
 history-copy = Copy
 history-unpack = Unpack

@@ -1748,6 +1748,7 @@ fn the_picker_and_a_drop_check_what_the_settings_say() {
         verify: Verified::Always,
         verify_with: VerifyWith::Sha256,
         scheduling: Scheduling::Together,
+        compose_names: true,
     };
     // The engine is told of the order at once.
     let told = Effect::Job(JobEffect::Schedule(Scheduling::Together));

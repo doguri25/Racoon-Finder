@@ -572,6 +572,14 @@ pub enum DeleteWhy {
 pub enum ConfirmPurpose {
     /// Delete these items for good.
     DeletePermanently(Vec<VPath>),
+    /// 풀어진 이름 합치기…, asked for in pane `side`: join the split letters of the names of these
+    /// items, and with `inside`, or [`Confirm::checked`], of all that is in the folders among
+    /// them.
+    ComposeNames {
+        items: Vec<VPath>,
+        inside: bool,
+        side: usize,
+    },
     /// Delete for good (`spec`) the copies an undo of the copy `record` could not send to the
     /// trash, which a worker has found as they were, with their originals.
     DeleteCopies {
@@ -747,6 +755,44 @@ impl Confirm {
         };
         let words = Spoken::new(words);
         Confirm::spoken(ConfirmPurpose::DeletePermanently(paths), true, words)
+    }
+
+    /// The question before the split letters of names are joined (I18N-04), of `items`, which pane
+    /// `side` has chosen: `split` of them have such names, and `folders` are folders. Names in the
+    /// folders are what its checkbox is about, on at first; when no name chosen is split, they are
+    /// all it is about.
+    pub fn compose_names(
+        items: Vec<VPath>,
+        split: &[VPath],
+        folders: &[VPath],
+        side: usize,
+    ) -> Confirm {
+        let in_folders = split.is_empty();
+        let words = Spoken::new(|| ConfirmWords {
+            title: words::compose_title().to_owned(),
+            message: if in_folders {
+                words::compose_in_folders(folders.len())
+            } else {
+                words::compose_names(split.len())
+            },
+            detail: words::names_line(if in_folders { folders } else { split }),
+            ok: words::compose_button().to_owned(),
+            check: if in_folders || folders.is_empty() {
+                String::new()
+            } else {
+                words::compose_inside().to_owned()
+            },
+            ..ConfirmWords::default()
+        });
+        let purpose = ConfirmPurpose::ComposeNames {
+            items,
+            inside: in_folders,
+            side,
+        };
+        Confirm {
+            checked: !in_folders && !folders.is_empty(),
+            ..Confirm::spoken(purpose, false, words)
+        }
     }
 
     /// The question before `file`, which is in an archive and runs as it opens, is opened.
@@ -969,6 +1015,10 @@ impl Confirm {
     pub fn job(&self) -> Option<JobSpec> {
         match &self.purpose {
             ConfirmPurpose::DeletePermanently(paths) => Some(permanent_delete(paths.clone())),
+            ConfirmPurpose::ComposeNames { items, inside, .. } => Some(JobSpec::ComposeNames {
+                items: items.clone(),
+                inside: *inside || self.checked,
+            }),
             ConfirmPurpose::DeleteCopies { spec, .. } => Some(JobSpec::DeleteCopies(spec.clone())),
             ConfirmPurpose::RetryDeleteForGood { spec, .. } => Some(JobSpec::Delete(spec.clone())),
             // On every system, the items the question counted, each while it is that very item:

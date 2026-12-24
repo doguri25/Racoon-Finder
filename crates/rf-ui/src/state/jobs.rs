@@ -26,6 +26,7 @@ use rf_jobs::{
 };
 use rf_vfs::{NameFolding, fold_name};
 
+use super::compose::renamed_items;
 use super::{AppState, Effect, MOVE_TOAST_TIME, RIGHT, ToastAction, UpdateWork};
 use crate::dialogs::{
     Confirm, ConfirmPurpose, ConflictChoice, ConflictQuestion, DeleteWhy, ErrorChoice,
@@ -100,6 +101,7 @@ impl AppState {
         TransferOptions {
             errors: self.error_policy(),
             verify: self.transfers.1.verify(mode),
+            compose: self.transfers.1.compose_names,
             ..TransferOptions::default()
         }
     }
@@ -570,6 +572,12 @@ impl AppState {
                 self.close();
                 spec.map(|spec| submit(spec, None)).into_iter().collect()
             }
+            ConfirmPurpose::ComposeNames { side, .. } => {
+                let (side, spec) = (*side, confirm.job());
+                self.close();
+                let submitted = spec.map(|spec| submit(spec, Some(side)));
+                submitted.into_iter().collect()
+            }
             // The retry is used up now that its question was answered yes, once for its job.
             ConfirmPurpose::RetryDeleteFromTrash { job, .. }
             | ConfirmPurpose::RetryDeleteForGood { job, .. } => {
@@ -924,8 +932,10 @@ impl AppState {
     /// The folders `folders` changed through a job of this window (a create, a rename, a
     /// delete, a transfer, an undo). The panes follow their folders' watches, and the tree
     /// follows a folder a pane shows through that pane's listing ([`AppState::loaded`]); the
-    /// tree's other listed nodes of these folders are listed again.
+    /// tree's other listed nodes of these folders are listed again, and a folder in the preview is
+    /// counted again.
     pub fn folders_changed(&mut self, folders: &[VPath]) -> Vec<Effect> {
+        let mut effects: Vec<Effect> = self.folder_preview_changed(folders).into_iter().collect();
         let mut hidden: HashSet<&VPath> = folders.iter().collect();
         for tab in self.panes.iter().flat_map(Pane::tabs) {
             if tab.lists(tab.location()) {
@@ -933,14 +943,15 @@ impl AppState {
             }
         }
         if hidden.is_empty() {
-            return Vec::new();
+            return effects;
         }
         let mut requests: Vec<LoadRequest> = Vec::new();
         for tree in &mut self.trees {
             requests.extend(tree.relist_folders(&hidden));
         }
         requests.extend(self.pick_tree.relist_folders(&hidden));
-        requests.into_iter().map(Effect::LoadChildren).collect()
+        effects.extend(requests.into_iter().map(Effect::LoadChildren));
+        effects
     }
 
     /// The job of `report` ended, of this window or another one: what it touched below the
@@ -951,7 +962,7 @@ impl AppState {
         if self.quitting || !self.panes.iter().flat_map(Pane::tabs).any(deep) {
             return Vec::new();
         }
-        let touched = touched_items(&report.spec, &report.outputs);
+        let touched = touched_items(report);
         let tabs = self
             .panes
             .iter_mut()
@@ -975,8 +986,10 @@ impl AppState {
         } = ended;
         // A move a drop made, and how many items it carried.
         let dragged = self.dragged_moves.remove(&report.id);
-        let touched = touched_folders(&report.spec, &report.outputs);
-        let mut effects = self.folders_changed(&touched);
+        // The folders it has renamed have their new names from here on.
+        let mut effects = self.follow_renames(&report, false);
+        let touched = touched_folders(&report);
+        effects.extend(self.folders_changed(&touched));
         effects.extend(self.items_changed(&report));
         effects.extend(self.archives_changed(&report));
         effects.extend(self.trash_changed(&report.spec));
@@ -1010,6 +1023,7 @@ impl AppState {
         }
         effects.extend(self.select_made_links(work, origin, &report, marks.as_deref()));
         effects.extend(self.select_unpacked(work, origin, &report, marks.as_deref()));
+        effects.extend(self.select_renamed(origin, &report, marks.as_deref()));
         let asked_again = self.walk_on(walk.as_ref(), &report, &mut effects);
         // What a paste made is selected in the pane it was asked in, as File Explorer does;
         // what it could not make (a failure) is not among its outputs.
@@ -1178,6 +1192,11 @@ impl AppState {
                 let undo = report.undo.clone().map(ToastAction::Undo);
                 (words::packed(&report.outputs, 0), undo)
             }
+            (Outcome::Completed, JobWork::Compose) => {
+                let names = report.done.files.saturating_add(report.done.dirs);
+                let undo = report.undo.clone().map(ToastAction::Undo);
+                (words::composed(names), undo)
+            }
             (Outcome::Completed, JobWork::Redo) => (words::outcome(Outcome::Completed, work), None),
             // Where the items went, with the undo that sends them back to the trash.
             (Outcome::Completed, JobWork::Restore) => return self.restore_toast(report),
@@ -1221,6 +1240,28 @@ impl AppState {
         let shows = |side: &usize| self.tab(*side).name_of(output).is_some();
         match [self.active, RIGHT - self.active].into_iter().find(shows) {
             Some(side) => self.select_outputs(side, slice::from_ref(output), marks),
+            None => Vec::new(),
+        }
+    }
+
+    /// The items whose split names were joined, or are split again, are selected in the pane that
+    /// asked for it; after an undo or a redo in the one that shows them, the active one first.
+    fn select_renamed(
+        &mut self,
+        origin: Option<usize>,
+        report: &JobReport,
+        marks: Option<&[(u64, u64)]>,
+    ) -> Vec<Effect> {
+        let Some(items) = renamed_items(report) else {
+            return Vec::new();
+        };
+        let shows = |side: &usize| {
+            let tab = self.tab(*side);
+            items.iter().any(|item| tab.name_of(item).is_some())
+        };
+        let sides = [self.active, RIGHT - self.active];
+        match origin.or_else(|| sides.into_iter().find(shows)) {
+            Some(side) => self.select_outputs(side, &items, marks),
             None => Vec::new(),
         }
     }
@@ -1615,6 +1656,7 @@ pub(super) fn top_level_count(spec: &JobSpec) -> usize {
         JobSpec::DeleteCopies(delete) => delete.copies.len(),
         JobSpec::MakeLink { links } => links.len(),
         JobSpec::Pack(pack) => pack.sources.len(),
+        JobSpec::ComposeNames { items, .. } => items.len(),
         JobSpec::Undo(record) => record.item_count(),
         _ => 1,
     }
@@ -1626,6 +1668,10 @@ fn record_paths(record: &UndoRecord) -> Vec<&VPath> {
         UndoRecord::Copied { created, .. } => created.iter().map(|item| &item.path).collect(),
         UndoRecord::Moved { moves, .. } => moves.iter().flat_map(|m| [&m.from, &m.to]).collect(),
         UndoRecord::Renamed { from, to } => vec![from, to],
+        UndoRecord::RenamedMany { items } => items
+            .iter()
+            .flat_map(|item| [&item.from, &item.to])
+            .collect(),
         UndoRecord::Created { path, .. } | UndoRecord::Removed { path, .. } => vec![path],
         UndoRecord::Trashed { items } | UndoRecord::Restored { items } => {
             items.iter().map(|item| &item.original).collect()
@@ -1638,11 +1684,10 @@ fn record_paths(record: &UndoRecord) -> Vec<&VPath> {
     }
 }
 
-/// The paths of the items a job of `spec` changed, made or took away, with `outputs`, the paths
-/// it made.
-fn touched_paths<'a>(spec: &'a JobSpec, outputs: &'a [VPath]) -> Vec<&'a VPath> {
-    let mut paths: Vec<&VPath> = outputs.iter().collect();
-    match spec {
+/// The paths of the items the job of `report` changed, made or took away.
+fn touched_paths(report: &JobReport) -> Vec<&VPath> {
+    let mut paths: Vec<&VPath> = report.outputs.iter().collect();
+    match &report.spec {
         JobSpec::Transfer(transfer) => {
             for item in &transfer.items {
                 paths.extend([&item.source, &item.target]);
@@ -1651,6 +1696,11 @@ fn touched_paths<'a>(spec: &'a JobSpec, outputs: &'a [VPath]) -> Vec<&'a VPath> 
         JobSpec::Delete(delete) => paths.extend(&delete.paths),
         JobSpec::DeleteCopies(delete) => paths.extend(delete.copies.iter().map(|c| &c.made.path)),
         JobSpec::Rename { from, to } => paths.extend([from, to]),
+        // What was in the folders among them as well.
+        JobSpec::ComposeNames { items, .. } => {
+            paths.extend(items);
+            paths.extend(report.undo.iter().flat_map(record_paths));
+        }
         JobSpec::MakeLink { links } => paths.extend(links.iter().map(|(_, at, _)| at)),
         // What an undo took away is in its record; what it put back is in its outputs.
         JobSpec::Undo(record) => paths.extend(record_paths(record)),
@@ -1679,40 +1729,36 @@ pub fn by_trash(paths: Vec<VPath>, supported: impl Fn(&VPath) -> bool) -> (Vec<V
     })
 }
 
-/// The folders a job of `spec` changed, with `outputs`, the paths it made: the folders of its
+/// The folders the job of `report` changed: the folders of its
 /// sources and targets, each once, and a transfer's targets themselves, which it merged into
 /// where a folder of the same name was there (the tree lists again only the folders it has
 /// listed, so a target that is a file, or a folder the job made, costs nothing).
-pub(super) fn touched_folders(spec: &JobSpec, outputs: &[VPath]) -> Vec<VPath> {
-    let targets: Vec<VPath> = match spec {
+pub(super) fn touched_folders(report: &JobReport) -> Vec<VPath> {
+    let targets: Vec<VPath> = match &report.spec {
         JobSpec::Transfer(transfer) => transfer.items.iter().map(|i| i.target.clone()).collect(),
         _ => Vec::new(),
     };
     let mut seen = HashSet::new();
     targets
         .into_iter()
-        .chain(
-            touched_paths(spec, outputs)
-                .into_iter()
-                .filter_map(VPath::parent),
-        )
+        .chain(touched_paths(report).into_iter().filter_map(VPath::parent))
         .filter(|folder| seen.insert(folder.clone()))
         .collect()
 }
 
-/// The items a job of `spec` touched, as [`touched_paths`] names them but for what a copy only
+/// The items the job of `report` touched, as [`touched_paths`] names them but for what a copy only
 /// read, each once, with the address it had when the job renamed it.
-pub(super) fn touched_items(spec: &JobSpec, outputs: &[VPath]) -> Vec<(VPath, Option<VPath>)> {
-    let renamed = match spec {
-        JobSpec::Rename { from, to } => Some((to, from)),
-        JobSpec::Undo(UndoRecord::Renamed { from, to }) => Some((from, to)),
-        _ => None,
-    };
-    let was = |path: &VPath| {
-        renamed
-            .filter(|(now, _)| *now == path)
-            .map(|(_, was)| was.clone())
-    };
+pub(super) fn touched_items(report: &JobReport) -> Vec<(VPath, Option<VPath>)> {
+    let spec = &report.spec;
+    let mut renamed: HashMap<&VPath, &VPath> = HashMap::new();
+    match (spec, &report.undo) {
+        (JobSpec::Rename { from, to }, _) => renamed.extend([(to, from)]),
+        (JobSpec::Undo(UndoRecord::Renamed { from, to }), _) => renamed.extend([(from, to)]),
+        (_, Some(UndoRecord::RenamedMany { items })) => {
+            renamed.extend(items.iter().map(|item| (&item.to, &item.from)));
+        }
+        _ => {}
+    }
     let read: HashSet<&VPath> = match spec {
         JobSpec::Transfer(transfer) if transfer.mode == TransferMode::Copy => {
             transfer.items.iter().map(|item| &item.source).collect()
@@ -1720,9 +1766,9 @@ pub(super) fn touched_items(spec: &JobSpec, outputs: &[VPath]) -> Vec<(VPath, Op
         _ => HashSet::new(),
     };
     let mut seen = HashSet::new();
-    touched_paths(spec, outputs)
+    touched_paths(report)
         .into_iter()
         .filter(|path| !read.contains(path) && seen.insert(*path))
-        .map(|path| (path.clone(), was(path)))
+        .map(|path| (path.clone(), renamed.get(path).copied().cloned()))
         .collect()
 }

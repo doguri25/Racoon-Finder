@@ -28,7 +28,8 @@
 //! A sound or a video plays, in quick look at once and in the panel when it is asked to (module
 //! [`playing`](super::playing)); of a video a picture is asked for once its facts show. One that
 //! changes on the disk while it shows (it is still being written) is asked for again, and shows as
-//! it was until the answer comes: what plays goes on.
+//! it was until the answer comes: what plays goes on. So is a folder once a job has changed something in
+//! it, which its own entry need not tell ([`AppState::folder_preview_changed`]).
 //!
 //! Quick look opens on Space (and ⌘Y on macOS; while a name is being typed Space types, see
 //! `keys::pane_command`) over the item, and takes every key while it shows
@@ -107,7 +108,7 @@ struct Shown {
     renewal: Renewal,
 }
 
-/// How far a sound or a video that changed while it shows is made anew.
+/// How far a sound, a video or a folder that changed while it shows is made anew.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Renewal {
     #[default]
@@ -353,6 +354,21 @@ impl AppState {
         }
         self.preview.shown = Some(shown);
         effects
+    }
+
+    /// A job changed what is in `folders`. The folder that shows is counted anew when that is it, or is in
+    /// it; it shows as it was meanwhile.
+    pub(super) fn folder_preview_changed(&mut self, folders: &[VPath]) -> Option<Effect> {
+        let shown = self.preview.shown.as_mut()?;
+        let path = &shown.target.path;
+        let counts = shown.target.kind == EntryKind::Dir
+            && folders.iter().any(|folder| folder.starts_with(path));
+        counts.then(|| {
+            shown.generation = next_generation();
+            shown.rest = Rest::Unasked;
+            shown.renewal = Renewal::Asked;
+            Effect::Preview(shown.request(Ask::First))
+        })
     }
 
     /// Asks for the size of the folder that shows, for a picture of a video, and for the frames of

@@ -67,6 +67,7 @@ impl AppState {
         self.set_long_press(settings.long_press);
         self.set_long_press_ms(settings.long_press_ms);
         self.set_checkbox_select(settings.checkbox_select);
+        self.set_mark_split_names(settings.mark_split_names);
         self.set_filter_by(settings.filter_by);
         self.set_photo_settings(settings.photos);
         self.set_text_settings(settings.text);
@@ -156,8 +157,9 @@ impl AppState {
     /// what it did, and the room left is read again. The window that started it tells of it
     /// (the toast, the selection, the notification).
     pub(super) fn other_job_ended(&mut self, report: &JobReport) -> Vec<Effect> {
-        let touched = super::jobs::touched_folders(&report.spec, &report.outputs);
-        let mut effects = self.folders_changed(&touched);
+        let mut effects = self.follow_renames(report, true);
+        let touched = super::jobs::touched_folders(report);
+        effects.extend(self.folders_changed(&touched));
         effects.extend(self.items_changed(report));
         effects.extend(self.archives_changed(report));
         effects.extend(self.trash_changed(&report.spec));

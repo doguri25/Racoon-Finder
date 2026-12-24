@@ -75,6 +75,8 @@ pub enum JobWork {
     /// A delete for good.
     Delete,
     Rename,
+    /// Joining the split letters of names (`JobSpec::ComposeNames`).
+    Compose,
     Create,
     /// Making links (`JobSpec::MakeLink`).
     Link,
@@ -108,6 +110,9 @@ impl JobWork {
                 DeleteMethod::Permanent => JobWork::Delete,
             };
         }
+        if matches!(spec, JobSpec::ComposeNames { .. }) {
+            return JobWork::Compose;
+        }
         match spec.kind() {
             JobKind::Copy => JobWork::Copy,
             JobKind::Move => JobWork::Move,
@@ -123,7 +128,7 @@ impl JobWork {
     }
 
     /// The work as the messages' `$work` selects it: `copy`, `move`, `unpack`, `pack`, `open`, `trash`,
-    /// `delete`, `rename`, `create`, `link`, `restore`, `undo`, `redo`, `other`.
+    /// `delete`, `rename`, `compose`, `create`, `link`, `restore`, `undo`, `redo`, `other`.
     fn arg(self) -> FluentValue<'static> {
         FluentValue::from(match self {
             JobWork::Copy => "copy",
@@ -134,6 +139,7 @@ impl JobWork {
             JobWork::Trash => "trash",
             JobWork::Delete => "delete",
             JobWork::Rename => "rename",
+            JobWork::Compose => "compose",
             JobWork::Create => "create",
             JobWork::Link => "link",
             JobWork::Restore => "restore",
@@ -163,6 +169,7 @@ impl JobWork {
             JobWork::Trash => "job-noun-trash",
             JobWork::Delete => "job-noun-delete",
             JobWork::Rename => "job-noun-rename",
+            JobWork::Compose => "job-noun-compose",
             JobWork::Create => "job-noun-create",
             JobWork::Link => "job-noun-link",
             JobWork::Restore => "job-noun-restore",
@@ -1846,6 +1853,7 @@ fn detail(spec: &JobSpec, folder: impl Fn(&VPath) -> String) -> String {
                 .collect::<Vec<_>>(),
         ),
         JobSpec::Rename { from, to } => format!("{} → {}", name_of(from), name_of(to)),
+        JobSpec::ComposeNames { items, .. } => items_named(&items.iter().collect::<Vec<_>>()),
         JobSpec::Create { parent, name, .. } => {
             format!("{} → {}", name.to_string_lossy(), folder(parent))
         }
@@ -2146,6 +2154,7 @@ pub fn undone(record: &UndoRecord) -> String {
         UndoRecord::Moved { .. } => JobWork::Move,
         UndoRecord::Trashed { .. } => JobWork::Trash,
         UndoRecord::Renamed { .. } => JobWork::Rename,
+        UndoRecord::RenamedMany { .. } => JobWork::Compose,
         UndoRecord::Created { .. } => JobWork::Create,
         UndoRecord::LinksMade { .. } => JobWork::Link,
         // The record of an undo, or one added after this was written.
@@ -2336,23 +2345,23 @@ pub fn history_action(record: &UndoRecord, redo: bool) -> String {
             t_static("history-rename"),
             format!("{} → {}", named(to), named(from)),
         ),
-        (UndoRecord::Moved { moves, .. }, false) => {
-            let moved: Vec<&VPath> = moves.iter().map(|m| &m.to).collect();
-            let into = moves.first().map(|m| folder_of(&m.to)).unwrap_or_default();
-            put(
-                t_static("history-move"),
-                format!("{} → {into}", items(&moved)),
-            )
+        // By the names that the job gave.
+        (UndoRecord::RenamedMany { items: renamed }, redo) => {
+            let joined: Vec<&VPath> = renamed
+                .iter()
+                .map(|item| if redo { &item.from } else { &item.to })
+                .collect();
+            put(t_static("history-compose"), items(&joined))
         }
-        (UndoRecord::Moved { moves, .. }, true) => {
-            let moved: Vec<&VPath> = moves.iter().map(|m| &m.from).collect();
-            let into = moves
-                .first()
-                .map(|m| folder_of(&m.from))
-                .unwrap_or_default();
+        (UndoRecord::Moved { moves, .. }, redo) => {
+            let moved: Vec<&VPath> = moves
+                .iter()
+                .map(|item| if redo { &item.from } else { &item.to })
+                .collect();
+            let into = moved.first().map(|path| folder_of(path));
             put(
                 t_static("history-move"),
-                format!("{} → {into}", items(&moved)),
+                format!("{} → {}", items(&moved), into.unwrap_or_default()),
             )
         }
         (UndoRecord::Copied { created, by, .. }, false) => {
@@ -2559,6 +2568,39 @@ pub fn delete_permanently_title() -> &'static str {
 /// The label of the button that deletes for good.
 pub fn delete_permanently_button() -> &'static str {
     t_static("delete-permanently-button")
+}
+
+/// The title of the window that asks before the split letters of names are joined (I18N-04).
+pub fn compose_title() -> &'static str {
+    t_static("compose-title")
+}
+
+/// Its button.
+pub fn compose_button() -> &'static str {
+    t_static("compose-button")
+}
+
+/// Its question when `n` of the items chosen have split names.
+pub fn compose_names(n: usize) -> String {
+    t("compose-names", &[("count", count(n))])
+}
+
+/// Its question when none has, for the names in the `n` folders among them.
+pub fn compose_in_folders(n: usize) -> String {
+    t("compose-in-folders", &[("count", count(n))])
+}
+
+/// Its checkbox: the names of all that is in the folders chosen too.
+pub fn compose_inside() -> &'static str {
+    t_static("compose-inside")
+}
+
+/// The notice of a job that joined the letters of `n` names, or found none to join.
+pub fn composed(n: u64) -> String {
+    match n {
+        0 => t_static("compose-nothing").to_owned(),
+        n => t("compose-done", &[("count", number(n))]),
+    }
 }
 
 /// The question before a permanent delete the user asked for (Shift+Delete): what goes and
@@ -5335,6 +5377,12 @@ mod tests {
             to: path("b"),
         };
         assert_eq!(JobWork::of(&rename), JobWork::Rename);
+        let compose = JobSpec::ComposeNames {
+            items: vec![path("a"), path("b")],
+            inside: true,
+        };
+        assert_eq!(JobWork::of(&compose), JobWork::Compose);
+        assert_eq!(job_detail(&compose), "항목 2개");
         let create = JobSpec::Create {
             parent: path("a"),
             name: OsString::from("새 폴더"),
@@ -5346,7 +5394,7 @@ mod tests {
         assert_eq!(JobWork::of(&undo), JobWork::Undo);
     }
 
-    const WORKS: [JobWork; 13] = [
+    const WORKS: [JobWork; 14] = [
         JobWork::Copy,
         JobWork::Move,
         JobWork::Unpack,
@@ -5355,6 +5403,7 @@ mod tests {
         JobWork::Trash,
         JobWork::Delete,
         JobWork::Rename,
+        JobWork::Compose,
         JobWork::Create,
         JobWork::Restore,
         JobWork::Undo,
@@ -5454,6 +5503,7 @@ mod tests {
             (JobWork::Trash, "휴지통으로 보내는 중"),
             (JobWork::Delete, "삭제 중"),
             (JobWork::Rename, "이름 바꾸는 중"),
+            (JobWork::Compose, "풀어진 이름 합치는 중"),
             (JobWork::Create, "만드는 중"),
             (JobWork::Undo, "되돌리는 중"),
             (JobWork::Redo, "다시 실행하는 중"),

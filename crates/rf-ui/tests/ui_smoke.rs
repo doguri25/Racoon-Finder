@@ -6839,6 +6839,7 @@ fn the_view_menu_s_settings_choose_what_a_drop_does() {
     window.set_show_extensions(false);
     window.set_move_undo_toast(false);
     window.set_show_thumbnails(false);
+    window.set_mark_split_names(false);
     window.set_long_press(false);
     window.set_long_press_ms(0);
     let marked_by = |item: &str| menu_marked(&window, item);
@@ -8441,6 +8442,7 @@ const ONE_FILE: MenuFacts = MenuFacts {
     photos: false,
     text: false,
     pdf: false,
+    joins: false,
 };
 const ONE_PROGRAM: MenuFacts = MenuFacts {
     runnable: true,
@@ -8458,6 +8460,7 @@ const ONE_FOLDER: MenuFacts = MenuFacts {
     photos: false,
     text: false,
     pdf: false,
+    joins: false,
 };
 const SEVERAL: MenuFacts = MenuFacts {
     one_file: false,
@@ -8471,6 +8474,7 @@ const SEVERAL: MenuFacts = MenuFacts {
     photos: false,
     text: false,
     pdf: false,
+    joins: false,
 };
 
 /// Sets what the item menu offers, as `AppState::item_menu` says it.
@@ -10025,6 +10029,7 @@ fn offer_everything_in(window: &MainWindow, lang: Lang) -> Localizer {
             photos: true,
             text: false,
             pdf: false,
+            joins: true,
         },
     );
     let menu = window.global::<ItemMenu<'_>>();
@@ -10882,6 +10887,77 @@ fn a_cut_item_tells_screen_readers_in_every_view() {
     models[0].set_cut(std::collections::HashSet::new());
     left_in(&window, &models, ViewMode::Details);
     assert_eq!(described("x.txt").as_deref(), Some(""));
+}
+
+/// A name whose Hangul letters are split looks as any other: a tag beside it, or on the picture of a
+/// larger icon, tells it, and so do screen readers.
+#[test]
+fn a_split_name_is_marked() {
+    let window = window();
+    let models = PaneModels::default();
+    let split = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.txt".to_owned();
+    let long = format!("{}{split}", "a long name ".repeat(20));
+    let mut pane = listed_pane(vec![
+        entry(&split, EntryKind::File, 10),
+        entry("한글.txt", EntryKind::File, 10),
+        entry(&long, EntryKind::File, 10),
+    ]);
+    // Top, left, right and bottom.
+    let place = |element: &ElementHandle| {
+        let (at, size) = (element.absolute_position(), element.size());
+        (at.y, at.x, at.x + size.width, at.y + size.height)
+    };
+    let row = |name: &str| labelled(&window, name, AccessibleRole::ListItem).remove(0);
+    let tags_in = |name: &str| -> Vec<_> {
+        let (top, left, right, bottom) = place(&row(name));
+        ElementHandle::find_by_element_type_name(&window, "SplitTag")
+            .filter(|tag| tag.computed_opacity() > 0.0 && tag.size().width > 0.0)
+            .map(|tag| place(&tag))
+            .filter(|tag| tag.0 >= top && tag.3 <= bottom && tag.1 >= left && tag.2 <= right)
+            .collect()
+    };
+    let described = |name: &str| row(name).accessible_description().unwrap_or_default();
+    let modes = [
+        ViewMode::Details,
+        ViewMode::List,
+        ViewMode::SmallIcons,
+        ViewMode::Tiles,
+        ViewMode::LargeIcons,
+        ViewMode::thumbnails(MIN_THUMB_SIZE),
+    ];
+    for mode in modes {
+        pane.active_tab_mut().set_view(FolderView {
+            mode,
+            ..FolderView::default()
+        });
+        for marks in [true, false] {
+            models.set_mark_split_names(marks);
+            window.set_left_pane(models.view(&pane, true));
+            for name in [&split, &long] {
+                let tags = tags_in(name);
+                assert_eq!(tags.len(), usize::from(marks), "{name} in {mode:?}");
+                let text = labelled(&window, name, AccessibleRole::Text).remove(0);
+                let text = place(&text);
+                for tag in tags {
+                    let beside = tag.1 >= text.2 || tag.3 <= text.0;
+                    assert!(beside, "{tag:?} on {text:?} in {mode:?}");
+                }
+                let says = if marks {
+                    "자모가 풀어진 이름"
+                } else {
+                    ""
+                };
+                assert_eq!(described(name), says, "{mode:?}");
+            }
+            assert_eq!(tags_in("한글.txt"), [], "{mode:?}");
+            assert_eq!(described("한글.txt"), "", "{mode:?}");
+        }
+    }
+    // One that was cut tells both.
+    models.set_mark_split_names(true);
+    models.set_cut(std::collections::HashSet::from([split.clone().into()]));
+    window.set_left_pane(models.view(&pane, true));
+    assert_eq!(described(&split), "잘라낸 항목, 자모가 풀어진 이름");
 }
 
 #[test]

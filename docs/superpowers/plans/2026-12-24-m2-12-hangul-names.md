@@ -16,7 +16,7 @@
 
 - **합치기는 붙이기만 한다.** NFC 변환은 호환 한자(`樂` U+F914 등)를 다른 글자로 바꾸는데, 그런 글자는 건드리지 않는다. 풀어진 자모와 결합 부호를 앞 글자에 붙이는 것만 한다. 한글은 결과가 NFC와 같다.
 - **복사할 때 합치기**(보기 ▸ 설정 ▸ 복사와 이동)는 macOS에서는 켜져 있고 다른 시스템에서는 꺼져 있다. macOS의 디스크는 두 이름을 하나로 치므로 합쳐도 달라지는 것이 없다. Windows에서는 다른 이름이 되므로 말없이 바꾸지 않는다: 표시를 보고 사용자가 합친다. 켜면 대상이 NTFS, ReFS, FAT, exFAT, SMB일 때만 듣는다(I18N-04). 같은 볼륨 안의 이동은 이름을 그대로 둔다.
-- **표시**는 이름 뒤의 작은 꼬리표 "자모"다. Windows와 Linux에서는 켜져 있고 macOS에서는 꺼져 있다: 거기서는 거의 모든 한글 이름이 그렇고 문제도 되지 않는다. 보기 ▸ 풀어진 한글 이름 표시로 바꾼다.
+- **표시**는 이름 뒤의 작은 꼬리표 "자모"다. Windows와 Linux에서는 켜져 있고 macOS에서는 꺼져 있다: 거기서는 거의 모든 한글 이름이 그렇고 문제도 되지 않는다. 보기 ▸ 설정 ▸ 풀어진 한글 이름 표시로 바꾼다.
 - **합치는 명령**은 "풀어진 한글 이름 합치기…"다. 고른 것 가운데 그런 이름이나 폴더가 있을 때만 오른쪽 클릭 메뉴에 보인다. 창에서 폴더 안까지 할지 고른다(폴더를 골랐으면 켜져 있다).
 - **합친 이름을 다른 항목이 이미 쓰고 있으면** 그 항목은 그대로 두고 실패로 알린다. 번호를 붙이지 않는다: 두 이름이 똑같아 보여서, 어느 것이 무엇인지 사용자가 봐야 한다.
 - **날짜와 시각은 시스템의 짧은 표기**로 한다(한국어 Windows는 `2026-12-24 오후 3:05`). 보기 ▸ 설정 ▸ 날짜와 크기에서 지금의 `2026-12-24 15:05`로 바꿀 수 있다. 무늬를 읽을 수 없거나 모르는 글자가 있으면 지금의 표기로 간다. 작업 로그와 파일 이름의 날짜는 언제나 지금의 표기다.
@@ -98,15 +98,17 @@
 
 ### Task 5: 화면
 
-**Files:** Create `crates/rf-ui/src/state/compose.rs`, `crates/rf-ui/ui/compose.slint`, `crates/rf-ui/i18n/{ko,en}/compose.ftl`. Modify `crates/rf-ui/src/{pane,words,settings,jobs,i18n}.rs`, `crates/rf-ui/src/state/{mod,menu,jobs,view_menu}.rs`, `crates/rf-ui/ui/{file-list,app,tr}.slint`.
+**Files:** Create `crates/rf-ui/src/state/{compose,follow}.rs`. Modify `crates/rf-ui/src/{pane,history,words,settings,jobs,dialogs}.rs`, `crates/rf-ui/src/state/{mod,shell,list_menus,jobs,beside,favorites,view_menu}.rs`, `crates/rf-ui/src/state/view/store.rs`, `crates/rf-ui/ui/{list-parts,app,tr}.slint`, `crates/rf-ui/i18n/{ko,en}/{names,jobs,history,ui}.ftl`, `crates/rf-platform/src/{fsops,watch/windows,trash/windows}.rs`.
 
 **Interfaces:**
 - Consumes: Task 3의 작업, Task 4의 옵션.
-- Produces: `FileRow.split: bool`과 꼬리표, `[view] mark_split_names`, `[transfers] compose_names`, 명령 `compose-names`, 창 `ComposeWindow`(고른 것 가운데 풀어진 이름의 수, "폴더 안의 이름도 합치기", 합치기·취소)
-- 끝나면 합친 항목이 새 이름으로 골라져 있고, 알림에 되돌리기가 있다. 합친 폴더를 보고 있던 탭과 즐겨찾기는 새 이름을 따라간다(이름 바꾸기가 하는 그대로).
+- Produces: `FileRow.split: bool`과 꼬리표, `[view] mark_split_names`, `[transfers] compose_names`, 명령 `compose-names`, 있는 확인 창의 새 물음 `ConfirmPurpose::ComposeNames`(고른 것 가운데 풀어진 이름의 수, "폴더 안의 이름도 합치기", 합치기·취소)
+- 끝나면 합친 항목이 새 이름으로 골라져 있고, 알림에 되돌리기가 있다.
+- **따라가기**(`state/follow.rs`): 전에는 보고 있는 폴더의 이름을 앱이 바꾸면 그 탭이 위의 폴더로 물러났다. 이제 작업이 끝난 보고(`Renamed`, `RenamedMany`; 되돌리기와 다시 하기도)에서 옛 경로 → 새 경로를 뽑아, 그 안을 보던 탭, 방문 기록, 즐겨찾기, 최근 폴더, 폴더마다의 보기 방식의 경로를 바꾼다. 작업이 끝나기 전에 폴더가 사라진 것을 안 탭은 물러난 자리를 적어 두었다가 되돌아온다. 다른 창의 작업도 같다. 경로를 하나씩 견주지 않고 탭의 경로와 그 위 폴더들만 표에서 찾으므로, 10만 개의 이름을 바꾼 보고에도 멈추지 않는다.
+- **Windows의 감시:** Windows는 안에 열린 것이 있는 폴더의 이름을 바꾸지 않는데, 앱의 감시가 그 폴더를 열고 있다. 그래서 `rename_no_replace`가 거절되면 그 아래의 감시만 잠깐 폴더를 놓고 다시 한다. 휴지통으로 보낼 때는 처음부터 놓는다. 그 뒤 감시는 그 자리에 폴더가 있으면 이어지고(놓친 것이 있을 수 있으므로 목록을 다시 읽는다), 없으면 끝난다.
 
-- [ ] **Step 1: 시험을 먼저 쓴다.** `a_split_name_is_marked`, `the_mark_can_be_turned_off`, `the_command_shows_only_when_there_is_something_to_join`, `the_window_says_how_many`, `a_tab_in_a_joined_folder_follows`, `the_joined_items_stay_selected`.
-- [ ] **Step 2:** 구현하고 통과시킨다. 앱에서 풀어진 이름 1만 개가 든 폴더로 해 보고 스크린숏으로 확인한다. 커밋 `feat: split names are marked and can be joined`.
+- [x] **Step 1: 시험을 먼저 쓴다.** `a_split_name_is_marked`(켜고 끄기까지), `the_command_shows_only_when_there_is_something_to_join`, `the_window_says_how_many`, `what_is_in_the_folders_is_joined_when_the_user_wants_it`, `the_joined_items_stay_selected`; `tests/follow.rs`의 일곱; `rf-platform`의 `a_folder_above_a_watched_one_can_be_renamed`, `a_watch_goes_on_after_a_rename_that_failed`, `watches_come_and_go_during_renames`, `a_folder_above_a_watched_one_goes_to_the_trash`.
+- [x] **Step 2:** 구현하고 통과시킨다. 앱에서 풀어진 이름 1만 개가 든 폴더로 해 보고 스크린숏으로 확인한다. 커밋 `feat: split names are marked and can be joined`.
 
 ### Task 6: 측정, 리뷰, 문서
 

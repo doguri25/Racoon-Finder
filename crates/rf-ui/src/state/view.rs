@@ -1058,6 +1058,16 @@ impl AppState {
         self.show_thumbnails = on;
     }
 
+    /// Whether the lists mark a name whose letters are split (보기 ▸ 설정 ▸ 풀어진 한글 이름 표시,
+    /// I18N-04).
+    pub fn mark_split_names(&self) -> bool {
+        self.mark_split_names
+    }
+
+    pub fn set_mark_split_names(&mut self, on: bool) {
+        self.mark_split_names = on;
+    }
+
     /// Shows or hides `column` in pane `side` (the head's menu, the 보기 menu's 열). A column
     /// the folder does not offer ([`Column::offered`]: the trash's elsewhere, a folder's in the
     /// trash) does not show there.

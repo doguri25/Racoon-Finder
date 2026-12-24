@@ -259,11 +259,10 @@ impl AppState {
         if self.quitting {
             return Vec::new();
         }
-        let (inside, files): (Vec<VPath>, Vec<VPath>) =
-            touched_items(&report.spec, &report.outputs)
-                .into_iter()
-                .flat_map(|(path, was)| std::iter::once(path).chain(was))
-                .partition(|path| path.holder().is_some());
+        let (inside, files): (Vec<VPath>, Vec<VPath>) = touched_items(report)
+            .into_iter()
+            .flat_map(|(path, was)| std::iter::once(path).chain(was))
+            .partition(|path| path.holder().is_some());
         let inside: HashSet<VPath> = inside.iter().map(VPath::outermost).collect();
         self.relist(|tab| {
             let place = tab.location();

@@ -1,5 +1,6 @@
 //! What 보기 ▸ 설정 ▸ 복사와 이동 changes: which transfers are read back and compared, by what
-//! (XFER-08), and which jobs run at the same time (XFER-02).
+//! (XFER-08), which jobs run at the same time (XFER-02), and whether copies join split names
+//! (I18N-04).
 
 use rf_jobs::Scheduling;
 
@@ -12,6 +13,15 @@ impl Controller {
     pub(super) fn transfer_settings(&self) -> Option<TransferSettings> {
         let state = self.state.borrow();
         state.as_ref().map(AppState::transfer_settings)
+    }
+
+    /// 풀어진 한글 이름 합치기 of the menu is turned on or off.
+    pub(super) fn toggle_transfers_compose(&self) {
+        self.update(|state| {
+            let mut settings = state.transfer_settings();
+            settings.compose_names = !settings.compose_names;
+            state.change_transfer_settings(settings)
+        });
     }
 
     /// The choice `name` of the group `group` of the menu was made

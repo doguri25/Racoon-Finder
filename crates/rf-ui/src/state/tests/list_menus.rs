@@ -437,6 +437,24 @@ fn items_have_the_ways_to_pack_them() {
     assert!(folder.iter().all(|item| item.title != "압축하기…"));
 }
 
+/// 풀어진 이름 합치기… is beside 이름 바꾸기, for what has such a name or may have one in it.
+#[test]
+fn split_names_are_joined_from_the_item_menu() {
+    let joins = |joins: bool| ListMenuFacts {
+        joins,
+        ..everything()
+    };
+    let items = row(&joins(true), WINDOWS);
+    let ids = ids(&items);
+    let at = ids.iter().position(|id| *id == "compose-names");
+    let at = at.expect("the item");
+    assert_eq!(ids[at - 1], "rename");
+    let item = titled(&items, "풀어진 이름 합치기…");
+    assert!(item.enabled);
+    let without = row(&joins(false), WINDOWS);
+    assert_eq!(without.len() + 1, items.len());
+}
+
 #[test]
 fn a_list_of_no_known_place_has_no_item_menu() {
     for place in [-1, 3] {

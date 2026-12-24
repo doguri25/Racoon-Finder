@@ -162,7 +162,7 @@ struct SystemAsked {
 /// What the item menu offers for the items it is for, besides what it always has.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "seven items of a menu, each shown or not"
+    reason = "the items of a menu, each shown or not"
 )]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct MenuFacts {
@@ -191,6 +191,8 @@ pub struct MenuFacts {
     pub text: bool,
     /// It is one PDF file: PDF 뷰어로 보기.
     pub pdf: bool,
+    /// A folder is among the items, or a name with split letters, on a disk: 풀어진 이름 합치기….
+    pub joins: bool,
 }
 
 /// What the item menu offers for `items`, on a system that runs a program as administrator or
@@ -219,6 +221,7 @@ pub fn menu_facts(items: &[(VPath, &Entry)], runs_as_admin: bool) -> MenuFacts {
         photos: false,
         text: false,
         pdf: false,
+        joins: false,
     }
 }
 
@@ -278,6 +281,7 @@ impl AppState {
         menu.photos = AppState::has_picture(&entries);
         menu.text = AppState::has_text(&entries);
         menu.pdf = AppState::has_pdf(&entries);
+        menu.joins = self.joins_names(side, &entries);
         let links = link_facts(
             Os::CURRENT,
             &entries,

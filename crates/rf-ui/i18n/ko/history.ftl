@@ -16,6 +16,7 @@ history-redo-section = 다시 실행할 수 있음 { $count }개
 ## 기록의 줄 (words::history_action): "머리: 한 일" 꼴로 보인다.
 
 history-rename = 이름 바꾸기
+history-compose = 풀어진 이름 합치기
 history-move = 이동
 history-copy = 복사
 history-unpack = 압축 풀기

@@ -139,6 +139,11 @@ impl PaneModels {
         self.rows.set_show_extensions(show);
     }
 
+    /// Marks the names whose letters are split, or not ([`FileRows::set_mark_split_names`]).
+    pub fn set_mark_split_names(&self, mark: bool) {
+        self.rows.set_mark_split_names(mark);
+    }
+
     /// Shows `image` as the thumbnail of the file at `path`, asked for at `size` pixels, while
     /// the pane shows its folder ([`FileRows::set_thumb`]); `row` is where the file was.
     pub fn set_thumb(
@@ -445,6 +450,9 @@ pub struct FileRows {
     tz: RefCell<TimeZone>,
     /// The names show their extensions (NAV-11): on until [`FileRows::set_show_extensions`].
     extensions: Cell<bool>,
+    /// A name whose letters are split has its mark (I18N-04): off until
+    /// [`FileRows::set_mark_split_names`].
+    marks_split: Cell<bool>,
     /// The names of the rows that show dimmed, cut to the clipboard ([`FileRows::set_cut`]).
     cut: RefCell<HashSet<OsString>>,
     /// The local folder of the rows, whose files' thumbnails show ([`FileRows::set_folder`]).
@@ -553,6 +561,7 @@ impl Default for FileRows {
             notify: ModelNotify::default(),
             tz: RefCell::new(TimeZone::UTC),
             extensions: Cell::new(true),
+            marks_split: Cell::new(false),
             cut: RefCell::default(),
             folder: RefCell::default(),
             parent: RefCell::default(),
@@ -578,6 +587,14 @@ impl FileRows {
     /// the rows are drawn again when that changes.
     pub fn set_show_extensions(&self, show: bool) {
         if self.extensions.replace(show) != show {
+            self.notify.reset();
+        }
+    }
+
+    /// Marks the names whose letters are split (`mark`) or not, in every view, from now on; the rows
+    /// are drawn again when that changes.
+    pub fn set_mark_split_names(&self, mark: bool) {
+        if self.marks_split.replace(mark) != mark {
             self.notify.reset();
         }
     }
@@ -900,6 +917,7 @@ impl Model for FileRows {
             self.extensions.get(),
         );
         file.cut = shown.cut;
+        file.split = self.marks_split.get() && rf_vfs::composed(&shown.entry.name).is_some();
         file.path = self.folder_of(&shown.entry);
         self.tell_facts(&mut file, &shown.entry);
         if let Some((info, fill)) = self.drives.borrow().get(&shown.entry.name) {
@@ -1468,6 +1486,8 @@ pub fn file_row(entry: &Entry, selected: bool, tz: &TimeZone, show_extensions: b
         selected,
         hidden: entry.attributes.contains(Attributes::HIDDEN),
         cut: false,
+        // The list looks at it where it marks such names ([`FileRows::set_mark_split_names`]).
+        split: false,
         thumb: slint::Image::default(),
     }
 }
@@ -2438,6 +2458,7 @@ pub fn show_item_menu(window: &MainWindow, facts: MenuFacts) {
     menu.set_photos(facts.photos);
     menu.set_text(facts.text);
     menu.set_pdf(facts.pdf);
+    menu.set_joins(facts.joins);
 }
 
 /// Gives the item menu its 링크 만들기 ▸: the kinds of link `links` offers, named for `os`.

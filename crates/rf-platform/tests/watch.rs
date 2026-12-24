@@ -1,8 +1,9 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use rf_core::{Error, ErrorKind, Scheme, VPath};
-use rf_platform::{DirEvent, watch_dir};
+use rf_platform::{DirEvent, rename_no_replace, watch_dir};
 
 #[test]
 fn reports_a_new_file() {
@@ -100,6 +101,90 @@ fn a_change_right_after_the_start_is_reported() {
         );
         assert!(seen, "round {round}: no event for a file made at once");
     }
+}
+
+/// Windows renames no folder that has something open in it, and a watched folder is open: the watches of
+/// this program are not in the way of its own rename.
+#[test]
+fn a_folder_above_a_watched_one_can_be_renamed() {
+    let t = tempfile::tempdir().unwrap();
+    let (old, new) = (t.path().join("old"), t.path().join("new"));
+    let deep = old.join("a").join("b");
+    std::fs::create_dir_all(&deep).unwrap();
+    let (_above, _) = watch_channel(t.path());
+    let (_itself, _) = watch_channel(&old);
+    let (_below, _) = watch_channel(&old.join("a"));
+    let (_deep, rx) = watch_channel(&deep);
+    if cfg!(windows) {
+        // What it is about: a rename that knows nothing of the watches is refused.
+        let refused = std::fs::rename(&old, &new).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+    let path = |path: &std::path::Path| VPath::local(path).unwrap();
+    rename_no_replace(&path(&old), &path(&new)).unwrap();
+    assert!(new.join("a").join("b").is_dir());
+    if cfg!(windows) {
+        assert!(recv_until(&rx, |event| *event == DirEvent::Ended));
+    }
+}
+
+/// A rename that fails all the same leaves the watches as they were: each says that it may have missed
+/// something, and goes on.
+#[cfg(windows)]
+#[test]
+fn a_watch_goes_on_after_a_rename_that_failed() {
+    let t = tempfile::tempdir().unwrap();
+    let old = t.path().join("old");
+    let (watched, other) = (old.join("watched"), old.join("other"));
+    std::fs::create_dir_all(&watched).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("open"), "").unwrap();
+    let (_watch, rx) = watch_channel(&watched);
+    // Open as another program has it.
+    let open = std::fs::File::open(other.join("open")).unwrap();
+    let path = |path: &std::path::Path| VPath::local(path).unwrap();
+    let to = path(&t.path().join("new"));
+    assert!(rename_no_replace(&path(&old), &to).is_err());
+    assert!(recv_until(&rx, |event| *event == DirEvent::Overflow));
+    std::fs::write(watched.join("later"), "").unwrap();
+    let told = DirEvent::Changed("later".into());
+    assert!(recv_until(&rx, |event| *event == told));
+    drop(open);
+    rename_no_replace(&path(&old), &to).unwrap();
+    assert!(recv_until(&rx, |event| *event == DirEvent::Ended));
+}
+
+/// Watches start and end while folders above them are renamed.
+#[test]
+fn watches_come_and_go_during_renames() {
+    finishes_in_time(|| {
+        let t = tempfile::tempdir().unwrap();
+        let names = ["one", "two"].map(|name| t.path().join(name));
+        std::fs::create_dir_all(names[0].join("in").join("deep")).unwrap();
+        let paths = names.each_ref().map(|name| VPath::local(name).unwrap());
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for name in names.iter().chain(&names) {
+                scope.spawn(|| {
+                    let folder = VPath::local(name.join("in").join("deep")).unwrap();
+                    while !done.load(Ordering::SeqCst) {
+                        drop(watch_dir(&folder, Box::new(|_| {})));
+                    }
+                });
+            }
+            for _ in 0..50 {
+                // One that a watch begins below at that moment is refused.
+                let _ = rename_no_replace(&paths[0], &paths[1]);
+                let _ = rename_no_replace(&paths[1], &paths[0]);
+            }
+            done.store(true, Ordering::SeqCst);
+        });
+        // None of them is in the way any more.
+        if names[0].exists() {
+            rename_no_replace(&paths[0], &paths[1]).unwrap();
+        }
+        rename_no_replace(&paths[1], &paths[0]).unwrap();
+    });
 }
 
 #[test]

@@ -72,6 +72,17 @@ impl<P> History<P> {
         Some(next)
     }
 
+    /// Takes the folder that [`History::visit`] recorded last back out: where Back goes now is the
+    /// folder before it. For a visit that is to count as none.
+    pub fn unvisit(&mut self) -> Option<P> {
+        self.back.pop()
+    }
+
+    /// Every folder, to change it in its place (one that has got another name).
+    pub fn places_mut(&mut self) -> impl Iterator<Item = &mut P> {
+        self.back.iter_mut().chain(&mut self.forward)
+    }
+
     /// Whether [`History::go_back`] has a folder to give.
     pub fn can_back(&self) -> bool {
         !self.back.is_empty()

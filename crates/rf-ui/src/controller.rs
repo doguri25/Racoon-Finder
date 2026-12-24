@@ -2781,6 +2781,7 @@ impl Controller {
             state.set_long_press(settings.long_press);
             state.set_long_press_ms(settings.long_press_ms);
             state.set_checkbox_select(settings.checkbox_select);
+            state.set_mark_split_names(settings.mark_split_names);
             state.set_filter_by(settings.filter_by);
             state.set_archive_settings(settings.archives);
             state.set_photo_settings(settings.photos);
@@ -4072,6 +4073,12 @@ impl Controller {
                     Vec::new()
                 });
             }
+            "toggle-split-names" => {
+                self.update(|state| {
+                    state.set_mark_split_names(!state.mark_split_names());
+                    Vec::new()
+                });
+            }
             "filter-wildcards" => self.filter_by(FilterBy::Wildcards),
             "filter-text" => self.filter_by(FilterBy::Text),
             "filter-regex" => self.filter_by(FilterBy::Regex),
@@ -4117,6 +4124,7 @@ impl Controller {
             "folder-more-options" => return self.update(|state| state.more_options(true)),
             "share" => return self.update(AppState::share),
             "add-favorite" => return self.update(AppState::favorite_add_selected),
+            "compose-names" => return self.update(AppState::compose_asked),
             "paste-move-into" => return self.update(|state| state.paste_from_menu(true)),
             "remove-app" | "open-uninstaller" => return self.update(AppState::removal_asked),
             "new-file" => return self.update(AppState::new_file),
@@ -4885,6 +4893,7 @@ impl Controller {
             for side in [LEFT, RIGHT] {
                 let pane = &state.panes()[side];
                 self.panes[side].set_show_extensions(state.show_extensions());
+                self.panes[side].set_mark_split_names(state.mark_split_names());
                 self.show_cut(state, side);
                 self.panes[side].set_drives(pane.active_tab().location(), state.places());
                 let mut view = self.panes[side].view_with(
@@ -4928,6 +4937,7 @@ impl Controller {
             window.set_long_press(state.long_press());
             window.set_long_press_ms(i32::from(state.long_press_ms()));
             window.set_checkbox_select(state.checkbox_select());
+            window.set_mark_split_names(state.mark_split_names());
             window.set_filter_by(ui_bridge::filter_by_number(state.filter_by()));
             window.set_filter_wrong(state.filter_wrong());
             window.set_system_menu_first(state.system_menu_first());

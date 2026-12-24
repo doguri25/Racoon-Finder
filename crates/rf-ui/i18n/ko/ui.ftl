@@ -27,6 +27,7 @@ command-new-folder = 새 폴더
 command-copy-to = 복사…
 command-move-to = 이동…
 command-rename = 이름 바꾸기
+command-compose-names = 풀어진 이름 합치기…
 command-undo = 되돌리기
 command-redo = 다시 실행
 command-cut = 잘라내기
@@ -220,6 +221,7 @@ view-drop-copy = 복사
 view-drop-system = OS 방식
 view-drop-ask = 매번 묻기
 view-show-thumbnails = 썸네일 보이기
+view-split-names = 풀어진 한글 이름 표시
 view-long-press-menu = 길게 누르기
 view-long-press = 길게 눌러 메뉴 열기
 view-long-press-300 = 길게 누르기 시간: 300 ms
@@ -231,6 +233,7 @@ view-move-undo-toast = 끌어서 옮긴 뒤 되돌리기 알림
 view-transfers = 복사와 이동
 view-ask-on-error = 복사·이동 오류는 파일마다 묻기
 view-pick-from-last = 복사·이동 창을 최근 위치의 첫 폴더로 열기
+view-transfers-compose = 복사할 때 풀어진 한글 이름 합치기
 view-verify = 복사한 뒤 확인
 view-verify-moves = 이동할 때만
 view-verify-always = 복사와 이동 모두
@@ -331,6 +334,9 @@ list-items = 항목 목록
 list-select-all = 모든 항목 선택
 # 화면 읽기 프로그램이 이름 뒤에 듣는 말.
 row-cut = 잘라낸 항목
+row-split = 자모가 풀어진 이름
+# 자모가 풀어진 이름 옆의 꼬리표. 짧아야 합니다.
+split-tag = 자모
 
 ## 탭
 

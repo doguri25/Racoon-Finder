@@ -673,6 +673,7 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         photos: menu.get_photos(),
         text: menu.get_text(),
         pdf: menu.get_pdf(),
+        joins: menu.get_joins(),
         shares: menu.get_shares(),
         links: menu
             .get_links()
@@ -769,6 +770,7 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
         drag_default: window.get_drag_default(),
         show_thumbnails: window.get_show_thumbnails(),
         checkbox_select: window.get_checkbox_select(),
+        mark_split_names: window.get_mark_split_names(),
         long_press: window.get_long_press(),
         long_press_ms: window.get_long_press_ms(),
         move_undo_toast: window.get_move_undo_toast(),

@@ -278,8 +278,12 @@ impl AppState {
         self.remember_target(target);
         match spec {
             Ok(mut spec) => {
-                let TransferOptions { errors, verify, .. } = self.transfer_options(spec.mode);
-                (spec.options.errors, spec.options.verify) = (errors, verify);
+                // The window chose what is done about names taken; the rest is 보기 ▸ 설정's.
+                spec.options = TransferOptions {
+                    conflict: spec.options.conflict,
+                    symlinks: spec.options.symlinks,
+                    ..self.transfer_options(spec.mode)
+                };
                 vec![submit(JobSpec::Transfer(spec), Some(origin))]
             }
             Err(error) => vec![Effect::Notice(words::cannot_transfer(error.kind()))],

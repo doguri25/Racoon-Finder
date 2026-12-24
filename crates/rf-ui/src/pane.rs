@@ -42,7 +42,7 @@ use crate::facts::Known;
 use crate::history::{History, Way};
 use crate::loader::{LoadEvent, LoadRequest};
 use crate::selection::Selection;
-use crate::state::FolderView;
+use crate::state::{FolderView, Moved};
 use crate::words;
 
 /// How long after a key the next one still adds to the type-to-select prefix (NAV-14).
@@ -669,6 +669,35 @@ impl Tab {
         Some(self.load(previous))
     }
 
+    /// The tab is in the folder before this one as if it had never left it: Forward does not lead
+    /// here. Nothing is listed; the next request brings the rows.
+    pub fn take_back(&mut self) {
+        if let Some(previous) = self.history.unvisit() {
+            self.load(previous);
+        }
+    }
+
+    /// The folders the tab keeps: where it is, the one it stands in for, and those of its history.
+    fn places(&self) -> impl Iterator<Item = &VPath> {
+        places_of(&self.location, &self.history).chain(&self.stands_in_for)
+    }
+
+    /// The folders the tab keeps are where `moved` says. When the one it shows has moved, the request
+    /// that lists it there; the rows and the selection stay until then, as on a reload.
+    fn follow(&mut self, moved: &Moved) -> Option<LoadRequest> {
+        for place in self.history.places_mut() {
+            moved.apply(&mut place.folder);
+        }
+        if let Some(folder) = &mut self.stands_in_for {
+            moved.apply(folder);
+        }
+        // The view is the same folder's.
+        if let Some((folder, _)) = &mut self.view_for {
+            moved.apply(folder);
+        }
+        moved.apply(&mut self.location).then(|| self.reload())
+    }
+
     /// Goes to the folder after this one; `None` when there is none.
     pub fn go_forward(&mut self) -> Option<LoadRequest> {
         let next = self.history.go_forward(self.place())?;
@@ -1256,6 +1285,30 @@ impl Pane {
         &mut self.tabs
     }
 
+    /// The folders that the tabs keep, those of the closed ones too.
+    pub(crate) fn places(&self) -> impl Iterator<Item = &VPath> {
+        let closed = self
+            .closed
+            .iter()
+            .flat_map(|closed| places_of(&closed.place.folder, &closed.history));
+        self.tabs.iter().flat_map(Tab::places).chain(closed)
+    }
+
+    /// The folders that the tabs keep are where `moved` says. The requests that list the folders shown
+    /// again, each with the generation of its tab's listing before.
+    pub(crate) fn follow(&mut self, moved: &Moved) -> Vec<(u64, LoadRequest)> {
+        for closed in &mut self.closed {
+            moved.apply(&mut closed.place.folder);
+            for place in closed.history.places_mut() {
+                moved.apply(&mut place.folder);
+            }
+        }
+        self.tabs
+            .iter_mut()
+            .filter_map(|tab| Some((tab.generation, tab.follow(moved)?)))
+            .collect()
+    }
+
     /// The position of the tab that shows.
     pub fn active(&self) -> usize {
         self.active
@@ -1473,6 +1526,17 @@ impl Pane {
         }
         Handled::Applied { tab }
     }
+}
+
+/// The folder `here` and those of `history`.
+fn places_of<'a>(
+    here: &'a VPath,
+    history: &'a History<TabPlace>,
+) -> impl Iterator<Item = &'a VPath> {
+    let visited = [Way::Back, Way::Forward]
+        .into_iter()
+        .flat_map(|way| history.list(way));
+    std::iter::once(here).chain(visited.map(|place| &place.folder))
 }
 
 /// `path` and the folders above it, the root first: the pieces of a tab's path row. An archive is

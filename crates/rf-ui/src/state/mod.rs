@@ -54,8 +54,8 @@ use crate::preview::PreviewRequest;
 use crate::properties::MeasureRequest;
 use crate::selection::Pick;
 use crate::settings::{
-    DragDefault, FilterBy, Found, OnError, OpenIn, PdfSettings, PhotoSettings, PickStart, Session,
-    SessionPane, TextSettings, TransferSettings, Waiting,
+    DragDefault, FilterBy, Found, MARKS_SPLIT_NAMES, OnError, OpenIn, PdfSettings, PhotoSettings,
+    PickStart, Session, SessionPane, TextSettings, TransferSettings, Waiting,
 };
 use crate::tree::{NodeId, Tree};
 use crate::words;
@@ -64,12 +64,14 @@ mod address;
 mod archive;
 mod beside;
 mod clipboard;
+mod compose;
 mod copies;
 mod deep;
 mod drag;
 pub mod drop_rule;
 mod favorites;
 pub mod finding;
+mod follow;
 mod jobs;
 mod layout;
 mod links;
@@ -133,6 +135,7 @@ pub use drag::{
     dropped_effect,
 };
 pub use favorites::{RECENT_FOLDERS, RecentAt, Unkept};
+pub(crate) use follow::Moved;
 pub use jobs::by_trash;
 use layout::Step;
 pub use layout::{
@@ -405,6 +408,14 @@ pub enum Effect {
     FindPlaces,
 }
 
+/// What both panes show at the start.
+fn shows(show_hidden: bool) -> VisibilityFilter {
+    VisibilityFilter {
+        show_hidden,
+        ..VisibilityFilter::default()
+    }
+}
+
 /// The pane of `saved`, its tabs pinned as they were and the one that showed showing, at
 /// `default` when it kept no tab; the requests of their listings go to `effects`.
 fn restored_pane(
@@ -585,6 +596,8 @@ pub struct AppState {
     system_menu_first: bool,
     /// The icon views show the files' thumbnails (보기 ▸ 설정, VIEW-09).
     show_thumbnails: bool,
+    /// The lists mark a name whose letters are split (I18N-04).
+    mark_split_names: bool,
     /// A press held on a row opens its menu (보기 ▸ 설정, PICK-02), and for how many
     /// milliseconds (module `pointer`).
     long_press: bool,
@@ -694,10 +707,7 @@ impl AppState {
         waiting: &[Waiting],
         home: Option<VPath>,
     ) -> (AppState, Vec<Effect>) {
-        let filter = VisibilityFilter {
-            show_hidden: session.show_hidden,
-            ..VisibilityFilter::default()
-        };
+        let filter = shows(session.show_hidden);
         let [left_saved, right_saved] = session.panes;
         let mut effects = Vec::new();
         let mut panes = [(left_saved, left), (right_saved, right)]
@@ -754,6 +764,7 @@ impl AppState {
             retried_jobs: HashSet::new(),
             system_menu_first: false,
             show_thumbnails: true,
+            mark_split_names: MARKS_SPLIT_NAMES,
             long_press: true,
             long_press_ms: crate::settings::LONG_PRESS_DEFAULT_MS,
             checkbox_select: false,
@@ -1587,7 +1598,10 @@ impl AppState {
             return Vec::new();
         };
         let to_parent = ancestors(path).contains(&target);
-        let mut effects = vec![Effect::Load(tab.navigate(target))];
+        let id = tab.id();
+        let mut effects = vec![Effect::Load(tab.navigate(target.clone()))];
+        // A job may be giving the folder another name.
+        self.note_left(id, path, &target);
         // Navigation sync cannot open in it the folders it waited to open there: it turns off
         // when the tab shows.
         let sync_lost = self.sync_wait_vanished(generation) && shown;

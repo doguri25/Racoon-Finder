@@ -88,6 +88,7 @@ fn the_item_menu_offers_what_the_items_take() {
             photos: false,
             text: false,
             pdf: false,
+            joins: false,
         }
     );
     // A program runs as administrator where the system does that.
@@ -112,7 +113,12 @@ fn the_item_menu_offers_what_the_items_take() {
     state.row_menu(LEFT, 1);
     assert!(state.item_menu().one_file);
     state.row_menu(LEFT, 0);
-    assert_eq!(state.item_menu(), menu_facts(&one("docs", &docs), false));
+    // In a folder there may be split names to join.
+    let joins = MenuFacts {
+        joins: true,
+        ..menu_facts(&one("docs", &docs), false)
+    };
+    assert_eq!(state.item_menu(), joins);
     // On a selected row, for the whole selection.
     choose(&mut state, &[1, 2]);
     state.row_menu(LEFT, 2);
@@ -419,6 +425,7 @@ fn a_link_gets_what_a_file_and_a_folder_get_and_the_worker_finds_which() {
             photos: false,
             text: false,
             pdf: false,
+            joins: false,
         }
     );
     choose(&mut state, &[link]);

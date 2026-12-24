@@ -85,6 +85,24 @@ fn trashes_a_directory_tree() {
     purge(&location);
 }
 
+/// What this program watches in a folder does not keep the folder out of the trash.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_folder_above_a_watched_one_goes_to_the_trash() {
+    let t = tempfile::tempdir().unwrap();
+    let d = unique(t.path(), "");
+    let watched = d.join("inner").join("deep");
+    std::fs::create_dir_all(&watched).unwrap();
+    let watched = VPath::local(watched).unwrap();
+    let _watch = rf_platform::watch_dir(&watched, Box::new(|_| {})).unwrap();
+    let location = move_to_trash(&VPath::local(&d).unwrap())
+        .unwrap()
+        .expect("trash location");
+    assert!(!d.exists());
+    assert!(location.join("inner").join("deep").is_dir());
+    purge(&location);
+}
+
 #[cfg(windows)]
 #[test]
 fn long_path_is_never_deleted_permanently() {

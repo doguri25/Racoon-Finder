@@ -340,6 +340,52 @@ fn a_folder_shows_its_count_and_then_its_size() {
     assert_eq!(state.follow_preview(), [Effect::StopPreview]);
 }
 
+/// What a job did in the folder that shows need not change the folder's own entry: it is counted again.
+#[test]
+fn a_folder_is_counted_again_when_a_job_changed_what_is_in_it() {
+    let (mut state, effects) = with_panel(mixed(), vec![]);
+    let answer = |state: &mut AppState, to: &PreviewRequest, content| {
+        let generation = to.generation;
+        state.previewed(
+            Previewed {
+                generation,
+                content,
+            },
+            Instant::now(),
+        );
+        state.follow_preview()
+    };
+    let size = the_preview(&answer(
+        &mut state,
+        &the_preview(&effects),
+        holding(3, None),
+    ));
+    assert_eq!(answer(&mut state, &size, holding(3, Some(70))), []);
+    let shown = folder("a").join("d1").unwrap();
+    // Next to it, and above it.
+    for other in [folder("a"), folder("a").join("d2").unwrap()] {
+        assert_eq!(state.folder_preview_changed(&[other]), None);
+    }
+    for changed in [shown.clone(), shown.join("deep").unwrap()] {
+        let asked = state.folders_changed(&[changed]);
+        let first = the_preview(&asked);
+        assert_eq!((&first.path, first.ask), (&shown, Ask::First));
+        // It shows as it was until then, and an answer to an older request is none.
+        let content = |state: &AppState| state.preview().and_then(|shown| shown.content.cloned());
+        assert_eq!(content(&state), Some(holding(3, Some(70))));
+        assert_eq!(state.follow_preview(), []);
+        assert_eq!(answer(&mut state, &size, holding(9, Some(9))), []);
+        assert_eq!(content(&state), Some(holding(3, Some(70))));
+        let size = the_preview(&answer(&mut state, &first, holding(4, None)));
+        assert_eq!(answer(&mut state, &size, holding(4, Some(80))), []);
+        assert_eq!(content(&state), Some(holding(4, Some(80))));
+        // As it was, for the next one.
+        let back = the_preview(&state.folders_changed(std::slice::from_ref(&shown)));
+        let size = the_preview(&answer(&mut state, &back, holding(3, None)));
+        assert_eq!(answer(&mut state, &size, holding(3, Some(70))), []);
+    }
+}
+
 #[test]
 fn quick_look_is_the_same_in_every_view_and_with_one_pane() {
     for mode in ViewMode::ALL {

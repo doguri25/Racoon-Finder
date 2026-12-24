@@ -472,7 +472,9 @@ mod imp {
     use windows::Wdk::Storage::FileSystem::{
         FileFsDeviceInformation, NtFlushBuffersFileEx, NtQueryVolumeInformationFile,
     };
-    use windows::Win32::Foundation::{ERROR_SHARING_VIOLATION, HANDLE, RtlNtStatusToDosError};
+    use windows::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, HANDLE, RtlNtStatusToDosError,
+    };
     use windows::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetVolumeInformationByHandleW,
         MOVE_FILE_FLAGS, MoveFileExW,
@@ -650,7 +652,27 @@ mod imp {
         File::open(path)
     }
 
+    /// Folders that are open below `from` are in its way, also when this program has them open only to
+    /// watch them. Those are closed for the moment then.
     pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+        let is_in_use = |error: &io::Error| {
+            [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION]
+                .iter()
+                .any(|code| error.raw_os_error() == Some(code.0.cast_signed()))
+        };
+        match move_file(from, to) {
+            Err(error) if is_in_use(&error) => {
+                let let_go = crate::watch::let_go_below(from);
+                if let_go.is_empty() {
+                    return Err(error);
+                }
+                move_file(from, to)
+            }
+            done => done,
+        }
+    }
+
+    fn move_file(from: &Path, to: &Path) -> io::Result<()> {
         let (from, to) = (wide(from.as_os_str()), wide(to.as_os_str()));
         // Without `MOVEFILE_REPLACE_EXISTING` an existing target gives `ERROR_ALREADY_EXISTS`,
         // and without `MOVEFILE_COPY_ALLOWED` another volume gives `ERROR_NOT_SAME_DEVICE`.

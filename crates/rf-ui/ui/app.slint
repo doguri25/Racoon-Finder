@@ -250,6 +250,8 @@ export component MainWindow inherits Window {
     in property <int> open-in;
     // 보기 ▸ 설정 ▸ 썸네일 보이기, which Rust sets back to the state's after the toggle.
     in-out property <bool> show-thumbnails: true;
+    // Whether the lists mark the names whose letters are split (I18N-04).
+    in-out property <bool> mark-split-names: true;
     in-out property <bool> system-menu-first;
     in property <bool> system-menu-offered;
     // What the bottom of 보기 ▸ 설정 offers for removing the app: 0 nothing, 1 "Raccoon Finder

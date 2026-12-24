@@ -412,12 +412,13 @@ impl Loader {
             }
         }
         let shown = |name: &OsStr| rows.get(name).is_some_and(|rows| rows.contains(&name));
-        let listed: HashSet<&OsStr> = asked
+        let was: HashSet<&OsStr> = asked
             .items
             .iter()
             .filter_map(|item| item.was.as_deref())
-            .filter(|was| asked.rows.iter().any(|row| row.name == *was))
             .collect();
+        let names = asked.rows.iter().map(|row| row.name.as_os_str());
+        let listed: HashSet<&OsStr> = names.filter(|name| was.contains(name)).collect();
         // The names a rename has taken away, unless a later one gave them back: the disk may
         // still find the item under one that differs from its new name in case alone.
         let fold = |name: &OsStr| fold_name(name, NameFolding::CaseAndForm);

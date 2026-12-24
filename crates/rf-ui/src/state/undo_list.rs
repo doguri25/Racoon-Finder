@@ -167,10 +167,10 @@ fn stale_of(record: &UndoRecord, listings: &mut Listings<'_>) -> Option<Stale> {
     match record {
         UndoRecord::Renamed { to, .. } => missing(to).then_some(Stale::Missing),
         UndoRecord::Created { path, .. } => missing(path).then_some(Stale::Missing),
-        UndoRecord::Moved { moves, .. } => moves
+        UndoRecord::Moved { moves: items, .. } | UndoRecord::RenamedMany { items } => items
             .iter()
             .take(CHECKED_ITEMS)
-            .any(|moved| missing(&moved.to))
+            .any(|item| missing(&item.to))
             .then_some(Stale::Missing),
         UndoRecord::Restored { items } => items
             .iter()

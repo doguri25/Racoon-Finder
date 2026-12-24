@@ -419,7 +419,7 @@ fn a_menu_taller_than_the_window_scrolls_to_every_item() {
 /// 설정 at 보통 and 100 % in the smallest window, 900 × 560: its rows and separators are the
 /// tokens' (rows of `row-height`, separators of `2 × gap-xs + 1`), and its panel may reach the
 /// window's edges, its own padding the only gap. No text is measured. It shows whole on macOS (the
-/// app's own removal at its bottom) with 10 rows and 3 separators, and on an installed Windows
+/// app's own removal at its bottom) with 11 rows and 3 separators, and on an installed Windows
 /// build, which has three rows more (Windows' own menu, 탐색기 대체 (실험적) and the start at
 /// sign-in).
 #[test]
@@ -438,7 +438,7 @@ fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
         removal_offer: 2,
         ..ViewMenuFacts::default()
     };
-    for (facts, rows_and_separators, px) in [(&mac, (10, 3), 347.0), (&windows, (13, 3), 443.0)] {
+    for (facts, rows_and_separators, px) in [(&mac, (11, 3), 379.0), (&windows, (14, 3), 475.0)] {
         let items = korean(facts);
         let rows = sub(&items, &title);
         let separators = rows.iter().filter(|item| item.is_separator()).count();

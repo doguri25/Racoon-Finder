@@ -21,6 +21,8 @@ mod records;
 mod windows;
 
 #[cfg(windows)]
+pub(crate) use self::windows::let_go_below;
+#[cfg(windows)]
 use self::windows::{Watcher as Backend, start};
 
 /// What happened in a watched folder. Every name is one name directly inside the folder.
@@ -54,6 +56,10 @@ pub enum DirEvent {
 pub type DirEventHandler = Box<dyn FnMut(DirEvent) + Send>;
 
 /// A running watch. Dropping it stops the watch.
+///
+/// On Windows a watch keeps its folder open, and no folder that has something open in it can be renamed.
+/// While this program renames or recycles a folder, the watches below that let go of theirs: afterwards
+/// they send `DirEvent::Overflow`, or `DirEvent::Ended` when their folder is not there any more.
 ///
 /// The drop blocks until the backend has stopped: on Windows it cancels the pending read and
 /// joins the watch thread, 10 ms or more while that thread still runs, and `FSEvents` joins its

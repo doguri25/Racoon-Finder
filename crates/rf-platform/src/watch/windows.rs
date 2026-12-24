@@ -7,17 +7,22 @@
 //! change made after it returns is never missed: from that first call on, the kernel keeps what
 //! changes between two calls on the folder's handle. Dropping the watch cancels the pending call
 //! from outside with `CancelIoEx`.
+//!
+//! Windows renames no folder while something in it is open, and a watch keeps its folder open. So that
+//! the watches of this program are not in its own way, what renames or recycles a folder lets go of
+//! those below it for as long as that takes ([`let_go_below`]).
 
 use std::ffi::{OsString, c_void};
+use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -53,40 +58,55 @@ const FILTER: FILE_NOTIFY_CHANGE = FILE_NOTIFY_CHANGE(
         | FILE_NOTIFY_CHANGE_CREATION.0,
 );
 
-/// The watched folder and the thread that reads its changes.
+/// The watches of this program, those that are over among them until the next one starts.
+static WATCHES: Mutex<Vec<Weak<Watch>>> = Mutex::new(Vec::new());
+
+/// A watch, which ends when this is dropped.
 #[derive(Debug)]
 pub(super) struct Watcher {
+    watch: Arc<Watch>,
+}
+
+/// A watched folder, and what watches it.
+#[derive(Debug)]
+struct Watch {
+    folder: PathBuf,
+    state: Mutex<State>,
+}
+
+enum State {
+    Running(Running),
+    /// The folder is not open for the moment, for as many renames as the number says. The handler of its
+    /// events waits here.
+    LetGo(DirEventHandler, usize),
+    Over,
+}
+
+/// The open folder and the thread that reads its changes.
+struct Running {
     /// The folder, opened for listing. Shared with the thread, so that the handle outlives
     /// every call the thread makes with it.
     folder: Arc<File>,
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    /// It gives the handler back when it was stopped.
+    thread: JoinHandle<Option<DirEventHandler>>,
 }
 
 /// Opens `dir` and starts the thread that reports its changes to `handler`. Returns once the
 /// thread's first `ReadDirectoryChangesW` watches the folder; a first call that fails (a file
 /// system without change notifications) fails the start with its error.
 pub(super) fn start(dir: &Path, handler: DirEventHandler) -> io::Result<Watcher> {
-    // Backup semantics let a folder open; full sharing keeps other programs from being blocked
-    // by the watch, deleting the folder included. Overlapped calls return once they watch.
-    let folder = Arc::new(
-        OpenOptions::new()
-            .access_mode(FILE_LIST_DIRECTORY.0)
-            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OVERLAPPED.0)
-            .open(dir)?,
-    );
-    let stop = Arc::new(AtomicBool::new(false));
     let (armed, first) = mpsc::sync_channel(1);
-    let thread = std::thread::Builder::new().name("rf-watch".into()).spawn({
-        let (folder, stop) = (Arc::clone(&folder), Arc::clone(&stop));
-        move || run(&folder, &stop, handler, armed)
-    })?;
-    let watcher = Watcher {
-        folder,
-        stop,
-        thread: Some(thread),
-    };
+    let running = Running::start(open(dir)?, handler, Start::Tells(armed))?;
+    let watch = Arc::new(Watch {
+        folder: dir.to_path_buf(),
+        state: Mutex::new(State::Running(running)),
+    });
+    let mut watches = lock(&WATCHES);
+    watches.retain(|watch| watch.strong_count() > 0);
+    watches.push(Arc::downgrade(&watch));
+    drop(watches);
+    let watcher = Watcher { watch };
     // A thread that ended without a word (a panic) watches nothing; dropping the watcher then
     // joins it, as it does a thread whose first call failed.
     let first = first
@@ -95,51 +115,194 @@ pub(super) fn start(dir: &Path, handler: DirEventHandler) -> io::Result<Watcher>
     first.map(|()| watcher)
 }
 
+/// Opens the folder `dir` to watch it.
+fn open(dir: &Path) -> io::Result<File> {
+    // Backup semantics let a folder open; full sharing keeps other programs from being blocked
+    // by the watch, deleting the folder included. Overlapped calls return once they watch.
+    OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY.0)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OVERLAPPED.0)
+        .open(dir)
+}
+
+/// What is locked; a thread that panicked does not make it unusable.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The watches that let go of their folders. Dropping this takes them up again: one whose folder is
+/// where it was tells [`DirEvent::Overflow`], for what it has missed, and the others
+/// [`DirEvent::Ended`].
+#[derive(Debug)]
+pub(crate) struct LetGo(Vec<Arc<Watch>>);
+
+/// Closes the folders below `dir` that this program watches, not `dir` itself: that one can be open
+/// while it gets another name. Blocks until that is done, 10 ms or more for each.
+pub(crate) fn let_go_below(dir: &Path) -> LetGo {
+    let watches: Vec<Arc<Watch>> = lock(&WATCHES).iter().filter_map(Weak::upgrade).collect();
+    let is_below = |watch: &Arc<Watch>| is_below(&watch.folder, dir);
+    let below = watches.into_iter().filter(is_below);
+    LetGo(below.filter(|watch| watch.let_go()).collect())
+}
+
+/// Whether `path` is in `dir`, at any depth. Of two spellings of a name that are one to Windows it says
+/// yes, and at worst it does of two that are not.
+fn is_below(path: &Path, dir: &Path) -> bool {
+    let folded = |path: &Path| path.to_string_lossy().to_lowercase();
+    let (path, dir) = (folded(path), folded(dir));
+    let dir = dir.trim_end_matches('\\');
+    path.strip_prefix(dir)
+        .is_some_and(|rest| rest.len() > 1 && rest.starts_with('\\'))
+}
+
+impl LetGo {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        for watch in &self.0 {
+            watch.take_up();
+        }
+    }
+}
+
+impl Watch {
+    /// Closes the folder until [`Watch::take_up`]; `false` for a watch that is over.
+    fn let_go(&self) -> bool {
+        let mut state = lock(&self.state);
+        *state = match std::mem::replace(&mut *state, State::Over) {
+            // `None` when it had ended by itself, and has told so.
+            State::Running(running) => running
+                .stop()
+                .map_or(State::Over, |handler| State::LetGo(handler, 1)),
+            State::LetGo(handler, renames) => State::LetGo(handler, renames + 1),
+            State::Over => State::Over,
+        };
+        matches!(*state, State::LetGo(..))
+    }
+
+    /// Opens the folder again once every rename that it was closed for is done.
+    fn take_up(&self) {
+        let mut state = lock(&self.state);
+        *state = match std::mem::replace(&mut *state, State::Over) {
+            State::LetGo(mut handler, 1) => {
+                if let Ok(folder) = open(&self.folder) {
+                    // Without a thread the handler is gone, which tells its receiver as much as an event.
+                    Running::start(folder, handler, Start::Again)
+                        .map_or(State::Over, State::Running)
+                } else {
+                    handler(DirEvent::Ended);
+                    State::Over
+                }
+            }
+            State::LetGo(handler, renames) => State::LetGo(handler, renames - 1),
+            // It was dropped in the meantime.
+            other => other,
+        };
+    }
+}
+
+impl fmt::Debug for State {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            State::Running(_) => "Running",
+            State::LetGo(..) => "LetGo",
+            State::Over => "Over",
+        })
+    }
+}
+
 impl Drop for Watcher {
     /// Blocks until the watch thread is gone: one 10 ms pause or more while it still runs; see
     /// `DirWatch`.
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let Some(thread) = self.thread.take() else {
-            return;
-        };
-        let handle = HANDLE(self.folder.as_raw_handle());
+        let state = std::mem::replace(&mut *lock(&self.watch.state), State::Over);
+        if let State::Running(running) = state {
+            running.stop();
+        }
+    }
+}
+
+/// How the thread of a watch says that its first call is in place.
+enum Start {
+    /// To the one who starts the watch, with the error when it is not.
+    Tells(SyncSender<io::Result<()>>),
+    /// The folder was watched before: with [`DirEvent::Overflow`], for what has changed since.
+    Again,
+}
+
+impl Running {
+    /// Starts the thread that reports the changes of `folder` to `handler`.
+    fn start(folder: File, handler: DirEventHandler, how: Start) -> io::Result<Running> {
+        let folder = Arc::new(folder);
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = std::thread::Builder::new().name("rf-watch".into()).spawn({
+            let (folder, stop) = (Arc::clone(&folder), Arc::clone(&stop));
+            move || run(&folder, &stop, handler, how)
+        })?;
+        Ok(Running {
+            folder,
+            stop,
+            thread,
+        })
+    }
+
+    /// Stops the thread and closes the folder, and gives the handler back; `None` when the watch had
+    /// ended by itself.
+    fn stop(self) -> Option<DirEventHandler> {
+        let Running {
+            folder,
+            stop,
+            thread,
+        } = self;
+        stop.store(true, Ordering::SeqCst);
+        let handle = HANDLE(folder.as_raw_handle());
         // One cancel is not enough: if the thread has looked at `stop` but not yet put its next
         // `ReadDirectoryChangesW` in place, nothing is pending to cancel, and the thread then
         // waits in `GetOverlappedResult` for good. So cancel until the thread is gone: a cancel
         // completes the pending call, which ends that wait.
         while !thread.is_finished() {
-            // SAFETY: `handle` belongs to `self.folder`, which is open until `self` is gone.
+            // SAFETY: `handle` belongs to `folder`, which is open until this function is left.
             // `CancelIoEx` without an `OVERLAPPED` cancels every pending call on the handle (the
             // thread's own `OVERLAPPED` stays alive until its wait has seen the call end). It
             // fails when none is pending, which is fine, so the result is ignored.
             let _ = unsafe { CancelIoEx(handle, None) };
             std::thread::sleep(Duration::from_millis(10));
         }
-        let _ = thread.join();
+        thread.join().ok().flatten()
     }
 }
 
 /// The body of the watch thread: puts a call in place, waits for it to complete and hands its
 /// changes over, until told to stop, or until the folder or the call is gone. How the first
-/// call went is sent to `armed` as soon as it is in place (or failed); a first call that fails
-/// ends the thread with nothing else told. Once `stop` is set, `handler` is not called again.
+/// call went is told as `how` says as soon as it is in place (or failed); a first call that fails
+/// ends the thread with nothing else told. Once `stop` is set, `handler` is not called again, and is
+/// given back.
 fn run(
     folder: &File,
     stop: &AtomicBool,
     mut handler: DirEventHandler,
-    armed: SyncSender<io::Result<()>>,
-) {
+    how: Start,
+) -> Option<DirEventHandler> {
     let handle = HANDLE(folder.as_raw_handle());
     let mut buffer = vec![0_u32; BUFFER_WORDS];
     let done = match Event::new() {
         Ok(done) => done,
         Err(error) => {
-            let _ = armed.send(Err(error));
-            return;
+            match how {
+                Start::Tells(armed) => {
+                    let _ = armed.send(Err(error));
+                }
+                Start::Again => handler(DirEvent::Ended),
+            }
+            return None;
         }
     };
-    let mut armed = Some(armed);
+    let mut how = Some(how);
     while !stop.load(Ordering::SeqCst) {
         let mut overlapped = OVERLAPPED {
             hEvent: done.0,
@@ -162,19 +325,24 @@ fn run(
                 None,
             )
         };
-        if let Some(armed) = armed.take() {
-            let first = issued.clone().map_err(io::Error::from);
-            let _ = armed.send(first);
-            if issued.is_err() {
-                return;
+        match how.take() {
+            Some(Start::Tells(armed)) => {
+                let first = issued.clone().map_err(io::Error::from);
+                let _ = armed.send(first);
+                if issued.is_err() {
+                    return None;
+                }
             }
+            Some(Start::Again) if issued.is_ok() => handler(DirEvent::Overflow),
+            Some(Start::Again) | None => {}
         }
         if issued.is_err() {
             // The folder cannot be watched again: the watch is dead.
-            if !stop.load(Ordering::SeqCst) {
-                handler(DirEvent::Ended);
+            if stop.load(Ordering::SeqCst) {
+                return Some(handler);
             }
-            return;
+            handler(DirEvent::Ended);
+            return None;
         }
         let mut returned = 0_u32;
         // SAFETY: `overlapped` is the one of the call above, which is in place, and `returned`
@@ -184,7 +352,7 @@ fn run(
         let result =
             unsafe { GetOverlappedResult(handle, &raw const overlapped, &raw mut returned, true) };
         if stop.load(Ordering::SeqCst) {
-            return;
+            return Some(handler);
         }
         match result {
             // A success with no data means that more changed than the buffer holds.
@@ -192,12 +360,12 @@ fn run(
             Ok(()) => {
                 for event in events(&buffer, returned) {
                     if stop.load(Ordering::SeqCst) {
-                        return;
+                        return Some(handler);
                     }
                     handler(event);
                 }
             }
-            Err(e) if e.code() == ERROR_OPERATION_ABORTED.to_hresult() => return,
+            Err(e) if e.code() == ERROR_OPERATION_ABORTED.to_hresult() => return None,
             Err(e) if e.code() == ERROR_NOTIFY_ENUM_DIR.to_hresult() => {
                 handler(DirEvent::Overflow);
             }
@@ -208,10 +376,11 @@ fn run(
             // the handle follows the folder.
             Err(_) => {
                 handler(DirEvent::Ended);
-                return;
+                return None;
             }
         }
     }
+    Some(handler)
 }
 
 /// A manual-reset event that a pending call signals when it completes, closed when dropped.
@@ -248,4 +417,23 @@ fn events(buffer: &[u32], returned: u32) -> Vec<DirEvent> {
             .map(|(action, name)| (action, OsString::from_wide(&name)))
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::is_below;
+
+    #[test]
+    fn what_is_in_a_folder_is_below_it() {
+        let below = |path: &str, dir: &str| is_below(Path::new(path), Path::new(dir));
+        assert!(below(r"\\?\C:\a\b", r"\\?\C:\a"));
+        assert!(below(r"\\?\C:\A\b\c", r"\\?\c:\a\"));
+        assert!(below(r"\\?\C:\a", r"\\?\C:\"));
+        assert!(!below(r"\\?\C:\a", r"\\?\C:\a"));
+        assert!(!below(r"\\?\C:\a\", r"\\?\C:\a"));
+        assert!(!below(r"\\?\C:\ab", r"\\?\C:\a"));
+        assert!(!below(r"\\?\C:\a", r"\\?\C:\a\b"));
+    }
 }

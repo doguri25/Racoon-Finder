@@ -28,6 +28,7 @@ command-new-folder = New Folder
 command-copy-to = Copy To…
 command-move-to = Move To…
 command-rename = Rename
+command-compose-names = Join Split Names…
 command-undo = Undo
 command-redo = Redo
 command-cut = Cut
@@ -242,6 +243,7 @@ view-drop-copy = Copy
 view-drop-system = System Default
 view-drop-ask = Ask Each Time
 view-show-thumbnails = Show Thumbnails
+view-split-names = Mark Split Hangul Names
 view-long-press-menu = Long Press
 view-long-press = Long Press Opens Menu
 view-long-press-300 = Long Press: 300 ms
@@ -254,6 +256,7 @@ view-move-undo-toast = Offer Undo After a Dragged Move
 view-transfers = Copy and Move
 view-ask-on-error = Ask on Each Copy or Move Error
 view-pick-from-last = Start Copy and Move at Last Folder
+view-transfers-compose = Join Split Letters in Names When Copying
 view-verify = Check After Copying
 view-verify-moves = Moves Only
 view-verify-always = Copies and Moves
@@ -358,6 +361,9 @@ list-items = Items
 list-select-all = Select All Items
 # What a screen reader hears after the name.
 row-cut = Cut item
+row-split = Name with split Hangul letters
+# The tag beside a name whose Hangul letters are split. It must be short.
+split-tag = Jamo
 
 ## Tabs
 

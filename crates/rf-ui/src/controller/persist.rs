@@ -679,6 +679,7 @@ impl Controller {
             settings.long_press = state.long_press();
             settings.long_press_ms = state.long_press_ms();
             settings.checkbox_select = state.checkbox_select();
+            settings.mark_split_names = state.mark_split_names();
             settings.filter_by = state.filter_by();
         }
         self.with_windows(settings)

@@ -10,6 +10,7 @@ use rf_vfs::{NameFolding, fold_name};
 
 use super::FolderView;
 use crate::pane::ancestors;
+use crate::state::Moved;
 
 /// How many folders the store remembers a view for; past it, the one used longest ago goes.
 pub const MAX_FOLDER_VIEWS: usize = 1000;
@@ -48,6 +49,13 @@ pub struct StoredView {
     pub unknown: UnknownParts,
     /// The keys of a newer version, written back as they are.
     pub extra: toml::Table,
+}
+
+impl StoredView {
+    /// The folder; `None` when the text names none that this version can read.
+    fn folder_path(&self) -> Option<VPath> {
+        VPath::parse(&self.folder).ok()
+    }
 }
 
 /// The parts of a folder's view that a newer version wrote and this one does not know (a view
@@ -228,6 +236,31 @@ impl ViewStore {
                 },
             ));
             self.trim();
+        }
+    }
+
+    /// The folders that have a view, but for those whose text this version cannot read.
+    pub(crate) fn folders(&self) -> impl Iterator<Item = VPath> {
+        self.entries().filter_map(StoredView::folder_path)
+    }
+
+    /// The views of the folders that `moved` knows are those of where they are now. One that was
+    /// remembered for that place goes.
+    pub(crate) fn follow(&mut self, moved: &Moved) {
+        for at in (0..self.entries.len()).rev() {
+            let folder = self.entries[at].1.folder_path();
+            let Some(now) = folder.as_ref().and_then(|folder| moved.now(folder)) else {
+                continue;
+            };
+            let uri = now.to_uri();
+            let key = self.key_of(&uri);
+            self.entries[at].0.clone_from(&key);
+            self.entries[at].1.folder = uri;
+            let mut place = 0..self.entries.len();
+            self.entries.retain(|(known, entry)| {
+                let own = place.next() == Some(at);
+                (own && entry.folder.len() <= MAX_FOLDER_URI) || (!own && *known != key)
+            });
         }
     }
 

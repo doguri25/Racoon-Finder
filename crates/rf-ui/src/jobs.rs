@@ -881,6 +881,11 @@ impl JobRows {
         }
     }
 
+    /// Whether no job is under way or waits, of this window or another one.
+    pub fn is_empty(&self) -> bool {
+        self.jobs.is_empty()
+    }
+
     /// The jobs this window started (or took over), which have not ended.
     pub fn own(&self) -> Vec<JobId> {
         self.jobs

@@ -18,6 +18,7 @@ job-noun-trash = { $os ->
     }
 job-noun-delete = Delete Permanently
 job-noun-rename = Rename
+job-noun-compose = Join Split Names
 job-noun-create = New
 job-noun-link = Create Link
 job-noun-restore = { $os ->
@@ -45,6 +46,7 @@ job-doing =
         }
         [delete] Deleting
         [rename] Renaming
+        [compose] Joining split names
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -64,6 +66,7 @@ job-done =
         }
         [delete] Deleted
         [rename] Renamed
+        [compose] Split names joined
         [create] Created
         [link] Links created
         [restore] Restored
@@ -83,6 +86,7 @@ job-done-with-errors =
         }
         [delete] Deleted
         [rename] Renamed
+        [compose] Split names joined
         [create] Created
         [link] Links created
         [restore] Restored
@@ -102,6 +106,7 @@ job-cancelled =
         }
         [delete] Deleting
         [rename] Renaming
+        [compose] Joining split names
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -121,6 +126,7 @@ job-aborted =
         }
         [delete] Deleting
         [rename] Renaming
+        [compose] Joining split names
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -141,6 +147,7 @@ job-ended =
         }
         [delete] Deleting
         [rename] Renaming
+        [compose] Joining split names
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -187,6 +194,7 @@ job-report-done =
         }
         [delete] { $count } deleted
         [rename] { $count } renamed
+        [compose] { $count } joined
         [create] { $count } created
         [link] { $count ->
             [one] 1 link
@@ -228,6 +236,7 @@ job-notice-done =
         }
         [delete] Deleting
         [rename] Renaming
+        [compose] Joining split names
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -250,6 +259,7 @@ job-notice-done-with-errors =
         }
         [delete] Deleting
         [rename] Renaming
+        [compose] Joining split names
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -297,6 +307,7 @@ job-items-done =
             }
             [delete] deleted
             [rename] renamed
+            [compose] joined
             [create] created
             [restore] restored
             [undo] undone
@@ -326,6 +337,7 @@ job-items-partly-done =
         }
         [delete] deleted
         [rename] renamed
+        [compose] joined
         [create] created
         [link] linked
         [restore] restored
@@ -379,6 +391,7 @@ job-undone =
         }
         [delete] the delete
         [rename] the rename
+        [compose] the joining of split names
         [create] the new item
         [link] the links
         [restore] the restore
@@ -418,6 +431,7 @@ job-stopped =
         }
         [delete] Deleting
         [rename] Renaming
+        [compose] Joining split names
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -444,6 +458,7 @@ job-stopped-note-last =
         }
         [delete] Deleting
         [rename] Renaming
+        [compose] Joining split names
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -464,6 +479,7 @@ job-stopped-note-left =
         }
         [delete] Deleting
         [rename] Renaming
+        [compose] Joining split names
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -484,6 +500,7 @@ job-stopped-note-left =
         }
         [delete] deleting
         [rename] renaming
+        [compose] joining split names
         [create] creating
         [link] creating links
         [restore] restoring
@@ -504,6 +521,7 @@ job-stopped-note =
         }
         [delete] Deleting
         [rename] Renaming
+        [compose] Joining split names
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -521,6 +539,7 @@ job-stopped-note =
         }
         [delete] deleting
         [rename] renaming
+        [compose] joining split names
         [create] creating
         [link] creating links
         [restore] restoring
@@ -543,6 +562,7 @@ error-ask-title =
         }
         [delete] deleting
         [rename] renaming
+        [compose] joining split names
         [create] creating
         [link] creating links
         [restore] restoring

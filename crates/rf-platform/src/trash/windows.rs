@@ -109,6 +109,8 @@ pub fn move_to_trash(path: &VPath) -> Result<Option<PathBuf>> {
         Err(Error::Io { source, .. }) => return Err(Error::io("trash", path.clone(), source)),
         Err(e) => return Err(e),
     };
+    // What this program watches in the folder would keep it from being moved.
+    let let_go = crate::watch::let_go_below(&extended);
     // Each attempt is a whole recycle on a new thread, the identity check included.
     let attempt = || {
         let local = local.to_path_buf();
@@ -126,6 +128,7 @@ pub fn move_to_trash(path: &VPath) -> Result<Option<PathBuf>> {
         std::thread::sleep(RETRY_REFUSED_AFTER);
         outcome = attempt();
     }
+    drop(let_go);
     match outcome {
         // The shell must also have removed the item that was asked for, not another one.
         Ok(Some(location)) if gone(&extended) => Ok(Some(location)),
