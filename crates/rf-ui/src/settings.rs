@@ -16,7 +16,8 @@
 //! icon views show thumbnails (`show_thumbnails`, VIEW-09), whether a long press opens the menu
 //! (`long_press`, with its delay `long_press_ms`, PICK-02), whether the rows show checkboxes
 //! (`checkbox_select`, NAV-15), whether they mark a name whose letters are split
-//! (`mark_split_names`, I18N-04), how the filter box takes its text (`filter_by`, FIND-01), what a copy or a move does about an item that fails
+//! (`mark_split_names`, I18N-04), how the filter box takes its text (`filter_by`, FIND-01), which rows the
+//! flat view has (`flat_view`, FIND-06), what a copy or a move does about an item that fails
 //! (`on_error`, XFER-09), which transfers are read back, by what they are compared, which jobs run
 //! at the same time and whether copies join split names (`[transfers]`, XFER-08, XFER-02, I18N-04), where the destination picker starts (`pick_start`, PICK-05) and where
 //! a folder another program asks the app to open goes (`open_in`, WINX-05), and on Windows
@@ -78,6 +79,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::config_file::{ConfigFile, Rename, local_now, rename_retrying};
+use crate::pane::Flat;
 use crate::state::{
     Column, DEFAULT_THUMB_SIZE, FolderView, Layout, SavedPlace, ShownColumn, StoredView, TreeMode,
     UnknownParts, ViewMode, ViewStore,
@@ -899,6 +901,10 @@ pub struct Settings {
     /// version stays.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub filter_by: FilterBy,
+    /// Which rows the flat view has (FIND-06): the files alone unless the file says `"all"` or
+    /// `"by-folder"`; read and written as `filter_by` is.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub flat_view: Flat,
     /// What a copy or a move does when one of its items fails (XFER-09): it carries on unless
     /// the file says `"ask"`. A file without the key (0.4.0 and before), or with a value this
     /// version cannot read, carries on.
@@ -1037,6 +1043,7 @@ impl Default for Settings {
             checkbox_select: false,
             mark_split_names: MARKS_SPLIT_NAMES,
             filter_by: FilterBy::default(),
+            flat_view: Flat::default(),
             on_error: OnError::default(),
             pick_start: PickStart::default(),
             open_in: OpenIn::default(),
@@ -1373,6 +1380,7 @@ impl FolderViewSettings {
                     primary,
                     secondary,
                     folders_first: !self.mixed,
+                    by_folder: false,
                 },
             },
             subfolders: self.subfolders,
@@ -2107,6 +2115,7 @@ impl Settings {
             checkbox_select: self.checkbox_select,
             mark_split_names: self.mark_split_names,
             filter_by: self.filter_by,
+            flat_view: self.flat_view,
             on_error: self.on_error,
             pick_start: self.pick_start,
             open_in: self.open_in,
@@ -2346,6 +2355,7 @@ mod tests {
             long_press_ms: 800,
             checkbox_select: true,
             filter_by: FilterBy::Regex,
+            flat_view: Flat::ByFolder,
             on_error: OnError::Ask,
             pick_start: PickStart::Last,
             open_in: OpenIn::Window,
@@ -2674,6 +2684,33 @@ mod tests {
         std::fs::write(&file, "filter_by = \"smell\"\ntheme = \"dark\"\n").expect("written");
         let loaded = load(dir.path()).settings;
         assert_eq!(loaded.filter_by, FilterBy::Wildcards);
+        assert_eq!(loaded.theme, ThemeChoice::Dark);
+    }
+
+    #[test]
+    fn the_rows_of_the_flat_view_are_kept_and_unknown_ones_are_the_files() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(FILE_NAME);
+        for (choice, line) in [
+            (Flat::Files, None),
+            (Flat::All, Some("flat_view = \"all\"")),
+            (Flat::ByFolder, Some("flat_view = \"by-folder\"")),
+        ] {
+            let settings = Settings {
+                flat_view: choice,
+                ..Settings::default()
+            };
+            settings.save(dir.path()).expect("saved");
+            let text = std::fs::read_to_string(&file).expect("read");
+            match line {
+                Some(line) => assert!(text.contains(line), "{text}"),
+                None => assert!(!text.contains("flat_view"), "{text}"),
+            }
+            assert_eq!(load(dir.path()), writable(settings));
+        }
+        std::fs::write(&file, "flat_view = 3\ntheme = \"dark\"\n").expect("written");
+        let loaded = load(dir.path()).settings;
+        assert_eq!(loaded.flat_view, Flat::Files);
         assert_eq!(loaded.theme, ThemeChoice::Dark);
     }
 

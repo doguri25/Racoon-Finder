@@ -4,6 +4,7 @@
 
 deep-title-files = 하위 파일 모아 보기
 deep-title-items = 하위 항목 모아 보기
+deep-title-by-folder = 폴더별로 묶은 하위 파일
 # 탭과 방문 기록 메뉴의 이름. $name: 폴더 이름.
 deep-place-flat = { $name } (하위 폴더까지)
 deep-place-search = { $name } (찾기)

@@ -7,6 +7,7 @@
 
 use std::borrow::Borrow;
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
@@ -98,15 +99,21 @@ pub struct SortBy {
 /// Entries compare in this order, and the first difference decides: folders first (when
 /// `folders_first`, whatever the direction), `primary`, `secondary`, the natural order of the
 /// name ascending, and finally the name bytes ascending.
+///
+/// `by_folder` goes before all of them, for a list of what is below a folder, whose entries are
+/// named by their paths from there: the entries of one folder are together, the folder's own entry
+/// before them and what is in the listed folder itself first of all. The folders are in the natural
+/// order of their paths whatever the direction, each before those in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SortSpec {
     pub primary: SortBy,
     pub secondary: Option<SortBy>,
     pub folders_first: bool,
+    pub by_folder: bool,
 }
 
 impl Default for SortSpec {
-    /// Name ascending, no secondary key, folders first.
+    /// Name ascending, no secondary key, folders first, not by folder.
     fn default() -> SortSpec {
         SortSpec {
             primary: SortBy {
@@ -115,6 +122,7 @@ impl Default for SortSpec {
             },
             secondary: None,
             folders_first: true,
+            by_folder: false,
         }
     }
 }
@@ -131,9 +139,83 @@ impl SortSpec {
     }
 }
 
+/// The folder whose entries `entry` is among in an order by folder ([`SortSpec::by_folder`]): a
+/// folder is with what is in it. Empty for what is in the listed folder itself.
+pub fn folder_of_row(entry: &Entry) -> &OsStr {
+    let path = Path::new(&entry.name);
+    if entry.kind == EntryKind::Dir {
+        path.as_os_str()
+    } else {
+        path.parent().map_or(OsStr::new(""), Path::as_os_str)
+    }
+}
+
+/// The way to a folder from the listed one, to compare name by name: a folder goes before those in
+/// it, which no order of the paths as one text promises (`a`, `a-b`, `a/b`).
+struct Way<'a>(Vec<(NaturalKey, &'a OsStr)>);
+
+impl Way<'_> {
+    fn new(folder: &OsStr) -> Way<'_> {
+        let names = Path::new(folder).iter();
+        Way(names.map(|name| (NaturalKey::new(name), name)).collect())
+    }
+
+    /// Never equal for two folders: names that the natural order takes for one (`A` and `a`) are
+    /// told apart by their bytes, so that the entries of each stay together.
+    fn compare(&self, other: &Way<'_>) -> Ordering {
+        self.0
+            .iter()
+            .zip(&other.0)
+            .map(|((a, name_a), (b, name_b))| a.compare(b).then_with(|| name_a.cmp(name_b)))
+            .find(|ordering| ordering.is_ne())
+            .unwrap_or_else(|| self.0.len().cmp(&other.0.len()))
+    }
+}
+
+/// Where the folder of an entry goes among the others of an order by folder.
+enum Group<'a> {
+    /// The order is not by folder.
+    None,
+    /// Its place, in a list whose folders were put in order before its entries are.
+    Place(usize),
+    Way(Way<'a>),
+}
+
+impl Group<'_> {
+    fn of(entry: &Entry, spec: SortSpec) -> Group<'_> {
+        if spec.by_folder {
+            Group::Way(Way::new(folder_of_row(entry)))
+        } else {
+            Group::None
+        }
+    }
+
+    fn compare(&self, other: &Group<'_>) -> Ordering {
+        match (self, other) {
+            (Group::Place(a), Group::Place(b)) => a.cmp(b),
+            (Group::Way(a), Group::Way(b)) => a.compare(b),
+            _ => Ordering::Equal,
+        }
+    }
+}
+
+/// The folders of `entries`, each with its place in an order by folder.
+fn places<T: Borrow<Entry>>(entries: &[T]) -> HashMap<&OsStr, usize> {
+    let folders: HashSet<&OsStr> = entries
+        .iter()
+        .map(|entry| folder_of_row(entry.borrow()))
+        .collect();
+    let folders: Vec<&OsStr> = folders.into_iter().collect();
+    let ways: Vec<Way<'_>> = folders.iter().map(|folder| Way::new(folder)).collect();
+    let order = stable_order_by(folders.len(), |a, b| ways[a].compare(&ways[b]));
+    let folders = order.into_iter().map(|index| folders[index]);
+    folders.zip(0..).collect()
+}
+
 /// What comparing an entry needs besides the entry itself, built once per entry: what the
 /// order at hand looks at, and nothing else.
-struct Keys {
+struct Keys<'a> {
+    group: Group<'a>,
     /// The name it shows ([`Entry::shown_name`]).
     name: NaturalKey,
     /// The lowercase extension of a file; empty for one without, and for any other kind.
@@ -149,14 +231,15 @@ struct Keys {
     album: Option<NaturalKey>,
 }
 
-impl Keys {
-    fn new(entry: &Entry, spec: SortSpec, facts: FactsOf<'_>) -> Keys {
+impl Keys<'_> {
+    fn new<'a>(entry: &'a Entry, group: Group<'a>, spec: SortSpec, facts: FactsOf<'_>) -> Keys<'a> {
         let facts = spec.needs_facts().then(|| facts(entry)).flatten();
         let named = |key, name: Option<&str>| {
             name.filter(|_| spec.uses(&[key]))
                 .map(|name| NaturalKey::new(OsStr::new(name)))
         };
         Keys {
+            group,
             artist: named(
                 SortKey::Artist,
                 facts.as_ref().and_then(|facts| facts.artist.as_deref()),
@@ -230,15 +313,15 @@ fn known_first<T>(
 /// Compares by a fact of the files, `of` them.
 fn by_fact<T: Ord>(
     order: SortOrder,
-    a: &Keys,
-    b: &Keys,
+    a: &Keys<'_>,
+    b: &Keys<'_>,
     of: impl Fn(&Facts) -> Option<T>,
 ) -> Ordering {
-    let of = |keys: &Keys| keys.facts.as_deref().and_then(&of);
+    let of = |keys: &Keys<'_>| keys.facts.as_deref().and_then(&of);
     known_first(order, of(a), of(b), T::cmp)
 }
 
-fn compare_by(by: SortBy, a: (&Entry, &Keys), b: (&Entry, &Keys)) -> Ordering {
+fn compare_by(by: SortBy, a: (&Entry, &Keys<'_>), b: (&Entry, &Keys<'_>)) -> Ordering {
     let ((entry_a, keys_a), (entry_b, keys_b)) = (a, b);
     let ordering = match by.key {
         // What may not be known keeps to its own rule about the direction.
@@ -280,10 +363,15 @@ fn compare_by(by: SortBy, a: (&Entry, &Keys), b: (&Entry, &Keys)) -> Ordering {
     }
 }
 
-fn compare_with_keys(spec: SortSpec, a: (&Entry, &Keys), b: (&Entry, &Keys)) -> Ordering {
+fn compare_with_keys(spec: SortSpec, a: (&Entry, &Keys<'_>), b: (&Entry, &Keys<'_>)) -> Ordering {
     let (entry_a, keys_a) = a;
     let (entry_b, keys_b) = b;
-    if spec.folders_first {
+    let by_folder = keys_a.group.compare(&keys_b.group);
+    if by_folder.is_ne() {
+        return by_folder;
+    }
+    // The one folder of those in a group by folder is the group's own.
+    if spec.folders_first || spec.by_folder {
         let (dir_a, dir_b) = (
             entry_a.kind == EntryKind::Dir,
             entry_b.kind == EntryKind::Dir,
@@ -313,8 +401,9 @@ fn compare_with_keys(spec: SortSpec, a: (&Entry, &Keys), b: (&Entry, &Keys)) -> 
 /// known of what is in the files.
 pub fn compare_entries(a: &Entry, b: &Entry, spec: &SortSpec) -> Ordering {
     let spec = *spec;
-    let keys = |entry| Keys::new(entry, spec, &|_| None);
-    compare_with_keys(spec, (a, &keys(a)), (b, &keys(b)))
+    let keys_a = Keys::new(a, Group::of(a, spec), spec, &|_| None);
+    let keys_b = Keys::new(b, Group::of(b, spec), spec, &|_| None);
+    compare_with_keys(spec, (a, &keys_a), (b, &keys_b))
 }
 
 /// Sorts `entries` by `spec`. The sort is stable and does not panic whatever the OS natural
@@ -333,17 +422,29 @@ pub fn sort_entries_with<T: Borrow<Entry>>(
 ) {
     // The keys may be tied to one thread (`NaturalKey` is not `Send` on macOS), so they live
     // only inside this call.
-    let keys: Vec<Keys> = entries
-        .iter()
-        .map(|entry| Keys::new(entry.borrow(), *spec, facts))
-        .collect();
-    let order = stable_order_by(entries.len(), |a, b| {
-        compare_with_keys(
-            *spec,
-            (entries[a].borrow(), &keys[a]),
-            (entries[b].borrow(), &keys[b]),
-        )
-    });
+    let order = {
+        // Many entries are in few folders: those are compared once, and then their places.
+        let places = spec.by_folder.then(|| places(entries));
+        let place = |entry| {
+            let places = places.as_ref()?;
+            places.get(folder_of_row(entry)).copied()
+        };
+        let keys: Vec<Keys<'_>> = entries
+            .iter()
+            .map(|entry| {
+                let entry = entry.borrow();
+                let group = place(entry).map_or(Group::None, Group::Place);
+                Keys::new(entry, group, *spec, facts)
+            })
+            .collect();
+        stable_order_by(entries.len(), |a, b| {
+            compare_with_keys(
+                *spec,
+                (entries[a].borrow(), &keys[a]),
+                (entries[b].borrow(), &keys[b]),
+            )
+        })
+    };
     let mut slots: Vec<Option<T>> = entries.drain(..).map(Some).collect();
     entries.extend(order.into_iter().filter_map(|index| slots[index].take()));
 }
@@ -371,10 +472,10 @@ pub fn merge_entries<T: Borrow<Entry>>(
     let mut start = 0;
     for entry in &arrived {
         let entry: &Entry = entry.borrow();
-        let keys = Keys::new(entry, *spec, facts);
+        let keys = Keys::new(entry, Group::of(entry, *spec), *spec, facts);
         start += entries[start..].partition_point(|old| {
             let old: &Entry = old.borrow();
-            let old_keys = Keys::new(old, *spec, facts);
+            let old_keys = Keys::new(old, Group::of(old, *spec), *spec, facts);
             compare_with_keys(*spec, (old, &old_keys), (entry, &keys)) == Ordering::Less
         });
         places.push(start);
@@ -503,6 +604,121 @@ mod tests {
         sort_by_name(&mut alone, |name| OsStr::new(name));
         let sorted: Vec<&OsStr> = entries.iter().map(|entry| entry.name.as_os_str()).collect();
         assert_eq!(sorted, alone.iter().map(OsStr::new).collect::<Vec<_>>());
+    }
+
+    /// The names of `rows`, a folder's marked by a slash.
+    fn named(rows: &[Entry]) -> Vec<String> {
+        let mark = |row: &Entry| if row.kind == EntryKind::Dir { "/" } else { "" };
+        rows.iter()
+            .map(|row| {
+                let names: Vec<&OsStr> = Path::new(&row.name).iter().collect();
+                let names: Vec<_> = names.iter().map(|name| name.to_string_lossy()).collect();
+                names.join("/") + mark(row)
+            })
+            .collect()
+    }
+
+    /// The rows of `names`, in which a slash at the end tells a folder.
+    fn rows(names: &[&str]) -> Vec<Entry> {
+        let row = |name: &str| {
+            let path: std::path::PathBuf = name.split_terminator('/').collect();
+            let mut row = Entry::new(
+                path.as_os_str(),
+                if name.ends_with('/') {
+                    EntryKind::Dir
+                } else {
+                    EntryKind::File
+                },
+            );
+            row.label = path.file_name().map(OsStr::to_owned);
+            row
+        };
+        names.iter().map(|name| row(name)).collect()
+    }
+
+    fn by_folder(order: SortOrder) -> SortSpec {
+        SortSpec {
+            primary: SortBy {
+                key: SortKey::Name,
+                order,
+            },
+            by_folder: true,
+            folders_first: false,
+            ..SortSpec::default()
+        }
+    }
+
+    #[test]
+    fn rows_gather_by_folder() {
+        let up = [
+            "2.txt",
+            "10.txt",
+            "a/",
+            "a/1.txt",
+            "a/z.txt",
+            "a/b/",
+            "a/b/3.txt",
+            "a/b/c/x",
+            "a2/",
+            "a10/",
+            "a10/y",
+        ];
+        let mut list = rows(&up);
+        list.reverse();
+        sort_entries(&mut list, &by_folder(SortOrder::Ascending));
+        assert_eq!(named(&list), named(&rows(&up)));
+        // The other way, the rows of each folder turn and the folders do not.
+        sort_entries(&mut list, &by_folder(SortOrder::Descending));
+        assert_eq!(
+            named(&list),
+            [
+                "10.txt",
+                "2.txt",
+                "a/",
+                "a/z.txt",
+                "a/1.txt",
+                "a/b/",
+                "a/b/3.txt",
+                "a/b/c/x",
+                "a2/",
+                "a10/",
+                "a10/y",
+            ]
+        );
+        // One by one they go to the same places.
+        for order in [SortOrder::Ascending, SortOrder::Descending] {
+            let spec = by_folder(order);
+            sort_entries(&mut list, &spec);
+            let mut merged = Vec::new();
+            for row in rows(&up).into_iter().rev() {
+                merge_entries(&mut merged, vec![row], &spec, &|_| None);
+            }
+            assert_eq!(named(&merged), named(&list));
+            assert!(
+                list.windows(2)
+                    .all(|two| compare_entries(&two[0], &two[1], &spec) == Ordering::Less)
+            );
+        }
+    }
+
+    /// As texts, `a-b` goes between `a` and `a/b`.
+    #[test]
+    fn a_folder_is_followed_by_those_in_it() {
+        let mut list = rows(&["a/b/1", "a-b/", "a/", "a-b/1", "a/b/", "a/1"]);
+        sort_entries(&mut list, &by_folder(SortOrder::Ascending));
+        let names = named(&list);
+        let first = names.iter().position(|name| name == "a/").expect("a");
+        assert_eq!(names[first..first + 4], ["a/", "a/1", "a/b/", "a/b/1"]);
+    }
+
+    #[test]
+    fn folders_that_differ_in_case_alone_stay_apart() {
+        let mut list = rows(&["a/2", "A/1", "a/", "A/3", "A/", "a/B/1", "A/b/2", "a/1"]);
+        sort_entries(&mut list, &by_folder(SortOrder::Ascending));
+        assert_eq!(
+            named(&list),
+            ["A/", "A/1", "A/3", "A/b/2", "a/", "a/1", "a/2", "a/B/1"]
+        );
     }
 
     #[test]

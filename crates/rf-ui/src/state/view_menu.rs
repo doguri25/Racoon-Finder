@@ -62,10 +62,12 @@ pub struct ViewMenuFacts {
     /// Its folder has a view of its own.
     pub own_view: bool,
     /// It lists what is below its folder, however deep (FIND), with a view that goes with the
-    /// list; as the flat view (`deep_flat`), with the folders too (`deep_folders`).
+    /// list; as the flat view (`deep_flat`), with the folders too (`deep_folders`) or by
+    /// folder (`deep_by_folder`).
     pub deep: bool,
     pub deep_flat: bool,
     pub deep_folders: bool,
+    pub deep_by_folder: bool,
     /// The encoding of the names in the archive it shows; `None` in a folder.
     pub encoding: Option<NameEncoding>,
     /// The names of the collections.
@@ -151,6 +153,7 @@ impl Default for ViewMenuFacts {
             deep: false,
             deep_flat: false,
             deep_folders: false,
+            deep_by_folder: false,
             encoding: None,
             collections: Vec::new(),
             sort_key: 0,
@@ -376,6 +379,9 @@ impl Maker<'_> {
                 .enabled_if(f.place == 0),
             self.done("view:deep-folders", "view-flat-folders")
                 .checked_if(f.deep_folders)
+                .enabled_if(f.deep_flat && !f.deep_by_folder),
+            self.done("view:deep-by-folder", "view-flat-by-folder")
+                .checked_if(f.deep_by_folder)
                 .enabled_if(f.deep_flat),
             MenuItem::separator(),
             // The keys to the thumbnails' size slider, once the menus have closed.

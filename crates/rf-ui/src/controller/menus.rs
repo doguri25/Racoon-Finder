@@ -755,6 +755,7 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
         deep: view.deep,
         deep_flat: view.deep_flat,
         deep_folders: view.deep_folders,
+        deep_by_folder: view.deep_by_folder,
         encoding: name_encoding(window, active_side(window)),
         collections: crate::windows::with_window(window, super::Controller::collection_names)
             .unwrap_or_default(),

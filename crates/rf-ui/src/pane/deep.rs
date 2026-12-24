@@ -8,30 +8,49 @@
 //! one name in different folders stay apart in the selection and in what is done to them. Their
 //! addresses are made in one place, [`Tab::path_of`].
 //!
+//! In a flat view by folder ([`Flat::ByFolder`]) the rows are in the order of their folders
+//! ([`SortSpec::by_folder`]), and each folder's own row is the head of those in it
+//! ([`under_heads`]).
+//!
 //! No watch follows such a list: what a job of the app changes is looked at again
 //! ([`Tab::recheck`]), one look after another, and F5 walks again.
 //!
 //! [`Loader::request`]: crate::loader::Loader::request
 //! [`LoadEvent::Found`]: crate::loader::LoadEvent::Found
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rf_core::{Entry, VPath};
+use rf_core::{Entry, EntryKind, VPath};
 use rf_search::{Kinds, Query, Scope, Walked, item_path};
-use rf_vfs::{Change, SortSpec, VisibilityFilter};
+use rf_vfs::{Change, SortSpec, VisibilityFilter, folder_of_row};
+use serde::{Deserialize, Serialize};
 
 use super::{INLINE_SORT_ROWS, LoadStatus, Row, Tab, merge_changes, put_in_order};
 use crate::collections;
 use crate::loader::LoadRequest;
 use crate::search::Search;
 
+/// Which rows a flat view has, kept with the settings: `flat_view = "files"`, `"all"` or
+/// `"by-folder"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Flat {
+    /// The files alone.
+    #[default]
+    Files,
+    /// The files and the folders.
+    All,
+    /// The files, those of each folder below its own row.
+    ByFolder,
+}
+
 /// What a tab lists of what is below its folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asked {
-    /// Every item however deep (the flat view): the files alone, or the folders too.
-    Flat { folders: bool },
+    /// Every item however deep (the flat view).
+    Flat(Flat),
     /// What a search finds (FIND-02).
     Search(Arc<Search>),
 }
@@ -40,9 +59,12 @@ impl Asked {
     /// What the walk looks for, with the items `visibility` shows.
     fn request(&self, visibility: VisibilityFilter) -> DeepRequest {
         match self {
-            Asked::Flat { folders } => DeepRequest {
+            Asked::Flat(flat) => DeepRequest {
                 query: Query {
-                    kinds: if *folders { Kinds::All } else { Kinds::Files },
+                    kinds: match flat {
+                        Flat::Files => Kinds::Files,
+                        Flat::All | Flat::ByFolder => Kinds::All,
+                    },
                     ..Query::default()
                 },
                 scope: Scope {
@@ -240,10 +262,66 @@ fn row_path(folder: &VPath, named: Named, entry: &Entry) -> Option<VPath> {
     }
 }
 
+/// How many items `rows` has, in the order `sort`: a folder that heads the rows below it is none.
+pub(crate) fn found_in(rows: &[Row], sort: SortSpec) -> usize {
+    if sort.by_folder {
+        rows.iter().filter(|row| row.kind != EntryKind::Dir).count()
+    } else {
+        rows.len()
+    }
+}
+
+/// The rows of `all`, in an order by folder, that `shows` finds, those of each folder below its own
+/// row, and how many such heads there are. A folder with nothing to show has none; one whose own row
+/// is not in the list (it came with a job since, or the list is at its most) gets one that tells its
+/// name alone.
+pub(super) fn under_heads(all: &[Row], mut shows: impl FnMut(&Entry) -> bool) -> (Vec<Row>, usize) {
+    let mut rows: Vec<Row> = Vec::with_capacity(all.len());
+    let mut heads = 0;
+    // The last folder's row, and the folder the rows are in now.
+    let mut own: Option<&Row> = None;
+    let mut folder = OsStr::new("");
+    for row in all {
+        if row.kind == EntryKind::Dir {
+            own = Some(row);
+            continue;
+        }
+        if !shows(row) {
+            continue;
+        }
+        let its = folder_of_row(row);
+        if its != folder {
+            folder = its;
+            if !folder.is_empty() {
+                let own = own.filter(|own| own.name == folder);
+                rows.push(own.map_or_else(|| Row::new(head_of(folder)), Row::clone));
+                heads += 1;
+            }
+        }
+        rows.push(Row::clone(row));
+    }
+    (rows, heads)
+}
+
+/// A row for `folder`, of which nothing but its name is known.
+fn head_of(folder: &OsStr) -> Entry {
+    let mut head = Entry::new(folder, EntryKind::Dir);
+    head.label = Path::new(folder).file_name().map(OsStr::to_owned);
+    head
+}
+
 impl Tab {
     /// What the tab lists of what is below its folder; `None` for the folder itself.
     pub fn deep(&self) -> Option<&Deep> {
         self.deep.as_ref()
+    }
+
+    /// Whether the tab lists what is below its folder folder by folder, each folder's row over those
+    /// of its files.
+    pub fn by_folder(&self) -> bool {
+        self.deep
+            .as_ref()
+            .is_some_and(|deep| deep.asked == Asked::Flat(Flat::ByFolder))
     }
 
     /// Whether the tab lists a collection ([`crate::collections`]).
@@ -309,7 +387,17 @@ impl Tab {
         if self.deep.is_none() {
             self.history.visit(self.place());
         }
-        let keeps_filter = matches!(asked, Asked::Flat { .. });
+        // What the user chose for a list that shows stays, but for the column of the folders.
+        let by_folder = asked == Asked::Flat(Flat::ByFolder);
+        if self.deep.is_some() && by_folder != self.by_folder() {
+            let view = self.view.clone();
+            self.view = if by_folder {
+                view.by_folder()
+            } else {
+                view.below()
+            };
+        }
+        let keeps_filter = matches!(asked, Asked::Flat(_));
         let filter = (
             std::mem::take(&mut self.name_filter),
             self.name_pattern.take(),
@@ -349,7 +437,7 @@ impl Tab {
         deep.holds = false;
         // What they were for is looked at anew under the new generation (`recheck_left`).
         deep.drop_looks();
-        deep.found = self.all.len();
+        deep.found = found_in(&self.all, self.shown_sort);
         self.generation = super::next_generation();
         self.pending.clear();
         self.status = LoadStatus::Ready;
@@ -405,7 +493,7 @@ impl Tab {
         let request = Arc::new(deep.asked.request(self.filter));
         if !holds {
             self.all.clear();
-            self.shown_sort = self.view.sort;
+            self.shown_sort = self.order();
             self.refresh_visible();
         }
         Some(request)
@@ -426,7 +514,7 @@ impl Tab {
         let Some(deep) = self.deep.as_mut().filter(|deep| walks && deep.going()) else {
             return false;
         };
-        deep.found = entries.len();
+        deep.found = found_in(&entries, sort);
         match done {
             Some(walked) => {
                 deep.folders = walked.folders;
@@ -448,8 +536,8 @@ impl Tab {
             merge_changes(&mut self.all, since, sort, &self.known);
         }
         // The order was changed since the worker began.
-        if sort != self.view.sort && self.all.len() <= INLINE_SORT_ROWS {
-            self.shown_sort = self.view.sort;
+        if sort != self.order() && self.all.len() <= INLINE_SORT_ROWS {
+            self.shown_sort = self.order();
             self.ordered = self.known.times();
             put_in_order(&mut self.all, self.shown_sort, &self.known);
         }
@@ -580,7 +668,7 @@ impl Tab {
     /// The order the walk on its way is to bring the rows in from now on, when the view has
     /// another one than it was asked for.
     pub fn take_walk_sort(&mut self) -> Option<SortSpec> {
-        let sort = self.view.sort;
+        let sort = self.order();
         if !self.walking() || self.requested_sort == sort {
             return None;
         }

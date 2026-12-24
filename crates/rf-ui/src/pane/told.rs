@@ -102,7 +102,7 @@ impl Tab {
 
     /// Sees which files the order of the view needs; whether it waits for any.
     pub(super) fn gather(&mut self) -> bool {
-        let sort = self.view.sort;
+        let sort = self.order();
         let is_listed = self.status == LoadStatus::Ready && !self.walking();
         if !sort.needs_facts() || !is_listed {
             self.gathering = Gathering::default();

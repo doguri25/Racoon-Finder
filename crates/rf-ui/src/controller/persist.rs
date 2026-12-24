@@ -681,6 +681,7 @@ impl Controller {
             settings.checkbox_select = state.checkbox_select();
             settings.mark_split_names = state.mark_split_names();
             settings.filter_by = state.filter_by();
+            settings.flat_view = state.flat();
         }
         self.with_windows(settings)
     }

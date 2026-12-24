@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use fluent_bundle::FluentValue;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use rf_core::{EntryKind, ErrorKind, Missing, Os, VPath};
+use rf_core::{Cloud, EntryKind, ErrorKind, Missing, Os, VPath};
 use rf_jobs::{
     Compared, ConflictPolicy, CopiedBy, CopyFound, CreateKind, DeleteMethod, FailureReason,
     IssueKind, ItemFailure, JobKind, JobSpec, JobState, Outcome, Severity, TransferMode,
@@ -37,7 +37,7 @@ use crate::hashing::HashFailure;
 use crate::i18n::{self, Arg, Lang, OS_ARG, count, number, os_arg, t, t_static};
 use crate::jobs::JobRow;
 use crate::pack::PackProblem;
-use crate::pane::{Asked, Deep, Walk};
+use crate::pane::{Asked, Deep, Flat, Walk};
 use crate::pick::Validity;
 use crate::preview::{ArchivePreview, FolderSize, FontPreview, ItemCount};
 use crate::search::{Search, SearchError, SearchField, SearchKind};
@@ -3013,8 +3013,9 @@ pub fn location_hidden(name: &str, protected: bool, key: &str) -> String {
 /// 모아 보기` for the flat view, with or without the folders.
 pub fn deep_title(asked: &Asked) -> String {
     match asked {
-        Asked::Flat { folders: false } => t_static("deep-title-files").to_owned(),
-        Asked::Flat { folders: true } => t_static("deep-title-items").to_owned(),
+        Asked::Flat(Flat::Files) => t_static("deep-title-files").to_owned(),
+        Asked::Flat(Flat::All) => t_static("deep-title-items").to_owned(),
+        Asked::Flat(Flat::ByFolder) => t_static("deep-title-by-folder").to_owned(),
         Asked::Search(search) => search_title(search),
     }
 }
@@ -3178,7 +3179,7 @@ pub(crate) fn search_word_date_marks() -> &'static str {
 /// `사진 (하위 폴더까지)`, `사진 (찾기)`.
 pub fn deep_place(name: &str, asked: &Asked) -> String {
     let key = match asked {
-        Asked::Flat { .. } => "deep-place-flat",
+        Asked::Flat(_) => "deep-place-flat",
         Asked::Search(_) => "deep-place-search",
     };
     t(key, &[("name", name.into())])
@@ -3230,8 +3231,8 @@ pub fn deep_note(deep: &Deep, rows: usize) -> String {
 pub fn deep_empty(deep: &Deep) -> &'static str {
     t_static(match (deep.walk(), deep.asked()) {
         (Walk::Going, _) => "deep-empty-going",
-        (_, Asked::Flat { folders: false }) => "deep-empty-files",
-        (_, Asked::Flat { folders: true }) => "deep-empty-items",
+        (_, Asked::Flat(Flat::Files | Flat::ByFolder)) => "deep-empty-files",
+        (_, Asked::Flat(Flat::All)) => "deep-empty-items",
         (_, Asked::Search(_)) => "deep-empty-search",
     })
 }
@@ -4566,6 +4567,20 @@ pub fn fact_accessed() -> &'static str {
 
 pub fn fact_attributes() -> &'static str {
     t_static("fact-attributes")
+}
+
+/// Where a cloud drive has the content of an item, for one of its items.
+pub fn fact_cloud() -> &'static str {
+    t_static("fact-cloud")
+}
+
+/// Where the content of an item of a cloud drive is: what a list says of its mark.
+pub fn cloud_state(cloud: Cloud) -> &'static str {
+    match cloud {
+        Cloud::Online => t_static("row-online"),
+        Cloud::Local => t_static("row-local"),
+        Cloud::Kept => t_static("row-kept"),
+    }
 }
 
 /// What a fact of the properties window says while a worker reads it.

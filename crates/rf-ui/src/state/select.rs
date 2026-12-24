@@ -18,13 +18,13 @@ use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::sync::Arc;
 
-use rf_core::Os;
+use rf_core::{EntryKind, Os};
 
 use super::{AppState, Effect};
 use crate::dialogs::{Counting, Modal, PatternChoice, PatternDialog};
 use crate::format::file_extension;
 use crate::keys::Command;
-use crate::pane::{next_generation, search_key};
+use crate::pane::{Tab, next_generation, search_key};
 use crate::words;
 use rf_search::{NamePattern, PatternSyntax};
 
@@ -56,11 +56,11 @@ pub enum SelectState {
 }
 
 impl SelectState {
-    /// What `selected` selected rows of `shown` rows on screen make of it.
-    pub fn of(selected: usize, shown: usize) -> SelectState {
-        if selected == 0 {
+    /// What the selection in `tab` makes of its rows on screen.
+    pub fn of(tab: &Tab) -> SelectState {
+        if tab.selection().is_empty() {
             SelectState::None
-        } else if shown > 0 && selected >= shown {
+        } else if tab.selection().is_all(tab.visible()) {
             SelectState::All
         } else {
             SelectState::Some
@@ -191,8 +191,7 @@ impl AppState {
 
     /// How much of the rows on screen of pane `side` is selected, for the head's checkbox.
     pub fn selection_state(&self, side: usize) -> SelectState {
-        let tab = self.tab(side);
-        SelectState::of(tab.selection().len(), tab.visible().len())
+        SelectState::of(self.tab(side))
     }
 
     /// The selection tool `command` on the rows of pane `side`: Ctrl+Space flips the cursor's
@@ -359,7 +358,7 @@ impl AppState {
         let Some(dialog) = self.pattern_window() else {
             return Vec::new();
         };
-        let id = self.panes[side].tabs().get(index).map(super::Tab::id);
+        let id = self.panes[side].tabs().get(index).map(Tab::id);
         if dialog.side != side || id != Some(dialog.tab) {
             return Vec::new();
         }
@@ -431,6 +430,7 @@ impl AppState {
                     // The names the rows show (an item of the trash by the name it had).
                     tab.visible()
                         .iter()
+                        .filter(|entry| !tab.selection().leaves_out(*entry))
                         .map(|entry| entry.shown_name().to_os_string())
                         .collect()
                 })
@@ -505,8 +505,12 @@ impl AppState {
                 .filter_map(|&hit| found.rows.get(hit))
                 .map(OsString::as_os_str)
                 .collect();
-            let (selection, rows) = self.panes[side].tabs_mut()[index].selection_mut();
-            selection.select_where(rows, choice.add, |_, row| names.contains(row.shown_name()));
+            let tab = &mut self.panes[side].tabs_mut()[index];
+            let by_folder = tab.by_folder();
+            let (selection, rows) = tab.selection_mut();
+            selection.select_where(rows, choice.add, |_, row| {
+                names.contains(row.shown_name()) && !(by_folder && row.kind == EntryKind::Dir)
+            });
         }
         self.pattern.last = choice;
         if matches!(self.modal, Some(Modal::Pattern(_))) {

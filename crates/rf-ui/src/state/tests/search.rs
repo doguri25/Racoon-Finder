@@ -7,7 +7,7 @@ use super::deep::{
 use super::*;
 use crate::dialogs::{Modal, SearchDialog};
 use crate::loader::LoadEvent;
-use crate::pane::{Asked, Deep, Walk};
+use crate::pane::{Asked, Deep, Flat, Walk};
 use crate::search::{SearchError, SearchField, SearchForm, SearchKind};
 use crate::settings::FilterBy;
 use crate::words;
@@ -223,7 +223,7 @@ fn the_flat_view_and_a_search_take_each_other_s_place() {
     let mut state = reports();
     let request = the_load(&run(&mut state, Command::FlatView));
     assert!(request.deep.is_some());
-    assert_eq!(asked(&state), Some(&Asked::Flat { folders: false }));
+    assert_eq!(asked(&state), Some(&Asked::Flat(Flat::Files)));
     let (mut state, _) = walking();
     run(&mut state, Command::Search);
     state.search_edited(SearchField::Name, "보고");

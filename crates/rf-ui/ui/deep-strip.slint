@@ -1,14 +1,53 @@
 // The strip above a list of what is below a folder (FIND-04, FIND-06): what the list is, how many
 // items it has and how far it is (`words::deep_title`, `words::deep_note`), and its buttons, 멈추기
-// while the folders are being read, 폴더도 보기 of the flat view, 조건 바꾸기 of a search, and 닫기,
-// which shows the folder itself. Each has another way for the keys: Esc stops, Ctrl+Shift+B (⇧⌘B)
-// and 위로 close, 폴더도 보기 is in the 보기 menu, and Ctrl+Shift+F (⌥⌘F) opens the search again.
+// while the folders are being read, 폴더도 보기 and 폴더별로 묶기 of the flat view, 조건 바꾸기 of a
+// search, and 닫기, which shows the folder itself. Each has another way for the keys: Esc stops,
+// Ctrl+Shift+B (⇧⌘B) and 위로 close, the two of the flat view are in the 보기 menu, and Ctrl+Shift+F
+// (⌥⌘F) opens the search again. By folder, the folders do show: there is no 폴더도 보기 then. In a
+// narrow pane the two are icons, or the title and the count had no room beside them.
 
 import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
 import { Shortcuts } from "shortcuts.slint";
 import { Tr } from "tr.slint";
 import { TextButton, ToolButton, CheckBox } from "widgets.slint";
+
+// A check box that is an icon, on a ground of its own while it is checked.
+component IconCheck inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> checked;
+    callback toggled();
+
+    width: 28px;
+    height: 28px;
+    border-radius: Theme.radius;
+    border-width: root.checked ? 1px : 0px;
+    border-color: Theme.accent;
+    background: touch.pressed ? Theme.pressed : root.checked ? Theme.selection : touch.has-hover ? Theme.panel : transparent;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        root.toggled();
+    }
+
+    Icon {
+        width: 18px;
+        height: 18px;
+        name: root.icon;
+        color: Theme.text;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.toggled();
+        }
+    }
+    Tooltip {
+        text: @markdown("\{root.text}");
+    }
+}
 
 export component DeepStrip inherits Rectangle {
     in property <string> title;
@@ -18,7 +57,10 @@ export component DeepStrip inherits Rectangle {
     // What a search found.
     in property <bool> search;
     in property <bool> folders;
-    // deep-stop, deep-folders, deep-change or deep-close.
+    in property <bool> by-folder;
+    // There is no room for the words of the two.
+    in property <bool> narrow;
+    // deep-stop, deep-folders, deep-by-folder, deep-change or deep-close.
     callback command(name: string);
 
     background: Theme.raised;
@@ -86,11 +128,46 @@ export component DeepStrip inherits Rectangle {
                 }
             }
         }
-        if root.flat: CheckBox {
+        if root.flat && root.narrow: HorizontalLayout {
+            spacing: 2px;
+
+            if !root.by-folder: VerticalLayout {
+                alignment: center;
+
+                IconCheck {
+                    icon: "folder";
+                    text: Tr.view-flat-folders;
+                    checked: root.folders;
+                    toggled => {
+                        root.command("deep-folders");
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+
+                IconCheck {
+                    icon: "by-folder";
+                    text: Tr.view-flat-by-folder;
+                    checked: root.by-folder;
+                    toggled => {
+                        root.command("deep-by-folder");
+                    }
+                }
+            }
+        }
+        if root.flat && !root.narrow && !root.by-folder: CheckBox {
             text: Tr.view-flat-folders;
             checked: root.folders;
             toggled => {
                 root.command("deep-folders");
+            }
+        }
+        if root.flat && !root.narrow: CheckBox {
+            text: Tr.view-flat-by-folder;
+            checked: root.by-folder;
+            toggled => {
+                root.command("deep-by-folder");
             }
         }
         VerticalLayout {

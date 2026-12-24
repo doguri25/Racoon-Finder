@@ -502,6 +502,7 @@ pub struct AppState {
     /// The flat view shows the folders below too, not the files alone ([`deep`]): kept while
     /// the app runs.
     flat_with_folders: bool,
+    flat_by_folder: bool,
     /// The names of files show their extensions (NAV-11).
     show_extensions: bool,
     /// One pane or two, how they share the room, and the side panels.
@@ -734,6 +735,7 @@ impl AppState {
             active: session.active_pane.min(RIGHT),
             show_hidden: filter.show_hidden,
             flat_with_folders: false,
+            flat_by_folder: false,
             show_extensions: !session.hide_extensions,
             layout: session.layout,
             sync: false,

@@ -69,6 +69,7 @@ impl AppState {
         self.set_checkbox_select(settings.checkbox_select);
         self.set_mark_split_names(settings.mark_split_names);
         self.set_filter_by(settings.filter_by);
+        self.set_flat(settings.flat_view);
         self.set_photo_settings(settings.photos);
         self.set_text_settings(settings.text);
         self.set_pdf_settings(settings.pdf);

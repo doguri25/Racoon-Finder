@@ -19,7 +19,7 @@ import { Icon, StateBadge } from "icons.slint";
 import { FileHead, ColumnView } from "file-head.slint";
 import { ScrollCue, EdgeScroll, SelectBox } from "widgets.slint";
 import { AppMenuArea } from "menu.slint";
-import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt, RowTag, TagWords, TagSizes, FolderText } from "list-parts.slint";
+import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt, RowMarks, TagWords, CloudWords, MarkSizes, FolderText } from "list-parts.slint";
 import { Tr } from "tr.slint";
 
 export { ColumnView }
@@ -63,20 +63,29 @@ export struct FileRow {
     // The tag beside its name (`TagWords`), 0 for none: the letters of the name are split, and the
     // lists mark such names (I18N-04); or the item of a collection is not there.
     tag: int,
+    // Where a cloud drive has its content (`CloudWords`), 0 for an item of no such drive (NAV-17).
+    cloud: int,
     // The file's thumbnail, once it came (VIEW-09): the medium icons and larger, the thumbnails
     // and the tiles show it in the place of the icon. Empty (0 × 0) until then, and for a folder.
     thumb: image,
     // The name of the checkbox that selects the row (NAV-15; Rust's words: they hold the name).
     select: string,
+    // In the flat view by folder (FIND-06): 1 for the row of a folder, which heads those of its files,
+    // 2 for a file below one, and 0 for a file of the listed folder itself, as for any row of another
+    // list.
+    group: int,
+    // The way from the listed folder to the one that a head is of, which the details show for its name.
+    way: string,
 }
 
-// What a screen reader hears of an item besides its name: that it was cut, and what its tag says.
+// What a screen reader hears of an item besides its name: that it was cut, what its tag says, and where a
+// cloud drive has its content.
 export global RowWords {
+    pure function joined(first: string, second: string) -> string {
+        return first == "" ? second : second == "" ? first : first + ", " + second;
+    }
     public pure function description(row: FileRow) -> string {
-        if (row.cut && row.tag > 0) {
-            return Tr.row-cut + ", " + TagWords.long(row.tag);
-        }
-        return row.cut ? Tr.row-cut : TagWords.long(row.tag);
+        return self.joined(self.joined(row.cut ? Tr.row-cut : "", TagWords.long(row.tag)), CloudWords.long(row.cloud));
     }
 }
 
@@ -304,8 +313,8 @@ export component FileList inherits Rectangle {
     }
 
     settle := ListSettle { }
-    // The room of the tag beside a name.
-    tag-sizes := TagSizes { }
+    // The room of the marks beside a name.
+    mark-sizes := MarkSizes { }
 
     // How far the columns reach past the list's right edge; 0 while they fit.
     private property <length> overflow: max(0px, head.content-width - list.visible-width);
@@ -454,7 +463,9 @@ export component FileList inherits Rectangle {
                             height: Theme.row-height;
                             background: row.selected ? Theme.selection : touch.has-hover ? Theme.raised : transparent;
                             accessible-role: list-item;
-                            accessible-label: row.name;
+                            // A file below the head of its folder stands a step in.
+                            property <length> step: row.group == 2 ? 18px : 0px;
+                            accessible-label: row.group == 1 ? row.way : row.name;
                             accessible-item-index: i;
                             accessible-item-selectable: true;
                             accessible-item-selected: row.selected;
@@ -482,7 +493,7 @@ export component FileList inherits Rectangle {
                                 touch := TouchArea {
                                     pointer-event(event) => {
                                         if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                                            let name-x = head.pad + root.check-room + root.icon-room;
+                                            let name-x = name-text.x;
                                             let on-name = self.mouse-x >= name-x && self.mouse-x < name-x + min(name-text.preferred-width, name-text.width);
                                             root.row-clicked(i, event.modifiers.control, event.modifiers.shift, on-name);
                                         }
@@ -524,7 +535,7 @@ export component FileList inherits Rectangle {
                                 opacity: row.cut ? Theme.dim-cut : row.hidden || row.tag > 1 ? Theme.dim-hidden : 1;
 
                                 Icon {
-                                    x: head.pad + root.check-room;
+                                    x: head.pad + root.check-room + step;
                                     y: (parent.height - self.height) / 2;
                                     width: 18px;
                                     height: 18px;
@@ -532,18 +543,30 @@ export component FileList inherits Rectangle {
                                     color: row.is-dir ? Theme.folder : Theme.muted;
                                 }
                                 name-text := Text {
-                                    x: head.pad + root.check-room + root.icon-room;
-                                    // A name leaves the room of its tag, which follows it.
-                                    width: row.tag > 0 ? max(0px, min(self.preferred-width, head.name-end - self.x - tag-sizes.of(row.tag) - 6px)) : head.name-end - self.x;
+                                    x: head.pad + root.check-room + step + root.icon-room;
+                                    // A name leaves the room of its marks, which follow it.
+                                    width: row.tag > 0 || row.cloud > 0 ? max(0px, min(self.preferred-width, head.name-end - self.x - mark-sizes.of(row.tag, row.cloud) - 6px)) : head.name-end - self.x;
                                     height: parent.height;
-                                    text: row.name;
+                                    text: row.group == 1 ? row.way : row.name;
                                     font-family: Theme.font-list;
+                                    font-weight: row.group == 1 ? 600 : 400;
                                     color: Theme.text;
                                     vertical-alignment: center;
                                     overflow: elide;
+                                    visible: row.group != 1;
                                 }
-                                if row.tag > 0: RowTag {
+                                if row.group == 1: FolderText {
+                                    x: name-text.x;
+                                    width: name-text.width;
+                                    height: parent.height;
+                                    text: row.way;
+                                    weight: 600;
+                                    ink: Theme.text;
+                                }
+                                if row.tag > 0 || row.cloud > 0: RowMarks {
                                     tag: row.tag;
+                                    cloud: row.cloud;
+                                    width: mark-sizes.of(row.tag, row.cloud);
                                     x: name-text.x + name-text.width + 6px;
                                     y: (parent.height - self.height) / 2;
                                 }
@@ -586,7 +609,7 @@ export component FileList inherits Rectangle {
                             // A cut or hidden row, besides its strength, in a theme with marks: a
                             // badge on the corner of its icon, 16 px so that its glyph reads.
                             if Theme.marks && (row.cut || row.hidden): StateBadge {
-                                x: head.pad + root.check-room + 6px;
+                                x: head.pad + root.check-room + step + 6px;
                                 y: (parent.height - 18px) / 2 + 5px;
                                 width: 16px;
                                 height: 16px;

@@ -266,6 +266,7 @@ export struct PaneView {
     deep-flat: bool,
     deep-search: bool,
     deep-folders: bool,
+    deep-by-folder: bool,
     deep-empty: string,
     // A listing is on its way.
     loading: bool,
@@ -851,8 +852,7 @@ export component Pane inherits Rectangle {
     // Esc, Tab, Shift+Tab or Enter on the slider, or the slider gone with the thumbnail view:
     // the list takes the keys again.
     callback size-left();
-    // A button of the strip above a list of what is below the folder: deep-stop, deep-folders,
-    // deep-close.
+    // A button of the strip above a list of what is below the folder (`DeepStrip.command`).
     callback deep-command(name: string);
     callback row-activated(index: int);
     // A right click on row `index`, before its menu opens; the item menu (`item`) or the
@@ -1446,6 +1446,8 @@ export component Pane inherits Rectangle {
             flat: root.view.deep-flat;
             search: root.view.deep-search;
             folders: root.view.deep-folders;
+            by-folder: root.view.deep-by-folder;
+            narrow: root.width < 520px;
             command(name) => {
                 root.deep-command(name);
             }

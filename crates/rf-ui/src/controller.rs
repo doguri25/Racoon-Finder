@@ -1360,6 +1360,7 @@ fn connect_view(window: &MainWindow, id: WindowId) {
             // The strip above a list of what is below the folder.
             "deep-stop" => c.update(|state| state.deep_stop(side)),
             "deep-folders" => c.update(|state| state.deep_folders(side)),
+            "deep-by-folder" => c.update(|state| state.deep_by_folder(side)),
             "deep-close" => c.update(|state| state.deep_close(side)),
             "deep-change" => c.update(|state| state.deep_change(side)),
             // "focus-size" (the slider takes the keys) is the window's alone.
@@ -2822,6 +2823,7 @@ impl Controller {
             state.set_checkbox_select(settings.checkbox_select);
             state.set_mark_split_names(settings.mark_split_names);
             state.set_filter_by(settings.filter_by);
+            state.set_flat(settings.flat_view);
             state.set_archive_settings(settings.archives);
             state.set_photo_settings(settings.photos);
             state.set_text_settings(settings.text);

@@ -14,6 +14,8 @@ fact-created = Created
 fact-modified = Modified
 fact-accessed = Accessed
 fact-attributes = Attributes
+# Only for an item of a cloud drive. Its values are row-online, row-local and row-kept of ui.ftl.
+fact-cloud = Cloud
 properties-reading = Reading…
 properties-unknown-time = Unknown
 

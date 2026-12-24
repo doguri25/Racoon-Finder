@@ -7,7 +7,7 @@ use std::sync::Arc;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
 // The input method's composition has no public event; Slint's own backends send it this way.
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
-use rf_core::{Entry, EntryKind, Facts, Missing, Moment, Os, VPath};
+use rf_core::{Cloud, Entry, EntryKind, Facts, Missing, Moment, Os, VPath};
 use rf_platform::shell::WindowPoint;
 use rf_platform::{DiskSpace, KnownFolder};
 use rf_ui::facts::{Stamp, Told};
@@ -11098,9 +11098,14 @@ fn edges(element: &ElementHandle) -> (f32, f32, f32, f32) {
 
 /// Where the tags are that show in the row or tile of the item `name`.
 fn tags_in(window: &MainWindow, name: &str) -> Vec<(f32, f32, f32, f32)> {
+    parts_in(window, name, "RowTag")
+}
+
+/// Where the parts of the type `part` are that show in the row or tile of the item `name`.
+fn parts_in(window: &MainWindow, name: &str, part: &str) -> Vec<(f32, f32, f32, f32)> {
     let row = labelled(window, name, AccessibleRole::ListItem).remove(0);
     let (top, left, right, bottom) = edges(&row);
-    ElementHandle::find_by_element_type_name(window, "RowTag")
+    ElementHandle::find_by_element_type_name(window, part)
         .filter(|tag| tag.computed_opacity() > 0.0 && tag.size().width > 0.0)
         .map(|tag| edges(&tag))
         .filter(|tag| tag.0 >= top && tag.3 <= bottom && tag.1 >= left && tag.2 <= right)
@@ -11161,6 +11166,72 @@ fn a_split_name_is_marked() {
     models.set_cut(std::collections::HashSet::from([split.clone().into()]));
     window.set_left_pane(models.view(&pane, true));
     assert_eq!(described(&split), "잘라낸 항목, 자모가 풀어진 이름");
+}
+
+/// A file of a cloud drive shows where its content is, beside its name and without covering it, however
+/// long the name is (NAV-17).
+#[test]
+fn a_file_in_the_cloud_is_marked() {
+    let window = window();
+    let models = PaneModels::default();
+    let of = |name: &str, cloud: Option<Cloud>| {
+        let mut entry = entry(name, EntryKind::File, 10);
+        entry.cloud = cloud;
+        entry
+    };
+    let long = format!("{}.txt", "a long name ".repeat(20));
+    let split = "\u{1112}\u{1161}\u{11ab}.txt";
+    let says = [
+        ("online.txt", Some(Cloud::Online), "온라인 전용"),
+        ("local.txt", Some(Cloud::Local), "이 컴퓨터에 있음"),
+        ("kept.txt", Some(Cloud::Kept), "이 컴퓨터에 항상 유지"),
+        (&long, Some(Cloud::Online), "온라인 전용"),
+        (
+            split,
+            Some(Cloud::Local),
+            "자모가 풀어진 이름, 이 컴퓨터에 있음",
+        ),
+        ("plain.txt", None, ""),
+    ];
+    let mut pane = listed_pane(
+        says.iter()
+            .map(|(name, cloud, _)| of(name, *cloud))
+            .collect(),
+    );
+    let modes = [
+        ViewMode::Details,
+        ViewMode::List,
+        ViewMode::SmallIcons,
+        ViewMode::Tiles,
+        ViewMode::LargeIcons,
+        ViewMode::thumbnails(MIN_THUMB_SIZE),
+    ];
+    models.set_mark_split_names(true);
+    for mode in modes {
+        pane.active_tab_mut().set_view(FolderView {
+            mode,
+            ..FolderView::default()
+        });
+        window.set_left_pane(models.view(&pane, true));
+        for (name, cloud, said) in says {
+            let row = labelled(&window, name, AccessibleRole::ListItem).remove(0);
+            let described = row.accessible_description().unwrap_or_default();
+            assert_eq!(described, said, "{name} in {mode:?}");
+            let marks = parts_in(&window, name, "CloudMark");
+            let expected = usize::from(cloud.is_some());
+            assert_eq!(marks.len(), expected, "{name} in {mode:?}");
+            let text = labelled(&window, name, AccessibleRole::Text).remove(0);
+            let text = edges(&text);
+            let tags = tags_in(&window, name);
+            for mark in &marks {
+                let is_beside = |other: &(f32, f32, f32, f32)| {
+                    mark.1 >= other.2 || mark.2 <= other.1 || mark.3 <= other.0
+                };
+                assert!(is_beside(&text), "{mark:?} on {text:?} in {mode:?}");
+                assert!(tags.iter().all(is_beside), "{tags:?} on {mark:?}, {mode:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -15933,6 +16004,61 @@ fn the_search_window_says_why_it_cannot_search_and_takes_new_texts() {
     assert_eq!(calls.take(), ["0: a"]);
 }
 
+/// In the flat view by folder (FIND-06) a head tells the way to its folder, and its files stand a
+/// step in; the files of the listed folder itself do not.
+#[test]
+fn the_heads_of_a_list_by_folder_tell_their_ways() {
+    let window = window();
+    let row = |name: &str, group: i32, way: &str| FileRow {
+        name: name.into(),
+        group,
+        way: way.into(),
+        is_dir: group == 1,
+        ..FileRow::default()
+    };
+    let rows = vec![
+        row("a.txt", 0, ""),
+        row("바다", 1, "여름/바다"),
+        row("b.txt", 2, ""),
+    ];
+    let show = |mode: i32| {
+        window.set_left_pane(PaneView {
+            rows: ModelRc::from(Rc::new(slint::VecModel::from(rows.clone()))),
+            deep: true,
+            deep_flat: true,
+            deep_by_folder: true,
+            mode,
+            ..PaneView::default()
+        });
+        slint::platform::update_timers_and_animations();
+    };
+    show(0);
+    let item = |name: &str| labelled(&window, name, AccessibleRole::ListItem);
+    assert_eq!(item("a.txt").len(), 1);
+    assert_eq!(item("여름/바다").len(), 1);
+    assert_eq!(item("바다").len(), 0);
+    let left_of = |name: &str, text: &str| {
+        let item = item(name).remove(0);
+        let (top, _, _, bottom) = edges(&item);
+        let texts = ElementHandle::find_by_element_type_name(&window, "Text")
+            .filter(|each| each.accessible_label().as_deref() == Some(text))
+            .filter(|each| {
+                let (each_top, _, _, each_bottom) = edges(each);
+                each_top >= top - 0.5 && each_bottom <= bottom + 0.5
+            })
+            .map(|each| edges(&each).1)
+            .collect::<Vec<f32>>();
+        *texts.last().expect("its text")
+    };
+    let first = left_of("a.txt", "a.txt");
+    assert!((left_of("여름/바다", "여름/바다") - first).abs() < 0.5);
+    assert!(left_of("b.txt", "b.txt") > first + 10.0);
+    // In the views of icons a head is the folder it is.
+    show(1);
+    assert_eq!(item("바다").len(), 1);
+    assert_eq!(item("여름/바다").len(), 0);
+}
+
 /// The strip above a list of what is below the folder (FIND-04, FIND-06): what it says, its
 /// buttons and what each asks, and that the list is under it.
 #[test]
@@ -15973,6 +16099,7 @@ fn a_list_of_many_folders_has_a_strip_that_stops_and_closes_it() {
     for (name, role) in [
         ("멈추기", AccessibleRole::Button),
         ("폴더도 보기", AccessibleRole::Checkbox),
+        ("폴더별로 묶기", AccessibleRole::Checkbox),
         ("폴더로 돌아가기", AccessibleRole::Button),
     ] {
         let button = labelled(&window, name, role).remove(0);
@@ -15986,13 +16113,30 @@ fn a_list_of_many_folders_has_a_strip_that_stops_and_closes_it() {
     }
     assert_eq!(
         calls.borrow_mut().split_off(0),
-        ["0 deep-stop", "0 deep-folders", "0 deep-close"]
+        [
+            "0 deep-stop",
+            "0 deep-folders",
+            "0 deep-by-folder",
+            "0 deep-close"
+        ]
     );
     // Read to the end: nothing left to stop. With the folders, the box is checked.
     show(true, false, true);
     assert!(labelled(&window, "멈추기", AccessibleRole::Button).is_empty());
     let folders = labelled(&window, "폴더도 보기", AccessibleRole::Checkbox).remove(0);
     assert_eq!(folders.accessible_checked(), Some(true));
+    // By folder the folders show anyway.
+    window.set_left_pane(PaneView {
+        rows: ModelRc::from(Rc::clone(&rows)),
+        deep: true,
+        deep_title: "폴더별로 묶은 하위 파일".into(),
+        deep_flat: true,
+        deep_by_folder: true,
+        ..PaneView::default()
+    });
+    assert!(labelled(&window, "폴더도 보기", AccessibleRole::Checkbox).is_empty());
+    let grouped = labelled(&window, "폴더별로 묶기", AccessibleRole::Checkbox).remove(0);
+    assert_eq!(grouped.accessible_checked(), Some(true));
     // What a search found has its conditions to change, and no folders to add.
     window.set_left_pane(PaneView {
         rows: ModelRc::from(Rc::clone(&rows)),
@@ -16006,6 +16150,46 @@ fn a_list_of_many_folders_has_a_strip_that_stops_and_closes_it() {
         .remove(0)
         .invoke_accessible_default_action();
     assert_eq!(calls.borrow_mut().split_off(0), ["0 deep-change"]);
+}
+
+/// In a narrow pane the boxes of the strip are icons, so that the title and the count have room.
+#[test]
+fn the_boxes_of_the_strip_are_icons_in_a_narrow_pane() {
+    let window = window();
+    let calls = Rc::new(RefCell::new(Vec::<String>::new()));
+    let noted = Rc::clone(&calls);
+    window.on_view_command(move |side, name| noted.borrow_mut().push(format!("{side} {name}")));
+    window.set_left_pane(PaneView {
+        deep: true,
+        deep_title: "하위 파일 모아 보기".into(),
+        deep_note: "13개".into(),
+        deep_flat: true,
+        deep_folders: true,
+        ..PaneView::default()
+    });
+    let widths = || {
+        ["폴더도 보기", "폴더별로 묶기"].map(|name| {
+            let found = labelled(&window, name, AccessibleRole::Checkbox);
+            assert_eq!(found.len(), 1, "{name}");
+            found[0].size().width
+        })
+    };
+    window.window().set_size(LogicalSize::new(2000.0, 720.0));
+    assert!(widths().iter().all(|width| *width > 60.0), "{:?}", widths());
+
+    window.window().set_size(LogicalSize::new(1000.0, 720.0));
+    assert_eq!(widths(), [28.0, 28.0]);
+    let folders = labelled(&window, "폴더도 보기", AccessibleRole::Checkbox).remove(0);
+    let grouped = labelled(&window, "폴더별로 묶기", AccessibleRole::Checkbox).remove(0);
+    assert_eq!(folders.accessible_checked(), Some(true));
+    assert_eq!(grouped.accessible_checked(), Some(false));
+    assert!(folders.absolute_position().x + 28.0 <= grouped.absolute_position().x);
+    folders.invoke_accessible_default_action();
+    grouped.invoke_accessible_default_action();
+    assert_eq!(
+        calls.borrow_mut().split_off(0),
+        ["0 deep-folders", "0 deep-by-folder"]
+    );
 }
 
 /// The photo viewer's window with a photo of several, 400 by 300 in its middle, on the testing

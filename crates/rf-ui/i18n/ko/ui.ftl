@@ -161,6 +161,8 @@ view-columns = 열
 view-flat = 하위 파일 모아 보기
 # 모은 목록에 폴더도 함께.
 view-flat-folders = 폴더도 보기
+# 모은 파일을 폴더마다 그 폴더의 줄 아래에.
+view-flat-by-folder = 폴더별로 묶기
 # 하위 메뉴: 파일을 읽어야 아는 열(이미지 크기부터 PDF 쪽수까지).
 view-file-facts = 파일 정보
 view-column-order = 열 순서
@@ -349,6 +351,10 @@ row-gone = 원래 자리에 없는 항목
 gone-tag = 없음
 row-offline = 드라이브가 연결되지 않은 항목
 offline-tag = 연결 안 됨
+# 클라우드 드라이브가 맡은 항목의 내용이 어디에 있는지. 속성 창에도 나옵니다.
+row-online = 온라인 전용
+row-local = 이 컴퓨터에 있음
+row-kept = 이 컴퓨터에 항상 유지
 
 ## 탭
 

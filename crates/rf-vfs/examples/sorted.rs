@@ -39,6 +39,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let spec = SortSpec {
+        by_folder: false,
         folders_first: false,
         ..SortSpec::default()
     };

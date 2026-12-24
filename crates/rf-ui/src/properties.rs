@@ -635,6 +635,12 @@ pub fn facts(properties: &Properties, tz: &TimeZone) -> Vec<Fact> {
         None => unread(),
     };
     facts.push(fact(words::fact_attributes(), attributes));
+    if let Some(cloud) = item.entry.as_ref().and_then(|entry| entry.cloud) {
+        facts.push(fact(
+            words::fact_cloud(),
+            words::cloud_state(cloud).to_owned(),
+        ));
+    }
     facts
 }
 
@@ -841,7 +847,7 @@ pub fn verdict(properties: &Properties, lines: &[HashLine]) -> Verdict {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use rf_core::{Error, Scheme};
+    use rf_core::{Cloud, Error, Scheme};
     use rf_vfs::{
         Capabilities, DeleteMode, Deleted, DiskSpace, LinkTarget, Provider, ReadStream, RenameMode,
         WatchHandle, WatchSink, WriteMode, WriteStream,
@@ -1336,6 +1342,29 @@ mod tests {
             unlisted: None,
             link: None,
         }
+    }
+
+    #[test]
+    fn the_cloud_line_shows_for_a_cloud_s_item() {
+        let said = |cloud| {
+            let mut entry = file_entry("a.txt", 1, Attributes::empty());
+            entry.cloud = cloud;
+            let properties = Properties::new(1, at(""), false, vec![item(entry)]);
+            facts(&properties, &TimeZone::UTC)
+                .into_iter()
+                .find(|fact| fact.label == words::fact_cloud())
+                .map(|fact| fact.value)
+        };
+        assert_eq!(said(None), None);
+        assert_eq!(said(Some(Cloud::Online)).as_deref(), Some("온라인 전용"));
+        assert_eq!(
+            said(Some(Cloud::Local)).as_deref(),
+            Some("이 컴퓨터에 있음")
+        );
+        assert_eq!(
+            said(Some(Cloud::Kept)).as_deref(),
+            Some("이 컴퓨터에 항상 유지")
+        );
     }
 
     /// What the comparison says, from the rows as the window makes them.

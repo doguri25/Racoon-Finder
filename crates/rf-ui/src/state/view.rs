@@ -632,6 +632,14 @@ impl FolderView {
         self
     }
 
+    /// This view, that of a list of what is below a folder, for one by folder: the heads tell where
+    /// their files are, so no column repeats it.
+    #[must_use]
+    pub fn by_folder(mut self) -> FolderView {
+        self.columns.retain(|shown| shown.column != Column::Path);
+        self
+    }
+
     /// The trash's view until one is chosen for it: 자세히 with the original place, the time the
     /// item was trashed and its size after the name, by name ascending, folders first.
     pub fn trash() -> FolderView {
@@ -659,6 +667,7 @@ impl FolderView {
                 },
                 secondary: None,
                 folders_first: true,
+                by_folder: false,
             },
         }
     }
@@ -892,7 +901,9 @@ impl AppState {
         for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
             if tab.view_unsettled() {
                 let mut view = views.view_for(tab.location());
-                if tab.deep().is_some() {
+                if tab.by_folder() {
+                    view = view.by_folder();
+                } else if tab.deep().is_some() {
                     view = view.below();
                 }
                 let generation = tab.generation();

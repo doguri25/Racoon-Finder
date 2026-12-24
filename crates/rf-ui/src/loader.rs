@@ -39,7 +39,7 @@ use rf_vfs::{
 use crate::collections::{Items, Kept, collection_at};
 use crate::facts::Known;
 use crate::format::shell_place_at;
-use crate::pane::{DeepRequest, OpenAction, Recheck, Row, put_in_order, shared};
+use crate::pane::{DeepRequest, OpenAction, Recheck, Row, found_in, put_in_order, shared};
 use crate::pick::TargetFacts;
 use crate::settings::Found;
 
@@ -1219,7 +1219,7 @@ impl Worker {
                             LoadEvent::Searching {
                                 generation,
                                 folders,
-                                found: rows.len(),
+                                found: found_in(&rows, sort),
                             },
                         );
                     }

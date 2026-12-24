@@ -5,6 +5,7 @@
 
 deep-title-files = Files in all subfolders
 deep-title-items = Everything below this folder
+deep-title-by-folder = Files in all subfolders, by folder
 # The name on the tab and in the history menu. $name: the folder's name.
 deep-place-flat = { $name } (with subfolders)
 deep-place-search = { $name } (search)

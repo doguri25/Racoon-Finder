@@ -183,6 +183,8 @@ view-columns = Columns
 view-flat = Show Files of All Subfolders
 # The folders in that list too.
 view-flat-folders = Include Folders
+# The files of each folder below that folder's own row.
+view-flat-by-folder = Group by Folder
 # A sub-menu: the columns that are read from the files (Dimensions to PDF Pages).
 view-file-facts = File Details
 view-column-order = Column Order
@@ -379,6 +381,10 @@ row-gone = No longer where it was
 gone-tag = Missing
 row-offline = Drive not connected
 offline-tag = Offline
+# Where the content of an item of a cloud drive is. The properties window shows these too.
+row-online = Online only
+row-local = On this computer
+row-kept = Always kept on this computer
 
 ## Tabs
 

@@ -11,28 +11,46 @@
 //! cursor or clicked ([`Selection::user_cursor`]). Nor does one act on a row the user
 //! unselected (Esc, a Ctrl+click), or one that a command of the selection left unselected
 //! ([`Selection::invert`], [`Selection::select_where`]): the screen shows it unselected.
+//!
+//! In a list by folder ([`Selection::among_heads`]) a folder's row is the head of the rows below it,
+//! which are not all that is in the folder: some of its items are filtered out, hidden, or in the
+//! folders in it. A range and "all" leave the heads out, or what is done to three files would be done
+//! to a whole folder; a click, or a key that goes to it, selects one as any row.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::sync::Arc;
 
-use rf_core::Entry;
+use rf_core::{Entry, EntryKind};
 
 /// A row the selection keys on by its name.
 pub trait Named {
     /// The row's name in its folder.
     fn name(&self) -> &OsStr;
+
+    /// Whether the row is a folder.
+    fn is_folder(&self) -> bool {
+        false
+    }
 }
 
 impl Named for Entry {
     fn name(&self) -> &OsStr {
         &self.name
     }
+
+    fn is_folder(&self) -> bool {
+        self.kind == EntryKind::Dir
+    }
 }
 
 impl<T: Named> Named for Arc<T> {
     fn name(&self) -> &OsStr {
         T::name(self)
+    }
+
+    fn is_folder(&self) -> bool {
+        T::is_folder(self)
     }
 }
 
@@ -65,9 +83,45 @@ pub struct Selection {
     /// Whether the user put the cursor on its row (a key, a click), rather than the list for
     /// the keys to start from, and has not unselected it since.
     cursor_by_user: bool,
+    /// The folders among the rows are the heads of the others.
+    heads: bool,
 }
 
 impl Selection {
+    /// Nothing selected, in a list whose folders are the heads of the rows below them.
+    pub fn among_heads() -> Selection {
+        Selection {
+            heads: true,
+            ..Selection::default()
+        }
+    }
+
+    /// Whether `row` is a head, which a range and "all" leave out.
+    pub fn leaves_out(&self, row: &impl Named) -> bool {
+        self.heads && row.is_folder()
+    }
+
+    /// The names of `rows` without the heads.
+    fn names_of(&self, rows: &[impl Named]) -> HashSet<OsString> {
+        rows.iter()
+            .filter(|row| !self.leaves_out(*row))
+            .map(|row| row.name().to_owned())
+            .collect()
+    }
+
+    /// Whether every row of `rows`, those on screen, is selected, but for the heads; `false` when there
+    /// is none. Only rows on screen are selected, so it is enough to count them.
+    pub fn is_all(&self, rows: &[impl Named]) -> bool {
+        let (mut items, mut selected) = (rows.len(), self.selected.len());
+        if self.heads {
+            for head in rows.iter().filter(|row| row.is_folder()) {
+                items -= 1;
+                selected -= usize::from(self.is_selected(head.name()));
+            }
+        }
+        items > 0 && selected >= items
+    }
+
     /// The row the keyboard is on, if any.
     pub fn cursor(&self) -> Option<usize> {
         self.cursor
@@ -133,13 +187,10 @@ impl Selection {
         }
         let anchor = self.anchor.unwrap_or(i).min(names.len() - 1);
         let (first, last) = (anchor.min(i), anchor.max(i));
-        self.selected = names[first..=last]
-            .iter()
-            .map(|row| row.name().to_owned())
-            .collect();
+        self.selected = self.names_of(&names[first..=last]);
         self.anchor = Some(anchor);
         self.cursor = Some(i);
-        self.cursor_by_user = true;
+        self.cursor_by_user = self.selected.contains(names[i].name());
     }
 
     /// An arrow, Home, End or page key: the cursor moves `delta` rows (negative is up) and
@@ -210,9 +261,9 @@ impl Selection {
         self.cursor_by_user = true;
     }
 
-    /// Selects every row; the cursor and the anchor stay.
+    /// Selects every row but the heads; the cursor and the anchor stay.
     pub fn select_all(&mut self, names: &[impl Named]) {
-        self.selected = names.iter().map(|row| row.name().to_owned()).collect();
+        self.selected = self.names_of(names);
     }
 
     /// Selects nothing (Esc); the cursor and the anchor stay, so the keyboard goes on from
@@ -229,7 +280,7 @@ impl Selection {
     pub fn invert(&mut self, names: &[impl Named]) {
         self.selected = names
             .iter()
-            .filter(|row| !self.selected.contains(row.name()))
+            .filter(|row| !self.selected.contains(row.name()) && !self.leaves_out(*row))
             .map(|row| row.name().to_owned())
             .collect();
         self.keep_user_cursor_on_selected(names);
@@ -635,6 +686,49 @@ mod tests {
         kept.select_where(&names, false, |_, _| false);
         assert!(kept.is_empty());
         assert_eq!(kept.user_cursor(), None);
+    }
+
+    #[test]
+    fn a_range_and_all_leave_the_heads_out() {
+        let rows: Vec<Entry> = [
+            ("0", EntryKind::File),
+            ("a", EntryKind::Dir),
+            ("a/1", EntryKind::File),
+            ("a/2", EntryKind::File),
+            ("b", EntryKind::Dir),
+            ("b/1", EntryKind::File),
+        ]
+        .map(|(name, kind)| Entry::new(name, kind))
+        .into();
+        let mut sel = Selection::among_heads();
+        sel.select_all(&rows);
+        assert_eq!(sel.indices(&rows), [0, 2, 3, 5]);
+        assert!(sel.is_all(&rows));
+        sel.click(2, &rows);
+        assert!(!sel.is_all(&rows));
+        sel.extend_to(5, &rows);
+        assert_eq!(sel.indices(&rows), [2, 3, 5]);
+        // To a head: it shows unselected, and nothing acts on it.
+        sel.extend_to(4, &rows);
+        assert_eq!(sel.indices(&rows), [2, 3]);
+        assert_eq!((sel.cursor(), sel.user_cursor()), (Some(4), None));
+        sel.invert(&rows);
+        assert_eq!(sel.indices(&rows), [0, 5]);
+        // A click, Ctrl+click or a key selects one.
+        sel.click(1, &rows);
+        assert_eq!(sel.indices(&rows), [1]);
+        assert_eq!(sel.user_cursor(), Some(1));
+        sel.toggle(4, &rows);
+        assert_eq!(sel.indices(&rows), [1, 4]);
+        // From a head on, its rows.
+        sel.click(1, &rows);
+        sel.go_to(3, Pick::Extend, &rows);
+        assert_eq!(sel.indices(&rows), [2, 3]);
+        // In any other list a folder is a row as the others.
+        let mut sel = Selection::default();
+        sel.select_all(&rows);
+        assert_eq!(sel.len(), 6);
+        assert!(sel.is_all(&rows) && !sel.is_all(&rows[..0]));
     }
 
     #[test]

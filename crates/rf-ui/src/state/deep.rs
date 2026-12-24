@@ -3,8 +3,8 @@
 //! list does.
 //!
 //! - [`Command::FlatView`] shows everything below the active tab's folder in its list, and once
-//!   more shows the folder again. Whether the folders show too is one choice of the window
-//!   ([`AppState::flat_with_folders`]).
+//!   more shows the folder again. Whether the folders show too, or the files of each folder below
+//!   its own row, is one choice of the window ([`AppState::flat`]).
 //! - While the folders are being read, 멈추기 and Esc (with nothing selected, and nothing cut)
 //!   stop that, and the rows found stay ([`AppState::deep_stop`]).
 //! - 위로, 뒤로 and 닫기 go to the folder itself ([`AppState::deep_close`]); 앞으로 reads the
@@ -20,7 +20,7 @@ use rf_core::{Attributes, Entry, Os, VPath};
 
 use super::{AppState, Effect, load};
 use crate::keys::{self, Command};
-use crate::pane::{Asked, Deep};
+use crate::pane::{Asked, Deep, Flat};
 use crate::words::{self, Blocked};
 
 impl AppState {
@@ -64,33 +64,68 @@ impl AppState {
         {
             return refused;
         }
-        let folders = self.flat_with_folders;
+        let flat = self.flat();
         let tab = self.tab_mut(side);
         // What a search found gives way to the flat view.
-        if matches!(tab.deep().map(Deep::asked), Some(Asked::Flat { .. })) {
+        if matches!(tab.deep().map(Deep::asked), Some(Asked::Flat(_))) {
             return load(tab.leave_deep());
         }
-        vec![Effect::Load(tab.show_deep(Asked::Flat { folders }))]
+        vec![Effect::Load(tab.show_deep(Asked::Flat(flat)))]
     }
 
-    /// Whether the flat view shows the folders below too, not the files alone.
-    pub fn flat_with_folders(&self) -> bool {
-        self.flat_with_folders
+    /// Which rows the next flat view has. By folder, whether the folders show too says nothing: they
+    /// do, over their files.
+    pub fn flat(&self) -> Flat {
+        if self.flat_by_folder {
+            Flat::ByFolder
+        } else if self.flat_with_folders {
+            Flat::All
+        } else {
+            Flat::Files
+        }
     }
 
     /// 폴더도 보기 in the strip of the flat view (and in the 보기 menu): the list of pane `side`
     /// shows the folders too, or no longer, and so does every flat view opened from now on.
     pub fn deep_folders(&mut self, side: usize) -> Vec<Effect> {
+        self.show_flat(side, |state, flat| match flat {
+            // Nothing to choose: the menu's item is off, and the strip has no such box.
+            Flat::ByFolder => {}
+            Flat::Files | Flat::All => state.flat_with_folders = flat == Flat::Files,
+        })
+    }
+
+    /// 폴더별로 묶기 in the same places: the files of each folder below its own row, or no longer.
+    pub fn deep_by_folder(&mut self, side: usize) -> Vec<Effect> {
+        self.show_flat(side, |state, flat| {
+            state.flat_by_folder = flat != Flat::ByFolder;
+        })
+    }
+
+    /// The next flat view has the rows `flat`, as the settings keep it. Those that show stay as they are.
+    pub fn set_flat(&mut self, flat: Flat) {
+        self.flat_by_folder = flat == Flat::ByFolder;
+        if !self.flat_by_folder {
+            self.flat_with_folders = flat == Flat::All;
+        }
+    }
+
+    /// Shows the flat view of pane `side` as `choose` has it after it was told how it is.
+    fn show_flat(&mut self, side: usize, choose: impl FnOnce(&mut AppState, Flat)) -> Vec<Effect> {
         if !self.deep_can(side) {
             return Vec::new();
         }
-        let tab = self.tab(side);
-        let Some(Asked::Flat { folders }) = tab.deep().map(|deep| deep.asked().clone()) else {
+        let Some(&Asked::Flat(was)) = self.tab(side).deep().map(Deep::asked) else {
             return Vec::new();
         };
-        self.flat_with_folders = !folders;
-        let asked = Asked::Flat { folders: !folders };
-        vec![Effect::Load(self.tab_mut(side).show_deep(asked))]
+        choose(self, was);
+        let flat = self.flat();
+        if flat == was {
+            return Vec::new();
+        }
+        vec![Effect::Load(
+            self.tab_mut(side).show_deep(Asked::Flat(flat)),
+        )]
     }
 
     /// 멈추기 (and Esc): the walk of pane `side`'s list stops where it is, and the rows it found

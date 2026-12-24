@@ -7,6 +7,7 @@
 // scrolled to after a long jump.
 
 import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
 import { Tr } from "tr.slint";
 
 // What a drag is over: a pane's list, a pane's tab, a row of the tree, or the list of favorites
@@ -89,10 +90,20 @@ export global TagWords {
     }
 }
 
+// Where a cloud drive has the content of a row's item, by its number (`FileRow.cloud`): 1 with its server
+// alone, 2 on this computer too, 3 there to stay. As a screen reader hears it.
+export global CloudWords {
+    public pure function long(cloud: int) -> string {
+        return cloud == 1 ? Tr.row-online : cloud == 2 ? Tr.row-local : cloud == 3 ? Tr.row-kept : "";
+    }
+}
+
 // The folder of a row in a list of many folders. One that is wider than its place shows its end,
 // which tells the folders apart, after a "…"; the start, which is mostly the same, is left out.
 export component FolderText inherits Rectangle {
     in property <string> text;
+    in property <int> weight: 400;
+    in property <brush> ink: Theme.muted;
     property <length> cut: whole.preferred-width > root.width ? dots.preferred-width : 0px;
 
     dots := Text {
@@ -103,7 +114,8 @@ export component FolderText inherits Rectangle {
         visible: root.cut > 0px;
         text: "…";
         font-family: Theme.font-list;
-        color: Theme.muted;
+        font-weight: root.weight;
+        color: root.ink;
         vertical-alignment: center;
     }
     Rectangle {
@@ -117,7 +129,8 @@ export component FolderText inherits Rectangle {
             height: parent.height;
             text: root.text;
             font-family: Theme.font-list;
-            color: Theme.muted;
+            font-weight: root.weight;
+            color: root.ink;
             vertical-alignment: center;
         }
     }
@@ -125,7 +138,7 @@ export component FolderText inherits Rectangle {
 
 // The tag of a row, beside its name (`TagWords`): a name whose letters are split (I18N-04) looks like
 // any other, and is another one to the programs of the other system; the item of a collection may not
-// be there. As wide as its word (`TagSizes`).
+// be there. As wide as its word (`MarkSizes`).
 export component RowTag inherits Rectangle {
     in property <int> tag: 1;
 
@@ -147,14 +160,63 @@ export component RowTag inherits Rectangle {
     }
 }
 
-// How wide the tags are, for the room the names leave them: a list has one, which does not show.
-export component TagSizes {
+// Where a cloud drive has the content of a row's item (NAV-17; `CloudWords`): a cloud for what only its
+// server has, a check mark in a ring for what is on this computer too, and one on a disc for what stays.
+export component CloudMark inherits Rectangle {
+    in property <int> cloud: 1;
+
+    width: 14px;
+    height: 14px;
+
+    if root.cloud == 3: Rectangle {
+        border-radius: 7px;
+        background: Theme.muted;
+
+        Icon {
+            x: 2px;
+            y: 2px;
+            width: 10px;
+            height: 10px;
+            name: "check";
+            color: Theme.panel;
+        }
+    }
+    if root.cloud != 3: Icon {
+        width: 14px;
+        height: 14px;
+        name: root.cloud == 1 ? "cloud" : "checked";
+        color: Theme.muted;
+    }
+}
+
+// What follows the name of a row: the mark of its cloud drive, then its tag. As wide as those that it
+// has (`MarkSizes`).
+export component RowMarks inherits Rectangle {
+    in property <int> tag;
+    in property <int> cloud;
+
+    height: Theme.line(Theme.font-small);
+
+    if root.cloud > 0: CloudMark {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        cloud: root.cloud;
+    }
+    if root.tag > 0: RowTag {
+        x: root.cloud > 0 ? 20px : 0px;
+        y: 0px;
+        tag: root.tag;
+    }
+}
+
+// How wide the marks of a row are, for the room its name leaves them: a list has one, which does not show.
+export component MarkSizes {
     visible: false;
     width: 0px;
     height: 0px;
 
-    public pure function of(tag: int) -> length {
-        return tag == 3 ? offline.width : tag == 2 ? gone.width : tag == 1 ? split.width : 0px;
+    public pure function of(tag: int, cloud: int) -> length {
+        return (cloud > 0 ? (tag > 0 ? 20px : 14px) : 0px) + (tag == 3 ? offline.width : tag == 2 ? gone.width : tag == 1 ? split.width : 0px);
     }
 
     split := RowTag {

@@ -39,6 +39,7 @@ fn spec(primary: SortBy, folders_first: bool) -> SortSpec {
         primary,
         secondary: None,
         folders_first,
+        by_folder: false,
     }
 }
 
@@ -302,6 +303,7 @@ fn secondary_key_breaks_ties() {
         primary: by(Kind, Ascending),
         secondary: Some(by(Size, Descending)),
         folders_first: false,
+        by_folder: false,
     };
     assert_eq!(sorted(v, s), ["a.png", "z-big.txt", "small.txt"]);
 }
@@ -330,6 +332,7 @@ fn sort_agrees_with_compare_entries() {
             primary: by(Kind, Ascending),
             secondary: Some(by(Name, Descending)),
             folders_first: false,
+            by_folder: false,
         },
     ];
     for sort_spec in specs {
@@ -549,6 +552,7 @@ fn songs_sort_by_who_plays_them_and_then_by_the_album() {
         primary: by(SortKey::Artist, Ascending),
         secondary: Some(by(SortKey::Album, Ascending)),
         folders_first: false,
+        by_folder: false,
     };
     assert_eq!(
         sorted_by_facts(&["1", "2", "3", "4", "5", "6"], order, song),

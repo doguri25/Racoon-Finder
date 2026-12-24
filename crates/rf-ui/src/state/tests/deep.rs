@@ -15,8 +15,9 @@ use super::*;
 use crate::history::Way;
 use crate::jobs::{JobEffect, Started};
 use crate::loader::LoadEvent;
-use crate::pane::{Asked, Deep, Recheck, Row, Touched, Walk};
+use crate::pane::{Asked, Deep, Flat, Recheck, Row, Touched, Walk};
 use crate::pick::Validity;
+use crate::state::SelectState;
 use crate::words::{Blocked, JobWork};
 
 /// The name of a row at `parts` below the list's folder, as this system writes it.
@@ -414,7 +415,7 @@ fn forward_searches_again() {
     let entries = state.history_entries(Way::Forward);
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].folder, folder("a"));
-    assert_eq!(entries[0].asked, Some(Asked::Flat { folders: false }));
+    assert_eq!(entries[0].asked, Some(Asked::Flat(Flat::Files)));
     let request = the_load(&run(&mut state, Command::Forward));
     assert_eq!(request.path, folder("a"));
     assert!(request.deep.is_some());
@@ -805,7 +806,7 @@ fn the_folders_show_too_when_asked_for() {
     let request = the_load(&effects);
     let deep = request.deep.as_ref().expect("a walk");
     assert_eq!(deep.query.kinds, rf_search::Kinds::All);
-    assert!(state.flat_with_folders());
+    assert_eq!(state.flat(), Flat::All);
     // One place of the history, not two.
     let tab = state.panes()[LEFT].active_tab();
     assert_eq!(tab.history().list(Way::Back).count(), 1);
@@ -816,10 +817,212 @@ fn the_folders_show_too_when_asked_for() {
     let deep = request.deep.as_ref().expect("a walk");
     assert_eq!(deep.query.kinds, rf_search::Kinds::All);
     state.deep_folders(RIGHT);
-    assert!(!state.flat_with_folders());
+    assert_eq!(state.flat(), Flat::Files);
     // Nothing of the kind for a folder.
     run(&mut state, Command::Up);
     assert_eq!(state.deep_folders(RIGHT), []);
+}
+
+/// A window whose left pane shows the flat view of `a` by folder, read to its end: `rows`.
+fn by_folder(rows: Vec<Row>) -> AppState {
+    let mut state = flat(three_files());
+    let request = the_load(&state.deep_by_folder(LEFT));
+    state.loaded(found(&request, rows, Some(whole())));
+    state
+}
+
+/// The rows of the left pane by their ways from the list's folder, a folder's with a slash.
+fn ways(state: &AppState) -> Vec<String> {
+    let rows = state.panes()[LEFT].active_tab().visible().iter();
+    rows.map(|row| {
+        let names: Vec<_> = Path::new(&row.name)
+            .iter()
+            .map(|name| name.to_string_lossy())
+            .collect();
+        let mark = if row.kind == EntryKind::Dir { "/" } else { "" };
+        names.join("/") + mark
+    })
+    .collect()
+}
+
+#[test]
+fn the_files_gather_under_their_folders() {
+    let mut state = flat(three_files());
+    state.settle_views(&mut Vec::new());
+    assert!(state.panes()[LEFT].active_tab().view().shows(Column::Path));
+    state.toggle_column(LEFT, Column::Created);
+    let effects = state.deep_by_folder(LEFT);
+    let request = the_load(&effects);
+    let deep = request.deep.as_ref().expect("a walk");
+    assert_eq!(deep.query.kinds, rf_search::Kinds::All);
+    assert!(request.sort.by_folder);
+    assert_eq!(state.flat(), Flat::ByFolder);
+    // One place of the history, as with the folders.
+    let tab = state.panes()[LEFT].active_tab();
+    assert_eq!(tab.history().list(Way::Back).count(), 1);
+    // The heads tell where the files are, in the place of the column. The others stay.
+    assert!(!tab.view().shows(Column::Path) && tab.view().shows(Column::Created));
+    let mut rows = with_folders();
+    rows.extend([a_file("1월/가.txt"), a_dir("빈 폴더"), a_dir("빈 폴더/안")]);
+    state.loaded(found(&request, rows, Some(whole())));
+    // A folder without a file of its own heads nothing.
+    let sorted = [
+        "x.txt",
+        "1월/",
+        "1월/가.txt",
+        "1월/보고서.txt",
+        "2월/",
+        "2월/보고서.txt",
+    ];
+    assert_eq!(ways(&state), sorted);
+    let tab = state.panes()[LEFT].active_tab();
+    assert_eq!(tab.unfiltered(), 4, "the files");
+    assert_eq!(tab.deep().map(Deep::found), Some(4));
+    assert_eq!(tab.status_parts(None)[0], "항목 4개");
+    // The other way about, the files of each folder turn, and the screen is told the order the
+    // user chose, not that the folders come first of it.
+    let mut effects = state.sort_by(LEFT, SortKey::Name, false);
+    state.settle_views(&mut effects);
+    assert_eq!(
+        ways(&state),
+        [
+            "x.txt",
+            "1월/",
+            "1월/보고서.txt",
+            "1월/가.txt",
+            "2월/",
+            "2월/보고서.txt",
+        ]
+    );
+    assert!(!state.panes()[LEFT].active_tab().sort().by_folder);
+
+    // The folders show anyway: whether they do is no choice now, and is as it was afterwards.
+    assert_eq!(state.deep_folders(LEFT), []);
+    let request = the_load(&state.deep_by_folder(LEFT));
+    assert_eq!(state.flat(), Flat::Files);
+    assert!(!request.sort.by_folder);
+    let deep = request.deep.as_ref().expect("a walk");
+    assert_eq!(deep.query.kinds, rf_search::Kinds::Files);
+    let view = state.panes()[LEFT].active_tab().view();
+    assert_eq!(view.columns[0].column, Column::Path);
+    assert!(view.shows(Column::Created));
+    // Nothing of the kind for a folder.
+    run(&mut state, Command::Up);
+    assert_eq!(state.deep_by_folder(LEFT), []);
+    // The next run begins with the rows the last one had.
+    state.set_flat(Flat::ByFolder);
+    let request = the_load(&run(&mut state, Command::FlatView));
+    assert!(request.sort.by_folder);
+    let view = state.panes()[LEFT].active_tab().view();
+    assert!(!view.shows(Column::Path));
+}
+
+/// 패턴으로 선택… counts and selects files, not the head that has the same name.
+#[test]
+fn a_pattern_finds_no_heads() {
+    let mut state = by_folder(vec![
+        a_dir("보고서"),
+        a_file("보고서/a.txt"),
+        a_dir("2월"),
+        a_file("2월/보고서"),
+        a_file("x.txt"),
+    ]);
+    run(&mut state, Command::SelectPattern);
+    let effects = state.pattern_edited("보고서");
+    let [.., Effect::MatchNames(request)] = effects.as_slice() else {
+        panic!("the names to match, got {effects:?}");
+    };
+    assert_eq!(request.rows.len(), 3);
+    let matched = request.clone().run(&|| true).expect("matched");
+    state.pattern_matched(matched);
+    state.pattern_confirmed("보고서");
+    assert_eq!(selected(&state, LEFT), [index_of(&state, "2월/보고서")]);
+}
+
+#[test]
+fn a_head_shows_only_over_rows_that_show() {
+    let mut rows = with_folders();
+    rows.extend([a_file("2월/메모.txt"), a_dir("3월"), a_file("3월/메모.txt")]);
+    let mut state = by_folder(rows);
+    assert_eq!(ways(&state).len(), 8);
+    state.filter_edited("보고서");
+    assert_eq!(
+        ways(&state),
+        ["1월/", "1월/보고서.txt", "2월/", "2월/보고서.txt"]
+    );
+    let tab = state.panes()[LEFT].active_tab();
+    assert_eq!(tab.unfiltered(), 5);
+    // Not by the name of a folder, whose files would show without a reason.
+    state.filter_edited("1월");
+    assert_eq!(ways(&state), [] as [&str; 0]);
+    state.filter_edited("");
+    assert_eq!(ways(&state).len(), 8);
+}
+
+/// What is done to "all" is done to the files on screen: a head chosen with them would take along
+/// what its folder has besides, filtered out or hidden.
+#[test]
+fn all_that_is_chosen_leaves_the_heads_out() {
+    let mut rows = with_folders();
+    rows.push(a_file("1월/메모.txt"));
+    let mut state = by_folder(rows);
+    state.filter_edited("보고서");
+    let files = [below_a("1월/보고서.txt"), below_a("2월/보고서.txt")];
+    run(&mut state, Command::SelectAll);
+    assert_eq!(state.selection_state(LEFT), SelectState::All);
+    let effects = run(&mut state, Command::Trash);
+    assert_eq!(trashed(&effects), files);
+    // The head's box takes all off, and puts all on.
+    state.toggle_all(LEFT);
+    assert_eq!(state.selection_state(LEFT), SelectState::None);
+    state.toggle_all(LEFT);
+    assert_eq!(trashed(&run(&mut state, Command::Trash)), files);
+    // From the first row to the last with Shift, over the second head.
+    let last = index_of(&state, "2월/보고서.txt");
+    state.press_row(LEFT, index_of(&state, "1월/보고서.txt"), false, false);
+    state.press_row(LEFT, last, false, true);
+    assert_eq!(trashed(&run(&mut state, Command::Trash)), files);
+    // The others than the first.
+    choose(&mut state, &["1월/보고서.txt"]);
+    run(&mut state, Command::InvertSelection);
+    assert_eq!(trashed(&run(&mut state, Command::Trash)), files[1..]);
+    // The folder itself, by a click on it.
+    state.press_row(LEFT, index_of(&state, "2월"), false, false);
+    assert_eq!(trashed(&run(&mut state, Command::Trash)), [below_a("2월")]);
+}
+
+#[test]
+fn what_jobs_do_brings_heads_and_takes_them() {
+    let mut state = by_folder(with_folders());
+    let looked = |state: &mut AppState, changes: Vec<rf_vfs::Change>| {
+        let effects = trash_ended(state, "1월/보고서.txt");
+        let recheck = rechecks(&effects)[0].clone();
+        state.loaded(LoadEvent::Rechecked {
+            generation: recheck.generation,
+            changes,
+        });
+    };
+    // The last file of a folder is gone.
+    looked(
+        &mut state,
+        vec![rf_vfs::Change::Removed(at("1월/보고서.txt"))],
+    );
+    assert_eq!(ways(&state), ["x.txt", "2월/", "2월/보고서.txt"]);
+    // A file came into a folder whose own row did not.
+    let new = Entry::clone(&a_file("1월/새 폴더/a.txt"));
+    looked(&mut state, vec![rf_vfs::Change::Upsert(new)]);
+    assert_eq!(
+        ways(&state),
+        [
+            "x.txt",
+            "1월/새 폴더/",
+            "1월/새 폴더/a.txt",
+            "2월/",
+            "2월/보고서.txt",
+        ]
+    );
+    let head = &state.panes()[LEFT].active_tab().visible()[1];
+    assert_eq!(head.shown_name(), "새 폴더");
 }
 
 #[test]

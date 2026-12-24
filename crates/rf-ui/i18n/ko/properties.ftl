@@ -11,6 +11,8 @@ fact-created = 만든 날짜
 fact-modified = 수정한 날짜
 fact-accessed = 접근한 날짜
 fact-attributes = 속성
+# 클라우드 드라이브의 항목에만 나옵니다. 값은 ui.ftl의 row-online, row-local, row-kept.
+fact-cloud = 클라우드
 properties-reading = 읽는 중…
 properties-unknown-time = 알 수 없음
 

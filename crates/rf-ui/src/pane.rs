@@ -35,7 +35,8 @@ use rf_vfs::{
 mod deep;
 mod told;
 
-pub use deep::{Asked, Deep, DeepRequest, Paths, Recheck, TabPlace, Touched, Walk};
+pub(crate) use deep::found_in;
+pub use deep::{Asked, Deep, DeepRequest, Flat, Paths, Recheck, TabPlace, Touched, Walk};
 use told::Gathering;
 
 use crate::facts::Known;
@@ -206,8 +207,10 @@ pub struct Tab {
     /// The items of `all` that `filter` shows and whose names `name_filter` finds, in the same
     /// order: the rows on screen.
     visible: Vec<Row>,
-    /// How many items of `all` `filter` shows, whatever their names.
+    /// How many items of `all` `filter` shows, whatever their names. A folder's row that heads the
+    /// rows below it ([`Tab::by_folder`]) is no item, here and in `heads`, its number on screen.
     unfiltered: usize,
+    heads: usize,
     /// The view mode, the columns and the order the tab shows its folder in.
     view: FolderView,
     /// The folder whose remembered view `view` is (`AppState::settle_views`), and whether it is
@@ -332,6 +335,7 @@ impl Tab {
             all: Vec::new(),
             visible: Vec::new(),
             unfiltered: 0,
+            heads: 0,
             view,
             view_for: None,
             shown_sort: sort,
@@ -417,6 +421,14 @@ impl Tab {
         self.view.sort
     }
 
+    /// The order the rows are to be in: the user's, within each folder in a list by folder.
+    fn order(&self) -> SortSpec {
+        SortSpec {
+            by_folder: self.by_folder(),
+            ..self.view.sort
+        }
+    }
+
     /// The view mode, the columns and the order of the rows.
     pub fn view(&self) -> &FolderView {
         &self.view
@@ -442,11 +454,11 @@ impl Tab {
     /// worker that lists it sorts it in.
     pub fn settle_view(&mut self, view: FolderView, request: Option<&mut LoadRequest>) {
         self.view_for = Some((self.location.clone(), self.deep.is_some()));
-        if let Some(request) = request.filter(|request| request.generation == self.generation) {
-            request.sort = view.sort;
-            self.requested_sort = view.sort;
-        }
         self.set_view(view);
+        if let Some(request) = request.filter(|request| request.generation == self.generation) {
+            request.sort = self.order();
+            self.requested_sort = request.sort;
+        }
     }
 
     /// The tab's folder forgot its view: it is to be given the one remembered for it again.
@@ -459,7 +471,7 @@ impl Tab {
     /// [`Tab::apply_sort`] takes them back. An order by what is in the files waits for those that
     /// are still to be read ([`Tab::reading`]), and few rows are put in it here.
     pub fn take_sort_request(&mut self) -> Option<SortRequest> {
-        let sort = self.view.sort;
+        let sort = self.order();
         let waits_for_files = self.gather();
         let asked = self.sorting.is_some_and(|asked| asked.sort == sort);
         // The worker of a walk keeps the rows it brings in order itself.
@@ -490,13 +502,13 @@ impl Tab {
 
     /// Whether the rows are in the order of the view, as far as the files are known.
     fn in_order(&self) -> bool {
-        let sort = self.view.sort;
+        let sort = self.order();
         self.shown_sort == sort && (!sort.needs_facts() || self.ordered == self.known.times())
     }
 
     /// Puts the rows in the order of the view, here.
     fn sort_now(&mut self) {
-        self.shown_sort = self.view.sort;
+        self.shown_sort = self.order();
         self.ordered = self.known.times();
         put_in_order(&mut self.all, self.shown_sort, &self.known);
         self.sorting = None;
@@ -538,7 +550,10 @@ impl Tab {
         }
         self.sorting = None;
         self.since_sort.clear();
-        self.view.sort = self.shown_sort;
+        self.view.sort = SortSpec {
+            by_folder: false,
+            ..self.shown_sort
+        };
         self.ordered = self.known.times();
         true
     }
@@ -547,7 +562,7 @@ impl Tab {
     /// worker ([`Tab::take_sort_request`]). While a listing is on its way, the listing brings the
     /// order. An order by what is in the files is made only there.
     fn resort(&mut self) {
-        let sort = self.view.sort;
+        let sort = self.order();
         if self.shown_sort == sort {
             self.sorting = None;
             self.since_sort.clear();
@@ -797,7 +812,7 @@ impl Tab {
         match result {
             Ok(()) => {
                 let mut entries = std::mem::take(&mut self.incoming);
-                self.shown_sort = self.view.sort;
+                self.shown_sort = self.order();
                 self.ordered = self.known.times();
                 put_in_order(&mut entries, self.shown_sort, &self.known);
                 self.show_listing(entries);
@@ -824,8 +839,8 @@ impl Tab {
         }
         self.shown_sort = self.requested_sort;
         self.ordered = self.requested_known;
-        if self.requested_sort != self.view.sort && entries.len() <= INLINE_SORT_ROWS {
-            self.shown_sort = self.view.sort;
+        if self.requested_sort != self.order() && entries.len() <= INLINE_SORT_ROWS {
+            self.shown_sort = self.order();
             self.ordered = self.known.times();
             put_in_order(&mut entries, self.shown_sort, &self.known);
         }
@@ -928,7 +943,12 @@ impl Tab {
         })
     }
 
-    /// How many rows the tab would show without the filter box's text.
+    /// How many items the tab shows: its rows but for those that head others.
+    fn items(&self) -> usize {
+        self.visible.len() - self.heads
+    }
+
+    /// How many items the tab would show without the filter box's text.
     pub fn unfiltered(&self) -> usize {
         self.unfiltered
     }
@@ -948,11 +968,11 @@ impl Tab {
         let filter = (!self.name_filter.is_empty()).then(|| words::StatusFilter {
             text: &self.name_filter,
             problem: self.filter_problem,
-            shown: self.visible.len(),
+            shown: self.items(),
             of: self.unfiltered,
         });
         words::status_parts(&words::StatusFacts {
-            items: self.visible.len(),
+            items: self.items(),
             selected: selected.len(),
             selected_bytes: (!files.is_empty()).then(|| files.iter().map(|entry| entry.size).sum()),
             selected_folders: entries()
@@ -1074,16 +1094,21 @@ impl Tab {
         self.deep = to.asked.map(Deep::new);
         self.stands_in_for = None;
         self.all.clear();
-        self.shown_sort = self.view.sort;
+        self.shown_sort = self.order();
         self.known = Known::default();
         self.ordered = 0;
         self.gathering = Gathering::default();
         self.visible.clear();
         self.unfiltered = 0;
+        self.heads = 0;
         self.name_filter.clear();
         self.name_pattern = None;
         self.filter_problem = None;
-        self.selection = Selection::default();
+        self.selection = if self.by_folder() {
+            Selection::among_heads()
+        } else {
+            Selection::default()
+        };
         self.was_listed = false;
         self.free = None;
         self.pending_select.clear();
@@ -1099,7 +1124,7 @@ impl Tab {
         self.status = LoadStatus::Loading;
         self.incoming.clear();
         self.pending.clear();
-        self.requested_sort = self.view.sort;
+        self.requested_sort = self.order();
         self.requested_known = self.known.times();
         self.sorting = None;
         self.since_sort.clear();
@@ -1107,7 +1132,7 @@ impl Tab {
         LoadRequest {
             generation: self.generation,
             path: self.location.clone(),
-            sort: self.view.sort,
+            sort: self.order(),
             deep: self.deep_request(),
             known: self.known.clone(),
             // The window's state puts them in (`AppState::settle_views`).
@@ -1143,14 +1168,18 @@ impl Tab {
         let wanted = self.name_pattern.as_ref();
         let old = std::mem::take(&mut self.visible);
         let mut unfiltered = 0;
-        self.visible = self
-            .all
-            .iter()
-            .filter(|entry| filter.is_visible(entry))
-            .inspect(|_| unfiltered += 1)
-            .filter(|entry| wanted.is_none_or(|pattern| pattern.matches(entry.shown_name())))
-            .cloned()
-            .collect();
+        let finds = |entry: &Entry| wanted.is_none_or(|it| it.matches(entry.shown_name()));
+        let mut shows = |entry: &Entry| {
+            let is_visible = filter.is_visible(entry);
+            unfiltered += usize::from(is_visible);
+            is_visible && finds(entry)
+        };
+        (self.visible, self.heads) = if self.by_folder() {
+            deep::under_heads(&self.all, shows)
+        } else {
+            let rows = self.all.iter().filter(|row| shows(row));
+            (rows.cloned().collect(), 0)
+        };
         self.unfiltered = unfiltered;
         self.gathering.look_again();
         self.selection.reconcile(&old, &self.visible);

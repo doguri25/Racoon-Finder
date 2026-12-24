@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use jiff::tz::TimeZone;
-use rf_core::{Attributes, Entry, EntryKind, ErrorKind, Missing, Os, VPath};
+use rf_core::{Attributes, Cloud, Entry, EntryKind, ErrorKind, Missing, Os, VPath};
 use rf_jobs::TransferMode;
 use rf_platform::dnd::{DragMods, DropEffect};
 use rf_platform::shell::{Owner, WindowPoint};
@@ -47,7 +47,7 @@ use crate::jobs::{JobRow, RecentRow, speed_points};
 use crate::keys::{self, Command, PanelKey, PdfKey, QuickLookKey, TextKey, ViewerKey};
 use crate::marks::{Rows, ShownLines, Tones};
 use crate::pack::{PackDraft, PackField, Split};
-use crate::pane::{Asked, Deep, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
+use crate::pane::{Asked, Deep, Flat, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
 use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, validate};
 use crate::places::{Place, PlaceKind, recent_slot};
 use crate::preview::{FontPreview, PreviewContent};
@@ -229,6 +229,7 @@ impl PaneModels {
             Some(_) => self.rows.set_parent(words::deep_here()),
             None => self.rows.set_parent(&tab.location().to_string()),
         }
+        self.rows.set_by_folder(tab.by_folder());
         self.rows.know(tab.known());
         self.rows.sync(tab.visible(), tab.selection());
         self.rows.tell_known();
@@ -289,10 +290,10 @@ impl PaneModels {
                 .map_or_else(String::new, |d| words::deep_note(d, tab.unfiltered()))
                 .into(),
             deep_going: tab.walking(),
-            deep_flat: deep.is_some_and(|deep| matches!(deep.asked(), Asked::Flat { .. })),
+            deep_flat: deep.is_some_and(|deep| matches!(deep.asked(), Asked::Flat(_))),
             deep_search: deep.is_some_and(|deep| matches!(deep.asked(), Asked::Search(_))),
-            deep_folders: deep
-                .is_some_and(|deep| matches!(deep.asked(), Asked::Flat { folders: true })),
+            deep_folders: deep.is_some_and(|deep| *deep.asked() == Asked::Flat(Flat::All)),
+            deep_by_folder: tab.by_folder(),
             deep_empty: empty_text(tab).into(),
             loading: tab.status() == LoadStatus::Loading,
             error: match tab.status() {
@@ -303,7 +304,7 @@ impl PaneModels {
                 LoadStatus::Loading | LoadStatus::Ready => SharedString::new(),
             },
             active,
-            select_state: match SelectState::of(tab.selection().len(), tab.visible().len()) {
+            select_state: match SelectState::of(tab) {
                 SelectState::None => 0,
                 SelectState::All => 1,
                 SelectState::Some => 2,
@@ -458,6 +459,8 @@ pub struct FileRows {
     /// A name whose letters are split has its mark (I18N-04): off until
     /// [`FileRows::set_mark_split_names`].
     marks_split: Cell<bool>,
+    /// A folder's row is the head of the rows below it ([`Tab::by_folder`]).
+    by_folder: Cell<bool>,
     /// The names of the rows that show dimmed, cut to the clipboard ([`FileRows::set_cut`]).
     cut: RefCell<HashSet<OsString>>,
     /// The local folder of the rows, whose files' thumbnails show ([`FileRows::set_folder`]).
@@ -567,6 +570,7 @@ impl Default for FileRows {
             tz: RefCell::new(TimeZone::UTC),
             extensions: Cell::new(true),
             marks_split: Cell::new(false),
+            by_folder: Cell::new(false),
             cut: RefCell::default(),
             folder: RefCell::default(),
             parent: RefCell::default(),
@@ -600,6 +604,14 @@ impl FileRows {
     /// are drawn again when that changes.
     pub fn set_mark_split_names(&self, mark: bool) {
         if self.marks_split.replace(mark) != mark {
+            self.notify.reset();
+        }
+    }
+
+    /// The folders among the rows head the rows below them (`by_folder`) or not, from now on; the
+    /// rows are drawn again when that changes.
+    fn set_by_folder(&self, by_folder: bool) {
+        if self.by_folder.replace(by_folder) != by_folder {
             self.notify.reset();
         }
     }
@@ -881,6 +893,19 @@ impl FileRows {
     }
 }
 
+/// What `entry` is in a list by folder ([`FileRow`]'s `group`), and for a head its way from the
+/// listed folder.
+fn in_group(entry: &Entry) -> (i32, SharedString) {
+    let path = Path::new(&entry.name);
+    if entry.kind == EntryKind::Dir {
+        return (1, path.display().to_string().into());
+    }
+    let is_below = path
+        .parent()
+        .is_some_and(|folder| !folder.as_os_str().is_empty());
+    (if is_below { 2 } else { 0 }, SharedString::new())
+}
+
 /// The text of `column` in `row`.
 fn cell_text(row: &FileRow, column: Column) -> String {
     match column {
@@ -926,6 +951,9 @@ impl Model for FileRows {
             file.tag = 1;
         }
         file.path = self.folder_of(&shown.entry);
+        if self.by_folder.get() {
+            (file.group, file.way) = in_group(&shown.entry);
+        }
         self.tell_facts(&mut file, &shown.entry);
         if let Some((info, fill)) = self.drives.borrow().get(&shown.entry.name) {
             file.kind = SharedString::new();
@@ -1528,7 +1556,16 @@ pub fn file_row(entry: &Entry, selected: bool, tz: &TimeZone, show_extensions: b
             Some(Missing::Gone) => 2,
             Some(Missing::Offline) => 3,
         },
+        cloud: match entry.cloud {
+            None => 0,
+            Some(Cloud::Online) => 1,
+            Some(Cloud::Local) => 2,
+            Some(Cloud::Kept) => 3,
+        },
         thumb: slint::Image::default(),
+        // The list knows whether it is by folder ([`FileRows`]).
+        group: 0,
+        way: SharedString::new(),
     }
 }
 
@@ -4448,6 +4485,66 @@ mod tests {
         );
     }
 
+    /// The rows of a flat view by folder tell what they are, in the order of the folders; those of any
+    /// other list tell nothing of the kind.
+    #[test]
+    fn a_list_by_folder_tells_its_heads_from_its_files() {
+        let folder = VPath::local(std::env::temp_dir().join("사진")).expect("a local path");
+        let (mut pane, _) = Pane::new(folder, VisibilityFilter::default());
+        let models = PaneModels::default();
+        let below = |parts: &[&str], kind| {
+            let path: PathBuf = parts.iter().collect();
+            let mut row = Entry::new(path.as_os_str(), kind);
+            row.label = path.file_name().map(OsString::from);
+            Row::new(row)
+        };
+        let deep = below(&["여름", "바다"], EntryKind::Dir);
+        let way = Path::new(&deep.name).display().to_string();
+        let items = [
+            below(&["a.png"], EntryKind::File),
+            deep,
+            below(&["여름", "바다", "b.png"], EntryKind::File),
+        ];
+        let mut told = |flat| {
+            let request = pane.tabs_mut()[0].show_deep(Asked::Flat(flat));
+            let mut entries = items.to_vec();
+            rf_vfs::sort_entries(&mut entries, &request.sort);
+            pane.handle(LoadEvent::Found {
+                generation: request.generation,
+                sort: request.sort,
+                entries,
+                done: Some(rf_search::Walked::default()),
+            });
+            let view = models.view(&pane, true);
+            let rows: Vec<(String, i32, String)> = view
+                .rows
+                .iter()
+                .map(|row| (row.name.into(), row.group, row.way.into()))
+                .collect();
+            (view, rows)
+        };
+        let (view, rows) = told(Flat::ByFolder);
+        assert!(view.deep_flat && view.deep_by_folder && !view.deep_folders);
+        assert_eq!(view.deep_title, "폴더별로 묶은 하위 파일");
+        assert_eq!(view.deep_note, "2개");
+        let row = |name: &str, group, way: &str| (name.to_owned(), group, way.to_owned());
+        assert_eq!(
+            rows,
+            [
+                row("a.png", 0, ""),
+                row("바다", 1, &way),
+                row("b.png", 2, ""),
+            ]
+        );
+        let (view, rows) = told(Flat::All);
+        assert!(view.deep_flat && !view.deep_by_folder && view.deep_folders);
+        assert_eq!(view.deep_note, "3개");
+        assert!(
+            rows.iter()
+                .all(|(_, group, way)| *group == 0 && way.is_empty())
+        );
+    }
+
     #[test]
     fn a_list_of_what_is_below_a_folder_says_what_it_is_and_where_each_item_is() {
         use rf_search::Walked;
@@ -4457,7 +4554,7 @@ mod tests {
         let models = PaneModels::default();
         let plain = models.view(&pane, true);
         assert!(!plain.deep && !plain.deep_going && plain.deep_title.is_empty());
-        let request = pane.tabs_mut()[0].show_deep(Asked::Flat { folders: false });
+        let request = pane.tabs_mut()[0].show_deep(Asked::Flat(Flat::Files));
         let view = models.view(&pane, true);
         assert!(view.deep && view.deep_going && view.deep_flat && !view.deep_folders);
         assert_eq!(view.deep_title, "하위 파일 모아 보기");

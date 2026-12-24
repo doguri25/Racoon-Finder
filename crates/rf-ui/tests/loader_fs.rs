@@ -15,7 +15,7 @@ use rf_jobs::{EngineConfig, JobEngine, JobSpec, NonInteractive, Outcome, Transfe
 use rf_ui::facts::Known;
 use rf_ui::files::Files;
 use rf_ui::loader::{FolderName, LoadEvent, LoadRequest, LoadTicket, Loader, NamesRequest};
-use rf_ui::pane::{Asked, Handled, LoadStatus, Pane, Row};
+use rf_ui::pane::{Asked, Flat, Handled, LoadStatus, Pane, Row};
 use rf_ui::search::{SearchForm, SearchKind};
 use rf_ui::settings::Found;
 use rf_vfs::{
@@ -1149,7 +1149,7 @@ fn a_flat_view_lists_every_file_below_and_follows_what_the_app_did() {
     }
     let folder = local(t.path());
     let (mut pane, _) = Pane::new(folder.clone(), VisibilityFilter::default());
-    let request = pane.tabs_mut()[0].show_deep(Asked::Flat { folders: false });
+    let request = pane.tabs_mut()[0].show_deep(Asked::Flat(Flat::Files));
     let generation = request.generation;
     let (tx, rx) = mpsc::channel();
     let loader = loader();
