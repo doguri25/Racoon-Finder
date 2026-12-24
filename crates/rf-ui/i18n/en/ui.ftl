@@ -321,6 +321,9 @@ view-winx-no-launcher = Unavailable Without the Launcher
 # The resident mode (Windows only, WINX-04): the app starts at sign-in without a window, and stays in the tray when its last window closes.
 view-resident = Start at Sign-In and Stay in Tray
 view-resident-portable = Start at Sign-In (Unavailable in a Portable Copy)
+# macOS only (MACX-01). The words are those of the other apps' menus.
+view-file-viewer = Show "Reveal in Finder" of Other Apps Here
+view-file-viewer-not-installed = Take "Reveal in Finder" (Move the App to Applications First)
 # Windows only.
 view-system-menu-first = Right-Click Shows Windows Menu
 # Looking for a newer version. Check Now is off while a check or a download is under way.

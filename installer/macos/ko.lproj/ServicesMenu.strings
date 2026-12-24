@@ -1,0 +1,2 @@
+/* The app's item in the Services menu (NSServices in Info.plist). */
+"Open in Raccoon Finder" = "Raccoon Finder에서 열기";

@@ -247,7 +247,7 @@ impl Controller {
             match early {
                 Early::Question(question) => inheritance.early.push(question),
                 Early::Inherit(earlier) => inheritance.take(*earlier),
-                Early::Asked { request, .. } => asked.push(request),
+                Early::Asked { request, among, .. } => asked.push((request, among)),
                 Early::Event(_) | Early::Seed(_) | Early::Started(_) | Early::Select(_) => {}
             }
         }
@@ -266,8 +266,8 @@ impl Controller {
         let ready = ready_window();
         with(ready.unwrap_or(next), |heir| {
             heir.inherit(inheritance);
-            for request in asked {
-                heir.open_request(request);
+            for (request, among) in asked {
+                heir.open_request_as(request, among);
             }
         });
         if ready.is_none() {

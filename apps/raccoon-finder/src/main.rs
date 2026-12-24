@@ -11,6 +11,8 @@
 //! `--read-file` is for the app alone, which starts itself so for each file it reads apart
 //! ([`rf_preview::apart::begin`]).
 
+#[cfg(test)]
+mod bundle_files;
 mod cleanup;
 mod earlier;
 #[cfg(test)]

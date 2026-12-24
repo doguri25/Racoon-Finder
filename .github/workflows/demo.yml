@@ -158,6 +158,11 @@ jobs:
           cp "$icns" "$app/Contents/Resources/AppIcon.icns"
           sed "s/__VERSION__/$version/g" "$plist" > "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
+          # The words of each language: the item of the Services menu, and why the app asks for Finder.
+          for lang in ko en; do
+            plutil -lint installer/macos/$lang.lproj/*.strings
+            cp -R "installer/macos/$lang.lproj" "$app/Contents/Resources/"
+          done
           # Ad-hoc signature: not notarized, but Apple silicon refuses to run unsigned code.
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
@@ -187,6 +192,91 @@ jobs:
           test "$made" = 1
           test -s "dist/$dmg"
           echo "DMG_NAME=$dmg" >> "$GITHUB_ENV"
+
+      # What other programs hand the app on macOS comes as Apple events (crates/rf-platform/src/asked),
+      # which no unit test can send: the bundle is opened as Finder, the Dock and a web page open it,
+      # and the tabs it leaves in its settings say what it opened.
+      - name: Try what macOS hands the app
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ident() { sed -n "s/^pub const $1: &str = \"\(.*\)\";\$/\1/p" crates/rf-core/src/identity.rs; }
+          app_name=$(ident DISPLAY_NAME)
+          scheme=$(ident URL_SCHEME)
+          work=$(mktemp -d "$RUNNER_TEMP/rf-macos.XXXXXX")
+          ditto "dist/$PACKAGE/$app_name.app" "$work/$app_name.app"
+          app=$work/$app_name.app
+          exe=$app/Contents/MacOS/raccoon-finder
+          settings="$HOME/Library/Application Support/$(ident BUNDLE_ID)/settings.toml"
+          mkdir "$work/첫째 폴더" "$work/둘째" "$work/셋째" "$work/넷째" "$work/다섯째" "$work/여섯째" "$work/일곱째"
+          touch "$work/셋째/파일 하나.txt" "$work/넷째/a.txt" "$work/넷째/b.txt" "$work/다섯째/c.txt" "$work/일곱째/d.txt"
+          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
+          encoded() { python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$1"; }
+          running() { pgrep -f "^$exe" > /dev/null; }
+          # The app does not run: the folder it is started for opens in it.
+          # AEDebugReceives has the system write the Apple events the app gets, for this log.
+          open -a "$app" --env AEDebugReceives=1 --stderr "$work/events.txt" "$work/첫째 폴더"
+          for _ in $(seq 30); do running && break; sleep 1; done
+          running || { echo "::error::the app did not start"; exit 1; }
+          sleep 8
+          # It runs: one after another.
+          open "$scheme://open?path=$(encoded "$work/둘째")"
+          sleep 3
+          open "$scheme://open?select=$(encoded "$work/셋째/파일 하나.txt")"
+          sleep 3
+          open -a "$app" "$work/넷째/a.txt" "$work/넷째/b.txt"
+          sleep 3
+          # A path of another computer opens nothing, and the app opened again opens nothing more.
+          open "$scheme://open?path=//server/share"
+          open -a "$app"
+          sleep 3
+          # The app is the file viewer: another program's "Reveal in Finder" opens the folder
+          # here, and what is meant for Finder itself goes to Finder.
+          defaults write -g NSFileViewer -string "$(ident BUNDLE_ID)"
+          osascript -l JavaScript - "$work/다섯째/c.txt" <<'EOF_JS'
+          function run(paths) {
+            ObjC.import("AppKit");
+            const urls = $.NSMutableArray.array;
+            for (const path of paths) urls.addObject($.NSURL.fileURLWithPath(path));
+            $.NSWorkspace.sharedWorkspace.activateFileViewerSelectingURLs(urls);
+            delay(2);
+          }
+          EOF_JS
+          open -a Finder "$work/여섯째"
+          open -R "$work/일곱째/d.txt"
+          sleep 5
+          defaults delete -g NSFileViewer
+          screencapture -x "$work/screen.png" || true
+          "$exe" --quit
+          running && { echo "::error::the app still runs"; exit 1; }
+          head -c 20000 "$work/events.txt" || true
+          python3 -I - "$settings" "$work" <<'EOF_PY'
+          import sys, tomllib, unicodedata, urllib.parse
+
+          settings, work = sys.argv[1:]
+          with open(settings, "rb") as file:
+              windows = tomllib.load(file)["windows"]
+          plain = lambda text: unicodedata.normalize("NFC", urllib.parse.unquote(text))
+          tabs = [plain(tab) for window in windows for pane in window["panes"] for tab in pane["tabs"]]
+          print("\n".join(tabs))
+          opened = lambda name: sum(tab.endswith("/" + name) for tab in tabs)
+          wrong = []
+          for name in ("첫째 폴더", "둘째", "셋째", "넷째", "다섯째"):
+              if opened(name) != 1:
+                  wrong.append(f"{name} is open {opened(name)} times, not once")
+          if opened("여섯째"):
+              wrong.append("a folder meant for Finder opened in the app")
+          if len(windows) != 1:
+              wrong.append(f"{len(windows)} windows")
+          if any("server" in tab for tab in tabs):
+              wrong.append("a path of another computer was opened")
+          # `open -R` is not the app's to decide: docs/ux/keyboard.md says where it goes.
+          print("open -R goes to", "the app" if opened("일곱째") else "Finder")
+          for text in wrong:
+              print(f"::error::{text}")
+          sys.exit(bool(wrong))
+          EOF_PY
 
       - name: Package (Linux)
         if: runner.os == 'Linux'

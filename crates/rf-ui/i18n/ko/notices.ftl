@@ -29,6 +29,8 @@ notice-folder-gone-sync-off =
     }로 옮겼고 탐색 동기화를 껐습니다
 # $path: 가운데를 줄인 경로.
 notice-start-folder-gone = 열려던 폴더를 찾을 수 없습니다: { $path }
+# 다른 앱이 한꺼번에 연 곳. $most: 여는 수의 끝, $left: 열지 않은 수.
+notice-places-left-out = 한 번에 { $most }곳까지만 열어서 나머지 { $left }곳은 열지 않았습니다
 notice-background-failed = 시스템 자원이 부족해 일을 시작하지 못했습니다. 잠시 뒤에 다시 해 보세요
 notice-sort-failed = 이 폴더를 정렬하지 못해 이전 순서로 둡니다
 
@@ -87,6 +89,13 @@ winx-app-running = 앱이 실행 중이라 아무것도 바꾸지 않았습니�
 winx-settings-unreadable = 설정 파일을 읽을 수 없어 아무것도 바꾸지 않았습니다
 # 알 수 없는 인자. 인자 이름과 종료 코드의 숫자는 옮기지 않는다.
 winx-usage = 사용법: --winx on|off (종료 코드: 0 완료, 1 실패, 2 포터블·Windows 아님·인자 오류, 3 앱 실행 중)
+
+## 기본 파일 뷰어 (macOS)
+
+viewer-on = 이제 다른 앱의 'Finder에서 보기'가 여기서 열립니다. 지금 켜져 있는 앱은 다시 시작한 뒤부터입니다
+viewer-off = 다른 앱의 'Finder에서 보기'를 원래 열던 곳으로 돌렸습니다
+# $reason: 영어로 된 오류 한 줄.
+viewer-failed = 'Finder에서 보기'를 여는 앱을 바꾸지 못했습니다: { $reason }
 
 ## 상주 모드 (Windows): 설정에서 켜고 끌 때와 --resident-setting on|off
 

@@ -16250,8 +16250,10 @@ fn the_boxes_of_the_strip_are_icons_in_a_narrow_pane() {
         view.deep_note = note.into();
         window.set_left_pane(view);
     };
-    let long = "95,190개 · 폴더까지 세어 200,000개까지만 보여 줍니다 · 읽지 못한 폴더 12개 · 읽지 못한 파일 1,234개";
-    note(long);
+    // Long in any font: that of the system may be a narrow one.
+    let long =
+        "95,190개 · 폴더까지 세어 200,000개까지만 보여 줍니다 · 읽지 못한 폴더 12개 · ".repeat(4);
+    note(&long);
     assert_eq!(widths(), [28.0, 28.0]);
     // In a pane too narrow for the title the count at the start of the note still shows.
     window.window().set_size(LogicalSize::new(900.0, 720.0));
@@ -16263,6 +16265,10 @@ fn the_boxes_of_the_strip_are_icons_in_a_narrow_pane() {
     note("13개");
     assert!(widths().iter().all(|width| *width > 60.0), "{:?}", widths());
 
+    // So does a long title, or the same one in a narrower pane.
+    let mut view = window.get_left_pane();
+    view.deep_title = "찾기: 회의록 보고서 ".repeat(4).into();
+    window.set_left_pane(view);
     window.window().set_size(LogicalSize::new(1000.0, 720.0));
     assert_eq!(widths(), [28.0, 28.0]);
     let folders = labelled(&window, "폴더도 보기", AccessibleRole::Checkbox).remove(0);

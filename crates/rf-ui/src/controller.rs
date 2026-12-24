@@ -140,6 +140,7 @@ use crate::{
 };
 
 mod archive;
+mod asked;
 mod beside;
 pub mod clipboard;
 mod collections;
@@ -171,8 +172,10 @@ mod told;
 mod transfers;
 mod tray;
 mod update;
+mod viewer;
 mod winx;
 
+pub use asked::{MOST_PLACES, hear_others};
 use clipboard::{Clipper, Done, OsClipboard};
 use collections::KeptCollections;
 pub use collections::LastCollections;
@@ -369,6 +372,9 @@ pub struct Startup {
     /// What 보기 ▸ 설정 ▸ 로그인할 때 시작하고 트레이에 남기 can offer
     /// ([`crate::resident::detect`]); `None` where the system does not offer it.
     pub resident: Option<crate::resident::Offer>,
+    /// What 보기 ▸ 설정 ▸ 다른 앱의 'Finder에서 보기'를 여기서 열기 can offer
+    /// ([`crate::viewer::detect`]); `None` where the system has no file viewer to choose.
+    pub viewer: Option<crate::viewer::Offer>,
     /// How this copy replaces itself with a newer version ([`crate::update::detect`]).
     pub update: crate::update::UpdateWay,
 }
@@ -397,6 +403,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         removal_offer,
         winx: winx_offer,
         resident: resident_offer,
+        viewer: viewer_offer,
         update: update_way,
     } = startup;
     let (collections, collections_backup) = KeptCollections::of(collections, &saver);
@@ -409,6 +416,11 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     );
     resident::set_run(
         resident_offer,
+        Rc::clone(&shared.settings),
+        shared.saver.clone(),
+    );
+    viewer::set_run(
+        viewer_offer,
         Rc::clone(&shared.settings),
         shared.saver.clone(),
     );
@@ -451,6 +463,8 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     windows::post_active(Controller::check_winx_at_start);
     // So is the start at sign-in (WINX-04).
     windows::post_active(Controller::check_resident_at_start);
+    // The setting of the file viewer follows what is in place (MACX-01).
+    windows::post_active(Controller::check_viewer_at_start);
     find_places_for(ids);
     id
 }
@@ -2627,6 +2641,8 @@ enum Early {
         request: OpenRequest,
         /// The window, which a start at sign-in left hidden, shows for it.
         showed: bool,
+        /// It is one of several asked for at once ([`AppState::open_asked_among`]).
+        among: bool,
     },
     /// The items to select in the folder this window opened at ([`AppState::select_asked`]): a
     /// place another program asked the app to open in a new window, or the command line's.
@@ -2874,8 +2890,12 @@ impl Controller {
                     Vec::new()
                 }
                 Early::Inherit(inheritance) => inheritance.hand_to(&mut state),
-                Early::Asked { request, showed } => {
-                    asked.push((request, showed));
+                Early::Asked {
+                    request,
+                    showed,
+                    among,
+                } => {
+                    asked.push((request, showed, among));
                     Vec::new()
                 }
                 Early::Select(select) => state.select_asked(&select),
@@ -2890,11 +2910,11 @@ impl Controller {
         self.apply(effects);
         self.fit_preview();
         // In the order they came, now that the window shows its folders.
-        for (request, showed) in asked {
+        for (request, showed, among) in asked {
             if showed && let Some(state) = self.state.borrow_mut().as_mut() {
                 state.show_for_asked();
             }
-            self.open_request(request);
+            self.open_request_as(request, among);
         }
     }
 
@@ -4539,7 +4559,7 @@ impl Controller {
             Effect::ReadSpace { tabs, drives } => self.read_space(tabs, drives),
             Effect::Recheck(asked) => self.look_again(asked),
             Effect::FindPlaces => find_places(id),
-            Effect::LookAtAsked { path, select } => self.look_at_asked(path, select),
+            asked @ Effect::LookAtAsked { .. } => self.look_at_asked(asked),
             Effect::CheckFolders(folders) => check_folders(folders, id),
             Effect::KeepDropped {
                 generation,

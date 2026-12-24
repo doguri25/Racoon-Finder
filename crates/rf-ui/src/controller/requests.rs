@@ -63,32 +63,54 @@ impl Controller {
     /// folders it waits, and opens once they show ([`Controller::open`]): a window that a start
     /// at sign-in left behind the tray icon shows meanwhile. Nothing while the app ends.
     pub fn open_request(&self, request: OpenRequest) {
+        self.open_request_as(request, false);
+    }
+
+    /// [`Controller::open_request`], for a request that may be one of several made at once
+    /// (`among`, [`AppState::open_asked_among`](crate::state::AppState::open_asked_among)).
+    pub(super) fn open_request_as(&self, request: OpenRequest, among: bool) {
         if self.state.borrow().is_none() {
             let showed = resident::start_hidden();
-            self.early
-                .borrow_mut()
-                .push(Early::Asked { request, showed });
+            self.early.borrow_mut().push(Early::Asked {
+                request,
+                showed,
+                among,
+            });
             if showed {
                 self.show_in_front();
             }
             return;
         }
         let win_e = self.settings.borrow().win_e_opens;
-        self.update(|state| state.open_asked(request, win_e));
+        self.update(|state| {
+            if among {
+                state.open_asked_among(request, win_e)
+            } else {
+                state.open_asked(request, win_e)
+            }
+        });
     }
 
-    /// Looks at `path`, a place another program asked the app to open, on a worker thread, and
-    /// hands what is there to
-    /// [`AppState::asked_looked`](crate::state::AppState::asked_looked) with `select`: in this
-    /// window, or, when it has closed meanwhile (a slow drive), in the window active then, as a
-    /// request from outside goes to it ([`take_request`]).
-    pub(super) fn look_at_asked(&self, path: VPath, select: Vec<PathBuf>) {
+    /// Looks at the path of `asked` ([`Effect::LookAtAsked`]), a place another program asked the
+    /// app to open, on a worker thread, and hands what is there to
+    /// [`AppState::asked_looked`](crate::state::AppState::asked_looked): in this window, or, when
+    /// it has closed meanwhile (a slow drive), in the window active then, as a request from
+    /// outside goes to it ([`take_request`]).
+    pub(super) fn look_at_asked(&self, asked: Effect) {
+        let Effect::LookAtAsked {
+            path,
+            select,
+            open_in,
+        } = asked
+        else {
+            return;
+        };
         let id = self.id;
         let loader = self.loader.clone();
         spawn_worker(id, "rf-ui-asked", move || {
             let looked = loader.look_at_asked(&path);
             windows::post_or_active(id, move |c| {
-                c.update(|state| state.asked_looked(path, select, looked));
+                c.update(|state| state.asked_looked(path, select, looked, open_in));
             });
         });
     }

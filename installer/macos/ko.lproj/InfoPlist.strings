@@ -1,0 +1,2 @@
+/* Why the app asks to control Finder (Info.plist). */
+"NSAppleEventsUsageDescription" = "OS 속성 창 열기에서 Finder의 정보 가져오기 창을 열려면 Finder를 제어해야 합니다.";

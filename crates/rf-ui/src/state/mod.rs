@@ -398,8 +398,12 @@ pub enum Effect {
     OpenWindow { folder: VPath, select: Vec<PathBuf> },
     /// Find out on a worker thread what is at `path`, a place another program asked the app to
     /// open ([`Loader::look_at_asked`](crate::loader::Loader::look_at_asked)), then call
-    /// [`AppState::asked_looked`] with `select` (WINX-05).
-    LookAtAsked { path: VPath, select: Vec<PathBuf> },
+    /// [`AppState::asked_looked`] with `select` and `open_in`, where it opens (WINX-05).
+    LookAtAsked {
+        path: VPath,
+        select: Vec<PathBuf>,
+        open_in: OpenIn,
+    },
     /// 창 닫기: close this window, as its close button does.
     CloseWindow,
     /// 끝내기: end the app with every window ([`AppState::quit_asked`], LAY-07).

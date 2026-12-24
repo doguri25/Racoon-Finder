@@ -634,6 +634,15 @@ pub fn asked_place_gone(shown: &str) -> String {
     )
 }
 
+/// The notice when another program asked the app to open more places at once than it opens
+/// (`most`): `left` of them did not open.
+pub fn places_left_out(most: usize, left: usize) -> String {
+    t(
+        "notice-places-left-out",
+        &[("most", count(most)), ("left", count(left))],
+    )
+}
+
 /// The notice when the system could not start the work behind part of the window (it is out
 /// of threads or memory): a listing, a preview, a look at the clipboard, a worker of the app's
 /// start. Each of them can be asked for again. "일", not "작업": no file job failed.
@@ -1515,6 +1524,21 @@ pub fn resident_off() -> &'static str {
 /// The start at sign-in could not be changed, for `reason` (an error's line, in English).
 pub fn resident_failed(reason: &str) -> String {
     t("resident-failed", &[("reason", reason.into())])
+}
+
+/// The app is the file viewer of macOS now (MACX-01).
+pub fn viewer_on() -> &'static str {
+    t_static("viewer-on")
+}
+
+/// The app is not the file viewer of macOS any more.
+pub fn viewer_off() -> &'static str {
+    t_static("viewer-off")
+}
+
+/// The file viewer of macOS could not be changed, for `reason`, a line in English.
+pub fn viewer_failed(reason: &str) -> String {
+    t("viewer-failed", &[("reason", reason.into())])
 }
 
 /// What a portable copy, which never changes the system (INST-06), says of the resident mode.

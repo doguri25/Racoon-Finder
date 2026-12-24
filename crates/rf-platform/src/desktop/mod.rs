@@ -65,6 +65,10 @@ pub const TRAY: bool = imp::TRAY;
 /// user's registry. Elsewhere the settings do not show it.
 pub const REPLACE_EXPLORER: bool = cfg!(windows);
 
+/// Whether the system has a file viewer to choose, which the other programs show files in
+/// (MACX-01): macOS, whose `NSFileViewer` names it. Elsewhere the settings do not show it.
+pub const FILE_VIEWER: bool = cfg!(target_os = "macos");
+
 /// Whether the app offers to start at sign-in and wait behind its tray icon (WINX-04): Windows
 /// for now. Elsewhere the settings do not show it.
 pub const RESIDENT: bool = cfg!(windows);

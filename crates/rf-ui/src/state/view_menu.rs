@@ -27,6 +27,7 @@
 //! - `winx:toggle`, `winx:win-e`, `escape:N` and `win-e-opens:N`: the File Explorer
 //!   replacement, Win+E with it, its escape key and what Win+E opens (Windows);
 //! - `resident`: the app starts at sign-in and stays in the tray, or no more (Windows);
+//! - `viewer`: the app is the file viewer of the system, or no more (macOS);
 //! - `update:auto` and `update:now`: whether the app looks for a newer version by itself, and a
 //!   look now;
 //! - `sort:N`, `then:N` (−1 for none), `ascending`, `descending`, `then-ascending` and
@@ -130,6 +131,9 @@ pub struct ViewMenuFacts {
     /// 로그인할 때 시작하고 트레이에 남기 of 설정 (WINX-04): `None` where the system does not offer
     /// it (all but Windows).
     pub resident: Option<ResidentFacts>,
+    /// 다른 앱의 'Finder에서 보기'를 여기서 열기 of 설정 (MACX-01): `None` where the system has no
+    /// file viewer to choose (all but macOS).
+    pub viewer: Option<ViewerFacts>,
     /// The group 업데이트 of 설정: `None` where the app has no check for updates (a window
     /// without the app's controller, in the tests).
     pub update: Option<UpdateFacts>,
@@ -200,6 +204,7 @@ impl Default for ViewMenuFacts {
             winx: None,
             system_files: false,
             resident: None,
+            viewer: None,
             update: None,
             system_menu_offered: false,
             system_menu_first: false,
@@ -218,6 +223,17 @@ pub struct ResidentFacts {
     /// A change is under way: the item waits for it.
     pub busy: bool,
     /// The app starts at sign-in and stays in the tray.
+    pub on: bool,
+}
+
+/// What 다른 앱의 'Finder에서 보기'를 여기서 열기 of 설정 shows (MACX-01).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewerFacts {
+    /// The app is not where the system would find it again: it cannot be turned on.
+    pub blocked: bool,
+    /// A change is under way: the item waits for it.
+    pub busy: bool,
+    /// The app is the file viewer.
     pub on: bool,
 }
 
@@ -724,6 +740,18 @@ impl Maker<'_> {
                     .enabled_if(!resident.blocked && !resident.busy),
             );
         }
+        if let Some(viewer) = f.viewer {
+            let title = if viewer.blocked {
+                "view-file-viewer-not-installed"
+            } else {
+                "view-file-viewer"
+            };
+            settings.push(
+                self.done("viewer", title)
+                    .checked_if(viewer.on && !viewer.blocked)
+                    .enabled_if(!viewer.blocked && !viewer.busy),
+            );
+        }
         if f.system_menu_offered {
             settings.push(
                 self.done("command:toggle-system-menu-first", "view-system-menu-first")
@@ -998,6 +1026,10 @@ pub fn view_menu_words() -> Vec<String> {
                 resident: Some(ResidentFacts {
                     blocked: flipped,
                     ..ResidentFacts::default()
+                }),
+                viewer: Some(ViewerFacts {
+                    blocked: flipped,
+                    ..ViewerFacts::default()
                 }),
                 update: Some(UpdateFacts {
                     auto: flipped,

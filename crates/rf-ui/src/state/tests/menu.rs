@@ -11,7 +11,8 @@ use crate::state::menu::{
     menu_height, starts_with,
 };
 use crate::state::view_menu::{
-    PATH_FORMS, ResidentFacts, UpdateFacts, ViewMenuFacts, WinxFacts, view_menu, view_menu_words,
+    PATH_FORMS, ResidentFacts, UpdateFacts, ViewMenuFacts, ViewerFacts, WinxFacts, view_menu,
+    view_menu_words,
 };
 use crate::theme;
 
@@ -428,6 +429,7 @@ fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
     let ko = Localizer::new(Lang::Ko);
     let title = ko.text("view-settings", &[]);
     let mac = ViewMenuFacts {
+        viewer: Some(ViewerFacts::default()),
         removal_offer: 1,
         ..ViewMenuFacts::default()
     };
@@ -438,7 +440,7 @@ fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
         removal_offer: 2,
         ..ViewMenuFacts::default()
     };
-    for (facts, rows_and_separators, px) in [(&mac, (11, 3), 379.0), (&windows, (14, 3), 475.0)] {
+    for (facts, rows_and_separators, px) in [(&mac, (12, 3), 411.0), (&windows, (14, 3), 475.0)] {
         let items = korean(facts);
         let rows = sub(&items, &title);
         let separators = rows.iter().filter(|item| item.is_separator()).count();
@@ -1067,6 +1069,44 @@ fn the_start_at_sign_in_is_offered_where_it_can_be() {
     .expect("the item");
     assert_eq!(portable.title, word("view-resident-portable"));
     assert_eq!((portable.checked, portable.enabled), (Some(false), false));
+}
+
+/// 다른 앱의 'Finder에서 보기'를 여기서 열기 is in 설정 only where the system has a file viewer to
+/// choose (macOS, MACX-01), checked as the setting is. An app the system would not find again
+/// shows it off with the reason in its title, and a change under way has it wait.
+#[test]
+fn the_file_viewer_is_offered_where_it_can_be() {
+    let ko = Localizer::new(Lang::Ko);
+    let settings_title = ko.text("view-settings", &[]);
+    let shown = |viewer: Option<ViewerFacts>| {
+        let facts = ViewMenuFacts {
+            viewer,
+            ..ViewMenuFacts::default()
+        };
+        sub(&korean(&facts), &settings_title)
+            .iter()
+            .find(|item| item.id.as_str().starts_with("viewer"))
+            .map(|item| (item.title.clone(), item.checked, item.enabled))
+    };
+    let title = "다른 앱의 'Finder에서 보기'를 여기서 열기".to_owned();
+    let facts = |blocked, busy, on| Some(ViewerFacts { blocked, busy, on });
+    assert_eq!(shown(None), None);
+    assert_eq!(
+        shown(facts(false, false, true)),
+        Some((title.clone(), Some(true), true))
+    );
+    assert_eq!(
+        shown(facts(false, true, false)),
+        Some((title, Some(false), false))
+    );
+    assert_eq!(
+        shown(facts(true, false, true)),
+        Some((
+            ko.text("view-file-viewer-not-installed", &[]),
+            Some(false),
+            false
+        ))
+    );
 }
 
 /// 업데이트 is in 설정 wherever the app checks for a newer version (PRD 4.3): 자동으로 확인 as

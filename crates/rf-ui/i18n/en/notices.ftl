@@ -30,6 +30,8 @@ notice-folder-gone-sync-off =
     } and navigation sync was turned off
 # $path: the path, its middle left out.
 notice-start-folder-gone = Can't find the folder to open: { $path }
+# Places another program asked to open at once. $most: how many open at most, $left: how many did not.
+notice-places-left-out = Opened { $most } places, the most at once, and left out { $left } more
 notice-background-failed = The system is low on resources, so the work couldn't start. Try again in a moment
 notice-sort-failed = Couldn't sort this folder, so it keeps its earlier order
 
@@ -97,6 +99,13 @@ winx-app-running = The app is running, so nothing was changed. Quit it and try a
 winx-settings-unreadable = The settings file can't be read, so nothing was changed
 # Arguments not understood. The argument names and exit code numbers are not translated.
 winx-usage = Usage: --winx on|off (exit codes: 0 done, 1 failed, 2 portable, not Windows or bad arguments, 3 app running)
+
+## The file viewer (macOS)
+
+viewer-on = "Reveal in Finder" of other apps now opens here. Apps that are running now follow once they start again
+viewer-off = "Reveal in Finder" of other apps opens where it did before
+# $reason: one line of an error, in English.
+viewer-failed = Couldn't change the app that opens "Reveal in Finder": { $reason }
 
 ## The resident mode (Windows): turned on and off in the settings and by --resident-setting on|off
 

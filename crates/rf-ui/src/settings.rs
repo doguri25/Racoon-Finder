@@ -24,7 +24,7 @@
 //! whether the app stands in for File Explorer (`replace_explorer`, WINX-01), Win+E too
 //! (`win_e`, WINX-07), with the key that escapes to File Explorer (`escape_key`, WINX-08), and
 //! what Win+E opens (`win_e_opens`, WINX-07), whether the app starts at sign-in and waits in the
-//! tray (`resident`, WINX-04), and whether it looks for a newer version by itself
+//! tray (`resident`, WINX-04), whether it is the file viewer of macOS (`file_viewer`, MACX-01), and whether it looks for a newer version by itself
 //! (`check_updates`); the language the app speaks (`language`, I18N-01), which takes effect at
 //! the next start; and the sidebar's favorites the user
 //! keeps (`[[favorites]]`, NAV-05: none until the user first edits the list, then the whole list),
@@ -971,6 +971,12 @@ pub struct Settings {
     /// saved only once the ledger has it. Not written while off.
     #[serde(skip_serializing_if = "is_false", deserialize_with = "or_default")]
     pub resident: bool,
+    /// The app is the file viewer of macOS, where the other programs show files (MACX-01): off
+    /// unless the file says `true`. The global preference `NSFileViewer` holds it
+    /// (`crate::viewer`, through the ledger); this says that it should, and is saved only once the
+    /// ledger has it. Not written while off.
+    #[serde(skip_serializing_if = "is_false", deserialize_with = "or_default")]
+    pub file_viewer: bool,
     /// The app looks for a newer version once a day, a little after the start (보기 ▸ 설정 ▸
     /// 업데이트 ▸ 자동으로 확인): on unless the file says `false`. Not written while on, so a
     /// 0.6.0 file saves as it did. A key added beside the others: the version stays.
@@ -1058,6 +1064,7 @@ impl Default for Settings {
             win_e: false,
             escape_key: EscapeKey::default(),
             resident: false,
+            file_viewer: false,
             check_updates: true,
             favorites: Vec::new(),
             favorites_emptied: false,
@@ -2130,6 +2137,7 @@ impl Settings {
             win_e: self.win_e,
             escape_key: self.escape_key,
             resident: self.resident,
+            file_viewer: self.file_viewer,
             check_updates: self.check_updates,
             favorites: self.favorites.clone(),
             favorites_emptied: self.favorites_emptied,
@@ -3330,6 +3338,26 @@ mod tests {
             let loaded = load(dir.path());
             assert!(loaded.backup.is_none() && loaded.writable);
             assert!(!loaded.settings.resident);
+            assert_eq!(loaded.settings.theme, ThemeChoice::Dark);
+        }
+    }
+
+    #[test]
+    fn the_file_viewer_round_trips_and_an_older_file_has_it_off() {
+        let text = Settings::default().to_text().expect("the text");
+        assert!(!text.contains("file_viewer"), "{text}");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let settings = Settings {
+            file_viewer: true,
+            ..Settings::default()
+        };
+        settings.save(dir.path()).expect("saved");
+        assert_eq!(load(dir.path()), writable(settings));
+        for line in ["", "file_viewer = \"yes\"\n"] {
+            let text = format!("version = 3\n{line}theme = \"dark\"\n");
+            std::fs::write(dir.path().join(FILE_NAME), text).expect("written");
+            let loaded = load(dir.path());
+            assert!(loaded.backup.is_none() && !loaded.settings.file_viewer);
             assert_eq!(loaded.settings.theme, ThemeChoice::Dark);
         }
     }

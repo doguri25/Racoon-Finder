@@ -49,6 +49,22 @@ impl AppState {
     /// at once, and so does [`OpenTarget::Last`], the folder the active pane shows. Nothing
     /// while the app ends.
     pub fn open_asked(&mut self, request: OpenRequest, win_e: WinEOpens) -> Vec<Effect> {
+        self.open_asked_in(request, win_e, self.open_in)
+    }
+
+    /// [`AppState::open_asked`] for one of several places asked for at once: each opens in a new
+    /// tab, whatever [`AppState::open_in`] says. The active pane's tab can go to one of them only,
+    /// and a window for each buries the screen.
+    pub fn open_asked_among(&mut self, request: OpenRequest, win_e: WinEOpens) -> Vec<Effect> {
+        self.open_asked_in(request, win_e, OpenIn::Tab)
+    }
+
+    fn open_asked_in(
+        &mut self,
+        request: OpenRequest,
+        win_e: WinEOpens,
+        open_in: OpenIn,
+    ) -> Vec<Effect> {
         if self.quitting {
             return Vec::new();
         }
@@ -56,20 +72,24 @@ impl AppState {
         let select = request.select;
         if let OpenTarget::Path(path) = &target {
             return match VPath::local(path) {
-                Ok(path) => vec![Effect::LookAtAsked { path, select }],
+                Ok(path) => vec![Effect::LookAtAsked {
+                    path,
+                    select,
+                    open_in,
+                }],
                 // Not a whole path: the second start made it whole, so nothing is there.
                 Err(_) => self.asked_gone(&path.to_string_lossy()),
             };
         }
         let last = self.last_folder().clone();
         match place_of(&target, self.home.as_ref(), Some(&last)) {
-            Some(folder) => self.open_found(folder, &select, self.open_in),
+            Some(folder) => self.open_found(folder, &select, open_in),
             None => self.show_for_nothing(),
         }
     }
 
     /// What the worker found at `path`, which a request from outside named
-    /// ([`AppState::open_asked`]): a folder opens where [`AppState::open_in`] says, and
+    /// ([`AppState::open_asked`]): a folder opens where `open_in` says, and
     /// another item's folder opens with the item selected besides the items of `select`;
     /// nothing at all is told in a notice, and the window comes to the front all the same.
     pub fn asked_looked(
@@ -77,15 +97,16 @@ impl AppState {
         path: VPath,
         mut select: Vec<PathBuf>,
         looked: Looked,
+        open_in: OpenIn,
     ) -> Vec<Effect> {
         if self.quitting {
             return Vec::new();
         }
         match (looked, path.parent(), path.as_local()) {
-            (Looked::Folder | Looked::Offline, ..) => self.open_found(path, &select, self.open_in),
+            (Looked::Folder | Looked::Offline, ..) => self.open_found(path, &select, open_in),
             (Looked::Item, Some(folder), Some(item)) => {
                 select.push(item.to_path_buf());
-                self.open_found(folder, &select, self.open_in)
+                self.open_found(folder, &select, open_in)
             }
             (Looked::Item | Looked::Gone, ..) => self.asked_gone(&path.to_string()),
         }
@@ -159,6 +180,17 @@ impl AppState {
     fn show_for_nothing(&mut self) -> Vec<Effect> {
         self.shows_for_asked = false;
         self.come_back()
+    }
+
+    /// `left` of the places asked for at once were too many to open ([`MOST_PLACES`]): a notice
+    /// says so.
+    ///
+    /// [`MOST_PLACES`]: crate::controller::MOST_PLACES
+    pub fn asked_too_many(&mut self, most: usize, left: usize) -> Vec<Effect> {
+        if self.quitting {
+            return Vec::new();
+        }
+        vec![Effect::Notice(words::places_left_out(most, left))]
     }
 
     /// The place `shown` that a request from outside named is not there: a notice says so, in

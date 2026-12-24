@@ -1,0 +1,2 @@
+/* Why the app asks to control Finder (Info.plist). */
+"NSAppleEventsUsageDescription" = "Get Info in Finder opens Finder's Get Info window, which takes control of Finder.";

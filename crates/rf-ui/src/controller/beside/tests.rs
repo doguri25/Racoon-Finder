@@ -788,7 +788,12 @@ fn an_outside_request_for_a_new_window_opens_one_at_the_folder_with_its_items_se
     // 밖에서 연 폴더 says 새 창, and the worker found a folder where the request said.
     p.controller.update(|s| {
         s.set_open_in(OpenIn::Window);
-        s.asked_looked(local(&p.right), vec![p.right.join("y.txt")], Looked::Folder)
+        s.asked_looked(
+            local(&p.right),
+            vec![p.right.join("y.txt")],
+            Looked::Folder,
+            s.open_in(),
+        )
     });
     // A window opens beside A, as 새 창 opens one, with its left pane at the folder; A is left
     // as it is.
@@ -875,14 +880,14 @@ fn a_look_at_a_requested_path_whose_window_closed_goes_to_the_window_left() {
     // What the worker found goes to A, the window left, which opens it in a new tab.
     let right = local(&p.right);
     windows::post_or_active(b_id, move |c| {
-        c.update(|s| s.asked_looked(right, Vec::new(), Looked::Folder));
+        c.update(|s| s.asked_looked(right, Vec::new(), Looked::Folder, s.open_in()));
     });
     windows::run_posted();
     assert_eq!(left_tabs(p.a_id), [local(&p.left), local(&p.right)]);
     // Still open, the window that asked takes it.
     let left = local(&p.left);
     windows::post_or_active(p.a_id, move |c| {
-        c.update(|s| s.asked_looked(left, Vec::new(), Looked::Folder));
+        c.update(|s| s.asked_looked(left, Vec::new(), Looked::Folder, s.open_in()));
     });
     windows::run_posted();
     assert_eq!(

@@ -52,6 +52,7 @@ pub mod tree;
 pub mod ui_bridge;
 pub mod unpack;
 pub mod update;
+pub mod viewer;
 pub mod windows;
 pub mod winx;
 pub mod words;
@@ -253,6 +254,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
         removal_offer: removal::detect(&paths, exe.as_deref()),
         winx: winx::detect(&paths, exe.as_deref()),
         resident: resident::detect(&paths, exe.as_deref()),
+        viewer: viewer::detect(&paths, exe.as_deref()),
         update: update::detect(&paths, exe.as_deref()),
         exe,
         paths: paths.clone(),
@@ -262,6 +264,9 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     // A taskbar made anew has lost the tray icon, which the app gives it again. Without the
     // watch the icon is lost with the taskbar, as in every app that does not listen.
     let _taskbar = controller::watch_taskbar().ok();
+    // macOS says with events what other programs ask of the app, not on a command line. Without
+    // them it opens nothing for others, and works all the same.
+    let _others = controller::hear_others().ok();
     // Behind the tray icon at a start at sign-in, no window shows yet.
     let shown = controller::show_at_start(&window, id);
     // The list of windows holds this window and its controller from now on, as it holds every

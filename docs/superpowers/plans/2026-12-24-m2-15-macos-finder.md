@@ -57,14 +57,14 @@
   - `fn listen(on_asked: impl Fn(Asked) + 'static) -> io::Result<Listening>` — UI 스레드에서, 이벤트 루프 앞에 부른다. macOS 밖에서는 아무것도 부르지 않는다.
 - Consumes: `rf_ipc::{OpenRequest, OpenTarget, Source}`, `Controller::{open_request, show_asked}`.
 
-- [ ] **Step 1: 주소와 값의 시험.** `parse_url`: `raccoonfinder://open?path=/Users/me/%EC%82%AC%EC%A7%84` → `Open(["/Users/me/사진"])`. 거절(`None`): 다른 스킴, `open` 아닌 말, 상대 경로, `//server/share`, NUL, 퍼센트가 깨진 것, UTF-8이 아닌 것, `path`가 둘. `select=`는 `Reveal`이다.
-- [ ] **Step 2: `requests_of(Asked) -> Vec<Request>`의 시험(rf-ui).** `Reveal([a/1, a/2, b/3])` → 폴더마다 하나(`a`에 둘 고름, `b`에 하나 고름), 순서는 처음 나온 순서. `Open([폴더, 파일])` → 각각 하나. 스무 곳이 넘으면 처음 스물만 열고 알린다.
-- [ ] **Step 3: `macos.rs`.** `NSApplicationWillFinishLaunchingNotification`을 듣고 그때 `NSAppleEventManager`에 처리기를 건다: `aevt/odoc`, `aevt/rapp`, `misc/mvis`, `GURL/GURL`. winit의 대리자는 이 메서드들을 갖지 않으므로 겹치지 않는다. 직접 객체의 목록을 파일 URL로 바꾼다(`typeFileURL`로 강제 변환). 처리기 안에서는 일을 하지 않고 이벤트 루프로 보낸다.
-- [ ] **Step 4: 서비스.** Info.plist `NSServices`: `NSMessage` `openInApp`, `NSSendFileTypes` `public.item`, 메뉴 이름은 `ServicesMenu.strings`(ko "Raccoon Finder에서 열기", en "Open in Raccoon Finder"). 제공자 객체는 Step 3의 것이 겸한다.
-- [ ] **Step 5: Info.plist.** `CFBundleDocumentTypes`(`public.folder`, `Viewer`, `Alternate`), `CFBundleURLTypes`(`raccoonfinder`), `CFBundleLocalizations`. plist와 `identity.rs`가 같은지 보는 시험.
-- [ ] **Step 6: 시작할 때 온 요청.** 창의 폴더가 정해지기 전의 요청은 `Early::Asked`로 기다린다(있는 코드). Dock에 놓아 시작한 앱은 지난번 탭과 함께 그 폴더를 새 탭으로 연다.
-- [ ] **Step 7: CI의 번들 시험**(demo.yml, macOS). `open -a <번들> <폴더>`, `open 'raccoonfinder://open?path=…'`, 도는 동안 한 번 더, 그다음 `--quit`. `settings.toml`의 탭에 세 폴더가 있는지 본다.
-- [ ] **Step 8:** 커밋 `feat: folders other apps hand over on macOS`.
+- [x] **Step 1: 주소와 값의 시험.** `parse_url`: `raccoonfinder://open?path=/Users/me/%EC%82%AC%EC%A7%84` → `Open(["/Users/me/사진"])`. 거절(`None`): 다른 스킴, `open` 아닌 말, 상대 경로, `//server/share`, NUL, 퍼센트가 깨진 것, UTF-8이 아닌 것, `path`가 둘. `select=`는 `Reveal`이다.
+- [x] **Step 2: `requests_of(Asked) -> Vec<Request>`의 시험(rf-ui).** `Reveal([a/1, a/2, b/3])` → 폴더마다 하나(`a`에 둘 고름, `b`에 하나 고름), 순서는 처음 나온 순서. `Open([폴더, 파일])` → 각각 하나. 스무 곳이 넘으면 처음 스물만 열고 알린다.
+- [x] **Step 3: `macos.rs`.** `NSApplicationWillFinishLaunchingNotification`을 듣고 그때 `NSAppleEventManager`에 처리기를 건다: `aevt/odoc`, `aevt/rapp`, `misc/mvis`, `GURL/GURL`. winit의 대리자는 이 메서드들을 갖지 않으므로 겹치지 않는다. 직접 객체의 목록을 파일 URL로 바꾼다(`typeFileURL`로 강제 변환). 처리기 안에서는 일을 하지 않고 이벤트 루프로 보낸다.
+- [x] **Step 4: 서비스.** Info.plist `NSServices`: `NSMessage` `openInApp`, `NSSendFileTypes` `public.item`, 메뉴 이름은 `ServicesMenu.strings`(ko "Raccoon Finder에서 열기", en "Open in Raccoon Finder"). 제공자 객체는 Step 3의 것이 겸한다.
+- [x] **Step 5: Info.plist.** `CFBundleDocumentTypes`(`public.folder`, `Viewer`, `Alternate`), `CFBundleURLTypes`(`raccoonfinder`), `CFBundleLocalizations`. plist와 `identity.rs`가 같은지 보는 시험.
+- [x] **Step 6: 시작할 때 온 요청.** 창의 폴더가 정해지기 전의 요청은 `Early::Asked`로 기다린다(있는 코드). Dock에 놓아 시작한 앱은 지난번 탭과 함께 그 폴더를 새 탭으로 연다.
+- [x] **Step 7: CI의 번들 시험**(demo.yml, macOS). `open -a <번들> <폴더>`, `open 'raccoonfinder://open?path=…'`, 도는 동안 한 번 더, 그다음 `--quit`. `settings.toml`의 탭에 세 폴더가 있는지 본다.
+- [x] **Step 8:** 커밋 `feat: folders other apps hand over on macOS`.
 
 ## Task 2: 기본 파일 뷰어 (MACX-01, 03)
 
@@ -74,14 +74,14 @@
 - Test: 각 모듈, `crates/rf-ledger/tests/macos_prefs.rs`
 
 **Interfaces:**
-- Produces: `rf_ui::viewer::{GROUP, OFFERED, Offer, detect, settle}` — `resident.rs`와 같은 꼴. `settle(paths, backend, on: bool) -> Settled<RegistrationError>`.
+- Produces: `rf_ui::viewer::{GROUP, OFFERED, Offer, detect, settle}` — `resident.rs`와 같은 꼴. `settle(paths, backend, want: bool, by: By) -> Settled<RegistrationError>`, `By::{User, Start}`.
 - Consumes: `registration::{make, put_back, settle}`, `Change::macos_file_viewer()`.
 
-- [ ] **Step 1: 시험.** 켜면 `NSFileViewer`가 번들 ID이고, 끄면 전에 있던 다른 앱의 값이 돌아온다. 번들 밖의 앱은 `Offer::NoBundle`이고 아무것도 바꾸지 않는다. 시작할 때 설정은 켜져 있는데 값이 다른 앱의 것이면 그대로 두고 알리지 않는다(다른 앱이 가져간 것이다).
-- [ ] **Step 2:** 메뉴의 항목, 켤 때의 알림("이미 켜져 있는 앱은 다시 시작한 뒤부터"), 끌 때의 알림.
-- [ ] **Step 3: "Finder로 열기"가 Finder로 가는지**의 시험(`finder_launch`가 `-a Finder`를 주는지, CI에서는 켠 채로 `open -a Finder <폴더>` 뒤에 앱의 탭이 늘지 않는지).
-- [ ] **Step 4: CI.** 켠 채로 `NSWorkspace.activateFileViewerSelectingURLs`를 부르는 작은 프로그램(시험)이 보낸 요청이 앱에 닿는지. 닿는 이벤트의 종류를 적는다.
-- [ ] **Step 5:** `docs/ux/keyboard.md`에 호환성 표(앱, 방식, 결과, 확인한 날). 확인하지 않은 앱은 "확인하지 않음"이라고 적는다. 커밋 `feat: other apps' Reveal in Finder opens here`.
+- [x] **Step 1: 시험.** 켜면 `NSFileViewer`가 번들 ID이고, 끄면 전에 있던 다른 앱의 값이 돌아온다. 번들 밖의 앱은 `Offer::NotInstalled`이고 아무것도 바꾸지 않는다. 시작할 때 설정은 켜져 있는데 값이 다른 앱의 것이면 그대로 두고, 체크는 말없이 꺼진다(다른 앱이 가져간 것이다).
+- [x] **Step 2:** 메뉴의 항목, 켤 때의 알림("이미 켜져 있는 앱은 다시 시작한 뒤부터"), 끌 때의 알림.
+- [x] **Step 3: "Finder로 열기"가 Finder로 가는지**의 시험(`finder_launch`가 `-a Finder`를 주는지, CI에서는 켠 채로 `open -a Finder <폴더>` 뒤에 앱의 탭이 늘지 않는지).
+- [x] **Step 4: CI.** 켠 채로 `NSWorkspace.activateFileViewerSelectingURLs`를 부르는 작은 프로그램(시험)이 보낸 요청이 앱에 닿는지. 닿는 이벤트의 종류를 적는다.
+- [x] **Step 5:** `docs/ux/keyboard.md`에 호환성 표(앱, 방식, 결과, 확인한 날). 확인하지 않은 앱은 "확인하지 않음"이라고 적는다. 커밋 `feat: other apps' Reveal in Finder opens here`.
 
 ## Task 3: 메뉴 막대에서 기다리기 (MACX-06)
 
@@ -120,3 +120,10 @@
 - [ ] **Step 3:** 실제 Mac에서 손으로 볼 것의 목록, 이 계획의 진행 기록, 계획 목록. 커밋 `docs: what M2-15 measured`.
 
 ## 진행 기록
+
+- **Task 1, 2.** 코드와 시험은 리눅스에서 통과했고 macOS 린트에 오류가 없다. macOS에서의 동작은 Demo build의 "Try what macOS hands
+  the app" 단계가 실제 번들로 본다.
+  - 처음에는 `Offer::NoBundle`로 적었으나, 디스크 이미지와 `AppTranslocation`도 같은 까닭으로 막아야 해서 이름이
+    `NotInstalled`다. 관리자만 바꿀 수 있는 폴더의 앱은 켤 수 있다.
+  - 시작할 때의 맞추기(`By::Start`)는 값을 만들지 않는다. 다른 앱이 가져간 값은 그대로 두고 체크를 끈다.
+  - 여러 곳을 한 번에 넘기면 설정이 활성 패널이어도 탭으로 연다. 마지막 하나만 남는 것을 막는다.

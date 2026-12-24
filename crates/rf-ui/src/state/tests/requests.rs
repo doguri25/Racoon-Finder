@@ -62,10 +62,11 @@ fn open_path(
         [Effect::LookAtAsked {
             path: path.clone(),
             select: select.clone(),
+            open_in: state.open_in(),
         }],
         "a path is looked at on a worker first"
     );
-    state.asked_looked(path.clone(), select, looked)
+    state.asked_looked(path.clone(), select, looked, state.open_in())
 }
 
 #[test]
@@ -200,6 +201,45 @@ fn a_request_to_a_window_with_a_dialog_open_leaves_the_dialog_as_it_is() {
     assert!(matches!(state.modal(), Some(Modal::Name(_))));
 }
 
+/// Several places at once would go one after another to the one tab that shows, or bury the screen
+/// under windows: each opens in a tab of its own, and what is left out is told.
+#[test]
+fn places_asked_for_together_open_in_tabs_whatever_the_setting_says() {
+    for open_in in [OpenIn::Tab, OpenIn::Window, OpenIn::Pane] {
+        let mut state = ready(vec![file("x.txt")], vec![]);
+        state.set_open_in(open_in);
+        for name in ["c", "d"] {
+            let path = folder(name);
+            let effects = state.open_asked_among(
+                asked(OpenTarget::Path(local(&path)), Vec::new()),
+                WinEOpens::Home,
+            );
+            assert_eq!(
+                effects,
+                [Effect::LookAtAsked {
+                    path: path.clone(),
+                    select: Vec::new(),
+                    open_in: OpenIn::Tab,
+                }]
+            );
+            state.asked_looked(path, Vec::new(), Looked::Folder, OpenIn::Tab);
+        }
+        let (tabs, active) = left_tabs(&state);
+        assert_eq!(tabs, [folder("a"), folder("c"), folder("d")], "{open_in:?}");
+        assert_eq!(active, 2);
+    }
+
+    let mut state = ready(vec![], vec![]);
+    assert_eq!(
+        state.asked_too_many(20, 1_234),
+        [Effect::Notice(
+            "한 번에 20곳까지만 열어서 나머지 1,234곳은 열지 않았습니다".to_owned()
+        )]
+    );
+    assert!(state.app_ends());
+    assert_eq!(state.asked_too_many(20, 1), []);
+}
+
 #[test]
 fn an_app_that_is_ending_opens_no_request() {
     let mut state = ready(vec![], vec![]);
@@ -216,7 +256,10 @@ fn an_app_that_is_ending_opens_no_request() {
         state.open_asked(asked(OpenTarget::Home, Vec::new()), WinEOpens::Home),
         []
     );
-    assert_eq!(state.asked_looked(c, Vec::new(), Looked::Folder), []);
+    assert_eq!(
+        state.asked_looked(c, Vec::new(), Looked::Folder, OpenIn::Tab),
+        []
+    );
     assert_eq!(left_tabs(&state).0.len(), 1);
 }
 

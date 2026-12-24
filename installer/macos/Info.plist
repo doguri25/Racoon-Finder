@@ -3,7 +3,9 @@
 <!--
   Bundle information for the demo .app built by .github/workflows/demo.yml.
   The name and identifier must match rf_core::identity::{DISPLAY_NAME, BUNDLE_ID}
-  (crates/rf-core/src/identity.rs); the workflow checks this.
+  (crates/rf-core/src/identity.rs); the workflow checks this. What other programs may ask of the
+  app (its URLs, folders, the Services menu) is taken in crates/rf-platform/src/asked/macos.rs;
+  apps/raccoon-finder/src/bundle_files.rs checks that both name the same.
   The workflow replaces __VERSION__ with the app crate's version.
 -->
 <plist version="1.0">
@@ -27,6 +29,67 @@
 	<string>__VERSION__</string>
 	<key>CFBundleVersion</key>
 	<string>__VERSION__</string>
+	<!-- The languages of the app, for the system's own dialogs and for the way dates are written.
+	     The texts of each are in its .lproj folder beside this file. -->
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>ko</string>
+		<string>en</string>
+	</array>
+	<!-- Folders may be dropped on the app's Dock icon and opened with it. `Alternate`: Finder
+	     stays the app that opens them. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.folder</string>
+				<string>public.volume</string>
+			</array>
+		</dict>
+	</array>
+	<!-- raccoonfinder://open?path=/a/folder and raccoonfinder://open?select=/a/file -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>io.github.doguri25.RaccoonFinder</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>raccoonfinder</string>
+			</array>
+		</dict>
+	</array>
+	<!-- The item of the Services menu, for files and folders chosen in another program. Its words
+	     in each language are in ServicesMenu.strings. -->
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMessage</key>
+			<string>openInApp</string>
+			<key>NSPortName</key>
+			<string>Raccoon Finder</string>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Open in Raccoon Finder</string>
+			</dict>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.item</string>
+			</array>
+			<key>NSRequiredContext</key>
+			<dict/>
+		</dict>
+	</array>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>

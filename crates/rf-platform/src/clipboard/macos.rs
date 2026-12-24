@@ -182,19 +182,24 @@ pub(crate) fn file_paths(board: &NSPasteboard) -> (Vec<PathBuf>, usize) {
         let Some(text) = item.stringForType(file_url_type()) else {
             continue;
         };
-        let path = match pasted_url(&text.to_string()) {
-            // A path URL as it was written, byte for byte.
-            PastedUrl::Path(bytes) => Some(PathBuf::from(OsString::from_vec(bytes))),
-            // A file reference URL (Finder's) becomes the path URL of its item.
-            PastedUrl::Reference => reference_path(&text),
-            PastedUrl::Skipped => None,
-        };
-        match path {
+        match path_of(&text) {
             Some(path) => paths.push(path),
             None => skipped += 1,
         }
     }
     (paths, skipped)
+}
+
+/// The path that the file URL `text` names; `None` when it names none that can be read safely, or
+/// when it is a file reference URL whose item the system does not find.
+pub(crate) fn path_of(text: &NSString) -> Option<PathBuf> {
+    match pasted_url(&text.to_string()) {
+        // A path URL as it was written, byte for byte.
+        PastedUrl::Path(bytes) => Some(PathBuf::from(OsString::from_vec(bytes))),
+        // A file reference URL (Finder's) becomes the path URL of its item.
+        PastedUrl::Reference => reference_path(text),
+        PastedUrl::Skipped => None,
+    }
 }
 
 /// The path of the item the file reference URL `text` refers to; `None` when the system does

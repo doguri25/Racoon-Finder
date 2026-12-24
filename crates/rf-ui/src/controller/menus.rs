@@ -813,6 +813,7 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
         winx: crate::windows::with_active(super::Controller::winx_facts).flatten(),
         system_files: SYSTEM_FILES,
         resident: crate::windows::with_active(super::Controller::resident_facts).flatten(),
+        viewer: crate::windows::with_active(super::Controller::viewer_facts).flatten(),
         update: crate::windows::with_active(super::Controller::update_facts).flatten(),
         system_menu_offered: window.get_system_menu_offered(),
         system_menu_first: window.get_system_menu_first(),
@@ -956,9 +957,12 @@ fn carry_out_view(window: &MainWindow, id: &MenuId) {
         "escape" | "win-e-opens" => {
             crate::windows::with_active(|c| c.winx_chosen(verb, number()));
         }
-        // So are the resident mode and the check for a newer version.
+        // So are the resident mode, the file viewer and the check for a newer version.
         "resident" => {
             crate::windows::with_active(super::Controller::resident_chosen);
+        }
+        "viewer" => {
+            crate::windows::with_active(super::Controller::viewer_chosen);
         }
         "update" => {
             crate::windows::with_active(|c| c.update_chosen(arg));
