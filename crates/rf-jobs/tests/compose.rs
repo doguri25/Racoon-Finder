@@ -458,11 +458,18 @@ fn an_undo_that_was_cut_off_does_the_rest() {
     let folder = split_tree(&f.src);
     let before = tree(&f.src);
     let report = run(&compose(std::slice::from_ref(&folder), true));
-    std::fs::rename(f.src.join("폴더"), &folder).unwrap();
-    std::fs::rename(folder.join("사진"), folder.join(PHOTO)).unwrap();
-    let back = undo(&report);
+    // Two names are given back.
+    let disk = FaultyProvider::local(vec![Fault::CrashAtRenameNumber { call: 2 }]);
+    let (killed, _events) = engine(&f, &disk);
+    let id = killed.submit(JobSpec::Undo(report.undo.expect("a record")));
+    assert!(disk.wait_crashed(WAIT));
+    std::mem::forget(killed);
+    let (engine, events, _, _) = restart(&f.root.join("state"), WAIT);
+    let again = engine.resubmit_recovered(id).expect("it can go on");
+    let back = wait_finished(&events, again, WAIT);
+    assert!(shutdown_with_grace(&engine, WAIT, WAIT));
     assert_eq!(back.outcome, Outcome::Completed, "{:?}", back.failures);
-    assert_eq!((back.done, back.skipped), (totals(3, 0), 2));
+    assert_eq!((back.done, back.skipped), (totals(1, 2), 2));
     assert_eq!(tree(&f.src), before);
     // The redo is of all of them.
     let again = undo(&back);

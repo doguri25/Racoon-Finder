@@ -52,7 +52,7 @@ use crate::id::JobId;
 use crate::naming::temp_job;
 use crate::report::Outcome;
 use crate::spec::{
-    FolderNames, JobSpec, KnownVolume, Partial, Resumes, Ring, TransferItem, Unswept,
+    FolderNames, JobSpec, KnownVolume, NewName, Partial, Resumes, Ring, TransferItem, Unswept,
 };
 use crate::undo::UndoRecord;
 
@@ -99,12 +99,74 @@ pub struct IncompleteJob {
     pub given: Vec<FolderNames>,
     /// The rings of a job that gives many names, as they were noted last.
     pub rings: Vec<Ring>,
+    /// The items that a job that gives many names did not find.
+    pub gone: Vec<VPath>,
     /// The folders of `temp_dirs` that could not be looked through for what the job left there: their
     /// drive is not there.
     pub unswept: Vec<VPath>,
 }
 
 impl IncompleteJob {
+    /// The job `id` of `spec`, of which nothing more is known.
+    fn submitted(id: JobId, spec: &JobSpec, submitted: SystemTime) -> IncompleteJob {
+        IncompleteJob {
+            id,
+            spec: spec.clone(),
+            submitted,
+            started: false,
+            temp_dirs: Vec::new(),
+            named: Vec::new(),
+            partials: spec.left(),
+            places: Vec::new(),
+            given: Vec::new(),
+            rings: Vec::new(),
+            gone: Vec::new(),
+            unswept: Vec::new(),
+        }
+    }
+
+    /// Takes what `record` says of the job. `noted` has where each ring that a record named is among those
+    /// of its job.
+    fn note(&mut self, record: &Record, noted: &mut HashMap<(JobId, String), usize>) {
+        match record {
+            Record::Started { .. } => self.started = true,
+            Record::Gone { items, .. } => self.gone.extend(items.iter().cloned()),
+            Record::TempDir { dir, .. } if !self.temp_dirs.contains(dir) => {
+                self.temp_dirs.push(dir.clone());
+            }
+            Record::Named { source, target, .. } => self.named.push(TransferItem {
+                source: source.clone(),
+                target: target.clone(),
+            }),
+            Record::Partial { partial, .. } => {
+                self.partials.retain(|noted| noted.temp != partial.temp);
+                self.partials.push(partial.clone());
+            }
+            Record::Places { places, .. } => self.places.clone_from(places),
+            Record::Names { names, .. } => self.given.clone_from(names),
+            Record::Rings { rings, .. } => {
+                for ring in rings {
+                    let known = noted
+                        .entry((self.id, ring.aside.clone()))
+                        .or_insert(self.rings.len());
+                    if let Some(noted) = self.rings.get_mut(*known) {
+                        noted.clone_from(ring);
+                    } else {
+                        self.rings.push(ring.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The rings of this run and of the ones before it.
+    pub(crate) fn all_rings(&self) -> Vec<Ring> {
+        let mut rings = self.spec.rings_left();
+        rings.extend(self.rings.iter().cloned());
+        rings
+    }
+
     /// What to submit to do the rest of the job: what it was asked to do, with what is known of this
     /// run and of the ones before it. A job that no worker had taken up is only asked for again.
     pub fn rest(self) -> JobSpec {
@@ -151,22 +213,31 @@ impl IncompleteJob {
                 }
             }
             JobSpec::RenameMany { items, before } => {
-                let mut before = before.unwrap_or_default();
-                before.extend(self.rings);
-                JobSpec::RenameMany {
-                    items,
-                    before: Some(before),
-                }
+                many_names(items, before.unwrap_or_default(), self.rings, &self.gone)
             }
-            // An undo has no place for them.
-            JobSpec::Undo(UndoRecord::RenamedMany { items }) if !self.rings.is_empty() => {
-                JobSpec::RenameMany {
-                    items: taken_back(&items),
-                    before: Some(self.rings),
-                }
+            // An undo has no place for them, nor does it look for what is done already.
+            JobSpec::Undo(UndoRecord::RenamedMany { items }) => {
+                many_names(taken_back(&items), Vec::new(), self.rings, &self.gone)
             }
             other => other,
         }
+    }
+}
+
+/// What gives `items` their names once runs of the job were cut off that left the rings `before` and
+/// `rings`. Those that were `gone` are left out: what has the name of one now is another item.
+fn many_names(
+    items: Vec<NewName>,
+    mut before: Vec<Ring>,
+    rings: Vec<Ring>,
+    gone: &[VPath],
+) -> JobSpec {
+    let gone: HashSet<_> = gone.iter().collect();
+    let there = items.into_iter().filter(|item| !gone.contains(&item.path));
+    before.extend(rings);
+    JobSpec::RenameMany {
+        items: there.collect(),
+        before: Some(before),
     }
 }
 
@@ -205,6 +276,12 @@ pub(crate) enum Record {
     /// given back: each ring says which way it goes. A later note of a ring takes the place of an earlier
     /// one. It is written durably before anything goes that way.
     Rings { job: JobId, rings: Vec<Ring> },
+    /// The job did not find `items`, which were to get names. It is written durably before any other gets
+    /// one, for that may be the name of one of these.
+    Gone { job: JobId, items: Vec<VPath> },
+    /// The job is not to run again, but the first items of its rings may still be aside: it is over once
+    /// each has a name of its own.
+    LetGo { job: JobId },
     /// The job ended with `outcome`, or with `None` when the user dismissed it from the list of
     /// recovered jobs.
     Finished {
@@ -225,6 +302,8 @@ impl Record {
             | Record::Places { job, .. }
             | Record::Names { job, .. }
             | Record::Rings { job, .. }
+            | Record::Gone { job, .. }
+            | Record::LetGo { job }
             | Record::Finished { job, .. } => *job,
         }
     }
@@ -285,6 +364,8 @@ fn journal_error(path: &Path, error: io::Error) -> Error {
 pub(crate) struct Recovered {
     /// The jobs that were submitted and never finished, in the order they were submitted.
     pub jobs: Vec<IncompleteJob>,
+    /// Those of them that are not to run again ([`Record::LetGo`]).
+    pub let_go: Vec<IncompleteJob>,
     /// Why the journal could not be compacted, if it could not, or why a compacted file put in
     /// its place could not be made durable. The jobs are found all the same, and the journal
     /// on the disk still holds every record of them: the old journal stays until the compacted
@@ -316,6 +397,7 @@ pub(crate) fn recover(dir: &Path) -> rf_core::Result<Recovered> {
     let Some((content, promoted)) = read_journal(dir, &path)? else {
         return Ok(Recovered {
             jobs: Vec::new(),
+            let_go: Vec::new(),
             compaction: None,
         });
     };
@@ -343,60 +425,22 @@ pub(crate) fn recover(dir: &Path) -> rf_core::Result<Recovered> {
             continue;
         }
         index.insert(*job, jobs.len());
-        jobs.push(IncompleteJob {
-            id: *job,
-            spec: spec.clone(),
-            submitted: *at,
-            started: false,
-            temp_dirs: Vec::new(),
-            named: Vec::new(),
-            partials: spec.left(),
-            places: Vec::new(),
-            given: Vec::new(),
-            rings: Vec::new(),
-            unswept: Vec::new(),
-        });
+        jobs.push(IncompleteJob::submitted(*job, spec, *at));
     }
+    let mut let_go = HashSet::new();
     let last = last_notes(&records);
     let mut kept = Vec::new();
-    // Where each ring of each job is among the job's.
-    let mut noted: HashMap<(usize, String), usize> = HashMap::new();
+    let mut noted = HashMap::new();
     for (number, (line, record)) in records.iter().enumerate() {
         let Some(&at) = index.get(&record.job()) else {
             continue;
         };
-        let job: &mut IncompleteJob = &mut jobs[at];
         match record {
-            Record::Started { .. } => job.started = true,
-            Record::TempDir { dir, .. } if !job.temp_dirs.contains(dir) => {
-                job.temp_dirs.push(dir.clone());
+            Record::Partial { partial, .. } if last.get(&partial.temp) != Some(&number) => continue,
+            Record::LetGo { job } => {
+                let_go.insert(*job);
             }
-            Record::Named { source, target, .. } => job.named.push(TransferItem {
-                source: source.clone(),
-                target: target.clone(),
-            }),
-            Record::Partial { partial, .. } => {
-                if last.get(&partial.temp) != Some(&number) {
-                    continue;
-                }
-                job.partials.retain(|noted| noted.temp != partial.temp);
-                job.partials.push(partial.clone());
-            }
-            Record::Places { places, .. } => job.places.clone_from(places),
-            Record::Names { names, .. } => job.given.clone_from(names),
-            Record::Rings { rings, .. } => {
-                for ring in rings {
-                    let known = noted
-                        .entry((at, ring.aside.clone()))
-                        .or_insert(job.rings.len());
-                    if let Some(noted) = job.rings.get_mut(*known) {
-                        noted.clone_from(ring);
-                    } else {
-                        job.rings.push(ring.clone());
-                    }
-                }
-            }
-            _ => {}
+            _ => jobs[at].note(record, &mut noted),
         }
         kept.extend_from_slice(line);
         kept.push(b'\n');
@@ -412,7 +456,12 @@ pub(crate) fn recover(dir: &Path) -> rf_core::Result<Recovered> {
     } else {
         None
     };
-    Ok(Recovered { jobs, compaction })
+    let (let_go, jobs) = jobs.into_iter().partition(|job| let_go.contains(&job.id));
+    Ok(Recovered {
+        jobs,
+        let_go,
+        compaction,
+    })
 }
 
 /// The number of the last of `records` that notes how far each temporary file is.
@@ -967,6 +1016,7 @@ mod tests {
             places: Vec::new(),
             given: Vec::new(),
             rings: Vec::new(),
+            gone: Vec::new(),
             unswept: Vec::new(),
         };
         assert_eq!(jobs(t.path()), [want]);
@@ -1182,6 +1232,7 @@ mod tests {
             places: Vec::new(),
             given: Vec::new(),
             rings: Vec::new(),
+            gone: Vec::new(),
             unswept: Vec::new(),
         };
         assert_eq!(swept(&job), 2);
@@ -1228,6 +1279,7 @@ mod tests {
             places: Vec::new(),
             given: Vec::new(),
             rings: Vec::new(),
+            gone: Vec::new(),
             unswept: Vec::new(),
         }
     }
@@ -1439,7 +1491,7 @@ mod tests {
         }
     }
 
-    /// The job that gives many names, one that goes on with it, and the note of a ring.
+    /// The job that gives many names, one that goes on with it, and what it notes.
     #[test]
     fn what_gives_many_names_is_pinned() {
         pinned(
@@ -1457,6 +1509,47 @@ mod tests {
             },
             r#"{"Rings":{"job":1,"rings":[{"folder":"remote://p/d","at":"remote://p/e","names":[["a","b"],["b","a"]],"aside":"x","forth":true}]}}"#,
         );
+        pinned(
+            &Record::Gone {
+                job: JobId(1),
+                items: vec![remote(&["d", "a"])],
+            },
+            r#"{"Gone":{"job":1,"items":["remote://p/d/a"]}}"#,
+        );
+        pinned(&Record::LetGo { job: JobId(1) }, r#"{"LetGo":{"job":1}}"#);
+    }
+
+    /// A job that is not to run again is not among the others, and stays in the journal until it is over.
+    /// What a run did not find is not looked for once more.
+    #[test]
+    fn a_job_that_is_let_go_stays_until_it_is_over() {
+        let t = tempfile::tempdir().unwrap();
+        let job = JobId(1);
+        let submitted = Record::Submitted {
+            job,
+            at: golden_time(),
+            spec: many(None),
+        };
+        let gone = Record::Gone {
+            job,
+            items: vec![remote(&["d", "a"])],
+        };
+        write(t.path(), vec![submitted, Record::Started { job }, gone]);
+        let mut found = recover(t.path()).unwrap();
+        assert_eq!((found.jobs.len(), found.let_go.len()), (1, 0));
+        let rest = JobSpec::RenameMany {
+            items: Vec::new(),
+            before: Some(Vec::new()),
+        };
+        assert_eq!(found.jobs.remove(0).rest(), rest);
+        write(t.path(), vec![Record::LetGo { job }]);
+        for _ in 0..2 {
+            let found = recover(t.path()).unwrap();
+            assert_eq!((found.jobs.len(), found.let_go.len()), (0, 1));
+        }
+        write(t.path(), vec![Record::Finished { job, outcome: None }]);
+        let found = recover(t.path()).unwrap();
+        assert_eq!((found.jobs.len(), found.let_go.len()), (0, 0));
     }
 
     /// Of the notes of one ring the last holds. A job that goes on has them behind those of the runs before,
@@ -2266,6 +2359,7 @@ mod tests {
             places: found[0].places.clone(),
             given: Vec::new(),
             rings: Vec::new(),
+            gone: Vec::new(),
             unswept: Vec::new(),
         };
         assert_eq!(found, std::slice::from_ref(&want));

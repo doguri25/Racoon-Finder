@@ -99,10 +99,15 @@ const LOOKS_AHEAD: usize = 64;
 /// How often [`JobEngine::shutdown`] looks whether the threads have ended.
 const SHUTDOWN_POLL: Duration = Duration::from_millis(10);
 
-/// How long [`JobEngine::shutdown`] gives the journal's threads to end, after the wait for the
-/// workers: the journal then has its last records to write, which takes a moment however
-/// late the workers ended. A shutdown so takes up to its timeout and this.
+/// How long [`JobEngine::shutdown`] gives the threads that remove what recovered jobs left to end, after
+/// the wait for the workers, and then once more the journal's: the journal has its last records to write
+/// then, which takes a moment however late the workers ended. A shutdown so takes up to its timeout and
+/// twice this, the first of them only while something is being removed.
 pub const JOURNAL_GRACE: Duration = Duration::from_secs(2);
+
+/// How long after a job was submitted each start still looks for what it left under a name of the app
+/// ([`Record::LetGo`]): its drive may never come back.
+const GIVEN_UP_AFTER: Duration = Duration::from_hours(24 * 30);
 
 #[cfg(test)]
 thread_local! {
@@ -615,7 +620,7 @@ impl JobEngine {
             state.announce_queue();
             state.end_unrun(&job, true);
             let (left, rings) = (job.spec.left(), job.spec.rings_left());
-            self.shared.remove_left(&mut state, left, rings);
+            self.shared.remove_left(&mut state, id, left, rings);
             self.shared.job_ready.notify_all();
             return true;
         }
@@ -652,16 +657,17 @@ impl JobEngine {
 
     /// Forgets the recovered job `id`: it leaves [`recovered`](Self::recovered) and the journal
     /// notes it as dismissed, so it is not recovered again. The large files it was in the middle of
-    /// are removed on a thread of their own. `false` for a job that is not listed there.
+    /// are removed on a thread of their own, and so do the items get names of their own that it left
+    /// under one of the app's; where that cannot be done now, a later start does it. `false` for a job
+    /// that is not listed there.
     pub fn dismiss_recovered(&self, id: JobId) -> bool {
         let mut state = self.shared.lock();
         let Some(job) = state.take_recovered(id) else {
             return false;
         };
-        state.note_dismissed(id);
-        let mut rings = job.spec.rings_left();
-        rings.extend(job.rings);
-        self.shared.remove_left(&mut state, job.partials, rings);
+        let rings = job.all_rings();
+        state.note_over(id, None, !rings.is_empty());
+        self.shared.remove_left(&mut state, id, job.partials, rings);
         true
     }
 
@@ -683,7 +689,7 @@ impl JobEngine {
         let mut state = self.shared.lock();
         // Only once the journal has the new job: a crash in between leaves both, and not none.
         if !state.shut_down {
-            state.note_dismissed(id);
+            state.note_over(id, None, false);
         }
         Some(new)
     }
@@ -691,8 +697,8 @@ impl JobEngine {
     /// Ends the engine, when the app ends: every queued job ends as [`Outcome::Cancelled`],
     /// every running one is cancelled, and later submits end at once. Then, without the state
     /// lock, it waits up to `timeout` in all, looking every 10 ms, for the lane workers to end,
-    /// then lets the journal write what it has and gives its threads 2 s more of their own,
-    /// however late the workers ended. `true` if every thread of the engine has ended.
+    /// then gives what is being removed 2 s, lets the journal write what it has and gives its threads
+    /// 2 s more of their own, however late the workers ended. `true` if every thread of the engine has ended.
     ///
     /// The app's end is not the user's cancel (XFER-10). The journal notes no end for the
     /// queued jobs, nor for the running ones that end cancelled by this call alone, so the next
@@ -739,12 +745,16 @@ impl JobEngine {
             workers.all(JoinHandle::is_finished)
         };
         self.shared.wait_until(started, timeout, workers_ended);
+        // The journal is to have what the removals say in the end.
+        let removals_ended = self.shared.wait_until(Instant::now(), grace, |state| {
+            state.removals.iter().all(JoinHandle::is_finished)
+        });
         journal.shutdown();
         let journal_ended = self.shared.wait_until(Instant::now(), grace, |state| {
             state.journal_threads.iter().all(JoinHandle::is_finished)
         });
         // A worker that ended while the journal did counts as ended too.
-        journal_ended && workers_ended(&self.shared.lock())
+        journal_ended && removals_ended && workers_ended(&self.shared.lock())
     }
 }
 
@@ -1006,10 +1016,14 @@ impl Shared {
             .iter()
             .any(|failure| failure.reason == Some(FailureReason::LeftAside));
         if journaled && !cut_off && !left_aside {
-            journal.append(Record::Finished {
-                job: id,
-                outcome: Some(report.outcome),
-            });
+            // A cancel may have come before it saw to what the runs before it left aside.
+            let rings = if report.outcome == Outcome::Cancelled {
+                spec.rings_left()
+            } else {
+                Vec::new()
+            };
+            state.note_over(id, Some(report.outcome), !rings.is_empty());
+            self.remove_left(&mut state, id, Vec::new(), rings);
         }
         state.running.retain(|job| job.id != id);
         if origin != Origin::User && report.undo.is_none() && worth_retrying(&report) {
@@ -1059,20 +1073,20 @@ impl Shared {
     /// not be read or compacted, removes the temporary files of the jobs found, lists them and
     /// announces them. `None` when the journal thread ended without an answer.
     fn finish_recovery(&self, found: Option<rf_core::Result<Recovered>>) {
-        let mut jobs = match found {
-            Some(Ok(Recovered { jobs, compaction })) => {
-                if let Some(error) = compaction {
+        let (mut jobs, let_go) = match found {
+            Some(Ok(found)) => {
+                if let Some(error) = found.compaction {
                     self.journal_error(error.to_string());
                 }
-                jobs
+                (found.jobs, found.let_go)
             }
             Some(Err(error)) => {
                 self.journal_error(error.to_string());
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
             None => {
                 self.journal_error("the journal thread ended before the recovery".to_owned());
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
         };
         let mut temp_files_removed = 0;
@@ -1081,9 +1095,18 @@ impl Shared {
                 journal::remove_orphans(&self.vfs, job.id, &job.temp_dirs, &job.partials);
             temp_files_removed += removed;
             job.unswept = unswept;
-            settle_all(&self.vfs, &job.rings);
+            settle_all(&self.vfs, &job.all_rings());
         }
         let mut state = self.lock();
+        for job in let_go {
+            let since = job.submitted.elapsed().unwrap_or_default();
+            if since > GIVEN_UP_AFTER {
+                state.note_over(job.id, None, false);
+            } else {
+                let rings = job.all_rings();
+                self.remove_left(&mut state, job.id, job.partials, rings);
+            }
+        }
         state.recovered.clone_from(&jobs);
         state.broadcast(&JobEvent::Recovered {
             jobs,
@@ -1091,19 +1114,26 @@ impl Shared {
         });
     }
 
-    /// Removes the large files `left` by a job that is not to run again, and gives the items of its `rings`
-    /// that are still aside a name of their own, on a thread of its own, which the shutdown waits for as
-    /// for the journal's. When the system starts none, they stay.
-    fn remove_left(&self, state: &mut State, left: Vec<Partial>, rings: Vec<Ring>) {
+    /// Removes the large files `left` by the job `id`, which is not to run again, and gives the items of its
+    /// `rings` that are still aside a name of their own, on a thread of its own, which the shutdown waits
+    /// for. The journal has the job as over once none stays aside
+    /// ([`Record::LetGo`]). When the system starts no thread, they stay.
+    fn remove_left(&self, state: &mut State, id: JobId, left: Vec<Partial>, rings: Vec<Ring>) {
         if left.is_empty() && rings.is_empty() {
             return;
         }
         let vfs = self.vfs.clone();
+        let journal = state.journal.clone();
         let removal = spawn_thread("rf-jobs-removal".to_owned(), move || {
             remove_left(&vfs, &left);
-            let_go(&vfs, &rings);
+            if !rings.is_empty() && let_go(&vfs, &rings) {
+                journal.append(Record::Finished {
+                    job: id,
+                    outcome: None,
+                });
+            }
         });
-        state.journal_threads.extend(removal);
+        state.removals.extend(removal);
     }
 
     fn journal_error(&self, message: String) {
@@ -1174,9 +1204,10 @@ struct State {
     /// The workers of each lane that has had a job.
     workers: BTreeMap<LaneId, Vec<JoinHandle<()>>>,
     scheduling: Scheduling,
-    /// The journal thread and the recovery thread, with a journal, and the ones that remove what
-    /// recovered jobs left.
+    /// The journal thread and the recovery thread, with a journal.
     journal_threads: Vec<JoinHandle<()>>,
+    /// The threads that remove what recovered jobs left.
+    removals: Vec<JoinHandle<()>>,
     shut_down: bool,
 }
 
@@ -1193,6 +1224,7 @@ impl State {
             workers: BTreeMap::new(),
             scheduling: Scheduling::default(),
             journal_threads: Vec::new(),
+            removals: Vec::new(),
             shut_down: false,
         }
     }
@@ -1373,10 +1405,8 @@ impl State {
     fn end_unrun(&mut self, job: &QueuedJob, for_good: bool) {
         self.unrun(job.origin, &job.spec);
         if for_good && job.spec.journaled() {
-            self.journal.append(Record::Finished {
-                job: job.id,
-                outcome: Some(Outcome::Cancelled),
-            });
+            let aside = !job.spec.rings_left().is_empty();
+            self.note_over(job.id, Some(Outcome::Cancelled), aside);
         }
         let report = cancelled_report(job.id, &job.spec);
         self.broadcast(&JobEvent::Finished { id: job.id, report });
@@ -1443,10 +1473,13 @@ impl State {
     }
 
     /// Notes in the journal that the recovered job `id` was dismissed: it is not found again.
-    fn note_dismissed(&mut self, id: JobId) {
-        self.journal.append(Record::Finished {
-            job: id,
-            outcome: None,
+    /// Notes that the job `id` is not to run again: it is over with `outcome`, or, with items of it that may
+    /// be `aside`, as soon as those have names of their own ([`Shared::remove_left`]).
+    fn note_over(&mut self, id: JobId, outcome: Option<Outcome>, aside: bool) {
+        self.journal.append(if aside {
+            Record::LetGo { job: id }
+        } else {
+            Record::Finished { job: id, outcome }
         });
     }
 }

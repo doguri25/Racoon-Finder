@@ -19,6 +19,7 @@
 //! old order until it comes, and a sort the tab no longer waits for is dropped. An order by what is
 //! in the files waits until all of them were read (`pane/told.rs`).
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::sync::Arc;
@@ -257,6 +258,10 @@ pub struct Tab {
     /// Why `name_filter` is no pattern.
     filter_problem: Option<PatternError>,
     selection: Selection,
+    /// Another number whenever `visible` or `selection` may have changed ([`Tab::look`]).
+    look: u64,
+    /// The rows that were selected at a look, for the status line.
+    picked: Cell<Option<(u64, Picked)>>,
     generation: u64,
     status: LoadStatus,
     /// The folder has been listed since the tab came to it.
@@ -291,6 +296,16 @@ pub struct Tab {
     trash: HashMap<OsString, TrashItem>,
     /// The records of the listing on its way, until its rows come.
     incoming_trash: Option<HashMap<OsString, TrashItem>>,
+}
+
+/// How many rows are selected, and what they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Picked {
+    rows: usize,
+    files: usize,
+    folders: usize,
+    /// Of the files.
+    bytes: u64,
 }
 
 /// A sort that a worker does for a tab.
@@ -367,6 +382,8 @@ impl Tab {
             name_pattern: None,
             filter_problem: None,
             selection: Selection::default(),
+            look: next_generation(),
+            picked: Cell::new(None),
             generation: 0,
             status: LoadStatus::Loading,
             was_listed: false,
@@ -651,6 +668,18 @@ impl Tab {
         (&mut self.selection, &self.visible)
     }
 
+    /// Names the rows on screen and which of them are selected: while it is the same number, both are as
+    /// they were, in every tab. What goes through all of them is done once for each look, or 100,000
+    /// selected rows would be counted at every key.
+    pub fn look(&self) -> u64 {
+        self.look
+    }
+
+    /// The rows or the selection change.
+    fn looks_new(&mut self) {
+        self.look = next_generation();
+    }
+
     /// How many times the user has changed the selection of the tab ([`Tab::selection_mut`],
     /// [`Tab::type_to_select`]): a job that ends selects its item only where this is as it was
     /// when the job was submitted.
@@ -663,6 +692,7 @@ impl Tab {
     fn user_selects(&mut self) {
         self.pending_select.clear();
         self.selection_epoch += 1;
+        self.looks_new();
     }
 
     /// The generation of the tab's last request; events of any other are dropped.
@@ -994,19 +1024,12 @@ impl Tab {
     /// room is the tab's own, once a worker has read it, else `drive_free`, what the sidebar
     /// knows of the drive. Nothing here looks at the disk.
     pub fn status_parts(&self, drive_free: Option<u64>) -> Vec<String> {
-        let selected = self.selection.indices(&self.visible);
-        let entries = || selected.iter().filter_map(|&i| self.visible.get(i));
-        let files: Vec<&Row> = entries()
-            .filter(|entry| entry.kind == EntryKind::File)
-            .collect();
-        let folders = entries()
-            .filter(|entry| entry.kind == EntryKind::Dir)
-            .count();
+        let picked = self.picked();
         // By folder, the rows that head others are no items: beside items they count as folders alone.
-        let selected = if self.by_folder() && folders < selected.len() {
-            selected.len() - folders
+        let selected = if self.by_folder() && picked.folders < picked.rows {
+            picked.rows - picked.folders
         } else {
-            selected.len()
+            picked.rows
         };
         let filter = (!self.name_filter.is_empty()).then(|| words::StatusFilter {
             text: &self.name_filter,
@@ -1017,12 +1040,42 @@ impl Tab {
         words::status_parts(&words::StatusFacts {
             items: self.items(),
             selected,
-            selected_bytes: (!files.is_empty()).then(|| files.iter().map(|entry| entry.size).sum()),
-            selected_folders: folders,
+            selected_bytes: (picked.files > 0).then_some(picked.bytes),
+            selected_folders: picked.folders,
             filter,
             free: self.free.or(drive_free),
             reading: self.reading(),
         })
+    }
+
+    /// The selected rows, counted once for each look.
+    fn picked(&self) -> Picked {
+        if let Some((look, picked)) = self.picked.get()
+            && look == self.look
+        {
+            debug_assert_eq!(picked, self.count_picked(), "the look is as it was");
+            return picked;
+        }
+        let picked = self.count_picked();
+        self.picked.set(Some((self.look, picked)));
+        picked
+    }
+
+    fn count_picked(&self) -> Picked {
+        let mut picked = Picked::default();
+        let rows = self.visible.iter();
+        for row in rows.filter(|row| self.selection.is_selected(&row.name)) {
+            picked.rows += 1;
+            match row.kind {
+                EntryKind::File => {
+                    picked.files += 1;
+                    picked.bytes += row.size;
+                }
+                EntryKind::Dir => picked.folders += 1,
+                _ => {}
+            }
+        }
+        picked
     }
 
     /// Moves the cursor to the first row whose name starts with what was typed, ignoring case,
@@ -1084,6 +1137,7 @@ impl Tab {
             .iter()
             .position(|entry| wanted.contains(entry.name.as_os_str()));
         if let Some(first) = first {
+            self.looks_new();
             self.selection.click(first, &self.visible);
             self.selection
                 .select_where(&self.visible, true, |_, entry| {
@@ -1144,6 +1198,7 @@ impl Tab {
         self.ordered = 0;
         self.gathering = Gathering::default();
         self.visible.clear();
+        self.looks_new();
         self.unfiltered = 0;
         self.heads = 0;
         self.name_filter.clear();
@@ -1204,6 +1259,7 @@ impl Tab {
         self.was_listed = true;
         self.refresh_visible();
         if self.selection.cursor().is_none() && self.pending_select.is_empty() {
+            self.looks_new();
             self.selection.place_cursor(0, &self.visible);
         }
     }
@@ -1228,6 +1284,7 @@ impl Tab {
         };
         self.unfiltered = unfiltered;
         self.gathering.look_again();
+        self.looks_new();
         self.selection.reconcile(&old, &self.visible);
         self.select_arrived();
     }

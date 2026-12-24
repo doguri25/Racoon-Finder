@@ -7,6 +7,7 @@ pub mod bundle;
 pub mod clipboard;
 pub mod clones;
 pub mod cloud;
+pub mod composing;
 pub mod desktop;
 #[cfg(target_os = "macos")]
 mod devices;

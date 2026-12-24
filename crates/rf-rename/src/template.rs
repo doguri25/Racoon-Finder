@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use rf_core::Moment;
 use rf_vfs::composed;
 
-use crate::apply::Item;
+use crate::apply::{Item, joined};
 use crate::rule::{MAX_TEXT, Problem};
 
 /// What a template may take from an item.
@@ -149,7 +149,9 @@ impl Template {
         }
         let mut pieces = Vec::new();
         let mut plain = String::new();
-        let mut rest = text;
+        // Names are on their way through the rules with their letters joined.
+        let text = joined(text);
+        let mut rest = &*text;
         while let Some(at) = rest.find(['{', '}']) {
             let (before, brace) = rest.split_at(at);
             plain.push_str(before);

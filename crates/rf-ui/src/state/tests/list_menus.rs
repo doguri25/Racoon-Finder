@@ -240,13 +240,18 @@ fn the_item_menu_offers_what_the_items_and_the_system_allow() {
             "열기",
             "빠른 보기",
             "모음에 담기",
-            "이름 바꾸기",
+            "이름 한꺼번에 바꾸기…",
             "-",
             "휴지통으로 보내기",
             "영구 삭제",
             "-",
             "속성",
         ]
+    );
+    let rename = titled(&items, "이름 한꺼번에 바꾸기…");
+    assert_eq!(
+        (rename.id.as_str(), &*rename.shortcut),
+        ("rename", "<rename>")
     );
     assert_eq!(titled(&items, "여기로 이동").id.as_str(), "paste-move-into");
     assert_eq!(titled(&items, "여기로 이동").shortcut, "<paste-move>");

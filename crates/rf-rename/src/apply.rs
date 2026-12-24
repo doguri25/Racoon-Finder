@@ -40,6 +40,9 @@ pub enum Outcome {
     Same,
     /// Another name, whether an item can have it or not.
     New(String),
+    /// Nothing is left of the name but its extension: what is written so (`.jpg`) is no name to give, and
+    /// hides the item on many systems. A rule for the whole name that writes it so means it (`.bashrc`).
+    Bare(String),
     /// It stays, as the item has no value for this variable.
     Lacks(Variable),
     /// It is not known yet: the file has not been read.
@@ -180,6 +183,8 @@ impl Rules {
         let new = joined(&new);
         if new == old || (new == whole && !self.joins) {
             Outcome::Same
+        } else if name.stem.is_empty() && name.extension.is_some() {
+            Outcome::Bare(new.into_owned())
         } else {
             Outcome::New(new.into_owned())
         }
@@ -187,7 +192,7 @@ impl Rules {
 }
 
 /// `text` with its split letters joined.
-fn joined(text: &str) -> Cow<'_, str> {
+pub(crate) fn joined(text: &str) -> Cow<'_, str> {
     match composed(OsStr::new(text)).map(OsString::into_string) {
         Some(Ok(joined)) => Cow::Owned(joined),
         _ => Cow::Borrowed(text),
@@ -289,7 +294,7 @@ fn step(act: &Act) -> Result<Option<Step>, Problem> {
                 start: *start,
                 step: *step,
                 digits: (*digits).min(20).into(),
-                between: between.clone(),
+                between: joined(between).into_owned(),
                 place: *place,
                 per_folder: *per_folder,
             })
@@ -307,7 +312,7 @@ fn step(act: &Act) -> Result<Option<Step>, Problem> {
         Act::Extension { to } => {
             short(to)?;
             Some(Step::Extension(
-                to.trim().trim_start_matches('.').to_owned(),
+                joined(to.trim().trim_start_matches('.')).into_owned(),
             ))
         }
         Act::Tidy { spaces, signs } => Some(Step::Tidy {
@@ -516,12 +521,22 @@ fn tidy(name: &mut Name, spaces: bool, signs: bool) {
             text
         }
     };
-    name.stem = clean(&name.stem);
-    if let Some(extension) = &mut name.extension {
-        *extension = clean(extension);
-    } else if signs {
-        // No name ends in a dot or a space on Windows.
-        let end = name.stem.trim_end_matches(['.', ' ']).len();
-        name.stem.truncate(end);
+    // No name ends in a dot or a space on Windows.
+    let ended = |mut text: String| {
+        if signs {
+            text.truncate(text.trim_end_matches(['.', ' ']).len());
+        }
+        text
+    };
+    let stem = clean(&name.stem);
+    let extension = name.extension.as_deref().map(clean).map(ended);
+    match extension.filter(|extension| !extension.is_empty()) {
+        Some(extension) => {
+            name.stem = stem;
+            name.extension = Some(extension);
+        }
+        None if name.extension.is_none() && ended(stem.clone()) == stem => name.stem = stem,
+        // Nothing is left behind the last dot, which goes too. What comes before may have another one.
+        None => *name = Name::new(&ended(stem), name.is_dir),
     }
 }

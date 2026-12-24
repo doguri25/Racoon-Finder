@@ -45,6 +45,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 sha1 = { version = "0.11.0", default-features = false }
 sha2 = { version = "0.11.1", default-features = false }
 sys-locale = { workspace = true }
+# Slint's own crate below `slint`, of the same version: what an input method composes is told to a
+# window by its events only (`controller/composed.rs`).
+i-slint-core = { version = "=1.18.1", default-features = false }
 # Pinned, with its build and test crates: `unstable-winit-030` (the window's focus, and bringing
 # it back to the front from the tray) is not covered by Slint's semver, and the tray relies on
 # Slint 1.18's own `SystemTrayIcon`. An update of Slint is a deliberate step, checked on every
@@ -65,7 +68,6 @@ slint-build = "=1.18.1"
 [dev-dependencies]
 fluent-syntax = { workspace = true }
 i-slint-backend-testing = "=1.18.1"
-i-slint-core = { version = "=1.18.1", default-features = false }
 regex = "1.13.1"
 # Makes the archives of the tests, locked ones too.
 zip = { version = "9.10.0", default-features = false, features = ["aes-crypto"] }

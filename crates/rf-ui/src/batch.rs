@@ -44,6 +44,8 @@ pub struct Batch {
     pub preview: Option<Arc<Preview>>,
     /// 적용 was chosen before the worker's answer.
     pub confirming: bool,
+    /// No worker could answer for the rules as they are.
+    pub failed: bool,
     /// The name of the list of rules that these were taken from.
     pub preset: Option<String>,
     /// The row of the table that the keys are on.
@@ -66,6 +68,7 @@ impl Batch {
             answered: 0,
             preview: None,
             confirming: false,
+            failed: false,
             preset: None,
             row: 0,
         }
@@ -101,24 +104,36 @@ impl Batch {
 
     /// Whether 적용 gives every item that is to have a new name that name.
     pub fn can_apply(&self) -> bool {
+        self.is_ready(false)
+    }
+
+    /// Whether nothing is in the way of 적용 but that the folders are not looked at yet.
+    fn only_looks(&self) -> bool {
+        self.is_ready(true)
+    }
+
+    fn is_ready(&self, looking: bool) -> bool {
         self.is_current()
             && self.problems.is_empty()
             && self.odd().is_none()
             && self.preview.as_ref().is_some_and(|preview| {
                 let counts = &preview.counts;
-                counts.changes > 0 && counts.troubles == 0 && counts.reading == 0
+                let clear = counts.troubles == 0 && counts.reading == 0;
+                counts.changes > 0 && clear && counts.looking == looking
             })
     }
 
     /// Whether 적용 can be chosen: it can be applied, or may be once the worker has answered.
     pub fn takes_apply(&self) -> bool {
-        self.can_apply() || (!self.is_current() && !self.confirming && self.odd().is_none())
+        let waits = !self.is_current() || self.only_looks();
+        self.can_apply() || (waits && !self.confirming && self.odd().is_none())
     }
 
     /// The rules changed: the worker is to answer again.
     pub fn asks_again(&mut self) {
         self.number += 1;
         self.confirming = false;
+        self.failed = false;
     }
 
     /// The fields take their texts from here, and `cursor` the keys.
@@ -253,6 +268,7 @@ impl Batch {
             return false;
         }
         self.answered = planned.number;
+        self.failed = false;
         match planned.found {
             Ok(preview) => {
                 self.problems.clear();
@@ -260,6 +276,10 @@ impl Batch {
                 self.preview = Some(Arc::new(preview));
             }
             Err(problems) => self.problems = problems,
+        }
+        // The next answer knows the folders.
+        if self.only_looks() {
+            return false;
         }
         std::mem::take(&mut self.confirming) && self.can_apply()
     }

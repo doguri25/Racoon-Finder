@@ -24,6 +24,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle as _, Image, Model as _, ModelRc, SharedString, VecModel,
 };
 
+use super::composed::Composed;
 use super::held_keys::HeldKeys;
 use super::persist::{WindowKept, density_number, theme_number};
 use super::{Controller, post, with};
@@ -611,8 +612,12 @@ impl Controller {
             CloseRequestResponse::HideWindow
         });
         let mut held = HeldKeys::default();
+        let mut composed = Composed::default();
         window.window().on_winit_window_event(move |window, event| {
             held.before(window, event);
+            if composed.before(window, event) {
+                return EventResult::PreventDefault;
+            }
             match event {
                 WinitEvent::Focused(true) => {
                     with(id, Controller::look_at_system_theme);

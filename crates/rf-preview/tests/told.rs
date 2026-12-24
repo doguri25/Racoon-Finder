@@ -230,6 +230,22 @@ fn a_photo_that_is_turned_tells_the_size_it_shows_in_and_when_it_was_taken() {
     }
 }
 
+/// A text of four bytes or fewer, its end among them, stands where others say where they are.
+#[test]
+fn a_camera_with_a_short_name_is_told_too() {
+    for (maker, model, told) in [
+        ("LGE", "LG-H930", "LGE LG-H930"),
+        ("SONY", "DSC", "SONY DSC"),
+        ("HP", "R7", "HP R7"),
+    ] {
+        for little in [true, false] {
+            let texts = [(Tag::Make, maker), (Tag::Model, model)];
+            let facts = of(&written(little, &texts), "a.dng");
+            assert_eq!(facts.camera.as_deref(), Some(told));
+        }
+    }
+}
+
 #[test]
 fn a_raw_photo_tells_the_largest_size_in_it() {
     let bytes = raw();

@@ -314,11 +314,13 @@ component NameRow inherits Rectangle {
     callback clicked();
 
     private property <string> becomes: root.name.before + root.name.part + root.name.after;
+    private property <string> says: root.becomes == "" || root.becomes == root.name.from ? "" : "\{Tr.batch-to}: \{root.becomes}";
+    private property <bool> trouble: root.name.kind == BatchRowKind.trouble;
 
     background: root.chosen ? Theme.selection : root.even ? transparent : Theme.raised;
     accessible-role: list-item;
     accessible-label: root.name.from;
-    accessible-description: root.name.note == "" ? root.becomes : "\{root.becomes}, \{root.name.note}";
+    accessible-description: root.says == "" ? root.name.note : root.name.note == "" ? root.says : "\{root.says}, \{root.name.note}";
     accessible-item-selectable: true;
     accessible-item-selected: root.chosen;
     accessible-action-default => {
@@ -370,16 +372,25 @@ component NameRow inherits Rectangle {
                 x: -parent.moved;
                 height: 100%;
                 text: root.name.before;
-                color: root.name.kind == BatchRowKind.changed || root.name.kind == BatchRowKind.trouble ? Theme.text : Theme.muted;
+                // A name that stays steps back behind those that change.
+                color: root.trouble || root.name.kind == BatchRowKind.changed ? Theme.text : Theme.muted;
                 vertical-alignment: center;
                 accessible-role: none;
+            }
+            // What changed in it is marked as the selected text of a field is.
+            Rectangle {
+                x: other.x;
+                y: (parent.height - self.height) / 2;
+                width: parent.part;
+                height: min(parent.height - 4px, Theme.line(Theme.font-body));
+                border-radius: 3px;
+                background: Theme.text-selection;
             }
             other := Text {
                 x: first.x + parent.before;
                 height: 100%;
                 text: root.name.part;
-                color: root.name.kind == BatchRowKind.trouble ? Theme.warning : Theme.accent;
-                font-weight: 600;
+                color: Theme.on-text-selection;
                 vertical-alignment: center;
                 accessible-role: none;
             }
@@ -392,10 +403,18 @@ component NameRow inherits Rectangle {
                 accessible-role: none;
             }
         }
+        if root.trouble: Icon {
+            y: (parent.height - self.height) / 2;
+            width: 14px;
+            height: 14px;
+            horizontal-stretch: 0;
+            name: "warning";
+            color: Theme.warning;
+        }
         if root.name.note != "": Text {
             max-width: root.width * 0.3;
             text: root.name.note;
-            color: root.name.kind == BatchRowKind.trouble ? Theme.warning : Theme.muted;
+            color: root.trouble ? Theme.text : Theme.muted;
             font-size: Theme.font-small;
             vertical-alignment: center;
             overflow: elide;

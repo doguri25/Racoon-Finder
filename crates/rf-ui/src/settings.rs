@@ -422,17 +422,91 @@ impl ArchiveSettings {
 
 /// The lists of rules of 이름 바꾸기 for many items (REN-06): the table `rename` of the file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "RenameTable", into = "RenameTable")]
 pub struct RenameSettings {
     /// The rules that gave names last.
-    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "or_default")]
     pub last: Vec<Rule>,
     /// Those the user keeps by name, in the order they were kept.
-    #[serde(
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "readable_presets"
-    )]
     pub presets: Vec<Preset>,
+    /// Those of a newer version, which this one cannot follow: they go back into the file as they were.
+    unread: Vec<Unread>,
+}
+
+impl RenameSettings {
+    pub fn new(last: Vec<Rule>, presets: Vec<Preset>) -> RenameSettings {
+        RenameSettings {
+            last,
+            presets,
+            unread: Vec::new(),
+        }
+    }
+
+    /// No more lists are kept.
+    pub fn is_full(&self) -> bool {
+        self.presets.len() + self.unread.len() >= MAX_PRESETS
+    }
+}
+
+/// A list of rules as the file has it. Two are the same when they are written the same way.
+#[derive(Clone, Debug)]
+struct Unread(toml::Table);
+
+impl PartialEq for Unread {
+    fn eq(&self, other: &Unread) -> bool {
+        self.0.to_string() == other.0.to_string()
+    }
+}
+
+impl Eq for Unread {}
+
+/// [`RenameSettings`] in the file.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct RenameTable {
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "or_default")]
+    last: Vec<Rule>,
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "or_default")]
+    presets: Vec<toml::Value>,
+}
+
+impl From<RenameTable> for RenameSettings {
+    /// A list with a rule of a newer version is not read in part, as the rest of its rules would do
+    /// something else.
+    fn from(table: RenameTable) -> RenameSettings {
+        let mut settings = RenameSettings::new(table.last, Vec::new());
+        for list in table.presets {
+            let toml::Value::Table(list) = list else {
+                continue;
+            };
+            let name = list.get("name").and_then(toml::Value::as_str);
+            if settings.is_full() || name.is_none_or(|name| name.trim().is_empty()) {
+                continue;
+            }
+            match list.clone().try_into::<Preset>() {
+                Ok(preset) if preset.rules.len() <= MAX_RULES => {
+                    let others = &mut settings.presets;
+                    if others.iter().all(|other| other.name != preset.name) {
+                        others.push(preset);
+                    }
+                }
+                _ => settings.unread.push(Unread(list)),
+            }
+        }
+        settings
+    }
+}
+
+impl From<RenameSettings> for RenameTable {
+    fn from(settings: RenameSettings) -> RenameTable {
+        let read = settings.presets.into_iter();
+        let read = read.filter_map(|preset| toml::Value::try_from(preset).ok());
+        let unread = settings.unread.into_iter();
+        let unread = unread.map(|list| toml::Value::Table(list.0));
+        RenameTable {
+            last: settings.last,
+            presets: read.chain(unread).collect(),
+        }
+    }
 }
 
 /// A list of rules with a name.
@@ -440,28 +514,6 @@ pub struct RenameSettings {
 pub struct Preset {
     pub name: String,
     pub rules: Vec<Rule>,
-}
-
-/// The lists that this version can read: one with a rule of a newer version is left out alone, as the
-/// rest of its rules would do something else.
-fn readable_presets<'de, D>(deserializer: D) -> Result<Vec<Preset>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let toml::Value::Array(lists) = toml::Value::deserialize(deserializer)? else {
-        return Ok(Vec::new());
-    };
-    let mut presets: Vec<Preset> = Vec::new();
-    for list in lists.into_iter().take(MAX_PRESETS) {
-        if let Ok(preset) = list.try_into::<Preset>()
-            && !preset.name.trim().is_empty()
-            && preset.rules.len() <= MAX_RULES
-            && presets.iter().all(|other| other.name != preset.name)
-        {
-            presets.push(preset);
-        }
-    }
-    Ok(presets)
 }
 
 /// How long each photo of a slideshow shows, in seconds, as 보기 ▸ 설정 ▸ 사진 offers it.
@@ -3177,10 +3229,7 @@ mod tests {
             rules: rules.clone(),
         };
         let settings = Settings {
-            rename: RenameSettings {
-                last: rules.clone(),
-                presets: vec![kept("여행"), kept("a = [b]")],
-            },
+            rename: RenameSettings::new(rules.clone(), vec![kept("여행"), kept("a = [b]")]),
             ..Settings::default()
         };
         settings.save(dir.path()).expect("saved");
@@ -3206,6 +3255,25 @@ mod tests {
             rules: vec![named("b")],
         };
         assert_eq!(read.presets, [old]);
+        // The one of a newer version goes back as it was, and counts.
+        let settings = Settings {
+            rename: read.clone(),
+            ..Settings::default()
+        };
+        settings.save(dir.path()).expect("saved");
+        let text = std::fs::read_to_string(&file).expect("the file");
+        assert!(
+            text.contains("name = \"new\"") && text.contains("do = \"later\""),
+            "{text}"
+        );
+        assert_eq!(load(dir.path()).settings.rename, read);
+        let some = vec![kept("a"); MAX_PRESETS - 1];
+        assert!(!RenameSettings::new(Vec::new(), some.clone()).is_full());
+        let with_unread = RenameSettings {
+            presets: some,
+            ..read
+        };
+        assert!(with_unread.is_full());
         for text in ["rename = 3\n", "[rename]\nlast = 1\npresets = 2\n"] {
             std::fs::write(&file, text).expect("written");
             let read = load(dir.path()).settings.rename;

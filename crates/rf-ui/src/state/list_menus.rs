@@ -421,7 +421,13 @@ impl Maker<'_> {
         }
         items.push(self.collect());
         items.extend(self.pack());
-        items.push(self.command("rename", "command-rename", "rename"));
+        // Several get their names in a window of their own (REN).
+        let rename = if f.one_item {
+            "command-rename"
+        } else {
+            "command-rename-many"
+        };
+        items.push(self.command("rename", rename, "rename"));
         if f.joins {
             items.push(self.command("compose-names", "command-compose-names", ""));
         }

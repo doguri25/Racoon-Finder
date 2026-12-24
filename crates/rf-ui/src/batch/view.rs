@@ -33,6 +33,12 @@ impl fmt::Debug for BatchModels {
 }
 
 impl BatchModels {
+    /// What the rows were made of, now that no window shows them: with very many names it takes a while
+    /// to free.
+    pub fn let_go(&self) -> impl Send + use<> {
+        self.rows.let_go()
+    }
+
     /// The window as `batch` is now.
     pub fn view(&self, batch: &Batch) -> BatchView {
         let wrong = |at: usize| batch.problems.iter().any(|(rule, _)| *rule == at);
@@ -139,6 +145,12 @@ struct NameRows {
 }
 
 impl NameRows {
+    fn let_go(&self) -> (Option<Arc<Chosen>>, Option<Arc<Preview>>) {
+        let held = (self.chosen.take(), self.preview.take());
+        self.notify.reset();
+        held
+    }
+
     fn show(&self, chosen: &Arc<Chosen>, preview: Option<&Arc<Preview>>) {
         let same = |held: &Option<Arc<Preview>>| match (held, preview) {
             (Some(held), Some(now)) => Arc::ptr_eq(held, now),
@@ -175,7 +187,7 @@ impl Model for NameRows {
             });
         };
         let (before, part, after) = match &row.outcome {
-            Outcome::New(new) => {
+            Outcome::New(new) | Outcome::Bare(new) => {
                 let (_, other) = changed(&name, new);
                 (&new[..other.start], &new[other.clone()], &new[other.end..])
             }
@@ -190,7 +202,9 @@ impl Model for NameRows {
             note: words::batch_row_note(row).into(),
             kind: match (&row.trouble, &row.outcome) {
                 (Some(_), _) => BatchRowKind::Trouble,
-                (None, Outcome::New(_) | Outcome::TooLong) => BatchRowKind::Changed,
+                (None, Outcome::New(_) | Outcome::Bare(_) | Outcome::TooLong) => {
+                    BatchRowKind::Changed
+                }
                 (None, Outcome::Same) => BatchRowKind::Same,
                 (None, Outcome::Lacks(_) | Outcome::NotText) => BatchRowKind::Lacks,
                 (None, Outcome::Reading) => BatchRowKind::Reading,

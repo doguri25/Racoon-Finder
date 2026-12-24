@@ -24,7 +24,13 @@ pub struct Entry<'a> {
     last: Tags<'a>,
 }
 
-impl Entry<'_> {
+impl<'a> Entry<'a> {
+    /// The bytes of the value, one for each of its `count`, when it stands here: of up to four.
+    pub fn here(self) -> Option<&'a [u8]> {
+        let count = usize::try_from(self.count).ok()?;
+        self.last.bytes.get(..4)?.get(..count)
+    }
+
     /// Where the value is, when it does not stand here.
     pub fn place(self) -> Option<u32> {
         self.last.long(0)

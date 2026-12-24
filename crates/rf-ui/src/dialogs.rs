@@ -172,6 +172,8 @@ pub enum Refused {
     Collection(BadName),
     /// Another list of rules has it.
     Preset,
+    /// No more lists of rules are kept.
+    PresetsFull,
 }
 
 /// The window that asks for a name.
@@ -335,9 +337,15 @@ impl NameDialog {
         self.refused = Some((self.text.clone(), Refused::Collection(why)));
     }
 
-    /// The same for a name that another list of rules has.
-    pub fn refuse_preset(&mut self) {
-        self.refused = Some((self.text.clone(), Refused::Preset));
+    /// The same for the name of a list of rules: another has it, or as many are kept as there can be
+    /// (`full`).
+    pub fn refuse_preset(&mut self, full: bool) {
+        let why = if full {
+            Refused::PresetsFull
+        } else {
+            Refused::Preset
+        };
+        self.refused = Some((self.text.clone(), why));
     }
 
     pub fn title(&self) -> &'static str {
@@ -380,6 +388,7 @@ impl NameDialog {
                 Refused::Item(why) => words::error_kind(why).to_owned(),
                 Refused::Collection(why) => words::collection_name_refused(why),
                 Refused::Preset => words::preset_name_taken().to_owned(),
+                Refused::PresetsFull => words::presets_full(),
             });
         }
         if matches!(

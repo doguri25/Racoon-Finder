@@ -149,6 +149,8 @@ batch-sum-troubles =
     }
 batch-sum-nothing = No name changes
 batch-sum-no-rules = Add at least one rule
+batch-sum-looking = Checking the folder for items with the same names
+batch-sum-failed = The new names could not be worked out. Choose Apply to try again
 
 ## Presets
 
@@ -157,3 +159,4 @@ batch-preset-keep = Save These Rules as a Preset…
 batch-preset-forget = Remove a Preset
 batch-preset-title = Save Preset
 batch-preset-taken = A preset with this name already exists
+batch-preset-full = At most { $most } presets can be kept

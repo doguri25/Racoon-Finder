@@ -16,7 +16,7 @@ use std::sync::Arc;
 use rf_core::{ErrorKind, VPath};
 use rf_jobs::JobReport;
 
-use super::jobs::{retry_of, stopped_note, top_level_count};
+use super::jobs::{gives_one_name, retry_of, stopped_note, top_level_count};
 use super::{AppState, Effect};
 use crate::dialogs::{Failures, Modal};
 use crate::i18n::Spoken;
@@ -146,7 +146,7 @@ impl AppState {
             return self.copied_to_open(&ended);
         }
         let report = Arc::clone(&ended.report);
-        if !self.quitting && !matches!(work, JobWork::Create | JobWork::Rename) {
+        if !self.quitting && !gives_one_name(work, &report.spec) {
             self.recent_jobs.add(work, Arc::clone(&report));
         }
         if ended.other {

@@ -1163,7 +1163,7 @@ impl AppState {
         failures: &[&ItemFailure],
         report: &JobReport,
     ) -> Effect {
-        if matches!(work, JobWork::Create | JobWork::Rename) {
+        if gives_one_name(work, &report.spec) {
             return Effect::Notice(words::name_refused(&report.spec, failures[0]));
         }
         // A restore that found original folders gone offers another place for those items.
@@ -1267,7 +1267,9 @@ impl AppState {
                 (words::composed(names), undo)
             }
             (Outcome::Completed, JobWork::Rename) if renames_many(&report.spec) => {
+                // Those that had theirs from a run that was cut off are in the undo too.
                 let names = report.done.files.saturating_add(report.done.dirs);
+                let names = names.saturating_add(report.skipped);
                 let undo = report.undo.clone().map(ToastAction::Undo);
                 (words::renamed(names), undo)
             }
@@ -1765,6 +1767,12 @@ pub(super) fn top_level_count(spec: &JobSpec) -> usize {
 
 fn renames_many(spec: &JobSpec) -> bool {
     matches!(spec, JobSpec::RenameMany { .. })
+}
+
+/// Whether the job of `spec`, which ended as `work`, made or renamed one item, which the window tells of in
+/// a line alone.
+pub(super) fn gives_one_name(work: JobWork, spec: &JobSpec) -> bool {
+    matches!(work, JobWork::Create | JobWork::Rename) && !renames_many(spec)
 }
 
 /// The paths of the items the job that left `record` worked on.

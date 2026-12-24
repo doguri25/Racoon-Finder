@@ -101,14 +101,17 @@ pub(super) fn size(tags: Tags<'_>, at: u32, (width, height): (u16, u16)) -> Opti
     Some((side(width)?, side(height)?))
 }
 
-/// The text that `entry` of a file leads to, up to its end or to the first NUL. One of four bytes or
-/// fewer, which stands in the entry itself, is no name of a camera.
+/// The text of `entry` of a file, up to its end or to the first NUL. One of four bytes or fewer stands in
+/// the entry itself.
 fn text<R: Read + Seek>(from: &mut Bounded<'_, R>, entry: Entry<'_>) -> Option<Vec<u8>> {
     const LONGEST: u32 = 256;
-    let count = Some(entry.count).filter(|count| *count > 4)?;
-    from.go_to(entry.place()?.into());
-    let count = u64::from(count.min(LONGEST));
-    let mut text = from.next(count, count)?;
+    let mut text = if let Some(here) = entry.here() {
+        here.to_vec()
+    } else {
+        from.go_to(entry.place()?.into());
+        let count = u64::from(entry.count.min(LONGEST));
+        from.next(count, count)?
+    };
     let end = text.iter().position(|byte| *byte == 0);
     text.truncate(end.unwrap_or(text.len()));
     Some(text)

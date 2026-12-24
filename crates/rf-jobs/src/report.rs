@@ -557,8 +557,10 @@ impl JobReport {
 /// - A delete of copies retries each copy that failed, or that something below it failed
 ///   in, with what its copy job left: it is looked at again before it goes. The retry is
 ///   `DeleteCopiesSpec::resumed`, since this run may have deleted part of a copied folder.
-/// - Links retry each link that failed, as asked, and many names each name that was not given.
-/// - A rename, a create, an archive or an undo is retried as it was asked, when it has any failure.
+/// - Links retry each link that failed, as asked.
+/// - Many names, and the undo of them, retry each name that was not given or given back, but not of an
+///   item that was not there.
+/// - A rename, a create, an archive or any other undo is retried as it was asked, when it has any failure.
 ///   An archive that was made without some of its items is there then, and the retry asks about it.
 /// - A restore from the trash and a delete from it retry each item that failed, with the stamp
 ///   it was listed with, but not one that failed for being no longer the item listed
@@ -603,8 +605,10 @@ pub fn retry_spec(original: &JobSpec, failed: &[ItemFailure]) -> Option<JobSpec>
                 given: Vec::new(),
             })
         }
-        JobSpec::RenameMany { .. } => {
-            let items: Vec<_> = failed.iter().filter_map(new_name).collect();
+        JobSpec::RenameMany { .. } | JobSpec::Undo(UndoRecord::RenamedMany { .. }) => {
+            // What has the name now of an item that was not there is another.
+            let there = |failure: &&ItemFailure| failure.kind != ErrorKind::NotFound;
+            let items: Vec<_> = failed.iter().filter(there).filter_map(new_name).collect();
             (!items.is_empty()).then_some(JobSpec::RenameMany {
                 items,
                 before: None,

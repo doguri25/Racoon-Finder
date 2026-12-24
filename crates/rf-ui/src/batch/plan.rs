@@ -1,10 +1,12 @@
 //! What the rules of the window make of the names of its items, and whether the items can have the new
-//! ones: worked out by a worker ([`plan`]), which looks at the folders of the items once
-//! ([`Look::at`]).
+//! ones: worked out by a worker ([`plan`]). What else is in the folders of the items is looked at once
+//! ([`Look::see`]), on a thread of its own: a folder on a server that does not answer keeps nobody from
+//! seeing what the rules make of the names.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fmt;
+use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use jiff::Timestamp;
@@ -52,6 +54,8 @@ pub fn own_name(row: &Entry) -> &OsStr {
 pub struct Look {
     items: Vec<Placed>,
     folders: Vec<Folder>,
+    /// What was seen in each of the folders, once they were looked at.
+    seen: OnceLock<Vec<Seen>>,
 }
 
 /// Where an item is, and its times as this computer writes them.
@@ -66,6 +70,10 @@ struct Placed {
 struct Folder {
     path: VPath,
     name: String,
+}
+
+/// What a folder's disk says of it.
+struct Seen {
     fs: FsKind,
     folding: NameFolding,
     /// The names of what is there besides the items of the window, as the folder compares names.
@@ -73,12 +81,10 @@ struct Folder {
 }
 
 impl Look {
-    /// Looks at the folders of the items `chosen` through `vfs`, for the time zone `zone`. A folder
-    /// that cannot be listed has nothing else in it as far as is known: the job finds what is.
-    pub fn at(chosen: &Chosen, vfs: &Vfs, zone: &TimeZone, cancel: &CancelToken) -> Look {
+    /// Where the items `chosen` are, with their times in the zone `zone`. No disk is asked.
+    pub fn of(chosen: &Chosen, zone: &TimeZone) -> Look {
         let mut places: HashMap<VPath, usize> = HashMap::new();
         let mut folders: Vec<Folder> = Vec::new();
-        let mut own: Vec<HashSet<OsString>> = Vec::new();
         let mut items = Vec::with_capacity(chosen.rows.len());
         for row in &chosen.rows {
             let path = chosen.paths.of(row);
@@ -86,18 +92,11 @@ impl Look {
             let folder = match parent {
                 Some(parent) => *places.entry(parent.clone()).or_insert_with(|| {
                     folders.push(Folder::new(parent));
-                    own.push(HashSet::new());
                     folders.len() - 1
                 }),
                 // Nothing gives such an item a name.
                 None => usize::MAX,
             };
-            if let (Some(own), Some(name)) = (
-                own.get_mut(folder),
-                path.as_ref().and_then(VPath::file_name),
-            ) {
-                own.insert(name.to_owned());
-            }
             items.push(Placed {
                 path,
                 folder,
@@ -105,13 +104,44 @@ impl Look {
                 created: row.created.and_then(|at| moment(at, zone)),
             });
         }
-        for (folder, own) in folders.iter_mut().zip(&own) {
-            if cancel.is_cancelled() {
-                break;
-            }
-            folder.look(own, vfs, cancel);
+        Look {
+            items,
+            folders,
+            seen: OnceLock::new(),
         }
-        Look { items, folders }
+    }
+
+    /// Looks at the folders through `vfs`. One that cannot be listed has nothing else in it as far as is
+    /// known: the job finds what is.
+    pub fn see(&self, vfs: &Vfs, cancel: &CancelToken) {
+        let mut own: Vec<HashSet<&OsStr>> = vec![HashSet::new(); self.folders.len()];
+        for item in &self.items {
+            let name = item.path.as_ref().and_then(VPath::file_name);
+            if let (Some(own), Some(name)) = (own.get_mut(item.folder), name) {
+                own.insert(name);
+            }
+        }
+        let folders = self.folders.iter().zip(&own);
+        let seen = folders.map(|(folder, own)| Seen::of(&folder.path, own, vfs, cancel));
+        // Whoever was first has said it.
+        let _ = self.seen.set(seen.collect());
+    }
+
+    /// Both: where the items are, and what else is there.
+    pub fn at(chosen: &Chosen, vfs: &Vfs, zone: &TimeZone, cancel: &CancelToken) -> Look {
+        let look = Look::of(chosen, zone);
+        look.see(vfs, cancel);
+        look
+    }
+
+    /// The folders were looked at.
+    pub fn is_seen(&self) -> bool {
+        self.seen.get().is_some()
+    }
+
+    /// The disk of folder `at` and what else is there, as far as is known.
+    fn seen(&self, at: usize) -> Option<&Seen> {
+        self.seen.get()?.get(at)
     }
 
     /// The new names that `rows` tell of, for the job that gives them.
@@ -134,6 +164,7 @@ impl fmt::Debug for Look {
         f.debug_struct("Look")
             .field("items", &self.items.len())
             .field("folders", &self.folders.len())
+            .field("seen", &self.is_seen())
             .finish()
     }
 }
@@ -146,26 +177,34 @@ impl Folder {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             path,
+        }
+    }
+}
+
+impl Seen {
+    /// How the disk of the folder `path` takes names, and what is in it besides the items called `own`.
+    fn of(path: &VPath, own: &HashSet<&OsStr>, vfs: &Vfs, cancel: &CancelToken) -> Seen {
+        let mut seen = Seen {
             fs: FsKind::Other,
             folding: NameFolding::of(Os::CURRENT),
             others: HashSet::new(),
-        }
-    }
-
-    /// Finds how the folder's disk takes names, and what is in it besides the items called `own`.
-    fn look(&mut self, own: &HashSet<OsString>, vfs: &Vfs, cancel: &CancelToken) {
-        let Ok(provider) = vfs.provider(&self.path) else {
-            return;
         };
-        self.fs = FsKind::from_fs_name(provider.fs_name(&self.path).as_deref());
-        self.folding = self.fs.folding();
-        let listed = provider.list(&self.path, cancel, &mut |entries: Vec<Entry>| {
-            let others = entries.iter().filter(|entry| !own.contains(&entry.name));
-            let folded = others.map(|entry| fold_name(&entry.name, self.folding));
-            self.others.extend(folded);
+        let provider = match vfs.provider(path) {
+            Ok(provider) if !cancel.is_cancelled() => provider,
+            _ => return seen,
+        };
+        seen.fs = FsKind::from_fs_name(provider.fs_name(path).as_deref());
+        seen.folding = seen.fs.folding();
+        let listed = provider.list(path, cancel, &mut |entries: Vec<Entry>| {
+            let others = entries
+                .iter()
+                .filter(|entry| !own.contains(entry.name.as_os_str()));
+            let folded = others.map(|entry| fold_name(&entry.name, seen.folding));
+            seen.others.extend(folded);
         });
         // What came before an error is there all the same.
         drop(listed);
+        seen
     }
 }
 
@@ -217,15 +256,36 @@ pub struct Counts {
     pub reading: usize,
     /// Of those that get another name, the ones that cannot have it.
     pub troubles: usize,
+    /// The folders are not looked at yet: something in them may be in the way.
+    pub looking: bool,
 }
 
 /// What becomes of all the items.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Preview {
     pub rows: Vec<RowPlan>,
     pub counts: Counts,
-    /// What the job is to do, once nothing is in the way of any item and every file is read.
+    /// What the job is to do, once nothing is in the way of any item, every file is read and the folders
+    /// were looked at.
     pub names: Vec<NewName>,
+}
+
+/// As with [`Chosen`]: each answer of the worker is another one.
+impl PartialEq for Preview {
+    fn eq(&self, other: &Preview) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Eq for Preview {}
+
+/// The names of the user's files stay out of what is written for a developer.
+impl fmt::Debug for Preview {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Preview")
+            .field("counts", &self.counts)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Preview {
@@ -300,14 +360,17 @@ type Final = (usize, String);
 fn judged(outcomes: Vec<Outcome>, chosen: &Chosen, look: &Look) -> Preview {
     let last = |at: usize, name: &OsStr| -> Option<Final> {
         let folder = look.items[at].folder;
-        let folding = look.folders.get(folder)?.folding;
+        look.folders.get(folder)?;
+        let folding = look
+            .seen(folder)
+            .map_or(NameFolding::of(Os::CURRENT), |seen| seen.folding);
         Some((folder, fold_name(name, folding)))
     };
     // How many items come to each name, and whether one of the window has it and keeps it.
     let mut ends: HashMap<Final, (usize, bool)> = HashMap::with_capacity(outcomes.len());
     for (at, outcome) in outcomes.iter().enumerate() {
         let (name, comes) = match outcome {
-            Outcome::New(new) => (OsStr::new(new), true),
+            Outcome::New(new) | Outcome::Bare(new) => (OsStr::new(new), true),
             _ => (own_name(&chosen.rows[at]), false),
         };
         if let Some(last) = last(at, name) {
@@ -316,22 +379,29 @@ fn judged(outcomes: Vec<Outcome>, chosen: &Chosen, look: &Look) -> Preview {
             end.1 |= !comes;
         }
     }
-    let mut counts = Counts::default();
+    let mut counts = Counts {
+        looking: !look.is_seen(),
+        ..Counts::default()
+    };
     let rows = outcomes.into_iter().enumerate().map(|(at, outcome)| {
         let trouble = match &outcome {
             Outcome::New(name) => {
                 counts.changes += 1;
                 let last = last(at, OsStr::new(name));
-                in_the_way(name, look.folders.get(look.items[at].folder), || {
+                in_the_way(name, look, look.items[at].folder, || {
                     let last = last?;
-                    let folder = &look.folders[last.0];
+                    let there = |seen: &Seen| seen.others.contains(&last.1);
                     let (count, keeps) = ends.get(&last).copied().unwrap_or_default();
-                    if keeps || folder.others.contains(&last.1) {
+                    if keeps || look.seen(last.0).is_some_and(there) {
                         Some(Trouble::Taken)
                     } else {
                         (count > 1).then_some(Trouble::Twice)
                     }
                 })
+            }
+            Outcome::Bare(_) => {
+                counts.changes += 1;
+                Some(Trouble::Empty)
             }
             Outcome::TooLong => {
                 counts.changes += 1;
@@ -354,7 +424,7 @@ fn judged(outcomes: Vec<Outcome>, chosen: &Chosen, look: &Look) -> Preview {
         RowPlan { outcome, trouble }
     });
     let rows: Vec<RowPlan> = rows.collect();
-    let names = if counts.troubles == 0 && counts.reading == 0 {
+    let names = if counts.troubles == 0 && counts.reading == 0 && !counts.looking {
         look.names(&rows)
     } else {
         Vec::new()
@@ -366,11 +436,12 @@ fn judged(outcomes: Vec<Outcome>, chosen: &Chosen, look: &Look) -> Preview {
     }
 }
 
-/// What is in the way of an item of `folder` that is to be called `name`, where `clash` says whether
-/// another has that name.
+/// What is in the way of an item of folder `at` of `look` that is to be called `name`, where `clash` says
+/// whether another has that name.
 fn in_the_way(
     name: &str,
-    folder: Option<&Folder>,
+    look: &Look,
+    at: usize,
     clash: impl FnOnce() -> Option<Trouble>,
 ) -> Option<Trouble> {
     if name.trim().is_empty() {
@@ -384,8 +455,9 @@ fn in_the_way(
     if let Some(sign) = name.chars().find(|c| divides(*c)) {
         return Some(Trouble::Bad(IssueKind::InvalidCharacter(sign)));
     }
-    let folder = folder?;
-    if let Some(issue) = check_name(OsStr::new(name), folder.fs).into_iter().next() {
+    let folder = look.folders.get(at)?;
+    let fs = look.seen(at).map_or(FsKind::Other, |seen| seen.fs);
+    if let Some(issue) = check_name(OsStr::new(name), fs).into_iter().next() {
         return Some(Trouble::Bad(issue));
     }
     let there = folder.path.join(name).ok()?;
@@ -540,7 +612,7 @@ mod tests {
         let preview = found(&[upper], &two, &Known::default());
         assert_eq!(troubles(&preview), [None, None]);
 
-        let folding = look(&two).folders[0].folding;
+        let folding = look(&two).seen(0).expect("it was looked at").folding;
         let preview = found(&[replaced("^b", "A")], &two, &Known::default());
         let expected = folding.ignores_case().then_some(Trouble::Taken);
         assert_eq!(troubles(&preview), [None, expected]);
@@ -565,7 +637,10 @@ mod tests {
         }
         // 600 bytes, or 200 units on Windows: each disk counts in its own way.
         let preview = found(&[replaced("^a$", &long)], &chosen, &Known::default());
-        let limited = !matches!(look(&chosen).folders[0].fs, FsKind::Other);
+        let look = look(&chosen);
+        let limited = look
+            .seen(0)
+            .is_some_and(|seen| !matches!(seen.fs, FsKind::Other));
         if limited && !cfg!(any(windows, target_os = "macos")) {
             let trouble = &preview.rows[0].trouble;
             assert!(
@@ -573,6 +648,53 @@ mod tests {
                 "{trouble:?}"
             );
         }
+    }
+
+    /// `.jpg` is no name for a photo: nothing of its own is left, and many systems hide it.
+    #[test]
+    fn a_file_is_not_left_with_its_extension_alone() {
+        let dir = folder_of(&["IMG_1.jpg", "IMG_2", ".profile"]);
+        let chosen = chosen(dir.path(), &["IMG_1.jpg", "IMG_2", ".profile"]);
+        let rules = [Rule::new(Act::Remove {
+            from: 1,
+            count: 5,
+            back: false,
+        })];
+        let preview = found(&rules, &chosen, &Known::default());
+        let empty = Some(Trouble::Empty);
+        assert_eq!(troubles(&preview), [empty.clone(), empty, None]);
+        assert_eq!(preview.rows[0].outcome, Outcome::Bare(".jpg".to_owned()));
+        assert_eq!(preview.rows[2].outcome, Outcome::New("ile".to_owned()));
+        assert_eq!((preview.counts.changes, preview.counts.troubles), (3, 2));
+        assert_eq!(preview.names, []);
+    }
+
+    /// Before the folders are looked at the names are told all the same, with what is in the way among
+    /// the items themselves; no job is made of them.
+    #[test]
+    fn the_names_are_told_before_the_folders_are_looked_at() {
+        let dir = folder_of(&["a.txt", "b.txt", "c.txt"]);
+        let chosen = chosen(dir.path(), &["a.txt", "b.txt"]);
+        let look = Look::of(&chosen, &TimeZone::UTC);
+        let known = Known::default();
+        let ask = |rules: &[Rule]| {
+            let found = plan(rules, &chosen, &look, &known, || false);
+            found.expect("nobody stopped it").expect("rules")
+        };
+        let to_c = [replaced("^a", "c")];
+        let preview = ask(&to_c);
+        assert!(!look.is_seen() && preview.counts.looking);
+        assert_eq!(troubles(&preview), [None, None]);
+        assert_eq!(preview.rows[0].outcome, Outcome::New("c.txt".to_owned()));
+        assert_eq!(preview.names, []);
+        let preview = ask(&[replaced("^a", "b")]);
+        assert_eq!(troubles(&preview), [Some(Trouble::Taken), None]);
+
+        look.see(&Vfs::with_local(), &CancelToken::new());
+        let preview = ask(&to_c);
+        assert!(look.is_seen() && !preview.counts.looking);
+        assert_eq!(troubles(&preview), [Some(Trouble::Taken), None]);
+        assert_eq!(ask(&[replaced("^a", "d")]).names.len(), 1);
     }
 
     #[test]

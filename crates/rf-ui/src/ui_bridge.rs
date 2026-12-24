@@ -231,7 +231,7 @@ impl PaneModels {
         }
         self.rows.set_by_folder(tab.by_folder());
         self.rows.know(tab.known(), tab.tagged());
-        self.rows.sync(tab.visible(), tab.selection());
+        self.rows.sync_look(tab);
         self.rows.tell_known();
         self.sync_tabs(pane);
         set_rows(&self.crumbs, crumbs(&ancestors(tab.location())));
@@ -464,6 +464,8 @@ pub struct FileRows {
     by_folder: Cell<bool>,
     /// The names of the rows that show dimmed, cut to the clipboard ([`FileRows::set_cut`]).
     cut: RefCell<HashSet<OsString>>,
+    /// The look the rows were brought up to date with last ([`Tab::look`]).
+    looked: Cell<Option<u64>>,
     /// The local folder of the rows, whose files' thumbnails show ([`FileRows::set_folder`]).
     folder: RefCell<Option<PathBuf>>,
     /// The folder the rows are in, as the 경로 column shows it ([`FileRows::set_parent`]).
@@ -602,6 +604,7 @@ impl Default for FileRows {
             marks_split: Cell::new(false),
             by_folder: Cell::new(false),
             cut: RefCell::default(),
+            looked: Cell::new(None),
             folder: RefCell::default(),
             parent: RefCell::default(),
             on_screen: Cell::new((1, 0)),
@@ -649,7 +652,32 @@ impl FileRows {
     /// Shows the rows named `names` dimmed, and the others not, from the next
     /// [`FileRows::sync`] on, which tells the list of the rows that changed.
     pub fn set_cut(&self, names: HashSet<OsString>) {
-        *self.cut.borrow_mut() = names;
+        if *self.cut.borrow() != names {
+            *self.cut.borrow_mut() = names;
+            self.looked.set(None);
+        }
+    }
+
+    /// [`FileRows::sync`] with the rows of `tab`, unless they are those it had last
+    /// ([`Tab::look`]).
+    fn sync_look(&self, tab: &Tab) {
+        let look = Some(tab.look());
+        if self.looked.replace(look) != look {
+            self.sync(tab.visible(), tab.selection());
+        }
+        debug_assert!(
+            self.shows(tab.visible(), tab.selection()),
+            "the rows changed and the look did not"
+        );
+    }
+
+    /// Whether the rows are `entries`, selected as `selection` says.
+    fn shows(&self, entries: &[Row], selection: &Selection) -> bool {
+        let rows = self.rows.borrow();
+        let same = |(row, entry): (&ShownRow, &Row)| {
+            row.entry == *entry && row.selected == selection.is_selected(&entry.name)
+        };
+        rows.len() == entries.len() && rows.iter().zip(entries).all(same)
     }
 
     /// Shows each row of 내 PC named in `drives` with its space line and the bar of how full the

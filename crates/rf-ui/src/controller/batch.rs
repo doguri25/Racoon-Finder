@@ -1,20 +1,21 @@
 //! The worker of the window that gives many items new names (REN-02): it says what the rules, as they
 //! are, make of the names ([`plan`]), and reads the files when a rule asks for what they tell. A rule
 //! that changes stops the work for the rules as they were; the look at the folders ([`Look`]) is made
-//! once for each window and stays.
+//! once for each window and stays. It has a thread of its own, as a folder may take long to answer: until
+//! then the names show, and 적용 waits.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
-use rf_rename::{Rule, Variable};
+use rf_rename::{Outcome, Rule, Variable};
 use rf_vfs::{CancelToken, Vfs};
 use slint::TimerMode;
 
-use super::newest::{Job, Newest, Outcome};
+use super::newest::{Job, Newest, Outcome as Answer};
 use super::{Controller, post, with};
-use crate::batch::{Batch, BatchModels, Chosen, Look, Planned, RuleKind, plan};
+use crate::batch::{Batch, BatchModels, Chosen, Look, Planned, Preview, RuleKind, plan};
 use crate::facts::{FactsPool, Known, ReadFacts, read_facts};
 use crate::state::AppState;
 use crate::state::batch_menus::{kinds_menu, presets_menu, variables_menu};
@@ -24,6 +25,9 @@ use crate::{BatchView, MainWindow};
 
 /// How often what was read of the files goes into the plan.
 const HARVEST: Duration = Duration::from_millis(200);
+/// How long after the window opened an answer waits for the look at the folders: most have answered by
+/// then, and the names are worked out once.
+const FOLDERS: Duration = Duration::from_millis(250);
 
 /// The rules of a window, for the worker.
 struct PlanJob {
@@ -50,9 +54,10 @@ impl Job for PlanJob {
 struct Open {
     chosen: Arc<Chosen>,
     zone: TimeZone,
-    look: OnceLock<Look>,
+    look: OnceLock<Arc<Look>>,
     known: Known,
     cancel: CancelToken,
+    since: Instant,
 }
 
 /// The window that is open.
@@ -61,6 +66,10 @@ struct Followed {
     window: Arc<Open>,
     /// The number of the rules that the worker got last.
     number: u64,
+    /// The worker has not answered for them yet.
+    asked: bool,
+    /// Something was read of the files that no answer knows of.
+    news: bool,
     /// Reads the files, while a rule asks for what they tell and some are not read.
     pool: Option<FactsPool>,
 }
@@ -71,7 +80,7 @@ impl Drop for Followed {
     }
 }
 
-type Found = Outcome<(u64, u64), Planned>;
+type Found = Answer<(u64, u64), Planned>;
 
 /// The worker, and the window it works for.
 pub(super) struct BatchPlace {
@@ -94,7 +103,7 @@ impl BatchPlace {
             Duration::ZERO,
             {
                 let vfs = vfs.clone();
-                move |job, token| work(&job, &vfs, token)
+                move |job, token| work(&job, &vfs, id, token)
             },
             move |outcome| {
                 *place.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
@@ -122,8 +131,9 @@ impl BatchPlace {
     fn follow(&self, batch: Option<&Batch>, zone: impl FnOnce() -> TimeZone) {
         let mut open = self.open.borrow_mut();
         let Some(batch) = batch else {
-            if open.take().is_some() {
+            if let Some(open) = open.take() {
                 self.worker.stop();
+                free_elsewhere((open, self.models.let_go()));
             }
             return;
         };
@@ -136,8 +146,11 @@ impl BatchPlace {
                     look: OnceLock::new(),
                     known: Known::default(),
                     cancel: CancelToken::new(),
+                    since: Instant::now(),
                 }),
                 number: 0,
+                asked: false,
+                news: false,
                 pool: None,
             });
         }
@@ -148,29 +161,38 @@ impl BatchPlace {
             open.number = batch.number;
             self.submit(open, batch.rules());
         }
-        let waits = batch.is_current() && batch.problems.is_empty();
-        let preview = batch.preview.as_ref().filter(|_| waits);
-        if preview.is_some_and(|preview| preview.counts.reading > 0) && open.pool.is_none() {
-            open.pool = self.reads(&open.window);
+        let answered = batch.is_current() && batch.problems.is_empty() && !open.asked;
+        let Some(preview) = batch.preview.as_ref().filter(|_| answered) else {
+            return;
+        };
+        if preview.counts.reading == 0 {
+            // No rule asks for what the rest of the files tell.
+            open.pool = None;
+        } else if open.pool.is_none() && !open.news {
+            open.pool = self.reads(&open.window, preview);
+        }
+        let seen = open.window.look.get().is_some_and(|look| look.is_seen());
+        if preview.counts.looking && seen {
+            self.submit(open, batch.rules());
         }
     }
 
-    /// Reads the files of `window` that were not read yet. With all the threads that may read held by
+    /// Reads the files of `window` that `preview` waits for. With all the threads that may read held by
     /// others nothing is read, and the next look asks again.
-    fn reads(&self, window: &Open) -> Option<FactsPool> {
-        let missing = window.known.missing(window.chosen.rows.iter());
-        if missing.is_empty() {
-            return None;
-        }
+    fn reads(&self, window: &Open, preview: &Preview) -> Option<FactsPool> {
         let pool = FactsPool::new(window.chosen.paths.clone(), &self.read);
         if pool.nobody_reads() {
             return None;
         }
-        pool.rest(missing);
+        let rows = window.chosen.rows.iter().zip(&preview.rows);
+        let waiting = rows.filter(|(_, plan)| plan.outcome == Outcome::Reading);
+        pool.rest(waiting.map(|(row, _)| Arc::clone(row)).collect());
         Some(pool)
     }
 
-    fn submit(&self, open: &Followed, rules: Vec<Rule>) {
+    fn submit(&self, open: &mut Followed, rules: Vec<Rule>) {
+        open.asked = true;
+        open.news = false;
         // Without a worker the job comes back as failed.
         let _ = self.worker.submit(PlanJob {
             id: open.id,
@@ -184,7 +206,7 @@ impl BatchPlace {
     fn waits(&self, batch: Option<&Batch>) -> bool {
         let reading = |batch: &Batch| {
             let preview = batch.preview.as_ref();
-            preview.is_some_and(|preview| preview.counts.reading > 0)
+            batch.problems.is_empty() && preview.is_some_and(|preview| preview.counts.reading > 0)
         };
         self.open.borrow().is_some() && batch.is_some_and(reading)
     }
@@ -201,19 +223,47 @@ impl std::fmt::Debug for BatchPlace {
 
 /// What the rules of `job` make of its names; `None` once `token` or the window's own says that nobody
 /// waits for it.
-fn work(job: &PlanJob, vfs: &Vfs, token: &CancelToken) -> Option<Planned> {
+fn work(job: &PlanJob, vfs: &Vfs, id: WindowId, token: &CancelToken) -> Option<Planned> {
     let window = &job.window;
-    // The look goes on while other rules come: they need it too.
-    let look = window
-        .look
-        .get_or_init(|| Look::at(&window.chosen, vfs, &window.zone, &window.cancel));
+    let look = window.look.get_or_init(|| {
+        let look = Arc::new(Look::of(&window.chosen, &window.zone));
+        look_apart(&look, vfs, id, &window.cancel);
+        look
+    });
     let stop = || token.is_cancelled() || window.cancel.is_cancelled();
+    while !look.is_seen() && !stop() && window.since.elapsed() < FOLDERS {
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let found = plan(&job.rules, &window.chosen, look, &window.known, stop)?;
     Some(Planned {
         id: job.id,
         number: job.number,
         found,
     })
+}
+
+/// Looks at the folders of `look` on a thread of its own, for the app window `id`: it goes on while other
+/// rules come, which need it too, and ends by itself where a folder never answers.
+fn look_apart(look: &Arc<Look>, vfs: &Vfs, id: WindowId, cancel: &CancelToken) {
+    let run = {
+        let (look, vfs, cancel) = (Arc::clone(look), vfs.clone(), cancel.clone());
+        move || {
+            look.see(&vfs, &cancel);
+            post(id, Controller::follow_batch);
+        }
+    };
+    let thread = std::thread::Builder::new().name("rf-ui-names-look".to_owned());
+    if thread.spawn(run).is_err() {
+        look.see(vfs, cancel);
+    }
+}
+
+/// Frees `what` on a thread of its own: the names of 100,000 items would hold the window up.
+fn free_elsewhere(what: impl Send + 'static) {
+    // Without a thread it is freed here.
+    let _ = std::thread::Builder::new()
+        .name("rf-ui-names-free".to_owned())
+        .spawn(move || drop(what));
 }
 
 /// One of the menus of the window ([`crate::state::batch_menus`]).
@@ -345,37 +395,54 @@ impl Controller {
     fn take_plan(&self) {
         let found = &self.batch.found;
         let found = found.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let answers = match &found {
+            Some(Answer::Done(planned)) => Some((planned.id, planned.number)),
+            Some(Answer::Failed(ticket)) => Some(*ticket),
+            None => None,
+        };
+        if let Some(open) = self.batch.open.borrow_mut().as_mut() {
+            open.asked &= answers != Some((open.id, open.number));
+        }
         match found {
-            Some(Outcome::Done(planned)) => self.update(|state| state.batch_planned(planned)),
-            Some(Outcome::Failed((id, number))) => self.update(|state| {
+            Some(Answer::Done(planned)) => {
+                let mut before = None;
+                self.update(|state| {
+                    before = state.batch().and_then(|batch| batch.preview.clone());
+                    state.batch_planned(planned)
+                });
+                free_elsewhere(before);
+            }
+            Some(Answer::Failed((id, number))) => self.update(|state| {
                 state.batch_failed(id, number);
                 Vec::new()
             }),
-            None => {}
+            None => self.follow_batch(),
         }
     }
 
-    /// Has the worker answer once more for the same rules with what was read of the files since.
+    /// Has the worker answer once more for the same rules with what was read of the files since. While
+    /// it works on an answer that waits: with very many names that takes longer than from one harvest
+    /// to the next, and none would come before the last file is read.
     fn harvest_names(&self) {
-        let news = {
+        let submits = {
             let mut open = self.batch.open.borrow_mut();
             let Some(open) = open.as_mut() else {
                 return;
             };
             let told = open.pool.as_ref().map(FactsPool::take_ready);
             let told = told.unwrap_or_default();
-            let news = !told.is_empty();
+            open.news |= !told.is_empty();
             open.window.known.learn(told);
             if open.pool.as_ref().is_some_and(FactsPool::is_idle) {
                 open.pool = None;
             }
-            news
+            open.news && !open.asked
         };
-        if news {
+        if submits {
             let state = self.state.borrow();
             let batch = state.as_ref().and_then(AppState::batch);
-            let open = self.batch.open.borrow();
-            if let (Some(batch), Some(open)) = (batch, open.as_ref())
+            let mut open = self.batch.open.borrow_mut();
+            if let (Some(batch), Some(open)) = (batch, open.as_mut())
                 && batch.id == open.id
             {
                 self.batch.submit(open, batch.rules());
@@ -488,6 +555,131 @@ mod tests {
         controller.update(AppState::dialog_cancelled);
         assert!(controller.batch.open.borrow().is_none());
         assert_eq!(controller.batch_menu(BatchMenu::Presets).len(), 0);
+        bench.finish();
+    }
+
+    /// What is read of the files while the worker works on an answer waits for that answer, and then
+    /// for the next one: an answer that others stop over and over would never come.
+    #[test]
+    fn an_answer_comes_before_the_next_is_asked_for() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a folder");
+        let bench = opened(dir.path());
+        let controller = bench.controller();
+        controller.batch_menu_chosen(BatchMenu::Kinds, "kind:1");
+        bench.window.invoke_batch_edited(0, "{width}".into());
+        let asked = |bench: &Bench| {
+            let open = bench.controller().batch.open.borrow();
+            open.as_ref().is_some_and(|open| open.asked)
+        };
+        let reads = |bench: &Bench| {
+            let open = bench.controller().batch.open.borrow();
+            open.as_ref().is_some_and(|open| open.pool.is_some())
+        };
+        assert!(asked(&bench) && !reads(&bench), "nobody knows what to read");
+        until(&bench, "the files are read for the answer", reads);
+        // The rules change, and the files are told meanwhile: that is asked for once the answer came.
+        bench
+            .window
+            .invoke_batch_edited(0, "{width}x{height}".into());
+        assert!(asked(&bench));
+        let since = Instant::now();
+        while !bench
+            .controller()
+            .batch
+            .open
+            .borrow()
+            .as_ref()
+            .is_some_and(|open| open.news)
+        {
+            assert!(
+                since.elapsed() < Duration::from_secs(20),
+                "the files are read"
+            );
+            i_slint_backend_testing::mock_elapsed_time(HARVEST);
+            assert!(asked(&bench), "the answer is not taken yet");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(becomes(&bench).len(), 2);
+        until(&bench, "the names are told", |bench| {
+            becomes(bench) == ["30x9.gif", "10x9.gif"]
+        });
+        assert!(!asked(&bench));
+        bench.finish();
+    }
+
+    /// A folder that does not answer keeps nobody from seeing the names; once it does, 적용 that waited
+    /// gives them.
+    #[test]
+    fn the_names_show_while_the_folder_is_looked_at() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a folder");
+        let bench = opened(dir.path());
+        let controller = bench.controller();
+        until(&bench, "the first answer", |bench| {
+            let open = bench.controller().batch.open.borrow();
+            open.as_ref().is_some_and(|open| !open.asked)
+        });
+        // The window works on with a look that nobody has finished.
+        let look = {
+            let mut open = controller.batch.open.borrow_mut();
+            let open = open.as_mut().expect("the window is open");
+            let look = Arc::new(Look::of(&open.window.chosen, &TimeZone::UTC));
+            open.window = Arc::new(Open {
+                chosen: Arc::clone(&open.window.chosen),
+                zone: TimeZone::UTC,
+                look: OnceLock::from(Arc::clone(&look)),
+                known: Known::default(),
+                cancel: CancelToken::new(),
+                since: Instant::now(),
+            });
+            look
+        };
+        controller.batch_menu_chosen(BatchMenu::Kinds, "kind:1");
+        bench.window.invoke_batch_edited(0, "{n} 여행".into());
+        until(&bench, "the names are told", |bench| {
+            becomes(bench) == ["1 여행.gif", "2 여행.gif"]
+        });
+        let view = bench.window.get_batch_view();
+        assert!(view.ok_enabled && !view.warns && !view.says.is_empty());
+        bench.window.invoke_batch_accepted();
+        assert!(!bench.window.get_batch_view().ok_enabled, "it waits");
+        assert!(controller.batch.open.borrow().is_some());
+
+        look.see(&Vfs::with_local(), &CancelToken::new());
+        controller.follow_batch();
+        let folder = dir.path().join("그림");
+        until(&bench, "the job gives the names", |_| {
+            folder.join("1 여행.gif").exists() && folder.join("2 여행.gif").exists()
+        });
+        bench.finish();
+    }
+
+    /// The files are read no more once no rule asks for what they tell.
+    #[test]
+    fn the_files_are_left_alone_when_no_rule_asks_for_them() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a folder");
+        let bench = opened(dir.path());
+        let controller = bench.controller();
+        controller.batch_menu_chosen(BatchMenu::Kinds, "kind:1");
+        bench.window.invoke_batch_edited(0, "{width}".into());
+        let reads = |bench: &Bench| {
+            let open = bench.controller().batch.open.borrow();
+            open.as_ref().is_some_and(|open| open.pool.is_some())
+        };
+        until(&bench, "the files are read", reads);
+        // Half a word: they are not asked for while it cannot be followed.
+        bench.window.invoke_batch_edited(0, "{widt".into());
+        until(&bench, "the rule is wrong", |bench| {
+            bench.window.get_batch_view().warns
+        });
+        assert!(!controller.batch.harvest.running());
+        bench.window.invoke_batch_edited(0, "{n}".into());
+        until(&bench, "the names are told", |bench| {
+            becomes(bench) == ["1.gif", "2.gif"]
+        });
+        assert!(!reads(&bench) && !controller.batch.harvest.running());
         bench.finish();
     }
 

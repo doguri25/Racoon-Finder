@@ -11,7 +11,7 @@ use super::archive::in_archive;
 use super::deep::{a_file, flat};
 use super::drag::the_submit;
 use super::*;
-use crate::batch::{Batch, Field, Look, Planned, RuleKind, plan};
+use crate::batch::{Batch, Field, Look, MAX_PRESETS, Planned, RuleKind, plan};
 use crate::dialogs::{Modal, NameCheck};
 use crate::facts::Known;
 use crate::settings::{Preset, RenameSettings};
@@ -58,6 +58,20 @@ fn template(state: &mut AppState, text: &str) {
         window.add(RuleKind::Name);
         window.type_text(Field::Text, text);
     });
+}
+
+/// The worker answers before the folders of the items are looked at.
+fn answer_without_the_folders(state: &mut AppState) -> Vec<Effect> {
+    let window = the_window(state);
+    let look = Look::of(&window.chosen, &TimeZone::UTC);
+    let known = Known::default();
+    let found = plan(&window.rules(), &window.chosen, &look, &known, || false);
+    let planned = Planned {
+        id: window.id,
+        number: window.number,
+        found: found.expect("nobody stopped it"),
+    };
+    state.batch_planned(planned)
 }
 
 fn named(text: &str) -> Rule {
@@ -174,6 +188,64 @@ fn applying_before_the_answer_waits_for_it() {
         assert_eq!(answer(&mut state), []);
         assert!(the_window(&state).can_apply());
     }
+}
+
+/// A folder on a server takes long to say what is in it: the names show, and 적용 waits for it.
+#[test]
+fn applying_waits_for_the_look_at_the_folders() {
+    let mut state = window();
+    template(&mut state, "{n} a");
+    assert_eq!(answer_without_the_folders(&mut state), []);
+    let window = the_window(&state);
+    assert!(!window.can_apply() && window.takes_apply());
+    let counts = window.preview.as_ref().expect("an answer").counts;
+    assert_eq!(
+        words::batch_summary(&counts),
+        "폴더에 같은 이름이 있는지 살펴보는 중입니다"
+    );
+    assert_eq!(state.batch_confirmed(), []);
+    assert!(the_window(&state).confirming && !the_window(&state).takes_apply());
+    // Another answer that knows no more changes nothing.
+    assert_eq!(answer_without_the_folders(&mut state), []);
+    assert!(the_window(&state).confirming);
+    let (spec, _) = the_submit(&answer(&mut state));
+    let JobSpec::RenameMany { items, .. } = spec else {
+        panic!("another job: {spec:?}");
+    };
+    assert_eq!(items.len(), 4);
+
+    // With nothing to do there is nothing to wait for.
+    let mut state = self::window();
+    template(&mut state, "{name}");
+    answer_without_the_folders(&mut state);
+    assert!(!the_window(&state).takes_apply());
+}
+
+/// The names could not be worked out: the window says so, and 적용 asks once more.
+#[test]
+fn a_worker_that_failed_is_asked_again() {
+    let mut state = window();
+    template(&mut state, "{n} b");
+    state.batch_confirmed();
+    let (id, number) = (the_window(&state).id, the_window(&state).number);
+    state.batch_failed(id, number - 1);
+    assert_eq!(words::batch_problem(the_window(&state)), None);
+    // Also while the name of a list of rules is asked for.
+    state.batch_keep();
+    assert!(matches!(state.modal(), Some(Modal::Name(_))));
+    state.batch_failed(id, number);
+    state.dialog_cancelled();
+    let window = the_window(&state);
+    assert!(!window.confirming && window.takes_apply());
+    let says = words::batch_problem(window).expect("why");
+    assert!(says.starts_with("새 이름을 계산하지 못했습니다"), "{says}");
+
+    assert_eq!(state.batch_confirmed(), []);
+    let window = the_window(&state);
+    assert_eq!(window.number, number + 1, "the worker is asked again");
+    assert_eq!(words::batch_problem(window), None);
+    let (spec, _) = the_submit(&answer(&mut state));
+    assert!(matches!(spec, JobSpec::RenameMany { .. }), "{spec:?}");
 }
 
 #[test]
@@ -301,10 +373,8 @@ fn preset(name: &str, text: &str) -> Preset {
 #[test]
 fn the_rules_are_kept_under_a_name_and_taken_again() {
     let mut state = window();
-    state.set_rename_settings(RenameSettings {
-        last: vec![named("{n}")],
-        presets: vec![preset("여행", "여행 {n}")],
-    });
+    let kept = vec![preset("여행", "여행 {n}")];
+    state.set_rename_settings(RenameSettings::new(vec![named("{n}")], kept));
     state.batch_taken(None);
     assert_eq!(the_window(&state).rules(), [named("{n}")]);
     assert!(state.batch_can_keep());
@@ -351,6 +421,45 @@ fn the_rules_are_kept_under_a_name_and_taken_again() {
     assert!(matches!(state.modal(), Some(Modal::Batch(_))));
 }
 
+/// With as many lists as there can be, a name for one more is refused for that; and one that another
+/// window forgot is no list to go back to.
+#[test]
+fn there_is_an_end_to_the_lists_that_are_kept() {
+    let mut state = window();
+    let all: Vec<Preset> = (0..MAX_PRESETS)
+        .map(|at| preset(&format!("목록 {at}"), "{n}"))
+        .collect();
+    state.set_rename_settings(RenameSettings::new(Vec::new(), all.clone()));
+    assert!(!state.batch_can_keep(), "no room for another");
+    state.batch_taken(Some(3));
+    assert!(state.batch_can_keep(), "that list takes them back");
+    state.batch_keep();
+    let refused = |state: &mut AppState, name: &str| {
+        assert_eq!(state.name_confirmed(name), []);
+        let Some(Modal::Name(dialog)) = state.modal() else {
+            panic!("the window for the name closed");
+        };
+        let NameCheck::Invalid(why) = dialog.check() else {
+            panic!("{name} is not refused");
+        };
+        why
+    };
+    assert_eq!(
+        refused(&mut state, "새 목록"),
+        "프리셋은 50개까지 저장할 수 있습니다"
+    );
+    assert_eq!(
+        refused(&mut state, "목록 4"),
+        "같은 이름의 프리셋이 이미 있습니다"
+    );
+    state.dialog_cancelled();
+
+    state.set_rename_settings(RenameSettings::new(Vec::new(), all[..10].to_vec()));
+    assert_eq!(the_window(&state).preset.as_deref(), Some("목록 3"));
+    state.set_rename_settings(RenameSettings::new(Vec::new(), all[4..].to_vec()));
+    assert_eq!(the_window(&state).preset, None);
+}
+
 #[test]
 fn the_menus_offer_the_rules_the_variables_and_the_lists() {
     let title = |item: &MenuItem| item.title.clone();
@@ -372,10 +481,8 @@ fn the_menus_offer_the_rules_the_variables_and_the_lists() {
         shown,
         [off("지난번에 쓴 규칙"), off("지금 규칙을 프리셋으로 저장…")]
     );
-    let some = RenameSettings {
-        last: vec![named("a")],
-        presets: vec![preset("여행", "a"), preset("영화", "b")],
-    };
+    let kept = vec![preset("여행", "a"), preset("영화", "b")];
+    let some = RenameSettings::new(vec![named("a")], kept);
     let menu = presets_menu(&some, true);
     let ids: Vec<&str> = menu.iter().map(|item| item.id.as_str()).collect();
     let last = menu.last().expect("items");

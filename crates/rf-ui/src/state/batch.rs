@@ -8,7 +8,7 @@ use rf_rename::Rule;
 
 use super::jobs::submit;
 use super::{AppState, Effect};
-use crate::batch::{Batch, Chosen, MAX_PRESETS, Planned};
+use crate::batch::{Batch, Chosen, Planned};
 use crate::dialogs::{Modal, NameDialog};
 use crate::pane::Row;
 use crate::settings::{Preset, RenameSettings};
@@ -30,6 +30,13 @@ impl AppState {
     /// Takes them as they were saved, or as another window changed them.
     pub fn set_rename_settings(&mut self, settings: RenameSettings) {
         self.shell.batch.settings = settings;
+        let kept = &self.shell.batch.settings;
+        let name = self.batch().and_then(|window| window.preset.as_deref());
+        let gone = name.is_some_and(|name| kept.presets.iter().all(|preset| preset.name != name));
+        // Another window forgot the list that these rules were taken from.
+        if gone && let Some(window) = self.batch_mut() {
+            window.preset = None;
+        }
     }
 
     /// Opens the window for what is selected in pane `side`, when that is more than one item with a
@@ -61,6 +68,14 @@ impl AppState {
         })
     }
 
+    fn batch_mut(&mut self) -> Option<&mut Batch> {
+        let mut windows = self.modal.iter_mut().chain(&mut self.later);
+        windows.find_map(|modal| match modal {
+            Modal::Batch(window) => Some(&mut **window),
+            _ => None,
+        })
+    }
+
     /// Changes the window with `change`, while it is the one the user works with.
     pub fn change_batch(&mut self, change: impl FnOnce(&mut Batch)) {
         if let Some(Modal::Batch(window)) = &mut self.modal {
@@ -70,11 +85,7 @@ impl AppState {
 
     /// What the worker found of the rules. 적용 that waited for it gives the names now.
     pub fn batch_planned(&mut self, planned: Planned) -> Vec<Effect> {
-        let mut windows = self.modal.iter_mut().chain(&mut self.later);
-        let window = windows.find_map(|modal| match modal {
-            Modal::Batch(window) => Some(window),
-            _ => None,
-        });
+        let window = self.batch_mut();
         if window.is_some_and(|window| window.answer(planned)) {
             return self.batch_confirmed();
         }
@@ -82,13 +93,13 @@ impl AppState {
     }
 
     /// No worker could work out what the rules number `number` of the window `id` do: 적용 waits for
-    /// it no more.
+    /// it no more, and asks again when it is chosen.
     pub fn batch_failed(&mut self, id: u64, number: u64) {
-        self.change_batch(|window| {
-            if window.id == id && window.number == number {
-                window.confirming = false;
-            }
-        });
+        let window = self.batch_mut();
+        if let Some(window) = window.filter(|window| window.id == id && window.number == number) {
+            window.confirming = false;
+            window.failed = true;
+        }
     }
 
     /// 적용 (or Enter) in the window: it closes, and a job gives the items their new names. While the
@@ -99,6 +110,9 @@ impl AppState {
             return Vec::new();
         };
         if !window.can_apply() {
+            if window.failed {
+                window.asks_again();
+            }
             window.confirming = window.takes_apply();
             return Vec::new();
         }
@@ -137,7 +151,7 @@ impl AppState {
         let settings = self.rename_settings();
         self.batch().is_some_and(|window| {
             // The list they were taken from takes them back.
-            let kept = settings.presets.len() < MAX_PRESETS || window.preset.is_some();
+            let kept = !settings.is_full() || window.preset.is_some();
             kept && !window.drafts.is_empty() && window.odd().is_none()
         })
     }
@@ -166,17 +180,19 @@ impl AppState {
             self.close();
             return Vec::new();
         };
-        let presets = &mut self.shell.batch.settings.presets;
+        let settings = &mut self.shell.batch.settings;
+        let full = settings.is_full();
+        let presets = &mut settings.presets;
         let same = presets.iter().position(|preset| preset.name == name);
         match same {
             Some(at) if taken.as_deref() == Some(name) => presets[at].rules = rules,
-            None if presets.len() < MAX_PRESETS => presets.push(Preset {
+            None if !full => presets.push(Preset {
                 name: name.to_owned(),
                 rules,
             }),
             _ => {
                 if let Some(Modal::Name(dialog)) = &mut self.modal {
-                    dialog.refuse_preset();
+                    dialog.refuse_preset(same.is_none());
                 }
                 return Vec::new();
             }

@@ -14,7 +14,9 @@
 //! aside, and once more when the names go on being given. So a folder tells how far a ring is: in the
 //! middle of one a single name is free, and where that is says what has its name already
 //! ([`settle`]). With no item aside the ring is as it was when it was not to go on yet, and else it is
-//! done. A ring that cannot be finished is taken back, all of it.
+//! done. A ring that cannot be finished is taken back, all of it. Where someone took items of it away
+//! meanwhile, more names are free, and what cannot be told keeps the name it has: none gets one that it
+//! was not to have.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -40,9 +42,9 @@ use crate::undo::{MovedItem, UndoRecord};
 /// The names that a job has given, each by the path its item had before.
 pub(super) type Given = HashMap<VPath, OsString>;
 
-/// How often a ring is tried to be finished or taken back, when something holds one of its items for a
-/// moment, and how long after the last time.
-const TRIES: u32 = 5;
+/// How often it is waited, for all the rings that are finished or taken back in one go, for something that
+/// holds one of their items for a moment, and how long each time.
+const WAITS: u32 = 4;
 const TRY_AGAIN: Duration = Duration::from_millis(100);
 
 /// Gives `items` their new names. `before` has the rings of the runs of this job that were cut off, and
@@ -61,13 +63,13 @@ pub(crate) fn run_rename_many(ctx: &mut Ctx<'_>, items: &[NewName], before: Opti
     names.record(ctx);
 }
 
-/// Gives back the names that a job has changed. An item that has its old name already was given it by a
-/// run that was cut off, and is in the record as the others are.
+/// Gives back the names that a job has changed. One that was cut off goes on as a job of its own
+/// (`IncompleteJob::rest`).
 ///
 /// What cannot get its old name back keeps the new one, and what is in it is still looked for there.
 /// The record gives the names forth again.
 pub(super) fn undo(ctx: &mut Ctx<'_>, items: &[MovedItem]) {
-    Names::give(ctx, taken_back(items), Some(&[]), false).record(ctx);
+    Names::give(ctx, taken_back(items), None, false).record(ctx);
 }
 
 /// What takes back `items`, each of which has its name in the folder it was in before any of them got one.
@@ -112,7 +114,7 @@ struct Turn {
     /// What the first is called meanwhile.
     aside: VPath,
     /// The first of `items` after the one aside that has its new name, with all that come after it.
-    reached: usize,
+    reached: Option<usize>,
 }
 
 /// Items one of which is to get the name of the one before it.
@@ -134,7 +136,7 @@ struct Names {
     /// The folders that this run gave names, by the paths they had right before.
     folders: Given,
     /// The items that are not there.
-    gone: Vec<VPath>,
+    gone: HashSet<VPath>,
     /// How many items stepped aside.
     asides: u64,
 }
@@ -174,7 +176,11 @@ impl Names {
         before: Option<&[Ring]>,
         check: bool,
     ) -> ControlFlow<()> {
-        let mut groups = self.by_folder();
+        let (mut groups, again) = self.by_folder();
+        for item in again {
+            let path = self.items[item].path.clone();
+            self.miss(ctx, item, &path.parent().unwrap_or(path));
+        }
         let mut totals = Totals::default();
         if let Some(rings) = before {
             for group in groups.iter_mut().rev() {
@@ -188,6 +194,14 @@ impl Names {
         }
         for group in &mut groups {
             self.plan(ctx, group, check, &mut totals)?;
+        }
+        if let Some(journal) = ctx.env.journal.filter(|_| !self.gone.is_empty()) {
+            // Others get their names then, and a run that goes on could take one of them for it. The
+            // journal's own error handler has the failure.
+            let _ = journal.append_durable(Record::Gone {
+                job: ctx.id,
+                items: self.gone.iter().cloned().collect(),
+            });
         }
         ctx.planned(totals);
         for level in groups.chunk_by(|one, next| one.depth == next.depth) {
@@ -219,14 +233,21 @@ impl Names {
         Continue(())
     }
 
-    /// The items by their folders, the deepest first.
-    fn by_folder(&self) -> Vec<Group> {
+    /// The items by their folders, the deepest first, and those that are there twice: the first counts, and
+    /// then nobody has that name any more.
+    fn by_folder(&self) -> (Vec<Group>, Vec<usize>) {
+        let mut seen = HashSet::with_capacity(self.items.len());
+        let mut again = Vec::new();
         let mut groups: Vec<Group> = Vec::new();
         let mut known: HashMap<VPath, usize> = HashMap::new();
         for (number, item) in self.items.iter().enumerate() {
             let Some(folder) = item.path.parent() else {
                 continue;
             };
+            if !seen.insert(&item.path) {
+                again.push(number);
+                continue;
+            }
             let at = *known.entry(folder).or_insert_with_key(|folder| {
                 groups.push(Group {
                     folder: folder.clone(),
@@ -240,7 +261,19 @@ impl Names {
             groups[at].items.push(number);
         }
         groups.sort_by_key(|group| Reverse(group.depth));
-        groups
+        (groups, again)
+    }
+
+    /// The item number `item` is not in `folder`, where its folder is now: what has its name there, if
+    /// anything, is another.
+    fn miss(&self, ctx: &mut Ctx<'_>, item: usize, folder: &VPath) {
+        let NewName { path, name } = &self.items[item];
+        let from = path.file_name().and_then(|name| folder.join(name).ok());
+        let from = from.unwrap_or_else(|| path.clone());
+        let gone = io::Error::from(io::ErrorKind::NotFound);
+        let failed = Failed::new(Stage::Plan, Error::io("stat", from.clone(), gone));
+        let failure = failed.record(Some(&from), folder.join(name).ok().as_ref());
+        ctx.report.failures.push(failure);
     }
 
     /// Finds what the runs before this one did in the folder of `group`, `rings` among it, and takes it
@@ -262,53 +295,88 @@ impl Names {
         let provider = match there {
             Attempt::Done(provider) => provider,
             Attempt::Skipped => {
-                // Each of the items says so.
                 ctx.report.failures.truncate(failures);
+                let mut unseen = false;
+                for ring in rings.iter().filter(|ring| ring.folder == group.folder) {
+                    // Nobody can tell whether its first item is aside.
+                    let gone = io::Error::from(io::ErrorKind::NotFound);
+                    let failed = left_aside(Error::io("stat", group.at.clone(), gone));
+                    let (aside, back) = ends(ring, &group.at);
+                    let failure = failed.record(aside.as_ref(), back.as_ref());
+                    ctx.report.failures.push(failure);
+                    unseen = true;
+                }
+                if unseen {
+                    ctx.stop(Stopped::Aborted);
+                    return Break(());
+                }
+                // Each of the items says so.
                 return Continue(());
             }
             Attempt::Stop => return Break(()),
         };
-        let mut done = Vec::new();
-        let numbers: HashMap<_, _> = group
-            .items
-            .iter()
-            .filter_map(|item| Some((self.items[*item].path.file_name()?, *item)))
-            .collect();
-        for ring in rings.iter().filter(|ring| ring.folder == group.folder) {
-            let ring = Ring {
-                at: group.at.clone(),
-                ..ring.clone()
-            };
-            if settle_in_turn(ctx, &ring).is_err() {
-                ctx.stop(Stopped::Aborted);
-                return Break(());
-            }
-            if ring.forth {
-                let names = ring.names.iter().rev();
-                done.extend(names.filter_map(|(old, _)| numbers.get(OsStr::new(old)).copied()));
-            }
-        }
-        let round: HashSet<_> = done.iter().copied().collect();
-        group.items.retain(|item| !round.contains(item));
-        group.folding = folding(&*provider, &group.at);
         let is_there = |name: &OsStr| {
             let entry = group.at.join(name).map(|path| provider.stat(&path));
             // One that cannot be looked at is there.
             !matches!(entry, Ok(Err(error)) if error.kind() == ErrorKind::NotFound)
         };
-        let (_, rows) = self.arrange(group);
-        for row in rows.iter().filter(|row| row.ends) {
-            // From the end on each has its name, down to the one whose old name nobody has got yet.
-            if !is_there(OsStr::new(&self.items[row.items[0]].name)) {
-                continue;
+        let mut done = Vec::new();
+        // Those that someone took away.
+        let mut lost = Vec::new();
+        let numbers: HashMap<_, _> = group
+            .items
+            .iter()
+            .filter_map(|item| Some((self.items[*item].path.file_name()?, *item)))
+            .collect();
+        let mut waits = WAITS;
+        for ring in rings.iter().filter(|ring| ring.folder == group.folder) {
+            let ring = Ring {
+                at: group.at.clone(),
+                ..ring.clone()
+            };
+            if settle_in_turn(ctx, &ring, &mut None, &mut waits).is_err() {
+                ctx.stop(Stopped::Aborted);
+                return Break(());
             }
-            let old = |item: &usize| self.items[*item].path.file_name().is_none_or(is_there);
-            if let Some(last) = row.items.iter().position(|item| !old(item)) {
-                done.extend(&row.items[..=last]);
+            for (old, new) in ring.names.iter().rev().filter(|_| ring.forth) {
+                if let Some(item) = numbers.get(OsStr::new(old)) {
+                    let ends = if is_there(OsStr::new(new)) {
+                        &mut done
+                    } else {
+                        &mut lost
+                    };
+                    ends.push(*item);
+                }
             }
         }
-        let all: HashSet<_> = done.iter().copied().collect();
+        let round: HashSet<_> = done.iter().chain(&lost).copied().collect();
+        group.items.retain(|item| !round.contains(item));
+        group.folding = folding(&*provider, &group.at);
+        let (_, rows) = self.arrange(group);
+        for row in rows.iter().filter(|row| row.ends) {
+            let old = |item: &usize| self.items[*item].path.file_name().is_none_or(is_there);
+            let free = |at: &usize| !old(&row.items[*at]);
+            // From the end on each has its name, down to the one whose old name nobody has got yet.
+            let mut reached = 0;
+            if is_there(OsStr::new(&self.items[row.items[0]].name)) {
+                let Some(last) = (0..row.items.len()).find(free) else {
+                    continue;
+                };
+                reached = last + 1;
+                done.extend(&row.items[..reached]);
+            }
+            // With another name free someone took an item away, and it is not known which of those up to
+            // that has which name. The others still have their old ones.
+            if let Some(first) = (reached..row.items.len()).rfind(free) {
+                lost.extend(&row.items[reached..=first]);
+            }
+        }
+        let all: HashSet<_> = done.iter().chain(&lost).copied().collect();
         group.items.retain(|item| !all.contains(item));
+        for item in lost {
+            self.miss(ctx, item, &group.at);
+            self.gone.insert(self.items[item].path.clone());
+        }
         for item in done {
             self.give_name(item);
         }
@@ -362,7 +430,7 @@ impl Names {
                 Attempt::Skipped => {
                     let failure = ctx.report.failures.last();
                     if failure.is_some_and(|failure| failure.stage == Stage::Plan) {
-                        self.gone.push(path.clone());
+                        self.gone.insert(path.clone());
                     }
                 }
                 Attempt::Stop => return Break(()),
@@ -462,7 +530,7 @@ impl Names {
                 forth: false,
             },
             aside: group.at.join(aside).ok()?,
-            reached: items.len(),
+            reached: Some(items.len()),
             items,
         })
     }
@@ -504,7 +572,11 @@ impl Names {
                 }
                 Err(Some(failed)) => {
                     self.refuse(ctx, &turn, failed);
-                    self.take_back(ctx, VecDeque::from([turn]))?;
+                    if self.take_back(ctx, VecDeque::from([turn])).is_break() {
+                        // Nothing more is done, and none of the others is to stay aside for that.
+                        let _ = self.take_back(ctx, out);
+                        return Break(());
+                    }
                 }
                 Err(None) => {
                     out.push_front(turn);
@@ -527,7 +599,7 @@ impl Names {
             };
             let from = if at == 0 { &turn.aside } else { from };
             match step(ctx, from, to, true) {
-                Attempt::Done(()) => turn.reached = at,
+                Attempt::Done(()) => turn.reached = Some(at),
                 Attempt::Skipped => return Err(Some(at)),
                 Attempt::Stop => return Err(None),
             }
@@ -549,13 +621,17 @@ impl Names {
                 ctx.report.failures.push(failure);
             }
         }
-        // The one aside is told by the name it has.
+        // The one aside is told by the names it has and is to have, or trying again would give it that
+        // of the app.
         if failed == 0
-            && let Some(Way { from, .. }) = &self.ways[turn.items[0]]
+            && let Some(Way { from, to, .. }) = &self.ways[turn.items[0]]
         {
-            let told = ctx.report.failures.iter_mut();
-            for failure in told.filter(|failure| failure.source.as_ref() == Some(&turn.aside)) {
-                failure.source = Some(from.clone());
+            let aside = Some(&turn.aside);
+            for failure in &mut ctx.report.failures {
+                if failure.source.as_ref() == aside || failure.target.as_ref() == aside {
+                    failure.source = Some(from.clone());
+                    failure.target = Some(to.clone());
+                }
             }
         }
     }
@@ -570,8 +646,9 @@ impl Names {
             note_rings(ctx, &turns);
         }
         let mut flow = Continue(());
-        for turn in turns {
-            if settle_in_turn(ctx, &turn.ring).is_err() {
+        let mut waits = WAITS;
+        for mut turn in turns {
+            if settle_in_turn(ctx, &turn.ring, &mut turn.reached, &mut waits).is_err() {
                 self.stays_aside(ctx, &turn);
                 flow = Break(());
             }
@@ -589,12 +666,9 @@ impl Names {
         let told = &mut ctx.report.failures;
         told.retain(|failure| failure.source.as_ref() != first);
         let provider = ctx.provider(&ring.at);
-        let free = provider.and_then(|provider| how_far(&*provider, ring));
-        let reached = match free {
-            Ok(Some(0)) => turn.items.len(),
-            Ok(Some(free)) => free,
-            Ok(None) | Err(_) => turn.reached,
-        };
+        let reached = provider.and_then(|provider| how_far(&*provider, ring, turn.reached));
+        let reached = reached.ok().flatten().or(turn.reached);
+        let reached = reached.unwrap_or(turn.items.len());
         for item in turn.items.iter().skip(reached.max(1)).rev() {
             self.give_name(*item);
         }
@@ -680,29 +754,41 @@ fn step(ctx: &mut Ctx<'_>, from: &VPath, to: &VPath, in_ring: bool) -> Attempt<(
     })
 }
 
-/// [`settle`]s `ring`, trying again for a while, and waiting for its drive as a step of the job does. When
-/// that is not to be, the report says where the item is that stays aside.
-fn settle_in_turn(ctx: &mut Ctx<'_>, ring: &Ring) -> Result<(), ()> {
-    let aside = ring.at.join(&ring.aside).ok();
-    let back = ring
-        .names
-        .first()
-        .and_then(|(old, _)| ring.at.join(old).ok());
-    let failed = |error| Failed::new(Stage::Rename, error).because(FailureReason::LeftAside);
+/// Where the first item of `ring`, whose folder is at `at` now, is while it is aside, and where it was.
+fn ends(ring: &Ring, at: &VPath) -> (Option<VPath>, Option<VPath>) {
+    let first = ring.names.first();
+    let back = first.and_then(|(old, _)| at.join(old).ok());
+    (at.join(&ring.aside).ok(), back)
+}
+
+fn left_aside(error: Error) -> Failed {
+    Failed::new(Stage::Rename, error).because(FailureReason::LeftAside)
+}
+
+/// [`settle`]s `ring`, trying again as often as `waits` still allows, and waiting for its drive as a step
+/// of the job does. When that is not to be, the report says where the item is that stays aside.
+fn settle_in_turn(
+    ctx: &mut Ctx<'_>,
+    ring: &Ring,
+    reached: &mut Option<usize>,
+    waits: &mut u32,
+) -> Result<(), ()> {
+    let (aside, back) = ends(ring, &ring.at);
     let settled = ctx.attempt(ERRORS, aside.as_ref(), back.as_ref(), |ctx| {
-        let provider = ctx.provider(&ring.at).map_err(failed)?;
-        let mut tries = 1;
+        let provider = ctx.provider(&ring.at).map_err(left_aside)?;
         loop {
-            match settle(&*provider, ring) {
-                Ok(()) => return Ok(()),
-                // Nor is it aside.
-                Err(error) if ctx.is_gone(&error) => return Ok(()),
-                Err(error) if tries == TRIES || error.kind() == ErrorKind::NotFound => {
-                    return Err(failed(error));
-                }
-                Err(_) => {}
+            let Err(error) = settle(&*provider, ring, reached) else {
+                return Ok(());
+            };
+            let gone = ctx.is_gone(&error);
+            if gone && matches!(is_there(&*provider, ring, &ring.aside), Ok(false)) {
+                // Someone took all of them away, the one aside as well.
+                return Ok(());
             }
-            tries += 1;
+            if *waits == 0 || error.kind() == ErrorKind::NotFound {
+                return Err(left_aside(error));
+            }
+            *waits -= 1;
             thread::sleep(TRY_AGAIN);
         }
     });
@@ -710,7 +796,7 @@ fn settle_in_turn(ctx: &mut Ctx<'_>, ring: &Ring) -> Result<(), ()> {
         Attempt::Done(()) => Ok(()),
         Attempt::Skipped => Err(()),
         Attempt::Stop => {
-            let failure = failed(Error::Cancelled).record(aside.as_ref(), back.as_ref());
+            let failure = left_aside(Error::Cancelled).record(aside.as_ref(), back.as_ref());
             ctx.report.failures.push(failure);
             Err(())
         }
@@ -718,11 +804,18 @@ fn settle_in_turn(ctx: &mut Ctx<'_>, ring: &Ring) -> Result<(), ()> {
 }
 
 /// Sees that no item of `ring` stays aside: it gives the names that are missing, or gives back those that
-/// are given, whichever way the ring was going. Nothing is to be done when none is aside.
-pub(crate) fn settle(provider: &dyn Provider, ring: &Ring) -> rf_core::Result<()> {
+/// are given, whichever way the ring was going. Nothing is to be done when none is aside, and one that
+/// someone took away meanwhile is passed over. `reached` is what the job knows of how far it is
+/// ([`Turn::reached`]), if it does.
+///
+/// Fails with `NotFound` when there is no telling, for nothing of the ring is there: its drive may not be.
+pub(crate) fn settle(
+    provider: &dyn Provider,
+    ring: &Ring,
+    reached: &mut Option<usize>,
+) -> rf_core::Result<()> {
     let names = &ring.names;
     if !is_there(provider, ring, &ring.aside)? {
-        // Or the drive is not there, and nothing is.
         for (old, _) in names {
             if is_there(provider, ring, old)? {
                 return Ok(());
@@ -731,7 +824,7 @@ pub(crate) fn settle(provider: &dyn Provider, ring: &Ring) -> rf_core::Result<()
         let gone = io::Error::from(io::ErrorKind::NotFound);
         return Err(Error::io("rename", ring.at.clone(), gone));
     }
-    let Some(free) = how_far(provider, ring)? else {
+    let Some(from) = how_far(provider, ring, *reached)? else {
         let taken = io::Error::from(io::ErrorKind::AlreadyExists);
         return Err(Error::io("rename", ring.at.clone(), taken));
     };
@@ -739,31 +832,59 @@ pub(crate) fn settle(provider: &dyn Provider, ring: &Ring) -> rf_core::Result<()
         let (from, to) = (ring.at.join(from)?, ring.at.join(to)?);
         provider.rename(&from, &to, RenameMode::NoReplace)
     };
-    // Those from `free` on have their new names; when it is the first, none has.
-    let given = if free == 0 { names.len() } else { free };
+    let mut step = |from: &str, to: &str, now: usize| match rename(from, to) {
+        Ok(()) => {
+            *reached = Some(now);
+            Ok(())
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    };
     let (first, first_new) = &names[0];
     if ring.forth {
-        for (old, new) in names[1..given].iter().rev() {
-            rename(old, new)?;
+        for at in (1..from).rev() {
+            step(&names[at].0, &names[at].1, at)?;
         }
         rename(&ring.aside, first_new)
     } else {
-        for (old, new) in &names[given..] {
-            rename(new, old)?;
+        for (at, (old, new)) in names.iter().enumerate().skip(from) {
+            step(new, old, at + 1)?;
         }
         rename(&ring.aside, first)
     }
 }
 
-/// Which of the old names of `ring`, whose first item is aside, nobody has: the last one of them. `None` when
-/// each is taken, one by another item.
-fn how_far(provider: &dyn Provider, ring: &Ring) -> rf_core::Result<Option<usize>> {
-    for (at, (old, _)) in ring.names.iter().enumerate().rev() {
+/// The first item of `ring`, whose first is aside, that has its new name: all after it have theirs too. It
+/// is their number when none has. `None` when each of the old names is taken, one of them by another item.
+///
+/// A single free name says it. With more of them free someone took items away, and it is as the job
+/// `knows`. Where that is not known, an item that may have got its name is taken to have it, unless the
+/// first name is free on the way back: then none may have any.
+fn how_far(
+    provider: &dyn Provider,
+    ring: &Ring,
+    knows: Option<usize>,
+) -> rf_core::Result<Option<usize>> {
+    let mut free = Vec::new();
+    for (at, (old, _)) in ring.names.iter().enumerate() {
         if !is_there(provider, ring, old)? {
-            return Ok(Some(at));
+            free.push(at);
         }
     }
-    Ok(None)
+    let none = ring.names.len();
+    Ok(match free[..] {
+        [] => None,
+        [0] => Some(none),
+        [free] => Some(free),
+        [first, .., last] => {
+            let guess = if first == 0 && !ring.forth {
+                none
+            } else {
+                last
+            };
+            Some(knows.unwrap_or(guess))
+        }
+    })
 }
 
 fn is_there(provider: &dyn Provider, ring: &Ring, name: &str) -> rf_core::Result<bool> {
@@ -778,40 +899,54 @@ fn is_there(provider: &dyn Provider, ring: &Ring, name: &str) -> rf_core::Result
 pub(crate) fn settle_all(vfs: &Vfs, rings: &[Ring]) {
     for ring in rings {
         if let Ok(provider) = vfs.provider(&ring.at) {
-            let _ = settle(&*provider, ring);
+            let _ = settle(&*provider, ring, &mut None);
         }
     }
 }
 
 /// [`settle_all`] for a job that is not to run again: an item whose names are both taken gets a numbered
-/// one, so that it does not stay under the name of the app.
-pub(crate) fn let_go(vfs: &Vfs, rings: &[Ring]) {
+/// one, so that it does not stay under the name of the app. `false` when one may stay so all the same, for
+/// its drive is not there or something holds it.
+pub(crate) fn let_go(vfs: &Vfs, rings: &[Ring]) -> bool {
+    let mut waits = WAITS;
+    let mut all = true;
     for ring in rings {
-        let Ok(provider) = vfs.provider(&ring.at) else {
-            continue;
+        let provider = vfs.provider(&ring.at);
+        all &= provider.is_ok_and(|provider| let_one_go(&*provider, ring, &mut waits));
+    }
+    all
+}
+
+fn let_one_go(provider: &dyn Provider, ring: &Ring, waits: &mut u32) -> bool {
+    loop {
+        let Err(error) = settle(provider, ring, &mut None) else {
+            return true;
         };
-        let taken = settle(&*provider, ring);
-        let Some((old, _)) = ring.names.first().filter(|_| taken.is_err()) else {
-            continue;
+        let stays = matches!(error.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound);
+        if stays || *waits == 0 {
+            break;
+        }
+        *waits -= 1;
+        thread::sleep(TRY_AGAIN);
+    }
+    let (Some(aside), Some((old, _))) = (ends(ring, &ring.at).0, ring.names.first()) else {
+        return false;
+    };
+    let Ok(entry) = provider.stat(&aside) else {
+        return false;
+    };
+    let is_dir = entry.kind == EntryKind::Dir;
+    for number in 2..=MAX_NUMBERED {
+        let name = numbered_name(OsStr::new(old), number, is_dir, rf_core::Os::CURRENT);
+        let Ok(to) = ring.at.join(name) else {
+            return false;
         };
-        let Ok(aside) = ring.at.join(&ring.aside) else {
-            continue;
-        };
-        let is_dir = match provider.stat(&aside) {
-            Ok(entry) => entry.kind == EntryKind::Dir,
-            Err(_) => continue,
-        };
-        for number in 2..=MAX_NUMBERED {
-            let name = numbered_name(OsStr::new(old), number, is_dir, rf_core::Os::CURRENT);
-            let Ok(to) = ring.at.join(name) else {
-                break;
-            };
-            match provider.rename(&aside, &to, RenameMode::NoReplace) {
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-                _ => break,
-            }
+        match provider.rename(&aside, &to, RenameMode::NoReplace) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            renamed => return renamed.is_ok(),
         }
     }
+    false
 }
 
 /// How the file system of `folder` tells names apart.

@@ -146,6 +146,7 @@ mod batch;
 mod beside;
 pub mod clipboard;
 mod collections;
+mod composed;
 mod document;
 mod drops;
 mod eject;
@@ -185,6 +186,7 @@ pub use asked::{MOST_PLACES, hear_others};
 use clipboard::{Clipper, Done, OsClipboard};
 use collections::KeptCollections;
 pub use collections::LastCollections;
+use composed::Composed;
 use drops::{DropTarget, WindowDrops};
 use formats::WrittenBy;
 pub(crate) use formats::write_by;
@@ -1786,8 +1788,12 @@ fn winit_mouse_button(state: ElementState, button: MouseButton, id: WindowId) ->
 /// that closes the menu does nothing else.
 fn watch_winit_events(window: &MainWindow, id: WindowId) {
     let mut held = HeldKeys::default();
+    let mut composed = Composed::default();
     window.window().on_winit_window_event(move |window, event| {
         held.before(window, event);
+        if composed.before(window, event) {
+            return EventResult::PreventDefault;
+        }
         if pressed_by_user(event) {
             windows::user_pressed();
         }

@@ -17706,6 +17706,23 @@ fn the_names_window_is_worked_with_the_keys_alone() {
     assert_eq!(keys(&names, &[Key::Tab, Key::Escape]), ["cancelled"]);
 }
 
+/// The last syllable is still being composed as the user goes for `{ }`: it is in the text before the
+/// menu opens, and the variable goes after it (`controller::composed` puts it there).
+#[test]
+fn a_syllable_being_composed_stays_when_the_variables_are_asked_for() {
+    let names = NamesWindow::over(window(), &["a.txt", "b.txt"], RuleKind::Name);
+    commit_composition(&names.window, "여");
+    compose(&names.window, "러");
+    assert_eq!(names.calls.take(), ["edited 0 여"]);
+    commit_composition(&names.window, "러");
+    let braces = names.one("변수 넣기", AccessibleRole::Button);
+    click_on(&names.window, &braces);
+    assert_eq!(
+        names.calls.take(),
+        ["edited 0 여러", "menu batch-variables:6"]
+    );
+}
+
 /// A rule whose fields are choices and boxes, and Enter once nothing is in the way.
 #[test]
 fn choices_boxes_and_enter_in_the_names_window() {
@@ -17733,7 +17750,7 @@ fn choices_boxes_and_enter_in_the_names_window() {
     assert_eq!(names.calls.take(), ["flip 0"]);
     // What it says for those who hear it.
     let row = &labelled(&names.window, "a.txt", AccessibleRole::ListItem)[0];
-    assert_eq!(row.accessible_description().as_deref(), Some("a.txt"));
+    assert_eq!(row.accessible_description().as_deref(), Some(""));
     names.change(|batch| {
         batch.remove();
         batch.add(RuleKind::Name);
@@ -17741,7 +17758,7 @@ fn choices_boxes_and_enter_in_the_names_window() {
     });
     let row = &labelled(&names.window, "a.txt", AccessibleRole::ListItem)[0];
     let says = row.accessible_description().expect("what becomes of it");
-    assert!(says.starts_with("하나.txt, "), "{says}");
+    assert!(says.starts_with("새 이름: 하나.txt, "), "{says}");
     names.calls.take();
 
     // A rule without fields, chosen from the menu of 규칙 추가, leaves the keys with the rules.

@@ -642,6 +642,7 @@ fn incomplete(id: u64) -> rf_jobs::IncompleteJob {
         places: Vec::new(),
         given: Vec::new(),
         rings: Vec::new(),
+        gone: Vec::new(),
         unswept: Vec::new(),
     }
 }
@@ -891,6 +892,63 @@ fn a_failed_rename_says_why_and_a_failed_copy_lists_its_items() {
         report.outcome = Outcome::Cancelled;
     });
     assert_eq!(effects, []);
+}
+
+/// A job that gives many names is told of as others of many items are: each that failed is listed and can
+/// be tried again, and the job is among those that ended.
+#[test]
+fn many_names_that_failed_are_all_listed() {
+    let names = ["a.txt", "b.txt", "c.txt"];
+    let mut state = ready(names.map(file).to_vec(), vec![]);
+    let new_name = |name: &str| rf_jobs::NewName {
+        path: in_a(name),
+        name: format!("new {name}"),
+    };
+    let spec = JobSpec::RenameMany {
+        items: names.map(new_name).to_vec(),
+        before: None,
+    };
+    let effects = finish(&mut state, 1, &spec, JobWork::Rename, |report| {
+        report.outcome = Outcome::CompletedWithErrors;
+        report.done.files = 1;
+        for name in ["a.txt", "c.txt"] {
+            report.failures.push(ItemFailure {
+                target: Some(in_a(&format!("new {name}"))),
+                stage: Stage::Rename,
+                ..failure(in_a(name), ErrorKind::PermissionDenied, None)
+            });
+        }
+    });
+    let (token, text, action) = the_toast(&effects);
+    assert_eq!(
+        (text.as_str(), action.as_str()),
+        ("항목 2개를 처리하지 못했습니다", "자세히")
+    );
+    assert_eq!(state.toast_clicked(token), []);
+    let Some(Modal::Failures(failures)) = state.modal() else {
+        panic!("the failed items");
+    };
+    assert_eq!(failures.lines.len(), 2);
+    let again = failures.retry.as_ref().expect("another try").spec.clone();
+    let items = ["a.txt", "c.txt"].map(new_name).to_vec();
+    assert_eq!(
+        again,
+        JobSpec::RenameMany {
+            items,
+            before: None
+        }
+    );
+    state.dialog_cancelled();
+    let rows = state.recent_rows();
+    assert_eq!((rows.len(), rows[0].ok), (1, false));
+
+    // One that went on after the app had ended counts the names that were given before that.
+    let effects = finish(&mut state, 2, &spec, JobWork::Rename, |report| {
+        report.done.files = 1;
+        report.skipped = 2;
+    });
+    assert_eq!(the_toast(&effects).1, words::renamed(3));
+    assert_eq!(state.recent_rows().len(), 2);
 }
 
 #[test]

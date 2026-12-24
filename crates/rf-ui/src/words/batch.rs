@@ -5,7 +5,7 @@ use rf_jobs::IssueKind;
 use rf_rename::{Act, Outcome, Place, Problem, Variable};
 
 use super::issue_kind;
-use crate::batch::{Batch, Counts, Draft, Field, RowPlan, RuleKind, Trouble};
+use crate::batch::{Batch, Counts, Draft, Field, MAX_PRESETS, RowPlan, RuleKind, Trouble};
 use crate::i18n::{count, t, t_static};
 
 /// How many items the window is about, beside its title.
@@ -191,8 +191,8 @@ fn rule_problem(problem: &Problem) -> String {
     }
 }
 
-/// Why no rule is followed, if that is so: the first rule that is wrong. With one rule alone it is
-/// clear which.
+/// Why no rule is followed, if that is so: the first rule that is wrong, or that nobody worked the names
+/// out. With one rule alone it is clear which.
 pub fn batch_problem(batch: &Batch) -> Option<String> {
     let of_rule = |at: usize, why: String| {
         if batch.drafts.len() < 2 {
@@ -218,8 +218,12 @@ pub fn batch_problem(batch: &Batch) -> Option<String> {
         );
         return Some(of_rule(at, why));
     }
-    let (at, problem) = batch.problems.first()?;
-    Some(of_rule(*at, rule_problem(problem)))
+    if let Some((at, problem)) = batch.problems.first() {
+        return Some(of_rule(*at, rule_problem(problem)));
+    }
+    batch
+        .failed
+        .then(|| t_static("batch-sum-failed").to_owned())
 }
 
 /// What becomes of the items, below the table.
@@ -229,6 +233,9 @@ pub fn batch_summary(counts: &Counts) -> String {
     }
     if counts.troubles > 0 {
         return t("batch-sum-troubles", &[("count", count(counts.troubles))]);
+    }
+    if counts.looking && counts.changes > 0 {
+        return t_static("batch-sum-looking").to_owned();
     }
     let mut said = if counts.changes > 0 {
         t("batch-sum-changes", &[("count", count(counts.changes))])
@@ -258,7 +265,7 @@ pub fn batch_row_note(row: &RowPlan) -> String {
         }
         (None, Outcome::NotText) => t_static("batch-row-not-text"),
         (None, Outcome::Reading) => t_static("batch-row-reading"),
-        (None, Outcome::Same | Outcome::New(_)) => "",
+        (None, Outcome::Same | Outcome::New(_) | Outcome::Bare(_)) => "",
     };
     said.to_owned()
 }
@@ -286,4 +293,9 @@ pub fn preset_title() -> &'static str {
 /// Another preset has the name.
 pub fn preset_name_taken() -> &'static str {
     t_static("batch-preset-taken")
+}
+
+/// There are as many presets as the app keeps.
+pub fn presets_full() -> String {
+    t("batch-preset-full", &[("most", count(MAX_PRESETS))])
 }

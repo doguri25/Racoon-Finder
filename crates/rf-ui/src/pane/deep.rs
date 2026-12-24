@@ -560,6 +560,7 @@ impl Tab {
         // The cursor nobody moved stays on the first row, whatever comes before it.
         let untouched = self.selection.user_cursor().is_none() && self.selection.is_empty();
         if untouched && self.pending_select.is_empty() {
+            self.looks_new();
             self.selection.place_cursor(0, &self.visible);
         }
         true

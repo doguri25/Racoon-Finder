@@ -616,6 +616,327 @@ fn a_name_that_someone_takes_meanwhile_is_not_replaced() {
     }
 }
 
+/// The names of the items of `root` by what is in them.
+fn by_content(root: &Path) -> BTreeMap<String, String> {
+    let nodes = tree(root).into_iter();
+    nodes
+        .filter_map(|(path, node)| match node {
+            Node::File(content) => Some((String::from_utf8(content).unwrap(), path)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Someone takes an item of a ring away at any point of it: none of the others stays aside, and each has its
+/// old name or its new one.
+#[test]
+fn an_item_that_is_taken_away_leaves_none_aside() {
+    let items = [("1", "2"), ("2", "3"), ("3", "4"), ("4", "1")];
+    for held in ["1", "4", "3", "2"] {
+        for gone in ["1", "2", "3", "4"] {
+            let told = format!("{gone} goes when {held} is to be renamed");
+            let f = fx();
+            files(&f.src, &["1", "2", "3", "4"]);
+            let path = v(f.src.join(held));
+            let disk = FaultyProvider::local(vec![Fault::HoldAtRename { path }]);
+            let (engine, events) = engine(&f, &disk);
+            let id = engine.submit(names(&f.src, &items));
+            assert!(disk.wait_held(WAIT));
+            std::fs::remove_file(f.src.join(&by_content(&f.src)[gone])).unwrap();
+            disk.release();
+            let report = wait_finished(&events, id, WAIT);
+            assert!(shutdown_with_grace(&engine, WAIT, WAIT));
+            let now = by_content(&f.src);
+            assert_eq!(now.len(), 3, "{told}: {now:?}");
+            for (old, new) in items.iter().filter(|(old, _)| *old != gone) {
+                assert!(
+                    [*old, *new].contains(&now[*old].as_str()),
+                    "{told}: {now:?}"
+                );
+            }
+            let reasons = report.failures.iter().map(|failure| &failure.reason);
+            assert!(
+                reasons.into_iter().all(Option::is_none),
+                "{told}: {:?}",
+                report.failures
+            );
+            let (engine, _events, jobs, _) = restart(&f.root.join("state"), WAIT);
+            assert_eq!(jobs, [], "{told}");
+            assert!(shutdown_with_grace(&engine, WAIT, WAIT));
+        }
+    }
+}
+
+/// One of several rings can neither be finished nor taken back: the others are, and only the one is told
+/// to stay aside. It gets a name of its own once the user wants no more of the job.
+#[test]
+fn one_ring_that_stays_aside_does_not_keep_the_others_there() {
+    let items = [
+        ("a", "b"),
+        ("b", "a"),
+        ("c", "d"),
+        ("d", "c"),
+        ("e", "f"),
+        ("f", "e"),
+    ];
+    let f = fx();
+    files(&f.src, &["a", "b", "c", "d", "e", "f"]);
+    let path = v(f.src.join("b"));
+    let disk = FaultyProvider::local(vec![Fault::HoldAtRename { path }]);
+    let (engine, events) = engine(&f, &disk);
+    let id = engine.submit(names(&f.src, &items));
+    assert!(disk.wait_held(WAIT));
+    std::fs::write(f.src.join("a"), "new").unwrap();
+    disk.release();
+    let report = wait_finished(&events, id, WAIT);
+    assert!(shutdown_with_grace(&engine, WAIT, WAIT));
+    assert_eq!(report.outcome, Outcome::Aborted);
+    let left: Vec<_> = report
+        .failures
+        .iter()
+        .filter(|failure| failure.reason == Some(FailureReason::LeftAside))
+        .filter_map(|failure| failure.target.clone())
+        .collect();
+    assert_eq!(left, [v(f.src.join("a"))]);
+    let now = by_content(&f.src);
+    for name in ["b", "c", "d", "e", "f"] {
+        assert_eq!(now[name], name);
+    }
+    let (engine, _events, jobs, _) = restart(&f.root.join("state"), WAIT);
+    assert_eq!(by_content(&f.src), now);
+    assert!(engine.dismiss_recovered(jobs[0].id));
+    assert!(shutdown_with_grace(&engine, WAIT, WAIT));
+    let numbered = rf_jobs::numbered_name("a".as_ref(), 2, false, rf_core::Os::CURRENT);
+    assert_eq!(by_content(&f.src)["a"], numbered.to_string_lossy());
+}
+
+/// What the user does with a job that was cut off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    GoesOn,
+    Dismissed,
+    HeldAndDismissed,
+    HeldAndCancelled,
+}
+
+/// The drive of a job that was cut off in a ring is not there when the user has it go on, or wants no more of
+/// it, or its items are held: what is aside is not forgotten, and has its name at the first start that can.
+#[test]
+fn what_is_aside_is_not_forgotten_while_its_drive_is_away() {
+    let items = [("1", "2"), ("2", "3"), ("3", "1")];
+    let all = [
+        Then::GoesOn,
+        Then::Dismissed,
+        Then::HeldAndDismissed,
+        Then::HeldAndCancelled,
+    ];
+    for then in all {
+        let f = fx();
+        files(&f.src, &["1", "2", "3"]);
+        let before = tree(&f.src);
+        let (state, away) = (f.root.join("state"), f.root.join("away"));
+        assert!(killed_at(&f, names(&f.src, &items), 2));
+        let held = matches!(then, Then::HeldAndDismissed | Then::HeldAndCancelled);
+        let (engine, events, id) = if held {
+            let path = v(f.dst.join("x"));
+            files(&f.dst, &["x"]);
+            let faults = vec![Fault::FailRenames { from: 0 }, Fault::HoldAt { path }];
+            let disk = FaultyProvider::local(faults);
+            let (engine, events) = engine(&f, &disk);
+            let recovered = |event: &JobEvent| matches!(event, JobEvent::Recovered { .. });
+            rf_jobs::testkit::wait_for(&events, WAIT, recovered);
+            let id = engine.recovered()[0].id;
+            if then == Then::HeldAndCancelled {
+                let first = engine.submit(names(&f.dst, &[("x", "y")]));
+                assert!(disk.wait_held(WAIT));
+                let again = engine.resubmit_recovered(id).expect("it goes on");
+                assert!(engine.cancel(again));
+                disk.release();
+                wait_finished(&events, first, WAIT);
+            }
+            (engine, events, id)
+        } else {
+            std::fs::rename(&f.src, &away).unwrap();
+            let (engine, events, jobs, _) = restart(&state, WAIT);
+            (engine, events, jobs[0].id)
+        };
+        match then {
+            Then::GoesOn => {
+                let again = engine.resubmit_recovered(id).expect("it goes on");
+                let report = wait_finished(&events, again, WAIT);
+                assert_eq!(report.outcome, Outcome::Aborted);
+                let reasons: Vec<_> = report.failures.iter().map(|f| f.reason.clone()).collect();
+                assert_eq!(reasons, [Some(FailureReason::LeftAside)]);
+            }
+            Then::Dismissed | Then::HeldAndDismissed => assert!(engine.dismiss_recovered(id)),
+            Then::HeldAndCancelled => {}
+        }
+        assert!(shutdown_with_grace(&engine, WAIT, WAIT));
+        if !held {
+            std::fs::rename(&away, &f.src).unwrap();
+        }
+        assert!(
+            tree(&f.src).keys().any(|name| name.contains(".rf")),
+            "{then:?}"
+        );
+        // Whoever goes on gets asked again, and nobody else.
+        let (engine, _events, jobs, _) = restart(&state, WAIT);
+        assert_eq!(jobs.len(), usize::from(then == Then::GoesOn), "{then:?}");
+        assert!(shutdown_with_grace(&engine, WAIT, WAIT));
+        assert_eq!(tree(&f.src), renamed(&before, &items), "{then:?}");
+        if then != Then::GoesOn {
+            let (engine, _events, _, _) = restart(&state, WAIT);
+            assert!(shutdown_with_grace(&engine, WAIT, WAIT));
+            let journal = std::fs::read(state.join("jobs.journal")).unwrap();
+            assert_eq!(String::from_utf8(journal).unwrap(), "", "{then:?}");
+        }
+    }
+}
+
+/// An undo that nothing cut off takes no item for done: here none can get its old name back.
+#[test]
+fn an_undo_does_not_take_the_items_of_others_for_its_own() {
+    let f = fx();
+    files(&f.src, &["1", "2", "3"]);
+    let report = run(&names(&f.src, &[("1", "2"), ("2", "3"), ("3", "4")]));
+    std::fs::write(f.src.join("1"), "new").unwrap();
+    std::fs::remove_file(f.src.join("4")).unwrap();
+    let before = tree(&f.src);
+    let back = undo(&report);
+    assert_eq!((back.failures.len(), back.skipped), (3, 0));
+    assert_eq!(back.undo, None);
+    assert_eq!(tree(&f.src), before);
+}
+
+/// A row with an item that was never there is cut off anywhere: no item gets the name of the one after.
+#[test]
+fn a_row_with_a_gap_goes_on_without_a_guess() {
+    let items = [("1", "2"), ("2", "3"), ("3", "4"), ("4", "5")];
+    for missing in ["1", "2", "3", "4"] {
+        for call in 0.. {
+            let told = format!("{missing} is not there, rename {call}");
+            let f = fx();
+            let there: Vec<_> = items
+                .iter()
+                .map(|item| item.0)
+                .filter(|name| *name != missing)
+                .collect();
+            files(&f.src, &there);
+            if !killed_at(&f, names(&f.src, &items), call) {
+                break;
+            }
+            let (engine, events, jobs, _) = restart(&f.root.join("state"), WAIT);
+            let again = engine.resubmit_recovered(jobs[0].id).expect("it goes on");
+            let report = wait_finished(&events, again, WAIT);
+            assert!(shutdown_with_grace(&engine, WAIT, WAIT));
+            let now = by_content(&f.src);
+            assert_eq!(now.len(), 3, "{told}: {now:?}");
+            for (old, new) in items.iter().filter(|(old, _)| *old != missing) {
+                assert!(
+                    [*old, *new].contains(&now[*old].as_str()),
+                    "{told}: {now:?}"
+                );
+            }
+            // Each of the others gets its name.
+            assert_eq!(report.outcome, Outcome::Completed, "{told}");
+            for (old, new) in items.iter().filter(|(old, _)| *old != missing) {
+                assert_eq!(now[*old], *new, "{told}");
+            }
+        }
+    }
+}
+
+/// The app is killed anywhere, and an item is taken away before the job goes on: none of the others gets a
+/// name that it was not to have.
+#[test]
+fn an_item_that_is_taken_away_meanwhile_leads_to_no_wrong_name() {
+    let items = [
+        ("1", "2"),
+        ("2", "3"),
+        ("3", "4"),
+        ("a", "b"),
+        ("b", "c"),
+        ("c", "a"),
+    ];
+    for gone in items.map(|item| item.0) {
+        for goes_on in [true, false] {
+            for call in 0.. {
+                let told = format!("{gone} goes at rename {call}, goes on: {goes_on}");
+                let f = fx();
+                files(&f.src, &items.map(|item| item.0));
+                if !killed_at(&f, names(&f.src, &items), call) {
+                    break;
+                }
+                std::fs::remove_file(f.src.join(&by_content(&f.src)[gone])).unwrap();
+                let (engine, events, jobs, _) = restart(&f.root.join("state"), WAIT);
+                if goes_on {
+                    let again = engine.resubmit_recovered(jobs[0].id).expect("it goes on");
+                    wait_finished(&events, again, WAIT);
+                } else {
+                    assert!(engine.dismiss_recovered(jobs[0].id));
+                }
+                assert!(shutdown_with_grace(&engine, WAIT, WAIT));
+                let now = by_content(&f.src);
+                assert_eq!(now.len(), 5, "{told}: {now:?}");
+                for (old, new) in items.iter().filter(|(old, _)| *old != gone) {
+                    assert!(
+                        [*old, *new].contains(&now[*old].as_str()),
+                        "{told}: {now:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// What failed in a job, or in its undo, is tried again as it was asked: none gets the name that an item has
+/// while it is aside, and none that has its name gets another one.
+#[test]
+fn what_failed_is_tried_again_by_its_own_names() {
+    let items = [("a", "b"), ("b", "a"), ("x", "y")];
+    for undoing in [false, true] {
+        for call in 0..4 {
+            let told = format!("undo {undoing}, rename {call}");
+            let f = fx();
+            files(&f.src, &["a", "b", "x"]);
+            let before = tree(&f.src);
+            let after = renamed(&before, &items);
+            let mut job = names(&f.src, &items);
+            if undoing {
+                job = JobSpec::Undo(run(&job).undo.expect("a record"));
+            }
+            let disk = FaultyProvider::local(vec![Fault::FailRename { call }]);
+            let report = run_on(&job, &disk.vfs(), &NonInteractive);
+            let failed = if call == 3 { 1 } else { 2 };
+            assert_eq!(
+                report.failures.len(),
+                failed,
+                "{told}: {:?}",
+                report.failures
+            );
+            let again = retry_spec(&job, &report.failures).expect("something to try again");
+            let again = run(&again);
+            assert_eq!(again.failures, [], "{told}");
+            assert_eq!(tree(&f.src), if undoing { before } else { after }, "{told}");
+        }
+    }
+}
+
+/// An item that is asked for twice gets the first of its names. What has its old name by then is another.
+#[test]
+fn an_item_asked_for_twice_gets_the_first_name() {
+    let f = fx();
+    files(&f.src, &["a", "b"]);
+    let before = tree(&f.src);
+    let report = run(&names(&f.src, &[("a", "b"), ("b", "a"), ("b", "x")]));
+    assert_eq!(report.failures.len(), 1);
+    assert_eq!(report.failures[0].kind, ErrorKind::NotFound);
+    assert_eq!(report.failures[0].target, Some(v(f.src.join("x"))));
+    assert_eq!(tree(&f.src), renamed(&before, &[("a", "b"), ("b", "a")]));
+    assert_eq!(undo(&report).outcome, Outcome::Completed);
+    assert_eq!(tree(&f.src), before);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(200))]
     #[test]

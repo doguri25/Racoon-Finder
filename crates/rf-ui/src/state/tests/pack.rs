@@ -433,6 +433,7 @@ fn a_locked_archive_of_the_last_run_asks_for_its_password() {
         places: Vec::new(),
         given: Vec::new(),
         rings: Vec::new(),
+        gone: Vec::new(),
         unswept: Vec::new(),
     };
     let mut open = spec.clone();

@@ -71,6 +71,15 @@ fn expression(find: &str, with: &str) -> Act {
     act
 }
 
+/// The same for the whole name, with its extension.
+fn whole(find: &str, with: &str) -> Act {
+    let mut act = expression(find, with);
+    if let Act::Replace { part, .. } = &mut act {
+        *part = Part::Whole;
+    }
+    act
+}
+
 fn insert(text: &str, place: Place) -> Act {
     Act::Insert {
         text: text.into(),
@@ -262,8 +271,13 @@ fn letters_are_put_in_and_taken_out() {
     assert_eq!(named("IMG_1.jpg", &[remove(1, 2, true)]), "IMG.jpg");
     assert_eq!(named("IMG_1.jpg", &[remove(2, 1, true)]), "IMG1.jpg");
     assert_eq!(named("IMG_1.jpg", &[remove(9, 4, false)]), "IMG_1.jpg");
-    // All of it: what is left is no name, which is for the caller to see.
-    assert_eq!(named("ab.jpg", &[remove(1, u32::MAX, false)]), ".jpg");
+    // All of it: what is left is no name.
+    let all = [remove(1, u32::MAX, false)];
+    let bare = Outcome::Bare(".jpg".to_owned());
+    assert_eq!(rules(&all).apply([item("ab.jpg")], || false), [bare]);
+    assert_eq!(named("ab", &all), "");
+    // The whole name written so is meant.
+    assert_eq!(named("dot.bashrc", &[whole("^dot", "")]), ".bashrc");
 }
 
 #[test]
@@ -305,6 +319,16 @@ fn names_are_tidied() {
     assert_eq!(named("a: \"b\"?.txt", &[tidy(false, true)]), "a_ _b__.txt");
     assert_eq!(named("a\u{200b}b. .", &[tidy(false, true)]), "ab");
     assert_eq!(named("a.b", &[tidy(false, false)]), "a.b");
+    // Nothing that ends in a dot or a space is left, whatever stood behind it.
+    assert_eq!(named("a. ", &[tidy(true, false)]), "a");
+    assert_eq!(named("a.\u{200b}", &[tidy(true, true)]), "a");
+    assert_eq!(named("a.txt ", &[tidy(false, true)]), "a.txt");
+    assert_eq!(named("a .\u{200b} ", &[tidy(false, true)]), "a");
+    // What is the extension then is that for the next rule as well.
+    let next = [tidy(true, true), extension("jpg")];
+    assert_eq!(named("a.txt. ", &next), "a.jpg");
+    assert_eq!(named("a.txt.", &next), "a.jpg");
+    assert_eq!(named("a.b c", &[tidy(true, true)]), "a.b c");
 }
 
 #[test]
@@ -319,6 +343,27 @@ fn split_letters_are_read_as_one_and_joined_with_what_changes() {
         named("한글.txt", &[replace("\u{1112}\u{1161}\u{11ab}", "큰")]),
         "큰글.txt"
     );
+    // So may be what one rule puts in, which the next one finds, and counts as one letter.
+    let split = "\u{1112}\u{1161}\u{11ab}";
+    for put in [
+        name(split),
+        insert(split, Place::Front),
+        replace("a", split),
+        Act::Number {
+            start: 1,
+            step: 1,
+            digits: 1,
+            between: split.to_owned(),
+            place: Place::Back,
+            per_folder: false,
+        },
+    ] {
+        let new = named("a", &[put.clone(), replace("한", "큰")]);
+        assert!(new.contains('큰'), "{put:?}: {new}");
+    }
+    let next = [name(split), insert("-", Place::At(1))];
+    assert_eq!(named("a", &next), "한-");
+    assert_eq!(named("a", &[extension(split)]), "a.한");
 }
 
 #[test]

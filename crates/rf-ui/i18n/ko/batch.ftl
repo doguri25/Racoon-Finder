@@ -128,6 +128,8 @@ batch-sum-reading = 파일 { $count }개를 읽는 중입니다
 batch-sum-troubles = { $count }개는 새 이름을 쓸 수 없습니다
 batch-sum-nothing = 바뀌는 이름이 없습니다
 batch-sum-no-rules = 규칙을 하나 이상 더해 주세요
+batch-sum-looking = 폴더에 같은 이름이 있는지 살펴보는 중입니다
+batch-sum-failed = 새 이름을 계산하지 못했습니다. 적용을 누르면 다시 계산합니다
 
 ## 프리셋
 
@@ -136,3 +138,4 @@ batch-preset-keep = 지금 규칙을 프리셋으로 저장…
 batch-preset-forget = 프리셋 지우기
 batch-preset-title = 프리셋 저장
 batch-preset-taken = 같은 이름의 프리셋이 이미 있습니다
+batch-preset-full = 프리셋은 { $most }개까지 저장할 수 있습니다
