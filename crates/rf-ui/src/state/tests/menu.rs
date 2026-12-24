@@ -429,6 +429,7 @@ fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
     let ko = Localizer::new(Lang::Ko);
     let title = ko.text("view-settings", &[]);
     let mac = ViewMenuFacts {
+        resident: Some(ResidentFacts::default()),
         viewer: Some(ViewerFacts::default()),
         removal_offer: 1,
         ..ViewMenuFacts::default()
@@ -440,7 +441,7 @@ fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
         removal_offer: 2,
         ..ViewMenuFacts::default()
     };
-    for (facts, rows_and_separators, px) in [(&mac, (12, 3), 411.0), (&windows, (14, 3), 475.0)] {
+    for (facts, rows_and_separators, px) in [(&mac, (13, 3), 443.0), (&windows, (14, 3), 475.0)] {
         let items = korean(facts);
         let rows = sub(&items, &title);
         let separators = rows.iter().filter(|item| item.is_separator()).count();
@@ -1022,9 +1023,9 @@ fn the_explorer_replacement_is_offered_where_it_can_be() {
     assert!(busy.iter().all(|item| !item.enabled));
 }
 
-/// 로그인할 때 시작하고 트레이에 남기 is in 설정 only where the system offers it (Windows, WINX-04),
-/// checked as the setting is. A portable copy shows it off with the reason in its title, and a
-/// change under way has it wait.
+/// 로그인할 때 시작하고 트레이에 남기 is in 설정 only where the system offers it (WINX-04, MACX-06),
+/// checked as the setting is. A copy of the app that cannot shows it off with the reason in its
+/// title, and a change under way has it wait.
 #[test]
 fn the_start_at_sign_in_is_offered_where_it_can_be() {
     let ko = Localizer::new(Lang::Ko);
@@ -1050,7 +1051,7 @@ fn the_start_at_sign_in_is_offered_where_it_can_be() {
         (on.id.as_str(), on.title.as_str(), on.checked, on.enabled),
         (
             "resident;done",
-            "로그인할 때 시작하고 트레이에 남기",
+            word("view-resident").as_str(),
             Some(true),
             true
         )
@@ -1061,14 +1062,14 @@ fn the_start_at_sign_in_is_offered_where_it_can_be() {
     }))
     .expect("the item");
     assert_eq!((busy.checked, busy.enabled), (Some(false), false));
-    let portable = shown(Some(ResidentFacts {
+    let blocked = shown(Some(ResidentFacts {
         blocked: true,
         on: true,
         ..ResidentFacts::default()
     }))
     .expect("the item");
-    assert_eq!(portable.title, word("view-resident-portable"));
-    assert_eq!((portable.checked, portable.enabled), (Some(false), false));
+    assert_eq!(blocked.title, word("view-resident-blocked"));
+    assert_eq!((blocked.checked, blocked.enabled), (Some(false), false));
 }
 
 /// 다른 앱의 'Finder에서 보기'를 여기서 열기 is in 설정 only where the system has a file viewer to

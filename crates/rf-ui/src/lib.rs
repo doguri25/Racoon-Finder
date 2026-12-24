@@ -170,7 +170,7 @@ pub enum RunError {
 /// instead hide while its jobs go on behind the tray icon; the app ends the same way once they
 /// have ended ([`notify`]).
 pub fn run(start: StartRequest) -> Result<(), RunError> {
-    select_backend();
+    select_backend(start.resident);
     let paths = rf_core::AppPaths::detect()?;
     // As early as the install mode is known, and for the whole life of the process: the
     // installer of an update can wait for an installed copy to end (`update::mark_running`).
@@ -309,14 +309,29 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     Ok(())
 }
 
-/// Selects what draws the windows and runs the event loop.
-fn select_backend() {
+/// Selects what draws the windows and runs the event loop, for a start at sign-in (`hidden`), which
+/// shows no window, or any other.
+fn select_backend(hidden: bool) {
     // The app's own end runs also when the system ends the event loop under the app (macOS ⌘Q,
     // the Dock's 종료), from the loop's `exiting`. A backend that cannot start this way is left
     // to the window, which then tells why it cannot open.
-    let _ = slint::BackendSelector::new()
-        .with_winit_custom_application_handler(LoopHooks)
-        .select();
+    let selector = slint::BackendSelector::new().with_winit_custom_application_handler(LoopHooks);
+    // An app that starts comes in front of the others (macOS): not one that shows nothing.
+    #[cfg(target_os = "macos")]
+    let selector = if hidden {
+        use slint::winit_030::winit::event_loop::EventLoop;
+        use slint::winit_030::winit::platform::macos::EventLoopBuilderExtMacOS;
+        let mut event_loop = EventLoop::with_user_event();
+        event_loop.with_activate_ignoring_other_apps(false);
+        selector.with_winit_event_loop_builder(event_loop)
+    } else {
+        selector
+    };
+    let _ = selector.select();
+    // Once the event loop has made the system's app object. The windows that show put it back.
+    if hidden {
+        rf_platform::desktop::show_in_dock(false);
+    }
     // The windows' Wayland app id and X11 class (only there; once a backend is selected): the
     // name of the Linux menu entry, installer/linux/app.desktop's StartupWMClass, so a dock
     // matches the windows to its icon.

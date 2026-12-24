@@ -13,7 +13,6 @@ use std::path::Path;
 
 use rf_core::{AppPaths, InstallMode};
 use rf_ledger::{Change, Ledger, SystemBackend};
-use rf_platform::TrashBlock;
 
 use crate::registration::{self, RegistrationError, Settled};
 
@@ -47,18 +46,10 @@ pub enum By {
 /// the disk that holds the app.
 pub fn detect(paths: &AppPaths, exe: Option<&Path>) -> Option<Offer> {
     let exe = exe.filter(|_| OFFERED)?;
-    Some(offer(
-        paths.mode(),
-        rf_platform::can_trash_app_bundle(exe).err(),
-    ))
-}
-
-/// The offer for an app that could not be moved out of where it is for the reason `block`: one in
-/// a folder that only an administrator can change is as good as any.
-fn offer(mode: InstallMode, block: Option<TrashBlock>) -> Offer {
-    match (mode, block) {
-        (InstallMode::Installed, None | Some(TrashBlock::FolderNotWritable)) => Offer::Ready,
-        _ => Offer::NotInstalled,
+    if paths.mode() == InstallMode::Installed && registration::stays(exe) {
+        Some(Offer::Ready)
+    } else {
+        Some(Offer::NotInstalled)
     }
 }
 
@@ -164,19 +155,16 @@ mod tests {
     }
 
     #[test]
-    fn an_app_the_system_would_not_find_again_is_not_offered() {
-        for (block, expected) in [
-            (None, Offer::Ready),
-            // An app that an administrator put in place.
-            (Some(TrashBlock::FolderNotWritable), Offer::Ready),
-            (Some(TrashBlock::NotInBundle), Offer::NotInstalled),
-            (Some(TrashBlock::Translocated), Offer::NotInstalled),
-            (Some(TrashBlock::ReadOnlyVolume), Offer::NotInstalled),
-        ] {
-            assert_eq!(offer(InstallMode::Installed, block), expected, "{block:?}");
-            assert_eq!(offer(InstallMode::Portable, block), Offer::NotInstalled);
-        }
+    fn it_is_offered_to_an_app_bundle_where_there_is_a_viewer_to_choose() {
         let root = tempfile::tempdir().expect("a temp dir");
-        assert_eq!(detect(&layout(root.path()), None), None);
+        let paths = layout(root.path());
+        assert_eq!(detect(&paths, None), None);
+        let macos = root.path().join("The.app").join("Contents").join("MacOS");
+        std::fs::create_dir_all(&macos).expect("the bundle");
+        let offered = |offer| OFFERED.then_some(offer);
+        let ready = detect(&paths, Some(&macos.join("the")));
+        assert_eq!(ready, offered(Offer::Ready));
+        let loose = detect(&paths, Some(&root.path().join("the")));
+        assert_eq!(loose, offered(Offer::NotInstalled));
     }
 }

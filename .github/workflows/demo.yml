@@ -215,8 +215,7 @@ jobs:
           encoded() { python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$1"; }
           running() { pgrep -f "^$exe" > /dev/null; }
           # The app does not run: the folder it is started for opens in it.
-          # AEDebugReceives has the system write the Apple events the app gets, for this log.
-          open -a "$app" --env AEDebugReceives=1 --stderr "$work/events.txt" "$work/첫째 폴더"
+          open -a "$app" "$work/첫째 폴더"
           for _ in $(seq 30); do running && break; sleep 1; done
           running || { echo "::error::the app did not start"; exit 1; }
           sleep 8
@@ -250,7 +249,6 @@ jobs:
           screencapture -x "$work/screen.png" || true
           "$exe" --quit
           running && { echo "::error::the app still runs"; exit 1; }
-          head -c 20000 "$work/events.txt" || true
           python3 -I - "$settings" "$work" <<'EOF_PY'
           import sys, tomllib, unicodedata, urllib.parse
 
@@ -277,6 +275,73 @@ jobs:
               print(f"::error::{text}")
           sys.exit(bool(wrong))
           EOF_PY
+
+      - name: Try the wait in the menu bar of macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ident() { sed -n "s/^pub const $1: &str = \"\(.*\)\";\$/\1/p" crates/rf-core/src/identity.rs; }
+          app_name=$(ident DISPLAY_NAME)
+          label=$(ident BUNDLE_ID).resident
+          agent=$HOME/Library/LaunchAgents/$label.plist
+          work=$(mktemp -d "$RUNNER_TEMP/rf-menu-bar.XXXXXX")
+          ditto "dist/$PACKAGE/$app_name.app" "$work/$app_name.app"
+          app=$work/$app_name.app
+          exe=$app/Contents/MacOS/raccoon-finder
+          pid() { pgrep -f "^$exe" | head -1; }
+          # What the system says of the app: its place in the Dock (0) or the menu bar alone (1),
+          # and how many windows it has on the screen.
+          cat > "$work/look.js" <<'EOF_JS'
+          function run([pid]) {
+            ObjC.import("AppKit");
+            ObjC.import("CoreGraphics");
+            const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(pid));
+            const list = $.CGWindowListCopyWindowInfo(1 | 16, 0);
+            const windows = ObjC.deepUnwrap(ObjC.castRefToObject(list))
+              .filter((one) => one.kCGWindowOwnerPID == pid && one.kCGWindowLayer == 0);
+            return `${app.activationPolicy} ${windows.length}`;
+          }
+          EOF_JS
+          looks() {
+            local seen
+            for _ in $(seq 20); do
+              seen=$(osascript -l JavaScript "$work/look.js" "$(pid)")
+              [ "$seen" = "$1" ] && break
+              sleep 1
+            done
+            echo "$2: $seen"
+            [ "$seen" = "$1" ] || echo "::error::$2: $seen, not $1"
+            [ "$seen" = "$1" ]
+          }
+          "$exe" --resident-setting on
+          plutil -lint "$agent"
+          cat "$agent"
+          # What the next sign-in does with the file.
+          launchctl bootstrap "gui/$UID" "$agent"
+          for _ in $(seq 30); do [ -n "$(pid)" ] && break; sleep 1; done
+          [ -n "$(pid)" ] || { launchctl print "gui/$UID/$label"; echo "::error::the agent did not start the app"; exit 1; }
+          sleep 8
+          looks "1 0" "after the sign-in"
+          first=$(pid)
+          # For docs/superpowers/plans: what the wait costs.
+          echo "it waits in $(ps -o rss= -p "$first") KB"
+          footprint "$first" 2> /dev/null | head -4 || true
+          open -a "$app"
+          looks "0 1" "opened again"
+          [ "$(pid)" = "$first" ] || { echo "::error::another app started"; exit 1; }
+          # The close button: only where the runner lets a script press it.
+          if osascript -e "tell application \"System Events\" to tell (first process whose unix id is $first) to click (first button of window 1 whose subrole is \"AXCloseButton\")"; then
+            looks "1 0" "its window closed"
+            open -a "$app"
+            looks "0 1" "opened once more"
+          else
+            echo "::warning::the close button of the window could not be pressed"
+          fi
+          "$exe" --quit
+          "$exe" --resident-setting off
+          [ ! -e "$agent" ] || { echo "::error::the launch agent is still there"; exit 1; }
+          launchctl bootout "gui/$UID/$label" || true
 
       - name: Package (Linux)
         if: runner.os == 'Linux'

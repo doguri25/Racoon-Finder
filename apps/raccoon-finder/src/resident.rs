@@ -1,8 +1,9 @@
-//! `--resident-setting on|off` (WINX-04): has the app start at sign-in and stay in the tray, or no
-//! more, with no window ([`crate::switch`]). The installer runs it for its task `resident`.
+//! `--resident-setting on|off` (WINX-04, MACX-06): has the app start at sign-in and stay in the tray
+//! or the menu bar, or no more, with no window ([`crate::switch`]). The installer of Windows runs it
+//! for its task `resident`.
 //!
-//! The start at sign-in is one value of the user's `Run` key, made and put back through the
-//! ledger ([`rf_ui::resident`]); `resident` is saved in the settings once the ledger has it.
+//! The start at sign-in is made and put back through the ledger ([`rf_ui::resident`]); `resident`
+//! is saved in the settings once the ledger has it.
 
 use std::io::Write;
 use std::path::Path;
@@ -36,6 +37,11 @@ pub fn run(switch: Switch, out: &mut dyn Write) -> Exit {
             return Exit::Failed;
         }
     };
+    let offer = resident::detect(&paths, Some(&exe));
+    if switch == Switch::On && offer == Some(resident::Offer::Blocked) {
+        say(out, words::resident_blocked());
+        return Exit::NotHere;
+    }
     switch_with(&paths, switch, &exe, rf_ledger::os_backend(), out)
 }
 
@@ -49,7 +55,7 @@ pub fn switch_with(
     out: &mut dyn Write,
 ) -> Exit {
     let said = switch::Words {
-        portable: words::resident_portable,
+        portable: words::resident_blocked,
         failed: words::resident_failed,
     };
     switch::change(paths, backend, said, out, |settings, ledger| {
@@ -66,7 +72,7 @@ pub fn switch_with(
 
 #[cfg(test)]
 mod tests {
-    use rf_ledger::{FakeBackend, FakeOp, Ledger, Value};
+    use rf_ledger::{Change, FakeBackend, FakeOp, Ledger};
     use rf_ui::instance::InstanceLock;
     use rf_ui::settings::{self, Settings};
 
@@ -81,12 +87,17 @@ mod tests {
         (exit, String::from_utf8(out).expect("text"))
     }
 
+    /// The start at sign-in of `exe`, where this system has it.
+    fn start_of(exe: &str) -> Change {
+        resident::change(Path::new(exe)).expect("a change")
+    }
+
     fn is_on(paths: &AppPaths) -> bool {
         settings::load(paths.config_dir()).settings.resident
     }
 
     #[test]
-    fn on_and_off_change_the_run_key_and_the_setting_and_say_nothing() {
+    fn on_and_off_change_the_start_at_sign_in_and_the_setting_and_say_nothing() {
         let root = tempfile::tempdir().expect("a temp dir");
         let paths = layout(root.path(), false);
         paths.ensure_dirs().expect("folders");
@@ -96,14 +107,11 @@ mod tests {
         };
         kept.save(paths.config_dir()).expect("saved");
         let fake = FakeBackend::new();
-        let slot = resident::change(Path::new(EXE)).expect("a change").target;
+        let slot = start_of(EXE).target;
 
         assert_eq!(call(&paths, Switch::On, &fake), (Exit::Done, String::new()));
         assert!(is_on(&paths));
-        assert_eq!(
-            fake.get(&slot),
-            Some(Value::Str(format!("\"{EXE}\" --resident")))
-        );
+        assert_eq!(fake.get(&slot), start_of(EXE).value);
         // The other settings stay.
         let settings = settings::load(paths.config_dir()).settings;
         assert!(settings.replace_explorer);
@@ -151,13 +159,12 @@ mod tests {
         let paths = layout(root.path(), false);
         paths.ensure_dirs().expect("folders");
         let fake = FakeBackend::new();
-        let slot = resident::change(Path::new(EXE)).expect("a change").target;
-        let made = Some(Value::Str(format!("\"{EXE}\" --resident")));
+        let made = start_of(EXE);
         assert_eq!(call(&paths, Switch::On, &fake).0, Exit::Done);
-        for outside in [None, Some(Value::Str("other.exe".to_owned()))] {
-            fake.set(&slot, outside);
+        for outside in [None, start_of("other.exe").value] {
+            fake.set(&made.target, outside);
             assert_eq!(call(&paths, Switch::On, &fake), (Exit::Done, String::new()));
-            assert_eq!(fake.get(&slot), made);
+            assert_eq!(fake.get(&made.target), made.value);
         }
     }
 
@@ -168,7 +175,7 @@ mod tests {
         let paths = layout(root.path(), false);
         paths.ensure_dirs().expect("folders");
         let fake = FakeBackend::new();
-        let slot = resident::change(Path::new(EXE)).expect("a change").target;
+        let slot = start_of(EXE).target;
         let in_the_way = settings::FILE.temp_path(paths.config_dir());
         std::fs::create_dir_all(&in_the_way).expect("a folder");
         let (exit, said) = call(&paths, Switch::On, &fake);
@@ -190,7 +197,7 @@ mod tests {
         let paths = layout(root.path(), false);
         paths.ensure_dirs().expect("folders");
         let fake = FakeBackend::new();
-        let slot = resident::change(Path::new(EXE)).expect("a change").target;
+        let slot = start_of(EXE).target;
         fake.fail_next(FakeOp::Apply, &slot);
         let (exit, said) = call(&paths, Switch::On, &fake);
         assert_eq!(exit, Exit::Failed);

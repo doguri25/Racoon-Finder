@@ -7,8 +7,10 @@
     reason = "rf-ledger's preferences backend is the only code allowed to write preferences (PRD INST-02)"
 )]
 
-//! The macOS backend: preferences (`defaults`) of the current user, any host.
+//! The macOS backend: preferences (`defaults`) of the current user, any host, and the user's launch
+//! agents ([`LaunchAgents`]).
 
+use std::path::PathBuf;
 use std::ptr;
 
 use objc2_core_foundation::{
@@ -20,10 +22,61 @@ use objc2_core_foundation::{
 };
 
 use super::SystemBackend;
+use super::agent::LaunchAgents;
 use crate::change::{Before, Change, GLOBAL_DOMAIN, Target, Value, owns_domain};
 use crate::error::LedgerError;
 
-/// The [`SystemBackend`] of macOS: preferences of the current user for any host, the scope
+/// The [`SystemBackend`] of macOS: the launch agents of the current user for a
+/// [`Target::Service`], and the preferences ([`PreferencesBackend`]) for everything else.
+#[derive(Clone, Debug)]
+pub struct UserBackend {
+    preferences: PreferencesBackend,
+    agents: LaunchAgents,
+}
+
+impl UserBackend {
+    /// The user's own preferences, and the agents of `~/Library/LaunchAgents`.
+    pub fn of_user() -> UserBackend {
+        // The folder of a user without a home cannot be written: a relative path would.
+        let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+        let home = home.map_or_else(|| PathBuf::from("/var/empty"), PathBuf::from);
+        UserBackend {
+            preferences: PreferencesBackend,
+            agents: LaunchAgents::in_folder(home.join("Library").join("LaunchAgents")),
+        }
+    }
+
+    fn of(&mut self, change: &Change) -> &mut dyn SystemBackend {
+        match change.target {
+            Target::Service { .. } => &mut self.agents,
+            _ => &mut self.preferences,
+        }
+    }
+}
+
+impl SystemBackend for UserBackend {
+    fn capture(&mut self, change: &Change) -> Result<Before, LedgerError> {
+        self.of(change).capture(change)
+    }
+
+    fn apply(&mut self, change: &Change) -> Result<(), LedgerError> {
+        self.of(change).apply(change)
+    }
+
+    fn restore(&mut self, change: &Change, before: &Before) -> Result<(), LedgerError> {
+        self.of(change).restore(change, before)
+    }
+
+    fn is_applied(&mut self, change: &Change) -> Result<bool, LedgerError> {
+        self.of(change).is_applied(change)
+    }
+
+    fn clear_domain(&mut self, domain: &str) -> Result<(), LedgerError> {
+        self.preferences.clear_domain(domain)
+    }
+}
+
+/// The backend of preferences: those of the current user for any host, the scope
 /// `defaults read` and `defaults write` use. `NSGlobalDomain` is the domain of every application
 /// (`defaults -g`).
 ///

@@ -69,9 +69,20 @@ pub const REPLACE_EXPLORER: bool = cfg!(windows);
 /// (MACX-01): macOS, whose `NSFileViewer` names it. Elsewhere the settings do not show it.
 pub const FILE_VIEWER: bool = cfg!(target_os = "macos");
 
-/// Whether the app offers to start at sign-in and wait behind its tray icon (WINX-04): Windows
-/// for now. Elsewhere the settings do not show it.
-pub const RESIDENT: bool = cfg!(windows);
+/// Whether the app offers to start at sign-in and wait behind its tray icon (WINX-04, MACX-06):
+/// where there is one ([`TRAY`]). Elsewhere the settings do not show it.
+pub const RESIDENT: bool = TRAY;
+
+/// Has the app be in the Dock and in ⌘Tab, with its own menu bar (`shown`), or in none of them
+/// while its windows wait behind its menu bar icon (macOS, MACX-06). To be called on the thread of
+/// the event loop, before a window shows and after the last one hides. Nothing elsewhere: a
+/// window that is hidden is in no taskbar.
+pub fn show_in_dock(shown: bool) {
+    #[cfg(target_os = "macos")]
+    imp::show_in_dock(shown);
+    #[cfg(not(target_os = "macos"))]
+    let _ = shown;
+}
 
 /// Hears of a taskbar made anew, until it is dropped ([`watch_taskbar`]).
 #[derive(Debug)]

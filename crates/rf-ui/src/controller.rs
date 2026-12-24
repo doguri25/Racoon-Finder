@@ -286,6 +286,7 @@ pub fn place_window(event_loop: &slint::winit_030::winit::event_loop::ActiveEven
 /// from the others the start opened ([`Controller::focus_as_started`]). Nothing for a window of another backend than winit's
 /// (the tests').
 pub fn window_shown(window: &MainWindow, id: WindowId) {
+    rf_platform::desktop::show_in_dock(true);
     let weak = window.as_weak();
     let _ = slint::spawn_local(async move {
         let Some(window) = weak.upgrade() else {
@@ -5721,6 +5722,7 @@ impl Controller {
         if let Some(window) = self.window.upgrade() {
             let _ = window.hide();
         }
+        tray::follow_dock();
     }
 
     /// The window's drop target goes on the handle the window has now, unless it is there

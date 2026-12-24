@@ -125,6 +125,12 @@ fn only_rf_ledger_may_suppress_disallowed_methods() {
 }
 
 #[test]
+fn no_launch_agent_is_written_outside_rf_ledger() {
+    let bad = offenders(|text| text.contains("LaunchAgents\""));
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+#[test]
 fn no_os_settings_tool_is_spawned_outside_rf_ledger() {
     let spawns = |text: &str| {
         text.split("Command::new(").skip(1).any(|rest| {

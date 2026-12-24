@@ -9,6 +9,9 @@
 //! placed then, on the screens there are then ([`place_shown`]): at sign-in the screens may not
 //! all be there yet.
 //!
+//! An app with no window on the screen is in the menu bar of macOS alone, not in the Dock
+//! ([`follow_dock`], MACX-06): it is there again as a window shows ([`super::window_shown`]).
+//!
 //! No window stays behind an icon that is not there. The system may refuse one, at sign-in above
 //! all, and a taskbar made anew has none of the icons the one before had ([`watch_taskbar`]):
 //! the app looks whether it is there a little after the windows hide and after a taskbar was
@@ -55,6 +58,17 @@ pub fn place_shown(event_loop: &slint::winit_030::winit::event_loop::ActiveEvent
     }
 }
 
+/// The app is in the Dock while a window of it shows, a minimized one too, and in the menu bar alone
+/// while they all hide (macOS): after a window hides.
+pub(super) fn follow_dock() {
+    let mut shown = false;
+    windows::for_each(|c| {
+        let window = c.window.upgrade();
+        shown |= window.is_some_and(|window| window.window().is_visible());
+    });
+    rf_platform::desktop::show_in_dock(shown);
+}
+
 impl Controller {
     /// The start leaves its windows hidden: the icon shows from now on, before any window's
     /// folders are found, which a drive that is not there yet may hold up. Without an icon the
@@ -83,6 +97,7 @@ impl Controller {
         let hides = resident::start_hidden();
         if hides && let Some(window) = self.window.upgrade() {
             let _ = window.hide();
+            follow_dock();
         }
         hides
     }
@@ -145,6 +160,8 @@ impl Controller {
         let Some(window) = self.window.upgrade() else {
             return;
         };
+        // Before it comes in front, which an app that is not in the Dock does without its menu bar.
+        rf_platform::desktop::show_in_dock(true);
         let _ = window.show();
         window.window().with_winit_window(|winit| {
             winit.set_minimized(false);

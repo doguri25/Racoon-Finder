@@ -107,16 +107,20 @@ viewer-off = "Reveal in Finder" of other apps opens where it did before
 # $reason: one line of an error, in English.
 viewer-failed = Couldn't change the app that opens "Reveal in Finder": { $reason }
 
-## The resident mode (Windows): turned on and off in the settings and by --resident-setting on|off
+## The resident mode (Windows, macOS): turned on and off in the settings and by --resident-setting on|off
 
-resident-on = The app now starts at sign-in without a window, and stays in the tray when you close its last one. To end it, choose { $os ->
-        [windows] Exit
-       *[other] Quit
-    } on its tray icon
+resident-on = { $os ->
+        [windows] The app now starts at sign-in without a window, and stays in the tray when you close its last one. To end it, choose Exit on its tray icon
+        [macos] The app now opens at login without a window, and stays in the menu bar when you close its last one. To end it, choose Quit on its menu bar icon
+       *[other] The app now starts at sign-in without a window, and stays in the tray when you close its last one. To end it, choose Quit on its tray icon
+    }
 resident-off = The app no longer starts at sign-in, and ends when you close its last window
 # $reason: one line of an error, in English.
 resident-failed = Couldn't change whether the app starts at sign-in: { $reason }
-resident-portable = A portable copy can't start at sign-in
-resident-not-here = Starting at sign-in is only available on Windows
+resident-blocked = { $os ->
+        [macos] Only an app in the Applications folder can open at login
+       *[other] A portable copy can't start at sign-in
+    }
+resident-not-here = Starting at sign-in is only available on Windows and macOS
 # Arguments not understood. The argument names and exit code numbers are not translated.
-resident-usage = Usage: --resident-setting on|off (exit codes: 0 done, 1 failed, 2 portable, not Windows or bad arguments, 3 app running)
+resident-usage = Usage: --resident-setting on|off (exit codes: 0 done, 1 failed, 2 not available here or bad arguments, 3 app running)

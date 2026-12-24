@@ -1,5 +1,5 @@
-//! How the [`Controller`] turns the resident mode on and off (WINX-04, Windows only): the item
-//! 로그인할 때 시작하고 트레이에 남기 of 보기 ▸ 설정, and the check at the start.
+//! How the [`Controller`] turns the resident mode on and off (WINX-04, MACX-06): the item 로그인할
+//! 때 시작하고 트레이에 남기 (메뉴 막대에 남기 on macOS) of 보기 ▸ 설정, and the check at the start.
 //!
 //! It goes as the File Explorer replacement does ([`super::winx`]): what the start found and
 //! whether a change is under way are the app's, the start at sign-in is made or put back on a
@@ -61,12 +61,11 @@ enum Why {
 
 /// What the app's start does about the start at sign-in, from whether the setting is on
 /// (`asked`) and what it found: whether it is to be there, and why; `None` for nothing (the system
-/// does not offer it, a portable copy, which never changes the system, or settings that could
-/// not be read, `asked` being `None`: they do not tell what the user wants, and what is in place
-/// stays).
+/// does not offer it or not to this copy of the app, or settings that could not be read, `asked`
+/// being `None`: they do not tell what the user wants, and what is in place stays).
 fn at_start(asked: Option<bool>, offer: Option<&Offer>) -> Option<(bool, Why)> {
     match (offer?, asked?) {
-        (Offer::Portable, _) => None,
+        (Offer::Blocked, _) => None,
         (Offer::Ready(_), true) => Some((true, Why::Remake)),
         (Offer::Ready(_), false) => Some((false, Why::Tidy)),
     }
@@ -104,7 +103,8 @@ fn set_busy(busy: bool) {
 }
 
 /// Whether the app is resident with `settings`: they say so, and this copy of the app can start
-/// at sign-in (a portable copy with the settings of an installed one cannot).
+/// at sign-in (a portable copy, or one on a disk image, with the settings of an installed one
+/// cannot).
 pub(super) fn is_on(settings: &Settings) -> bool {
     settings.resident && RUN.with(|run| matches!(run.borrow().offer, Some(Offer::Ready(_))))
 }
@@ -178,7 +178,7 @@ impl Controller {
             (run.offer.clone(), run.busy)
         });
         Some(ResidentFacts {
-            blocked: offer? == Offer::Portable,
+            blocked: offer? == Offer::Blocked,
             busy,
             on: self.settings.borrow().resident,
         })
@@ -245,7 +245,7 @@ impl Controller {
                 let settled = resident::settle(&paths, rf_ledger::os_backend(), exe);
                 let result = settled.result.map_err(|error| match error {
                     ResidentError::Registration(RegistrationError::Portable) => {
-                        words::resident_portable().to_owned()
+                        words::resident_blocked().to_owned()
                     }
                     other => words::resident_failed(&other.to_string()),
                 });
@@ -278,7 +278,7 @@ mod tests {
             Some((false, Why::Tidy))
         );
         for asked in [Some(true), Some(false), None] {
-            assert_eq!(at_start(asked, Some(&Offer::Portable)), None);
+            assert_eq!(at_start(asked, Some(&Offer::Blocked)), None);
             assert_eq!(at_start(asked, None), None);
         }
         // Settings that could not be read ask for nothing, and change nothing.
@@ -331,9 +331,9 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        // A portable copy with those settings is not resident.
+        // A copy that cannot start at sign-in is not resident with those settings.
         let saver = Saver::new(PathBuf::new(), false);
-        set_run(Some(Offer::Portable), Rc::clone(&kept), saver.clone());
+        set_run(Some(Offer::Blocked), Rc::clone(&kept), saver.clone());
         assert!(!is_on(&kept.borrow()));
         set_run(None, Rc::new(RefCell::new(Settings::default())), saver);
     }

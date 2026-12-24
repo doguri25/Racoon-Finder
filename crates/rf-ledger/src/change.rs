@@ -24,7 +24,8 @@ const MAX_VALUE_NAME_UNITS: usize = 16_383;
 
 /// Kind of background service a [`Target::Service`] names.
 ///
-/// Reserved for the indexing service (IDX-05); no backend handles it yet.
+/// The launch agent is the start at sign-in on macOS (MACX-06). The Windows service is reserved for
+/// the indexing service (IDX-05); no backend handles it yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceKind {
@@ -53,7 +54,8 @@ pub enum Target {
     /// A macOS preference (`defaults`). `domain` is `NSGlobalDomain` or a bundle ID; the scope
     /// is the current user, any host (the default scope of `defaults`).
     Preference { domain: String, key: String },
-    /// A background service. Reserved for IDX-05: no backend handles it yet.
+    /// A background service: a launch agent of the user (macOS), or a Windows service, which is
+    /// reserved for IDX-05 (no backend handles it yet).
     Service { service: ServiceKind, name: String },
 }
 
@@ -81,7 +83,7 @@ pub enum Value {
     I64(i64),
     /// A property list value of a type other than string, bool or integer, serialized.
     Plist(Vec<u8>),
-    /// What a service runs. Reserved for IDX-05: no backend handles it yet.
+    /// What a service runs.
     Program {
         path: String,
         args: Vec<String>,
@@ -326,7 +328,7 @@ impl Change {
         Ok(change)
     }
 
-    /// A change to a background service. Reserved for IDX-05: no backend handles it yet.
+    /// A change to a background service ([`Target::Service`]).
     pub fn service(
         service: ServiceKind,
         name: &str,

@@ -318,9 +318,15 @@ view-winx-win-e-this-pc = This PC
 view-winx-win-e-last = Last Folder
 view-winx-portable = Unavailable in a Portable Copy
 view-winx-no-launcher = Unavailable Without the Launcher
-# The resident mode (Windows only, WINX-04): the app starts at sign-in without a window, and stays in the tray when its last window closes.
-view-resident = Start at Sign-In and Stay in Tray
-view-resident-portable = Start at Sign-In (Unavailable in a Portable Copy)
+# The resident mode (Windows and macOS, WINX-04, MACX-06): the app starts at sign-in without a window, and stays in the tray or the menu bar when its last window closes.
+view-resident = { $os ->
+        [macos] Open at Login and Stay in Menu Bar
+       *[other] Start at Sign-In and Stay in Tray
+    }
+view-resident-blocked = { $os ->
+        [macos] Open at Login (Move the App to Applications First)
+       *[other] Start at Sign-In (Unavailable in a Portable Copy)
+    }
 # macOS only (MACX-01). The words are those of the other apps' menus.
 view-file-viewer = Show "Reveal in Finder" of Other Apps Here
 view-file-viewer-not-installed = Take "Reveal in Finder" (Move the App to Applications First)

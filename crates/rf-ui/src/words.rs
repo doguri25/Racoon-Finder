@@ -1511,7 +1511,8 @@ pub fn winx_no_launcher_off() -> &'static str {
     t_static("winx-no-launcher-off")
 }
 
-/// The resident mode is on: the app starts at sign-in and stays in the tray (WINX-04).
+/// The resident mode is on: the app starts at sign-in and stays in the tray or the menu bar
+/// (WINX-04, MACX-06).
 pub fn resident_on() -> &'static str {
     t_static("resident-on")
 }
@@ -1541,12 +1542,13 @@ pub fn viewer_failed(reason: &str) -> String {
     t("viewer-failed", &[("reason", reason.into())])
 }
 
-/// What a portable copy, which never changes the system (INST-06), says of the resident mode.
-pub fn resident_portable() -> &'static str {
-    t_static("resident-portable")
+/// What a copy of the app that cannot start at sign-in says of the resident mode: a portable one,
+/// which never changes the system (INST-06), and one that macOS would not find again.
+pub fn resident_blocked() -> &'static str {
+    t_static("resident-blocked")
 }
 
-/// What `--resident-setting` says on a system other than Windows (exit code 2).
+/// What `--resident-setting` says on a system that has no resident mode (exit code 2).
 pub fn resident_not_here() -> &'static str {
     t_static("resident-not-here")
 }

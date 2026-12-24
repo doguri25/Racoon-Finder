@@ -18,7 +18,8 @@ use std::sync::mpsc;
 use block2::{DynBlock, RcBlock};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{Bool, ProtocolObject};
-use objc2::{AllocAnyThread, define_class, msg_send};
+use objc2::{AllocAnyThread, MainThreadMarker, define_class, msg_send};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::{NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
@@ -136,6 +137,22 @@ pub fn notify(_app_id: Option<&str>, title: &str, body: &str) -> io::Result<()> 
             Err(_) => Err(io::Error::from(io::ErrorKind::TimedOut)),
         }
     })
+}
+
+/// See [`super::show_in_dock`]. Nothing off the main thread, where `AppKit` cannot be asked.
+pub fn show_in_dock(shown: bool) {
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(main);
+    let policy = if shown {
+        NSApplicationActivationPolicy::Regular
+    } else {
+        NSApplicationActivationPolicy::Accessory
+    };
+    if app.activationPolicy() != policy {
+        app.setActivationPolicy(policy);
+    }
 }
 
 /// Whether 손쉬운 사용 ▸ 디스플레이 ▸ 대비 증가 is on.

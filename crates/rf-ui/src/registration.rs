@@ -1,13 +1,15 @@
 //! What the app registers with the system through the ledger (`rf_ledger`), a table of changes
-//! in a group of its own: the File Explorer replacement ([`crate::winx`]) and the start at
-//! sign-in ([`crate::resident`]). This is what the two have in common: a table made the one in
-//! place, whole or not at all, and put back whole; and one change of the ledger at a time in the
-//! process, whichever the group ([`settle`]).
+//! in a group of its own: the File Explorer replacement ([`crate::winx`]), the file viewer of
+//! macOS ([`crate::viewer`]) and the start at sign-in ([`crate::resident`]). This is what they have
+//! in common: a table made the one in place, whole or not at all, and put back whole; and one
+//! change of the ledger at a time in the process, whichever the group ([`settle`]).
 
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use rf_core::AppPaths;
 use rf_ledger::{Change, EntryId, EntryState, Ledger, LedgerError, SystemBackend};
+use rf_platform::TrashBlock;
 
 /// Why a table was not left in place, or not put back.
 #[derive(Debug, thiserror::Error)]
@@ -31,6 +33,17 @@ impl From<LedgerError> for RegistrationError {
             other => RegistrationError::Ledger(other),
         }
     }
+}
+
+/// Whether the system would find the app that runs as `exe` where it is now (macOS): not one that
+/// is in no app bundle (a build folder), on a disk image, or in the copy that Gatekeeper makes of
+/// a download. One in a folder that only an administrator can change stays there as any other.
+/// Looks at the disk that holds it.
+pub fn stays(exe: &Path) -> bool {
+    matches!(
+        rf_platform::can_trash_app_bundle(exe),
+        Ok(_) | Err(TrashBlock::FolderNotWritable)
+    )
 }
 
 /// What a worker's [`settle`] came to.

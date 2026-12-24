@@ -26,7 +26,8 @@
 //!   compared by, and which jobs run at the same time, by the names of the settings file;
 //! - `winx:toggle`, `winx:win-e`, `escape:N` and `win-e-opens:N`: the File Explorer
 //!   replacement, Win+E with it, its escape key and what Win+E opens (Windows);
-//! - `resident`: the app starts at sign-in and stays in the tray, or no more (Windows);
+//! - `resident`: the app starts at sign-in and stays in the tray or the menu bar, or no more
+//!   (Windows, macOS);
 //! - `viewer`: the app is the file viewer of the system, or no more (macOS);
 //! - `update:auto` and `update:now`: whether the app looks for a newer version by itself, and a
 //!   look now;
@@ -730,7 +731,7 @@ impl Maker<'_> {
         if let Some(resident) = &f.resident {
             // One line, which says why where it cannot be turned on.
             let title = if resident.blocked {
-                "view-resident-portable"
+                "view-resident-blocked"
             } else {
                 "view-resident"
             };

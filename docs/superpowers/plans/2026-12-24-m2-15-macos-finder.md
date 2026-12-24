@@ -86,20 +86,20 @@
 ## Task 3: 메뉴 막대에서 기다리기 (MACX-06)
 
 **Files:**
-- Create: `crates/rf-ledger/src/backend/agent.rs`, `installer/macos/resident.plist`
-- Modify: `rf-ledger/{Cargo.toml,src/backend/macos.rs,src/change.rs}`, `rf-ui/src/resident.rs`, `rf-platform/src/desktop/mod.rs`(`RESIDENT`, `show_in_dock(bool)`), `controller/tray.rs`, `demo.yml`, 문구
+- Create: `crates/rf-ledger/src/backend/agent.rs`
+- Modify: `rf-ledger/src/{backend/macos.rs,change.rs}`, `rf-ui/src/resident.rs`, `rf-platform/src/desktop/mod.rs`(`RESIDENT`, `show_in_dock(bool)`), `controller/tray.rs`, `demo.yml`, 문구
 - Test: 각 모듈, CI의 번들 시험
 
 **Interfaces:**
-- Produces: `Change::launch_agent(name: &str) -> Result<Change, LedgerError>`(값 `Value::Bool(true)`), 백엔드는 `SMAppService::agentServiceWithPlistName`의 `register`/`unregister`/`status`. `rf_platform::desktop::show_in_dock(bool)`.
+- Produces: `rf_ledger::backend::agent::LaunchAgents`: `Change::service(ServiceKind::LaunchAgent, "<번들 ID>.resident", Value::Program)`을 `~/Library/LaunchAgents`의 파일로 쓴다(처음 계획은 `SMAppService`였다. 바꾼 까닭은 진행 기록). `rf_platform::desktop::show_in_dock(bool)`.
 - Consumes: `resident::{settle, Offer}`, `take_or_ask`의 `--resident` 길.
 
-- [ ] **Step 1: 시험.** 원장: 등록 전의 상태를 적고, 되돌리면 등록이 없어진다. 사용자가 시스템 설정에서 끈 것(`requiresApproval`)은 "앱이 쓴 값이 아님"으로 보아 되돌리기가 건드리지 않고, 시작할 때 다시 켜지 않는다.
-- [ ] **Step 2:** `resident::change`가 macOS에서는 LaunchAgent다. 번들 밖, 디스크 이미지, `AppTranslocation`에서는 `Offer::NoBundle`: 등록하면 없어질 곳을 가리킨다(`bundle::trash_block_by_path`와 같은 판단).
-- [ ] **Step 3:** 등록했는데 승인이 필요하면 알림이 그렇게 말하고, 시스템 설정의 로그인 항목을 연다.
-- [ ] **Step 4:** 창이 하나도 없으면 Dock에서 빠지고, 창이 나오면 먼저 돌아온다. Dock과 Finder에서 앱을 다시 열면(`Show`) 창이 나온다.
-- [ ] **Step 5: CI.** 번들에서 `--resident-setting on` → `launchctl print gui/$UID/<이름>`에 있고, 앱이 `--resident`로 돌며, `off`면 없다. 스스로 서명한 번들로 등록이 되지 않으면 그 사실과 오류를 적고, 앱은 까닭을 알린다.
-- [ ] **Step 6:** 커밋 `feat: the app waits in the menu bar on macOS`.
+- [x] **Step 1: 시험.** 켜면 파일 하나가 생기고(경로의 `&`를 XML로 옮김, 권한 644), 되돌리면 그 파일과 앱이 만든 빈 폴더가 없어진다. 앱의 이름이 아닌 것은 쓰지도 지우지도 않는다. 앞 버전이 남긴 파일은 덮어쓴다.
+- [x] **Step 2:** `resident::change`가 macOS에서는 LaunchAgent다. 번들 밖, 디스크 이미지, `AppTranslocation`에서는 `Offer::Blocked`: 등록하면 없어질 곳을 가리킨다(`registration::stays`, 기본 파일 뷰어와 같은 판단).
+- [x] **Step 3:** ~~승인이 필요하면 알리기~~: 파일로 쓰면 앱이 승인 여부를 알 수 없다. 시스템이 스스로 알린다. 문서의 "알려진 한계"에 적는다.
+- [x] **Step 4:** 창이 하나도 없으면 Dock에서 빠지고, 창이 나오면 먼저 돌아온다. Dock과 Finder에서 앱을 다시 열면(`Show`) 창이 나온다.
+- [x] **Step 5: CI.** 번들에서 `--resident-setting on` → 파일이 `plutil -lint`를 통과하고, `launchctl bootstrap`으로 시작한 앱에 창과 Dock 아이콘이 없으며, `open -a`로 창이 나오고, `off`면 파일이 없다.
+- [x] **Step 6:** 커밋 `feat: the app waits in the menu bar on macOS`.
 
 ## Task 4: 전체 디스크 접근 안내 (MACX-05)
 
@@ -126,4 +126,12 @@
   - 처음에는 `Offer::NoBundle`로 적었으나, 디스크 이미지와 `AppTranslocation`도 같은 까닭으로 막아야 해서 이름이
     `NotInstalled`다. 관리자만 바꿀 수 있는 폴더의 앱은 켤 수 있다.
   - 시작할 때의 맞추기(`By::Start`)는 값을 만들지 않는다. 다른 앱이 가져간 값은 그대로 두고 체크를 끈다.
+  - `Offer::Blocked`(상주)와 `Offer::NotInstalled`(파일 뷰어)는 `registration::stays` 하나로 정한다.
   - 여러 곳을 한 번에 넘기면 설정이 활성 패널이어도 탭으로 연다. 마지막 하나만 남는 것을 막는다.
+- **Task 3.** 로그인할 때의 시작을 `SMAppService` 대신 `~/Library/LaunchAgents`의 파일로 한다.
+  - `SMAppService`의 등록은 앱의 코드 서명에 묶인다. Apple 개발자 포럼에는 스스로 서명한(ad hoc) 앱의 등록이 거절되는 것과,
+    서명이나 실행 파일이 바뀐 업데이트 뒤에는 등록을 풀고 다시 해야 하는 것이 적혀 있다(검색한 요약으로 읽었고 직접 해 보지는
+    않았다. [업데이트 뒤의 재등록](https://developer.apple.com/forums/thread/768592)). 이 앱은 스스로 서명하고 스스로 업데이트한다. 개발자 인증서로 서명하게 되면 다시 본다.
+  - 파일은 Windows의 `Run` 값과 같은 꼴이라(경로와 인자 하나) 원장, 시작할 때의 맞추기, `--cleanup`이 그대로 쓰인다. 쓰고 지우는
+    코드는 리눅스에서도 시험한다.
+  - 사용자가 시스템 설정에서 끈 것은 앱이 알 수 없다. 체크는 켜진 채로 보인다(Windows의 "시작 앱"과 같은 한계).

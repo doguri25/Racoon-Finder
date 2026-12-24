@@ -292,10 +292,16 @@ fn refuses_other_kinds_and_domains_it_does_not_own() {
         b.capture(&registry),
         Err(LedgerError::Unsupported(_))
     ));
-    let service = Change::service(ServiceKind::LaunchAgent, "rf-indexd", None).unwrap();
+    let service = Change::service(ServiceKind::WindowsService, "rf-indexd", None).unwrap();
     assert!(matches!(
         b.apply(&service),
         Err(LedgerError::Unsupported(_))
+    ));
+    // An agent that is not the app's.
+    let agent = Change::service(ServiceKind::LaunchAgent, "rf-indexd", None).unwrap();
+    assert!(matches!(
+        b.apply(&agent),
+        Err(LedgerError::InvalidTarget(_))
     ));
 
     // What a tampered ledger file could hold: a path for a domain (`CFPreferences` would write

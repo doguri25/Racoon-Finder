@@ -1,30 +1,30 @@
-//! The resident mode (WINX-04, Windows): the app starts at sign-in, without a window, and waits
-//! behind its tray icon, so that a folder opened elsewhere shows at once; its last window hides
-//! there when it closes (`state::tray`). Off unless the user turns it on (보기 ▸ 설정, or the
-//! installer).
+//! The resident mode (WINX-04 on Windows, MACX-06 on macOS): the app starts at sign-in, without a
+//! window, and waits behind its icon in the tray or the menu bar, so that a folder opened elsewhere
+//! shows at once; its last window hides there when it closes (`state::tray`). Off unless the user
+//! turns it on (보기 ▸ 설정, or the installer).
 //!
-//! The start at sign-in is one value of the user's `Run` key ([`change`]), which names this
-//! executable with [`ARGUMENT`]. It is made and put back through the ledger, in the group
-//! [`GROUP`], so the clean removal (`--cleanup`) puts it back too.
+//! The start at sign-in ([`change`]) names this executable with [`ARGUMENT`]: a value of the
+//! user's `Run` key on Windows, a launch agent of the user on macOS. It is made and put back
+//! through the ledger, in the group [`GROUP`], so the clean removal (`--cleanup`) puts it back too.
 
 use std::path::{Path, PathBuf};
 
 use rf_core::{AppPaths, InstallMode, identity};
-use rf_ledger::{Change, Ledger, SystemBackend, Value};
+use rf_ledger::{Change, Ledger, ServiceKind, SystemBackend, Value};
 
 use crate::registration::{self, RegistrationError};
 
 /// The ledger's change group of the start at sign-in.
 pub const GROUP: &str = "resident";
 
-/// Whether this system offers the resident mode: Windows alone for now (the menu bar of macOS
-/// is MACX-06). Elsewhere the settings do not show it.
+/// Whether this system offers the resident mode: Windows and macOS. Elsewhere the settings do not
+/// show it.
 pub const OFFERED: bool = rf_platform::desktop::RESIDENT;
 
 /// The argument the start at sign-in gives the app: it starts without a window.
 pub const ARGUMENT: &str = "--resident";
 
-/// What the system runs as the user signs in.
+/// What Windows runs as the user signs in.
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// The longest command line a value of [`RUN_KEY`] may hold, in UTF-16 units.
@@ -33,8 +33,8 @@ const LONGEST: usize = 260;
 /// Why [`settle`] did not leave the start at sign-in as asked.
 #[derive(Debug, thiserror::Error)]
 pub enum ResidentError {
-    /// The app's own path cannot be written into the `Run` key: it is not Unicode, has a quote
-    /// or a `%` in it, or is too long.
+    /// The app's own path cannot be registered: it is not Unicode or, for the `Run` key, has a
+    /// quote or a `%` in it, or is too long.
     #[error("the app's path cannot be registered: {}", .0.display())]
     ExePath(PathBuf),
     #[error("{0}")]
@@ -52,27 +52,59 @@ impl From<RegistrationError> for ResidentError {
 pub enum Offer {
     /// It can be turned on, for this executable.
     Ready(PathBuf),
-    /// A portable copy never changes the system (INST-06).
-    Portable,
+    /// It cannot: a portable copy never changes the system (INST-06), and macOS would not find
+    /// an app again that is not where it stays ([`registration::stays`]).
+    Blocked,
 }
 
 /// What the settings can offer of the resident mode to the app that runs as `exe` with the
 /// layout `paths`; `None` where the system does not offer it ([`OFFERED`]), or the system does
 /// not say what runs.
 pub fn detect(paths: &AppPaths, exe: Option<&Path>) -> Option<Offer> {
-    OFFERED.then(|| offer(paths.mode(), exe)).flatten()
+    let stays = |exe: &Path| !cfg!(target_os = "macos") || registration::stays(exe);
+    OFFERED.then(|| offer(paths.mode(), exe, stays)).flatten()
 }
 
-fn offer(mode: InstallMode, exe: Option<&Path>) -> Option<Offer> {
-    match mode {
-        InstallMode::Portable => Some(Offer::Portable),
-        InstallMode::Installed => exe.map(|exe| Offer::Ready(exe.to_owned())),
+fn offer(
+    mode: InstallMode,
+    exe: Option<&Path>,
+    stays: impl FnOnce(&Path) -> bool,
+) -> Option<Offer> {
+    if mode == InstallMode::Portable {
+        return Some(Offer::Blocked);
+    }
+    let exe = exe?;
+    Some(if stays(exe) {
+        Offer::Ready(exe.to_owned())
+    } else {
+        Offer::Blocked
+    })
+}
+
+/// The start of `exe` at sign-in, as this system makes one.
+pub fn change(exe: &Path) -> Result<Change, ResidentError> {
+    if cfg!(target_os = "macos") {
+        agent(exe)
+    } else {
+        run_value(exe)
     }
 }
 
-/// The start of `exe` at sign-in: the value [`identity::DATA_DIR_NAME`] of the `Run` key, the
+/// The start at sign-in of macOS: the launch agent `<bundle ID>.resident`, which runs `exe` with
+/// [`ARGUMENT`].
+fn agent(exe: &Path) -> Result<Change, ResidentError> {
+    let refused = || ResidentError::ExePath(exe.to_owned());
+    let program = Value::Program {
+        path: exe.to_str().ok_or_else(refused)?.to_owned(),
+        args: vec![ARGUMENT.to_owned()],
+    };
+    let name = format!("{}.{GROUP}", identity::BUNDLE_ID);
+    Change::service(ServiceKind::LaunchAgent, &name, Some(program)).map_err(|_| refused())
+}
+
+/// The start at sign-in of Windows: the value [`identity::DATA_DIR_NAME`] of the `Run` key, the
 /// command line `"<exe>" --resident`.
-pub fn change(exe: &Path) -> Result<Change, ResidentError> {
+fn run_value(exe: &Path) -> Result<Change, ResidentError> {
     let refused = || ResidentError::ExePath(exe.to_owned());
     let path = exe
         .to_str()
@@ -86,7 +118,7 @@ pub fn change(exe: &Path) -> Result<Change, ResidentError> {
         .map_err(|_| refused())
 }
 
-/// Has `exe` start at sign-in, or, with `None`, puts back what the `Run` key held before: on the
+/// Has `exe` start at sign-in, or, with `None`, puts back what was there before: on the
 /// ledger of `paths` with `backend`, for a worker thread of the app ([`registration::settle`]).
 /// The very start already in place changes nothing; that of another place (the app moved) is put
 /// back first.
@@ -134,29 +166,52 @@ mod tests {
         AppPaths::resolve(Os::Windows, &exe, &base).expect("the layout")
     }
 
+    /// Where this system has the start at sign-in.
     fn slot() -> Target {
-        Target::Registry {
-            key: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_owned(),
-            name: identity::DATA_DIR_NAME.to_owned(),
-        }
+        change(Path::new(EXE)).expect("a change").target
     }
 
-    fn command(exe: &str) -> Value {
-        Value::Str(format!("\"{exe}\" --resident"))
+    /// What is there for `exe`.
+    fn command(exe: &str) -> Option<Value> {
+        change(Path::new(exe)).expect("a change").value
     }
 
     #[test]
-    fn the_login_start_is_one_value_of_the_run_key() {
-        let made = change(Path::new(EXE)).expect("a change");
-        assert_eq!(made.target, slot());
-        assert_eq!(made.value, Some(command(EXE)));
+    fn the_login_start_of_macos_is_an_agent_of_the_app() {
+        const APP: &str = "/Applications/The Finder.app/Contents/MacOS/finder";
+        let made = agent(Path::new(APP)).expect("a change");
+        assert_eq!(
+            made.target,
+            Target::Service {
+                service: ServiceKind::LaunchAgent,
+                name: format!("{}.resident", identity::BUNDLE_ID),
+            }
+        );
+        let program = Value::Program {
+            path: APP.to_owned(),
+            args: vec!["--resident".to_owned()],
+        };
+        assert_eq!(made.value, Some(program));
+        assert!(agent(Path::new("")).is_err());
+    }
+
+    #[test]
+    fn the_login_start_of_windows_is_one_value_of_the_run_key() {
+        let made = run_value(Path::new(EXE)).expect("a change");
+        let slot = Target::Registry {
+            key: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_owned(),
+            name: identity::DATA_DIR_NAME.to_owned(),
+        };
+        assert_eq!(made.target, slot);
+        let command = Value::Str(format!("\"{EXE}\" --resident"));
+        assert_eq!(made.value, Some(command));
         // A path a command line cannot hold, or one longer than the system takes.
         for odd in [
             r"C:\100%\%TEMP%\finder.exe".to_owned(),
             "C:\\a\"b\\finder.exe".to_owned(),
             format!(r"C:\{}\finder.exe", "긴".repeat(240)),
         ] {
-            let refused = change(Path::new(&odd));
+            let refused = run_value(Path::new(&odd));
             assert!(
                 matches!(refused, Err(ResidentError::ExePath(_))),
                 "{odd}: {refused:?}"
@@ -178,12 +233,11 @@ mod tests {
         assert!(replaced.result.is_ok());
 
         // A value another program had put there comes back.
-        let theirs = Value::Str("theirs.exe".to_owned());
-        for before in [None, Some(theirs)] {
+        for before in [None, command("theirs.exe")] {
             fake.set(&slot(), before.clone());
             let on = settle(&paths, Box::new(fake.clone()), Some(Path::new(EXE)));
             assert!(on.result.is_ok() && on.changed && on.held);
-            assert_eq!(fake.get(&slot()), Some(command(EXE)));
+            assert_eq!(fake.get(&slot()), command(EXE));
             // Again: nothing changes.
             let again = settle(&paths, Box::new(fake.clone()), Some(Path::new(EXE)));
             assert!(again.result.is_ok() && !again.changed && again.held);
@@ -209,7 +263,7 @@ mod tests {
         assert!(on.result.is_ok());
         let moved = settle(&paths, Box::new(fake.clone()), Some(Path::new(MOVED)));
         assert!(moved.result.is_ok() && moved.changed);
-        assert_eq!(fake.get(&slot()), Some(command(MOVED)));
+        assert_eq!(fake.get(&slot()), command(MOVED));
         let off = settle(&paths, Box::new(fake.clone()), None);
         assert!(off.result.is_ok());
         assert_eq!(fake.get(&slot()), None);
@@ -237,14 +291,16 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(fake.get(&slot()), None);
-        assert_eq!(
-            offer(InstallMode::Portable, Some(Path::new(EXE))),
-            Some(Offer::Portable)
-        );
-        assert_eq!(
-            offer(InstallMode::Installed, Some(Path::new(EXE))),
-            Some(Offer::Ready(PathBuf::from(EXE)))
-        );
-        assert_eq!(offer(InstallMode::Installed, None), None);
+    }
+
+    #[test]
+    fn only_an_app_that_stays_where_it_is_can_start_at_sign_in() {
+        let exe = Some(Path::new(EXE));
+        let ready = Some(Offer::Ready(PathBuf::from(EXE)));
+        assert_eq!(offer(InstallMode::Installed, exe, |_| true), ready);
+        let blocked = Some(Offer::Blocked);
+        assert_eq!(offer(InstallMode::Installed, exe, |_| false), blocked);
+        assert_eq!(offer(InstallMode::Portable, exe, |_| true), blocked);
+        assert_eq!(offer(InstallMode::Installed, None, |_| true), None);
     }
 }
