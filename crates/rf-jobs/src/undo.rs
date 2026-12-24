@@ -110,6 +110,10 @@ impl UndoRecord {
                 ends.collect::<Option<Vec<_>>>()?.concat()
             }
             UndoRecord::Restored { items } => items.iter().map(|item| &item.original).collect(),
+            UndoRecord::Synced { steps, .. } => {
+                let paths = steps.iter().map(UndoRecord::paths);
+                paths.collect::<Option<Vec<_>>>()?.concat()
+            }
             UndoRecord::LinksMade { at: links } | UndoRecord::LinksRemoved { links } => {
                 links.iter().map(|(at, ..)| at).collect()
             }
@@ -199,11 +203,19 @@ pub enum UndoRecord {
     LinksRemoved {
         links: Vec<(VPath, LinkKind, VPath)>,
     },
+    /// What a sync did, or an undo of one, step by step in the order it was done, each as the record of
+    /// a job that does only that: what gave way to copies went to the trash, the copies were made, and
+    /// what was to go went to the trash. An undo goes from the last step to the first.
+    Synced {
+        /// How many items there were: one that gave way to a copy is the same as that.
+        items: usize,
+        steps: Vec<UndoRecord>,
+    },
 }
 
 impl UndoRecord {
     /// The number of items the record covers: the length of its list for a copy, a move, a
-    /// trash, a restore, for links and for many names, and 1 for the others.
+    /// trash, a restore, for links, for many names and for a sync, and 1 for the others.
     pub fn item_count(&self) -> usize {
         match self {
             Self::Copied { created, .. } => created.len(),
@@ -211,6 +223,7 @@ impl UndoRecord {
             Self::RenamedMany { items } => items.len(),
             Self::Trashed { items } | Self::Restored { items } => items.len(),
             Self::LinksMade { at: links } | Self::LinksRemoved { links } => links.len(),
+            Self::Synced { items, .. } => *items,
             Self::Renamed { .. } | Self::Created { .. } | Self::Removed { .. } => 1,
         }
     }

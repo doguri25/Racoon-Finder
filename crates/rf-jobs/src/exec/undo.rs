@@ -11,7 +11,7 @@
 //!
 //! The report's undo record reverses what the undo did, so that a redo runs it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::time::SystemTime;
 
@@ -19,7 +19,7 @@ use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath};
 use rf_vfs::{Deleted, Provider, TrashStamp};
 
 use super::delete::{deleted_not_trashed, sent_stamp, trash_one};
-use super::{At, Attempt, Ctx, Failed, Stopped, link, rename, repack, simple, transfer};
+use super::{At, Attempt, Ctx, Failed, Stopped, link, rename, repack, simple, sync, transfer};
 use crate::copies::{self, Compared};
 use crate::report::{FailureReason, Stage, Totals};
 use crate::spec::{
@@ -51,6 +51,7 @@ const MOVE_BACK: TransferOptions = TransferOptions {
 /// - `RenamedMany`: see `rename::undo`, which gives each name back.
 /// - `Created`: see [`remove_created`]. `Removed`: see [`make_again`].
 /// - `Trashed`: see [`restore`].
+/// - `Synced`: see [`undo_sync`].
 /// - `LinksMade`: see `link::undo_links`, which removes only a link that is still as the job made
 ///   it; `LinksRemoved`: `link::remake_links`.
 pub(crate) fn run_undo(ctx: &mut Ctx<'_>, record: &UndoRecord) {
@@ -79,7 +80,132 @@ pub(crate) fn run_undo(ctx: &mut Ctx<'_>, record: &UndoRecord) {
         UndoRecord::Restored { items } => trash_again(ctx, items),
         UndoRecord::LinksMade { at } => link::undo_links(ctx, at),
         UndoRecord::LinksRemoved { links } => link::remake_links(ctx, links),
+        UndoRecord::Synced { steps, .. } => undo_sync(ctx, steps),
     }
+}
+
+/// Undoes the `steps` of a sync, from the last: what was deleted comes back, the copies go to the trash,
+/// and then what they replaced has its place again. A copy that changed since stays (see
+/// [`undo_copy`]), and so what it replaced stays in the trash, with a failure of its own. The record has
+/// what was undone in the order it was, so that a redo goes the other way again.
+///
+/// An undo that was cut off begins anew. What gave way and has its place again is no copy, and stays.
+/// The record leaves out what this run gave its place without having taken the copy from there: a redo
+/// would take it away, and have nothing to put there.
+fn undo_sync(ctx: &mut Ctx<'_>, steps: &[UndoRecord]) {
+    let back = with_their_places_again(ctx, steps);
+    let mut skipped = 0;
+    let left: Vec<UndoRecord> = steps
+        .iter()
+        .enumerate()
+        .map(|(at, step)| {
+            let of_later = |path: &VPath| back.get(path).is_some_and(|before| *before < at);
+            let left = without(step.clone(), of_later);
+            skipped += step.item_count() - left.item_count();
+            left
+        })
+        .collect();
+    ctx.report.skipped += u64::try_from(skipped).unwrap_or(u64::MAX);
+    let totals: Vec<Totals> = left.iter().map(|step| counted(ctx, step)).collect();
+    let mut undone = Vec::new();
+    // What this run did not undo of the steps it has been through.
+    let mut stayed = HashSet::new();
+    for (at, step) in left.iter().enumerate().rev() {
+        let others = totals.iter().enumerate().filter(|(other, _)| *other != at);
+        ctx.beside = others.fold(Totals::default(), |sum, (_, step)| sum.and(*step));
+        run_undo(ctx, step);
+        let did = ctx.report.undo.take();
+        let places: HashSet<VPath> = did.iter().flat_map(places).cloned().collect();
+        undone.extend(did.map(|did| without(did, |path| stayed.contains(path))));
+        if ctx.stopped != Stopped::No {
+            break;
+        }
+        let all = self::places(&steps[at]).into_iter();
+        stayed.extend(all.filter(|path| !places.contains(*path)).cloned());
+    }
+    ctx.beside = Totals::default();
+    ctx.report.undo = sync::synced(undone);
+}
+
+/// Where the items of `step` of a sync are, or were.
+pub(super) fn places(step: &UndoRecord) -> Vec<&VPath> {
+    match step {
+        UndoRecord::Copied { created, .. } => created.iter().map(|item| &item.path).collect(),
+        UndoRecord::Trashed { items } | UndoRecord::Restored { items } => {
+            items.iter().map(|item| &item.original).collect()
+        }
+        // A sync has no others.
+        _ => Vec::new(),
+    }
+}
+
+/// `step` of a sync without the items whose places are `out`.
+fn without(mut step: UndoRecord, out: impl Fn(&VPath) -> bool) -> UndoRecord {
+    match &mut step {
+        UndoRecord::Copied { created, .. } => created.retain(|item| !out(&item.path)),
+        UndoRecord::Trashed { items } | UndoRecord::Restored { items } => {
+            items.retain(|item| !out(&item.original));
+        }
+        _ => {}
+    }
+    step
+}
+
+/// The items that gave way to one of a later step and have their places again, each with the number of
+/// the step that sent it to the trash.
+fn with_their_places_again(ctx: &Ctx<'_>, steps: &[UndoRecord]) -> HashMap<VPath, usize> {
+    let mut back = HashMap::new();
+    let mut later = HashSet::new();
+    for (at, step) in steps.iter().enumerate().rev() {
+        if let UndoRecord::Trashed { items } = step {
+            let gave_way = items.iter().filter(|item| later.contains(&item.original));
+            for item in gave_way.filter(|item| is_back(ctx, item)) {
+                back.insert(item.original.clone(), at);
+            }
+        }
+        later.extend(places(step));
+    }
+    back
+}
+
+/// Whether the trash has `item` no more, and it is at its original place: an undo that was cut off has
+/// put it there, or somebody else has.
+fn is_back(ctx: &Ctx<'_>, item: &TrashedItem) -> bool {
+    let sent = item.stamp.and_then(|stamp| stamp.identity);
+    let (Some(location), Some(sent), Ok(provider)) =
+        (&item.location, sent, ctx.provider(&item.original))
+    else {
+        return false;
+    };
+    let identity = |entry: Entry| entry.identity().map(|(volume, file)| (volume.0, file.0));
+    let gone = provider.stat(location);
+    gone.is_err_and(|error| ctx.is_gone(&error))
+        && provider.stat(&item.original).ok().and_then(identity) == Some(sent)
+}
+
+/// What the undo of `step` will plan.
+fn counted(ctx: &Ctx<'_>, step: &UndoRecord) -> Totals {
+    let mut totals = Totals::default();
+    match step {
+        UndoRecord::Copied { created, .. } => {
+            for item in created {
+                count(&mut totals, item.is_dir);
+            }
+        }
+        UndoRecord::Trashed { items } => {
+            for item in items {
+                count(&mut totals, is_dir_at(ctx, item.location.as_ref()));
+            }
+        }
+        UndoRecord::Restored { items } => {
+            for item in items {
+                count(&mut totals, is_dir_at(ctx, Some(&item.original)));
+            }
+        }
+        // A sync has no others.
+        _ => {}
+    }
+    totals
 }
 
 /// Counts one folder (`is_dir`) or one file in `totals`.
@@ -522,7 +648,8 @@ fn make_again(ctx: &mut Ctx<'_>, path: &VPath, kind: CreateKind) {
 /// the restore's error is passed on as it is, its path being the
 /// trash location: `AlreadyExists` when the original place is taken (nothing is replaced),
 /// `NotFound` when the trash no longer holds the item or the original folder is gone, and
-/// `CrossesDevices` when the trash is on another volume. The plan counts each item by what is
+/// `CrossesDevices` when the trash is on another volume. An item that is back already, as an undo that
+/// was cut off leaves it, is passed over (see [`is_back`]). The plan counts each item by what is
 /// at its trash location (a file when that cannot be told). What came back goes to the outputs,
 /// and the undo's record trashes it again (`UndoRecord::Restored`).
 fn restore(ctx: &mut Ctx<'_>, items: &[TrashedItem]) {
@@ -547,16 +674,26 @@ fn restore(ctx: &mut Ctx<'_>, items: &[TrashedItem]) {
             };
             let provider = ctx.provider(original).at(Stage::Undo)?;
             ctx.working_on(original);
-            if let Some(sent) = &item.stamp {
-                check_sent(&*provider, location, sent)?;
+            let sent = item.stamp.as_ref();
+            let is_it = sent.map_or(Ok(()), |sent| check_sent(&*provider, location, sent));
+            let put =
+                is_it.and_then(|()| provider.restore_trashed(location, original).at(Stage::Undo));
+            match put {
+                Err(failed) if failed.cause.kind() == ErrorKind::NotFound && is_back(ctx, item) => {
+                    Ok(false)
+                }
+                put => put.map(|()| true),
             }
-            provider.restore_trashed(location, original).at(Stage::Undo)
         });
         match put_back {
-            Attempt::Done(()) => {
+            Attempt::Done(now) => {
                 restored.push(item.clone());
                 ctx.report.outputs.push(original.clone());
-                ctx.item_done(!is_dir, is_dir);
+                if now {
+                    ctx.item_done(!is_dir, is_dir);
+                } else {
+                    ctx.report.skipped += 1;
+                }
             }
             Attempt::Skipped => {}
             Attempt::Stop => break,

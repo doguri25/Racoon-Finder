@@ -29,12 +29,12 @@ use self::carried::Load;
 use self::crew::{Crew, Taken};
 use self::mover::move_entry;
 use super::file::{Dressed, Source, check_link, copy_again, copy_file, give_extras, name_made};
-use super::repack;
 use super::scan::{Blocked, Plan, Planned, follow_link, follows_links, name_there, scan_transfer};
 use super::{
     At, Attempt, Ctx, Failed, Identity, Level, Parent, Temp, fold_path, folder_identity,
     folder_to_check, link_loop, too_deep,
 };
+use super::{repack, sync};
 use crate::conflict::{Conflict, ConflictAction, Decision, decide};
 use crate::naming::{MAX_NUMBERED, numbered_name};
 use crate::preflight::{FsKind, IssueKind, check_name, check_path_len, fold_name};
@@ -742,7 +742,8 @@ fn was_put(
         let made = commit == Some(RenameMode::NoReplace);
         load.file(leaf.source, leaf.entry, &path, made);
     } else if let Some(commit) = commit {
-        log.copied(ctx, &path, commit == RenameMode::Replace, leaf.folder);
+        let replaced = commit == RenameMode::Replace && !ctx.replaced_goes_to_trash();
+        log.copied(ctx, &path, replaced, leaf.folder);
     }
     // Before `item_done`, which may call the listener: a committed file is in the outputs and the log
     // whatever the listener does.
@@ -996,7 +997,8 @@ enum Place {
 ///    the archive the source is in (see [`holds`]): it would be gone for what is still to come.
 /// 3. Another item: see [`settle`].
 ///
-/// What an earlier run of the job says of the item goes before all that (see [`again::found`]).
+/// What an earlier run of the job says of the item goes before all that (see [`again::found`]), and the
+/// copies of a sync have rules of their own (see [`sync::settle`]).
 fn place(
     ctx: &mut Ctx<'_>,
     walk: &Walk,
@@ -1004,6 +1006,20 @@ fn place(
     dst: &dyn Provider,
     target: &VPath,
 ) -> Result<Place, Failed> {
+    if let Some(sync) = &ctx.sync {
+        let existing = existing_at(dst, target)?;
+        let taken = sync::settle(ctx, sync, from, dst, target, existing.as_ref())?;
+        let at = |commit| Place::At {
+            path: target.clone(),
+            commit,
+        };
+        return Ok(match taken {
+            sync::Taken::Free => at(RenameMode::NoReplace),
+            sync::Taken::GivesWay => at(RenameMode::Replace),
+            sync::Taken::Merge => Place::Merge(target.clone()),
+            sync::Taken::Done => Place::Skip,
+        });
+    }
     if let Some(place) = again::found(ctx, walk, from, dst, target)? {
         return Ok(place);
     }

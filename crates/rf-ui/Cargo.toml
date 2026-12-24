@@ -38,6 +38,7 @@ rf-ledger = { version = "0.11.0", path = "../rf-ledger" }
 rf-platform = { version = "0.11.0", path = "../rf-platform" }
 rf-preview = { version = "0.11.0", path = "../rf-preview" }
 rf-rename = { version = "0.11.0", path = "../rf-rename" }
+rf-sync = { version = "0.11.0", path = "../rf-sync" }
 rf-search = { version = "0.11.0", path = "../rf-search" }
 rf-update = { version = "0.11.0", path = "../rf-update" }
 rf-vfs = { version = "0.11.0", path = "../rf-vfs" }

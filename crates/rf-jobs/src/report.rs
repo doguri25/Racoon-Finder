@@ -13,7 +13,7 @@ use crate::copies::CopyFound;
 use crate::id::JobId;
 use crate::preflight::{Issue, IssueKind};
 use crate::spec::{
-    ConflictPolicy, DeleteCopiesSpec, DeleteSpec, JobKind, JobSpec, NewName, SymlinkMode,
+    ConflictPolicy, DeleteCopiesSpec, DeleteSpec, JobKind, JobSpec, NewName, SymlinkMode, SyncSpec,
     TransferItem, TransferMode, TransferSpec,
 };
 use crate::undo::{MovedItem, UndoRecord};
@@ -217,6 +217,10 @@ pub enum FailureReason {
     /// job a crash cut off) finds no longer as its copy job left it, as it is after that job
     /// deleted part of it: the rest cannot be compared safely, so it is left in place.
     CopyPartlyDeleted,
+    /// `Conflict` or `Delete`, `Unsupported`: what a sync was to replace or to delete is not what the
+    /// comparison of the folders saw, or something has come to a place that was free. It is left as it
+    /// is; the folders are to be compared again.
+    ChangedSinceCompared,
     /// `Undo`, `Unsupported`: an item a create job made is no longer of the kind it made, and is
     /// left in place.
     ChangedSinceCreated,
@@ -305,6 +309,7 @@ impl FailureReason {
             Self::ChangedSinceCopy => "changed_since_copy",
             Self::CopyKept(_) => "copy_kept",
             Self::CopyPartlyDeleted => "copy_partly_deleted",
+            Self::ChangedSinceCompared => "changed_since_compared",
             Self::ChangedSinceCreated => "changed_since_created",
             Self::NotEmpty => "not_empty",
             Self::TrashLocationUnknown => "trash_location_unknown",
@@ -357,6 +362,18 @@ pub struct Totals {
     pub files: u64,
     pub dirs: u64,
     pub bytes: u64,
+}
+
+impl Totals {
+    /// These and `others` together.
+    #[must_use]
+    pub(crate) fn and(self, others: Totals) -> Totals {
+        Totals {
+            files: self.files.saturating_add(others.files),
+            dirs: self.dirs.saturating_add(others.dirs),
+            bytes: self.bytes.saturating_add(others.bytes),
+        }
+    }
 }
 
 /// The record of one job: what it was asked, how it ended and what it left behind.
@@ -558,6 +575,8 @@ impl JobReport {
 ///   in, with what its copy job left: it is looked at again before it goes. The retry is
 ///   `DeleteCopiesSpec::resumed`, since this run may have deleted part of a copied folder.
 /// - Links retry each link that failed, as asked.
+/// - A sync does again what failed of it, a folder that goes whole with all that is below it: what is
+///   there already is passed over. What was not as the comparison saw it is not tried again.
 /// - Many names, and the undo of them, retry each name that was not given or given back, but not of an
 ///   item that was not there.
 /// - A rename, a create, an archive or any other undo is retried as it was asked, when it has any failure.
@@ -576,6 +595,7 @@ pub fn retry_spec(original: &JobSpec, failed: &[ItemFailure]) -> Option<JobSpec>
         JobSpec::Delete(spec) => retry_delete(spec, failed),
         JobSpec::DeleteCopies(spec) => retry_delete_copies(spec, failed),
         JobSpec::MakeLink { links } => retry_links(links, failed),
+        JobSpec::Sync(spec) => retry_sync(spec, failed),
         JobSpec::RestoreFromTrash { items } => {
             let items: Vec<_> = items
                 .iter()
@@ -647,6 +667,43 @@ fn failed_in_trash(location: &std::path::Path, failed: &[ItemFailure]) -> bool {
     })
 }
 
+/// What failed of `spec` and can be tried again.
+fn retry_sync(spec: &SyncSpec, failed: &[ItemFailure]) -> Option<JobSpec> {
+    // Where something failed, and the folders above it.
+    let (mut copied, mut deleted) = (HashSet::new(), HashSet::new());
+    for failure in failed {
+        if !retry_helps(failure, SymlinkMode::CopyLink, false) {
+            continue;
+        }
+        let (path, places) = match (&failure.target, &failure.source) {
+            (Some(target), _) => (target, &mut copied),
+            (None, Some(source)) => (source, &mut deleted),
+            (None, None) => continue,
+        };
+        let mut next = Some(path.clone());
+        while let Some(path) = next {
+            next = path.parent();
+            if !places.insert(path) {
+                break;
+            }
+        }
+    }
+    let mut work = spec.work.clone();
+    // Those above what failed are passed over when they are there.
+    work.folders.retain(|it| copied.contains(&it.to));
+    work.copies.retain(|it| copied.contains(&it.to));
+    work.deletes.retain(|it| deleted.contains(&it.path));
+    let is_empty = work.is_empty();
+    let left = spec.left.clone();
+    let right = spec.right.clone();
+    (!is_empty).then_some(JobSpec::Sync(Box::new(SyncSpec {
+        left,
+        right,
+        work,
+        ..*spec
+    })))
+}
+
 /// The links that failed: each one a failure names by its target (the source) and its place
 /// (the target).
 fn retry_links(links: &[(VPath, VPath, LinkKind)], failed: &[ItemFailure]) -> Option<JobSpec> {
@@ -691,6 +748,7 @@ fn retry_links(links: &[(VPath, VPath, LinkKind)], failed: &[ItemFailure]) -> Op
 /// - `ArchiveInItself`: the archive that is to go into itself.
 /// - `UnseenThere`: what would not show in the archive.
 /// - `ArchiveReadOnly`: an item of an archive that cannot be changed.
+/// - `ChangedSinceCompared`: what is not as the comparison saw it.
 fn retry_helps(failure: &ItemFailure, symlinks: SymlinkMode, takes_away: bool) -> bool {
     match failure.reason {
         Some(
@@ -701,6 +759,7 @@ fn retry_helps(failure: &ItemFailure, symlinks: SymlinkMode, takes_away: bool) -
             | FailureReason::ArchiveInItself
             | FailureReason::UnseenThere
             | FailureReason::ArchiveReadOnly
+            | FailureReason::ChangedSinceCompared
             | FailureReason::NotARegularFile,
         ) => false,
         Some(FailureReason::TooDeep) => !takes_away && symlinks != SymlinkMode::Follow,

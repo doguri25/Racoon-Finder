@@ -50,7 +50,8 @@ pub use rf_platform::LinkKind;
 pub use spec::{
     ConflictPolicy, CopyOf, CreateKind, DeleteCopiesSpec, DeleteMethod, DeleteSpec, ErrorPolicy,
     FolderNames, JobKind, JobSpec, KnownVolume, NewName, PackSpec, Partial, Resumes, Ring,
-    SymlinkMode, TransferItem, TransferMode, TransferOptions, TransferSpec, Unswept, Verify,
+    SymlinkMode, SyncSpec, TransferItem, TransferMode, TransferOptions, TransferSpec, Unswept,
+    Verify,
 };
 pub use undo::{
     CopiedBy, CreatedItem, HistoryOrder, MovedItem, TrashedItem, UNDO_LIMIT, UndoHistory,

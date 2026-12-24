@@ -951,6 +951,72 @@ fn many_names_that_failed_are_all_listed() {
     assert_eq!(state.recent_rows().len(), 2);
 }
 
+/// A sync offers its undo. What the trash refused is not tried again, and nothing offers to delete it for
+/// good: the folders are to be compared again.
+#[test]
+fn a_sync_is_told_and_what_the_trash_refused_is_left() {
+    let mut state = ready(vec![file("a.txt")], vec![file("a.txt"), file("b.txt")]);
+    let in_b = |name: &str| folder("b").join(name).unwrap();
+    let copy = |name: &str| rf_sync::Copy {
+        from: in_a(name),
+        to: in_b(name),
+        over: None,
+    };
+    let sync = |copies: Vec<rf_sync::Copy>| {
+        JobSpec::Sync(Box::new(rf_jobs::SyncSpec {
+            left: folder("a"),
+            right: folder("b"),
+            work: rf_sync::Work {
+                copies,
+                deletes: vec![rf_sync::Delete {
+                    path: in_b("b.txt"),
+                    seen: rf_sync::Seen::Link { modified: None },
+                }],
+                ..rf_sync::Work::default()
+            },
+            trash: true,
+            errors: ErrorPolicy::Continue,
+            verify: Verify::default(),
+        }))
+    };
+    let spec = sync(vec![copy("a.txt"), copy("c.txt")]);
+    let record = UndoRecord::Synced {
+        items: 3,
+        steps: Vec::new(),
+    };
+    let effects = finish(&mut state, 1, &spec, JobWork::Sync, |report| {
+        report.undo = Some(record);
+    });
+    let (_, text, action) = the_toast(&effects);
+    let told = (text.as_str(), action.as_str());
+    assert_eq!(told, ("폴더를 동기화했습니다", "되돌리기"));
+
+    let effects = finish(&mut state, 2, &spec, JobWork::Sync, |report| {
+        report.outcome = Outcome::CompletedWithErrors;
+        let refused = Some(FailureReason::TrashRefused);
+        for name in ["a.txt", "b.txt"] {
+            let failed = failure(in_b(name), ErrorKind::Unsupported, refused.clone());
+            report.failures.push(failed);
+        }
+        report.failures.push(ItemFailure {
+            target: Some(in_b("c.txt")),
+            ..failure(in_a("c.txt"), ErrorKind::PermissionDenied, None)
+        });
+    });
+    assert_eq!(state.modal(), None);
+    let (token, text, _) = the_toast(&effects);
+    assert_eq!(text, "항목 3개를 처리하지 못했습니다");
+    assert_eq!(state.toast_clicked(token), []);
+    let Some(Modal::Failures(failures)) = state.modal() else {
+        panic!("the failed items");
+    };
+    let JobSpec::Sync(again) = &failures.retry.as_ref().expect("another try").spec else {
+        panic!("another sync");
+    };
+    assert_eq!(again.work.copies, [copy("c.txt")]);
+    assert_eq!(again.work.deletes, []);
+}
+
 #[test]
 fn the_job_panel_buttons_reach_their_job() {
     let mut state = ready(vec![], vec![]);

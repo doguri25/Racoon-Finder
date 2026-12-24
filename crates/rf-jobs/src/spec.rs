@@ -7,6 +7,7 @@ use std::time::SystemTime;
 
 use rf_core::{Error, Result, VPath};
 use rf_platform::{LinkKind, TrashItem};
+use rf_sync::Work;
 use rf_vfs::{Lock, NameFolding, PackHow, fold_name};
 use serde::{Deserialize, Serialize};
 
@@ -430,6 +431,22 @@ pub struct PackSpec {
     pub errors: ErrorPolicy,
 }
 
+/// Making the folders `left` and `right` alike (SYNC-03, SYNC-04) as a plan of their comparison says.
+/// Nobody is asked about what is at the place of a copy: it gives way only while it is what the
+/// comparison saw, and only that is deleted. What has changed since stays as it is and fails with
+/// `ChangedSinceCompared`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncSpec {
+    pub left: VPath,
+    pub right: VPath,
+    pub work: Work,
+    /// Whether what gives way and what is deleted goes to the trash, and stays where that refuses it.
+    /// Otherwise it is gone for good.
+    pub trash: bool,
+    pub errors: ErrorPolicy,
+    pub verify: Verify,
+}
+
 /// A request to the engine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -482,6 +499,8 @@ pub enum JobSpec {
     },
     /// Makes an archive (ARC-03).
     Pack(PackSpec),
+    /// Makes two folders alike (see [`SyncSpec`]). The report's undo record is [`UndoRecord::Synced`].
+    Sync(Box<SyncSpec>),
     /// Reverses an earlier job as its record says (OPS-12). The report's undo record reverses
     /// this job in turn, which is how a redo is done.
     Undo(UndoRecord),
@@ -555,6 +574,8 @@ pub enum JobKind {
     Link,
     /// Making an archive (`JobSpec::Pack`).
     Pack,
+    /// Making two folders alike (`JobSpec::Sync`).
+    Sync,
     Undo,
     /// Putting items back from the trash (`JobSpec::RestoreFromTrash`).
     Restore,
@@ -562,7 +583,7 @@ pub enum JobKind {
 
 impl JobKind {
     /// The word the log writes for this kind: `copy`, `move`, `delete`, `rename`, `create`,
-    /// `link`, `pack`, `undo` or `restore`. It is English whatever language the UI shows, so logs can be
+    /// `link`, `pack`, `sync`, `undo` or `restore`. It is English whatever language the UI shows, so logs can be
     /// compared.
     pub const fn name(self) -> &'static str {
         match self {
@@ -573,6 +594,7 @@ impl JobKind {
             Self::Create => "create",
             Self::Link => "link",
             Self::Pack => "pack",
+            Self::Sync => "sync",
             Self::Undo => "undo",
             Self::Restore => "restore",
         }
@@ -595,6 +617,7 @@ impl JobSpec {
             Self::Create { .. } => JobKind::Create,
             Self::MakeLink { .. } => JobKind::Link,
             Self::Pack(_) => JobKind::Pack,
+            Self::Sync(_) => JobKind::Sync,
             Self::Undo(_) => JobKind::Undo,
             Self::RestoreFromTrash { .. } => JobKind::Restore,
         }
@@ -602,17 +625,20 @@ impl JobSpec {
 
     /// Whether a job of this spec can be undone once it has changed something: every job but
     /// those that delete for good (a permanent delete, a delete of copies, a delete from the
-    /// trash), which leave no undo record. A window asks before it submits one of
+    /// trash), which leave no undo record, and a sync that replaces or deletes for good, whose undo
+    /// takes back only the rest. A window asks before it submits one of
     /// those, and its question says that it cannot be undone.
     pub fn undoable(&self) -> bool {
-        !matches!(
-            self,
-            Self::Delete(DeleteSpec {
-                method: DeleteMethod::Permanent,
-                ..
-            }) | Self::DeleteCopies(_)
-                | Self::DeleteFromTrash { .. }
-        )
+        match self {
+            Self::Delete(delete) => delete.method != DeleteMethod::Permanent,
+            Self::DeleteCopies(_) | Self::DeleteFromTrash { .. } => false,
+            Self::Sync(sync) => {
+                let SyncSpec { work, trash, .. } = &**sync;
+                let replaces = || work.copies.iter().any(|copy| copy.over.is_some());
+                *trash || (work.deletes.is_empty() && !replaces())
+            }
+            _ => true,
+        }
     }
 
     /// This spec for a run after one that a crash cut off once it had started: a delete of
@@ -676,6 +702,7 @@ impl JobSpec {
             | Self::ComposeNames { .. }
             | Self::RenameMany { .. }
             | Self::Pack(_)
+            | Self::Sync(_)
             | Self::Undo(_) => true,
             _ => false,
         }

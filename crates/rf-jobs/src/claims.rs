@@ -102,6 +102,7 @@ impl JobSpec {
             JobSpec::Create { parent, .. } => is_in(parent),
             JobSpec::MakeLink { links } => links.iter().any(|(_, at, _)| is_in(at)),
             JobSpec::Pack(pack) => pack.sources.iter().chain([&pack.target]).any(is_in),
+            JobSpec::Sync(sync) => is_in(&sync.left) || is_in(&sync.right),
             JobSpec::Undo(UndoRecord::Trashed { items }) => items
                 .iter()
                 .any(|item| is_in(&item.original) || item.location.as_ref().is_some_and(is_in)),
@@ -153,6 +154,26 @@ impl Claims {
             JobSpec::Pack(pack) => {
                 paths.read.extend(pack.sources.iter().map(of_disk));
                 paths.written.push(of_disk(&pack.target));
+            }
+            JobSpec::Sync(sync) => {
+                let work = &sync.work;
+                let made = work.folders.iter().map(|it| &it.to);
+                let made = made.chain(work.copies.iter().map(|it| &it.to));
+                let changed = made.chain(work.deletes.iter().map(|it| &it.path));
+                let folding = NameFolding::of(Os::CURRENT);
+                let mut writes = [false; 2];
+                for path in changed {
+                    let is_left = is_within(path, &sync.left, folding);
+                    writes[usize::from(!is_left)] = true;
+                }
+                for (folder, writes) in [&sync.left, &sync.right].into_iter().zip(writes) {
+                    let paths = if writes {
+                        &mut paths.written
+                    } else {
+                        &mut paths.read
+                    };
+                    paths.push(of_disk(folder));
+                }
             }
             JobSpec::Undo(record) => match record.paths() {
                 Some(places) => paths.written.extend(places.into_iter().map(of_disk)),

@@ -908,12 +908,13 @@ mod tests {
     use crate::exec::{ExecEnv, execute};
     use crate::resolver::NonInteractive;
     use crate::spec::{
-        ConflictPolicy, CopyOf, CreateKind, DeleteCopiesSpec, NewName, SymlinkMode, TransferItem,
-        TransferMode, TransferOptions, TransferSpec, Verify,
+        ConflictPolicy, CopyOf, CreateKind, DeleteCopiesSpec, NewName, SymlinkMode, SyncSpec,
+        TransferItem, TransferMode, TransferOptions, TransferSpec, Verify,
     };
     use crate::testkit::{Fault, FaultyProvider, temp_files};
     use crate::undo::{CopiedBy, CreatedItem, MovedItem, TrashedItem, UndoRecord};
     use rf_platform::LinkKind;
+    use rf_sync::{Copy, Delete, Folder, Seen, Work};
 
     const A: JobId = JobId(1);
     const B: JobId = JobId(2);
@@ -1489,6 +1490,50 @@ mod tests {
             }],
             before,
         }
+    }
+
+    /// The job that makes two folders alike, and what it knows of each item.
+    #[test]
+    fn a_sync_is_pinned() {
+        let (a, b) = (remote(&["l", "a"]), remote(&["r", "a"]));
+        let file = Seen::File {
+            size: 3,
+            modified: Some(golden_time()),
+        };
+        let folder = Seen::Folder {
+            items: 2,
+            bytes: 3,
+            newest: None,
+        };
+        let deletes = [("b", folder), ("c", Seen::Link { modified: None })];
+        let job = JobSpec::Sync(Box::new(SyncSpec {
+            left: remote(&["l"]),
+            right: remote(&["r"]),
+            work: Work {
+                folders: vec![Folder {
+                    from: remote(&["l", "d"]),
+                    to: remote(&["r", "d"]),
+                }],
+                copies: vec![Copy {
+                    from: a,
+                    to: b,
+                    over: Some(file),
+                }],
+                deletes: deletes
+                    .map(|(name, seen)| Delete {
+                        path: remote(&["r", name]),
+                        seen,
+                    })
+                    .to_vec(),
+            },
+            trash: true,
+            errors: ErrorPolicy::Continue,
+            verify: Verify::default(),
+        }));
+        pinned(
+            &job,
+            r#"{"Sync":{"left":"remote://p/l","right":"remote://p/r","work":{"folders":[{"from":"remote://p/l/d","to":"remote://p/r/d"}],"copies":[{"from":"remote://p/l/a","to":"remote://p/r/a","over":{"File":{"size":3,"modified":{"secs_since_epoch":1000000000,"nanos_since_epoch":500}}}}],"deletes":[{"path":"remote://p/r/b","seen":{"Folder":{"items":2,"bytes":3,"newest":null}}},{"path":"remote://p/r/c","seen":{"Link":{"modified":null}}}]},"trash":true,"errors":"Continue","verify":"No"}}"#,
+        );
     }
 
     /// The job that gives many names, one that goes on with it, and what it notes.
@@ -2114,7 +2159,32 @@ mod tests {
                 },
                 r#"{"LinksRemoved":{"links":[["remote://p/d/link","Junction","remote://p/d"]]}}"#,
             ),
+            synced_golden(b),
         ]
+    }
+
+    fn synced_golden(original: VPath) -> (UndoRecord, &'static str) {
+        (
+            UndoRecord::Synced {
+                items: 1,
+                steps: vec![
+                    UndoRecord::Trashed {
+                        items: vec![TrashedItem {
+                            original,
+                            location: None,
+                            stamp: None,
+                        }],
+                    },
+                    UndoRecord::Copied {
+                        created: Vec::new(),
+                        overwritten: 1,
+                        at: None,
+                        by: CopiedBy::Copy,
+                    },
+                ],
+            },
+            r#"{"Synced":{"items":1,"steps":[{"Trashed":{"items":[{"original":"remote://p/d/a.txt","location":null}]}},{"Copied":{"created":[],"overwritten":1,"at":null}}]}}"#,
+        )
     }
 
     #[test]
@@ -2140,9 +2210,10 @@ mod tests {
             UndoRecord::Restored { .. } => 7,
             UndoRecord::LinksMade { .. } => 8,
             UndoRecord::LinksRemoved { .. } => 9,
+            UndoRecord::Synced { .. } => 10,
         };
         let kinds: Vec<_> = golden.iter().map(|(record, _)| kind(record)).collect();
-        assert_eq!(kinds, (0..10).collect::<Vec<_>>());
+        assert_eq!(kinds, (0..11).collect::<Vec<_>>());
     }
 
     /// The stamp of an item a trash sent is kept through the journal: a recovered undo of that

@@ -26,6 +26,7 @@ history-new-file = 새 파일
 history-new-folder = 새 폴더
 history-delete = 삭제
 history-from-trash = 휴지통에서 꺼내기
+history-sync = 폴더 동기화
 history-link = 링크 만들기
 history-unlink = 링크 지우기
 # 이 판이 모르는 기록의 줄 전체.

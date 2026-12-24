@@ -73,6 +73,7 @@ failure-changed-while-deleted = Left as it was: the item changed while it was de
 failure-overwritten = The old contents of a replaced file can't be brought back
 failure-changed-since-copy = Not undone: it changed after it was copied
 failure-copy-partly-deleted = Part of the copy may be deleted already, so the rest can't be compared safely and was left
+failure-changed-since-compared = Left as it was: it changed after the folders were compared
 failure-changed-since-created = Not undone: it became another kind of item after it was created
 failure-not-empty = Not undone: something was put in it after it was created
 failure-trash-location-unknown = Can't be undone: where it went in the { $os ->

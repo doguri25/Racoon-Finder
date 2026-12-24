@@ -19,6 +19,7 @@ mod shortcuts;
 mod simple;
 #[cfg(all(test, unix))]
 mod swapping;
+mod sync;
 mod transfer;
 mod trash;
 mod undo;
@@ -254,6 +255,7 @@ fn run(ctx: &mut Ctx<'_>, spec: &JobSpec) {
         JobSpec::Create { parent, name, kind } => simple::run_create(ctx, parent, name, *kind),
         JobSpec::MakeLink { links } => link::run_make_links(ctx, links),
         JobSpec::Pack(pack) => pack::run_pack(ctx, pack),
+        JobSpec::Sync(sync) => sync::run_sync(ctx, sync),
         JobSpec::Undo(record) => undo::run_undo(ctx, record),
         JobSpec::RestoreFromTrash { items } => trash::run_restore(ctx, items),
         JobSpec::DeleteFromTrash { items } => trash::run_delete(ctx, items),
@@ -773,6 +775,10 @@ pub(crate) struct Ctx<'e> {
     places: Places,
     shortcuts: Shortcuts,
     lately: Lately,
+    /// The sync whose copies are being made.
+    sync: Option<sync::Syncing>,
+    /// What the job does besides what the step at hand plans.
+    beside: Totals,
 }
 
 /// What a transfer has of the runs of it that were cut off before, and leaves for a later one
@@ -930,6 +936,8 @@ impl<'e> Ctx<'e> {
             places: Places::default(),
             shortcuts: Shortcuts::default(),
             lately: Lately::default(),
+            sync: None,
+            beside: Totals::default(),
         }
     }
 
@@ -1403,8 +1411,10 @@ impl<'e> Ctx<'e> {
         Ok(temp)
     }
 
-    /// Records what the plan expects to process and announces it.
+    /// Records what the plan expects to process, with what the job does [`beside`](Self::beside) it, and
+    /// announces it.
     pub(crate) fn planned(&mut self, totals: Totals) {
+        let totals = totals.and(self.beside);
         self.report.planned = totals;
         self.emit(ExecEvent::Planned {
             totals,

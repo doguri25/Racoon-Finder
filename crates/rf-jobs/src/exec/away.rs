@@ -224,12 +224,22 @@ impl Ctx<'_> {
                 note(&pack.target);
                 pack.sources.iter().for_each(note);
             }
+            JobSpec::Sync(sync) => {
+                let work = &sync.work;
+                for copy in &work.copies {
+                    note(&copy.to);
+                    note(&copy.from);
+                }
+                work.deletes.iter().for_each(|it| note(&it.path));
+                work.folders.iter().for_each(|it| note(&it.to));
+            }
             JobSpec::ComposeNames { items, .. } => items.iter().for_each(note),
             JobSpec::RenameMany { items, .. } => items.iter().for_each(|item| note(&item.path)),
             JobSpec::Undo(
                 record @ (UndoRecord::Moved { .. }
                 | UndoRecord::Copied { .. }
-                | UndoRecord::RenamedMany { .. }),
+                | UndoRecord::RenamedMany { .. }
+                | UndoRecord::Synced { .. }),
             ) => {
                 record.paths().into_iter().flatten().for_each(note);
             }

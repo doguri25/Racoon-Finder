@@ -403,6 +403,11 @@ fn give_name(
         RenameMode::Replace => dst.stat(target).ok(),
         RenameMode::NoReplace => None,
     };
+    let (commit, sent) = if commit == RenameMode::Replace && ctx.replaced_goes_to_trash() {
+        (RenameMode::NoReplace, ctx.send_replaced(dst, target)?)
+    } else {
+        (commit, None)
+    };
     let file = Committed {
         source: from.path.clone(),
         entry: from.entry.clone(),
@@ -414,8 +419,14 @@ fn give_name(
     if let Err(error) = dst.rename(temp, target, commit)
         && !file.has_its_name(dst)
     {
+        if let Some(sent) = sent {
+            ctx.give_back(dst, sent);
+        }
         ctx.lately.unsure(file);
         return Err(Failed::new(Stage::Commit, error));
+    }
+    if let Some(sent) = sent {
+        ctx.gave_way(sent);
     }
     ctx.lately.file(file);
     Ok(())

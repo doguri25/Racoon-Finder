@@ -88,6 +88,8 @@ pub enum JobWork {
     Create,
     /// Making links (`JobSpec::MakeLink`).
     Link,
+    /// Making two folders alike (`JobSpec::Sync`).
+    Sync,
     /// Putting items back from the trash (`JobSpec::RestoreFromTrash`, NAV-16).
     Restore,
     /// An undo (`JobEngine::undo`).
@@ -129,6 +131,7 @@ impl JobWork {
             JobKind::Create => JobWork::Create,
             JobKind::Link => JobWork::Link,
             JobKind::Pack => JobWork::Pack,
+            JobKind::Sync => JobWork::Sync,
             JobKind::Undo => JobWork::Undo,
             JobKind::Restore => JobWork::Restore,
             _ => JobWork::Other,
@@ -136,7 +139,7 @@ impl JobWork {
     }
 
     /// The work as the messages' `$work` selects it: `copy`, `move`, `unpack`, `pack`, `open`, `trash`,
-    /// `delete`, `rename`, `compose`, `create`, `link`, `restore`, `undo`, `redo`, `other`.
+    /// `delete`, `rename`, `compose`, `create`, `link`, `sync`, `restore`, `undo`, `redo`, `other`.
     fn arg(self) -> FluentValue<'static> {
         FluentValue::from(match self {
             JobWork::Copy => "copy",
@@ -150,6 +153,7 @@ impl JobWork {
             JobWork::Compose => "compose",
             JobWork::Create => "create",
             JobWork::Link => "link",
+            JobWork::Sync => "sync",
             JobWork::Restore => "restore",
             JobWork::Undo => "undo",
             JobWork::Redo => "redo",
@@ -180,6 +184,7 @@ impl JobWork {
             JobWork::Compose => "job-noun-compose",
             JobWork::Create => "job-noun-create",
             JobWork::Link => "job-noun-link",
+            JobWork::Sync => "job-noun-sync",
             JobWork::Restore => "job-noun-restore",
             JobWork::Undo => "job-noun-undo",
             JobWork::Redo => "job-noun-redo",
@@ -1068,6 +1073,7 @@ pub fn failure_reason(reason: &FailureReason) -> String {
         // As the engine's message says, it may have been: a change of the folder by anyone looks
         // the same.
         FailureReason::CopyPartlyDeleted => "failure-copy-partly-deleted",
+        FailureReason::ChangedSinceCompared => "failure-changed-since-compared",
         FailureReason::ChangedSinceCreated => "failure-changed-since-created",
         FailureReason::NotEmpty => "failure-not-empty",
         FailureReason::TrashLocationUnknown => "failure-trash-location-unknown",
@@ -2085,6 +2091,21 @@ fn detail(spec: &JobSpec, folder: impl Fn(&VPath) -> String) -> String {
             let names: Vec<&VPath> = pack.sources.iter().collect();
             format!("{} → {}", items_named(&names), folder(&pack.target))
         }
+        // The two folders, and which way it goes.
+        JobSpec::Sync(sync) => {
+            let made = sync.work.copies.iter().map(|copy| &copy.to);
+            let made = made.chain(sync.work.folders.iter().map(|made| &made.to));
+            let mut changed = made.chain(sync.work.deletes.iter().map(|delete| &delete.path));
+            let to_left = |path: &VPath| path.starts_with(&sync.left);
+            let first = changed.next().map(to_left);
+            let one_way = first.filter(|first| changed.all(|path| to_left(path) == *first));
+            let (left, right) = (folder(&sync.left), folder(&sync.right));
+            match one_way {
+                Some(true) => format!("{right} → {left}"),
+                Some(false) => format!("{left} → {right}"),
+                None => format!("{left} ↔ {right}"),
+            }
+        }
         JobSpec::Undo(record) => item_count(record.item_count()),
         // The items of the trash by the names they had (NAV-16).
         JobSpec::RestoreFromTrash { items } => {
@@ -2414,6 +2435,7 @@ pub fn undone(record: &UndoRecord) -> String {
         UndoRecord::Renamed { .. } | UndoRecord::RenamedMany { .. } => JobWork::Rename,
         UndoRecord::Created { .. } => JobWork::Create,
         UndoRecord::LinksMade { .. } => JobWork::Link,
+        UndoRecord::Synced { .. } => JobWork::Sync,
         // The record of an undo, or one added after this was written.
         _ => JobWork::Other,
     };
@@ -2690,6 +2712,11 @@ pub fn history_action(record: &UndoRecord, redo: bool) -> String {
         | (UndoRecord::LinksRemoved { links }, false) => put(
             t_static("history-unlink"),
             items(&links.iter().map(|(link, _, _)| link).collect::<Vec<_>>()),
+        ),
+        // One way as the other, both folders change.
+        (UndoRecord::Synced { items: many, .. }, _) => put(
+            t_static("history-sync"),
+            t("history-items", &[("count", count(*many))]),
         ),
         // A record added after this was written.
         _ => t_static("history-other").to_owned(),
@@ -5464,6 +5491,7 @@ mod tests {
             FailureReason::ChangedWhileDeleted,
             FailureReason::Overwritten,
             FailureReason::ChangedSinceCopy,
+            FailureReason::ChangedSinceCompared,
             FailureReason::ChangedSinceCreated,
             FailureReason::NotEmpty,
             FailureReason::TrashLocationUnknown,
@@ -5807,7 +5835,52 @@ mod tests {
         assert_eq!(undone(&both), "이름 바꾸기를 되돌렸습니다");
     }
 
-    const WORKS: [JobWork; 14] = [
+    #[test]
+    fn a_sync_says_which_way_it_goes() {
+        let copy = |from: &VPath, to: &VPath| rf_sync::Copy {
+            from: from.join("a").unwrap(),
+            to: to.join("a").unwrap(),
+            over: None,
+        };
+        let delete = |from: &VPath| rf_sync::Delete {
+            path: from.join("b").unwrap(),
+            seen: rf_sync::Seen::Link { modified: None },
+        };
+        let (left, right) = (path("사진"), path("백업"));
+        let sync = |copies: Vec<rf_sync::Copy>, deletes: Vec<rf_sync::Delete>| {
+            JobSpec::Sync(Box::new(rf_jobs::SyncSpec {
+                left: left.clone(),
+                right: right.clone(),
+                work: rf_sync::Work {
+                    folders: Vec::new(),
+                    copies,
+                    deletes,
+                },
+                trash: true,
+                errors: ErrorPolicy::Continue,
+                verify: rf_jobs::Verify::default(),
+            }))
+        };
+        let forth = sync(vec![copy(&left, &right)], vec![delete(&right)]);
+        assert_eq!(JobWork::of(&forth), JobWork::Sync);
+        assert_eq!(job_detail(&forth), "사진 → 백업");
+        assert_eq!(
+            job_detail(&sync(Vec::new(), vec![delete(&left)])),
+            "백업 → 사진"
+        );
+        let both = sync(vec![copy(&left, &right), copy(&right, &left)], Vec::new());
+        assert_eq!(job_detail(&both), "사진 ↔ 백업");
+        let record = UndoRecord::Synced {
+            items: 3,
+            steps: Vec::new(),
+        };
+        assert_eq!(undone(&record), "폴더 동기화를 되돌렸습니다");
+        for redo in [false, true] {
+            assert_eq!(history_action(&record, redo), "폴더 동기화: 3개 항목");
+        }
+    }
+
+    const WORKS: [JobWork; 15] = [
         JobWork::Copy,
         JobWork::Move,
         JobWork::Unpack,
@@ -5817,6 +5890,7 @@ mod tests {
         JobWork::Delete,
         JobWork::Rename,
         JobWork::Compose,
+        JobWork::Sync,
         JobWork::Create,
         JobWork::Restore,
         JobWork::Undo,
@@ -5917,6 +5991,7 @@ mod tests {
             (JobWork::Delete, "삭제 중"),
             (JobWork::Rename, "이름 바꾸는 중"),
             (JobWork::Compose, "풀어진 이름 합치는 중"),
+            (JobWork::Sync, "폴더 동기화하는 중"),
             (JobWork::Create, "만드는 중"),
             (JobWork::Undo, "되돌리는 중"),
             (JobWork::Redo, "다시 실행하는 중"),

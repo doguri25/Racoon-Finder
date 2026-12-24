@@ -226,9 +226,12 @@ fn scan_item(
     ctx.check().at(Stage::Plan)?;
     let src = ctx.provider(source).at(Stage::Plan)?;
     let entry = src.stat(source).at(Stage::Plan)?;
-    let (parent, folder_entry) = check_target_folder(ctx, target)?;
+    let (parent, folder_entry) = survey.target_folder(ctx, target)?;
     let dst = ctx.provider(&parent).at(Stage::Plan)?;
-    let folder = survey.folder(&*dst, &parent);
+    // What a sync copies goes to many folders of one disk, which need the room together.
+    let sync = ctx.sync.as_ref();
+    let top = sync.and_then(|sync| sync.root_of(&parent));
+    let folder = survey.folder(&*dst, top.unwrap_or(&parent));
     if lands_inside(source, target, survey.folders[folder].fs) {
         let error = Error::Unsupported(format!("cannot copy or move {source} into itself"));
         return Err(Failed::refused(
@@ -333,7 +336,8 @@ fn review(ctx: &mut Ctx<'_>, blocked: Blocked) -> Option<Blocked> {
 /// each with the first issue of it. Two items can have one target, and only the second an issue there.
 pub(crate) type Blocked = HashMap<(VPath, VPath), IssueKind>;
 
-/// A top-level target folder: the file system it is on and the bytes the job copies into it.
+/// A top-level target folder: the file system it is on and the bytes the job copies into it. For a sync
+/// it is the one of its two folders that is written to.
 #[derive(Debug)]
 struct Folder {
     path: VPath,
@@ -363,6 +367,8 @@ struct Survey {
     /// [`Planned::joins`]).
     joins: bool,
     folders: Vec<Folder>,
+    /// The folder the last item goes into, and what it is.
+    last: Option<(VPath, Entry)>,
     packed: Vec<Packed>,
     /// The names going into each target folder, for each kind of file system.
     cases: HashMap<FsKind, CaseIndex>,
@@ -381,6 +387,7 @@ impl Survey {
             follow,
             joins: false,
             folders: Vec::new(),
+            last: None,
             packed: Vec::new(),
             cases: HashMap::new(),
             issues: Vec::new(),
@@ -388,6 +395,19 @@ impl Survey {
             one_name: false,
             totals: Totals::default(),
         }
+    }
+
+    /// The folder `target` goes into (see [`check_target_folder`]), which is looked at once for items in a
+    /// row that go into one.
+    fn target_folder(&mut self, ctx: &Ctx<'_>, target: &VPath) -> Result<(VPath, Entry), Failed> {
+        if let Some((path, entry)) = &self.last
+            && target.parent().as_ref() == Some(path)
+        {
+            return Ok((path.clone(), entry.clone()));
+        }
+        let found = check_target_folder(ctx, target)?;
+        self.last = Some(found.clone());
+        Ok(found)
     }
 
     /// The number of the top-level target folder `path` of `dst`. The file system of a folder

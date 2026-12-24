@@ -205,6 +205,7 @@ fn stale_of(record: &UndoRecord, listings: &mut Listings<'_>) -> Option<Stale> {
             }
             changed.then_some(Stale::Changed)
         }
+        UndoRecord::Synced { steps, .. } => steps.iter().find_map(|step| stale_of(step, listings)),
         // What the trash holds, or what a record added after this was written needs, cannot
         // be told from a folder on screen.
         _ => None,

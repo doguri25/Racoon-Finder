@@ -614,6 +614,36 @@ fn plan(ctx: &mut Ctx<'_>, spec: &DeleteSpec) -> Option<Vec<Planned>> {
     Some(items)
 }
 
+/// Counts what is at `path`, with everything below it, as [`delete_for_good`] will meet it; what cannot
+/// be found counts nothing. Fails only when the job is cancelled.
+pub(super) fn count_all(ctx: &Ctx<'_>, path: &VPath, totals: &mut Totals) -> rf_core::Result<()> {
+    let found = ctx
+        .provider(path)
+        .and_then(|provider| Ok((provider.stat(path)?, provider)));
+    let Ok((entry, provider)) = found else {
+        return Ok(());
+    };
+    count_tree(ctx, &*provider, path, &entry, Level::TOP, None, totals)
+}
+
+/// Deletes `path`, which `entry` describes, for good, with everything below it.
+pub(super) fn delete_for_good(
+    ctx: &mut Ctx<'_>,
+    errors: ErrorPolicy,
+    path: &VPath,
+    entry: &Entry,
+) -> ControlFlow<()> {
+    let walk = Walk {
+        errors,
+        guard: None,
+        recheck: None,
+    };
+    match delete_entry(ctx, walk, path, entry, Level::TOP, None, None) {
+        ControlFlow::Break(()) => ControlFlow::Break(()),
+        ControlFlow::Continue(_) => ControlFlow::Continue(()),
+    }
+}
+
 /// Counts `entry` as one folder or one file (a link and anything else included).
 fn count_one(entry: &Entry, totals: &mut Totals) {
     if entry.kind == EntryKind::Dir {

@@ -32,6 +32,7 @@ history-from-trash = { $os ->
         [macos] Put Back
        *[other] Restore
     }
+history-sync = Sync Folders
 history-link = Create Link
 history-unlink = Remove Link
 # The whole row of a record this version does not know.
