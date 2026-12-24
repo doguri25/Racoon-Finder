@@ -457,8 +457,10 @@ fn a_trashed_file_is_listed_and_deleted_for_good() {
 /// that the app reads.
 #[cfg(target_os = "macos")]
 #[test]
-#[allow(clippy::print_stderr, reason = "says why the test is skipped")]
 fn an_item_that_finder_trashed_goes_back_to_its_place() {
+    use std::io::Write as _;
+    // Written past the test's own output, which shows only when it fails.
+    let mut log = std::io::stderr();
     let t = tempfile::tempdir().unwrap();
     // Finder tells the place without links.
     let folder = std::fs::canonicalize(t.path()).unwrap().join("사진 모음");
@@ -475,7 +477,10 @@ fn an_item_that_finder_trashed_goes_back_to_its_place() {
         .unwrap();
     if !asked.status.success() {
         let why = String::from_utf8_lossy(&asked.stderr);
-        eprintln!("skipped: Finder does not trash for this program ({why})");
+        let _ = writeln!(
+            log,
+            "skipped: Finder does not trash for this program ({why})"
+        );
         return;
     }
     let location = PathBuf::from(String::from_utf8(asked.stdout).unwrap().trim_end());
@@ -493,7 +498,8 @@ fn an_item_that_finder_trashed_goes_back_to_its_place() {
     };
     let waited = started.elapsed();
     let records = std::fs::metadata(location.with_file_name(".DS_Store"));
-    eprintln!(
+    let _ = writeln!(
+        log,
         "Finder's records: {:?} after {waited:?}, the file {:?}",
         item.original.is_some(),
         records.map(|meta| meta.len()).ok()

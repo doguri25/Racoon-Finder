@@ -11,7 +11,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, OnceLock};
@@ -28,9 +28,9 @@ use crate::{Limits, drawing, font, pdf};
 
 /// What the program is started with to read a file, followed by its version.
 const OPTION: &str = "--read-file";
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// What it ends with when it is another version than the one that started it.
-const NOT_ME: u8 = 72;
+pub(crate) const NOT_ME: u8 = 72;
 /// The stack of the thread that reads: what is inside something else, a thousand deep, goes one call
 /// deeper each. Only what is used of it takes memory.
 pub const STACK: usize = 256 * 1024 * 1024;
@@ -89,6 +89,29 @@ pub fn read_with(program: PathBuf) {
     let _ = PROGRAM.set(program);
 }
 
+/// The program that reads files, and shows documents ([`document`](crate::document)).
+pub(crate) fn program() -> Option<&'static Path> {
+    PROGRAM.get().map(PathBuf::as_path)
+}
+
+/// `program` started with `option`, talked to over pipes.
+pub(crate) fn command(program: &Path, option: &str) -> Command {
+    let mut command = Command::new(program);
+    command
+        .args([option, VERSION])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        /// `CREATE_NO_WINDOW`: a build with a console opens none for it.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// What the program is to do with the file it is given.
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Work {
@@ -106,7 +129,7 @@ struct Hello {
 }
 
 /// Writes `message`, with `bytes`.
-fn send(to: &mut impl Write, message: &impl Serialize, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn send(to: &mut impl Write, message: &impl Serialize, bytes: &[u8]) -> io::Result<()> {
     let message = postcard::to_stdvec(message).map_err(io::Error::other)?;
     let length = u32::try_from(message.len()).map_err(io::Error::other)?;
     let more = u64::try_from(bytes.len()).map_err(io::Error::other)?;
@@ -118,7 +141,7 @@ fn send(to: &mut impl Write, message: &impl Serialize, bytes: &[u8]) -> io::Resu
 }
 
 /// Reads what [`send`] wrote.
-fn hear<T: DeserializeOwned>(from: &mut impl Read) -> io::Result<(T, Vec<u8>)> {
+pub(crate) fn hear<T: DeserializeOwned>(from: &mut impl Read) -> io::Result<(T, Vec<u8>)> {
     let (mut length, mut more) = ([0; 4], [0; 8]);
     from.read_exact(&mut length)?;
     from.read_exact(&mut more)?;
@@ -255,7 +278,7 @@ where
         let (asked, hears) = mpsc::channel();
         let (tell, answers) = mpsc::channel();
         let named = || thread::Builder::new().name("reading".to_owned());
-        let Some(program) = PROGRAM.get() else {
+        let Some(program) = program() else {
             let (from, mut told) = io::pipe()?;
             let (mut heard, to) = io::pipe()?;
             named()
@@ -268,20 +291,7 @@ where
                 child: None,
             });
         };
-        let mut command = Command::new(program);
-        command
-            .args([OPTION, VERSION])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            /// `CREATE_NO_WINDOW`: a build with a console opens none for it.
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = command.spawn()?;
+        let mut child = command(program, OPTION).spawn()?;
         let pipes = child.stdin.take().zip(child.stdout.take());
         // Ends the program when what follows fails.
         let running = Running {

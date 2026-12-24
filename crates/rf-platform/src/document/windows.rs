@@ -10,7 +10,8 @@ use std::path::Path;
 
 use windows::Win32::System::Com::IServiceProvider;
 use windows::Win32::System::Com::Urlmon::{
-    CoInternetCreateSecurityManager, IInternetSecurityManager, MUTZ_DONT_UNESCAPE, MUTZ_ISFILE,
+    CoInternetCreateSecurityManager, IInternetSecurityManager, MUTZ_DONT_UNESCAPE,
+    MUTZ_DONT_USE_CACHE, MUTZ_ISFILE,
 };
 use windows::Win32::UI::Shell::{
     ASSOCF_INIT_DEFAULTTOSTAR, ASSOCF_NOTRUNCATE, ASSOCSTR_SHELLEXTENSION, AssocQueryStringW,
@@ -71,7 +72,9 @@ fn zone_of(path: &Path) -> std::io::Result<u32> {
         manager.MapUrlToZone(
             PCWSTR(path.as_ptr()),
             &raw mut zone,
-            MUTZ_ISFILE | MUTZ_DONT_UNESCAPE,
+            // Windows remembers what it said of a path, for all programs, and forgets it only when it
+            // has written the mark itself: a file let through since would stay one of the internet.
+            MUTZ_ISFILE | MUTZ_DONT_UNESCAPE | MUTZ_DONT_USE_CACHE,
         )
     }?;
     Ok(zone)
@@ -79,4 +82,34 @@ fn zone_of(path: &Path) -> std::io::Result<u32> {
 
 pub(super) fn first_page(_path: &Path, _side: u32) -> ThumbOutcome {
     ThumbOutcome::None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::Write as _;
+
+    use super::*;
+
+    /// As a browser marks what it downloads, and as 차단 해제 lets it through.
+    #[test]
+    fn a_downloaded_file_is_not_trusted_until_it_is_let_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("받은 #1 100%.rtf");
+        fs::write(&file, b"{\\rtf1 a}").unwrap();
+        let mark = dir.path().join("받은 #1 100%.rtf:Zone.Identifier");
+        assert!(is_trusted(&file));
+        fs::write(&mark, b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        assert!(!is_trusted(&file));
+        fs::remove_file(&mark).unwrap();
+        assert!(is_trusted(&file));
+        // What each mark says here goes to the log: a system without a local network of its own may
+        // take that zone for the internet's.
+        for id in 0..=4 {
+            fs::write(&mark, format!("[ZoneTransfer]\r\nZoneId={id}\r\n")).unwrap();
+            let zone = zone_of(&file);
+            let _ = writeln!(std::io::stderr(), "a mark of zone {id}: {zone:?}");
+            assert!(id != 4 || !is_trusted(&file));
+        }
+    }
 }

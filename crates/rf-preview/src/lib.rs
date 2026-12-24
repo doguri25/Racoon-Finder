@@ -16,7 +16,8 @@
 //! A text is read a few rows at a time, however long it is, and a PDF file is drawn page by page.
 //! What the parts of a text mean is told by the module [`shown`], and a font by [`font`]. What a sound
 //! or a video says of itself is told by [`media`]; nothing here plays it. The little that a row of a
-//! list shows of a file is told by [`told`], without reading all of it.
+//! list shows of a file is told by [`told`], without reading all of it. What other programs wrote is
+//! shown by those that are on the computer ([`document`]).
 //!
 //! All of it blocks: call it on a worker thread. A [`CancelToken`](rf_vfs::CancelToken) is looked
 //! at between the steps.
@@ -32,6 +33,7 @@ pub mod apart;
 mod bounded;
 mod boxes;
 mod cost;
+pub mod document;
 mod drawing;
 mod facts;
 pub mod font;

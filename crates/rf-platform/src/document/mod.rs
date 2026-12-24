@@ -1,19 +1,21 @@
 //! Documents of other programs (PRD VIEW-03): who on this computer shows a Word file or a
 //! spreadsheet, and whether that program may be handed the one at hand.
 //!
-//! - **Windows:** the preview handler that is registered for the name ([`handler_of`]). It is run
-//!   by the program that shows documents, never here: the module only finds it. A file that came
-//!   from the internet is not handed to one ([`is_trusted`]), as in File Explorer.
+//! - **Windows:** the preview handler that is registered for the name ([`handler_of`]). [`show`] has
+//!   it draw, and gives pictures of that: only in a program that does nothing else, since a handler
+//!   can hang, or end the program that it is in. A file that came from the internet is not handed to
+//!   one ([`is_trusted`]), as in File Explorer.
 //! - **macOS:** Quick Look draws the first page ([`first_page`]) in a process of its own.
 //! - **Elsewhere** (Linux, which is for development) nobody shows them.
 
-use std::ffi::OsStr;
-use std::fmt;
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::{fmt, io};
 
 use serde::{Deserialize, Serialize};
 
-use crate::thumbs::ThumbOutcome;
+use crate::thumbs::{Thumb, ThumbOutcome};
 
 #[cfg(target_os = "macos")]
 use self::macos as imp;
@@ -22,10 +24,14 @@ use self::other as imp;
 #[cfg(windows)]
 use self::windows as imp;
 
+#[cfg(windows)]
+mod host;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod other;
+#[cfg(any(windows, test))]
+mod pace;
 #[cfg(windows)]
 mod windows;
 
@@ -107,6 +113,138 @@ pub fn first_page(path: &Path, side: u32) -> ThumbOutcome {
     imp::first_page(path, side)
 }
 
+/// How large a document is shown, in pixels of the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Size {
+    width: u16,
+    height: u16,
+}
+
+impl Size {
+    /// The smallest and the largest side: nothing is drawn in less, and more is no screen's.
+    const SIDES: (u16, u16) = (64, 4096);
+
+    /// `width` × `height`, or the nearest to it that there is.
+    pub fn of(width: u32, height: u32) -> Size {
+        let (least, most) = Size::SIDES;
+        let side = |side| u16::try_from(side).unwrap_or(most).clamp(least, most);
+        Size {
+            width: side(width),
+            height: side(height),
+        }
+    }
+
+    pub fn width(self) -> u16 {
+        self.width
+    }
+
+    pub fn height(self) -> u16 {
+        self.height
+    }
+}
+
+/// Where in a document to go; down is more than 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Turn {
+    /// As many steps of a mouse's wheel, some three lines each.
+    Steps(i32),
+    Pages(i32),
+    Start,
+    End,
+}
+
+impl Turn {
+    /// In steps, of which `page` make a page and `whole` the longest document.
+    #[cfg(any(windows, test))]
+    fn steps(self, page: i32, whole: i32) -> i32 {
+        match self {
+            Turn::Steps(steps) => steps.clamp(-whole, whole),
+            Turn::Pages(pages) => pages.saturating_mul(page).clamp(-whole, whole),
+            Turn::Start => -whole,
+            Turn::End => whole,
+        }
+    }
+}
+
+/// A document to be shown.
+#[derive(Clone)]
+pub struct Document {
+    /// The name of its file, whose extension some handlers go by.
+    pub name: OsString,
+    pub bytes: Vec<u8>,
+    pub handler: Handler,
+    pub size: Size,
+    /// The folder a copy of it is put in when its handler wants a file. Whoever asks removes it: this
+    /// program may be ended at any time.
+    pub copies: PathBuf,
+}
+
+/// What is in it stays out of every log.
+impl fmt::Debug for Document {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Document")
+            .field("bytes", &self.bytes.len())
+            .field("handler", &self.handler)
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What [`show`] is to do while it shows a document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Order {
+    Turn(Turn),
+    Size(Size),
+    End,
+}
+
+/// Gives orders to the thread that shows a document, from any other.
+#[derive(Clone, Debug)]
+pub struct Orders {
+    tell: Sender<Order>,
+    #[cfg(windows)]
+    waker: host::Waker,
+}
+
+impl Orders {
+    /// Orders for the calling thread, and where that finds them.
+    pub fn new() -> (Orders, Receiver<Order>) {
+        let (tell, told) = mpsc::channel();
+        let orders = Orders {
+            tell,
+            #[cfg(windows)]
+            waker: host::Waker::new(),
+        };
+        (orders, told)
+    }
+
+    pub fn give(&self, order: Order) {
+        // When it has ended, there is nothing to do any more.
+        let _ = self.tell.send(order);
+        #[cfg(windows)]
+        self.waker.wake();
+    }
+}
+
+/// Has the handler of `document` show it, does what the orders say, and tells each new picture of it
+/// to `on_picture`, until it is told to end or something fails. Only for a program that does nothing
+/// else, on its first thread: see the module. An error where the system has no handlers, when the
+/// handler does not show it, and of the kind [`io::ErrorKind::BrokenPipe`] when the handler's own
+/// program has ended.
+pub fn show(
+    document: &Document,
+    orders: &Receiver<Order>,
+    on_picture: &mut dyn FnMut(&Thumb) -> io::Result<()>,
+) -> io::Result<()> {
+    #[cfg(windows)]
+    return host::show(document, orders, on_picture);
+    #[cfg(not(windows))]
+    {
+        let _ = (document, orders, on_picture);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// Whether the system draws the first page of documents itself ([`first_page`]).
 pub const DRAWS_PAGES: bool = imp::DRAWS_PAGES;
 
@@ -151,6 +289,22 @@ mod tests {
     }
 
     #[test]
+    fn a_size_is_one_that_can_be_drawn() {
+        let sides = |size: Size| (size.width(), size.height());
+        assert_eq!(sides(Size::of(800, 1100)), (800, 1100));
+        assert_eq!(sides(Size::of(0, 100_000)), (64, 4096));
+    }
+
+    #[test]
+    fn a_document_is_turned_by_steps() {
+        let steps = |turn: Turn| turn.steps(20, 1000);
+        assert_eq!(steps(Turn::Steps(-3)), -3);
+        assert_eq!(steps(Turn::Pages(2)), 40);
+        assert_eq!(steps(Turn::Pages(i32::MIN)), -1000);
+        assert_eq!((steps(Turn::Start), steps(Turn::End)), (-1000, 1000));
+    }
+
+    #[test]
     fn nobody_shows_a_kind_that_nobody_knows() {
         assert_eq!(handler_of(OsStr::new("a.nobody-knows-this")), None);
         assert_eq!(handler_of(OsStr::new("no extension")), None);
@@ -172,23 +326,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("보고서 #1 100%.rtf");
         std::fs::write(&file, b"{\\rtf1 a}").unwrap();
-        assert!(is_trusted(&file));
-    }
-
-    /// As a browser marks what it downloads.
-    #[cfg(windows)]
-    #[test]
-    fn a_downloaded_file_is_not_trusted() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("받은 #1 100%.rtf");
-        std::fs::write(&file, b"{\\rtf1 a}").unwrap();
-        let mark = dir.path().join("받은 #1 100%.rtf:Zone.Identifier");
-        std::fs::write(&mark, b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
-        assert!(!is_trusted(&file));
-        // One of the local network, and one the user has let through.
-        std::fs::write(&mark, b"[ZoneTransfer]\r\nZoneId=1\r\n").unwrap();
-        assert!(is_trusted(&file));
-        std::fs::remove_file(&mark).unwrap();
         assert!(is_trusted(&file));
     }
 }

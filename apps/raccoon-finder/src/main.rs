@@ -9,7 +9,8 @@
 //! the app runs), and `--quit`, which ends the app that runs ([`quit`]). Before any of them, the
 //! data of an install under the app's earlier names moves to the current ones ([`earlier`]).
 //! `--read-file` is for the app alone, which starts itself so for each file it reads apart
-//! ([`rf_preview::apart::begin`]).
+//! ([`rf_preview::apart::begin`]), and so is `--show-document`, for each document that a program of
+//! the computer shows ([`rf_preview::document::begin`]).
 
 #[cfg(test)]
 mod bundle_files;
@@ -66,7 +67,10 @@ const SETTINGS: [Setting; 2] = [
 )]
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // The app starts itself to read a file: that run does nothing else.
+    // The app starts itself to show a document or to read a file: that run does nothing else.
+    if let Some(exit) = rf_preview::document::begin(&args) {
+        return exit;
+    }
     if let Some(exit) = rf_preview::apart::begin(&args) {
         return exit;
     }

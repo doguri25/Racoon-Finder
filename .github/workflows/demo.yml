@@ -400,8 +400,8 @@ jobs:
             echo "picture $1 ends"
           }
           mkdir "$work/from" "$work/to"
-          echo new > "$work/from/a.txt"
-          echo old > "$work/to/a.txt"
+          echo text > "$work/from/a.txt"
+          chmod 000 "$work/from/a.txt"
 
           started "$work/to"
           if items=$(to_app 'get name of every menu item of menu 1 of menu bar item 2 of menu bar 1'); then
@@ -417,7 +417,11 @@ jobs:
           quit || echo "quit: $?"
           ended || { echo "::error::the app did not end"; exit 1; }
 
-          # A copy that waits for an answer, the name being there already: the app asks before it ends.
+          # A copy that waits for an answer, as the file may not be read and the settings say to ask
+          # then: the app asks before it ends.
+          settings="$HOME/Library/Application Support/$(ident BUNDLE_ID)/settings.toml"
+          grep '^on_error = ' "$settings" || { echo "::error::no settings were kept"; exit 1; }
+          sed -i '' 's/^on_error = .*/on_error = "ask"/' "$settings"
           started "$work/to"
           first=$(pid)
           open "$scheme://open?select=$work/from/a.txt"
@@ -432,7 +436,7 @@ jobs:
             screencapture -x "$work/asked.png"
             echo "in front: $(osascript -e 'tell application "System Events" to get name of first process whose frontmost is true' || true)"
             echo "the window: $(to_app 'get {role, name} of every UI element of window 1' || true)"
-            echo "the copy left: $(cat "$work/to/a.txt"), $(ls "$work/to")"
+            echo "the copy left: $(ls "$work/to")"
             find "$HOME/Library/Application Support/$(ident BUNDLE_ID)" -name 'jobs.journal' -exec ls -l {} +
             quit || echo "quit: $?"
             sleep 5
