@@ -662,6 +662,20 @@ search-excluded = 제외할 폴더
 search-excluded-hint = 예: node_modules;.git
 search-clear = 조건 지우기
 search-start = 찾기
+# 여러 항목의 이름을 한꺼번에 바꾸는 창(REN). 규칙과 까닭의 말은 batch.ftl에 있다.
+batch-window = 이름 바꾸기
+batch-rules = 규칙
+batch-add = 규칙 추가
+batch-up = 규칙을 위로
+batch-down = 규칙을 아래로
+batch-remove = 규칙 지우기
+batch-variable = 변수 넣기
+batch-names = 바뀔 이름
+batch-from = 지금 이름
+batch-to = 새 이름
+batch-next = 다음 문제
+batch-presets = 프리셋
+batch-apply = 적용
 # 처리하지 못한 항목의 창: 실패한 항목만 다시 한다(XFER-09).
 failures-retry = 다시 시도
 # 파일마다 묻는 창(XFER-09).

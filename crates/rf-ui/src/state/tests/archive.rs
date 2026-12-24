@@ -80,7 +80,7 @@ fn locked(request: &LoadRequest) -> LoadEvent {
 }
 
 /// [`window`] with the inside of the archive in its left pane, which takes no changes.
-fn in_archive() -> AppState {
+pub(super) fn in_archive() -> AppState {
     let mut state = window();
     let request = open(&mut state, "사진.zip");
     let entries = vec![dir("여름"), file("a.jpg"), file("읽어.txt")];

@@ -142,6 +142,7 @@ use crate::{
 mod app_menu;
 mod archive;
 mod asked;
+mod batch;
 mod beside;
 pub mod clipboard;
 mod collections;
@@ -1075,6 +1076,7 @@ fn connect(window: &MainWindow, id: WindowId) {
     connect_pattern(window, id);
     pack::connect(window, id);
     connect_search(window, id);
+    batch::connect(window, id);
     connect_report(window, id);
     connect_pick(window, id);
     connect_properties(window, id);
@@ -2519,6 +2521,8 @@ pub struct Controller {
     thumber: Thumber,
     /// What is in the files of the lists, for the columns that show it.
     facts: FactsReader,
+    /// What the rules of the window that gives many names make of them (REN-02).
+    batch: batch::BatchPlace,
     /// The workers of the properties window: what the listing does not tell and the count of
     /// what its folders hold, and the checksums of its files.
     measurer: Measurer,
@@ -2765,6 +2769,7 @@ impl Controller {
             pdf: PdfPlace::new(id, shared.files.readable(), shared.pdf_kept),
             thumber,
             facts: FactsReader::new(),
+            batch: batch::BatchPlace::new(id),
             measurer: measurer(id, shared.files.readable()),
             hasher: hasher(id, shared.files.readable()),
             properties: PropertiesModels::default(),
@@ -2853,6 +2858,7 @@ impl Controller {
             state.set_move_undo_toast(settings.move_undo_toast);
             state.set_on_error(settings.on_error);
             state.set_transfer_settings(settings.transfers);
+            state.set_rename_settings(settings.rename.clone());
             state.set_pick_start(settings.pick_start);
             state.set_open_in(settings.open_in);
             state.set_system_menu_first(settings.system_menu_first);
@@ -4363,6 +4369,7 @@ impl Controller {
             effects
         };
         self.apply(effects);
+        self.follow_batch();
     }
 
     /// [`Controller::update`] for a callback about position `i`; nothing for a negative one.
@@ -6007,6 +6014,9 @@ impl Controller {
             }
             Some(Modal::Search(dialog)) => {
                 window.set_search_view(ui_bridge::search_view(dialog));
+            }
+            Some(Modal::Batch(batch)) => {
+                window.set_batch_view(self.batch.view(batch));
             }
             // Set above.
             Some(Modal::Pick(_) | Modal::Properties) | None => {}

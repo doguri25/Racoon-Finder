@@ -23,6 +23,7 @@ use rf_jobs::{
 };
 use rf_vfs::TrashItem;
 
+use crate::batch::Batch;
 use crate::collections::{BadName, Kept};
 use crate::i18n::Spoken;
 use crate::pack::PackDraft;
@@ -56,6 +57,8 @@ pub enum Modal {
     Pattern(PatternDialog),
     /// What to look for below a folder (찾기…, FIND-02).
     Search(Box<SearchDialog>),
+    /// The new names of many items (REN-01).
+    Batch(Box<Batch>),
     /// The properties of the chosen items and the checksums of their files (OPS-06, OPS-10).
     /// What it shows is the state's (`AppState::properties`): it changes as workers report,
     /// which this window's place among the others does not.
@@ -79,6 +82,7 @@ impl Modal {
             | Modal::Pick(_)
             | Modal::Pattern(_)
             | Modal::Search(_)
+            | Modal::Batch(_)
             | Modal::Properties => {}
         }
     }
@@ -101,6 +105,7 @@ impl Modal {
             | Modal::Pick(_)
             | Modal::Pattern(_)
             | Modal::Search(_)
+            | Modal::Batch(_)
             | Modal::Properties => None,
         }
     }
@@ -154,6 +159,8 @@ pub enum NamePurpose {
     NewCollection { items: Vec<Kept> },
     /// A new name for the collection `name`.
     Collection { name: String },
+    /// The name of the rules in the window that gives many names, which is under this one (REN-06).
+    Preset,
 }
 
 /// Why a name window refuses a name that is one.
@@ -163,6 +170,8 @@ pub enum Refused {
     Item(ErrorKind),
     /// No collection can have it.
     Collection(BadName),
+    /// Another list of rules has it.
+    Preset,
 }
 
 /// The window that asks for a name.
@@ -256,6 +265,12 @@ impl NameDialog {
         NameDialog::label(purpose, name)
     }
 
+    /// The window for the name of a list of rules, starting with `name`, that of the list they were
+    /// taken from.
+    pub fn preset(name: &str) -> NameDialog {
+        NameDialog::label(NamePurpose::Preset, name)
+    }
+
     /// The window for `purpose`, a name that no file has, starting with `name`, all of it selected.
     fn label(purpose: NamePurpose, name: &str) -> NameDialog {
         NameDialog {
@@ -275,6 +290,7 @@ impl NameDialog {
             NamePurpose::Favorite { .. }
                 | NamePurpose::NewCollection { .. }
                 | NamePurpose::Collection { .. }
+                | NamePurpose::Preset
         )
     }
 
@@ -319,6 +335,11 @@ impl NameDialog {
         self.refused = Some((self.text.clone(), Refused::Collection(why)));
     }
 
+    /// The same for a name that another list of rules has.
+    pub fn refuse_preset(&mut self) {
+        self.refused = Some((self.text.clone(), Refused::Preset));
+    }
+
     pub fn title(&self) -> &'static str {
         match self.purpose {
             NamePurpose::NewFolder { .. } | NamePurpose::PickFolder { .. } => {
@@ -329,6 +350,7 @@ impl NameDialog {
             NamePurpose::Favorite { .. } => words::favorite_rename_title(),
             NamePurpose::NewCollection { .. } => words::collection_new_title(),
             NamePurpose::Collection { .. } => words::collection_rename_title(),
+            NamePurpose::Preset => words::preset_title(),
         }
     }
 
@@ -357,6 +379,7 @@ impl NameDialog {
             return NameCheck::Invalid(match *why {
                 Refused::Item(why) => words::error_kind(why).to_owned(),
                 Refused::Collection(why) => words::collection_name_refused(why),
+                Refused::Preset => words::preset_name_taken().to_owned(),
             });
         }
         if matches!(
@@ -409,7 +432,8 @@ impl NameDialog {
             // The state keeps these names, with no job: see `AppState::label_confirmed`.
             NamePurpose::Favorite { .. }
             | NamePurpose::NewCollection { .. }
-            | NamePurpose::Collection { .. } => Ok(None),
+            | NamePurpose::Collection { .. }
+            | NamePurpose::Preset => Ok(None),
             NamePurpose::Rename { from, origin } => {
                 let to = from
                     .parent()

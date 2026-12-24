@@ -634,6 +634,8 @@ export component Field inherits Rectangle {
     // Enter meanwhile is not `accepted`: it would take the text without the syllable.
     out property <bool> composing: input.preedit-text != "";
     out property <bool> has-focus: input.has-focus;
+    // The place of the cursor in the text, in bytes.
+    out property <int> cursor: input.cursor-position-byte-offset;
     // A key the field does not take itself; return `accept` to stop it there.
     callback key(event: KeyEvent) -> EventResult;
     callback edited(text: string);
@@ -647,6 +649,11 @@ export component Field inherits Rectangle {
     public function take-focus-all() {
         input.focus();
         input.select-all();
+    }
+
+    // Puts the cursor at `at` of the text, in bytes, or after it.
+    public function put-cursor(at: int) {
+        input.set-selection-offsets(at, at);
     }
 
     // Puts the cursor after the text.

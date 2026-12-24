@@ -64,6 +64,8 @@ use crate::words;
 
 mod address;
 mod archive;
+mod batch;
+pub mod batch_menus;
 mod beside;
 mod clipboard;
 mod collections;

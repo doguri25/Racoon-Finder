@@ -174,9 +174,10 @@ macro_rules! area {
 }
 
 /// The areas, each a file in every language's folder (a test holds the folders to this list).
-const AREAS: [(&str, &str, &str); 30] = [
+const AREAS: [(&str, &str, &str); 31] = [
     area!("appmenu"),
     area!("archive"),
+    area!("batch"),
     area!("collections"),
     area!("conflict"),
     area!("deep"),
@@ -1613,7 +1614,7 @@ mod tests {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut asked = 0;
         let mut kept = 0;
-        for file in ["words.rs", "format.rs"] {
+        for file in ["words.rs", "words/batch.rs", "format.rs"] {
             let source = std::fs::read_to_string(src.join(file)).expect("a Rust file");
             // The code outside the tests.
             let moved = source.split("#[cfg(test)]").next().unwrap_or_default();
@@ -2394,7 +2395,12 @@ mod tests {
 
     /// What English messages say that is the name of a menu, an item or a button, but is not:
     /// the message, and the key of the title its words happen to be.
-    const NOT_A_MENU_NAME: [(&str, &str); 11] = [
+    const NOT_A_MENU_NAME: [(&str, &str); 15] = [
+        // The name and the extension themselves, not the columns of the list.
+        ("batch-kind-extension", "column-extension"),
+        ("batch-kind-name", "column-name"),
+        ("batch-variable-ext", "column-extension"),
+        ("batch-variable-name", "column-name"),
         // An item itself, of the menu bar of macOS.
         ("app-menu-updates", "view-update"),
         // The Japanese encoding, not the key that is held.

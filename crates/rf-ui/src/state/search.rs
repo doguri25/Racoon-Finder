@@ -33,6 +33,11 @@ impl AppState {
         self.search.zone = Some(zone);
     }
 
+    /// The user's time zone, or UTC until it is known.
+    pub fn time_zone(&self) -> TimeZone {
+        self.search.zone.clone().unwrap_or(TimeZone::UTC)
+    }
+
     /// 찾기… (Ctrl+Shift+F, ⌥⌘F): the search window for the folder of pane `side`. The trash,
     /// 내 PC and a collection are no folders: a notice says so.
     pub(super) fn open_search(&mut self, side: usize) -> Vec<Effect> {
@@ -55,7 +60,7 @@ impl AppState {
         };
         let (id, folder) = (tab.id(), tab.location().clone());
         self.search.serial += 1;
-        let zone = self.search.zone.clone().unwrap_or(TimeZone::UTC);
+        let zone = self.time_zone();
         let dialog = SearchDialog::new(side, id, folder, form, self.search.serial, zone);
         self.open(Modal::Search(Box::new(dialog)));
         Vec::new()

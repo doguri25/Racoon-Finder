@@ -60,6 +60,7 @@ impl AppState {
         self.set_on_error(settings.on_error);
         // The engine is one for every window: the one that changed them told it.
         self.set_transfer_settings(settings.transfers);
+        self.set_rename_settings(settings.rename.clone());
         self.set_pick_start(settings.pick_start);
         self.set_open_in(settings.open_in);
         self.set_system_menu_first(settings.system_menu_first);

@@ -9,7 +9,8 @@
 //! The menus: the 보기 menu ([`view_menu`]); the menus of a pane's list and of what it does
 //! ([`crate::state::list_menus`]): the item menu, the folder's, the drop's, the apps' and the
 //! visit history's; the menus of a pane's column heads and of a tab, and the 선택 menu
-//! ([`crate::state::pane_menus`]); and the menus of the sidebar's tree: a favorite's, a collection's,
+//! ([`crate::state::pane_menus`]); the menus of the window that gives many items new names
+//! ([`crate::state::batch_menus`]); and the menus of the sidebar's tree: a favorite's, a collection's,
 //! its empty part's and a folder row's ([`crate::state::sidebar_menus`]). Every menu of the window is
 //! one of these: Slint opens none of its own.
 //!
@@ -30,6 +31,7 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
+use super::batch::BatchMenu;
 use crate::keys::{self, Mods};
 use crate::state::list_menus::{
     DropMenuFacts, ListMenuFacts, VisitLine, blank_menu, drop_menu, open_with_menu, row_menu,
@@ -90,6 +92,9 @@ enum About {
     /// `add-folder:TREE:ROW`: the menu of row `row` of tree `tree`'s list (its place in the list),
     /// a folder that is no favorite, or a collection.
     AddFolder { tree: i32, row: i32 },
+    /// `batch-kinds`, `batch-variables:AT` and `batch-presets`: a menu of the window that gives many
+    /// items new names.
+    Batch(BatchMenu),
 }
 
 impl About {
@@ -129,6 +134,12 @@ impl About {
             "favorite" => side_and().map(|(tree, index)| About::Favorite { tree, index }),
             "favorites" => side().map(|tree| About::FavoritesBlank { tree }),
             "add-folder" => side_and().map(|(tree, row)| About::AddFolder { tree, row }),
+            "batch-kinds" => Some(About::Batch(BatchMenu::Kinds)),
+            "batch-variables" => arg
+                .parse()
+                .ok()
+                .map(|at| About::Batch(BatchMenu::Variables { at })),
+            "batch-presets" => Some(About::Batch(BatchMenu::Presets)),
             _ => None,
         }
     }
@@ -558,6 +569,7 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
             favorite_menu(favorite_facts(window, tree, index), &word, &key),
         ),
         About::FavoritesBlank { .. } => (word("sidebar-menu-name"), favorites_blank_menu(&word)),
+        About::Batch(menu) => batch_items(window, menu),
         About::AddFolder { tree, row } => {
             let row = usize::try_from(row).ok();
             let row = row.and_then(|row| tree_view(window, tree).row_data(row));
@@ -572,6 +584,17 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
             }
         }
     }
+}
+
+/// The name and the items of a menu of the window that renames several items.
+fn batch_items(window: &MainWindow, menu: BatchMenu) -> (String, Vec<MenuItem>) {
+    let name = match menu {
+        BatchMenu::Kinds => "batch-add",
+        BatchMenu::Variables { .. } => "batch-variable",
+        BatchMenu::Presets => "batch-presets",
+    };
+    let items = crate::windows::with_window(window, |c| c.batch_menu(menu));
+    (ui_bridge::word(window, name), items.unwrap_or_default())
 }
 
 /// What pane `side` shows: 0 the left one, 1 the right one.
@@ -873,6 +896,9 @@ fn carry_out(window: &MainWindow, about: About, id: &MenuId) {
         }
         About::AddFolder { tree, row } => {
             window.invoke_row_command(tree, row, id.as_str().into());
+        }
+        About::Batch(menu) => {
+            crate::windows::with_window(window, |c| c.batch_menu_chosen(menu, id.as_str()));
         }
     }
 }

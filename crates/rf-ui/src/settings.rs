@@ -19,8 +19,9 @@
 //! (`mark_split_names`, I18N-04), how the filter box takes its text (`filter_by`, FIND-01), which rows the
 //! flat view has (`flat_view`, FIND-06), what a copy or a move does about an item that fails
 //! (`on_error`, XFER-09), which transfers are read back, by what they are compared, which jobs run
-//! at the same time and whether copies join split names (`[transfers]`, XFER-08, XFER-02, I18N-04), where the destination picker starts (`pick_start`, PICK-05) and where
-//! a folder another program asks the app to open goes (`open_in`, WINX-05), and on Windows
+//! at the same time and whether copies join split names (`[transfers]`, XFER-08, XFER-02, I18N-04), the rules that give many items their names, those used last and
+//! those kept by name (`[rename]`, REN-06), where the destination picker starts (`pick_start`,
+//! PICK-05) and where a folder another program asks the app to open goes (`open_in`, WINX-05), and on Windows
 //! whether the app stands in for File Explorer (`replace_explorer`, WINX-01), Win+E too
 //! (`win_e`, WINX-07), with the key that escapes to File Explorer (`escape_key`, WINX-08), and
 //! what Win+E opens (`win_e_opens`, WINX-07), whether the app starts at sign-in and waits in the
@@ -73,11 +74,13 @@ use std::path::{Path, PathBuf};
 
 use rf_core::{Os, VPath};
 use rf_jobs::{Scheduling, TransferMode, Verify};
+use rf_rename::{MAX_RULES, Rule};
 use rf_search::PatternSyntax;
 use rf_vfs::{PackFormat, SortBy, SortOrder, SortSpec, Strength};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::batch::MAX_PRESETS;
 use crate::config_file::{ConfigFile, Rename, local_now, rename_retrying};
 use crate::pane::Flat;
 use crate::state::{
@@ -415,6 +418,50 @@ impl ArchiveSettings {
             compose_names: self.compose_names,
         }
     }
+}
+
+/// The lists of rules of 이름 바꾸기 for many items (REN-06): the table `rename` of the file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RenameSettings {
+    /// The rules that gave names last.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "or_default")]
+    pub last: Vec<Rule>,
+    /// Those the user keeps by name, in the order they were kept.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "readable_presets"
+    )]
+    pub presets: Vec<Preset>,
+}
+
+/// A list of rules with a name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preset {
+    pub name: String,
+    pub rules: Vec<Rule>,
+}
+
+/// The lists that this version can read: one with a rule of a newer version is left out alone, as the
+/// rest of its rules would do something else.
+fn readable_presets<'de, D>(deserializer: D) -> Result<Vec<Preset>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let toml::Value::Array(lists) = toml::Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    let mut presets: Vec<Preset> = Vec::new();
+    for list in lists.into_iter().take(MAX_PRESETS) {
+        if let Ok(preset) = list.try_into::<Preset>()
+            && !preset.name.trim().is_empty()
+            && preset.rules.len() <= MAX_RULES
+            && presets.iter().all(|other| other.name != preset.name)
+        {
+            presets.push(preset);
+        }
+    }
+    Ok(presets)
 }
 
 /// How long each photo of a slideshow shows, in seconds, as 보기 ▸ 설정 ▸ 사진 offers it.
@@ -930,6 +977,10 @@ pub struct Settings {
     /// or with values this version cannot read, has the defaults; not written while they are.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub transfers: TransferSettings,
+    /// The lists of rules of 이름 바꾸기 for many items (REN-06). A file without the table (0.11.0 and
+    /// before) has none; not written while there is none.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub rename: RenameSettings,
     /// What the photo viewer does (VIEW-04). A file without the table (0.10.0 and before), or
     /// with values this version cannot read, has the defaults; not written while they are.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
@@ -1056,6 +1107,7 @@ impl Default for Settings {
             open_in: OpenIn::default(),
             archives: ArchiveSettings::default(),
             transfers: TransferSettings::default(),
+            rename: RenameSettings::default(),
             photos: PhotoSettings::default(),
             text: TextSettings::default(),
             pdf: PdfSettings::default(),
@@ -2129,6 +2181,7 @@ impl Settings {
             open_in: self.open_in,
             archives: self.archives,
             transfers: self.transfers,
+            rename: self.rename.clone(),
             photos: self.photos,
             text: self.text,
             pdf: self.pdf,
@@ -3066,6 +3119,97 @@ mod tests {
                 ..usual
             };
             assert_eq!(load(dir.path()).settings.archives, expected, "{text}");
+        }
+    }
+
+    /// Each kind of rule with values of its own, as the file keeps them.
+    #[test]
+    fn the_rules_of_names_round_trip_and_a_list_with_a_newer_rule_is_left_out_alone() {
+        use rf_rename::{Act, Letters, Part, Place};
+        let text = |text: &str| text.to_owned();
+        let acts = [
+            Act::Name {
+                text: text("제주 {n:001} \"'\\"),
+            },
+            Act::Replace {
+                find: text("(\\d+)"),
+                with: text("$1"),
+                regex: true,
+                match_case: true,
+                first_only: true,
+                part: Part::Whole,
+            },
+            Act::Number {
+                start: 10,
+                step: 5,
+                digits: 4,
+                between: text(" "),
+                place: Place::At(3),
+                per_folder: true,
+            },
+            Act::Insert {
+                text: text("앞"),
+                place: Place::Front,
+            },
+            Act::Remove {
+                from: 2,
+                count: 3,
+                back: true,
+            },
+            Act::Case {
+                to: Letters::Title,
+                part: Part::Extension,
+            },
+            Act::Extension { to: text("jpg") },
+            Act::Tidy {
+                spaces: false,
+                signs: true,
+            },
+            Act::Compose,
+        ];
+        let mut rules: Vec<Rule> = acts.into_iter().map(Rule::new).collect();
+        rules[2].on = false;
+        let written = Settings::default().to_text().expect("the text");
+        assert!(!written.contains("rename"), "{written}");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let kept = |name: &str| Preset {
+            name: name.to_owned(),
+            rules: rules.clone(),
+        };
+        let settings = Settings {
+            rename: RenameSettings {
+                last: rules.clone(),
+                presets: vec![kept("여행"), kept("a = [b]")],
+            },
+            ..Settings::default()
+        };
+        settings.save(dir.path()).expect("saved");
+        assert_eq!(load(dir.path()), writable(settings));
+
+        let file = dir.path().join(FILE_NAME);
+        let named = |text: &str| {
+            Rule::new(Act::Name {
+                text: text.to_owned(),
+            })
+        };
+        let lists = "[[rename.last]]\non = true\ndo = \"name\"\ntext = \"a\"\n\
+            [[rename.presets]]\nname = \"new\"\n[[rename.presets.rules]]\non = true\ndo = \"later\"\n\
+            [[rename.presets]]\nname = \"old\"\n[[rename.presets.rules]]\non = true\ndo = \"name\"\n\
+            text = \"b\"\n\
+            [[rename.presets]]\nname = \"old\"\nrules = []\n\
+            [[rename.presets]]\nname = \" \"\nrules = []\n";
+        std::fs::write(&file, lists).expect("written");
+        let read = load(dir.path()).settings.rename;
+        assert_eq!(read.last, [named("a")]);
+        let old = Preset {
+            name: "old".to_owned(),
+            rules: vec![named("b")],
+        };
+        assert_eq!(read.presets, [old]);
+        for text in ["rename = 3\n", "[rename]\nlast = 1\npresets = 2\n"] {
+            std::fs::write(&file, text).expect("written");
+            let read = load(dir.path()).settings.rename;
+            assert_eq!(read, RenameSettings::default(), "{text}");
         }
     }
 

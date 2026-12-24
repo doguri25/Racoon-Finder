@@ -699,6 +699,20 @@ search-excluded = Skip folders
 search-excluded-hint = e.g. node_modules;.git
 search-clear = Clear
 search-start = Find
+# The window that gives many items new names (REN). The words of rules and reasons are in batch.ftl.
+batch-window = Rename
+batch-rules = Rules
+batch-add = Add Rule
+batch-up = Move Rule Up
+batch-down = Move Rule Down
+batch-remove = Remove Rule
+batch-variable = Insert a Variable
+batch-names = Names
+batch-from = Now
+batch-to = New
+batch-next = Next Problem
+batch-presets = Presets
+batch-apply = Apply
 # The window of the items that failed: only those are done again (XFER-09).
 failures-retry = Retry
 # The window that asks about each failure (XFER-09).

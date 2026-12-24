@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use slint::ComponentHandle;
 
+pub mod batch;
 pub mod collections;
 pub mod config_file;
 pub mod controller;

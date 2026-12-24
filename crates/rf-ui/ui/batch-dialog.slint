@@ -1,0 +1,949 @@
+// The window that gives many items new names (REN): the rules on the left, in the order they are
+// followed, with the fields of the chosen one below them; on the right each name as it is and as the
+// rules make it, which a worker says anew after every change (Rust). 적용 is off, with the reason below
+// the table, while something is in the way of a name. Enter applies from anywhere but the buttons and
+// the fields that take it, and Esc closes.
+//
+// Tab and Shift+Tab move the keys round its stops (KEY-02): the list of rules (↑ and ↓ choose, Alt with
+// them moves the rule, Space turns it on or off, Delete takes it out), 규칙 추가, the fields of the rule
+// (← and → choose among parts, Space flips a box), the table, 다음 문제, 프리셋, 취소 and 적용. The kinds of
+// rules, the variables and the presets are menus of the app's.
+
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme, SelectedMark } from "theme.slint";
+import { Icon } from "icons.slint";
+import { PrimaryButton, OutlineButton, ToolButton, DialogFrame, Field, Segment, SegmentTrack, CheckBox, SelectBox } from "widgets.slint";
+import { DialogKeys } from "shortcuts.slint";
+import { Tr } from "tr.slint";
+
+export struct BatchRule {
+    title: string,
+    // What it does, in short.
+    summary: string,
+    on: bool,
+    wrong: bool,
+}
+
+export enum BatchFieldKind {
+    text,
+    number,
+    // The button that puts a variable into the text field above it.
+    variables,
+    // One of `choices`.
+    choice,
+    flag,
+}
+
+export struct BatchField {
+    kind: BatchFieldKind,
+    label: string,
+    hint: string,
+    // The text it starts with: what is typed since is the field's own.
+    text: string,
+    choices: [string],
+    // The choices need the whole width: their name shows nowhere but to the screen readers.
+    wide: bool,
+    chosen: int,
+    on: bool,
+    wrong: bool,
+}
+
+export enum BatchRowKind {
+    // The rules leave the name.
+    same,
+    changed,
+    // It changes, and the item cannot have the new one.
+    trouble,
+    // It stays, for want of a value.
+    lacks,
+    // Its file is not read yet.
+    reading,
+}
+
+export struct BatchRow {
+    from: string,
+    // The new name, with what is another in it apart.
+    before: string,
+    part: string,
+    after: string,
+    note: string,
+    kind: BatchRowKind,
+}
+
+export struct BatchView {
+    // How many items it is about.
+    items: string,
+    rules: [BatchRule],
+    // The rule whose fields show.
+    at: int,
+    can-add: bool,
+    // Another number for each time the fields are others, or have texts that were not typed.
+    serial: int,
+    fields: [BatchField],
+    // The field that takes the keys then (-1: none), and where its cursor goes.
+    keyed: int,
+    cursor: int,
+    rows: [BatchRow],
+    // The row of the table that the keys are on.
+    row: int,
+    // What becomes of the items, or why no rule is followed; `warns` when that is in the way.
+    says: string,
+    warns: bool,
+    has-trouble: bool,
+    ok-enabled: bool,
+}
+
+// A rule in the list.
+component RuleRow inherits Rectangle {
+    in property <BatchRule> rule;
+    in property <int> number;
+    in property <bool> chosen;
+    callback clicked();
+    callback toggled();
+
+    border-radius: Theme.radius - 2px;
+    background: root.chosen ? Theme.selection : touch.has-hover ? Theme.raised : transparent;
+    accessible-role: list-item;
+    accessible-label: "\{root.number}. \{root.rule.title}";
+    accessible-description: root.rule.summary;
+    accessible-checkable: true;
+    accessible-checked: root.rule.on;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.chosen;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    if Theme.marks && root.chosen: SelectedMark { }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.gap-xs;
+        padding-right: Theme.gap-s;
+        spacing: Theme.gap-s;
+
+        SelectBox {
+            state: root.rule.on ? 1 : 0;
+            label: root.rule.title;
+            toggled => {
+                root.toggled();
+            }
+        }
+        Text {
+            text: "\{root.number}. \{root.rule.title}";
+            color: root.rule.on ? Theme.text : Theme.muted;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+            accessible-role: none;
+        }
+        Text {
+            text: root.rule.summary;
+            color: Theme.muted;
+            font-size: Theme.font-note;
+            vertical-alignment: center;
+            overflow: elide;
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+        if root.rule.wrong: Icon {
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            name: "warning";
+            color: Theme.warning;
+        }
+    }
+}
+
+// How often the keys pressed the button of variables: the fields are repeated, and what is around them
+// cannot call them.
+global PressedButton {
+    in-out property <int> times;
+}
+
+// A field of the chosen rule.
+component FieldRow inherits Rectangle {
+    in property <BatchField> field;
+    // The keys are on it.
+    in property <bool> focused;
+    // The keys are on the button after it, which puts a variable into it.
+    in property <bool> on-button;
+    in property <bool> has-button;
+    // It takes the keys as it comes, with its cursor at `cursor`.
+    in property <bool> keyed;
+    in property <int> cursor;
+    in property <length> label-width;
+    callback key(event: KeyEvent) -> EventResult;
+    callback took-focus();
+    callback composes(on: bool);
+    callback edited(text: string);
+    callback accepted();
+    callback chosen(at: int);
+    callback toggled();
+    // The button was pressed, at `x`, `y` of the window, with the text's cursor at `cursor`.
+    callback variables(cursor: int, x: length, y: length);
+
+    private property <bool> writes: root.field.kind == BatchFieldKind.text || root.field.kind == BatchFieldKind.number;
+    private property <bool> named: root.field.kind != BatchFieldKind.flag && !root.field.wide;
+
+    // The button of variables is drawn in the row above it.
+    height: root.field.kind == BatchFieldKind.variables ? 0px : layout.preferred-height + Theme.gap-s;
+
+    if root.field.kind == BatchFieldKind.variables: Rectangle { }
+    layout := HorizontalLayout {
+        height: self.preferred-height;
+        y: 0px;
+        spacing: Theme.gap-s;
+
+        if root.named && root.field.kind != BatchFieldKind.variables: Text {
+            width: root.label-width;
+            text: root.field.label;
+            color: Theme.muted;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if root.writes: Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            height: 34px;
+
+            HorizontalLayout {
+                spacing: Theme.gap-xs;
+
+                box := Field {
+                    private property <bool> on: root.focused;
+                    private property <bool> pressed: root.on-button;
+
+                    height: 34px;
+                    label: root.field.label;
+                    hint: root.field.hint;
+                    wrong: root.field.wrong;
+                    init => {
+                        self.text = root.field.text;
+                        if (root.keyed) {
+                            self.take-focus();
+                            self.put-cursor(root.cursor);
+                        }
+                    }
+                    changed on => {
+                        if (self.on && !self.has-focus) {
+                            self.take-focus-all();
+                        }
+                    }
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.took-focus();
+                        }
+                    }
+                    changed composing => {
+                        root.composes(self.composing);
+                    }
+                    key(event) => {
+                        return root.key(event);
+                    }
+                    edited(text) => {
+                        root.edited(text);
+                    }
+                    accepted => {
+                        root.accepted();
+                    }
+                }
+                if root.has-button: button := OutlineButton {
+                    // Another number each time the keys press it.
+                    private property <int> pressed: PressedButton.times;
+
+                    button-height: 34px;
+                    text: "{ }";
+                    spoken: Tr.batch-variable;
+                    focused: root.on-button;
+                    function press() {
+                        root.variables(box.cursor, self.absolute-position.x, self.absolute-position.y + self.height + 4px);
+                    }
+                    clicked => {
+                        self.press();
+                    }
+                    changed pressed => {
+                        if (root.on-button) {
+                            self.press();
+                        }
+                    }
+                }
+            }
+        }
+        if root.field.kind == BatchFieldKind.choice: SegmentTrack {
+            label: root.field.label;
+            focused: root.focused;
+
+            for title[index] in root.field.choices: Segment {
+                text: title;
+                margin: 9px;
+                chosen: root.field.chosen == index;
+                clicked => {
+                    root.chosen(index);
+                }
+            }
+        }
+        if root.field.kind == BatchFieldKind.choice: Rectangle {
+            horizontal-stretch: 1;
+        }
+        if root.field.kind == BatchFieldKind.flag: CheckBox {
+            text: root.field.label;
+            checked: root.field.on;
+            focused: root.focused;
+            toggled => {
+                root.toggled();
+            }
+        }
+    }
+}
+
+// A name as it is, and as it will be.
+component NameRow inherits Rectangle {
+    in property <BatchRow> name;
+    in property <bool> chosen;
+    in property <bool> even;
+    in property <length> split;
+    callback clicked();
+
+    private property <string> becomes: root.name.before + root.name.part + root.name.after;
+
+    background: root.chosen ? Theme.selection : root.even ? transparent : Theme.raised;
+    accessible-role: list-item;
+    accessible-label: root.name.from;
+    accessible-description: root.name.note == "" ? root.becomes : "\{root.becomes}, \{root.name.note}";
+    accessible-item-selectable: true;
+    accessible-item-selected: root.chosen;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    if Theme.marks && root.chosen: SelectedMark { }
+
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.clicked();
+            }
+        }
+    }
+
+    Text {
+        x: Theme.gap-s;
+        // What shows that a text goes on may reach a little over its end.
+        width: root.split - self.x - Theme.gap-l;
+        height: 100%;
+        text: root.name.from;
+        color: Theme.text;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    HorizontalLayout {
+        x: root.split;
+        width: root.width - self.x;
+        padding-left: Theme.gap-s;
+        // The bar that scrolls the list lies there.
+        padding-right: Theme.gap-l;
+        spacing: Theme.gap-s;
+
+        // A long name is moved to where what changed in it shows.
+        Rectangle {
+            // A text without letters has a width of its own.
+            property <length> before: root.name.before == "" ? 0px : first.preferred-width;
+            property <length> part: root.name.part == "" ? 0px : other.preferred-width;
+            property <length> moved: clamp(self.before + self.part + Theme.gap-xs - self.width, 0px, max(0px, self.before - 2 * Theme.font-body));
+
+            clip: true;
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+
+            first := Text {
+                x: -parent.moved;
+                height: 100%;
+                text: root.name.before;
+                color: root.name.kind == BatchRowKind.changed || root.name.kind == BatchRowKind.trouble ? Theme.text : Theme.muted;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            other := Text {
+                x: first.x + parent.before;
+                height: 100%;
+                text: root.name.part;
+                color: root.name.kind == BatchRowKind.trouble ? Theme.warning : Theme.accent;
+                font-weight: 600;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            Text {
+                x: other.x + parent.part;
+                height: 100%;
+                text: root.name.after;
+                color: first.color;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+        if root.name.note != "": Text {
+            max-width: root.width * 0.3;
+            text: root.name.note;
+            color: root.name.kind == BatchRowKind.trouble ? Theme.warning : Theme.muted;
+            font-size: Theme.font-small;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 0;
+            accessible-role: none;
+        }
+    }
+}
+
+export component BatchDialog inherits DialogFrame {
+    in property <BatchView> view;
+    callback edited(field: int, text: string);
+    // What was done, by its name: "choose", "toggle" and "row" with the place of the rule or the row,
+    // "remove", "up" and "down" of the chosen rule, "part" with 100 for each field before it and the
+    // place of the part, "flip" with the place of the box and "next".
+    callback acted(name: string, value: int);
+    // A menu of the app's, under (`x`, `y`) of the window: "batch-kinds", "batch-variables:" with the
+    // place in the text where the variable goes, and "batch-presets".
+    callback menu-wanted(name: string, x: length, y: length);
+    callback accepted();
+    callback cancelled();
+
+    // Where the keys are: 0 the rules, 1 규칙 추가, 2 the table, 3 다음 문제, 4 프리셋, 5 취소, 6 적용, and
+    // from 10 on the fields, which Tab reaches after 규칙 추가.
+    property <int> stop: 0;
+    property <int> add-stop: 1;
+    property <int> table: 2;
+    property <int> next: 3;
+    property <int> presets: 4;
+    property <int> cancel: 5;
+    property <int> apply: 6;
+    property <int> first-field: 10;
+    property <int> stops: root.apply + 1 + root.view.fields.length;
+    property <bool> composing;
+    property <float> scale: max(1, Theme.font-body / 14px);
+    property <length> line-height: max(30px, Theme.line(Theme.font-body) + 8px);
+    property <bool> can-apply: root.view.ok-enabled && !root.composing;
+    property <int> serial: root.view.serial;
+
+    accessible-label: Tr.batch-window;
+
+    init => {
+        root.go-to(root.view.keyed >= 0 ? root.first-field + root.view.keyed : 0);
+    }
+    // The fields are others: one that takes the keys and a text has them already.
+    changed serial => {
+        root.composing = false;
+        if (root.view.keyed >= 0) {
+            root.go-to(root.first-field + root.view.keyed);
+        } else if (root.view.fields.length == 0 && root.stop == root.add-stop) {
+            // A rule without fields was added: Enter is 적용 again.
+            root.go-to(0);
+        }
+    }
+
+    pure function field-at(at: int) -> BatchFieldKind {
+        return root.view.fields[at - root.first-field].kind;
+    }
+    pure function is-field(at: int) -> bool {
+        return at >= root.first-field && at < root.first-field + root.view.fields.length;
+    }
+    // The place of stop `at` in Tab's round, and the stop at a place.
+    pure function place-of(at: int) -> int {
+        return at <= root.add-stop ? at : root.is-field(at) ? at - root.first-field + root.table : min(at, root.apply) + root.view.fields.length;
+    }
+    pure function stop-at(place: int) -> int {
+        return place <= root.add-stop ? place : place < root.table + root.view.fields.length ? place - root.table + root.first-field : place - root.view.fields.length;
+    }
+    // Whether a text is written at stop `at`: it has the keys itself.
+    pure function writes(at: int) -> bool {
+        return root.is-field(at) && (root.field-at(at) == BatchFieldKind.text || root.field-at(at) == BatchFieldKind.number);
+    }
+    pure function is-there(at: int) -> bool {
+        return !(at == root.add-stop && !root.view.can-add) && !(at == root.next && !root.view.has-trouble) && !(at == root.apply && !root.can-apply);
+    }
+    pure function after(at: int, step: int) -> int {
+        return root.stop-at(DialogKeys.cycle(root.place-of(at), step, root.stops));
+    }
+
+    function go-to(at: int) {
+        root.stop = at;
+        if (!root.writes(at)) {
+            keys.focus();
+        }
+    }
+    // The keys go `step` stops on, past what is off.
+    function go(step: int) {
+        let one = root.after(root.stop, step);
+        let two = root.is-there(one) ? one : root.after(one, step);
+        root.go-to(root.is-there(two) ? two : root.after(two, step));
+    }
+    function apply-them() {
+        if (root.can-apply) {
+            root.accepted();
+        }
+    }
+    function choose-rule(at: int) {
+        root.acted("choose", clamp(at, 0, root.view.rules.length - 1));
+    }
+    function choose-row(at: int) {
+        root.acted("row", clamp(at, 0, root.view.rows.length - 1));
+    }
+    function choose-part(field: int, at: int) {
+        if (at >= 0 && at < root.view.fields[field].choices.length) {
+            root.acted("part", field * 100 + at);
+        }
+    }
+    function open-kinds() {
+        root.go-to(root.add-stop);
+        root.menu-wanted("batch-kinds", add.absolute-position.x, add.absolute-position.y + add.height + 4px);
+    }
+    function open-presets() {
+        root.go-to(root.presets);
+        root.menu-wanted("batch-presets", kept.absolute-position.x, kept.absolute-position.y + kept.height + 4px);
+    }
+
+    // A key in a field: Esc and Tab are the window's.
+    function field-key(event: KeyEvent) -> EventResult {
+        if (event.text == Key.Escape) {
+            root.cancelled();
+            return EventResult.accept;
+        }
+        let step = DialogKeys.tab-step(event);
+        if (step != 0) {
+            if (!root.composing) {
+                root.go(step);
+            }
+            return EventResult.accept;
+        }
+        return EventResult.reject;
+    }
+
+    // A key on the list of rules.
+    function rules-key(event: KeyEvent) -> bool {
+        if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+            let step = event.text == Key.DownArrow ? 1 : -1;
+            if (event.modifiers.alt) {
+                root.acted(step > 0 ? "down" : "up", 0);
+            } else {
+                root.choose-rule(root.view.at + step);
+            }
+            return true;
+        }
+        if (event.text == Key.Home || event.text == Key.End) {
+            root.choose-rule(event.text == Key.Home ? 0 : root.view.rules.length - 1);
+            return true;
+        }
+        if (event.text == " ") {
+            root.acted("toggle", root.view.at);
+            return true;
+        }
+        if (event.text == Key.Delete || event.text == Key.Backspace) {
+            root.acted("remove", 0);
+            return true;
+        }
+        return false;
+    }
+
+    // A key on the table.
+    function table-key(event: KeyEvent) -> bool {
+        let page = max(1, floor(names.visible-height / root.line-height) - 1);
+        if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+            root.choose-row(root.view.row + (event.text == Key.DownArrow ? 1 : -1));
+            return true;
+        }
+        if (event.text == Key.PageUp || event.text == Key.PageDown) {
+            root.choose-row(root.view.row + (event.text == Key.PageDown ? page : -page));
+            return true;
+        }
+        if (event.text == Key.Home || event.text == Key.End) {
+            root.choose-row(event.text == Key.Home ? 0 : root.view.rows.length - 1);
+            return true;
+        }
+        return false;
+    }
+
+    // A key on a field that is no text.
+    function part-key(event: KeyEvent) -> bool {
+        let field = root.stop - root.first-field;
+        let kind = root.field-at(root.stop);
+        if (kind == BatchFieldKind.choice && (event.text == Key.LeftArrow || event.text == Key.RightArrow)) {
+            root.choose-part(field, root.view.fields[field].chosen + (event.text == Key.RightArrow ? 1 : -1));
+            return true;
+        }
+        if (kind == BatchFieldKind.flag && event.text == " ") {
+            root.acted("flip", field);
+            return true;
+        }
+        if (kind == BatchFieldKind.variables && DialogKeys.presses(event)) {
+            PressedButton.times += 1;
+            return true;
+        }
+        return false;
+    }
+
+    // A key on a button.
+    function button-key(event: KeyEvent) -> bool {
+        if (!DialogKeys.presses(event)) {
+            return false;
+        }
+        if (root.stop == root.add-stop) {
+            root.open-kinds();
+        } else if (root.stop == root.next) {
+            root.acted("next", 0);
+        } else if (root.stop == root.presets) {
+            root.open-presets();
+        } else if (root.stop == root.cancel) {
+            root.cancelled();
+        } else if (root.stop == root.apply) {
+            root.apply-them();
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (root.field-key(event) == EventResult.accept) {
+                return accept;
+            }
+            if ((root.stop == 0 && root.rules-key(event)) || (root.stop == root.table && root.table-key(event)) || (root.is-field(root.stop) && root.part-key(event)) || root.button-key(event)) {
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                root.apply-them();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: Theme.gap-m;
+
+            HorizontalLayout {
+                spacing: Theme.gap-m;
+                vertical-stretch: 0;
+
+                Text {
+                    text: Tr.batch-window;
+                    color: Theme.text;
+                    font-size: Theme.font-title;
+                    font-weight: 700;
+                    accessible-role: none;
+                    horizontal-stretch: 0;
+                }
+                Text {
+                    text: root.view.items;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.gap-l;
+                vertical-stretch: 1;
+
+                // The rules, and the fields of the chosen one.
+                VerticalLayout {
+                    width: min(380px * root.scale, (root.width - 40px) * 0.47);
+                    spacing: Theme.gap-s;
+
+                    Rectangle {
+                        // Up to four rules show; of more, the list scrolls.
+                        height: clamp(root.view.rules.length, 2, 4) * root.line-height + 2 * Theme.gap-xs;
+                        border-width: root.stop == 0 ? 2px : 1px;
+                        border-color: root.stop == 0 ? Theme.accent : Theme.border;
+                        border-radius: Theme.radius;
+
+                        rules := ListView {
+                            private property <int> at: root.view.at;
+
+                            x: Theme.gap-xs;
+                            y: Theme.gap-xs;
+                            width: parent.width - 2 * Theme.gap-xs;
+                            height: parent.height - 2 * Theme.gap-xs;
+                            accessible-role: list;
+                            accessible-label: Tr.batch-rules;
+                            changed at => {
+                                self.content-y = min(0px, max(-self.at * root.line-height, min(self.content-y, self.visible-height - (self.at + 1) * root.line-height)));
+                            }
+
+                            for rule[index] in root.view.rules: RuleRow {
+                                height: root.line-height;
+                                rule: rule;
+                                number: index + 1;
+                                chosen: index == root.view.at;
+                                clicked => {
+                                    root.go-to(0);
+                                    root.choose-rule(index);
+                                }
+                                toggled => {
+                                    root.go-to(0);
+                                    root.acted("toggle", index);
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.gap-xs;
+                        vertical-stretch: 0;
+
+                        add := OutlineButton {
+                            button-height: 32px;
+                            text: Tr.batch-add;
+                            enabled: root.view.can-add;
+                            focused: root.stop == root.add-stop;
+                            clicked => {
+                                root.open-kinds();
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                        }
+                        ToolButton {
+                            icon: "sort-up";
+                            label: Tr.batch-up;
+                            enabled: root.view.at > 0;
+                            clicked => {
+                                root.go-to(0);
+                                root.acted("up", 0);
+                            }
+                        }
+                        ToolButton {
+                            icon: "sort-down";
+                            label: Tr.batch-down;
+                            enabled: root.view.at + 1 < root.view.rules.length;
+                            clicked => {
+                                root.go-to(0);
+                                root.acted("down", 0);
+                            }
+                        }
+                        ToolButton {
+                            icon: "delete";
+                            label: Tr.batch-remove;
+                            enabled: root.view.rules.length > 0;
+                            clicked => {
+                                root.go-to(0);
+                                root.acted("remove", 0);
+                            }
+                        }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 0px;
+                        preferred-height: 0px;
+
+                        fields := ScrollView {
+                            // The bar lies beside the column, in the gap before the table.
+                            width: parent.width + Theme.gap-m;
+                            height: parent.height;
+                            x: 0px;
+                            content-width: self.visible-width;
+                            content-height: inner.preferred-height;
+
+                            inner := VerticalLayout {
+                                x: 0px;
+                                width: fields.visible-width - Theme.gap-m;
+                                alignment: start;
+                                for field[index] in root.view.fields: FieldRow {
+                                    private property <bool> here: self.focused || self.on-button;
+
+                                    field: field;
+                                    label-width: 84px * root.scale;
+                                    focused: root.stop == root.first-field + index;
+                                    has-button: index + 1 < root.view.fields.length && root.view.fields[index + 1].kind == BatchFieldKind.variables;
+                                    on-button: self.has-button && root.stop == root.first-field + index + 1;
+                                    keyed: root.view.keyed == index;
+                                    cursor: root.view.cursor;
+                                    changed here => {
+                                        if (self.here) {
+                                            fields.content-y = min(0px, max(-self.y, min(fields.content-y, fields.visible-height - self.y - self.height)));
+                                        }
+                                    }
+                                    key(event) => {
+                                        return root.field-key(event);
+                                    }
+                                    took-focus => {
+                                        root.stop = root.first-field + index;
+                                    }
+                                    composes(on) => {
+                                        root.composing = on;
+                                    }
+                                    edited(text) => {
+                                        root.edited(index, text);
+                                    }
+                                    accepted => {
+                                        root.apply-them();
+                                    }
+                                    chosen(at) => {
+                                        root.go-to(root.first-field + index);
+                                        root.choose-part(index, at);
+                                    }
+                                    toggled => {
+                                        root.go-to(root.first-field + index);
+                                        root.acted("flip", index);
+                                    }
+                                    variables(cursor, x, y) => {
+                                        root.go-to(root.first-field + index + 1);
+                                        root.menu-wanted("batch-variables:\{cursor}", x, y);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // The names as they are, and as they will be.
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.gap-s;
+
+                    frame := Rectangle {
+                        property <length> split: self.width * 0.44;
+
+                        vertical-stretch: 1;
+                        min-height: 0px;
+                        border-width: root.stop == root.table ? 2px : 1px;
+                        border-color: root.stop == root.table ? Theme.accent : Theme.border;
+                        border-radius: Theme.radius;
+                        clip: true;
+
+                        VerticalLayout {
+                            padding: 2px;
+
+                            Rectangle {
+                                height: root.line-height;
+
+                                Text {
+                                    x: Theme.gap-s;
+                                    width: frame.split - self.x - Theme.gap-s;
+                                    height: 100%;
+                                    text: Tr.batch-from;
+                                    color: Theme.muted;
+                                    font-size: Theme.font-note;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    x: frame.split - 2px + Theme.gap-s;
+                                    width: parent.width - self.x - Theme.gap-s;
+                                    height: 100%;
+                                    text: Tr.batch-to;
+                                    color: Theme.muted;
+                                    font-size: Theme.font-note;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    height: 1px;
+                                    background: Theme.border;
+                                }
+                            }
+                            names := ListView {
+                                private property <int> at: root.view.row;
+
+                                vertical-stretch: 1;
+                                min-height: 0px;
+                                accessible-role: list;
+                                accessible-label: Tr.batch-names;
+                                changed at => {
+                                    self.content-y = min(0px, max(-self.at * root.line-height, min(self.content-y, self.visible-height - (self.at + 1) * root.line-height)));
+                                }
+
+                                for row[index] in root.view.rows: NameRow {
+                                    height: root.line-height;
+                                    name: row;
+                                    even: Math.mod(index, 2) == 0;
+                                    chosen: index == root.view.row && (root.stop == root.table || root.stop == root.next);
+                                    split: frame.split - 2px;
+                                    clicked => {
+                                        root.go-to(root.table);
+                                        root.choose-row(index);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        // Two lines of a long reason fit, and the table does not move for them.
+                        height: max(36px, 2 * Theme.line(Theme.font-body));
+                        spacing: Theme.gap-s;
+
+                        if root.view.warns: Icon {
+                            y: (parent.height - self.height) / 2;
+                            width: 16px;
+                            height: 16px;
+                            name: "warning";
+                            color: Theme.warning;
+                        }
+                        Text {
+                            text: root.view.says;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            accessible-live-region: polite;
+                        }
+                        if root.view.has-trouble: OutlineButton {
+                            y: (parent.height - self.height) / 2;
+                            button-height: 32px;
+                            text: Tr.batch-next;
+                            focused: root.stop == root.next;
+                            clicked => {
+                                root.go-to(root.table);
+                                root.acted("next", 0);
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.gap-s;
+                vertical-stretch: 0;
+
+                kept := OutlineButton {
+                    text: Tr.batch-presets;
+                    focused: root.stop == root.presets;
+                    clicked => {
+                        root.open-presets();
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                OutlineButton {
+                    text: Tr.common-cancel;
+                    focused: root.stop == root.cancel;
+                    clicked => {
+                        root.cancelled();
+                    }
+                }
+                PrimaryButton {
+                    button-height: 36px;
+                    text: Tr.batch-apply;
+                    enabled: root.can-apply;
+                    focused: root.stop == root.apply;
+                    clicked => {
+                        root.apply-them();
+                    }
+                }
+            }
+        }
+    }
+}

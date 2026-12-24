@@ -10,7 +10,8 @@ use i_slint_core::input::{InternalKeyEvent, KeyEventType};
 use rf_core::{Cloud, Entry, EntryKind, Facts, Missing, Moment, Os, Tag, TagColor, VPath};
 use rf_platform::shell::WindowPoint;
 use rf_platform::{DiskSpace, KnownFolder};
-use rf_ui::facts::{Stamp, Told};
+use rf_ui::batch::{Batch, BatchModels, Chosen, Look, Planned, RuleKind, plan};
+use rf_ui::facts::{Known, Stamp, Told};
 use rf_ui::i18n::{Lang, Localizer};
 use rf_ui::keys::PanelKey;
 use rf_ui::loader::LoadEvent;
@@ -17576,4 +17577,278 @@ fn the_facts_of_a_photo_move_and_stay_clear_of_the_buttons() {
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
     settle();
     assert!(place(29).is_none());
+}
+
+/// The window that gives several items new names (REN), with the models it shows through; every call
+/// is noted.
+struct NamesWindow {
+    window: MainWindow,
+    calls: Calls,
+    batch: Batch,
+    models: BatchModels,
+}
+
+impl NamesWindow {
+    /// Over the files `names` of a folder that is on no disk, with one rule of the kind `kind`.
+    fn over(window: MainWindow, names: &[&str], kind: RuleKind) -> NamesWindow {
+        let calls = Calls::default();
+        let record = calls.clone();
+        window.on_batch_edited(move |field, text| record.note(format!("edited {field} {text}")));
+        let record = calls.clone();
+        window.on_batch_acted(move |name, value| record.note(format!("{name} {value}")));
+        let record = calls.clone();
+        window.on_batch_accepted(move || record.note("accepted"));
+        let record = calls.clone();
+        window.on_dialog_cancelled(move || record.note("cancelled"));
+        let record = calls.clone();
+        window.on_app_menu_wanted(move |name| {
+            record.note(format!("menu {name}"));
+            false
+        });
+        let rows = names
+            .iter()
+            .map(|name| Arc::new(entry(name, EntryKind::File, 1)))
+            .collect();
+        let folder = std::env::temp_dir().join("없는 폴더");
+        let paths = rf_ui::pane::Paths::in_folder(VPath::local(&folder).expect("an absolute path"));
+        let mut batch = Batch::new(1, 0, Chosen { rows, paths });
+        batch.add(kind);
+        let names = NamesWindow {
+            window,
+            calls,
+            batch,
+            models: BatchModels::default(),
+        };
+        names.show();
+        names.window.set_dialog(DialogKind::Batch);
+        slint::platform::update_timers_and_animations();
+        names
+    }
+
+    fn show(&self) {
+        self.window.set_batch_view(self.models.view(&self.batch));
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Changes the window and has the worker's answer to it shown.
+    fn change(&mut self, change: impl FnOnce(&mut Batch)) {
+        change(&mut self.batch);
+        let token = rf_vfs::CancelToken::new();
+        let vfs = rf_vfs::Vfs::with_local();
+        let zone = jiff::tz::TimeZone::UTC;
+        let look = Look::at(&self.batch.chosen, &vfs, &zone, &token);
+        let (rules, known) = (self.batch.rules(), Known::default());
+        let found = plan(&rules, &self.batch.chosen, &look, &known, || false);
+        self.batch.answer(Planned {
+            id: self.batch.id,
+            number: self.batch.number,
+            found: found.expect("nobody stopped it"),
+        });
+        self.show();
+    }
+
+    fn one(&self, label: &str, role: AccessibleRole) -> ElementHandle {
+        labelled(&self.window, label, role)
+            .pop()
+            .unwrap_or_else(|| panic!("no {label:?}"))
+    }
+}
+
+/// Everything in it is reached and done with the keys (KEY-02), in the order it is read in.
+#[test]
+fn the_names_window_is_worked_with_the_keys_alone() {
+    let mut names = NamesWindow::over(window(), &["a.txt", "b.txt"], RuleKind::Name);
+    let keys = |names: &NamesWindow, keys: &[Key]| {
+        for key in keys {
+            press(&names.window, *key);
+        }
+        names.calls.take()
+    };
+    // The keys are in the field of the rule from the start.
+    chord(&names.window, &["하"]);
+    assert_eq!(names.calls.take(), ["edited 0 하"]);
+    names.change(|batch| batch.type_text(rf_ui::batch::Field::Text, "하"));
+    // The button after it asks for the variables, with the place of the cursor.
+    assert_eq!(keys(&names, &[Key::Tab]), Vec::<String>::new());
+    chord(&names.window, &[" "]);
+    assert_eq!(names.calls.take(), ["menu batch-variables:3"]);
+    // Both items are to have one name: the table, then 다음 문제, 프리셋 and 취소; 적용 is off.
+    assert_eq!(keys(&names, &[Key::Tab, Key::DownArrow]), ["row 1"]);
+    assert_eq!(keys(&names, &[Key::Tab, Key::Return]), ["next 0"]);
+    assert_eq!(
+        keys(&names, &[Key::Tab, Key::Return]),
+        ["menu batch-presets"]
+    );
+    assert_eq!(keys(&names, &[Key::Tab, Key::Return]), ["cancelled"]);
+    // Past the end the round starts anew, with the rules.
+    names.change(|batch| {
+        batch.add(RuleKind::Case);
+        batch.choose(0);
+    });
+    assert_eq!(
+        keys(&names, &[Key::Tab, Key::DownArrow]),
+        ["choose 1"],
+        "after 취소 the rules"
+    );
+    chord(&names.window, &[" "]);
+    assert_eq!(names.calls.take(), ["toggle 0"]);
+    chord(
+        &names.window,
+        &[&special(Key::Alt), &special(Key::DownArrow)],
+    );
+    assert_eq!(names.calls.take(), ["down 0"]);
+    assert_eq!(keys(&names, &[Key::Delete]), ["remove 0"]);
+    assert_eq!(keys(&names, &[Key::Tab, Key::Return]), ["menu batch-kinds"]);
+    press_shifted(&names.window, Key::Tab);
+    press_shifted(&names.window, Key::Tab);
+    assert_eq!(keys(&names, &[Key::Return]), ["cancelled"]);
+    // Esc closes it from anywhere.
+    assert_eq!(keys(&names, &[Key::Tab, Key::Escape]), ["cancelled"]);
+}
+
+/// A rule whose fields are choices and boxes, and Enter once nothing is in the way.
+#[test]
+fn choices_boxes_and_enter_in_the_names_window() {
+    let mut names = NamesWindow::over(window(), &["a.txt", "b.txt"], RuleKind::Case);
+    names.change(|_| {});
+    // No field with a text: the keys are on the first choice.
+    press(&names.window, Key::RightArrow);
+    assert_eq!(names.calls.take(), ["part 1"]);
+    press(&names.window, Key::LeftArrow);
+    assert_eq!(names.calls.take(), Vec::<String>::new(), "it is the first");
+    press(&names.window, Key::Return);
+    assert_eq!(names.calls.take(), Vec::<String>::new(), "no name changes");
+    names.change(|batch| batch.choose_of(rf_ui::batch::Field::Letters, 1));
+    press(&names.window, Key::Tab);
+    press(&names.window, Key::LeftArrow);
+    assert_eq!(names.calls.take(), ["part 101"]);
+    press(&names.window, Key::Return);
+    assert_eq!(names.calls.take(), ["accepted"]);
+
+    names.change(|batch| {
+        batch.remove();
+        batch.add(RuleKind::Tidy);
+    });
+    chord(&names.window, &[" "]);
+    assert_eq!(names.calls.take(), ["flip 0"]);
+    // What it says for those who hear it.
+    let row = &labelled(&names.window, "a.txt", AccessibleRole::ListItem)[0];
+    assert_eq!(row.accessible_description().as_deref(), Some("a.txt"));
+    names.change(|batch| {
+        batch.remove();
+        batch.add(RuleKind::Name);
+        batch.type_text(rf_ui::batch::Field::Text, "하나");
+    });
+    let row = &labelled(&names.window, "a.txt", AccessibleRole::ListItem)[0];
+    let says = row.accessible_description().expect("what becomes of it");
+    assert!(says.starts_with("하나.txt, "), "{says}");
+    names.calls.take();
+
+    // A rule without fields, chosen from the menu of 규칙 추가, leaves the keys with the rules.
+    names.change(|batch| {
+        batch.remove();
+        batch.add(RuleKind::Extension);
+        batch.type_text(rf_ui::batch::Field::Extension, "md");
+    });
+    press_shifted(&names.window, Key::Tab);
+    press(&names.window, Key::Return);
+    let calls = names.calls.take();
+    assert!(
+        matches!(calls.as_slice(), [one] if one.starts_with("menu batch-kinds")),
+        "{calls:?}"
+    );
+    names.change(|batch| batch.add(RuleKind::Compose));
+    press(&names.window, Key::Return);
+    assert_eq!(names.calls.take(), ["accepted"]);
+}
+
+/// In the smallest window, at every look and in both languages: the window lies in it whole, each
+/// kind of rule can be reached with its fields side by side in their column, and the table has room.
+#[test]
+fn the_names_window_fits_the_smallest_window() {
+    let window = window();
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    let mut names = NamesWindow::over(window, &["a.txt", "b.txt"], RuleKind::Name);
+    for (density, font) in [
+        (Density::Compact, FontScale::Normal),
+        (Density::Roomy, FontScale::Largest),
+    ] {
+        ui_bridge::show_theme(&names.window, &scaled_light(density, font));
+        for lang in [Lang::Ko, Lang::En] {
+            ui_bridge::speak_in(&names.window, &Localizer::new(lang));
+            let words = Localizer::new(lang);
+            let say = |key: &str| words.text(key, &[]);
+            for kind in RuleKind::ALL {
+                names.change(|batch| {
+                    batch.remove();
+                    batch.add(kind);
+                });
+                let what = format!("{lang:?} {font:?} {kind:?}");
+                let frame = names.one(&say("batch-window"), AccessibleRole::Groupbox);
+                let (top, left, right, bottom) = edges(&frame);
+                assert!(
+                    left >= 0.0 && top >= 0.0 && right <= 900.0 && bottom <= 560.0,
+                    "{what}: the window reaches {right} × {bottom}"
+                );
+                let foot = [
+                    names.one(&say("batch-presets"), AccessibleRole::Button),
+                    names.one(&say("common-cancel"), AccessibleRole::Button),
+                    names.one(&say("batch-apply"), AccessibleRole::Button),
+                ];
+                lies_in_a_row(&frame, &foot, 20.0, &what);
+                let table = names.one(&say("batch-names"), AccessibleRole::List);
+                let (_, table_left, _, _) = edges(&table);
+                assert!(
+                    table.size().height > 150.0 && table.size().width > 300.0,
+                    "{what}: the table is {:?}",
+                    table.size()
+                );
+                // Of a choice each part shows before the table begins.
+                for role in [
+                    AccessibleRole::RadioButton,
+                    AccessibleRole::TextInput,
+                    AccessibleRole::Checkbox,
+                ] {
+                    let parts = ElementHandle::find_by_element_type_name(&names.window, "FieldRow");
+                    for field in parts {
+                        let of = field.query_descendants().match_accessible_role(role);
+                        for part in of.find_all() {
+                            let (_, _, right, _) = edges(&part);
+                            let label = part.accessible_label().unwrap_or_default();
+                            assert!(right <= table_left, "{what}: {label} reaches {right}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Of ten thousand names only the rows in sight are made, and the table stays where it is while the
+/// rules change.
+#[test]
+fn the_names_window_makes_only_the_rows_in_sight() {
+    let names: Vec<String> = (1..=10_000).map(|at| format!("{at:05}.txt")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut names = NamesWindow::over(window(), &names, RuleKind::Name);
+    names.change(|batch| batch.type_text(rf_ui::batch::Field::Text, "{name}a"));
+    let made = |names: &NamesWindow| -> Vec<SharedString> {
+        ElementHandle::find_by_element_type_name(&names.window, "NameRow")
+            .filter_map(|row| row.accessible_label())
+            .collect()
+    };
+    let first = made(&names);
+    assert!((5..60).contains(&first.len()), "{} rows", first.len());
+    assert!(first.contains(&"00001.txt".into()));
+
+    names.change(|batch| batch.go_to_row(5_000));
+    // The list goes there once it is laid out again.
+    run_for(50);
+    let there = made(&names);
+    assert!(there.contains(&"05001.txt".into()), "{there:?}");
+    names.change(|batch| batch.type_text(rf_ui::batch::Field::Text, "{name}b"));
+    run_for(50);
+    let still = made(&names);
+    assert!(still.contains(&"05001.txt".into()), "{still:?}");
+    assert!(still.len() < 60);
 }

@@ -31,6 +31,10 @@ use rf_preview::pdf::{NoPage, NoPdf};
 use rf_update::{UpdateError, Version};
 use rf_vfs::{PackFormat, ShellPlace};
 
+mod batch;
+
+pub use batch::*;
+
 use crate::collections::{Added, BadName, LONGEST_NAME, MOST_COLLECTIONS, MOST_IN_ALL, MOST_ITEMS};
 use crate::format::{
     Rounding, format_moment, format_play_time, format_size, format_size_rounded, grouped,

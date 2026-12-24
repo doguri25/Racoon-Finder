@@ -3018,6 +3018,7 @@ pub fn dialog_kind(modal: Option<&Modal>, quitting: bool) -> DialogKind {
         Some(Modal::Pick(_)) => DialogKind::Pick,
         Some(Modal::Pattern(_)) => DialogKind::Pattern,
         Some(Modal::Search(_)) => DialogKind::Search,
+        Some(Modal::Batch(_)) => DialogKind::Batch,
         Some(Modal::Properties) => DialogKind::Properties,
     }
 }

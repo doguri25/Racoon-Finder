@@ -329,6 +329,7 @@ impl AppState {
         let can_be = match &dialog.purpose {
             NamePurpose::NewCollection { .. } => self.collections.check_new(&name),
             NamePurpose::Collection { name: from } => self.collections.check_rename(from, &name),
+            NamePurpose::Preset => return self.preset_named(&name),
             _ => Ok(()),
         };
         if let Err(why) = can_be {
@@ -344,7 +345,8 @@ impl AppState {
             NamePurpose::NewFolder { .. }
             | NamePurpose::NewFile { .. }
             | NamePurpose::Rename { .. }
-            | NamePurpose::PickFolder { .. } => Vec::new(),
+            | NamePurpose::PickFolder { .. }
+            | NamePurpose::Preset => Vec::new(),
         }
     }
 
@@ -1516,9 +1518,13 @@ impl AppState {
         Vec::new()
     }
 
-    /// F2: the name window for the cursor's row, once the user put the cursor there and while
-    /// it is not unselected (or else the first selected row).
+    /// F2: the window for the names of several items when several are selected
+    /// ([`AppState::open_batch`]); else the name window for the cursor's row, once the user put the
+    /// cursor there and while it is not unselected (or else the first selected row).
     pub(super) fn rename(&mut self, side: usize) -> Vec<Effect> {
+        if self.open_batch(side) {
+            return Vec::new();
+        }
         let tab = self.tab(side);
         let row = tab
             .selection()

@@ -127,12 +127,13 @@ fn an_inverted_selection_leaves_no_file_command_on_the_cursor_s_row() {
     press(&mut state, "I", CTRL_SHIFT);
     assert_eq!(selected_names(&state, LEFT), ["a", "c"]);
     assert_eq!(cursor(&state, LEFT), Some(1));
-    // F2 renames the first selected row, not the cursor's, which shows unselected.
+    // F2 renames the selected rows, not the cursor's, which shows unselected.
     press(&mut state, &special(Key::F2), NONE);
-    let Some(Modal::Name(dialog)) = state.modal() else {
-        panic!("the name window");
+    let Some(Modal::Batch(batch)) = state.modal() else {
+        panic!("the window of many names");
     };
-    assert_eq!(dialog.initial, "a");
+    let named: Vec<_> = batch.chosen.rows.iter().map(|row| &row.name).collect();
+    assert_eq!(named, ["a", "c"]);
     state.dialog_cancelled();
     // Delete takes the selection.
     let effects = press(&mut state, &special(Key::Delete), NONE).expect("used");

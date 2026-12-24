@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 mod address;
 mod archive;
+mod batch;
 mod beside;
 mod between_windows;
 mod clipboard;
