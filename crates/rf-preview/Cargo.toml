@@ -37,12 +37,12 @@ serde = { version = "1.0.229", features = ["derive"] }
 # The version `hayro` reads the fonts of a page with.
 skrifa = "0.50.0"
 unicode-normalization = "0.1.26"
-rf-core = { version = "0.11.0", path = "../rf-core" }
+rf-core = { version = "0.12.0", path = "../rf-core" }
 # The codecs of the system.
-rf-platform = { version = "0.11.0", path = "../rf-platform" }
+rf-platform = { version = "0.12.0", path = "../rf-platform" }
 # How the encoding of a text is told, and what it is searched for.
-rf-search = { version = "0.11.0", path = "../rf-search" }
-rf-vfs = { version = "0.11.0", path = "../rf-vfs" }
+rf-search = { version = "0.12.0", path = "../rf-search" }
+rf-vfs = { version = "0.12.0", path = "../rf-vfs" }
 
 [dev-dependencies]
 tempfile = "3.27.0"

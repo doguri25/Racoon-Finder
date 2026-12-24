@@ -28,9 +28,9 @@ lzxd = "0.2.7"
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 # RAR of every version, for reading alone.
 rars = { version = "0.13.5", default-features = false, features = ["encryption", "parallel"] }
-rf-core = { version = "0.11.0", path = "../rf-core" }
-rf-platform = { version = "0.11.0", path = "../rf-platform" }
-rf-vfs = { version = "0.11.0", path = "../rf-vfs" }
+rf-core = { version = "0.12.0", path = "../rf-core" }
+rf-platform = { version = "0.12.0", path = "../rf-platform" }
+rf-vfs = { version = "0.12.0", path = "../rf-vfs" }
 ruzstd = "0.9.1"
 # An item's reader borrows the file it reads: the two are kept in one value.
 self_cell = "1.3.0"
@@ -43,6 +43,6 @@ unicode-normalization = "0.1.26"
 zip = { version = "9.10.0", default-features = false, features = ["aes-crypto", "bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "ppmd", "xz"] }
 
 [dev-dependencies]
-rf-jobs = { version = "0.11.0", path = "../rf-jobs" }
+rf-jobs = { version = "0.12.0", path = "../rf-jobs" }
 # Makes the tars of the tests: this crate has a reader of its own.
 tar = { version = "0.4.47", default-features = false }

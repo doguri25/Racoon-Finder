@@ -13,8 +13,8 @@ workspace = true
 
 [dependencies]
 regex = "1.13.1"
-rf-core = { version = "0.11.0", path = "../rf-core" }
-rf-vfs = { version = "0.11.0", path = "../rf-vfs" }
+rf-core = { version = "0.12.0", path = "../rf-core" }
+rf-vfs = { version = "0.12.0", path = "../rf-vfs" }
 serde = { version = "1.0.229", features = ["derive"] }
 unicode-segmentation = "1.13.3"
 
