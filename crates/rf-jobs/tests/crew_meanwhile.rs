@@ -9,13 +9,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::*;
-use rf_core::{Entry, Result, Scheme, VPath};
+use rf_core::{Entry, Os, Result, Scheme, VPath};
 use rf_jobs::testkit::{Fault, FaultyProvider, temp_files, tree, wait_finished, wait_for};
 use rf_jobs::{
     Conflict, ConflictAnswer, ConflictPolicy, Control, EngineConfig, ErrorAction, ErrorAnswer,
     ErrorPolicy, ExecEnv, ExecEvent, Issue, ItemFailure, JobEngine, JobEvent, JobId, JobReport,
     JobSpec, NonInteractive, Outcome, PreflightAnswer, Resolver, TransferMode, TransferOptions,
-    Verify, execute,
+    Verify, execute, numbered_name,
 };
 use rf_vfs::{
     CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, LocalProvider, Medium,
@@ -276,14 +276,13 @@ fn a_file_that_came_meanwhile_meets_the_rule() {
                 .chain((policy == ConflictPolicy::Skip).then_some(5));
             let left: u64 = left.map(|n| n * 7 + 1).sum();
             assert_eq!(report.done.bytes + left, report.planned.bytes, "{case}");
-            let numbered = f.dst.join("005 (2).txt");
+            let is_ours = |path: PathBuf| std::fs::read(path).is_ok_and(|read| read == ours);
             let is_replaced = policy == ConflictPolicy::Overwrite;
-            assert_eq!(std::fs::read(&theirs).unwrap() == ours, is_replaced);
-            let is_numbered = policy == ConflictPolicy::AutoRename;
-            assert_eq!(
-                std::fs::read(numbered).is_ok_and(|n| n == ours),
-                is_numbered
-            );
+            // macOS numbers a name in its own way.
+            let numbered = numbered_name(name(5).as_ref(), 2, false, Os::CURRENT);
+            let numbered = is_ours(f.dst.join(numbered));
+            assert_eq!(is_ours(theirs.clone()), is_replaced, "{case}");
+            assert_eq!(numbered, policy == ConflictPolicy::AutoRename, "{case}");
             let stays = mode == TransferMode::Copy || policy == ConflictPolicy::Skip;
             assert_eq!(sources[5].exists(), stays, "{case}");
             assert_eq!(temp_files(&f.dst), Vec::<String>::new(), "{case}");
