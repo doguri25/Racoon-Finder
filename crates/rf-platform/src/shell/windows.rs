@@ -418,6 +418,13 @@ pub fn open_with_app(_path: &Path, _app: &Path) -> io::Result<()> {
     Err(unsupported())
 }
 
+pub fn open_privacy_settings() -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "macOS alone keeps folders from an app until the user lets it in",
+    ))
+}
+
 pub fn share(_owner: Owner, _paths: &[PathBuf], _at: WindowPoint) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,

@@ -2,6 +2,35 @@
 
 use super::*;
 
+/// A folder that macOS keeps from the app (MACX-05): Enter goes to the settings, as the button
+/// does, F5 lists it again, and a folder that its own permissions refuse has no such way. The
+/// place does not matter: the trash of macOS is refused the same.
+#[test]
+fn enter_goes_to_the_settings_where_macos_keeps_the_folder_from_the_app() {
+    let settings = [Effect::Shell(ShellWork::PrivacySettings)];
+    for place in [folder("mail"), rf_vfs::ShellPlace::Trash.path()] {
+        let mut state = ready(Vec::new(), Vec::new());
+        let request = the_load(&state.go_to(place));
+        let effects = state.loaded(LoadEvent::Failed {
+            generation: request.generation,
+            kind: ErrorKind::PrivacyDenied,
+        });
+        assert_eq!(effects, []);
+        let enter = special(Key::Return);
+        assert_eq!(press(&mut state, &enter, NONE).expect("effects"), settings);
+        assert_eq!(state.open_privacy_settings(LEFT), settings);
+        // Back from the settings: the folder is listed again.
+        let again = the_load(&state.retry(LEFT));
+        let effects = state.loaded(LoadEvent::Failed {
+            generation: again.generation,
+            kind: ErrorKind::PermissionDenied,
+        });
+        assert_eq!(effects, []);
+        let effects = press(&mut state, &enter, NONE).unwrap_or_default();
+        assert!(!effects.contains(&settings[0]));
+    }
+}
+
 #[test]
 fn startup_lists_both_panes() {
     let state = ready(vec![dir("x"), file("y")], vec![file("z")]);

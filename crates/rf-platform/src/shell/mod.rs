@@ -527,6 +527,25 @@ pub fn open_in_system_file_manager(folder: &Path, owner: Owner) -> io::Result<()
     imp::open_folder(folder, owner)
 }
 
+/// The program that shows where the user lets apps read everything (macOS, 전체 디스크 접근 권한):
+/// `open`, with the address of that page of System Settings. Newer systems may stop at the page
+/// above it, 개인정보 보호 및 보안, so the app names the whole way too.
+pub fn privacy_settings_launch() -> Launch {
+    Launch {
+        program: OsString::from("/usr/bin/open"),
+        args: vec![OsString::from(
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+        )],
+        cwd: None,
+    }
+}
+
+/// Opens the system's settings where the user lets the app read the folders the system keeps from
+/// it (MACX-05): macOS alone, `Unsupported` elsewhere.
+pub fn open_privacy_settings() -> io::Result<()> {
+    imp::open_privacy_settings()
+}
+
 /// Tells the system that the classes that open folders changed (WINX-01): on Windows
 /// `SHChangeNotify(SHCNE_ASSOCCHANGED)`, after every change of the registration that puts the app
 /// in File Explorer's place, so that the shell reads it again. Nothing elsewhere.
@@ -808,6 +827,25 @@ mod tests {
             assert_eq!(
                 finder_launch(refused).expect_err("refused").kind(),
                 io::ErrorKind::InvalidInput
+            );
+        }
+    }
+
+    #[test]
+    fn the_settings_of_macos_open_by_their_address() {
+        let launch = privacy_settings_launch();
+        assert_eq!(launch.program, os("/usr/bin/open"));
+        assert_eq!(launch.args.len(), 1);
+        let address = launch.args[0].to_str().expect("text");
+        assert!(
+            address.starts_with("x-apple.systempreferences:"),
+            "{address}"
+        );
+        assert!(address.ends_with("?Privacy_AllFiles"), "{address}");
+        if cfg!(not(target_os = "macos")) {
+            assert_eq!(
+                open_privacy_settings().expect_err("refused").kind(),
+                io::ErrorKind::Unsupported
             );
         }
     }

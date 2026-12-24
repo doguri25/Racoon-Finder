@@ -360,6 +360,9 @@ pane-path = Path
 pane-loading = Loading…
 pane-cannot-open = Can't open this folder
 pane-retry = Try Again
+# A folder that macOS keeps from the app (Full Disk Access). The names are those of macOS.
+pane-privacy-way = Turn this app on in System Settings ▸ Privacy & Security ▸ Full Disk Access. You may have to restart the app afterwards.
+pane-privacy-settings = Open System Settings
 # The strip above a list of many folders: stop reading them; close the list and show the folder.
 deep-stop = Stop
 # The list of what was found: opens the search window with its conditions again.

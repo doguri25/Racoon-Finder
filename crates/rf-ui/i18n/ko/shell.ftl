@@ -9,6 +9,7 @@ shell-system-files-unsupported = 이 시스템에서는 시스템의 파일 관�
 shell-properties-unsupported = 이 시스템에서는 OS 속성 창을 지원하지 않습니다
 shell-system-menu-unsupported = 이 시스템에는 Windows 메뉴가 없습니다
 shell-share-unsupported = 이 시스템에서는 공유를 지원하지 않습니다
+shell-settings-unsupported = 이 시스템에는 앱이 읽을 수 있는 곳을 정하는 설정이 없습니다
 # macOS: Finder를 제어할 권한.
 shell-finder-not-allowed = Finder를 제어할 권한이 없어 정보 창을 열지 못했습니다. 시스템 설정 ▸ 개인정보 보호 및 보안 ▸ 자동화에서 허용해 주세요
 shell-open-with-failed = 연결 프로그램으로 열지 못했습니다: { $reason }
@@ -21,6 +22,7 @@ shell-system-files-failed = { $os ->
 shell-properties-failed = OS 속성 창을 열지 못했습니다: { $reason }
 shell-system-menu-failed = Windows 메뉴를 띄우지 못했습니다: { $reason }
 shell-share-failed = 공유하지 못했습니다: { $reason }
+shell-settings-failed = 시스템 설정을 열지 못했습니다: { $reason }
 shell-batch-path-refused = 이 경로의 배치 파일은 관리자 권한으로 실행할 수 없습니다. 경로에 % ! ^ & ( ) @ ; , = 같은 글자가 있으면 명령 프롬프트가 경로를 명령으로 읽습니다
 shell-link-not-folder = 링크가 폴더를 가리키지 않습니다
 shell-link-not-file = 링크가 파일을 가리키지 않습니다

@@ -1054,6 +1054,11 @@ fn connect(window: &MainWindow, id: WindowId) {
     window.on_retry(move |s| {
         with(id, |c| c.update(|state| state.retry(side(s))));
     });
+    window.on_privacy_settings(move |s| {
+        with(id, |c| {
+            c.update(|state| state.open_privacy_settings(side(s)));
+        });
+    });
     connect_sidebar(window, id);
     connect_visits(window, id);
     connect_drops(window, id);

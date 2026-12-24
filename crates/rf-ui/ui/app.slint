@@ -455,6 +455,8 @@ export component MainWindow inherits Window {
     // A right click on row `index` of pane `side`, before its menu opens.
     callback row-menu(side: int, index: int);
     callback retry(side: int);
+    // 시스템 설정 열기 of pane `side`, whose folder macOS keeps from the app.
+    callback privacy-settings(side: int);
     // The dialogs: the name changed or was confirmed, the dialog closed without its main
     // action (Esc, Cancel), the confirmation was accepted, a conflict was answered (`choice`:
     // 0 overwrite, 1 skip, 2 keep both), the pre-flight check was answered (0 go on, 1 leave
@@ -1934,6 +1936,10 @@ export component MainWindow inherits Window {
                             root.retry(0);
                             keys.focus();
                         }
+                        privacy-settings => {
+                            root.privacy-settings(0);
+                            keys.focus();
+                        }
                         list-drop-check(data, index) => {
                             return root.drop-check(data, DropPlace.list, 0, index);
                         }
@@ -2094,6 +2100,10 @@ export component MainWindow inherits Window {
                         }
                         retry => {
                             root.retry(1);
+                            keys.focus();
+                        }
+                        privacy-settings => {
+                            root.privacy-settings(1);
                             keys.focus();
                         }
                         list-drop-check(data, index) => {

@@ -958,7 +958,8 @@ impl AppState {
         // is below a folder refuses to make items, which would be in no folder the user can tell; and
         // a collection, which is no folder, does the same, and takes items out for Delete.
         let refused = self
-            .shell_refusal(side, &command)
+            .privacy_way(side, &command)
+            .or_else(|| self.shell_refusal(side, &command))
             .or_else(|| self.archive_refusal(side, &command))
             .or_else(|| self.deep_refusal(side, &command))
             .or_else(|| self.collection_refusal(side, &command));
@@ -1257,6 +1258,19 @@ impl AppState {
     pub fn retry(&mut self, side: usize) -> Vec<Effect> {
         self.activate(side);
         self.refresh(side)
+    }
+
+    /// What Enter does in pane `side` while it shows that macOS keeps its folder from the app: it
+    /// opens the settings, as the button there does. `None` for anything else.
+    fn privacy_way(&mut self, side: usize, command: &Command) -> Option<Vec<Effect>> {
+        let kept = self.tab(side).status() == LoadStatus::Failed(ErrorKind::PrivacyDenied);
+        (kept && *command == Command::Open).then(|| self.open_privacy_settings(side))
+    }
+
+    /// 시스템 설정 열기 of a folder that macOS keeps from the app (MACX-05), in pane `side`.
+    pub fn open_privacy_settings(&mut self, side: usize) -> Vec<Effect> {
+        self.activate(side);
+        vec![Effect::Shell(ShellWork::PrivacySettings)]
     }
 
     /// Shows `folder` in the active pane (in a new tab beside a pinned one).

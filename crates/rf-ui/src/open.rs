@@ -163,6 +163,15 @@ fn ask_system(work: ShellWork, owner: Owner) -> Option<ShellNews> {
         | ShellWork::Terminal(path)
         | ShellWork::SystemFiles(path)
         | ShellWork::SystemProperties(path) => local(path),
+        // Of no item: the settings open as they are.
+        ShellWork::PrivacySettings => {
+            let failed = system::open_privacy_settings().err()?;
+            let kind = match failed.kind() {
+                io::ErrorKind::Unsupported => ErrorKind::Unsupported,
+                _ => ErrorKind::Other,
+            };
+            return Some(ShellNews::Failed(action, kind));
+        }
     }) else {
         return Some(ShellNews::Failed(action, ErrorKind::Unsupported));
     };
@@ -171,7 +180,9 @@ fn ask_system(work: ShellWork, owner: Owner) -> Option<ShellNews> {
     let wants_folder = match &work {
         ShellWork::OpenWith { .. } | ShellWork::RunAsAdmin(_) => Some(false),
         ShellWork::Terminal(_) | ShellWork::SystemFiles(_) => Some(true),
-        ShellWork::OpenWithApp { .. } | ShellWork::SystemProperties(_) => None,
+        ShellWork::OpenWithApp { .. }
+        | ShellWork::SystemProperties(_)
+        | ShellWork::PrivacySettings => None,
     };
     if let Some(folder) = wants_folder {
         let wanted = if folder { Leads::Folder } else { Leads::File };
@@ -196,6 +207,8 @@ fn ask_system(work: ShellWork, owner: Owner) -> Option<ShellNews> {
             done(system::open_in_system_file_manager(&path, owner), &folder)
         }
         ShellWork::SystemProperties(item) => done(system::show_properties(&path, owner), &item),
+        // Done above.
+        ShellWork::PrivacySettings => None,
     }
 }
 

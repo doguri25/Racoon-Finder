@@ -5,6 +5,8 @@
 
 error-not-found = Not found
 error-permission-denied = Access denied
+# macOS: not the item's own permissions, but what the user has not allowed in the system's settings.
+error-privacy-denied = macOS keeps this app from reading it (Full Disk Access)
 error-already-exists = An item with the same name already exists
 error-invalid-path = The name or path can't be used
 error-not-a-directory = Part of the path is not a folder

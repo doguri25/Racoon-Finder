@@ -67,6 +67,9 @@ pub enum ShellWork {
     SystemFiles(VPath),
     /// Show the system's properties window of the item.
     SystemProperties(VPath),
+    /// Open the system's settings where the user lets the app read a folder that macOS keeps from
+    /// it ([`ErrorKind::PrivacyDenied`]).
+    PrivacySettings,
 }
 
 impl ShellWork {
@@ -78,6 +81,7 @@ impl ShellWork {
             ShellWork::Terminal(_) => ShellAction::Terminal,
             ShellWork::SystemFiles(_) => ShellAction::SystemFiles,
             ShellWork::SystemProperties(_) => ShellAction::SystemProperties,
+            ShellWork::PrivacySettings => ShellAction::PrivacySettings,
         }
     }
 }

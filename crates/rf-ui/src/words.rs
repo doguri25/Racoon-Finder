@@ -187,6 +187,7 @@ pub fn error_kind(kind: ErrorKind) -> &'static str {
     t_static(match kind {
         ErrorKind::NotFound => "error-not-found",
         ErrorKind::PermissionDenied => "error-permission-denied",
+        ErrorKind::PrivacyDenied => "error-privacy-denied",
         ErrorKind::AlreadyExists => "error-already-exists",
         ErrorKind::InvalidPath => "error-invalid-path",
         ErrorKind::NotADirectory => "error-not-a-directory",
@@ -2153,6 +2154,8 @@ pub enum ShellAction {
     SystemMenu,
     /// 공유… (macOS).
     Share,
+    /// 시스템 설정 열기, where the user lets the app read a folder (macOS).
+    PrivacySettings,
 }
 
 /// The notice when the system did not do `action` on `os`: it does not do it there
@@ -2168,6 +2171,7 @@ pub fn shell_failed(action: ShellAction, kind: ErrorKind, os: Os) -> String {
         ShellAction::SystemProperties => "shell-properties-unsupported",
         ShellAction::SystemMenu => "shell-system-menu-unsupported",
         ShellAction::Share => "shell-share-unsupported",
+        ShellAction::PrivacySettings => "shell-settings-unsupported",
     };
     match (action, kind) {
         (_, ErrorKind::Unsupported) => t(unsupported, &[(OS_ARG, os_arg(os))]),
@@ -2183,6 +2187,7 @@ pub fn shell_failed(action: ShellAction, kind: ErrorKind, os: Os) -> String {
                 ShellAction::SystemProperties => "shell-properties-failed",
                 ShellAction::SystemMenu => "shell-system-menu-failed",
                 ShellAction::Share => "shell-share-failed",
+                ShellAction::PrivacySettings => "shell-settings-failed",
             };
             t(
                 failed,
@@ -4830,9 +4835,10 @@ mod tests {
         text.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c))
     }
 
-    const ERROR_KINDS: [ErrorKind; 25] = [
+    const ERROR_KINDS: [ErrorKind; 26] = [
         ErrorKind::NotFound,
         ErrorKind::PermissionDenied,
+        ErrorKind::PrivacyDenied,
         ErrorKind::AlreadyExists,
         ErrorKind::InvalidPath,
         ErrorKind::NotADirectory,
@@ -6452,6 +6458,11 @@ mod tests {
         assert_eq!(
             shell_failed(A::RunAsAdmin, ErrorKind::Other, Os::Windows),
             "관리자 권한으로 실행하지 못했습니다: 알 수 없는 오류가 났습니다"
+        );
+        // The settings of macOS name the way to the page, which is where the user would go by hand.
+        assert_eq!(
+            shell_failed(A::PrivacySettings, ErrorKind::Other, Os::MacOs),
+            "시스템 설정을 열지 못했습니다: 알 수 없는 오류가 났습니다"
         );
         // Windows' own menu, and 공유… of macOS.
         assert_eq!(

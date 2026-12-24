@@ -830,6 +830,7 @@ fn worth_retrying(report: &JobReport) -> bool {
                 failure.kind,
                 ErrorKind::AlreadyExists
                     | ErrorKind::PermissionDenied
+                    | ErrorKind::PrivacyDenied
                     | ErrorKind::Busy
                     | ErrorKind::ReadOnly
                     | ErrorKind::StorageFull

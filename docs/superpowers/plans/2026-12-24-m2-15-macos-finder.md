@@ -109,9 +109,9 @@
 **Interfaces:**
 - Produces: `ErrorKind::PrivacyDenied`(macOS에서 `EPERM`인 읽기), `rf_platform::shell::open_privacy_settings() -> io::Result<()>`(`x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles`).
 
-- [ ] **Step 1: 시험.** macOS의 오류 1(`EPERM`)은 `PrivacyDenied`, 13(`EACCES`)은 `PermissionDenied`, 다른 OS에서는 둘 다 `PermissionDenied`. `match`가 모든 자리에서 새 종류를 `PermissionDenied`처럼 다룬다(작업의 다시 시도, 이름 바꾸기).
-- [ ] **Step 2:** 폴더의 오류 화면에 까닭 한 문장과 "시스템 설정 열기" 단추. 키보드로 닿고, 화면 읽기 이름이 있다. 돌아와서 "다시 시도"를 누르면 읽는다(권한은 앱을 다시 켜야 들 수 있다고 적는다).
-- [ ] **Step 3:** 찾기와 모아 보기의 "읽지 못한 폴더 N개"는 그대로다. 커밋 `feat: the way to full disk access where macOS refuses a folder`.
+- [x] **Step 1: 시험.** macOS의 오류 1(`EPERM`)은 `PrivacyDenied`, 13(`EACCES`)은 `PermissionDenied`, 다른 OS에서는 둘 다 `PermissionDenied`. `match`가 모든 자리에서 새 종류를 `PermissionDenied`처럼 다룬다(작업의 다시 시도, 이름 바꾸기).
+- [x] **Step 2:** 폴더의 오류 화면에 까닭 한 문장과 "시스템 설정 열기" 단추. 키보드로 닿고, 화면 읽기 이름이 있다. 돌아와서 "다시 시도"를 누르면 읽는다(권한은 앱을 다시 켜야 들 수 있다고 적는다).
+- [x] **Step 3:** 찾기와 모아 보기의 "읽지 못한 폴더 N개"는 그대로다. 커밋 `feat: the way to full disk access where macOS refuses a folder`.
 
 ## Task 5: 측정, 리뷰, 문서
 
@@ -122,7 +122,9 @@
 ## 진행 기록
 
 - **Task 1, 2.** 코드와 시험은 리눅스에서 통과했고 macOS 린트에 오류가 없다. macOS에서의 동작은 Demo build의 "Try what macOS hands
-  the app" 단계가 실제 번들로 본다.
+  the app" 단계가 실제 번들로 본다. 커밋 e5c0fb8의 단계가 macOS 15에서 통과했다: 시작할 때 넘긴 폴더, 주소 둘, 파일 둘, `NSWorkspace`의
+  "Finder에서 보기"가 한 창의 탭으로 하나씩 열렸고, 다른 컴퓨터의 경로와 `open -a Finder`는 여기서 열리지 않았다. `open -R`도 이
+  값을 따른다.
   - 처음에는 `Offer::NoBundle`로 적었으나, 디스크 이미지와 `AppTranslocation`도 같은 까닭으로 막아야 해서 이름이
     `NotInstalled`다. 관리자만 바꿀 수 있는 폴더의 앱은 켤 수 있다.
   - 시작할 때의 맞추기(`By::Start`)는 값을 만들지 않는다. 다른 앱이 가져간 값은 그대로 두고 체크를 끈다.
@@ -135,3 +137,10 @@
   - 파일은 Windows의 `Run` 값과 같은 꼴이라(경로와 인자 하나) 원장, 시작할 때의 맞추기, `--cleanup`이 그대로 쓰인다. 쓰고 지우는
     코드는 리눅스에서도 시험한다.
   - 사용자가 시스템 설정에서 끈 것은 앱이 알 수 없다. 체크는 켜진 채로 보인다(Windows의 "시작 앱"과 같은 한계).
+  - 커밋 598a93b의 "Try the wait in the menu bar of macOS" 단계가 macOS 15에서 통과했다. launchd가 파일로 앱을 띄우면 창 없이 메뉴
+    막대에만 있고(정책 1, 창 0), `open -a`로 다시 열면 Dock에 창과 함께 나오고(0, 1), 닫기 단추로 창을 닫으면 메뉴 막대로
+    돌아가며(1, 0), 같은 프로세스가 이어진다. 기다리는 동안의 메모리는 `footprint` 16 MB(상주 집합 67 MB)다.
+- **Task 4.** `EPERM`이라고 다 이 까닭은 아니다. macOS는 잠긴 항목이나 시스템의 항목을 지우고 옮길 때도 같은 번호로 거절한다. 그래서
+  읽는 동작(`read_dir`, `list_trash`, `open_read`)이 낸 것만 `PrivacyDenied`로 본다.
+  - 설정의 주소는 공개 문서에 없다. macOS 27.3에서 이 주소가 "개인정보 보호 및 보안"까지만 간다는 글이 있다(검색한 요약으로 읽었다.
+    [포럼 858112](https://developer.apple.com/forums/thread/858112)). 그래서 화면에 길을 글로도 적는다.

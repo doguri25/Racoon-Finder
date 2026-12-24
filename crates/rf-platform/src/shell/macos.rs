@@ -48,7 +48,8 @@ use raw_window_handle::{RawWindowHandle, WindowHandle};
 
 use super::{
     App, Handle, Launch, OpenWith, Owner, SystemMenuChoice, WindowPoint, arrange_apps,
-    finder_launch, info_window_launch, open_failure, osascript_failure, view_point,
+    finder_launch, info_window_launch, open_failure, osascript_failure, privacy_settings_launch,
+    view_point,
 };
 use crate::clipboard::file_url as exact_url;
 use crate::dnd::content_view;
@@ -125,6 +126,10 @@ pub fn show_properties(path: &Path, _owner: Owner) -> io::Result<()> {
 
 pub fn open_folder(folder: &Path, _owner: Owner) -> io::Result<()> {
     run(&finder_launch(folder)?, open_failure)
+}
+
+pub fn open_privacy_settings() -> io::Result<()> {
+    run(&privacy_settings_launch(), open_failure)
 }
 
 /// `path` as the file URL of an `NSURL`.

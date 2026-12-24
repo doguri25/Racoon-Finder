@@ -113,6 +113,9 @@ pub enum ErrorKind {
     NotFound,
     /// The OS refused access to the item.
     PermissionDenied,
+    /// macOS keeps what is in the folder or the file from the app until the user lets it in, in the
+    /// system's settings (전체 디스크 접근 권한): the item's own permissions have no say.
+    PrivacyDenied,
     /// The name is already taken.
     AlreadyExists,
     /// Any [`PathError`] (`PathError::Unsupported` too), or a name Windows rejected as invalid.
@@ -170,7 +173,7 @@ impl Error {
     /// The category of this error.
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Self::Io { source, .. } => {
+            Self::Io { op, source, .. } => {
                 if let Some(problem) = ArchiveProblem::of(source) {
                     return problem.kind();
                 }
@@ -181,6 +184,9 @@ impl Error {
                 let code = source.raw_os_error();
                 if code.is_some_and(|code| says_gone(Os::CURRENT, code)) {
                     return ErrorKind::Disconnected;
+                }
+                if code.is_some_and(|code| kept_private(Os::CURRENT, op, code)) {
+                    return ErrorKind::PrivacyDenied;
                 }
                 io_kind(source.kind())
             }
@@ -221,6 +227,18 @@ fn says_gone(os: Os, code: i32) -> bool {
         // ENXIO, ENODEV, EHOSTDOWN, ENOMEDIUM
         Os::Other => matches!(code, 6 | 19 | 112 | 123),
     }
+}
+
+/// Whether the system `os` says with the error `code` of `op` that the app may not read there until
+/// the user lets it. macOS says `EPERM` for it, and `EACCES` where the item's own permissions
+/// refuse. It says `EPERM` of a locked item too, or one of the system's own, that is to be changed:
+/// so only the operations that read count.
+fn kept_private(os: Os, op: &str, code: i32) -> bool {
+    let reads = matches!(
+        op,
+        "read_dir" | "list_trash" | "open_read" | "open_read_back"
+    );
+    os == Os::MacOs && reads && code == 1
 }
 
 /// Whether the error `code` of the system `os` may mean that ([`Error::may_be_gone`]).
@@ -310,5 +328,36 @@ mod tests {
         assert!(hints_at_gone(Os::Windows, 1117)); // ERROR_IO_DEVICE
         assert!(hints_at_gone(Os::MacOs, 5) && hints_at_gone(Os::Other, 5)); // EIO
         assert!(!hints_at_gone(Os::Windows, 5)); // ERROR_ACCESS_DENIED
+    }
+
+    #[test]
+    fn what_macos_keeps_private_is_told_from_what_its_permissions_refuse() {
+        const EPERM: i32 = 1;
+        const EACCES: i32 = 13;
+        for op in ["read_dir", "list_trash", "open_read", "open_read_back"] {
+            assert!(kept_private(Os::MacOs, op, EPERM), "{op}");
+            assert!(!kept_private(Os::MacOs, op, EACCES), "{op}");
+            // Elsewhere the number means something else, or nothing the user can allow.
+            assert!(!kept_private(Os::Other, op, EPERM), "{op}");
+            assert!(!kept_private(Os::Windows, op, EPERM), "{op}");
+        }
+        // A locked item, or one of the system's own, is no matter of the settings.
+        for op in ["delete", "rename", "create_dir", "finish"] {
+            assert!(!kept_private(Os::MacOs, op, EPERM), "{op}");
+        }
+        // And the kind says so on the system the tests run on.
+        let path = VPath::local(std::env::temp_dir()).expect("a local path");
+        let of =
+            |op, code| Error::io(op, path.clone(), std::io::Error::from_raw_os_error(code)).kind();
+        if cfg!(unix) {
+            assert_eq!(of("read_dir", EACCES), ErrorKind::PermissionDenied);
+            assert_eq!(of("delete", EPERM), ErrorKind::PermissionDenied);
+            let read = if cfg!(target_os = "macos") {
+                ErrorKind::PrivacyDenied
+            } else {
+                ErrorKind::PermissionDenied
+            };
+            assert_eq!(of("read_dir", EPERM), read);
+        }
     }
 }

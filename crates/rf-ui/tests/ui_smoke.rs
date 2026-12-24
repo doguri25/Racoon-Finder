@@ -5532,6 +5532,61 @@ fn the_shortcuts_reach_the_filter_box_and_the_view_menu() {
     assert_eq!(calls.take(), ["key b"]);
 }
 
+/// A folder that macOS keeps from the app says the way to the settings and has a button to them
+/// (MACX-05), over 다시 시도; both fit the narrowest pane at the largest look in both languages. A
+/// folder that could not be listed for another reason has 다시 시도 alone.
+#[test]
+fn a_folder_that_macos_keeps_private_has_a_button_to_the_settings() {
+    let (window, _models) = largest_list_menus();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_privacy_settings(move |side| record.note(format!("settings {side}")));
+    let record = calls.clone();
+    window.on_retry(move |side| record.note(format!("retry {side}")));
+    for lang in [Lang::Ko, Lang::En] {
+        let words = Localizer::new(lang);
+        ui_bridge::speak_in(&window, &words);
+        let say = |key: &str| words.text(key, &[]);
+        let refused = |private_folder| {
+            window.set_left_pane(PaneView {
+                error: say("error-privacy-denied").into(),
+                private_folder,
+                ..window.get_left_pane()
+            });
+            slint::platform::update_timers_and_animations();
+        };
+        refused(true);
+        let button = |key: &str| labelled(&window, &say(key), AccessibleRole::Button);
+        let text = |key: &str| labelled(&window, &say(key), AccessibleRole::Text).remove(0);
+        // From the top: what happened, why, the way to the settings, and the two buttons, each
+        // below the one before it and all of them inside the pane, over its status bar.
+        let shown = [
+            text("pane-cannot-open"),
+            text("error-privacy-denied"),
+            text("pane-privacy-way"),
+            button("pane-privacy-settings").remove(0),
+            button("pane-retry").remove(0),
+        ];
+        let pane = labelled(&window, &say("pane-left"), AccessibleRole::Groupbox);
+        let (top, left, right, bottom) = edges(&pane[0]);
+        let mut above = top;
+        for (i, element) in shown.iter().enumerate() {
+            let (y, x, end, below) = edges(element);
+            assert!(y >= above, "{lang:?} {i}: {y} is over {above}");
+            assert!(x >= left && end <= right, "{lang:?} {i}: {x} to {end}");
+            above = below;
+        }
+        assert!(above <= bottom, "{lang:?}: {above} is under {bottom}");
+        shown[3].invoke_accessible_default_action();
+        shown[4].invoke_accessible_default_action();
+        assert_eq!(calls.take(), ["settings 0", "retry 0"]);
+
+        refused(false);
+        assert!(button("pane-privacy-settings").is_empty());
+        assert_eq!(button("pane-retry").len(), 1);
+    }
+}
+
 #[test]
 fn the_failures_window_is_closed_and_scrolled_from_the_keys() {
     let window = window();

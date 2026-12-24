@@ -2281,7 +2281,7 @@ mod tests {
     ];
 
     /// Messages whose " ▸ " path is the system's own settings, not the app's menus.
-    const NAMES_THE_SYSTEM_S: [&str; 1] = ["shell-finder-not-allowed"];
+    const NAMES_THE_SYSTEM_S: [&str; 2] = ["shell-finder-not-allowed", "pane-privacy-way"];
 
     /// The keys of `ui.ftl` whose words are the titles of menus and their items: those the
     /// screens give an element as its `title` (the items of the tray's menu, which the system
@@ -2389,12 +2389,13 @@ mod tests {
 
     /// What English messages say that is the name of a menu, an item or a button, but is not:
     /// the message, and the key of the title its words happen to be.
-    const NOT_A_MENU_NAME: [(&str, &str); 9] = [
+    const NOT_A_MENU_NAME: [(&str, &str); 10] = [
         // The Japanese encoding, not the key that is held.
         ("text-encoding-japanese", "view-winx-escape-shift"),
         // Windows' own Settings, and macOS's System Settings.
         ("link-needs-privilege", "view-settings"),
         ("shell-finder-not-allowed", "view-settings"),
+        ("shell-settings-failed", "view-settings"),
         ("media-no-feature-windows", "view-settings"),
         // Windows' own Media Feature Pack.
         ("media-no-feature-windows", "command-pack"),

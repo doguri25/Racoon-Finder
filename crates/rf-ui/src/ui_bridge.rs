@@ -303,6 +303,7 @@ impl PaneModels {
                 LoadStatus::Failed(kind) => words::error_kind(kind).into(),
                 LoadStatus::Loading | LoadStatus::Ready => SharedString::new(),
             },
+            private_folder: tab.status() == LoadStatus::Failed(ErrorKind::PrivacyDenied),
             active,
             select_state: match SelectState::of(tab) {
                 SelectState::None => 0,

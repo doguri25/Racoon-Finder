@@ -104,6 +104,10 @@ pub fn system_menu(
     Err(unsupported("the system's own menu of items"))
 }
 
+pub fn open_privacy_settings() -> io::Result<()> {
+    Err(unsupported("the settings of what an app may read"))
+}
+
 pub fn share(_owner: Owner, _paths: &[PathBuf], _at: WindowPoint) -> io::Result<()> {
     Err(unsupported("sharing items"))
 }

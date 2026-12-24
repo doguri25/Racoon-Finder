@@ -10,6 +10,7 @@ shell-system-files-unsupported = This system has no file manager of its own to o
 shell-properties-unsupported = This system has no properties window of its own to open
 shell-system-menu-unsupported = This system has no Windows menu
 shell-share-unsupported = This system doesn't support sharing
+shell-settings-unsupported = This system has no settings for what an app may read
 # macOS: the permission to control Finder.
 shell-finder-not-allowed = Couldn't open the Get Info window: the app may not control Finder. Allow it in System Settings ▸ Privacy & Security ▸ Automation
 shell-open-with-failed = Couldn't open with the app: { $reason }
@@ -22,6 +23,7 @@ shell-system-files-failed = { $os ->
 shell-properties-failed = Couldn't open the properties window: { $reason }
 shell-system-menu-failed = Couldn't show the Windows menu: { $reason }
 shell-share-failed = Couldn't share: { $reason }
+shell-settings-failed = Couldn't open System Settings: { $reason }
 shell-batch-path-refused = A batch file at this path can't be run as administrator. With characters such as % ! ^ & ( ) @ ; , = in its path, the Command Prompt reads the path as commands
 shell-link-not-folder = The link doesn't point to a folder
 shell-link-not-file = The link doesn't point to a file

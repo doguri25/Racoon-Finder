@@ -16,7 +16,7 @@ import { Icon } from "icons.slint";
 import { FileList, FileRow, ColumnView } from "file-list.slint";
 import { FileGrid } from "file-grid.slint";
 import { Shortcuts } from "shortcuts.slint";
-import { ScrollCue, EdgeScroll } from "widgets.slint";
+import { ScrollCue, EdgeScroll, OutlineButton } from "widgets.slint";
 import { DeepStrip } from "deep-strip.slint";
 import { DragPointer, DropPlace, DropAt } from "list-parts.slint";
 import { Tr } from "tr.slint";
@@ -272,6 +272,8 @@ export struct PaneView {
     loading: bool,
     // Why the folder could not be listed; empty when it could.
     error: string,
+    // macOS keeps the folder from the app until the user lets it in (MACX-05).
+    private-folder: bool,
     // The pane has the keyboard.
     active: bool,
     // How much of the rows is selected, for the head's checkbox (NAV-15): 0 none, 1 all, 2 part.
@@ -864,6 +866,8 @@ export component Pane inherits Rectangle {
     callback all-checkbox();
     callback menu-wanted(item: bool, x: length, y: length);
     callback retry();
+    // 시스템 설정 열기, of a folder that macOS keeps from the app.
+    callback privacy-settings();
     // A drag over row `index` of the list (-1 below the rows) or over tab `index`, and its
     // drop: what each does (`FileList.drop-check`).
     callback list-drop-check(data: data-transfer, index: int) -> DragAction;
@@ -1613,38 +1617,37 @@ export component Pane inherits Rectangle {
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
-                HorizontalLayout {
+                if root.view.private-folder: Text {
+                    text: Tr.pane-privacy-way;
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                // One below the other, which fits the narrowest pane in either language. Enter opens
+                // the settings and F5 tries again, as the buttons do.
+                if root.view.private-folder: HorizontalLayout {
                     alignment: center;
                     padding-top: Theme.gap-s;
 
-                    retry-button := Rectangle {
-                        height: 32px;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        border-radius: Theme.radius;
-                        background: retry-touch.pressed ? Theme.pressed : retry-touch.has-hover ? Theme.raised : transparent;
-                        accessible-role: button;
-                        accessible-label: Tr.pane-retry;
-                        accessible-action-default => {
+                    OutlineButton {
+                        text: Tr.pane-privacy-settings;
+                        keys: Shortcuts.open;
+                        button-height: 32px;
+                        clicked => {
+                            root.privacy-settings();
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    padding-top: root.view.private-folder ? 0px : Theme.gap-s;
+
+                    OutlineButton {
+                        text: Tr.pane-retry;
+                        keys: Shortcuts.refresh;
+                        button-height: 32px;
+                        clicked => {
                             root.retry();
-                        }
-
-                        HorizontalLayout {
-                            padding-left: Theme.gap-l;
-                            padding-right: Theme.gap-l;
-
-                            Text {
-                                accessible-role: none;
-                                text: Tr.pane-retry;
-                                color: Theme.text;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        retry-touch := TouchArea {
-                            clicked => {
-                                root.retry();
-                            }
                         }
                     }
                 }
