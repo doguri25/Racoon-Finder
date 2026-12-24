@@ -392,6 +392,13 @@ jobs:
             [ -n "$(pid)" ] || { echo "::error::the app did not start"; exit 1; }
             sleep 8
           }
+          # What the screen showed, small, in the log.
+          picture() {
+            sips -s format jpeg -s formatOptions 35 -Z 1100 "$work/$1.png" --out "$work/$1.jpg" > /dev/null || return 0
+            echo "picture $1 begins"
+            base64 -i "$work/$1.jpg" | fold -w 200
+            echo "picture $1 ends"
+          }
           mkdir "$work/from" "$work/to"
           echo new > "$work/from/a.txt"
           echo old > "$work/to/a.txt"
@@ -415,13 +422,16 @@ jobs:
           first=$(pid)
           open "$scheme://open?select=$work/from/a.txt"
           sleep 3
-          if to_app 'set frontmost to true' && to_app 'keystroke "c" using command down'; then
+          if to_app 'set frontmost to true' && screencapture -x "$work/selected.png" && to_app 'keystroke "c" using command down'; then
             sleep 2
+            echo "copied: $(osascript -e 'clipboard info' || true)"
             open -a "$app" "$work/to"
             sleep 3
             to_app 'keystroke "v" using command down'
             sleep 4
-            screencapture -x "$work/asked.png" || true
+            screencapture -x "$work/asked.png"
+            echo "in front: $(osascript -e 'tell application "System Events" to get name of first process whose frontmost is true' || true)"
+            echo "the window: $(to_app 'get {role, name} of every UI element of window 1' || true)"
             echo "the copy left: $(cat "$work/to/a.txt"), $(ls "$work/to")"
             find "$HOME/Library/Application Support/$(ident BUNDLE_ID)" -name 'jobs.journal' -exec ls -l {} +
             quit || echo "quit: $?"
@@ -429,6 +439,8 @@ jobs:
             if [ "$(pid)" = "$first" ]; then
               echo "the app asks first"
             else
+              picture selected
+              picture asked
               echo "::error::the app ended while a copy waited for its answer"
               exit 1
             fi

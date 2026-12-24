@@ -13,7 +13,8 @@
 
 #[cfg(test)]
 mod bundle_files;
-#[cfg(test)]
+// Not on Windows, where the places of a Mac are no paths.
+#[cfg(all(test, unix))]
 mod cask;
 mod cleanup;
 mod earlier;
