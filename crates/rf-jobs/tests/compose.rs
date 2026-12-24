@@ -342,10 +342,12 @@ fn a_job_that_was_cut_off_does_the_rest() {
     assert_eq!(names(&f.src), JOINED);
     assert!(shutdown_with_grace(&engine, WAIT, WAIT));
 
-    // As if it had been cut off right after the last name: there is nothing by the old one.
+    // As if it had been cut off right after the last name: there is nothing by the old one, but on a
+    // disk that takes both for one name, where the folder is given it again.
     let report = run(&compose(&[folder], true));
     assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
-    assert_eq!(report.done, Totals::default());
+    let folders = u64::from(!both_forms_fit());
+    assert_eq!(report.done, totals(0, folders));
     let now = names(&f.src);
     assert_eq!(now, JOINED);
 }
