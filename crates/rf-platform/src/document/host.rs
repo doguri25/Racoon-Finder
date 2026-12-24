@@ -654,9 +654,9 @@ mod tests {
     use super::super::handler_of;
     use super::*;
 
-    /// Handles what comes until `done`, for 5 seconds at most; whether it was.
-    fn until(done: impl Fn() -> bool) -> bool {
-        let latest = Instant::now() + Duration::from_secs(5);
+    /// Handles what comes until `done`, for `long` at most; whether it was.
+    fn within(long: Duration, done: impl Fn() -> bool) -> bool {
+        let latest = Instant::now() + long;
         while Instant::now() < latest {
             handle_messages();
             if done() {
@@ -692,32 +692,51 @@ mod tests {
         };
         let middle = POINT { x: 200, y: 200 };
         let barred = || window.barred(window.under(middle).0);
-        let there = until(|| barred().is_some());
+        let there = within(Duration::from_secs(5), || barred().is_some());
         log(&tree(window.0, 0));
         assert!(there, "{what} has a bar");
-        let at = || barred().and_then(bar_of).map_or(-1, |bar| bar.nPos);
+        let bar = || barred().and_then(bar_of).unwrap_or_default();
+        let at = || bar().nPos;
+        // It may go there in steps, and find on its way that there is more of the document.
+        let settled = || {
+            let mut last = at();
+            while within(Duration::from_millis(300), || at() != last) {
+                last = at();
+            }
+            last
+        };
+        // A window that is still on its way may leave out what it is told; the log says so.
+        let goes = |turn: Turn, is_there: &dyn Fn(i32) -> bool| {
+            for time in 1..=5 {
+                window.turn(turn);
+                let there = within(Duration::from_secs(1), || is_there(at()));
+                let place = settled();
+                let all = bar().nMax;
+                log(&format!("{turn:?}, time {time}: {place} of {all}"));
+                if there && is_there(place) {
+                    return place;
+                }
+            }
+            panic!("{what} does not go: {turn:?}");
+        };
         // The wheel is not sure to do it; the log says whether it does here.
         let (target, inside) = window.under(middle);
         window.wheel(Turn::Steps(2), 400, target, inside);
-        let wheel = until(|| at() > 0);
-        log(&format!("the wheel turns it: {wheel}, to {}", at()));
-        window.turn(Turn::Start);
-        assert!(until(|| at() == 0), "{what}: {}", at());
-        window.turn(Turn::Steps(1));
-        assert!(until(|| at() > 0), "{what} goes down");
-        let line = at();
-        window.turn(Turn::Pages(1));
-        assert!(until(|| at() > line), "{what} goes on by a page");
-        let page = at();
-        window.turn(Turn::End);
-        assert!(until(|| at() > page), "{what} goes to its end");
-        let end = at();
-        window.turn(Turn::Pages(-1));
-        assert!(until(|| at() < end), "{what} goes back by a page");
-        window.turn(Turn::Start);
-        assert!(until(|| at() == 0), "{what} goes to its start");
+        log(&format!("the wheel turns it to {}", settled()));
+        goes(Turn::Start, &|at| at == 0);
+        let line = goes(Turn::Steps(1), &|at| at > 0);
+        let page = goes(Turn::Pages(1), &|at| at > line);
+        let end = goes(Turn::End, &|at| at > page);
+        goes(Turn::Pages(-1), &|at| at < end);
+        goes(Turn::Start, &|at| at == 0);
+        // As fast as somebody presses the keys.
+        for turn in [Turn::End, Turn::Pages(-1), Turn::Start] {
+            window.turn(turn);
+            within(Duration::from_millis(30), || false);
+        }
         log(&format!(
-            "three lines {line}, then a page {page}, the end {end}"
+            "the end, a page back and the start at once: {}",
+            settled()
         ));
     }
 

@@ -68,10 +68,18 @@ pub(super) fn trust_of(path: &Path) -> Trust {
     };
     match is_near(path) {
         Ok(true) => Trust::Trusted,
+        // Of a mark that Windows cannot open it says the worst, not that it failed. None was found here.
+        Ok(false) if is_long(path) && is_place_near() => Trust::Trusted,
         Ok(false) if is_place_near() => Trust::Downloaded,
         Err(_) if is_place_near() => Trust::Trusted,
         _ => Trust::Far,
     }
+}
+
+/// Whether the path of the mark of `path` is longer than Windows' own limit, 260 units with the 0 that
+/// ends it.
+fn is_long(path: &Path) -> bool {
+    wide(path.as_os_str()).len() + ":Zone.Identifier".len() > 260
 }
 
 /// The zone the file at `path` is of: the one its mark says, or that of the server it is on.

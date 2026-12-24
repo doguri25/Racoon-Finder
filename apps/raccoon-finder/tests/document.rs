@@ -82,6 +82,12 @@ fn sketch(picture: &Pixels) -> String {
     lines
 }
 
+/// Whether the red line shows. A letter of the others has at most an edge that counts as red, as the
+/// screen's points are smoothed.
+fn has_title(sketch: &str) -> bool {
+    sketch.contains("rrrr")
+}
+
 /// Waits for a picture that is `wanted`; an error when the document is over before.
 fn picture(news: &Receiver<News>, wanted: impl Fn(&str) -> bool) -> Result<String, News> {
     let begun = Instant::now();
@@ -124,7 +130,7 @@ fn a_document_is_shown_by_a_program_of_its_own() {
         .find_map(|_| {
             let begun = Instant::now();
             let (show, news) = shown(handler.clone(), copies.path());
-            let first = picture(&news, |sketch| sketch.contains('r')).ok()?;
+            let first = picture(&news, has_title).ok()?;
             let took = begun.elapsed();
             log(&format!("the first page after {took:?}:\n{first}"));
             Some((show, news))
@@ -132,16 +138,14 @@ fn a_document_is_shown_by_a_program_of_its_own() {
         .expect("a first page");
 
     show.order(Order::Turn(Turn::Pages(1)));
-    let second = picture(&news, |sketch| {
-        sketch.contains('#') && !sketch.contains('r')
-    });
+    let second = picture(&news, |sketch| sketch.contains('#') && !has_title(sketch));
     let second = second.expect("it goes on");
     log(&format!("the second:\n{second}"));
     show.order(Order::Turn(Turn::End));
     let last = picture(&news, |sketch| *sketch != second);
     log(&format!("the end:\n{}", last.expect("it goes on")));
     show.order(Order::Turn(Turn::Start));
-    picture(&news, |sketch| sketch.contains('r')).expect("it goes on");
+    picture(&news, has_title).expect("it goes on");
 
     show.order(Order::Size(Size::of(300, 400)));
     let small = picture(&news, |sketch| {
