@@ -13,6 +13,7 @@ mod devices;
 pub mod direct;
 pub mod disk;
 pub mod dnd;
+pub mod document;
 pub mod eject;
 pub mod fileid;
 pub mod fsops;
