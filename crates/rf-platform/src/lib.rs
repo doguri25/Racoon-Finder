@@ -5,6 +5,7 @@ pub mod bounded;
 pub mod bundle;
 pub mod clipboard;
 pub mod clones;
+pub mod cloud;
 pub mod desktop;
 pub mod direct;
 pub mod disk;
@@ -42,6 +43,7 @@ pub use bundle::{
     TrashBlock, app_bundle_of, can_trash_app_bundle, move_app_bundle_to_trash, trash_block_by_path,
 };
 pub use clones::{Shortcut, clone_file};
+pub use cloud::{CloudFolder, cloud_state};
 pub use direct::{Block, Direct};
 pub use disk::{DiskId, disk_of};
 pub use fileid::{file_identity, metadata_identity, resolved_file_identity};

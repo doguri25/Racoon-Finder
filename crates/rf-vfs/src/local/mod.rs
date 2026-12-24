@@ -96,6 +96,9 @@ fn stat_entry(path: &VPath, follow: bool) -> Result<Entry> {
         .or_else(|| path.as_local().map(Path::as_os_str))
         .unwrap_or_default();
     let mut entry = entry_from_metadata(name.to_owned(), &meta);
+    if !follow {
+        entry.cloud = rf_platform::cloud_state(&local, &meta);
+    }
     if entry.identity().is_none() {
         // Windows: the IDs need a handle. A file system without usable IDs fails this too,
         // and without them the entry is still correct.

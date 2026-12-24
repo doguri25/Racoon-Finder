@@ -3,6 +3,7 @@
 use std::io::ErrorKind as IoKind;
 
 use rf_core::{Entry, EntryKind, Error, Result, VPath};
+use rf_platform::CloudFolder;
 
 use super::{entry_from_metadata, kind_of, native};
 use crate::cancel::CancelToken;
@@ -21,12 +22,19 @@ pub(super) fn list(
     cancel.check()?;
     let read_err = |e| Error::io("read_dir", dir.clone(), e);
     let mut batch = Vec::with_capacity(LIST_BATCH_SIZE);
-    for item in std::fs::read_dir(native(dir)?).map_err(read_err)? {
+    let folder = native(dir)?;
+    let items = std::fs::read_dir(&folder).map_err(read_err)?;
+    let cloud = CloudFolder::of(&folder);
+    for item in items {
         cancel.check()?;
         let item = item.map_err(read_err)?;
         let name = item.file_name();
         let entry = match item.metadata() {
-            Ok(meta) => entry_from_metadata(name, &meta),
+            Ok(meta) => {
+                let mut entry = entry_from_metadata(name, &meta);
+                entry.cloud = cloud.and_then(|cloud| cloud.state(&meta));
+                entry
+            }
             Err(e) if e.kind() == IoKind::NotFound => continue,
             Err(_) => {
                 let kind = item.file_type().map_or(EntryKind::File, kind_of);

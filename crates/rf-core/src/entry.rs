@@ -50,6 +50,17 @@ pub enum Missing {
     Offline,
 }
 
+/// Where the content of an item is that a cloud drive looks after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Cloud {
+    /// With the drive's server alone: reading the item fetches it.
+    Online,
+    /// On this computer too, until the drive needs the room.
+    Local,
+    /// On this computer too, and to stay there: the user has asked for that.
+    Kept,
+}
+
 /// Identifies a volume: the Windows volume serial number, or `st_dev` on Unix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct VolumeId(pub u64);
@@ -94,11 +105,13 @@ pub struct Entry {
     /// Why the item is not there, when a reference that a collection keeps to it is all there is;
     /// `None` for an item that is there.
     pub missing: Option<Missing>,
+    /// Where its content is, when a cloud drive looks after the item; `None` for any other item.
+    pub cloud: Option<Cloud>,
 }
 
 impl Entry {
     /// An entry of an item that is there, with size 0, no times, no attributes, no IDs, and no label,
-    /// origin or time of deletion.
+    /// origin, time of deletion or cloud drive.
     pub fn new(name: impl Into<OsString>, kind: EntryKind) -> Entry {
         Entry {
             name: name.into(),
@@ -114,6 +127,7 @@ impl Entry {
             origin: None,
             deleted: None,
             missing: None,
+            cloud: None,
         }
     }
 

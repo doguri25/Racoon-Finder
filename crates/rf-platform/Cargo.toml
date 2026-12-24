@@ -56,6 +56,10 @@ notify-rust = "4.18.2"
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 x11rb = { version = "0.13.2", default-features = false }
 
+# The tests make a folder that Windows takes for a cloud drive's.
+[target."cfg(windows)".dev-dependencies]
+windows = { version = "0.62.2", features = ["Win32_Storage_CloudFilters", "Win32_System_CorrelationVector"] }
+
 [dev-dependencies]
 proptest = "1.11.0"
 tempfile = "3.27.0"
