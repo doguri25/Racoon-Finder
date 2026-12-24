@@ -47,6 +47,7 @@ use fluent_bundle::{FluentArgs, FluentError, FluentResource, FluentValue};
 use rf_core::Os;
 use unic_langid::LanguageIdentifier;
 
+use crate::format::grouped;
 use crate::settings::{self, LanguageChoice};
 
 /// A language the app speaks.
@@ -142,17 +143,14 @@ pub fn os_arg(os: Os) -> FluentValue<'static> {
     })
 }
 
-/// The largest whole number a Fluent number holds exactly, 2^53.
-const EXACT: u64 = 1 << 53;
-
-/// `n` as a number argument, which shows as Rust shows it (`12`) and selects English's plural.
-/// One beyond what a Fluent number holds exactly (2^53) is passed as its text: it shows whole,
-/// and selects the `other` plural, which is its own.
+/// `n` as a number argument, which shows as [`grouped`] writes it: a number below 1000, where there is
+/// no group to part, which gives English its plural; from 1000 on its text (`1,234`), which selects the
+/// `other` plural, its own.
 pub fn number(n: u64) -> FluentValue<'static> {
-    if n <= EXACT {
+    if n < 1000 {
         FluentValue::from(n)
     } else {
-        FluentValue::from(n.to_string())
+        FluentValue::from(grouped(n))
     }
 }
 
@@ -743,22 +741,29 @@ mod tests {
     }
 
     #[test]
-    fn numbers_show_as_rust_shows_them() {
+    fn numbers_show_in_groups_and_give_english_its_plural() {
         let localizer = made(
             Lang::En,
             "n = { $n }\nitems = { $n ->\n    [one] 1 item\n   *[other] { $n } items\n}\n",
             None,
         );
-        for n in [0, 1, 12, 1024, 1 << 40, EXACT, EXACT + 1, u64::MAX] {
-            assert_eq!(localizer.text("n", &[("n", number(n))]), n.to_string());
+        for (n, shown) in [
+            (0, "0"),
+            (1, "1"),
+            (999, "999"),
+            (1_024, "1,024"),
+            (1 << 40, "1,099,511,627,776"),
+            (u64::MAX, "18,446,744,073,709,551,615"),
+        ] {
+            assert_eq!(localizer.text("n", &[("n", number(n))]), shown);
         }
         assert_eq!(localizer.text("items", &[("n", count(1))]), "1 item");
         assert_eq!(localizer.text("items", &[("n", count(0))]), "0 items");
         assert_eq!(localizer.text("items", &[("n", count(3))]), "3 items");
-        // Past what a Fluent number holds exactly, the text is whole and the plural `other`.
+        // Its text selects the plural `other`.
         assert_eq!(
-            localizer.text("items", &[("n", number(u64::MAX))]),
-            format!("{} items", u64::MAX)
+            localizer.text("items", &[("n", count(1_001))]),
+            "1,001 items"
         );
     }
 

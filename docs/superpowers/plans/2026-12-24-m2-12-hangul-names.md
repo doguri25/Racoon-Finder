@@ -1,0 +1,113 @@
+# M2-12: 풀어진 한글 이름과 날짜·크기 표기 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Mac에서 온 `ㅎㅏㄴㄱㅡㄹ.txt` 같은 이름을 알아보고, 한 번에 합치고, 복사할 때 저절로 합친다(I18N-04). 날짜·숫자·크기는 사용자의 시스템이 쓰는 대로 보인다(I18N-03).
+
+**Architecture:**
+- **이름:** 합치는 규칙은 `rf-vfs`의 `names` 하나다. 목록은 보이는 줄에서만 그 이름이 풀어졌는지 본다. 합치기는 새 작업(`JobSpec::ComposeNames`)이고, 그 되돌리기 기록(`UndoRecord::RenamedMany`)은 일괄 이름 변경(REN-05, M3)도 쓸 모양이다. 복사할 때 합치기는 전송의 옵션 하나이고, 대상의 이름을 만드는 자리에서만 한다.
+- **표기:** `rf-platform::region`이 시스템의 날짜·시각 무늬와 숫자 기호를 한 번 읽는다. `rf-ui::format`이 그 무늬로 적는다. 줄마다 시스템에 묻지 않는다.
+
+**Tech Stack:** 새 크레이트는 없다. `rf-platform`에 `windows`의 기능 `Win32_Globalization`(없으면)과 `objc2-foundation`의 `NSDateFormatter`·`NSNumberFormatter`를 더한다.
+
+**Spec:** docs/PRD.md I18N-03·04, ARC-06, REN-02의 한글 NFC, OPS-12. 압축 파일은 이미 된다: 풀 때 합치는 설정은 M2-02가, 만들 때 합쳐 적는 것은 M2-03이 했다. FTP의 이름(I18N-07의 나머지)은 M4다.
+
+## 이 계획의 결정 (사용자가 맡긴 것)
+
+- **합치기는 붙이기만 한다.** NFC 변환은 호환 한자(`樂` U+F914 등)를 다른 글자로 바꾸는데, 그런 글자는 건드리지 않는다. 풀어진 자모와 결합 부호를 앞 글자에 붙이는 것만 한다. 한글은 결과가 NFC와 같다.
+- **복사할 때 합치기**(보기 ▸ 설정 ▸ 복사와 이동)는 macOS에서는 켜져 있고 다른 시스템에서는 꺼져 있다. macOS의 디스크는 두 이름을 하나로 치므로 합쳐도 달라지는 것이 없다. Windows에서는 다른 이름이 되므로 말없이 바꾸지 않는다: 표시를 보고 사용자가 합친다. 켜면 대상이 NTFS, ReFS, FAT, exFAT, SMB일 때만 듣는다(I18N-04). 같은 볼륨 안의 이동은 이름을 그대로 둔다.
+- **표시**는 이름 뒤의 작은 꼬리표 "자모"다. Windows와 Linux에서는 켜져 있고 macOS에서는 꺼져 있다: 거기서는 거의 모든 한글 이름이 그렇고 문제도 되지 않는다. 보기 ▸ 풀어진 한글 이름 표시로 바꾼다.
+- **합치는 명령**은 "풀어진 한글 이름 합치기…"다. 고른 것 가운데 그런 이름이나 폴더가 있을 때만 오른쪽 클릭 메뉴에 보인다. 창에서 폴더 안까지 할지 고른다(폴더를 골랐으면 켜져 있다).
+- **합친 이름을 다른 항목이 이미 쓰고 있으면** 그 항목은 그대로 두고 실패로 알린다. 번호를 붙이지 않는다: 두 이름이 똑같아 보여서, 어느 것이 무엇인지 사용자가 봐야 한다.
+- **날짜와 시각은 시스템의 짧은 표기**로 한다(한국어 Windows는 `2026-12-24 오후 3:05`). 보기 ▸ 설정 ▸ 날짜와 크기에서 지금의 `2026-12-24 15:05`로 바꿀 수 있다. 무늬를 읽을 수 없거나 모르는 글자가 있으면 지금의 표기로 간다. 작업 로그와 파일 이름의 날짜는 언제나 지금의 표기다.
+- **크기는 셋 가운데 고른다:** `KB`(1024씩, 지금), `KiB`(1024씩), `KB`(1000씩). Windows와 Linux는 첫째, macOS는 셋째가 처음 값이다: Finder와 같은 수가 보인다.
+- **숫자의 자리 기호와 소수점**도 시스템을 따른다.
+- 릴리스는 넣지 않는다.
+
+## Global Constraints
+
+- M2-10과 M2-11의 Global Constraints가 모두 그대로 든다. 특히: 저널의 형식은 1 그대로이고, 새 필드는 처음 값일 때 적지 않는다. 새 설정 키는 없으면 처음 값이고, 판 번호를 올리지 않는다.
+- 이름을 합치는 일은 어떤 경우에도 있는 항목을 바꾸거나 지우지 않는다(`RenameMode::NoReplace`).
+- 유니코드가 아닌 이름은 건드리지 않는다.
+- 10만 개 폴더를 여는 시간과 굴리는 시간(PERF-04)이 달라지지 않는다.
+- 시험은 이 컴퓨터의 지역 설정에 기대지 않는다: 시험에서는 무늬를 정해 준다.
+
+## Review Focus
+
+1. APFS에서 풀어진 이름을 합칠 때: 두 이름이 같은 파일이라 `이미 있음`이 나오지 않고 이름의 글자가 정말 바뀐다(Task 3).
+2. 한 폴더에 `한글.txt`가 두 형태로 다 있을 때(NTFS, ext4): 어느 것도 덮이거나 사라지지 않는다. 합치기와 복사 모두(Task 3, 4).
+3. 폴더와 그 안을 함께 합칠 때, 그 폴더를 보고 있는 다른 탭: 새 이름의 폴더를 계속 보여 준다(Task 5).
+4. 합치다가 취소하거나 앱이 꺼졌을 때: 이미 합친 것은 되돌릴 수 있고, 다시 하면 나머지만 한다(Task 3).
+5. 드문 날짜 무늬(따옴표 안의 글자, 요일, 두 자리 연도, 달 이름): 틀린 날짜를 보이느니 지금의 표기로 간다(Task 1).
+
+---
+
+### Task 1: 날짜와 숫자의 무늬
+
+**Files:** Create `crates/rf-platform/src/region.rs`, `crates/rf-ui/src/format/{pattern,style}.rs`. Modify `crates/rf-platform/{Cargo.toml,src/lib.rs}`, `crates/rf-ui/src/{format,i18n,words,search,settings}.rs`.
+
+**Interfaces:**
+- Produces: `rf_platform::Region { date, time, am, pm, days, long_days, group, groups, decimal }`, `rf_platform::region() -> Option<Region>`. 무늬의 글자는 두 시스템 모두 유니코드의 것(`y M d H h m a`, 따옴표)으로 맞춘다: Windows는 `GetLocaleInfoEx(LOCALE_SSHORTDATE, LOCALE_SSHORTTIME, …)`의 `t`·`tt`를 `a`로 바꾼다. macOS는 `NSDateFormatter`의 짧은 무늬다. Linux는 `None`이다.
+- Produces: `format::Pattern::new(&Region) -> Option<Pattern>`(모르는 글자, 두 자리가 아닌 분, 빠진 해·달·날이면 `None`), `Pattern::write`, `Pattern::write_time`
+- Produces: `format::Style::new(FormatSettings, Option<&Region>)`, `format::use_style(Style) -> bool`: 앱 전체의 표기를 정한다. `format_time`, `format_moment`, `format_size`, `i18n::number`가 따른다. 정하지 않으면 지금의 표기다(시험이 그렇다). 시험에서는 스레드마다 따로다.
+- 작업 로그의 시각과 이름, 설정 백업의 이름은 이 표기를 거치지 않는다: 언제나 지금의 표기다.
+
+- [x] **Step 1: 시험을 먼저 쓴다.** 흔한 지역의 짧은 날짜(`yyyy-MM-dd`+`a h:mm` → `2026-12-24 오후 3:05`, `yyyy. M. d.`+`a h:mm`, `M/d/yyyy`+`h:mm a`, `dd.MM.yyyy`+`HH:mm`, `d/M/yy`), 자정과 정오, 따옴표 안의 글자, 모르는 글자의 거절, 단위마다의 크기, 지역의 자리 묶음.
+- [x] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: dates, numbers and sizes as the system writes them`.
+
+### Task 2: 표기를 고르는 설정
+
+**Files:** Create `crates/rf-ui/src/controller/formats.rs`. Modify `crates/rf-ui/src/{settings,controller,lib}.rs`, `crates/rf-ui/src/state/{view,view_menu}.rs`, `crates/rf-ui/src/controller/menus.rs`, `crates/rf-ui/ui/tr.slint`, `crates/rf-ui/i18n/{ko,en}/{ui,format}.ftl`.
+
+**Interfaces:**
+- Consumes: Task 1의 `Style`.
+- Produces: 설정 표 `[format]`의 `dates = "system" | "iso"`, `sizes = "kb" | "kib" | "decimal"`; 메뉴 보기 ▸ 설정 ▸ 날짜와 크기, 항목의 ID `dates:NAME`과 `sizes:NAME`
+- 고르면 열린 창의 목록, 상태 표시줄, 미리 보기가 바로 바뀐다. 날짜 열의 처음 너비는 그 무늬의 가장 긴 날짜에 맞춘다. 사용자가 바꾼 너비는 그대로 둔다: 처음 너비인 열은 파일에 `0`으로 적고, 앞 버전이 적은 처음 너비(126)도 처음 너비로 읽는다.
+- 앱이 떠 있는 동안 시스템의 지역 설정을 바꾸면 다음에 켤 때, 또는 이 메뉴에서 다시 고를 때 따라간다.
+- 찾기의 크기 칸(`10MB`)은 고른 단위로 읽는다. `KiB`로 적으면 언제나 1024씩이다.
+
+- [x] **Step 1: 시험을 먼저 쓴다.** 고른 것이 남는지, 앞 버전의 파일이 시스템의 표기로 열리는지, 열린 창이 바로 바뀌는지, 긴 날짜가 열에 들어가는지.
+- [x] **Step 2:** 구현하고 통과시킨다. 앱에서 세 가지를 켜 보고 스크린숏으로 확인한다. 커밋은 Task 1과 함께.
+
+### Task 3: 합치는 규칙과 작업
+
+**Files:** Modify `crates/rf-vfs/src/{names,lib}.rs`, `crates/rf-vfs/src/local/ops.rs`, `crates/rf-jobs/src/{spec,undo,journal,engine,report}.rs`, `crates/rf-jobs/src/exec/{mod,undo,repack}.rs`. Create `crates/rf-jobs/src/exec/compose.rs`, `crates/rf-jobs/tests/compose.rs`.
+
+**Interfaces:**
+- Produces: `rf_vfs::composed(name: &OsStr) -> Option<OsString>`(바뀔 것이 없거나 유니코드가 아니면 `None`; ASCII 이름은 훑기만 한다)
+- Produces: `JobSpec::ComposeNames { items: Vec<VPath>, inside: bool }`: 안의 것부터 바깥으로 하나씩 이름을 바꾼다. 링크는 따라가지 않고 그 이름만 바꾼다. 다른 볼륨이 걸린 폴더에는 들어가지 않는다. 결과의 `outputs`는 고른 항목의 새 경로다. 줄은 `LaneId::QUICK`이고, `inside`면 `MAIN`이다.
+- Produces: `UndoRecord::RenamedMany { items: Vec<MovedItem> }`: 바꾼 순서대로 적고, 거꾸로 되돌린다. 그 사이에 바뀐 것은 건드리지 않고 알린다.
+- 이름이 겹치면 `FailureReason`은 있는 `AlreadyExists`의 것을 쓴다.
+
+- [ ] **Step 1: 시험을 먼저 쓴다.** `rf-vfs`의 `jamo_are_joined`(`한글`, 받침 없는 것, 옛한글은 그대로), `what_is_whole_stays`(호환 한자, `가`, `é`, 이모지), `marks_are_joined`(`é`, `が`); `tests/compose.rs`의 `a_tree_is_composed_from_the_inside`, `only_the_items_when_not_inside`, `a_name_that_is_taken_is_left_and_told`, `both_forms_in_one_folder_are_both_kept`, `one_undo_brings_every_name_back`, `a_cancelled_job_can_be_undone`, `a_job_that_was_cut_off_does_the_rest`, `an_item_of_an_archive_is_refused`; macOS의 CI에서 `the_letters_change_on_a_disk_that_takes_both_for_one`.
+- [ ] **Step 2:** 구현하고 통과시킨다. 앞 버전의 저널은 `format_1_is_pinned`에 새 줄로 더한다. 커밋 `feat: a job that joins the letters of split names`.
+
+### Task 4: 복사할 때 합치기
+
+**Files:** Modify `crates/rf-jobs/src/spec.rs`, `crates/rf-jobs/src/preflight.rs`, `crates/rf-jobs/src/exec/{scan,transfer}.rs`, `crates/rf-jobs/src/exec/transfer/{mover,again,crew}.rs`. Test `crates/rf-jobs/tests/compose.rs`.
+
+**Interfaces:**
+- Consumes: Task 3의 `composed`.
+- Produces: `TransferOptions::compose: bool`(처음 값 `false`는 적지 않는다). `Walk::name_there(&self, name: &OsStr) -> Cow<OsStr>`가 대상의 이름을 만드는 단 하나의 자리다. 대상 볼륨의 `FsKind`가 NTFS, ReFs, Fat32, ExFat, Smb일 때만 합친다.
+- 고른 항목의 대상(`TransferItem::target`)도 작업이 시작할 때 합친다. 미리 살피기(이름의 길이, 겹치는 두 이름)는 합친 이름으로 한다. 이어 하는 작업은 같은 옵션으로 같은 이름을 만든다.
+
+- [ ] **Step 1: 시험을 먼저 쓴다.** `a_copy_to_a_windows_disk_joins_names`(가짜 볼륨 이름으로), `a_copy_to_another_disk_keeps_them`, `a_move_within_a_disk_keeps_them`, `two_forms_that_become_one_meet_the_rule`(묻기, 건너뛰기, 번호, 덮어쓰기), `a_job_that_was_cut_off_knows_its_files`, `a_small_file_in_a_group_is_joined_too`.
+- [ ] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: copies can join the letters of split names`.
+
+### Task 5: 화면
+
+**Files:** Create `crates/rf-ui/src/state/compose.rs`, `crates/rf-ui/ui/compose.slint`, `crates/rf-ui/i18n/{ko,en}/compose.ftl`. Modify `crates/rf-ui/src/{pane,words,settings,jobs,i18n}.rs`, `crates/rf-ui/src/state/{mod,menu,jobs,view_menu}.rs`, `crates/rf-ui/ui/{file-list,app,tr}.slint`.
+
+**Interfaces:**
+- Consumes: Task 3의 작업, Task 4의 옵션.
+- Produces: `FileRow.split: bool`과 꼬리표, `[view] mark_split_names`, `[transfers] compose_names`, 명령 `compose-names`, 창 `ComposeWindow`(고른 것 가운데 풀어진 이름의 수, "폴더 안의 이름도 합치기", 합치기·취소)
+- 끝나면 합친 항목이 새 이름으로 골라져 있고, 알림에 되돌리기가 있다. 합친 폴더를 보고 있던 탭과 즐겨찾기는 새 이름을 따라간다(이름 바꾸기가 하는 그대로).
+
+- [ ] **Step 1: 시험을 먼저 쓴다.** `a_split_name_is_marked`, `the_mark_can_be_turned_off`, `the_command_shows_only_when_there_is_something_to_join`, `the_window_says_how_many`, `a_tab_in_a_joined_folder_follows`, `the_joined_items_stay_selected`.
+- [ ] **Step 2:** 구현하고 통과시킨다. 앱에서 풀어진 이름 1만 개가 든 폴더로 해 보고 스크린숏으로 확인한다. 커밋 `feat: split names are marked and can be joined`.
+
+### Task 6: 측정, 리뷰, 문서
+
+- [ ] **Step 1:** 10만 개 폴더(절반이 풀어진 한글 이름)를 열고 굴리는 시간을 앞의 판과 견준다. 1만 개를 합치는 시간을 잰다.
+- [ ] **Step 2:** 코드 리뷰를 맡기고, 심각과 중요를 고친다.
+- [ ] **Step 3:** 이 문서에 수치와 리뷰를 적고, docs/ux/keyboard.md에 실제 Mac과 Windows에서 손으로 볼 것을 더한다. 커밋 `docs: what M2-12 measured`.

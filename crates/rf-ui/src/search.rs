@@ -22,6 +22,7 @@ use rf_search::{
 };
 use rf_vfs::VisibilityFilter;
 
+use crate::format::style;
 use crate::settings::FilterBy;
 use crate::words;
 
@@ -365,20 +366,26 @@ fn start_of(day: Date, now: &Zoned) -> Option<SystemTime> {
 }
 
 /// The bytes `text` says: a number, `1.5` or `1,000` among them, and a unit in any case, with or
-/// without a space between them; without one it counts units of `plain` bytes.
+/// without a space between them; without one it counts units of `plain` bytes. `KB` is what the windows
+/// write with that name ([`crate::format::Style`]), `KiB` always 1024 bytes.
 pub fn read_size(text: &str, plain: u64) -> Option<u64> {
     let end = text
         .find(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
         .unwrap_or(text.len());
     let (number, unit) = text.split_at(end);
     let unit = unit.trim().to_lowercase();
+    let kb = u128::from(style().thousand());
     let unit: u128 = match unit.as_str() {
         "" => plain.into(),
         "b" | "byte" | "bytes" => 1,
-        "k" | "kb" | "kib" => 1 << 10,
-        "m" | "mb" | "mib" => 1 << 20,
-        "g" | "gb" | "gib" => 1 << 30,
-        "t" | "tb" | "tib" => 1 << 40,
+        "k" | "kb" => kb,
+        "m" | "mb" => kb.pow(2),
+        "g" | "gb" => kb.pow(3),
+        "t" | "tb" => kb.pow(4),
+        "kib" => 1 << 10,
+        "mib" => 1 << 20,
+        "gib" => 1 << 30,
+        "tib" => 1 << 40,
         other if is_word(words::search_word_bytes(), other) => 1,
         _ => return None,
     };
@@ -503,7 +510,8 @@ mod tests {
     use rf_core::{Entry, EntryKind};
 
     use super::*;
-    use crate::format::file_icon;
+    use crate::format::{Style, file_icon, use_style};
+    use crate::settings::{FormatSettings, SizeStyle};
 
     /// Noon of 2026-12-22 (a Tuesday) in Seoul, which has no summer time.
     fn now() -> Zoned {
@@ -560,6 +568,22 @@ mod tests {
         }
         assert_eq!(read_size("1.5", 1 << 20), Some(3 << 19));
         assert_eq!(read_size("500 KB", 1 << 20), Some(500 << 10));
+        // What the windows call a KB is one here too.
+        let settings = FormatSettings {
+            sizes: SizeStyle::Decimal,
+            ..FormatSettings::default()
+        };
+        use_style(Style::new(settings, None));
+        let read = ["500 KB", "1.5 GB", "2t", "500 KiB", "1 MiB"].map(|text| read_size(text, 1));
+        let expected = [
+            500_000,
+            1_500_000_000,
+            2_000_000_000_000,
+            500 << 10,
+            1 << 20,
+        ];
+        assert_eq!(read, expected.map(Some));
+        use_style(Style::default());
     }
 
     #[test]

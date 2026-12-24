@@ -41,7 +41,10 @@ use rf_jobs::Scheduling;
 use super::archive::encoding_menu;
 use super::menu::MenuItem;
 use super::pane_menus::{FILE_COLUMNS, HeadMenuFacts, column_items};
-use crate::settings::{ArchiveSettings, PhotoSettings, TransferSettings, Verified, VerifyWith};
+use crate::settings::{
+    ArchiveSettings, DateStyle, FormatSettings, PhotoSettings, SizeStyle, TransferSettings,
+    Verified, VerifyWith,
+};
 
 /// What the 보기 menu's items show and offer: the active pane's view and the window's
 /// switches, as the window has them as the menu opens.
@@ -112,6 +115,7 @@ pub struct ViewMenuFacts {
     pub archives: ArchiveSettings,
     pub photos: PhotoSettings,
     pub transfers: TransferSettings,
+    pub format: FormatSettings,
     /// The group 탐색기 대체 (실험적) of 설정 (WINX-01): `None` where the system does not offer it
     /// (all but Windows).
     pub winx: Option<WinxFacts>,
@@ -183,6 +187,7 @@ impl Default for ViewMenuFacts {
             archives: ArchiveSettings::default(),
             photos: PhotoSettings::default(),
             transfers: TransferSettings::default(),
+            format: FormatSettings::default(),
             winx: None,
             system_files: false,
             resident: None,
@@ -663,6 +668,7 @@ impl Maker<'_> {
             ),
             MenuItem::submenu((self.word)("view-archives"), self.archives()),
             MenuItem::submenu((self.word)("view-photos"), self.photos()),
+            MenuItem::submenu((self.word)("view-format"), self.format()),
         ];
         if let Some(winx) = &f.winx {
             settings.push(MenuItem::submenu((self.word)("view-winx"), self.winx(winx)));
@@ -801,6 +807,23 @@ impl Maker<'_> {
             MenuItem::separator(),
             MenuItem::submenu((self.word)("view-verify"), checks),
             MenuItem::submenu((self.word)("view-order"), orders),
+        ]
+    }
+
+    /// 날짜와 크기: how they are written.
+    fn format(&self) -> Vec<MenuItem> {
+        let f = self.f.format;
+        let dates =
+            |choice: DateStyle, id, title| self.done(id, title).checked_if(f.dates == choice);
+        let sizes =
+            |choice: SizeStyle, id, title| self.done(id, title).checked_if(f.sizes == choice);
+        vec![
+            dates(DateStyle::System, "dates:system", "view-dates-system"),
+            dates(DateStyle::Iso, "dates:iso", "view-dates-iso"),
+            MenuItem::separator(),
+            sizes(SizeStyle::Kb, "sizes:kb", "view-sizes-kb"),
+            sizes(SizeStyle::Kib, "sizes:kib", "view-sizes-kib"),
+            sizes(SizeStyle::Decimal, "sizes:decimal", "view-sizes-decimal"),
         ]
     }
 

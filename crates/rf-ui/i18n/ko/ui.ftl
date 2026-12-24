@@ -242,6 +242,13 @@ view-order = 작업 순서
 view-order-auto = 디스크가 다르면 함께
 view-order-together = 항상 함께
 view-order-in-order = 항상 하나씩
+# 날짜와 크기를 적는 방식 (I18N-03).
+view-format = 날짜와 크기
+view-dates-system = 날짜: 시스템 설정대로
+view-dates-iso = 날짜: 2026-12-24 15:05
+view-sizes-kb = 크기: KB, MB (1KB = 1024바이트)
+view-sizes-kib = 크기: KiB, MiB (1KiB = 1024바이트)
+view-sizes-decimal = 크기: KB, MB (1KB = 1000바이트)
 # 다른 프로그램이 열어 달라고 한 폴더(두 번째 실행, 런처)가 열리는 곳.
 view-open-in = 밖에서 연 폴더
 view-open-in-tab = 새 탭

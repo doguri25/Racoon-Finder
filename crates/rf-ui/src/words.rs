@@ -29,7 +29,8 @@ use rf_update::{UpdateError, Version};
 use rf_vfs::{PackFormat, ShellPlace};
 
 use crate::format::{
-    Rounding, format_moment, format_play_time, format_size, format_size_rounded, short_path,
+    Rounding, format_moment, format_play_time, format_size, format_size_rounded, grouped,
+    short_path, style,
 };
 use crate::hashing::HashFailure;
 use crate::i18n::{self, Arg, Lang, OS_ARG, count, number, os_arg, t, t_static};
@@ -688,7 +689,7 @@ pub struct StatusFilter<'a> {
 }
 
 /// The parts of a pane's status line, the most worth first: how far the files of an order are read
-/// (`파일 정보를 읽는 중 1200/5000`, once that takes a moment), what is selected (`3개 선택`, `크기
+/// (`파일 정보를 읽는 중 1,200/5,000`, once that takes a moment), what is selected (`3개 선택`, `크기
 /// 1.4 MB`, `+폴더 1개`), then `항목 9개`, then `거르기: *.jpg · 4/9` while a filter hides rows,
 /// then `남은 공간 212 GB`. [`fit_status`] drops them from the right when the pane is narrow.
 ///
@@ -2478,7 +2479,7 @@ pub fn history_time(at: SystemTime, now: SystemTime, tz: &TimeZone) -> String {
         return String::new();
     };
     let when = tz.to_datetime(stamp);
-    let hour_minute = format!("{:02}:{:02}", when.hour(), when.minute());
+    let hour_minute = style().time(when);
     let today = Timestamp::try_from(now).map(|now| tz.to_datetime(now).date());
     if today.is_ok_and(|today| today == when.date()) {
         hour_minute
@@ -3261,19 +3262,6 @@ pub fn exact_size(bytes: u64) -> String {
     )
 }
 
-/// `number` with a comma between each three digits: `1,258,291`.
-pub fn grouped(number: u64) -> String {
-    let digits = number.to_string();
-    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
-    }
-    grouped
-}
-
 /// The hint of the overwrite choice, the file that would come named by what `work` does with
 /// it, or why there is none: a file and a folder never replace each other.
 pub fn overwrite_hint(can_overwrite: bool, work: JobWork) -> String {
@@ -3786,7 +3774,7 @@ pub fn preview_too_large() -> &'static str {
     t_static("preview-too-large")
 }
 
-/// How many items a folder in the preview shows: `항목 12개`, or `항목 10000개 이상` past the
+/// How many items a folder in the preview shows: `항목 12개`, or `항목 10,000개 이상` past the
 /// count's cap (`more`).
 pub fn preview_items(items: usize, more: bool) -> String {
     if more {
@@ -3849,7 +3837,7 @@ pub fn font_sentences() -> Vec<String> {
 
 /// How many pages a document in the preview has: `12쪽`.
 pub fn preview_pages(pages: usize) -> String {
-    t("preview-pages", &[("count", grouped_count(pages as u64))])
+    t("preview-pages", &[("count", number(pages as u64))])
 }
 
 /// How many pages a PDF file has, in the column of them: `1,204`.
@@ -4066,14 +4054,14 @@ pub fn no_text(why: NoText) -> &'static str {
 /// How many lines a text has, or how many were counted so far; or how many bytes there are.
 pub fn text_lines(facts: &FileFacts) -> String {
     if facts.bytes {
-        return t("text-bytes", &[("count", grouped_count(facts.end))]);
+        return t("text-bytes", &[("count", number(facts.end))]);
     }
     let key = if facts.counted {
         "text-lines"
     } else {
         "text-lines-counting"
     };
-    t(key, &[("count", grouped_count(facts.lines))])
+    t(key, &[("count", number(facts.lines))])
 }
 
 /// What is said beside a text.
@@ -4093,7 +4081,7 @@ pub fn text_note(note: Note) -> String {
 
 /// How far the search in a text is: `3 / 128`, or how many places so far.
 pub fn text_tally(tally: Tally) -> String {
-    let shown = |count: usize| ("count", grouped_count(count as u64));
+    let shown = |count: usize| ("count", number(count as u64));
     match tally {
         Tally::Nothing => String::new(),
         Tally::Wrong => t_static("text-found-wrong").to_owned(),
@@ -4150,7 +4138,7 @@ pub fn no_pdf_page(why: NoPage) -> &'static str {
 
 /// The name of the page `page` of a PDF file, counted from zero.
 pub fn pdf_page_name(page: usize) -> String {
-    let number = grouped_count(page as u64 + 1);
+    let number = number(page as u64 + 1);
     t("pdf-page-name", &[("number", number)])
 }
 
@@ -4359,23 +4347,12 @@ pub fn unknown_time() -> &'static str {
     t_static("properties-unknown-time")
 }
 
-/// `n` as a count argument that shows as [`grouped`] does: a number below 1000, where there
-/// is no comma to show, which gives English its plural; from 1000 on its grouped text, which
-/// selects the `other` plural, its own.
-fn grouped_count(n: u64) -> FluentValue<'static> {
-    if n < 1000 {
-        number(n)
-    } else {
-        FluentValue::from(grouped(n))
-    }
-}
-
 /// The kinds of several items in the properties window, as File Explorer counts them: `파일 2개,
 /// 폴더 1개` (a link or a special file is a file there).
 pub fn chosen_kinds(files: u64, folders: u64) -> String {
     match (files, folders) {
-        (files, 0) => t("properties-files", &[("files", grouped_count(files))]),
-        (0, folders) => t("properties-folders", &[("folders", grouped_count(folders))]),
+        (files, 0) => t("properties-files", &[("files", number(files))]),
+        (0, folders) => t("properties-folders", &[("folders", number(folders))]),
         (files, folders) => contents(files, folders),
     }
 }
@@ -4384,10 +4361,7 @@ pub fn chosen_kinds(files: u64, folders: u64) -> String {
 pub fn contents(files: u64, folders: u64) -> String {
     t(
         "properties-files-and-folders",
-        &[
-            ("files", grouped_count(files)),
-            ("folders", grouped_count(folders)),
-        ],
+        &[("files", number(files)), ("folders", number(folders))],
     )
 }
 
@@ -4452,19 +4426,13 @@ pub fn count_failed() -> &'static str {
 
 /// The folders under the properties window's that could not be listed.
 pub fn unreadable_folders(n: u64) -> String {
-    t(
-        "properties-unreadable-folders",
-        &[("count", grouped_count(n))],
-    )
+    t("properties-unreadable-folders", &[("count", number(n))])
 }
 
 /// The folders under the properties window's that are on another file system (a drive mounted
 /// in a folder), which the count does not enter.
 pub fn folders_elsewhere(n: u64) -> String {
-    t(
-        "properties-folders-elsewhere",
-        &[("count", grouped_count(n))],
-    )
+    t("properties-folders-elsewhere", &[("count", number(n))])
 }
 
 /// The size of the properties window's folder that could not be listed: why, in place of a size
@@ -4535,7 +4503,7 @@ pub fn hashing_files(finished: usize, total: usize) -> String {
 pub fn hashed_first(n: usize) -> String {
     t(
         "hash-first-files",
-        &[("count", grouped_count(u64::try_from(n).unwrap_or(u64::MAX)))],
+        &[("count", number(u64::try_from(n).unwrap_or(u64::MAX)))],
     )
 }
 
@@ -4546,7 +4514,7 @@ pub fn verdict_match(name: Option<&str>, n: usize) -> String {
         Some(name) => t("hash-match-named", &[("name", name.into())]),
         None if n > 1 => t(
             "hash-match-files",
-            &[("count", grouped_count(u64::try_from(n).unwrap_or(u64::MAX)))],
+            &[("count", number(u64::try_from(n).unwrap_or(u64::MAX)))],
         ),
         None => t_static("hash-match").to_owned(),
     }
@@ -4718,7 +4686,7 @@ mod tests {
         assert_eq!(status_parts(&reads(0, 5000)), ["항목 0개"]);
         assert_eq!(
             status_parts(&reads(1200, 5000)),
-            ["파일 정보를 읽는 중 1200/5000", "항목 0개"]
+            ["파일 정보를 읽는 중 1,200/5,000", "항목 0개"]
         );
         // The room is rounded down, as in the sidebar.
         let free = 4 * GB + 2 * GB / 3;
@@ -6258,7 +6226,7 @@ mod tests {
         );
         assert_eq!(
             preview_folder(count(10_000, true), size(1_258_291, false)),
-            "항목 10000개 이상 · 1.2 MB 이상"
+            "항목 10,000개 이상 · 1.2 MB 이상"
         );
         let mut archive = ArchivePreview {
             rows: crate::marks::Rows::None,
@@ -6359,12 +6327,12 @@ mod tests {
     #[test]
     fn grouped_counts_show_their_commas_and_give_english_its_plural() {
         let en = Localizer::new(Lang::En);
-        let files = |n| en.text("properties-files", &[("files", grouped_count(n))]);
+        let files = |n| en.text("properties-files", &[("files", number(n))]);
         assert_eq!(files(1), "1 file");
         assert_eq!(files(999), "999 files");
         assert_eq!(files(1000), "1,000 files");
         assert_eq!(files(12_345), "12,345 files");
-        let pages = |n| en.text("preview-pages", &[("count", grouped_count(n))]);
+        let pages = |n| en.text("preview-pages", &[("count", number(n))]);
         assert_eq!(
             (pages(1), pages(1234)),
             ("1 page".into(), "1,234 pages".into())

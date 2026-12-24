@@ -104,7 +104,6 @@ use crate::files::Files;
 use crate::format::folder_label;
 use crate::hashing::{self, HASH_CHUNK, HashNews, PROGRESS_GAP};
 use crate::history::Way;
-use crate::i18n;
 use crate::instance::RequestStop;
 use crate::jobs::{self, Jobs, QUIT_TIMEOUT, Started};
 use crate::keys::{self, Command, Mods};
@@ -142,6 +141,7 @@ mod archive;
 mod beside;
 pub mod clipboard;
 mod drops;
+mod formats;
 mod matcher;
 pub mod menus;
 mod newest;
@@ -172,6 +172,8 @@ mod winx;
 
 use clipboard::{Clipper, Done, OsClipboard};
 use drops::{DropTarget, WindowDrops};
+use formats::WrittenBy;
+pub(crate) use formats::write_by;
 use matcher::Matcher;
 use newest::Outcome;
 use pdf::PdfPlace;
@@ -2337,7 +2339,7 @@ pub struct Controller {
     /// [`i18n::generation`] then: a view is set again only when it changed, so a list in it
     /// keeps its scroll position while the jobs report progress, or when the language did, so
     /// that its words are made in the new one.
-    shown_modal: RefCell<Option<(DialogKind, Option<Modal>, u64)>>,
+    shown_modal: RefCell<Option<(DialogKind, Option<Modal>, WrittenBy)>>,
     /// The number of the item the name window names, a new one for each item, which starts the
     /// window again (`NameView.serial`: a Tab of a rename names the next item in it).
     name_serial: Cell<i32>,
@@ -5767,7 +5769,7 @@ impl Controller {
         if behind {
             window.set_pick_behind(true);
         }
-        let now = (kind, state.modal().cloned(), i18n::generation());
+        let now = (kind, state.modal().cloned(), formats::written_by());
         if self.shown_modal.borrow().as_ref() == Some(&now) {
             if !behind {
                 window.set_pick_behind(false);

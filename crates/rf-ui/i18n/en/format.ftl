@@ -10,6 +10,10 @@ size-kb = { $size } KB
 size-mb = { $size } MB
 size-gb = { $size } GB
 size-tb = { $size } TB
+size-kib = { $size } KiB
+size-mib = { $size } MiB
+size-gib = { $size } GiB
+size-tib = { $size } TiB
 
 ## How long a job took, and the time left (words::took, words::time_left)
 

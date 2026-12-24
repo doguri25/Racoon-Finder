@@ -21,6 +21,7 @@ pub mod pictures;
 pub mod player;
 pub mod presence;
 pub mod print;
+pub mod region;
 pub mod running;
 pub mod server_copy;
 pub mod shell;
@@ -59,6 +60,7 @@ pub use meta::{
 };
 pub use mount::Mount;
 pub use natural::{NaturalKey, natural_cmp, portable_natural_cmp};
+pub use region::{Region, region};
 pub use running::hold_named_mutex;
 pub use server_copy::copy_on_server;
 pub use sparse::{DataRanges, data_ranges, file_data_ranges, mark_sparse};

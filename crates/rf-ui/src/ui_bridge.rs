@@ -343,7 +343,7 @@ impl PaneModels {
                         clippy::cast_precision_loss,
                         reason = "a column is at most a few hundred pixels wide"
                     )]
-                    let width = shown.width as f32;
+                    let width = shown.width() as f32;
                     let view = ColumnView {
                         id: shown.column.number(),
                         title: shown.column.title().into(),
@@ -4419,7 +4419,7 @@ mod tests {
             found: 2,
         });
         let view = models.view(&pane, true);
-        assert_eq!(view.deep_note, "2개 · 폴더 1200개 확인 중…");
+        assert_eq!(view.deep_note, "2개 · 폴더 1,200개 확인 중…");
         assert_eq!(view.deep_empty, "");
         pane.handle(found(Some(Walked {
             folders: 1_201,
@@ -4431,7 +4431,7 @@ mod tests {
         assert!(view.deep && !view.deep_going);
         assert_eq!(
             view.deep_note,
-            "2개 · 200000개까지만 보여 줍니다 · 읽지 못한 폴더 2개"
+            "2개 · 200,000개까지만 보여 줍니다 · 읽지 못한 폴더 2개"
         );
         let below = Path::new("여름").join("바다").display().to_string();
         let shown: Vec<(String, String)> = (0..view.rows.row_count())

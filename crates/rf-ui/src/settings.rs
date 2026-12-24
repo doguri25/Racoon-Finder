@@ -81,8 +81,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::state::{
-    Column, DEFAULT_THUMB_SIZE, FolderView, Layout, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH, SavedPlace,
-    ShownColumn, StoredView, TreeMode, UnknownParts, ViewMode, ViewStore,
+    Column, DEFAULT_THUMB_SIZE, FolderView, Layout, SavedPlace, ShownColumn, StoredView, TreeMode,
+    UnknownParts, ViewMode, ViewStore,
 };
 
 /// The name of the settings file in the config folder.
@@ -239,6 +239,51 @@ pub enum LanguageChoice {
     Ko,
     /// English.
     En,
+}
+
+/// How the windows write dates and sizes (보기 ▸ 설정 ▸ 날짜와 크기, I18N-03): the table `format` of the
+/// file. Numbers are always written as the system does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FormatSettings {
+    #[serde(deserialize_with = "or_default")]
+    pub dates: DateStyle,
+    #[serde(deserialize_with = "or_default")]
+    pub sizes: SizeStyle,
+}
+
+/// How a date and a time are written: `"system"` or `"iso"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DateStyle {
+    /// As the system writes its short dates and times; where it does not say, as [`DateStyle::Iso`].
+    #[default]
+    System,
+    /// `2026-12-24 15:05`.
+    Iso,
+}
+
+/// The units of a size: `"kb"`, `"kib"` or `"decimal"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SizeStyle {
+    /// `KB` of 1024 bytes, as Windows' own File Explorer counts.
+    Kb,
+    /// The same, called `KiB`.
+    Kib,
+    /// `KB` of 1000 bytes, as the Finder counts.
+    Decimal,
+}
+
+impl Default for SizeStyle {
+    /// As the system's own file manager counts.
+    fn default() -> SizeStyle {
+        if cfg!(target_os = "macos") {
+            SizeStyle::Decimal
+        } else {
+            SizeStyle::Kb
+        }
+    }
 }
 
 /// What a drop does when no modifier key says (보기 ▸ 설정 ▸ 끌어 놓기, DND-02).
@@ -763,6 +808,10 @@ pub struct Settings {
     /// written while it does.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub language: LanguageChoice,
+    /// How dates and sizes are written (I18N-03). A file without the table (0.11.0 and before), or with
+    /// values this version cannot read, has the defaults; not written while they are.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub format: FormatSettings,
     /// The window of [`Settings::windows`] that was active last (LAY-07), by its place in the
     /// list: the one that shows in front at the next start, which a folder the app is asked to
     /// open shows in. Not written while it is the first.
@@ -953,6 +1002,7 @@ impl Default for Settings {
             density: Density::default(),
             font_scale: FontScale::default(),
             language: LanguageChoice::default(),
+            format: FormatSettings::default(),
             active_window: 0,
             job_window: None,
             photo_window: None,
@@ -1250,12 +1300,7 @@ impl FolderViewSettings {
                     {
                         continue;
                     }
-                    let width = if width > 0 {
-                        width.clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH)
-                    } else {
-                        column.default_width()
-                    };
-                    columns.push(ShownColumn { column, width });
+                    columns.push(ShownColumn::sized(column, width));
                 }
                 columns
             }
@@ -1337,7 +1382,7 @@ impl FolderViewSettings {
         let widths = if columns.is_some() {
             view.columns
                 .iter()
-                .map(|shown| shown.width)
+                .map(ShownColumn::chosen_width)
                 .chain(unknown.columns.iter().map(|&(_, width)| width))
                 .collect()
         } else {
@@ -1999,6 +2044,7 @@ impl Settings {
             density: self.density,
             font_scale: self.font_scale,
             language: self.language,
+            format: self.format,
             active_window: self.active_window,
             job_window: self.job_window,
             photo_window: self.photo_window,
@@ -2396,6 +2442,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+    use crate::state::MAX_COLUMN_WIDTH;
     use crate::state::{
         Column, FolderView, Layout, MAX_THUMB_SIZE, MIN_THUMB_SIZE, TreeMode, ViewMode, ViewStore,
     };
@@ -2963,6 +3010,64 @@ mod tests {
             ..TransferSettings::default()
         };
         assert_eq!(load(dir.path()).settings.transfers, expected);
+    }
+
+    #[test]
+    fn the_format_settings_round_trip() {
+        // Not written while they are the defaults: a 0.11.0 file saves as it did.
+        let text = Settings::default().to_text().expect("the text");
+        assert!(!text.contains("format"), "{text}");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let settings = Settings {
+            format: FormatSettings {
+                dates: DateStyle::Iso,
+                sizes: SizeStyle::Kib,
+            },
+            ..Settings::default()
+        };
+        settings.save(dir.path()).expect("saved");
+        let file = dir.path().join(FILE_NAME);
+        let text = std::fs::read_to_string(&file).expect("read");
+        assert!(
+            text.contains("[format]\ndates = \"iso\"\nsizes = \"kib\"\n"),
+            "{text}"
+        );
+        assert_eq!(load(dir.path()), writable(settings));
+        // One value this version cannot read costs no other.
+        std::fs::write(&file, "[format]\ndates = \"runes\"\nsizes = \"decimal\"\n")
+            .expect("written");
+        let expected = FormatSettings {
+            sizes: SizeStyle::Decimal,
+            ..FormatSettings::default()
+        };
+        assert_eq!(load(dir.path()).settings.format, expected);
+    }
+
+    /// Every version before wrote the width of each column, those nobody touched too.
+    #[test]
+    fn a_column_of_an_older_version_that_nobody_widened_goes_on_with_the_dates() {
+        let entry = FolderViewSettings {
+            folder: "file:///a".to_owned(),
+            columns: Some(["modified", "size", "created"].map(str::to_owned).to_vec()),
+            widths: vec![126, 72, 200],
+            ..FolderViewSettings::default()
+        };
+        let view = entry.stored().view;
+        let widths = |view: &FolderView| -> Vec<u32> {
+            view.columns.iter().map(ShownColumn::width).collect()
+        };
+        assert_eq!(widths(&view), [126, 72, 200]);
+        let region = rf_platform::Region {
+            date: "yyyy-MM-dd".to_owned(),
+            time: "a h:mm".to_owned(),
+            am: "오전".to_owned(),
+            pm: "오후".to_owned(),
+            ..rf_platform::Region::default()
+        };
+        let wider = crate::format::Style::new(FormatSettings::default(), Some(&region));
+        crate::format::use_style(wider);
+        assert_eq!(widths(&view), [161, 72, 200]);
+        crate::format::use_style(crate::format::Style::default());
     }
 
     #[test]
@@ -3585,7 +3690,11 @@ mod tests {
                 .as_slice()
             )
         );
-        assert_eq!(c.widths, [56, 88, 126, 126]);
+        assert_eq!(
+            c.widths,
+            [0, 88, 0, 0],
+            "0 for a column as wide as it starts"
+        );
         assert_eq!(
             (c.sort.as_str(), c.descending, c.then.as_str(), c.mixed),
             ("modified", true, "extension", true)
@@ -3641,7 +3750,7 @@ mod tests {
             .view
             .columns
             .iter()
-            .map(|shown| (shown.column, shown.width))
+            .map(|shown| (shown.column, shown.width()))
             .collect();
         assert_eq!(
             columns,
@@ -3675,7 +3784,7 @@ mod tests {
             Some(&["size".to_owned(), "kind".to_owned(), "tags".to_owned()][..]),
             "the unknown column after the known ones"
         );
-        assert_eq!(entry.widths, [MAX_COLUMN_WIDTH, 104, 90]);
+        assert_eq!(entry.widths, [MAX_COLUMN_WIDTH, 0, 90]);
         assert_eq!(entry.sort, "rating");
         assert!(entry.descending);
         assert_eq!(entry.then, "kind");

@@ -7,6 +7,10 @@ size-kb = { $size } KB
 size-mb = { $size } MB
 size-gb = { $size } GB
 size-tb = { $size } TB
+size-kib = { $size } KiB
+size-mib = { $size } MiB
+size-gib = { $size } GiB
+size-tib = { $size } TiB
 
 ## 걸린 시간과 남은 시간 (words::took, words::time_left)
 

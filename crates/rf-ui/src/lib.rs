@@ -231,6 +231,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     // Read here, on the main thread, before the window shows: it is one small local file, read
     // once, and the window needs its size and theme before its first frame.
     let loaded = settings::load(paths.config_dir());
+    controller::write_by(loaded.settings.format);
     let saver = settings::Saver::new(paths.config_dir().to_owned(), loaded.writable);
     let window = ui_bridge::new_main_window()?;
     window.set_app_title(rf_core::identity::DISPLAY_NAME.into());

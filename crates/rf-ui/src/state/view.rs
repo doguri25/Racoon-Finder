@@ -37,6 +37,11 @@ pub use store::{Chosen, MAX_FOLDER_URI, MAX_FOLDER_VIEWS, StoredView, UnknownPar
 pub const MIN_COLUMN_WIDTH: u32 = 40;
 pub const MAX_COLUMN_WIDTH: u32 = 600;
 
+/// How many cells a date takes in the app's own form, and how much room each cell more takes in a column
+/// of dates, in logical pixels.
+const OWN_DATE_CELLS: usize = 16;
+const DATE_CELL_WIDTH: u32 = 7;
+
 /// The smallest and the largest side of a thumbnail in the thumbnail view (썸네일), in logical
 /// pixels: its size slider's ends, which Ctrl+wheel and a pinch stop at too.
 pub const MIN_THUMB_SIZE: u32 = 64;
@@ -475,8 +480,28 @@ impl Column {
     }
 
     /// How wide it is until the user makes it otherwise, in logical pixels: the date columns
-    /// hold the widest `2026-10-28 22:08`.
+    /// hold the widest date as they are written now ([`crate::format::Style`]).
     pub fn default_width(self) -> u32 {
+        match self {
+            Column::Modified
+            | Column::Created
+            | Column::Accessed
+            | Column::Deleted
+            | Column::Taken => {
+                let more = crate::format::style()
+                    .date_cells()
+                    .saturating_sub(OWN_DATE_CELLS);
+                let more = u32::try_from(more)
+                    .unwrap_or(0)
+                    .saturating_mul(DATE_CELL_WIDTH);
+                (self.own_width() + more).min(MAX_COLUMN_WIDTH)
+            }
+            _ => self.own_width(),
+        }
+    }
+
+    /// The [`Column::default_width`] with the dates in the app's own form, `2026-10-28 22:08`.
+    fn own_width(self) -> u32 {
         match self {
             Column::Name => 120,
             Column::Modified
@@ -499,11 +524,12 @@ impl Column {
     }
 }
 
-/// A column of 자세히 after the name, and its width in logical pixels.
+/// A column of 자세히 after the name, and how wide it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ShownColumn {
     pub column: Column,
-    pub width: u32,
+    /// The width the user gave it, in logical pixels.
+    chosen: Option<u32>,
 }
 
 impl ShownColumn {
@@ -511,8 +537,30 @@ impl ShownColumn {
     pub fn new(column: Column) -> ShownColumn {
         ShownColumn {
             column,
-            width: column.default_width(),
+            chosen: None,
         }
+    }
+
+    /// `column`, `width` logical pixels wide, between [`MIN_COLUMN_WIDTH`] and [`MAX_COLUMN_WIDTH`]. At
+    /// 0 and at its default width it is as [`ShownColumn::new`] makes it, and goes on with the dates when
+    /// they are written otherwise. So it does at the width a date column had before 0.12.0, which wrote
+    /// the width of every column.
+    pub fn sized(column: Column, width: u32) -> ShownColumn {
+        let usual = [0, column.own_width(), column.default_width()].contains(&width);
+        ShownColumn {
+            column,
+            chosen: (!usual).then(|| width.clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH)),
+        }
+    }
+
+    /// How wide it is now, in logical pixels.
+    pub fn width(&self) -> u32 {
+        self.chosen.unwrap_or_else(|| self.column.default_width())
+    }
+
+    /// The width the user gave it; 0 for its default.
+    pub fn chosen_width(&self) -> u32 {
+        self.chosen.unwrap_or(0)
     }
 }
 
@@ -643,7 +691,7 @@ impl FolderView {
     /// the room the others leave.
     pub fn set_width(&mut self, column: Column, width: u32) {
         if let Some(shown) = self.columns.iter_mut().find(|shown| shown.column == column) {
-            shown.width = width.clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH);
+            *shown = ShownColumn::sized(column, width);
         }
     }
 
@@ -1292,7 +1340,7 @@ mod tests {
         view.set_width(Column::Kind, 5);
         view.set_width(Column::Created, 10_000);
         view.set_width(Column::Size, 90);
-        let widths: Vec<u32> = view.columns.iter().map(|shown| shown.width).collect();
+        let widths: Vec<u32> = view.columns.iter().map(ShownColumn::width).collect();
         assert_eq!(widths, [90, MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH]);
         // A column shown again starts at its default width.
         view.toggle_column(Column::Kind);

@@ -109,7 +109,7 @@ fn the_view_keys_and_the_menu_change_the_mode_and_the_columns() {
         .view()
         .columns
         .iter()
-        .map(|shown| (shown.column, shown.width))
+        .map(|shown| (shown.column, shown.width()))
         .collect();
     assert_eq!(
         columns,

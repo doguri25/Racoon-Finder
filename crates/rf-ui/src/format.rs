@@ -1,24 +1,28 @@
-//! Sizes, times, kinds and folder names as the file list and the other screens show them.
+//! Sizes, times, kinds and folder names as the file list and the other screens show them: the dates,
+//! numbers and sizes in the [`Style`] of the run.
+
+mod pattern;
+mod style;
 
 use std::ffi::OsStr;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use jiff::Timestamp;
+use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use rf_archive::Format;
 use rf_core::{Attributes, Entry, EntryKind, Moment, VPath};
 use rf_preview::media::MediaKind;
 use rf_preview::{PictureKind, pdf};
 
-use crate::i18n::{number, t, t_static};
-
-/// The messages of the units above bytes, each 1024 times the one before: KB, MB, GB, TB.
-const UNITS: [&str; 4] = ["size-kb", "size-mb", "size-gb", "size-tb"];
+pub use self::style::{Style, style, use_style};
+use crate::i18n::{t, t_static};
 
 /// A byte count for the size column and the status line: `"{n} 바이트"` below 1 KB (in the
 /// language of the run, `i18n`, as the units are), else the
-/// largest unit (KB, MB, GB, TB, 1024 apart) that keeps the number below 1024. A number below
+/// largest unit (KB, MB, GB, TB, 1024 apart unless the [`Style`] says otherwise) that keeps the number
+/// below 1024. A number below
 /// 10 keeps one decimal (`1.4 MB`, but `1 KB` rather than `1.0 KB`); a larger one is rounded to
 /// a whole number (`214 KB`). It rounds to the nearest; see [`format_size_rounded`].
 pub fn format_size(bytes: u64) -> String {
@@ -51,30 +55,12 @@ impl Rounding {
 /// [`Rounding::Up`] next to a limit rounded [`Rounding::Down`] never reads as the same
 /// number when the need is the larger: `4 GB, 최대 3.9 GB` for a 4 GiB file on FAT32.
 pub fn format_size_rounded(bytes: u64, rounding: Rounding) -> String {
-    if bytes < 1024 {
-        return t("size-bytes", &[("bytes", number(bytes))]);
-    }
-    let bytes = u128::from(bytes);
-    let mut unit: u128 = 1024;
-    let mut index = 0;
-    // The number goes to the message as the text it shows (`1.4`, `214`).
-    let in_unit = |key: &str, size: String| t(key, &[("size", size.into())]);
-    loop {
-        let key = UNITS[index];
-        let tenths = rounding.divide(bytes * 10, unit);
-        if tenths < 100 {
-            return match tenths % 10 {
-                0 => in_unit(key, (tenths / 10).to_string()),
-                frac => in_unit(key, format!("{}.{frac}", tenths / 10)),
-            };
-        }
-        let whole = rounding.divide(bytes, unit);
-        if whole < 1024 || index == UNITS.len() - 1 {
-            return in_unit(key, whole.to_string());
-        }
-        unit *= 1024;
-        index += 1;
-    }
+    style().size(bytes, rounding)
+}
+
+/// `number` with its digits in groups, as the system writes one: `1,258,291`.
+pub fn grouped(number: u64) -> String {
+    style().number(number)
 }
 
 /// A place in a sound or a video, or how long it is: `0:07`, `3:05`, `1:02:03`, in whole seconds.
@@ -88,15 +74,32 @@ pub fn format_play_time(at: Duration) -> String {
     }
 }
 
-/// A moment by a camera's clock, `YYYY-MM-DD HH:MM`.
+/// A moment by a camera's clock, as [`format_time`] writes a time.
 pub fn format_moment(at: Moment) -> String {
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
-        at.year, at.month, at.day, at.hour, at.minute
+    let number = |number: u8| i8::try_from(number).ok();
+    let civil = || {
+        let day = Date::new(
+            i16::try_from(at.year).ok()?,
+            number(at.month)?,
+            number(at.day)?,
+        );
+        let time = Time::new(number(at.hour)?, number(at.minute)?, 0, 0);
+        Some(day.ok()?.to_datetime(time.ok()?))
+    };
+    // A camera whose clock was never set says no day there is.
+    civil().map_or_else(
+        || {
+            format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}",
+                at.year, at.month, at.day, at.hour, at.minute
+            )
+        },
+        |civil| style().date_time(civil),
     )
 }
 
-/// A time in the system's time zone (UTC when it cannot be told), `YYYY-MM-DD HH:MM`.
+/// A time in the system's time zone (UTC when it cannot be told), as the [`Style`] writes one:
+/// `2026-12-24 15:05`.
 ///
 /// This looks the system time zone up on every call; a list that formats many times can look
 /// it up once with `TimeZone::try_system` and call [`format_time_in`].
@@ -104,14 +107,11 @@ pub fn format_time(t: SystemTime) -> String {
     format_time_in(t, &TimeZone::try_system().unwrap_or(TimeZone::UTC))
 }
 
-/// A time in `tz`, `YYYY-MM-DD HH:MM`, or an empty string for a time too far from today to
+/// A time in `tz`, as [`format_time`] writes it, or an empty string for a time too far from today to
 /// show (beyond the years -9999 to 9999).
 pub fn format_time_in(t: SystemTime, tz: &TimeZone) -> String {
     match Timestamp::try_from(t) {
-        Ok(timestamp) => tz
-            .to_datetime(timestamp)
-            .strftime("%Y-%m-%d %H:%M")
-            .to_string(),
+        Ok(timestamp) => style().date_time(tz.to_datetime(timestamp)),
         Err(_) => String::new(),
     }
 }
@@ -424,7 +424,7 @@ mod tests {
     #[test]
     fn sizes_round_like_the_mockup() {
         assert_eq!(format_size(0), "0 바이트");
-        assert_eq!(format_size(1023), "1023 바이트");
+        assert_eq!(format_size(1023), "1,023 바이트");
         assert_eq!(format_size(1024), "1 KB");
         assert_eq!(format_size(1_477_427), "1.4 MB");
         assert_eq!(format_size(219_136), "214 KB");
@@ -437,8 +437,8 @@ mod tests {
         assert_eq!(format_size(212 * 1024 * 1024 * 1024), "212 GB");
         assert_eq!(format_size(3 * 1024_u64.pow(4) / 2), "1.5 TB");
         // TB is the largest unit.
-        assert_eq!(format_size(2048 * 1024_u64.pow(4)), "2048 TB");
-        assert_eq!(format_size(u64::MAX), "16777216 TB");
+        assert_eq!(format_size(2048 * 1024_u64.pow(4)), "2,048 TB");
+        assert_eq!(format_size(u64::MAX), "16,777,216 TB");
     }
 
     #[test]
@@ -452,12 +452,12 @@ mod tests {
         // An exact value stays as it is.
         assert_eq!(format_size_rounded(219_136, Rounding::Up), "214 KB");
         // Bytes are exact either way.
-        assert_eq!(format_size_rounded(1000, Rounding::Up), "1000 바이트");
+        assert_eq!(format_size_rounded(1000, Rounding::Up), "1,000 바이트");
         // Up never shows less than the size, and moves to the next unit at 1024.
         assert_eq!(format_size_rounded(1024 * 1024 - 1, Rounding::Up), "1 MB");
         assert_eq!(
             format_size_rounded(1024 * 1024 - 1, Rounding::Down),
-            "1023 KB"
+            "1,023 KB"
         );
         assert_eq!(format_size_rounded(1024 * 1024 + 1, Rounding::Up), "1.1 MB");
         assert_eq!(format_size_rounded(1024 * 1024 + 1, Rounding::Down), "1 MB");
@@ -465,8 +465,11 @@ mod tests {
         let fat32_max = 4 * 1024_u64.pow(3) - 1;
         assert_eq!(format_size_rounded(fat32_max, Rounding::Down), "3.9 GB");
         assert_eq!(format_size_rounded(fat32_max + 1, Rounding::Up), "4 GB");
-        assert_eq!(format_size_rounded(u64::MAX, Rounding::Up), "16777216 TB");
-        assert_eq!(format_size_rounded(u64::MAX, Rounding::Down), "16777215 TB");
+        assert_eq!(format_size_rounded(u64::MAX, Rounding::Up), "16,777,216 TB");
+        assert_eq!(
+            format_size_rounded(u64::MAX, Rounding::Down),
+            "16,777,215 TB"
+        );
     }
 
     #[test]

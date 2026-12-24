@@ -7,14 +7,15 @@ use rf_jobs::{ConflictPolicy, ErrorPolicy, JobId, PackSpec};
 use rf_vfs::{Lock, PackFormat, PackHow, Password, Strength};
 
 use crate::dialogs::{name_problem, stem_end};
+use crate::format::style;
 use crate::search::read_size;
 use crate::words;
 
-const MB: u64 = 1 << 20;
-
-/// The smallest piece an archive is cut into: a typing error (`10 KB` for `10 MB`) would fill the
-/// folder with files.
-const SMALLEST_PIECE: u64 = MB;
+/// What the windows call an MB ([`crate::format::Style`]). It is also the smallest piece an archive is cut
+/// into: a typing error (`10 KB` for `10 MB`) would fill the folder with files.
+fn mb() -> u64 {
+    style().thousand().pow(2)
+}
 
 /// What the archive is cut into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -45,14 +46,14 @@ impl Split {
         Split::Own,
     ];
 
-    /// How large a piece is at most, where that is given.
-    fn bytes(self) -> Option<u64> {
+    /// How large a piece is at most, where that is given, with MBs of `mb` bytes.
+    fn bytes(self, mb: u64) -> Option<u64> {
         match self {
             Split::Whole | Split::Own => None,
-            Split::Mb10 => Some(10 * MB),
-            Split::Mb25 => Some(25 * MB),
-            Split::Mb100 => Some(100 * MB),
-            Split::Mb700 => Some(700 * MB),
+            Split::Mb10 => Some(10 * mb),
+            Split::Mb25 => Some(25 * mb),
+            Split::Mb100 => Some(100 * mb),
+            Split::Mb700 => Some(700 * mb),
             Split::Gb4 => Some(u64::from(u32::MAX)),
         }
     }
@@ -62,12 +63,16 @@ impl Split {
         let Some(size) = size else {
             return (Split::Whole, String::new());
         };
-        let known = Split::ALL
-            .into_iter()
-            .find(|split| split.bytes() == Some(size));
+        // One that was chosen when an MB was the other one is the same choice.
+        let known = Split::ALL.into_iter().find(|split| {
+            [1 << 20, 1_000_000]
+                .map(|mb| split.bytes(mb))
+                .contains(&Some(size))
+        });
+        let mb = mb();
         match known {
             Some(split) => (split, String::new()),
-            None if size.is_multiple_of(MB) => (Split::Own, (size / MB).to_string()),
+            None if size.is_multiple_of(mb) => (Split::Own, (size / mb).to_string()),
             None => (Split::Own, format!("{size} B")),
         }
     }
@@ -294,14 +299,14 @@ impl PackDraft {
     fn piece(&self) -> Result<Option<u64>, PackProblem> {
         let form = &self.form;
         if form.split != Split::Own {
-            return Ok(form.split.bytes());
+            return Ok(form.split.bytes(mb()));
         }
         let text = form.piece.trim();
         if text.is_empty() {
             return Err(PackProblem::NoPiece);
         }
-        match read_size(text, MB) {
-            Some(size) if size >= SMALLEST_PIECE => Ok(Some(size)),
+        match read_size(text, mb()) {
+            Some(size) if size >= mb() => Ok(Some(size)),
             _ => Err(PackProblem::BadPiece),
         }
     }

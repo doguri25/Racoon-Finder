@@ -265,6 +265,13 @@ view-order = Job Order
 view-order-auto = Together on Different Disks
 view-order-together = Always Together
 view-order-in-order = Always One at a Time
+# How dates and sizes are written (I18N-03).
+view-format = Dates and Sizes
+view-dates-system = Dates: As the System Writes Them
+view-dates-iso = Dates: 2026-12-24 15:05
+view-sizes-kb = Sizes: KB and MB (1 KB = 1,024 Bytes)
+view-sizes-kib = Sizes: KiB and MiB (1 KiB = 1,024 Bytes)
+view-sizes-decimal = Sizes: KB and MB (1 KB = 1,000 Bytes)
 # Where a folder another program asks the app to open goes (a second start, the launcher).
 view-open-in = Folders Opened from Outside
 view-open-in-tab = New Tab
