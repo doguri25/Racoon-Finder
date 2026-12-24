@@ -16,6 +16,7 @@ use objc2_foundation::{
 };
 use rf_core::{Error, Result, VPath};
 
+use super::put_back::{MOST_BYTES, Places};
 use super::{TrashId, TrashItem, check_listed, directly_in, io_error, not_in_trash, stamp_of};
 
 /// The file Finder keeps its view of a folder in, the trash's included; no trashed item.
@@ -249,8 +250,33 @@ fn changed_at(meta: &std::fs::Metadata) -> Option<SystemTime> {
     SystemTime::UNIX_EPOCH.checked_add(Duration::new(seconds, nanos))
 }
 
-/// Every item of the user's trash folders but Finder's own `.DS_Store`. The original place is
-/// never known (see [`TrashItem::original`]). The home trash must be readable: macOS lets only an
+/// Where the items of the trash folder `dir` were, by Finder's own file there.
+fn places(dir: &Path) -> Places {
+    let mut bytes = Vec::new();
+    // Without a file that can be read whole there are none.
+    let written = std::fs::File::open(dir.join(FINDER_FILE)).and_then(|file| {
+        let written = file.metadata()?.modified()?;
+        file.take(MOST_BYTES).read_to_end(&mut bytes)?;
+        Ok(written)
+    });
+    Places::new(
+        volume_of(dir),
+        &bytes,
+        written.unwrap_or(SystemTime::UNIX_EPOCH),
+    )
+}
+
+/// The top of the volume that a trash folder is on: `/Volumes/<name>`, or `/`.
+fn volume_of(dir: &Path) -> PathBuf {
+    let volumes = Path::new("/Volumes");
+    dir.strip_prefix(volumes)
+        .ok()
+        .and_then(|rest| rest.iter().next())
+        .map_or_else(|| PathBuf::from("/"), |name| volumes.join(name))
+}
+
+/// Every item of the user's trash folders but Finder's own `.DS_Store`, with the places that Finder
+/// has written down in it (see [`TrashItem::original`]). The home trash must be readable: macOS lets only an
 /// app with Full Disk Access list it, and its error is the result; another volume's trash that
 /// cannot be read is passed over.
 pub fn list() -> Result<Vec<TrashItem>> {
@@ -270,6 +296,7 @@ pub fn list() -> Result<Vec<TrashItem>> {
             Err(e) if index == 0 => return Err(io_error("list_trash", &dir, e)),
             Err(_) => continue,
         };
+        let places = places(&dir);
         for entry in entries.flatten() {
             let name = entry.file_name();
             if name == FINDER_FILE {
@@ -283,11 +310,16 @@ pub fn list() -> Result<Vec<TrashItem>> {
                 continue;
             };
             let is_dir = meta.is_dir();
+            let deleted = changed_at(&meta);
+            let original = deleted.and_then(|trashed| places.of(&name, trashed));
             items.push(TrashItem {
                 id: TrashId::of(&location),
-                name,
-                original: None,
-                deleted: changed_at(&meta),
+                name: original
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map_or(name, OsStr::to_owned),
+                original,
+                deleted,
                 size: (!is_dir).then_some(meta.len()),
                 is_dir,
                 location,
@@ -344,6 +376,17 @@ pub fn delete_forever(item: &TrashItem) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn places_are_told_from_the_top_of_the_volume() {
+        for (trash, volume) in [
+            ("/Users/me/.Trash", "/"),
+            ("/Volumes/USB 1/.Trashes/501", "/Volumes/USB 1"),
+            ("/Volumes/Home/me/.Trash", "/Volumes/Home"),
+        ] {
+            assert_eq!(volume_of(Path::new(trash)), Path::new(volume));
+        }
+    }
 
     /// A link to a folder goes as the link; the folder and what is in it stay.
     #[test]

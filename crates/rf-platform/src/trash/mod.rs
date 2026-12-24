@@ -50,6 +50,11 @@ mod localtime;
 #[cfg(target_os = "macos")]
 mod macos;
 mod parse;
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "used by macOS code; tested on every OS")
+)]
+mod put_back;
 #[cfg(windows)]
 pub(crate) use self::parse::filetime_to_system;
 #[cfg(windows)]
@@ -89,9 +94,9 @@ pub struct TrashItem {
     /// The name the item had before it was trashed (the last name of `original`), else its name
     /// in the trash.
     pub name: OsString,
-    /// Where the item was trashed from, when the trash keeps it. Always `None` on macOS: the place
-    /// Finder's "Put Back" uses is kept in Finder's own private records, which nothing else may
-    /// read; there an item is put back by the app's undo record, or to a place the user picks.
+    /// Where the item was trashed from, when the trash keeps it. On macOS it is the place that Finder's
+    /// "Put Back" uses, which only Finder writes: an item that another program sent to the trash has
+    /// none, and is put back by the app's undo record, or to a place the user picks.
     #[serde(with = "os_path_opt")]
     pub original: Option<PathBuf>,
     /// When it was trashed, when the trash keeps it (to the second on Linux). On macOS it is the

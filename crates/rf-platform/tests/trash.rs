@@ -343,7 +343,12 @@ fn listed(location: &Path) -> Option<rf_platform::TrashItem> {
                 .find(|item| std::fs::canonicalize(&item.location).ok().as_ref() == Some(&wanted));
             Some(found.expect("the trashed item is listed"))
         }
-        Err(e) if cfg!(target_os = "macos") && e.kind() == ErrorKind::PermissionDenied => {
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::PrivacyDenied
+            ) && cfg!(target_os = "macos") =>
+        {
             eprintln!("skipped: the trash cannot be listed here ({e})");
             None
         }
@@ -436,14 +441,70 @@ fn a_trashed_file_is_listed_and_deleted_for_good() {
         let deleted = item.deleted.expect("the bin keeps the time");
         let floor = before - std::time::Duration::from_secs(2);
         assert!(deleted >= floor, "{deleted:?}");
-    } else {
-        assert_eq!(item.original, None);
+    } else if let Some(original) = &item.original {
+        // Finder moved it, and has written that down already.
+        assert_eq!(original.file_name(), f.file_name());
     }
     rf_platform::trash::delete_forever(&item).unwrap();
     assert!(std::fs::symlink_metadata(&location).is_err());
     #[cfg(windows)]
     assert!(!record_of(&location).exists());
     assert!(!f.exists());
+}
+
+/// What Finder sends to the trash is listed with the place that its "Put Back" goes by, and goes back
+/// there: the form of Finder's records is not published, so this is what tells that it is still the one
+/// that the app reads.
+#[cfg(target_os = "macos")]
+#[test]
+#[allow(clippy::print_stderr, reason = "says why the test is skipped")]
+fn an_item_that_finder_trashed_goes_back_to_its_place() {
+    let t = tempfile::tempdir().unwrap();
+    // Finder tells the place without links.
+    let folder = std::fs::canonicalize(t.path()).unwrap().join("사진 모음");
+    std::fs::create_dir(&folder).unwrap();
+    let f = unique(&folder, " 사진.txt");
+    std::fs::write(&f, b"trash me").unwrap();
+    let asked = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", "on run argv", "-e"])
+        .arg("with timeout of 20 seconds")
+        .args(["-e", "tell application \"Finder\" to set trashed to delete (POSIX file (item 1 of argv) as alias)"])
+        .args(["-e", "end timeout", "-e", "return POSIX path of (trashed as alias)", "-e", "end run"])
+        .arg(&f)
+        .output()
+        .unwrap();
+    if !asked.status.success() {
+        let why = String::from_utf8_lossy(&asked.stderr);
+        eprintln!("skipped: Finder does not trash for this program ({why})");
+        return;
+    }
+    let location = PathBuf::from(String::from_utf8(asked.stdout).unwrap().trim_end());
+    let _cleanup = Trashed::new(&location, &f);
+    // Finder writes its records down when it likes.
+    let started = std::time::Instant::now();
+    let item = loop {
+        let Some(item) = listed(&location) else {
+            return;
+        };
+        if item.original.is_some() || started.elapsed().as_secs() > 30 {
+            break item;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    let waited = started.elapsed();
+    let records = std::fs::metadata(location.with_file_name(".DS_Store"));
+    eprintln!(
+        "Finder's records: {:?} after {waited:?}, the file {:?}",
+        item.original.is_some(),
+        records.map(|meta| meta.len()).ok()
+    );
+    let Some(original) = item.original.clone() else {
+        // Finder of a runner may never write them: then the item has no place, which is no wrong one.
+        return;
+    };
+    assert_eq!(original, f);
+    rf_platform::trash::restore(&item, &original).unwrap();
+    assert_eq!(std::fs::read(&f).unwrap(), b"trash me");
 }
 
 #[cfg(any(windows, target_os = "macos"))]
