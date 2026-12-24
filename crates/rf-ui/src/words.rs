@@ -19,6 +19,7 @@ use rf_jobs::{
     IssueKind, ItemFailure, JobKind, JobSpec, JobState, Outcome, Severity, TransferMode,
     UndoRecord,
 };
+use rf_platform::desktop::AppMenuWords;
 use rf_platform::dnd::DropEffect;
 use rf_platform::player::NoPlay;
 use rf_platform::shell::App;
@@ -1374,6 +1375,21 @@ pub fn removal_step_bundle(bundle: &std::path::Path) -> String {
 /// The message `key` with the app's name as its `$app`.
 fn of_app(key: &str) -> String {
     t(key, &[("app", rf_core::identity::DISPLAY_NAME.into())])
+}
+
+/// What the app's menu in the menu bar of macOS says, with the item that looks for a newer version
+/// where the app does (`updates`) and the one that removes the app where it can (`removes`).
+pub fn app_menu(updates: bool, removes: bool) -> AppMenuWords {
+    AppMenuWords {
+        about: of_app("app-menu-about"),
+        updates: updates.then(|| t("app-menu-updates", &[])),
+        services: t("app-menu-services", &[]),
+        hide: of_app("app-menu-hide"),
+        hide_others: t("app-menu-hide-others", &[]),
+        show_all: t("app-menu-show-all", &[]),
+        remove: removes.then(remove_app_menu),
+        quit: of_app("app-menu-quit"),
+    }
 }
 
 /// The item at the bottom of 보기 ▸ 설정 that removes the app (macOS).

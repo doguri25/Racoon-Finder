@@ -174,7 +174,8 @@ macro_rules! area {
 }
 
 /// The areas, each a file in every language's folder (a test holds the folders to this list).
-const AREAS: [(&str, &str, &str); 29] = [
+const AREAS: [(&str, &str, &str); 30] = [
+    area!("appmenu"),
     area!("archive"),
     area!("collections"),
     area!("conflict"),
@@ -2389,7 +2390,9 @@ mod tests {
 
     /// What English messages say that is the name of a menu, an item or a button, but is not:
     /// the message, and the key of the title its words happen to be.
-    const NOT_A_MENU_NAME: [(&str, &str); 10] = [
+    const NOT_A_MENU_NAME: [(&str, &str); 11] = [
+        // An item itself, of the menu bar of macOS.
+        ("app-menu-updates", "view-update"),
         // The Japanese encoding, not the key that is held.
         ("text-encoding-japanese", "view-winx-escape-shift"),
         // Windows' own Settings, and macOS's System Settings.

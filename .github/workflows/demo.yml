@@ -368,6 +368,76 @@ jobs:
           [ ! -e "$agent" ] || { echo "::error::the launch agent of a deleted data folder is still there"; exit 1; }
           launchctl bootout "gui/$UID/$label" || true
 
+      - name: Try the menu and the end of the app on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ident() { sed -n "s/^pub const $1: &str = \"\(.*\)\";\$/\1/p" crates/rf-core/src/identity.rs; }
+          app_name=$(ident DISPLAY_NAME)
+          scheme=$(ident URL_SCHEME)
+          work=$(mktemp -d "$RUNNER_TEMP/rf-end.XXXXXX")
+          ditto "dist/$PACKAGE/$app_name.app" "$work/$app_name.app"
+          app=$work/$app_name.app
+          exe=$app/Contents/MacOS/raccoon-finder
+          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
+          pid() { pgrep -f "^$exe" | head -1 || true; }
+          # Another program asks the app to end, as ⌘Q and the Dock do.
+          quit() { osascript -e "tell application \"$app\" to quit"; }
+          ended() { for _ in $(seq 20); do [ -z "$(pid)" ] && return; sleep 1; done; return 1; }
+          to_app() { osascript -e "tell application \"System Events\" to tell (first process whose unix id is $(pid)) to $1"; }
+          started() {
+            open -a "$app" "$@"
+            for _ in $(seq 30); do [ -n "$(pid)" ] && break; sleep 1; done
+            [ -n "$(pid)" ] || { echo "::error::the app did not start"; exit 1; }
+            sleep 8
+          }
+          mkdir "$work/from" "$work/to"
+          echo new > "$work/from/a.txt"
+          echo old > "$work/to/a.txt"
+
+          started "$work/to"
+          if items=$(to_app 'get name of every menu item of menu 1 of menu bar item 2 of menu bar 1'); then
+            echo "the app menu: $items"
+            for item in "About $app_name" "Check for Updates…" "Services" "Hide $app_name" "Hide Others" "Show All" "Quit $app_name"; do
+              case ", $items, " in *", $item, "*) ;; *) echo "::error::the app menu has no $item"; exit 1 ;; esac
+            done
+            echo "the menu bar: $(to_app 'get name of every menu bar item of menu bar 1')"
+          else
+            echo "::warning::the menu bar could not be read"
+          fi
+          # Nothing runs: the app ends at once.
+          quit || echo "quit: $?"
+          ended || { echo "::error::the app did not end"; exit 1; }
+
+          # A copy that waits for an answer, the name being there already: the app asks before it ends.
+          started "$work/to"
+          first=$(pid)
+          open "$scheme://open?select=$work/from/a.txt"
+          sleep 3
+          if to_app 'set frontmost to true' && to_app 'keystroke "c" using command down'; then
+            sleep 2
+            open -a "$app" "$work/to"
+            sleep 3
+            to_app 'keystroke "v" using command down'
+            sleep 4
+            screencapture -x "$work/asked.png" || true
+            echo "the copy left: $(cat "$work/to/a.txt"), $(ls "$work/to")"
+            find "$HOME/Library/Application Support/$(ident BUNDLE_ID)" -name 'jobs.journal' -exec ls -l {} +
+            quit || echo "quit: $?"
+            sleep 5
+            if [ "$(pid)" = "$first" ]; then
+              echo "the app asks first"
+            else
+              echo "::error::the app ended while a copy waited for its answer"
+              exit 1
+            fi
+          else
+            echo "::warning::no keys could be pressed in the app"
+          fi
+          kill "$first" 2> /dev/null || true
+          ended || kill -9 "$first"
+
       - name: Package (Linux)
         if: runner.os == 'Linux'
         shell: bash

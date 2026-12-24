@@ -34,6 +34,11 @@
 //! of high contrast named by `GTK_THEME` (GNOME's own switch is a dconf setting, which takes
 //! D-Bus or a file to read: not looked at). It reads a setting and returns at once: the UI thread
 //! may call it, as the window starts and as the system's colors change, never per frame.
+//!
+//! On macOS the app has a menu bar too, whose first menu is the app's ([`AppMenu`]): what it says of
+//! itself, the services, hiding and quitting. The menu that Slint makes for each window has these in
+//! English alone. And the system asks an app to quit in one way for ⌘Q, that menu, the Dock and
+//! other programs: [`ask_before_ending`] has the app answer.
 
 use std::io;
 use std::time::Duration;
@@ -46,6 +51,8 @@ use self::macos as imp;
 #[cfg(not(target_os = "macos"))]
 use self::xdg_or_toast as imp;
 
+#[cfg(target_os = "macos")]
+mod app_menu;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -112,6 +119,77 @@ pub fn may_start_again_at_login(may: bool) {
     imp::may_start_again_at_login(may);
     #[cfg(not(target_os = "macos"))]
     let _ = may;
+}
+
+/// Asks `may_end` when the system wants the app to quit (macOS): ⌘Q, 종료 of the app's menu and of the
+/// Dock, another program. With `false` the app goes on, and `may_end` has seen to what comes next. A
+/// user who signs out, restarts or shuts down is not held up: the app ends then without being asked.
+/// To be called once, on the thread of the event loop, before that runs and after it is made. Nothing
+/// elsewhere, where nothing but the app itself ends it that way.
+pub fn ask_before_ending(may_end: impl Fn() -> bool + 'static) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let asks = app_menu::ask_before_ending(std::rc::Rc::new(may_end));
+    #[cfg(not(target_os = "macos"))]
+    let asks = {
+        let _ = may_end;
+        Ok(())
+    };
+    asks
+}
+
+/// What the items of the app's menu say ([`AppMenu`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppMenuWords {
+    /// Opens the system's panel with the app's name, version and copyright.
+    pub about: String,
+    /// [`AppMenuItem::Updates`], where the app looks for newer versions.
+    pub updates: Option<String>,
+    /// The services other programs offer.
+    pub services: String,
+    pub hide: String,
+    pub hide_others: String,
+    pub show_all: String,
+    /// [`AppMenuItem::Remove`], where the app can remove itself.
+    pub remove: Option<String>,
+    pub quit: String,
+}
+
+/// An item of the app's menu that the app carries out; the system does the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppMenuItem {
+    /// Looks for a newer version now.
+    Updates,
+    /// Removes the app and what it wrote.
+    Remove,
+}
+
+/// The app's menu in the menu bar of macOS. Elsewhere there is none.
+#[derive(Debug)]
+pub struct AppMenu {
+    #[cfg(target_os = "macos")]
+    menu: app_menu::AppMenu,
+}
+
+impl AppMenu {
+    /// The menu with `words`, which does not show yet; `on_chosen` hears of the app's own items, on
+    /// this thread, the event loop's. `None` on another system, and off that thread.
+    pub fn new(words: &AppMenuWords, on_chosen: impl Fn(AppMenuItem) + 'static) -> Option<AppMenu> {
+        #[cfg(target_os = "macos")]
+        let menu = app_menu::AppMenu::new(words, Box::new(on_chosen)).map(|menu| AppMenu { menu });
+        #[cfg(not(target_os = "macos"))]
+        let menu = {
+            let _ = (words, on_chosen);
+            None
+        };
+        menu
+    }
+
+    /// Has the menu be the menu bar's, unless it is: each window of Slint's puts one of its own there
+    /// as it becomes the active one. Cheap enough for every turn of the event loop.
+    pub fn put(&self) {
+        #[cfg(target_os = "macos")]
+        self.menu.put();
+    }
 }
 
 /// Hears of a window that has left the full screen, until it is dropped ([`after_full_screen`]).

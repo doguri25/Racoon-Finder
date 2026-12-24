@@ -18,9 +18,10 @@
 //! settings are written, the engine shuts down, then the questions are released). Nor is the
 //! tray offered while every job is paused or waits behind a paused one, or while something
 //! waits for the user. 끝내기 while jobs run brings the window back with the question before the
-//! app ends, without the tray this time. macOS's ⌘Q and the Dock's 종료 do not come here: the
-//! system ends the app, which runs its end without the question (`controller::end_at_exit`),
-//! so the jobs stop and the next start offers them again. A second start of the app shows the
+//! app ends, without the tray this time. macOS's ⌘Q and the Dock's 종료 ask the same way
+//! (`controller::app_menu`); only the end of the user's session ends the app without the question
+//! (`controller::end_at_exit`), so that the jobs stop and the next start offers them again. A
+//! second start of the app shows the
 //! window too ([`AppState::show_asked`], module `instance`), and so does a tray icon the window
 //! could not make ([`AppState::tray_unavailable`]), which the window then never hides behind.
 //!
@@ -302,6 +303,12 @@ impl AppState {
     /// comes back from behind the tray icon, or to the front.
     pub fn show_asked(&mut self) -> Vec<Effect> {
         self.come_back()
+    }
+
+    /// Whether the app asks before it ends ([`AppState::quit_asked`]): jobs run, and it does not end
+    /// already.
+    pub fn asks_before_end(&self) -> bool {
+        !self.quitting && self.jobs.active() > 0
     }
 
     /// The app is asked to end with every window: 끝내기 (Ctrl+Q, 보기 ▸ 배치 ▸ 끝내기) or the

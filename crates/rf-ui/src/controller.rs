@@ -139,6 +139,7 @@ use crate::{
     JobWindow, MainWindow, RecentRowView, StatusFit, TabDrop, VisitEntry, open, words,
 };
 
+mod app_menu;
 mod archive;
 mod asked;
 mod beside;
@@ -175,6 +176,7 @@ mod update;
 mod viewer;
 mod winx;
 
+pub use app_menu::follow_app_menu;
 pub use asked::{MOST_PLACES, hear_others};
 use clipboard::{Clipper, Done, OsClipboard};
 use collections::KeptCollections;
@@ -695,8 +697,8 @@ pub fn found_places() -> Vec<Place> {
 
 /// The app's end when the event loop ends under the app, called from the loop's `exiting`
 /// ([`crate::run`]). On macOS, ⌘Q, the app menu's 종료 and the Dock's 종료 make the system end
-/// the process right after that (`terminate:`; winit 0.30 has no `applicationShouldTerminate:`
-/// to stop it), so nothing after the loop runs. Waits for the end of the window's close button
+/// the process right after that (`terminate:`), so nothing after the loop runs: with no job running,
+/// for which the app asks first ([`app_menu::may_end`]), and as the user signs out. Waits for the end of the window's close button
 /// when it is under way; else does that end without its question (the settings written, the
 /// engine shut down, the questions released) and waits for it. The jobs under way are stopped
 /// as at any other end, and the next start offers them again. Nothing when there is no

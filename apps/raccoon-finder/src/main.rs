@@ -13,6 +13,8 @@
 
 #[cfg(test)]
 mod bundle_files;
+#[cfg(test)]
+mod cask;
 mod cleanup;
 mod earlier;
 #[cfg(test)]

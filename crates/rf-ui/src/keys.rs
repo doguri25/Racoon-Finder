@@ -1354,7 +1354,7 @@ static MACOS: &[(Chord, Command)] = &[
     (c('n', CMD), C::NewWindow),
     (c('w', CMD_SHIFT), C::CloseWindow),
     // 끝내기 has no key here: ⌘Q is the app menu's 종료, which AppKit takes before the window
-    // sees the key, and which ends the app with every window kept (`controller::end_at_exit`).
+    // sees the key, and which does the same (`controller::app_menu`).
     // Finder has no keys to move a tab. The browsers' ⌃⇧⇞ and ⌃⇧⇟ are fn⌃⇧↑ and fn⌃⇧↓ on a
     // Mac keyboard, which macOS 15 takes to arrange windows; ⇧⌘← and ⇧⌘→ are free, on every
     // layout, and a text field that has the keys keeps them for selecting.

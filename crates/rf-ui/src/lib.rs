@@ -352,7 +352,8 @@ fn files_of(paths: &rf_core::AppPaths, settings: &settings::Settings) -> files::
 /// makes the windows the app showed before the loop), each window goes where it was when the app
 /// last ended, on the screens there are now ([`controller::place_window`], LAY-07); so do, as
 /// they show, the windows a start at sign-in left hidden (`about_to_wait`, before Slint makes
-/// them, [`controller::place_shown`]); and as it ends, the app's end runs ([`controller::end_at_exit`]): on macOS the system may end the
+/// them, [`controller::place_shown`]), when the menu bar of macOS gets the app's menu too
+/// ([`controller::follow_app_menu`]); and as it ends, the app's end runs ([`controller::end_at_exit`]): on macOS the system may end the
 /// process right after the loop's `exiting`, before [`run`] goes on.
 struct LoopHooks;
 
@@ -370,6 +371,7 @@ impl slint::winit_030::CustomApplicationHandler for LoopHooks {
         event_loop: &slint::winit_030::winit::event_loop::ActiveEventLoop,
     ) -> slint::winit_030::EventResult {
         controller::place_shown(event_loop);
+        controller::follow_app_menu();
         slint::winit_030::EventResult::Propagate
     }
 

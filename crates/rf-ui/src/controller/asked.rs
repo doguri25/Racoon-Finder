@@ -21,8 +21,10 @@ pub const MOST_PLACES: usize = 20;
 
 /// Hears what other programs ask of the app for as long as the [`Listening`] lives. What the app
 /// was started for comes before its windows show their folders, and waits for them
-/// ([`Controller::open_request`]).
+/// ([`Controller::open_request`]). That the system asks the app to quit is heard for the app's life
+/// ([`super::app_menu::may_end`]): without it the app ends without a question.
 pub fn hear_others() -> io::Result<Listening> {
+    let _ = rf_platform::desktop::ask_before_ending(super::app_menu::may_end);
     listen(|asked| {
         // Posted: the program that asks waits until this returns, and what the app was started for
         // comes while it is still starting. Once the loop has ended there is nothing to open in.
