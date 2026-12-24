@@ -3,6 +3,7 @@
 mod ahead;
 mod away;
 mod check;
+mod compose;
 mod delete;
 mod desk;
 mod file;
@@ -238,6 +239,7 @@ fn run(ctx: &mut Ctx<'_>, spec: &JobSpec) {
         JobSpec::Delete(delete) => delete::run_delete(ctx, delete),
         JobSpec::DeleteCopies(copies) => delete::run_delete_copies(ctx, copies),
         JobSpec::Rename { from, to } => simple::run_rename(ctx, from, to),
+        JobSpec::ComposeNames { items, inside } => compose::run_compose(ctx, items, *inside),
         JobSpec::Create { parent, name, kind } => simple::run_create(ctx, parent, name, *kind),
         JobSpec::MakeLink { links } => link::run_make_links(ctx, links),
         JobSpec::Pack(pack) => pack::run_pack(ctx, pack),

@@ -187,6 +187,7 @@ fn specs_roundtrip_through_json() {
         errors: ErrorPolicy::Ask,
         symlinks: SymlinkMode::Follow,
         verify: Verify::Sha256,
+        compose: true,
     };
     let specs = [
         JobSpec::Transfer(

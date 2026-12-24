@@ -13,7 +13,7 @@ mod mover;
 mod put;
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io;
 use std::ops::ControlFlow;
@@ -30,14 +30,14 @@ use self::crew::{Crew, Taken};
 use self::mover::move_entry;
 use super::file::{Dressed, Source, check_link, copy_again, copy_file, give_extras, name_made};
 use super::repack;
-use super::scan::{Plan, Planned, follow_link, follows_links, scan_transfer};
+use super::scan::{Plan, Planned, follow_link, follows_links, name_there, scan_transfer};
 use super::{
     At, Attempt, Ctx, Failed, Identity, Level, Parent, Temp, fold_path, folder_identity,
     folder_to_check, link_loop, too_deep,
 };
 use crate::conflict::{Conflict, ConflictAction, Decision, decide};
 use crate::naming::{MAX_NUMBERED, numbered_name};
-use crate::preflight::{FsKind, IssueKind, check_name, check_path_len};
+use crate::preflight::{FsKind, IssueKind, check_name, check_path_len, fold_name};
 use crate::report::{FailureReason, Stage};
 use crate::spec::{ConflictPolicy, ErrorPolicy, TransferMode, TransferSpec};
 use crate::undo::{CopiedBy, CreatedItem, MovedItem, UndoRecord};
@@ -104,6 +104,7 @@ pub(crate) fn run_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) {
             blocked: Rc::clone(&plan.blocked),
             fs: planned.fs,
             moving,
+            joins: planned.joins,
         };
         let (source, target) = (&planned.item.source, &planned.item.target);
         if plan.moved_as_copy && targets_itself(ctx, planned) {
@@ -254,6 +255,30 @@ struct Walk {
     fs: FsKind,
     /// Whether the job takes away what it has put at its target.
     moving: bool,
+    /// Whether the split letters of names are joined at the target.
+    joins: bool,
+}
+
+impl Walk {
+    /// Sees to it that the job knows what it puts at its targets itself, when two of `children`,
+    /// the items of one folder, get one name there because their letters are joined: the second
+    /// never overwrites the first (see [`Ctx::policy_at`]).
+    fn mind_joined(&self, ctx: &mut Ctx<'_>, children: &[Entry]) {
+        if !self.joins || ctx.own_items.is_some() {
+            return;
+        }
+        let split = children
+            .iter()
+            .any(|child| rf_vfs::composed(&child.name).is_some());
+        let mut seen = HashSet::new();
+        if split
+            && children
+                .iter()
+                .any(|child| !seen.insert(fold_name(&name_there(&child.name, true), self.fs)))
+        {
+            ctx.watch_own_items();
+        }
+    }
 }
 
 /// Where one item goes.
@@ -769,6 +794,7 @@ fn transfer_dir(
             log.begun.push(opened.path.clone());
         }
     }
+    walk.mind_joined(ctx, &opened.children);
     let folder = if opened.made { Folder::Made } else { to.folder };
     let here = level.enter(opened.identity);
     let held = opened.children.len();
@@ -777,14 +803,8 @@ fn transfer_dir(
         .as_mut()
         .map(|load| load.enter(source, entry, &opened.path, opened.made, held));
     for child in opened.children {
-        let Some((child_source, child_target, child_planned)) = child_paths(
-            ctx,
-            walk.errors,
-            source,
-            &opened.path,
-            to.planned,
-            &child.name,
-        )?
+        let Some((child_source, child_target, child_planned)) =
+            child_paths(ctx, walk, source, &opened.path, to.planned, &child.name)?
         else {
             continue;
         };
@@ -837,32 +857,34 @@ fn leave_dir(ctx: &mut Ctx<'_>, ended: &Ended, log: &mut Log) {
 /// The source, target and planned target of the child `name` of the folder `source`, whose
 /// children go to `path` and were planned to go to `planned`. A name that cannot be joined
 /// to one of them fails the child, as `Stage::Read` on the source side and as `Stage::Write`
-/// on the target side: `Continue(None)`, or `Break` once that stops the job.
+/// on the target side: `Continue(None)`, or `Break` once that stops the job. At the target its
+/// name is the one `walk` gives it (see [`name_there`]).
 fn child_paths(
     ctx: &mut Ctx<'_>,
-    errors: ErrorPolicy,
+    walk: &Walk,
     source: &VPath,
     path: &VPath,
     planned: &VPath,
     name: &OsStr,
 ) -> ControlFlow<(), Option<(VPath, VPath, VPath)>> {
+    let there = name_there(name, walk.joins);
     let child_source = match source.join(name) {
         Ok(child) => child,
         Err(error) => {
             // No path names the child on the source side; the error names it.
-            let named = path.join(name).ok();
+            let named = path.join(&there).ok();
             let target = named.as_ref().unwrap_or(path);
-            let failed = ctx.attempt(errors, Some(source), Some(target), |_| {
+            let failed = ctx.attempt(walk.errors, Some(source), Some(target), |_| {
                 Err::<(), _>(Failed::new(Stage::Read, error.clone().into()))
             });
             flow(&failed)?;
             return ControlFlow::Continue(None);
         }
     };
-    match (path.join(name), planned.join(name)) {
+    match (path.join(&there), planned.join(&there)) {
         (Ok(target), Ok(planned)) => ControlFlow::Continue(Some((child_source, target, planned))),
         (Err(error), _) | (_, Err(error)) => {
-            let failed = ctx.attempt(errors, Some(&child_source), Some(path), |_| {
+            let failed = ctx.attempt(walk.errors, Some(&child_source), Some(path), |_| {
                 Err::<(), _>(Failed::new(Stage::Write, error.clone().into()))
             });
             flow(&failed)?;

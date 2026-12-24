@@ -98,6 +98,10 @@ impl UndoRecord {
                 ends.chain(created_dirs).chain(removed_dirs).collect()
             }
             UndoRecord::Renamed { from, to } => vec![from, to],
+            UndoRecord::RenamedMany { items } => items
+                .iter()
+                .flat_map(|item| [&item.from, &item.to])
+                .collect(),
             UndoRecord::Created { path, .. } | UndoRecord::Removed { path, .. } => vec![path],
             UndoRecord::Trashed { items } => {
                 let ends = items
@@ -164,6 +168,12 @@ pub enum UndoRecord {
         from: VPath,
         to: VPath,
     },
+    /// Items that got other names, each in its own folder, in the order they got them: an undo goes
+    /// the other way round. The paths are those of that moment, so that of a folder and what is in it
+    /// that both got names, what came first has the older path of the other.
+    RenamedMany {
+        items: Vec<MovedItem>,
+    },
     Created {
         path: VPath,
         kind: CreateKind,
@@ -193,11 +203,12 @@ pub enum UndoRecord {
 
 impl UndoRecord {
     /// The number of items the record covers: the length of its list for a copy, a move, a
-    /// trash, a restore and for links, and 1 for the others.
+    /// trash, a restore, for links and for many names, and 1 for the others.
     pub fn item_count(&self) -> usize {
         match self {
             Self::Copied { created, .. } => created.len(),
             Self::Moved { moves, .. } => moves.len(),
+            Self::RenamedMany { items } => items.len(),
             Self::Trashed { items } | Self::Restored { items } => items.len(),
             Self::LinksMade { at: links } | Self::LinksRemoved { links } => links.len(),
             Self::Renamed { .. } | Self::Created { .. } | Self::Removed { .. } => 1,

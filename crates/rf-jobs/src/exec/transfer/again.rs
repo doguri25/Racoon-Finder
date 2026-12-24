@@ -12,6 +12,7 @@ use super::{Place, Walk, existing_at, holds, is_same_item};
 use crate::conflict::{Decision, MTIME_TOLERANCE, decide};
 use crate::copies::{Compared, same_file};
 use crate::exec::file::Source;
+use crate::exec::scan::joined;
 use crate::exec::{At, COPY_CHUNK, Ctx, Failed};
 use crate::report::Stage;
 use crate::spec::{Resumes, TransferItem};
@@ -174,9 +175,10 @@ pub(super) fn is_newer_than_job(
         at.and_then(|at| at.checked_add(FILE_CLOCK_LAG))
             .is_some_and(|at| at >= again.since)
     };
-    // Two items of a move that go to one name: what the first run moved cannot be told where the disk
-    // does not say when a file changed.
-    since(changed) || since(existing.modified) || (walk.moving && ctx.own_items.is_some())
+    // Two items of a move that go to one name, or did before the first run moved one of them: what
+    // that moved cannot be told where the disk does not say when a file changed.
+    let of_two = ctx.own_items.is_some() || (walk.joins && changed.is_none());
+    since(changed) || since(existing.modified) || (walk.moving && of_two)
 }
 
 /// Whether the file `path` of `dst` holds what `from` does. What is read counts as work on `from`,
@@ -239,9 +241,14 @@ fn fill(reader: &mut (impl Read + ?Sized), buffer: &mut [u8]) -> io::Result<usiz
 }
 
 /// Where an earlier run of a move has put the item of the job `item`: its source is gone, from a
-/// folder that is still there, and something is at its target. `None` when it is still to be moved, or
-/// gone without a trace.
-pub(in crate::exec) fn was_moved(ctx: &Ctx<'_>, item: &TransferItem) -> Option<VPath> {
+/// folder that is still there, and something is at its target, under a name with its letters joined if
+/// the job may have joined them (`compose`). `None` when it is still to be moved, or gone without a
+/// trace.
+pub(in crate::exec) fn was_moved(
+    ctx: &Ctx<'_>,
+    item: &TransferItem,
+    compose: bool,
+) -> Option<VPath> {
     let again = ctx.runs.again.as_ref()?;
     let src = ctx.provider(&item.source).ok()?;
     // The folder of a drive that is not there now is gone too.
@@ -253,7 +260,8 @@ pub(in crate::exec) fn was_moved(ctx: &Ctx<'_>, item: &TransferItem) -> Option<V
         return None;
     }
     let named = again.name_of(&item.source, &item.target);
-    let mut places = named.into_iter().chain([&item.target]);
+    let whole = if compose { joined(&item.target) } else { None };
+    let mut places = named.into_iter().chain([&item.target]).chain(&whole);
     places
         .find(|path| ctx.provider(path).and_then(|dst| dst.stat(path)).is_ok())
         .cloned()

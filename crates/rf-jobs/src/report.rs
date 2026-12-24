@@ -561,9 +561,11 @@ pub fn retry_spec(original: &JobSpec, failed: &[ItemFailure]) -> Option<JobSpec>
                 .collect();
             (!items.is_empty()).then_some(JobSpec::DeleteFromTrash { items })
         }
-        JobSpec::Rename { .. } | JobSpec::Create { .. } | JobSpec::Pack(_) | JobSpec::Undo(_) => {
-            (!failed.is_empty()).then(|| original.clone())
-        }
+        JobSpec::Rename { .. }
+        | JobSpec::ComposeNames { .. }
+        | JobSpec::Create { .. }
+        | JobSpec::Pack(_)
+        | JobSpec::Undo(_) => (!failed.is_empty()).then(|| original.clone()),
     }
 }
 
@@ -908,6 +910,7 @@ mod tests {
             errors: ErrorPolicy::Abort,
             symlinks: SymlinkMode::Follow,
             verify: Verify::Sha256,
+            compose: true,
         }
     }
 

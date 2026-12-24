@@ -370,6 +370,12 @@ fn default_lanes_keep_quick_jobs_off_the_main_lane() {
         LaneId::QUICK
     );
     assert_eq!(DefaultLanes.lane(&copy(&[], &f.dst)), LaneId::MAIN);
+    // Joining the letters of names is quick, unless it has to look for them.
+    for (inside, lane) in [(false, LaneId::QUICK), (true, LaneId::MAIN)] {
+        let items = vec![v(&f.dst)];
+        let spec = JobSpec::ComposeNames { items, inside };
+        assert_eq!(DefaultLanes.lane(&spec), lane);
+    }
     let del = JobSpec::Delete(DeleteSpec {
         paths: vec![],
         method: DeleteMethod::Trash,

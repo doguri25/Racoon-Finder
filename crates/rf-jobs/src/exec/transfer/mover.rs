@@ -626,18 +626,13 @@ fn move_dir(
             to: opened.path.clone(),
         });
     }
+    walk.mind_joined(ctx, &opened.children);
     let folder = if opened.made { Folder::Made } else { to.folder };
     let here = level.enter(None);
     let origin = Rc::new(Origin::new(source.clone(), before, parent.cloned()));
     for child in opened.children {
-        let Some((child_source, child_target, child_planned)) = child_paths(
-            ctx,
-            walk.errors,
-            source,
-            &opened.path,
-            to.planned,
-            &child.name,
-        )?
+        let Some((child_source, child_target, child_planned)) =
+            child_paths(ctx, walk, source, &opened.path, to.planned, &child.name)?
         else {
             stays(Some(&origin));
             continue;

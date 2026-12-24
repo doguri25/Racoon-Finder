@@ -114,6 +114,13 @@ pub struct TransferOptions {
     /// `Verify::No` is not written, so a spec from before this was kept reads as one.
     #[serde(default, skip_serializing_if = "Verify::is_no")]
     pub verify: Verify,
+    /// Whether the split letters of a name ([`rf_vfs::composed`]) are joined in the name its copy
+    /// gets on a file system that Windows uses, where most programs show them one by one. A move
+    /// within one volume renames, and keeps every name as it is; so does a copy put next to the
+    /// item it is made of. `false` is not written, so a spec from before this was kept reads as
+    /// one.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub compose: bool,
 }
 
 /// One source and the final path it ends up at.
@@ -404,6 +411,14 @@ pub enum JobSpec {
         from: VPath,
         to: VPath,
     },
+    /// Joins the split letters of the names of `items` (I18N-04, [`composed`](rf_vfs::composed)) and,
+    /// with `inside`, of everything in the folders among them. Nothing is ever replaced: an item whose
+    /// joined name is taken keeps its own and fails with `AlreadyExists`. Its kind is
+    /// [`JobKind::Rename`], and the report's undo record is [`UndoRecord::RenamedMany`].
+    ComposeNames {
+        items: Vec<VPath>,
+        inside: bool,
+    },
     Create {
         parent: VPath,
         name: OsString,
@@ -525,7 +540,7 @@ impl JobSpec {
             Self::Delete(_) | Self::DeleteCopies(_) | Self::DeleteFromTrash { .. } => {
                 JobKind::Delete
             }
-            Self::Rename { .. } => JobKind::Rename,
+            Self::Rename { .. } | Self::ComposeNames { .. } => JobKind::Rename,
             Self::Create { .. } => JobKind::Create,
             Self::MakeLink { .. } => JobKind::Link,
             Self::Pack(_) => JobKind::Pack,
@@ -587,7 +602,8 @@ impl JobSpec {
     /// Whether the job writes a journal. A rename or a create is one atomic step and needs
     /// none; a transfer or a delete works through many items one by one and keeps one, and so
     /// does an undo, which may move, copy or trash as many, and a job that makes several
-    /// links. A link job leaves no temporary file for recovery to remove; its journal lines let
+    /// links or joins the letters of many names. A link job leaves no temporary file for recovery to
+    /// remove; its journal lines let
     /// the next start say that it was cut off. Run again, it numbers the links that were made
     /// already, as a copy under `ConflictPolicy::AutoRename` does. The jobs on the trash keep
     /// none: each item is one rename or one delete, and what a crash cut off is seen in the trash
@@ -598,6 +614,7 @@ impl JobSpec {
             Self::Delete(_)
             | Self::DeleteCopies(_)
             | Self::MakeLink { .. }
+            | Self::ComposeNames { .. }
             | Self::Pack(_)
             | Self::Undo(_) => true,
             _ => false,

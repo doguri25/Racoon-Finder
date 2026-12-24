@@ -71,7 +71,7 @@
 
 ### Task 3: 합치는 규칙과 작업
 
-**Files:** Modify `crates/rf-vfs/src/{names,lib}.rs`, `crates/rf-vfs/src/local/ops.rs`, `crates/rf-jobs/src/{spec,undo,journal,engine,report}.rs`, `crates/rf-jobs/src/exec/{mod,undo,repack}.rs`. Create `crates/rf-jobs/src/exec/compose.rs`, `crates/rf-jobs/tests/compose.rs`.
+**Files:** Modify `crates/rf-vfs/src/{names,lib}.rs`, `crates/rf-jobs/src/{spec,undo,journal,engine,claims,report,testkit}.rs`, `crates/rf-jobs/src/exec/{away,mod,undo}.rs`. Create `crates/rf-jobs/src/exec/compose.rs`, `crates/rf-jobs/tests/compose.rs`.
 
 **Interfaces:**
 - Produces: `rf_vfs::composed(name: &OsStr) -> Option<OsString>`(바뀔 것이 없거나 유니코드가 아니면 `None`; ASCII 이름은 훑기만 한다)
@@ -79,20 +79,22 @@
 - Produces: `UndoRecord::RenamedMany { items: Vec<MovedItem> }`: 바꾼 순서대로 적고, 거꾸로 되돌린다. 그 사이에 바뀐 것은 건드리지 않고 알린다.
 - 이름이 겹치면 `FailureReason`은 있는 `AlreadyExists`의 것을 쓴다.
 
-- [ ] **Step 1: 시험을 먼저 쓴다.** `rf-vfs`의 `jamo_are_joined`(`한글`, 받침 없는 것, 옛한글은 그대로), `what_is_whole_stays`(호환 한자, `가`, `é`, 이모지), `marks_are_joined`(`é`, `が`); `tests/compose.rs`의 `a_tree_is_composed_from_the_inside`, `only_the_items_when_not_inside`, `a_name_that_is_taken_is_left_and_told`, `both_forms_in_one_folder_are_both_kept`, `one_undo_brings_every_name_back`, `a_cancelled_job_can_be_undone`, `a_job_that_was_cut_off_does_the_rest`, `an_item_of_an_archive_is_refused`; macOS의 CI에서 `the_letters_change_on_a_disk_that_takes_both_for_one`.
-- [ ] **Step 2:** 구현하고 통과시킨다. 앞 버전의 저널은 `format_1_is_pinned`에 새 줄로 더한다. 커밋 `feat: a job that joins the letters of split names`.
+- [x] **Step 1: 시험을 먼저 쓴다.** `rf-vfs`의 `jamo_are_joined`(`한글`, 받침 없는 것, 옛한글은 그대로), `what_is_whole_stays`(호환 한자, `가`, `é`, 이모지), `marks_are_joined`(`é`, `が`); `tests/compose.rs`의 `a_tree_is_composed_from_the_inside`, `only_the_items_when_not_inside`, `a_name_that_is_taken_is_left_and_told`, `both_forms_in_one_folder_are_both_kept`, `one_undo_brings_every_name_back`, `a_cancelled_job_can_be_undone`, `a_job_that_was_cut_off_does_the_rest`, `an_item_of_an_archive_is_refused`; macOS의 CI에서 `the_letters_change_on_a_disk_that_takes_both_for_one`.
+- [x] **Step 2:** 구현하고 통과시킨다. 저널의 모양은 `what_joins_the_letters_of_names_is_pinned`가 지킨다. 커밋 `feat: a job that joins the letters of split names`.
 
 ### Task 4: 복사할 때 합치기
 
-**Files:** Modify `crates/rf-jobs/src/spec.rs`, `crates/rf-jobs/src/preflight.rs`, `crates/rf-jobs/src/exec/{scan,transfer}.rs`, `crates/rf-jobs/src/exec/transfer/{mover,again,crew}.rs`. Test `crates/rf-jobs/tests/compose.rs`.
+**Files:** Modify `crates/rf-jobs/src/{spec,testkit}.rs`, `crates/rf-jobs/src/exec/{scan,transfer,undo}.rs`, `crates/rf-jobs/src/exec/transfer/{mover,again,put}.rs`. Create `crates/rf-jobs/tests/compose_copy.rs`.
 
 **Interfaces:**
 - Consumes: Task 3의 `composed`.
-- Produces: `TransferOptions::compose: bool`(처음 값 `false`는 적지 않는다). `Walk::name_there(&self, name: &OsStr) -> Cow<OsStr>`가 대상의 이름을 만드는 단 하나의 자리다. 대상 볼륨의 `FsKind`가 NTFS, ReFs, Fat32, ExFat, Smb일 때만 합친다.
+- Produces: `TransferOptions::compose: bool`(처음 값 `false`는 적지 않는다). `exec::scan::name_there(name: &OsStr, joins: bool) -> Cow<OsStr>`가 대상의 이름을 만드는 단 하나의 자리다. 대상 볼륨의 `FsKind`가 NTFS, ReFs, Fat32, ExFat, Smb일 때만 합친다.
 - 고른 항목의 대상(`TransferItem::target`)도 작업이 시작할 때 합친다. 미리 살피기(이름의 길이, 겹치는 두 이름)는 합친 이름으로 한다. 이어 하는 작업은 같은 옵션으로 같은 이름을 만든다.
+- 옵션이 켜진 복사는 언제나 합친 이름을 쓴다. 예전에 풀어진 이름으로 복사해 둔 것이 대상에 있으면 그것은 그대로 옆에 남고, 꼬리표로 알아볼 수 있다: 이름이 다른 파일이므로 덮어쓸지 묻지도 않는다.
+- 원본 옆에 만드는 사본은 풀어진 이름에 번호를 붙인다: 거기서 합치면 번호 없이 똑같아 보이는 두 이름이 된다.
 
-- [ ] **Step 1: 시험을 먼저 쓴다.** `a_copy_to_a_windows_disk_joins_names`(가짜 볼륨 이름으로), `a_copy_to_another_disk_keeps_them`, `a_move_within_a_disk_keeps_them`, `two_forms_that_become_one_meet_the_rule`(묻기, 건너뛰기, 번호, 덮어쓰기), `a_job_that_was_cut_off_knows_its_files`, `a_small_file_in_a_group_is_joined_too`.
-- [ ] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: copies can join the letters of split names`.
+- [x] **Step 1: 시험을 먼저 쓴다.** `a_copy_to_a_windows_disk_joins_names`(가짜 볼륨 이름으로), `a_copy_to_another_disk_keeps_them`, `a_move_within_a_disk_keeps_them`, `two_forms_that_become_one_meet_the_rule`(묻기, 건너뛰기, 번호, 덮어쓰기), `a_job_that_was_cut_off_knows_its_files`, `a_small_file_in_a_group_is_joined_too`.
+- [x] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: copies can join the letters of split names`.
 
 ### Task 5: 화면
 

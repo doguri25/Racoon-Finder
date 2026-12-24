@@ -19,7 +19,7 @@ use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath};
 use rf_vfs::{Deleted, Provider, TrashStamp};
 
 use super::delete::{deleted_not_trashed, sent_stamp, trash_one};
-use super::{At, Attempt, Ctx, Failed, Stopped, link, repack, simple, transfer};
+use super::{At, Attempt, Ctx, Failed, Stopped, compose, link, repack, simple, transfer};
 use crate::copies::{self, Compared};
 use crate::report::{FailureReason, Stage, Totals};
 use crate::spec::{
@@ -39,6 +39,7 @@ const MOVE_BACK: TransferOptions = TransferOptions {
     errors: ErrorPolicy::Continue,
     symlinks: SymlinkMode::CopyLink,
     verify: Verify::Xxh3,
+    compose: false,
 };
 
 /// Reverses the job that left `record`:
@@ -47,6 +48,7 @@ const MOVE_BACK: TransferOptions = TransferOptions {
 /// - `Moved`: see [`undo_move`].
 /// - `Renamed`: the rename back, `to` to `from`, run as a rename job is (a taken `from` fails
 ///   it and nothing is replaced); its record renames forth again.
+/// - `RenamedMany`: see `compose::undo`, which gives each name back, the last one first.
 /// - `Created`: see [`remove_created`]. `Removed`: see [`make_again`].
 /// - `Trashed`: see [`restore`].
 /// - `LinksMade`: see `link::undo_links`, which removes only a link that is still as the job made
@@ -70,6 +72,7 @@ pub(crate) fn run_undo(ctx: &mut Ctx<'_>, record: &UndoRecord) {
             undo_move(ctx, moves, created_dirs, removed_dirs, copied_dirs);
         }
         UndoRecord::Renamed { from, to } => simple::run_rename(ctx, to, from),
+        UndoRecord::RenamedMany { items } => compose::undo(ctx, items),
         UndoRecord::Created { path, kind } => remove_created(ctx, path, *kind),
         UndoRecord::Removed { path, kind } => make_again(ctx, path, *kind),
         UndoRecord::Trashed { items } => restore(ctx, items),

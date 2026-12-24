@@ -1250,6 +1250,7 @@ mod tests {
                 errors: ErrorPolicy::Ask,
                 symlinks: SymlinkMode::Follow,
                 verify: Verify::No,
+                compose: false,
             },
             retried: false,
             to_open: false,
@@ -1309,6 +1310,26 @@ mod tests {
                 }],
             },
             r#"{"since":{"secs_since_epoch":1000000000,"nanos_since_epoch":500},"named":[{"source":"remote://p/a.txt","target":"remote://p/d/a (2).txt"}],"partials":[{"source":"remote://p/a.txt","size":9,"modified":{"secs_since_epoch":1000000000,"nanos_since_epoch":500},"temp":"remote://p/d/.rf-0000000000000001-0.rfpart","end":7,"xxh3":18446744073709551615}],"places":[{"root":"remote://p/d","id":"id of d"}],"unswept":[{"job":9,"folders":["remote://p/d"]}]}"#,
+        );
+    }
+
+    /// The job that joins the letters of names, and a transfer that does. That one that does not says
+    /// nothing of it is pinned in `format_1_is_pinned`.
+    #[test]
+    fn what_joins_the_letters_of_names_is_pinned() {
+        pinned(
+            &JobSpec::ComposeNames {
+                items: vec![remote(&["d"])],
+                inside: true,
+            },
+            r#"{"ComposeNames":{"items":["remote://p/d"],"inside":true}}"#,
+        );
+        pinned(
+            &TransferOptions {
+                compose: true,
+                ..TransferOptions::default()
+            },
+            r#"{"conflict":"Ask","errors":"Continue","symlinks":"CopyLink","compose":true}"#,
         );
     }
 
@@ -1713,6 +1734,26 @@ mod tests {
         }
     }
 
+    /// A file with every field set, and a folder without the ones it may lack.
+    fn copied_golden() -> Vec<CreatedItem> {
+        vec![
+            CreatedItem {
+                path: remote(&["d", "a.txt"]),
+                is_dir: false,
+                size: 3,
+                modified: Some(golden_time()),
+                identity: Some((1, 7)),
+            },
+            CreatedItem {
+                path: remote(&["d"]),
+                is_dir: true,
+                size: 0,
+                modified: None,
+                identity: None,
+            },
+        ]
+    }
+
     /// One undo record of every kind with every field it has, as the specs of undo jobs hold
     /// them: the one pinned literal of each kind.
     fn undo_golden() -> Vec<(UndoRecord, &'static str)> {
@@ -1729,29 +1770,12 @@ mod tests {
                 stamp: None,
             },
         ];
-        // A file with every field set, and a folder without the ones it may lack.
-        let copied = vec![
-            CreatedItem {
-                path: b.clone(),
-                is_dir: false,
-                size: 3,
-                modified: Some(golden_time()),
-                identity: Some((1, 7)),
-            },
-            CreatedItem {
-                path: d.clone(),
-                is_dir: true,
-                size: 0,
-                modified: None,
-                identity: None,
-            },
-        ];
         let (f, d_f) = (remote(&["f"]), remote(&["d", "f"]));
         let link_at = remote(&["d", "link"]);
         vec![
             (
                 UndoRecord::Copied {
-                    created: copied,
+                    created: copied_golden(),
                     overwritten: 2,
                     at: Some(golden_time()),
                     by: CopiedBy::Copy,
@@ -1777,6 +1801,15 @@ mod tests {
                     to: b.clone(),
                 },
                 r#"{"Renamed":{"from":"remote://p/a.txt","to":"remote://p/d/a.txt"}}"#,
+            ),
+            (
+                UndoRecord::RenamedMany {
+                    items: vec![MovedItem {
+                        from: b.clone(),
+                        to: remote(&["d", "b.txt"]),
+                    }],
+                },
+                r#"{"RenamedMany":{"items":[{"from":"remote://p/d/a.txt","to":"remote://p/d/b.txt"}]}}"#,
             ),
             (
                 UndoRecord::Created {
@@ -1833,15 +1866,16 @@ mod tests {
             UndoRecord::Copied { .. } => 0,
             UndoRecord::Moved { .. } => 1,
             UndoRecord::Renamed { .. } => 2,
-            UndoRecord::Created { .. } => 3,
-            UndoRecord::Removed { .. } => 4,
-            UndoRecord::Trashed { .. } => 5,
-            UndoRecord::Restored { .. } => 6,
-            UndoRecord::LinksMade { .. } => 7,
-            UndoRecord::LinksRemoved { .. } => 8,
+            UndoRecord::RenamedMany { .. } => 3,
+            UndoRecord::Created { .. } => 4,
+            UndoRecord::Removed { .. } => 5,
+            UndoRecord::Trashed { .. } => 6,
+            UndoRecord::Restored { .. } => 7,
+            UndoRecord::LinksMade { .. } => 8,
+            UndoRecord::LinksRemoved { .. } => 9,
         };
         let kinds: Vec<_> = golden.iter().map(|(record, _)| kind(record)).collect();
-        assert_eq!(kinds, (0..9).collect::<Vec<_>>());
+        assert_eq!(kinds, (0..10).collect::<Vec<_>>());
     }
 
     /// The stamp of an item a trash sent is kept through the journal: a recovered undo of that

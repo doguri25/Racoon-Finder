@@ -240,6 +240,7 @@ impl<'a> Layout<'a> {
                 blocked: Rc::clone(&plan.blocked),
                 fs: archive.fs,
                 moving,
+                joins: false,
             },
             tree: Node::new(entry, Some(archive.root.clone()), None),
             adds: Vec::new(),
@@ -399,7 +400,7 @@ impl<'a> Layout<'a> {
         };
         for child in seen.children {
             let Some((source, target, planned)) =
-                super::child_paths(ctx, self.walk.errors, &path, &to, planned, &child.name)?
+                super::child_paths(ctx, &self.walk, &path, &to, planned, &child.name)?
             else {
                 continue;
             };
@@ -679,8 +680,8 @@ impl<'a> Layout<'a> {
                 let here = level.enter(None);
                 let mut all = true;
                 for child in children {
-                    let errors = self.walk.errors;
-                    let paths = super::child_paths(ctx, errors, from, &to, planned, &child.name)?;
+                    let walk = &self.walk;
+                    let paths = super::child_paths(ctx, walk, from, &to, planned, &child.name)?;
                     all &= match paths {
                         Some((source, target, planned)) => {
                             self.shift(ctx, &source, &target, &planned, here.below())?

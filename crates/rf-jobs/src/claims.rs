@@ -100,6 +100,9 @@ impl Claims {
                     paths.written.push(of_disk(&copy.made.path));
                 }
             }
+            JobSpec::ComposeNames { items, .. } => {
+                paths.written.extend(items.iter().map(of_disk));
+            }
             JobSpec::Pack(pack) => {
                 paths.read.extend(pack.sources.iter().map(of_disk));
                 paths.written.push(of_disk(&pack.target));

@@ -1452,6 +1452,7 @@ fn retrying_the_failures_redoes_only_what_failed() {
         errors: ErrorPolicy::Continue,
         symlinks: SymlinkMode::Follow,
         verify: Verify::Blake3,
+        compose: true,
     };
     let spec = copy_of(&["a.txt", "b.txt", "c.txt"], options);
     let effects = finish(&mut state, 1, &spec, JobWork::Copy, |report| {

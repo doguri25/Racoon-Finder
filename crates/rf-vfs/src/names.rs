@@ -7,9 +7,10 @@
 //! folder views and pattern selection all go through it, each with the rule of its own system.
 
 use std::borrow::Cow;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 
 use rf_core::Os;
+use unicode_normalization::char::{canonical_combining_class, compose};
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
 /// How a file system tells two names of one folder apart.
@@ -84,6 +85,44 @@ pub fn fold_name(name: &OsStr, folding: NameFolding) -> String {
     }
 }
 
+/// `name` with its split letters joined: the jamo of a Hangul syllable (`ㅎㅏㄴ` as macOS writes `한`)
+/// and the marks after a letter. `None` when nothing in it is split, or when it is not Unicode.
+///
+/// It only joins. NFC takes some whole characters for others too, a compatibility ideograph (U+F914)
+/// for the usual one, say, which is another name to whoever gave it: those stay as they are. For
+/// Hangul the two are the same.
+pub fn composed(name: &OsStr) -> Option<OsString> {
+    let text = name.to_str()?;
+    if text.is_ascii() || is_nfc_quick(text.chars()) == IsNormalized::Yes {
+        return None;
+    }
+    let mut out: Vec<char> = Vec::with_capacity(text.len() / 3);
+    // Where in `out` the letter is that a mark joins, and the class of the last mark after it that
+    // stayed: one of the same class or a lower one is in the way.
+    let mut letter: Option<usize> = None;
+    let mut in_the_way: Option<u8> = None;
+    let mut joined = false;
+    for c in text.chars() {
+        let class = canonical_combining_class(c);
+        if let Some(at) = letter
+            && in_the_way.is_none_or(|last| last < class)
+            && let Some(whole) = compose(out[at], c)
+        {
+            out[at] = whole;
+            joined = true;
+            continue;
+        }
+        if class == 0 {
+            letter = Some(out.len());
+            in_the_way = None;
+        } else {
+            in_the_way = Some(class);
+        }
+        out.push(c);
+    }
+    joined.then(|| out.into_iter().collect::<String>().into())
+}
+
 /// The rule the local provider's own guards compare two spellings by: case everywhere, as a
 /// volume that ignores case may be mounted on any system (a file identity decides then), and
 /// the Unicode form too on macOS, whose volumes ignore it.
@@ -138,6 +177,94 @@ mod tests {
             name_text(OsStr::new(&upper), NameFolding::Case),
             upper.as_str()
         );
+    }
+
+    fn joined(name: &str) -> Option<String> {
+        composed(OsStr::new(name)).map(|name| name.into_string().unwrap())
+    }
+
+    #[test]
+    fn jamo_are_joined() {
+        assert_eq!(joined(NFD).as_deref(), Some(NFC));
+        // With no last consonant, among what is whole already, and before a dot and a number.
+        assert_eq!(
+            joined("2026 \u{1102}\u{1161}\u{1105}\u{1161} 지도 (2).png").as_deref(),
+            Some("2026 나라 지도 (2).png")
+        );
+        // A whole syllable without a last consonant, and that consonant.
+        assert_eq!(joined("가\u{11a8}").as_deref(), Some("각"));
+        // Old Hangul has no syllables of its own: it stays as it is, next to what is joined.
+        let old = "\u{1112}\u{119e}\u{11ab}";
+        assert_eq!(joined(old), None);
+        assert_eq!(
+            joined(&format!("{old}\u{1100}\u{1173}\u{11af}")),
+            Some(format!("{old}글"))
+        );
+        // Letters that belong to no syllable: a vowel alone, two consonants.
+        assert_eq!(joined("\u{1161}\u{11ab}"), None);
+        assert_eq!(joined("\u{1112}\u{1112}"), None);
+        assert_eq!(joined("ㅎㅏㄴ"), None);
+    }
+
+    #[test]
+    fn marks_are_joined() {
+        assert_eq!(joined("cafe\u{301}.txt").as_deref(), Some("café.txt"));
+        assert_eq!(joined("\u{304b}\u{3099}").as_deref(), Some("\u{304c}"));
+        // Two marks on one letter, as macOS orders them.
+        assert_eq!(joined("Vie\u{323}\u{302}t").as_deref(), Some("Vi\u{1ec7}t"));
+        // The second of two marks of one place does not go past the first.
+        assert_eq!(joined("x\u{301}\u{301}"), None);
+        assert_eq!(joined("e\u{301}\u{301}").as_deref(), Some("\u{e9}\u{301}"));
+        // A mark with no letter before it.
+        assert_eq!(joined("\u{301}a"), None);
+    }
+
+    #[test]
+    fn what_is_whole_stays() {
+        for name in [
+            "",
+            "a.txt",
+            NFC,
+            "é",
+            "👨\u{200d}👩\u{200d}👧.png",
+            // Characters that NFC takes for others: a compatibility ideograph, the Kelvin sign, a
+            // letter that is never written whole.
+            "\u{f914}",
+            "\u{212a}",
+            "\u{958}",
+        ] {
+            assert_eq!(joined(name), None, "{name:?}");
+        }
+        // Nor do they change where something else is joined.
+        assert_eq!(
+            joined(&format!("\u{f914}{NFD}")),
+            Some(format!("\u{f914}{NFC}"))
+        );
+    }
+
+    /// What the system writes split, this joins: the same as NFC but for what NFC changes besides.
+    #[test]
+    fn joining_what_was_split_gives_it_back() {
+        let syllables: Vec<char> = ('가'..='힣').collect();
+        for part in syllables.chunks(97) {
+            let whole: String = part.iter().collect();
+            let split: String = whole.nfd().collect();
+            assert_eq!(joined(&split), Some(whole));
+        }
+        for whole in ["ÀÉÎÕÜ ñ ç", "Ångström", "ệ ở ữ", "がぎぐ パピプ", "й ё"]
+        {
+            let split: String = whole.nfd().collect();
+            assert_eq!(joined(&split).as_deref(), Some(whole));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_no_text_is_left() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut bytes = NFD.as_bytes().to_vec();
+        bytes.push(0xff);
+        assert_eq!(composed(OsStr::from_bytes(&bytes)), None);
     }
 
     #[test]

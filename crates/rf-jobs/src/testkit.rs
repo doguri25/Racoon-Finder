@@ -385,6 +385,8 @@ pub enum Fault {
     CrashAt { path: VPath },
     /// Like [`Fault::CrashAt`], for a `rename` of `path`.
     CrashAtRename { path: VPath },
+    /// Like [`Fault::HoldAt`], for a `rename` of `path` alone, before anything is renamed.
+    HoldAtRename { path: VPath },
     /// Just before the first permanent delete (`delete` with `DeleteMode::Permanent`, or
     /// `delete_leaf`) is passed on, a file `name` with the content `late` appears next to the
     /// item, as if another app wrote it during a move. Once only. If that file cannot be made,
@@ -394,6 +396,8 @@ pub enum Fault {
     ReadOnly { under: VPath },
     /// `fs_name` gives this name.
     FsName(String),
+    /// `changed` gives nothing, as on a disk that keeps no such time.
+    NoChangeTimes,
     /// `space` gives this space.
     Space(DiskSpace),
     /// `stat` of an item called `name` fails with `PermissionDenied`: an item that exists or
@@ -549,7 +553,8 @@ struct Counters {
 /// What the held and crashed writers have signalled, shared with them.
 #[derive(Debug, Default)]
 struct Signals {
-    /// The hold of [`Fault::Hold`], [`Fault::HoldAt`] and [`Fault::HoldAtDelete`].
+    /// The hold of [`Fault::Hold`], [`Fault::HoldAt`], [`Fault::HoldAtDelete`] and
+    /// [`Fault::HoldAtRename`].
     first: Gate,
     /// The hold of [`Fault::SecondHoldAt`].
     second: Gate,
@@ -1151,6 +1156,7 @@ impl Provider for FaultyProvider {
     fn rename(&self, from: &VPath, to: &VPath, mode: RenameMode) -> Result<()> {
         self.reach(from).and_then(|()| self.reach(to))?;
         self.crash_if(|fault| matches!(fault, Fault::CrashAtRename { path } if path == from));
+        self.hold_if(|fault| matches!(fault, Fault::HoldAtRename { path } if path == from));
         let refused = |from: &VPath| {
             let error = io::Error::other("injected rename failure");
             Error::io("rename", from.clone(), error)
@@ -1451,6 +1457,9 @@ impl Provider for FaultyProvider {
     }
 
     fn changed(&self, path: &VPath) -> Option<SystemTime> {
+        if self.faults.contains(&Fault::NoChangeTimes) {
+            return None;
+        }
         self.inner.changed(path)
     }
 

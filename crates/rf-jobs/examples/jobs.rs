@@ -221,6 +221,7 @@ fn run(options: Options) -> bool {
             SymlinkMode::CopyLink
         },
         verify,
+        compose: false,
     };
     let ok = match command {
         Command::Transfer {

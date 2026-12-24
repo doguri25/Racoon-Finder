@@ -149,7 +149,8 @@ pub trait LanePolicy: Send + Sync + fmt::Debug {
 }
 
 /// Renames, creates and links in [`LaneId::QUICK`], and so the undos of one step: of a rename,
-/// of a create, of links and of that undo. A copy made for an app to open
+/// of a create, of links and of that undo. Joining the letters of names is as quick, but for one that
+/// looks through folders for them. A copy made for an app to open
 /// ([`TransferSpec::to_open`](crate::TransferSpec::to_open)) in [`LaneId::OPENING`]. Everything
 /// else, the other undos and the jobs on the trash included, in [`LaneId::MAIN`]; and so is
 /// whatever changes an archive, which takes as long as a copy of it.
@@ -169,8 +170,10 @@ impl LanePolicy for DefaultLanes {
             JobSpec::Rename { .. }
             | JobSpec::Create { .. }
             | JobSpec::MakeLink { .. }
+            | JobSpec::ComposeNames { inside: false, .. }
             | JobSpec::Undo(
                 UndoRecord::Renamed { .. }
+                | UndoRecord::RenamedMany { .. }
                 | UndoRecord::Created { .. }
                 | UndoRecord::Removed { .. }
                 | UndoRecord::LinksMade { .. }
@@ -181,6 +184,7 @@ impl LanePolicy for DefaultLanes {
             | JobSpec::Delete(_)
             | JobSpec::DeleteCopies(_)
             | JobSpec::Pack(_)
+            | JobSpec::ComposeNames { .. }
             | JobSpec::RestoreFromTrash { .. }
             | JobSpec::DeleteFromTrash { .. }
             | JobSpec::Undo(_) => LaneId::MAIN,

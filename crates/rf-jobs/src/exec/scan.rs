@@ -1,15 +1,16 @@
 //! The plan of a transfer: what each source is, whether its target folder exists, how much the
 //! job will copy, and what the target file systems cannot hold (XFER-12).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Component, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, Os, VPath};
-use rf_vfs::{Capabilities, Provider};
+use rf_vfs::{Capabilities, Provider, composed};
 
 use super::repack::written_anew;
 use super::transfer::{still_needs, was_moved};
@@ -36,6 +37,9 @@ pub(crate) struct Planned {
     /// and the tree under it is neither walked nor checked: the names in it are on that file
     /// system already.
     pub rename: bool,
+    /// Whether the split letters of its name, and of those under it, are joined at the target
+    /// ([`TransferOptions::compose`](crate::TransferOptions::compose)). `item` has the joined one.
+    pub joins: bool,
 }
 
 /// What a transfer will do. What it expects to process is in the report (`planned`).
@@ -98,7 +102,7 @@ pub(crate) fn scan_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) -> Option<Pl
     for item in &spec.items {
         let (source, target) = (&item.source, &item.target);
         if spec.mode == TransferMode::Move
-            && let Some(path) = was_moved(ctx, item)
+            && let Some(path) = was_moved(ctx, item, spec.options.compose)
         {
             ctx.report.outputs.push(path.clone());
             moved.push(path);
@@ -122,12 +126,18 @@ pub(crate) fn scan_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) -> Option<Pl
     ctx.report.copied_instead_of_moved = moved_as_copy;
     let mut items = Vec::with_capacity(found.len());
     for (item, scanned) in found {
+        let fs = survey.folders[scanned.folder].fs;
+        let rename = moving && !moved_as_copy && scanned.same_volume;
+        let joins = spec.options.compose && !rename && fs.windows_names();
+        let item = item_there(item, joins);
         let planned = Planned {
             item: item.clone(),
             entry: scanned.entry,
-            fs: survey.folders[scanned.folder].fs,
-            rename: moving && !moved_as_copy && scanned.same_volume,
+            fs,
+            rename,
+            joins,
         };
+        survey.joins = joins;
         if planned.rename {
             survey.count_alone(&planned.entry, &item.target, scanned.folder);
         } else {
@@ -161,6 +171,29 @@ pub(crate) fn scan_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) -> Option<Pl
         moved,
         moved_as_copy,
     })
+}
+
+/// `item` with the name it gets at its target when the job `joins` the letters of names there. What
+/// is put where it is itself keeps its name, and gets a number.
+fn item_there(item: &TransferItem, joins: bool) -> TransferItem {
+    let mut item = item.clone();
+    if joins && item.target != item.source {
+        item.target = joined(&item.target).unwrap_or(item.target);
+    }
+    item
+}
+
+/// `path` with the letters of its name joined; `None` when none are split.
+pub(crate) fn joined(path: &VPath) -> Option<VPath> {
+    let name = composed(path.file_name()?)?;
+    path.parent()?.join(name).ok()
+}
+
+/// What an item called `name` is called at the target, by a job that `joins` the letters of names there
+/// or does not.
+pub(crate) fn name_there(name: &OsStr, joins: bool) -> Cow<'_, OsStr> {
+    let whole = if joins { composed(name) } else { None };
+    whole.map_or(Cow::Borrowed(name), Cow::Owned)
 }
 
 /// A source of the job as `scan_item` found it.
@@ -329,6 +362,9 @@ struct Survey {
     os: Os,
     /// Whether links are followed (see [`follows_links`]).
     follow: bool,
+    /// Whether the letters of names are joined at the target of the item that is walked (see
+    /// [`Planned::joins`]).
+    joins: bool,
     folders: Vec<Folder>,
     packed: Vec<Packed>,
     /// The names going into each target folder, for each kind of file system.
@@ -342,6 +378,7 @@ impl Survey {
         Survey {
             os,
             follow,
+            joins: false,
             folders: Vec::new(),
             packed: Vec::new(),
             cases: HashMap::new(),
@@ -431,8 +468,9 @@ impl Survey {
                 };
                 let here = level.enter(folder_identity(self.follow, src, &source, &entry));
                 for child in children {
+                    let there = name_there(&child.name, self.joins);
                     let (Ok(child_source), Ok(child_target)) =
-                        (source.join(&child.name), target.join(&child.name))
+                        (source.join(&child.name), target.join(&there))
                     else {
                         continue;
                     };
