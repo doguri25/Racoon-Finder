@@ -3,8 +3,8 @@
 // while the folders are being read, 폴더도 보기 and 폴더별로 묶기 of the flat view, 조건 바꾸기 of a
 // search, and 닫기, which shows the folder itself. Each has another way for the keys: Esc stops,
 // Ctrl+Shift+B (⇧⌘B) and 위로 close, the two of the flat view are in the 보기 menu, and Ctrl+Shift+F
-// (⌥⌘F) opens the search again. By folder, the folders do show: there is no 폴더도 보기 then. In a
-// narrow pane the two are icons, or the title and the count had no room beside them.
+// (⌥⌘F) opens the search again. By folder, the folders do show: there is no 폴더도 보기 then. Where
+// the title and the count had no room beside the words of the two, they are icons.
 
 import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
@@ -58,15 +58,36 @@ export component DeepStrip inherits Rectangle {
     in property <bool> search;
     in property <bool> folders;
     in property <bool> by-folder;
-    // There is no room for the words of the two.
-    in property <bool> narrow;
     // deep-stop, deep-folders, deep-by-folder, deep-change or deep-close.
     callback command(name: string);
+
+    // The room that the words of the two take, each with its box, and those of the button that stops.
+    private property <length> boxes: (root.by-folder ? 0px : folders-words.preferred-width + 28px + Theme.gap-s) + by-folder-words.preferred-width + 28px;
+    private property <length> stop: root.going ? stop-words.preferred-width + 2 * Theme.gap-m + Theme.gap-s : 0px;
+    // The words of the two and the whole of the title and the count do not fit side by side, with the
+    // icon before them, the button that closes and the spaces between.
+    private property <bool> narrow: root.width < title-text.preferred-width + note-text.preferred-width + root.boxes + root.stop + 14px + 16px + 28px + 6px + 4 * Theme.gap-s;
 
     background: Theme.raised;
     accessible-role: groupbox;
     accessible-label: root.title;
     accessible-description: root.note;
+
+    folders-words := Text {
+        visible: false;
+        accessible-role: none;
+        text: Tr.view-flat-folders;
+    }
+    by-folder-words := Text {
+        visible: false;
+        accessible-role: none;
+        text: Tr.view-flat-by-folder;
+    }
+    stop-words := Text {
+        visible: false;
+        accessible-role: none;
+        text: Tr.deep-stop;
+    }
 
     HorizontalLayout {
         padding-left: 14px;
@@ -84,8 +105,9 @@ export component DeepStrip inherits Rectangle {
                 color: Theme.muted;
             }
         }
-        // The title keeps its room before the note does, and both are cut before a button is.
-        Text {
+        // The title keeps its room before the note does, but for the count the note begins with; both
+        // are cut before a button is.
+        title-text := Text {
             accessible-role: none;
             text: root.title;
             color: Theme.text;
@@ -95,14 +117,14 @@ export component DeepStrip inherits Rectangle {
             min-width: 48px;
             horizontal-stretch: 0;
         }
-        Text {
+        note-text := Text {
             accessible-role: none;
             text: root.note;
             font-size: Theme.font-small;
             color: Theme.muted;
             vertical-alignment: center;
             overflow: elide;
-            min-width: 0px;
+            min-width: min(self.preferred-width, 72px);
             horizontal-stretch: 1;
         }
         if root.going: VerticalLayout {
@@ -156,7 +178,9 @@ export component DeepStrip inherits Rectangle {
                 }
             }
         }
+        // The room beside them is the note's: a click there is none on a box.
         if root.flat && !root.narrow && !root.by-folder: CheckBox {
+            horizontal-stretch: 0;
             text: Tr.view-flat-folders;
             checked: root.folders;
             toggled => {
@@ -164,6 +188,7 @@ export component DeepStrip inherits Rectangle {
             }
         }
         if root.flat && !root.narrow: CheckBox {
+            horizontal-stretch: 0;
             text: Tr.view-flat-by-folder;
             checked: root.by-folder;
             toggled => {

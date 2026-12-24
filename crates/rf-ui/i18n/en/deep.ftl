@@ -33,6 +33,8 @@ deep-stopped =
     }
 # $count: the most a list holds.
 deep-limited = only the first { $count } are shown
+# Grouped by folder: the number before it counts the files alone.
+deep-limited-folders = only the first { $count }, folders included, are shown
 deep-unread-folders =
     { $count ->
         [one] { $count } folder could not be read

@@ -16053,10 +16053,61 @@ fn the_heads_of_a_list_by_folder_tell_their_ways() {
     let first = left_of("a.txt", "a.txt");
     assert!((left_of("여름/바다", "여름/바다") - first).abs() < 0.5);
     assert!(left_of("b.txt", "b.txt") > first + 10.0);
-    // In the views of icons a head is the folder it is.
-    show(1);
-    assert_eq!(item("바다").len(), 1);
-    assert_eq!(item("여름/바다").len(), 0);
+    // In the views of icons too, small and large, beside the name and under it.
+    for mode in 1..=7 {
+        show(mode);
+        assert_eq!(item("여름/바다").len(), 1, "mode {mode}");
+        assert_eq!(item("바다").len(), 0, "mode {mode}");
+        let shown = ElementHandle::find_by_element_type_name(&window, "FolderText")
+            .filter(|each| each.size().width > 0.0)
+            .count();
+        assert_eq!(shown, 1, "mode {mode}");
+    }
+}
+
+/// The way to the folder of a head has the whole row: at the usual size of the window the column of
+/// the names is too narrow for folders to be told apart by it. Nothing else shows there.
+#[test]
+fn a_head_has_the_whole_row_for_its_way() {
+    let window = window();
+    window.window().set_size(LogicalSize::new(1280.0, 720.0));
+    let way = "2025-06 제주도 여행/원본";
+    let row = |name: &str, group: i32| FileRow {
+        name: name.into(),
+        group,
+        way: if group == 1 { way.into() } else { "".into() },
+        is_dir: group == 1,
+        modified: "2026-12-24 10:00".into(),
+        ..FileRow::default()
+    };
+    let models = PaneModels::default();
+    let (pane, _) = Pane::new(
+        VPath::local(std::env::temp_dir()).unwrap(),
+        VisibilityFilter::default(),
+    );
+    window.set_left_pane(PaneView {
+        rows: ModelRc::from(Rc::new(slint::VecModel::from(vec![
+            row("원본", 1),
+            row("IMG_0001.jpg", 2),
+        ]))),
+        deep: true,
+        deep_flat: true,
+        deep_by_folder: true,
+        ..models.view(&pane, true)
+    });
+    let item = labelled(&window, way, AccessibleRole::ListItem).remove(0);
+    let (_, item_left, item_right, _) = edges(&item);
+    let shown = ElementHandle::find_by_element_type_name(&window, "FolderText")
+        .find(|each| each.size().width > 0.0)
+        .expect("the head's way");
+    let (_, left, right, _) = edges(&shown);
+    let list = (item_right - item_left).min(window.window().size().to_logical(1.0).width);
+    assert!(right - left > list * 0.7, "{left} to {right} of {list}");
+    // The date is that of the file alone.
+    let dates = ElementHandle::find_by_element_type_name(&window, "Text")
+        .filter(|each| each.accessible_label().as_deref() == Some("2026-12-24 10:00"))
+        .count();
+    assert_eq!(dates, 1);
 }
 
 /// The strip above a list of what is below the folder (FIND-04, FIND-06): what it says, its
@@ -16152,7 +16203,8 @@ fn a_list_of_many_folders_has_a_strip_that_stops_and_closes_it() {
     assert_eq!(calls.borrow_mut().split_off(0), ["0 deep-change"]);
 }
 
-/// In a narrow pane the boxes of the strip are icons, so that the title and the count have room.
+/// Where the words of the two boxes would leave the title or the count no room they are icons,
+/// whatever the width of the pane and the size of the text.
 #[test]
 fn the_boxes_of_the_strip_are_icons_in_a_narrow_pane() {
     let window = window();
@@ -16175,6 +16227,40 @@ fn the_boxes_of_the_strip_are_icons_in_a_narrow_pane() {
         })
     };
     window.window().set_size(LogicalSize::new(2000.0, 720.0));
+    assert!(widths().iter().all(|width| *width > 60.0), "{:?}", widths());
+    // They take no more than their words need: the room beside them is the note's, not a box's.
+    let boxes = ["폴더도 보기", "폴더별로 묶기"]
+        .map(|name| edges(&labelled(&window, name, AccessibleRole::Checkbox)[0]));
+    let close = edges(&labelled(&window, "폴더로 돌아가기", AccessibleRole::Button)[0]);
+    assert!(
+        widths().iter().all(|width| *width < 200.0),
+        "{:?}",
+        widths()
+    );
+    assert!(close.1 - boxes[1].2 < 12.0 && boxes[1].1 - boxes[0].2 < 12.0);
+    click_at(
+        &window,
+        boxes[0].1 - 40.0,
+        f32::midpoint(boxes[0].0, boxes[0].3),
+    );
+    assert_eq!(calls.borrow_mut().split_off(0), [] as [String; 0]);
+    // A longer note takes the room of the words.
+    let note = |note: &str| {
+        let mut view = window.get_left_pane();
+        view.deep_note = note.into();
+        window.set_left_pane(view);
+    };
+    let long = "95,190개 · 폴더까지 세어 200,000개까지만 보여 줍니다 · 읽지 못한 폴더 12개 · 읽지 못한 파일 1,234개";
+    note(long);
+    assert_eq!(widths(), [28.0, 28.0]);
+    // In a pane too narrow for the title the count at the start of the note still shows.
+    window.window().set_size(LogicalSize::new(900.0, 720.0));
+    let count = ElementHandle::find_by_element_id(&window, "DeepStrip::note-text")
+        .next()
+        .expect("the note");
+    assert!(count.size().width >= 72.0, "{:?}", count.size());
+    window.window().set_size(LogicalSize::new(2000.0, 720.0));
+    note("13개");
     assert!(widths().iter().all(|width| *width > 60.0), "{:?}", widths());
 
     window.window().set_size(LogicalSize::new(1000.0, 720.0));

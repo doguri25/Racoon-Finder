@@ -953,6 +953,9 @@ impl Model for FileRows {
         file.path = self.folder_of(&shown.entry);
         if self.by_folder.get() {
             (file.group, file.way) = in_group(&shown.entry);
+            if file.group == 1 {
+                file.select = words::row_select(&file.way).into();
+            }
         }
         self.tell_facts(&mut file, &shown.entry);
         if let Some((info, fill)) = self.drives.borrow().get(&shown.entry.name) {
@@ -4624,6 +4627,21 @@ mod tests {
         assert_eq!(
             view.rows.row_data(0).map(|row| row.thumb.size().width),
             Some(0)
+        );
+        // A list by folder, whose heads are no items beside it, says what was counted.
+        let request = pane.tabs_mut()[0].show_deep(Asked::Flat(Flat::ByFolder));
+        pane.handle(LoadEvent::Found {
+            generation: request.generation,
+            sort: request.sort,
+            entries: Vec::new(),
+            done: Some(Walked {
+                limited: true,
+                ..Walked::default()
+            }),
+        });
+        assert_eq!(
+            models.view(&pane, true).deep_note,
+            "0개 · 폴더까지 세어 200,000개까지만 보여 줍니다"
         );
     }
 

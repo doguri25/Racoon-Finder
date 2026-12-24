@@ -50,8 +50,8 @@
 - 그 밖의 시스템에서는 늘 `None`이다.
 - `list`는 폴더마다 한 번 `CloudFolder::of`를 부른다. `stat`과 감시가 전하는 변경은 항목의 부모로 묻되, 감시는 폴더의 답을 지니고 있다가 쓴다.
 
-- [ ] **Step 1: 시험을 먼저 쓴다.** `cloud.rs`의 `the_bits_tell_the_state`(표: 위의 규칙마다 한 줄, `PINNED|RECALL_ON_DATA_ACCESS`는 `Online`), `other_reparse_points_are_no_cloud`(중복 제거 0x80000013, ProjFS 0x9000001C, 앱 실행 별칭 0x8000001B); `#[cfg(windows)] a_sync_root_tells_its_files`(임시 폴더를 `CfRegisterSyncRoot`로 등록, `CfCreatePlaceholders`로 온라인 전용 하나, `CfConvertToPlaceholder`로 바꾼 파일 하나, `CfSetPinState`로 유지하는 파일 하나, 보통 파일 하나: `Online`, `Local`, `Kept`, `None`), 목록을 읽은 뒤에도 온라인 전용 파일은 온라인 전용이다; `#[cfg(target_os = "macos")] a_folder_of_a_cloud_is_known_by_its_place`(가짜 홈); rf-vfs의 `a_plain_folder_has_no_cloud`.
-- [ ] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: the listing knows what is in the cloud`.
+- [x] **Step 1: 시험을 먼저 쓴다.** `cloud.rs`의 `the_bits_tell_the_state`(표: 위의 규칙마다 한 줄, `PINNED|RECALL_ON_DATA_ACCESS`는 `Online`), `other_reparse_points_are_no_cloud`(중복 제거 0x80000013, ProjFS 0x9000001C, 앱 실행 별칭 0x8000001B); `#[cfg(windows)] a_sync_root_tells_its_files`(임시 폴더를 `CfRegisterSyncRoot`로 등록, `CfCreatePlaceholders`로 온라인 전용 하나, `CfConvertToPlaceholder`로 바꾼 파일 하나, `CfSetPinState`로 유지하는 파일 하나, 보통 파일 하나: `Online`, `Local`, `Kept`, `None`), 목록을 읽은 뒤에도 온라인 전용 파일은 온라인 전용이다; `#[cfg(target_os = "macos")] a_folder_of_a_cloud_is_known_by_its_place`(가짜 홈); rf-vfs의 `a_plain_folder_has_no_cloud`.
+- [x] **Step 2:** 구현하고 통과시킨다. 커밋 `feat: the listing knows what is in the cloud`.
 
 ### Task 2: 아이콘
 
@@ -63,8 +63,8 @@
 - 자리: 이름 뒤 6 px, 14 px 크기. 꼬리표("이름이 풀어짐", "없음")가 있으면 그 앞이다. 좁은 열에서는 이름이 먼저 줄고 아이콘은 남는다(꼬리표와 같은 규칙, `TagSizes`). 큰 아이콘 보기에서는 이름 줄의 앞이다.
 - 속성 창에 "클라우드" 줄이 생긴다. 클라우드의 것이 아니면 줄이 없다.
 
-- [ ] **Step 1: 시험을 먼저 쓴다.** `ui_smoke`의 `a_file_in_the_cloud_is_marked`(세 상태의 아이콘과 화면 읽기의 이름), `the_mark_stays_beside_a_long_name`; `ui_bridge`의 `a_row_tells_its_cloud_state`; `properties`의 `the_cloud_line_shows_for_a_cloud_s_item`.
-- [ ] **Step 2:** 구현하고 통과시킨다. 앱에서 세 상태를 화면으로 본다(시험용 공급자로 만든 목록). 커밋 `feat: icons for what is in the cloud`.
+- [x] **Step 1: 시험을 먼저 쓴다.** `ui_smoke`의 `a_file_in_the_cloud_is_marked`(세 상태의 아이콘과 화면 읽기의 이름), `the_mark_stays_beside_a_long_name`; `ui_bridge`의 `a_row_tells_its_cloud_state`; `properties`의 `the_cloud_line_shows_for_a_cloud_s_item`.
+- [x] **Step 2:** 구현하고 통과시킨다. 앱에서 세 상태를 화면으로 본다(시험용 공급자로 만든 목록). 커밋 `feat: icons for what is in the cloud`.
 
 ### Task 3: 폴더별로 묶기
 
@@ -77,13 +77,41 @@
 - 머리가 보이는지는 거른 뒤에 정한다: 다음 머리까지 보이는 줄이 없으면 가린다. 작업이 만든 파일의 폴더가 목록에 없으면 다시 볼 때(`Recheck`) 그 폴더의 줄도 함께 온다.
 - 고른 모습은 다음 실행에도 남는다(`flat_with_folders`를 읽는 옛 설정은 그대로 뜻이 통한다).
 
-- [ ] **Step 1: 시험을 먼저 쓴다.** `sort.rs`의 `rows_gather_by_folder`(내림차순에서도 폴더의 순서는 그대로), `folders_that_differ_in_case_alone_stay_apart`; `pane`의 `a_head_shows_only_over_its_files`, `a_filter_hides_the_head_of_what_it_hides`; `state/tests/deep.rs`의 `a_file_in_a_new_folder_brings_its_head`, `the_last_file_takes_its_head_along`, `all_chosen_is_copied_once`; `ui_smoke`의 `the_groups_have_heads`.
-- [ ] **Step 2:** 구현하고 통과시킨다. 앱에서 한국어와 영어로 화면을 본다. 커밋 `feat: the flat view by folder`.
+- [x] **Step 1: 시험을 먼저 쓴다.** `sort.rs`의 `rows_gather_by_folder`(내림차순에서도 폴더의 순서는 그대로), `folders_that_differ_in_case_alone_stay_apart`; `pane`의 `a_head_shows_only_over_its_files`, `a_filter_hides_the_head_of_what_it_hides`; `state/tests/deep.rs`의 `a_file_in_a_new_folder_brings_its_head`, `the_last_file_takes_its_head_along`, `all_chosen_is_copied_once`; `ui_smoke`의 `the_groups_have_heads`.
+- [x] **Step 2:** 구현하고 통과시킨다. 앱에서 한국어와 영어로 화면을 본다. 커밋 `feat: the flat view by folder`.
 
 ### Task 4: 측정, 리뷰, 문서
 
-- [ ] **Step 1: 잰다.** 10만 항목 폴더의 목록을 전과 비교, 10만 파일(1천 폴더)을 묶어 놓고 정렬을 바꾸는 시간과 거르는 시간.
-- [ ] **Step 2: 리뷰 둘**(하나는 상태와 목록, 하나는 화면과 묶기). 지적을 고친다.
-- [ ] **Step 3:** 이 계획의 진행 기록과 계획 목록을 쓴다. 커밋 `docs: what M2-14 measured`.
+- [x] **Step 1: 잰다.** 10만 항목 폴더의 목록을 전과 비교, 10만 파일(1천 폴더)을 묶어 놓고 정렬을 바꾸는 시간과 거르는 시간.
+- [x] **Step 2: 리뷰 둘**(하나는 상태와 목록, 하나는 화면과 묶기). 지적을 고친다.
+- [x] **Step 3:** 이 계획의 진행 기록과 계획 목록을 쓴다. 커밋 `docs: what M2-14 measured`.
 
 ## 진행 기록
+
+- **커밋.** `c749161`(Task 1), `e48680a`(Task 2~3), 그다음 리뷰의 지적을 고친 것과 이 기록.
+- **만들면서 바뀐 것.**
+  - `FileRow.head: bool` 대신 `FileRow.group`(0 묶지 않음, 1 머리, 2 머리 아래의 파일)과 `FileRow.way`(머리의 경로)다: 들여 쓸 줄도 알아야 한다.
+  - 머리는 "모두 선택", Shift로 고르는 범위, 선택 반전, 패턴으로 선택에서 빠진다. 머리와 그 안의 파일이 함께 골라지면 개수와 크기가 두 배로 보이고, 지우기가 폴더째 지우기가 된다. 그래서 시험 `all_chosen_is_copied_once`는 `all_that_is_chosen_leaves_the_heads_out`이 됐다. 머리를 누르면 폴더 자신이 골라진다.
+  - 목록에 없던 폴더의 머리는 다시 볼 때(`Recheck`) 오지 않고 탭이 만든다(`pane/deep.rs`의 `head_of`): 파일의 줄에서 폴더의 경로를 이미 안다.
+  - 고른 모습을 담는 설정은 새 키 `flat_view`("all", "by-folder", 처음 값은 적지 않음)다. 계획이 말한 옛 설정 `flat_with_folders`는 없었다: "폴더도 보기"는 그때까지 앱을 끄면 잊었다.
+  - 폴더별로 묶으면 "경로" 열이 숨는다: 머리가 같은 말을 한다. 다른 열과 너비는 그대로 남는다.
+  - 제목과 개수, 확인란의 글자가 나란히 들어가지 않으면 띠의 두 확인란이 아이콘이 된다. 앱에서 보니 제목이 "하위 …"로 줄고 개수가 보이지 않았다. 처음에는 520 px로 갈랐는데 언어와 글자 크기, 찾는 중의 단추에 따라 모자라서 글자의 너비를 잰다.
+  - 큰 아이콘 보기의 클라우드 표시는 이름 앞이 아니라 그림의 오른쪽 위로, 꼬리표와 같은 자리다.
+- **잰 것**(Linux, 최적화한 빌드, 디스크 캐시가 데워진 상태):
+
+  | 일 | 시간 |
+  |---|---|
+  | 10만 항목 폴더의 목록, 전 → 후(번갈아 여덟 번, 가운데 값) | 139.8 → 140.6 ms (+0.6 %, 목표 3 % 안) |
+  | 파일 10만 개(폴더 1천 개)를 폴더별로 묶어 정렬: 이름순 / 크기순 | 253~308 ms / 241~255 ms (묶지 않으면 465~669 / 432~486 ms) |
+  | 그 결과를 창이 받아 보이는 일 | 10~12 ms |
+  | 묶은 목록을 거르기 | 31~33 ms (묶지 않으면 49~63 ms) |
+  | 묶은 목록에서 모두 선택 | 49~62 ms |
+
+- **리뷰 둘**(상태와 목록, 화면과 묶기). 파일을 잃거나 망가뜨리는 길은 찾지 못했다. 중요 6, 사소 17을 찾았고, 아래에 적은 하나 말고는 모두 고쳤다.
+  - **Windows에서 표시가 하나도 나오지 않았다.** Windows는 동기화 프로그램이 아닌 앱에게 클라우드 파일의 재분석 지점을 감춘다. 시험은 스스로 동기화 폴더를 등록한 프로세스 안에서 보아 이것을 놓칠 수 있었는데, CI의 Windows에서도 같은 까닭으로 떨어졌다. 이제 목록을 읽는 동안만 그 스레드가 보여 달라고 한다(`CloudSight`, `RtlSetThreadPlaceholderCompatibilityMode`). 시험은 폴더를 등록하지 않은 다른 프로세스에서도 본다.
+  - **폴더.** 내려받지 않은 파일이 든 폴더에도 "이 컴퓨터에 있음"이 붙었다: 폴더는 온라인 전용과 항상 유지만 알린다. 드라이브의 맨 위 폴더와 링크에는 붙지 않고, 링크로 들어간 드라이브의 폴더에서는 나온다.
+  - **머리 줄.** "이름" 열의 너비에 잘려 폴더를 가릴 수 없었다: 줄 전체를 쓴다. 아이콘 보기들에서도 경로가 나온다. 이름을 바꾸다 Tab을 누르면 방금 이름이 바뀐 폴더의 파일로 갔고, 모두 선택한 뒤의 F2가 고르지 않은 머리 줄에 들었다. 상태 표시줄이 머리 줄을 항목으로 셌다. 보이는 경로를 쳐도 찾지 못했다. 앱이 만든 머리 줄의 속성 창에 날짜가 없었다.
+  - **띠.** 한 패널에서 묶은 뒤 다른 패널의 "폴더도 보기"를 누르면 묶인 목록이 나왔다. 개수가 잘리는 너비가 있었고, 확인란 옆의 빈 곳을 눌러도 켜졌다. 200,000개의 한도가 머리 줄이 될 폴더까지 센다는 말이 없었다.
+  - **"경로" 열.** 묶기를 껐다 켜면 자리와 너비를 잊었고, 묶지 않은 목록으로 뒤로 가면 없었다.
+- **고치지 않은 것.** 묶은 채로 앱을 끝내면 그 전에 "폴더도 보기"였다는 것은 남지 않는다: 설정이 모습 하나만 적는다. 다시 켠 뒤에 묶기를 끄면 파일만 나온다.
+- **아직 모르는 것.** 진짜 OneDrive의 표시는 실제 Windows PC에서 봐야 한다. CI의 시험은 앱이 만든 동기화 폴더로 한다.

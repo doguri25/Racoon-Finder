@@ -103,6 +103,8 @@ export global CloudWords {
 export component FolderText inherits Rectangle {
     in property <string> text;
     in property <int> weight: 400;
+    // One that fits stands in the middle of its place.
+    in property <bool> centred;
     in property <brush> ink: Theme.muted;
     property <length> cut: whole.preferred-width > root.width ? dots.preferred-width : 0px;
 
@@ -124,7 +126,7 @@ export component FolderText inherits Rectangle {
         clip: true;
 
         whole := Text {
-            x: min(0px, parent.width - self.width);
+            x: root.centred && root.cut == 0px ? (parent.width - self.width) / 2 : min(0px, parent.width - self.width);
             width: self.preferred-width;
             height: parent.height;
             text: root.text;

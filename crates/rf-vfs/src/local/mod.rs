@@ -84,6 +84,7 @@ pub(crate) fn entry_from_metadata(name: OsString, meta: &Metadata) -> Entry {
 /// metadata and the identity of what `path` leads to through every link.
 fn stat_entry(path: &VPath, follow: bool) -> Result<Entry> {
     let local = native(path)?;
+    let sight = rf_platform::CloudSight::new();
     let meta = if follow {
         std::fs::metadata(&local)
     } else {
@@ -99,6 +100,7 @@ fn stat_entry(path: &VPath, follow: bool) -> Result<Entry> {
     if !follow {
         entry.cloud = rf_platform::cloud_state(&local, &meta);
     }
+    drop(sight);
     if entry.identity().is_none() {
         // Windows: the IDs need a handle. A file system without usable IDs fails this too,
         // and without them the entry is still correct.

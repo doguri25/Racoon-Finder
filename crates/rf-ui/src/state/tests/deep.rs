@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use rf_jobs::{DeleteMethod, JobSpec, TransferMode};
 use rf_platform::dnd::{DragMods, DroppedItems, Effects};
@@ -11,6 +12,7 @@ use rf_vfs::SortKey;
 
 use super::copies::copy_of;
 use super::drag::{LEFT_LIST, the_submit};
+use super::jobs::finish;
 use super::*;
 use crate::history::Way;
 use crate::jobs::{JobEffect, Started};
@@ -957,6 +959,169 @@ fn a_head_shows_only_over_rows_that_show() {
     assert_eq!(ways(&state), [] as [&str; 0]);
     state.filter_edited("");
     assert_eq!(ways(&state).len(), 8);
+}
+
+/// The flat view of the other pane went over to the folders' heads: what 폴더도 보기 of this one says it
+/// does, it does.
+#[test]
+fn the_box_of_one_list_does_what_it_says_whatever_the_other_shows() {
+    let mut state = flat(three_files());
+    state.activate(RIGHT);
+    run(&mut state, Command::FlatView);
+    state.deep_by_folder(RIGHT);
+    assert_eq!(state.flat(), Flat::ByFolder);
+    let asked = |request: &LoadRequest| request.deep.as_ref().map(|deep| deep.query.kinds);
+    let request = the_load(&state.deep_folders(LEFT));
+    assert_eq!(asked(&request), Some(rf_search::Kinds::All));
+    assert!(!request.sort.by_folder);
+    assert_eq!(state.flat(), Flat::All);
+    // The other's own box takes its heads off, and they have what the last list had.
+    let request = the_load(&state.deep_by_folder(RIGHT));
+    assert!(!request.sort.by_folder);
+    assert_eq!(state.flat(), Flat::All);
+}
+
+/// The column that the heads take the place of comes back where it was and as wide.
+#[test]
+fn the_column_of_the_folders_comes_back_as_it_was() {
+    let mut state = flat(three_files());
+    state.settle_views(&mut Vec::new());
+    state.move_column(LEFT, 0, 2);
+    state.set_column_width(LEFT, Column::Path, 300);
+    let columns = |state: &AppState| state.panes()[LEFT].active_tab().view().columns.clone();
+    let before = columns(&state);
+    let at = before.iter().position(|shown| shown.column == Column::Path);
+    assert_ne!(at, Some(0));
+    let mut effects = state.deep_by_folder(LEFT);
+    state.settle_views(&mut effects);
+    assert_eq!(columns(&state).len(), before.len() - 1);
+    let mut effects = state.deep_by_folder(LEFT);
+    state.settle_views(&mut effects);
+    assert_eq!(columns(&state), before);
+}
+
+/// A step may lead from a list by folder at once to one without heads: its rows tell their folders.
+#[test]
+fn a_step_to_a_list_without_heads_brings_the_column_of_the_folders() {
+    let mut state = flat(three_files());
+    for name in ["b", "a"] {
+        state.go_to(folder(name));
+    }
+    state.set_flat(Flat::ByFolder);
+    let mut effects = run(&mut state, Command::FlatView);
+    state.settle_views(&mut effects);
+    let shows = |state: &AppState| {
+        let tab = state.panes()[LEFT].active_tab();
+        (tab.by_folder(), tab.view().shows(Column::Path))
+    };
+    assert_eq!(shows(&state), (true, false));
+    // Behind it are the folder, the other one, and the list without heads.
+    let mut effects = state.go(LEFT, Step::Jump(Way::Back, 2));
+    state.settle_views(&mut effects);
+    assert_eq!(shows(&state), (false, true));
+}
+
+/// Tab in the window of a head's new name goes to the next folder: the rows of its files are not at
+/// their old places once it has it.
+#[test]
+fn the_rename_after_a_heads_is_not_of_what_is_in_it() {
+    let mut rows = with_folders();
+    rows.extend([a_dir("1월/안"), a_file("1월/안/가.txt")]);
+    let mut state = by_folder(rows);
+    choose(&mut state, &["1월"]);
+    run(&mut state, Command::Rename);
+    let effects = state.name_tabbed("정월", false);
+    let (spec, origin) = the_submit(&effects);
+    let to = below_a("정월");
+    assert!(
+        matches!(&spec, JobSpec::Rename { from, to: name } if *from == below_a("1월") && *name == to)
+    );
+    assert_eq!(origin, Some(LEFT));
+    finish(&mut state, 1, &spec, JobWork::Rename, |_| {});
+    let next = |state: &AppState| match state.modal() {
+        Some(Modal::Name(dialog)) => dialog.renames().map(|(from, _)| from.clone()),
+        _ => None,
+    };
+    assert_eq!(next(&state), Some(below_a("2월")));
+    // Back from there is the last file before it, whose folder has its name still.
+    state.dialog_cancelled();
+    let mut state = by_folder(with_folders());
+    choose(&mut state, &["2월"]);
+    run(&mut state, Command::Rename);
+    let (spec, _) = the_submit(&state.name_tabbed("이월", true));
+    finish(&mut state, 1, &spec, JobWork::Rename, |_| {});
+    assert_eq!(next(&state), Some(below_a("1월/보고서.txt")));
+}
+
+/// "All" leaves the head that was chosen before, so no command goes to it.
+#[test]
+fn no_command_acts_on_the_head_that_all_left_out() {
+    let mut state = by_folder(with_folders());
+    state.press_row(LEFT, index_of(&state, "1월"), false, false);
+    run(&mut state, Command::SelectAll);
+    assert_eq!(run(&mut state, Command::Rename), []);
+    assert!(
+        !matches!(state.modal(), Some(Modal::Name(dialog)) if dialog.renames().is_some_and(|(from, _)| *from == below_a("1월")))
+    );
+}
+
+/// A head shows its way from the list's folder: what is typed finds it by the start of that, and by its
+/// own name.
+#[test]
+fn typing_finds_a_head_by_what_it_shows() {
+    let mut state = by_folder(vec![
+        a_file("2024/여름/a.png"),
+        a_file("2025/여름/b.png"),
+        a_file("2025/여름/2025.png"),
+    ]);
+    let tab = state.panes[LEFT].active_tab_mut();
+    let now = Instant::now();
+    let head = tab.type_to_select("2025", now).expect("a row");
+    assert_eq!(tab.visible()[head].kind, EntryKind::Dir);
+    let own = tab
+        .type_to_select("여름", now + Duration::from_secs(60))
+        .expect("a row");
+    assert!(own < head);
+}
+
+/// The status line counts the items, and a head beside them as the folder it is.
+#[test]
+fn a_head_is_a_folder_beside_the_items_and_none_of_them() {
+    let mut state = by_folder(with_folders());
+    let parts = |state: &AppState| state.panes()[LEFT].active_tab().status_parts(None);
+    run(&mut state, Command::SelectAll);
+    assert_eq!(parts(&state)[0], "3개 선택");
+    state.press_row(LEFT, index_of(&state, "1월"), true, false);
+    let all = parts(&state);
+    assert_eq!(all[0], "3개 선택");
+    assert!(all.contains(&"+폴더 1개".to_owned()), "{all:?}");
+    assert_eq!(all.last().map(String::as_str), Some("항목 3개"));
+    state.click_row(LEFT, index_of(&state, "1월"), false, false);
+    assert_eq!(parts(&state)[0], "1개 선택");
+}
+
+/// The list may know nothing but the name of a folder that heads its files: its window asks the disk.
+#[test]
+fn the_window_of_a_head_the_list_made_asks_for_its_dates() {
+    let mut own = Entry::new("2월", EntryKind::Dir);
+    own.modified = Some(SystemTime::UNIX_EPOCH);
+    let mut state = by_folder(vec![
+        a_file("1월/보고서.txt"),
+        a_file("2월/보고서.txt"),
+        Row::new(own),
+    ]);
+    let mut asked = |name: &str| {
+        choose(&mut state, &[name]);
+        let effects = run(&mut state, Command::Properties);
+        let entry = effects.iter().find_map(|effect| match effect {
+            Effect::Measure(request) => Some(request.items[0].entry.is_some()),
+            _ => None,
+        });
+        state.dialog_cancelled();
+        entry
+    };
+    assert_eq!(asked("1월"), Some(false));
+    assert_eq!(asked("2월"), Some(true));
 }
 
 /// What is done to "all" is done to the files on screen: a head chosen with them would take along

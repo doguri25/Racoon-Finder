@@ -43,7 +43,7 @@ use crate::facts::Known;
 use crate::history::{History, Way};
 use crate::loader::{LoadEvent, LoadRequest};
 use crate::selection::Selection;
-use crate::state::{FolderView, Moved};
+use crate::state::{FolderView, Moved, ShownColumn};
 use crate::words;
 
 /// How long after a key the next one still adds to the type-to-select prefix (NAV-14).
@@ -172,6 +172,17 @@ pub enum OpenAction {
     Follow(VPath),
 }
 
+/// Which list of a folder a tab shows, as far as it decides what columns it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListKind {
+    /// Its own items.
+    Folder,
+    /// What is below it, each row with the folder it is in.
+    Below,
+    /// The files below it under the rows of their folders.
+    ByFolder,
+}
+
 /// One folder tab: where it is, what it lists, in which order, and what is selected.
 ///
 /// The fields change only through the methods, which keep them consistent: `visible` is
@@ -213,9 +224,12 @@ pub struct Tab {
     heads: usize,
     /// The view mode, the columns and the order the tab shows its folder in.
     view: FolderView,
-    /// The folder whose remembered view `view` is (`AppState::settle_views`), and whether it is
-    /// for a list of what is below it; `None` until one is given.
-    view_for: Option<(VPath, bool)>,
+    /// The folder whose remembered view `view` is (`AppState::settle_views`), and which of its lists
+    /// ([`Tab::list_kind`]) it is for; `None` until one is given.
+    view_for: Option<(VPath, ListKind)>,
+    /// Where the column that tells the folders was, and how it was, when the heads of a list by folder
+    /// took its place: it comes back there.
+    path_column: Option<(usize, ShownColumn)>,
     /// The order `all` is in: the order of `view`, or the one before it while a worker puts the
     /// rows in the new one.
     shown_sort: SortSpec,
@@ -338,6 +352,7 @@ impl Tab {
             heads: 0,
             view,
             view_for: None,
+            path_column: None,
             shown_sort: sort,
             known: Known::default(),
             ordered: 0,
@@ -440,11 +455,20 @@ impl Tab {
         self.resort();
     }
 
+    /// Which of the lists of its folder the tab shows, as far as it decides the columns.
+    fn list_kind(&self) -> ListKind {
+        match self.deep {
+            None => ListKind::Folder,
+            Some(_) if self.by_folder() => ListKind::ByFolder,
+            Some(_) => ListKind::Below,
+        }
+    }
+
     /// Whether the tab is to be given the view remembered for its folder: it has come to
     /// another one, or goes over between its folder and a list of what is below it.
     pub fn view_unsettled(&self) -> bool {
-        let settled = |(folder, deep): &(VPath, bool)| {
-            *folder == self.location && *deep == self.deep.is_some()
+        let settled = |(folder, kind): &(VPath, ListKind)| {
+            *folder == self.location && *kind == self.list_kind()
         };
         !self.view_for.as_ref().is_some_and(settled)
     }
@@ -453,7 +477,8 @@ impl Tab {
     /// for its listing, not sent yet, it asks for the listing in the view's order, which the
     /// worker that lists it sorts it in.
     pub fn settle_view(&mut self, view: FolderView, request: Option<&mut LoadRequest>) {
-        self.view_for = Some((self.location.clone(), self.deep.is_some()));
+        self.view_for = Some((self.location.clone(), self.list_kind()));
+        self.path_column = None;
         self.set_view(view);
         if let Some(request) = request.filter(|request| request.generation == self.generation) {
             request.sort = self.order();
@@ -965,6 +990,15 @@ impl Tab {
         let files: Vec<&Row> = entries()
             .filter(|entry| entry.kind == EntryKind::File)
             .collect();
+        let folders = entries()
+            .filter(|entry| entry.kind == EntryKind::Dir)
+            .count();
+        // By folder, the rows that head others are no items: beside items they count as folders alone.
+        let selected = if self.by_folder() && folders < selected.len() {
+            selected.len() - folders
+        } else {
+            selected.len()
+        };
         let filter = (!self.name_filter.is_empty()).then(|| words::StatusFilter {
             text: &self.name_filter,
             problem: self.filter_problem,
@@ -973,11 +1007,9 @@ impl Tab {
         });
         words::status_parts(&words::StatusFacts {
             items: self.items(),
-            selected: selected.len(),
+            selected,
             selected_bytes: (!files.is_empty()).then(|| files.iter().map(|entry| entry.size).sum()),
-            selected_folders: entries()
-                .filter(|entry| entry.kind == EntryKind::Dir)
-                .count(),
+            selected_folders: folders,
             filter,
             free: self.free.or(drive_free),
             reading: self.reading(),
@@ -985,7 +1017,8 @@ impl Tab {
     }
 
     /// Moves the cursor to the first row whose name starts with what was typed, ignoring case,
-    /// and on macOS the Unicode form ([`search_key`]), and selects that row alone (NAV-14). Keys
+    /// and on macOS the Unicode form ([`search_key`]), and selects that row alone (NAV-14); a row that
+    /// heads those of its folder shows its whole way there, which may start with it too. Keys
     /// typed within [`TYPE_TO_SELECT_WINDOW`] of the last one add to the prefix; after a pause
     /// `text` starts a new one, and a prefix of spaces alone does nothing. Returns the row moved
     /// to, or `None` (and the selection stays) when no name matches. The user chooses here: a
@@ -1004,10 +1037,12 @@ impl Tab {
             return None;
         }
         let wanted = search_key(OsStr::new(prefix.as_str()), Os::CURRENT);
-        let row = self
-            .visible
-            .iter()
-            .position(|entry| search_key(entry.shown_name(), Os::CURRENT).starts_with(&wanted))?;
+        let starts = |name: &OsStr| search_key(name, Os::CURRENT).starts_with(&wanted);
+        let heads = self.by_folder();
+        let row = self.visible.iter().position(|entry| {
+            starts(entry.shown_name())
+                || heads && entry.kind == EntryKind::Dir && starts(&entry.name)
+        })?;
         self.selection.click(row, &self.visible);
         Some(row)
     }

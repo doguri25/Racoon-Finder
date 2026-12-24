@@ -261,9 +261,11 @@ impl Selection {
         self.cursor_by_user = true;
     }
 
-    /// Selects every row but the heads; the cursor and the anchor stay.
+    /// Selects every row but the heads; the cursor and the anchor stay. A cursor on a head is nobody's
+    /// then ([`Selection::user_cursor`]), as after [`Selection::invert`].
     pub fn select_all(&mut self, names: &[impl Named]) {
         self.selected = self.names_of(names);
+        self.keep_user_cursor_on_selected(names);
     }
 
     /// Selects nothing (Esc); the cursor and the anchor stay, so the keyboard goes on from

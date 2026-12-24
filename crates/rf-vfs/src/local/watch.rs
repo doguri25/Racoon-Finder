@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use rf_core::{Entry, Error, ErrorKind, FileId, Result, VPath, VolumeId};
-use rf_platform::{CloudFolder, DirEvent};
+use rf_platform::{CloudFolder, CloudSight, DirEvent};
 
 use super::{entry_from_metadata, native};
 use crate::watch::{Coalescer, WATCH_DEBOUNCE, WatchEvent, WatchHandle, WatchSink};
@@ -147,8 +147,8 @@ struct Folder {
     path: VPath,
     /// `None` if it could not be read then.
     identity: Option<(VolumeId, FileId)>,
-    /// A cloud drive looks after it.
-    cloud: Option<CloudFolder>,
+    /// Whether a cloud drive looks after it.
+    cloud: CloudFolder,
 }
 
 impl Folder {
@@ -235,9 +235,10 @@ impl Pump {
 
     /// The entry now called `name` in the watched folder.
     fn stat(&self, name: &OsStr) -> Option<Entry> {
+        let _sight = CloudSight::new();
         let meta = std::fs::symlink_metadata(self.native_dir.join(name)).ok()?;
         let mut entry = entry_from_metadata(name.to_owned(), &meta);
-        entry.cloud = self.folder.cloud.and_then(|cloud| cloud.state(&meta));
+        entry.cloud = self.folder.cloud.state(&meta);
         Some(entry)
     }
 }
@@ -270,7 +271,7 @@ mod tests {
             folder: Folder {
                 identity: rf_platform::file_identity(&path).ok(),
                 path,
-                cloud: None,
+                cloud: CloudFolder::of(dir),
             },
             slot: Arc::clone(&slot),
         };
@@ -329,7 +330,7 @@ mod tests {
         let folder = Folder {
             identity: rf_platform::file_identity(&path).ok(),
             path,
-            cloud: None,
+            cloud: CloudFolder::of(root.path()),
         };
         assert!(!folder.is_gone());
         std::fs::rename(&watched, root.path().join("moved")).unwrap();
@@ -351,7 +352,7 @@ mod tests {
         let folder = Folder {
             identity: None,
             path,
-            cloud: None,
+            cloud: CloudFolder::of(root.path()),
         };
         let x = folder.identity_of(OsStr::new("x"));
         assert!(x.is_some());

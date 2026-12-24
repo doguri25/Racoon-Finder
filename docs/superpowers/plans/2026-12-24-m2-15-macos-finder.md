@@ -1,0 +1,122 @@
+# M2-15: macOS에서 Finder 대신 쓰기 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** macOS에서 다른 앱의 "Finder에서 보기", Dock에 놓은 폴더, `open -a`, `raccoonfinder://` 주소, 서비스 메뉴가 이 앱에서 열리고(MACX-01, 02), 로그인할 때 시작해 메뉴 막대에서 기다릴 수 있고(MACX-06), 권한 때문에 못 연 폴더에서 바로 시스템 설정으로 갈 수 있게 한다(MACX-05). Finder는 그대로 둔다(MACX-03).
+
+**Architecture:**
+- **밖에서 온 요청은 이미 있는 길로 간다.** macOS는 요청을 명령줄이 아니라 Apple 이벤트로 보낸다. rf-platform의 새 모듈이 그 이벤트를 받아 `Asked` 값으로 바꾸고, rf-ui가 `rf_ipc::OpenRequest`로 만들어 `Controller::open_request`에 넘긴다. 어디에 여는지(새 탭, 새 창, 지금 탭)와 없는 곳의 알림은 Windows와 같은 코드다.
+- **시스템의 변경은 원장으로만 한다.** `NSFileViewer`는 있는 백엔드(`Change::macos_file_viewer`)로, 로그인할 때 시작은 원장의 예약된 자리(`Target::Service`, `ServiceKind::LaunchAgent`)로 한다. 켜고 끄고 되돌리는 틀은 `registration.rs`를 같이 쓴다.
+- **macOS에서만 확인되는 것은 진짜 번들로 CI에서 확인한다.** demo.yml이 만든 `.app`을 `open`으로 열고, 앱을 끝낸 뒤 설정 파일에 남은 탭으로 무엇이 열렸는지 본다.
+
+**Tech Stack:** `objc2-foundation`(NSAppleEventManager, NSAppleEventDescriptor), `objc2-app-kit`, `objc2-core-services`(타입만), 새 크레이트 `objc2-service-management` 0.3.2(SMAppService, macOS 13부터).
+
+**Spec:** docs/PRD.md MACX-01, 02, 03, 05, 06과 R5. MACX-04의 나머지(되돌려 놓기, Finder 태그, 외장 디스크 꺼내기)와 INST-05는 M2-16에서 한다.
+
+## 이 계획의 결정 (사용자가 맡긴 것)
+
+- **기본 파일 뷰어는 처음에 꺼져 있다.** 켜는 곳은 보기 ▸ 설정의 "다른 앱의 'Finder에서 보기'를 여기서 열기"다. Windows의 탐색기 대체와 같은 자리에 macOS에서만 보인다.
+- **폴더의 기본 앱(`public.folder`의 LaunchServices 처리기)은 바꾸지 않는다.** PRD가 요구하는 것은 `NSFileViewer`까지다. Info.plist는 폴더를 "열 수 있는 앱"(`LSHandlerRank` `Alternate`)으로만 알린다: "다음으로 열기"와 Dock에 놓기에 필요하고, 기본 앱을 뺏지 않는다.
+- **Finder로 여는 앱의 명령은 언제나 Finder를 연다.** 켠 뒤에도 "Finder로 열기"가 이 앱으로 돌아오지 않는다(지금도 `open -a Finder <폴더>`다).
+- **로그인할 때 시작은 번들 안의 LaunchAgent다**(`Contents/Library/LaunchAgents`, `SMAppService.agent`). `SMAppService.mainApp`은 인자를 줄 수 없고, 로그인이 시작한 것인지 앱이 알 확실한 방법이 문서에 없다. LaunchAgent는 `--resident`를 주므로 Windows와 같은 길로 창 없이 시작한다. 번들 밖에는 파일을 만들지 않는다.
+- **창이 하나도 없이 메뉴 막대에서 기다리는 동안에는 Dock에 아이콘이 없다**(`NSApplicationActivationPolicy::Accessory`). 창이 나오면 돌아온다.
+- **전체 디스크 접근은 물어보지 않고, 막혔을 때만 안내한다.** 폴더를 읽지 못한 까닭이 macOS의 개인 정보 보호(`EPERM`)면 그 화면에 "시스템 설정 열기" 단추가 나온다. 보통 권한(`EACCES`)이면 나오지 않는다: 설정을 열어도 달라지지 않는다.
+- **주소(`raccoonfinder://`)로는 여는 것만 된다.** `open?path=`와 `select=`만 알고, 모르는 것은 버린다. 웹 페이지가 부를 수 있는 길이므로 파일을 실행하거나 바꾸는 말은 없고, 네트워크 경로(`//`로 시작)와 상대 경로는 받지 않는다.
+- 릴리스는 넣지 않는다.
+
+## Global Constraints
+
+- M2-10~M2-14의 Global Constraints가 모두 그대로 든다. 특히: UI 스레드는 디스크와 원장을 보지 않는다. 문구는 Fluent 파일에만, 단축키는 `keys.rs`에만 있다. 새 설정 키는 없으면 처음 값이다. `unsafe`는 rf-platform과 rf-ledger의 OS 모듈에만 있다.
+- 최소 macOS는 13.0(`LSMinimumSystemVersion`)이다.
+- 시험은 개발자의 Mac을 바꾸지 않는다: 전역 `NSFileViewer`, 로그인 항목, LaunchServices 등록을 건드리는 시험은 `GITHUB_ACTIONS`가 있을 때만 돈다.
+- 번들 ID, 주소의 스킴, 서비스와 LaunchAgent의 이름은 `rf_core::identity`에서만 온다. Info.plist와 LaunchAgent의 plist가 같은 값인지 시험이 본다.
+- 포터블(번들 밖에서 도는 앱)에서는 시스템을 바꾸는 항목이 꺼져 있고 까닭을 보인다.
+
+## Review Focus
+
+1. 앱이 꺼져 있을 때 폴더를 Dock에 놓기: 이벤트는 창이 생기기 전에 온다. 폴더가 열리고, 빈 창이 하나 더 생기지 않는다(Task 1).
+2. 켠 뒤 "Finder로 열기": 자기 자신을 다시 부르며 돌지 않는다(Task 2).
+3. 여러 파일을 한꺼번에 보이라는 요청, 다른 폴더에 흩어진 파일들, 한글 이름(풀어진 자모), 이미 지워진 파일(Task 1).
+4. 앱을 다른 폴더로 옮기거나 휴지통에 버린 뒤: `NSFileViewer`가 없는 앱을 가리키면 "Finder에서 보기"가 아무 일도 하지 않는다. 앱이 시작할 때 다시 맞추고, 완전 삭제가 되돌린다(Task 2, 3).
+5. 사용자가 시스템 설정에서 로그인 항목을 끈 경우: 앱이 말없이 다시 켜지 않는다(Task 3).
+
+---
+
+## Task 1: 밖에서 온 요청 (MACX-02)
+
+**Files:**
+- Create: `crates/rf-platform/src/asked/mod.rs`(값과 주소 읽기, 모든 OS에서 시험), `crates/rf-platform/src/asked/macos.rs`
+- Modify: `crates/rf-platform/{Cargo.toml,src/lib.rs}`, `crates/rf-ui/src/lib.rs`(`run`), `crates/rf-ui/src/controller/requests.rs`, `installer/macos/Info.plist`, `.github/workflows/demo.yml`, `crates/rf-core/src/identity.rs`
+- Create: `installer/macos/{ko,en}.lproj/ServicesMenu.strings`
+- Test: `asked/mod.rs`의 단위 시험, `controller/requests.rs`, `apps/raccoon-finder/src/install_scripts.rs`(plist)
+
+**Interfaces:**
+- Produces: `rf_platform::asked::{Asked, listen, parse_url}`.
+  - `enum Asked { Open(Vec<PathBuf>), Reveal(Vec<PathBuf>), Show }` — `Open`은 `odoc`과 서비스, `Reveal`은 `misc/mvis`, `Show`는 `rapp`(Dock 아이콘 누르기)다.
+  - `fn parse_url(url: &str) -> Option<Asked>` — `raccoonfinder://open?path=<퍼센트 인코딩>[&select=…]`.
+  - `fn listen(on_asked: impl Fn(Asked) + 'static) -> io::Result<Listening>` — UI 스레드에서, 이벤트 루프 앞에 부른다. macOS 밖에서는 아무것도 부르지 않는다.
+- Consumes: `rf_ipc::{OpenRequest, OpenTarget, Source}`, `Controller::{open_request, show_asked}`.
+
+- [ ] **Step 1: 주소와 값의 시험.** `parse_url`: `raccoonfinder://open?path=/Users/me/%EC%82%AC%EC%A7%84` → `Open(["/Users/me/사진"])`. 거절(`None`): 다른 스킴, `open` 아닌 말, 상대 경로, `//server/share`, NUL, 퍼센트가 깨진 것, UTF-8이 아닌 것, `path`가 둘. `select=`는 `Reveal`이다.
+- [ ] **Step 2: `requests_of(Asked) -> Vec<Request>`의 시험(rf-ui).** `Reveal([a/1, a/2, b/3])` → 폴더마다 하나(`a`에 둘 고름, `b`에 하나 고름), 순서는 처음 나온 순서. `Open([폴더, 파일])` → 각각 하나. 스무 곳이 넘으면 처음 스물만 열고 알린다.
+- [ ] **Step 3: `macos.rs`.** `NSApplicationWillFinishLaunchingNotification`을 듣고 그때 `NSAppleEventManager`에 처리기를 건다: `aevt/odoc`, `aevt/rapp`, `misc/mvis`, `GURL/GURL`. winit의 대리자는 이 메서드들을 갖지 않으므로 겹치지 않는다. 직접 객체의 목록을 파일 URL로 바꾼다(`typeFileURL`로 강제 변환). 처리기 안에서는 일을 하지 않고 이벤트 루프로 보낸다.
+- [ ] **Step 4: 서비스.** Info.plist `NSServices`: `NSMessage` `openInApp`, `NSSendFileTypes` `public.item`, 메뉴 이름은 `ServicesMenu.strings`(ko "Raccoon Finder에서 열기", en "Open in Raccoon Finder"). 제공자 객체는 Step 3의 것이 겸한다.
+- [ ] **Step 5: Info.plist.** `CFBundleDocumentTypes`(`public.folder`, `Viewer`, `Alternate`), `CFBundleURLTypes`(`raccoonfinder`), `CFBundleLocalizations`. plist와 `identity.rs`가 같은지 보는 시험.
+- [ ] **Step 6: 시작할 때 온 요청.** 창의 폴더가 정해지기 전의 요청은 `Early::Asked`로 기다린다(있는 코드). Dock에 놓아 시작한 앱은 지난번 탭과 함께 그 폴더를 새 탭으로 연다.
+- [ ] **Step 7: CI의 번들 시험**(demo.yml, macOS). `open -a <번들> <폴더>`, `open 'raccoonfinder://open?path=…'`, 도는 동안 한 번 더, 그다음 `--quit`. `settings.toml`의 탭에 세 폴더가 있는지 본다.
+- [ ] **Step 8:** 커밋 `feat: folders other apps hand over on macOS`.
+
+## Task 2: 기본 파일 뷰어 (MACX-01, 03)
+
+**Files:**
+- Create: `crates/rf-ui/src/viewer.rs`(원장의 묶음 `file-viewer`), `crates/rf-ui/src/controller/viewer.rs`
+- Modify: `rf-platform/src/desktop/mod.rs`(`FILE_VIEWER: bool`), `settings.rs`(`file_viewer: bool`), `state/view_menu.rs`, `words.rs`, `i18n/{ko,en}/{ui,notices}.ftl`, `removal.rs`, `docs/ux/keyboard.md`
+- Test: 각 모듈, `crates/rf-ledger/tests/macos_prefs.rs`
+
+**Interfaces:**
+- Produces: `rf_ui::viewer::{GROUP, OFFERED, Offer, detect, settle}` — `resident.rs`와 같은 꼴. `settle(paths, backend, on: bool) -> Settled<RegistrationError>`.
+- Consumes: `registration::{make, put_back, settle}`, `Change::macos_file_viewer()`.
+
+- [ ] **Step 1: 시험.** 켜면 `NSFileViewer`가 번들 ID이고, 끄면 전에 있던 다른 앱의 값이 돌아온다. 번들 밖의 앱은 `Offer::NoBundle`이고 아무것도 바꾸지 않는다. 시작할 때 설정은 켜져 있는데 값이 다른 앱의 것이면 그대로 두고 알리지 않는다(다른 앱이 가져간 것이다).
+- [ ] **Step 2:** 메뉴의 항목, 켤 때의 알림("이미 켜져 있는 앱은 다시 시작한 뒤부터"), 끌 때의 알림.
+- [ ] **Step 3: "Finder로 열기"가 Finder로 가는지**의 시험(`finder_launch`가 `-a Finder`를 주는지, CI에서는 켠 채로 `open -a Finder <폴더>` 뒤에 앱의 탭이 늘지 않는지).
+- [ ] **Step 4: CI.** 켠 채로 `NSWorkspace.activateFileViewerSelectingURLs`를 부르는 작은 프로그램(시험)이 보낸 요청이 앱에 닿는지. 닿는 이벤트의 종류를 적는다.
+- [ ] **Step 5:** `docs/ux/keyboard.md`에 호환성 표(앱, 방식, 결과, 확인한 날). 확인하지 않은 앱은 "확인하지 않음"이라고 적는다. 커밋 `feat: other apps' Reveal in Finder opens here`.
+
+## Task 3: 메뉴 막대에서 기다리기 (MACX-06)
+
+**Files:**
+- Create: `crates/rf-ledger/src/backend/agent.rs`, `installer/macos/resident.plist`
+- Modify: `rf-ledger/{Cargo.toml,src/backend/macos.rs,src/change.rs}`, `rf-ui/src/resident.rs`, `rf-platform/src/desktop/mod.rs`(`RESIDENT`, `show_in_dock(bool)`), `controller/tray.rs`, `demo.yml`, 문구
+- Test: 각 모듈, CI의 번들 시험
+
+**Interfaces:**
+- Produces: `Change::launch_agent(name: &str) -> Result<Change, LedgerError>`(값 `Value::Bool(true)`), 백엔드는 `SMAppService::agentServiceWithPlistName`의 `register`/`unregister`/`status`. `rf_platform::desktop::show_in_dock(bool)`.
+- Consumes: `resident::{settle, Offer}`, `take_or_ask`의 `--resident` 길.
+
+- [ ] **Step 1: 시험.** 원장: 등록 전의 상태를 적고, 되돌리면 등록이 없어진다. 사용자가 시스템 설정에서 끈 것(`requiresApproval`)은 "앱이 쓴 값이 아님"으로 보아 되돌리기가 건드리지 않고, 시작할 때 다시 켜지 않는다.
+- [ ] **Step 2:** `resident::change`가 macOS에서는 LaunchAgent다. 번들 밖, 디스크 이미지, `AppTranslocation`에서는 `Offer::NoBundle`: 등록하면 없어질 곳을 가리킨다(`bundle::trash_block_by_path`와 같은 판단).
+- [ ] **Step 3:** 등록했는데 승인이 필요하면 알림이 그렇게 말하고, 시스템 설정의 로그인 항목을 연다.
+- [ ] **Step 4:** 창이 하나도 없으면 Dock에서 빠지고, 창이 나오면 먼저 돌아온다. Dock과 Finder에서 앱을 다시 열면(`Show`) 창이 나온다.
+- [ ] **Step 5: CI.** 번들에서 `--resident-setting on` → `launchctl print gui/$UID/<이름>`에 있고, 앱이 `--resident`로 돌며, `off`면 없다. 스스로 서명한 번들로 등록이 되지 않으면 그 사실과 오류를 적고, 앱은 까닭을 알린다.
+- [ ] **Step 6:** 커밋 `feat: the app waits in the menu bar on macOS`.
+
+## Task 4: 전체 디스크 접근 안내 (MACX-05)
+
+**Files:**
+- Modify: `rf-core/src/error.rs`(`ErrorKind::PrivacyDenied`), `rf-platform/src/shell/{mod,macos}.rs`(`open_privacy_settings`), `pane.slint`의 오류 화면, `words.rs`, 문구, `docs/ux/keyboard.md`
+
+**Interfaces:**
+- Produces: `ErrorKind::PrivacyDenied`(macOS에서 `EPERM`인 읽기), `rf_platform::shell::open_privacy_settings() -> io::Result<()>`(`x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles`).
+
+- [ ] **Step 1: 시험.** macOS의 오류 1(`EPERM`)은 `PrivacyDenied`, 13(`EACCES`)은 `PermissionDenied`, 다른 OS에서는 둘 다 `PermissionDenied`. `match`가 모든 자리에서 새 종류를 `PermissionDenied`처럼 다룬다(작업의 다시 시도, 이름 바꾸기).
+- [ ] **Step 2:** 폴더의 오류 화면에 까닭 한 문장과 "시스템 설정 열기" 단추. 키보드로 닿고, 화면 읽기 이름이 있다. 돌아와서 "다시 시도"를 누르면 읽는다(권한은 앱을 다시 켜야 들 수 있다고 적는다).
+- [ ] **Step 3:** 찾기와 모아 보기의 "읽지 못한 폴더 N개"는 그대로다. 커밋 `feat: the way to full disk access where macOS refuses a folder`.
+
+## Task 5: 측정, 리뷰, 문서
+
+- [ ] **Step 1: 잰다.** Dock에 놓은 폴더가 도는 앱에서 열리기까지(CI의 macOS), 메뉴 막대에서 기다리는 동안의 메모리.
+- [ ] **Step 2: 리뷰 둘**(하나는 요청과 등록, 하나는 화면과 상주). 지적을 고친다.
+- [ ] **Step 3:** 실제 Mac에서 손으로 볼 것의 목록, 이 계획의 진행 기록, 계획 목록. 커밋 `docs: what M2-15 measured`.
+
+## 진행 기록

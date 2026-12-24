@@ -90,6 +90,7 @@ impl AppState {
             .filter(|_| self.tab(side).gathers())
             .unwrap_or(folder);
         let own_folder = chosen.is_empty();
+        let by_folder = self.tab(side).by_folder();
         let items: Vec<Item> = if own_folder {
             vec![Item {
                 path: folder.clone(),
@@ -143,7 +144,12 @@ impl AppState {
                     .iter()
                     .map(|item| MeasureItem {
                         path: item.path.clone(),
-                        entry: item.entry.clone(),
+                        // Of the folder that heads the rows of its files the list may know no more
+                        // than the name.
+                        entry: item
+                            .entry
+                            .clone()
+                            .filter(|entry| !by_folder || entry.modified.is_some()),
                     })
                     .collect(),
                 link_targets: single,

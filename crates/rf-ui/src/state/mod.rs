@@ -499,8 +499,9 @@ pub struct AppState {
     panes: [Pane; 2],
     active: usize,
     show_hidden: bool,
-    /// The flat view shows the folders below too, not the files alone ([`deep`]): kept while
-    /// the app runs.
+    /// The flat view shows the folders below too, not the files alone ([`deep`]), or the files of each
+    /// folder below its row. The settings keep what the two make ([`AppState::flat`]), so that whether
+    /// the folders showed before they headed the files is known while the app runs.
     flat_with_folders: bool,
     flat_by_folder: bool,
     /// The names of files show their extensions (NAV-11).

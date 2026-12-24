@@ -35,7 +35,7 @@ use crate::dialogs::{
 };
 use crate::jobs::{Ended, JobEffect, JobRow, Started};
 use crate::loader::LoadRequest;
-use crate::pane::{Pane, Tab};
+use crate::pane::{Pane, Row, Tab};
 use crate::pick::moving;
 use crate::resolver::{Asked, Question, SKIP_ERROR};
 use crate::settings::{OnError, TransferSettings};
@@ -451,18 +451,24 @@ impl AppState {
     }
 
     /// The name of the item beside `item` in pane `side`, after it in the order of its rows (or
-    /// before it, `backward`); `None` at that end, or when the pane no longer shows it.
+    /// before it, `backward`); `None` at that end, or when the pane no longer shows it. The rows below
+    /// `item` itself, in a list of many folders, are passed over: they have other places once it has
+    /// another name.
     fn beside(&self, side: usize, item: &VPath, backward: bool) -> Option<OsString> {
         let tab = self.tab(side);
         let name = tab.name_of(item)?;
         let rows = tab.visible();
         let at = rows.iter().position(|entry| entry.name == name)?;
-        let other = if backward {
-            at.checked_sub(1)?
-        } else {
-            at.checked_add(1)?
+        let stays = |entry: &&Row| {
+            !tab.path_of(entry)
+                .is_some_and(|path| path.starts_with(item))
         };
-        rows.get(other).map(|entry| entry.name.clone())
+        let other = if backward {
+            rows[..at].iter().rev().find(stays)
+        } else {
+            rows[at + 1..].iter().find(stays)
+        };
+        other.map(|entry| entry.name.clone())
     }
 
     /// The name window of the rename of the item called `name` in pane `side`, which becomes

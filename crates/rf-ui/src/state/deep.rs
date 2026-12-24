@@ -86,12 +86,16 @@ impl AppState {
     }
 
     /// 폴더도 보기 in the strip of the flat view (and in the 보기 menu): the list of pane `side`
-    /// shows the folders too, or no longer, and so does every flat view opened from now on.
+    /// shows the folders too, or no longer, and so does every flat view opened from now on: those by
+    /// folder that another list may have asked for meanwhile are over.
     pub fn deep_folders(&mut self, side: usize) -> Vec<Effect> {
         self.show_flat(side, |state, flat| match flat {
             // Nothing to choose: the menu's item is off, and the strip has no such box.
             Flat::ByFolder => {}
-            Flat::Files | Flat::All => state.flat_with_folders = flat == Flat::Files,
+            Flat::Files | Flat::All => {
+                state.flat_by_folder = false;
+                state.flat_with_folders = flat == Flat::Files;
+            }
         })
     }
 

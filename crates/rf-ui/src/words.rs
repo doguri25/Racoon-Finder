@@ -3207,7 +3207,13 @@ pub fn deep_note(deep: &Deep, rows: usize) -> String {
         Walk::Ended(walked) => {
             let mut parts = vec![found(rows)];
             if walked.limited {
-                parts.push(t("deep-limited", &[("count", count(MAX_FOUND))]));
+                // By folder, the heads count too, and the rows do not tell how many there are.
+                let key = if *deep.asked() == Asked::Flat(Flat::ByFolder) {
+                    "deep-limited-folders"
+                } else {
+                    "deep-limited"
+                };
+                parts.push(t(key, &[("count", count(MAX_FOUND))]));
             }
             if walked.unread_folders > 0 {
                 parts.push(t(

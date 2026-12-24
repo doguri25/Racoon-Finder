@@ -28,7 +28,7 @@ import { Icon, StateBadge } from "icons.slint";
 import { FileRow, RowWords } from "file-list.slint";
 import { ScrollCue, EdgeScroll, SelectBox } from "widgets.slint";
 import { AppMenuArea } from "menu.slint";
-import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt, RowMarks, MarkSizes } from "list-parts.slint";
+import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt, RowMarks, MarkSizes, FolderText } from "list-parts.slint";
 import { Tr } from "tr.slint";
 
 // What the pointer did to an item.
@@ -101,6 +101,11 @@ component Tile inherits Rectangle {
     // The line of a kind's icon (`IconLines`).
     private property <length> stroke: IconLines.stroke(root.icon-size);
 
+    // The row of a folder that heads those of its files (by folder): its whole way tells it from the
+    // others of the same name.
+    private property <bool> heads: root.item.group == 1;
+    private property <string> label: root.heads ? root.item.way : root.item.name;
+
     // Whether the point (`x`, `y`) of the item is on its name rather than its icon.
     pure function on-name(x: length, y: length) -> bool {
         return root.big ? y >= root.name-y : x >= root.name-x;
@@ -109,7 +114,7 @@ component Tile inherits Rectangle {
     background: root.item.selected ? Theme.selection : touch.has-hover ? Theme.raised : transparent;
     border-radius: 6px;
     accessible-role: list-item;
-    accessible-label: root.item.name;
+    accessible-label: root.label;
     accessible-item-index: root.index;
     accessible-item-selectable: true;
     accessible-item-selected: root.item.selected;
@@ -188,12 +193,20 @@ component Tile inherits Rectangle {
                 spacing: 6px;
                 alignment: start;
 
-                Text {
+                tile-name := Text {
                     max-width: parent.width - root.marks-room;
-                    text: root.item.name;
+                    text: root.label;
                     font-family: Theme.font-list;
-                    color: Theme.text;
+                    font-weight: root.heads ? 600 : 400;
+                    // Of a head it is the room, in which its end shows.
+                    color: root.heads ? transparent : Theme.text;
                     overflow: elide;
+
+                    if root.heads: FolderText {
+                        text: root.label;
+                        weight: 600;
+                        ink: Theme.text;
+                    }
                 }
                 if root.marked: RowMarks {
                     width: root.marks-width;
@@ -234,7 +247,7 @@ component Tile inherits Rectangle {
             y: root.name-y;
             width: parent.width - 8px;
             height: parent.height - self.y - 4px;
-            text: root.item.name;
+            text: root.heads ? "" : root.label;
             font-family: Theme.font-list;
             color: Theme.text;
             horizontal-alignment: center;
@@ -242,16 +255,33 @@ component Tile inherits Rectangle {
             wrap: word-wrap;
             overflow: elide;
         }
+        if root.big && root.heads: FolderText {
+            x: 4px;
+            y: root.name-y;
+            width: parent.width - 8px;
+            height: Theme.line(Theme.font-body);
+            text: root.label;
+            weight: 600;
+            ink: Theme.text;
+            centred: true;
+        }
         if !root.big && !root.tiled: Text {
             x: root.name-x;
             width: root.marked ? max(0px, min(self.preferred-width, parent.width - self.x - 6px - root.marks-room)) : parent.width - self.x - 6px;
             height: parent.height;
-            text: root.item.name;
+            text: root.label;
             font-family: Theme.font-list;
-            color: Theme.text;
+            font-weight: root.heads ? 600 : 400;
+            // Of a head it is the room, in which its end shows.
+            color: root.heads ? transparent : Theme.text;
             vertical-alignment: center;
             overflow: elide;
 
+            if root.heads: FolderText {
+                text: root.label;
+                weight: 600;
+                ink: Theme.text;
+            }
             if root.marked: RowMarks {
                 width: root.marks-width;
                 tag: root.item.tag;

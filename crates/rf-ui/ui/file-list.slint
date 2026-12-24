@@ -74,7 +74,7 @@ export struct FileRow {
     // 2 for a file below one, and 0 for a file of the listed folder itself, as for any row of another
     // list.
     group: int,
-    // The way from the listed folder to the one that a head is of, which the details show for its name.
+    // The way from the listed folder to the one that a head is of, which shows for its name.
     way: string,
 }
 
@@ -465,6 +465,9 @@ export component FileList inherits Rectangle {
                             accessible-role: list-item;
                             // A file below the head of its folder stands a step in.
                             property <length> step: row.group == 2 ? 18px : 0px;
+                            // The way to the folder of a head tells the folders apart: it has the
+                            // whole row on screen, and the columns say nothing of the folder.
+                            property <length> name-end: row.group == 1 ? max(head.name-end, min(head.content-width, list.visible-width) - head.pad) : head.name-end;
                             accessible-label: row.group == 1 ? row.way : row.name;
                             accessible-item-index: i;
                             accessible-item-selectable: true;
@@ -545,7 +548,7 @@ export component FileList inherits Rectangle {
                                 name-text := Text {
                                     x: head.pad + root.check-room + step + root.icon-room;
                                     // A name leaves the room of its marks, which follow it.
-                                    width: row.tag > 0 || row.cloud > 0 ? max(0px, min(self.preferred-width, head.name-end - self.x - mark-sizes.of(row.tag, row.cloud) - 6px)) : head.name-end - self.x;
+                                    width: row.tag > 0 || row.cloud > 0 ? max(0px, min(self.preferred-width, name-end - self.x - mark-sizes.of(row.tag, row.cloud) - 6px)) : name-end - self.x;
                                     height: parent.height;
                                     text: row.group == 1 ? row.way : row.name;
                                     font-family: Theme.font-list;
@@ -574,7 +577,7 @@ export component FileList inherits Rectangle {
                                     x: head.col-x(c);
                                     width: head.w(c);
                                     height: parent.height;
-                                    text: c + 1 == root.path-column ? "" : Cells.text(row, column.id);
+                                    text: c + 1 == root.path-column || row.group == 1 ? "" : Cells.text(row, column.id);
                                     font-family: Theme.font-list;
                                     color: Theme.muted;
                                     horizontal-alignment: column.align-end ? right : left;

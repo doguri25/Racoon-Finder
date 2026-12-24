@@ -621,13 +621,21 @@ impl FolderView {
     /// This view, the folder's, for a list of what is below the folder: the column that tells
     /// where each item is ([`Column::Path`]) comes right after the name unless it shows already.
     #[must_use]
-    pub fn below(mut self) -> FolderView {
+    pub fn below(self) -> FolderView {
+        self.with_column(0, ShownColumn::new(Column::Path))
+    }
+
+    /// This view with `column` at the place `at` among its columns, or at the end when there are not as
+    /// many; as it is when it shows that column.
+    #[must_use]
+    pub fn with_column(mut self, at: usize, column: ShownColumn) -> FolderView {
         if !self
             .columns
             .iter()
-            .any(|shown| shown.column == Column::Path)
+            .any(|shown| shown.column == column.column)
         {
-            self.columns.insert(0, ShownColumn::new(Column::Path));
+            let at = at.min(self.columns.len());
+            self.columns.insert(at, column);
         }
         self
     }

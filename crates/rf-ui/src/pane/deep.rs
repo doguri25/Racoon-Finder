@@ -31,6 +31,7 @@ use super::{INLINE_SORT_ROWS, LoadStatus, Row, Tab, merge_changes, put_in_order}
 use crate::collections;
 use crate::loader::LoadRequest;
 use crate::search::Search;
+use crate::state::Column;
 
 /// Which rows a flat view has, kept with the settings: `flat_view = "files"`, `"all"` or
 /// `"by-folder"`.
@@ -387,12 +388,21 @@ impl Tab {
         if self.deep.is_none() {
             self.history.visit(self.place());
         }
-        // What the user chose for a list that shows stays, but for the column of the folders.
+        // What the user chose for a list that shows stays, but for the column of the folders, which
+        // comes back where it was.
         let by_folder = asked == Asked::Flat(Flat::ByFolder);
+        let settled = self.deep.is_some() && !self.view_unsettled();
         if self.deep.is_some() && by_folder != self.by_folder() {
             let view = self.view.clone();
             self.view = if by_folder {
+                let columns = &view.columns;
+                let at = columns
+                    .iter()
+                    .position(|shown| shown.column == Column::Path);
+                self.path_column = at.map(|at| (at, columns[at]));
                 view.by_folder()
+            } else if let Some((at, column)) = self.path_column.take() {
+                view.with_column(at, column)
             } else {
                 view.below()
             };
@@ -407,6 +417,9 @@ impl Tab {
             folder: self.location.clone(),
             asked: Some(asked),
         });
+        if settled {
+            self.view_for = Some((self.location.clone(), self.list_kind()));
+        }
         if keeps_filter {
             (self.name_filter, self.name_pattern, self.filter_problem) = filter;
         }

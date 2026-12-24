@@ -20,6 +20,8 @@ deep-going = 폴더 { $count }개 확인 중…
 deep-stopped = 폴더 { $count }개까지 확인하고 멈춤
 # $count: 목록 하나에 담는 가장 많은 수.
 deep-limited = { $count }개까지만 보여 줍니다
+# 폴더별로 묶었을 때: 앞의 수는 파일만 센 것이다.
+deep-limited-folders = 폴더까지 세어 { $count }개까지만 보여 줍니다
 deep-unread-folders = 읽지 못한 폴더 { $count }개
 deep-unread-files = 읽지 못한 파일 { $count }개
 
