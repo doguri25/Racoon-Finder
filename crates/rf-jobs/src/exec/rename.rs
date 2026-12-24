@@ -302,7 +302,7 @@ impl Names {
             if !is_there(OsStr::new(&self.items[row.items[0]].name)) {
                 continue;
             }
-            let old = |item: &usize| self.items[*item].path.file_name().is_none_or(&is_there);
+            let old = |item: &usize| self.items[*item].path.file_name().is_none_or(is_there);
             if let Some(last) = row.items.iter().position(|item| !old(item)) {
                 done.extend(&row.items[..=last]);
             }
