@@ -554,6 +554,8 @@ struct Signals {
     /// The hold of [`Fault::SecondHoldAt`].
     second: Gate,
     crashed: bool,
+    /// How many calls that change the disk are under way.
+    changing: usize,
     drive: Drive,
     /// Whether the [`Fault::DiskIsMute`] says something.
     disks_answer: bool,
@@ -684,6 +686,32 @@ impl Shared {
             .changed
             .wait_while(self.lock(), |signals| !done(signals))
             .unwrap_or_else(PoisonError::into_inner);
+    }
+
+    /// What a call that changes the disk holds while it does. After a crash there are no more: the
+    /// process that was killed is this whole engine, not the one thread that met the fault, so every
+    /// other stops here for good.
+    fn change(&self) -> Changing<'_> {
+        let mut signals = self.lock();
+        if signals.crashed {
+            drop(signals);
+            loop {
+                std::thread::park();
+            }
+        }
+        signals.changing += 1;
+        Changing { shared: self }
+    }
+}
+
+/// A change of the disk that is under way ([`Shared::change`]).
+struct Changing<'a> {
+    shared: &'a Shared,
+}
+
+impl Drop for Changing<'_> {
+    fn drop(&mut self) {
+        self.shared.set(|signals| signals.changing -= 1);
     }
 }
 
@@ -896,9 +924,11 @@ impl FaultyProvider {
         self.shared.set(|signals| signals.second.released = true);
     }
 
-    /// Waits up to `timeout` for a writer to stop at a [`Fault::Crash`]; true if one has.
+    /// Waits up to `timeout` for a writer to stop at a [`Fault::Crash`], and for the changes other
+    /// threads were making then; true once nothing changes the disk any more.
     pub fn wait_crashed(&self, timeout: Duration) -> bool {
-        self.shared.wait_for(timeout, |signals| signals.crashed)
+        self.shared
+            .wait_for(timeout, |signals| signals.crashed && signals.changing == 0)
     }
 
     /// The counter lock. Every update is one assignment or increment, so a poisoned lock is
@@ -1109,10 +1139,12 @@ impl Provider for FaultyProvider {
             let error = io::Error::other("injected create_dir failure");
             return Err(Error::io("create_dir", path.clone(), error));
         }
+        let _changing = self.shared.change();
         self.inner.create_dir(path)
     }
 
     fn create_file(&self, path: &VPath) -> Result<()> {
+        let _changing = self.shared.change();
         self.inner.create_file(path)
     }
 
@@ -1136,7 +1168,9 @@ impl Provider for FaultyProvider {
             let error = io::Error::from(io::ErrorKind::CrossesDevices);
             return Err(Error::io("rename", from.clone(), error));
         }
+        let changing = self.shared.change();
         self.inner.rename(from, to, mode)?;
+        drop(changing);
         {
             let drive = &mut self.shared.lock().drive;
             drive.unsure.remove(to);
@@ -1157,6 +1191,7 @@ impl Provider for FaultyProvider {
         if mode == DeleteMode::Permanent {
             self.make_late_file(path)?;
         }
+        let _changing = self.shared.change();
         if mode == DeleteMode::Trash && self.faults.contains(&Fault::TrashDeletesForGood) {
             return self.inner.delete(path, DeleteMode::Permanent);
         }
@@ -1179,7 +1214,9 @@ impl Provider for FaultyProvider {
         self.reach(path)?;
         self.refuse_delete(path)?;
         self.make_late_file(path)?;
+        let changing = self.shared.change();
         self.inner.delete_leaf(path)?;
+        drop(changing);
         self.counters().did.push(Did::Deleted(path.clone()));
         Ok(())
     }
@@ -1244,6 +1281,7 @@ impl Provider for FaultyProvider {
     fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>> {
         let pulls = self.pulls(path)?;
         let file = self.next_write();
+        let _changing = self.shared.change();
         let inner = self.inner.open_write(path, mode)?;
         Ok(Box::new(self.opened(inner, path, file, pulls, 0)))
     }
@@ -1255,6 +1293,7 @@ impl Provider for FaultyProvider {
         if !self.faults.contains(&Fault::Clones) {
             return Ok(Shortcut::NotHere);
         }
+        let _changing = self.shared.change();
         let mut cloned = self.inner.clone_file(from, to)?;
         if cloned == Shortcut::NotHere {
             let mut source = self.inner.open_read(from)?;
@@ -1437,6 +1476,7 @@ impl Provider for FaultyProvider {
     fn open_resumed(&self, path: &VPath, at: u64) -> Result<Box<dyn WriteStream>> {
         let pulls = self.pulls(path)?;
         let file = self.next_write();
+        let _changing = self.shared.change();
         let inner = self.inner.open_resumed(path, at)?;
         self.counters().resumed.push(at);
         Ok(Box::new(self.opened(inner, path, file, pulls, at)))
@@ -1498,7 +1538,9 @@ impl Provider for FaultyProvider {
             let error = io::Error::other("injected remove_dir failure");
             return Err(Error::io("remove_dir", path.clone(), error));
         }
+        let changing = self.shared.change();
         self.inner.remove_dir(path)?;
+        drop(changing);
         self.counters().did.push(Did::RemovedDir(path.clone()));
         Ok(())
     }
@@ -1797,7 +1839,14 @@ impl<S: Write + ?Sized> Write for FaultyWriter<S> {
             self.struck = Some(fault);
             return Err(error);
         }
+        let shared = Arc::clone(&self.shared);
+        if shared.lock().crashed {
+            // A process that is killed has no file open any more.
+            self.inner = None;
+        }
+        let changing = shared.change();
         let n = self.stream()?.write(buf)?;
+        drop(changing);
         let part = u64::try_from(n).unwrap_or(u64::MAX);
         self.written += part;
         self.place += part;
@@ -1811,7 +1860,10 @@ impl<S: Write + ?Sized> Write for FaultyWriter<S> {
 
 impl WriteStream for FaultyWriter<dyn WriteStream> {
     fn finish(mut self: Box<Self>) -> Result<()> {
-        self.last()?.finish()?;
+        let last = self.last()?;
+        let changing = self.shared.change();
+        last.finish()?;
+        drop(changing);
         self.is_kept(None)
     }
 
@@ -1823,7 +1875,9 @@ impl WriteStream for FaultyWriter<dyn WriteStream> {
             });
             self.faults.clear();
         }
-        self.last()?.leave()
+        let last = self.last()?;
+        let _changing = self.shared.change();
+        last.leave()
     }
 
     fn checkpoint(&mut self) -> Result<bool> {

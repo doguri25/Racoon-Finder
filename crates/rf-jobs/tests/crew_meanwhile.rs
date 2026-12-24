@@ -554,7 +554,6 @@ fn a_job_killed_in_a_group_is_done_by_the_next_run() {
             let (disk, engine, _events, _) = start(vec![crash]);
             engine.submit(spec(mode, &sources, &f.dst, options));
             assert!(disk.wait_crashed(WAIT));
-            std::thread::sleep(MOMENT);
             let (_disk, again, events, jobs) = start(Vec::new());
             assert_eq!(temp_files(&f.dst), Vec::<String>::new());
             let id = again.resubmit_recovered(jobs[0].id).unwrap();
