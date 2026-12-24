@@ -53,5 +53,6 @@ pub use spec::{
     TransferItem, TransferMode, TransferOptions, TransferSpec, Unswept, Verify,
 };
 pub use undo::{
-    CopiedBy, CreatedItem, MovedItem, TrashedItem, UNDO_LIMIT, UndoHistory, UndoRecord,
+    CopiedBy, CreatedItem, HistoryOrder, MovedItem, TrashedItem, UNDO_LIMIT, UndoHistory,
+    UndoRecord,
 };

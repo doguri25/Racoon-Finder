@@ -128,10 +128,10 @@ impl AppState {
         self.jobs.sample_speeds(now)
     }
 
-    /// Whether Undo has something to do now: items were just taken out of a collection
-    /// ([`ToastAction::PutBack`]), or a job can be undone.
+    /// Whether Undo has something to do now: a collection was changed last ([`AppState::step_to_undo`]),
+    /// or a job can be undone.
     pub fn can_undo(&self) -> bool {
-        self.can_put_back() || self.can_undo_job()
+        self.step_to_undo().is_some() || self.can_undo_job()
     }
 
     /// Whether the undo of a job can start now: there is one to undo, and no undo or redo is under
@@ -140,13 +140,14 @@ impl AppState {
         self.history.top.is_some() && !self.jobs.undo_running()
     }
 
-    /// Whether the notice of items taken out of a collection shows.
-    fn can_put_back(&self) -> bool {
-        matches!(&self.toast, Some((_, ToastAction::PutBack { .. })))
+    /// Whether Redo has something to do now: a change of a collection was undone last, or a job can be
+    /// redone.
+    pub fn can_redo(&self) -> bool {
+        self.step_to_redo().is_some() || self.can_redo_job()
     }
 
-    /// Whether Redo can start now.
-    pub fn can_redo(&self) -> bool {
+    /// Whether the redo of a job can start now.
+    pub(super) fn can_redo_job(&self) -> bool {
         self.history.can_redo && !self.jobs.undo_running()
     }
 
@@ -841,7 +842,8 @@ impl AppState {
                 Vec::new()
             }
             ToastAction::RestoreElsewhere(items) => self.restore_elsewhere_items(items),
-            ToastAction::PutBack { name, items } => self.put_back(&name, items),
+            ToastAction::Step(step) if self.step_to_undo() == Some(step) => self.turn_step(false),
+            ToastAction::Step(_) => vec![Effect::Notice(words::undo_order().to_owned())],
         }
     }
 
@@ -855,12 +857,8 @@ impl AppState {
             Some((_, ToastAction::Undo(record))) => {
                 !self.jobs.undo_running() && self.history.top.as_ref() == Some(record)
             }
-            Some((
-                _,
-                ToastAction::Details(_)
-                | ToastAction::RestoreElsewhere(_)
-                | ToastAction::PutBack { .. },
-            )) => true,
+            Some((_, ToastAction::Step(step))) => self.step_to_undo() == Some(*step),
+            Some((_, ToastAction::Details(_) | ToastAction::RestoreElsewhere(_))) => true,
         }
     }
 
@@ -1179,7 +1177,11 @@ impl AppState {
         let text = if let Some(whole) = pack_failure(report) {
             words::pack_refused(whole)
         } else if work == JobWork::Pack && !report.outputs.is_empty() {
-            words::packed(&report.outputs, failures.len())
+            words::packed(
+                &report.outputs,
+                failures.len(),
+                self.shows_folder_of(&report.outputs),
+            )
         } else if report.outcome == Outcome::Aborted {
             words::job_stopped(work, failures.len(), not_reached(report))
         } else {
@@ -1189,6 +1191,13 @@ impl AppState {
             words::and_gone(text, gone.len()),
             Some(ToastAction::Details(shown)),
         )
+    }
+
+    /// Whether a pane shows the folder of the first of `outputs`: an archive of items of a collection is
+    /// made beside the first of them.
+    fn shows_folder_of(&self, outputs: &[VPath]) -> bool {
+        let folder = outputs.first().and_then(VPath::parent);
+        folder.is_none_or(|folder| (0..2).any(|side| *self.tab(side).location() == folder))
     }
 
     /// The toast of a trash job without failures other than refusals: what went to the trash,
@@ -1240,7 +1249,8 @@ impl AppState {
             }
             (Outcome::Completed, JobWork::Pack) if !report.outputs.is_empty() => {
                 let undo = report.undo.clone().map(ToastAction::Undo);
-                (words::packed(&report.outputs, 0), undo)
+                let shown = self.shows_folder_of(&report.outputs);
+                (words::packed(&report.outputs, 0, shown), undo)
             }
             (Outcome::Completed, JobWork::Compose) => {
                 let names = report.done.files.saturating_add(report.done.dirs);
@@ -1415,7 +1425,7 @@ impl AppState {
         self.toast_token += 1;
         let token = self.toast_token;
         let label = match &action {
-            Some(ToastAction::Undo(_) | ToastAction::PutBack { .. }) => words::undo_action(),
+            Some(ToastAction::Undo(_) | ToastAction::Step(_)) => words::undo_action(),
             Some(ToastAction::Details(_)) => words::details_action(),
             Some(ToastAction::RestoreElsewhere(_)) => words::restore_elsewhere_action(),
             None => "",
@@ -1543,15 +1553,19 @@ impl AppState {
         Vec::new()
     }
 
-    /// Ctrl+Z, or the toolbar's button: the last job is undone, when one can be. The button
-    /// of a toast on screen does nothing from then on: the history has moved. While the notice of
-    /// items taken out of a collection shows, they are put back instead, and no job is undone.
+    /// Ctrl+Z, or the toolbar's button: the last thing done is undone, a change of a collection
+    /// ([`AppState::turn_step`]) or a job.
     pub(super) fn undo(&mut self) -> Vec<Effect> {
-        if self.can_put_back()
-            && let Some((_, ToastAction::PutBack { name, items })) = self.toast.take()
-        {
-            return self.put_back(&name, items);
+        if self.step_to_undo().is_some() {
+            self.turn_step(false)
+        } else {
+            self.undo_job()
         }
+    }
+
+    /// The last job is undone, when one can be. The button of a toast on screen does nothing from
+    /// then on: the history has moved.
+    pub(super) fn undo_job(&mut self) -> Vec<Effect> {
         if self.can_undo_job() {
             self.toast = None;
             vec![Effect::Job(JobEffect::Undo)]
@@ -1560,9 +1574,18 @@ impl AppState {
         }
     }
 
-    /// Ctrl+Y, Ctrl+Shift+Z: the last undo is done again, when one can be.
+    /// Ctrl+Y, Ctrl+Shift+Z: what was undone last is done again, a change of a collection or a job.
     pub(super) fn redo(&mut self) -> Vec<Effect> {
-        if self.can_redo() {
+        if self.step_to_redo().is_some() {
+            self.turn_step(true)
+        } else {
+            self.redo_job()
+        }
+    }
+
+    /// The last undo of a job is done again, when one can be.
+    pub(super) fn redo_job(&mut self) -> Vec<Effect> {
+        if self.can_redo_job() {
             self.toast = None;
             vec![Effect::Job(JobEffect::Redo)]
         } else {

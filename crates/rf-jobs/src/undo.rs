@@ -219,13 +219,31 @@ impl UndoRecord {
 /// How many jobs the engine can undo: the history keeps the latest this many.
 pub const UNDO_LIMIT: usize = 100;
 
+/// When the records that go next came on their lists, for an app that has things of its own to undo in
+/// their turn among the jobs. Each record gets the next number as it comes on a list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HistoryOrder {
+    /// The number of the record to undo next.
+    pub undo: Option<u64>,
+    /// The number of the record to redo next.
+    pub redo: Option<u64>,
+    /// The number the next record gets, whichever list it comes on.
+    pub next: u64,
+    /// How many records of jobs the user ran were noted. Another number says that what was undone
+    /// before cannot be done again.
+    pub jobs: u64,
+}
+
 /// The records of the jobs that can be undone and of the undos that can be done again (redo),
 /// each list holding at most `limit` of them: the oldest goes first.
 #[derive(Clone, Debug)]
 pub struct UndoHistory {
     limit: usize,
-    undo: VecDeque<UndoRecord>,
-    redo: VecDeque<UndoRecord>,
+    /// Each record with its number ([`HistoryOrder`]).
+    undo: VecDeque<(u64, UndoRecord)>,
+    redo: VecDeque<(u64, UndoRecord)>,
+    /// How many records came on a list.
+    count: u64,
     /// How many records of jobs the user ran were noted ([`push`](Self::push)).
     generation: u64,
 }
@@ -237,6 +255,7 @@ impl UndoHistory {
             limit,
             undo: VecDeque::new(),
             redo: VecDeque::new(),
+            count: 0,
             generation: 0,
         }
     }
@@ -246,7 +265,18 @@ impl UndoHistory {
     pub fn push(&mut self, record: UndoRecord) {
         self.redo.clear();
         self.generation += 1;
-        Self::bounded_push(&mut self.undo, record, self.limit);
+        self.can_undo(record);
+    }
+
+    /// When the records that go next came on their lists.
+    pub fn order(&self) -> HistoryOrder {
+        let number = |list: &VecDeque<(u64, UndoRecord)>| list.back().map(|(number, _)| *number);
+        HistoryOrder {
+            undo: number(&self.undo),
+            redo: number(&self.redo),
+            next: self.count,
+            jobs: self.generation,
+        }
     }
 
     /// How many records of jobs the user ran were noted so far ([`push`](Self::push)). The
@@ -264,7 +294,7 @@ impl UndoHistory {
     pub(crate) fn put_back_undo(&mut self, record: UndoRecord, popped_at: u64) -> bool {
         let current = popped_at == self.generation;
         if current {
-            Self::bounded_push(&mut self.undo, record, self.limit);
+            self.can_undo(record);
         }
         current
     }
@@ -276,20 +306,20 @@ impl UndoHistory {
     pub(crate) fn put_back_redo(&mut self, record: UndoRecord, popped_at: u64) -> bool {
         let current = popped_at == self.generation;
         if current {
-            Self::bounded_push(&mut self.redo, record, self.limit);
+            self.can_redo(record);
         }
         current
     }
 
     /// Takes the record of the job to undo next, the last one noted.
     pub fn pop_undo(&mut self) -> Option<UndoRecord> {
-        self.undo.pop_back()
+        self.undo.pop_back().map(|(_, record)| record)
     }
 
     /// Takes `record` off the undo list when it is the one to undo next, for a job that was
     /// undone another way; the redo list stays as it is. Says whether it was taken off.
     pub fn forget_undo(&mut self, record: &UndoRecord) -> bool {
-        let next = self.undo.back() == Some(record);
+        let next = self.undo.back().is_some_and(|(_, next)| next == record);
         if next {
             self.undo.pop_back();
         }
@@ -298,33 +328,48 @@ impl UndoHistory {
 
     /// Notes `reverse`, the record an undo left: it redoes what was undone, next.
     pub fn push_undone(&mut self, reverse: UndoRecord) {
-        Self::bounded_push(&mut self.redo, reverse, self.limit);
+        self.can_redo(reverse);
     }
 
     /// Takes the record of the undo to redo next, the last one undone.
     pub fn pop_redo(&mut self) -> Option<UndoRecord> {
-        self.redo.pop_back()
+        self.redo.pop_back().map(|(_, record)| record)
     }
 
     /// Notes `reverse`, the record a redo left: it can be undone next. The redo list stays as
     /// it is, so the undos before it can still be redone.
     pub fn push_redone(&mut self, reverse: UndoRecord) {
-        Self::bounded_push(&mut self.undo, reverse, self.limit);
+        self.can_undo(reverse);
     }
 
     /// What can be undone, the oldest first: the last one is undone next.
     pub fn undo_list(&self) -> Vec<UndoRecord> {
-        self.undo.iter().cloned().collect()
+        self.undo.iter().map(|(_, record)| record.clone()).collect()
     }
 
     /// What can be redone: the last one is redone next.
     pub fn redo_list(&self) -> Vec<UndoRecord> {
-        self.redo.iter().cloned().collect()
+        self.redo.iter().map(|(_, record)| record.clone()).collect()
     }
 
-    /// Adds `record` at the end of `list` and drops the oldest records beyond `limit`.
-    fn bounded_push(list: &mut VecDeque<UndoRecord>, record: UndoRecord, limit: usize) {
-        list.push_back(record);
+    /// `record` is the one to undo next; the oldest ones beyond the limit go.
+    fn can_undo(&mut self, record: UndoRecord) {
+        Self::bounded_push(&mut self.undo, &mut self.count, record, self.limit);
+    }
+
+    /// `record` is the one to redo next; the oldest ones beyond the limit go.
+    fn can_redo(&mut self, record: UndoRecord) {
+        Self::bounded_push(&mut self.redo, &mut self.count, record, self.limit);
+    }
+
+    fn bounded_push(
+        list: &mut VecDeque<(u64, UndoRecord)>,
+        count: &mut u64,
+        record: UndoRecord,
+        limit: usize,
+    ) {
+        list.push_back((*count, record));
+        *count += 1;
         while list.len() > limit {
             list.pop_front();
         }

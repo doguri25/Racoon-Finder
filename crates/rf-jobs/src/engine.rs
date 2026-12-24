@@ -89,7 +89,7 @@ use crate::progress::Progress;
 use crate::report::{FailureReason, ItemFailure, JobReport, Outcome, Stage, Totals};
 use crate::resolver::Resolver;
 use crate::spec::{JobKind, JobSpec, Partial};
-use crate::undo::{UNDO_LIMIT, UndoHistory, UndoRecord};
+use crate::undo::{HistoryOrder, UNDO_LIMIT, UndoHistory, UndoRecord};
 
 /// How many queued jobs a worker looks at for one that can start. Those behind them wait.
 const LOOKS_AHEAD: usize = 64;
@@ -473,6 +473,12 @@ impl JobEngine {
     /// What [`redo`](Self::redo) can redo: the last one is redone next.
     pub fn redo_history(&self) -> Vec<UndoRecord> {
         self.shared.lock().history.redo_list()
+    }
+
+    /// When the last ones of [`undo_history`](Self::undo_history) and
+    /// [`redo_history`](Self::redo_history) were noted.
+    pub fn history_order(&self) -> HistoryOrder {
+        self.shared.lock().history.order()
     }
 
     /// [`submit`](Self::submit), for a job that `origin` asked for. An undo or redo that ends

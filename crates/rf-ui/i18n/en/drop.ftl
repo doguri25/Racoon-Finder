@@ -27,6 +27,11 @@ drop-refused-in-archive = Can't drop here: this archive can only be read
 drop-refused-from-archive = Can't drop here: items of an archive only go into a folder
 drop-refused-deep-list = Can't drop here: this list shows all subfolders. Drop on a folder in it
 drop-refused-in-collection = Can't drop here: the items are already in this collection
+# While rows of a collection are dragged over the Recycle Bin or Trash of the sidebar.
+drop-refused-from-collection = Can't drop here: choose Remove from Collection or Move Originals to { $os ->
+        [windows] Recycle Bin
+       *[other] Trash
+    } in the menu
 drop-refused-foreign-to-trash = Can't drop here: move items from another app to the { $os ->
         [windows] Recycle Bin
        *[other] Trash

@@ -5,6 +5,7 @@
 //! The drives are asked apart, each by threads of its own, so that one that does not answer (a server
 //! that is gone, a disk that spins up) holds up its own items alone. What is not known after
 //! [`PATIENCE`] shows by its name, and is filled in when the answer comes. Nothing watches the items.
+//! What is to go into a collection is looked at in the same way ([`to_keep`]).
 //!
 //! A question to such a drive cannot be taken back, so its threads stay until it answers, also when the
 //! tab has left. However often a list asks again, no more threads wait for one drive than
@@ -13,15 +14,15 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use rf_core::{Entry, EntryKind, ErrorKind, Missing, VPath};
-use rf_vfs::{Change, Vfs};
+use rf_vfs::{CancelToken, Change, Vfs};
 
-use super::{LoadEvent, LoadRequest, Worker, emit, why_missing};
+use super::{LoadEvent, LoadRequest, Worker, emit, is_folder, why_missing};
 use crate::collections::{Items, Kept, MOST_ITEMS, row_name};
 use crate::pane::put_in_order;
 
@@ -75,35 +76,51 @@ fn look(vfs: &Vfs, item: &Kept) -> Entry {
     }
 }
 
-/// Which of `paths` can be put in a collection, and how many others cannot. Blocks.
-pub(super) fn to_keep(vfs: &Vfs, paths: &[VPath]) -> (Vec<Kept>, usize) {
+/// Which of `paths` can be put in a collection, and how many others cannot. Blocks, but not for a drive
+/// that does not answer: once nothing has come for [`PATIENCE`], what is left goes in as a file.
+pub(super) fn to_keep(vfs: &Vfs, asking: &Asking, paths: &[VPath]) -> (Vec<Kept>, usize) {
     // What is beyond the room of a collection is not worth a look.
     let (looked_at, rest) = paths.split_at(paths.len().min(MOST_ITEMS));
-    let mut items = Vec::with_capacity(paths.len());
-    for path in looked_at {
-        // A drive has no parent.
-        if path.as_local().is_none() || path.parent().is_none() {
-            continue;
-        }
-        let found = vfs.provider(path).and_then(|provider| provider.stat(path));
-        let dir = match found {
-            Ok(entry) => entry.kind == EntryKind::Dir,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidPath
-                ) =>
-            {
-                continue;
+    // A drive has no parent.
+    let can = |path: &&VPath| path.as_local().is_some() && path.parent().is_some();
+    let file = |path: &VPath| Kept {
+        path: path.clone(),
+        dir: false,
+    };
+    let mut gone = looked_at.iter().filter(|path| !can(path)).count();
+    let items: Arc<Items> = Arc::new(looked_at.iter().filter(can).map(file).collect());
+    let mut found: Vec<Option<Kept>> = items.list().iter().cloned().map(Some).collect();
+    let cancel = CancelToken::new();
+    let (tell, told) = mpsc::channel();
+    let mut questions = Questions {
+        vfs,
+        cancel: &cancel,
+        asking,
+        items: &items,
+        waiting: by_drive(items.list()),
+        tell: Some(tell),
+    };
+    let (mut left, mut last) = (found.len(), Instant::now());
+    while left > 0 && last.elapsed() < PATIENCE {
+        questions.go_on();
+        match told.recv_timeout(TICK) {
+            Ok((at, entry)) => {
+                if entry.missing == Some(Missing::Gone) {
+                    found[at] = None;
+                    gone += 1;
+                } else if let Some(item) = &mut found[at] {
+                    item.dir = entry.kind == EntryKind::Dir;
+                }
+                left -= 1;
+                last = Instant::now();
             }
-            Err(_) => false,
-        };
-        let path = path.clone();
-        items.push(Kept { path, dir });
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
     }
-    let gone = looked_at.len() - items.len();
-    items.extend(rest.iter().cloned().map(|path| Kept { path, dir: false }));
-    (items, gone)
+    cancel.cancel();
+    let found = found.into_iter().flatten();
+    (found.chain(rest.iter().map(file)).collect(), gone)
 }
 
 /// What tells the drive of `path` from others by the path alone, without a look at a disk that may not
@@ -129,6 +146,16 @@ fn drive_of(path: &Path) -> PathBuf {
         0
     };
     parts.iter().take(taken).collect()
+}
+
+/// The top folder of the drive of `path` ([`drive_of`]).
+fn root_of(path: &Path) -> PathBuf {
+    let top = path.ancestors().last().unwrap_or(path);
+    if cfg!(windows) {
+        top.to_path_buf()
+    } else {
+        top.join(drive_of(path))
+    }
 }
 
 /// How many threads ask each drive now, for all the lists of a [`super::Loader`].
@@ -207,7 +234,10 @@ fn by_drive(items: &[Kept]) -> Vec<Asked> {
 
 /// The look at every item of a collection, on threads of their own.
 struct Questions<'a> {
-    worker: &'a Worker,
+    vfs: &'a Vfs,
+    /// Nobody waits for the answers any more.
+    cancel: &'a CancelToken,
+    asking: &'a Asking,
     items: &'a Arc<Items>,
     /// What no thread asks for yet: the drive has as many threads as it may have, of lists that wait
     /// for it still.
@@ -239,34 +269,38 @@ impl Questions<'_> {
             .len()
             .div_ceil(ITEMS_FOR_ONE)
             .min(ASK_ONE_DRIVE);
-        let turns = (0..hands).map_while(|_| self.worker.asking.one_more(&asked.drive));
+        let turns = (0..hands).map_while(|_| self.asking.one_more(&asked.drive));
         let turns: Vec<Turn> = turns.collect();
         if turns.is_empty() {
             return Some(asked);
         }
-        // The next one to ask for, and whether the drive turned out not to be there.
-        let shared = Arc::new((asked, AtomicUsize::new(0), AtomicBool::new(false)));
+        // The next one to ask for, and whether the drive itself is away: asked once, when the first item
+        // is out of reach, since that may be a part of the drive alone (a server that another serves).
+        let shared = Arc::new((asked, AtomicUsize::new(0), OnceLock::new()));
         for turn in turns {
-            let (vfs, cancel) = (self.worker.vfs.clone(), self.worker.cancel.clone());
+            let (vfs, cancel) = (self.vfs.clone(), self.cancel.clone());
             let (items, shared, tell) = (Arc::clone(self.items), Arc::clone(&shared), tell.clone());
             let asks = move || {
                 let _turn = turn;
-                let (asked, next, offline) = &*shared;
+                let (asked, next, away) = &*shared;
                 while let Some(&at) = asked.places.get(next.fetch_add(1, Ordering::Relaxed)) {
                     if cancel.is_cancelled() {
                         return;
                     }
                     let item = &items.list()[at];
-                    let entry = if offline.load(Ordering::Relaxed) {
+                    let entry = if away.get() == Some(&true) {
                         let mut entry = row_of(item);
                         entry.missing = Some(Missing::Offline);
                         entry
                     } else {
                         look(&vfs, item)
                     };
-                    // Each question to a server that is gone may take long: one is enough.
+                    // Each question to a server that is gone may take long: two are enough.
                     if asked.removable && entry.missing == Some(Missing::Offline) {
-                        offline.store(true, Ordering::Relaxed);
+                        away.get_or_init(|| {
+                            let root = item.path.as_local().map(root_of).map(VPath::local);
+                            !matches!(root, Some(Ok(root)) if is_folder(&vfs, &root))
+                        });
                     }
                     if tell.send((at, entry)).is_err() {
                         return;
@@ -289,7 +323,9 @@ impl Worker {
         let generation = request.generation;
         let (tell, told) = mpsc::channel();
         let mut questions = Questions {
-            worker: self,
+            vfs: &self.vfs,
+            cancel: &self.cancel,
+            asking: &self.asking,
             items,
             waiting: by_drive(items.list()),
             tell: Some(tell),
@@ -379,6 +415,8 @@ mod tests {
         asked: Mutex<Vec<VPath>>,
         gate: Mutex<Receiver<()>>,
         away: Option<PathBuf>,
+        /// A folder that is there, with all in it that is not `away`, without being on a disk.
+        there: Option<PathBuf>,
     }
 
     impl Disks {
@@ -389,6 +427,7 @@ mod tests {
                 asked: Mutex::default(),
                 gate: Mutex::new(gate),
                 away,
+                there: None,
             };
             (Arc::new(disks), open)
         }
@@ -415,9 +454,13 @@ mod tests {
                 let _ = self.gate.lock().expect("alone").recv_timeout(WAIT);
             }
             let on_it = |away: &PathBuf| path.as_local().is_some_and(|at| at.starts_with(away));
+            let is_there = self.there.as_ref().is_some_and(on_it);
             if self.away.as_ref().is_some_and(on_it) {
                 let gone = std::io::ErrorKind::NetworkUnreachable;
                 return Err(Error::io("stat", path.clone(), gone.into()));
+            }
+            if is_there {
+                return Ok(Entry::new(name, EntryKind::Dir));
             }
             self.local.stat(path)
         }
@@ -629,7 +672,7 @@ mod tests {
     }
 
     #[test]
-    fn one_question_is_enough_for_a_server_that_is_gone() {
+    fn a_server_that_is_gone_is_not_asked_for_each_item() {
         let server = if cfg!(windows) {
             r"\\server\share"
         } else {
@@ -644,7 +687,68 @@ mod tests {
         assert_eq!(entries.len(), 20);
         let away = |entry: &Entry| entry.missing == Some(Missing::Offline);
         assert!(entries.iter().all(away));
-        assert_eq!(disks.asked(), 1);
+        // For the first one, and for the share.
+        assert_eq!(disks.asked(), 2);
+    }
+
+    /// A part of a server that is out of reach (another machine's folder, shown there) says nothing of the
+    /// rest of it.
+    #[test]
+    fn one_dead_spot_does_not_take_the_drive_away() {
+        let share = root_of(Path::new(if cfg!(windows) {
+            r"\\server\share\a"
+        } else {
+            "/mnt/server/a"
+        }));
+        let (mut disks, _open) = Disks::new(Some(share.join("dead")));
+        Arc::get_mut(&mut disks).expect("alone").there = Some(share.clone());
+        let items = ["dead/a", "dead/b", "c", "d"].map(|name| file(&share.join(name)));
+        let (_ticket, told) = list(disks, items.to_vec());
+        let entries = listed(&told);
+        let away = entries
+            .iter()
+            .filter(|entry| entry.missing == Some(Missing::Offline));
+        let away: Vec<_> = away
+            .map(|entry| entry.shown_name().to_os_string())
+            .collect();
+        assert_eq!(away, ["a", "b"]);
+    }
+
+    #[test]
+    fn what_does_not_answer_goes_in_as_it_is() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = dir.path();
+        std::fs::create_dir(root.join("folder")).expect("made");
+        for name in ["file", "held"] {
+            std::fs::write(root.join(name), "1").expect("written");
+        }
+        let (disks, _open) = Disks::new(None);
+        let names = ["held", "folder", "gone", "file"];
+        let mut paths = names.map(|name| at(&root.join(name))).to_vec();
+        let top = root.ancestors().last().expect("a root");
+        paths.push(at(top));
+        let start = Instant::now();
+        let (items, gone) = loader(disks).items_to_keep(&paths);
+        assert!(start.elapsed() < WAIT, "it does not wait for the drive");
+        let kept: Vec<_> = items.iter().map(|item| (&item.path, item.dir)).collect();
+        // Those it has not asked for behind the one that is held go in too.
+        assert!(kept.contains(&(&paths[0], false)));
+        assert!(!kept.iter().any(|(path, _)| **path == paths[4]), "no drive");
+        assert!(gone >= 1);
+    }
+
+    #[test]
+    fn what_goes_into_a_collection_is_looked_at() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = dir.path();
+        std::fs::create_dir(root.join("folder")).expect("made");
+        std::fs::write(root.join("file"), "1").expect("written");
+        let (disks, _open) = Disks::new(None);
+        let paths = ["file", "gone", "folder"].map(|name| at(&root.join(name)));
+        let (items, gone) = loader(disks).items_to_keep(&paths);
+        let kept: Vec<_> = items.iter().map(|item| (&item.path, item.dir)).collect();
+        assert_eq!(kept, [(&paths[0], false), (&paths[2], true)]);
+        assert_eq!(gone, 1);
     }
 
     /// Every look at a list whose drive does not answer leaves a thread that waits for it: there are

@@ -22,13 +22,19 @@ use rf_vfs::{NameFolding, fold_name};
 use serde::{Deserialize, Serialize};
 
 use crate::config_file::{ConfigFile, Rename, local_now, rename_retrying};
+use crate::path_key::{any_holder, path_key};
 use crate::state::Moved;
 
-/// The file the collections are kept in. The most items ([`MOST_IN_ALL`]) with paths of 600 bytes stay
-/// below its limit.
+mod past;
+
+use past::Merge;
+pub(crate) use past::Turned;
+
+/// The file the collections are kept in. The most items ([`MOST_IN_ALL`]) with paths of 2,500 bytes stay
+/// below its limit; one beyond it is not written ([`ConfigFile::write`]).
 pub const FILE: ConfigFile = ConfigFile {
     name: "collections.toml",
-    limit: 32 * 1024 * 1024,
+    limit: 128 * 1024 * 1024,
 };
 /// The version of the file this build writes.
 const VERSION: u32 = 1;
@@ -54,8 +60,8 @@ pub struct Kept {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Items {
     list: Vec<Kept>,
-    /// Where they are, to find one among very many.
-    paths: HashSet<VPath>,
+    /// Where they are, to find one among very many ([`path_key`]).
+    paths: HashSet<String>,
 }
 
 impl Items {
@@ -65,12 +71,12 @@ impl Items {
 
     /// Whether the item at `path` is one of them.
     pub fn has(&self, path: &VPath) -> bool {
-        self.paths.contains(path)
+        self.paths.contains(&*path_key(path))
     }
 
     /// Puts `item` after the others; `false`, and no change, for one that is there already.
     fn push(&mut self, item: Kept) -> bool {
-        let new = self.paths.insert(item.path.clone());
+        let new = self.paths.insert(path_key(&item.path).into_owned());
         if new {
             self.list.push(item);
         }
@@ -145,6 +151,8 @@ pub struct Collections {
     /// The version of the file, when a newer build wrote it.
     version: u32,
     extra: toml::Table,
+    /// What can be taken back of what was done while the app runs. The file has nothing of it.
+    past: past::Past,
 }
 
 /// The address of the collection `name`.
@@ -196,11 +204,9 @@ impl Items {
         {
             return true;
         }
-        let paths: HashSet<&Path> = paths.iter().filter_map(|path| path.as_local()).collect();
-        self.list.iter().any(|item| {
-            let above = item.path.as_local().into_iter().flat_map(Path::ancestors);
-            above.skip(1).any(|above| paths.contains(above))
-        })
+        let paths: HashSet<_> = paths.iter().map(|path| path_key(path)).collect();
+        let above = |item: &Kept| any_holder(&item.path, |key| paths.contains(key));
+        self.list.iter().any(above)
     }
 }
 
@@ -281,14 +287,19 @@ impl Collections {
         let at = self.position(from);
         let name = self.new_name(to, at)?;
         if let Some(at) = at {
-            self.list[at].name.clone_from(&name);
+            let was = std::mem::replace(&mut self.list[at].name, name.clone());
+            self.past.renamed(&was, &name);
         }
         Ok(name)
     }
 
     /// Removes the collection `name`.
     pub fn remove(&mut self, name: &str) -> Option<Collection> {
-        self.position(name).map(|at| self.list.remove(at))
+        let gone = self.position(name).map(|at| self.list.remove(at));
+        if let Some(gone) = &gone {
+            self.past.removed(&gone.name);
+        }
+        gone
     }
 
     /// Puts `items` in the collection `name`, after those it has; each item once.
@@ -357,11 +368,10 @@ impl Collections {
         back
     }
 
-    /// The places of all the items.
-    pub fn places(&self) -> impl Iterator<Item = &VPath> {
-        self.list
-            .iter()
-            .flat_map(|one| one.items.list.iter().map(|item| &item.path))
+    /// The places of all the items, and of those that can come back.
+    pub fn places(&self) -> impl Iterator<Item = &VPath> + Clone {
+        let items = self.list.iter().flat_map(|one| &one.items.list);
+        items.map(|item| &item.path).chain(self.past.places())
     }
 
     /// The items are where `moved` says: the names of the collections in which one has another place now.
@@ -370,23 +380,36 @@ impl Collections {
     /// not there any more. One that is where another item is already is kept once.
     pub(crate) fn follow(&mut self, moved: &Moved) -> Vec<String> {
         let mut changed = Vec::new();
+        let mut merges = Vec::new();
         for one in &mut self.list {
-            let there = |item: &Kept| {
-                moved
-                    .now(&item.path)
-                    .filter(|now| now.as_local().is_some())
-                    .cloned()
-            };
-            if !one.items.list.iter().any(|item| there(item).is_some()) {
+            let there = |item: &Kept| moved.now(&item.path).filter(|now| now.as_local().is_some());
+            let now: Vec<Option<&VPath>> = one.items.list.iter().map(there).collect();
+            if now.iter().all(Option::is_none) {
                 continue;
             }
-            let items = one.items.list.iter().map(|item| Kept {
-                path: there(item).unwrap_or_else(|| item.path.clone()),
+            let mut met = HashSet::new();
+            for (place, (item, now)) in one.items.list.iter().zip(&now).enumerate() {
+                if let Some(now) = now
+                    && moved.is_merged(&item.path)
+                {
+                    merges.push(Merge {
+                        from: item.path.clone(),
+                        to: (*now).clone(),
+                        name: one.name.clone(),
+                        place,
+                        both: one.items.has(now) || !met.insert(path_key(now)),
+                    });
+                }
+            }
+            let items = one.items.list.iter().zip(&now).map(|(item, now)| Kept {
+                path: now.unwrap_or(&item.path).clone(),
                 dir: item.dir,
             });
             one.items = Arc::new(items.collect());
             changed.push(one.name.clone());
         }
+        self.past.follow(moved);
+        self.past.note_merges(merges);
         changed
     }
 
@@ -435,7 +458,7 @@ impl Collections {
         let mut all = Collections {
             version: stored.version,
             extra: stored.extra,
-            list: Vec::new(),
+            ..Collections::default()
         };
         for one in stored.collection {
             let name = all.free_name(&one.name);

@@ -10580,7 +10580,8 @@ fn the_text_of_an_empty_collection_takes_the_lines_it_needs() {
         shown.size().height
     };
     let (wide, narrow) = (size(2400.0), size(900.0));
-    assert!(narrow >= 2.0 * wide, "{narrow} of lines of {wide}");
+    // Two lines at least; each height is rounded.
+    assert!(narrow >= 1.8 * wide, "{narrow} of lines of {wide}");
 }
 
 /// The folder of an item shows its end when its column is narrow, which tells two items of one name
@@ -10592,7 +10593,10 @@ fn the_folder_of_an_item_shows_its_end_in_a_narrow_column() {
     let (mut state, _places) = favorites_state();
     let mut all = rf_ui::collections::Collections::default();
     all.create("여행").expect("a name");
-    let base = std::env::temp_dir().join("a folder whose name is long, as many are");
+    // Not in the folder for temporary files, whose own path is long on some systems.
+    let temp = std::env::temp_dir();
+    let base = temp.ancestors().last().expect("a root");
+    let base = base.join("a folder whose name is long, as many are");
     let items: Vec<rf_ui::collections::Kept> = ["one", "two"]
         .map(|folder| rf_ui::collections::Kept {
             path: VPath::local(base.join(folder).join("계약서.txt")).expect("a local path"),

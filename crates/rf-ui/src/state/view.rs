@@ -28,6 +28,7 @@ use rf_vfs::{ShellPlace, SortBy, SortKey, SortOrder, SortSpec};
 use super::{AppState, Effect};
 use crate::collections::collection_at;
 use crate::dialogs::{Confirm, Modal};
+use crate::format::folder_label;
 use crate::pane::Pane;
 use crate::selection::Pick;
 use crate::words;
@@ -1195,7 +1196,7 @@ impl AppState {
         let (folder, view) = (tab.location().clone(), tab.view().clone());
         let below = self.views.count_below(&folder);
         if below > 0 && self.views.keeps(&folder) {
-            let name = folder_name(&folder);
+            let name = folder_label(&folder);
             self.open(Modal::Confirm(Confirm::apply_view_below(
                 folder, view, &name, below,
             )));
@@ -1210,7 +1211,7 @@ impl AppState {
         if !self.views.apply_to_subfolders(folder, view) {
             return vec![Effect::Notice(words::view_not_kept().to_owned())];
         }
-        vec![Effect::Notice(words::view_applied_below(&folder_name(
+        vec![Effect::Notice(words::view_applied_below(&folder_label(
             folder,
         )))]
     }
@@ -1225,7 +1226,7 @@ impl AppState {
         tab.unsettle_view();
         let mut effects = Vec::new();
         self.settle_views(&mut effects);
-        effects.push(Effect::Notice(words::view_reset(&folder_name(&folder))));
+        effects.push(Effect::Notice(words::view_reset(&folder_label(&folder))));
         effects
     }
 
@@ -1253,15 +1254,6 @@ impl AppState {
         selection.go_to(to, pick, rows);
         vec![Effect::ScrollTo { side, row: to }]
     }
-}
-
-/// The name a notice gives `folder`: its last part (the name of the file for an archive), or the
-/// whole path at another root.
-fn folder_name(folder: &VPath) -> String {
-    folder.shown_name().map_or_else(
-        || folder.to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
 }
 
 #[cfg(test)]

@@ -7,15 +7,18 @@
 //! ended, the tab has left for a folder above by then ([`AppState::found_existing`]); it is noted, and
 //! comes back when the job says where the folder is.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::iter::successors;
 
 use rf_core::VPath;
-use rf_jobs::{JobId, JobReport, UndoRecord};
+use rf_jobs::{
+    JobId, JobReport, JobSpec, MovedItem, TransferItem, TransferMode, TransferSpec, UndoRecord,
+};
 
 use super::{AppState, Effect};
 use crate::history::Way;
 use crate::pane::Pane;
+use crate::path_key::{any_holder, keys_of_holders, path_key};
 
 /// A tab that left a folder which was not there any more, while a job ran.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,44 +32,70 @@ pub(super) struct Left {
     jobs: Vec<JobId>,
 }
 
-/// Where places are now, by where they were before a job gave folders other names: those that the
-/// job has moved.
+/// Where places are now, by where they were before a job gave folders other names, or moved items: those
+/// that the job has moved.
 #[derive(Debug, Default)]
-pub(crate) struct Moved(HashMap<VPath, VPath>);
+pub(crate) struct Moved {
+    now: HashMap<VPath, VPath>,
+    /// Those of them that are folders whose items went into a folder that was there already.
+    merged: HashSet<VPath>,
+}
 
 impl Moved {
     /// Where `places` are after `renames`, done in that order.
     ///
-    /// The renames can be very many, and most have to do with none of the places: each is looked up
-    /// among the folders above them, once.
-    fn by<'a>(
-        renames: impl Iterator<Item = (&'a VPath, &'a VPath)>,
-        places: impl Iterator<Item = VPath>,
-    ) -> Moved {
-        let mut now: HashMap<VPath, VPath> = places.map(|place| (place.clone(), place)).collect();
-        let mut above: HashSet<VPath> = now.keys().flat_map(with_holders).collect();
-        for (from, to) in renames {
-            if !above.contains(from) {
-                continue;
+    /// The renames can be very many, and so can the places be (the items of collections). Most have to do
+    /// with none of the others: the work is what looking up each once takes, and each move of a place.
+    fn by<'a>(renames: &[(&VPath, &VPath)], places: impl Iterator<Item = &'a VPath>) -> Moved {
+        // A place that nothing is renamed at or above stays, whatever else is.
+        let sources: Vec<Cow<'_, str>> = renames.iter().map(|(from, _)| path_key(from)).collect();
+        let renamed: HashSet<&str> = sources.iter().map(|key| &**key).collect();
+        let mut now: Vec<(VPath, VPath)> = places
+            .filter(|place| any_holder(place, |key| renamed.contains(key)))
+            .map(|place| (place.clone(), place.clone()))
+            .collect();
+        // The places at and below each path, by their numbers, and some that have left it since.
+        let mut below: HashMap<String, Vec<usize>> = HashMap::new();
+        for (number, (_, place)) in now.iter().enumerate() {
+            for key in keys_of_holders(place) {
+                below.entry(key).or_default().push(number);
             }
-            for place in now.values_mut() {
+        }
+        for (key, (from, to)) in sources.iter().zip(renames) {
+            let Some(mut numbers) = below.remove(&**key) else {
+                continue;
+            };
+            numbers.sort_unstable();
+            numbers.dedup();
+            for number in numbers {
+                let place = &mut now[number].1;
                 if let Some(there) = after(place, from, to) {
-                    above.extend(with_holders(&there));
+                    for key in keys_of_holders(&there) {
+                        below.entry(key).or_default().push(number);
+                    }
                     *place = there;
                 }
             }
         }
-        now.retain(|was, now| was != now);
-        Moved(now)
+        Moved {
+            now: now.into_iter().filter(|(was, now)| was != now).collect(),
+            merged: HashSet::new(),
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.now.is_empty()
     }
 
     /// Where the place `was` is now, if it has moved.
     pub(crate) fn now(&self, was: &VPath) -> Option<&VPath> {
-        self.0.get(was)
+        self.now.get(was)
+    }
+
+    /// Whether the place `was` is a folder that went into one that was there already: that one has its
+    /// items, and stays when the move is undone.
+    pub(crate) fn is_merged(&self, was: &VPath) -> bool {
+        self.merged.contains(was)
     }
 
     /// `place` goes to where it is now; whether it has moved.
@@ -87,59 +116,147 @@ impl Moved {
     /// removed, is where it was.
     ///
     /// A tab does not follow a move, only what is kept of an item itself does.
-    pub(crate) fn items<'a>(report: &JobReport, places: impl Iterator<Item = &'a VPath>) -> Moved {
-        let Some(UndoRecord::Moved {
+    pub(crate) fn items<'a>(
+        report: &JobReport,
+        places: impl Iterator<Item = &'a VPath> + Clone,
+    ) -> Moved {
+        let mut renames = renames(report);
+        let (mut removed, mut made): (&[VPath], &[MovedItem]) = (&[], &[]);
+        if let Some(UndoRecord::Moved {
             moves,
             removed_dirs,
             copied_dirs,
             ..
         }) = &report.undo
-        else {
-            let renames = renames(report);
-            if renames.is_empty() {
-                return Moved::default();
-            }
-            return Moved::by(renames.into_iter(), places.cloned());
+        {
+            renames = moves.iter().map(ends).collect();
+            (removed, made) = (removed_dirs, copied_dirs);
+        }
+        let asked: &[TransferItem] = match &report.spec {
+            JobSpec::Transfer(spec) if spec.mode == TransferMode::Move => &spec.items,
+            _ => &[],
         };
-        let places: HashSet<&VPath> = places.collect();
-        let moves = || moves.iter().map(|item| (&item.from, &item.to));
-        let mut moved = Moved::by(moves(), places.iter().map(|place| (*place).clone()));
-        // A folder that went to another drive, or into one that was there, went item by item: what was
-        // in it has moved above, and it itself was made again, or its items went where a folder was.
-        let gone: HashSet<&VPath> = removed_dirs
-            .iter()
-            .filter(|dir| places.contains(dir))
+        if renames.is_empty() && removed.is_empty() && report.moved_before.is_empty() {
+            return Moved::default();
+        }
+        let mut moved = Moved::by(&renames, places.clone());
+        moved.folders(removed, made, &renames, asked, places.clone());
+        moved.before(report, removed, places);
+        moved
+    }
+
+    /// The folders `removed` that a move took apart, among the `places`: a folder that goes to another
+    /// drive, or into one that is there, goes item by item. It is where the move `made` a folder for it,
+    /// or where the items went that were in it (`moves`); one without items is where the folder went that
+    /// it is in, or that the move was `asked` for.
+    fn folders<'a>(
+        &mut self,
+        removed: &[VPath],
+        made: &[MovedItem],
+        moves: &[(&VPath, &VPath)],
+        asked: &[TransferItem],
+        places: impl Iterator<Item = &'a VPath>,
+    ) {
+        if removed.is_empty() {
+            return;
+        }
+        let removed: HashSet<_> = removed.iter().map(path_key).collect();
+        let gone: Vec<&VPath> = places
+            .filter(|place| removed.contains(&path_key(place)))
             .collect();
         if gone.is_empty() {
-            return moved;
+            return;
         }
-        let made = || copied_dirs.iter().map(|dir| (&dir.from, &dir.to));
-        for (from, to) in made() {
-            if gone.contains(from) {
-                moved.0.insert(from.clone(), to.clone());
+        let new: HashSet<_> = made.iter().map(|dir| path_key(&dir.from)).collect();
+        let mut went: HashMap<String, VPath> = HashMap::new();
+        for dir in made {
+            went.insert(path_key(&dir.from).into_owned(), dir.to.clone());
+        }
+        for (from, to) in moves.iter().copied().chain(made.iter().map(ends)) {
+            if let (Some(from), Some(to)) = (from.parent(), to.parent()) {
+                went.entry(path_key(&from).into_owned()).or_insert(to);
             }
         }
-        for (from, to) in moves().chain(made()) {
-            if let (Some(from), Some(to)) = (from.parent(), to.parent())
-                && gone.contains(&from)
-            {
-                moved.0.entry(from).or_insert(to);
+        for item in asked {
+            went.entry(path_key(&item.source).into_owned())
+                .or_insert_with(|| item.target.clone());
+        }
+        for folder in gone {
+            // The names from the folder that is known to the one that is kept.
+            let mut names = Vec::new();
+            let mut at = folder.clone();
+            let now = loop {
+                if let Some(to) = went.get(&*path_key(&at)) {
+                    let mut names = names.iter().rev();
+                    break names.try_fold(to.clone(), |to, name| to.join(name).ok());
+                }
+                let (Some(name), Some(parent)) = (at.file_name(), at.parent()) else {
+                    break None;
+                };
+                names.push(name.to_owned());
+                at = parent;
+            };
+            if let Some(now) = now.filter(|now| now != folder) {
+                self.now.insert(folder.clone(), now);
+                if !new.contains(&path_key(folder)) {
+                    self.merged.insert(folder.clone());
+                }
             }
         }
-        moved
+    }
+
+    /// The `places` that an earlier run of the move had moved, which `report` goes on with after it was
+    /// cut off: nothing told then where they went. All that was in a source that is gone is at its target,
+    /// under its own name, or under the one that run chose.
+    fn before<'a>(
+        &mut self,
+        report: &JobReport,
+        removed: &[VPath],
+        places: impl Iterator<Item = &'a VPath>,
+    ) {
+        let JobSpec::Transfer(TransferSpec {
+            mode: TransferMode::Move,
+            items,
+            resumes: Some(resumes),
+            ..
+        }) = &report.spec
+        else {
+            return;
+        };
+        let removed: HashSet<_> = removed.iter().map(path_key).collect();
+        let gone = items
+            .iter()
+            .filter(|item| removed.contains(&path_key(&item.source)))
+            .map(|item| (&item.source, &item.target));
+        let gone: Vec<_> = gone.chain(report.moved_before.iter().map(ends)).collect();
+        if gone.is_empty() {
+            return;
+        }
+        let sources: HashSet<_> = gone.iter().map(|(from, _)| path_key(from)).collect();
+        let named = resumes
+            .named
+            .iter()
+            .map(|item| (&item.source, &item.target));
+        let renames: Vec<_> = named.chain(gone).collect();
+        let left = places.filter(|place| {
+            self.now(place).is_none() && any_holder(place, |key| sources.contains(key))
+        });
+        let before = Moved::by(&renames, left);
+        self.now.extend(before.now);
     }
 }
 
-/// `path` and all that it is in: the folders above it, and the files of the archives.
-fn with_holders(path: &VPath) -> impl Iterator<Item = VPath> + use<> {
-    successors(Some(path.clone()), |path| {
-        path.parent().or_else(|| path.holder())
-    })
+/// Where `item` was, and where it went.
+fn ends(item: &MovedItem) -> (&VPath, &VPath) {
+    (&item.from, &item.to)
 }
 
 /// Where `path` is after `from` became `to`; `None` when it is neither that nor in it.
 fn after(path: &VPath, from: &VPath, to: &VPath) -> Option<VPath> {
-    if path == from {
+    // As they mostly are written; a path that is deeper than `from` cannot be the same.
+    let depth = |path: &VPath| path.as_local().map(|path| path.components().count());
+    let deeper = depth(path) > depth(from);
+    if path == from || (!deeper && path_key(path) == path_key(from)) {
         return Some(to.clone());
     }
     match path.parent() {
@@ -153,9 +270,7 @@ fn after(path: &VPath, from: &VPath, to: &VPath) -> Option<VPath> {
 fn renames(report: &JobReport) -> Vec<(&VPath, &VPath)> {
     match &report.undo {
         Some(UndoRecord::Renamed { from, to }) => vec![(from, to)],
-        Some(UndoRecord::RenamedMany { items }) => {
-            items.iter().map(|item| (&item.from, &item.to)).collect()
-        }
+        Some(UndoRecord::RenamedMany { items }) => items.iter().map(ends).collect(),
         _ => Vec::new(),
     }
 }
@@ -172,7 +287,7 @@ impl AppState {
             if !other {
                 places.extend(self.kept_folders());
             }
-            let moved = Moved::by(renames.into_iter(), places.into_iter());
+            let moved = Moved::by(&renames, places.iter());
             if !moved.is_empty() {
                 self.take_back(&moved, report.id);
                 effects = self.tabs_follow(&moved, other);
@@ -199,7 +314,7 @@ impl AppState {
         if !other {
             places.extend(self.kept_folders());
         }
-        let moved = Moved::by(std::iter::once((from, to)), places.into_iter());
+        let moved = Moved::by(&[(from, to)], places.iter());
         let mut effects = self.tabs_follow(&moved, other);
         if !other {
             effects.extend(self.kept_follow(&moved));
@@ -285,7 +400,11 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use rf_jobs::{JobSpec, MovedItem};
+    use std::time::SystemTime;
+
+    use rf_core::Os;
+    use rf_jobs::{Resumes, TransferOptions};
+    use rf_vfs::NameFolding;
 
     use super::*;
     use crate::collections::{Collections, Kept};
@@ -303,10 +422,8 @@ mod tests {
             .iter()
             .map(|(from, to)| (at(from), at(to)))
             .collect();
-        Moved::by(
-            renames.iter().map(|(from, to)| (from, to)),
-            places.iter().cloned(),
-        )
+        let renames: Vec<_> = renames.iter().map(|(from, to)| (from, to)).collect();
+        Moved::by(&renames, places.iter())
     }
 
     #[test]
@@ -327,8 +444,8 @@ mod tests {
         }
     }
 
-    /// The items `kept` of a collection after a job that left `undo`.
-    fn followed(kept: &[&str], undo: UndoRecord) -> Vec<VPath> {
+    /// A collection of the items `kept`.
+    fn keeping(kept: &[&str]) -> Collections {
         let mut all = Collections::default();
         all.create("모음").expect("a new name");
         let items = kept.iter().map(|name| Kept {
@@ -336,17 +453,49 @@ mod tests {
             dir: false,
         });
         all.add("모음", items.collect());
+        all
+    }
+
+    /// The items `kept` of a collection after a job that left `undo`.
+    fn followed(kept: &[&str], undo: UndoRecord) -> Vec<VPath> {
         let spec = JobSpec::Rename {
             from: at("any"),
             to: at("name"),
         };
         let mut report = JobReport::new(JobId::generate(), &spec);
         report.undo = Some(undo);
-        let moved = Moved::items(&report, all.places());
+        after_report(kept, &report)
+    }
+
+    /// The items `kept` of a collection after the job of `report`.
+    fn after_report(kept: &[&str], report: &JobReport) -> Vec<VPath> {
+        let mut all = keeping(kept);
+        let moved = Moved::items(report, all.places());
         let changed = all.follow(&moved);
-        let items = all.get("모음").expect("a collection").items();
         assert_eq!(changed.is_empty(), moved.is_empty());
+        items_of(&all)
+    }
+
+    fn items_of(all: &Collections) -> Vec<VPath> {
+        let items = all.get("모음").expect("a collection").items();
         items.list().iter().map(|item| item.path.clone()).collect()
+    }
+
+    /// The report of a move of `items`, which goes on with one that was cut off when it `resumes`.
+    fn of_a_move(items: &[(&str, &str)], resumes: Option<Resumes>) -> JobReport {
+        let items = items.iter().map(|(source, target)| TransferItem {
+            source: at(source),
+            target: at(target),
+        });
+        let spec = JobSpec::Transfer(TransferSpec {
+            mode: TransferMode::Move,
+            items: items.collect(),
+            options: TransferOptions::default(),
+            retried: false,
+            to_open: false,
+            resumes: resumes.map(Box::new),
+        });
+        JobReport::new(JobId::generate(), &spec)
     }
 
     fn a_move(moves: &[(&str, &str)], gone: &[&str], made: &[(&str, &str)]) -> UndoRecord {
@@ -395,6 +544,142 @@ mod tests {
         );
     }
 
+    /// A folder that goes into one that is there and has no file of its own to say where it went.
+    #[test]
+    fn a_merged_folder_without_files_follows() {
+        let mut report = of_a_move(&[("a/d", "b/d (2)")], None);
+        report.undo = Some(a_move(&[], &["a/d/s/t", "a/d/s", "a/d"], &[]));
+        assert_eq!(
+            after_report(&["a/d", "a/d/s/t", "a/e"], &report),
+            [at("b/d (2)"), at("b/d (2)/s/t"), at("a/e")]
+        );
+        // One folder in it has a file: the others are beside that one.
+        let undo = a_move(&[("a/d/s/x", "b/d/s/x")], &["a/d/s/t", "a/d/s", "a/d"], &[]);
+        assert_eq!(followed(&["a/d/s/t"], undo), [at("b/d/s/t")]);
+    }
+
+    /// The app ended in the middle of a move, which goes on at the next start.
+    #[test]
+    fn what_a_move_that_was_cut_off_had_moved_is_followed() {
+        let resumes = Resumes {
+            since: SystemTime::UNIX_EPOCH,
+            named: vec![TransferItem {
+                source: at("a/d/x"),
+                target: at("b/d/x (2)"),
+            }],
+            partials: Vec::new(),
+            places: Vec::new(),
+            unswept: Vec::new(),
+        };
+        let items = [("a/d", "b/d"), ("a/f", "b/f"), ("a/g", "b/g")];
+        let mut report = of_a_move(&items, Some(resumes));
+        // Of `d` it moved `z` and what is in `s` now; `f` is as it was before, and `g` failed.
+        report.undo = Some(a_move(
+            &[("a/d/z", "b/d/z"), ("a/d/s/y", "b/d/s/y")],
+            &["a/d/s", "a/d"],
+            &[],
+        ));
+        report.moved_before = vec![item("a/f", "b/f")];
+        assert_eq!(
+            after_report(
+                &["a/d/x", "a/d/w", "a/d/z", "a/d/s/y", "a/f/v", "a/g"],
+                &report
+            ),
+            [
+                at("b/d/x (2)"),
+                at("b/d/w"),
+                at("b/d/z"),
+                at("b/d/s/y"),
+                at("b/f/v"),
+                at("a/g")
+            ]
+        );
+        // Nothing was left to move.
+        report.undo = None;
+        assert_eq!(
+            after_report(&["a/f", "a/d/w"], &report),
+            [at("b/f"), at("a/d/w")]
+        );
+    }
+
+    /// The reference goes back with its folder, though the other folder stays.
+    #[test]
+    fn the_undo_of_a_merge_takes_the_folder_back() {
+        let merge = a_move(&[("a/d/x", "b/d/x")], &["a/d"], &[]);
+        let UndoRecord::Moved { moves, .. } = &merge else {
+            unreachable!("a move");
+        };
+        let back = UndoRecord::Moved {
+            moves: moves
+                .iter()
+                .map(|one| MovedItem {
+                    from: one.to.clone(),
+                    to: one.from.clone(),
+                })
+                .collect(),
+            created_dirs: vec![at("a/d")],
+            removed_dirs: Vec::new(),
+            overwritten: 0,
+            copied_dirs: Vec::new(),
+        };
+        for kept in [&["c", "a/d", "a/d/x"][..], &["a/d", "c", "b/d", "a/d/x"]] {
+            let mut all = keeping(kept);
+            let mut done = |undo: &UndoRecord, made: &[VPath]| {
+                let spec = JobSpec::Undo(undo.clone());
+                let mut report = JobReport::new(JobId::generate(), &spec);
+                report.undo = Some(undo.clone());
+                let moved = Moved::items(&report, all.places());
+                all.follow(&moved);
+                all.unmerge(made);
+                items_of(&all)
+            };
+            let merged = done(&merge, &[]);
+            assert!(merged.contains(&at("b/d")) && !merged.contains(&at("a/d")));
+            // The list shows them in an order of its own.
+            let sorted = |mut items: Vec<VPath>| {
+                items.sort();
+                items
+            };
+            let was = sorted(kept.iter().map(|name| at(name)).collect());
+            assert_eq!(sorted(done(&back, &[at("a/d")])), was);
+            // Again, and it holds again.
+            assert_eq!(sorted(done(&merge, &[])), sorted(merged));
+            assert_eq!(sorted(done(&back, &[at("a/d")])), was);
+        }
+    }
+
+    #[test]
+    fn the_other_folder_that_was_taken_out_since_brings_none_back() {
+        let mut all = keeping(&["a/d", "c"]);
+        let mut report = of_a_move(&[("a/d", "b/d")], None);
+        report.undo = Some(a_move(&[("a/d/x", "b/d/x")], &["a/d"], &[]));
+        let moved = Moved::items(&report, all.places());
+        all.follow(&moved);
+        all.take_out("모음", &HashSet::from([at("b/d")]));
+        assert_eq!(all.unmerge(&[at("a/d")]), Vec::<String>::new());
+        assert_eq!(items_of(&all), [at("c")]);
+    }
+
+    /// The address that a job has may be written in other letters than the one that is kept, where the
+    /// system takes both for one.
+    #[test]
+    fn a_kept_item_is_known_in_other_letters() {
+        let folding = NameFolding::of(Os::CURRENT);
+        let undo = a_move(&[("A/D", "b/D")], &[], &[]);
+        let now = followed(&["a/d/x", "a/d"], undo);
+        if folding.ignores_case() {
+            assert_eq!(now, [at("b/D/x"), at("b/D")]);
+        } else {
+            assert_eq!(now, [at("a/d/x"), at("a/d")]);
+        }
+        // Another name in other letters alone is another name.
+        let undo = UndoRecord::Renamed {
+            from: at("a"),
+            to: at("A"),
+        };
+        assert_eq!(followed(&["a/x"], undo), [at("A/x")]);
+    }
+
     #[test]
     fn what_the_move_left_stays() {
         // `y` failed, so that its folder stays too.
@@ -415,6 +700,39 @@ mod tests {
     fn a_rename_and_the_way_back_move_nothing() {
         let moved = moved(&[("a", "b"), ("b", "a")], &[at("a/c")]);
         assert!(moved.is_empty());
+    }
+
+    #[test]
+    fn a_place_goes_with_each_of_many_renames() {
+        // Away, back to where it was, on with the folder, and into one that another has left.
+        let renames = [
+            ("a/x", "b/x"),
+            ("b/x", "a/x"),
+            ("a", "c"),
+            ("b", "d"),
+            ("c", "b"),
+            ("b/x", "b/y"),
+        ];
+        let places = [at("a/x"), at("a/z"), at("b/x"), at("b"), at("c/x")];
+        let moved = moved(&renames, &places);
+        assert_eq!(moved.now(&at("a/x")), Some(&at("b/y")));
+        assert_eq!(moved.now(&at("a/z")), Some(&at("b/z")));
+        assert_eq!(moved.now(&at("b")), Some(&at("d")));
+        // What is where another place goes to moves with it from there.
+        assert_eq!(moved.now(&at("b/x")), Some(&at("b/y")));
+        assert_eq!(moved.now(&at("c/x")), Some(&at("b/y")));
+    }
+
+    #[test]
+    fn many_kept_items_follow_a_move_of_many() {
+        // Each move looks at its own item alone, not at all of them: this took minutes.
+        let names: Vec<_> = (0..5_000)
+            .map(|n| (format!("a/{n}"), format!("b/{n}")))
+            .collect();
+        let moves: Vec<_> = names.iter().map(|(from, to)| (&**from, &**to)).collect();
+        let kept: Vec<_> = moves.iter().map(|(from, _)| *from).collect();
+        let there: Vec<_> = moves.iter().map(|(_, to)| at(to)).collect();
+        assert_eq!(followed(&kept, a_move(&moves, &[], &[])), there);
     }
 
     #[test]

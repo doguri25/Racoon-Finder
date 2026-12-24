@@ -1,8 +1,8 @@
 //! The job panel's 되돌리기 기록 (OPS-12): what the engine's history can undo and what it can
 //! do again, the latest first, each with a short account of what was done and when. A row's
-//! button does what Ctrl+Z or Ctrl+Y does ([`AppState::undo`], [`AppState::redo`]) and only the
-//! first row of a list can be pressed: the history is a stack, and nothing in the middle is
-//! undone alone. A row whose items are no longer as its record needs them, as far as the
+//! button does what Ctrl+Z or Ctrl+Y does ([`AppState::undo_job`], [`AppState::redo_job`]), but that
+//! those may have a change of a collection to undo first, and only the first row of a list can be
+//! pressed: the history is a stack, and nothing in the middle is undone alone. A row whose items are no longer as its record needs them, as far as the
 //! folders on screen show (nothing here looks at the disk), is dimmed and says why; its button
 //! stays: the folders lag behind the disk for a moment after a job (a watch tells them), and the
 //! undo looks at the items again itself. A child of [`state`](super), so these methods see the
@@ -78,7 +78,7 @@ impl AppState {
         let mut listings = Listings::new(self);
         let mut rows = |records: &[UndoRecord], redo_list: bool, first_stamp: usize| {
             let (can, shown) = if redo_list {
-                (self.can_redo(), records.len().min(HISTORY_SHOWN))
+                (self.can_redo_job(), records.len().min(HISTORY_SHOWN))
             } else {
                 (self.can_undo_job(), records.len().min(HISTORY_SHOWN))
             };
@@ -157,7 +157,11 @@ impl AppState {
         if list.is_empty() {
             return Vec::new();
         }
-        if redo { self.redo() } else { self.undo() }
+        if redo {
+            self.redo_job()
+        } else {
+            self.undo_job()
+        }
     }
 }
 

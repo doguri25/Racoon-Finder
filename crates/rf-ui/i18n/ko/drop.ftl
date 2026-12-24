@@ -23,6 +23,8 @@ drop-refused-in-archive = 여기에 놓을 수 없습니다: 이 압축 파일�
 drop-refused-from-archive = 여기에 놓을 수 없습니다: 압축 파일 안의 항목은 폴더에만 놓을 수 있습니다
 drop-refused-deep-list = 여기에 놓을 수 없습니다: 하위 폴더까지 모은 목록입니다. 폴더 위에 놓으세요
 drop-refused-in-collection = 여기에 놓을 수 없습니다: 항목이 이미 이 모음에 있습니다
+# 모음의 줄을 사이드바의 휴지통 위로 끌 때.
+drop-refused-from-collection = 여기에 놓을 수 없습니다: 항목 메뉴에서 ‘모음에서 빼기’나 ‘원본을 휴지통으로 보내기’를 고르세요
 drop-refused-foreign-to-trash = 여기에 놓을 수 없습니다: 다른 앱에서 끌어 온 항목은 그 앱에서 휴지통으로 보내세요
 
 ## 다른 앱에서 끌어 온 항목

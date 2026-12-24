@@ -28,6 +28,7 @@ pub mod notify;
 pub mod open;
 pub mod pack;
 pub mod pane;
+mod path_key;
 pub mod pdf;
 #[cfg(test)]
 mod pdf_files;

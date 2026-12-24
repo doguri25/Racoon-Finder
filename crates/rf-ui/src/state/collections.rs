@@ -1,8 +1,9 @@
 //! What is done to the collections (모음, FIND-07), and what the commands do in a pane that shows one.
 //!
 //! - Nothing here changes an item. Items are put in ([`AppState::add_to_collection`], a drop, a paste)
-//!   and taken out ([`AppState::take_out`]: Delete); the originals stay where they are. While the notice
-//!   of a take-out shows, its button and Ctrl+Z put the items back ([`ToastAction::PutBack`]).
+//!   and taken out ([`AppState::take_out`]: Delete); the originals stay where they are. Ctrl+Z and Ctrl+Y
+//!   undo either and do it again, each in its turn among the jobs ([`AppState::turn_step`]), and so does
+//!   the button of its notice ([`ToastAction::Step`]).
 //! - The other commands act on the originals, each at its own address ([`Tab::path_of`]). Those that
 //!   would make something in the pane's folder are refused with a notice: a collection is none
 //!   ([`AppState::collection_refusal`]).
@@ -15,17 +16,17 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::sync::Arc;
 
-use rf_core::{EntryKind, Missing, VPath};
-use rf_jobs::JobReport;
+use rf_core::{Entry, EntryKind, Missing, VPath};
+use rf_jobs::{JobReport, JobSpec, UndoRecord};
 use rf_vfs::Change;
 
 use super::follow::Moved;
 use super::{AppState, Effect, ToastAction, load};
 use crate::collections::{
-    BadName, Collection, Collections, Items, Kept, collection_at, collection_path, row_name,
-    row_path,
+    BadName, Collection, Collections, Items, Kept, Turned, collection_at, collection_path,
+    row_name, row_path,
 };
-use crate::dialogs::{Confirm, Modal, NameDialog};
+use crate::dialogs::{Confirm, Modal, NameDialog, NamePurpose};
 use crate::keys::Command;
 use crate::loader::{LoadEvent, LoadRequest};
 use crate::pane::{LoadStatus, Pane, Tab};
@@ -95,15 +96,25 @@ enum Differs {
 
 impl Differs {
     fn between(old: &Items, new: &Items) -> Differs {
-        if new.list().iter().any(|item| !old.has(&item.path)) {
+        // Letter by letter: a row shows its item's name as it is written.
+        let paths = |items: &Items| -> HashSet<VPath> {
+            items.list().iter().map(|item| item.path.clone()).collect()
+        };
+        let (was, is) = (paths(old), paths(new));
+        if !is.is_subset(&was) {
             return Differs::More;
         }
-        let gone = old.list().iter().filter(|item| !new.has(&item.path));
+        let gone = old.list().iter().filter(|item| !is.contains(&item.path));
         Differs::Fewer(
             gone.map(|item| Change::Removed(row_name(&item.path)))
                 .collect(),
         )
     }
+}
+
+/// Whether the original of `row` is not there any more.
+fn is_gone(row: &Entry) -> bool {
+    row.missing == Some(Missing::Gone)
 }
 
 impl AppState {
@@ -246,10 +257,6 @@ impl AppState {
         if Arc::make_mut(&mut all).remove(name).is_none() {
             return Vec::new();
         }
-        // What was taken out of it has nowhere to go back to.
-        self.toast.take_if(
-            |(_, action)| matches!(action, ToastAction::PutBack { name: of, .. } if of == name),
-        );
         self.change_collections(all, None)
     }
 
@@ -309,10 +316,11 @@ impl AppState {
     /// shows, not those on a drive that is not connected.
     pub fn take_out_missing(&mut self, side: usize) -> Vec<Effect> {
         let tab = self.tab(side);
-        let gone = tab
-            .all()
-            .iter()
-            .filter(|row| row.missing == Some(Missing::Gone));
+        // Which are missing is not known before the list is there.
+        if tab.status() != LoadStatus::Ready {
+            return Vec::new();
+        }
+        let gone = tab.all().iter().filter(|row| is_gone(row));
         let paths: HashSet<VPath> = gone.filter_map(|row| tab.path_of(row)).collect();
         if paths.is_empty() && self.collection_of(side).is_some() {
             return vec![Effect::Notice(words::collection_nothing_gone().to_owned())];
@@ -334,30 +342,68 @@ impl AppState {
             .filter(|row| row.missing == Some(Missing::Gone));
         let gone = gone.any(|row| tab.path_of(row).is_some_and(|path| paths.contains(&path)));
         let mut all = Arc::clone(&self.collections);
-        let items = Arc::make_mut(&mut all).take_out(&name, paths);
+        let changed = Arc::make_mut(&mut all);
+        let items = changed.take_out(&name, paths);
         if items.is_empty() {
             return Vec::new();
         }
+        let text = words::collection_taken_out(&name, items.len(), gone);
+        let step = changed.note_step(&name, items, true, self.history.order);
         let mut effects = self.change_collections(all, None);
-        let text = words::collection_taken_out(items.len(), gone);
-        effects.push(self.toast(text, Some(ToastAction::PutBack { name, items })));
+        effects.push(self.toast(text, Some(ToastAction::Step(step))));
         effects
     }
 
-    /// The button of the notice of a take-out, and Ctrl+Z while it shows: the `items` are in the
-    /// collection `name` again, each at its place, and selected in the pane that shows it.
-    pub(super) fn put_back(&mut self, name: &str, items: Vec<(usize, Kept)>) -> Vec<Effect> {
-        let paths: Vec<VPath> = items.iter().map(|(_, item)| item.path.clone()).collect();
+    /// Whether pane `side` shows a collection with items that [`AppState::take_out_missing`] takes out.
+    pub fn lists_missing(&self, side: usize) -> bool {
+        let tab = self.tab(side);
+        tab.is_collection()
+            && tab.status() == LoadStatus::Ready
+            && tab.all().iter().any(|row| is_gone(row))
+    }
+
+    /// The change of a collection that Ctrl+Z undoes now, by its number: the last thing done, when no job
+    /// that can be undone came after it.
+    pub(super) fn step_to_undo(&self) -> Option<u64> {
+        self.collections.step_to_undo(self.history.order)
+    }
+
+    /// The change of a collection that Ctrl+Y does again now.
+    pub(super) fn step_to_redo(&self) -> Option<u64> {
+        self.collections.step_to_redo(self.history.order)
+    }
+
+    /// Undoes the last change of a collection, or does it `again`: the items that were taken out are in
+    /// it again, each at its place, and selected in the pane that shows it; those that were put in leave
+    /// it.
+    pub(super) fn turn_step(&mut self, again: bool) -> Vec<Effect> {
+        let order = self.history.order;
         let mut all = Arc::clone(&self.collections);
-        if all.get(name).is_none() {
-            return vec![Effect::Notice(words::collection_gone().to_owned())];
-        }
-        let back = Arc::make_mut(&mut all).put_back(name, items);
+        let steps = Arc::make_mut(&mut all);
+        let turned = if again {
+            steps.redo_step(order)
+        } else {
+            steps.undo_step(order)
+        };
+        let Some(Turned {
+            name,
+            out,
+            count,
+            paths,
+        }) = turned
+        else {
+            return Vec::new();
+        };
+        self.toast = None;
         let mut effects = self.change_collections(all, None);
-        effects.push(Effect::Notice(words::collection_put_back(back)));
-        let path = collection_path(name);
+        effects.push(Effect::Notice(match (count, out) {
+            (0, _) => words::collection_changed_since(&name),
+            (_, true) => words::collection_taken_out(&name, count, false),
+            (_, false) => words::collection_put_back(&name, count),
+        }));
+        let path = collection_path(&name);
         let mut sides = [self.active, super::RIGHT - self.active].into_iter();
-        if let Some(side) = sides.find(|side| *self.tab(*side).location() == path) {
+        if !out && let Some(side) = sides.find(|side| *self.tab(*side).location() == path) {
             effects.extend(self.select_outputs(side, &paths, None));
         }
         effects
@@ -550,22 +596,54 @@ impl AppState {
         let paths: Vec<VPath> = items.iter().map(|item| item.path.clone()).collect();
         let mut all = Arc::clone(&self.collections);
         // It may have been removed, in another window, or have another name.
-        if all.get(name).is_none() {
+        let Some(had) = all.get(name).map(|one| one.items().list().len()) else {
             return vec![Effect::Notice(words::collection_gone().to_owned())];
-        }
-        let added = Arc::make_mut(&mut all).add(name, items);
-        let mut effects = if added.added == 0 {
-            Vec::new()
-        } else {
-            self.change_collections(all, None)
         };
+        let changed = Arc::make_mut(&mut all);
+        let added = changed.add(name, items);
+        let text = words::collected(name, added, left_out);
+        let mut step = None;
+        let mut effects = Vec::new();
+        if added.added > 0 {
+            let now = changed.get(name).map(|one| Arc::clone(one.items()));
+            let new = now
+                .iter()
+                .flat_map(|items| items.list().iter().cloned().enumerate());
+            let new = new.skip(had).collect();
+            step = Some(changed.note_step(name, new, false, self.history.order));
+            effects = self.change_collections(all, None);
+        }
         if let Some((side, mark)) = into
             && *self.tab(side).location() == collection_path(name)
         {
             effects.extend(self.select_outputs(side, &paths, Some(&[mark])));
         }
-        effects.push(Effect::Notice(words::collected(name, added, left_out)));
+        effects.push(match step {
+            Some(step) => self.toast(text, Some(ToastAction::Step(step))),
+            None => Effect::Notice(text),
+        });
         effects
+    }
+
+    /// The items that wait in the window for the name of their new collection are where the job of
+    /// `report` has put them.
+    pub(super) fn waiting_follow(&mut self, report: &JobReport) {
+        let windows = self.modal.iter_mut().chain(&mut self.later);
+        for window in windows {
+            let Modal::Name(NameDialog {
+                purpose: NamePurpose::NewCollection { items },
+                ..
+            }) = window
+            else {
+                continue;
+            };
+            let moved = Moved::items(report, items.iter().map(|item| &item.path));
+            for item in items {
+                if let Some(now) = moved.now(&item.path).filter(|now| now.as_local().is_some()) {
+                    item.path = now.clone();
+                }
+            }
+        }
     }
 
     /// The job of `report`, of this window, ended: the items that it renamed or moved are in their
@@ -576,16 +654,24 @@ impl AppState {
         report: &JobReport,
         effects: &mut Vec<Effect>,
     ) -> Vec<VPath> {
+        self.waiting_follow(report);
         if self.collections.is_empty() {
             return Vec::new();
         }
         let moved = Moved::items(report, self.collections.places());
-        if moved.is_empty() {
+        // What an undone move took apart is there again.
+        let made: &[VPath] = match (&report.spec, &report.undo) {
+            (JobSpec::Undo(_), Some(UndoRecord::Moved { created_dirs, .. })) => created_dirs,
+            _ => &[],
+        };
+        if moved.is_empty() && made.is_empty() {
             return Vec::new();
         }
         let mut all = Arc::clone(&self.collections);
-        let changed = Arc::make_mut(&mut all).follow(&moved);
-        if !changed.is_empty() {
+        let one = Arc::make_mut(&mut all);
+        let mut changed: HashSet<String> = one.follow(&moved).into_iter().collect();
+        changed.extend(one.unmerge(made));
+        if !(moved.is_empty() && changed.is_empty()) {
             effects.extend(self.change_collections(all, None));
         }
         changed.iter().map(|name| collection_path(name)).collect()

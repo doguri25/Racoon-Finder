@@ -104,6 +104,8 @@ pub struct ListMenuFacts {
     pub toolbar_shown: bool,
     /// The clipboard holds files: 붙여넣기 and 여기로 이동 can be chosen.
     pub can_paste: bool,
+    /// The collection has items whose originals are gone: 없는 항목 모두 빼기 can be chosen.
+    pub missing: bool,
     /// The form of 경로 복사 its key copies (`PathForm::number`), −1 for none.
     pub copy_path_form: i32,
 }
@@ -138,6 +140,7 @@ impl Default for ListMenuFacts {
             can_redo: false,
             toolbar_shown: true,
             can_paste: false,
+            missing: false,
             copy_path_form: -1,
         }
     }
@@ -497,7 +500,8 @@ pub fn blank_menu(
         items.extend([
             m.command("paste", "command-paste", "paste")
                 .enabled_if(facts.can_paste),
-            m.command("take-out-missing", "command-take-out-missing", ""),
+            m.command("take-out-missing", "command-take-out-missing", "")
+                .enabled_if(facts.missing),
             MenuItem::separator(),
         ]);
     }

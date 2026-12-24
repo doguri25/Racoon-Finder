@@ -33,9 +33,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use jiff::tz::TimeZone;
 use rf_jobs::{
-    ConflictAnswer, DefaultLanes, EngineConfig, ErrorAnswer, JobEngine, JobEvent, JobId, JobReport,
-    JobSpec, JobState, LaneId, LanePolicy, Outcome, PreflightAnswer, Progress, Scheduling, Totals,
-    UndoRecord,
+    ConflictAnswer, DefaultLanes, EngineConfig, ErrorAnswer, HistoryOrder, JobEngine, JobEvent,
+    JobId, JobReport, JobSpec, JobState, LaneId, LanePolicy, Outcome, PreflightAnswer, Progress,
+    Scheduling, Totals, UndoRecord,
 };
 use rf_vfs::{Password, Vfs};
 
@@ -133,6 +133,9 @@ pub struct History {
     pub undo: Vec<UndoRecord>,
     /// What can be done again, the oldest first: the last one is redone next.
     pub redo: Vec<UndoRecord>,
+    /// When the last ones of both were noted, for what else can be undone in its turn (the changes of
+    /// the collections).
+    pub order: HistoryOrder,
     /// When the history was read: a record not seen before is taken to be as old as this. The
     /// epoch for a history that does not tell, which then shows no times.
     pub at: SystemTime,
@@ -145,6 +148,7 @@ impl Default for History {
             can_redo: false,
             undo: Vec::new(),
             redo: Vec::new(),
+            order: HistoryOrder::default(),
             at: SystemTime::UNIX_EPOCH,
         }
     }
@@ -288,6 +292,7 @@ impl Jobs {
             can_redo: !redo.is_empty(),
             undo,
             redo,
+            order: self.engine.history_order(),
             at: SystemTime::now(),
         }
     }

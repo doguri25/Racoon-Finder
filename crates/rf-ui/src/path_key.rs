@@ -1,0 +1,130 @@
+//! What two addresses have in common that lead to one item of this system: `C:\Users` and `c:\users` do
+//! on Windows, and so do the two forms of a letter with a mark on macOS ([`NameFolding::of`]). For what is
+//! kept of an item, and has to be found again by the address that a job, a drop or another list gives.
+//!
+//! A disk may tell apart what its system usually does not (a folder of Windows that is set so): two of its
+//! items that differ in case alone are one here.
+
+use std::borrow::Cow;
+use std::ffi::OsStr;
+use std::iter::successors;
+use std::path::{MAIN_SEPARATOR, Path};
+
+use rf_core::{Os, VPath};
+use rf_vfs::{NameFolding, name_text};
+
+/// What `path` is found by.
+pub(crate) fn path_key(path: &VPath) -> Cow<'_, str> {
+    match text(path) {
+        Some(text) => folded(text),
+        // An address of another kind, or a path that is no text: it is written so that no two are the same.
+        None => Cow::Owned(folded(&path.to_uri()).into_owned()),
+    }
+}
+
+/// Whether `is` holds for the key of `path` or of one that it is in: the folders above it, and the files
+/// of the archives.
+pub(crate) fn any_holder(path: &VPath, is: impl Fn(&str) -> bool) -> bool {
+    match text(path) {
+        Some(text) => cuts(&folded(text)).any(is),
+        None => with_holders(path).any(|path| is(&path_key(&path))),
+    }
+}
+
+/// The keys of `path` and of all that it is in.
+pub(crate) fn keys_of_holders(path: &VPath) -> Vec<String> {
+    match text(path) {
+        Some(text) => cuts(&folded(text)).map(str::to_owned).collect(),
+        None => with_holders(path)
+            .map(|path| path_key(&path).into_owned())
+            .collect(),
+    }
+}
+
+/// `path` and all that it is in, the nearest first.
+pub(crate) fn with_holders(path: &VPath) -> impl Iterator<Item = VPath> + use<> {
+    successors(Some(path.clone()), |path| {
+        path.parent().or_else(|| path.holder())
+    })
+}
+
+fn text(path: &VPath) -> Option<&str> {
+    path.as_local().and_then(Path::to_str)
+}
+
+fn folded(text: &str) -> Cow<'_, str> {
+    let folding = NameFolding::of(Os::CURRENT);
+    let text = name_text(OsStr::new(text), folding);
+    if folding.ignores_case() {
+        Cow::Owned(text.to_lowercase())
+    } else {
+        // It is text already, so nothing of it was lost.
+        text
+    }
+}
+
+/// `key`, and what is left of it without its last name, its last two, and so on. A root is not among
+/// them as it is written: nothing gives a drive another name.
+fn cuts(key: &str) -> impl Iterator<Item = &str> {
+    successors(Some(key), |key| {
+        key.rfind(MAIN_SEPARATOR).map(|end| &key[..end])
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(parts: &str) -> VPath {
+        let path = parts
+            .split('/')
+            .fold(std::env::temp_dir(), |path, part| path.join(part));
+        VPath::local(path).expect("a local path")
+    }
+
+    #[test]
+    fn case_and_form_count_where_the_system_has_them_count() {
+        let folding = NameFolding::of(Os::CURRENT);
+        let same = |a: &str, b: &str| path_key(&at(a)) == path_key(&at(b));
+        assert!(same("Ab/c", "Ab/c"));
+        assert_eq!(same("Ab/C", "aB/c"), folding.ignores_case());
+        assert_eq!(same("\u{ac00}", "\u{1100}\u{1161}"), folding.ignores_form());
+        assert!(!same("a/b", "a"));
+    }
+
+    #[test]
+    fn a_holder_is_each_folder_above_and_the_file_of_an_archive() {
+        let file = at("a/b.zip");
+        let inside = VPath::archive(&file).join("c").expect("a name");
+        for path in [&file, &inside] {
+            let keys = keys_of_holders(path);
+            for holder in with_holders(path).filter(|holder| holder.parent().is_some()) {
+                let key = path_key(&holder);
+                assert!(keys.iter().any(|one| *one == key), "{key} in {keys:?}");
+                assert!(any_holder(path, |one| one == key), "{key}");
+            }
+            let other = at("a/b");
+            assert!(!any_holder(path, |one| one == path_key(&other)));
+        }
+        assert!(any_holder(&inside, |key| key == path_key(&at("a"))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_no_text_is_told_from_others() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let named = |name: &[u8]| {
+            VPath::local(
+                at("a")
+                    .as_local()
+                    .expect("local")
+                    .join(OsStr::from_bytes(name)),
+            )
+            .expect("a local path")
+        };
+        let (one, other) = (named(b"\xff"), named(b"\xfe"));
+        assert_ne!(path_key(&one), path_key(&other));
+        assert!(any_holder(&one, |key| key == path_key(&at("a"))));
+        assert!(keys_of_holders(&one).contains(&path_key(&at("a")).into_owned()));
+    }
+}

@@ -43,7 +43,7 @@ use rf_jobs::{CreatedItem, JobId, JobSpec, TransferMode, UndoRecord};
 use rf_platform::dnd::DragMods;
 use rf_vfs::{SortKey, SortSpec, VisibilityFilter};
 
-use crate::collections::{Collections, Kept, collection_at};
+use crate::collections::{Collections, collection_at};
 use crate::dialogs::{Failures, Modal};
 use crate::hashing::HashRequest;
 use crate::jobs::{History, JobEffect, JobRows, RecentJobs, SharedReport};
@@ -476,12 +476,9 @@ pub enum ToastAction {
     /// Take these items out of the trash to a folder the user chooses (위치를 골라 꺼내기…): a
     /// restore found their original folders gone.
     RestoreElsewhere(Vec<rf_vfs::TrashItem>),
-    /// Put these items, which were taken out of the collection `name`, back in it, each at the place
-    /// it had.
-    PutBack {
-        name: String,
-        items: Vec<(usize, Kept)>,
-    },
+    /// Undo the change of a collection that has this number, if it is still the last thing done: the
+    /// items that were taken out go back in, and those that were put in go out.
+    Step(u64),
 }
 
 /// What the photo viewer, the text viewer and the PDF viewer do and how they show things.

@@ -157,7 +157,7 @@ impl Controller {
                     text.and_then(|text| saver.save_within(text, FINAL_SAVE_WAIT))
                 };
                 match back_up_first(&context.paths, backup, documents.as_deref(), saved) {
-                    Ok(copy) => post(id, move |c| c.removal_continue(copy)),
+                    Ok(copies) => post(id, move |c| c.removal_continue(&copies)),
                     Err(text) => post(id, move |c| {
                         c.removal_stopped(RemovalStop::BackupFailed(text));
                     }),
@@ -170,8 +170,8 @@ impl Controller {
         }
     }
 
-    /// The backup is done (`copy`: where it went, if there were settings): the second part.
-    fn removal_continue(&self, copy: Option<PathBuf>) {
+    /// The backup is done (`copies`: the files it made): the second part.
+    fn removal_continue(&self, copies: &[PathBuf]) {
         let id = self.id;
         let Some(context) = self.removal.borrow().clone() else {
             return;
@@ -183,7 +183,8 @@ impl Controller {
         end.last = None;
         end.collections = None;
         let savers = [self.saver.clone(), self.collections.saver()];
-        let backed_up = copy.map(|copy| words::removal_backup_done(&copy));
+        let copied = copies.iter().map(|copy| words::removal_backup_done(copy));
+        let backed_up: Vec<String> = copied.collect();
         let started = std::thread::Builder::new()
             .name("rf-ui-remove-app".to_owned())
             .spawn(move || {
@@ -237,12 +238,9 @@ impl Controller {
     }
 }
 
-/// Tells the window how far the removal got, `lines` in all, after the backup `backed_up` if
-/// one was made.
-fn stopped(backed_up: Option<String>, mut lines: Vec<String>, id: WindowId) {
-    if let Some(done) = backed_up {
-        lines.insert(0, done);
-    }
+/// Tells the window how far the removal got: what was `backed_up`, then `lines`.
+fn stopped(backed_up: Vec<String>, lines: Vec<String>, id: WindowId) {
+    let lines = [backed_up, lines].concat();
     post(id, move |c| c.removal_stopped(RemovalStop::Partway(lines)));
 }
 
@@ -253,17 +251,17 @@ fn documents_folder() -> Option<PathBuf> {
         .and_then(|folder| folder.as_local().map(Path::to_path_buf))
 }
 
-/// The first part of the removal: the settings copied into the folder `documents` when `backup`
-/// asks for it, after `save` has written the settings the window shows. `Err` is the sentence
-/// that says nothing was deleted.
+/// The first part of the removal: the settings and the collections copied into the folder `documents`
+/// when `backup` asks for it, after `save` has written what the window shows. The copies; `Err` is the
+/// sentence that says nothing was deleted.
 fn back_up_first(
     paths: &AppPaths,
     backup: bool,
     documents: Option<&Path>,
     save: impl FnOnce() -> Option<std::io::Result<()>>,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Vec<PathBuf>, String> {
     if !backup {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     // Written or not (a disk that hangs, settings that may not be written), the copy is of the
     // file there is.
@@ -276,7 +274,6 @@ fn back_up_first(
     };
     let to = removal::backup_target(documents);
     removal::back_up_settings(paths, &to)
-        .map(|copies| copies.into_iter().next())
         .map_err(|error| words::cleanup_backup_failed(&to, &error.to_string()))
 }
 
@@ -311,7 +308,7 @@ mod tests {
             saved.set(true);
             None
         });
-        assert_eq!(copy, Ok(None));
+        assert_eq!(copy, Ok(Vec::new()));
         assert!(!saved.get());
         assert_eq!(std::fs::read_dir(root.path()).expect("listed").count(), 1);
     }
@@ -327,13 +324,18 @@ mod tests {
         std::fs::create_dir_all(&documents).expect("documents");
 
         // The save is what makes the file current: the copy is made after it.
-        let copy = back_up_first(&paths, true, Some(&documents), || {
+        let copies = back_up_first(&paths, true, Some(&documents), || {
             std::fs::write(&file, "theme = \"dark\"\n").expect("saved");
+            let kept = paths.config_dir().join(crate::collections::FILE.name);
+            std::fs::write(kept, "").expect("saved");
             Some(Ok(()))
         })
-        .expect("copied")
-        .expect("a copy");
-
+        .expect("copied");
+        // The window names both.
+        let [copy, collections] = copies.as_slice() else {
+            panic!("not the settings and the collections: {copies:?}");
+        };
+        assert!(collections.is_file() && collections != copy);
         assert_eq!(
             copy.canonicalize().expect("exists"),
             documents
@@ -342,7 +344,7 @@ mod tests {
                 .expect("exists")
         );
         assert_eq!(
-            std::fs::read_to_string(&copy).expect("copy"),
+            std::fs::read_to_string(copy).expect("copy"),
             "theme = \"dark\"\n"
         );
         // The settings themselves are still where they were: nothing is deleted here.

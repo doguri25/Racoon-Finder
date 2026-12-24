@@ -6,8 +6,8 @@
 //!   ([`crate::earlier`]), which is all it changes.
 //! - `--cleanup` asks a running app to end (a `quit.request` file beside its instance lock,
 //!   [`rf_ui::instance::ask_to_quit`]) and waits up to [`QUIT_WAIT`] for the lock to be free;
-//!   copies `settings.toml` to the `--backup-settings` file if asked to; then
-//!   [`rf_ledger::run_cleanup`] puts every recorded system change back and deletes what
+//!   copies `settings.toml` to the `--backup-settings` file if asked to, and the collections to one
+//!   beside it ([`removal::backups`]); then [`rf_ledger::run_cleanup`] puts every recorded system change back and deletes what
 //!   [`rf_core::AppPaths::owned_paths`] names, and nothing else.
 //! - A portable install has no uninstaller and is not touched: deleting its folder is the
 //!   removal.

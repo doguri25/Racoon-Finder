@@ -74,6 +74,30 @@ fn history_is_bounded_and_new_actions_clear_redo() {
 }
 
 #[test]
+fn the_order_tells_when_the_next_records_came() {
+    let r = |n: &str| UndoRecord::Renamed {
+        from: v(std::env::temp_dir().join(n)),
+        to: v(std::env::temp_dir().join(format!("{n}2"))),
+    };
+    let mut h = UndoHistory::new(5);
+    let start = h.order();
+    assert_eq!((start.undo, start.redo, start.jobs), (None, None, 0));
+    h.push(r("a"));
+    h.push(r("b"));
+    let two = h.order();
+    // Each came before what comes next.
+    assert!(two.undo >= Some(start.next) && two.undo < Some(two.next));
+    assert_eq!((two.redo, two.jobs), (None, 2));
+    // The undo of `b` is newer than all of that, and `a` as old as it was.
+    h.pop_undo();
+    h.push_undone(r("b-rev"));
+    let undone = h.order();
+    assert!(undone.redo >= Some(two.next));
+    assert!(undone.undo < two.undo);
+    assert_eq!(undone.jobs, 2);
+}
+
+#[test]
 fn undo_and_redo_a_rename() {
     let f = fx();
     std::fs::write(f.src.join("a"), "A").unwrap();

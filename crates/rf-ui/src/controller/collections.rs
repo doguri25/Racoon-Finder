@@ -131,6 +131,14 @@ impl Controller {
         state.map_or_else(Vec::new, |state| state.collections_to_fill(side))
     }
 
+    /// Whether the collection that pane `side` shows has items to take out as missing.
+    pub(super) fn lists_missing(&self, side: usize) -> bool {
+        let state = self.state.borrow();
+        state
+            .as_ref()
+            .is_some_and(|state| state.lists_missing(side))
+    }
+
     /// This window changed the collections, and gave one another name when `renamed` says so: they
     /// are saved, and every other window shows them.
     pub(super) fn collections_changed(&self, renamed: Option<&Renamed>) {

@@ -38,7 +38,7 @@ use jiff::tz::TimeZone;
 use rf_core::{Attributes, Entry, EntryKind, ErrorKind, FileId, VPath, VolumeId};
 use rf_vfs::{CancelToken, Vfs};
 
-use crate::format::{format_time_in, kind_label, short_path};
+use crate::format::{format_time_in, kind_label, location_text, short_path};
 use crate::hashing::{Algorithm, HashFailure, same_digest};
 use crate::state::ClipboardFailure;
 use crate::words;
@@ -558,7 +558,7 @@ pub fn facts(properties: &Properties, tz: &TimeZone) -> Vec<Fact> {
         ));
         facts.push(place_fact(
             words::fact_place(),
-            &properties.folder.to_string(),
+            &location_text(&properties.folder),
         ));
         facts.push(fact(words::fact_size(), size_value(properties)));
         if chosen.folders > 0 {

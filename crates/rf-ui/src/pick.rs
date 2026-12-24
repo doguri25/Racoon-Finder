@@ -163,6 +163,9 @@ pub enum Validity {
     ForeignToTrash,
     /// A collection that has all the items already.
     InCollection,
+    /// The 휴지통 of the sidebar, under rows of a collection: Delete takes such a row out and leaves the
+    /// original, so a drop there does not say which of the two is meant.
+    FromCollection,
     /// The location is read-only: a warning, the job may still fail.
     NotWritable,
     /// The files need more room than is free there: a warning. With folders among the items

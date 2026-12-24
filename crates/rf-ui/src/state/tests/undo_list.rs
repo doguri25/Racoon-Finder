@@ -43,6 +43,7 @@ fn history(undo: &[UndoRecord], redo: &[UndoRecord], at: SystemTime) -> History 
         undo: undo.to_vec(),
         redo: redo.to_vec(),
         at,
+        order: rf_jobs::HistoryOrder::default(),
     }
 }
 

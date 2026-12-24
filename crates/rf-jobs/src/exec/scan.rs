@@ -22,6 +22,7 @@ use crate::preflight::{
 use crate::report::{FailureReason, Stage, Totals};
 use crate::resolver::PreflightAnswer;
 use crate::spec::{SymlinkMode, TransferItem, TransferMode, TransferSpec};
+use crate::undo::MovedItem;
 
 /// One item the plan keeps, with what the source was when it was planned.
 #[derive(Debug)]
@@ -104,6 +105,10 @@ pub(crate) fn scan_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) -> Option<Pl
             && let Some(path) = was_moved(ctx, item, spec.options.compose)
         {
             ctx.report.outputs.push(path.clone());
+            ctx.report.moved_before.push(MovedItem {
+                from: source.clone(),
+                to: path.clone(),
+            });
             moved.push(path);
             continue;
         }

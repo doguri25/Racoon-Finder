@@ -704,6 +704,8 @@ impl Tab {
         self.history.retain(|place| !gone.contains(&place.folder));
         self.stands_in_for.take_if(|folder| gone.contains(folder));
         if !gone.contains(&self.location) {
+            let place = self.place();
+            self.history.join_equals(&place);
             return None;
         }
         let next = self
@@ -711,7 +713,10 @@ impl Tab {
             .leave()
             .or_else(|| home.cloned().map(TabPlace::from));
         Some(match next {
-            Some(next) => self.load(next),
+            Some(next) => {
+                self.history.join_equals(&next);
+                self.load(next)
+            }
             // With nowhere to go it says that the place is not there.
             None => self.reload(),
         })
@@ -1345,6 +1350,7 @@ impl Pane {
                     None => return false,
                 }
             }
+            closed.history.join_equals(&closed.place);
             true
         });
         self.tabs

@@ -519,11 +519,12 @@ impl Loader {
     }
 
     /// Which of `paths` can be put in a collection (FIND-07), and how many others cannot: those that
-    /// are not there, and drives. What does not let itself be looked at can.
+    /// are not there, and drives. What does not let itself be looked at can, and so can what a drive
+    /// does not tell of in time.
     ///
-    /// Blocks (a slow drive); call it on a worker thread.
+    /// Blocks; call it on a worker thread.
     pub fn items_to_keep(&self, paths: &[VPath]) -> (Vec<Kept>, usize) {
-        collected::to_keep(&self.vfs, paths)
+        collected::to_keep(&self.vfs, &self.asking, paths)
     }
 
     /// What is at `path`, a folder of the last run that a tab is to show again: the folder (or

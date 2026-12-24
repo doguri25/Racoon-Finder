@@ -29,7 +29,7 @@ pub(crate) type Rename<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
 pub struct ConfigFile {
     /// Its name there.
     pub name: &'static str,
-    /// The most bytes it can have: a larger one is no file that this app wrote.
+    /// The most bytes it can have: a larger one is no file that this app wrote, and it writes none.
     pub limit: u64,
 }
 
@@ -51,10 +51,7 @@ impl ConfigFile {
             .take(self.limit + 1)
             .read_to_string(&mut text)?;
         if text.len() as u64 > self.limit {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the file is too large",
-            ));
+            return Err(too_large());
         }
         Ok(text)
     }
@@ -64,6 +61,10 @@ impl ConfigFile {
     /// again a few times on Windows), and the folder synced. The temporary file is removed when a step
     /// fails.
     pub fn write(self, config_dir: &Path, text: &str) -> io::Result<()> {
+        // The next start could not read it, and the one that is there would be lost.
+        if text.len() as u64 > self.limit {
+            return Err(too_large());
+        }
         std::fs::create_dir_all(config_dir)?;
         let temp = self.temp_path(config_dir);
         let written = write_synced(&temp, text.as_bytes())
@@ -103,6 +104,10 @@ impl ConfigFile {
         let to = backup_path(config_dir, &self.backup_name(at), BACKUP_TRIES)?;
         rename(&self.path(config_dir), &to).is_ok().then_some(to)
     }
+}
+
+fn too_large() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "the file is too large")
 }
 
 /// The local time, as the name of a backup shows it.
@@ -297,7 +302,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         FILE.write(dir.path(), "12345678").expect("written");
         assert_eq!(FILE.read(dir.path()).expect("read"), "12345678");
-        FILE.write(dir.path(), "123456789").expect("written");
+        // No longer one is written: the next start could not read it.
+        let error = FILE.write(dir.path(), "123456789").expect_err("too large");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(FILE.read(dir.path()).expect("read"), "12345678");
+        std::fs::write(FILE.path(dir.path()), "123456789").expect("written");
         let error = FILE.read(dir.path()).expect_err("too large");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(!FILE.temp_path(dir.path()).exists());

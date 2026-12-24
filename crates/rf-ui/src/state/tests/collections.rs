@@ -3,8 +3,8 @@
 
 use rf_core::Missing;
 use rf_jobs::{
-    DeleteMethod, DeleteSpec, JobReport, JobSpec, MovedItem, TransferMode, TransferOptions,
-    TransferSpec, UndoRecord,
+    DeleteMethod, DeleteSpec, HistoryOrder, JobReport, JobSpec, MovedItem, TransferMode,
+    TransferOptions, TransferSpec, UndoRecord,
 };
 use rf_platform::clipboard::DropEffect;
 use rf_vfs::Change;
@@ -15,6 +15,7 @@ use super::jobs::finish;
 use super::outside::{both, items, plain};
 use super::*;
 use crate::collections::{Added, Collections, Kept, collection_path, row_name};
+use crate::dialogs::{Modal, NameDialog};
 use crate::history::Way;
 use crate::jobs::{History, JobEffect};
 use crate::keys::Command;
@@ -148,6 +149,35 @@ fn undo(state: &mut AppState) -> Vec<Effect> {
     press(state, "z", CTRL).expect("a command of the window")
 }
 
+fn redo(state: &mut AppState) -> Vec<Effect> {
+    press(state, "y", CTRL).expect("a command of the window")
+}
+
+/// The history of the engine after `jobs` jobs of the user, the last of which can be undone.
+fn after_jobs(jobs: u64) -> History {
+    let record = UndoRecord::Renamed {
+        from: at("a/old"),
+        to: at("a/new"),
+    };
+    History {
+        top: Some(record.clone()),
+        undo: vec![record],
+        order: HistoryOrder {
+            undo: jobs.checked_sub(1),
+            redo: None,
+            next: jobs,
+            jobs,
+        },
+        ..History::default()
+    }
+}
+
+/// Takes the first row of the left pane out of its collection.
+fn take_first(state: &mut AppState) -> Vec<Effect> {
+    state.click_row(LEFT, 0, false, false);
+    delete(state)
+}
+
 #[test]
 fn delete_takes_out_and_leaves_the_original() {
     let mut state = showing(&["c/1.txt", "c/2.txt", "d/3.txt"]);
@@ -162,7 +192,10 @@ fn delete_takes_out_and_leaves_the_original() {
     assert!(loads(&effects).is_empty(), "the rows go without a listing");
     assert_eq!(kept(&state, "모음1"), [at("d/3.txt")]);
     assert_eq!(labels(&state), ["3.txt"]);
-    assert_eq!(notices(&effects), [words::collection_taken_out(2, false)]);
+    assert_eq!(
+        notices(&effects),
+        [words::collection_taken_out("모음1", 2, false)]
+    );
     // For good it deletes nothing at all.
     state.click_row(LEFT, 0, false, false);
     let effects = press(&mut state, &special(Key::Delete), SHIFT).expect("a command");
@@ -206,7 +239,7 @@ fn undo_after_taking_out_puts_it_back_and_undoes_no_job() {
         kept(&state, "모음1"),
         [at("c/1.txt"), at("c/2.txt"), at("d/3.txt")]
     );
-    assert_eq!(notices(&effects), [words::collection_put_back(1)]);
+    assert_eq!(notices(&effects), [words::collection_put_back("모음1", 1)]);
     answer(&mut state, &effects);
     assert_eq!(labels(&state), ["1.txt", "2.txt", "3.txt"]);
     assert_eq!(selected(&state, LEFT), [1]);
@@ -215,27 +248,159 @@ fn undo_after_taking_out_puts_it_back_and_undoes_no_job() {
 }
 
 #[test]
-fn the_button_of_the_notice_puts_back_too_and_undo_goes_back_to_the_jobs_once_it_is_gone() {
-    let mut state = showing(&["c/1.txt", "c/2.txt"]);
-    state.click_row(LEFT, 0, false, false);
-    let effects = delete(&mut state);
-    let effects = state.toast_clicked(the_toast(&effects));
-    assert_eq!(kept(&state, "모음1"), [at("c/1.txt"), at("c/2.txt")]);
-    answer(&mut state, &effects);
+fn undo_goes_through_all_that_was_taken_out() {
+    let mut state = showing(&["c/1.txt", "c/2.txt", "d/3.txt"]);
+    state.set_history(after_jobs(1));
+    let first = the_toast(&take_first(&mut state));
+    let second = take_first(&mut state);
+    assert_eq!(kept(&state, "모음1"), [at("d/3.txt")]);
+    // The notice of the first one is gone, and its button with it.
+    state.toast_closed(the_toast(&second));
+    assert_eq!(state.toast_clicked(first), []);
 
-    let gone = the_toast(&delete(&mut state));
-    state.set_history(History {
-        top: Some(UndoRecord::Renamed {
-            from: at("a/old"),
-            to: at("a/new"),
-        }),
-        ..History::default()
-    });
-    // Another notice took its place.
-    state.toast_closed(gone);
-    let effects = undo(&mut state);
-    assert!(asks_a_job(&effects));
+    for left in [2, 3] {
+        let effects = undo(&mut state);
+        assert!(!asks_a_job(&effects), "{effects:?}");
+        assert_eq!(kept(&state, "모음1").len(), left);
+        answer(&mut state, &effects);
+    }
+    assert_eq!(
+        kept(&state, "모음1"),
+        [at("c/1.txt"), at("c/2.txt"), at("d/3.txt")]
+    );
+    // And out again, in the order they went.
+    assert!(state.can_redo());
+    let effects = redo(&mut state);
+    assert_eq!(kept(&state, "모음1"), [at("c/2.txt"), at("d/3.txt")]);
+    assert_eq!(
+        notices(&effects),
+        [words::collection_taken_out("모음1", 1, false)]
+    );
+    let _ = redo(&mut state);
+    assert_eq!(kept(&state, "모음1"), [at("d/3.txt")]);
+    assert!(!state.can_redo());
+    // Only then the job.
+    for _ in 0..2 {
+        assert!(!asks_a_job(&undo(&mut state)));
+    }
+    assert!(asks_a_job(&undo(&mut state)));
+}
+
+#[test]
+fn undo_takes_a_job_and_a_change_of_a_collection_in_their_turn() {
+    let mut state = showing(&["c/1.txt", "c/2.txt"]);
+    let toast = the_toast(&take_first(&mut state));
+    // A job that was done since goes first, and the button of the notice does not jump over it.
+    state.set_history(after_jobs(1));
+    assert!(!asks_a_job(&state.toast_clicked(toast)));
     assert_eq!(kept(&state, "모음1").len(), 1);
+    assert!(asks_a_job(&undo(&mut state)));
+    assert_eq!(kept(&state, "모음1").len(), 1);
+
+    // It is undone: what can be done again now is the job, and what can be undone the collection.
+    let mut undone = after_jobs(1);
+    undone.top = None;
+    undone.redo = std::mem::take(&mut undone.undo);
+    undone.can_redo = true;
+    undone.order = HistoryOrder {
+        undo: None,
+        redo: Some(1),
+        next: 2,
+        jobs: 1,
+    };
+    state.set_history(undone);
+    let effects = undo(&mut state);
+    assert!(!asks_a_job(&effects), "{effects:?}");
+    assert_eq!(kept(&state, "모음1").len(), 2);
+    // The collection was undone last, so it is done again first, and then the job.
+    assert!(!asks_a_job(&redo(&mut state)));
+    assert_eq!(kept(&state, "모음1").len(), 1);
+    assert!(asks_a_job(&redo(&mut state)));
+}
+
+/// As with the jobs, nothing that was undone is done again after something new.
+#[test]
+fn a_new_job_leaves_nothing_of_a_collection_to_do_again() {
+    let mut state = showing(&["c/1.txt", "c/2.txt"]);
+    let _ = take_first(&mut state);
+    let _ = undo(&mut state);
+    assert!(state.can_redo());
+    state.set_history(after_jobs(1));
+    assert!(!state.can_redo());
+    assert!(!asks_a_job(&redo(&mut state)));
+    assert_eq!(kept(&state, "모음1").len(), 2);
+}
+
+#[test]
+fn undo_after_putting_in_takes_it_out_and_undoes_no_job() {
+    let mut state = showing(&["c/1.txt"]);
+    state.set_history(after_jobs(1));
+    let asked = Collecting {
+        name: "모음1".to_owned(),
+        paths: vec![at("d/x"), at("c/1.txt")],
+        left_out: 0,
+        into: None,
+    };
+    let effects = state.collected(&asked, vec![item("d/x/"), item("c/1.txt")], 0);
+    let _ = the_toast(&effects);
+
+    let effects = undo(&mut state);
+
+    assert!(!asks_a_job(&effects), "{effects:?}");
+    // What was in it before stays.
+    assert_eq!(kept(&state, "모음1"), [at("c/1.txt")]);
+    let _ = redo(&mut state);
+    assert_eq!(kept(&state, "모음1"), [at("c/1.txt"), at("d/x")]);
+    // Nothing went in: there is nothing to undo but the job.
+    let _ = undo(&mut state);
+    let _ = state.collected(&asked, vec![item("c/1.txt")], 0);
+    assert!(asks_a_job(&undo(&mut state)));
+}
+
+#[test]
+fn what_can_come_back_follows_the_names() {
+    let mut state = showing(&["c/1.txt", "c/2.txt"]);
+    let _ = take_first(&mut state);
+    let _ = moved(&mut state, &[("c/1.txt", "z/one.txt")]);
+    state
+        .rename_collection("모음1", "여행")
+        .expect("a new name");
+    let effects = undo(&mut state);
+    assert_eq!(kept(&state, "여행"), [at("z/one.txt"), at("c/2.txt")]);
+    assert_eq!(notices(&effects), [words::collection_put_back("여행", 1)]);
+
+    // Nothing comes back to a collection that is no more.
+    let _ = take_first(&mut state);
+    let _ = state.remove_collection("여행");
+    assert!(!state.can_undo());
+}
+
+#[test]
+fn an_undo_that_finds_it_done_says_so() {
+    let mut state = showing(&["c/1.txt", "c/2.txt"]);
+    let _ = take_first(&mut state);
+    // The same item comes back another way.
+    let mut all = Collections::clone(state.collections());
+    all.add("모음1", vec![item("c/1.txt")]);
+    let _ = state.set_collections(Arc::new(all), None);
+    let effects = undo(&mut state);
+    assert_eq!(
+        notices(&effects),
+        [words::collection_changed_since("모음1")]
+    );
+    assert_eq!(kept(&state, "모음1").len(), 2);
+    assert!(!state.can_undo() && !state.can_redo());
+}
+
+/// Items on their way to a new collection, whose name is asked for.
+#[test]
+fn what_waits_for_a_name_is_followed() {
+    let mut state = two_panes();
+    let new = NameDialog::new_collection("새 모음", vec![item("c/1.txt")]);
+    state.modal = Some(Modal::Name(new));
+    let _ = moved(&mut state, &[("c/1.txt", "z/1.txt")]);
+    let _ = state.name_confirmed("여행");
+    assert_eq!(kept(&state, "여행"), [at("z/1.txt")]);
 }
 
 #[test]
@@ -332,6 +497,38 @@ fn a_drop_keeps_and_moves_nothing() {
     let (done, effects) = state.outside_drop(Some(list), files, plain(), both(), false);
     assert_eq!(done, None);
     assert_eq!(collecting(&effects).paths, [at("e/9.txt")]);
+}
+
+/// Delete takes a row out, and the menu trashes the original: a drop on the trash says neither.
+#[test]
+fn a_row_of_a_collection_is_not_dropped_on_the_trash() {
+    let mut state = showing(&["c/1.txt"]);
+    let [_, bin] = crate::places::shell_places();
+    let label = bin.label.clone();
+    state.set_places(&[bin]);
+    let rows = state.tree().rows();
+    let row = rows.iter().position(|row| row.label == label);
+    let spot = DropSpot::Tree {
+        tree: 0,
+        row: row.expect("the trash"),
+    };
+    state.press_row(LEFT, 0, false, false);
+    let id = state.drag_id();
+    let refused = Validity::FromCollection;
+    assert_eq!(state.drop_hover(id, spot), Hover::Refused(refused));
+    let effects = state.drop_items(id, spot);
+    assert_eq!(effects, [Effect::Notice(words::drop_refused(refused))]);
+    // Nor on that of another window.
+    let _ = state.drag_leaves_window();
+    let windows = &mut crate::state::windows::WindowList::default();
+    let flight = state.flight(windows.open()).expect("the drag went out");
+    let mut other = two_panes();
+    let [_, bin] = crate::places::shell_places();
+    other.set_places(&[bin]);
+    other.drag_in_flight(Some(&flight));
+    // The only row there.
+    let spot = DropSpot::Tree { tree: 0, row: 0 };
+    assert_eq!(other.drop_hover(id, spot), Hover::Refused(refused));
 }
 
 /// The row of a folder in a collection is that folder: what is dropped on it goes there.
@@ -500,14 +697,19 @@ fn a_deleted_original_shows_as_missing() {
             words::original_missing(Missing::Offline).to_owned()
         )]
     );
+    assert!(state.lists_missing(LEFT));
     // All that are gone go at once, not what is on a drive that is away.
     let effects = state.take_out_missing(LEFT);
     assert_eq!(kept(&state, "모음1"), [at("c/2.txt"), at("d/3.txt")]);
-    assert_eq!(notices(&effects), [words::collection_taken_out(1, true)]);
+    assert_eq!(
+        notices(&effects),
+        [words::collection_taken_out("모음1", 1, true)]
+    );
     assert_eq!(
         state.take_out_missing(LEFT),
         [Effect::Notice(words::collection_nothing_gone().to_owned())]
     );
+    assert!(!state.lists_missing(LEFT));
     let _ = undo(&mut state);
     assert_eq!(kept(&state, "모음1").len(), 3);
 }
@@ -604,6 +806,13 @@ fn the_tabs_of_a_removed_collection_go_back() {
     assert_eq!(back(&state, Way::Back) + back(&state, Way::Forward), 0);
     assert!(state.collections().is_empty());
     assert!(saves(&effects));
+
+    // Between two visits of one folder it leaves no step from the folder to itself.
+    let mut state = showing(&["c/1.txt"]);
+    let _ = state.go_to(folder("a"));
+    assert_eq!(back(&state, Way::Back), 2);
+    let _ = state.remove_collection("모음1");
+    assert_eq!(back(&state, Way::Back), 0);
 
     // A tab that never was anywhere else goes home, and a closed one does not come back.
     let mut state = showing(&["c/1.txt"]);

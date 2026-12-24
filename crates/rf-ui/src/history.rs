@@ -84,6 +84,18 @@ impl<P> History<P> {
         self.forward.retain(&keeps);
     }
 
+    /// No step goes from a folder to itself, with `current` showing: what lay between two visits of one
+    /// may have gone ([`History::retain`]).
+    pub fn join_equals(&mut self, current: &P)
+    where
+        P: PartialEq,
+    {
+        for list in [&mut self.back, &mut self.forward] {
+            list.dedup();
+            list.pop_if(|nearest| nearest == current);
+        }
+    }
+
     /// Takes out the folder to go to when the current one is no more, and is to be in no list: where
     /// Back goes, else where Forward goes.
     pub fn leave(&mut self) -> Option<P> {
@@ -156,6 +168,22 @@ mod tests {
 
     fn folder(name: &str) -> VPath {
         VPath::local(std::env::temp_dir().join(name)).expect("a local path")
+    }
+
+    #[test]
+    fn what_lay_between_two_visits_leaves_no_step_in_place() {
+        let (a, b, gone) = (folder("a"), folder("b"), folder("gone"));
+        let mut history = History::default();
+        // b → gone → b → a → gone → a, and back to the first a.
+        for from in [&b, &gone, &b, &a, &gone] {
+            history.visit(from.clone());
+        }
+        let _ = history.go_back(a.clone());
+        let _ = history.go_back(gone.clone());
+        history.retain(|folder| *folder != gone);
+        history.join_equals(&a);
+        assert_eq!(history.list(Way::Back).collect::<Vec<_>>(), [&b]);
+        assert!(!history.can_forward());
     }
 
     #[test]

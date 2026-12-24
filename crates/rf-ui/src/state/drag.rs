@@ -86,6 +86,8 @@ pub struct Drag {
     /// The items and the folder they are in, as a move: [`validate`] then refuses that folder
     /// too, which a drop of either kind does not take.
     pub request: PickRequest,
+    /// The rows are those of a collection.
+    from_collection: bool,
     /// What each folder hovered so far makes of the items ([`validate`] without facts).
     takes: HashMap<VPath, Validity>,
     /// The folder the last hover showed the items would go into; `None` after a hover where
@@ -122,6 +124,8 @@ pub struct Flight {
     pub id: u64,
     /// The items of the press that readied the drag, and the folder they are in.
     pub request: PickRequest,
+    /// The rows are those of a collection.
+    pub from_collection: bool,
 }
 
 /// Whose drag of the system's is over the window ([`AppState::drop_source`]).
@@ -350,6 +354,7 @@ impl AppState {
         self.pressed = [self.pressed[1].take(), pressed];
         // The rows of a list of the shell (the trash's items, the drives) go nowhere by a drag:
         // the trash's come out with 복원 or 위치를 골라 꺼내기….
+        let from_collection = self.tab(side).is_collection();
         self.drag = self
             .pick_request(side, TransferMode::Move)
             .filter(|request| crate::tree::holds_folders(&request.from_dir))
@@ -357,6 +362,7 @@ impl AppState {
                 id: next_generation(),
                 side,
                 request,
+                from_collection,
                 takes: HashMap::new(),
                 shown: None,
                 out: false,
@@ -505,6 +511,7 @@ impl AppState {
             window,
             id: drag.id,
             request: drag.request.clone(),
+            from_collection: drag.from_collection,
         })
     }
 
@@ -536,6 +543,7 @@ impl AppState {
                 id: flight.id,
                 side: self.active,
                 request,
+                from_collection: flight.from_collection,
                 takes: HashMap::new(),
                 shown: None,
                 out: true,
@@ -639,9 +647,9 @@ impl AppState {
         drag.shown = None;
         let folder = folder?;
         // The 휴지통 of the sidebar takes the items into the trash, as Delete does; those of an
-        // archive stay in it.
+        // archive stay in it, and Delete does something else in a collection.
         if to_trash {
-            if drag.request.from_dir.holder().is_some() {
+            if drag.request.from_dir.holder().is_some() || drag.from_collection {
                 return None;
             }
             drag.shown = Some(folder.clone());
@@ -733,6 +741,9 @@ impl AppState {
         if to_trash && from_archive {
             return Some(Validity::FromArchive);
         }
+        if to_trash && drag.from_collection {
+            return Some(Validity::FromCollection);
+        }
         if deep && !changes && folder.holder().is_some() {
             return Some(Validity::InArchive);
         }
@@ -790,11 +801,12 @@ impl AppState {
                 matches!(spot, DropSpot::Pane { side, .. } if self.drag_side(id) == Some(side));
             return match self.drop_refused(id, spot) {
                 Some(why @ Validity::ShellPlace) => Some(why),
-                Some(why @ (Validity::DeepList | Validity::InArchive | Validity::FromArchive))
-                    if !gave_up =>
-                {
-                    Some(why)
-                }
+                Some(
+                    why @ (Validity::DeepList
+                    | Validity::InArchive
+                    | Validity::FromArchive
+                    | Validity::FromCollection),
+                ) if !gave_up => Some(why),
                 _ => None,
             }
             .map(|why| Effect::Notice(words::drop_refused(why)))

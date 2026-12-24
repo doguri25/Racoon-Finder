@@ -702,6 +702,8 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         can_redo: menu.get_can_redo(),
         toolbar_shown: menu.get_toolbar_shown(),
         can_paste: !menu.invoke_no_files_to_paste(),
+        missing: crate::windows::with_window(window, |c| c.lists_missing(usize::from(side == 1)))
+            .unwrap_or_default(),
         copy_path_form: window.global::<Shortcuts<'_>>().get_copy_path_form(),
     }
 }

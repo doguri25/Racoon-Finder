@@ -874,20 +874,26 @@ pub fn collection_gone() -> &'static str {
     t_static("collection-gone")
 }
 
-/// The notice when `n` items were taken out of a collection. It says that the originals stay, unless
-/// one of them was `gone` already.
-pub fn collection_taken_out(n: usize, gone: bool) -> String {
+/// The notice when `n` items were taken out of the collection `name`. It says that the originals stay,
+/// unless one of them was `gone` already.
+pub fn collection_taken_out(name: &str, n: usize, gone: bool) -> String {
     let key = if gone {
         "collection-taken-out-gone"
     } else {
         "collection-taken-out"
     };
-    t(key, &[("count", count(n))])
+    t(key, &[("name", name.into()), ("count", count(n))])
 }
 
-/// The notice when `n` items that were taken out of a collection are in it again.
-pub fn collection_put_back(n: usize) -> String {
-    t("collection-put-back", &[("count", count(n))])
+/// The notice when `n` items that were taken out of the collection `name` are in it again.
+pub fn collection_put_back(name: &str, n: usize) -> String {
+    let args = [("name", name.into()), ("count", count(n))];
+    t("collection-put-back", &args)
+}
+
+/// The notice when an undo or a redo finds the collection `name` as it would have made it.
+pub fn collection_changed_since(name: &str) -> String {
+    t("collection-changed-since", &[("name", name.into())])
 }
 
 /// The notice of 없는 항목 모두 빼기 when the collection has no such item.
@@ -907,6 +913,8 @@ pub fn collected(name: &str, done: Added, left_out: usize) -> String {
         "collection-full"
     } else if added == 0 && left_out == 0 && already > 0 {
         "collection-has-them"
+    } else if added == 0 && already > 0 {
+        "collection-none-new"
     } else if left_out > 0 {
         "collection-left-out"
     } else {
@@ -917,6 +925,7 @@ pub fn collected(name: &str, done: Added, left_out: usize) -> String {
         &[
             ("name", name.into()),
             ("count", count(added)),
+            ("had", count(already)),
             ("left", count(over + left_out)),
             ("most", count(MOST_ITEMS)),
             ("all", count(MOST_IN_ALL)),
@@ -2374,11 +2383,19 @@ pub fn failure_line(failure: &ItemFailure) -> String {
     }
 }
 
-/// The notice of an archive that a job made: its name, and how many items are not in it.
-pub fn packed(outputs: &[VPath], left_out: usize) -> String {
+/// The notice of an archive that a job made: its name, with its folder unless that is `shown`, and how
+/// many items are not in it.
+pub fn packed(outputs: &[VPath], left_out: usize, shown: bool) -> String {
+    let named = |path: &VPath| {
+        if shown {
+            name_of(path)
+        } else {
+            path.to_string()
+        }
+    };
     let name = (
         "name",
-        outputs.first().map(name_of).unwrap_or_default().into(),
+        outputs.first().map(named).unwrap_or_default().into(),
     );
     match outputs.len() {
         _ if left_out > 0 => t("job-packed-without", &[("count", count(left_out)), name]),
@@ -3662,6 +3679,7 @@ pub fn pick_problem(validity: Validity, mode: TransferMode, at_least: bool) -> S
         | Validity::ForeignToTrash
         | Validity::DeepList
         | Validity::InCollection
+        | Validity::FromCollection
         | Validity::FromArchive => "pick-problem-shell-place",
         Validity::InArchive => "pick-problem-in-archive",
         Validity::NotWritable => "pick-problem-not-writable",
@@ -3964,6 +3982,7 @@ pub fn drop_refused(validity: Validity) -> String {
         Validity::FromArchive => "drop-refused-from-archive",
         Validity::DeepList => "drop-refused-deep-list",
         Validity::InCollection => "drop-refused-in-collection",
+        Validity::FromCollection => "drop-refused-from-collection",
         Validity::ForeignToTrash => "drop-refused-foreign-to-trash",
         // A place that takes them with a warning is no refusal; a drop never takes items out of
         // the trash.

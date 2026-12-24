@@ -16,7 +16,7 @@ use crate::spec::{
     ConflictPolicy, DeleteCopiesSpec, DeleteSpec, JobKind, JobSpec, SymlinkMode, TransferItem,
     TransferMode, TransferSpec,
 };
-use crate::undo::UndoRecord;
+use crate::undo::{MovedItem, UndoRecord};
 
 /// The step of a job an item failed in, for the UI to pick the wording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -377,6 +377,11 @@ pub struct JobReport {
     /// The top-level paths the job made, or moved its items to, with any automatic rename
     /// applied. The UI selects them and starts a rename on a new item.
     pub outputs: Vec<VPath>,
+    /// The items of a move that goes on after it was cut off ([`TransferSpec::resumes`]) that it has
+    /// not moved itself: an earlier run had. They are among the `outputs`, and `undo` has none of them.
+    ///
+    /// [`TransferSpec::resumes`]: crate::TransferSpec::resumes
+    pub moved_before: Vec<MovedItem>,
     /// A move that copied instead and left every source in place, because the folder of one
     /// of its sources cannot be written to (DND-06). A move to another volume copies and then
     /// deletes, and is still a move.
@@ -411,6 +416,7 @@ impl JobReport {
             warnings: Vec::new(),
             issues: Vec::new(),
             outputs: Vec::new(),
+            moved_before: Vec::new(),
             copied_instead_of_moved: false,
             one_name: false,
             started: SystemTime::now(),

@@ -374,6 +374,7 @@ mod tests {
                 from_dir: folder,
                 archives: None,
             },
+            from_collection: false,
         });
         let (once, again) = (flight().expect("in flight"), flight().expect("in flight"));
         assert!(Rc::ptr_eq(&once, &again));

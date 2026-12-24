@@ -157,6 +157,7 @@ impl AppState {
     /// what it did, and the room left is read again. The window that started it tells of it
     /// (the toast, the selection, the notification).
     pub(super) fn other_job_ended(&mut self, report: &JobReport) -> Vec<Effect> {
+        self.waiting_follow(report);
         let mut effects = self.follow_renames(report, true);
         let touched = super::jobs::touched_folders(report);
         effects.extend(self.folders_changed(&touched));

@@ -8,20 +8,24 @@ place-collections = 모음
 # $count: 담은 항목의 수.
 collection-kept = ‘{ $name }’ 모음에 { $count }개를 담았습니다
 collection-has-them = 이미 ‘{ $name }’ 모음에 있습니다
+# 새로 담은 것은 없고, 일부는 이미 있고 일부는 담을 수 없을 때. $had: 이미 있던 수, $left: 담지 못한 수.
+collection-none-new = ‘{ $name }’ 모음에 새로 담은 항목이 없습니다. { $had }개는 이미 있고 { $left }개는 없거나 담을 수 없는 항목입니다
 # 원본이 없거나, 드라이브이거나, 이 앱이 다루지 못하는 경로를 끌어다 놓거나 붙여넣었을 때. $left: 담지 못한 수.
 collection-left-out = { $count ->
-        [0] ‘{ $name }’ 모음에 담을 수 있는 항목이 없습니다. 파일과 폴더만 담을 수 있습니다
-       *[other] ‘{ $name }’ 모음에 { $count }개를 담았습니다. { $left }개는 담을 수 없는 항목이라 건너뛰었습니다
+        [0] ‘{ $name }’ 모음에 담을 항목이 없습니다. 디스크에 있는 파일과 폴더만 담을 수 있습니다
+       *[other] ‘{ $name }’ 모음에 { $count }개를 담았습니다. { $left }개는 없거나 담을 수 없는 항목이라 건너뛰었습니다
     }
 # $most: 모음 하나에 담을 수 있는 수, $all: 모든 모음에 담을 수 있는 수.
 collection-full = { $count ->
         [0] ‘{ $name }’ 모음에 더 담을 수 없습니다. 모음 하나에 { $most }개, 모든 모음에 { $all }개까지 담습니다
        *[other] ‘{ $name }’ 모음에 { $count }개를 담고 { $left }개는 담지 못했습니다. 모음 하나에 { $most }개, 모든 모음에 { $all }개까지 담습니다
     }
-collection-taken-out = 모음에서 { $count }개를 뺐습니다. 원본은 그대로입니다
+collection-taken-out = ‘{ $name }’ 모음에서 { $count }개를 뺐습니다. 원본은 그대로입니다
 # 뺀 것 가운데 원본이 없는 항목이 있을 때.
-collection-taken-out-gone = 모음에서 { $count }개를 뺐습니다
-collection-put-back = 모음에 { $count }개를 다시 담았습니다
+collection-taken-out-gone = ‘{ $name }’ 모음에서 { $count }개를 뺐습니다
+collection-put-back = ‘{ $name }’ 모음에 { $count }개를 다시 담았습니다
+# 되돌리거나 다시 실행하려는데 모음이 이미 그 모습일 때.
+collection-changed-since = ‘{ $name }’ 모음이 그사이 바뀌어 되돌리거나 다시 실행할 것이 없습니다
 collection-nothing-gone = 이 모음에는 없어진 항목이 없습니다
 
 # 빈 모음의 목록 자리에 나온다.

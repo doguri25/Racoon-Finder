@@ -593,6 +593,12 @@ fn a_moved_item_is_no_failure_when_the_move_runs_again() {
         report.outputs,
         ["a.txt", "b.txt", "c.txt"].map(|name| v(f.dst.join(name)))
     );
+    // Where the first run has put `a.txt` is told too: no record of an undo has it.
+    let [before] = report.moved_before.as_slice() else {
+        panic!("not one item: {:?}", report.moved_before);
+    };
+    assert_eq!(before.from, v(f.src.join("a.txt")));
+    assert_eq!(before.to, v(f.dst.join("a.txt")));
     assert!(tree(&f.src).is_empty());
     assert!(shutdown_with_grace(&engine, WAIT, WAIT));
 }
