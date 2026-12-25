@@ -23,7 +23,7 @@ use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::core::{Error, HRESULT, Interface as _, PCWSTR, w};
 
-use super::{Bounds, Start, SystemPicture, SystemPixels};
+use super::{Bounds, Start, SystemPicture, SystemPixels, surely};
 use crate::shell::enter_apartment;
 
 /// `MF_E_TOPO_CODEC_NOT_FOUND` (mferror.h): the HEIF extension is there, and the one for what its
@@ -72,14 +72,40 @@ pub(super) fn read(bytes: &[u8], start: Start, bounds: Bounds) -> SystemPicture 
             Ok(factory) => factory,
             Err(_) => return SystemPicture::NoCodec,
         };
-    let made = decoded(&factory, bytes, bounds, |frame, size| {
-        turn(&factory, frame, start, size)
-    });
+    let once = || {
+        let made = decoded(&factory, bytes, bounds, |frame, size| {
+            turn(&factory, frame, start, size)
+        });
+        match made {
+            Ok(pixels) => SystemPicture::Made(pixels),
+            Err(failure) => failure.into(),
+        }
+    };
     // `_com` ends after the factory, declared after it.
-    match made {
-        Ok(pixels) => SystemPicture::Made(pixels),
-        Err(failure) => failure.into(),
+    match sample(start) {
+        Some(sample) => surely(once, || small(&factory, sample).is_ok()),
+        None => once(),
     }
+}
+
+/// The small picture of `start`'s kind that this app brings along: stored so that it has to be
+/// turned.
+fn sample(start: Start) -> Option<&'static [u8]> {
+    match start {
+        Start::Heif => Some(include_bytes!("turned.heic")),
+        Start::Avif => Some(include_bytes!("turned.avif")),
+        Start::JpegXl | Start::Raw | Start::Tiff => None,
+    }
+}
+
+/// The pixels of a [`sample`] as the codec gives them.
+fn small(factory: &IWICImagingFactory, sample: &[u8]) -> Result<SystemPixels, Failure> {
+    let bounds = Bounds {
+        side: 128,
+        pixels: 128 * 128,
+        shown: None,
+    };
+    decoded(factory, sample, bounds, |_, _| 1)
 }
 
 /// The first frame of the picture `bytes` hold, with the turn `turn` finds for it.
@@ -203,21 +229,12 @@ fn noted(frame: &IWICBitmapFrameDecode, query: PCWSTR) -> Option<u8> {
 fn turns_itself(factory: &IWICImagingFactory, start: Start) -> bool {
     static HEVC: OnceLock<bool> = OnceLock::new();
     static AV1: OnceLock<bool> = OnceLock::new();
-    let (known, sample): (_, &[u8]) = if start == Start::Avif {
-        (&AV1, include_bytes!("turned.avif"))
-    } else {
-        (&HEVC, include_bytes!("turned.heic"))
-    };
+    let known = if start == Start::Avif { &AV1 } else { &HEVC };
     if let Some(turns) = known.get() {
         return *turns;
     }
-    let bounds = Bounds {
-        side: 128,
-        pixels: 128 * 128,
-        shown: None,
-    };
     // A sample that cannot be read says nothing, and is asked again the next time.
-    let Ok(sample) = decoded(factory, sample, bounds, |_, _| 1) else {
+    let Some(Ok(sample)) = sample(start).map(|sample| small(factory, sample)) else {
         return true;
     };
     let (x, y) = (sample.width as usize * 3 / 4, sample.height as usize / 4);
@@ -225,4 +242,32 @@ fn turns_itself(factory: &IWICImagingFactory, start: Start) -> bool {
     let stored = matches!(sample.rgba.get(at..at + 3), Some(&[red, green, blue])
         if green > red && green > blue);
     *known.get_or_init(|| !stored)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use super::*;
+
+    /// What the codecs of this PC say of the samples, with the system's own number for a refusal:
+    /// it shows in the output of a test that passes too. The number is all there is to tell why a
+    /// codec that was there a moment ago does not answer.
+    #[test]
+    fn a_sample_is_read_or_the_system_says_why() {
+        let _com = enter_apartment().expect("an apartment");
+        // SAFETY: a class of the system's, made on a thread that is in an apartment.
+        let factory: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .expect("the imaging component");
+        for start in [Start::Heif, Start::Avif] {
+            let said = match small(&factory, sample(start).expect("a sample")) {
+                Ok(pixels) => format!("{pixels:?}"),
+                Err(Failure::System(error)) => format!("{:?}", error.code()),
+                Err(Failure::TooLarge | Failure::Broken) => panic!("{start:?}: no picture"),
+            };
+            // Not `eprintln!`, which a test that passes keeps to itself.
+            let _ = writeln!(std::io::stderr(), "  ({start:?} sample: {said})");
+        }
+    }
 }

@@ -118,6 +118,26 @@ pub fn read_tiff(bytes: &[u8], bounds: Bounds) -> SystemPicture {
     }
 }
 
+/// What `read` makes of a picture, when "broken" may be the codec's fault and not the picture's:
+/// Windows' codec for HEVC, on the same PC, at times reads nothing (seen in CI on Windows on ARM),
+/// and not always with an error that says so. `codec_reads` says whether the codec reads a picture
+/// that is known to be whole. If it does not, there is no codec to ask now; if it does, the picture
+/// is read once more.
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "only a codec of Windows comes and goes; tested on every OS"
+    )
+)]
+fn surely(read: impl Fn() -> SystemPicture, codec_reads: impl FnOnce() -> bool) -> SystemPicture {
+    match read() {
+        SystemPicture::Broken if codec_reads() => read(),
+        SystemPicture::Broken => SystemPicture::NoCodec,
+        picture => picture,
+    }
+}
+
 /// What a file that a codec of the system reads begins as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Start {
@@ -166,6 +186,9 @@ impl Start {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::slice;
+
     use super::*;
 
     #[test]
@@ -186,6 +209,46 @@ mod tests {
             (b"", None),
         ] {
             assert_eq!(Start::of(bytes), start, "{bytes:?}");
+        }
+    }
+
+    /// What [`surely`] says when the picture reads as `answers`, one after another, and how often it
+    /// was read and the codec was tried.
+    fn said(answers: &[SystemPicture], codec: bool) -> (SystemPicture, usize, usize) {
+        let (reads, tries) = (Cell::new(0), Cell::new(0));
+        let said = surely(
+            || {
+                let answer = answers[reads.get()].clone();
+                reads.set(reads.get() + 1);
+                answer
+            },
+            || {
+                tries.set(tries.get() + 1);
+                codec
+            },
+        );
+        (said, reads.get(), tries.get())
+    }
+
+    #[test]
+    fn a_codec_that_does_not_answer_makes_no_picture_a_broken_one() {
+        use SystemPicture::{Broken, Made, NoCodec, TooLarge};
+        let made = Made(SystemPixels {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+            whole: (1, 1),
+            turn: 1,
+        });
+        // The codec reads nothing at all.
+        assert_eq!(said(&[Broken], false), (NoCodec, 1, 1));
+        // It was away for a moment.
+        assert_eq!(said(&[Broken, made.clone()], true), (made.clone(), 2, 1));
+        // It is the picture, which is not read for ever.
+        assert_eq!(said(&[Broken, Broken], true), (Broken, 2, 1));
+        // Nothing else is asked about.
+        for answer in [made, NoCodec, TooLarge] {
+            assert_eq!(said(slice::from_ref(&answer), false), (answer, 1, 0));
         }
     }
 
