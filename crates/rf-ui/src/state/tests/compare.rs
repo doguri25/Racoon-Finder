@@ -4,14 +4,9 @@
 use super::*;
 use rf_vfs::ShellPlace;
 
-/// What Ctrl+F9 (⌘F9) does in `state`.
+/// What Ctrl+F9 does in `state`: [`press`] reads the keys of Windows on every system.
 fn asked(state: &mut AppState) -> Vec<Effect> {
-    let mods = if cfg!(target_os = "macos") {
-        Mods { meta: true, ..NONE }
-    } else {
-        CTRL
-    };
-    press(state, &special(Key::F9), mods).expect("the key is used")
+    press(state, &special(Key::F9), CTRL).expect("the key is used")
 }
 
 fn notice(text: &str) -> Vec<Effect> {
