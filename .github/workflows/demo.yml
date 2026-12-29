@@ -180,13 +180,20 @@ jobs:
           cp installer/demo/macos.txt "$stage/$GUIDE_NAME"
           # hdiutil sometimes fails with "Resource busy" on the runners (diskimages-help still
           # running): retry a few times before giving up.
+          # "No space left on device" means the runner's disk or the volume that hdiutil makes: at
+          # first it works out the size of that volume itself, which can be too small for what goes
+          # in, and then it is told one with room to spare (UDZO packs the empty part to nothing).
+          # What the disk has left is said each time, to tell the two apart.
           made=0
+          room=
           for attempt in 1 2 3 4 5; do
-            if hdiutil create -volname "Raccoon Finder" -srcfolder "$stage" -ov -format UDZO "dist/$dmg"; then
+            df -h dist
+            if hdiutil create -volname "Raccoon Finder" ${room:+-size "$room"} -srcfolder "$stage" -ov -format UDZO "dist/$dmg"; then
               made=1
               break
             fi
-            echo "hdiutil attempt $attempt failed; retrying"
+            room="$(($(du -sm "$stage" | cut -f1) + 64))m"
+            echo "hdiutil attempt $attempt failed; retrying with a volume of $room"
             sleep $((attempt * 5))
           done
           test "$made" = 1
