@@ -543,13 +543,21 @@ fn the_window_follows_its_job_and_compares_again_after_it() {
     two.compare(&mut window, &effects);
     assert!(window.table().expect("a table").is_alike());
     // Its undo makes the folders other ones again, and so does a sync of them from elsewhere.
-    let undo = JobSpec::Undo(UndoRecord::Synced {
-        items: 1,
-        steps: vec![UndoRecord::Created {
-            path: two.at("right/a"),
-            kind: rf_jobs::CreateKind::Dir,
-        }],
-    });
+    let undo = |by| {
+        JobSpec::Undo(UndoRecord::Synced {
+            items: 1,
+            steps: vec![UndoRecord::Created {
+                path: two.at("right/a"),
+                kind: rf_jobs::CreateKind::Dir,
+            }],
+            by,
+        })
+    };
+    // That of hard links changes no contents.
+    let links = undo(SyncedBy::Links);
+    let effects = window.job_ended(&JobReport::new(JobId(9), &links));
+    assert!(effects.is_empty(), "{effects:?}");
+    let undo = undo(SyncedBy::Sync);
     for spec in [undo, spec.clone()] {
         let effects = window.job_ended(&JobReport::new(JobId(9), &spec));
         assert!(matches!(effects.as_slice(), [CompareEffect::Compare(_)]));

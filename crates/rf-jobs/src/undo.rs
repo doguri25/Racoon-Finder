@@ -82,6 +82,26 @@ impl CopiedBy {
     }
 }
 
+/// What a job that left [`UndoRecord::Synced`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SyncedBy {
+    #[default]
+    Sync,
+    /// It put hard links in the places of files alike. An undo of it takes no link away for a file that
+    /// is in the trash no more.
+    Links,
+}
+
+impl SyncedBy {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde gives what it asks about by reference"
+    )]
+    fn is_sync(&self) -> bool {
+        *self == SyncedBy::Sync
+    }
+}
+
 impl UndoRecord {
     /// All the places that undoing it may look at or change. `None` when one of them is not known: the
     /// system does not tell where every trash keeps an item.
@@ -206,10 +226,16 @@ pub enum UndoRecord {
     /// What a sync did, or an undo of one, step by step in the order it was done, each as the record of
     /// a job that does only that: what gave way to copies went to the trash, the copies were made, and
     /// what was to go went to the trash. An undo goes from the last step to the first.
+    ///
+    /// A job that puts hard links in the places of files is one too: the files went to the trash, and the
+    /// links are the copies.
     Synced {
         /// How many items there were: one that gave way to a copy is the same as that.
         items: usize,
         steps: Vec<UndoRecord>,
+        /// What kind of job it was.
+        #[serde(default, skip_serializing_if = "SyncedBy::is_sync")]
+        by: SyncedBy,
     },
 }
 

@@ -455,6 +455,37 @@ impl SyncSpec {
     }
 }
 
+/// What becomes of a file that gives way to one alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DedupeAct {
+    /// It goes to the trash.
+    Trash,
+    /// It goes to the trash, and its name becomes another one of the file that stays (a hard link).
+    Link,
+}
+
+/// Files alike: `keep` stays, and `go` give way to it. Each is as it was found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alike {
+    pub keep: CreatedItem,
+    pub go: Vec<CreatedItem>,
+}
+
+/// Leaving one of the files alike (DUP-03). A file gives way only while it is what was found, and only
+/// while the one that stays is too: whatever changed since stays as it is and fails with
+/// `ChangedSinceFound` or `NoneWouldBeLeft`. Nothing goes for good.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DedupeSpec {
+    pub alike: Vec<Alike>,
+    pub act: DedupeAct,
+    pub errors: ErrorPolicy,
+    /// Whether a run before this one was cut off (`JobSpec::resumed`) or failed at these files: it may
+    /// have sent one to the trash and not given its name the link yet. A name without a file gets the
+    /// link then, and is passed over otherwise.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub resumed: bool,
+}
+
 /// A request to the engine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -509,6 +540,9 @@ pub enum JobSpec {
     Pack(PackSpec),
     /// Makes two folders alike (see [`SyncSpec`]). The report's undo record is [`UndoRecord::Synced`].
     Sync(Box<SyncSpec>),
+    /// Leaves one of the files alike (see [`DedupeSpec`]). The report's undo record is
+    /// [`UndoRecord::Trashed`], and [`UndoRecord::Synced`] for a job that makes hard links.
+    Dedupe(Box<DedupeSpec>),
     /// Reverses an earlier job as its record says (OPS-12). The report's undo record reverses
     /// this job in turn, which is how a redo is done.
     Undo(UndoRecord),
@@ -584,6 +618,8 @@ pub enum JobKind {
     Pack,
     /// Making two folders alike (`JobSpec::Sync`).
     Sync,
+    /// Leaving one of the files alike (`JobSpec::Dedupe`).
+    Dedupe,
     Undo,
     /// Putting items back from the trash (`JobSpec::RestoreFromTrash`).
     Restore,
@@ -591,8 +627,8 @@ pub enum JobKind {
 
 impl JobKind {
     /// The word the log writes for this kind: `copy`, `move`, `delete`, `rename`, `create`,
-    /// `link`, `pack`, `sync`, `undo` or `restore`. It is English whatever language the UI shows, so logs can be
-    /// compared.
+    /// `link`, `pack`, `sync`, `dedupe`, `undo` or `restore`. It is English whatever language the UI
+    /// shows, so logs can be compared.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Copy => "copy",
@@ -603,6 +639,7 @@ impl JobKind {
             Self::Link => "link",
             Self::Pack => "pack",
             Self::Sync => "sync",
+            Self::Dedupe => "dedupe",
             Self::Undo => "undo",
             Self::Restore => "restore",
         }
@@ -626,6 +663,7 @@ impl JobSpec {
             Self::MakeLink { .. } => JobKind::Link,
             Self::Pack(_) => JobKind::Pack,
             Self::Sync(_) => JobKind::Sync,
+            Self::Dedupe(_) => JobKind::Dedupe,
             Self::Undo(_) => JobKind::Undo,
             Self::RestoreFromTrash { .. } => JobKind::Restore,
         }
@@ -651,7 +689,8 @@ impl JobSpec {
     }
 
     /// This spec for a run after one that a crash cut off once it had started: a delete of
-    /// copies is [`DeleteCopiesSpec::resumed`], and a transfer asks where it would overwrite what
+    /// copies is [`DeleteCopiesSpec::resumed`], one of files alike [`DedupeSpec::resumed`], and a
+    /// transfer asks where it would overwrite what
     /// that run may have put there (`TransferSpec::options_again`); any other spec is as it is.
     #[must_use]
     pub fn resumed(self) -> JobSpec {
@@ -660,6 +699,10 @@ impl JobSpec {
                 resumed: true,
                 ..spec
             }),
+            Self::Dedupe(spec) => Self::Dedupe(Box::new(DedupeSpec {
+                resumed: true,
+                ..*spec
+            })),
             Self::Transfer(spec) => Self::Transfer(TransferSpec {
                 options: spec.options_again(),
                 ..spec
@@ -712,6 +755,7 @@ impl JobSpec {
             | Self::RenameMany { .. }
             | Self::Pack(_)
             | Self::Sync(_)
+            | Self::Dedupe(_)
             | Self::Undo(_) => true,
             _ => false,
         }

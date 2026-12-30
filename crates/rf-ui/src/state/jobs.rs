@@ -1277,6 +1277,11 @@ impl AppState {
                 let undo = report.undo.clone().map(ToastAction::Undo);
                 (words::outcome(Outcome::Completed, work), undo)
             }
+            (Outcome::Completed, JobWork::Dupes | JobWork::HardLink) => {
+                let count = top_level_count(&report.spec);
+                let text = words::items_done(work, count, report.done.files, report.skipped);
+                (text, report.undo.clone().map(ToastAction::Undo))
+            }
             (Outcome::Completed, JobWork::Redo) => (words::outcome(Outcome::Completed, work), None),
             // Where the items went, with the undo that sends them back to the trash.
             (Outcome::Completed, JobWork::Restore) => return self.restore_toast(report),
@@ -1661,6 +1666,7 @@ pub(super) fn retry_of(report: &JobReport) -> Option<Retry> {
             | JobSpec::Delete(_)
             | JobSpec::RenameMany { .. }
             | JobSpec::Sync(_)
+            | JobSpec::Dedupe(_)
             | JobSpec::RestoreFromTrash { .. }
             | JobSpec::DeleteFromTrash { .. }
     );
@@ -1668,14 +1674,16 @@ pub(super) fn retry_of(report: &JobReport) -> Option<Retry> {
         return None;
     }
     // What the trash refused is offered for a delete for good of its own (OPS-03), never sent to
-    // the trash again; for a sync the folders are to be compared again. An emptying of the trash tries again the items it listed and could not
-    // delete, never what was trashed since.
+    // the trash again; for a sync the folders are to be compared again, and files alike stay. An
+    // emptying of the trash tries again the items it listed and could not delete, never what was
+    // trashed since.
     let trash = matches!(
         &report.spec,
         JobSpec::Delete(DeleteSpec {
             method: DeleteMethod::Trash,
             ..
         }) | JobSpec::Sync(_)
+            | JobSpec::Dedupe(_)
     );
     let failed: Vec<ItemFailure> = report
         .failures
@@ -1772,6 +1780,7 @@ pub(super) fn top_level_count(spec: &JobSpec) -> usize {
             let work = &sync.work;
             work.folders.len() + work.copies.len() + work.deletes.len()
         }
+        JobSpec::Dedupe(dedupe) => dedupe.alike.iter().map(|alike| alike.go.len()).sum(),
         JobSpec::Undo(record) => record.item_count(),
         _ => 1,
     }
@@ -1837,6 +1846,10 @@ fn touched_paths(report: &JobReport) -> Vec<&VPath> {
             paths.extend(work.folders.iter().map(|folder| &folder.to));
             paths.extend(work.copies.iter().map(|copy| &copy.to));
             paths.extend(work.deletes.iter().map(|delete| &delete.path));
+        }
+        JobSpec::Dedupe(dedupe) => {
+            let go = dedupe.alike.iter().flat_map(|alike| &alike.go);
+            paths.extend(go.map(|item| &item.path));
         }
         // What an undo took away is in its record; what it put back is in its outputs.
         JobSpec::Undo(record) => paths.extend(record_paths(record)),

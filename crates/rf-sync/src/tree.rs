@@ -221,10 +221,11 @@ fn compare_up_to(
     let left_disk = provider(&ask.left, Side::Left)?;
     let right_disk = provider(&ask.right, Side::Right)?;
     apart(ask, &left_disk, &right_disk)?;
-    let reading = Reading::new(cancel, tell, most);
+    let tell_items = |items| tell(Stage::Reading { items });
+    let reading = Reading::new(cancel, &tell_items);
     let (left, right) = std::thread::scope(|scope| {
-        let right = scope.spawn(|| reading.read(&*right_disk, &ask.right, Side::Right));
-        let left = reading.read(&*left_disk, &ask.left, Side::Left);
+        let right = scope.spawn(|| reading.read(&*right_disk, &ask.right, Side::Right, most));
+        let left = reading.read(&*left_disk, &ask.left, Side::Left, most);
         (left, right.join())
     });
     let right = right.unwrap_or_else(|panic| std::panic::resume_unwind(panic));

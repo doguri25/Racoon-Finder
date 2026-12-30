@@ -29,13 +29,14 @@ use rf_ui::tree::Tree;
 use rf_ui::ui_bridge::{self, FileRows, PaneModels, RecentBlock, RecentFolder, RowSlot, TreeRows};
 use rf_ui::{
     CompareChoice, CompareDoes, CompareKind, CompareRow, CompareSign, CompareWindow, ConfirmView,
-    ConflictView, DialogKind, DocumentPlace, DragPointer, DropPlace, ErrorView, FactRow, FileRow,
-    FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph,
-    JobRowView, LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PackView, PaneView,
-    PasswordView, PatternView, PdfArea, PdfHeadingView, PdfPageView, PdfPicture, PdfSmallView,
-    PdfWindow, PhotoAct, PhotoFact, PhotoWindow, PickTarget, PickView, Playback, PlayerView,
-    PreflightView, PreviewKind, PreviewLine, PreviewView, PropertiesView, RecentRowView,
-    RecoveryView, SearchView, StatusFit, TextLineView, TextWindow, Theme, VisitEntry,
+    ConflictView, DialogKind, DocumentPlace, DragPointer, DropPlace, DupsChoice, DupsKeys, DupsRow,
+    DupsWindow, ErrorView, FactRow, FileRow, FolderMenuRow, FolderMenuView, HashRowView,
+    HistoryRowView, IconLines, ItemMenu, JobGraph, JobRowView, LinkEntry, MainWindow, MenuPlace,
+    MessageView, NameView, PackView, PaneView, PasswordView, PatternView, PdfArea, PdfHeadingView,
+    PdfPageView, PdfPicture, PdfSmallView, PdfWindow, PhotoAct, PhotoFact, PhotoWindow, PickTarget,
+    PickView, Playback, PlayerView, PreflightView, PreviewKind, PreviewLine, PreviewView,
+    PropertiesView, RecentRowView, RecoveryView, SearchView, StatusFit, TextLineView, TextWindow,
+    Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -8706,6 +8707,7 @@ const ONE_FILE: MenuFacts = MenuFacts {
     pdf: false,
     joins: false,
     compares: false,
+    dups: false,
 };
 const ONE_PROGRAM: MenuFacts = MenuFacts {
     runnable: true,
@@ -8726,6 +8728,7 @@ const ONE_FOLDER: MenuFacts = MenuFacts {
     pdf: false,
     joins: false,
     compares: false,
+    dups: false,
 };
 const SEVERAL: MenuFacts = MenuFacts {
     one_file: false,
@@ -8742,6 +8745,7 @@ const SEVERAL: MenuFacts = MenuFacts {
     pdf: false,
     joins: false,
     compares: false,
+    dups: false,
 };
 
 /// Sets what the item menu offers, as `AppState::item_menu` says it.
@@ -10384,6 +10388,7 @@ fn offer_everything_in(window: &MainWindow, lang: Lang) -> Localizer {
             pdf: false,
             joins: true,
             compares: true,
+            dups: true,
         },
     );
     let menu = window.global::<ItemMenu<'_>>();
@@ -18004,6 +18009,7 @@ fn the_names_window_makes_only_the_rows_in_sight() {
 fn compare_window(size: (f32, f32)) -> (CompareWindow, Calls) {
     i_slint_backend_testing::init_no_event_loop();
     let window = ui_bridge::new_compare_window().expect("CompareWindow builds");
+    ui_bridge::follow_theme(&window);
     window.window().set_size(LogicalSize::new(size.0, size.1));
     window.set_left_name("원본".into());
     window.set_right_name("백업".into());
@@ -18405,4 +18411,510 @@ fn the_window_that_compares_folders_fits_where_it_is_smallest() {
         // The two rows of ways, the kinds, and the buttons.
         assert!(seen >= 10, "{seen}");
     }
+}
+
+/// The window that finds duplicate files, `size` wide and high, with two folders to look in, a group of
+/// two files of which one is to go, on the testing backend; and what it asks for.
+fn dups_window(size: (f32, f32)) -> (DupsWindow, Calls) {
+    i_slint_backend_testing::init_no_event_loop();
+    let window = ui_bridge::new_dups_window().expect("DupsWindow builds");
+    ui_bridge::follow_theme(&window);
+    window.window().set_size(LogicalSize::new(size.0, size.1));
+    window.set_folders(ModelRc::from([
+        SharedString::from("/home/user/문서"),
+        SharedString::from("/media/usb/사진"),
+    ]));
+    window.set_least("빈 파일 빼기".into());
+    let row = |name: &str, going| DupsRow {
+        name: name.into(),
+        icon: "image".into(),
+        going,
+        place: "/home/user/문서".into(),
+        time: "2026-12-20 15:30".into(),
+        size: "51 KB".into(),
+        spoken: "/home/user/문서, 2026-12-20 15:30, 51 KB".into(),
+        ..DupsRow::default()
+    };
+    window.set_rows(ModelRc::from([
+        DupsRow {
+            head: true,
+            name: "2개 · 하나에 51 KB · 51 KB 줄일 수 있음".into(),
+            going: 2,
+            ..DupsRow::default()
+        },
+        row("바다.jpg", 0),
+        DupsRow {
+            names: "다른 이름 1개".into(),
+            ..row("바다 사본.jpg", 1)
+        },
+    ]));
+    window.set_current(1);
+    window.set_foot("1개 고름 · 51 KB".into());
+    window.set_can_change(true);
+    window.set_can_find(true);
+    window.set_can_pick(true);
+    window.set_can_act(true);
+    window.set_can_link(true);
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_act(move |what| record.note(format!("{what:?}")));
+    let record = calls.clone();
+    window.on_by_chosen(move |which| record.note(format!("by {which}")));
+    let record = calls.clone();
+    window.on_folder_removed(move |which| record.note(format!("removed {which}")));
+    let record = calls.clone();
+    window.on_key(move |text, ctrl, shift, _, _| {
+        record.note(format!("key {text:?} {ctrl} {shift}"));
+        true
+    });
+    let record = calls.clone();
+    window.on_row_pressed(move |line, box_too| record.note(format!("pressed {line} {box_too}")));
+    let record = calls.clone();
+    window.on_row_opened(move |line| record.note(format!("opened {line}")));
+    let record = calls.clone();
+    window.on_menu_asked(move |what, line, _, _| record.note(format!("menu {what:?} {line}")));
+    let record = calls.clone();
+    window.on_choice_made(move |which| record.note(format!("choice {which}")));
+    let record = calls.clone();
+    window.on_answered(move |yes| record.note(format!("answered {yes}")));
+    let record = calls.clone();
+    window.on_note_seen(move || record.note("seen"));
+    window.show().expect("the window shows");
+    settle();
+    calls.take();
+    (window, calls)
+}
+
+/// Presses `key` alone in the window of the duplicates, and what it asked for then.
+fn pressed_in_dups(window: &DupsWindow, calls: &Calls, key: Key) -> Vec<String> {
+    let text = SharedString::from(special(key));
+    let own = window.window();
+    own.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    own.dispatch_event(WindowEvent::KeyReleased { text });
+    settle();
+    calls.take()
+}
+
+#[test]
+fn the_keys_go_round_the_window_that_finds_duplicates() {
+    let (window, calls) = dups_window((1100.0, 720.0));
+    let press = |key| pressed_in_dups(&window, &calls, key);
+    // The search has them first.
+    assert_eq!(press(Key::Return), ["Find"]);
+    press(Key::Tab);
+    assert_eq!(press(Key::Space), ["menu Pick -1"]);
+    press(Key::Tab);
+    assert_eq!(press(Key::Return), ["menu Move -1"]);
+    press(Key::Tab);
+    assert_eq!(press(Key::Return), ["Link"]);
+    press(Key::Tab);
+    assert_eq!(press(Key::Return), ["Trash"]);
+    // Then the table, whose keys Rust knows.
+    press(Key::Tab);
+    assert!(press(Key::Delete)[0].starts_with("key"));
+    press(Key::Tab);
+    // A folder goes from the list, and no file goes anywhere.
+    assert_eq!(press(Key::Delete), ["removed 0"]);
+    press(Key::RightArrow);
+    assert_eq!(press(Key::Space), ["removed 1"]);
+    press(Key::Tab);
+    assert_eq!(press(Key::Delete), Vec::<String>::new());
+    assert_eq!(press(Key::Return), ["menu Add -1"]);
+    press(Key::Tab);
+    assert_eq!(press(Key::RightArrow), ["by 1"]);
+    assert_eq!(press(Key::LeftArrow), ["by 2"]);
+    press(Key::Tab);
+    assert_eq!(press(Key::Return), ["menu Least -1"]);
+    press(Key::Tab);
+    assert_eq!(press(Key::Space), ["Everything"]);
+    // An arrow leads to the table, whose key it is.
+    assert!(press(Key::DownArrow)[0].starts_with("key"));
+    assert!(press(Key::Return)[0].starts_with("key"));
+    // Without folders their list is passed over.
+    window.set_folders(ModelRc::default());
+    press(Key::Tab);
+    assert_eq!(press(Key::Return), ["menu Add -1"]);
+}
+
+#[test]
+fn a_screen_reader_learns_what_the_duplicates_are() {
+    let (window, calls) = dups_window((1100.0, 720.0));
+    let one = |label: &str, role| {
+        let found = labelled_in(&window, label, role);
+        assert_eq!(found.len(), 1, "{label}");
+        found.into_iter().next().expect("one")
+    };
+    // The window has the focus itself: what the keys are on is said by what has it.
+    let said = || {
+        let found = ElementHandle::find_by_element_id(&window, "DupsWindow::keys-of-window");
+        let keys = found.into_iter().next().expect("what has the keys");
+        keys.accessible_label().unwrap_or_default().to_string()
+    };
+    assert_eq!(said(), "찾기");
+    let row = one("바다 사본.jpg", AccessibleRole::ListItem);
+    assert_eq!(row.accessible_checked(), Some(true));
+    let says = row.accessible_description().unwrap_or_default();
+    assert!(says.starts_with("/home/user/문서"), "{says}");
+    row.invoke_accessible_default_action();
+    assert_eq!(calls.take(), ["pressed 2 true"]);
+    for (label, asks) in [
+        ("내용", "by 0"),
+        ("이름과 크기", "by 1"),
+        ("이름만", "by 2"),
+    ] {
+        one(label, AccessibleRole::RadioButton).invoke_accessible_default_action();
+        assert_eq!(calls.take(), [asks]);
+    }
+    for (label, asks) in [
+        ("찾기", "Find"),
+        ("하드 링크로…", "Link"),
+        ("휴지통으로", "Trash"),
+        ("파일 크기: 빈 파일 빼기", "menu Least -1"),
+    ] {
+        one(label, AccessibleRole::Button).invoke_accessible_default_action();
+        assert_eq!(calls.take(), [asks]);
+    }
+    // The keys went to the row that was pressed.
+    assert_eq!(said(), "바다.jpg");
+    let mut names = Vec::new();
+    for _ in 0..10 {
+        pressed_in_dups(&window, &calls, Key::Tab);
+        names.push(said());
+    }
+    assert_eq!(
+        names,
+        [
+            "목록에서 빼기: /home/user/문서",
+            "폴더 더하기",
+            "같은 것으로 볼 기준: 내용",
+            "파일 크기: 빈 파일 빼기",
+            "시스템 폴더와 프로그램 안도 찾기",
+            "찾기",
+            "자동으로 고르기",
+            "옮기기…",
+            "하드 링크로…",
+            "휴지통으로",
+        ]
+    );
+    // While something goes on, the button stops it, and nothing else can be chosen.
+    window.set_busy(true);
+    window.set_can_stop(true);
+    window.set_can_change(false);
+    window.set_can_act(false);
+    one("중지", AccessibleRole::Button).invoke_accessible_default_action();
+    assert_eq!(calls.take(), ["Stop"]);
+    for (label, role) in [
+        ("이름만", AccessibleRole::RadioButton),
+        ("폴더 더하기", AccessibleRole::Button),
+        ("휴지통으로", AccessibleRole::Button),
+        ("시스템 폴더와 프로그램 안도 찾기", AccessibleRole::Checkbox),
+    ] {
+        let off = one(label, role);
+        off.invoke_accessible_default_action();
+        assert_eq!(
+            (off.accessible_enabled(), calls.take()),
+            (Some(false), Vec::new()),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn the_pointer_chooses_and_asks_in_the_duplicates() {
+    let (window, calls) = dups_window((1100.0, 720.0));
+    let own = window.window();
+    let click = |(x, y): (f32, f32), button| {
+        let position = LogicalPosition::new(x, y);
+        own.dispatch_event(WindowEvent::PointerMoved { position });
+        own.dispatch_event(WindowEvent::PointerPressed { position, button });
+        own.dispatch_event(WindowEvent::PointerReleased { position, button });
+        settle();
+        calls.take()
+    };
+    let left = slint::platform::PointerEventButton::Left;
+    let right = slint::platform::PointerEventButton::Right;
+    let rows = labelled_in(&window, "바다.jpg", AccessibleRole::ListItem);
+    // The table's own, not what says where the keys are.
+    let row = rows
+        .iter()
+        .find(|row| row.size().width > 1.0)
+        .expect("the row");
+    let at = middle(row);
+    assert_eq!(click(at, left), ["pressed 1 false"]);
+    assert_eq!(click(at, left), ["pressed 1 false", "opened 1"]);
+    assert_eq!(click(at, right), ["menu Line 1"]);
+    let box_at = (row.absolute_position().x + 18.0, at.1);
+    assert_eq!(click(box_at, left), ["pressed 1 true"]);
+    // A line of a menu, which closes with it.
+    let choice = |title: &str| DupsChoice {
+        title: title.into(),
+        keys: SharedString::default(),
+    };
+    window.set_choices(ModelRc::from([choice("고르기"), choice("패널에서 보기")]));
+    window.invoke_show_menu(300.0, 300.0);
+    settle();
+    let shown = || labelled_in(&window, "패널에서 보기", AccessibleRole::ListItem);
+    // Where a line is, is told from the corner of the menu.
+    let (x, y) = middle(&shown()[0]);
+    assert_eq!(click((300.0 + x, 300.0 + y), left), ["choice 1"]);
+    assert_eq!(shown().len(), 0);
+}
+
+#[test]
+fn the_menu_and_the_question_of_the_duplicates_take_the_keys() {
+    let (window, calls) = dups_window((1100.0, 720.0));
+    let choice = |title: &str| DupsChoice {
+        title: title.into(),
+        keys: SharedString::default(),
+    };
+    window.set_choices(ModelRc::from([choice("고르기"), choice("패널에서 보기")]));
+    window.invoke_focus_table();
+    window.invoke_show_menu(40.0, 40.0);
+    settle();
+    let press = |key| pressed_in_dups(&window, &calls, key);
+    assert_eq!(press(Key::DownArrow), Vec::<String>::new());
+    assert_eq!(press(Key::Return), ["choice 1"]);
+    // It closed, and the table has the keys again.
+    assert!(press(Key::DownArrow)[0].starts_with("key"));
+    window.set_question(ConfirmView {
+        serial: 1,
+        title: "2개(1 MB)를 휴지통으로 보낼까요?".into(),
+        message: "묶음마다 하나는 남습니다.".into(),
+        ok_text: "휴지통으로 보내기".into(),
+        ..ConfirmView::default()
+    });
+    window.set_asks(true);
+    settle();
+    calls.take();
+    assert_eq!(press(Key::Escape), ["answered false"]);
+    assert_eq!(press(Key::Return), ["answered true"]);
+    window.set_asks(false);
+    settle();
+    assert!(press(Key::DownArrow)[0].starts_with("key"));
+}
+
+/// What has the keys in the window of the duplicates: its name, and what is said of it.
+fn on_keys_of_dups(window: &DupsWindow) -> (String, String) {
+    let found = ElementHandle::find_by_element_id(window, "DupsWindow::keys-of-window");
+    let keys = found.into_iter().next().expect("what has the keys");
+    let text = |text: Option<SharedString>| text.unwrap_or_default().to_string();
+    (
+        text(keys.accessible_label()),
+        text(keys.accessible_description()),
+    )
+}
+
+#[test]
+fn the_folder_the_keys_are_on_shows() {
+    let (window, calls) = dups_window((1100.0, 720.0));
+    let folders = (1..=6).map(|n| SharedString::from(format!("/home/user/f{n}")));
+    window.set_folders(ModelRc::new(slint::VecModel::from_iter(folders)));
+    window.invoke_focus_table();
+    settle();
+    let shows = |n: usize| {
+        let label = format!("/home/user/f{n}");
+        let rows = labelled_in(&window, &label, AccessibleRole::ListItem);
+        rows.iter().any(|row| {
+            let (y, height) = (row.absolute_position().y, row.size().height);
+            // The list has room for three of them.
+            y >= 16.0 && y + height <= 16.0 + 3.0 * height + 10.0
+        })
+    };
+    assert!(shows(1) && !shows(5));
+    pressed_in_dups(&window, &calls, Key::Tab);
+    for _ in 0..4 {
+        pressed_in_dups(&window, &calls, Key::RightArrow);
+    }
+    assert!(shows(5) && !shows(1));
+    assert_eq!(pressed_in_dups(&window, &calls, Key::Space), ["removed 4"]);
+    // Round to the first again.
+    for _ in 0..2 {
+        pressed_in_dups(&window, &calls, Key::RightArrow);
+    }
+    assert!(shows(1) && !shows(5));
+}
+
+/// The list stays the same one when the last folder goes from it.
+#[test]
+fn the_keys_leave_a_list_of_folders_that_is_empty() {
+    let (window, calls) = dups_window((1100.0, 720.0));
+    let model = Rc::new(slint::VecModel::from(vec![SharedString::from("/a")]));
+    window.set_folders(ModelRc::from(Rc::clone(&model)));
+    window.invoke_focus_table();
+    settle();
+    pressed_in_dups(&window, &calls, Key::Tab);
+    assert_eq!(on_keys_of_dups(&window).0, "목록에서 빼기: /a");
+    model.set_vec(Vec::new());
+    settle();
+    assert_eq!(on_keys_of_dups(&window).0, "폴더 더하기");
+}
+
+/// What was not looked at, and why, is there without a pointer too, while it is.
+#[test]
+fn the_keys_reach_what_was_not_looked_at() {
+    let (window, calls) = dups_window((1100.0, 720.0));
+    window.set_missed("읽지 못한 폴더 1개".into());
+    window.set_missed_some("/home/user/비밀: 권한이 없습니다".into());
+    settle();
+    let shown = || {
+        let texts = window.root_element().query_descendants().find_all();
+        let height = |element: &ElementHandle| {
+            let id = element.id().unwrap_or_default();
+            (id == "DupsWindow::missed-lines").then(|| element.size().height)
+        };
+        texts.iter().filter_map(height).fold(0.0, f32::max)
+    };
+    assert!(shown() < 1.0);
+    for _ in 0..5 {
+        pressed_in_dups(&window, &calls, Key::Tab);
+    }
+    assert_eq!(
+        on_keys_of_dups(&window),
+        (
+            "읽지 못한 폴더 1개".to_owned(),
+            "/home/user/비밀: 권한이 없습니다".to_owned()
+        )
+    );
+    assert!(shown() > 10.0);
+    // A job shows how far it is in that place.
+    window.set_job_part(0.5);
+    settle();
+    assert_eq!(on_keys_of_dups(&window).0, "바다.jpg");
+    assert!(shown() < 1.0);
+}
+
+/// Beside the title of a line of a menu is what tells it from another one: a folder's place, or a key.
+#[test]
+fn a_screen_reader_learns_what_is_beside_a_line_of_a_menu() {
+    let (window, _calls) = dups_window((1100.0, 720.0));
+    window.set_keys(DupsKeys {
+        find: "F5".into(),
+        trash: "Delete".into(),
+    });
+    let line = |place: &str| DupsChoice {
+        title: "사진".into(),
+        keys: place.into(),
+    };
+    window.set_choices(ModelRc::from([line("/home/user"), line("/media/usb")]));
+    window.invoke_show_menu(300.0, 300.0);
+    settle();
+    let says = || {
+        let keys = ElementHandle::find_by_element_id(&window, "DupsWindow::list-keys");
+        let keys = keys.into_iter().next().expect("the menu's keys");
+        keys.accessible_description().unwrap_or_default()
+    };
+    assert_eq!(says(), "/home/user");
+    let own = window.window();
+    let text = SharedString::from(special(Key::DownArrow));
+    own.dispatch_event(WindowEvent::KeyPressed { text });
+    settle();
+    assert_eq!(says(), "/media/usb");
+    // The buttons say their keys, as those of the comparison do.
+    for (label, keys) in [("찾기", "F5"), ("휴지통으로", "Delete")] {
+        let button = &labelled_in(&window, label, AccessibleRole::Button)[0];
+        assert_eq!(button.accessible_description().unwrap_or_default(), keys);
+    }
+}
+
+/// How much there is to free is told whole, and what was not looked at gives way: it has a hint.
+#[test]
+fn the_sum_of_the_duplicates_is_whole() {
+    let (window, _calls) = dups_window((760.0, 520.0));
+    ui_bridge::speak_in(&window, &Localizer::new(Lang::En));
+    window.set_font_scale(130);
+    window.set_foot("1,234 groups, 3,456 files · 12.3 GB to free".into());
+    window
+        .set_missed("3 folders couldn't be read · 1,200 online-only files weren't compared".into());
+    let wide = |label: &str, width: f32| {
+        window.window().set_size(LogicalSize::new(width, 520.0));
+        settle();
+        let found = labelled_in(&window, label, AccessibleRole::Text);
+        assert_eq!(found.len(), 1, "{label}");
+        (
+            found[0].size().width,
+            found[0].absolute_position().x + found[0].size().width,
+        )
+    };
+    let sum = window.get_foot();
+    let missed = window.get_missed();
+    let whole = wide(&sum, 2000.0).0;
+    assert!(whole > 300.0);
+    assert!(wide(&sum, 760.0).0 + 0.5 >= whole);
+    let (left, end) = wide(&missed, 760.0);
+    assert!(left > 100.0 && end <= 760.0, "{left} {end}");
+}
+
+/// In the smallest window, with the largest text, in the language with the longer words, every way and
+/// every button is whole; and the preview has its place where there is room for it.
+#[test]
+fn the_window_that_finds_duplicates_fits_where_it_is_smallest() {
+    let (window, _calls) = dups_window((760.0, 520.0));
+    assert!(!window.get_roomy());
+    for (lang, scale) in [(Lang::Ko, 100), (Lang::Ko, 130), (Lang::En, 130)] {
+        let words = Localizer::new(lang);
+        ui_bridge::speak_in(&window, &words);
+        window.set_least(
+            if lang == Lang::En {
+                "100 MB or larger"
+            } else {
+                "100 MB 이상만"
+            }
+            .into(),
+        );
+        window.set_font_scale(scale);
+        // How wide each is where there is room for all.
+        let widths = |width: f32| {
+            window.window().set_size(LogicalSize::new(width, 520.0));
+            settle();
+            let buttons = window
+                .root_element()
+                .query_descendants()
+                .match_accessible_role(AccessibleRole::Button)
+                .find_all();
+            let width = |button: ElementHandle| {
+                let label = button.accessible_label().unwrap_or_default();
+                (label, button.size().width)
+            };
+            buttons.into_iter().map(width).collect::<Vec<_>>()
+        };
+        let whole = widths(2000.0);
+        for ((label, width), (_, wanted)) in widths(760.0).into_iter().zip(whole) {
+            assert!(
+                width + 0.5 >= wanted,
+                "{label} in {lang:?} at {scale} %: {width} of {wanted}"
+            );
+        }
+        let mut seen = 0;
+        for role in [
+            AccessibleRole::Button,
+            AccessibleRole::RadioButton,
+            AccessibleRole::Checkbox,
+        ] {
+            let found = window
+                .root_element()
+                .query_descendants()
+                .match_predicate(move |element| element.accessible_role() == Some(role))
+                .find_all();
+            for element in found {
+                let (at, size) = (element.absolute_position(), element.size());
+                let label = element.accessible_label().unwrap_or_default();
+                assert!(
+                    at.x >= 0.0 && at.x + size.width <= 760.0 && at.y + size.height <= 520.0,
+                    "{label} in {lang:?} at {scale} %: {at:?} {size:?}"
+                );
+                seen += 1;
+            }
+        }
+        // The folders, the terms, the search, and what is done.
+        assert!(seen >= 10, "{seen}");
+        // There is still a table to choose from.
+        assert!(
+            window.get_page() >= 3,
+            "{} in {lang:?} at {scale} %",
+            window.get_page()
+        );
+    }
+    window.window().set_size(LogicalSize::new(1100.0, 720.0));
+    settle();
+    assert!(window.get_roomy());
 }

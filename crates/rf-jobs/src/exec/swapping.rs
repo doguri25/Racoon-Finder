@@ -172,6 +172,9 @@ impl Provider for Swapping {
     fn create_symlink(&self, link: &VPath, target: &LinkTarget) -> Result<()> {
         self.inner.create_symlink(link, target)
     }
+    fn hard_link(&self, existing: &VPath, link: &VPath) -> Result<()> {
+        self.inner.hard_link(existing, link)
+    }
     fn set_metadata(&self, path: &VPath, patch: &MetadataPatch) -> Result<()> {
         self.inner.set_metadata(path, patch)
     }

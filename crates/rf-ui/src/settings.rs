@@ -129,6 +129,9 @@ pub const MIN_VIEWER_WINDOW: (u32, u32) = (640, 420);
 /// `min-width`/`min-height` of `CompareWindow`).
 pub const MIN_COMPARE_WINDOW: (u32, u32) = (760, 520);
 
+/// That of the window that finds duplicate files, likewise (`DupsWindow`).
+pub const MIN_DUPS_WINDOW: (u32, u32) = (760, 520);
+
 /// The theme the windows show (`theme::builtin` gives its tokens): `theme = "system"`,
 /// `"light"`, `"dark"` or `"high-contrast"`. A build before 고대비 reads `"high-contrast"` as
 /// `"system"`, as it reads any value it does not know.
@@ -968,6 +971,12 @@ pub struct Settings {
         deserialize_with = "or_default"
     )]
     pub compare_window: Option<WindowPlace>,
+    /// Those of the window that finds duplicate files (DUP-02).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub dups_window: Option<WindowPlace>,
     /// The destination picker's recent targets, the last one chosen first, as `VPath::to_uri`.
     #[serde(deserialize_with = "or_default")]
     pub recent_targets: Vec<String>,
@@ -1159,6 +1168,7 @@ impl Default for Settings {
             text_window: None,
             pdf_window: None,
             compare_window: None,
+            dups_window: None,
             recent_targets: Vec::new(),
             drag_default: DragDefault::default(),
             move_undo_toast: true,
@@ -2220,6 +2230,11 @@ impl Settings {
         WindowPlace::of(self.compare_window, MIN_COMPARE_WINDOW)
     }
 
+    /// Where the window that finds duplicate files was (DUP-02), likewise.
+    pub fn dups_window_place(&self) -> SavedPlace {
+        WindowPlace::of(self.dups_window, MIN_DUPS_WINDOW)
+    }
+
     /// The text of `settings.toml` for these settings. Two settings are the same to save when
     /// their texts are: a newer version's `nan` is never equal to itself as a value.
     ///
@@ -2240,6 +2255,7 @@ impl Settings {
             text_window: self.text_window,
             pdf_window: self.pdf_window,
             compare_window: self.compare_window,
+            dups_window: self.dups_window,
             recent_targets: self.recent_targets.clone(),
             drag_default: self.drag_default,
             move_undo_toast: self.move_undo_toast,

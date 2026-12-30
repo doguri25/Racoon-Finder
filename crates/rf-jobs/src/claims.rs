@@ -103,6 +103,10 @@ impl JobSpec {
             JobSpec::MakeLink { links } => links.iter().any(|(_, at, _)| is_in(at)),
             JobSpec::Pack(pack) => pack.sources.iter().chain([&pack.target]).any(is_in),
             JobSpec::Sync(sync) => is_in(&sync.left) || is_in(&sync.right),
+            JobSpec::Dedupe(dedupe) => dedupe
+                .alike
+                .iter()
+                .any(|alike| is_in(&alike.keep.path) || alike.go.iter().any(|go| is_in(&go.path))),
             JobSpec::Undo(UndoRecord::Trashed { items }) => items
                 .iter()
                 .any(|item| is_in(&item.original) || item.location.as_ref().is_some_and(is_in)),
@@ -173,6 +177,13 @@ impl Claims {
                         &mut paths.read
                     };
                     paths.push(of_disk(folder));
+                }
+            }
+            JobSpec::Dedupe(dedupe) => {
+                for alike in &dedupe.alike {
+                    paths.read.push(of_disk(&alike.keep.path));
+                    let go = alike.go.iter().map(|go| of_disk(&go.path));
+                    paths.written.extend(go);
                 }
             }
             JobSpec::Undo(record) => match record.paths() {
@@ -514,7 +525,8 @@ fn names_of(path: &VPath) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::{
-        DeleteMethod, DeleteSpec, ErrorPolicy, TransferOptions, TransferSpec, TrashedItem,
+        Alike, CreatedItem, DedupeAct, DedupeSpec, DeleteMethod, DeleteSpec, ErrorPolicy,
+        TransferOptions, TransferSpec, TrashedItem,
     };
 
     fn path(of: &str) -> VPath {
@@ -547,6 +559,34 @@ mod tests {
             "{own:?} {before:?}"
         );
         waits
+    }
+
+    /// Two jobs may keep one file, but none runs beside one that takes away what it keeps.
+    #[test]
+    fn a_job_of_files_alike_claims_what_stays_and_what_goes() {
+        let file = |of: &str| CreatedItem {
+            path: path(of),
+            is_dir: false,
+            size: 1,
+            modified: None,
+            identity: None,
+        };
+        let job = JobSpec::Dedupe(Box::new(DedupeSpec {
+            alike: vec![Alike {
+                keep: file("a/keep"),
+                go: vec![file("b/one"), file("c/two")],
+            }],
+            act: DedupeAct::Trash,
+            errors: ErrorPolicy::Continue,
+            resumed: false,
+        }));
+        let (_, paths) = Claims::of(&job);
+        assert_eq!(paths.read, [path("a/keep")]);
+        assert_eq!(paths.written, [path("b/one"), path("c/two")]);
+        for folder in ["a", "b", "c"] {
+            assert!(job.works_in(&path(folder)));
+        }
+        assert!(!job.works_in(&path("d")));
     }
 
     #[test]

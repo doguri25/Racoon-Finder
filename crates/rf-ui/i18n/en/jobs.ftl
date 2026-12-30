@@ -2,7 +2,8 @@
 #
 # $work is what a job does: copy, move, unpack, pack (making an archive), open (opening a file of an
 # archive), trash (to the Recycle
-# Bin or Trash), delete (for good), rename, create, link (making links), restore (from the Recycle
+# Bin or Trash), delete (for good), rename, create, link (making links), dupes
+# (duplicates to the Recycle Bin or Trash), hardlink (duplicates to hard links), restore (from the Recycle
 # Bin or Trash), undo, redo, other (work this version has no name for).
 
 ## The name of the work (words::JobWork::noun)
@@ -22,6 +23,11 @@ job-noun-compose = Join Split Names
 job-noun-create = New
 job-noun-link = Create Link
 job-noun-sync = Sync Folders
+job-noun-dupes = { $os ->
+        [windows] Move Duplicates to Recycle Bin
+       *[other] Move Duplicates to Trash
+    }
+job-noun-hardlink = Replace with Hard Links
 job-noun-restore = { $os ->
         [macos] Put Back
        *[other] Restore
@@ -49,6 +55,11 @@ job-doing =
         [rename] Renaming
         [compose] Joining split names
         [sync] Syncing folders
+        [dupes] Moving duplicates to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] Replacing files with hard links
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -70,6 +81,11 @@ job-done =
         [rename] Renamed
         [compose] Split names joined
         [sync] Folders synced
+        [dupes] Duplicates moved to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] Files replaced with hard links
         [create] Created
         [link] Links created
         [restore] Restored
@@ -91,6 +107,11 @@ job-done-with-errors =
         [rename] Renamed
         [compose] Split names joined
         [sync] Folders synced
+        [dupes] Duplicates moved to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] Files replaced with hard links
         [create] Created
         [link] Links created
         [restore] Restored
@@ -112,6 +133,11 @@ job-cancelled =
         [rename] Renaming
         [compose] Joining split names
         [sync] Syncing folders
+        [dupes] Moving duplicates to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] Replacing files with hard links
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -133,6 +159,11 @@ job-aborted =
         [rename] Renaming
         [compose] Joining split names
         [sync] Syncing folders
+        [dupes] Moving duplicates to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] Replacing files with hard links
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -155,6 +186,11 @@ job-ended =
         [rename] Renaming
         [compose] Joining split names
         [sync] Syncing folders
+        [dupes] Moving duplicates to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] Replacing files with hard links
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -203,6 +239,17 @@ job-report-done =
         [rename] { $count } renamed
         [compose] { $count } joined
         [sync] { $count } synced
+        [dupes] { $count ->
+            [one] 1 duplicate
+           *[other] { $count } duplicates
+        } moved to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] { $count ->
+            [one] 1 file
+           *[other] { $count } files
+        } replaced with hard links
         [create] { $count } created
         [link] { $count ->
             [one] 1 link
@@ -246,6 +293,11 @@ job-notice-done =
         [rename] Renaming
         [compose] Joining split names
         [sync] Syncing folders
+        [dupes] Moving duplicates to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] Replacing files with hard links
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -270,6 +322,11 @@ job-notice-done-with-errors =
         [rename] Renaming
         [compose] Joining split names
         [sync] Syncing folders
+        [dupes] Moving duplicates to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] Replacing files with hard links
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -319,6 +376,11 @@ job-items-done =
             [rename] renamed
             [compose] joined
             [sync] synced
+            [dupes] moved to the { $os ->
+                [windows] Recycle Bin
+               *[other] Trash
+            }
+            [hardlink] replaced with hard links
             [create] created
             [restore] restored
             [undo] undone
@@ -350,6 +412,11 @@ job-items-partly-done =
         [rename] renamed
         [compose] joined
         [sync] synced
+        [dupes] moved to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] replaced with hard links
         [create] created
         [link] linked
         [restore] restored
@@ -405,6 +472,11 @@ job-undone =
         [rename] the rename
         [compose] the joining of split names
         [sync] the folder sync
+        [dupes] moving duplicates to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] replacing files with hard links
         [create] the new item
         [link] the links
         [restore] the restore
@@ -446,6 +518,11 @@ job-stopped =
         [rename] Renaming
         [compose] Joining split names
         [sync] Syncing folders
+        [dupes] Moving duplicates to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] Replacing files with hard links
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -474,6 +551,11 @@ job-stopped-note-last =
         [rename] Renaming
         [compose] Joining split names
         [sync] Syncing folders
+        [dupes] Moving duplicates to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] Replacing files with hard links
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -496,6 +578,11 @@ job-stopped-note-left =
         [rename] Renaming
         [compose] Joining split names
         [sync] Syncing folders
+        [dupes] Moving duplicates to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] Replacing files with hard links
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -518,6 +605,11 @@ job-stopped-note-left =
         [rename] renaming
         [compose] joining split names
         [sync] syncing folders
+        [dupes] moving duplicates to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] replacing files with hard links
         [create] creating
         [link] creating links
         [restore] restoring
@@ -540,6 +632,11 @@ job-stopped-note =
         [rename] Renaming
         [compose] Joining split names
         [sync] Syncing folders
+        [dupes] Moving duplicates to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] Replacing files with hard links
         [create] Creating
         [link] Creating links
         [restore] Restoring
@@ -559,6 +656,11 @@ job-stopped-note =
         [rename] renaming
         [compose] joining split names
         [sync] syncing folders
+        [dupes] moving duplicates to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] replacing files with hard links
         [create] creating
         [link] creating links
         [restore] restoring
@@ -583,6 +685,11 @@ error-ask-title =
         [rename] renaming
         [compose] joining split names
         [sync] syncing folders
+        [dupes] moving duplicates to the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }
+        [hardlink] replacing files with hard links
         [create] creating
         [link] creating links
         [restore] restoring

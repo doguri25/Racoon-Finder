@@ -908,11 +908,12 @@ mod tests {
     use crate::exec::{ExecEnv, execute};
     use crate::resolver::NonInteractive;
     use crate::spec::{
-        ConflictPolicy, CopyOf, CreateKind, DeleteCopiesSpec, NewName, SymlinkMode, SyncSpec,
-        TransferItem, TransferMode, TransferOptions, TransferSpec, Verify,
+        Alike, ConflictPolicy, CopyOf, CreateKind, DedupeAct, DedupeSpec, DeleteCopiesSpec,
+        NewName, SymlinkMode, SyncSpec, TransferItem, TransferMode, TransferOptions, TransferSpec,
+        Verify,
     };
     use crate::testkit::{Fault, FaultyProvider, temp_files};
-    use crate::undo::{CopiedBy, CreatedItem, MovedItem, TrashedItem, UndoRecord};
+    use crate::undo::{CopiedBy, CreatedItem, MovedItem, SyncedBy, TrashedItem, UndoRecord};
     use rf_platform::LinkKind;
     use rf_sync::{Copy, Delete, Folder, Seen, Work};
 
@@ -1530,6 +1531,39 @@ mod tests {
             &job,
             r#"{"Sync":{"left":"remote://p/l","right":"remote://p/r","work":{"folders":[{"from":"remote://p/l/d","to":"remote://p/r/d"}],"copies":[{"from":"remote://p/l/a","to":"remote://p/r/a","over":{"File":{"size":3,"modified":{"secs_since_epoch":1000000000,"nanos_since_epoch":500}}}}],"deletes":[{"path":"remote://p/r/b","seen":{"Folder":{"items":2,"marks":3}}},{"path":"remote://p/r/c","seen":{"Link":{"modified":null}}}]},"trash":[false,true],"errors":"Continue","verify":"No"}}"#,
         );
+    }
+
+    /// The job that leaves one of the files alike, one that goes on with it, and both that it does.
+    #[test]
+    fn a_job_of_files_alike_is_pinned() {
+        let found = |name: &str, identity| CreatedItem {
+            path: remote(&["d", name]),
+            is_dir: false,
+            size: 3,
+            modified: Some(golden_time()),
+            identity,
+        };
+        let spec = DedupeSpec {
+            alike: vec![Alike {
+                keep: found("a", Some((7, 9))),
+                go: vec![found("b", None)],
+            }],
+            act: DedupeAct::Trash,
+            errors: ErrorPolicy::Ask,
+            resumed: false,
+        };
+        let json = |act: &str, resumed: &str| {
+            let alike = r#"[{"keep":{"path":"remote://p/d/a","is_dir":false,"size":3,"modified":{"secs_since_epoch":1000000000,"nanos_since_epoch":500},"identity":[7,9]},"go":[{"path":"remote://p/d/b","is_dir":false,"size":3,"modified":{"secs_since_epoch":1000000000,"nanos_since_epoch":500},"identity":null}]}]"#;
+            format!(r#"{{"Dedupe":{{"alike":{alike},"act":"{act}","errors":"Ask"{resumed}}}}}"#)
+        };
+        let job = JobSpec::Dedupe(Box::new(spec.clone()));
+        pinned(&job, &json("Trash", ""));
+        pinned(&job.resumed(), &json("Trash", r#","resumed":true"#));
+        let links = DedupeSpec {
+            act: DedupeAct::Link,
+            ..spec
+        };
+        pinned(&JobSpec::Dedupe(Box::new(links)), &json("Link", ""));
     }
 
     /// The job that gives many names, one that goes on with it, and what it notes.
@@ -2178,9 +2212,22 @@ mod tests {
                         by: CopiedBy::Copy,
                     },
                 ],
+                by: SyncedBy::Sync,
             },
             r#"{"Synced":{"items":1,"steps":[{"Trashed":{"items":[{"original":"remote://p/d/a.txt","location":null}]}},{"Copied":{"created":[],"overwritten":1,"at":null}}]}}"#,
         )
+    }
+
+    /// The record of a job that made hard links is one of a sync that says so.
+    #[test]
+    fn a_record_of_links_is_pinned() {
+        let links = UndoRecord::Synced {
+            items: 0,
+            steps: Vec::new(),
+            by: SyncedBy::Links,
+        };
+        let named = r#"{"Synced":{"items":0,"steps":[],"by":"Links"}}"#;
+        pinned(&links, named);
     }
 
     #[test]

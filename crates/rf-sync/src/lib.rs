@@ -4,8 +4,11 @@
 //!
 //! What could not be read is not taken for missing. A folder that did not open says so
 //! ([`Trouble::Unread`]), and nothing is planned for it nor for what the other side has in its place.
+//!
+//! And files that are alike, wherever they are in some folders ([`dups`]).
 
 mod content;
+pub mod dups;
 mod plan;
 mod read;
 mod tree;

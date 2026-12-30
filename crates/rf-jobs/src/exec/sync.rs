@@ -35,7 +35,7 @@ use crate::spec::{
     ConflictPolicy, SymlinkMode, SyncSpec, TransferItem, TransferMode, TransferOptions,
     TransferSpec,
 };
-use crate::undo::{CopiedBy, CreatedItem, TrashedItem, UndoRecord};
+use crate::undo::{CopiedBy, CreatedItem, SyncedBy, TrashedItem, UndoRecord};
 
 /// What the copies of a sync need to know of it.
 #[derive(Debug)]
@@ -135,7 +135,7 @@ pub(crate) fn run_sync(ctx: &mut Ctx<'_>, spec: &SyncSpec) {
         copied,
         UndoRecord::Trashed { items: deleted },
     ];
-    ctx.report.undo = synced(steps);
+    ctx.report.undo = synced(SyncedBy::Sync, steps);
 }
 
 /// The failure of what would go for good from `path` although something did not come.
@@ -165,8 +165,12 @@ fn under_one_name(work: &Work) -> HashMap<VPath, VPath> {
         .collect()
 }
 
-/// The record of a sync that did `steps`, or of its undo; `None` when none of them did anything.
-pub(super) fn synced(steps: impl IntoIterator<Item = UndoRecord>) -> Option<UndoRecord> {
+/// The record of a job of the kind `by` that did `steps`, or of its undo; `None` when none of them did
+/// anything.
+pub(super) fn synced(
+    by: SyncedBy,
+    steps: impl IntoIterator<Item = UndoRecord>,
+) -> Option<UndoRecord> {
     let did = |step: &UndoRecord| match step {
         UndoRecord::Copied {
             created,
@@ -178,7 +182,7 @@ pub(super) fn synced(steps: impl IntoIterator<Item = UndoRecord>) -> Option<Undo
     let steps: Vec<_> = steps.into_iter().filter(did).collect();
     let places: HashSet<_> = steps.iter().flat_map(undo::places).collect();
     let items = places.len();
-    (!steps.is_empty()).then_some(UndoRecord::Synced { items, steps })
+    (!steps.is_empty()).then_some(UndoRecord::Synced { items, steps, by })
 }
 
 /// What the job does besides its copies, which are counted as they are planned. `None` once it is

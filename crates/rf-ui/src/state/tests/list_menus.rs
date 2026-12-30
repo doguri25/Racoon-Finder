@@ -479,6 +479,24 @@ fn two_folders_are_compared_from_the_item_menu() {
     assert_eq!(row(&compares(false), WINDOWS).len() + 1, items.len());
 }
 
+/// 중복 파일 찾기… is for folders, one or several, after 두 폴더 비교….
+#[test]
+fn duplicates_are_looked_for_in_the_folders_of_the_item_menu() {
+    let dups = |dups: bool| ListMenuFacts {
+        dups,
+        compares: true,
+        ..everything()
+    };
+    let items = row(&dups(true), WINDOWS);
+    let ids = ids(&items);
+    let at = ids.iter().position(|id| *id == "find-dups");
+    assert_eq!(ids[at.expect("the item") - 1], "compare-folders");
+    let item = titled(&items, "중복 파일 찾기…");
+    assert!(item.enabled);
+    assert_eq!(item.shortcut, "<find-dups>");
+    assert_eq!(row(&dups(false), WINDOWS).len() + 1, items.len());
+}
+
 #[test]
 fn a_list_of_no_known_place_has_no_item_menu() {
     for place in [-1, 4] {
@@ -508,6 +526,7 @@ fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
             "-",
             "새로 고침",
             "하위 폴더에서 찾기…",
+            "중복 파일 찾기…",
             "터미널에서 열기",
             SYSTEM_FILES,
             "-",
@@ -526,6 +545,7 @@ fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
             "redo",
             "refresh",
             "search",
+            "folder-dups",
             "folder-terminal",
             "folder-system-files",
             "folder-properties",
@@ -542,6 +562,7 @@ fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
     assert_eq!(key("더 많은 옵션 표시"), "<system-menu>");
     // The folder's own, without the keys that act on the chosen items.
     assert_eq!(key("터미널에서 열기"), "");
+    assert_eq!(key("중복 파일 찾기…"), "");
     assert_eq!(key(SYSTEM_FILES), "");
     assert_eq!(key("속성"), "");
     // Nothing to undo or to do again: off.

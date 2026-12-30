@@ -716,7 +716,7 @@ fn note_rings(ctx: &Ctx<'_>, turns: &VecDeque<Turn>) {
 }
 
 /// Has the disk keep the names of `folders` as they are now, where it can.
-fn flush(ctx: &Ctx<'_>, folders: &[VPath]) {
+pub(super) fn flush<'a>(ctx: &Ctx<'_>, folders: impl IntoIterator<Item = &'a VPath>) {
     for folder in folders {
         if let Ok(provider) = ctx.provider(folder) {
             let _ = provider.sync_dir(folder);

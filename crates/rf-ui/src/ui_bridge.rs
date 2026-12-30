@@ -45,7 +45,9 @@ use crate::history::{HISTORY_KEY_MENU, HISTORY_MENU, Way};
 use crate::i18n::{self, Localizer};
 use crate::icons::{self, IconOf, IconShelf, IconWant, Whereabouts};
 use crate::jobs::{JobRow, RecentRow, speed_points};
-use crate::keys::{self, Command, CompareKey, PanelKey, PdfKey, QuickLookKey, TextKey, ViewerKey};
+use crate::keys::{
+    self, Command, CompareKey, DupsKey, PanelKey, PdfKey, QuickLookKey, TextKey, ViewerKey,
+};
 use crate::marks::{Rows, ShownLines, Tones};
 use crate::pack::{PackDraft, PackField, Split};
 use crate::pane::{Asked, Deep, Flat, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
@@ -67,12 +69,13 @@ use crate::windows::WindowId;
 use crate::words;
 use crate::{
     ColumnView, CompareKeys, CompareWindow, ConfirmView, ConflictView, Crumb, DialogKind,
-    DragPointer, DropAt, DropPlace, ErrorView, FactRow, FileRow, FolderMenuRow, FolderMenuView,
-    HashRowView, HistoryRowView, ItemMenu, JobGraph, JobRowView, JobTray, JobWindow, LinkEntry,
-    MainWindow, MessageView, NameView, NoticeWindow, PackView, PaneView, PasswordView, PatternView,
-    PdfKeys, PdfWindow, PhotoKeys, PhotoWindow, PickTarget, PickView, PlayerView, PreflightView,
-    PreviewKind, PreviewView, PropertiesView, RecentRowView, RecoveryView, RowKind, SearchView,
-    SectionHead, Shortcuts, TabItem, TextKeys, TextWindow, Theme, Tr, TreeRow, VisitEntry,
+    DragPointer, DropAt, DropPlace, DupsKeys, DupsWindow, ErrorView, FactRow, FileRow,
+    FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, ItemMenu, JobGraph, JobRowView,
+    JobTray, JobWindow, LinkEntry, MainWindow, MessageView, NameView, NoticeWindow, PackView,
+    PaneView, PasswordView, PatternView, PdfKeys, PdfWindow, PhotoKeys, PhotoWindow, PickTarget,
+    PickView, PlaceFit, PlayerView, PreflightView, PreviewKind, PreviewView, PropertiesView,
+    RecentRowView, RecoveryView, RowKind, SearchView, SectionHead, Shortcuts, TabItem, TextKeys,
+    TextWindow, Theme, Tr, TreeRow, VisitEntry,
 };
 
 /// What separates the parts of a pane's status line in `PaneView.status`:
@@ -2200,8 +2203,8 @@ pub fn tr_keys() -> impl Iterator<Item = &'static str> {
 /// Gives `window` its words in the language of the run (I18N-01): every property of its `Tr`,
 /// from `ui.ftl`. A global is per window, so each window, the tray icon too, is given them right
 /// after it is made: [`new_main_window`], [`new_notice_window`], [`new_job_window`],
-/// [`new_photo_window`], [`new_text_window`], [`new_pdf_window`], [`new_compare_window`] and
-/// [`new_job_tray`] make them so, and nothing else makes them. When the language changes, the controller gives each window
+/// [`new_photo_window`], [`new_text_window`], [`new_pdf_window`], [`new_compare_window`],
+/// [`new_dups_window`] and [`new_job_tray`] make them so, and nothing else makes them. When the language changes, the controller gives each window
 /// that is there its words again (`Controller::reword`).
 pub fn speak<'a, W>(window: &'a W)
 where
@@ -2311,8 +2314,35 @@ pub fn new_compare_window() -> Result<CompareWindow, slint::PlatformError> {
 
 /// The dates of `window` have the room they need as they are written now.
 pub fn size_dates(window: &CompareWindow) {
+    window.set_date_width(date_width());
+}
+
+/// The width a date needs as dates are written now, in logical pixels.
+pub fn date_width() -> f32 {
     let width = Column::Modified.default_width();
-    window.set_date_width(f32::from(u16::try_from(width).unwrap_or(u16::MAX)));
+    f32::from(u16::try_from(width).unwrap_or(u16::MAX))
+}
+
+/// The window that finds duplicate files (DUP), with its words ([`speak`]).
+pub fn new_dups_window() -> Result<DupsWindow, slint::PlatformError> {
+    let window = DupsWindow::new()?;
+    speak(&window);
+    window.set_date_width(date_width());
+    let fit =
+        |place: SharedString, cells| words::dups_place(&place, usize::try_from(cells).unwrap_or(0));
+    window
+        .global::<PlaceFit<'_>>()
+        .on_fit(move |place, cells| fit(place, cells).into());
+    Ok(window)
+}
+
+/// The keys on `os` of the buttons of the window that finds duplicate files.
+pub fn dups_keys(os: Os) -> DupsKeys {
+    let key = |key: DupsKey| SharedString::from(keys::dups_shortcut(key, os));
+    DupsKeys {
+        find: key(DupsKey::Find),
+        trash: key(DupsKey::Trash),
+    }
 }
 
 /// The keys on `os` of the buttons of the window that compares two folders.
@@ -2446,6 +2476,7 @@ pub fn show_shortcuts(window: &MainWindow, os: Os) {
     shown.set_same_folder(key(Command::SameFolderInOther));
     shown.set_sync_navigation(key(Command::SyncNavigation));
     shown.set_compare_folders(key(Command::CompareFolders));
+    shown.set_find_dups(key(Command::FindDups));
     shown.set_view_details(key(Command::ViewDetails));
     shown.set_view_list(key(Command::ViewList));
     shown.set_view_small_icons(key(Command::ViewSmallIcons));
@@ -2767,6 +2798,7 @@ pub fn show_item_menu(window: &MainWindow, facts: MenuFacts) {
     menu.set_pdf(facts.pdf);
     menu.set_joins(facts.joins);
     menu.set_compares(facts.compares);
+    menu.set_dups(facts.dups);
 }
 
 /// Gives the item menu its 링크 만들기 ▸: the kinds of link `links` offers, named for `os`.
@@ -2811,9 +2843,12 @@ impl fmt::Debug for PreviewModels {
 impl PreviewModels {
     /// The models for `window`, which take the colors of its theme, and those of each it gets
     /// later.
-    pub fn of(window: &MainWindow) -> PreviewModels {
-        let tones = |window: &MainWindow| Tones::of(&shown_theme(window));
-        let rows = || Rc::new(ShownLines::new(tones(window)));
+    pub fn of<W>(window: &W) -> PreviewModels
+    where
+        W: ComponentHandle + 'static,
+        for<'a> Theme<'a>: slint::Global<'a, W>,
+    {
+        let rows = || Rc::new(ShownLines::new(Tones::of(&shown_theme(window))));
         let models = PreviewModels {
             lines: rows(),
             narrow: [rows(), rows()],
@@ -2827,7 +2862,7 @@ impl PreviewModels {
         let weak = window.as_weak();
         window.global::<Theme<'_>>().on_given(move || {
             if let Some(window) = weak.upgrade() {
-                let tones = tones(&window);
+                let tones = Tones::of(&shown_theme(&window));
                 for rows in &all {
                     rows.color(tones);
                 }
@@ -3966,6 +4001,8 @@ mod tests {
         all_said(&spoken(&pdf), &korean, "PDF viewer");
         let compare = new_compare_window().expect("the window that compares two folders");
         all_said(&spoken(&compare), &korean, "comparison");
+        let dups = new_dups_window().expect("the window that finds duplicate files");
+        all_said(&spoken(&dups), &korean, "duplicates");
         let tray = new_job_tray().expect("the tray icon");
         all_said(&spoken(&tray), &korean, "tray icon");
         assert_eq!(
@@ -4069,6 +4106,7 @@ mod tests {
             "TextWindow",
             "PdfWindow",
             "CompareWindow",
+            "DupsWindow",
         ] {
             assert!(
                 windows.iter().any(|name| name == made),

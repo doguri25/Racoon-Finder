@@ -34,6 +34,7 @@ pub mod running;
 pub mod server_copy;
 pub mod shell;
 pub mod sparse;
+pub mod system_folders;
 pub mod tags;
 pub mod thumbs;
 pub mod touched;
@@ -56,8 +57,8 @@ pub use direct::{Block, Direct};
 pub use disk::{DiskId, disk_of};
 pub use fileid::{file_identity, metadata_identity, resolved_file_identity};
 pub use fsops::{
-    flush_drive, is_not_a_regular_file, not_a_regular_file, open_regular_file, outlives_close,
-    rename_no_replace, sync_dir, sync_file, write_out,
+    flush_drive, is_not_a_regular_file, lets_names_go, not_a_regular_file, open_regular_file,
+    outlives_close, rename_no_replace, sync_dir, sync_file, write_out,
 };
 pub use known::{KnownFolder, known_folder};
 pub use links::{
@@ -74,6 +75,7 @@ pub use region::{Region, region};
 pub use running::hold_named_mutex;
 pub use server_copy::copy_on_server;
 pub use sparse::{DataRanges, data_ranges, file_data_ranges, mark_sparse};
+pub use system_folders::{system_folders, trash_folders};
 pub use thumbs::{
     Thumb, ThumbOutcome, bgra_to_rgba_rows, fit_within, os_thumbnail, supports_os_thumbnails,
 };

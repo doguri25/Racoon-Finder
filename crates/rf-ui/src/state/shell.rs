@@ -206,6 +206,8 @@ pub struct MenuFacts {
     pub joins: bool,
     /// They are two folders on disks: 두 폴더 비교….
     pub compares: bool,
+    /// They are folders on disks: 중복 파일 찾기….
+    pub dups: bool,
 }
 
 /// What the item menu offers for `items`, on a system that runs a program as administrator or
@@ -237,6 +239,7 @@ pub fn menu_facts(items: &[(VPath, &Entry)], runs_as_admin: bool) -> MenuFacts {
         pdf: false,
         joins: false,
         compares: false,
+        dups: false,
     }
 }
 
@@ -303,6 +306,7 @@ impl AppState {
         menu.pdf = AppState::has_pdf(&entries);
         menu.joins = self.joins_names(side, &entries);
         menu.compares = AppState::compares(&entries);
+        menu.dups = AppState::holds_dups(&entries);
         let links = link_facts(
             Os::CURRENT,
             &entries,

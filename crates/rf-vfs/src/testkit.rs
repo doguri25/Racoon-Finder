@@ -551,6 +551,59 @@ pub fn check_links(p: &dyn Provider, root: &VPath) {
     assert_eq!(p.stat(&sub).unwrap().kind, EntryKind::Dir);
 }
 
+/// A hard link is the same file under another name, and is never made over anything, nor of what a
+/// symbolic link leads to. One that cannot be made leaves nothing behind.
+pub fn check_hard_links(p: &dyn Provider, root: &VPath) {
+    let d = fresh(p, root, "hard links");
+    let [file, link, other, gone] =
+        ["f.txt", "link.txt", "other.txt", "gone"].map(|name| d.join(name).unwrap());
+    write_all(p, &file, WriteMode::CreateNew, b"one");
+    p.hard_link(&file, &link).unwrap();
+    let (one, two) = (p.stat(&file).unwrap(), p.stat(&link).unwrap());
+    assert_eq!(
+        (two.kind, two.size, two.modified, two.identity()),
+        (one.kind, one.size, one.modified, one.identity())
+    );
+    // What is written to one of the names is in both.
+    write_all(p, &file, WriteMode::Truncate, b"both");
+    assert_eq!(read_all(p, &link), b"both");
+    // A file, a folder and another name of the same file stay as they are.
+    write_all(p, &other, WriteMode::CreateNew, b"other");
+    let sub = fresh(p, &d, "sub");
+    for taken in [&other, &sub, &link] {
+        assert_eq!(
+            kind_of(p.hard_link(&file, taken)),
+            ErrorKind::AlreadyExists,
+            "{taken}"
+        );
+    }
+    assert_eq!(read_all(p, &other), b"other");
+    assert_eq!(p.stat(&sub).unwrap().kind, EntryKind::Dir);
+    // Neither what is not there nor a folder gets another name.
+    let free = d.join("free").unwrap();
+    assert_eq!(kind_of(p.hard_link(&gone, &free)), ErrorKind::NotFound);
+    assert!(p.hard_link(&sub, &free).is_err());
+    assert_eq!(kind_of(p.stat(&free)), ErrorKind::NotFound);
+    // The file is there as long as one of its names is.
+    p.delete(&file, DeleteMode::Permanent).unwrap();
+    assert_eq!(read_all(p, &link), b"both");
+    let to_link = LinkTarget {
+        target: PathBuf::from("link.txt"),
+        is_dir: false,
+    };
+    let symlink = d.join("symlink").unwrap();
+    match p.create_symlink(&symlink, &to_link) {
+        Ok(()) => {}
+        Err(e) if links_refused(&e) => return,
+        Err(e) => panic!("create_symlink failed: {e}"),
+    }
+    // Some disks have no two names for a link.
+    match p.hard_link(&symlink, &free) {
+        Ok(()) => assert_eq!(p.stat(&free).unwrap().kind, EntryKind::Symlink),
+        Err(_) => assert_eq!(kind_of(p.stat(&free)), ErrorKind::NotFound),
+    }
+}
+
 /// `set_metadata` changes only what the patch holds, and attributes become exactly the given
 /// value, on a file and on a folder alike.
 pub fn check_metadata(p: &dyn Provider, root: &VPath) {
@@ -671,6 +724,9 @@ pub fn check_long_paths(p: &dyn Provider, root: &VPath) {
         names(p, &deep),
         BTreeSet::from([OsString::from("마지막 파일 🦝 final.txt")])
     );
+    let linked = deep.join("linked.txt").unwrap();
+    p.hard_link(&file, &linked).unwrap();
+    assert_eq!(read_all(p, &linked), b"deep");
     let renamed = deep.join("renamed.txt").unwrap();
     p.rename(&file, &renamed, RenameMode::NoReplace).unwrap();
     p.delete(&top, DeleteMode::Permanent).unwrap();

@@ -11,6 +11,7 @@ use crate::dialogs::{ConfirmPurpose, ConflictChoice, ErrorChoice, Modal};
 use crate::jobs::{History, JobEffect, Started};
 use crate::resolver::{Asked, Question, SKIP_ERROR};
 use crate::settings::{OnError, Settings, TransferSettings, Verified, VerifyWith};
+use crate::state::jobs::touched_folders;
 use crate::words::JobWork;
 
 /// The one job `effects` submit, and the pane that asked for it.
@@ -983,6 +984,7 @@ fn a_sync_is_told_and_what_the_trash_refused_is_left() {
     let record = UndoRecord::Synced {
         items: 3,
         steps: Vec::new(),
+        by: rf_jobs::SyncedBy::Sync,
     };
     let effects = finish(&mut state, 1, &spec, JobWork::Sync, |report| {
         report.undo = Some(record);
@@ -1015,6 +1017,78 @@ fn a_sync_is_told_and_what_the_trash_refused_is_left() {
     };
     assert_eq!(again.work.copies, [copy("c.txt")]);
     assert_eq!(again.work.deletes, []);
+}
+
+/// The files alike that went are told with their undo. What the trash refused stays: nothing offers to
+/// delete it for good.
+#[test]
+fn files_alike_are_told_and_what_the_trash_refused_is_left() {
+    let mut state = ready(vec![file("a.txt")], vec![file("a.txt"), file("b.txt")]);
+    let found = |path| CreatedItem {
+        path,
+        is_dir: false,
+        size: 1,
+        modified: None,
+        identity: None,
+    };
+    let in_b = |name: &str| folder("b").join(name).unwrap();
+    let job = |act, go: &[&str]| {
+        JobSpec::Dedupe(Box::new(rf_jobs::DedupeSpec {
+            alike: vec![rf_jobs::Alike {
+                keep: found(in_a("a.txt")),
+                go: go.iter().map(|name| found(in_b(name))).collect(),
+            }],
+            act,
+            errors: ErrorPolicy::Continue,
+            resumed: false,
+        }))
+    };
+    let all = ["a.txt", "b.txt"];
+    let acts = [
+        (
+            rf_jobs::DedupeAct::Trash,
+            JobWork::Dupes,
+            "항목 2개를 휴지통으로 보냈습니다",
+        ),
+        (
+            rf_jobs::DedupeAct::Link,
+            JobWork::HardLink,
+            "항목 2개를 하드 링크로 바꿨습니다",
+        ),
+    ];
+    for (id, (act, work, told)) in (1..).step_by(2).zip(acts) {
+        let spec = job(act, &all);
+        let changed = touched_folders(&JobReport::new(JobId(id), &spec));
+        assert_eq!(changed, [folder("b")]);
+        let effects = finish(&mut state, id, &spec, work, |report| {
+            report.done.files = 2;
+            report.undo = Some(UndoRecord::Trashed { items: Vec::new() });
+        });
+        let (_, text, action) = the_toast(&effects);
+        assert_eq!((text.as_str(), action.as_str()), (told, "되돌리기"));
+
+        let effects = finish(&mut state, id + 1, &spec, work, |report| {
+            report.outcome = Outcome::CompletedWithErrors;
+            let refused = Some(FailureReason::TrashRefused);
+            report.failures = vec![
+                failure(in_b("a.txt"), ErrorKind::Unsupported, refused),
+                failure(in_b("b.txt"), ErrorKind::PermissionDenied, None),
+            ];
+        });
+        assert_eq!(state.modal(), None);
+        let (token, text, _) = the_toast(&effects);
+        assert_eq!(text, "항목 2개를 처리하지 못했습니다");
+        assert_eq!(state.toast_clicked(token), []);
+        let Some(Modal::Failures(failures)) = state.modal() else {
+            panic!("the failed items");
+        };
+        let JobSpec::Dedupe(again) = &failures.retry.as_ref().expect("another try").spec else {
+            panic!("another job of files alike");
+        };
+        assert_eq!(again.act, act);
+        assert_eq!(again.alike[0].go, [found(in_b("b.txt"))]);
+        assert_eq!(state.dialog_cancelled(), []);
+    }
 }
 
 #[test]

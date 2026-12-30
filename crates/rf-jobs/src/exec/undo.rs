@@ -26,7 +26,7 @@ use crate::spec::{
     ConflictPolicy, CreateKind, ErrorPolicy, SymlinkMode, TransferItem, TransferMode,
     TransferOptions, TransferSpec, Verify,
 };
-use crate::undo::{CreatedItem, MovedItem, TrashedItem, UndoRecord};
+use crate::undo::{CreatedItem, MovedItem, SyncedBy, TrashedItem, UndoRecord};
 
 /// Every step of an undo reports its failure and goes on to the next item.
 const ERRORS: ErrorPolicy = ErrorPolicy::Continue;
@@ -51,7 +51,7 @@ const MOVE_BACK: TransferOptions = TransferOptions {
 /// - `RenamedMany`: see `rename::undo`, which gives each name back.
 /// - `Created`: see [`remove_created`]. `Removed`: see [`make_again`].
 /// - `Trashed`: see [`restore`].
-/// - `Synced`: see [`undo_sync`].
+/// - `Synced`: see [`undo_sync`], also of a job that put hard links in the places of files.
 /// - `LinksMade`: see `link::undo_links`, which removes only a link that is still as the job made
 ///   it; `LinksRemoved`: `link::remake_links`.
 pub(crate) fn run_undo(ctx: &mut Ctx<'_>, record: &UndoRecord) {
@@ -61,7 +61,7 @@ pub(crate) fn run_undo(ctx: &mut Ctx<'_>, record: &UndoRecord) {
             overwritten,
             at,
             by: _,
-        } => undo_copy(ctx, created, *overwritten, *at),
+        } => undo_copy(ctx, created, *overwritten, *at, &mut Swaps::default()),
         UndoRecord::Moved {
             moves,
             created_dirs,
@@ -77,45 +77,68 @@ pub(crate) fn run_undo(ctx: &mut Ctx<'_>, record: &UndoRecord) {
         UndoRecord::Created { path, kind } => remove_created(ctx, path, *kind),
         UndoRecord::Removed { path, kind } => make_again(ctx, path, *kind),
         UndoRecord::Trashed { items } => restore(ctx, items),
-        UndoRecord::Restored { items } => trash_again(ctx, items),
+        UndoRecord::Restored { items } => trash_again(ctx, items, &mut Swaps::default()),
         UndoRecord::LinksMade { at } => link::undo_links(ctx, at),
         UndoRecord::LinksRemoved { links } => link::remake_links(ctx, links),
-        UndoRecord::Synced { steps, .. } => undo_sync(ctx, steps),
+        UndoRecord::Synced { steps, by, .. } => undo_sync(ctx, steps, *by),
     }
 }
 
-/// Undoes the `steps` of a sync, from the last: what was deleted comes back, the copies go to the trash,
-/// and then what they replaced has its place again. A copy that changed since stays (see
-/// [`undo_copy`]), and so what it replaced stays in the trash, with a failure of its own. The record has
-/// what was undone in the order it was, so that a redo goes the other way again.
+/// Undoes the `steps` of a sync, from the last: the copies go to the trash, what they replaced has its place
+/// again, and what was deleted comes back. A copy that changed since stays (see [`undo_copy`]), and so what
+/// it replaced stays in the trash. The record has what was undone in the order it was, so that a redo
+/// goes the other way again.
+///
+/// A copy and what it replaced change places in one step (see [`Swaps`]): wherever the undo stops, each name
+/// has a file. For the same reason nothing leaves its place for an item that cannot come back from the
+/// trash (see [`cannot_come_back`]): who empties it, to have the room, keeps the copies.
 ///
 /// An undo that was cut off begins anew. What gave way and has its place again is no copy, and stays.
 /// The record leaves out what this run gave its place without having taken the copy from there: a redo
 /// would take it away, and have nothing to put there.
-fn undo_sync(ctx: &mut Ctx<'_>, steps: &[UndoRecord]) {
+fn undo_sync(ctx: &mut Ctx<'_>, steps: &[UndoRecord], by: SyncedBy) {
+    let lost = cannot_come_back(ctx, steps);
     let back = with_their_places_again(ctx, steps);
     let mut skipped = 0;
     let left: Vec<UndoRecord> = steps
         .iter()
         .enumerate()
         .map(|(at, step)| {
-            let of_later = |path: &VPath| back.get(path).is_some_and(|before| *before < at);
-            let left = without(step.clone(), of_later);
+            let of_later = |places: &HashMap<VPath, usize>, path: &VPath| {
+                places.get(path).is_some_and(|before| *before < at)
+            };
+            let left = without(step.clone(), |path| of_later(&back, path));
             skipped += step.item_count() - left.item_count();
-            left
+            without(left, |path| of_later(&lost, path))
         })
         .collect();
     ctx.report.skipped += u64::try_from(skipped).unwrap_or(u64::MAX);
-    let totals: Vec<Totals> = left.iter().map(|step| counted(ctx, step)).collect();
+    let all = left.iter().map(|step| counted(ctx, step));
+    let all = all.fold(Totals::default(), Totals::and);
     let mut undone = Vec::new();
     // What this run did not undo of the steps it has been through.
     let mut stayed = HashSet::new();
+    // What had its turn with what came to its place, and what of it has that place again.
+    let (mut had, mut swapped) = (HashSet::new(), Vec::new());
     for (at, step) in left.iter().enumerate().rev() {
-        let others = totals.iter().enumerate().filter(|(other, _)| *other != at);
-        ctx.beside = others.fold(Totals::default(), |sum, (_, step)| sum.and(*step));
-        run_undo(ctx, step);
+        let step = without(step.clone(), |path| had.contains(path));
+        ctx.beside = less(all, counted(ctx, &step));
+        let mut swaps = Swaps::of(&step, &left[..at]);
+        match &step {
+            UndoRecord::Copied {
+                created,
+                overwritten,
+                at,
+                by: _,
+            } => undo_copy(ctx, created, *overwritten, *at, &mut swaps),
+            UndoRecord::Restored { items } => trash_again(ctx, items, &mut swaps),
+            step => run_undo(ctx, step),
+        }
         let did = ctx.report.undo.take();
         let places: HashSet<VPath> = did.iter().flat_map(places).cloned().collect();
+        let is_known = |item: &TrashedItem| places.contains(&item.original);
+        swapped.extend(swaps.back.into_iter().filter(is_known));
+        had.extend(swaps.gave_way.into_keys().cloned());
         undone.extend(did.map(|did| without(did, |path| stayed.contains(path))));
         if ctx.stopped != Stopped::No {
             break;
@@ -124,7 +147,45 @@ fn undo_sync(ctx: &mut Ctx<'_>, steps: &[UndoRecord]) {
         stayed.extend(all.filter(|path| !places.contains(*path)).cloned());
     }
     ctx.beside = Totals::default();
-    ctx.report.undo = sync::synced(undone);
+    undone.push(UndoRecord::Restored { items: swapped });
+    ctx.report.undo = sync::synced(by, undone);
+}
+
+/// What the undo of a sync puts in the places that its other items leave, each at once as they do. With
+/// all of them gone first, a name would be without a file wherever the undo stopped, or failed, between
+/// the two.
+#[derive(Default)]
+struct Swaps<'a> {
+    /// What is in the trash and comes back, by its place.
+    gave_way: HashMap<&'a VPath, &'a TrashedItem>,
+    /// What came back.
+    back: Vec<TrashedItem>,
+}
+
+impl<'a> Swaps<'a> {
+    /// What the steps `before` sent to the trash from the places that the undo of `step` empties.
+    fn of(step: &UndoRecord, before: &'a [UndoRecord]) -> Swaps<'a> {
+        let mut swaps = Swaps::default();
+        if !matches!(step, UndoRecord::Trashed { .. }) {
+            let emptied: HashSet<_> = places(step).into_iter().collect();
+            for step in before {
+                if let UndoRecord::Trashed { items } = step {
+                    let here = items.iter().filter(|it| emptied.contains(&it.original));
+                    swaps.gave_way.extend(here.map(|it| (&it.original, it)));
+                }
+            }
+        }
+        swaps
+    }
+}
+
+/// `all` without `some` of it.
+fn less(all: Totals, some: Totals) -> Totals {
+    Totals {
+        files: all.files.saturating_sub(some.files),
+        dirs: all.dirs.saturating_sub(some.dirs),
+        bytes: all.bytes.saturating_sub(some.bytes),
+    }
 }
 
 /// Where the items of `step` of a sync are, or were.
@@ -166,6 +227,37 @@ fn with_their_places_again(ctx: &Ctx<'_>, steps: &[UndoRecord]) -> HashMap<VPath
         later.extend(places(step));
     }
     back
+}
+
+/// The items of `steps` that cannot come back from the trash, each with the number of its step.
+fn cannot_come_back(ctx: &Ctx<'_>, steps: &[UndoRecord]) -> HashMap<VPath, usize> {
+    let mut lost = HashMap::new();
+    for (at, step) in steps.iter().enumerate() {
+        if let UndoRecord::Trashed { items } = step {
+            let gone = |item: &&TrashedItem| !can_come_back(ctx, item) && !is_back(ctx, item);
+            let gone = items.iter().filter(gone);
+            lost.extend(gone.map(|item| (item.original.clone(), at)));
+        }
+    }
+    lost
+}
+
+/// Whether the trash still has `item`, or nobody can tell while its drive is gone.
+fn can_come_back(ctx: &Ctx<'_>, item: &TrashedItem) -> bool {
+    let (Some(location), Ok(provider)) = (&item.location, ctx.provider(&item.original)) else {
+        return false;
+    };
+    let is_it = match &item.stamp {
+        Some(sent) => check_sent(&*provider, location, sent),
+        None => provider.stat(location).map(drop).at(Stage::Undo),
+    };
+    is_it.map_or_else(
+        |failed| {
+            let is_gone = failed.cause.kind() == ErrorKind::NotFound && ctx.all_there();
+            failed.reason.is_none() && !is_gone
+        },
+        |()| true,
+    )
 }
 
 /// Whether the trash has `item` no more, and it is at its original place: an undo that was cut off has
@@ -253,8 +345,14 @@ fn warn_overwritten(ctx: &mut Ctx<'_>, overwritten: u64, job: &str) {
 /// fails as `Stage::Delete` with the trash's error (`TrashRefused`) and stays. Only the user may
 /// have such copies deleted for good, through a job of their own; the engine keeps the record of
 /// an undo that changed nothing meanwhile. The undo's record puts back what went to the trash
-/// (`UndoRecord::Trashed`); `None` when nothing did.
-fn undo_copy(ctx: &mut Ctx<'_>, created: &[CreatedItem], overwritten: u64, at: Option<SystemTime>) {
+/// (`UndoRecord::Trashed`); `None` when nothing did. See [`trash_item`] for `swaps`.
+fn undo_copy(
+    ctx: &mut Ctx<'_>,
+    created: &[CreatedItem],
+    overwritten: u64,
+    at: Option<SystemTime>,
+    swaps: &mut Swaps<'_>,
+) {
     let mut totals = Totals::default();
     for item in created {
         count(&mut totals, item.is_dir);
@@ -263,10 +361,15 @@ fn undo_copy(ctx: &mut Ctx<'_>, created: &[CreatedItem], overwritten: u64, at: O
     warn_overwritten(ctx, overwritten, "copy");
     let mut trashed = Vec::new();
     for item in created {
-        let check = |ctx: &Ctx<'_>, provider: &dyn Provider, now: &Entry| {
-            check_copied(ctx, provider, item, now, at)
+        let changed = if swaps.gave_way.contains_key(&item.path) {
+            FailureReason::ChangedSinceReplaced
+        } else {
+            FailureReason::ChangedSinceCopy
         };
-        if trash_item(ctx, &item.path, check, &mut trashed).is_break() {
+        let check = |ctx: &Ctx<'_>, provider: &dyn Provider, now: &Entry| {
+            check_copied(ctx, provider, item, now, at, &changed)
+        };
+        if trash_item(ctx, &item.path, check, &mut trashed, swaps).is_break() {
             break;
         }
     }
@@ -278,7 +381,7 @@ fn undo_copy(ctx: &mut Ctx<'_>, created: &[CreatedItem], overwritten: u64, at: O
 /// Checks that `item`, which a copy made and `stat` now finds as `now`, is still as the copy
 /// left it, the copy's time being `at` (see `copies::as_left`, which the delete of copies and
 /// a window's look at copies use too). Anything else, or anything that cannot be told, fails as
-/// [`left`] with "changed after it was copied" (`ChangedSinceCopy`). A folder under it that
+/// [`left`] with "changed after it was copied" (`changed`). A folder under it that
 /// cannot be listed fails as `Stage::Undo` with the listing's error, and a cancel of the job
 /// stops the look.
 fn check_copied(
@@ -287,16 +390,18 @@ fn check_copied(
     item: &CreatedItem,
     now: &Entry,
     at: Option<SystemTime>,
+    changed: &FailureReason,
 ) -> Result<(), Failed> {
     let cancel = ctx.env.control.cancel_token();
     // An undo looks at everything the copy made, however much that is.
     let mut budget = usize::MAX;
     match copies::as_left(provider, item, now, at, &cancel, &mut budget) {
         Ok(Compared::Same) => Ok(()),
-        Ok(_) => {
-            let reason = FailureReason::ChangedSinceCopy;
-            Err(left(&item.path, "changed after it was copied", reason))
-        }
+        Ok(_) => Err(left(
+            &item.path,
+            "changed after it was copied",
+            changed.clone(),
+        )),
         Err(error) => Err(Failed::new(Stage::Undo, error)),
     }
 }
@@ -308,45 +413,116 @@ fn check_copied(
 /// the item stays: a trash never turns into a permanent delete. A provider that deleted it for
 /// good instead is a `Stage::Delete` warning (`DeletedNotTrashed`). `Break` once the job is
 /// cancelled.
+///
+/// When something of `swaps` had that place before, it comes back in the same step. If it does not, the step
+/// fails, and the item comes back from the trash itself.
 fn trash_item<'e>(
     ctx: &mut Ctx<'e>,
     path: &VPath,
     check: impl Fn(&Ctx<'e>, &dyn Provider, &Entry) -> Result<(), Failed>,
     trashed: &mut Vec<TrashedItem>,
+    swaps: &mut Swaps<'_>,
 ) -> ControlFlow<()> {
-    let sent = ctx.attempt(ERRORS, Some(path), None, |ctx| {
+    let gave_way = swaps.gave_way.get(path).copied();
+    // It is in the trash already when the drive went before the other one came.
+    let mut went = None;
+    let done = ctx.attempt(ERRORS, Some(path), None, |ctx| {
         ctx.check().at(Stage::Undo)?;
         let provider = ctx.provider(path).at(Stage::Undo)?;
+        if went.is_none() {
+            went = Went::send(ctx, &*provider, path, &check)?;
+        }
+        let comes = |item: &TrashedItem| {
+            let is_dir = is_dir_at(ctx, item.location.as_ref());
+            let back = put_back(ctx, item);
+            if back.is_err()
+                && went
+                    .as_ref()
+                    .is_some_and(|it| it.give_back(&*provider, path))
+            {
+                went = None;
+            }
+            back.map(|now| (is_dir, now))
+        };
+        gave_way.map(comes).transpose()
+    });
+    let done = match done {
+        Attempt::Done(back) => Some(back),
+        Attempt::Stop if went.is_none() => return ControlFlow::Break(()),
+        Attempt::Skipped | Attempt::Stop => None,
+    };
+    match went {
+        Some(Went {
+            deleted,
+            is_dir,
+            stamp,
+        }) => {
+            match deleted {
+                Deleted::Trashed { location } => trashed.push(TrashedItem {
+                    original: path.clone(),
+                    location,
+                    stamp,
+                }),
+                // A provider that breaks its promise: the item is gone, but no redo brings it back.
+                Deleted::Permanently => ctx.warn(deleted_not_trashed(path), Some(path), None),
+            }
+            ctx.item_done(!is_dir, is_dir);
+        }
+        None if done.is_some() => ctx.report.skipped += 1,
+        None => {}
+    }
+    if let (Some(item), Some(Some((is_dir, now)))) = (gave_way, done) {
+        swaps.back.push(item.clone());
+        came_back(ctx, &item.original, is_dir, now);
+    }
+    if ctx.stopped == Stopped::No {
+        ControlFlow::Continue(())
+    } else {
+        ControlFlow::Break(())
+    }
+}
+
+/// An item that an undo has sent to the trash.
+struct Went {
+    deleted: Deleted,
+    is_dir: bool,
+    stamp: Option<TrashStamp>,
+}
+
+impl Went {
+    /// Sends the item at `path` to the trash once `check` has passed; `None` when nothing is there.
+    fn send<'e>(
+        ctx: &mut Ctx<'e>,
+        provider: &dyn Provider,
+        path: &VPath,
+        check: impl Fn(&Ctx<'e>, &dyn Provider, &Entry) -> Result<(), Failed>,
+    ) -> Result<Option<Went>, Failed> {
         let now = match provider.stat(path) {
             Ok(now) => now,
             Err(error) if ctx.is_gone(&error) => return Ok(None),
+            // It went with the folder it was in, and the file which that had replaced is back.
+            Err(error) if error.kind() == ErrorKind::NotADirectory => return Ok(None),
             Err(error) => return Err(Failed::new(Stage::Undo, error)),
         };
-        check(ctx, &*provider, &now)?;
+        check(ctx, provider, &now)?;
         ctx.working_on(path);
-        let deleted = trash_one(&*provider, path)?;
-        let stamp = sent_stamp(&*provider, &deleted);
-        Ok(Some((deleted, now.kind == EntryKind::Dir, stamp)))
-    });
-    match sent {
-        Attempt::Done(Some((Deleted::Trashed { location }, is_dir, stamp))) => {
-            trashed.push(TrashedItem {
-                original: path.clone(),
-                location,
-                stamp,
-            });
-            ctx.item_done(!is_dir, is_dir);
-        }
-        // A provider that breaks its promise: the item is gone, but no redo brings it back.
-        Attempt::Done(Some((Deleted::Permanently, is_dir, _))) => {
-            ctx.warn(deleted_not_trashed(path), Some(path), None);
-            ctx.item_done(!is_dir, is_dir);
-        }
-        Attempt::Done(None) => ctx.report.skipped += 1,
-        Attempt::Skipped => {}
-        Attempt::Stop => return ControlFlow::Break(()),
+        let deleted = trash_one(provider, path)?;
+        Ok(Some(Went {
+            stamp: sent_stamp(provider, &deleted),
+            deleted,
+            is_dir: now.kind == EntryKind::Dir,
+        }))
     }
-    ControlFlow::Continue(())
+
+    /// Puts the item back at `path`, and says whether it did.
+    fn give_back(&self, provider: &dyn Provider, path: &VPath) -> bool {
+        match &self.deleted {
+            Deleted::Trashed {
+                location: Some(location),
+            } => provider.restore_trashed(location, path).is_ok(),
+            _ => false,
+        }
+    }
 }
 
 /// Undoes a move, in three steps:
@@ -665,35 +841,14 @@ fn restore(ctx: &mut Ctx<'_>, items: &[TrashedItem]) {
     let mut restored = Vec::new();
     for (item, is_dir) in items.iter().zip(kinds) {
         let original = &item.original;
-        let put_back = ctx.attempt(ERRORS, item.location.as_ref(), Some(original), |ctx| {
+        let back = ctx.attempt(ERRORS, item.location.as_ref(), Some(original), |ctx| {
             ctx.check().at(Stage::Undo)?;
-            let Some(location) = &item.location else {
-                let error = Error::Unsupported(format!("trash location of {original} is unknown"));
-                let reason = FailureReason::TrashLocationUnknown;
-                return Err(Failed::refused(Stage::Undo, error, reason));
-            };
-            let provider = ctx.provider(original).at(Stage::Undo)?;
-            ctx.working_on(original);
-            let sent = item.stamp.as_ref();
-            let is_it = sent.map_or(Ok(()), |sent| check_sent(&*provider, location, sent));
-            let put =
-                is_it.and_then(|()| provider.restore_trashed(location, original).at(Stage::Undo));
-            match put {
-                Err(failed) if failed.cause.kind() == ErrorKind::NotFound && is_back(ctx, item) => {
-                    Ok(false)
-                }
-                put => put.map(|()| true),
-            }
+            put_back(ctx, item)
         });
-        match put_back {
+        match back {
             Attempt::Done(now) => {
                 restored.push(item.clone());
-                ctx.report.outputs.push(original.clone());
-                if now {
-                    ctx.item_done(!is_dir, is_dir);
-                } else {
-                    ctx.report.skipped += 1;
-                }
+                came_back(ctx, original, is_dir, now);
             }
             Attempt::Skipped => {}
             Attempt::Stop => break,
@@ -704,12 +859,55 @@ fn restore(ctx: &mut Ctx<'_>, items: &[TrashedItem]) {
     }
 }
 
+/// Puts `item` back from the trash, for [`restore`]: `false` when it was back already.
+fn put_back(ctx: &mut Ctx<'_>, item: &TrashedItem) -> Result<bool, Failed> {
+    let original = &item.original;
+    let Some(location) = &item.location else {
+        let error = Error::Unsupported(format!("trash location of {original} is unknown"));
+        let reason = FailureReason::TrashLocationUnknown;
+        return Err(Failed::refused(Stage::Undo, error, reason));
+    };
+    let provider = ctx.provider(original).at(Stage::Undo)?;
+    ctx.working_on(original);
+    let sent = item.stamp.as_ref();
+    let is_it = sent.map_or(Ok(()), |sent| check_sent(&*provider, location, sent));
+    let put = is_it.and_then(|()| provider.restore_trashed(location, original).at(Stage::Undo));
+    match put {
+        Err(failed) if failed.cause.kind() == ErrorKind::NotFound && is_back(ctx, item) => {
+            Ok(false)
+        }
+        put => put.map(|()| true),
+    }
+}
+
+/// Counts the item that has its place `original` again, `now` or since before.
+fn came_back(ctx: &mut Ctx<'_>, original: &VPath, is_dir: bool, now: bool) {
+    ctx.report.outputs.push(original.clone());
+    if now {
+        ctx.item_done(!is_dir, is_dir);
+    } else {
+        ctx.report.skipped += 1;
+    }
+}
+
 /// Checks that the item at `location` in the trash is the one the job sent there, by the stamp
 /// `sent` it had then (see `TrashedItem::stamp`): another item that took the name since, or an
 /// item the provider can no longer tell, fails as `Stage::Undo` with `TrashItemChanged`, and
 /// nothing is moved. A missing item fails with the provider's `NotFound`.
+///
+/// Whatever is done to one name of a file, as when it leaves the trash, sets the time at which all of
+/// them last changed state. So that time says nothing where the rest tells the item for certain: by
+/// its number and the trash's record of it, and on macOS, which keeps none, by its number, which is
+/// not given out again there.
 fn check_sent(provider: &dyn Provider, location: &VPath, sent: &TrashStamp) -> Result<(), Failed> {
-    match provider.trash_stamp(location).at(Stage::Undo)? {
+    let is_known = sent.record.is_some() || cfg!(target_os = "macos");
+    let told = |mut now: TrashStamp| {
+        if sent.identity.is_some() && is_known {
+            now.changed = sent.changed;
+        }
+        now
+    };
+    match provider.trash_stamp(location).at(Stage::Undo)?.map(told) {
         Some(now) if now == *sent => Ok(()),
         _ => {
             let error = location.as_local().map_or_else(
@@ -729,7 +927,7 @@ fn check_sent(provider: &dyn Provider, location: &VPath, sent: &TrashStamp) -> R
 /// trash again, as [`trash_item`] does, whatever it holds now: the trash keeps it. The plan
 /// counts each item by what is at its place (a file when that cannot be told). The undo's
 /// record puts back what went (`UndoRecord::Trashed`); `None` when nothing did.
-fn trash_again(ctx: &mut Ctx<'_>, items: &[TrashedItem]) {
+fn trash_again(ctx: &mut Ctx<'_>, items: &[TrashedItem], swaps: &mut Swaps<'_>) {
     let mut totals = Totals::default();
     for item in items {
         count(&mut totals, is_dir_at(ctx, Some(&item.original)));
@@ -738,7 +936,7 @@ fn trash_again(ctx: &mut Ctx<'_>, items: &[TrashedItem]) {
     let mut trashed = Vec::new();
     for item in items {
         let anything = |_: &Ctx<'_>, _: &dyn Provider, _: &Entry| Ok(());
-        if trash_item(ctx, &item.original, anything, &mut trashed).is_break() {
+        if trash_item(ctx, &item.original, anything, &mut trashed, swaps).is_break() {
             break;
         }
     }

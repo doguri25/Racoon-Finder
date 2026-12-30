@@ -201,6 +201,7 @@ impl LanePolicy for DefaultLanes {
             | JobSpec::DeleteCopies(_)
             | JobSpec::Pack(_)
             | JobSpec::Sync(_)
+            | JobSpec::Dedupe(_)
             | JobSpec::ComposeNames { .. }
             | JobSpec::RestoreFromTrash { .. }
             | JobSpec::DeleteFromTrash { .. }

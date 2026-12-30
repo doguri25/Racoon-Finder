@@ -5303,6 +5303,7 @@ dependencies = [
 name = "rf-sync"
 version = "0.12.1"
 dependencies = [
+ "blake3",
  "proptest",
  "rf-core",
  "rf-vfs",

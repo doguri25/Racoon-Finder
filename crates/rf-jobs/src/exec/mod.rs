@@ -4,6 +4,7 @@ mod ahead;
 mod away;
 mod check;
 mod compose;
+mod dedupe;
 mod delete;
 mod desk;
 mod file;
@@ -256,6 +257,7 @@ fn run(ctx: &mut Ctx<'_>, spec: &JobSpec) {
         JobSpec::MakeLink { links } => link::run_make_links(ctx, links),
         JobSpec::Pack(pack) => pack::run_pack(ctx, pack),
         JobSpec::Sync(sync) => sync::run_sync(ctx, sync),
+        JobSpec::Dedupe(dedupe) => dedupe::run_dedupe(ctx, dedupe),
         JobSpec::Undo(record) => undo::run_undo(ctx, record),
         JobSpec::RestoreFromTrash { items } => trash::run_restore(ctx, items),
         JobSpec::DeleteFromTrash { items } => trash::run_delete(ctx, items),

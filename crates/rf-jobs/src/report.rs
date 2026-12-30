@@ -14,8 +14,8 @@ use crate::copies::CopyFound;
 use crate::id::JobId;
 use crate::preflight::{Issue, IssueKind};
 use crate::spec::{
-    ConflictPolicy, DeleteCopiesSpec, DeleteSpec, JobKind, JobSpec, NewName, SymlinkMode, SyncSpec,
-    TransferItem, TransferMode, TransferSpec,
+    Alike, ConflictPolicy, DedupeSpec, DeleteCopiesSpec, DeleteSpec, JobKind, JobSpec, NewName,
+    SymlinkMode, SyncSpec, TransferItem, TransferMode, TransferSpec,
 };
 use crate::undo::{MovedItem, UndoRecord};
 
@@ -194,7 +194,8 @@ pub enum FailureReason {
     /// kept, because it cannot be told whether it is the target folder under another path.
     CannotTellOwnFolder,
     /// `Read` (a move) or `Delete`, `Unsupported`: a folder inside the walk is on another volume
-    /// (a mount point) and is never entered.
+    /// (a mount point) and is never entered. `Write`: a file cannot become a hard link of one on another
+    /// volume.
     OtherVolume,
     /// `Delete`, `Unsupported`: the trash refused the item, or there is none here; the item
     /// stays, and is never deleted for good instead.
@@ -210,6 +211,9 @@ pub enum FailureReason {
     Overwritten,
     /// `Undo`, `Unsupported`: an item a copy made changed after the copy, and is left in place.
     ChangedSinceCopy,
+    /// The same of an item that came in the place of another one, of a sync or as a hard link. The other one
+    /// stays in the trash.
+    ChangedSinceReplaced,
     /// `Delete`, `Unsupported`: a copy that a delete of copies (`JobSpec::DeleteCopies`) was to
     /// delete for good is not as its copy job left it, its original no longer holds everything
     /// it holds, or either cannot be told; how each was found is given. It is left in place.
@@ -225,6 +229,17 @@ pub enum FailureReason {
     /// A sync would have deleted the item for good, and not everything that it was to copy came: what did
     /// not may be nowhere else.
     KeptForWhatDidNotCome,
+    /// `Delete`, `Unsupported`: a file that was to give way to one alike is not what was found any more,
+    /// and is left as it is.
+    ChangedSinceFound,
+    /// `Delete`, `Unsupported`: the file that was to stay of some alike is gone, is not what was found any
+    /// more, or is the very file that was to give way, by another path. The other is left as it is.
+    NoneWouldBeLeft,
+    /// A file that was to give way to one alike is in the trash, no link has come to its name, and it could
+    /// not go back there.
+    OnlyInTrash,
+    /// `Write`: the file has as many names as its disk lets one have.
+    NoMoreNames,
     /// `Undo`, `Unsupported`: an item a create job made is no longer of the kind it made, and is
     /// left in place.
     ChangedSinceCreated,
@@ -311,10 +326,15 @@ impl FailureReason {
             Self::ChangedWhileDeleted => "changed_while_deleted",
             Self::Overwritten => "overwritten",
             Self::ChangedSinceCopy => "changed_since_copy",
+            Self::ChangedSinceReplaced => "changed_since_replaced",
             Self::CopyKept(_) => "copy_kept",
             Self::CopyPartlyDeleted => "copy_partly_deleted",
             Self::ChangedSinceCompared => "changed_since_compared",
             Self::KeptForWhatDidNotCome => "kept_for_what_did_not_come",
+            Self::ChangedSinceFound => "changed_since_found",
+            Self::NoneWouldBeLeft => "none_would_be_left",
+            Self::OnlyInTrash => "only_in_trash",
+            Self::NoMoreNames => "no_more_names",
             Self::ChangedSinceCreated => "changed_since_created",
             Self::NotEmpty => "not_empty",
             Self::TrashLocationUnknown => "trash_location_unknown",
@@ -613,6 +633,10 @@ impl JobReport {
 /// - Links retry each link that failed, as asked.
 /// - A sync does again what failed of it, a folder that goes whole with all that is below it: what is
 ///   there already is passed over. What was not as the comparison saw it is not tried again.
+/// - A job that leaves one of the files alike tries again each other one that failed, but not one that
+///   is not what was found any more, or whose file that stays is not. The retry is
+///   `DedupeSpec::resumed`: where a link could not be put in the place of a file, that may not have come
+///   back from the trash.
 /// - Many names, and the undo of them, retry each name that was not given or given back, but not of an
 ///   item that was not there.
 /// - A rename, a create, an archive or any other undo is retried as it was asked, when it has any failure.
@@ -632,6 +656,7 @@ pub fn retry_spec(original: &JobSpec, failed: &[ItemFailure]) -> Option<JobSpec>
         JobSpec::DeleteCopies(spec) => retry_delete_copies(spec, failed),
         JobSpec::MakeLink { links } => retry_links(links, failed),
         JobSpec::Sync(spec) => retry_sync(spec, failed),
+        JobSpec::Dedupe(spec) => retry_dedupe(spec, failed),
         JobSpec::RestoreFromTrash { items } => {
             let items: Vec<_> = items
                 .iter()
@@ -740,6 +765,31 @@ fn retry_sync(spec: &SyncSpec, failed: &[ItemFailure]) -> Option<JobSpec> {
     })))
 }
 
+/// The files of `spec` that did not give way and can be tried again, each group with the one that stays.
+fn retry_dedupe(spec: &DedupeSpec, failed: &[ItemFailure]) -> Option<JobSpec> {
+    let failed: HashSet<_> = failed
+        .iter()
+        .filter(|failure| retry_helps(failure, SymlinkMode::CopyLink, false))
+        .filter_map(|failure| failure.source.as_ref())
+        .collect();
+    let left = |alike: &Alike| {
+        let go = alike.go.iter().filter(|go| failed.contains(&go.path));
+        let go: Vec<_> = go.cloned().collect();
+        (!go.is_empty()).then(|| Alike {
+            keep: alike.keep.clone(),
+            go,
+        })
+    };
+    let alike: Vec<_> = spec.alike.iter().filter_map(left).collect();
+    (!alike.is_empty()).then(|| {
+        JobSpec::Dedupe(Box::new(DedupeSpec {
+            alike,
+            resumed: true,
+            ..*spec
+        }))
+    })
+}
+
 /// The links that failed: each one a failure names by its target (the source) and its place
 /// (the target).
 fn retry_links(links: &[(VPath, VPath, LinkKind)], failed: &[ItemFailure]) -> Option<JobSpec> {
@@ -785,6 +835,9 @@ fn retry_links(links: &[(VPath, VPath, LinkKind)], failed: &[ItemFailure]) -> Op
 /// - `UnseenThere`: what would not show in the archive.
 /// - `ArchiveReadOnly`: an item of an archive that cannot be changed.
 /// - `ChangedSinceCompared`: what is not as the comparison saw it.
+/// - `ChangedSinceFound` and `NoneWouldBeLeft`: a file alike that is not what was found, or whose file that
+///   stays is not.
+/// - `NoMoreNames`: a file that can have no other hard link.
 fn retry_helps(failure: &ItemFailure, symlinks: SymlinkMode, takes_away: bool) -> bool {
     match failure.reason {
         Some(
@@ -796,9 +849,14 @@ fn retry_helps(failure: &ItemFailure, symlinks: SymlinkMode, takes_away: bool) -
             | FailureReason::UnseenThere
             | FailureReason::ArchiveReadOnly
             | FailureReason::ChangedSinceCompared
+            | FailureReason::ChangedSinceFound
+            | FailureReason::NoneWouldBeLeft
+            | FailureReason::NoMoreNames
             | FailureReason::NotARegularFile,
         ) => false,
         Some(FailureReason::TooDeep) => !takes_away && symlinks != SymlinkMode::Follow,
+        // Unless it is there since the file that stays is not what was found.
+        Some(FailureReason::OnlyInTrash) => failure.kind != ErrorKind::Unsupported,
         _ => true,
     }
 }
@@ -1156,6 +1214,12 @@ mod tests {
             (FailureReason::TempLeftBehind, "temp_left_behind"),
             (FailureReason::CopyKept(CopyFound::SAME), "copy_kept"),
             (FailureReason::CopyPartlyDeleted, "copy_partly_deleted"),
+            (
+                FailureReason::ChangedSinceReplaced,
+                "changed_since_replaced",
+            ),
+            (FailureReason::OnlyInTrash, "only_in_trash"),
+            (FailureReason::NoMoreNames, "no_more_names"),
             (
                 FailureReason::Issue(IssueKind::ReservedName),
                 "reserved_name",

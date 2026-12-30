@@ -1148,6 +1148,7 @@ export component CompareWindow inherits Window {
             }
             accessible-role: list-item;
             accessible-label: self.at < root.choices.length ? root.choices[self.at].title : "";
+            accessible-description: self.at < root.choices.length ? root.choices[self.at].keys : "";
             key-pressed(event) => {
                 if (event.text == Key.DownArrow) {
                     self.at = DialogKeys.cycle(self.at, 1, root.choices.length);

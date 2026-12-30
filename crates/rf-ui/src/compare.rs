@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use rf_core::VPath;
-use rf_jobs::{JobId, JobReport, JobSpec, JobState, Outcome, UndoRecord};
+use rf_jobs::{JobId, JobReport, JobSpec, JobState, Outcome, SyncedBy, UndoRecord};
 use rf_sync::{Choice, Compared, Mode, Offers, Plan, Refused, Side, Stage, Sums, Work};
 
 use crate::keys::CompareKey;
@@ -533,7 +533,11 @@ impl Comparing {
             JobSpec::Sync(sync) => {
                 self.is_of(&sync.left, &sync.right) || self.is_of(&sync.right, &sync.left)
             }
-            JobSpec::Undo(UndoRecord::Synced { steps, .. }) => {
+            JobSpec::Undo(UndoRecord::Synced {
+                steps,
+                by: SyncedBy::Sync,
+                ..
+            }) => {
                 let first = steps.iter().find_map(|step| step.paths()?.first().copied());
                 first.is_some_and(|path| {
                     path.starts_with(&self.left) || path.starts_with(&self.right)

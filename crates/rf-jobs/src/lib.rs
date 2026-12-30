@@ -48,12 +48,12 @@ pub use resolver::{
 };
 pub use rf_platform::LinkKind;
 pub use spec::{
-    ConflictPolicy, CopyOf, CreateKind, DeleteCopiesSpec, DeleteMethod, DeleteSpec, ErrorPolicy,
-    FolderNames, JobKind, JobSpec, KnownVolume, NewName, PackSpec, Partial, Resumes, Ring,
-    SymlinkMode, SyncSpec, TransferItem, TransferMode, TransferOptions, TransferSpec, Unswept,
-    Verify,
+    Alike, ConflictPolicy, CopyOf, CreateKind, DedupeAct, DedupeSpec, DeleteCopiesSpec,
+    DeleteMethod, DeleteSpec, ErrorPolicy, FolderNames, JobKind, JobSpec, KnownVolume, NewName,
+    PackSpec, Partial, Resumes, Ring, SymlinkMode, SyncSpec, TransferItem, TransferMode,
+    TransferOptions, TransferSpec, Unswept, Verify,
 };
 pub use undo::{
-    CopiedBy, CreatedItem, HistoryOrder, MovedItem, TrashedItem, UNDO_LIMIT, UndoHistory,
+    CopiedBy, CreatedItem, HistoryOrder, MovedItem, SyncedBy, TrashedItem, UNDO_LIMIT, UndoHistory,
     UndoRecord,
 };

@@ -19,7 +19,7 @@ fn two_folders(items: &[(VPath, &Entry)]) -> Option<(VPath, VPath)> {
     (folders && on_disks).then(|| (first.clone(), second.clone()))
 }
 
-fn is_on_a_disk(path: &VPath) -> bool {
+pub(super) fn is_on_a_disk(path: &VPath) -> bool {
     path.scheme() == Scheme::Local
 }
 

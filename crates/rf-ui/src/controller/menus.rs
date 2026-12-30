@@ -653,6 +653,7 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
         "same-folder" => shortcuts.get_same_folder(),
         "sync-navigation" => shortcuts.get_sync_navigation(),
         "compare-folders" => shortcuts.get_compare_folders(),
+        "find-dups" => shortcuts.get_find_dups(),
         "move-tab-left" => shortcuts.get_move_tab_left(),
         "move-tab-right" => shortcuts.get_move_tab_right(),
         "reopen-tab" => shortcuts.get_reopen_tab(),
@@ -718,6 +719,7 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         pdf: menu.get_pdf(),
         joins: menu.get_joins(),
         compares: menu.get_compares(),
+        dups: menu.get_dups(),
         shares: menu.get_shares(),
         links: menu
             .get_links()

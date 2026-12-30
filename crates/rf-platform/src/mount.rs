@@ -14,12 +14,15 @@ pub struct Mount {
     root: PathBuf,
     id: String,
     lasts: bool,
+    numbers_last: bool,
 }
 
 /// What tells a volume from any other, and whether it will still do so once the system starts anew.
 struct Identity {
     id: String,
     lasts: bool,
+    /// See [`Mount::numbers_last`].
+    numbers_last: bool,
 }
 
 impl Mount {
@@ -29,6 +32,16 @@ impl Mount {
             root: root.into(),
             id: id.into(),
             lasts: true,
+            numbers_last: true,
+        }
+    }
+
+    /// The same volume, as one whose files are given new numbers.
+    #[must_use]
+    pub fn of_passing_numbers(self) -> Mount {
+        Mount {
+            numbers_last: false,
+            ..self
         }
     }
 
@@ -39,8 +52,17 @@ impl Mount {
     /// It asks the volume, so it takes as long as that takes to answer.
     pub fn of(path: &Path) -> io::Result<Mount> {
         let root = imp::root_of(path)?;
-        let Identity { id, lasts } = imp::identity(&root)?;
-        Ok(Mount { root, id, lasts })
+        let Identity {
+            id,
+            lasts,
+            numbers_last,
+        } = imp::identity(&root)?;
+        Ok(Mount {
+            root,
+            id,
+            lasts,
+            numbers_last,
+        })
     }
 
     /// The top folder of the volume.
@@ -58,6 +80,13 @@ impl Mount {
     /// was given none when it was made is told by the number of its device, which may be another then.
     pub fn lasts(&self) -> bool {
         self.lasts
+    }
+
+    /// Whether a file of the volume that nobody touches keeps the number it is known by (`FileId`) for as
+    /// long as the volume is mounted. Linux makes the numbers up for a FAT or exFAT disk and for the
+    /// file system of a program (`sshfs`), and gives a file another one once it has forgotten it.
+    pub fn numbers_last(&self) -> bool {
+        self.numbers_last
     }
 
     /// Whether the volume is there: its top folder answers, and is of this volume. Where a volume was
@@ -115,6 +144,7 @@ mod imp {
         Ok(Identity {
             id: format!("{:x}", rustix::fs::statvfs(root)?.f_fsid),
             lasts: false,
+            numbers_last: true,
         })
     }
 
@@ -127,6 +157,7 @@ mod imp {
         let given = uuid_of(Path::new(&source));
         Ok(Identity {
             lasts: given.is_some() || !source.starts_with("/dev/"),
+            numbers_last: super::numbers_last_on(&kind),
             id: format!("{kind} {}", given.unwrap_or(source)),
         })
     }
@@ -164,16 +195,20 @@ mod imp {
     #[cfg(target_os = "macos")]
     pub(super) fn identity(root: &Path) -> io::Result<Identity> {
         fs::metadata(root)?;
-        let lasts = true;
+        let named = |id| Identity {
+            id,
+            lasts: true,
+            numbers_last: true,
+        };
         if let Some(id) = uuid_of(root) {
-            return Ok(Identity { id, lasts });
+            return Ok(named(id));
         }
         // A network folder has none, and is known by its address (`//user@server/share`).
         let from = source(root)?;
         if from.starts_with("/dev/") {
             return numbered(root);
         }
-        Ok(Identity { id: from, lasts })
+        Ok(named(from))
     }
 
     /// What the volume `path` is on is mounted from.
@@ -293,8 +328,15 @@ mod imp {
         Ok(Identity {
             id: format!("{name} {serial:08x}"),
             lasts: true,
+            numbers_last: true,
         })
     }
+}
+
+/// [`Mount::numbers_last`] of a file system of this `kind` on Linux.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn numbers_last_on(kind: &str) -> bool {
+    !(["vfat", "msdos", "exfat"].contains(&kind) || kind.starts_with("fuse."))
 }
 
 /// The kind of file system the device `major:minor` is mounted as, and from what, in the lines of
@@ -369,5 +411,16 @@ bad line
         );
         assert_eq!(mounted_from(mounts, (0, 52)), None);
         assert_eq!(mounted_from(mounts, (8, 1)), None);
+        for (kind, last) in [
+            ("ext4", true),
+            ("ntfs3", true),
+            ("fuseblk", true),
+            ("cifs", true),
+            ("vfat", false),
+            ("exfat", false),
+            ("fuse.sshfs", false),
+        ] {
+            assert_eq!(numbers_last_on(kind), last, "{kind}");
+        }
     }
 }

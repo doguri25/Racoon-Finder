@@ -174,7 +174,7 @@ macro_rules! area {
 }
 
 /// The areas, each a file in every language's folder (a test holds the folders to this list).
-const AREAS: [(&str, &str, &str); 32] = [
+const AREAS: [(&str, &str, &str); 33] = [
     area!("appmenu"),
     area!("archive"),
     area!("batch"),
@@ -183,6 +183,7 @@ const AREAS: [(&str, &str, &str); 32] = [
     area!("conflict"),
     area!("deep"),
     area!("drop"),
+    area!("dups"),
     area!("errors"),
     area!("format"),
     area!("history"),
@@ -1619,6 +1620,7 @@ mod tests {
             "words.rs",
             "words/batch.rs",
             "words/compare.rs",
+            "words/dups.rs",
             "format.rs",
         ] {
             let source = std::fs::read_to_string(src.join(file)).expect("a Rust file");
@@ -2200,7 +2202,7 @@ mod tests {
 
     /// The window components and the function of `ui_bridge` that alone makes each, with its
     /// words: a global is per window, so a window made any other way would show no words.
-    const MADE_BY: [(&str, &str); 8] = [
+    const MADE_BY: [(&str, &str); 9] = [
         ("MainWindow", "new_main_window"),
         ("NoticeWindow", "new_notice_window"),
         ("JobWindow", "new_job_window"),
@@ -2208,6 +2210,7 @@ mod tests {
         ("TextWindow", "new_text_window"),
         ("PdfWindow", "new_pdf_window"),
         ("CompareWindow", "new_compare_window"),
+        ("DupsWindow", "new_dups_window"),
         ("JobTray", "new_job_tray"),
     ];
 
@@ -2257,7 +2260,7 @@ mod tests {
             found.is_empty(),
             "windows made without their words (call ui_bridge::{{new_main_window, \
              new_notice_window, new_job_window, new_photo_window, new_text_window, \
-             new_pdf_window, new_compare_window, new_job_tray}}): {found:#?}"
+             new_pdf_window, new_compare_window, new_dups_window, new_job_tray}}): {found:#?}"
         );
         assert_eq!(makers, MADE_BY.len());
     }
@@ -2402,7 +2405,10 @@ mod tests {
 
     /// What English messages say that is the name of a menu, an item or a button, but is not:
     /// the message, and the key of the title its words happen to be.
-    const NOT_A_MENU_NAME: [(&str, &str); 15] = [
+    const NOT_A_MENU_NAME: [(&str, &str); 17] = [
+        // Files alike, and where they are: not the item of the tab's menu, not the column.
+        ("dups-window-title", "tab-duplicate"),
+        ("dups-keep-shortest", "column-path"),
         // The name and the extension themselves, not the columns of the list.
         ("batch-kind-extension", "column-extension"),
         ("batch-kind-name", "column-name"),

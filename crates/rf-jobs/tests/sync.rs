@@ -849,6 +849,55 @@ fn a_redo_that_was_cut_off_goes_on() {
     }
 }
 
+/// Who empties the trash keeps the copies: an undo takes none from a name that it has nothing else for.
+#[cfg(unix)]
+#[test]
+fn an_undo_of_a_sync_after_the_trash_was_emptied() {
+    let f = two();
+    let done = run_with_trash(&f, &job(&f, Mode::Mirror, true));
+    let after = both(&f);
+    std::fs::remove_dir_all(f.root.join("Trash")).unwrap();
+    let undone = run_with_trash(&f, &JobSpec::Undo(done.undo.expect("a record")));
+    assert_eq!(undone.outcome, Outcome::CompletedWithErrors);
+    let now = both(&f)[1].clone();
+    for name in ["newer.txt", "older.txt", "in/newer.txt"] {
+        assert_eq!(now[name], after[1][name], "{name}");
+    }
+}
+
+/// The undo of a sync is stopped at any of its looks at what gives way: each has a file at its name.
+#[cfg(unix)]
+#[test]
+fn a_stopped_undo_of_a_sync_leaves_a_file_at_every_name() {
+    let names = ["newer.txt", "older.txt", "in/newer.txt"];
+    for name in names {
+        for call in 0.. {
+            let f = two();
+            let done = run_with_trash(&f, &job(&f, Mode::Mirror, true));
+            let hold = Fault::HoldAtStat {
+                path: v(f.dst.join(name)),
+                call,
+            };
+            let undo = JobSpec::Undo(done.undo.expect("a record"));
+            let after = both(&f);
+            let Some(stopped) = stop_when_held(&with_trash(&f, vec![hold]), &undo) else {
+                assert!(call > 0);
+                break;
+            };
+            assert_eq!(stopped.failures, []);
+            let now = both(&f)[1].clone();
+            for name in names {
+                assert!(now.contains_key(name), "{call}: {name}");
+            }
+            if let Some(undo) = stopped.undo {
+                let redone = run_with_trash(&f, &JobSpec::Undo(undo));
+                assert_eq!(redone.failures, []);
+            }
+            assert_eq!(both(&f), after, "{name} {call}");
+        }
+    }
+}
+
 /// A copy that changed since stays with its undo, and what it replaced stays in the trash; all the rest
 /// is as it was.
 #[cfg(unix)]
@@ -861,7 +910,11 @@ fn an_undo_leaves_a_copy_that_changed_since() {
     let undone = run_with_trash(&f, &JobSpec::Undo(done.undo.expect("a record")));
     assert_eq!(undone.outcome, Outcome::CompletedWithErrors);
     let names: Vec<_> = reasons(&undone).into_iter().map(|(name, _)| name).collect();
-    assert_eq!(names, ["newer.txt", "newer.txt"], "{:?}", undone.failures);
+    assert_eq!(names, ["newer.txt"], "{:?}", undone.failures);
+    assert_eq!(
+        undone.failures[0].reason,
+        Some(FailureReason::ChangedSinceReplaced)
+    );
     let mut now = both(&f)[1].clone();
     let kept = now.insert("newer.txt".to_owned(), before[1]["newer.txt"].clone());
     let (content, _) = kept.unwrap();

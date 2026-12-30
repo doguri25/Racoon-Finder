@@ -25,11 +25,11 @@
 //! - the item and folder menus: the name of the window's command it runs for the pane the menu
 //!   is of (`pane-menu-command`): `move`, `copy`, `cut`, `copy-files`, `paste-into`,
 //!   `paste-move-into`, `copy-path-N`, `link-N`, `share`, `new-file`, `open`, `open-location`, `run-as-admin`,
-//!   `open-with`, `open-as-archive`, `open-in-app`, `unpack`, `unpack-all`, `unpack-here`, `unpack-named`, `unpack-to`, `pack`, `pack-here`, `quick-look`, `view`, `open-terminal`, `add-favorite`, `rename`, `compose-names`, `compare-folders`, `delete`,
+//!   `open-with`, `open-as-archive`, `open-in-app`, `unpack`, `unpack-all`, `unpack-here`, `unpack-named`, `unpack-to`, `pack`, `pack-here`, `quick-look`, `view`, `open-terminal`, `add-favorite`, `rename`, `compose-names`, `compare-folders`, `find-dups`, `delete`,
 //!   `delete-permanently`, `properties`, `system-properties`, `more-options`, in the trash
 //!   `restore`, `restore-elsewhere`, `delete-from-trash`, about collections `collect:NAME` (모음에 담기),
 //!   `collect-new`, `trash-originals`; and `new-folder`, `paste`,
-//!   `paste-move`, `undo`, `redo`, `refresh`, `folder-terminal`, `folder-properties`,
+//!   `paste-move`, `undo`, `redo`, `refresh`, `folder-dups`, `folder-terminal`, `folder-properties`,
 //!   `folder-more-options`, `toggle-toolbar`, in the trash `empty-trash`, in a collection
 //!   `take-out-missing`. Each gives the keys to the panes once the menu has closed, as the menus Slint
 //!   drew did;
@@ -90,6 +90,8 @@ pub struct ListMenuFacts {
     pub joins: bool,
     /// Two folders: 두 폴더 비교….
     pub compares: bool,
+    /// Folders: 중복 파일 찾기….
+    pub dups: bool,
     /// Archives to unpack: 알아서 풀기 and 압축 풀기 ▸, with the title of ‘이름’ 폴더에 풀기.
     pub unpack: Option<String>,
     /// Items to pack: 압축하기… and the title of ‘이름’.zip으로 압축.
@@ -137,6 +139,7 @@ impl Default for ListMenuFacts {
             pdf: false,
             joins: false,
             compares: false,
+            dups: false,
             unpack: None,
             pack: None,
             shares: false,
@@ -438,6 +441,9 @@ impl Maker<'_> {
             let compare = self.command("compare-folders", "command-compare", "compare-folders");
             items.push(compare);
         }
+        if f.dups {
+            items.push(self.command("find-dups", "command-dups", "find-dups"));
+        }
         items.push(MenuItem::separator());
         items.extend(self.deletes());
         items.extend([
@@ -554,6 +560,9 @@ pub fn blank_menu(
     ]);
     if folder {
         items.push(m.command("search", "command-search", "search"));
+        if on_disk {
+            items.push(m.command("folder-dups", "command-dups", ""));
+        }
         if let Some(encoding) = facts.encoding {
             items.push(encoding_menu(encoding, word, &str::to_owned));
         }
@@ -673,6 +682,7 @@ pub fn list_menus_words() -> Vec<String> {
                 photos: flipped,
                 joins: flipped,
                 compares: flipped,
+                dups: flipped,
                 text: !flipped,
                 unpack: flipped.then(|| "unpack".to_owned()),
                 pack: flipped.then(|| "pack".to_owned()),

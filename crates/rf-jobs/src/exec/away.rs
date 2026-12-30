@@ -233,6 +233,12 @@ impl Ctx<'_> {
                 work.deletes.iter().for_each(|it| note(&it.path));
                 work.folders.iter().for_each(|it| note(&it.to));
             }
+            JobSpec::Dedupe(dedupe) => {
+                for alike in &dedupe.alike {
+                    note(&alike.keep.path);
+                    alike.go.iter().for_each(|go| note(&go.path));
+                }
+            }
             JobSpec::ComposeNames { items, .. } => items.iter().for_each(note),
             JobSpec::RenameMany { items, .. } => items.iter().for_each(|item| note(&item.path)),
             JobSpec::Undo(

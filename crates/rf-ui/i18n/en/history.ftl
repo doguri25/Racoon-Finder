@@ -33,6 +33,7 @@ history-from-trash = { $os ->
        *[other] Restore
     }
 history-sync = Sync Folders
+history-hardlink = Files Replaced with Hard Links
 history-link = Create Link
 history-unlink = Remove Link
 # The whole row of a record this version does not know.

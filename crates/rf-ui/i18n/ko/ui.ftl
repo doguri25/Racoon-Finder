@@ -31,6 +31,7 @@ command-rename = 이름 바꾸기
 command-rename-many = 이름 한꺼번에 바꾸기…
 command-compose-names = 풀어진 이름 합치기…
 command-compare = 두 폴더 비교…
+command-dups = 중복 파일 찾기…
 command-undo = 되돌리기
 command-redo = 다시 실행
 command-cut = 잘라내기
@@ -699,6 +700,25 @@ compare-keep = 삭제한 것과 바뀐 옛 파일을 휴지통에 남기기
 compare-again = 다시 비교
 compare-stop = 중지
 compare-sync = 동기화
+# 중복 파일을 찾는 창 (DUP-01~03). 진행과 결과, 메뉴, 묻는 말은 dups.ftl에 있다.
+dups-folders = 찾아볼 폴더
+dups-add = 폴더 더하기
+dups-remove = 목록에서 빼기
+dups-by = 같은 것으로 볼 기준
+dups-by-content = 내용
+dups-by-name-and-size = 이름과 크기
+dups-by-name = 이름만
+dups-least = 파일 크기
+dups-everything = 시스템 폴더와 프로그램 안도 찾기
+dups-find = 찾기
+dups-stop = 중지
+dups-outdated = 조건이 바뀌었습니다. 다시 찾으면 반영됩니다.
+dups-table = 중복 파일
+dups-place = 폴더
+dups-pick = 자동으로 고르기
+dups-move = 옮기기…
+dups-link = 하드 링크로…
+dups-trash = 휴지통으로
 # 처리하지 못한 항목의 창: 실패한 항목만 다시 한다(XFER-09).
 failures-retry = 다시 시도
 # 파일마다 묻는 창(XFER-09).

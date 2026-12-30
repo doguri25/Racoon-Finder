@@ -134,6 +134,10 @@ fn new_methods_have_safe_defaults() {
         ErrorKind::Unsupported
     );
     assert_eq!(
+        f.hard_link(&p, &p).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
         f.set_metadata(&p, &rf_vfs::MetadataPatch::default())
             .unwrap_err()
             .kind(),

@@ -11,13 +11,19 @@ use rf_vfs::{CancelToken, Medium, Provider, ReadStream};
 use crate::tree::{Compared, Refused, Row, Side, Stage, State, Trouble, newer};
 
 /// How much of a file is read at a time.
-const BLOCK: usize = 1 << 20;
+pub(crate) const BLOCK: usize = 1 << 20;
 
 /// From this size on the two files of a pair are read at the same time, when that is quicker.
 const BOTH_AT_ONCE_FROM: u64 = 4 * BLOCK as u64;
 
-/// How many pairs are read at the same time where nothing moves in the disks.
+/// How many files, or pairs of them, are read at the same time where nothing moves in the disks.
 const TOGETHER: usize = 4;
+
+/// How many files are read at the same time from the disks of the kinds `media`.
+pub(crate) fn at_once(media: &[Medium]) -> usize {
+    let quick = |medium: &Medium| matches!(medium, Medium::Solid | Medium::Network);
+    if media.iter().all(quick) { TOGETHER } else { 1 }
+}
 
 /// How often the reading tells how far it is.
 const TOLD_EVERY: Duration = Duration::from_millis(100);
@@ -56,9 +62,6 @@ pub(crate) fn look(
         disks.0.medium(&compared.left),
         disks.1.medium(&compared.right),
     ];
-    let quick = media
-        .iter()
-        .all(|medium| matches!(medium, Medium::Solid | Medium::Network));
     let ids = (disks.0.disk(&compared.left), disks.1.disk(&compared.right));
     let look = Look {
         compared,
@@ -72,7 +75,7 @@ pub(crate) fn look(
         bytes: AtomicU64::new(0),
         told: Mutex::new(Instant::now()),
     };
-    let threads = if quick { TOGETHER } else { 1 }.min(to_read.len());
+    let threads = at_once(&media).min(to_read.len());
     let told: Vec<(usize, Read2)> = std::thread::scope(|scope| {
         let readers: Vec<_> = (0..threads).map(|_| scope.spawn(|| look.run())).collect();
         let ends = readers.into_iter().map(|reader| {

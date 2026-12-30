@@ -121,6 +121,10 @@ impl Provider for Hooked {
         self.local.create_symlink(link, target)
     }
 
+    fn hard_link(&self, existing: &VPath, link: &VPath) -> rf_core::Result<()> {
+        self.local.hard_link(existing, link)
+    }
+
     fn set_metadata(&self, path: &VPath, patch: &MetadataPatch) -> rf_core::Result<()> {
         self.local.set_metadata(path, patch)
     }

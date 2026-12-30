@@ -353,7 +353,8 @@ pub enum Fault {
     /// `injected create_dir failure` and makes nothing.
     FailCreateDir { call: usize },
     /// Every rename fails with `io::ErrorKind::CrossesDevices`, as between two volumes, except
-    /// the commit of a temporary file (a `from` whose name `temp_job` reads).
+    /// the commit of a temporary file (a `from` whose name `temp_job` reads), and so does every
+    /// `hard_link`.
     CrossDevice,
     /// Deleting an item called `name` (`delete`, `delete_leaf`, or `delete_from_trash` of an
     /// item of the trash whose place has that name) fails with `PermissionDenied`.
@@ -387,6 +388,10 @@ pub enum Fault {
     CrashAtRename { path: VPath },
     /// Like [`Fault::CrashAt`], for rename number `call`.
     CrashAtRenameNumber { call: usize },
+    /// Like [`Fault::CrashAt`], for the call number `call` of those that change the disk, whichever that
+    /// is: one that makes, renames, links, deletes or puts back an item. What is written into a file does
+    /// not count.
+    CrashAtChange { call: usize },
     /// Every rename from number `from` on fails with `injected rename failure`.
     FailRenames { from: usize },
     /// Like [`Fault::HoldAt`], for a `rename` of `path` alone, before anything is renamed.
@@ -416,6 +421,16 @@ pub enum Fault {
     /// `delete` with `DeleteMode::Trash` removes the item for good instead and says so
     /// (`Deleted::Permanently`), as a provider that breaks its promise would.
     TrashDeletesForGood,
+    /// `delete` with `DeleteMode::Trash` into the trash of a [`Fault::TrashInto`] is done and fails all
+    /// the same (`injected trash failure`), as when the answer is lost.
+    #[cfg(unix)]
+    TrashSaysItFailed,
+    /// Every `hard_link` fails with `Unsupported`, as on a disk that keeps none (FAT).
+    NoHardLinks,
+    /// Every `hard_link` fails, as of a file with as many names as its disk lets one have.
+    NoMoreNames,
+    /// `restore_trashed` of an item whose place is called `name` fails with `injected restore failure`.
+    FailRestore { name: OsString },
     /// `set_metadata` fails with `Unsupported` and `copy_extras` copies nothing, as for a
     /// provider that keeps no metadata (the default implementations of both).
     NoMetadata,
@@ -535,6 +550,8 @@ pub enum Did {
 /// What a [`FaultyProvider`] has counted.
 #[derive(Debug, Default)]
 struct Counters {
+    /// How many calls have changed the disk.
+    changes: usize,
     opened_writes: usize,
     resumed: Vec<u64>,
     renames: usize,
@@ -1010,6 +1027,18 @@ impl FaultyProvider {
         }
     }
 
+    /// What a call that changes the disk holds while it does ([`Shared::change`]). A
+    /// [`Fault::CrashAtChange`] of its number stops it before that.
+    fn change(&self) -> Changing<'_> {
+        let call = {
+            let mut counters = self.counters();
+            counters.changes += 1;
+            counters.changes - 1
+        };
+        self.crash_if(|fault| matches!(fault, Fault::CrashAtChange { call: at } if *at == call));
+        self.shared.change()
+    }
+
     /// The folder of the trash a [`Fault::TrashInto`] names, if one does.
     #[cfg(unix)]
     fn trash_root(&self) -> Option<&Path> {
@@ -1148,12 +1177,12 @@ impl Provider for FaultyProvider {
             let error = io::Error::other("injected create_dir failure");
             return Err(Error::io("create_dir", path.clone(), error));
         }
-        let _changing = self.shared.change();
+        let _changing = self.change();
         self.inner.create_dir(path)
     }
 
     fn create_file(&self, path: &VPath) -> Result<()> {
-        let _changing = self.shared.change();
+        let _changing = self.change();
         self.inner.create_file(path)
     }
 
@@ -1161,6 +1190,8 @@ impl Provider for FaultyProvider {
         self.reach(from).and_then(|()| self.reach(to))?;
         self.crash_if(|fault| matches!(fault, Fault::CrashAtRename { path } if path == from));
         self.hold_if(|fault| matches!(fault, Fault::HoldAtRename { path } if path == from));
+        // The drive may have gone while it waited.
+        self.reach(from).and_then(|()| self.reach(to))?;
         let refused = |from: &VPath| {
             let error = io::Error::other("injected rename failure");
             Error::io("rename", from.clone(), error)
@@ -1186,7 +1217,7 @@ impl Provider for FaultyProvider {
             let error = io::Error::from(io::ErrorKind::CrossesDevices);
             return Err(Error::io("rename", from.clone(), error));
         }
-        let changing = self.shared.change();
+        let changing = self.change();
         self.inner.rename(from, to, mode)?;
         drop(changing);
         {
@@ -1209,7 +1240,7 @@ impl Provider for FaultyProvider {
         if mode == DeleteMode::Permanent {
             self.make_late_file(path)?;
         }
-        let _changing = self.shared.change();
+        let _changing = self.change();
         if mode == DeleteMode::Trash && self.faults.contains(&Fault::TrashDeletesForGood) {
             return self.inner.delete(path, DeleteMode::Permanent);
         }
@@ -1218,6 +1249,10 @@ impl Provider for FaultyProvider {
             && let Some(root) = self.trash_root()
         {
             let location = rf_platform::FreedesktopTrash::new(root).move_to_trash(path)?;
+            if self.faults.contains(&Fault::TrashSaysItFailed) {
+                let error = io::Error::other("injected trash failure");
+                return Err(Error::io("trash", path.clone(), error));
+            }
             return Ok(Deleted::Trashed {
                 location: location.and_then(|location| VPath::local(location).ok()),
             });
@@ -1232,7 +1267,7 @@ impl Provider for FaultyProvider {
         self.reach(path)?;
         self.refuse_delete(path)?;
         self.make_late_file(path)?;
-        let changing = self.shared.change();
+        let changing = self.change();
         self.inner.delete_leaf(path)?;
         drop(changing);
         self.counters().did.push(Did::Deleted(path.clone()));
@@ -1299,7 +1334,7 @@ impl Provider for FaultyProvider {
     fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>> {
         let pulls = self.pulls(path)?;
         let file = self.next_write();
-        let _changing = self.shared.change();
+        let _changing = self.change();
         let inner = self.inner.open_write(path, mode)?;
         Ok(Box::new(self.opened(inner, path, file, pulls, 0)))
     }
@@ -1311,7 +1346,7 @@ impl Provider for FaultyProvider {
         if !self.faults.contains(&Fault::Clones) {
             return Ok(Shortcut::NotHere);
         }
-        let _changing = self.shared.change();
+        let _changing = self.change();
         let mut cloned = self.inner.clone_file(from, to)?;
         if cloned == Shortcut::NotHere {
             let mut source = self.inner.open_read(from)?;
@@ -1497,7 +1532,7 @@ impl Provider for FaultyProvider {
     fn open_resumed(&self, path: &VPath, at: u64) -> Result<Box<dyn WriteStream>> {
         let pulls = self.pulls(path)?;
         let file = self.next_write();
-        let _changing = self.shared.change();
+        let _changing = self.change();
         let inner = self.inner.open_resumed(path, at)?;
         self.counters().resumed.push(at);
         Ok(Box::new(self.opened(inner, path, file, pulls, at)))
@@ -1538,6 +1573,23 @@ impl Provider for FaultyProvider {
         self.inner.create_symlink(link, target)
     }
 
+    fn hard_link(&self, existing: &VPath, link: &VPath) -> Result<()> {
+        self.reach(existing).and_then(|()| self.reach(link))?;
+        if self.faults.contains(&Fault::NoHardLinks) {
+            let what = format!("hard_link is not supported for {link}");
+            return Err(Error::Unsupported(what));
+        }
+        let refused = |kind: io::ErrorKind| Err(Error::io("link", link.clone(), kind.into()));
+        if self.faults.contains(&Fault::NoMoreNames) {
+            return refused(io::ErrorKind::TooManyLinks);
+        }
+        if self.faults.contains(&Fault::CrossDevice) {
+            return refused(io::ErrorKind::CrossesDevices);
+        }
+        let _changing = self.change();
+        self.inner.hard_link(existing, link)
+    }
+
     fn set_metadata(&self, path: &VPath, patch: &MetadataPatch) -> Result<()> {
         if self.faults.contains(&Fault::NoMetadata) {
             let what = format!("set_metadata is not supported for {path}");
@@ -1559,7 +1611,7 @@ impl Provider for FaultyProvider {
             let error = io::Error::other("injected remove_dir failure");
             return Err(Error::io("remove_dir", path.clone(), error));
         }
-        let changing = self.shared.change();
+        let changing = self.change();
         self.inner.remove_dir(path)?;
         drop(changing);
         self.counters().did.push(Did::RemovedDir(path.clone()));
@@ -1593,6 +1645,16 @@ impl Provider for FaultyProvider {
     }
 
     fn restore_trashed(&self, location: &VPath, original: &VPath) -> Result<()> {
+        self.reach(original)?;
+        let fails = |fault: &Fault| match fault {
+            Fault::FailRestore { name } => original.file_name() == Some(&**name),
+            _ => false,
+        };
+        if self.faults.iter().any(fails) {
+            let error = io::Error::other("injected restore failure");
+            return Err(Error::io("restore", original.clone(), error));
+        }
+        let _changing = self.change();
         self.inner.restore_trashed(location, original)
     }
 

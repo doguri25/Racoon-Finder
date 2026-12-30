@@ -16,9 +16,9 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rf_core::{Cloud, EntryKind, ErrorKind, Missing, Os, Tag, VPath};
 use rf_jobs::{
-    Compared, ConflictPolicy, CopiedBy, CopyFound, CreateKind, DeleteMethod, FailureReason,
-    IssueKind, ItemFailure, JobKind, JobSpec, JobState, MovedItem, Outcome, Severity, TransferMode,
-    UndoRecord,
+    Compared, ConflictPolicy, CopiedBy, CopyFound, CreateKind, DedupeAct, DeleteMethod,
+    FailureReason, IssueKind, ItemFailure, JobKind, JobSpec, JobState, MovedItem, Outcome,
+    Severity, SyncedBy, TransferMode, UndoRecord,
 };
 use rf_platform::desktop::AppMenuWords;
 use rf_platform::dnd::DropEffect;
@@ -33,9 +33,11 @@ use rf_vfs::{PackFormat, ShellPlace};
 
 mod batch;
 mod compare;
+mod dups;
 
 pub use batch::*;
 pub use compare::*;
+pub use dups::*;
 
 use crate::collections::{Added, BadName, LONGEST_NAME, MOST_COLLECTIONS, MOST_IN_ALL, MOST_ITEMS};
 use crate::format::{
@@ -92,6 +94,10 @@ pub enum JobWork {
     Link,
     /// Making two folders alike (`JobSpec::Sync`).
     Sync,
+    /// Sending files alike to the trash, but one of each (`JobSpec::Dedupe`).
+    Dupes,
+    /// Making files alike hard links of one of them (`JobSpec::Dedupe`).
+    HardLink,
     /// Putting items back from the trash (`JobSpec::RestoreFromTrash`, NAV-16).
     Restore,
     /// An undo (`JobEngine::undo`).
@@ -122,6 +128,12 @@ impl JobWork {
                 DeleteMethod::Permanent => JobWork::Delete,
             };
         }
+        if let JobSpec::Dedupe(dedupe) = spec {
+            return match dedupe.act {
+                DedupeAct::Trash => JobWork::Dupes,
+                DedupeAct::Link => JobWork::HardLink,
+            };
+        }
         if matches!(spec, JobSpec::ComposeNames { .. }) {
             return JobWork::Compose;
         }
@@ -141,7 +153,8 @@ impl JobWork {
     }
 
     /// The work as the messages' `$work` selects it: `copy`, `move`, `unpack`, `pack`, `open`, `trash`,
-    /// `delete`, `rename`, `compose`, `create`, `link`, `sync`, `restore`, `undo`, `redo`, `other`.
+    /// `delete`, `rename`, `compose`, `create`, `link`, `sync`, `dupes`, `hardlink`,
+    /// `restore`, `undo`, `redo`, `other`.
     fn arg(self) -> FluentValue<'static> {
         FluentValue::from(match self {
             JobWork::Copy => "copy",
@@ -156,6 +169,8 @@ impl JobWork {
             JobWork::Create => "create",
             JobWork::Link => "link",
             JobWork::Sync => "sync",
+            JobWork::Dupes => "dupes",
+            JobWork::HardLink => "hardlink",
             JobWork::Restore => "restore",
             JobWork::Undo => "undo",
             JobWork::Redo => "redo",
@@ -187,6 +202,8 @@ impl JobWork {
             JobWork::Create => "job-noun-create",
             JobWork::Link => "job-noun-link",
             JobWork::Sync => "job-noun-sync",
+            JobWork::Dupes => "job-noun-dupes",
+            JobWork::HardLink => "job-noun-hardlink",
             JobWork::Restore => "job-noun-restore",
             JobWork::Undo => "job-noun-undo",
             JobWork::Redo => "job-noun-redo",
@@ -1077,6 +1094,10 @@ pub fn failure_reason(reason: &FailureReason) -> String {
         FailureReason::CopyPartlyDeleted => "failure-copy-partly-deleted",
         FailureReason::ChangedSinceCompared => "failure-changed-since-compared",
         FailureReason::KeptForWhatDidNotCome => "failure-kept-for-what-did-not-come",
+        FailureReason::ChangedSinceFound => "failure-changed-since-found",
+        FailureReason::NoneWouldBeLeft => "failure-none-would-be-left",
+        FailureReason::OnlyInTrash => "failure-only-in-trash",
+        FailureReason::NoMoreNames => "failure-no-more-names",
         FailureReason::ChangedSinceCreated => "failure-changed-since-created",
         FailureReason::NotEmpty => "failure-not-empty",
         FailureReason::TrashLocationUnknown => "failure-trash-location-unknown",
@@ -2109,6 +2130,10 @@ fn detail(spec: &JobSpec, folder: impl Fn(&VPath) -> String) -> String {
                 None => format!("{left} ↔ {right}"),
             }
         }
+        JobSpec::Dedupe(dedupe) => {
+            let go = dedupe.alike.iter().flat_map(|alike| &alike.go);
+            items_named(&go.map(|item| &item.path).collect::<Vec<_>>())
+        }
         JobSpec::Undo(record) => item_count(record.item_count()),
         // The items of the trash by the names they had (NAV-16).
         JobSpec::RestoreFromTrash { items } => {
@@ -2438,7 +2463,10 @@ pub fn undone(record: &UndoRecord) -> String {
         UndoRecord::Renamed { .. } | UndoRecord::RenamedMany { .. } => JobWork::Rename,
         UndoRecord::Created { .. } => JobWork::Create,
         UndoRecord::LinksMade { .. } => JobWork::Link,
-        UndoRecord::Synced { .. } => JobWork::Sync,
+        UndoRecord::Synced { by, .. } => match by {
+            SyncedBy::Sync => JobWork::Sync,
+            SyncedBy::Links => JobWork::HardLink,
+        },
         // The record of an undo, or one added after this was written.
         _ => JobWork::Other,
     };
@@ -2716,14 +2744,22 @@ pub fn history_action(record: &UndoRecord, redo: bool) -> String {
             t_static("history-unlink"),
             items(&links.iter().map(|(link, _, _)| link).collect::<Vec<_>>()),
         ),
-        // One way as the other, both folders change.
-        (UndoRecord::Synced { items: many, .. }, _) => put(
-            t_static("history-sync"),
-            t("history-items", &[("count", count(*many))]),
+        // One way as the other, both folders change, and so do the names of files alike.
+        (UndoRecord::Synced { items: all, by, .. }, _) => put(
+            synced_by(*by),
+            t("history-items", &[("count", count(*all))]),
         ),
         // A record added after this was written.
         _ => t_static("history-other").to_owned(),
     }
+}
+
+/// What the row of a record that `by` left begins with.
+fn synced_by(by: SyncedBy) -> &'static str {
+    t_static(match by {
+        SyncedBy::Sync => "history-sync",
+        SyncedBy::Links => "history-hardlink",
+    })
 }
 
 /// `text` shortened in the middle to at most `max` cells with `…`, at whole characters, so that
@@ -5494,8 +5530,13 @@ mod tests {
             FailureReason::ChangedWhileDeleted,
             FailureReason::Overwritten,
             FailureReason::ChangedSinceCopy,
+            FailureReason::ChangedSinceReplaced,
             FailureReason::ChangedSinceCompared,
             FailureReason::KeptForWhatDidNotCome,
+            FailureReason::ChangedSinceFound,
+            FailureReason::NoneWouldBeLeft,
+            FailureReason::OnlyInTrash,
+            FailureReason::NoMoreNames,
             FailureReason::ChangedSinceCreated,
             FailureReason::NotEmpty,
             FailureReason::TrashLocationUnknown,
@@ -5877,6 +5918,7 @@ mod tests {
         let record = UndoRecord::Synced {
             items: 3,
             steps: Vec::new(),
+            by: SyncedBy::Sync,
         };
         assert_eq!(undone(&record), "폴더 동기화를 되돌렸습니다");
         for redo in [false, true] {
@@ -5884,7 +5926,66 @@ mod tests {
         }
     }
 
-    const WORKS: [JobWork; 15] = [
+    #[test]
+    fn a_job_of_files_alike_says_what_becomes_of_them() {
+        let file = |name: &str| rf_jobs::CreatedItem {
+            path: path(name),
+            is_dir: false,
+            size: 1,
+            modified: None,
+            identity: None,
+        };
+        let job = |act, go: &[&str]| {
+            JobSpec::Dedupe(Box::new(rf_jobs::DedupeSpec {
+                alike: go
+                    .iter()
+                    .map(|name| rf_jobs::Alike {
+                        keep: file("keep"),
+                        go: vec![file(name)],
+                    })
+                    .collect(),
+                act,
+                errors: ErrorPolicy::Continue,
+                resumed: false,
+            }))
+        };
+        let took = Duration::from_secs(2);
+        for (act, work, done, undid) in [
+            (
+                DedupeAct::Trash,
+                JobWork::Dupes,
+                "휴지통으로 보낸 중복 파일 2개",
+                "항목 2개를 휴지통으로 보냈습니다",
+            ),
+            (
+                DedupeAct::Link,
+                JobWork::HardLink,
+                "하드 링크로 바꾼 파일 2개",
+                "항목 2개를 하드 링크로 바꿨습니다",
+            ),
+        ] {
+            assert_eq!(JobWork::of(&job(act, &["a"])), work);
+            assert_eq!(job_detail(&job(act, &["a"])), "a");
+            assert_eq!(job_detail(&job(act, &["a", "b"])), "항목 2개");
+            let report = job_report(work, 2, 0, 0, None, took);
+            assert!(report.starts_with(done), "{report}");
+            assert_eq!(items_done(work, 2, 2, 0), undid);
+        }
+        let record = UndoRecord::Synced {
+            items: 3,
+            steps: Vec::new(),
+            by: SyncedBy::Links,
+        };
+        assert_eq!(undone(&record), "하드 링크로 바꾸기를 되돌렸습니다");
+        for redo in [false, true] {
+            assert_eq!(
+                history_action(&record, redo),
+                "하드 링크로 바꾼 파일: 3개 항목"
+            );
+        }
+    }
+
+    const WORKS: [JobWork; 17] = [
         JobWork::Copy,
         JobWork::Move,
         JobWork::Unpack,
@@ -5895,6 +5996,8 @@ mod tests {
         JobWork::Rename,
         JobWork::Compose,
         JobWork::Sync,
+        JobWork::Dupes,
+        JobWork::HardLink,
         JobWork::Create,
         JobWork::Restore,
         JobWork::Undo,
@@ -5996,6 +6099,8 @@ mod tests {
             (JobWork::Rename, "이름 바꾸는 중"),
             (JobWork::Compose, "풀어진 이름 합치는 중"),
             (JobWork::Sync, "폴더 동기화하는 중"),
+            (JobWork::Dupes, "중복 파일을 휴지통으로 보내는 중"),
+            (JobWork::HardLink, "하드 링크로 바꾸는 중"),
             (JobWork::Create, "만드는 중"),
             (JobWork::Undo, "되돌리는 중"),
             (JobWork::Redo, "다시 실행하는 중"),

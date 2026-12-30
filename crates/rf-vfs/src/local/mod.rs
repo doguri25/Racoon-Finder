@@ -262,6 +262,10 @@ impl Provider for LocalProvider {
         ops::create_symlink(link, target)
     }
 
+    fn hard_link(&self, existing: &VPath, link: &VPath) -> Result<()> {
+        ops::hard_link(existing, link)
+    }
+
     fn set_metadata(&self, path: &VPath, patch: &MetadataPatch) -> Result<()> {
         ops::set_metadata(path, patch)
     }

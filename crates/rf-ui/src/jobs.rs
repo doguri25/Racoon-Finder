@@ -777,9 +777,9 @@ struct Tracked {
     id: JobId,
     work: JobWork,
     spec: Option<Arc<JobSpec>>,
-    /// What a sync works on: which way it goes is told by all of its items, and its row is drawn anew ten
-    /// times a second.
-    synced: OnceCell<String>,
+    /// What a sync or a job of files alike works on: all of its items tell it, and its row is drawn anew
+    /// ten times a second.
+    told: OnceCell<String>,
     origin: Option<usize>,
     via_history: bool,
     state: JobState,
@@ -850,7 +850,7 @@ impl JobRows {
                 id,
                 work,
                 spec,
-                synced: OnceCell::new(),
+                told: OnceCell::new(),
                 origin,
                 via_history,
                 state: JobState::Queued,
@@ -1169,7 +1169,7 @@ impl JobRows {
                 id,
                 work: JobWork::Other,
                 spec: None,
-                synced: OnceCell::new(),
+                told: OnceCell::new(),
                 origin: None,
                 via_history: false,
                 state: JobState::Queued,
@@ -1261,9 +1261,9 @@ fn row(job: &Tracked, queued: usize) -> JobRow {
 /// What `job` works on ([`words::job_detail`]), once its spec is known.
 fn detail(job: &Tracked) -> String {
     match job.spec.as_deref() {
-        Some(spec @ JobSpec::Sync(_)) => {
-            let synced = job.synced.get_or_init(|| words::job_detail(spec));
-            synced.clone()
+        Some(spec @ (JobSpec::Sync(_) | JobSpec::Dedupe(_))) => {
+            let told = job.told.get_or_init(|| words::job_detail(spec));
+            told.clone()
         }
         Some(spec) => words::job_detail(spec),
         None => String::new(),

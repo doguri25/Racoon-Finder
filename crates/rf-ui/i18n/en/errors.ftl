@@ -72,9 +72,20 @@ failure-deleted-not-trashed = It was deleted permanently instead of moved to the
 failure-changed-while-deleted = Left as it was: the item changed while it was deleted
 failure-overwritten = The old contents of a replaced file can't be brought back
 failure-changed-since-copy = Not undone: it changed after it was copied
+failure-changed-since-replaced = Not undone: it has changed since, and what it replaced is still in the { $os ->
+        [windows] Recycle Bin
+       *[other] Trash
+    }
 failure-copy-partly-deleted = Part of the copy may be deleted already, so the rest can't be compared safely and was left
 failure-changed-since-compared = Left as it was: it changed after the folders were compared
 failure-kept-for-what-did-not-come = Left as it was, not deleted for good, because something else could not be copied
+failure-changed-since-found = Left as it was: it changed after the duplicates were found
+failure-none-would-be-left = Left as it was: the file to keep is gone, has changed, or is this very file
+failure-only-in-trash = It could not be put back in its place and is in the { $os ->
+        [windows] Recycle Bin
+       *[other] Trash
+    }
+failure-no-more-names = No more hard links: the file has as many names as this disk allows
 failure-changed-since-created = Not undone: it became another kind of item after it was created
 failure-not-empty = Not undone: something was put in it after it was created
 failure-trash-location-unknown = Can't be undone: where it went in the { $os ->

@@ -7,6 +7,10 @@ use std::time::{Duration, SystemTime};
 
 use rf_core::VPath;
 use rf_core::identity::TEMP_PREFIX;
+#[cfg(unix)]
+use rf_jobs::Control;
+#[cfg(unix)]
+use rf_jobs::testkit::FaultyProvider;
 use rf_jobs::testkit::wait_for;
 use rf_jobs::{
     EngineConfig, ExecEnv, IncompleteJob, JobEngine, JobEvent, JobId, JobReport, JobSpec,
@@ -127,4 +131,29 @@ pub fn purge(location: &Path) {
             let _ = std::fs::remove_file(location.with_file_name(format!("$I{rest}")));
         }
     }
+}
+
+/// Runs `job` until `disk` holds it, stops it there and lets it end; `None` when it ended without.
+#[cfg(unix)]
+pub fn stop_when_held(disk: &Arc<FaultyProvider>, job: &JobSpec) -> Option<JobReport> {
+    let control = Control::new();
+    let vfs = disk.vfs();
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            let env = ExecEnv::new(&vfs, &NonInteractive).control(control.clone());
+            execute(JobId::generate(), job, &env)
+        });
+        let held = loop {
+            if disk.wait_held(Duration::from_millis(1)) {
+                break true;
+            }
+            if run.is_finished() {
+                break false;
+            }
+        };
+        control.cancel();
+        disk.release();
+        let done = run.join().unwrap();
+        held.then_some(done)
+    })
 }

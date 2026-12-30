@@ -21,6 +21,7 @@ use rf_platform::document::Turn;
 use slint::platform::Key;
 
 use crate::compare::Way;
+use crate::dups;
 use crate::state::menu::MenuKey;
 
 /// The modifier keys held with a key. On macOS `ctrl` is Command, `alt` Option and `meta`
@@ -212,6 +213,8 @@ pub enum Command {
     /// The two folders chosen, or those of the two panes, are compared in a window of their own
     /// (SYNC-01).
     CompareFolders,
+    /// Duplicate files are looked for in the folders chosen, or in the one that shows (DUP-01).
+    FindDups,
     /// 내 PC in the active pane (NAV-16): Finder's 이동 ▸ 컴퓨터, ⇧⌘C, on macOS; File Explorer
     /// and Linux have no key for it, nor any system for the trash.
     GoComputer,
@@ -968,6 +971,50 @@ fn compare_bindings(os: Os) -> impl Iterator<Item = &'static (Chord, CompareKey)
     own.iter().chain(COMPARE)
 }
 
+/// What a key does in the window that finds duplicate files ([`dups_key`], DUP-02).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DupsKey {
+    /// To another line.
+    Move(dups::Way),
+    /// The file is to go, or stays after all.
+    Toggle,
+    /// What is chosen goes to the trash.
+    Trash,
+    /// The active pane of the main window shows the file.
+    Show,
+    /// The menu of the line.
+    Menu,
+    /// The search begins, once more too.
+    Find,
+    /// Esc: stops the search under way, or closes the window.
+    Back,
+    /// The window closes at once.
+    Close,
+}
+
+/// What `text`, held with `mods`, does on `os` in the window that finds duplicate files; `None` for any
+/// other key, which does nothing there.
+pub fn dups_key(text: &str, mods: Mods, os: Os) -> Option<DupsKey> {
+    bound(dups_bindings(os), text, mods)
+}
+
+/// How `os` writes the key of `key` there, the first of them.
+pub fn dups_shortcut(key: DupsKey, os: Os) -> String {
+    dups_bindings(os)
+        .find(|(_, bound)| *bound == key)
+        .map(|(chord, _)| label(*chord, os))
+        .unwrap_or_default()
+}
+
+fn dups_bindings(os: Os) -> impl Iterator<Item = &'static (Chord, DupsKey)> {
+    let own = if os == Os::MacOs {
+        MACOS_DUPS
+    } else {
+        WINDOWS_DUPS
+    };
+    own.iter().chain(DUPS)
+}
+
 /// What a key does in the PDF viewer ([`pdf_key`], VIEW-05).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PdfKey {
@@ -1378,6 +1425,7 @@ static WINDOWS: &[(Chord, Command)] = &[
     (k(Key::F9, NONE), C::SameFolderInOther),
     (k(Key::F9, SHIFT), C::SyncNavigation),
     (k(Key::F9, CTRL), C::CompareFolders),
+    (k(Key::F9, CTRL_SHIFT), C::FindDups),
     (k(Key::F12, NONE), C::ToggleDualPane),
     (k(Key::F12, SHIFT), C::ToggleSplit),
     (c('u', CTRL), C::SwapPanes),
@@ -1531,6 +1579,7 @@ static MACOS: &[(Chord, Command)] = &[
     (k(Key::F9, NONE), C::SameFolderInOther),
     (k(Key::F9, SHIFT), C::SyncNavigation),
     (k(Key::F9, CMD), C::CompareFolders),
+    (k(Key::F9, CMD_SHIFT), C::FindDups),
     (k(Key::F12, NONE), C::ToggleDualPane),
     (k(Key::F12, SHIFT), C::ToggleSplit),
     (c('u', CMD), C::SwapPanes),
@@ -1720,6 +1769,43 @@ static MACOS_COMPARE: &[(Chord, CompareKey)] = &[
     (c('r', CMD), CompareKey::Again),
     (k(Key::Return, CMD), CompareKey::Sync),
     (c('w', CMD), CompareKey::Close),
+];
+
+/// The keys of the window that finds duplicate files, on every system.
+static DUPS: &[(Chord, DupsKey)] = &[
+    (k(Key::UpArrow, NONE), DupsKey::Move(dups::Way::Up)),
+    (k(Key::DownArrow, NONE), DupsKey::Move(dups::Way::Down)),
+    (k(Key::PageUp, NONE), DupsKey::Move(dups::Way::PageUp)),
+    (k(Key::PageDown, NONE), DupsKey::Move(dups::Way::PageDown)),
+    (k(Key::Home, NONE), DupsKey::Move(dups::Way::Top)),
+    (k(Key::End, NONE), DupsKey::Move(dups::Way::Bottom)),
+    (k(Key::Space, NONE), DupsKey::Toggle),
+    (k(Key::Delete, NONE), DupsKey::Trash),
+    (k(Key::Return, NONE), DupsKey::Show),
+    (k(Key::Menu, NONE), DupsKey::Menu),
+    (k(Key::Escape, NONE), DupsKey::Back),
+];
+
+/// Its other keys on Windows and Linux.
+static WINDOWS_DUPS: &[(Chord, DupsKey)] = &[
+    (k(Key::UpArrow, CTRL), DupsKey::Move(dups::Way::GroupBefore)),
+    (
+        k(Key::DownArrow, CTRL),
+        DupsKey::Move(dups::Way::GroupAfter),
+    ),
+    (k(Key::F10, SHIFT), DupsKey::Menu),
+    (k(Key::F5, NONE), DupsKey::Find),
+    (c('w', CTRL), DupsKey::Close),
+];
+
+/// Its other keys on macOS, those of the lists there.
+static MACOS_DUPS: &[(Chord, DupsKey)] = &[
+    (k(Key::UpArrow, CMD), DupsKey::Move(dups::Way::GroupBefore)),
+    (k(Key::DownArrow, CMD), DupsKey::Move(dups::Way::GroupAfter)),
+    (k(Key::Backspace, CMD), DupsKey::Trash),
+    (k(Key::Return, CTL), DupsKey::Menu),
+    (c('r', CMD), DupsKey::Find),
+    (c('w', CMD), DupsKey::Close),
 ];
 
 /// The PDF viewer's keys on every system.
@@ -2031,6 +2117,7 @@ mod tests {
             (key(Key::F9), NONE, C::SameFolderInOther),
             (key(Key::F9), SHIFT, C::SyncNavigation),
             (key(Key::F9), CTRL, C::CompareFolders),
+            (key(Key::F9), CTRL_SHIFT, C::FindDups),
             (key(Key::F12), NONE, C::ToggleDualPane),
             (key(Key::F12), SHIFT, C::ToggleSplit),
             (text("u"), CTRL, C::SwapPanes),
@@ -2121,6 +2208,7 @@ mod tests {
             (key(Key::F9), NONE, C::SameFolderInOther),
             (key(Key::F9), SHIFT, C::SyncNavigation),
             (key(Key::F9), CMD, C::CompareFolders),
+            (key(Key::F9), CMD_SHIFT, C::FindDups),
             (key(Key::F12), NONE, C::ToggleDualPane),
             (key(Key::F12), SHIFT, C::ToggleSplit),
             (text("u"), CMD, C::SwapPanes),
@@ -2219,12 +2307,13 @@ mod tests {
 
     /// The commands only a dual-pane file manager has: they get keys no file manager of the
     /// system uses (PRD KEY-01 (2)).
-    const DUAL_PANE: [Command; 8] = [
+    const DUAL_PANE: [Command; 9] = [
         C::CopyTo,
         C::MoveTo,
         C::SameFolderInOther,
         C::SyncNavigation,
         C::CompareFolders,
+        C::FindDups,
         C::ToggleDualPane,
         C::ToggleSplit,
         C::SwapPanes,
@@ -2625,6 +2714,7 @@ mod tests {
             (C::Pack, Some("Alt+F5"), Some("⌥F5")),
             (C::SyncNavigation, Some("Shift+F9"), Some("⇧F9")),
             (C::CompareFolders, Some("Ctrl+F9"), Some("⌘F9")),
+            (C::FindDups, Some("Ctrl+Shift+F9"), Some("⇧⌘F9")),
             (C::ToggleHidden, Some("Ctrl+H"), Some("⇧⌘.")),
             (C::NextTab, Some("Ctrl+Tab"), Some("⌃⇥")),
             (C::ClearSelection, Some("Esc"), Some("⎋")),
@@ -3278,6 +3368,35 @@ mod tests {
         ] {
             assert_eq!(compare_shortcut(key, Os::Windows), windows);
             assert_eq!(compare_shortcut(key, Os::MacOs), macos);
+        }
+    }
+
+    #[test]
+    fn the_window_that_finds_duplicates_has_keys_of_its_own() {
+        use DupsKey as D;
+        for os in [Os::Windows, Os::MacOs, Os::Other] {
+            for (text, mods, expected) in [
+                (key(Key::DownArrow), NONE, D::Move(dups::Way::Down)),
+                (key(Key::DownArrow), CTRL, D::Move(dups::Way::GroupAfter)),
+                (text(" "), NONE, D::Toggle),
+                (key(Key::Delete), NONE, D::Trash),
+                (key(Key::Return), NONE, D::Show),
+                (key(Key::Escape), NONE, D::Back),
+            ] {
+                let does = dups_key(&text, mods, os);
+                assert_eq!(does, Some(expected), "{os:?} {text:?} {mods:?}");
+            }
+            // Nothing starts with a letter alone.
+            assert_eq!(dups_key("a", NONE, os), None);
+        }
+        for (key, windows, macos) in [
+            (D::Trash, "Delete", "⌘⌫"),
+            (D::Find, "F5", "⌘R"),
+            (D::Menu, "Shift+F10", "⌃↩"),
+            (D::Close, "Ctrl+W", "⌘W"),
+        ] {
+            assert_eq!(dups_shortcut(key, Os::Windows), windows);
+            assert_eq!(dups_shortcut(key, Os::MacOs), macos);
         }
     }
 

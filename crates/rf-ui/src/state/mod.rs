@@ -75,6 +75,7 @@ mod copies;
 mod deep;
 mod drag;
 pub mod drop_rule;
+mod dups;
 mod eject;
 mod favorites;
 pub mod finding;
@@ -250,6 +251,8 @@ pub enum Effect {
     ShowPdf(VPath),
     /// Compare the two folders in the window for it (SYNC-01).
     Compare(VPath, VPath),
+    /// Look for duplicate files in the folders, in the window for it (DUP-01).
+    FindDups(Vec<VPath>),
     /// Something of an archive for its provider or a worker.
     Archive(ArchiveWork),
     /// The folder of the tab with `generation` came back after its watch ended, within
@@ -1067,6 +1070,7 @@ impl AppState {
             Command::SameFolderInOther => self.same_folder_in_other(side),
             Command::SyncNavigation => self.toggle_sync(),
             Command::CompareFolders => self.compare_folders(side),
+            Command::FindDups => self.find_dups(side),
             Command::ViewDetails => self.set_view_mode(side, ViewMode::Details),
             Command::ViewList => self.set_view_mode(side, ViewMode::List),
             Command::ViewSmallIcons => self.set_view_mode(side, ViewMode::SmallIcons),

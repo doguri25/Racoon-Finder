@@ -9,9 +9,10 @@ use rf_core::{Entry, EntryKind, ErrorKind, VPath};
 use rf_vfs::{MetadataPatch, Provider, RenameMode};
 
 use super::file::{Source, copy_file};
-use super::{At, Ctx, Failed, transfer};
+use super::{At, Ctx, Failed, dedupe, transfer};
 use crate::copies::{Compared, same_file};
 use crate::report::Stage;
+use crate::undo::CreatedItem;
 
 /// How long ago something was made that a drive has surely kept: every system writes out what it holds
 /// back within half a minute.
@@ -25,6 +26,12 @@ const MOST: usize = 20_000;
 enum Put {
     File(Box<Committed>),
     Dir(VPath),
+    /// The name `path` became another one of the file `file`, and was `temp` before.
+    Link {
+        file: CreatedItem,
+        path: VPath,
+        temp: VPath,
+    },
     /// The folder `path` got what `source`, which `entry` describes, has besides its children.
     DirDone {
         source: VPath,
@@ -103,6 +110,14 @@ impl Lately {
         self.note(Put::File(Box::new(file)));
     }
 
+    pub(super) fn link(&mut self, file: &CreatedItem, path: &VPath, temp: &VPath) {
+        self.note(Put::Link {
+            file: file.clone(),
+            path: path.clone(),
+            temp: temp.clone(),
+        });
+    }
+
     pub(super) fn dir(&mut self, path: &VPath) {
         self.note(Put::Dir(path.clone()));
     }
@@ -128,7 +143,7 @@ impl Lately {
         self.puts.retain(|(_, put)| {
             let path = match put {
                 Put::File(file) => &file.target,
-                Put::Dir(path) | Put::DirDone { path, .. } => path,
+                Put::Dir(path) | Put::Link { path, .. } | Put::DirDone { path, .. } => path,
             };
             path.parent().as_ref() != Some(folder)
         });
@@ -160,6 +175,10 @@ impl Ctx<'_> {
                     // It was counted when it was made.
                     self.report.done.files = self.report.done.files.saturating_sub(1);
                     failed.record(Some(&file.source), Some(&file.target))
+                }
+                Put::Link { path, .. } => {
+                    self.report.done.files = self.report.done.files.saturating_sub(1);
+                    failed.record(Some(path), None)
                 }
                 Put::Dir(path) | Put::DirDone { path, .. } => failed.record(None, Some(path)),
             };
@@ -205,6 +224,7 @@ impl Ctx<'_> {
         self.check().at(Stage::Write)?;
         match put {
             Put::File(file) => self.commit_again(file),
+            Put::Link { file, path, temp } => self.link_again(file, path, temp),
             Put::Dir(path) => {
                 let dst = self.provider(path).at(Stage::Write)?;
                 match dst.stat(path) {
@@ -251,6 +271,27 @@ impl Ctx<'_> {
         };
         copy_file(self, from, &*dst, &file.target, commit, None)?;
         self.lately.remade.extend(file.target.parent());
+        Ok(())
+    }
+
+    /// Makes `path` another name of `file` again, unless anything is there: a drive that kept nothing of
+    /// what was done has the file there that gave way.
+    fn link_again(&mut self, file: &CreatedItem, path: &VPath, temp: &VPath) -> Result<(), Failed> {
+        let provider = self.provider(path).at(Stage::Write)?;
+        match provider.stat(path) {
+            Ok(_) => {
+                // The drive may have kept the link under the name it had first.
+                let _ = provider.delete_leaf(temp);
+                return Ok(());
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(Failed::new(Stage::Write, error)),
+        }
+        if provider.rename(temp, path, RenameMode::NoReplace).is_err() {
+            dedupe::look_at_kept(self, file, path)?;
+            provider.hard_link(&file.path, path).at(Stage::Write)?;
+        }
+        self.lately.link(file, path, temp);
         Ok(())
     }
 

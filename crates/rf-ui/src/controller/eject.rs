@@ -56,7 +56,7 @@ impl Controller {
     }
 
     /// The viewers that show a file of the volumes at `roots` close, and nothing else of them is read.
-    fn let_go_of(&self, roots: &[VPath]) {
+    pub(super) fn let_go_of(&self, roots: &[VPath]) {
         let is_there = |path: &VPath| is_on(path, roots);
         if self.text_file().is_some_and(|path| is_there(&path)) {
             self.close_text();
@@ -70,6 +70,9 @@ impl Controller {
         let compared = self.compare.folders();
         if compared.is_some_and(|folders| folders.iter().any(is_there)) {
             self.close_compare();
+        }
+        if self.dups.folders().iter().any(is_there) {
+            self.close_dups();
         }
         self.update(|state| state.let_go_of(roots));
         self.schedule_facts();

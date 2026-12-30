@@ -1,6 +1,8 @@
 //! Two folders for a test, and what comparing them shows.
 #![allow(dead_code, reason = "each test file uses some of it")]
 
+pub mod odd;
+
 use std::fs::{self, File};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};

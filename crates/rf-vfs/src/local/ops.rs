@@ -218,6 +218,43 @@ pub(super) fn create_symlink(link: &VPath, target: &LinkTarget) -> Result<()> {
     made.map_err(|e| Error::io("create_symlink", link.clone(), e))
 }
 
+/// Gives the file `existing` the name `link` as well; see `Provider::hard_link`. The OS never
+/// replaces an existing item with one, and none of them follows a link at `existing`.
+pub(super) fn hard_link(existing: &VPath, link: &VPath) -> Result<()> {
+    let (file, local) = (native(existing)?, native(link)?);
+    let in_use = |error| Error::io("hard_link", existing.clone(), error);
+    rf_platform::lets_names_go(&file).map_err(in_use)?;
+    std::fs::hard_link(file, &local).map_err(|error| {
+        if has_no_hard_links(&error) {
+            return Error::Unsupported(format!("no hard link to {existing} can be made: {error}"));
+        }
+        // ERROR_TOO_MANY_LINKS, which std has no word for.
+        let error = if cfg!(windows) && error.raw_os_error() == Some(1142) {
+            io::ErrorKind::TooManyLinks.into()
+        } else {
+            link_refused(error, || std::fs::symlink_metadata(&local).is_ok())
+        };
+        Error::io("hard_link", link.clone(), error)
+    })
+}
+
+/// Whether the system says with `error` that the disk keeps no hard links, or that this item gets
+/// none. Linux has one answer for both, and it is not the one for a folder nobody may write to.
+fn has_no_hard_links(error: &io::Error) -> bool {
+    let codes: &[i32] = if cfg!(windows) {
+        // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED
+        &[1, 50]
+    } else if cfg!(target_os = "macos") {
+        // EPERM, ENOTSUP, ENOSYS, EOPNOTSUPP
+        &[1, 45, 78, 102]
+    } else {
+        // EPERM, ENOSYS, EOPNOTSUPP
+        &[1, 38, 95]
+    };
+    let code = error.raw_os_error();
+    code.is_some_and(|code| codes.contains(&code))
+}
+
 /// The error of a link the OS would not make: `error`, except that a `PermissionDenied` while
 /// something is at the link's path (`taken`) is `AlreadyExists`. Windows answers a path a
 /// folder takes with `ERROR_ACCESS_DENIED`, and the path being taken is the reason the link

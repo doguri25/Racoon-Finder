@@ -778,6 +778,49 @@ mod in_a_trash_of_its_own {
         assert_eq!(std::fs::read_to_string(&restored).unwrap(), "first");
     }
 
+    /// The time an item last changed state tells it from another one, though all else is the same and the
+    /// trash has no record of it. With one it says nothing: another name of the file may have changed it.
+    #[test]
+    fn the_undo_of_a_trash_looks_at_the_time_too() {
+        let b = bin();
+        let original = b.home.join("a.txt");
+        std::fs::write(&original, "A").unwrap();
+        let trash = JobSpec::Delete(DeleteSpec {
+            paths: vec![v(&original)],
+            method: DeleteMethod::Trash,
+            errors: ErrorPolicy::Continue,
+            retried: false,
+        });
+        let sent = run_with(&trash, &b.vfs, &NonInteractive);
+        let Some(UndoRecord::Trashed { mut items }) = sent.undo else {
+            panic!("{:?}", sent.undo);
+        };
+        let stamp = items[0].stamp.as_mut().expect("a stamp");
+        let (seconds, _) = stamp.changed.as_mut().expect("the time");
+        *seconds -= 1;
+        let undo = JobSpec::Undo(UndoRecord::Trashed {
+            items: items.clone(),
+        });
+        let mut unknown = items;
+        unknown[0].stamp.as_mut().expect("a stamp").record = None;
+        let info = b.trash.info_dir().join("a.txt.trashinfo");
+        let kept = std::fs::read(&info).unwrap();
+        std::fs::remove_file(&info).unwrap();
+        let without = JobSpec::Undo(UndoRecord::Trashed { items: unknown });
+        let undone = run_with(&without, &b.vfs, &NonInteractive);
+        let changed = Some(FailureReason::TrashItemChanged);
+        if cfg!(target_os = "macos") {
+            assert_eq!(undone.failures, []);
+            return;
+        }
+        assert_eq!(undone.failures[0].reason, changed);
+        assert!(!original.exists());
+        std::fs::write(&info, kept).unwrap();
+        let undone = run_with(&undo, &b.vfs, &NonInteractive);
+        assert_eq!(undone.failures, []);
+        assert!(original.exists());
+    }
+
     /// An item that does not lie in the trash is refused, whatever it says: nothing is moved or
     /// deleted.
     #[test]

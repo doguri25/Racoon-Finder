@@ -32,6 +32,7 @@ command-rename = Rename
 command-rename-many = Rename Items…
 command-compose-names = Join Split Names…
 command-compare = Compare Folders…
+command-dups = Find Duplicates…
 command-undo = Undo
 command-redo = Redo
 command-cut = Cut
@@ -740,6 +741,29 @@ compare-keep = { $os ->
 compare-again = Compare Again
 compare-stop = Stop
 compare-sync = Sync
+# The window that finds duplicate files (DUP-01 to 03). Its progress, its menus and what is asked are in
+# dups.ftl.
+dups-folders = Look In
+dups-add = Add Folder
+dups-remove = Remove from the List
+dups-by = Compare By
+dups-by-content = Contents
+dups-by-name-and-size = Name and Size
+dups-by-name = Name Only
+dups-least = File Size
+dups-everything = Look in System Folders and Programs Too
+dups-find = Find
+dups-stop = Stop
+dups-outdated = The terms have changed. Search again to apply them.
+dups-table = Duplicate Files
+dups-place = Folder
+dups-pick = Auto-Select
+dups-move = Move…
+dups-link = Hard Links…
+dups-trash = { $os ->
+        [windows] To Recycle Bin
+       *[other] To Trash
+    }
 # The window of the items that failed: only those are done again (XFER-09).
 failures-retry = Retry
 # The window that asks about each failure (XFER-09).

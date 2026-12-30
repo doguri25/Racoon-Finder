@@ -654,6 +654,20 @@ pub trait Provider: Send + Sync + Debug {
         Err(unsupported("create_symlink", link))
     }
 
+    /// Gives the file `existing` another name, `link`, on the same volume: a hard link. Both names
+    /// are the same file then, with one content, one set of times and one identity, and the file
+    /// is there until the last of its names is deleted.
+    ///
+    /// Never replaces anything: if something is at `link`, the result is
+    /// `ErrorKind::AlreadyExists` and it stays as it is. A symbolic link at `existing` is not
+    /// followed. Another volume gives `ErrorKind::CrossesDevices`, and a disk that keeps no hard
+    /// links (FAT, exFAT) or a system that gives this item none `ErrorKind::Unsupported`, as the
+    /// default implementation does.
+    fn hard_link(&self, existing: &VPath, link: &VPath) -> Result<()> {
+        let _ = existing;
+        Err(unsupported("hard_link", link))
+    }
+
     /// Puts the times and attributes in `patch` on the item at `path`, a file or a folder. A
     /// field that is `None` stays as it is, so an empty patch changes nothing. The attributes
     /// become exactly `patch.attributes` for the read-only, hidden, system and archive state,

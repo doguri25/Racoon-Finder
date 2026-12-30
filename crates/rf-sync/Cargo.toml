@@ -1,6 +1,6 @@
 [package]
 name = "rf-sync"
-description = "Two folders beside one another: what differs between them, and what is to be done to make them alike."
+description = "Two folders beside one another: what differs between them, and what is to be done to make them alike. And files that are alike, wherever they are."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# The hashes that tell files apart, as in rf-jobs; rf-ui says why blake3 is `pure`.
+blake3 = { version = "1.8.7", features = ["pure"] }
 rf-core = { version = "0.12.1", path = "../rf-core" }
 rf-vfs = { version = "0.12.1", path = "../rf-vfs" }
 serde = { version = "1.0.229", features = ["derive"] }

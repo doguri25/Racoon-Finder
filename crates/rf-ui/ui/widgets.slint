@@ -131,6 +131,8 @@ export component PrimaryButton inherits Rectangle {
     in property <length> button-height: 32px;
     // The keys of the dialog are on this button: a ring shows it.
     in property <bool> focused: false;
+    // As of an `OutlineButton`.
+    in property <string> keys;
     callback clicked();
 
     height: root.button-height;
@@ -141,6 +143,7 @@ export component PrimaryButton inherits Rectangle {
     background: !root.enabled ? (Theme.marks ? transparent : Theme.border) : touch.pressed ? Theme.accent.darker(0.2) : touch.has-hover ? Theme.accent.darker(0.1) : Theme.accent;
     accessible-role: button;
     accessible-label: root.text;
+    accessible-description: root.keys;
     accessible-enabled: root.enabled;
     accessible-action-default => {
         if (root.enabled) {
@@ -177,6 +180,9 @@ export component PrimaryButton inherits Rectangle {
         clicked => {
             root.clicked();
         }
+    }
+    if root.keys != "": Tooltip {
+        text: @markdown("\{Shortcuts.tip(root.text, root.keys)}");
     }
 }
 

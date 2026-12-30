@@ -33,6 +33,7 @@ export global Tr {
     in property <string> command-rename-many;
     in property <string> command-compose-names;
     in property <string> command-compare;
+    in property <string> command-dups;
     in property <string> command-undo;
     in property <string> command-redo;
     in property <string> command-cut;
@@ -606,6 +607,26 @@ export global Tr {
     in property <string> compare-again;
     in property <string> compare-stop;
     in property <string> compare-sync;
+
+    // The window that finds duplicate files (DUP-01 to 03).
+    in property <string> dups-folders;
+    in property <string> dups-add;
+    in property <string> dups-remove;
+    in property <string> dups-by;
+    in property <string> dups-by-content;
+    in property <string> dups-by-name-and-size;
+    in property <string> dups-by-name;
+    in property <string> dups-least;
+    in property <string> dups-everything;
+    in property <string> dups-find;
+    in property <string> dups-stop;
+    in property <string> dups-outdated;
+    in property <string> dups-table;
+    in property <string> dups-place;
+    in property <string> dups-pick;
+    in property <string> dups-move;
+    in property <string> dups-link;
+    in property <string> dups-trash;
     in property <string> failures-retry;
     in property <string> error-ask-apply-all;
     in property <string> error-ask-stop;

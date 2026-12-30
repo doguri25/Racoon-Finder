@@ -19,6 +19,42 @@ fn links() {
 }
 
 #[test]
+fn hard_links() {
+    run(testkit::check_hard_links);
+}
+
+/// Windows would give the file the name all the same, and that one could then be neither renamed nor taken
+/// away while the program has the file.
+#[cfg(windows)]
+#[test]
+fn a_file_that_a_program_holds_gets_no_other_name() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let t = tempfile::tempdir().unwrap();
+    let at = |name: &str| VPath::local(t.path().join(name)).unwrap();
+    std::fs::write(t.path().join("a"), "alike").unwrap();
+    // FILE_SHARE_READ | FILE_SHARE_WRITE, and nobody may delete it.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(t.path().join("a"))
+        .unwrap();
+    let p = LocalProvider::new();
+    let refused = p.hard_link(&at("a"), &at("b"));
+    assert_eq!(
+        refused.map_err(|error| error.kind()),
+        Err(ErrorKind::Busy),
+        "the program has the file"
+    );
+    assert!(!t.path().join("b").exists());
+    drop(held);
+    p.hard_link(&at("a"), &at("b")).unwrap();
+    // A program that lets others delete the file is in nobody's way.
+    let _shared = std::fs::File::open(t.path().join("a")).unwrap();
+    p.hard_link(&at("a"), &at("c")).unwrap();
+}
+
+#[test]
 fn metadata() {
     run(testkit::check_metadata);
 }

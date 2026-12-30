@@ -27,6 +27,14 @@ pub fn rename_no_replace(from: &VPath, to: &VPath) -> Result<()> {
     imp::rename_no_replace(&source, &target).map_err(|e| Error::io("rename", from.clone(), e))
 }
 
+/// Fails while a program has the file at `path` open on Windows and lets nobody rename or delete it.
+/// Windows keeps that by the file, not by the name: it would give the file another name all the same,
+/// and that one could then be neither renamed nor taken away. Whatever else is wrong with the file is
+/// not said, and on other systems nothing is asked.
+pub fn lets_names_go(path: &Path) -> io::Result<()> {
+    imp::lets_names_go(path)
+}
+
 /// Makes the content and the metadata of the open file `file` durable: once this returns `Ok`,
 /// they are on the disk, not only in the caches of the OS and of the drive.
 ///
@@ -433,6 +441,11 @@ mod imp {
         Ok(File::from(fd))
     }
 
+    #[expect(clippy::unnecessary_wraps, reason = "Windows has something to say")]
+    pub fn lets_names_go(_path: &Path) -> io::Result<()> {
+        Ok(())
+    }
+
     pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
         // `renameat2(RENAME_NOREPLACE)` on Linux, `renameatx_np(RENAME_EXCL)` on macOS.
         match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
@@ -476,8 +489,8 @@ mod imp {
         ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, HANDLE, RtlNtStatusToDosError,
     };
     use windows::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetVolumeInformationByHandleW,
-        MOVE_FILE_FLAGS, MoveFileExW,
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        GetVolumeInformationByHandleW, MOVE_FILE_FLAGS, MoveFileExW,
     };
     use windows::Win32::System::IO::IO_STATUS_BLOCK;
     use windows::Win32::System::SystemServices::{FLUSH_FLAGS_FILE_DATA_ONLY, FLUSH_FLAGS_NO_SYNC};
@@ -650,6 +663,19 @@ mod imp {
 
     pub fn open_regular_file(path: &Path) -> io::Result<File> {
         File::open(path)
+    }
+
+    pub fn lets_names_go(path: &Path) -> io::Result<()> {
+        // Everything is shared by default.
+        let opened = OpenOptions::new()
+            .access_mode(DELETE.0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path);
+        let in_use = Some(ERROR_SHARING_VIOLATION.0.cast_signed());
+        match opened {
+            Err(error) if error.raw_os_error() == in_use => Err(error),
+            _ => Ok(()),
+        }
     }
 
     /// Folders that are open below `from` are in its way, also when this program has them open only to

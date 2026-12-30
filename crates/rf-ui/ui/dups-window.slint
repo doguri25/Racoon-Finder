@@ -1,0 +1,1153 @@
+// The window that finds duplicate files (DUP-01 to DUP-03): the folders to look in and what is a duplicate,
+// the table of the groups with a box for each file that is to go, the preview of the file the keys are on,
+// and what is done to the chosen files.
+//
+// Rust keeps the table (`dups.rs`, `dups/table.rs`): the window tells it the keys, the buttons and the
+// pointer. A row is made as it comes into sight, for there may be hundreds of thousands.
+//
+// It shows the theme of the settings, as `CompareWindow` does: the globals of a window are its own, so Rust
+// gives it `theme-choice` as it gives the main window.
+
+import { ListView, Palette } from "std-widgets.slint";
+import { Theme, SelectedMark } from "theme.slint";
+import { Icon } from "icons.slint";
+import { ToolButton, OutlineButton, PrimaryButton, ProgressBar, CheckBox, SelectBox, Segment, SegmentTrack } from "widgets.slint";
+import { ConfirmDialog, ConfirmView } from "dialogs.slint";
+import { ListScroll, ListSettle } from "list-parts.slint";
+import { ViewerNote } from "viewer-parts.slint";
+import { PreviewPanel, PreviewView } from "preview.slint";
+import { DialogKeys } from "shortcuts.slint";
+import { Tr } from "tr.slint";
+
+// What a button of the window does.
+export enum DupsAct {
+    everything,
+    find,
+    stop,
+    link,
+    trash,
+}
+
+// Which menu is asked for.
+export enum DupsMenu {
+    // Of the line the keys are on.
+    line,
+    add,
+    least,
+    pick,
+    move,
+}
+
+// A line of the table: the head of a group, or one of its files.
+export struct DupsRow {
+    head: bool,
+    // What the head says of the group, or the name of the file.
+    name: string,
+    icon: string,
+    // How many other names the file has.
+    names: string,
+    time: string,
+    size: string,
+    // 0: it stays, 1: it goes, 2: some of the group go.
+    going: int,
+    // What a screen reader says after the name.
+    spoken: string,
+    // The folder it is in, whole.
+    place: string,
+}
+
+export struct DupsChoice {
+    title: string,
+    keys: string,
+}
+
+// The keys of the buttons, as the system writes them.
+export struct DupsKeys {
+    find: string,
+    trash: string,
+}
+
+// One of the folders to look in.
+component FolderRow inherits Rectangle {
+    in property <string> place;
+    in property <bool> enabled;
+    in property <bool> focused;
+    callback removed();
+
+    height: 28px;
+    border-radius: 6px;
+    background: root.focused ? Theme.selection : transparent;
+    accessible-role: list-item;
+    accessible-label: root.place;
+
+    if Theme.marks && root.focused: SelectedMark { }
+    HorizontalLayout {
+        padding-left: Theme.gap-s;
+        spacing: Theme.gap-s;
+
+        Icon {
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            name: "folder";
+            color: Theme.folder;
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.place;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        ToolButton {
+            y: (parent.height - self.height) / 2;
+            width: 28px;
+            height: 28px;
+            icon: "close";
+            label: Tr.dups-remove;
+            enabled: root.enabled;
+            clicked => {
+                root.removed();
+            }
+        }
+    }
+}
+
+// A folder's place in the room of its column: Rust leaves the middle out, so that what tells it from
+// another one stays. A cell is the width of a digit; a Hangul syllable takes two.
+export global PlaceFit {
+    pure callback fit(place: string, cells: int) -> string;
+}
+
+// The widths of the table's columns. The name and the folder share the rest.
+struct Columns {
+    time: length,
+    size: length,
+}
+
+component HeadText inherits Text {
+    height: 100%;
+    color: Theme.muted;
+    font-size: Theme.font-small;
+    font-weight: 600;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component TableRow inherits Rectangle {
+    in property <DupsRow> line;
+    in property <Columns> columns;
+    // The keys are on it.
+    in property <bool> current;
+    callback pressed();
+    callback toggled();
+    callback menu-asked(x: length, y: length);
+    callback opened();
+
+    background: root.line.head ? Theme.raised : root.line.going == 1 ? Theme.selection : transparent;
+    accessible-role: list-item;
+    accessible-label: root.line.name;
+    accessible-description: root.line.spoken;
+    accessible-checkable: true;
+    accessible-checked: root.line.going == 1;
+    accessible-action-default => {
+        root.toggled();
+    }
+
+    if Theme.marks && root.line.going == 1 && !root.line.head: SelectedMark { }
+    if root.current: Rectangle {
+        border-width: 1px;
+        border-color: Theme.accent;
+        border-radius: 3px;
+    }
+
+    TouchArea {
+        double-clicked => {
+            root.opened();
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                if (event.button == PointerEventButton.left) {
+                    root.pressed();
+                } else if (event.button == PointerEventButton.right) {
+                    root.menu-asked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.gap-s;
+        // The bar that scrolls the list lies at the end.
+        padding-right: Theme.gap-l;
+        spacing: Theme.gap-s;
+
+        SelectBox {
+            horizontal-stretch: 0;
+            state: root.line.going;
+            label: root.line.name;
+            toggled => {
+                root.toggled();
+            }
+        }
+        if root.line.head: Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            text: root.line.name;
+            color: Theme.text;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if !root.line.head: Rectangle {
+            horizontal-stretch: 3;
+            min-width: 0px;
+            preferred-width: 0px;
+            clip: true;
+
+            Icon {
+                x: 0px;
+                width: 18px;
+                height: 18px;
+                name: root.line.icon;
+                color: Theme.muted;
+            }
+            HorizontalLayout {
+                x: 26px;
+                width: parent.width - self.x;
+                spacing: Theme.gap-s;
+
+                name-text := Text {
+                    text: root.line.name;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                if root.line.names != "": Text {
+                    horizontal-stretch: 1;
+                    text: root.line.names;
+                    color: Theme.muted;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+            }
+            if name-text.preferred-width > name-text.width: Tooltip {
+                text: @markdown("\{root.line.name}");
+            }
+        }
+        if !root.line.head: Rectangle {
+            horizontal-stretch: 4;
+            min-width: 0px;
+            preferred-width: 0px;
+
+            folder-text := Text {
+                // A place of its own: what it says is by its width, and so may not say how wide it would be.
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
+                text: PlaceFit.fit(root.line.place, floor(self.width / (Theme.font-body * 0.55)));
+                color: Theme.muted;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            if folder-text.text != root.line.place || folder-text.preferred-width > folder-text.width: Tooltip {
+                text: @markdown("\{root.line.place}");
+            }
+        }
+        if !root.line.head && root.columns.time > 0px: Text {
+            width: root.columns.time;
+            text: root.line.time;
+            color: Theme.muted;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if !root.line.head: Text {
+            width: root.columns.size;
+            text: root.line.size;
+            color: Theme.muted;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+}
+
+export component DupsWindow inherits Window {
+    in property <string> window-title;
+    in property <int> theme-choice;
+    in property <int> density: 1;
+    in property <int> font-scale: 100;
+    in property <[string]> folders;
+    // 0: by the contents, 1: by name and size, 2: by name.
+    in property <int> by;
+    // Which files are left out, in words.
+    in property <string> least;
+    in property <bool> everything;
+    // The table was found by other terms than those that show.
+    in property <bool> outdated;
+    in property <[DupsRow]> rows;
+    // The line the keys are on; -1 for none.
+    in property <int> current: -1;
+    // Why there is no table; empty while there is.
+    in property <string> message;
+    // The folders are looked through: how far that is, in words and of 1 (below 0 while that is not known).
+    in property <bool> finding;
+    in property <string> stage;
+    in property <float> stage-part: -1;
+    // What is chosen, or how far the job is.
+    in property <string> foot;
+    // What was not looked at, and the first few of it.
+    in property <string> missed;
+    in property <string> missed-some;
+    // How far the job is, of 1; below 0 while there is none.
+    in property <float> job-part: -1;
+    // Something is under way, and can be stopped.
+    in property <bool> busy;
+    in property <bool> can-stop;
+    in property <bool> can-change;
+    in property <bool> can-find;
+    // There are rows to choose from.
+    in property <bool> can-pick;
+    in property <bool> can-act;
+    in property <bool> can-link;
+    in property <string> note;
+    in property <bool> asks;
+    in property <ConfirmView> question;
+    in property <[DupsChoice]> choices;
+    in property <PreviewView> preview;
+    in property <DupsKeys> keys;
+    // How wide a date is in the smallest size of text of the settings that is not made smaller (100).
+    in property <length> date-width: 126px;
+    // How many lines show at a time.
+    out property <int> page: max(1, floor(lines.visible-height / Theme.row-height));
+    // There is room for the preview.
+    out property <bool> roomy: root.width >= 900px;
+
+    callback act(what: DupsAct);
+    callback by-chosen(which: int);
+    callback folder-removed(which: int);
+    // A key while the table has the keys: true when the window used it.
+    callback key(text: string, ctrl: bool, shift: bool, alt: bool, meta: bool) -> bool;
+    // `box`: on the box in it.
+    callback row-pressed(line: int, box: bool);
+    callback row-opened(line: int);
+    // A menu is to open at a place of the window; `line` is the one it is of, or -1.
+    callback menu-asked(what: DupsMenu, line: int, x: length, y: length);
+    callback choice-made(which: int);
+    callback answered(yes: bool);
+    callback note-seen();
+    callback room-changed();
+
+    title: root.window-title;
+    icon: @image-url("app-icon.png");
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    min-width: 760px;
+    min-height: 520px;
+    background: Theme.bg;
+    default-font-size: Theme.font-body;
+    default-font-family: Theme.font-ui;
+    forward-focus: keys-of-window;
+
+    // As in the photo viewer's window: the widgets' scheme, and the app's colors from it when the
+    // system's setting is followed.
+    private property <color> widget-background: Palette.background;
+    private property <bool> system-dark: root.widget-background.to-hsv().value < 0.5;
+    public function show-theme() {
+        // Following the system, its scheme comes first, so that `system-dark` is the system's.
+        if (root.theme-choice == 0) {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+        Theme.pick(root.theme-choice, root.system-dark, root.density, root.font-scale);
+        if (root.theme-choice != 0) {
+            Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+        }
+    }
+    changed system-dark => {
+        root.show-theme();
+    }
+    changed theme-choice => {
+        root.show-theme();
+    }
+    changed density => {
+        root.show-theme();
+    }
+    changed font-scale => {
+        root.show-theme();
+    }
+
+    init => {
+        root.show-theme();
+        keys-of-window.focus();
+    }
+    changed asks => {
+        if (!root.asks) {
+            keys-of-window.focus();
+        }
+    }
+    changed roomy => {
+        root.room-changed();
+    }
+
+    public function focus-table() {
+        root.stop = root.table;
+        keys-of-window.focus();
+    }
+
+    // The line `line` shows whole.
+    public function show-line(line: int) {
+        let y = ListScroll.into-view(line * Theme.row-height, Theme.row-height, lines.content-y, lines.visible-height);
+        if (y > 0) {
+            return;
+        }
+        settle.start(y);
+        lines.content-y = y;
+    }
+    public function show-top() {
+        settle.stop();
+        lines.content-y = 0px;
+    }
+
+    // The menu of `choices` opens at a place of the window, or by the line the keys are on.
+    public function show-menu(x: length, y: length) {
+        root.menu-x = x;
+        root.menu-y = y;
+        choice-list.show();
+    }
+    public function ask-menu-of-line(line: int) {
+        root.menu-asked(DupsMenu.line, line, lines.absolute-position.x + lines.width / 3, lines.absolute-position.y + lines.content-y + (line + 1) * Theme.row-height);
+    }
+    // A line of the menu is chosen. It says so here and not itself: a line is gone once its list closes, and
+    // what it had still to say would go unsaid.
+    function choose(which: int) {
+        root.choice-made(which);
+        choice-list.close();
+    }
+    private property <length> menu-x;
+    private property <length> menu-y;
+
+    // Where the keys are, as Tab goes round. The window starts on the button that begins the search.
+    private property <int> stop: 6;
+    private property <int> table: 0;
+    private property <int> folders-stop: 1;
+    private property <int> add-stop: 2;
+    private property <int> by-stop: 3;
+    private property <int> least-stop: 4;
+    private property <int> everything-stop: 5;
+    private property <int> find-stop: 6;
+    private property <int> pick-stop: 7;
+    private property <int> move-stop: 8;
+    private property <int> link-stop: 9;
+    private property <int> trash-stop: 10;
+    // What was not looked at; the lines of it show while the keys are there.
+    private property <int> missed-stop: 11;
+    private property <int> stops: 12;
+    private property <bool> misses: root.missed != "" && root.job-part < 0;
+    // Which folder the keys are on.
+    private property <int> folder-at;
+    private property <length> folder-height: 28px;
+
+    // What the keys are on, for a screen reader: the window keeps the focus itself, so nothing else would
+    // tell it.
+    pure function stop-name() -> string {
+        if (root.stop == root.folders-stop && root.folders.length > 0) {
+            return Tr.dups-remove + ": " + root.folders[min(root.folder-at, root.folders.length - 1)];
+        }
+        if (root.stop == root.add-stop) {
+            return Tr.dups-add;
+        }
+        if (root.stop == root.by-stop) {
+            return Tr.dups-by + ": " + (root.by == 0 ? Tr.dups-by-content : root.by == 1 ? Tr.dups-by-name-and-size : Tr.dups-by-name);
+        }
+        if (root.stop == root.least-stop) {
+            return Tr.dups-least + ": " + root.least;
+        }
+        if (root.stop == root.everything-stop) {
+            return Tr.dups-everything;
+        }
+        if (root.stop == root.find-stop) {
+            return root.busy ? Tr.dups-stop : Tr.dups-find;
+        }
+        if (root.stop == root.pick-stop) {
+            return Tr.dups-pick;
+        }
+        if (root.stop == root.move-stop) {
+            return Tr.dups-move;
+        }
+        if (root.stop == root.link-stop) {
+            return Tr.dups-link;
+        }
+        if (root.stop == root.trash-stop) {
+            return Tr.dups-trash;
+        }
+        if (root.stop == root.missed-stop) {
+            return root.missed;
+        }
+        return root.current >= 0 && root.current < root.rows.length ? root.rows[root.current].name : root.message != "" ? root.message : Tr.dups-table;
+    }
+    pure function stop-says() -> string {
+        if (root.stop == root.missed-stop) {
+            return root.missed-some;
+        }
+        if (root.stop >= root.move-stop) {
+            return root.foot;
+        }
+        return root.stop == root.table && root.current >= 0 && root.current < root.rows.length ? root.rows[root.current].spoken : "";
+    }
+    pure function is-there(stop: int) -> bool {
+        stop == root.folders-stop ? root.folders.length > 0 : stop != root.missed-stop || root.misses
+    }
+    function step(step: int) {
+        root.stop = DialogKeys.cycle(root.stop, step, root.stops);
+        if (!root.is-there(root.stop)) {
+            root.stop = DialogKeys.cycle(root.stop, step, root.stops);
+        }
+    }
+    // The list stays the same one when what is in it changes.
+    private property <int> folder-count: root.folders.length;
+    changed folder-count => {
+        if (!root.is-there(root.stop)) {
+            root.stop = root.add-stop;
+        }
+    }
+    changed misses => {
+        if (!root.is-there(root.stop)) {
+            root.stop = root.table;
+        }
+    }
+
+    // ← and → on a row of choices.
+    function sideways(step: int) {
+        if (root.stop == root.by-stop) {
+            root.by-chosen(DialogKeys.cycle(root.by, step, 3));
+        } else if (root.stop == root.folders-stop && root.folders.length > 0) {
+            root.folder-at = DialogKeys.cycle(min(root.folder-at, root.folders.length - 1), step, root.folders.length);
+            let top = root.folder-at * root.folder-height;
+            folder-list.content-y = clamp(folder-list.content-y, folder-list.height - top - root.folder-height, -top);
+        }
+    }
+
+    function open-menu(what: DupsMenu) {
+        if (what == DupsMenu.add) {
+            root.menu-asked(what, -1, add-button.absolute-position.x, add-button.absolute-position.y + add-button.height);
+        } else if (what == DupsMenu.least) {
+            root.menu-asked(what, -1, least-button.absolute-position.x, least-button.absolute-position.y + least-button.height);
+        } else if (what == DupsMenu.pick) {
+            root.menu-asked(what, -1, pick-button.absolute-position.x, pick-button.absolute-position.y);
+        } else {
+            root.menu-asked(what, -1, move-button.absolute-position.x, move-button.absolute-position.y);
+        }
+    }
+
+    function press-stop() {
+        if (root.stop == root.folders-stop) {
+            root.folder-removed(min(root.folder-at, root.folders.length - 1));
+        } else if (root.stop == root.add-stop && root.can-change) {
+            root.open-menu(DupsMenu.add);
+        } else if (root.stop == root.least-stop && root.can-change) {
+            root.open-menu(DupsMenu.least);
+        } else if (root.stop == root.everything-stop) {
+            root.act(DupsAct.everything);
+        } else if (root.stop == root.find-stop) {
+            root.act(root.busy ? DupsAct.stop : DupsAct.find);
+        } else if (root.stop == root.pick-stop && root.can-pick) {
+            root.open-menu(DupsMenu.pick);
+        } else if (root.stop == root.move-stop && root.can-act) {
+            root.open-menu(DupsMenu.move);
+        } else if (root.stop == root.link-stop && root.can-link) {
+            root.act(DupsAct.link);
+        } else if (root.stop == root.trash-stop && root.can-act) {
+            root.act(DupsAct.trash);
+        }
+    }
+
+    // Looking takes long enough to say so; until then what showed before stays.
+    private property <bool> late;
+    private property <bool> waits: root.finding && root.late;
+    changed finding => {
+        root.late = false;
+    }
+    Timer {
+        interval: 300ms;
+        running: root.finding && !root.late;
+        triggered => {
+            root.late = true;
+        }
+    }
+    // Each note has its time, also one that comes in the place of another.
+    changed note => {
+        if (root.note != "") {
+            note-timer.restart();
+        }
+    }
+    note-timer := Timer {
+        interval: 5s;
+        running: root.note != "";
+        triggered => {
+            root.note-seen();
+        }
+    }
+
+    settle := ListSettle { }
+
+    private property <float> font-factor: Theme.font-body / 14px;
+    private property <length> time-room: root.date-width * root.font-factor;
+    private property <length> table-width: root.width - 2 * Theme.gap-l - (root.roomy ? 280px + Theme.gap-m : 0px);
+    // The dates show while a name has room beside them.
+    private property <Columns> columns: {
+        time: root.table-width >= root.time-room + 32 * Theme.font-body ? root.time-room : 0px,
+        size: 5.5 * Theme.font-body,
+    };
+
+    keys-of-window := FocusScope {
+        width: 0px;
+        height: 0px;
+        accessible-role: list-item;
+        accessible-label: root.stop-name();
+        accessible-description: root.stop-says();
+        accessible-checkable: root.stop == root.everything-stop || root.stop == root.table;
+        accessible-checked: root.stop == root.everything-stop ? root.everything : root.current >= 0 && root.current < root.rows.length && root.rows[root.current].going == 1;
+        key-pressed(event) => {
+            let step = DialogKeys.tab-step(event);
+            if (step != 0) {
+                root.step(step);
+                return accept;
+            }
+            if (root.stop != root.table && DialogKeys.plain(event)) {
+                if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                    root.sideways(event.text == Key.LeftArrow ? -1 : 1);
+                    return accept;
+                }
+                if (DialogKeys.presses(event)) {
+                    root.press-stop();
+                    return accept;
+                }
+                if (event.text == Key.Delete || event.text == Key.Backspace) {
+                    if (root.stop == root.folders-stop) {
+                        root.press-stop();
+                    }
+                    // Only the table's keys send files to the trash.
+                    return accept;
+                }
+                if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                    root.stop = root.table;
+                }
+            }
+            root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta) ? accept : reject
+        }
+    }
+
+    // It has a place of its own, so what is in it does not ask for the width that says what is in it.
+    VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        padding: Theme.gap-l;
+        spacing: Theme.gap-m;
+
+        HorizontalLayout {
+            spacing: Theme.gap-s;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                // Three of them show at a time.
+                height: clamp(root.folders.length, 1, 3) * root.folder-height + 2 * Theme.gap-xs;
+                border-width: root.stop == root.folders-stop ? 2px : 1px;
+                border-color: root.stop == root.folders-stop ? Theme.accent : Theme.border;
+                border-radius: Theme.radius;
+                background: Theme.panel;
+                clip: true;
+                accessible-role: list;
+                accessible-label: Tr.dups-folders;
+
+                if root.folders.length == 0: Text {
+                    x: Theme.gap-m;
+                    height: 100%;
+                    text: Tr.dups-folders;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+                folder-list := Flickable {
+                    x: Theme.gap-xs;
+                    y: Theme.gap-xs;
+                    width: parent.width - 2 * Theme.gap-xs;
+                    height: parent.height - 2 * Theme.gap-xs;
+                    content-height: root.folders.length * root.folder-height;
+
+                    for place[index] in root.folders: FolderRow {
+                        x: 0px;
+                        y: index * root.folder-height;
+                        width: folder-list.width;
+                        place: place;
+                        enabled: root.can-change;
+                        focused: root.stop == root.folders-stop && index == min(root.folder-at, root.folders.length - 1);
+                        removed => {
+                            root.folder-removed(index);
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: start;
+
+                add-button := OutlineButton {
+                    text: Tr.dups-add;
+                    enabled: root.can-change;
+                    focused: root.stop == root.add-stop;
+                    clicked => {
+                        root.open-menu(DupsMenu.add);
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.gap-m;
+
+            SegmentTrack {
+                label: Tr.dups-by;
+                focused: root.stop == root.by-stop;
+
+                for title[index] in [Tr.dups-by-content, Tr.dups-by-name-and-size, Tr.dups-by-name]: Segment {
+                    text: title;
+                    chosen: root.by == index;
+                    enabled: root.can-change;
+                    clicked => {
+                        root.by-chosen(index);
+                    }
+                }
+            }
+            least-button := OutlineButton {
+                text: root.least;
+                spoken: Tr.dups-least + ": " + root.least;
+                enabled: root.can-change;
+                focused: root.stop == root.least-stop;
+                clicked => {
+                    root.open-menu(DupsMenu.least);
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            PrimaryButton {
+                button-height: 36px;
+                text: root.busy ? Tr.dups-stop : Tr.dups-find;
+                enabled: root.busy ? root.can-stop : root.can-find;
+                focused: root.stop == root.find-stop;
+                keys: root.busy ? "" : root.keys.find;
+                clicked => {
+                    root.act(root.busy ? DupsAct.stop : DupsAct.find);
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.gap-m;
+
+            CheckBox {
+                horizontal-stretch: 0;
+                min-height: 24px;
+                text: Tr.dups-everything;
+                checked: root.everything;
+                enabled: root.can-change;
+                focused: root.stop == root.everything-stop;
+                toggled => {
+                    root.act(DupsAct.everything);
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                text: root.outdated ? Tr.dups-outdated : "";
+                color: Theme.warning;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-live-region: polite;
+            }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: Theme.gap-m;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                min-height: 0px;
+                border-width: root.stop == root.table && !root.asks ? 2px : 1px;
+                border-color: root.stop == root.table && !root.asks ? Theme.accent : Theme.border;
+                border-radius: Theme.radius;
+                background: Theme.panel;
+                clip: true;
+
+                VerticalLayout {
+                    padding: 2px;
+
+                    // The heads of the columns, each over its own: a `TableRow` lays its cells out alike.
+                    Rectangle {
+                        height: max(28px, Theme.line(Theme.font-small) + 10px);
+
+                        HorizontalLayout {
+                            padding-left: Theme.gap-s + 22px + Theme.gap-s;
+                            padding-right: Theme.gap-l;
+                            spacing: Theme.gap-s;
+
+                            HeadText {
+                                horizontal-stretch: 3;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                text: Tr.column-name;
+                            }
+                            HeadText {
+                                horizontal-stretch: 4;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                text: Tr.dups-place;
+                            }
+                            if root.columns.time > 0px: HeadText {
+                                width: root.columns.time;
+                                text: Tr.column-modified;
+                            }
+                            HeadText {
+                                width: root.columns.size;
+                                text: Tr.column-size;
+                                horizontal-alignment: right;
+                            }
+                        }
+                        Rectangle {
+                            y: parent.height - 1px;
+                            height: 1px;
+                            background: Theme.border;
+                        }
+                    }
+                    lines := ListView {
+                        vertical-stretch: 1;
+                        min-height: 0px;
+                        visible: root.message == "" && !root.waits;
+                        accessible-role: list;
+                        accessible-label: Tr.dups-table;
+                        scrolled => {
+                            settle.stop();
+                        }
+                        changed content-y => {
+                            let y = settle.corrected(self.content-y);
+                            if (y != self.content-y) {
+                                self.content-y = y;
+                            }
+                        }
+
+                        for row[index] in root.rows: TableRow {
+                            height: Theme.row-height;
+                            line: row;
+                            columns: root.columns;
+                            current: index == root.current && root.stop == root.table;
+                            pressed => {
+                                root.focus-table();
+                                root.row-pressed(index, false);
+                            }
+                            toggled => {
+                                root.focus-table();
+                                root.row-pressed(index, true);
+                            }
+                            menu-asked(x, y) => {
+                                root.focus-table();
+                                root.menu-asked(DupsMenu.line, index, x, y);
+                            }
+                            opened => {
+                                root.row-opened(index);
+                            }
+                        }
+                    }
+                }
+                // Why there is no table, or how far the search is.
+                if root.message != "" || root.waits: VerticalLayout {
+                    alignment: center;
+                    spacing: Theme.gap-m;
+                    padding: Theme.gap-l;
+
+                    Text {
+                        text: root.waits ? root.stage : root.message;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                        // The numbers of the stage would be read out without an end.
+                        accessible-live-region: root.waits ? AccessibleLiveness.off : AccessibleLiveness.polite;
+                    }
+                    if root.waits && root.stage-part >= 0: HorizontalLayout {
+                        alignment: center;
+
+                        ProgressBar {
+                            width: min(320px, root.width / 3);
+                            value: root.stage-part;
+                        }
+                    }
+                }
+            }
+            if root.roomy: PreviewPanel {
+                width: 280px;
+                horizontal-stretch: 0;
+                view: root.preview;
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.gap-m;
+
+            Text {
+                height: Theme.line(Theme.font-body);
+                horizontal-stretch: root.misses ? 0 : 1;
+                text: root.foot;
+                // How far a job is says the bar, or each percent would be read out.
+                accessible-live-region: root.job-part >= 0 ? AccessibleLiveness.off : AccessibleLiveness.polite;
+                color: Theme.text;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            // It gives way to the sum, which has no hint that says the rest.
+            if root.misses: Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+
+                Text {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                    text: root.missed;
+                    accessible-description: root.missed-some;
+                    color: Theme.warning;
+                    font-size: Theme.font-small;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.stop == root.missed-stop: Rectangle {
+                    x: -4px;
+                    y: -4px;
+                    width: parent.width + 8px;
+                    height: parent.height + 8px;
+                    border-width: 2px;
+                    border-color: Theme.accent;
+                    border-radius: Theme.radius;
+                }
+                Tooltip {
+                    text: @markdown("\{root.missed-some}");
+                }
+            }
+            if root.job-part >= 0: VerticalLayout {
+                alignment: center;
+
+                ProgressBar {
+                    width: 220px;
+                    value: root.job-part;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.gap-s;
+
+            pick-button := OutlineButton {
+                text: Tr.dups-pick;
+                enabled: root.can-pick;
+                focused: root.stop == root.pick-stop;
+                clicked => {
+                    root.open-menu(DupsMenu.pick);
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            move-button := OutlineButton {
+                text: Tr.dups-move;
+                enabled: root.can-act;
+                focused: root.stop == root.move-stop;
+                clicked => {
+                    root.open-menu(DupsMenu.move);
+                }
+            }
+            OutlineButton {
+                text: Tr.dups-link;
+                enabled: root.can-link;
+                focused: root.stop == root.link-stop;
+                clicked => {
+                    root.act(DupsAct.link);
+                }
+            }
+            PrimaryButton {
+                button-height: 36px;
+                text: Tr.dups-trash;
+                enabled: root.can-act;
+                focused: root.stop == root.trash-stop;
+                keys: root.keys.trash;
+                clicked => {
+                    root.act(DupsAct.trash);
+                }
+            }
+        }
+    }
+
+    // What was not looked at, for who has no pointer.
+    if root.stop == root.missed-stop && root.misses: Rectangle {
+        x: root.width - self.width - Theme.gap-l;
+        y: max(Theme.gap-s, root.height - self.height - 100px);
+        width: min(560px, root.width - 2 * Theme.gap-l);
+        height: min(missed-lines.preferred-height, root.height - 100px - Theme.gap-s);
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: Theme.radius;
+        background: Theme.panel;
+        drop-shadow-blur: 12px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: Theme.shadow-toast;
+        clip: true;
+
+        missed-lines := VerticalLayout {
+            padding: Theme.gap-m;
+
+            Text {
+                text: root.missed-some;
+                color: Theme.text;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+    }
+
+    if root.note != "": ViewerNote {
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height - 110px;
+        room: root.width;
+        note: root.note;
+        seen => {
+            root.note-seen();
+        }
+    }
+
+    if root.asks: Rectangle {
+        background: Theme.scrim;
+
+        TouchArea { }
+        ConfirmDialog {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            view: root.question;
+            accepted => {
+                root.answered(true);
+            }
+            cancelled => {
+                root.answered(false);
+            }
+        }
+    }
+
+    choice-list := PopupWindow {
+        private property <length> row-height: max(32px, Theme.line(Theme.font-body) + 8px);
+
+        x: clamp(root.menu-x, Theme.gap-s, root.width - self.width - Theme.gap-s);
+        y: clamp(root.menu-y, Theme.gap-s, root.height - self.height - Theme.gap-s);
+        width: min(26 * Theme.font-body, root.width - 2 * Theme.gap-s);
+        height: min(root.choices.length * self.row-height + 2 * Theme.gap-xs, root.height - 2 * Theme.gap-s);
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            background: Theme.panel;
+            border-width: Theme.marks ? 2px : 1px;
+            border-color: Theme.marks ? Theme.text : Theme.border;
+            border-radius: Theme.radius;
+        }
+        list-keys := FocusScope {
+            property <int> at: 0;
+
+            function go(step: int) {
+                self.at = DialogKeys.cycle(self.at, step, root.choices.length);
+                // There may be more folders than the window has room for.
+                let top = self.at * choice-list.row-height;
+                choice-flick.content-y = clamp(choice-flick.content-y, choice-flick.height - top - choice-list.row-height, -top);
+            }
+            init => {
+                self.focus();
+            }
+            accessible-role: list-item;
+            accessible-label: self.at < root.choices.length ? root.choices[self.at].title : "";
+            accessible-description: self.at < root.choices.length ? root.choices[self.at].keys : "";
+            key-pressed(event) => {
+                if (event.text == Key.DownArrow) {
+                    self.go(1);
+                } else if (event.text == Key.UpArrow) {
+                    self.go(-1);
+                } else if (DialogKeys.presses(event)) {
+                    root.choose(self.at);
+                } else if (event.text == Key.Escape) {
+                    choice-list.close();
+                }
+                accept
+            }
+        }
+        choice-flick := Flickable {
+            x: Theme.gap-xs;
+            y: Theme.gap-xs;
+            width: parent.width - 2 * Theme.gap-xs;
+            height: parent.height - 2 * Theme.gap-xs;
+            content-height: root.choices.length * choice-list.row-height;
+
+            for choice[index] in root.choices: Rectangle {
+                x: 0px;
+                y: index * choice-list.row-height;
+                width: choice-flick.width;
+                height: choice-list.row-height;
+                border-radius: Theme.radius - 2px;
+                background: list-keys.at == index ? Theme.selection : transparent;
+                accessible-role: list-item;
+                accessible-label: choice.title;
+                accessible-description: choice.keys;
+                accessible-action-default => {
+                    root.choose(index);
+                }
+
+                if Theme.marks && list-keys.at == index: SelectedMark { }
+                HorizontalLayout {
+                    padding-left: Theme.gap-m;
+                    padding-right: Theme.gap-m;
+                    spacing: Theme.gap-m;
+
+                    Text {
+                        text: choice.title;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        accessible-role: none;
+                    }
+                    Text {
+                        text: choice.keys;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+                TouchArea {
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            list-keys.at = index;
+                        }
+                    }
+                    clicked => {
+                        root.choose(index);
+                    }
+                }
+            }
+        }
+    }
+}

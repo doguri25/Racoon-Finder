@@ -152,6 +152,7 @@ mod compare;
 mod composed;
 mod document;
 mod drops;
+mod dups;
 mod eject;
 mod formats;
 mod held_keys;
@@ -193,6 +194,7 @@ pub use collections::LastCollections;
 use compare::ComparePlace;
 use composed::Composed;
 use drops::{DropTarget, WindowDrops};
+use dups::DupsPlace;
 use formats::WrittenBy;
 pub(crate) use formats::write_by;
 use held_keys::HeldKeys;
@@ -2522,6 +2524,8 @@ pub struct Controller {
     pdf: PdfPlace,
     /// The comparison of two folders (SYNC).
     compare: ComparePlace,
+    /// The search for duplicate files (DUP).
+    dups: DupsPlace,
     /// The thumbnails of the icon views, and the icon size of Ctrl+wheel and a pinch.
     thumber: Thumber,
     /// The system's icons (THEME-08).
@@ -2602,6 +2606,8 @@ struct Shared {
     pdf_kept: Rc<RefCell<WindowKept>>,
     /// Those of the window that compares two folders.
     compare_kept: Rc<RefCell<WindowKept>>,
+    /// Those of the window that finds duplicate files.
+    dups_kept: Rc<RefCell<WindowKept>>,
 }
 
 impl Shared {
@@ -2615,6 +2621,7 @@ impl Shared {
             text_kept: Rc::new(RefCell::new(WindowKept::text(&settings))),
             pdf_kept: Rc::new(RefCell::new(WindowKept::pdf(&settings))),
             compare_kept: Rc::new(RefCell::new(WindowKept::compare(&settings))),
+            dups_kept: Rc::new(RefCell::new(WindowKept::dups(&settings))),
             ledger: Rc::new(RefCell::new(SaveLedger::new(
                 settings.to_text().unwrap_or_default(),
                 saver.writable(),
@@ -2785,6 +2792,7 @@ impl Controller {
             text: TextPlace::new(id, shared.files.readable(), shared.text_kept),
             pdf: PdfPlace::new(id, shared.files.readable(), shared.pdf_kept),
             compare: ComparePlace::new(id, shared.files.readable(), shared.compare_kept),
+            dups: DupsPlace::new(id, shared.files.readable(), shared.dups_kept),
             thumber,
             icons,
             facts: FactsReader::new(),
@@ -2840,6 +2848,7 @@ impl Controller {
             text_kept: Rc::clone(&self.text.kept),
             pdf_kept: Rc::clone(&self.pdf.kept),
             compare_kept: Rc::clone(&self.compare.kept),
+            dups_kept: Rc::clone(&self.dups.kept),
         }
     }
 
@@ -2987,6 +2996,7 @@ impl Controller {
         );
         if quiet {
             self.compare_follows(&event);
+            self.dups_follow(&event);
             let history = redraws_history(&event);
             let effects = match self.state.borrow_mut().as_mut() {
                 Some(state) => state.job_event(event),
@@ -3014,6 +3024,7 @@ impl Controller {
         });
         if let Some(report) = ended {
             self.compare_ended(&report);
+            self.dups_job_ended(&report);
         }
     }
 
@@ -4248,16 +4259,14 @@ impl Controller {
     /// A toolbar button or a menu item: the same command as its key. A row menu's 붙여넣기 and
     /// 여기로 이동 paste into the folder of its row, and 경로 복사 has a form for each item.
     fn command(&self, name: &str) {
-        if self.toggle_command(name) {
-            return;
-        }
-        if self.place_command(name) {
+        if self.toggle_command(name) || self.place_command(name) {
             return;
         }
         match name {
             "paste-into" => return self.update(|state| state.paste_from_menu(false)),
             "folder-properties" => return self.update(AppState::folder_properties),
             "folder-terminal" => return self.update(AppState::folder_terminal),
+            "folder-dups" => return self.update(AppState::folder_dups),
             "open-system-files" => return self.update(AppState::open_in_system_files),
             "folder-system-files" => return self.update(AppState::folder_in_system_files),
             "more-options" => return self.update(|state| state.more_options(false)),
@@ -4318,6 +4327,7 @@ impl Controller {
             "same-folder" => Command::SameFolderInOther,
             "toggle-sync" => Command::SyncNavigation,
             "compare-folders" => Command::CompareFolders,
+            "find-dups" => Command::FindDups,
             "view-details" => Command::ViewDetails,
             "view-list" => Command::ViewList,
             "view-small-icons" => Command::ViewSmallIcons,
@@ -4374,6 +4384,7 @@ impl Controller {
         let started = self.jobs.carry_out(effect)?;
         self.tell_started(&started);
         self.compare_started(&started);
+        self.dups_started(&started);
         if started.work == words::JobWork::Open {
             Controller::show_job_later(started.id);
         }
@@ -4422,6 +4433,15 @@ impl Controller {
         self.update(|state| state.loaded(event));
     }
 
+    /// The windows about whole folders: the comparison of two, and the search for duplicate files.
+    fn open_folder_window(&self, effect: Effect) {
+        match effect {
+            Effect::Compare(left, right) => self.show_compare(left, right),
+            Effect::FindDups(folders) => self.show_dups(folders),
+            _ => {}
+        }
+    }
+
     fn apply(&self, effects: Vec<Effect>) {
         let id = self.id;
         let mut on_screen = Vec::new();
@@ -4435,7 +4455,7 @@ impl Controller {
                 Effect::NewWindow | Effect::OpenWindow { .. } => self.open_window(effect),
                 Effect::ShowPhotos(photos) => self.show_photos(photos),
                 Effect::ShowText(_) | Effect::ShowPdf(_) => self.open_viewer(effect),
-                Effect::Compare(left, right) => self.show_compare(left, right),
+                Effect::Compare(..) | Effect::FindDups(_) => self.open_folder_window(effect),
                 Effect::Player(_) | Effect::Document(_) => self.preview_work(effect),
                 Effect::CloseWindow | Effect::AskQuit | Effect::Quit => self.leave(&effect),
                 Effect::CheckTrash { .. }
@@ -4746,6 +4766,7 @@ impl Controller {
             | Effect::ShowText(_)
             | Effect::ShowPdf(_)
             | Effect::Compare(..)
+            | Effect::FindDups(_)
             | Effect::Player(_)
             | Effect::AskQuit => {}
         }
@@ -4941,6 +4962,7 @@ impl Controller {
             | Effect::ShowText(_)
             | Effect::ShowPdf(_)
             | Effect::Compare(..)
+            | Effect::FindDups(_)
             | Effect::Player(_)
             | Effect::AskQuit => {}
         }
@@ -5259,6 +5281,7 @@ impl Controller {
         self.reword_text();
         self.reword_pdf();
         self.reword_compare();
+        self.reword_dups();
         self.tray.reword();
         for pane in &self.panes {
             pane.reword();
@@ -5845,13 +5868,15 @@ impl Controller {
         }
     }
 
-    /// The windows of the viewers and that of the comparison close, and what plays ends.
+    /// The windows of the viewers, that of the comparison and that of the duplicates close, and what plays
+    /// ends.
     fn close_viewers(&self) {
         self.player.close();
         self.close_photos();
         self.close_text();
         self.close_pdf();
         self.close_compare();
+        self.close_dups();
     }
 
     /// The window hides, as the app ends after its event loop, as it closes, and behind the tray
