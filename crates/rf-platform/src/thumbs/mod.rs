@@ -47,6 +47,8 @@ pub(crate) use self::macos::drawn;
 mod other;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use self::windows::{Bitmap, pixels_of};
 
 /// How long the calling thread waits for Quick Look's answer before it gives up on the file.
 #[cfg(target_os = "macos")]

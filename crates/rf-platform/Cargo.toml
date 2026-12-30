@@ -30,7 +30,7 @@ block2 = "0.6.2"
 objc2 = "0.6.5"
 # The player of sound and video: `AVPlayer`, its times and its pictures.
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAsset", "AVAssetTrack", "AVError", "AVMediaFormat", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVPlayerItemTrack", "objc2-core-foundation", "objc2-core-media", "objc2-core-video"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSAccessibility", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication", "block2", "NSView", "NSResponder", "NSDragging", "NSEvent", "NSApplication", "NSDraggingItem", "NSDraggingSession", "NSImage", "NSWindow", "NSGraphics", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSPrintInfo", "NSPrintOperation", "NSSharingService", "NSTextInputContext"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSAccessibility", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication", "block2", "NSView", "NSResponder", "NSDragging", "NSEvent", "NSApplication", "NSDraggingItem", "NSDraggingSession", "NSImage", "NSWindow", "NSGraphics", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSPrintInfo", "NSPrintOperation", "NSSharingService", "NSTextInputContext", "NSImageRep", "objc2-core-graphics", "objc2-uniform-type-identifiers"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDataConsumer", "CGDataProvider", "CGImage", "CGPDFContext", "CGPDFDocument", "CGPDFPage"] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMTime", "objc2"] }
@@ -39,6 +39,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "CGImageProperties", "CGImageSource", "objc2-core-graphics"] }
 objc2-pdf-kit = { version = "0.3.2", default-features = false, features = ["std", "PDFDocument", "objc2-app-kit"] }
 objc2-quick-look-thumbnailing = { version = "0.3.2", default-features = false, features = ["std", "QLThumbnailGenerator", "QLThumbnailGenerationRequest", "QLThumbnailRepresentation", "QLThumbnailErrors", "block2", "bitflags", "objc2-core-graphics", "objc2-core-foundation"] }
+objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["std", "UTCoreTypes", "UTType"] }
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "block2", "UNNotification"] }
 
 [target."cfg(unix)".dependencies]

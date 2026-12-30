@@ -39,6 +39,9 @@
 # another program's link, say), the install goes on, as nothing left then has this install's
 # names.
 #
+# On a system with older libraries than the program was built with (Ubuntu before 26.04, say) nothing
+# is changed and the exit code is 1.
+#
 # Exit codes: 0 installed; 1 failed (the message says why); 3 the app runs: nothing was changed.
 # It speaks Korean when the locale is Korean, English otherwise, as the app does: the first of
 # LANGUAGE (its first entry), LC_ALL, LC_MESSAGES and LANG that is set decides.
@@ -130,6 +133,15 @@ for file in "$EXE_NAME" uninstall.sh app.desktop "$icon_file"; do
 			"$here/$file 파일이 없어 아무것도 설치하지 않았습니다. tar.gz를 통째로 푼 뒤 그 안의 install.sh를 실행하세요."
 	fi
 done
+
+# Would the program start here? The loader tells by name each version of a library that it needs and
+# this system does not have. A system without ldd is not asked.
+if command -v ldd >/dev/null 2>&1; then
+	if LC_ALL=C ldd "$here/$EXE_NAME" 2>&1 | grep -q "version .*not found"; then
+		fail "This system's libraries are older than $DISPLAY_NAME needs: nothing was installed. It is made for Ubuntu 26.04." \
+			"이 시스템의 라이브러리가 $DISPLAY_NAME에 필요한 것보다 오래되어 아무것도 설치하지 않았습니다. Ubuntu 26.04용입니다."
+	fi
+fi
 
 # Each placeholder of the menu entry's template is one this script fills in. The template is
 # checked, before anything is installed, not the filled entry: its paths can hold anything.

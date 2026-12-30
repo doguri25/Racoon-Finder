@@ -18,6 +18,7 @@ pub mod document;
 pub mod eject;
 pub mod fileid;
 pub mod fsops;
+pub mod icons;
 pub mod known;
 pub mod links;
 pub mod medium;

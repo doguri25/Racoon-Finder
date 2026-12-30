@@ -41,7 +41,7 @@ Windows 11과 macOS 15에서 쓰는 듀얼 패널 파일 관리자입니다. 아
 | Windows 11 설치 프로그램 (x64 / ARM) | `RaccoonFinder-setup-<버전>-windows-x64.exe` / `-arm64.exe` (아래 "설치하기") |
 | Apple 실리콘 Mac (M1 이후) 디스크 이미지 | `RaccoonFinder-demo-<버전>-macos-arm64.dmg` (아래 "macOS 15") |
 | Apple 실리콘 Mac (M1 이후) 압축 파일 | `RaccoonFinder-demo-macos-arm64.zip` |
-| Linux x64 (개발용) | `RaccoonFinder-demo-linux-x64.tar.gz` |
+| Ubuntu 26.04 x64 (개발용) | `RaccoonFinder-demo-linux-x64.tar.gz` |
 
 Windows에서 어느 쪽인지 모르겠으면 설정 → 시스템 → 정보의 "시스템 종류"를 봅니다("x64 기반 프로세서" 또는
 "ARM 기반 프로세서"). Intel Mac용 데모는 아직 없습니다. 압축 파일 안의 `데모-안내.txt`에 같은 안내가 짧게 들어
@@ -161,7 +161,8 @@ Windows에서 어느 쪽인지 모르겠으면 설정 → 시스템 → 정보�
 
 ### Linux (개발용)
 
-Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목록은 Windows 11과 macOS 15에 맞춰져 있고, Linux에는 창 사이 끌기처럼 없는
+Linux는 **Ubuntu 26.04(x64)**만 지원합니다. 더 오래된 배포판에서는 실행되지 않고, `install.sh`가 그렇게 알리고
+멈춥니다. Linux 데모는 개발하며 시험하는 판입니다. 손으로 확인할 목록은 Windows 11과 macOS 15에 맞춰져 있고, Linux에는 창 사이 끌기처럼 없는
 것이 있습니다. 0.7.0부터 tar.gz에 설치·제거 스크립트가 들어 있습니다.
 
 1. `RaccoonFinder-demo-linux-x64.tar.gz`를 풉니다(`tar -xzf RaccoonFinder-demo-linux-x64.tar.gz`). `RaccoonFinder-demo-linux-x64`

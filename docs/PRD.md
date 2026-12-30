@@ -64,7 +64,7 @@ Raccoon Finder는 Windows 탐색기와 macOS Finder를 대체하는 오픈소스
 - **셸 교체.** 바탕화면, 작업 표시줄, 시작 메뉴, Dock은 대체하지 않는다.
 - **파일 열기/저장 대화상자 대체.** OS가 허용하지 않는다.
 - **macOS Finder 프로세스 대체.** Finder는 그대로 실행되고, 폴더 열기 요청만 가져온다.
-- **지원하지 않는 플랫폼.** Intel Mac, Windows 10 이하, macOS 14 이하, Linux.
+- **지원하지 않는 플랫폼.** Intel Mac, Windows 10 이하, macOS 14 이하, Linux(개발하며 시험하는 빌드만 있고, 그것은 Ubuntu 26.04만 지원한다).
 - **상시 클라우드 동기화 클라이언트 역할.** 원격 저장소는 탐색과 전송만 한다.
 - **편집기 기능.** 이미지·문서 편집, Office→PDF 변환(LibreOffice가 필요), HWP 변환은 넣지 않는다.
 - **RAR 압축 만들기.** 독점 형식이라 압축 해제만 지원한다.

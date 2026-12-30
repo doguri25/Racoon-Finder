@@ -58,7 +58,7 @@ fn no_thumbnail(code: HRESULT) -> bool {
 }
 
 /// The bitmap the shell handed over, deleted when dropped.
-struct Bitmap(HBITMAP);
+pub(crate) struct Bitmap(pub(crate) HBITMAP);
 
 impl Drop for Bitmap {
     fn drop(&mut self) {
@@ -123,11 +123,11 @@ pub(super) fn thumbnail(path: &Path, size: u32) -> ThumbOutcome {
         }
     };
     // `_com` ends after the factory and the bitmap, declared after it.
-    read(&bitmap)
+    pixels_of(&bitmap)
 }
 
 /// The pixels of `bitmap` as straight RGBA from the top.
-fn read(bitmap: &Bitmap) -> ThumbOutcome {
+pub(crate) fn pixels_of(bitmap: &Bitmap) -> ThumbOutcome {
     let mut info = BITMAP::default();
     let info_size = i32::try_from(size_of::<BITMAP>()).unwrap_or(i32::MAX);
     // SAFETY: `info` is a `BITMAP` of `info_size` bytes, which `GetObjectW` fills for a bitmap
