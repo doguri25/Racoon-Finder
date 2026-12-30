@@ -43,6 +43,7 @@ use crate::format::{
 use crate::hashing::Algorithm;
 use crate::history::{HISTORY_KEY_MENU, HISTORY_MENU, Way};
 use crate::i18n::{self, Localizer};
+use crate::icons::{self, IconOf, IconShelf, IconWant, Whereabouts};
 use crate::jobs::{JobRow, RecentRow, speed_points};
 use crate::keys::{self, Command, CompareKey, PanelKey, PdfKey, QuickLookKey, TextKey, ViewerKey};
 use crate::marks::{Rows, ShownLines, Tones};
@@ -162,6 +163,31 @@ impl PaneModels {
         self.rows.has_thumb(path, stamp)
     }
 
+    /// Shows the icons of `shelf` from now on ([`crate::icons`]).
+    pub fn set_icons(&self, shelf: Rc<IconShelf>) {
+        self.rows.set_icons(shelf);
+    }
+
+    /// The setting of the system's icons changed: every row is drawn again.
+    pub fn icons_turned(&self) {
+        self.rows.notify.reset();
+    }
+
+    /// The icons are those of a view of `mode` at the screen's `scale` from now on.
+    pub fn fit_icons(&self, mode: ViewMode, scale: f32) {
+        self.rows.fit_icons(mode, scale);
+    }
+
+    /// The icons `of` came: the rows on screen that show them are drawn again.
+    pub fn tell_icons(&self, of: &HashSet<IconOf>) {
+        self.rows.tell_icons(of);
+    }
+
+    /// The icons that the rows on screen lack.
+    pub fn icon_wants(&self) -> Vec<IconWant> {
+        self.rows.icon_wants()
+    }
+
     /// The rows `first..=last` are on screen ([`FileRows::set_on_screen`]).
     pub fn set_on_screen(&self, first: usize, last: usize) {
         self.rows.set_on_screen(first, last);
@@ -223,6 +249,11 @@ impl PaneModels {
     pub fn view_with(&self, pane: &Pane, active: bool, drive_free: Option<u64>) -> PaneView {
         let tab = pane.active_tab();
         self.rows.set_folder(tab.disk_folder());
+        self.rows
+            .computer
+            .set(whereabouts_of(tab) == Whereabouts::Computer);
+        self.rows
+            .fit_icons(tab.view().mode, self.rows.icon_scale.get());
         let deep = tab.deep();
         match deep {
             // Each row tells the folder it is in by its way from the list's.
@@ -483,6 +514,13 @@ pub struct FileRows {
     /// What is known of what is in the files, and of the tags of the items.
     known: Told,
     tagged: Told,
+    /// The system's icons, which all lists share, and the side of those this one shows, in pixels of
+    /// the screen ([`FileRows::set_icons`], [`FileRows::fit_icons`]).
+    icons: RefCell<Rc<IconShelf>>,
+    icon_size: Cell<u32>,
+    icon_scale: Cell<f32>,
+    /// The rows are the drives of 내 PC.
+    computer: Cell<bool>,
 }
 
 /// What is known of the rows, and how much of it those on screen show: `None` when that has to be
@@ -613,6 +651,10 @@ impl Default for FileRows {
             drives: RefCell::new(HashMap::new()),
             known: Told::default(),
             tagged: Told::default(),
+            icons: RefCell::default(),
+            icon_size: Cell::new(0),
+            icon_scale: Cell::new(1.0),
+            computer: Cell::new(false),
         }
     }
 }
@@ -871,10 +913,14 @@ impl FileRows {
         if known.is_none() && tagged.is_none() {
             return;
         }
-        let is_new = |entry: &Entry| {
+        self.tell_near(|entry| {
             known.as_ref().is_some_and(|is_new| is_new(entry))
                 || tagged.as_ref().is_some_and(|is_new| is_new(entry))
-        };
+        });
+    }
+
+    /// Tells the list of the rows on screen that `is_new` is true of.
+    fn tell_near(&self, is_new: impl Fn(&Entry) -> bool) {
         let (first, last) = self.on_screen.get();
         let newer: Vec<usize> = {
             let rows = self.rows.borrow();
@@ -889,6 +935,53 @@ impl FileRows {
         // The list reads the row back while it is told, so the borrow has ended.
         for at in newer {
             self.notify.row_changed(at);
+        }
+    }
+
+    /// The rows show the icons of `shelf` from now on.
+    fn set_icons(&self, shelf: Rc<IconShelf>) {
+        *self.icons.borrow_mut() = shelf;
+        self.notify.reset();
+    }
+
+    /// The icons are those of a view of `mode` at the screen's `scale` from now on.
+    fn fit_icons(&self, mode: ViewMode, scale: f32) {
+        self.icon_scale.set(scale);
+        let size = icons::physical(icons::icon_side(mode), scale);
+        if self.icon_size.replace(size) != size && self.icons.borrow().is_on() {
+            self.tell_near(|_| true);
+        }
+    }
+
+    /// The icons `of` came, or changed.
+    fn tell_icons(&self, of: &HashSet<IconOf>) {
+        let folder = self.folder.borrow().clone();
+        let at = self.whereabouts(folder.as_deref());
+        self.tell_near(|entry| IconShelf::concerns(entry, at, of));
+    }
+
+    /// The icons that the rows on screen lack.
+    fn icon_wants(&self) -> Vec<IconWant> {
+        let shelf = self.icons.borrow();
+        let folder = self.folder.borrow();
+        let at = self.whereabouts(folder.as_deref());
+        let (first, last) = self.on_screen.get();
+        // Before the list has told what it shows.
+        let count = (last + 1).checked_sub(first).filter(|count| *count > 0);
+        let rows = self.rows.borrow();
+        rows.iter()
+            .skip(if count.is_some() { first } else { 0 })
+            .take(count.unwrap_or(FIRST_ROWS))
+            .flat_map(|row| shelf.wants(&row.entry, at, self.icon_size.get()))
+            .collect()
+    }
+
+    /// Where the rows are, those of a disk in `folder`.
+    fn whereabouts<'a>(&self, folder: Option<&'a Path>) -> Whereabouts<'a> {
+        match folder {
+            _ if self.computer.get() => Whereabouts::Computer,
+            Some(folder) => Whereabouts::Disk(folder),
+            None => Whereabouts::Nowhere,
         }
     }
 
@@ -1035,6 +1128,16 @@ impl Model for FileRows {
             && stamp.is_of(&shown.entry)
         {
             file.thumb = image.clone();
+        }
+        let folder = self.folder.borrow();
+        let at = self.whereabouts(folder.as_deref());
+        let icon = self
+            .icons
+            .borrow()
+            .icon(&shown.entry, at, self.icon_size.get());
+        if let Some(icon) = icon {
+            file.own_icon = icon;
+            file.badge = icons::has_badge(&shown.entry);
         }
         Some(file)
     }
@@ -1637,6 +1740,9 @@ pub fn file_row(entry: &Entry, selected: bool, tz: &TimeZone, show_extensions: b
         dots: 0,
         tags: SharedString::new(),
         thumb: slint::Image::default(),
+        // The list has the system's icons too.
+        own_icon: slint::Image::default(),
+        badge: false,
         // The list knows whether it is by folder ([`FileRows`]).
         group: 0,
         way: SharedString::new(),
@@ -3175,6 +3281,19 @@ impl PropertiesModels {
             matched: matches!(verdict, Verdict::Match(..)),
             mismatched: verdict == Verdict::Mismatch,
         })
+    }
+}
+
+/// Where the rows of `tab` are, by which their icons are asked for.
+pub fn whereabouts_of(tab: &Tab) -> Whereabouts<'_> {
+    match tab.disk_folder() {
+        Some(folder) => Whereabouts::Disk(folder),
+        None if crate::format::shell_place_at(tab.location())
+            == Some(rf_vfs::ShellPlace::Computer) =>
+        {
+            Whereabouts::Computer
+        }
+        None => Whereabouts::Nowhere,
     }
 }
 

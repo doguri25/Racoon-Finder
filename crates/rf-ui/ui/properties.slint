@@ -20,7 +20,7 @@
 
 import { ListView } from "std-widgets.slint";
 import { Theme, SelectedMark } from "theme.slint";
-import { Icon } from "icons.slint";
+import { Icon, OwnIcon } from "icons.slint";
 import { PrimaryButton, OutlineButton, DialogFrame, Segment, SegmentTrack, ProgressBar, Field } from "widgets.slint";
 import { DialogKeys } from "shortcuts.slint";
 import { ListScroll } from "list-parts.slint";
@@ -190,6 +190,8 @@ component HashLine inherits Rectangle {
 
 export component PropertiesDialog inherits DialogFrame {
     in property <PropertiesView> view;
+    // The icon that the system shows for the one item (THEME-08); empty for the line icon.
+    in property <image> own-icon;
     // The most height the window may take: the room the main window has for it.
     in property <length> room: 100000px;
     callback algorithm-chosen(number: int);
@@ -343,7 +345,14 @@ export component PropertiesDialog inherits DialogFrame {
             HorizontalLayout {
                 spacing: Theme.gap-m;
 
-                Icon {
+                if root.own-icon.width > 0: OwnIcon {
+                    y: (parent.height - self.height) / 2;
+                    width: 28px;
+                    height: 28px;
+                    side: 28px;
+                    source: root.own-icon;
+                }
+                if root.own-icon.width == 0: Icon {
                     y: (parent.height - self.height) / 2;
                     width: 28px;
                     height: 28px;

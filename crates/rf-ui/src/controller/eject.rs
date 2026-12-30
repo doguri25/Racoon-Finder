@@ -74,5 +74,6 @@ impl Controller {
         self.update(|state| state.let_go_of(roots));
         self.schedule_facts();
         self.schedule_thumbs();
+        self.schedule_icons();
     }
 }

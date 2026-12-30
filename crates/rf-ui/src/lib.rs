@@ -21,6 +21,7 @@ pub mod format;
 pub mod hashing;
 pub mod history;
 pub mod i18n;
+pub mod icons;
 pub mod instance;
 pub mod jobs;
 pub mod keys;

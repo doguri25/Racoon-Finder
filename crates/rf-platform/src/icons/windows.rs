@@ -88,6 +88,35 @@ fn icon(name: &[u16], context: Option<&IBindCtx>, size: u32) -> Icon {
     }
 }
 
+/// The side of the largest icon that every program has; not every one has larger ones.
+const COMMON: u32 = 48;
+
+/// Whether `icon` is one of [`COMMON`] pixels at most in a larger picture that is empty but for it:
+/// what the shell gives for a program that has no larger one.
+fn is_lost(icon: &Icon) -> bool {
+    let Icon::Made(thumb) = icon else {
+        return false;
+    };
+    if thumb.width.min(thumb.height) < 2 * COMMON {
+        return false;
+    }
+    let width = usize::try_from(thumb.width).unwrap_or(usize::MAX);
+    let seen = |pixel: &[u8; 4]| pixel[3] > 0;
+    let rows: Vec<&[[u8; 4]]> = thumb.rgba.as_chunks::<4>().0.chunks(width).collect();
+    let down = |row: &&&[[u8; 4]]| row.iter().any(seen);
+    let across = |x: &usize| rows.iter().any(|row| row.get(*x).is_some_and(seen));
+    let common = usize::try_from(COMMON).unwrap_or(0);
+    let extent = |first: Option<usize>, last: Option<usize>| {
+        first.zip(last).map_or(0, |(first, last)| last + 1 - first)
+    };
+    let height = extent(
+        rows.iter().position(|row| down(&row)),
+        rows.iter().rposition(|row| down(&row)),
+    );
+    let breadth = extent((0..width).find(across), (0..width).rev().find(across));
+    height > 0 && height <= common && breadth <= common
+}
+
 pub(super) fn kind_icon(kind: &IconKind, size: u32) -> Icon {
     let _com = match enter_apartment() {
         Ok(scope) => scope,
@@ -102,7 +131,7 @@ pub(super) fn kind_icon(kind: &IconKind, size: u32) -> Icon {
     }
     match told(*kind == IconKind::Folder) {
         // The context goes before the apartment, which is declared first.
-        Ok(context) => icon(&wide(&name), Some(&context), size),
+        Ok(context) => found(&wide(&name), Some(&context), size),
         Err(error) => Icon::Failed(error.message()),
     }
 }
@@ -112,7 +141,17 @@ pub(super) fn item_icon(path: &Path, size: u32) -> Icon {
         Ok(scope) => scope,
         Err(error) => return Icon::Failed(format!("COM: {error}")),
     };
-    icon(&wide(path.as_os_str()), None, size)
+    found(&wide(path.as_os_str()), None, size)
+}
+
+/// [`icon`], of the common size where there is no larger one.
+fn found(name: &[u16], context: Option<&IBindCtx>, size: u32) -> Icon {
+    let large = icon(name, context, size);
+    if is_lost(&large) {
+        icon(name, context, COMMON)
+    } else {
+        large
+    }
 }
 
 /// The kinds whose items have an icon of their own on every Windows.
@@ -171,4 +210,34 @@ fn association(dotted: &[u16], what: ASSOCSTR, extra: PCWSTR) -> Option<String> 
     }
     let end = text.iter().position(|unit| *unit == 0)?;
     (end > 0).then(|| String::from_utf16_lossy(&text[..end]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::thumbs::Thumb;
+
+    /// A picture `side` pixels wide and high that shows from `from` to before `to`, both ways.
+    fn picture(side: u32, from: u32, to: u32) -> Icon {
+        let shows = |x: u32, y: u32| (from..to).contains(&x) && (from..to).contains(&y);
+        let pixels = (0..side).flat_map(|y| (0..side).map(move |x| (x, y)));
+        Icon::Made(Thumb {
+            width: side,
+            height: side,
+            rgba: pixels
+                .flat_map(|(x, y)| [9, 9, 9, if shows(x, y) { 255 } else { 0 }])
+                .collect(),
+        })
+    }
+
+    #[test]
+    fn a_small_icon_in_a_large_picture_is_told_from_a_large_one() {
+        assert!(is_lost(&picture(256, 0, 48)));
+        assert!(is_lost(&picture(256, 104, 152)));
+        assert!(!is_lost(&picture(256, 0, 49)));
+        assert!(!is_lost(&picture(256, 8, 248)));
+        assert!(!is_lost(&picture(256, 0, 0)), "nothing shows");
+        assert!(!is_lost(&picture(48, 0, 32)), "none larger was asked for");
+        assert!(!is_lost(&Icon::None));
+    }
 }

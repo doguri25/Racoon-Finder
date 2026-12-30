@@ -633,7 +633,7 @@ pub struct AppState {
     /// A right click shows Windows' own menu first (보기 ▸ 설정, OPS-05).
     system_menu_first: bool,
     /// The icon views show the files' thumbnails (보기 ▸ 설정, VIEW-09).
-    show_thumbnails: bool,
+    pictures: view::Pictures,
     /// The lists mark a name whose letters are split (I18N-04).
     mark_split_names: bool,
     /// A press held on a row opens its menu (보기 ▸ 설정, PICK-02), and for how many
@@ -803,7 +803,7 @@ impl AppState {
             open_in: OpenIn::default(),
             retried_jobs: HashSet::new(),
             system_menu_first: false,
-            show_thumbnails: true,
+            pictures: view::Pictures::default(),
             mark_split_names: MARKS_SPLIT_NAMES,
             long_press: true,
             long_press_ms: crate::settings::LONG_PRESS_DEFAULT_MS,

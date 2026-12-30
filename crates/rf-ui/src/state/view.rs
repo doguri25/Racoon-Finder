@@ -883,6 +883,27 @@ pub fn target(
     Some((to * line + place).min(last))
 }
 
+/// What the items show in the place of their line icons.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Pictures {
+    /// The setting "썸네일 보이기".
+    pub(super) thumbnails: bool,
+    /// The setting "시스템 아이콘 보이기".
+    pub(super) icons: bool,
+    /// How often the user asked for a folder anew, which asks for the icons anew too.
+    pub(super) refreshes: u64,
+}
+
+impl Default for Pictures {
+    fn default() -> Pictures {
+        Pictures {
+            thumbnails: true,
+            icons: true,
+            refreshes: 0,
+        }
+    }
+}
+
 impl AppState {
     /// The views remembered per folder (the settings keep them).
     pub fn views(&self) -> &ViewStore {
@@ -1103,11 +1124,26 @@ impl AppState {
 
     /// Whether the icon views show the files' thumbnails (보기 ▸ 설정 ▸ 썸네일 보이기).
     pub fn show_thumbnails(&self) -> bool {
-        self.show_thumbnails
+        self.pictures.thumbnails
     }
 
     pub fn set_show_thumbnails(&mut self, on: bool) {
-        self.show_thumbnails = on;
+        self.pictures.thumbnails = on;
+    }
+
+    /// Whether the items show the icons that the system has for them rather than the app's line icons
+    /// (보기 ▸ 설정 ▸ 시스템 아이콘 보이기, THEME-08).
+    pub fn system_icons(&self) -> bool {
+        self.pictures.icons
+    }
+
+    pub fn set_system_icons(&mut self, on: bool) {
+        self.pictures.icons = on;
+    }
+
+    /// How often the user asked for a folder anew (F5): what was kept of the items' looks may be old.
+    pub fn refreshes(&self) -> u64 {
+        self.pictures.refreshes
     }
 
     /// Whether the lists mark a name whose letters are split (보기 ▸ 설정 ▸ 풀어진 한글 이름 표시,

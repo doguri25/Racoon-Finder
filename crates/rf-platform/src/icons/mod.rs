@@ -85,6 +85,31 @@ impl From<ThumbOutcome> for Icon {
     }
 }
 
+/// Keeps what the system sets up for an icon on this thread until it is dropped, there: a thread that
+/// asks for many has them sooner.
+#[must_use = "it is given back when it is dropped"]
+pub struct Stay {
+    #[cfg(windows)]
+    _com: Option<crate::shell::ComScope>,
+    /// It belongs to the thread that made it.
+    _here: std::marker::PhantomData<*const ()>,
+}
+
+impl std::fmt::Debug for Stay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stay").finish_non_exhaustive()
+    }
+}
+
+/// See [`Stay`].
+pub fn stay() -> Stay {
+    Stay {
+        #[cfg(windows)]
+        _com: crate::shell::enter_apartment().ok(),
+        _here: std::marker::PhantomData,
+    }
+}
+
 /// The icon of every item of `kind`, `size` pixels a side ([`LARGEST_ICON`] at most). No item is looked
 /// at. Call it on a worker thread.
 pub fn kind_icon(kind: &IconKind, size: u32) -> Icon {

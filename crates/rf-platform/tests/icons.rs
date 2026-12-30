@@ -86,7 +86,7 @@ fn icons_are_read_on_several_threads_at_once() {
 
 #[cfg(windows)]
 #[test]
-fn a_program_and_a_shortcut_to_it_have_the_program_s_icon() {
+fn a_program_has_an_icon_of_its_own() {
     assert!(own_icons(&file("exe")) && own_icons(&file("lnk")) && own_icons(&IconKind::Folder));
     assert!(!own_icons(&file("txt")) && !own_icons(&IconKind::File(None)));
     let system = std::env::var_os("SystemRoot").expect("the folder of the system");

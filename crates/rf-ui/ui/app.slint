@@ -259,6 +259,8 @@ export component MainWindow inherits Window {
     in property <int> open-in;
     // 보기 ▸ 설정 ▸ 썸네일 보이기, which Rust sets back to the state's after the toggle.
     in-out property <bool> show-thumbnails: true;
+    // 보기 ▸ 설정 ▸ 시스템 아이콘 보이기 (THEME-08), likewise.
+    in-out property <bool> system-icons: true;
     // Whether the lists mark the names whose letters are split (I18N-04).
     in-out property <bool> mark-split-names: true;
     in-out property <bool> system-menu-first;
@@ -302,6 +304,10 @@ export component MainWindow inherits Window {
     // What the preview panel and quick look show of the item under the active pane's cursor,
     // and whether quick look shows (over everything but a dialog).
     in property <PreviewView> preview;
+    // The icon that the system shows for that item, and for the one of the properties window; empty for
+    // the line icon.
+    in property <image> preview-icon;
+    in property <image> properties-icon;
     in property <bool> quick-look;
     // The hint at quick look's foot, with the key that closes it (Rust's words,
     // `ui_bridge::show_shortcuts`).
@@ -2143,6 +2149,7 @@ export component MainWindow inherits Window {
                 if root.show-preview && root.preview-fits: PreviewPanel {
                     width: root.preview-width;
                     view: root.preview;
+                    own-icon: root.preview-icon;
                     moves: !root.quick-look;
                 }
             }
@@ -2410,6 +2417,7 @@ export component MainWindow inherits Window {
     quick-look := QuickLook {
         visible: root.quick-look && root.dialog == DialogKind.none;
         view: root.preview;
+        own-icon: root.preview-icon;
         hint: root.quick-look-hint;
         player-hint: root.quick-look-player-hint;
         key(text, ctrl, shift, alt, meta) => {
@@ -2795,6 +2803,7 @@ export component MainWindow inherits Window {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             view: root.properties-view;
+            own-icon: root.properties-icon;
             algorithm-chosen(number) => {
                 root.properties-algorithm(number);
             }

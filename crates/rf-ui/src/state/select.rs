@@ -144,6 +144,7 @@ impl AppState {
     /// listing comes in the view's order), and navigation sync, if it waits for this listing,
     /// waits for the new one.
     pub(super) fn refresh(&mut self, side: usize) -> Vec<Effect> {
+        self.pictures.refreshes += 1;
         let tab = self.tab_mut(side);
         let old = tab.generation();
         let request = tab.reload();

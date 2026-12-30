@@ -111,6 +111,7 @@ pub struct ViewMenuFacts {
     /// What a drop does without a modifier key (0 이동, 1 복사, 2 OS 방식, 3 매번 묻기).
     pub drag_default: i32,
     pub show_thumbnails: bool,
+    pub system_icons: bool,
     pub checkbox_select: bool,
     pub mark_split_names: bool,
     pub long_press: bool,
@@ -190,6 +191,7 @@ impl Default for ViewMenuFacts {
             sync_navigation: false,
             drag_default: 2,
             show_thumbnails: true,
+            system_icons: true,
             checkbox_select: false,
             mark_split_names: true,
             long_press: true,
@@ -695,8 +697,8 @@ impl Maker<'_> {
             .collect()
     }
 
-    /// 설정: what a drop does, the long press and its time, the thumbnails, the checkboxes, the mark of
-    /// split names, the failed items, the picker's start, where a folder another program asks the app to open goes
+    /// 설정: what a drop does, the long press and its time, the thumbnails, the system's icons,
+    /// the checkboxes, the mark of split names, the failed items, the picker's start, where a folder another program asks the app to open goes
     /// (each group of choices in one row, with the choices beside it), Windows' own menu first,
     /// and the way out of the app.
     fn settings(&self) -> Vec<MenuItem> {
@@ -707,6 +709,8 @@ impl Maker<'_> {
             MenuItem::separator(),
             self.done("command:toggle-thumbnails", "view-show-thumbnails")
                 .checked_if(f.show_thumbnails),
+            self.done("command:toggle-system-icons", "view-system-icons")
+                .checked_if(f.system_icons),
             self.done("command:toggle-checkboxes", "select-checkboxes")
                 .checked_if(f.checkbox_select),
             self.done("command:toggle-split-names", "view-split-names")

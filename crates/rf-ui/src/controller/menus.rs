@@ -822,6 +822,7 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
         sync_navigation: window.get_sync_navigation(),
         drag_default: window.get_drag_default(),
         show_thumbnails: window.get_show_thumbnails(),
+        system_icons: window.get_system_icons(),
         checkbox_select: window.get_checkbox_select(),
         mark_split_names: window.get_mark_split_names(),
         long_press: window.get_long_press(),

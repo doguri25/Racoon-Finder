@@ -15,7 +15,7 @@
 
 import { ListView } from "std-widgets.slint";
 import { Theme, SelectedMark } from "theme.slint";
-import { Icon, StateBadge } from "icons.slint";
+import { Icon, OwnIcon, StateBadge } from "icons.slint";
 import { FileHead, ColumnView } from "file-head.slint";
 import { ScrollCue, EdgeScroll, SelectBox } from "widgets.slint";
 import { AppMenuArea } from "menu.slint";
@@ -72,6 +72,11 @@ export struct FileRow {
     // The file's thumbnail, once it came (VIEW-09): the medium icons and larger, the thumbnails
     // and the tiles show it in the place of the icon. Empty (0 × 0) until then, and for a folder.
     thumb: image,
+    // The icon that the system shows for it, once it came (THEME-08): every view shows it in the place
+    // of the line icon. Empty (0 × 0) until then, and with 시스템 아이콘 보이기 off.
+    own-icon: image,
+    // That icon is the one of what the item leads to: a small badge says that it is a link.
+    badge: bool,
     // The name of the checkbox that selects the row (NAV-15; Rust's words: they hold the name).
     select: string,
     // In the flat view by folder (FIND-06): 1 for the row of a folder, which heads those of its files,
@@ -549,13 +554,22 @@ export component FileList inherits Rectangle {
                                 min-width: head.content-width;
                                 opacity: row.cut ? Theme.dim-cut : row.hidden || row.tag > 1 ? Theme.dim-hidden : 1;
 
-                                Icon {
+                                if row.own-icon.width == 0: Icon {
                                     x: head.pad + root.check-room + step;
                                     y: (parent.height - self.height) / 2;
                                     width: 18px;
                                     height: 18px;
                                     name: row.icon;
                                     color: row.is-dir ? Theme.folder : Theme.muted;
+                                }
+                                if row.own-icon.width > 0: OwnIcon {
+                                    x: head.pad + root.check-room + step;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 18px;
+                                    height: 18px;
+                                    side: 16px;
+                                    source: row.own-icon;
+                                    badge: row.badge;
                                 }
                                 name-text := Text {
                                     x: head.pad + root.check-room + step + root.icon-room;

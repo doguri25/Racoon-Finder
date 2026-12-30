@@ -11,7 +11,7 @@
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Icon } from "icons.slint";
+import { Icon, OwnIcon } from "icons.slint";
 import { ToolButton } from "widgets.slint";
 import { Shortcuts } from "shortcuts.slint";
 import { MediaBody, Playback } from "playback.slint";
@@ -295,6 +295,8 @@ component PreviewLines inherits ListView {
 // it.
 component PreviewBody inherits Rectangle {
     in property <PreviewView> view;
+    // The icon that the system shows for the item (THEME-08); empty for the line icon.
+    in property <image> own-icon;
     // In quick look; and whether a video moves here.
     in property <bool> wide;
     in property <bool> moves: true;
@@ -403,6 +405,7 @@ component PreviewBody inherits Rectangle {
     if root.view.kind == PreviewKind.media: MediaBody {
         name: root.view.name;
         icon: root.view.icon;
+        own-icon: root.own-icon;
         still: root.view.image;
         video: root.view.video;
         headline: root.view.headline;
@@ -420,7 +423,13 @@ component PreviewBody inherits Rectangle {
         if root.view.kind != PreviewKind.none: HorizontalLayout {
             alignment: center;
 
-            Icon {
+            if root.own-icon.width > 0: OwnIcon {
+                width: root.icon-size;
+                height: root.icon-size;
+                side: root.icon-size;
+                source: root.own-icon;
+            }
+            if root.own-icon.width == 0: Icon {
                 width: root.icon-size;
                 height: root.icon-size;
                 stroke-width: 1.2px;
@@ -440,6 +449,8 @@ component PreviewBody inherits Rectangle {
 // The preview panel, at the right end of the window while it shows (LAY-06).
 export component PreviewPanel inherits Rectangle {
     in property <PreviewView> view;
+    // The icon that the system shows for the item (THEME-08); empty for the line icon.
+    in property <image> own-icon;
     // A video moves in it: quick look, which would show it over it, is closed.
     in property <bool> moves;
 
@@ -465,6 +476,7 @@ export component PreviewPanel inherits Rectangle {
         body := PreviewBody {
             vertical-stretch: 1;
             view: root.view;
+            own-icon: root.own-icon;
             moves: root.moves;
             icon-size: 64px;
             text-size: Theme.font-small;
@@ -503,6 +515,8 @@ export component PreviewPanel inherits Rectangle {
 // button closes it, as Rust's keys do.
 export component QuickLook inherits Rectangle {
     in property <PreviewView> view;
+    // The icon that the system shows for the item (THEME-08); empty for the line icon.
+    in property <image> own-icon;
     // The hint at its foot: the keys to the other files and the one that closes it (Rust's words:
     // they hold the key).
     in property <string> hint;
@@ -557,7 +571,14 @@ export component QuickLook inherits Rectangle {
                 HorizontalLayout {
                     spacing: Theme.gap-s;
 
-                    Icon {
+                    if root.own-icon.width > 0: OwnIcon {
+                        y: (parent.height - self.height) / 2;
+                        width: 18px;
+                        height: 18px;
+                        side: 18px;
+                        source: root.own-icon;
+                    }
+                    if root.own-icon.width == 0: Icon {
                         y: (parent.height - self.height) / 2;
                         name: root.view.icon;
                         color: root.view.folder ? Theme.folder : Theme.muted;
@@ -584,6 +605,7 @@ export component QuickLook inherits Rectangle {
                 body := PreviewBody {
                     vertical-stretch: 1;
                     view: root.view;
+                    own-icon: root.own-icon;
                     wide: true;
                     icon-size: 96px;
                     text-size: Theme.font-body;

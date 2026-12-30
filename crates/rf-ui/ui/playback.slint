@@ -5,7 +5,7 @@
 // here takes the keys: those of quick look are Rust's (`keys::quick_look_key`).
 
 import { Theme } from "theme.slint";
-import { Icon } from "icons.slint";
+import { Icon, OwnIcon } from "icons.slint";
 import { ToolButton } from "widgets.slint";
 import { Shortcuts } from "shortcuts.slint";
 import { Tr } from "tr.slint";
@@ -224,6 +224,8 @@ component PlayerBar inherits Rectangle {
 export component MediaBody inherits Rectangle {
     in property <string> name;
     in property <string> icon;
+    // The icon that the system shows for it; empty for the line icon.
+    in property <image> own-icon;
     in property <image> still;
     in property <bool> video;
     in property <string> headline;
@@ -257,7 +259,15 @@ export component MediaBody inherits Rectangle {
                 accessible-role: image;
                 accessible-label: root.name;
             }
-            if root.picture.width == 0: Icon {
+            if root.picture.width == 0 && root.own-icon.width > 0: OwnIcon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: root.icon-size;
+                height: root.icon-size;
+                side: root.icon-size;
+                source: root.own-icon;
+            }
+            if root.picture.width == 0 && root.own-icon.width == 0: Icon {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: root.icon-size;

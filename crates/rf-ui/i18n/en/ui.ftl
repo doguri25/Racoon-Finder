@@ -259,6 +259,7 @@ view-drop-copy = Copy
 view-drop-system = System Default
 view-drop-ask = Ask Each Time
 view-show-thumbnails = Show Thumbnails
+view-system-icons = Show System Icons
 view-split-names = Mark Split Hangul Names
 view-long-press-menu = Long Press
 view-long-press = Long Press Opens Menu

@@ -106,6 +106,7 @@ use crate::files::Files;
 use crate::format::folder_label;
 use crate::hashing::{self, HASH_CHUNK, HashNews, PROGRESS_GAP};
 use crate::history::Way;
+use crate::icons::{IconShelf, IconSource};
 use crate::instance::RequestStop;
 use crate::jobs::{self, Jobs, QUIT_TIMEOUT, Started};
 use crate::keys::{self, Command, Mods};
@@ -153,6 +154,7 @@ mod drops;
 mod eject;
 mod formats;
 mod held_keys;
+mod icons;
 mod matcher;
 pub mod menus;
 mod newest;
@@ -193,6 +195,7 @@ use drops::{DropTarget, WindowDrops};
 use formats::WrittenBy;
 pub(crate) use formats::write_by;
 use held_keys::HeldKeys;
+use icons::Iconer;
 use matcher::Matcher;
 use newest::Outcome;
 use pdf::PdfPlace;
@@ -447,6 +450,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         offer: removal_offer,
     });
     shared.cache_dir = Some(cache_dir);
+    shared.icon_source = Some(crate::icons::system_source());
     shared.log_dir = log_dir;
     // The Win+E key's request opens what the setting says, as it does in an app that runs.
     if let Some(start) = start.as_mut() {
@@ -2529,6 +2533,8 @@ pub struct Controller {
     compare: ComparePlace,
     /// The thumbnails of the icon views, and the icon size of Ctrl+wheel and a pinch.
     thumber: Thumber,
+    /// The system's icons (THEME-08).
+    icons: Iconer,
     /// What is in the files of the lists, for the columns that show it.
     facts: FactsReader,
     /// What the rules of the window that gives many names make of them (REN-02).
@@ -2592,6 +2598,9 @@ struct Shared {
     log_dir: Option<VPath>,
     /// The thumbnails' disk cache folder.
     cache_dir: Option<PathBuf>,
+    /// The system's icons that came, and what asks for them: nothing in the tests of the controller.
+    icons: Rc<IconShelf>,
+    icon_source: Option<IconSource>,
     /// The size and place of the job panel's own window, of which the app has one.
     job_kept: Rc<RefCell<WindowKept>>,
     /// Those of the photo viewer's window: each viewer opens where the last one was.
@@ -2638,6 +2647,8 @@ impl Shared {
             files,
             log_dir: None,
             cache_dir: None,
+            icons: Rc::default(),
+            icon_source: None,
         }
     }
 }
@@ -2717,6 +2728,8 @@ impl Controller {
         set_first_drag_payloads(window);
         let thumber = Thumber::new();
         thumber.cache_dir.borrow_mut().clone_from(&shared.cache_dir);
+        let icons = Iconer::new(shared.icons, shared.icon_source);
+        let panes = icons.panes();
         let look = shared.settings.borrow().look();
         Controller {
             id,
@@ -2739,7 +2752,7 @@ impl Controller {
             places: RefCell::new(Vec::new()),
             tree_rows,
             subfolder_rows: Rc::new(VecModel::default()),
-            panes: [PaneModels::default(), PaneModels::default()],
+            panes,
             shown: RefCell::new([None, None]),
             look: Cell::new(look),
             saved_place: Cell::new(Some(part.saved_place())),
@@ -2782,6 +2795,7 @@ impl Controller {
             pdf: PdfPlace::new(id, shared.files.readable(), shared.pdf_kept),
             compare: ComparePlace::new(id, shared.files.readable(), shared.compare_kept),
             thumber,
+            icons,
             facts: FactsReader::new(),
             batch: batch::BatchPlace::new(id),
             measurer: measurer(id, shared.files.readable()),
@@ -2828,6 +2842,8 @@ impl Controller {
                     .and_then(|state| state.log_dir().cloned())
             }),
             cache_dir: self.cache_dir.clone(),
+            icons: self.icons.shared().0,
+            icon_source: self.icons.shared().1,
             job_kept: Rc::clone(&self.panel.kept),
             photo_kept: Rc::clone(&self.photos.kept),
             text_kept: Rc::clone(&self.text.kept),
@@ -2878,6 +2894,7 @@ impl Controller {
             state.set_open_in(settings.open_in);
             state.set_system_menu_first(settings.system_menu_first);
             state.set_show_thumbnails(settings.show_thumbnails);
+            state.set_system_icons(settings.system_icons);
             state.set_long_press(settings.long_press);
             state.set_long_press_ms(settings.long_press_ms);
             state.set_checkbox_select(settings.checkbox_select);
@@ -4214,6 +4231,12 @@ impl Controller {
                     Vec::new()
                 });
             }
+            "toggle-system-icons" => {
+                self.update(|state| {
+                    state.set_system_icons(!state.system_icons());
+                    Vec::new()
+                });
+            }
             "toggle-jobs-window" => {
                 self.update(|state| {
                     state.set_jobs_window(!state.layout().jobs_window);
@@ -5083,6 +5106,7 @@ impl Controller {
             let Some(state) = state.as_ref() else {
                 return;
             };
+            self.follow_icons(state);
             let mut shown = self.shown.borrow_mut();
             for side in [LEFT, RIGHT] {
                 let pane = &state.panes()[side];
@@ -5128,6 +5152,7 @@ impl Controller {
             window.set_pick_from_last(state.pick_start() == PickStart::Last);
             window.set_open_in(ui_bridge::open_in_number(state.open_in()));
             window.set_show_thumbnails(state.show_thumbnails());
+            window.set_system_icons(state.system_icons());
             window.set_long_press(state.long_press());
             window.set_long_press_ms(i32::from(state.long_press_ms()));
             window.set_checkbox_select(state.checkbox_select());
@@ -5153,6 +5178,7 @@ impl Controller {
             window.set_tree_cursor(self.sidebar_cursor(state));
             self.show_preview(&window, state);
             window.set_quick_look(state.quick_look_open());
+            self.show_item_icons(&window, state);
             ui_bridge::show_item_menu(&window, state.item_menu());
             let links = state.item_links();
             if self.shown_links.replace(links) != links {
@@ -5169,6 +5195,7 @@ impl Controller {
         }
         self.schedule_thumbs();
         self.schedule_facts();
+        self.schedule_icons();
     }
 
     /// Shows what the preview panel and quick look show, and the next frame of an animation when it

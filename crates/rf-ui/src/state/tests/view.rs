@@ -491,6 +491,17 @@ fn thumbnails_show_until_the_setting_says_otherwise() {
 }
 
 #[test]
+fn the_systems_icons_show_until_the_setting_says_otherwise_and_f5_asks_for_them_again() {
+    let mut state = ready_settled(files(1), vec![]);
+    assert!(state.system_icons());
+    state.set_system_icons(false);
+    assert!(!state.system_icons());
+    let before = state.refreshes();
+    state.refresh(LEFT);
+    assert_eq!(state.refreshes(), before + 1);
+}
+
+#[test]
 fn the_thumbnail_view_keeps_its_size_for_its_folder_and_opens_at_the_last_one() {
     let mut state = ready_settled(files(5), vec![file("z")]);
     let menu = |state: &mut AppState, command| {

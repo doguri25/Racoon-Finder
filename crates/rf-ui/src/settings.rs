@@ -13,7 +13,8 @@
 //! first), and the choices of 보기 ▸ 설정: what a drop does without a modifier key
 //! (`drag_default`, DND-02), whether a dragged move offers its undo (`move_undo_toast`, DND-07),
 //! whether a right click shows Windows' menu first (`system_menu_first`, OPS-05) and whether the
-//! icon views show thumbnails (`show_thumbnails`, VIEW-09), whether a long press opens the menu
+//! icon views show thumbnails (`show_thumbnails`, VIEW-09), whether the items show the system's icons
+//! (`system_icons`, THEME-08), whether a long press opens the menu
 //! (`long_press`, with its delay `long_press_ms`, PICK-02), whether the rows show checkboxes
 //! (`checkbox_select`, NAV-15), whether they mark a name whose letters are split
 //! (`mark_split_names`, I18N-04), how the filter box takes its text (`filter_by`, FIND-01), which rows the
@@ -984,6 +985,10 @@ pub struct Settings {
     /// The icon views show the files' thumbnails (VIEW-09); on unless the file says `false`.
     #[serde(deserialize_with = "or_true")]
     pub show_thumbnails: bool,
+    /// The items show the icons that the system has for them (THEME-08); on unless the file says
+    /// `false`.
+    #[serde(deserialize_with = "or_true")]
+    pub system_icons: bool,
     /// A left press held on a row (or on the empty part of the list) opens its menu (PICK-02);
     /// on unless the file says `false`.
     #[serde(deserialize_with = "or_true")]
@@ -1159,6 +1164,7 @@ impl Default for Settings {
             move_undo_toast: true,
             system_menu_first: false,
             show_thumbnails: true,
+            system_icons: true,
             long_press: true,
             long_press_ms: LONG_PRESS_DEFAULT_MS,
             checkbox_select: false,
@@ -2239,6 +2245,7 @@ impl Settings {
             move_undo_toast: self.move_undo_toast,
             system_menu_first: self.system_menu_first,
             show_thumbnails: self.show_thumbnails,
+            system_icons: self.system_icons,
             long_press: self.long_press,
             long_press_ms: self.long_press_ms,
             checkbox_select: self.checkbox_select,
@@ -3776,6 +3783,23 @@ mod tests {
         // Nor does a value this version cannot read cost them.
         std::fs::write(&file, "show_thumbnails = \"no\"\n").expect("written");
         assert!(load(dir.path()).settings.show_thumbnails);
+    }
+
+    #[test]
+    fn the_systems_icons_show_unless_the_file_says_otherwise() {
+        assert!(Settings::default().system_icons);
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let settings = Settings {
+            system_icons: false,
+            ..Settings::default()
+        };
+        settings.save(dir.path()).expect("saved");
+        assert_eq!(load(dir.path()), writable(settings));
+        // The versions before had no such key, and a value that cannot be read is none.
+        for text in ["theme = \"dark\"\n", "system_icons = 3\n"] {
+            std::fs::write(dir.path().join(FILE_NAME), text).expect("written");
+            assert!(load(dir.path()).settings.system_icons, "{text}");
+        }
     }
 
     #[test]

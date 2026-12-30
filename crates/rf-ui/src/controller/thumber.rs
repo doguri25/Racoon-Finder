@@ -25,7 +25,7 @@ use slint::{ComponentHandle, TimerMode};
 use super::{Controller, with};
 use crate::DropPlace;
 use crate::state::{LEFT, MAX_THUMB_SIZE, MIN_THUMB_SIZE, RIGHT, ViewMode};
-use crate::thumbs::{self, ThumbPool, ThumbProvider, ThumbWant};
+use crate::thumbs::{self, ThumbPool, ThumbProvider, ThumbWant, physical};
 use crate::ui_bridge::ThumbStamp;
 
 /// How long the controller gathers the changes of what shows before it asks the pools.
@@ -128,6 +128,7 @@ impl Controller {
             .map(|state| state.panes()[side].active_tab().view().mode);
         self.facts.shows(side, range.0, range.1);
         self.schedule_facts();
+        self.schedule_icons();
         if mode != Some(ViewMode::Details) {
             self.thumber.ranges[side].set(Some(range));
             self.schedule_thumbs();
@@ -387,22 +388,6 @@ impl Controller {
             self.update(|state| state.step_icon_size(side, steps > 0));
         }
     }
-}
-
-/// `side` logical pixels at the window's `scale`, in whole pixels.
-fn physical(side: u32, scale: f32) -> u32 {
-    let scale = if scale.is_finite() && scale > 0.0 {
-        f64::from(scale)
-    } else {
-        1.0
-    };
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a thumbnail's side at any scale a window has is a few hundred pixels"
-    )]
-    let pixels = (f64::from(side) * scale).round().clamp(1.0, 4096.0) as u32;
-    pixels
 }
 
 /// How many logical pixels the wheel with Ctrl changes the thumbnail view's size by: its delta

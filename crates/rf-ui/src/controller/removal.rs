@@ -177,8 +177,10 @@ impl Controller {
             return;
         };
         // From here on nothing writes into the folders being deleted: no thumbnail, no look at
-        // requests, no save of the settings or the collections, and no job.
+        // requests, no save of the settings or the collections, and no job. (The icons write
+        // nothing: they only rest.)
         self.thumber.stop();
+        self.icons.stop();
         let mut end = self.end_parts();
         end.last = None;
         end.collections = None;

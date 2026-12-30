@@ -234,6 +234,7 @@ view-drop-copy = 복사
 view-drop-system = OS 방식
 view-drop-ask = 매번 묻기
 view-show-thumbnails = 썸네일 보이기
+view-system-icons = 시스템 아이콘 보이기
 view-split-names = 풀어진 한글 이름 표시
 view-long-press-menu = 길게 누르기
 view-long-press = 길게 눌러 메뉴 열기

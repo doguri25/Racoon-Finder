@@ -397,6 +397,82 @@ fn high_contrast_badges_cut_and_hidden_rows_and_frames_what_is_off() {
     assert_eq!((badges().len(), frames()), (0, 0), "dark");
 }
 
+/// A row and a tile show the icon that the system has for the item in the place of the line icon
+/// (THEME-08): no larger than it is, and with a badge when it is that of what a link leads to. The
+/// preview, quick look and the properties window do too.
+#[test]
+fn the_systems_icon_shows_in_the_place_of_the_line_icon() {
+    let window = window();
+    let image = |side| slint::Image::from_rgba8(slint::SharedPixelBuffer::new(side, side));
+    let file = |name: &str, side: u32, badge: bool| FileRow {
+        name: name.into(),
+        icon: "file".into(),
+        own_icon: if side == 0 {
+            slint::Image::default()
+        } else {
+            image(side)
+        },
+        badge,
+        ..FileRow::default()
+    };
+    let rows = Rc::new(slint::VecModel::from(vec![
+        file("own.txt", 16, false),
+        file("large.txt", 64, false),
+        file("link.txt", 16, true),
+        file("line.txt", 0, false),
+    ]));
+    let count = |part: &str| ElementHandle::find_by_element_type_name(&window, part).count();
+    let lines = count("Icon");
+    window.set_left_pane(PaneView {
+        rows: ModelRc::from(Rc::clone(&rows)),
+        ..PaneView::default()
+    });
+    assert_eq!(count("OwnIcon"), 3);
+    assert_eq!(count("StateBadge"), 1);
+    // The line icon of the one that has no other, and the badge's glyph.
+    assert_eq!(count("Icon"), lines + 2);
+    // One larger than its place is drawn as large as a small icon is.
+    let widths = || -> Vec<f32> {
+        let mut icons: Vec<_> = ElementHandle::find_by_element_type_name(&window, "OwnIcon")
+            .flat_map(|icon| icon.query_descendants().match_type_name("Image").find_all())
+            .map(|image| (image.absolute_position().y, image.size().width))
+            .collect();
+        icons.sort_by(|a, b| a.0.total_cmp(&b.0));
+        icons.into_iter().map(|(_, width)| width).collect()
+    };
+    assert_eq!(widths(), [16.0, 16.0, 16.0]);
+    // Medium icons have room for 48 pixels: the small one is not drawn larger than it is.
+    window.set_left_pane(PaneView {
+        rows: ModelRc::from(Rc::clone(&rows)),
+        mode: 3,
+        ..PaneView::default()
+    });
+    let mut large = widths();
+    large.sort_by(f32::total_cmp);
+    assert_eq!(large, [16.0, 16.0, 48.0]);
+
+    // The preview.
+    window.set_left_pane(PaneView::default());
+    window.set_show_preview(true);
+    window.set_preview(PreviewView {
+        kind: PreviewKind::Plain,
+        name: "own.txt".into(),
+        icon: "file".into(),
+        ..PreviewView::default()
+    });
+    assert_eq!(count("OwnIcon"), 0);
+    window.set_preview_icon(image(64));
+    assert_eq!(count("OwnIcon"), 1);
+    window.set_quick_look(true);
+    // Beside its name, and in the middle.
+    assert_eq!(count("OwnIcon"), 3);
+    window.set_quick_look(false);
+    window.set_show_preview(false);
+    window.set_properties_icon(image(28));
+    window.set_dialog(DialogKind::Properties);
+    assert_eq!(count("OwnIcon"), 1);
+}
+
 /// In a theme with marks, the column of the second sort key has a "2" by its arrow besides the
 /// arrow's fainter color; the other themes draw none.
 #[test]
@@ -6975,6 +7051,7 @@ fn the_view_menu_s_settings_choose_what_a_drop_does() {
     window.set_show_extensions(false);
     window.set_move_undo_toast(false);
     window.set_show_thumbnails(false);
+    window.set_system_icons(false);
     window.set_mark_split_names(false);
     window.set_long_press(false);
     window.set_long_press_ms(0);
@@ -7015,6 +7092,14 @@ fn the_view_menu_s_settings_choose_what_a_drop_does() {
     assert!(marked_by("썸네일 보이기"));
     choose_item(&window, "썸네일 보이기");
     assert_eq!(calls.take(), ["toggle-thumbnails"]);
+    // And that of the system's icons (THEME-08).
+    window.set_show_thumbnails(false);
+    window.set_system_icons(true);
+    open(&["설정"]);
+    assert!(marked_by("시스템 아이콘 보이기"));
+    choose_item(&window, "시스템 아이콘 보이기");
+    assert_eq!(calls.take(), ["toggle-system-icons"]);
+    window.set_system_icons(false);
     // The checkbox mode is an item of 설정 too, which the keys reach (KEY-02): marked while it
     // is on, and the same command as the 선택 menu's.
     window.set_checkbox_select(false);

@@ -682,6 +682,7 @@ impl Controller {
             settings.media = state.media_settings();
             settings.system_menu_first = state.system_menu_first();
             settings.show_thumbnails = state.show_thumbnails();
+            settings.system_icons = state.system_icons();
             settings.long_press = state.long_press();
             settings.long_press_ms = state.long_press_ms();
             settings.checkbox_select = state.checkbox_select();

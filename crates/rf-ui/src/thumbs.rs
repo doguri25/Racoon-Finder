@@ -954,6 +954,22 @@ fn in_order(mut wants: Vec<ThumbWant>) -> Vec<ThumbWant> {
     wants
 }
 
+/// `side` logical pixels at the window's `scale`, in whole pixels.
+pub fn physical(side: u32, scale: f32) -> u32 {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        f64::from(scale)
+    } else {
+        1.0
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a thumbnail's side at any scale a window has is a few hundred pixels"
+    )]
+    let pixels = (f64::from(side) * scale).round().clamp(1.0, 4096.0) as u32;
+    pixels
+}
+
 /// What to ask of the pool for the rows `first..=last` (none when `last < first`) of `entries`, in the folder `folder`, at
 /// `size` pixels: the files among them, ranked by their row. A folder keeps its icon, and a file
 /// that is online only (`Attributes::OFFLINE`) is not downloaded for its picture.

@@ -249,6 +249,10 @@ export component Icon inherits Path {
             // Scissors: two rings and two crossing blades.
             return "M9 6a3 3 0 1 1-6 0a3 3 0 1 1 6 0z M9 18a3 3 0 1 1-6 0a3 3 0 1 1 6 0z M8.4 7.6L21 19 M8.4 16.4L21 5";
         }
+        if (name == "leads-on") {
+            // A bold arrow up and out, which still reads at a few pixels: the badge of a link.
+            return "M5 19L19 5 M8 5h11v11";
+        }
         if (name == "hidden") {
             // An eye crossed out.
             return "M2 12c2.5-4.5 6-7 10-7s7.5 2.5 10 7c-2.5 4.5-6 7-10 7s-7.5-2.5-10-7z M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0z M4 20L20 4";
@@ -277,5 +281,34 @@ export component StateBadge inherits Rectangle {
         color: Theme.text;
         stroke-width: 1.4px;
         accessible-role: none;
+    }
+}
+
+// The icon that the system shows for an item (THEME-08) in the square of the app's line icon: `side`
+// wide at most and never drawn larger than it is, on whole pixels.
+export component OwnIcon inherits Rectangle {
+    in property <image> source;
+    in property <length> side;
+    // It is the icon of what the item leads to.
+    in property <bool> badge;
+    private property <length> across: min(root.side, max(self.source.width, self.source.height) * 1phx);
+    private property <length> mark: max(10px, min(24px, root.across * 0.4));
+
+    Image {
+        x: floor((parent.width - self.width) / 1phx / 2) * 1phx;
+        y: floor((parent.height - self.height) / 1phx / 2) * 1phx;
+        width: root.across;
+        height: root.across;
+        source: root.source;
+        image-fit: contain;
+        accessible-role: none;
+    }
+
+    if root.badge: StateBadge {
+        x: (parent.width - root.across) / 2 - 1px;
+        y: (parent.height + root.across) / 2 - self.height + 1px;
+        width: root.mark;
+        height: self.width;
+        name: "leads-on";
     }
 }

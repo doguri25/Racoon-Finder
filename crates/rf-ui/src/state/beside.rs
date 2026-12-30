@@ -65,6 +65,7 @@ impl AppState {
         self.set_open_in(settings.open_in);
         self.set_system_menu_first(settings.system_menu_first);
         self.set_show_thumbnails(settings.show_thumbnails);
+        self.set_system_icons(settings.system_icons);
         self.set_long_press(settings.long_press);
         self.set_long_press_ms(settings.long_press_ms);
         self.set_checkbox_select(settings.checkbox_select);
