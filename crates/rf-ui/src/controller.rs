@@ -94,6 +94,7 @@ use slint::language::DragAction;
 use slint::winit_030::winit::event::{
     ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent as WinitEvent,
 };
+use slint::winit_030::winit::keyboard::ModifiersState;
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{
     CloseRequestResponse, ComponentHandle, DataTransfer, ModelRc, SharedString, TimerMode, VecModel,
@@ -1811,19 +1812,7 @@ fn watch_winit_events(window: &MainWindow, id: WindowId) {
                 let path = path.clone();
                 with(id, |c| c.file_dropped(path));
             }
-            WinitEvent::ModifiersChanged(modifiers) => {
-                let mods = ui_bridge::drag_mods(modifiers.state());
-                // ⌘ with the wheel on macOS, Ctrl elsewhere, changes the icons' size.
-                let zoom = if cfg!(target_os = "macos") {
-                    modifiers.state().super_key()
-                } else {
-                    modifiers.state().control_key()
-                };
-                with(id, |c| {
-                    c.modifiers_changed(mods);
-                    c.zoom_key(zoom);
-                });
-            }
+            WinitEvent::ModifiersChanged(modifiers) => winit_modifiers(modifiers.state(), id),
             WinitEvent::MouseWheel { delta, .. } => {
                 // The list moves under a press that waits: it is no long press of that row.
                 with(id, Controller::press_cancel);
@@ -1897,6 +1886,8 @@ fn watch_winit_events(window: &MainWindow, id: WindowId) {
             {
                 return EventResult::PreventDefault;
             }
+            // Pictures and icons of another size are needed, once the window has the scale.
+            WinitEvent::ScaleFactorChanged { .. } => post(id, Controller::redraw),
             _ => {}
         }
         EventResult::Propagate
@@ -5336,6 +5327,9 @@ impl Controller {
             && let Some(state) = self.state.borrow().as_ref()
         {
             self.show_properties(&window, state);
+            // The item may be known only now.
+            self.show_item_icons(&window, state);
+            self.schedule_icons();
         }
     }
 
@@ -6131,6 +6125,20 @@ fn same_question(shown: Option<&Modal>, now: Option<&Modal>) -> bool {
         before.checked = after.checked;
     }
     reworded == *now
+}
+
+/// The modifier keys that are down are other ones now.
+fn winit_modifiers(state: ModifiersState, id: WindowId) {
+    // ⌘ with the wheel on macOS, Ctrl elsewhere, changes the icons' size.
+    let zoom = if cfg!(target_os = "macos") {
+        state.super_key()
+    } else {
+        state.control_key()
+    };
+    with(id, |c| {
+        c.modifiers_changed(ui_bridge::drag_mods(state));
+        c.zoom_key(zoom);
+    });
 }
 
 /// The window `id` came to the front: it is the active one from now on (a second start shows

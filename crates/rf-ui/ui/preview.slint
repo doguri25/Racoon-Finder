@@ -297,6 +297,8 @@ component PreviewBody inherits Rectangle {
     in property <PreviewView> view;
     // The icon that the system shows for the item (THEME-08); empty for the line icon.
     in property <image> own-icon;
+    // It is that of what the item leads to.
+    in property <bool> leads-on;
     // In quick look; and whether a video moves here.
     in property <bool> wide;
     in property <bool> moves: true;
@@ -428,6 +430,7 @@ component PreviewBody inherits Rectangle {
                 height: root.icon-size;
                 side: root.icon-size;
                 source: root.own-icon;
+                badge: root.leads-on;
             }
             if root.own-icon.width == 0: Icon {
                 width: root.icon-size;
@@ -451,6 +454,7 @@ export component PreviewPanel inherits Rectangle {
     in property <PreviewView> view;
     // The icon that the system shows for the item (THEME-08); empty for the line icon.
     in property <image> own-icon;
+    in property <bool> leads-on;
     // A video moves in it: quick look, which would show it over it, is closed.
     in property <bool> moves;
 
@@ -477,6 +481,7 @@ export component PreviewPanel inherits Rectangle {
             vertical-stretch: 1;
             view: root.view;
             own-icon: root.own-icon;
+            leads-on: root.leads-on;
             moves: root.moves;
             icon-size: 64px;
             text-size: Theme.font-small;
@@ -517,6 +522,7 @@ export component QuickLook inherits Rectangle {
     in property <PreviewView> view;
     // The icon that the system shows for the item (THEME-08); empty for the line icon.
     in property <image> own-icon;
+    in property <bool> leads-on;
     // The hint at its foot: the keys to the other files and the one that closes it (Rust's words:
     // they hold the key).
     in property <string> hint;
@@ -577,6 +583,7 @@ export component QuickLook inherits Rectangle {
                         height: 18px;
                         side: 18px;
                         source: root.own-icon;
+                        badge: root.leads-on;
                     }
                     if root.own-icon.width == 0: Icon {
                         y: (parent.height - self.height) / 2;
@@ -606,6 +613,7 @@ export component QuickLook inherits Rectangle {
                     vertical-stretch: 1;
                     view: root.view;
                     own-icon: root.own-icon;
+                    leads-on: root.leads-on;
                     wide: true;
                     icon-size: 96px;
                     text-size: Theme.font-body;

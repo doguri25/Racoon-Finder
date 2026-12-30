@@ -192,6 +192,8 @@ export component PropertiesDialog inherits DialogFrame {
     in property <PropertiesView> view;
     // The icon that the system shows for the one item (THEME-08); empty for the line icon.
     in property <image> own-icon;
+    // It is that of what the item leads to.
+    in property <bool> leads-on;
     // The most height the window may take: the room the main window has for it.
     in property <length> room: 100000px;
     callback algorithm-chosen(number: int);
@@ -351,6 +353,7 @@ export component PropertiesDialog inherits DialogFrame {
                     height: 28px;
                     side: 28px;
                     source: root.own-icon;
+                    badge: root.leads-on;
                 }
                 if root.own-icon.width == 0: Icon {
                     y: (parent.height - self.height) / 2;

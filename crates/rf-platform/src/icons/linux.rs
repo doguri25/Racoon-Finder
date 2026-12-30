@@ -20,6 +20,9 @@ const KNOWN_FOR: Duration = Duration::from_secs(5);
 /// The most themes that one is made of: they name one another.
 const MOST_THEMES: usize = 16;
 
+/// The icons of a file whose type has none in any theme.
+const ANY_FILE: [&str; 2] = ["unknown", "text-x-generic"];
+
 /// The most that is read of a launcher (`.desktop`).
 const LONGEST_LAUNCHER: u64 = 256 * 1024;
 
@@ -100,6 +103,9 @@ impl Desktop {
         let mut places: Vec<PathBuf> = home.iter().map(|home| home.join(".icons")).collect();
         places.extend(data.iter().map(|data| data.join("icons")));
         dedup(&mut places);
+        let pixmaps = data.iter().map(|data| data.join("pixmaps"));
+        let mut loose: Vec<PathBuf> = places.iter().cloned().chain(pixmaps).collect();
+        dedup(&mut loose);
         let mut mimes = Mimes::default();
         // What the user has goes over what the system has, so it is read last.
         for data in data.iter().rev() {
@@ -126,7 +132,7 @@ impl Desktop {
             mimes,
             themes: themes.map_or_else(Vec::new, |name| chain(name, &places)),
             places,
-            loose: vec!["/usr/share/pixmaps".into()],
+            loose,
             folders: folders
                 .into_iter()
                 .filter_map(|(path, name)| Some((path?, name)))
@@ -140,7 +146,9 @@ impl Desktop {
             IconKind::File(extension) => {
                 let names = self.mimes.icons(extension.as_deref());
                 let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                self.find(&names, "MimeTypes", size)
+                // That of a disc is among the devices.
+                let own = self.find(&names, "", size);
+                own.or_else(|| self.find(&ANY_FILE, "MimeTypes", size))
             }
         };
         found.map_or(Icon::None, Icon::File)
@@ -231,15 +239,25 @@ fn drive(path: &Path) -> Option<&'static str> {
     let is_removable = ["/media", "/run/media"]
         .iter()
         .any(|media| above.parent() == Some(Path::new(media)) || above == Path::new(media));
-    if !is_removable {
+    // Where people put one by hand.
+    if !is_removable && above != Path::new("/mnt") {
         return None;
     }
     let (own, over) = (fs::metadata(path).ok()?, fs::metadata(above).ok()?);
-    (own.dev() != over.dev()).then_some("drive-removable-media")
+    let icon = if is_removable {
+        "drive-removable-media"
+    } else {
+        "drive-harddisk"
+    };
+    (own.dev() != over.dev()).then_some(icon)
 }
 
 /// What the launcher at `path` names as its icon.
 fn launcher_icon(path: &Path) -> Option<String> {
+    // Opening a pipe would wait for somebody who writes to it.
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut text = Vec::new();
     let file = fs::File::open(path).ok()?;
     file.take(LONGEST_LAUNCHER).read_to_end(&mut text).ok()?;
@@ -297,17 +315,20 @@ fn plain_name(text: &str) -> Option<String> {
 /// What the shared MIME database says of the ends of names.
 #[derive(Debug, Default)]
 struct Mimes {
-    /// The type of the files with an extension, and how much that weighs.
-    types: HashMap<String, (u32, String)>,
+    /// The type of the files with an extension, and how much that weighs: of those that weigh the same,
+    /// more when the database has the extension in lower case, as it is asked for here (`*.c` is not
+    /// `*.C`).
+    types: HashMap<String, ((u32, bool), String)>,
     /// The icon of a type that has one of another name, and the one of all types of its sort.
     icons: HashMap<String, String>,
     generic: HashMap<String, String>,
 }
 
 impl Mimes {
-    /// Reads the database in `folder` over what is known.
+    /// Reads the database in `folder` over what is known: what weighs the same here goes before that.
     fn read(&mut self, folder: &Path) {
         let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap_or_default();
+        let mut types: HashMap<String, ((u32, bool), String)> = HashMap::new();
         for line in read("globs2").lines() {
             let mut parts = line.split(':');
             let (Some(weight), Some(kind), Some(glob)) = (parts.next(), parts.next(), parts.next())
@@ -321,11 +342,17 @@ impl Mimes {
             let Some(extension) = glob.strip_prefix("*.").filter(plain) else {
                 continue;
             };
+            let lower = extension.to_lowercase();
+            let weight = (weight, lower == extension);
             // The first of those that weigh the same is the one the system takes.
-            let known = self.types.entry(extension.to_lowercase());
-            let known = known.or_insert_with(|| (0, String::new()));
-            if weight > known.0 {
-                *known = (weight, kind.to_owned());
+            if types.get(&lower).is_none_or(|known| weight > known.0) {
+                types.insert(lower, (weight, kind.to_owned()));
+            }
+        }
+        for (extension, new) in types {
+            let known = self.types.get(&extension);
+            if known.is_none_or(|known| new.0 >= known.0) {
+                self.types.insert(extension, new);
             }
         }
         for (name, icons) in [
@@ -341,7 +368,7 @@ impl Mimes {
         }
     }
 
-    /// The names of the icons for a file with `extension`, the best first.
+    /// The names of the icons for a file with `extension`, the best first; none when nothing tells.
     fn icons(&self, extension: Option<&str>) -> Vec<String> {
         let mut names = Vec::new();
         let kind = extension.and_then(|extension| self.types.get(extension));
@@ -355,7 +382,6 @@ impl Mimes {
         } else if extension.is_some() {
             names.push("application-octet-stream".to_owned());
         }
-        names.extend(["unknown", "text-x-generic"].map(str::to_owned));
         names
     }
 }
@@ -447,18 +473,18 @@ impl Theme {
     }
 }
 
-/// The theme `name` and all that it leads on to, the nearest first; `hicolor`, where the programs put
-/// theirs, last.
+/// The theme `name` and all that it leads on to, in the order in which an icon is looked for: each with
+/// those that it leads on to before the next; `hicolor`, where the programs put theirs, last.
 fn chain(name: &str, places: &[PathBuf]) -> Vec<Theme> {
     let mut themes: Vec<Theme> = Vec::new();
-    let mut waiting = std::collections::VecDeque::from([name.to_owned()]);
-    while let Some(name) = waiting.pop_front() {
+    let mut waiting = vec![name.to_owned()];
+    while let Some(name) = waiting.pop() {
         let is_known = themes.iter().any(|theme| theme.name == name);
         if is_known || name == "hicolor" || themes.len() == MOST_THEMES {
             continue;
         }
         if let Some(theme) = Theme::read(&name, places) {
-            waiting.extend(theme.inherits.iter().cloned());
+            waiting.extend(theme.inherits.iter().rev().cloned());
             themes.push(theme);
         }
     }
@@ -495,7 +521,8 @@ mod tests {
             "icons/Base/index.theme",
             "[Icon Theme]\nName=Base\n\
              [scalable/mimes]\nContext=MimeTypes\nSize=128\nMinSize=8\nMaxSize=512\nType=Scalable\n\
-             [scalable/apps]\nContext=Applications\nSize=128\nMinSize=8\nMaxSize=512\nType=Scalable\n",
+             [scalable/apps]\nContext=Applications\nSize=128\nMinSize=8\nMaxSize=512\nType=Scalable\n\
+             [scalable/devices]\nContext=Devices\nSize=128\nMinSize=8\nMaxSize=512\nType=Scalable\n",
         );
         for icon in [
             "icons/Mine/16/mimes/application-pdf.png",
@@ -507,6 +534,7 @@ mod tests {
             "icons/Base/scalable/mimes/application-zip.svg",
             "icons/Base/scalable/mimes/x-office-document.svg",
             "icons/Base/scalable/apps/painter.svg",
+            "icons/Base/scalable/devices/media-optical.svg",
             "loose/writer.png",
         ] {
             write(icon, "");
@@ -515,15 +543,23 @@ mod tests {
             "mime/globs2",
             "# what a name tells\n50:application/pdf:*.pdf\n50:image/png:*.PNG\n60:application/zip:*.zip\n\
              50:application/x-other:*.zip\n50:application/msword:*.doc\n50:text/x-make:makefile\n\
-             50:application/x-tar:*.tar.gz\nbad line\n50:text/x-odd:*.[ab]\n",
+             50:application/x-tar:*.tar.gz\nbad line\n50:text/x-odd:*.[ab]\n\
+             50:text/x-c++src:*.C:cs\n50:text/x-c++src:*.C\n50:text/x-csrc:*.c:cs\n50:text/x-csrc:*.c\n\
+             80:application/vnd.efi.iso:*.iso\n50:text/x-map:*.ts\n",
         );
         write(
             "mime/generic-icons",
-            "application/msword:x-office-document\n",
+            "application/msword:x-office-document\napplication/vnd.efi.iso:media-optical\n",
+        );
+        // What the user says goes before what the system does, unless that weighs more.
+        write(
+            "own/globs2",
+            "50:text/x-typescript:*.ts\n50:text/x-own:*.iso\n",
         );
         let places = vec![root.join("icons")];
         let mut mimes = Mimes::default();
         mimes.read(&root.join("mime"));
+        mimes.read(&root.join("own"));
         Desktop {
             mimes,
             themes: chain("Mine", &places),
@@ -547,7 +583,9 @@ mod tests {
         shows(Some("pdf"), 20, "Mine/32/mimes/application-pdf.png");
         shows(Some("pdf"), 48, "Mine/32/mimes/application-pdf.png");
         // A drawing of the theme below, before the one that any file has.
-        shows(Some("doc"), 16, "Mine/32/mimes/text-x-generic.png");
+        shows(Some("doc"), 16, "Base/scalable/mimes/x-office-document.svg");
+        // That of a disc is no icon of a type.
+        shows(Some("iso"), 16, "Base/scalable/devices/media-optical.svg");
         // A name that no type has, and none.
         shows(Some("없음"), 16, "Mine/32/mimes/text-x-generic.png");
         shows(None, 32, "Mine/32/mimes/text-x-generic.png");
@@ -573,7 +611,43 @@ mod tests {
             ]
         );
         assert_eq!(first("gz"), "application-octet-stream");
-        assert_eq!(desktop.mimes.icons(None)[0], "unknown");
+        assert_eq!(desktop.mimes.icons(None), Vec::<String>::new());
+        // `*.C` is another language.
+        assert_eq!(first("c"), "text-x-csrc");
+        assert_eq!(first("ts"), "text-x-typescript", "the user's");
+        assert_eq!(first("iso"), "application-vnd.efi.iso");
+    }
+
+    #[test]
+    fn a_theme_is_followed_by_those_it_leads_on_to_before_the_next() {
+        let root = tempfile::tempdir().unwrap();
+        let theme = |name: &str, inherits: &str| {
+            let folder = root.path().join(name);
+            fs::create_dir_all(&folder).unwrap();
+            let text = format!("[Icon Theme]\nName={name}\nInherits={inherits}\n");
+            fs::write(folder.join("index.theme"), text).unwrap();
+        };
+        theme("Blue-dark", "Blue,Dark,Old,hicolor");
+        theme("Blue", "Plain,Old");
+        theme("Dark", "Plain");
+        theme("Plain", "");
+        theme("Old", "");
+        theme("hicolor", "");
+        let themes = chain("Blue-dark", &[root.path().to_path_buf()]);
+        let names: Vec<_> = themes.iter().map(|theme| theme.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Blue-dark", "Blue", "Plain", "Old", "Dark", "hicolor"]
+        );
+    }
+
+    #[test]
+    fn a_pipe_called_like_a_launcher_is_not_waited_for() {
+        let root = tempfile::tempdir().unwrap();
+        let pipe = root.path().join("p.desktop");
+        let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(made.success());
+        assert_eq!(launcher_icon(&pipe), None);
     }
 
     #[test]

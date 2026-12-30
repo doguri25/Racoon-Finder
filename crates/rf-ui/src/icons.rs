@@ -31,6 +31,9 @@ use crate::state::ViewMode;
 pub const ICON_TIMEOUT: Duration = Duration::from_secs(5);
 /// The most threads that hang in a call at once; with these, no others are started.
 pub const MAX_STUCK: usize = 4;
+/// So many calls that hang for items of one folder, and no other item of it is asked for until one of them
+/// comes back: a drive that is gone leaves threads to the other pane.
+const MAX_STUCK_HERE: usize = 2;
 /// How many threads ask.
 pub const WORKERS: usize = 2;
 /// The most bytes of pixels that are kept, but for those on screen.
@@ -63,6 +66,9 @@ pub struct IconWant {
     /// The length and the time of the file, by which one that changed is told; `None` for a folder,
     /// whose time says nothing of its icon.
     pub seen: Option<(u64, Option<SystemTime>)>,
+    /// How often everything was asked for anew before ([`IconShelf::ask_anew`]): an answer says what was
+    /// so then.
+    pub round: u64,
 }
 
 /// What came of a want.
@@ -147,8 +153,9 @@ fn read(path: &Path, size: u32) -> Option<RgbaImage> {
 pub fn icon_side(mode: ViewMode) -> u32 {
     /// The small icons' size, for which the system's are drawn.
     const SMALL: u32 = 16;
-    mode.thumb_side()
-        .map_or(SMALL, |side| side.min(icons::LARGEST_ICON))
+    /// The large ones'.
+    const LARGE: u32 = 256;
+    mode.thumb_side().map_or(SMALL, |side| side.min(LARGE))
 }
 
 /// `side` logical pixels at the window's `scale`, in pixels of the screen.
@@ -293,9 +300,11 @@ impl IconShelf {
             return None;
         }
         let shelf = self.shelf.borrow();
-        own_path(entry, at)
+        let kind = kind_of(entry, at);
+        shelf
+            .own_item(entry, at, kind.as_ref())
             .and_then(|path| shelf.best(&IconOf::Item(path), size))
-            .or_else(|| shelf.best(&IconOf::Kind(kind_of(entry, at)?), size))
+            .or_else(|| shelf.best(&IconOf::Kind(kind?), size))
     }
 
     /// Whether what `entry` shows may be another icon now that those `of` came.
@@ -312,26 +321,24 @@ impl IconShelf {
         }
         self.uses.set(self.uses.get() + 1);
         let mut wants = Vec::new();
+        let round = self.round.get();
         let kind = kind_of(entry, at);
-        let may_differ = match (&kind, entry.kind) {
-            (None, EntryKind::Other) if at != Whereabouts::Computer => false,
-            (None, _) => true,
-            (Some(IconKind::Folder), _) => folder_may_differ(entry.attributes),
-            (Some(kind), _) => self.shelf.borrow().own.get(kind) == Some(&true),
-        };
+        let own = self.shelf.borrow().own_item(entry, at, kind.as_ref());
         if let Some(kind) = kind {
             let want = IconWant {
                 of: IconOf::Kind(kind),
                 size,
                 seen: None,
+                round,
             };
             wants.extend(self.lacks(&want).then_some(want));
         }
-        if may_differ && let Some(path) = own_path(entry, at) {
+        if let Some(path) = own {
             let want = IconWant {
                 of: IconOf::Item(path),
                 size,
                 seen: (entry.kind == EntryKind::File).then_some((entry.size, entry.modified)),
+                round,
             };
             wants.extend(self.lacks(&want).then_some(want));
         }
@@ -350,7 +357,7 @@ impl IconShelf {
         };
         kept.used = self.uses.get();
         kept.seen != want.seen
-            || kept.round != self.round.get()
+            || kept.round != want.round
             || kept.again.is_some_and(|again| Instant::now() >= again)
     }
 
@@ -372,15 +379,21 @@ impl IconShelf {
             let known = shelf.own.entry(kind.clone()).or_default();
             *known = own || (failed && *known);
         }
+        // An answer that there is none takes room too.
+        let room = size_of::<Kept>()
+            + match &want.of {
+                IconOf::Item(path) => path.as_os_str().len(),
+                IconOf::Kind(_) => 0,
+            };
         let sizes = shelf.kept.entry(want.of).or_default();
         let before = sizes.iter().position(|kept| kept.size == want.size);
         let before = before.map(|at| sizes.swap_remove(at));
         shelf.held -= before.as_ref().map_or(0, |kept| kept.bytes);
         // One that cannot be had this time stays as it was.
         let (bytes, image) = match (image, before) {
-            (Some((bytes, image)), _) => (bytes, Some(image)),
+            (Some((bytes, image)), _) => (bytes + room, Some(image)),
             (None, Some(before)) if failed => (before.bytes, before.image),
-            (None, _) => (0, None),
+            (None, _) => (room, None),
         };
         shelf.held += bytes;
         sizes.push(Kept {
@@ -389,7 +402,7 @@ impl IconShelf {
             image,
             bytes,
             again: failed.then(|| Instant::now() + AGAIN),
-            round: self.round.get(),
+            round: want.round,
             used: self.uses.get(),
         });
         if shelf.held > HELD {
@@ -397,18 +410,37 @@ impl IconShelf {
         }
     }
 
-    /// How many bytes of pixels are here.
+    /// How many bytes are here.
     pub fn held(&self) -> usize {
         self.shelf.borrow().held
     }
 }
 
 impl Shelf {
+    /// The path of `entry` when it may have an icon beside that of its `kind`: also one that was here
+    /// before does not count otherwise, as something else was there then.
+    fn own_item(
+        &self,
+        entry: &Entry,
+        at: Whereabouts<'_>,
+        kind: Option<&IconKind>,
+    ) -> Option<PathBuf> {
+        let may_differ = match (kind, entry.kind) {
+            (None, EntryKind::Other) => at == Whereabouts::Computer,
+            (None, _) => true,
+            (Some(IconKind::Folder), _) => folder_may_differ(entry.attributes),
+            (Some(kind), _) => self.own.get(kind) == Some(&true),
+        };
+        may_differ.then(|| own_path(entry, at))?
+    }
+
     /// The icon of `of` at `size`, or that of the size that is best in its place: the next larger one,
-    /// or else the largest.
+    /// or else the largest. One that could not be had at this size is no answer.
     fn best(&self, of: &IconOf, size: u32) -> Option<slint::Image> {
         let sizes = self.kept.get(of)?;
-        if let Some(kept) = sizes.iter().find(|kept| kept.size == size) {
+        let answers = |kept: &&Kept| kept.image.is_some() || kept.again.is_none();
+        let mut here = sizes.iter().filter(|kept| kept.size == size);
+        if let Some(kept) = here.find(answers) {
             return kept.image.clone();
         }
         let others = sizes.iter().filter(|kept| kept.image.is_some());
@@ -454,8 +486,18 @@ struct State {
     next_id: u64,
     alive: usize,
     stuck: usize,
+    /// The folders whose items hang, and how many of them do.
+    stuck_in: HashMap<PathBuf, usize>,
     watching: bool,
     closed: bool,
+}
+
+/// The folder of the item that is wanted.
+fn folder_of(want: &IconWant) -> Option<&Path> {
+    match &want.of {
+        IconOf::Item(path) => path.parent(),
+        IconOf::Kind(_) => None,
+    }
 }
 
 struct Inner {
@@ -510,6 +552,7 @@ impl IconPool {
                     next_id: 0,
                     alive: 0,
                     stuck: 0,
+                    stuck_in: HashMap::new(),
                     watching: false,
                     closed: false,
                 }),
@@ -584,13 +627,22 @@ fn start_threads(inner: &Arc<Inner>, state: &mut State) {
     }
 }
 
-/// With no worker left and no room for another, what waits fails at once.
+/// With no worker left and no room for another, what waits fails at once; and before that the items of a
+/// folder in which [`MAX_STUCK_HERE`] hang.
 fn shed(state: &mut State) {
-    if state.stuck < MAX_STUCK || state.alive > 0 {
+    let is_over = state.stuck >= MAX_STUCK && state.alive == 0;
+    if !is_over && state.stuck_in.values().all(|stuck| *stuck < MAX_STUCK_HERE) {
         return;
     }
-    let State { queue, ready, .. } = state;
-    ready.extend(queue.drain(..).map(failed));
+    let hangs = |want: &IconWant| {
+        let stuck = folder_of(want).and_then(|folder| state.stuck_in.get(folder));
+        is_over || stuck.is_some_and(|stuck| *stuck >= MAX_STUCK_HERE)
+    };
+    let (gone, stay) = std::mem::take(&mut state.queue)
+        .into_iter()
+        .partition::<Vec<_>, _>(hangs);
+    state.queue = stay.into();
+    state.ready.extend(gone.into_iter().map(failed));
 }
 
 fn failed(want: IconWant) -> IconReady {
@@ -627,6 +679,14 @@ fn work(inner: &Arc<Inner>, id: u64) {
         if state.running.remove(&id).is_none() {
             // Given up: another has taken its place.
             state.stuck = state.stuck.saturating_sub(1);
+            if let Some(folder) = folder_of(&want)
+                && let Some(stuck) = state.stuck_in.get_mut(folder)
+            {
+                *stuck -= 1;
+                if *stuck == 0 {
+                    state.stuck_in.remove(folder);
+                }
+            }
             return;
         }
         state.ready.push(IconReady { want, came, own });
@@ -664,6 +724,9 @@ fn watch(inner: &Arc<Inner>) {
             if let Some((want, _)) = state.running.remove(&id) {
                 state.alive = state.alive.saturating_sub(1);
                 state.stuck += 1;
+                if let Some(folder) = folder_of(&want) {
+                    *state.stuck_in.entry(folder.to_owned()).or_default() += 1;
+                }
                 state.ready.push(failed(want));
             }
         }
@@ -821,8 +884,13 @@ mod tests {
         assert_eq!(shelf.wants(&link, at, 16), []);
         // F5 asks for all of them again.
         shelf.ask_anew();
-        assert_eq!(shelf.wants(&link, at, 16), wants);
+        let anew = shelf.wants(&link, at, 16);
+        assert_eq!(anew.len(), 1);
         assert_eq!(width(shelf.icon(&link, at, 16)), 16);
+        // What was asked for before that and comes now is no answer.
+        answer(&shelf, &wants[0], pixels(16), false);
+        assert_eq!(shelf.wants(&link, at, 16), anew);
+        let wants = anew;
         // One that cannot be had now leaves the one it had, and is let be for a while.
         answer(&shelf, &wants[0], Came::Failed, false);
         assert_eq!(width(shelf.icon(&link, at, 16)), 16);
@@ -838,6 +906,45 @@ mod tests {
         link.modified = Some(UNIX_EPOCH + Duration::from_secs(1));
         assert_eq!(shelf.wants(&link, at, 16).len(), 1);
         assert_eq!(width(shelf.icon(&link, at, 16)), 15);
+    }
+
+    #[test]
+    fn what_was_at_the_path_before_lends_it_no_icon() {
+        let shelf = shelf();
+        let folder = std::env::temp_dir();
+        let at = Whereabouts::Disk(&folder);
+        let link = entry("a.txt", EntryKind::Symlink);
+        answer(&shelf, &shelf.wants(&link, at, 16)[0], pixels(15), false);
+        assert_eq!(width(shelf.icon(&link, at, 16)), 15);
+        // The link went, and a file of the same name came, whose kind has no others.
+        let file = entry("a.txt", EntryKind::File);
+        assert_eq!(width(shelf.icon(&file, at, 16)), 0);
+        answer(&shelf, &shelf.wants(&file, at, 16)[0], pixels(16), false);
+        assert_eq!(width(shelf.icon(&file, at, 16)), 16);
+    }
+
+    #[test]
+    fn one_that_cannot_be_had_at_a_size_shows_as_it_is_at_another() {
+        let shelf = shelf();
+        let folder = std::env::temp_dir();
+        let at = Whereabouts::Disk(&folder);
+        let link = entry("a", EntryKind::Symlink);
+        answer(&shelf, &shelf.wants(&link, at, 48)[0], pixels(48), false);
+        let wants = shelf.wants(&link, at, 16);
+        assert_eq!(width(shelf.icon(&link, at, 16)), 48);
+        answer(&shelf, &wants[0], Came::Failed, false);
+        assert_eq!(width(shelf.icon(&link, at, 16)), 48);
+        assert_eq!(shelf.wants(&link, at, 16), []);
+    }
+
+    #[test]
+    fn an_answer_that_there_is_none_takes_room_too() {
+        let shelf = shelf();
+        let folder = std::env::temp_dir();
+        let at = Whereabouts::Disk(&folder);
+        let link = entry(&"a".repeat(200), EntryKind::Symlink);
+        answer(&shelf, &shelf.wants(&link, at, 16)[0], Came::None, false);
+        assert!(shelf.held() > 200);
     }
 
     #[test]
@@ -921,6 +1028,7 @@ mod tests {
             of: IconOf::Item(PathBuf::from(format!("{n}"))),
             size: 16,
             seen: None,
+            round: 0,
         }
     }
 
@@ -1003,7 +1111,12 @@ mod tests {
         });
         let pool = IconPool::with(source, 2, Duration::from_millis(50));
         let since = Instant::now();
-        pool.want((0..30).map(want).collect());
+        // Each in a folder of its own: those of one folder fail sooner.
+        let apart = |n| IconWant {
+            of: IconOf::Item(PathBuf::from(format!("{n}/icon"))),
+            ..want(n)
+        };
+        pool.want((0..30).map(apart).collect());
         let came = all(&pool);
         assert!(since.elapsed() < WAIT);
         assert_eq!(came.len(), 30);
@@ -1013,12 +1126,43 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_whose_items_hang_leaves_threads_to_the_others() {
+        let (_held, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let source: IconSource = Arc::new(move |want: &IconWant| {
+            if folder_of(want) == Some(Path::new("gone")) {
+                // The first one waits for the gate, the others for the first.
+                let _ = gate.lock().map(|gate| gate.recv());
+            }
+            (Came::None, false)
+        });
+        let pool = IconPool::with(source, 2, Duration::from_millis(50));
+        let of = |folder: &str, n: usize| IconWant {
+            of: IconOf::Item(Path::new(folder).join(n.to_string())),
+            ..want(n)
+        };
+        let gone = (0..30).map(|n| of("gone", n));
+        pool.want(gone.chain((0..30).map(|n| of("here", n))).collect());
+        for ready in all(&pool) {
+            let is_here = folder_of(&ready.want) == Some(Path::new("here"));
+            assert_eq!(matches!(ready.came, Came::None), is_here, "{ready:?}");
+        }
+        // Nor is another item of it asked for later.
+        let since = Instant::now();
+        pool.want(vec![of("gone", 40), of("here", 40)]);
+        assert_eq!(all(&pool).len(), 2);
+        assert!(since.elapsed() < WAIT / 2, "{:?}", since.elapsed());
+        assert!(pool.inner.lock().stuck < MAX_STUCK);
+    }
+
+    #[test]
     fn lists_have_small_icons_and_no_view_asks_for_one_past_the_largest() {
         assert_eq!(icon_side(ViewMode::Details), 16);
         assert_eq!(icon_side(ViewMode::List), 16);
         assert_eq!(icon_side(ViewMode::MediumIcons), 48);
         assert_eq!(icon_side(ViewMode::ExtraLargeIcons), 160);
         assert_eq!(physical(16, 1.5), 24);
-        assert_eq!(physical(160, 2.0), icons::LARGEST_ICON);
+        assert_eq!(physical(160, 2.0), 320.min(icons::LARGEST_ICON));
+        assert_eq!(physical(256, 3.0), icons::LARGEST_ICON);
     }
 }

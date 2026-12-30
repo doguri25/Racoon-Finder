@@ -5,7 +5,8 @@
 //! [`ICON_BATCH`] after what shows changed (a redraw, a scroll), the kinds' before the items' own, and
 //! takes what came every [`ICON_HARVEST`] while its [`IconPool`] works. The icons go on the
 //! [`IconShelf`] that all windows share, and each window draws the rows that show them. The first
-//! answer for a kind may tell that its items have icons of their own, which are asked for then.
+//! answer for a kind may tell that its items have icons of their own, which are asked for then. What could
+//! not be had is asked for once more a while later, when it still shows.
 //!
 //! With 보기 ▸ 설정 ▸ 시스템 아이콘 보이기 off the pool is let go and the shelf is emptied: the app's
 //! line icons show, as they do until an icon comes and for what has none.
@@ -15,10 +16,14 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
+use rf_core::{Entry, VPath};
 use slint::{ComponentHandle, TimerMode};
 
 use super::{Controller, MainWindow, with};
-use crate::icons::{IconOf, IconPool, IconShelf, IconSource, IconWant, Whereabouts, physical};
+use crate::icons::{
+    AGAIN, Came, IconOf, IconPool, IconShelf, IconSource, IconWant, Whereabouts, has_badge,
+    physical,
+};
 use crate::state::{AppState, LEFT, RIGHT};
 use crate::ui_bridge::{PaneModels, whereabouts_of};
 
@@ -45,6 +50,8 @@ pub(super) struct Iconer {
     refreshes: Cell<u64>,
     batch: slint::Timer,
     harvest: slint::Timer,
+    /// Asks again for what could not be had.
+    retry: slint::Timer,
 }
 
 impl Iconer {
@@ -57,6 +64,7 @@ impl Iconer {
             refreshes: Cell::new(0),
             batch: slint::Timer::default(),
             harvest: slint::Timer::default(),
+            retry: slint::Timer::default(),
         }
     }
 
@@ -86,6 +94,7 @@ impl Iconer {
         self.asked.borrow_mut().clear();
         self.batch.stop();
         self.harvest.stop();
+        self.retry.stop();
     }
 }
 
@@ -188,9 +197,11 @@ impl Controller {
             let size = physical(preview_side(state), scale);
             wants.extend(shelf.wants(shown.entry, whereabouts_of(tab), size));
         }
-        if let Some((entry, path)) = properties_item(state) {
+        if let Some((entry, path)) = properties_item(state)
+            && !state.is_being_ejected(path)
+        {
             let size = physical(PROPERTIES_SIDE, scale);
-            wants.extend(shelf.wants(entry, Whereabouts::Itself(path), size));
+            wants.extend(shelf.wants(entry, itself(path), size));
         }
         let mut seen = HashSet::new();
         wants.retain(|want| seen.insert(want.clone()));
@@ -219,6 +230,9 @@ impl Controller {
         let of: HashSet<IconOf> = came.iter().map(|ready| ready.want.of.clone()).collect();
         // Those of a kind may have their own, which can be asked for now.
         let more = came.iter().any(|ready| ready.own);
+        if came.iter().any(|ready| matches!(ready.came, Came::Failed)) {
+            self.retry_icons();
+        }
         for ready in came {
             self.icons.shelf.put(ready);
         }
@@ -236,6 +250,17 @@ impl Controller {
         }
     }
 
+    /// Asks once more for what still shows without its icon when that may be had again.
+    fn retry_icons(&self) {
+        let id = self.id;
+        let after = AGAIN + Duration::from_secs(1);
+        self.icons
+            .retry
+            .start(TimerMode::SingleShot, after, move || {
+                with(id, Controller::schedule_icons);
+            });
+    }
+
     /// Shows the icon of the item of the preview, and that of the properties window.
     pub(super) fn show_item_icons(&self, window: &MainWindow, state: &AppState) {
         let shelf = &self.icons.shelf;
@@ -246,11 +271,15 @@ impl Controller {
             shelf.icon(shown.entry, whereabouts_of(tab), size)
         });
         window.set_preview_icon(preview.unwrap_or_default());
-        let properties = properties_item(state).and_then(|(entry, path)| {
+        let leads_on = |entry: Option<&Entry>| entry.is_some_and(has_badge);
+        window.set_preview_leads_on(leads_on(state.preview().map(|shown| shown.entry)));
+        let properties = properties_item(state);
+        let icon = properties.and_then(|(entry, path)| {
             let size = physical(PROPERTIES_SIDE, scale);
-            shelf.icon(entry, Whereabouts::Itself(path), size)
+            shelf.icon(entry, itself(path), size)
         });
-        window.set_properties_icon(properties.unwrap_or_default());
+        window.set_properties_icon(icon.unwrap_or_default());
+        window.set_properties_leads_on(leads_on(properties.map(|(entry, _)| entry)));
     }
 }
 
@@ -263,10 +292,16 @@ fn preview_side(state: &AppState) -> u32 {
     }
 }
 
-/// The one item of the properties window, once it was read, and where it is on the disk.
-fn properties_item(state: &AppState) -> Option<(&rf_core::Entry, &std::path::Path)> {
+/// The one item of the properties window, once it was read, and where it is.
+fn properties_item(state: &AppState) -> Option<(&Entry, &VPath)> {
     let item = state.properties()?.single()?;
-    Some((item.entry.as_ref()?, item.path.as_local()?))
+    Some((item.entry.as_ref()?, &item.path))
+}
+
+/// The item at `path`, which may be on no disk.
+fn itself(path: &VPath) -> Whereabouts<'_> {
+    path.as_local()
+        .map_or(Whereabouts::Nowhere, Whereabouts::Itself)
 }
 
 #[cfg(test)]
@@ -275,13 +310,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
-    use rf_core::{Entry, EntryKind};
+    use rf_core::EntryKind;
     use rf_platform::icons::IconKind;
     use slint::{Model, SharedPixelBuffer};
 
     use super::super::testkit::Bench;
     use super::*;
-    use crate::icons::Came;
     use crate::state::ViewMode;
 
     /// The icons' sizes tell which they are: those of the kinds are as large as they were asked for,

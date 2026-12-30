@@ -5,6 +5,7 @@
 
 //! The icons of the workspace, which Finder shows.
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use objc2::rc::autoreleasepool;
@@ -38,7 +39,9 @@ pub(super) fn item_icon(path: &Path, size: u32) -> Icon {
     let Ok(about) = std::fs::symlink_metadata(path) else {
         return Icon::None;
     };
-    if about.is_file() && !has_own(path) {
+    // A program without an extension shows as one, which its name does not tell.
+    let is_program = path.extension().is_none() && about.permissions().mode() & 0o111 != 0;
+    if about.is_file() && !is_program && !has_own(path) {
         return Icon::None;
     }
     let Some(text) = path.to_str() else {

@@ -83,7 +83,7 @@ fn icon(name: &[u16], context: Option<&IBindCtx>, size: u32) -> Icon {
         unsafe { item.GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY) }
     });
     match made {
-        Ok(bitmap) => pixels_of(&Bitmap(bitmap)).into(),
+        Ok(bitmap) => pixels_of(&Bitmap(bitmap), true).into(),
         Err(error) => failed(&error),
     }
 }

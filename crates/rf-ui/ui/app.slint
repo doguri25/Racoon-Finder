@@ -307,7 +307,10 @@ export component MainWindow inherits Window {
     // The icon that the system shows for that item, and for the one of the properties window; empty for
     // the line icon.
     in property <image> preview-icon;
+    // It is that of what the item leads to.
+    in property <bool> preview-leads-on;
     in property <image> properties-icon;
+    in property <bool> properties-leads-on;
     in property <bool> quick-look;
     // The hint at quick look's foot, with the key that closes it (Rust's words,
     // `ui_bridge::show_shortcuts`).
@@ -2150,6 +2153,7 @@ export component MainWindow inherits Window {
                     width: root.preview-width;
                     view: root.preview;
                     own-icon: root.preview-icon;
+                    leads-on: root.preview-leads-on;
                     moves: !root.quick-look;
                 }
             }
@@ -2418,6 +2422,7 @@ export component MainWindow inherits Window {
         visible: root.quick-look && root.dialog == DialogKind.none;
         view: root.preview;
         own-icon: root.preview-icon;
+        leads-on: root.preview-leads-on;
         hint: root.quick-look-hint;
         player-hint: root.quick-look-player-hint;
         key(text, ctrl, shift, alt, meta) => {
@@ -2804,6 +2809,7 @@ export component MainWindow inherits Window {
             y: (parent.height - self.height) / 2;
             view: root.properties-view;
             own-icon: root.properties-icon;
+            leads-on: root.properties-leads-on;
             algorithm-chosen(number) => {
                 root.properties-algorithm(number);
             }

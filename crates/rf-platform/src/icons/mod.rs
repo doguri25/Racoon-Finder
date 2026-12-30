@@ -32,9 +32,9 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
-/// The largest icon that is worth asking for, in pixels a side: the system has none larger, or only
-/// the same drawn larger.
-pub const LARGEST_ICON: u32 = 256;
+/// The largest icon that is worth asking for, in pixels a side: Windows has none larger. The others
+/// have such for screens of twice the pixels, on which no list shows a larger one.
+pub const LARGEST_ICON: u32 = if cfg!(windows) { 256 } else { 512 };
 
 /// The longest extension that tells a kind. A longer one is a part of a name.
 const LONGEST: usize = 32;

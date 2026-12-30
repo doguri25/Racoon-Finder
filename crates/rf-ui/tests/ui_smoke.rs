@@ -462,15 +462,55 @@ fn the_systems_icon_shows_in_the_place_of_the_line_icon() {
     });
     assert_eq!(count("OwnIcon"), 0);
     window.set_preview_icon(image(64));
-    assert_eq!(count("OwnIcon"), 1);
+    assert_eq!((count("OwnIcon"), count("StateBadge")), (1, 0));
+    // It is a link, which only the badge tells.
+    window.set_preview_leads_on(true);
+    assert_eq!(count("StateBadge"), 1);
     window.set_quick_look(true);
     // Beside its name, and in the middle.
-    assert_eq!(count("OwnIcon"), 3);
+    assert_eq!((count("OwnIcon"), count("StateBadge")), (3, 3));
     window.set_quick_look(false);
     window.set_show_preview(false);
     window.set_properties_icon(image(28));
     window.set_dialog(DialogKind::Properties);
-    assert_eq!(count("OwnIcon"), 1);
+    assert_eq!((count("OwnIcon"), count("StateBadge")), (1, 0));
+    window.set_properties_leads_on(true);
+    assert_eq!(count("StateBadge"), 1);
+}
+
+/// In a theme with marks, the badge of a link and that of a cut or hidden row do not cover one another.
+#[test]
+fn a_link_that_is_cut_shows_both_badges() {
+    let window = window();
+    ui_bridge::show_theme(&window, &theme::Builtin::HighContrast.tokens());
+    let row = FileRow {
+        name: "link.txt".into(),
+        icon: "file".into(),
+        own_icon: slint::Image::from_rgba8(slint::SharedPixelBuffer::new(16, 16)),
+        badge: true,
+        cut: true,
+        ..FileRow::default()
+    };
+    // The details, the small icons, and the large ones.
+    for mode in [0, 2, 4] {
+        window.set_left_pane(PaneView {
+            rows: ModelRc::new(slint::VecModel::from(vec![row.clone()])),
+            mode,
+            ..PaneView::default()
+        });
+        let badges: Vec<_> = ElementHandle::find_by_element_type_name(&window, "StateBadge")
+            .map(|badge| {
+                let (at, size) = (badge.absolute_position(), badge.size());
+                let half = size.width / 2.0;
+                (at.x + half, at.y + half, half)
+            })
+            .collect();
+        let [one, other] = badges[..] else {
+            panic!("{mode}: {badges:?}");
+        };
+        let apart = (one.0 - other.0).hypot(one.1 - other.1);
+        assert!(apart >= one.2 + other.2 - 1.0, "{mode}: {badges:?}");
+    }
 }
 
 /// In a theme with marks, the column of the second sort key has a "2" by its arrow besides the

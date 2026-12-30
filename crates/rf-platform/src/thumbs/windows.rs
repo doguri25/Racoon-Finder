@@ -123,11 +123,12 @@ pub(super) fn thumbnail(path: &Path, size: u32) -> ThumbOutcome {
         }
     };
     // `_com` ends after the factory and the bitmap, declared after it.
-    pixels_of(&bitmap)
+    pixels_of(&bitmap, false)
 }
 
-/// The pixels of `bitmap` as straight RGBA from the top.
-pub(crate) fn pixels_of(bitmap: &Bitmap) -> ThumbOutcome {
+/// The pixels of `bitmap` as straight RGBA from the top. One without a color and without alpha is black,
+/// or shows nothing when it `may_be_blank`.
+pub(crate) fn pixels_of(bitmap: &Bitmap, may_be_blank: bool) -> ThumbOutcome {
     let mut info = BITMAP::default();
     let info_size = i32::try_from(size_of::<BITMAP>()).unwrap_or(i32::MAX);
     // SAFETY: `info` is a `BITMAP` of `info_size` bytes, which `GetObjectW` fills for a bitmap
@@ -192,7 +193,12 @@ pub(crate) fn pixels_of(bitmap: &Bitmap) -> ThumbOutcome {
     if u32::try_from(lines).ok() != Some(height) {
         return ThumbOutcome::Failed("the shell's bitmap could not be copied".into());
     }
-    let mut rgba = bgra_to_rgba_rows(&pixels, width, height, stride, false);
+    let is_blank = may_be_blank && pixels.iter().all(|byte| *byte == 0);
+    let mut rgba = if is_blank {
+        pixels
+    } else {
+        bgra_to_rgba_rows(&pixels, width, height, stride, false)
+    };
     if rgba.is_empty() {
         return ThumbOutcome::Failed("the shell's bitmap is short".into());
     }

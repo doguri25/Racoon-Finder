@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       measure:
-        description: "Only measure how fast files are copied (crates/rf-jobs/examples)"
+        description: "Only measure how fast files are copied and icons come (crates/*/examples)"
         type: boolean
         default: false
       gigabytes:
@@ -132,6 +132,7 @@ jobs:
         with:
           key: measure
       - run: cargo build --release --locked -p rf-jobs --example pace --example steps
+      - run: cargo run --release --locked -p rf-platform --example icons
       - name: what looks at every file
         if: runner.os == 'Windows'
         shell: pwsh
