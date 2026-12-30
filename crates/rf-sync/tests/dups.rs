@@ -22,6 +22,12 @@ const SPLIT: &str = "\u{1107}\u{1169}\u{1100}\u{1169}\u{1109}\u{1165}";
 /// No groups.
 const NONE: [Vec<String>; 0] = [];
 
+/// Whether the lists of a disk tell the numbers of its files: those of Windows never do, whatever the
+/// disk, and those of [`Odd::no_numbers`] nowhere.
+fn lists_tell_numbers(no_numbers: bool) -> bool {
+    cfg!(unix) && !no_numbers
+}
+
 /// A folder for a test, and what is asked of it: at first for what is alike in all of it.
 struct Place {
     _root: TempDir,
@@ -379,13 +385,17 @@ fn a_share_that_is_mounted_twice_has_each_file_once() {
 /// copied to another as it is, and changed since.
 #[test]
 fn two_files_of_one_number_are_not_shown_as_alike() {
-    for text in [String::new(), long("")] {
-        let (one, other) = (text.clone() + "abc", text + "abd");
+    let texts = [String::new(), long("")];
+    for (text, no_numbers) in texts.iter().flat_map(|it| [(it, false), (it, true)]) {
+        let (one, other) = (format!("{text}abc"), format!("{text}abd"));
+        // A number that no list tells is asked for as the first bytes are read, and those may differ.
+        let first_bytes_tell = text.is_empty() && !lists_tell_numbers(no_numbers);
         for other_volumes in [[].as_slice(), &["second"]] {
             let (mut place, _) = Place::on(Odd {
                 one_number: &["one", "other"],
                 on_a_server: &["first", "second"],
                 other_volumes,
+                no_numbers,
                 ..Odd::default()
             });
             place
@@ -397,7 +407,7 @@ fn two_files_of_one_number_are_not_shown_as_alike() {
             let others = vec!["second/like it".to_owned(), "second/other".to_owned()];
             let ones = vec!["first/copy".to_owned(), "first/one".to_owned()];
             let found = place.groups();
-            if other_volumes.is_empty() {
+            if other_volumes.is_empty() && !first_bytes_tell {
                 // One of the two was not looked at.
                 assert_eq!(found, [["second/like it", "second/other +1"]]);
             } else {
@@ -520,30 +530,41 @@ fn another_drive_is_not_gone_into_and_counted() {
 
 #[test]
 fn what_cannot_be_read_is_counted_and_the_rest_is_found() {
-    let (mut place, _) = Place::on(Odd {
-        closed: &["closed", "shut"],
-        ..Odd::default()
-    });
-    place
-        .put("closed/it", "abc")
-        .put("closed/in/it", "abc")
-        .put("a/shut", "abc")
-        .put("b/shut", "abc")
-        .put("a/it", "abc")
-        .put("b/it", "abc");
-    let found = place.found();
-    assert_eq!(place.shown(&found), [["a/it", "b/it"]]);
-    let missed = &found.missed;
-    assert_eq!((missed.folders, missed.files), (1, 2));
-    assert_eq!((missed.changing, missed.online), (0, 0));
-    let mut some = missed.some.clone();
-    some.sort_by(|one, other| one.0.cmp(&other.0));
-    let denied = |path| (place.path(path), ErrorKind::PermissionDenied);
-    assert_eq!(some, ["a/shut", "b/shut", "closed"].map(denied));
-    // By their names they need not be read.
-    place.ask.by = By::Name;
-    let names = [["a/it", "b/it"], ["a/shut", "b/shut"]];
-    assert_eq!(place.groups(), names);
+    for no_numbers in [false, true] {
+        let (mut place, _) = Place::on(Odd {
+            closed: &["closed", "shut"],
+            no_numbers,
+            ..Odd::default()
+        });
+        place
+            .put("closed/it", "abc")
+            .put("closed/in/it", "abc")
+            .put("a/shut", "abc")
+            .put("b/shut", "abc")
+            .put("a/it", "abc")
+            .put("b/it", "abc");
+        let found = place.found();
+        assert_eq!(place.shown(&found), [["a/it", "b/it"]]);
+        let missed = &found.missed;
+        assert_eq!((missed.folders, missed.files), (1, 2));
+        assert_eq!((missed.changing, missed.online), (0, 0));
+        let mut some = missed.some.clone();
+        some.sort_by(|one, other| one.0.cmp(&other.0));
+        let denied = |path| (place.path(path), ErrorKind::PermissionDenied);
+        assert_eq!(some, ["a/shut", "b/shut", "closed"].map(denied));
+        // By their names they need not be read, but two names may be of one file: a disk that does not
+        // say so leaves them out.
+        place.ask.by = By::Name;
+        let found = place.found();
+        let names = [["a/it", "b/it"], ["a/shut", "b/shut"]];
+        let (shown, files) = if lists_tell_numbers(no_numbers) {
+            (names.as_slice(), 0)
+        } else {
+            (&names[..1], 2)
+        };
+        assert_eq!(place.shown(&found), shown);
+        assert_eq!((found.missed.folders, found.missed.files), (1, files));
+    }
 }
 
 #[test]
