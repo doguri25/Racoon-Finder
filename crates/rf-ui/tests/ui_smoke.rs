@@ -18198,6 +18198,22 @@ fn the_pointer_picks_folds_and_asks_in_the_comparison() {
     let act = ElementHandle::find_by_element_id(&window, "TableRow::act-touch").next();
     let (x, y) = middle(&act.expect("the action"));
     assert_eq!(click(x, y, left), ["menu 1"]);
+    // A line of the menu, which closes with it.
+    let choice = |title: &str| CompareChoice {
+        title: title.into(),
+        keys: SharedString::default(),
+    };
+    window.set_choices(ModelRc::from([
+        choice("오른쪽으로 복사"),
+        choice("그대로 두기"),
+    ]));
+    window.invoke_show_menu(300.0, 300.0);
+    settle();
+    let shown = || labelled_in(&window, "그대로 두기", AccessibleRole::ListItem);
+    // Where a line is, is told from the corner of the menu.
+    let (x, y) = middle(&shown()[0]);
+    assert_eq!(click(300.0 + x, 300.0 + y, left), ["choice 1"]);
+    assert_eq!(shown().len(), 0);
 }
 
 #[test]

@@ -612,6 +612,12 @@ export component CompareWindow inherits Window {
     public function show-menu-of-line(line: int) {
         root.show-menu(lines.absolute-position.x + root.width / 2, lines.absolute-position.y + lines.content-y + (line + 1) * Theme.row-height);
     }
+    // A line of the menu is chosen. It says so here and not itself: a line is gone once its list closes, and
+    // what it had still to say would go unsaid.
+    function choose(which: int) {
+        root.choice-made(which);
+        choice-list.close();
+    }
     private property <length> menu-x;
     private property <length> menu-y;
 
@@ -1148,8 +1154,7 @@ export component CompareWindow inherits Window {
                 } else if (event.text == Key.UpArrow) {
                     self.at = DialogKeys.cycle(self.at, -1, root.choices.length);
                 } else if (DialogKeys.presses(event)) {
-                    choice-list.close();
-                    root.choice-made(self.at);
+                    root.choose(self.at);
                 } else if (event.text == Key.Escape) {
                     choice-list.close();
                 }
@@ -1167,8 +1172,7 @@ export component CompareWindow inherits Window {
             accessible-label: choice.title;
             accessible-description: choice.keys;
             accessible-action-default => {
-                choice-list.close();
-                root.choice-made(index);
+                root.choose(index);
             }
 
             if Theme.marks && list-keys.at == index: SelectedMark { }
@@ -1199,8 +1203,7 @@ export component CompareWindow inherits Window {
                     }
                 }
                 clicked => {
-                    choice-list.close();
-                    root.choice-made(index);
+                    root.choose(index);
                 }
             }
         }

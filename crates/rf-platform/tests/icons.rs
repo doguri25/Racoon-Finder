@@ -35,6 +35,13 @@ fn shown(icon: Icon, size: u32, of: &str) -> Vec<u8> {
     }
 }
 
+/// Whether two answers of [`shown`] are the same icon. Windows makes the picture anew the first time and
+/// has it from then on, and a few of its colours are one step off in the other.
+fn is_same(one: &[u8], other: &[u8]) -> bool {
+    let most = if cfg!(windows) { 2 } else { 0 };
+    one.len() == other.len() && one.iter().zip(other).all(|(a, b)| a.abs_diff(*b) <= most)
+}
+
 /// Whether this system has icons to show: a Linux without a desktop has none.
 fn has_icons() -> bool {
     cfg!(any(windows, target_os = "macos")) || Path::new("/usr/share/icons/Adwaita").is_dir()
@@ -50,13 +57,11 @@ fn every_kind_has_an_icon_and_the_kinds_tell_themselves_apart() {
         let text = shown(kind_icon(&file("txt"), size), size, "txt");
         let plain = shown(kind_icon(&IconKind::File(None), size), size, "no extension");
         shown(kind_icon(&file("없는확장자"), size), size, "unheard of");
-        assert_ne!(folder, text);
-        assert_ne!(folder, plain);
+        assert!(!is_same(&folder, &text));
+        assert!(!is_same(&folder, &plain));
         // The same again: nothing depends on when it is asked.
-        assert_eq!(
-            folder,
-            shown(kind_icon(&IconKind::Folder, size), size, "folder")
-        );
+        let again = shown(kind_icon(&IconKind::Folder, size), size, "folder");
+        assert!(is_same(&folder, &again));
     }
 }
 
@@ -77,7 +82,8 @@ fn icons_are_read_on_several_threads_at_once() {
         for _ in 0..4 {
             scope.spawn(|| {
                 for _ in 0..5 {
-                    assert_eq!(want, shown(kind_icon(&file("txt"), 32), 32, "txt"));
+                    let got = shown(kind_icon(&file("txt"), 32), 32, "txt");
+                    assert!(is_same(&want, &got));
                 }
             });
         }
@@ -93,7 +99,7 @@ fn a_program_has_an_icon_of_its_own() {
     let program = Path::new(&system).join("System32").join("cmd.exe");
     let own = shown(item_icon(&program, 48), 48, "cmd.exe");
     let kind = shown(kind_icon(&file("exe"), 48), 48, "exe");
-    assert_ne!(own, kind);
+    assert!(!is_same(&own, &kind));
 }
 
 #[cfg(windows)]
@@ -102,14 +108,12 @@ fn a_folder_and_a_file_have_the_icons_of_their_kinds() {
     let dir = tempfile::tempdir().unwrap();
     let text = dir.path().join("글.txt");
     std::fs::write(&text, "a").unwrap();
-    assert_eq!(
-        shown(item_icon(&text, 32), 32, "a file"),
-        shown(kind_icon(&file("txt"), 32), 32, "txt")
-    );
-    assert_eq!(
-        shown(item_icon(dir.path(), 32), 32, "a folder"),
-        shown(kind_icon(&IconKind::Folder, 32), 32, "folder")
-    );
+    let one = shown(item_icon(&text, 32), 32, "a file");
+    let kind = shown(kind_icon(&file("txt"), 32), 32, "txt");
+    assert!(is_same(&one, &kind));
+    let one = shown(item_icon(dir.path(), 32), 32, "a folder");
+    let kind = shown(kind_icon(&IconKind::Folder, 32), 32, "folder");
+    assert!(is_same(&one, &kind));
 }
 
 #[cfg(target_os = "macos")]
