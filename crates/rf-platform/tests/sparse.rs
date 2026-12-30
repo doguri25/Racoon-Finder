@@ -1,4 +1,5 @@
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::path::Path;
 
 use rf_core::{ErrorKind, Scheme, VPath};
@@ -16,6 +17,33 @@ fn holey(dir: &Path) -> VPath {
     f.write_all(b"mid").unwrap();
     f.set_len(8 * MIB).unwrap();
     VPath::local(&p).unwrap()
+}
+
+/// Checks that `ranges` are an answer for the file of [`holey`]: in order, with its data in
+/// them, and with a hole left. How far they reach is not for a test to say: the disk may make
+/// more room for the data after it was written (ReFS made 64 KiB of 4 KiB between two
+/// questions), so two answers for one file can differ.
+fn assert_ranges_of_holey(ranges: &[Range<u64>]) {
+    assert!(
+        ranges.windows(2).all(|w| w[0].end <= w[1].start),
+        "{ranges:?}"
+    );
+    for data in [0..4, 4 * MIB..4 * MIB + 3] {
+        assert!(
+            ranges
+                .iter()
+                .any(|r| r.start <= data.start && data.end <= r.end),
+            "{data:?} is missing in {ranges:?}"
+        );
+    }
+    assert!(
+        ranges.iter().map(|r| r.end - r.start).sum::<u64>() < 8 * MIB,
+        "{ranges:?}"
+    );
+    assert!(
+        ranges.last().is_some_and(|r| r.end <= 8 * MIB),
+        "{ranges:?}"
+    );
 }
 
 /// Whether the file at `path` keeps holes where it was written: NTFS does, and on Unix the
@@ -54,22 +82,7 @@ fn holes_are_the_gaps_between_data_ranges() {
         eprintln!("skipped: this temp file system keeps no holes");
         return;
     };
-    assert!(
-        ranges.windows(2).all(|w| w[0].end <= w[1].start),
-        "{ranges:?}"
-    );
-    assert!(
-        ranges.iter().any(|r| r.contains(&0)) && ranges.iter().any(|r| r.contains(&(4 * MIB))),
-        "{ranges:?}"
-    );
-    assert!(
-        ranges.iter().map(|r| r.end - r.start).sum::<u64>() < 8 * MIB,
-        "{ranges:?}"
-    );
-    assert!(
-        ranges.last().is_some_and(|r| r.end <= 8 * MIB),
-        "{ranges:?}"
-    );
+    assert_ranges_of_holey(&ranges);
 }
 
 #[test]
@@ -91,16 +104,21 @@ fn an_open_file_answers_for_itself() {
     // Off macOS, a file with holes has them found, so the rest is no vacuous pass.
     let found_where_kept = cfg!(target_os = "macos") || !keeps_holes(&path) || before.is_some();
     assert!(found_where_kept, "the file has holes, but none were found");
-    assert_eq!(
-        before.as_ref().map(|found| &found.ranges),
-        data_ranges(&path).unwrap().as_ref()
-    );
-    assert!(before.as_ref().is_none_or(|found| found.len == 8 * MIB));
+    let by_path = data_ranges(&path).unwrap();
+    assert_eq!(by_path.is_some(), before.is_some());
+    if let Some(ranges) = by_path {
+        assert_ranges_of_holey(&ranges);
+    }
     let dense = t.path().join("dense.bin");
     std::fs::write(&dense, vec![7u8; 256 * 1024]).unwrap();
     std::fs::rename(&dense, &local).unwrap();
     assert_eq!(data_ranges(&path).unwrap(), None);
-    assert_eq!(file_data_ranges(&opened).unwrap(), before);
+    let after = file_data_ranges(&opened).unwrap();
+    assert_eq!(after.is_some(), before.is_some());
+    for found in [before, after].into_iter().flatten() {
+        assert_eq!(found.len, 8 * MIB);
+        assert_ranges_of_holey(&found.ranges);
+    }
 }
 
 /// Asking an open file for its ranges leaves its offset where it was, so a reader of it loses
