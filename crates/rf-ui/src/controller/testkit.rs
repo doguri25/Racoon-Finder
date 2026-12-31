@@ -117,6 +117,7 @@ impl Bench {
                 });
             }
         }
+        state.share_ejects(controller.ejects.clone());
         *controller.state.borrow_mut() = Some(state);
         controller.set_places(&places::shell_places());
         controller.redraw();

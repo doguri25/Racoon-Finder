@@ -78,6 +78,7 @@ mod drag;
 pub mod drop_rule;
 mod dups;
 mod eject;
+mod ejects;
 mod favorites;
 pub mod finding;
 mod follow;
@@ -148,6 +149,7 @@ pub use drag::{
 };
 pub use eject::EJECT_COMMAND;
 pub(crate) use eject::is_on;
+pub use ejects::{Answer, Ejects};
 pub use favorites::{RECENT_FOLDERS, RecentAt, Unkept};
 pub(crate) use follow::Moved;
 pub use jobs::by_trash;
@@ -169,6 +171,7 @@ pub use removal::{RemovalStop, RemovalWork};
 pub use requests::{StartPlace, asked_target, place_of, start_place};
 pub use select::{MATCH_STRETCH, MatchRequest, Matched, SelectState};
 pub use shell::{MenuFacts, MenuShown, ShellWork, SystemMenuAsk, SystemMenuPlace, menu_facts};
+pub use sidebar::SideRow;
 pub use trash::{TRASH_COMMANDS, changes_trash, computer_entries, place_capabilities};
 pub use tray::TrayCommand;
 pub use undo_list::{HistoryLine, HistoryView};
@@ -361,8 +364,11 @@ pub enum Effect {
     CheckTrash { paths: Vec<VPath> },
     /// Have every window let go of what it has open on the disk whose volumes are at `roots`, which
     /// shows as `name` ([`AppState::let_go_of`]), then have the system eject it on a worker. Its answer
-    /// goes to [`AppState::ejected`] of every window, and to [`AppState::eject_said`] of this one.
+    /// goes to [`AppState::ejected`] of every window, and to [`AppState::eject_said`] of this one. One
+    /// that is on its way ([`Ejects`]) only says so once more.
     Eject { roots: Vec<VPath>, name: String },
+    /// Close the note of the disk with this number in every window ([`Ejects::close_note`]).
+    CloseEjectNote(u64),
     /// Read again on a worker thread the free space of the folders of `tabs` (with each tab's
     /// generation, for [`AppState::loaded`] as a [`LoadEvent::Space`], which only a tab that
     /// still has that generation takes) and of the drives `drives` (for
@@ -1372,7 +1378,6 @@ impl AppState {
         let mut effects = self.list_computer_again();
         effects.extend(self.checking_note());
         effects.extend(self.update_note_again());
-        effects.extend(self.eject_note_again());
         effects
     }
 

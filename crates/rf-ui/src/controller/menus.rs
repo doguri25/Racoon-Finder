@@ -17,7 +17,8 @@
 //! A menu's words are the window's (`Tr`, `Shortcuts`) as it opens, and again after a switch of
 //! language while it shows (`app-menu-reword`, from `Controller::reword`); so are the lines Rust
 //! gave the window for it (the apps, the visits, the item menu's facts, the tabs, the columns'
-//! heads, the favorites), read as they are then.
+//! heads), read as they are then. What a row of the sidebar offers stays as it was as its menu
+//! opened: another row may be in its place.
 //!
 //! The menu is the window's own: each main window has one (`wire`), which shows one menu at a
 //! time, and what it shows lives here, not in the state.
@@ -86,21 +87,39 @@ enum About {
     /// `filter`: the menu of the filter box.
     Filter,
     /// `favorite:TREE:INDEX`: the menu of favorite `index` in tree `tree`'s sidebar (0 the shared
-    /// tree or the left pane's, 1 the right pane's).
-    Favorite { tree: i32, index: i32 },
+    /// tree or the left pane's, 1 the right pane's), and what it offers. The rows may move while it
+    /// shows, so that the number is that of the row as the menu opened; the controller keeps the row
+    /// itself ([`crate::state::SideRow`]).
+    Favorite {
+        tree: i32,
+        index: i32,
+        facts: FavoriteMenuFacts,
+    },
     /// `favorites:TREE`: the menu of the empty part of tree `tree`'s sidebar.
     FavoritesBlank { tree: i32 },
     /// `add-folder:TREE:ROW`: the menu of row `row` of tree `tree`'s list (its place in the list),
-    /// a folder that is no favorite, or a collection.
-    AddFolder { tree: i32, row: i32 },
+    /// a folder that is no favorite, or a collection, or the trash. Its number is as that of a
+    /// favorite.
+    AddFolder { tree: i32, row: i32, of: RowIs },
     /// `batch-kinds`, `batch-variables:AT` and `batch-presets`: a menu of the window that gives many
     /// items new names.
     Batch(BatchMenu),
 }
 
+/// What a row of the sidebar that is no favorite was as its menu opened, which makes the menu's items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowIs {
+    Trash,
+    Collection,
+    /// A folder, or a drive, which can be ejected or not.
+    Folder {
+        ejects: bool,
+    },
+}
+
 impl About {
-    /// What the menu named `name` is of; `None` for no menu of the window's.
-    fn of(name: &str) -> Option<About> {
+    /// What the menu named `name` of `window` is of; `None` for no menu of the window's.
+    fn of(window: &MainWindow, name: &str) -> Option<About> {
         let (kind, arg) = name.split_once(':').unwrap_or((name, ""));
         let side_of = |arg: &str| match arg {
             "0" => Some(0),
@@ -132,9 +151,17 @@ impl About {
             "tab" => side_and().map(|(side, index)| About::Tab { side, index }),
             "select" => Some(About::Select),
             "filter" => Some(About::Filter),
-            "favorite" => side_and().map(|(tree, index)| About::Favorite { tree, index }),
+            "favorite" => side_and().map(|(tree, index)| About::Favorite {
+                tree,
+                index,
+                facts: favorite_facts(window, tree, index),
+            }),
             "favorites" => side().map(|tree| About::FavoritesBlank { tree }),
-            "add-folder" => side_and().map(|(tree, row)| About::AddFolder { tree, row }),
+            "add-folder" => side_and().map(|(tree, row)| About::AddFolder {
+                tree,
+                row,
+                of: row_is(window, tree, row),
+            }),
             "batch-kinds" => Some(About::Batch(BatchMenu::Kinds)),
             "batch-variables" => arg
                 .parse()
@@ -276,12 +303,23 @@ impl Menus {
     /// which does not show, and leaves a menu that shows as it is. One that showed still (a menu
     /// Rust opens in the place of another) closes with nothing chosen.
     fn want(&self, window: &MainWindow, name: &str) -> bool {
-        let Some(about) = About::of(name) else {
+        let Some(about) = About::of(window, name) else {
             return false;
         };
         let (title, items) = items_of(window, about);
         if items.is_empty() {
             return false;
+        }
+        match about {
+            About::Favorite { index, .. } => {
+                crate::windows::with_window(window, |c| c.favorite_menu_opens(index));
+            }
+            About::AddFolder { tree, row, .. } => {
+                crate::windows::with_window(window, |c| {
+                    c.row_menu_opens(super::tree_index(tree), row);
+                });
+            }
+            _ => {}
         }
         self.settle.stop();
         let replaced = self.open.borrow_mut().replace(Open {
@@ -565,27 +603,20 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
             word("filter-menu-name"),
             filter_menu(window.get_filter_by(), &word, &key),
         ),
-        About::Favorite { tree, index } => (
+        About::Favorite { facts, .. } => (
             word("favorite-menu-name"),
-            favorite_menu(favorite_facts(window, tree, index), &word, &key),
+            favorite_menu(facts, &word, &key),
         ),
         About::FavoritesBlank { .. } => (word("sidebar-menu-name"), favorites_blank_menu(&word)),
         About::Batch(menu) => batch_items(window, menu),
-        About::AddFolder { tree, row } => {
-            let row = usize::try_from(row).ok();
-            let row = row.and_then(|row| tree_view(window, tree).row_data(row));
-            if row.as_ref().is_some_and(|row| row.is_trash) {
-                (word("trash-menu-name"), trash_menu(&word, &key))
-            } else if row.as_ref().is_some_and(|row| row.is_collection) {
-                (word("collection-menu-name"), collection_menu(&word, &key))
-            } else {
-                let ejects = row.is_some_and(|row| row.ejects);
-                (
-                    word("sidebar-folder-menu-name"),
-                    row_add_menu(ejects, &word),
-                )
-            }
-        }
+        About::AddFolder { of, .. } => match of {
+            RowIs::Trash => (word("trash-menu-name"), trash_menu(&word, &key)),
+            RowIs::Collection => (word("collection-menu-name"), collection_menu(&word, &key)),
+            RowIs::Folder { ejects } => (
+                word("sidebar-folder-menu-name"),
+                row_add_menu(ejects, &word),
+            ),
+        },
     }
 }
 
@@ -628,6 +659,20 @@ fn favorite_facts(window: &MainWindow, tree: i32, index: i32) -> FavoriteMenuFac
             can_up: row.can_up,
             can_down: row.can_down,
         })
+}
+
+/// What row `row` of the list that tree `tree` shows now is, for its menu.
+fn row_is(window: &MainWindow, tree: i32, row: i32) -> RowIs {
+    let row = usize::try_from(row).ok();
+    let row = row.and_then(|row| tree_view(window, tree).row_data(row));
+    let row = row.unwrap_or_default();
+    if row.is_trash {
+        RowIs::Trash
+    } else if row.is_collection {
+        RowIs::Collection
+    } else {
+        RowIs::Folder { ejects: row.ejects }
+    }
 }
 
 /// The key the window shows for the `Shortcuts` property `name` (of those the menus the app
@@ -904,13 +949,13 @@ fn carry_out(window: &MainWindow, about: About, id: &MenuId) {
             window.invoke_focus_panes();
         }
         About::Select | About::Filter => window.invoke_command(id.as_str().into()),
-        About::Favorite { tree, index } => {
+        About::Favorite { tree, index, .. } => {
             window.invoke_favorite_command(tree, index, id.as_str().into());
         }
         About::FavoritesBlank { tree } => {
             window.invoke_favorites_blank_command(tree, id.as_str().into());
         }
-        About::AddFolder { tree, row } => {
+        About::AddFolder { tree, row, .. } => {
             window.invoke_row_command(tree, row, id.as_str().into());
         }
         About::Batch(menu) => {
@@ -1062,14 +1107,20 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    use rf_core::VPath;
     use rf_jobs::{JobEvent, JobId, JobReport, JobSpec, Outcome};
+    use rf_platform::DiskId;
     use rf_vfs::{ShellPlace, TrashItem, trash_entry};
+    use slint::{ComponentHandle as _, Model as _};
 
-    use super::super::testkit::Bench;
+    use super::super::testkit::{Bench, Beside};
     use super::list_facts;
     use crate::jobs::{JobEffect, Started};
     use crate::loader::LoadEvent;
+    use crate::places::{Place, PlaceKind, shell_places};
+    use crate::settings::Favorite;
     use crate::state::{AppState, Effect, LEFT};
+    use crate::windows::{self, with_window};
     use crate::words::JobWork;
 
     /// What `go_to` the trash asks to load comes at once, as holding `item`.
@@ -1140,6 +1191,155 @@ mod tests {
             Vec::new()
         });
         assert!(restores());
+        bench.finish();
+    }
+
+    /// A bench, its folder, and a window beside it, whose menus are its controller's.
+    fn with_menus() -> (tempfile::TempDir, Bench, Beside) {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let bench = Bench::new(dir.path(), dir.path(), dir.path(), &[], (1280.0, 800.0));
+        let beside = bench.beside();
+        (dir, bench, beside)
+    }
+
+    /// The menu `kind` opens for the row of the sidebar that shows `label`: the row's number in the
+    /// list, or that of the favorite.
+    fn open_menu(beside: &Beside, kind: &str, label: &str) {
+        let rows: Vec<_> = beside.window.get_tree().iter().collect();
+        let at = rows.iter().position(|row| row.label == label);
+        let at = at.expect("the row");
+        let number = match kind {
+            "favorite" => rows[at].favorite,
+            _ => i32::try_from(at).expect("a number"),
+        };
+        let name = format!("{kind}:0:{number}");
+        assert!(beside.window.invoke_app_menu_wanted(name.into()));
+    }
+
+    /// The item `title` of the menu that shows is chosen.
+    fn choose(beside: &Beside, title: &str) {
+        let levels = beside.window.get_app_menu_levels();
+        let rows = levels.row_data(0).expect("the menu").rows;
+        let row = rows.iter().position(|row| row.title.starts_with(title));
+        let row = row.expect("the item");
+        let row = i32::try_from(row).expect("a number");
+        beside.window.invoke_app_menu_clicked(0, row);
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Calls `change` with the state of the window beside.
+    fn change(beside: &Beside, change: impl FnOnce(&mut AppState) -> Vec<Effect>) {
+        with_window(&beside.window, |c| c.update(change)).expect("the window");
+    }
+
+    /// The list of the drives changes while the menu of one shows, as another disk goes: what is
+    /// chosen is for the drive that the menu opened for. When that one is gone, no other goes.
+    #[test]
+    fn a_choice_is_for_the_drive_that_the_menu_opened_for() {
+        let (dir, bench, beside) = with_menus();
+        let folder = |name: &str| VPath::local(dir.path().join(name)).expect("a local path");
+        let finds = |names: &[&str]| {
+            let [computer, trash] = shell_places();
+            let drives = names.iter().map(|name| Place {
+                label: (*name).to_owned(),
+                path: folder(name),
+                kind: PlaceKind::Drive,
+                space: None,
+                ejects: Some(DiskId::new(*name)),
+            });
+            let found: Vec<Place> = std::iter::once(computer)
+                .chain(drives)
+                .chain([trash])
+                .collect();
+            with_window(&beside.window, |c| c.set_places(&found)).expect("the window");
+        };
+        let ejecting = || {
+            // No disk is there: the worker finds nothing to take out.
+            windows::run_posted();
+            let read = |c: &super::super::Controller| {
+                let state = c.state.borrow();
+                state.as_ref().expect("a state").ejecting()
+            };
+            with_window(&beside.window, read).expect("the window")
+        };
+        finds(&["D", "E", "F"]);
+        open_menu(&beside, "add-folder", "E");
+        finds(&["E", "F"]);
+        choose(&beside, "꺼내기");
+        assert_eq!(ejecting(), [folder("E")]);
+
+        // In another language it still offers what it did, though the trash has its place.
+        finds(&["D", "G"]);
+        open_menu(&beside, "add-folder", "G");
+        finds(&["G"]);
+        beside.window.invoke_app_menu_reword();
+        choose(&beside, "이 폴더를 즐겨찾기에 추가");
+        change(&beside, |state| {
+            let kept: Vec<_> = state.favorites().iter().map(|it| it.name.clone()).collect();
+            assert_eq!(kept, ["G"]);
+            state.set_favorites(Vec::new(), true)
+        });
+
+        finds(&["D", "G", "F"]);
+        open_menu(&beside, "add-folder", "G");
+        finds(&["D", "F"]);
+        choose(&beside, "꺼내기");
+        assert_eq!(ejecting(), [folder("E")], "nothing else goes");
+        open_menu(&beside, "add-folder", "F");
+        finds(&["D"]);
+        choose(&beside, "이 폴더를 즐겨찾기에 추가");
+        change(&beside, |state| {
+            let kept: Vec<_> = state
+                .favorites()
+                .iter()
+                .filter_map(Favorite::folder)
+                .collect();
+            assert_eq!(kept, [folder("F")]);
+            Vec::new()
+        });
+        let _ = beside.window.hide();
+        bench.finish();
+    }
+
+    /// Another window takes a favorite out of the list, or the list gets a new order, while the menu
+    /// of one shows, and while its new name is asked for.
+    #[test]
+    fn a_choice_is_for_the_favorite_that_the_menu_opened_for() {
+        let (dir, bench, beside) = with_menus();
+        let folder = |name: &str| VPath::local(dir.path().join(name)).expect("a local path");
+        let keeps = |names: &[&str]| {
+            let list = names.iter().map(|name| Favorite::new(*name, &folder(name)));
+            let list: Vec<Favorite> = list.collect();
+            change(&beside, |state| state.set_favorites(list, true));
+        };
+        let kept = || {
+            let mut names = Vec::new();
+            change(&beside, |state| {
+                names = state.favorites().iter().map(|it| it.name.clone()).collect();
+                Vec::new()
+            });
+            names
+        };
+        let found = shell_places();
+        with_window(&beside.window, |c| c.set_places(&found)).expect("the window");
+        keeps(&["a", "b", "c"]);
+        open_menu(&beside, "favorite", "b");
+        keeps(&["b", "c", "d"]);
+        choose(&beside, "즐겨찾기에서 제거");
+        assert_eq!(kept(), ["c", "d"]);
+
+        open_menu(&beside, "favorite", "c");
+        keeps(&["d", "e"]);
+        choose(&beside, "즐겨찾기에서 제거");
+        assert_eq!(kept(), ["d", "e"], "it is gone, and no other goes");
+
+        open_menu(&beside, "favorite", "e");
+        choose(&beside, "이름 바꾸기");
+        keeps(&["e", "d"]);
+        change(&beside, |state| state.name_confirmed("새 이름"));
+        assert_eq!(kept(), ["새 이름", "d"]);
+        let _ = beside.window.hide();
         bench.finish();
     }
 }

@@ -10,11 +10,11 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use rf_core::{Error, ErrorKind, VPath};
+use rf_core::{Error, ErrorKind, Os, VPath};
+use rf_platform::KnownFolder;
 use rf_platform::shell::{self as system, App, OpenWith, Owner};
 
 use crate::state::ShellWork;
-#[cfg(unix)]
 use crate::state::open_inside::runs_when_opened;
 use crate::words::ShellAction;
 
@@ -76,13 +76,31 @@ fn open_now(path: &VPath) -> Result<(), ErrorKind> {
     let Some(local) = path.as_local() else {
         return Err(ErrorKind::Unsupported);
     };
-    opener::open(local).map_err(|error| match error {
-        opener::OpenError::Io(source) | opener::OpenError::Spawn { source, .. } => {
-            Error::io("open with the default app", path.clone(), source).kind()
+    let failed =
+        |source: io::Error| Error::io("open with the default app", path.clone(), source).kind();
+    // What is opened would start in the app's own folder, where the user may not write.
+    let home = rf_platform::known_folder(KnownFolder::Home);
+    let home = home.as_ref().and_then(VPath::as_local);
+    let folder = starts_in(local, Os::CURRENT, home);
+    if let Some(folder) = folder.filter(|folder| folder.is_dir()) {
+        match system::open_file(local, folder) {
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {}
+            opened => return opened.map_err(failed),
         }
+    }
+    opener::open(local).map_err(|error| match error {
+        opener::OpenError::Io(source) | opener::OpenError::Spawn { source, .. } => failed(source),
         // The opener ran and failed, or something added after this was written.
         _ => ErrorKind::Other,
     })
+}
+
+/// The folder that what opens `file` starts in on `os`. A program or a script of Windows starts beside
+/// itself, as File Explorer starts it. Any other file goes to an app, which starts at `home`: the folder
+/// that it runs in keeps its disk in use, and that disk could not be ejected as long as the app is open.
+fn starts_in<'a>(file: &'a Path, os: Os, home: Option<&'a Path>) -> Option<&'a Path> {
+    let runs = os == Os::Windows && file.file_name().is_some_and(runs_when_opened);
+    if runs { file.parent() } else { home }
 }
 
 /// What a worker of [`shell`] has for the UI thread.
@@ -209,6 +227,34 @@ fn ask_system(work: ShellWork, owner: Owner) -> Option<ShellNews> {
         ShellWork::SystemProperties(item) => done(system::show_properties(&path, owner), &item),
         // Done above.
         ShellWork::PrivacySettings => None,
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    /// A script finds what lies beside it, and writes there. Whatever else is open must not keep the
+    /// disk of a file that it has read.
+    #[test]
+    fn what_runs_starts_beside_itself_and_any_other_app_at_home() {
+        let work = std::env::temp_dir().join("작업");
+        let home = std::env::temp_dir().join("home");
+        let at_home = |name: &str, os: Os| {
+            let file = work.join(name);
+            let folder = starts_in(&file, os, Some(&home)).expect("a folder");
+            assert!(folder == home || folder == work, "{name}");
+            folder == home
+        };
+        for name in ["make.bat", "Setup.EXE", "바로 가기.lnk", "run.py"] {
+            assert!(!at_home(name, Os::Windows), "{name}");
+        }
+        assert!(at_home("메모.txt", Os::Windows));
+        // An editor opens the script there.
+        for name in ["make.sh", "메모.txt"] {
+            assert!(at_home(name, Os::Other), "{name}");
+        }
+        assert_eq!(starts_in(&work.join("메모.txt"), Os::Windows, None), None);
     }
 }
 

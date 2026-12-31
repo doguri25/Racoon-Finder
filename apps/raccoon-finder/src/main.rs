@@ -133,6 +133,7 @@ fn main() -> ExitCode {
         eprintln!("{}", rf_ui::words::start_usage());
         return ExitCode::from(cleanup::Exit::Usage.code());
     };
+    start::leave_the_folder();
     match rf_ui::run(start) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

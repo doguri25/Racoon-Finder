@@ -49,8 +49,8 @@ history-items = { $count ->
 
 history-missing-undo = The item isn't in the list, so it may not be undone
 history-missing-redo = The item isn't in the list, so it may not be redone
-history-changed-undo = The item changed after it was copied, so it may not be undone
-history-changed-redo = The item changed after it was copied, so it may not be redone
+history-changed-undo = The item has changed since, so it may not be undone
+history-changed-redo = The item has changed since, so it may not be redone
 history-next-undo = Next to undo
 history-next-redo = Next to redo
 history-redo-first = Another job has to be redone first

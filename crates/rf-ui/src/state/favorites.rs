@@ -278,7 +278,7 @@ impl AppState {
     }
 
     /// The favorites as they show now, as the user's list would hold them.
-    fn shown_as_list(&self) -> Vec<Favorite> {
+    pub(super) fn shown_as_list(&self) -> Vec<Favorite> {
         if self.kept.edited {
             self.kept.favorites.clone()
         } else {
@@ -454,6 +454,17 @@ impl AppState {
         self.keep(list, Some(to))
     }
 
+    /// The favorite that was number `index` of the list and is the folder `folder`: where it is now,
+    /// if it is there still.
+    pub(super) fn favorite_at(&self, index: usize, folder: &VPath) -> Option<usize> {
+        let list = self.shown_as_list();
+        let is_it = |favorite: &Favorite| favorite.folder().as_ref() == Some(folder);
+        if list.get(index).is_some_and(is_it) {
+            return Some(index);
+        }
+        list.iter().position(is_it)
+    }
+
     /// An item of the menu of favorite `index` (its row's menu, or the menu key on it): `open`,
     /// `open-other`, `rename`, `remove`, `up`, `down`.
     pub fn favorite_command(&mut self, index: usize, name: &str) -> Vec<Effect> {
@@ -474,7 +485,8 @@ impl AppState {
                 load(self.navigate_shown(other, folder))
             }
             "rename" => {
-                self.open(Modal::Name(NameDialog::favorite(index, &favorite.name)));
+                let dialog = NameDialog::favorite(index, folder, &favorite.name);
+                self.open(Modal::Name(dialog));
                 Vec::new()
             }
             "remove" => self.favorite_remove(index),
@@ -501,24 +513,6 @@ impl AppState {
             [one] => self.favorite_add(one),
             _ => self.keep_folders(folders, None),
         }
-    }
-
-    /// 이 폴더를 즐겨찾기에 추가 in the menu of a row of the sidebar that is no favorite: the
-    /// folder of row `row` of tree `tree` joins the favorites.
-    pub fn favorite_add_tree_row(&mut self, tree: usize, row: usize) -> Vec<Effect> {
-        let folder = self.trees.get(tree).and_then(|shown| {
-            shown
-                .node_at(row)
-                .and_then(|id| shown.node(id))
-                .map(|node| node.path.clone())
-        });
-        folder.map_or_else(Vec::new, |folder| self.favorite_add(&folder))
-    }
-
-    /// The same for recent folder `index`.
-    pub fn favorite_add_recent(&mut self, index: usize) -> Vec<Effect> {
-        let folder = self.kept.recent.get(index).cloned();
-        folder.map_or_else(Vec::new, |folder| self.favorite_add(&folder))
     }
 
     /// An item of the menu of the sidebar's empty part: `add-current` keeps the folder the

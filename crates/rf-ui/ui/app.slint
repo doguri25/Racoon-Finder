@@ -134,6 +134,12 @@ component Beam inherits Rectangle {
     }
 }
 
+// The note of the disk `id` that is being ejected.
+export struct EjectNote {
+    id: int,
+    text: string,
+}
+
 // Where a pane stands in the window.
 export struct PanePlace {
     x: length,
@@ -263,6 +269,9 @@ export component MainWindow inherits Window {
     // Whether the toast's button still does what it says; it hides when it does not (an undo
     // whose job is no longer the next one to undo, or while an undo runs).
     in property <bool> notice-action-live: true;
+    // The disks that are being ejected, or may still be written to, and must not be unplugged: a note
+    // for each, which nothing takes the place of.
+    in property <[EjectNote]> eject-notes;
     // How many lines (rows, or columns of 목록) PageUp and PageDown move in the pane with the
     // keyboard, and how many items a line of its view holds (1 in 자세히).
     out property <int> page-rows: root.active-side == 1 ? right.page-rows : left.page-rows;
@@ -685,6 +694,8 @@ export component MainWindow inherits Window {
     // The button of the toast `token`, and its end (closed, or its time ran out).
     callback notice-action(token: int);
     callback notice-closed(token: int);
+    // The user closed the note of the disk `id` (`eject-notes`).
+    callback eject-note-closed(id: int);
     // A click on row `index` of tree `tree`'s list, or on its chevron.
     callback tree-clicked(tree: int, index: int);
     callback tree-toggled(tree: int, index: int);
@@ -695,9 +706,11 @@ export component MainWindow inherits Window {
     callback favorite-pressed(index: int);
     callback favorite-command(tree: int, index: int, name: string);
     callback favorites-blank-command(tree: int, name: string);
-    // An item of the menu of row `index` of tree `tree`'s list that is no favorite (add-this; of
-    // the trash's: open, open-other, empty-trash), or its button (eject).
+    // An item of the menu of row `index` of tree `tree`'s list that is no favorite (add-this, eject;
+    // of the trash's: open, open-other, empty-trash). Its numbers, and those of `favorite-command`, are
+    // the row's as the menu opened. Then the button of the row that is there now.
     callback row-command(tree: int, index: int, name: string);
+    callback eject-pressed(tree: int, index: int);
     // A drag with the payload `data` is over `place`: row `index` of pane `side`'s list (-1
     // below the rows), tab `index` of pane `side`, row `index` of tree `side`, or the gap
     // `index` of the list of favorites in tree `side` (-1 for its empty part). Rust
@@ -1777,7 +1790,7 @@ export component MainWindow inherits Window {
                         root.open-app-menu("add-folder:0:\{index}", x, y, 0px);
                     }
                     eject-wanted(index) => {
-                        root.row-command(0, index, "eject");
+                        root.eject-pressed(0, index);
                         keys.focus();
                     }
                 }
@@ -1887,7 +1900,7 @@ export component MainWindow inherits Window {
                             root.open-app-menu("add-folder:0:\{index}", x, y, 0px);
                         }
                         eject-wanted(index) => {
-                            root.row-command(0, index, "eject");
+                            root.eject-pressed(0, index);
                             keys.focus();
                         }
                     }
@@ -1945,7 +1958,7 @@ export component MainWindow inherits Window {
                             root.open-app-menu("add-folder:1:\{index}", x, y, 0px);
                         }
                         eject-wanted(index) => {
-                            root.row-command(1, index, "eject");
+                            root.eject-pressed(1, index);
                             keys.focus();
                         }
                     }
@@ -2395,12 +2408,13 @@ export component MainWindow inherits Window {
 
     // Above the job panel, when it shows, and above the panes' status lines. Its time stops
     // while the pointer is over it, and starts again in full when the pointer leaves (a busy
-    // notice has no time).
+    // notice has no time). The notes of the disks that are being ejected keep that place, and it is
+    // above them.
     if root.notice != "": Toast {
         width: min(self.preferred-width, root.width - 48px);
         height: self.preferred-height;
         x: root.width - self.width - 24px;
-        y: root.height - self.height - jobs.height - Theme.gap-m - 32px - 12px;
+        y: eject-notes-box.y - self.height - (root.eject-notes.length > 0 ? Theme.gap-s : 0px);
         message: root.notice;
         changed hovered => {
             if (self.hovered) {
@@ -2419,6 +2433,26 @@ export component MainWindow inherits Window {
             root.notice = "";
             notice-timer.stop();
             root.notice-closed(root.notice-token);
+        }
+    }
+
+    eject-notes-box := VerticalLayout {
+        x: 24px;
+        width: root.width - 48px;
+        y: root.height - self.height - jobs.height - Theme.gap-m - 32px - 12px;
+        height: self.preferred-height;
+        spacing: Theme.gap-s;
+
+        for note in root.eject-notes: HorizontalLayout {
+            alignment: end;
+
+            Toast {
+                max-width: root.width - 48px;
+                message: note.text;
+                closed => {
+                    root.eject-note-closed(note.id);
+                }
+            }
         }
     }
 

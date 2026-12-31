@@ -32,7 +32,7 @@ pub(super) struct Opened {
 
 /// The source `index` of `work`, opened with one of the passwords. It may have no more than `left` bytes, which
 /// it is taken from.
-pub(super) fn source(work: &Work<'_>, index: usize, left: &mut u64) -> Result<Opened, NotMade> {
+pub(super) fn source(work: &mut Work<'_>, index: usize, left: &mut u64) -> Result<Opened, NotMade> {
     let bytes = whole::bytes(work, index, *left)?;
     *left -= bytes.len() as u64;
     whole::checkpoint(work)?;

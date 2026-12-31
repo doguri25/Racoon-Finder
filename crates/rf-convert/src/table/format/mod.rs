@@ -122,7 +122,9 @@ impl Format {
                 for token in &section.tokens {
                     match token {
                         Token::Text(text) => shown.push_str(text),
-                        Token::Whole => shown.push_str(&digits::plain(value.abs())),
+                        Token::Whole | Token::Typed => {
+                            shown.push_str(&digits::plain(value.abs()));
+                        }
                         _ => {}
                     }
                 }
@@ -132,8 +134,19 @@ impl Format {
                 let number = digits::formatted(&section.tokens, Digits::of(value.abs()));
                 format!("{sign}{number}")
             }
-            Kind::Date => date::formatted(&section.tokens, section.is_korean, value, later)
-                .unwrap_or_else(|| digits::plain(value)),
+            Kind::Date => {
+                let shown = |value: f64, later: bool| {
+                    date::formatted(&section.tokens, section.is_korean, value, later)
+                };
+                // What took less than no time is no part of the day it would be. Only workbooks that
+                // count from 1904 show it.
+                let shown = if later && value < 0.0 && !date::has_day(&section.tokens) {
+                    shown(-value, false).map(|shown| format!("{sign}{shown}"))
+                } else {
+                    shown(value, later)
+                };
+                shown.unwrap_or_else(|| digits::plain(value))
+            }
             Kind::Unknown => digits::plain(value),
         }
     }

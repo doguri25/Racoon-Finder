@@ -28,10 +28,35 @@ fn unsupported(what: &str) -> io::Error {
 /// start (not executable) gives way to the next. `Unsupported` when none is there, and the last
 /// failure when none starts. There is no window to own anything here.
 pub fn start_terminal(launches: &[Launch], _owner: Owner) -> io::Result<()> {
-    let dirs: Vec<_> = std::env::var_os("PATH")
+    start_first(launches, &path_dirs())
+}
+
+/// The folders of `PATH`.
+fn path_dirs() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
-        .unwrap_or_default();
-    start_first(launches, &dirs)
+        .unwrap_or_default()
+}
+
+pub fn open_file(path: &Path, folder: &Path) -> io::Result<()> {
+    open_with(path, folder, &path_dirs())
+}
+
+/// [`open_file`] with the folders of `PATH` given: `xdg-open` has the desktop open the file, and the
+/// app inherits its folder.
+fn open_with(path: &Path, folder: &Path, dirs: &[PathBuf]) -> io::Result<()> {
+    // Nobody waits for what it says of a file that is gone. Any other trouble is its own to tell.
+    if let Err(error) = std::fs::metadata(path)
+        && error.kind() == io::ErrorKind::NotFound
+    {
+        return Err(error);
+    }
+    let opener = Launch {
+        program: OsString::from("xdg-open"),
+        args: vec![path.as_os_str().to_owned()],
+        cwd: Some(folder.to_path_buf()),
+    };
+    start_first(&[opener], dirs)
 }
 
 /// [`start_terminal`] with the folders of `PATH` given.
@@ -59,15 +84,14 @@ fn start_first(launches: &[Launch], dirs: &[PathBuf]) -> io::Result<()> {
             }
         };
         std::thread::Builder::new()
-            .name("rf-platform-terminal".into())
+            .name("rf-platform-started".into())
             .spawn(move || {
                 let _ = child.wait();
             })?;
         return Ok(());
     }
-    Err(failed.unwrap_or_else(|| {
-        io::Error::new(io::ErrorKind::Unsupported, "no terminal program was found")
-    }))
+    Err(failed
+        .unwrap_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "no such program was found")))
 }
 
 pub fn show_properties(_path: &Path, _owner: Owner) -> io::Result<()> {
@@ -116,6 +140,7 @@ pub fn share(_owner: Owner, _paths: &[PathBuf], _at: WindowPoint) -> io::Result<
 mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;
+    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -139,6 +164,32 @@ mod tests {
         start_first(&launches, &bin).expect("the second one starts");
         let none = [launch("rf-no-such-terminal", dir.path())];
         let error = start_first(&none, &bin).expect_err("no terminal");
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    }
+
+    /// What opens a file runs in the folder given, and not in the app's own, where nobody may write.
+    #[test]
+    fn a_file_opens_in_the_folder_given() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let (bin, folder) = (dir.path().join("bin"), dir.path().join("작업"));
+        for made in [&bin, &folder] {
+            std::fs::create_dir(made).expect("a folder");
+        }
+        // The shell stands in for the opener, so that the file is a script.
+        std::os::unix::fs::symlink("/bin/sh", bin.join("xdg-open")).expect("a link");
+        let file = dir.path().join("make.txt");
+        std::fs::write(&file, "echo done > made.txt").expect("a file");
+        open_with(&file, &folder, std::slice::from_ref(&bin)).expect("it opens");
+        let (made, since) = (folder.join("made.txt"), Instant::now());
+        while std::fs::read_to_string(&made).map_or(true, |text| text != "done\n") {
+            assert!(since.elapsed() < Duration::from_secs(60), "nothing there");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let gone = dir.path().join("없음.txt");
+        let error = open_with(&gone, &folder, &[bin]).expect_err("no file");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        let error = open_with(&file, &folder, &[]).expect_err("no opener");
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     }
 

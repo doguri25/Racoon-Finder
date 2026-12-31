@@ -7,7 +7,7 @@ use super::parse::Token;
 /// The first day that no workbook has: that of the year 10000.
 const END: f64 = 2_958_466.0;
 /// How many days later 1904 begins than the day that is counted from otherwise.
-const LATER: f64 = 1462.0;
+const LATER: i32 = 1462;
 const MONTHS: [&str; 12] = [
     "January",
     "February",
@@ -46,16 +46,27 @@ struct Moment {
     weekday: usize,
     /// Since the day began, in parts.
     parts: i64,
-    /// All of them since the first day.
+    /// All of them since the first day, or since something began.
     all: i64,
     /// How many of them a second has.
     second: i64,
 }
 
+/// Whether `tokens` show a day, and not only how long something took, or when on a day it was.
+pub(super) fn has_day(tokens: &[Token]) -> bool {
+    let is_day = |token: &Token| matches!(token, Token::Date('y' | 'm' | 'd' | 'a', _));
+    tokens.iter().any(is_day)
+}
+
 /// The moment `value` as `tokens` show it; `None` when there is no such day.
 pub(super) fn formatted(tokens: &[Token], korean: bool, value: f64, later: bool) -> Option<String> {
-    let value = if later { value + LATER } else { value };
-    if !(0.0..END).contains(&value) {
+    let shift = if later { LATER } else { 0 };
+    let day = value + f64::from(shift);
+    if !(0.0..END).contains(&day) {
+        return None;
+    }
+    // A day before the first has no hours in all.
+    if value < 0.0 && tokens.iter().any(|token| matches!(token, Token::All(..))) {
         return None;
     }
     let digits = tokens.iter().map(|token| match token {
@@ -63,7 +74,9 @@ pub(super) fn formatted(tokens: &[Token], korean: bool, value: f64, later: bool)
         _ => 0,
     });
     let digits = digits.max().unwrap_or(0);
-    let moment = Moment::of(value, 10_i64.pow(u32::try_from(digits).ok()?))?;
+    let mut moment = Moment::of(day, 10_i64.pow(u32::try_from(digits).ok()?))?;
+    // How long something took does not depend on when the days begin.
+    moment.all -= i64::from(shift) * 86_400 * moment.second;
     let half = tokens.iter().any(|token| matches!(token, Token::Half(_)));
     let mut shown = String::new();
     for token in tokens {

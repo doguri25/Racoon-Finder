@@ -160,9 +160,9 @@ pub enum NamePurpose {
     /// A new folder in `parent`, asked for by the destination picker's 새 폴더, which takes it
     /// as its target once it is made.
     PickFolder { parent: VPath },
-    /// A new name for the favorite at `index` of the sidebar's list, which is a label only: no
-    /// folder is renamed.
-    Favorite { index: usize },
+    /// A new name for the favorite at `index` of the sidebar's list, whose folder is `folder`. It is a
+    /// label only: no folder is renamed.
+    Favorite { index: usize, folder: VPath },
     /// A new collection (FIND-07), which gets `items`.
     NewCollection { items: Vec<Kept> },
     /// A new name for the collection `name`.
@@ -256,10 +256,10 @@ impl NameDialog {
         }
     }
 
-    /// The window for a new name of the favorite at `index` of the sidebar's list, now called
-    /// `name`: all of the name is selected.
-    pub fn favorite(index: usize, name: &str) -> NameDialog {
-        NameDialog::label(NamePurpose::Favorite { index }, name)
+    /// The window for a new name of the favorite at `index` of the sidebar's list, whose folder is
+    /// `folder`, now called `name`: all of the name is selected.
+    pub fn favorite(index: usize, folder: VPath, name: &str) -> NameDialog {
+        NameDialog::label(NamePurpose::Favorite { index, folder }, name)
     }
 
     /// The window for the name of a new collection, which gets `items`. It starts with `name`.

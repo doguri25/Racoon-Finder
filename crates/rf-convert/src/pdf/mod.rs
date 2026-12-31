@@ -185,7 +185,7 @@ fn anew(work: &mut Work<'_>, opened: Opened) -> Result<New, NotMade> {
 
 /// The file `name` as `new` is, with `lock` on it.
 fn written(
-    work: &Work<'_>,
+    work: &mut Work<'_>,
     name: OsString,
     new: New,
     lock: Option<&Lock>,

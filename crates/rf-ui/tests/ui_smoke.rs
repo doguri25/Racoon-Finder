@@ -2440,6 +2440,72 @@ fn a_long_notice_wraps_and_keeps_its_buttons_in_the_smallest_window() {
     }
 }
 
+/// The notes of the disks that must not be unplugged keep a place of their own: a notice shows above
+/// them, and no notice, time or other note takes one away. They fit the smallest window with the largest
+/// text, in both languages, however long the disk's name is.
+#[test]
+fn the_notes_of_the_disks_stay_below_every_notice() {
+    const LONG: &str =
+        "여행 사진과 영상을 모아 둔 아주 긴 이름의 외장 디스크, 작년 것까지 모두 모아 둔 디스크";
+    let window = window();
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    let closed = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&closed);
+    window.on_eject_note_closed(move |disk| record.borrow_mut().push(disk));
+    let place = |text: &str| {
+        let shown = labelled(&window, text, AccessibleRole::Text);
+        shown.first().map(edges)
+    };
+    let say = |text: &str| {
+        window.invoke_show_notice(text.into());
+        slint::platform::update_timers_and_animations();
+    };
+    say("알림");
+    let alone = place("알림").expect("the notice");
+    window.invoke_drop_notice();
+
+    for lang in [Lang::Ko, Lang::En] {
+        let words = Localizer::new(lang);
+        ui_bridge::speak_in(&window, &words);
+        let of = |key: &str, name: &str| words.text(key, &[("name", name.into())]);
+        let notes = [
+            (4, of("eject-going", LONG)),
+            (9, of("eject-going", "USB")),
+            (7, of("eject-unfinished", LONG)),
+        ];
+        window.set_eject_notes(ModelRc::from(notes.clone().map(|(id, text)| {
+            rf_ui::EjectNote {
+                id,
+                text: text.into(),
+            }
+        })));
+        for scale in [100, 130] {
+            window.set_font_scale(scale);
+            say("알림");
+            let mut above = place("알림").expect("the notice");
+            for (_, text) in &notes {
+                let what = format!("{lang:?} {scale}%: {text}");
+                let note = place(text).unwrap_or_else(|| panic!("{what}"));
+                assert!(note.0 >= above.3, "{what}: {above:?} {note:?}");
+                assert!(note.1 >= 23.5 && note.2 <= 876.5, "{what}: {note:?}");
+                above = note;
+            }
+            assert!((above.2 - alone.2).abs() < 0.5, "{above:?} {alone:?}");
+            assert!((above.3 - alone.3).abs() < 0.5, "{above:?} {alone:?}");
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(20));
+            assert_eq!(place("알림"), None);
+            assert!(notes.iter().all(|(_, text)| place(text).is_some()));
+        }
+        let close = labelled(&window, &of("toast-close", ""), AccessibleRole::Button);
+        assert_eq!(close.len(), 3);
+        for button in close {
+            button.invoke_accessible_default_action();
+        }
+        assert_eq!(closed.take(), [4, 9, 7]);
+        window.set_font_scale(100);
+    }
+}
+
 #[test]
 fn a_toast_button_answers_with_its_token() {
     let window = window();
@@ -11061,6 +11127,8 @@ fn a_drive_that_is_taken_away_has_a_button_for_it_in_its_row() {
     let record = calls.clone();
     window.on_row_command(move |tree, i, name| record.note(format!("row {tree} {i} {name}")));
     let record = calls.clone();
+    window.on_eject_pressed(move |tree, i| record.note(format!("eject {tree} {i}")));
+    let record = calls.clone();
     window.on_tree_clicked(move |tree, i| record.note(format!("clicked {tree} {i}")));
     let buttons = || labelled(&window, "꺼내기", AccessibleRole::Button);
     let (mut state, mut places) = favorites_state();
@@ -11091,9 +11159,9 @@ fn a_drive_that_is_taken_away_has_a_button_for_it_in_its_row() {
 
     // Its place in the list: 홈 0, 문서 1, 디스크 2.
     button_at(&window, centre(&button), PointerEventButton::Left);
-    assert_eq!(calls.take(), ["row 0 3 eject"]);
+    assert_eq!(calls.take(), ["eject 0 3"]);
     button.invoke_accessible_default_action();
-    assert_eq!(calls.take(), ["row 0 3 eject"]);
+    assert_eq!(calls.take(), ["eject 0 3"]);
     button_at(&window, centre(&row), PointerEventButton::Left);
     assert_eq!(calls.take(), ["clicked 0 3"]);
     button_at(&window, centre(&button), PointerEventButton::Right);
@@ -11108,7 +11176,7 @@ fn a_drive_that_is_taken_away_has_a_button_for_it_in_its_row() {
     let going = labelled(&window, "꺼내는 중", AccessibleRole::Button);
     assert_eq!(going.len(), 1);
     button_at(&window, centre(&going[0]), PointerEventButton::Left);
-    assert_eq!(calls.take(), ["row 0 3 eject"]);
+    assert_eq!(calls.take(), ["eject 0 3"]);
     tree_rows.set_ejecting(&[]);
     tree_rows.sync(state.tree(), state.places());
     assert_eq!(buttons().len(), 1);
@@ -13020,7 +13088,7 @@ fn the_history_group_shows_by_itself_and_opens_to_its_rows() {
     redo_row.button = "다시 실행".into();
     let mut dimmed = history_row(
         "복사: c.txt → 백업",
-        "복사한 뒤 항목이 바뀌어 되돌릴 수 없습니다",
+        "그 뒤에 항목이 바뀌어 되돌리지 못할 수 있습니다",
         1,
         1,
         1,
@@ -13042,7 +13110,7 @@ fn the_history_group_shows_by_itself_and_opens_to_its_rows() {
         "다시 실행할 수 있음 1개",
         "이름 바꾸기: a.txt → b.txt",
         "다음에 되돌릴 작업",
-        "복사한 뒤 항목이 바뀌어 되돌릴 수 없습니다",
+        "그 뒤에 항목이 바뀌어 되돌리지 못할 수 있습니다",
         "이름 바꾸기: x → y",
     ] {
         assert_eq!(

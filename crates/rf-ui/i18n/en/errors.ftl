@@ -84,7 +84,7 @@ failure-deleted-not-trashed = It was deleted permanently instead of moved to the
     }, and can't be brought back
 failure-changed-while-deleted = Left as it was: the item changed while it was deleted
 failure-overwritten = The old contents of a replaced file can't be brought back
-failure-changed-since-copy = Not undone: it changed after it was copied
+failure-changed-since-copy = Not undone: it changed after it was made
 failure-changed-since-replaced = Not undone: it has changed since, and what it replaced is still in the { $os ->
         [windows] Recycle Bin
        *[other] Trash

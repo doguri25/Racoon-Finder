@@ -12,8 +12,10 @@ const LONGEST: usize = 1024;
 pub(super) enum Token {
     /// What is written as it stands there.
     Text(String),
-    /// The number as it is: `General`, `@`.
+    /// The number as it is: `General`.
     Whole,
+    /// The same, or a text as it is: `@`.
+    Typed,
     /// A digit: `0` is always there, `?` leaves its room, `#` is there when there is one.
     Digit(char),
     Point,
@@ -46,8 +48,12 @@ pub(super) fn format(code: &str) -> Format {
     while sections.len() < SECTIONS && reading.at <= reading.letters.len() {
         sections.push(reading.section());
     }
-    // The last of four is for texts, which are not changed.
+    // The last of four is for texts, which are not changed, and so is one of fewer that says so.
     sections.truncate(SECTIONS - 1);
+    let is_for_texts = |section: &Section| section.tokens.contains(&Token::Typed);
+    if sections.len() > 1 && sections.last().is_some_and(is_for_texts) {
+        sections.pop();
+    }
     Format { sections }
 }
 
@@ -140,7 +146,7 @@ impl Reading {
                 '.' => Token::Point,
                 ',' => Token::Comma,
                 '%' => Token::Percent,
-                '@' => Token::Whole,
+                '@' => Token::Typed,
                 'E' | 'e' if matches!(self.letters.get(self.at), Some('+' | '-')) => {
                     Token::Power(self.next() == Some('+'))
                 }

@@ -6,43 +6,52 @@
 use std::time::Duration;
 
 use rf_core::VPath;
-use rf_platform::eject::{all_of, eject, is_mounted};
+use rf_platform::eject::{EjectError, Ejected, all_of, eject, is_mounted};
+use slint::{Model as _, ModelRc, VecModel};
 
-use super::{Controller, find_places_for, spawn_worker};
+use super::{Controller, find_places_for};
 use crate::jobs::JobEffect;
-use crate::state::{Effect, is_on};
-use crate::{windows, words};
+use crate::state::{Answer, Effect, is_on};
+use crate::{EjectNote, MainWindow, windows, words};
 
 /// How long a disk may take to go before a note says that it is on its way.
 const EJECT_SHOWS_AFTER: Duration = Duration::from_secs(1);
+
+/// Every window shows which disks go, and their notes, as they are now.
+fn show_ejects() {
+    windows::post_all(|c| c.update(|_| Vec::new()));
+}
 
 impl Controller {
     /// Ejects the disk whose volumes are mounted at `roots`, which shows as `name`.
     pub(super) fn eject(&self, roots: Vec<VPath>, name: String) {
         let id = self.id;
+        let Some(disk) = self.ejects.begin(&roots, &name) else {
+            show_ejects();
+            return;
+        };
         let going = roots.clone();
         windows::post_all(move |c| c.let_go_of(&going));
-        let (going, shown) = (roots.clone(), name.clone());
+        let ejects = self.ejects.clone();
         slint::Timer::single_shot(EJECT_SHOWS_AFTER, move || {
-            windows::post_or_active(id, move |c| {
-                c.update(|state| state.eject_goes_on(&going, &shown));
-            });
+            ejects.takes_long(disk);
+            show_ejects();
         });
         // After it, in the order they were posted; and whichever window is left then.
         windows::post_or_active(id, move |c| {
-            if c.stays(&roots, &name) {
+            if c.stays(disk, &roots, &name) {
                 return;
             }
-            spawn_worker(id, "rf-ui-eject", move || {
+            c.eject_worker(disk, move || {
                 let all = all_of(&roots);
-                windows::post_or_active(id, move |c| c.eject_all(roots.len(), all, name));
+                windows::post_or_active(id, move |c| c.eject_all(disk, roots.len(), all, name));
             });
         });
     }
 
-    /// Goes on with all that goes with the disk `name`, whose volumes are mounted at `roots`: the first
-    /// `known` of them were asked for, and every window lets go of the others now.
-    fn eject_all(&self, known: usize, roots: Vec<VPath>, name: String) {
+    /// Goes on with all that goes with the disk `disk`, `name`, whose volumes are mounted at `roots`:
+    /// the first `known` of them were asked for, and every window lets go of the others now.
+    fn eject_all(&self, disk: u64, known: usize, roots: Vec<VPath>, name: String) {
         let id = self.id;
         let more = roots.get(known..).unwrap_or_default().to_vec();
         let state = self.state.borrow();
@@ -52,29 +61,52 @@ impl Controller {
         };
         drop(state);
         if !more.is_empty() {
+            self.ejects.goes_with(disk, &more, &name);
             windows::post_all(move |c| c.let_go_of(&more));
         }
         windows::post_or_active(id, move |c| {
-            if c.stays(&roots, &name) {
+            if c.stays(disk, &roots, &name) {
                 return;
             }
-            spawn_worker(id, "rf-ui-eject", move || {
+            c.eject_worker(disk, move || {
                 let result = eject(&roots);
                 // Some may have gone although one is in use.
                 let went = |root: &&VPath| !is_mounted(root);
                 let gone: Vec<VPath> = roots.iter().filter(went).cloned().collect();
-                windows::post_all(move |c| c.update(|state| state.ejected(&roots, &gone)));
+                windows::post_all(move |c| c.update(|state| state.ejected(&gone)));
                 windows::post_or_active(id, move |c| {
+                    c.eject_answered(disk, &name, result);
                     find_places_for(windows::in_order());
-                    c.update(|state| state.eject_said(&name, result));
                 });
             });
         });
     }
 
-    /// Whether the disk `name`, whose volumes are at `roots`, is not to go after all, which is said
-    /// then: a job may have begun there since it was asked for.
-    fn stays(&self, roots: &[VPath], name: &str) -> bool {
+    /// Runs `work` for the disk `disk` on a worker. Without one the disk stays, and is free again.
+    fn eject_worker(&self, disk: u64, work: impl FnOnce() + Send + 'static) {
+        let worker = std::thread::Builder::new().name("rf-ui-eject".to_owned());
+        if worker.spawn(work).is_err() {
+            self.ejects.end(disk, Answer::Stays);
+            show_ejects();
+            self.notice(words::background_failed());
+        }
+    }
+
+    /// The system has answered for the disk `disk`, `name`: this window says what came of it.
+    fn eject_answered(&self, disk: u64, name: &str, result: Result<Ejected, EjectError>) {
+        let answer = match result {
+            Ok(_) => Answer::Went,
+            Err(EjectError::Unfinished) => Answer::Unsure,
+            Err(_) => Answer::Stays,
+        };
+        self.ejects.end(disk, answer);
+        show_ejects();
+        self.update(|state| state.eject_said(name, result));
+    }
+
+    /// Whether the disk `disk`, `name`, whose volumes are at `roots`, is not to go after all, which is
+    /// said then: a job may have begun there since it was asked for.
+    fn stays(&self, disk: u64, roots: &[VPath], name: &str) -> bool {
         let state = self.state.borrow();
         let waits = state
             .as_ref()
@@ -83,10 +115,29 @@ impl Controller {
         let Some(notice) = waits else {
             return false;
         };
-        let roots = roots.to_vec();
-        windows::post_all(move |c| c.update(|state| state.ejected(&roots, &[])));
+        self.ejects.end(disk, Answer::Stays);
+        show_ejects();
         self.apply(vec![notice]);
         true
+    }
+
+    /// The user closed the note of the disk `disk`, which goes from every window.
+    pub(super) fn eject_note_closed(&self, disk: u64) {
+        self.ejects.close_note(disk);
+        show_ejects();
+    }
+
+    /// The notes of the disks in `window`. The same notes are left as they are: the pointer may be on
+    /// the button of one.
+    pub(super) fn show_eject_notes(&self, window: &MainWindow) {
+        let notes = self.ejects.notes().into_iter().map(|(id, text)| EjectNote {
+            id: i32::try_from(id).unwrap_or(0),
+            text: text.into(),
+        });
+        let notes: Vec<EjectNote> = notes.collect();
+        if !window.get_eject_notes().iter().eq(notes.iter().cloned()) {
+            window.set_eject_notes(ModelRc::new(VecModel::from(notes)));
+        }
     }
 
     /// Says that the job `effect` is not started, for the disk that it would work on is being ejected;
@@ -141,16 +192,12 @@ mod tests {
     use super::super::testkit::Bench;
     use super::*;
     use crate::jobs::Started;
+    use crate::keys::Mods;
     use crate::words::JobWork;
 
     fn told(bench: &Bench) -> Vec<VPath> {
         let c = bench.controller();
-        c.state
-            .borrow()
-            .as_ref()
-            .expect("a state")
-            .ejecting()
-            .to_vec()
+        c.state.borrow().as_ref().expect("a state").ejecting()
     }
 
     /// The list of the drives may be older than the disk: a volume of it that nobody has asked for is
@@ -170,12 +217,14 @@ mod tests {
         let c = bench.controller();
         let both = vec![folder("usb"), folder("store")];
 
-        c.let_go_of(&both[..1]);
-        c.eject_all(1, both.clone(), "USB".to_owned());
+        let disk = c.ejects.begin(&both[..1], "USB").expect("it goes");
         assert_eq!(told(&bench), both[..1]);
-        windows::run_posted();
+        c.eject_all(disk, 1, both.clone(), "USB".to_owned());
         assert_eq!(told(&bench), both);
-        c.update(|state| state.ejected(&both, &[]));
+        windows::run_posted();
+        assert_eq!(told(&bench), both, "nobody has answered");
+        c.eject_answered(disk, "USB", Err(EjectError::Stays));
+        assert_eq!(told(&bench), []);
 
         let copy = TransferSpec::into_dir(
             TransferMode::Copy,
@@ -193,12 +242,99 @@ mod tests {
             });
             Vec::new()
         });
-        c.let_go_of(&both[..1]);
-        c.eject_all(1, both, "USB".to_owned());
-        // The answer is posted by what was posted.
-        windows::run_posted();
+        let disk = c.ejects.begin(&both[..1], "USB").expect("it goes");
+        c.eject_all(disk, 1, both, "USB".to_owned());
         windows::run_posted();
         assert_eq!(told(&bench), [], "the disk stays, and is free again");
+        bench.finish();
+    }
+
+    /// Whether the window of the bench shows the text `text`.
+    fn shows(bench: &Bench, text: &str) -> bool {
+        slint::platform::update_timers_and_animations();
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&bench.window, text)
+            .next()
+            .is_some()
+    }
+
+    /// A user who does not see that a disk is still going may unplug it: neither the note of another
+    /// disk nor a notice takes that away.
+    #[test]
+    fn every_disk_that_goes_says_so_until_it_is_answered() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let bench = Bench::new(dir.path(), dir.path(), dir.path(), &[], (1280.0, 800.0));
+        let c = bench.controller();
+        let disk = |name: &str| VPath::local(dir.path().join(name)).expect("a local path");
+        for name in ["usb", "card"] {
+            c.eject(vec![disk(name)], name.to_owned());
+        }
+        windows::run_posted();
+        i_slint_backend_testing::mock_elapsed_time(EJECT_SHOWS_AFTER);
+        windows::run_posted();
+        assert!(shows(&bench, &words::eject_going("card")));
+        assert!(shows(&bench, &words::eject_going("usb")));
+        c.notice("다른 알림");
+        assert!(shows(&bench, "다른 알림"));
+        assert!(shows(&bench, &words::eject_going("usb")));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(9));
+        assert!(!shows(&bench, "다른 알림"));
+        assert!(shows(&bench, &words::eject_going("usb")));
+
+        // The answer for the one says nothing of the other: what a worker posts is lost here, so that
+        // it is given by hand.
+        c.eject_answered(2, "card", Ok(Ejected::Free));
+        windows::run_posted();
+        assert!(!shows(&bench, &words::eject_going("card")));
+        assert!(shows(&bench, &words::eject_done("card", Ejected::Free)));
+        assert!(shows(&bench, &words::eject_going("usb")));
+        assert_eq!(told(&bench), [disk("usb")]);
+        // It is asked for again, and answered once.
+        c.eject(vec![disk("usb")], "usb".to_owned());
+        windows::run_posted();
+        c.eject_answered(1, "usb", Err(EjectError::Unfinished));
+        windows::run_posted();
+        assert_eq!(told(&bench), []);
+        assert!(!shows(&bench, &words::eject_going("usb")));
+        c.notice("다른 알림");
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(9));
+        assert!(shows(&bench, &words::eject_unfinished("usb")));
+        bench.window.invoke_eject_note_closed(1);
+        windows::run_posted();
+        assert!(!shows(&bench, &words::eject_unfinished("usb")));
+        bench.finish();
+    }
+
+    /// Once the disk has gone after all, nothing says that it must stay; and who has only the keys
+    /// closes the note with Esc.
+    #[test]
+    fn the_note_that_would_stay_goes_with_the_disk_and_by_esc() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let bench = Bench::new(dir.path(), dir.path(), dir.path(), &[], (1280.0, 800.0));
+        let c = bench.controller();
+        let usb = VPath::local(dir.path().join("usb")).expect("a local path");
+        let answered = |disk: u64, result: Result<Ejected, EjectError>| {
+            c.eject(vec![usb.clone()], "usb".to_owned());
+            windows::run_posted();
+            c.eject_answered(disk, "usb", result);
+            windows::run_posted();
+        };
+        let warning = words::eject_unfinished("usb");
+        answered(1, Err(EjectError::Unfinished));
+        assert!(shows(&bench, &warning));
+        answered(2, Err(EjectError::Stays));
+        assert!(shows(&bench, &warning), "nobody knows more than before");
+        answered(3, Ok(Ejected::Free));
+        assert!(shows(&bench, &words::eject_done("usb", Ejected::Free)));
+        assert!(!shows(&bench, &warning));
+
+        answered(4, Err(EjectError::Unfinished));
+        assert!(shows(&bench, &warning));
+        let escape = char::from(slint::platform::Key::Escape).to_string();
+        assert!(c.key(&escape, Mods::NONE, false));
+        windows::run_posted();
+        assert!(!shows(&bench, &warning));
         bench.finish();
     }
 }

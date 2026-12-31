@@ -14,6 +14,7 @@ use rf_preview::{Limits, PictureKind, Pixels, Refused};
 use rf_vfs::CancelToken;
 
 use crate::encode::{self, With};
+use crate::pages::Pages;
 use crate::work::Work;
 use crate::{Kind, Made, NotMade, PictureFormat, What, camera, color, ink, jpeg, smaller, whole};
 
@@ -81,8 +82,13 @@ fn converted(
     format: PictureFormat,
     long_side: Option<u32>,
 ) -> Result<Vec<Made>, NotMade> {
-    let bytes = whole::bytes(work, 0, LIMITS.file)?;
+    let mut bytes = whole::bytes(work, 0, LIMITS.file)?;
     (work.tell)(0.1);
+    let pages = Pages::of(&bytes, work.source());
+    pages.turn_to(&mut bytes, 0);
+    // It shows the first page, or the first picture of an animation. This is asked before there are other
+    // pixels in memory.
+    let lacks_some = pages.are_more() || smaller::moves(&bytes) == Some(true);
     let photo = read(&bytes, work.source(), work.kind, long_side, work.cancel)?;
     (work.tell)(0.6);
     let is_in_place = photo.is_as_it_was
@@ -99,7 +105,11 @@ fn converted(
             encode::encoded(pixels, format, with)
         })?
     };
-    keep(work, &made, format)
+    let mut made = keep(work, &made, format)?;
+    for made in &mut made {
+        made.is_partial = lacks_some && !is_in_place;
+    }
+    Ok(made)
 }
 
 /// The file of `pixels` in `format`. What shows through is white in a format without that.
@@ -119,7 +129,7 @@ pub(crate) fn encoded(
 /// Writes the picture `bytes` of `work`, which are of `format`, and gives it its name: its own when that
 /// says the format already.
 pub(crate) fn keep(
-    work: &Work<'_>,
+    work: &mut Work<'_>,
     bytes: &[u8],
     format: PictureFormat,
 ) -> Result<Vec<Made>, NotMade> {
@@ -172,6 +182,12 @@ pub(crate) fn read(
         (pixels, None)
     } else {
         let picture = rf_preview::read(bytes, inside, LIMITS, cancel).map_err(unread)?;
+        // A layered file that was saved without the picture its layers make has only a small one, for
+        // lists of files. Of others the system may give some pixels more or fewer than it says.
+        let size = (picture.pixels.width, picture.pixels.height);
+        if bytes.starts_with(b"8BPS") && size != (picture.width, picture.height) {
+            return Err(NotMade::Nothing);
+        }
         let profile = rf_preview::profile(bytes, inside, LIMITS);
         (
             picture.pixels,

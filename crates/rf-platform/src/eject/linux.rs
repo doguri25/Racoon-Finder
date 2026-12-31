@@ -199,8 +199,9 @@ fn take_out(
     let done = follow(&bus, &plan, waits, &mut unmounted);
     match done {
         Ok(()) | Err(EjectError::Unfinished) => {}
-        // The user finds the disk as it was, all of it, and can try again. An encrypted volume that is
-        // locked already stays so: only its password opens it.
+        // The user finds the disk as it was, and can try again. What somebody has mounted elsewhere is
+        // not: `UDisks2` would put it where the user's are. An encrypted volume that is locked already
+        // stays so: only its password opens it.
         Err(_) => {
             for (path, _) in unmounted.iter().rev().filter(|(_, at)| is_of_the_user(at)) {
                 mount_again(&bus, path);
@@ -396,12 +397,11 @@ fn plan(objects: &ManagedObjects, roots: &[PathBuf]) -> Option<Plan> {
         let (on, depth) = drive_of(&blocks, block);
         if on == Some(drive) {
             let mounts = block.mounts.iter();
-            mounted.extend(mounts.map(|mount| (roots.contains(mount), block.path, mount)));
+            mounted.extend(mounts.map(|mount| (!is_of_the_user(mount), block.path, mount)));
             unlocked.extend(block.content_of.map(|volume| (depth, volume)));
         }
     }
-    // What is mounted elsewhere than the user's volumes comes first: the system may need it, and then
-    // the others stay too.
+    // What is not mounted again (`take_out`) comes last: one before it that is in use keeps it.
     mounted.sort_unstable();
     // Of an encrypted volume in another, the inner one.
     unlocked.sort_unstable_by(|one, other| other.cmp(one));
@@ -599,16 +599,36 @@ mod tests {
             .block("sdb2", "drive_stick", "", &["/media/me/B", "/srv/b"])
             .block("sdb3", "drive_stick", "", &[])
             .block("loop0", "", "", &["/media/me/image"]);
-        // What is no volume of the user's comes first: one that the system needs keeps the others.
         let (stick, b, srv) = (("sdb1", STICK), ("sdb2", "/media/me/B"), ("sdb2", "/srv/b"));
-        let both = planned(&[srv, stick, b], &[], Some("Eject"));
-        assert_eq!(known.plan(&[STICK, "/media/me/B"]), Some(both));
-        let one = planned(&[b, srv, stick], &[], Some("Eject"));
-        assert_eq!(known.plan(&[STICK]), Some(one));
+        let all = planned(&[stick, b, srv], &[], Some("Eject"));
+        assert_eq!(known.plan(&[STICK, "/media/me/B"]).as_ref(), Some(&all));
+        // The one volume names the drive as well as all of them.
+        assert_eq!(known.plan(&[STICK]), Some(all));
         // A mounted image is on no drive, and of a share nothing is known.
         assert_eq!(known.plan(&["/media/me/image"]), None);
         assert_eq!(known.plan(&["/media/me/share"]), None);
         assert_eq!(Known::default().plan(&[STICK]), None);
+    }
+
+    /// Whichever is in use, what went before it can be put back.
+    #[test]
+    fn what_is_not_mounted_again_goes_last() {
+        let known = Known::default()
+            .drive("drive_stick", "", true, true)
+            .block("sdb1", "drive_stick", "", &["/mnt/a"])
+            .block("sdb2", "drive_stick", "", &["/media/me/B"])
+            .block("sdb3", "drive_stick", "", &["/srv/c"])
+            .block("sdb4", "drive_stick", "", &["/run/media/me/D"]);
+        let order = [
+            ("sdb2", "/media/me/B"),
+            ("sdb4", "/run/media/me/D"),
+            ("sdb1", "/mnt/a"),
+            ("sdb3", "/srv/c"),
+        ];
+        let plan = planned(&order, &[], Some("Eject"));
+        // The app asks with all of them, wherever they are mounted.
+        let roots = order.map(|(_, at)| at);
+        assert_eq!(known.plan(&roots), Some(plan));
     }
 
     #[test]

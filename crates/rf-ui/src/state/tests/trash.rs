@@ -945,29 +945,33 @@ fn the_menu_of_the_sidebar_s_trash_opens_and_empties_it() {
     );
 
     // 휴지통 비우기… reads it while both panes stay.
-    let effects = state.trash_row_command(0, row, "empty-trash");
+    let effects = row_command(&mut state, 0, row, "empty-trash");
     let request = the_load(&effects);
     list_trash(&mut state, &request, &[item("a.txt", None, Some(5))]);
     assert_eq!(confirm(&state).title, "휴지통 비우기");
     assert_eq!(places_shown(&state), before);
     // Under the question nothing of the menu does anything.
     for name in ["open", "open-other", "empty-trash"] {
-        assert_eq!(state.trash_row_command(0, row, name), [], "{name}");
+        assert_eq!(row_command(&mut state, 0, row, name), [], "{name}");
     }
     state.dialog_cancelled();
 
     // 열기 here, 반대 패널에 열기 there.
-    let effects = state.trash_row_command(0, row, "open-other");
+    let effects = row_command(&mut state, 0, row, "open-other");
     assert_eq!(the_load(&effects).path, trash());
     assert_eq!(places_shown(&state), [before[LEFT].clone(), trash()]);
-    let effects = state.trash_row_command(0, row, "open");
+    // The drive above it goes while its menu shows: the choice is for it all the same.
+    let bin = state.side_row(0, row).expect("the trash's row");
+    state.set_places(&shell_places());
+    assert_eq!(state.side_row(0, row), None);
+    let effects = state.side_row_command(0, &bin, "open");
     assert_eq!(the_load(&effects).path, trash());
     assert_eq!(places_shown(&state), [trash(), trash()]);
 
     // No other row, and no other command.
-    assert_eq!(state.trash_row_command(0, 0, "open"), []);
-    assert_eq!(state.trash_row_command(0, row, "remove"), []);
-    assert_eq!(state.trash_row_command(1, 99, "open"), []);
+    assert_eq!(row_command(&mut state, 0, 0, "open"), []);
+    assert_eq!(row_command(&mut state, 0, row - 1, "remove"), []);
+    assert_eq!(row_command(&mut state, 1, 99, "open"), []);
 }
 
 #[test]

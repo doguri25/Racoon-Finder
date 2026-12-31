@@ -18,11 +18,12 @@
 //! thread of this module.
 //!
 //! `ShellExecuteExW` gets `SEE_MASK_FLAG_NO_UI` (a failure comes back as an error rather than
-//! as the shell's message box), `SEE_MASK_NOASYNC` (the call is over when it returns, as the
-//! thread ends right after) and, to start a terminal, `SEE_MASK_NO_CONSOLE`: PowerShell gets a
-//! console of its own, not the app's (a debug build has one), and no standard handles of the
-//! app. A program is given by its absolute path, found in the folders of `PATH`
-//! ([`find_program`]): the shell would look in the app's current folder first.
+//! as the shell's message box; [`open_file`] goes without it), `SEE_MASK_NOASYNC` (the call is
+//! over when it returns, as the thread ends right after) and, to start a terminal,
+//! `SEE_MASK_NO_CONSOLE`: PowerShell gets a console of its own, not the app's (a debug build has
+//! one), and no standard handles of the app. A program is given by its absolute path, found in
+//! the folders of `PATH` ([`find_program`]): the shell would look in the app's current folder
+//! first.
 //!
 //! A folder opens in File Explorer ([`open_folder`]) by the `open` verb of the machine's own class
 //! of folders, `HKLM\Software\Classes\Folder` (`SEE_MASK_CLASSKEY`): what stands in for File
@@ -295,6 +296,20 @@ pub fn start_terminal(launches: &[Launch], owner: Owner) -> io::Result<()> {
             "neither Windows Terminal nor PowerShell was found",
         )
     }))
+}
+
+pub fn open_file(path: &Path, folder: &Path) -> io::Result<()> {
+    shell_execute(Execute {
+        verb: Some(wide(OsStr::new("open"))),
+        file: wide(path.as_os_str()),
+        parameters: None,
+        directory: Some(wide(folder.as_os_str())),
+        // Without `SEE_MASK_FLAG_NO_UI`: of a file that no app is chosen for, the system asks the user
+        // which one is to open it, and only then does it say that none does.
+        mask: SEE_MASK_NOASYNC,
+        owner: Owner::NONE,
+        folder_class: false,
+    })
 }
 
 pub fn run_as_admin(path: &Path, owner: Owner) -> io::Result<()> {

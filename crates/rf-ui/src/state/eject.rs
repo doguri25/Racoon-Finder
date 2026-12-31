@@ -10,7 +10,8 @@
 //! go is as it was, and the notice says which program uses it, where the system tells.
 //!
 //! What waits to be written to a slow stick may take minutes. The button in its row says so at once, and
-//! a note a moment later ([`AppState::eject_goes_on`]), for the user must not unplug it yet.
+//! a note a moment later, for the user must not unplug it yet. Which disks go is known once for all
+//! windows ([`Ejects`]).
 
 use rf_core::{Os, VPath};
 use rf_jobs::{JobSpec, UndoRecord};
@@ -18,7 +19,7 @@ use rf_platform::DiskId;
 use rf_platform::eject::{EjectError, Ejected};
 use rf_vfs::{NameFolding, ShellPlace, is_within};
 
-use super::{AppState, Effect, load};
+use super::{AppState, Effect, Ejects, load};
 use crate::format::folder_label;
 use crate::jobs::JobEffect;
 use crate::pane::Pane;
@@ -39,17 +40,6 @@ pub(crate) fn is_on(path: &VPath, roots: &[VPath]) -> bool {
 fn comes_to(path: &VPath, roots: &[VPath]) -> bool {
     let folding = NameFolding::of(Os::CURRENT);
     is_on(path, roots) || roots.iter().any(|root| is_within(root, path, folding))
-}
-
-/// The note that stays about a disk.
-#[derive(Debug)]
-pub(super) struct EjectNote {
-    token: u64,
-    /// The top folders of the disk whose answer ends the note; none for one that only the user closes.
-    roots: Vec<VPath>,
-    name: String,
-    /// What it says of the disk with this name.
-    says: fn(&str) -> String,
 }
 
 /// Whether this app was started from one of the volumes mounted at `roots`. No disk is asked.
@@ -97,21 +87,17 @@ impl AppState {
         disks.iter().flat_map(|disk| self.eject(disk)).collect()
     }
 
-    /// 꺼내기 of the menu of row `row` of tree `tree`.
-    pub fn eject_tree_row(&mut self, tree: usize, row: usize) -> Vec<Effect> {
-        let place = self.trees.get(tree).and_then(|shown| {
-            let path = &shown.node(shown.node_at(row)?)?.path;
-            // A favorite may be the same folder.
-            self.places
-                .iter()
-                .find(|place| place.kind == PlaceKind::Drive && place.path == *path)
-        });
-        let disk = place.and_then(|place| place.ejects.clone());
+    /// 꺼내기 of the row of the sidebar for the drive at `path`; nothing when it is there no more.
+    pub(super) fn eject_drive(&self, path: &VPath) -> Vec<Effect> {
+        // A favorite may be the same folder.
+        let is_it = |place: &&Place| place.kind == PlaceKind::Drive && place.path == *path;
+        let disk = self.places.iter().find(is_it);
+        let disk = disk.and_then(|place| place.ejects.clone());
         disk.map(|disk| self.eject(&disk)).unwrap_or_default()
     }
 
-    /// Asks for `disk` to be ejected. For one that is on its way the note says so once more.
-    fn eject(&mut self, disk: &DiskId) -> Vec<Effect> {
+    /// Asks for `disk` to be ejected.
+    fn eject(&self, disk: &DiskId) -> Vec<Effect> {
         let on_it =
             |place: &&Place| place.kind == PlaceKind::Drive && place.ejects.as_ref() == Some(disk);
         let drives: Vec<&Place> = self.places.iter().filter(on_it).collect();
@@ -122,9 +108,6 @@ impl AppState {
         }
         let names: Vec<&str> = drives.iter().map(|place| place.label.as_str()).collect();
         let name = names.join(", ");
-        if roots.iter().any(|root| self.is_being_ejected(root)) {
-            return self.eject_goes_on(&roots, &name);
-        }
         let waits = self.eject_waits(&roots, &name);
         vec![waits.unwrap_or(Effect::Eject { roots, name })]
     }
@@ -147,7 +130,7 @@ impl AppState {
         effect: &JobEffect,
         history: impl FnOnce(bool) -> Option<UndoRecord>,
     ) -> bool {
-        let ejecting = &self.shell.ejecting;
+        let ejecting = self.ejecting();
         if ejecting.is_empty() {
             return true;
         }
@@ -163,13 +146,17 @@ impl AppState {
         }
     }
 
-    /// The volumes at `roots` are about to be ejected, by this window or another: nothing of them is
-    /// read until [`AppState::ejected`]. Walks and searches that come there stop, as do the counting
-    /// and the checksums of a properties window. Their items have no preview, so that quick look
-    /// closes, and what plays from them ends ([`AppState::follow_preview`]). The viewers' windows are
-    /// the controller's.
+    /// The disks that are being ejected are those of `ejects` from now on, which all windows share.
+    pub fn share_ejects(&mut self, ejects: Ejects) {
+        self.shell.ejects = ejects;
+    }
+
+    /// The volumes at `roots` are about to be ejected, by this window or another, and are among
+    /// [`AppState::ejecting`], so that nothing of them is read. Walks and searches that come there
+    /// stop, as do the counting and the checksums of a properties window. Their items have no preview,
+    /// so that quick look closes, and what plays from them ends ([`AppState::follow_preview`]). The
+    /// viewers' windows are the controller's.
     pub fn let_go_of(&mut self, roots: &[VPath]) -> Vec<Effect> {
-        self.shell.ejecting.extend_from_slice(roots);
         let mut effects = Vec::new();
         let mut stopped = Vec::new();
         for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
@@ -194,42 +181,8 @@ impl AppState {
     }
 
     /// The top folders of the volumes that are being ejected.
-    pub fn ejecting(&self) -> &[VPath] {
-        &self.shell.ejecting
-    }
-
-    /// The volumes at `roots`, the disk `name`, have been asked for a while ago, or are asked for once
-    /// more: a note says that they are on their way, until the answer. Nothing when it has come.
-    pub fn eject_goes_on(&mut self, roots: &[VPath], name: &str) -> Vec<Effect> {
-        if !roots.iter().any(|root| self.is_being_ejected(root)) {
-            return Vec::new();
-        }
-        vec![self.eject_note(roots.to_vec(), name, words::eject_going)]
-    }
-
-    /// A note about the disk `name` that stays until the answer for `roots`.
-    fn eject_note(&mut self, roots: Vec<VPath>, name: &str, says: fn(&str) -> String) -> Effect {
-        let (token, effect) = self.busy(&says(name));
-        self.shell.eject_note = Some(EjectNote {
-            token,
-            roots,
-            name: name.to_owned(),
-            says,
-        });
-        effect
-    }
-
-    /// The note about a disk, while it shows, in the language of the moment, under its token (I18N-01).
-    pub(super) fn eject_note_again(&self) -> Option<Effect> {
-        self.shell.eject_note.as_ref().map(|note| Effect::Busy {
-            token: note.token,
-            text: (note.says)(&note.name),
-        })
-    }
-
-    /// The notice `token` went: when it was the note about a disk, it does not show again by itself.
-    pub(super) fn eject_note_closed(&mut self, token: u64) {
-        self.shell.eject_note.take_if(|note| note.token == token);
+    pub fn ejecting(&self) -> Vec<VPath> {
+        self.shell.ejects.roots()
     }
 
     /// The name of the disk `name` with the volumes at `more`, which the list did not have when it was
@@ -245,20 +198,16 @@ impl AppState {
 
     /// Whether `path` is on a drive that is being ejected.
     pub fn is_being_ejected(&self, path: &VPath) -> bool {
-        is_on(path, &self.shell.ejecting)
+        self.shell.ejects.has(path)
     }
 
-    /// The system has answered for the volumes at `roots`, and those at `gone` have gone: the tabs that
-    /// showed a folder there, or what is in an archive there, show the home folder.
-    pub fn ejected(&mut self, roots: &[VPath], gone: &[VPath]) -> Vec<Effect> {
-        self.shell.ejecting.retain(|other| !roots.contains(other));
-        let note = &mut self.shell.eject_note;
-        let note = note.take_if(|note| note.roots.iter().any(|root| roots.contains(root)));
-        let note = note.map(|note| Effect::NotBusy(note.token));
-        let mut effects: Vec<Effect> = note.into_iter().collect();
+    /// The system has answered for a disk, whose volumes at `gone` have gone: the tabs that showed a
+    /// folder there, or what is in an archive there, show the home folder.
+    pub fn ejected(&mut self, gone: &[VPath]) -> Vec<Effect> {
         let Some(home) = self.home.clone() else {
-            return effects;
+            return Vec::new();
         };
+        let mut effects = Vec::new();
         for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
             if is_on(tab.location(), gone) {
                 effects.extend(load(Some(tab.navigate(home.clone()))));
@@ -273,16 +222,12 @@ impl AppState {
         self.home.clone().filter(|_| self.is_being_ejected(path))
     }
 
-    /// What the window that asked says of the drive `name`: that it has gone, or why it has not.
+    /// What the window that asked says of the drive `name`: that it has gone, or why it has not. That
+    /// nobody knows whether all is written to it is said by its note ([`Ejects::end`]).
     pub fn eject_said(&mut self, name: &str, result: Result<Ejected, EjectError>) -> Vec<Effect> {
-        // This takes the place of a note that stayed for the user to close.
-        self.shell.eject_note.take_if(|note| note.roots.is_empty());
         match result {
             Ok(ejected) => vec![self.toast(words::eject_done(name, ejected), None)],
-            // It must not go by itself: the user may be about to unplug the disk.
-            Err(EjectError::Unfinished) => {
-                vec![self.eject_note(Vec::new(), name, words::eject_unfinished)]
-            }
+            Err(EjectError::Unfinished) => Vec::new(),
             Err(error) => vec![Effect::Notice(words::eject_failed(name, &error))],
         }
     }

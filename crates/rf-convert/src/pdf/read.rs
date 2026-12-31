@@ -63,9 +63,8 @@ pub(super) fn text(work: &mut Work<'_>) -> Result<Vec<Made>, NotMade> {
     if text.is_empty() {
         return Err(NotMade::Nothing);
     }
-    whole::one(work, work.named(".txt"), |file| {
-        Ok(file.write_all(text.as_bytes())?)
-    })
+    let name = work.named(".txt");
+    whole::one(work, name, |file| Ok(file.write_all(text.as_bytes())?))
 }
 
 /// See [`pages`](super::pages).
@@ -109,7 +108,7 @@ pub(super) fn pages_of(
             .and_then(|bytes| room.checked_sub(bytes))
             .ok_or(NotMade::TooLarge)?;
         let place = folder.join(format!("{:0digits$}.{end}", index + 1));
-        files.file(place, |file| Ok(file.write_all(&bytes)?))?;
+        files.file(work, place, |_, file| Ok(file.write_all(&bytes)?))?;
         (work.tell)(share(index + 1, sizes.len()));
     }
     files.keep();

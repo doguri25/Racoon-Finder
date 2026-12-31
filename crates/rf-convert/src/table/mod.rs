@@ -62,7 +62,7 @@ fn csv(work: &mut Work<'_>, mut rows: Rows<'_>) -> Result<Vec<Made>, NotMade> {
     let name = work.named(".csv");
     let mut files = whole::Files::default();
     let path = work.place(&name);
-    files.file(path.clone(), |file| {
+    files.file(work, path.clone(), |work, file| {
         let mut count = 0;
         put(file, MARK)?;
         while rows.read(&mut row) {

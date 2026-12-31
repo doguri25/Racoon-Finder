@@ -209,20 +209,15 @@ pub(crate) fn each(
     let works = task.works();
     let all = share(task.order.sources.len(), 1);
     let mut before: usize = works.iter().take(first).map(Vec::len).sum();
-    // It only goes forward, whatever is told.
-    let mut furthest = 0.0_f32;
     for (at, work) in works.iter().enumerate().skip(first) {
+        // It only goes forward, whatever is told, and so does the source that is at work.
+        let mut furthest = 0.0_f32;
         let mut tell = |part: f32| {
-            let part = if part.is_nan() {
-                0.0
-            } else {
-                part.clamp(0.0, 1.0)
-            };
-            let within = part * share(work.len(), 1);
-            furthest = furthest.max((share(before, 1) + within) / all);
+            furthest = furthest.max(part).min(1.0);
+            let within = furthest * share(work.len(), 1);
             tell(Progress {
                 source: work[index(within, work.len())],
-                done: furthest.min(1.0),
+                done: ((share(before, 1) + within) / all).min(1.0),
             });
         };
         tell(0.0);
@@ -244,10 +239,19 @@ pub(crate) fn each(
     }
 }
 
+/// What is told when there is nothing new to tell but that it is still at work.
+pub(crate) const STILL: f32 = 0.0;
+
 /// `part` of `all`.
 #[allow(clippy::cast_precision_loss, reason = "a progress needs no last digit")]
 pub(crate) fn share(part: usize, all: usize) -> f32 {
     part as f32 / all.max(1) as f32
+}
+
+/// The share of `all` sources that is done when `part` of the one at `at` is.
+pub(crate) fn within(at: usize, part: f32, all: usize) -> f32 {
+    // The next one is not at work yet, however little is missing ([`index`]).
+    (share(at, 1) + part * 0.9) / share(all, 1)
 }
 
 /// Which of `count` sources is at work when `done` of them are.
@@ -531,6 +535,12 @@ mod tests {
                 assert_eq!(index(within, count), at);
             }
             assert_eq!(index(share(count, 1), count), count - 1);
+            // Also when all but nothing of it is done.
+            for (at, part) in (0..count).flat_map(|at| [(at, 0.0), (at, 0.5), (at, 0.9999)]) {
+                let within = within(at, part, count);
+                assert!((share(at, count)..share(at + 1, count)).contains(&within));
+                assert_eq!(index(within * share(count, 1), count), at);
+            }
         }
     }
 }

@@ -9,9 +9,10 @@ use std::io::Cursor;
 use image::codecs::gif::GifDecoder;
 use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
-use image::{AnimationDecoder as _, ImageFormat};
+use image::{AnimationDecoder as _, ImageDecoder as _, ImageFormat};
 
 use crate::encode::{self, Palette, With};
+use crate::pages::Pages;
 use crate::picture::{self, LIMITS, Photo};
 use crate::work::Work;
 use crate::{Made, NotMade, PictureFormat, whole};
@@ -55,7 +56,7 @@ impl Goal {
 
 /// The picture of `work` with `at_most` bytes; with clearly fewer when no number is given.
 pub(crate) fn make(work: &mut Work<'_>, at_most: Option<u64>) -> Result<Vec<Made>, NotMade> {
-    let bytes = whole::bytes(work, 0, LIMITS.file)?;
+    let mut bytes = whole::bytes(work, 0, LIMITS.file)?;
     let given = at_most.map(|most| usize::try_from(most).unwrap_or(usize::MAX));
     if given.is_some_and(|most| bytes.len() <= most) {
         return Err(NotMade::NotSmaller);
@@ -65,9 +66,11 @@ pub(crate) fn make(work: &mut Work<'_>, at_most: Option<u64>) -> Result<Vec<Made
         is_given: given.is_some(),
     };
     (work.tell)(0.1);
+    let pages = Pages::of(&bytes, work.source());
+    pages.turn_to(&mut bytes, 0);
     let photo = picture::read(&bytes, work.source(), work.kind, None, work.cancel)?;
-    // It would stand still.
-    if moves(&bytes) == Some(true) {
+    // It would stand still, or lose its other pages.
+    if moves(&bytes) == Some(true) || pages.are_more() {
         return Err(NotMade::NotSmaller);
     }
     let own = picture::format_of(&bytes);
@@ -96,12 +99,17 @@ pub(crate) fn make(work: &mut Work<'_>, at_most: Option<u64>) -> Result<Vec<Made
 }
 
 /// Whether the picture in `bytes` is an animation.
-fn moves(bytes: &[u8]) -> Option<bool> {
+pub(crate) fn moves(bytes: &[u8]) -> Option<bool> {
     let from = Cursor::new(bytes);
     Some(match image::guess_format(bytes).ok()? {
         ImageFormat::Gif => {
-            let frames = GifDecoder::new(from).ok()?.into_frames();
-            frames.take(2).flatten().count() > 1
+            let decoder = GifDecoder::new(from).ok()?;
+            let (width, height) = decoder.dimensions();
+            // One that is too large is not read at all.
+            if u64::from(width) * u64::from(height) > LIMITS.pixels {
+                return None;
+            }
+            decoder.into_frames().take(2).flatten().count() > 1
         }
         ImageFormat::Png => PngDecoder::new(from).ok()?.is_apng().ok()?,
         ImageFormat::WebP => WebPDecoder::new(from).ok()?.has_animation(),
@@ -224,6 +232,23 @@ fn drawn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_animation_is_not_unpacked_beyond_the_limit() {
+        let gif = |side: u16| {
+            let mut gif = b"GIF89a".to_vec();
+            gif.extend([side.to_le_bytes(), side.to_le_bytes()].concat());
+            // Two colors for all, and two frames of one pixel.
+            gif.extend([0x80, 0, 0, 0, 0, 0, 255, 255, 255]);
+            for _ in 0..2 {
+                gif.extend([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0]);
+            }
+            gif.push(0x3b);
+            gif
+        };
+        assert_eq!(moves(&gif(20)), Some(true));
+        assert_eq!(moves(&gif(15_000)), None);
+    }
 
     #[test]
     fn the_next_side_is_always_shorter() {

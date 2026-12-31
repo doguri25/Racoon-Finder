@@ -16,7 +16,7 @@ use super::*;
 use crate::jobs::{JobEffect, Started};
 use crate::pane::{Pane, Walk};
 use crate::places::{Place, PlaceKind, shell_places};
-use crate::state::EJECT_COMMAND;
+use crate::state::{Answer, EJECT_COMMAND};
 use crate::words::JobWork;
 
 /// A drive of the sidebar at the temporary folder's `name`, on the disk `disk` when it can be taken
@@ -77,6 +77,18 @@ fn tree_row(state: &AppState, path: &VPath) -> usize {
     (0..tree.rows().len()).find(is_it).expect("a row")
 }
 
+/// The button of row `row` of the tree, or 꺼내기 of its menu.
+fn eject_row(state: &mut AppState, row: usize) -> Vec<Effect> {
+    row_command(state, LEFT, row, EJECT_COMMAND)
+}
+
+/// The volumes at `roots` go: the number of their disk.
+fn goes(state: &mut AppState, roots: &[VPath]) -> u64 {
+    let disk = state.shell.ejects.begin(roots, "USB");
+    state.let_go_of(roots);
+    disk.expect("a disk that is not on its way")
+}
+
 fn show(state: &mut AppState, side: usize, path: &VPath, entries: Vec<Entry>) {
     state.activate(side);
     let request = the_load(&state.go_to(path.clone()));
@@ -90,7 +102,7 @@ fn show(state: &mut AppState, side: usize, path: &VPath, entries: Vec<Entry>) {
 fn a_drive_that_is_a_favorite_too_ejects_from_its_own_row() {
     let mut state = with_drives();
     let usb = tree_row(&state, &folder("usb"));
-    state.favorite_add_tree_row(LEFT, usb);
+    row_command(&mut state, LEFT, usb, "add-this");
     let rows: Vec<usize> = (0..state.trees[LEFT].rows().len())
         .filter(|row| {
             let tree = &state.trees[LEFT];
@@ -100,7 +112,7 @@ fn a_drive_that_is_a_favorite_too_ejects_from_its_own_row() {
         .collect();
     assert_eq!(rows.len(), 2, "the favorite and the drive");
     let drive = *rows.last().expect("the drive's row");
-    assert_eq!(state.eject_tree_row(LEFT, drive), [ejects("USB", "usb")]);
+    assert_eq!(eject_row(&mut state, drive), [ejects("USB", "usb")]);
 }
 
 #[test]
@@ -125,10 +137,10 @@ fn only_the_drives_the_user_takes_away_eject() {
     assert!(!state.can_eject(RIGHT));
 
     let row = tree_row(&state, &folder("usb"));
-    assert_eq!(state.eject_tree_row(LEFT, row), [ejects("USB", "usb")]);
+    assert_eq!(eject_row(&mut state, row), [ejects("USB", "usb")]);
     let row = tree_row(&state, &folder("root"));
-    assert_eq!(state.eject_tree_row(LEFT, row), []);
-    assert_eq!(state.eject_tree_row(LEFT, 1000), []);
+    assert_eq!(eject_row(&mut state, row), []);
+    assert_eq!(eject_row(&mut state, 1000), []);
     assert_eq!(EJECT_COMMAND, "eject");
 }
 
@@ -144,7 +156,7 @@ fn a_job_that_uses_the_drive_holds_it_back() {
         via_history: false,
     });
     let row = tree_row(&state, &folder("usb"));
-    let mut effects = state.eject_tree_row(LEFT, row);
+    let mut effects = eject_row(&mut state, row);
     let said = "‘USB’의 파일을 쓰는 작업이 끝나야 꺼낼 수 있습니다";
     assert_eq!(effects, [Effect::Notice(said.to_owned())]);
     // So is one that began after it was asked for.
@@ -152,7 +164,7 @@ fn a_job_that_uses_the_drive_holds_it_back() {
     assert_eq!(state.eject_waits(&[folder("card")], "카드"), None);
     // The other drive is not the job's.
     let row = tree_row(&state, &folder("card"));
-    assert_eq!(state.eject_tree_row(LEFT, row), [ejects("카드", "card")]);
+    assert_eq!(eject_row(&mut state, row), [ejects("카드", "card")]);
 }
 
 #[test]
@@ -175,10 +187,7 @@ fn the_volumes_of_one_disk_go_together() {
         name: "작업, 보관".to_owned(),
     };
     let row = tree_row(&state, &folder("store"));
-    assert_eq!(
-        state.eject_tree_row(LEFT, row),
-        std::slice::from_ref(&whole)
-    );
+    assert_eq!(eject_row(&mut state, row), std::slice::from_ref(&whole));
     // Both chosen ask for their disk once.
     state.click_row(LEFT, 1, false, false);
     state.click_row(LEFT, 3, false, true);
@@ -193,15 +202,16 @@ fn the_volumes_of_one_disk_go_together() {
         via_history: false,
     });
     let row = tree_row(&state, &folder("work"));
-    let effects = state.eject_tree_row(LEFT, row);
+    let effects = eject_row(&mut state, row);
     let said = "‘작업, 보관’의 파일을 쓰는 작업이 끝나야 꺼낼 수 있습니다";
     assert_eq!(effects, [Effect::Notice(said.to_owned())]);
 
     // One of them went, the other is in use: only what showed the first goes home.
     show(&mut state, LEFT, &folder("work"), vec![]);
     show(&mut state, RIGHT, &folder("store"), vec![]);
-    state.let_go_of(&both);
-    let effects = state.ejected(&both, &both[..1]);
+    let disk = goes(&mut state, &both);
+    let effects = state.ejected(&both[..1]);
+    state.shell.ejects.end(disk, Answer::Went);
     assert_eq!(the_load(&effects).path, folder("home"));
     let right = state.panes()[RIGHT].active_tab().location();
     assert_eq!(*right, folder("store"));
@@ -222,7 +232,7 @@ fn no_job_begins_on_a_drive_that_is_going() {
     };
     let none = |_| None;
     assert!(state.may_run(&submit(&usb), none));
-    state.let_go_of(std::slice::from_ref(&usb));
+    let disk = goes(&mut state, std::slice::from_ref(&usb));
     assert!(!state.may_run(&submit(&usb.join("사진").expect("a name")), none));
     assert!(state.may_run(&submit(&folder("card")), none));
     // What an undo and a redo would do is known to the history.
@@ -235,7 +245,7 @@ fn no_job_begins_on_a_drive_that_is_going() {
     assert!(state.may_run(&JobEffect::Redo, history));
     assert!(state.may_run(&JobEffect::Undo, none));
     assert!(state.may_run(&JobEffect::Cancel(JobId(1)), history));
-    state.ejected(std::slice::from_ref(&usb), &[]);
+    state.shell.ejects.end(disk, Answer::Went);
     assert!(state.may_run(&submit(&usb), none));
 }
 
@@ -267,7 +277,6 @@ fn walks_and_counts_that_come_to_the_drive_stop() {
     assert_ne!(walk_of(&state, RIGHT, 0), Walk::Stopped);
     let right = state.panes()[RIGHT].active_tab().generation();
     assert_eq!(right, elsewhere.generation);
-    state.ejected(std::slice::from_ref(&usb), &[]);
 
     // The window that counts what is in the drive's folder.
     show(&mut state, LEFT, &usb, vec![file("a.txt")]);
@@ -283,7 +292,7 @@ fn walks_and_counts_that_come_to_the_drive_stop() {
 fn a_folder_of_the_drive_is_known_by_another_spelling() {
     let same = NameFolding::of(Os::CURRENT).ignores_case();
     let mut state = with_drives();
-    state.let_go_of(&[folder("usb")]);
+    goes(&mut state, &[folder("usb")]);
     assert!(state.is_being_ejected(&folder("usb")));
     assert_eq!(state.is_being_ejected(&folder("USB")), same);
     assert!(!state.is_being_ejected(&folder("usb 2")));
@@ -308,19 +317,20 @@ fn the_tabs_go_home_once_the_drive_went() {
 
     // It did not go: everything is where it was, and it can be asked for again.
     let it = std::slice::from_ref(&usb);
-    state.let_go_of(it);
-    assert_eq!(state.ejected(it, &[]), []);
+    let disk = goes(&mut state, it);
+    assert_eq!(state.ejected(&[]), []);
+    state.shell.ejects.end(disk, Answer::Went);
     let row = tree_row(&state, &usb);
     assert_eq!(places(&state), before);
-    assert_eq!(state.eject_tree_row(LEFT, row), [ejects("USB", "usb")]);
+    assert_eq!(eject_row(&mut state, row), [ejects("USB", "usb")]);
 
     // The folder of the active tab goes before the answer comes: not to the folder above the drive.
-    state.let_go_of(it);
+    goes(&mut state, it);
     let gone = state.panes()[RIGHT].active_tab().generation();
     let above = usb.parent();
     let effects = state.found_existing(gone, &usb, above, Instant::now());
     assert_eq!(the_load(&effects).path, home);
-    let effects = state.ejected(it, it);
+    let effects = state.ejected(it);
     let asked: Vec<VPath> = loads(&effects).iter().map(|it| it.path.clone()).collect();
     assert_eq!(asked, std::slice::from_ref(&home));
     assert_eq!(places(&state), [home.clone(), folder("usb 2"), home]);
@@ -336,11 +346,11 @@ fn nothing_of_the_drive_is_previewed_while_it_goes() {
     state.follow_preview();
     assert!(state.preview().is_some() && state.quick_look_open());
     let it = std::slice::from_ref(&usb);
-    state.let_go_of(it);
+    let disk = goes(&mut state, it);
     assert_eq!(state.follow_preview(), [Effect::StopPreview]);
     assert!(state.preview().is_none() && !state.quick_look_open());
     // It stays: quick look does not open again by itself, and does when it is asked to.
-    state.ejected(it, &[]);
+    state.shell.ejects.end(disk, Answer::Went);
     state.toggle_quick_look(LEFT);
     state.follow_preview();
     assert!(state.preview().is_some() && state.quick_look_open());
@@ -384,73 +394,86 @@ fn the_answer_says_which_program_holds_the_drive() {
     }
 }
 
-/// The one note that stays among `effects`: its token and what it says.
-fn note(effects: &[Effect]) -> (u64, String) {
-    let [Effect::Busy { token, text }] = effects else {
-        panic!("a note that stays: {effects:?}");
-    };
-    (*token, text.clone())
+/// Every window reads the one list of the disks that go, and only the answer ends that. Its notes are
+/// that list's too, so that a disk that may still be written to says nothing here.
+#[test]
+fn the_windows_share_the_disks_that_go() {
+    let mut state = with_drives();
+    let mut other = with_drives();
+    other.share_ejects(state.shell.ejects.clone());
+    let usb = [folder("usb")];
+    let disk = goes(&mut state, &usb);
+    assert_eq!(other.ejecting(), usb);
+    // Another disk goes by itself.
+    let card = goes(&mut other, &[folder("card")]);
+    state.shell.ejects.end(card, Answer::Went);
+    assert_eq!(other.ejecting(), usb);
+    assert_eq!(state.eject_said("USB", Err(EjectError::Unfinished)), []);
+    state.shell.ejects.end(disk, Answer::Unsure);
+    assert_eq!(other.ejecting(), []);
+    assert_eq!(other.shell.ejects.notes().len(), 1);
 }
 
+/// The note that nothing else takes away goes by a key too (KEY-02): by Esc, once that has nothing else
+/// to do. One of a disk that is on its way ends with the answer.
 #[test]
-fn a_drive_that_takes_long_says_that_it_is_going() {
-    const GOING: &str = "‘USB’을(를) 꺼내는 중이니 아직 빼지 마세요";
+fn esc_closes_the_note_that_would_stay() {
+    fn esc(state: &mut AppState, held: bool) -> Vec<Effect> {
+        let effects = state.escape(Paging::rows(10), Instant::now(), held);
+        effects.expect("a key of the panes")
+    }
     let mut state = with_drives();
-    let usb = [folder("usb")];
-    let row = tree_row(&state, &usb[0]);
-    // It went before the note was due.
-    assert_eq!(state.eject_goes_on(&usb, "USB"), []);
-    assert_eq!(state.ejecting(), []);
-
-    state.let_go_of(&usb);
-    assert_eq!(state.ejecting(), usb);
-    let (token, text) = note(&state.eject_goes_on(&usb, "USB"));
-    assert_eq!(text, GOING);
-    // It says itself again in another language, and goes with the answer.
-    let again = Effect::Busy {
-        token,
-        text: GOING.to_owned(),
-    };
-    assert!(state.reword().contains(&again));
-    assert_eq!(state.ejected(&[folder("card")], &[]), []);
-    assert_eq!(state.ejected(&usb, &[]), [Effect::NotBusy(token)]);
-    assert_eq!(state.ejected(&usb, &[]), []);
-
-    // Whoever asks a second time is told, by the button or the menu, also when the note was closed.
-    state.let_go_of(&usb);
-    let (first, _) = note(&state.eject_goes_on(&usb, "USB"));
-    state.toast_closed(first);
-    assert!(
-        !state
-            .reword()
-            .iter()
-            .any(|effect| matches!(effect, Effect::Busy { .. }))
-    );
-    let (second, text) = note(&state.eject_tree_row(LEFT, row));
-    assert_eq!(text, GOING);
-    assert_ne!(first, second);
-    state.row_menu(LEFT, 1);
-    let (third, text) = note(&state.eject_chosen());
-    assert_eq!(text, GOING);
-    assert_eq!(state.ejected(&usb, &usb), [Effect::NotBusy(third)]);
+    let usb = goes(&mut state, &[folder("usb")]);
+    let card = goes(&mut state, &[folder("card")]);
+    let old = goes(&mut state, &[folder("old")]);
+    state.shell.ejects.takes_long(old);
+    assert_eq!(esc(&mut state, false), []);
+    for disk in [usb, card] {
+        state.shell.ejects.end(disk, Answer::Unsure);
+    }
+    // The selection goes first, and then the cut.
+    state.click_row(RIGHT, 0, false, false);
+    press(&mut state, "x", CTRL);
+    assert_eq!(esc(&mut state, false), []);
+    assert_eq!(esc(&mut state, false), []);
+    // So does a walk.
+    show(&mut state, LEFT, &folder("a"), vec![dir("b")]);
+    run(&mut state, Command::FlatView);
+    assert!(state.panes()[LEFT].active_tab().walking());
+    let effects = esc(&mut state, false);
+    assert!(!effects.contains(&Effect::CloseEjectNote(card)));
+    assert!(!state.panes()[LEFT].active_tab().walking());
+    // Who holds the key meant what came before.
+    assert_eq!(esc(&mut state, true), []);
+    assert_eq!(state.shell.ejects.notes().len(), 3);
+    for disk in [card, usb] {
+        assert_eq!(esc(&mut state, false), [Effect::CloseEjectNote(disk)]);
+        state.shell.ejects.close_note(disk);
+    }
+    assert_eq!(esc(&mut state, false), []);
+    assert_eq!(state.shell.ejects.notes().len(), 1);
 }
 
-/// The system does not say that it has written all: that stays until the user closes it.
+/// A menu that opened for a drive ejects that one, wherever its row is by then, and no other when it is
+/// gone. A folder in its place is no drive.
 #[test]
-fn a_drive_that_may_still_be_written_to_is_not_to_be_unplugged() {
+fn a_menu_ejects_the_drive_it_opened_for() {
     let mut state = with_drives();
-    let usb = [folder("usb")];
-    state.let_go_of(&usb);
-    let (going, _) = note(&state.eject_goes_on(&usb, "USB"));
-    assert_eq!(state.ejected(&usb, &usb), [Effect::NotBusy(going)]);
-    let (token, text) = note(&state.eject_said("USB", Err(EjectError::Unfinished)));
-    let says = "‘USB’에 파일을 다 썼는지 확인하지 못했으니 아직 빼지 마세요";
-    assert_eq!(text, says);
-    let again = Effect::Busy { token, text };
-    assert!(state.reword().contains(&again));
-    // The next answer takes its place, and another language does not bring it back.
-    state.eject_said("USB", Ok(Ejected::Free));
-    assert!(!state.reword().contains(&again));
+    let row = tree_row(&state, &folder("card"));
+    let card = state.side_row(LEFT, row).expect("a row");
+    let [computer, trash] = shell_places();
+    let usb = drive("USB", "usb", Some("disk 4"));
+    let shown = [
+        computer.clone(),
+        drive("카드", "card", Some("disk 5")),
+        usb.clone(),
+        trash.clone(),
+    ];
+    state.set_places(&shown);
+    let effects = state.side_row_command(LEFT, &card, EJECT_COMMAND);
+    assert_eq!(effects, [ejects("카드", "card")]);
+    state.set_places(&[computer, usb, trash]);
+    assert_eq!(state.side_row_command(LEFT, &card, EJECT_COMMAND), []);
 }
 
 #[test]
@@ -477,7 +500,7 @@ fn the_drive_that_the_app_runs_from_stays() {
     let row = tree_row(&state, &folder_of);
     let said = "이 앱이 ‘앱’에서 실행되고 있어 꺼낼 수 없습니다";
     assert_eq!(
-        state.eject_tree_row(LEFT, row),
+        eject_row(&mut state, row),
         [Effect::Notice(said.to_owned())]
     );
     assert_eq!(state.eject_waits(&[folder("usb")], "USB"), None);

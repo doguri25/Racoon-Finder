@@ -160,6 +160,12 @@ fn press(state: &mut AppState, text: &str, mods: Mods) -> Option<Vec<Effect>> {
     state.key(command, mods, Paging::rows(10), Instant::now())
 }
 
+/// The item `name` of the menu that opens for row `row` of tree `tree` now.
+fn row_command(state: &mut AppState, tree: usize, row: usize, name: &str) -> Vec<Effect> {
+    let row = state.side_row(tree, row);
+    row.map_or_else(Vec::new, |row| state.side_row_command(tree, &row, name))
+}
+
 fn special(key: Key) -> String {
     char::from(key).to_string()
 }

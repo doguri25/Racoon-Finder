@@ -40,8 +40,8 @@ history-items = { $count }개 항목
 
 history-missing-undo = 항목이 목록에 보이지 않아 되돌리지 못할 수 있습니다
 history-missing-redo = 항목이 목록에 보이지 않아 다시 실행하지 못할 수 있습니다
-history-changed-undo = 복사한 뒤 항목이 바뀌어 되돌리지 못할 수 있습니다
-history-changed-redo = 복사한 뒤 항목이 바뀌어 다시 실행하지 못할 수 있습니다
+history-changed-undo = 그 뒤에 항목이 바뀌어 되돌리지 못할 수 있습니다
+history-changed-redo = 그 뒤에 항목이 바뀌어 다시 실행하지 못할 수 있습니다
 history-next-undo = 다음에 되돌릴 작업
 history-next-redo = 다음에 다시 실행할 작업
 history-redo-first = 먼저 다시 실행할 작업이 있습니다

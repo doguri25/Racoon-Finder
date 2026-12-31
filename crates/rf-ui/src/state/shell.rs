@@ -111,14 +111,14 @@ pub enum MenuShown {
     },
     /// The menu of favorite `index` of the sidebar, by its row (the menu key on it): 열기, 반대
     /// 패널에 열기, 이름 바꾸기, 즐겨찾기에서 제거, 위로, 아래로; what it chooses goes to
-    /// [`AppState::favorite_command`].
+    /// [`AppState::side_row_command`].
     Favorite { index: usize },
     /// The menu of the collection at row `row` of the tree with the keys (the menu key on it): 열기,
     /// 반대 패널에 열기, 이름 바꾸기, 모음 지우기…; what it chooses goes to
-    /// [`AppState::collection_row_command`].
+    /// [`AppState::side_row_command`].
     Collection { row: usize },
     /// The menu of 휴지통 at row `row` of the tree with the keys (the menu key on it): 열기, 반대
-    /// 패널에 열기, 휴지통 비우기…; what it chooses goes to [`AppState::trash_row_command`].
+    /// 패널에 열기, 휴지통 비우기…; what it chooses goes to [`AppState::side_row_command`].
     Trash { row: usize },
     /// The menu of the sidebar's empty part (the menu key on any other row): 현재 폴더를
     /// 즐겨찾기에 추가, 새 모음…; what it chooses goes to [`AppState::favorites_blank_command`].
@@ -273,10 +273,8 @@ pub(super) struct ShellState {
     system_offered: bool,
     /// The system's menu asked for last, until what was chosen there comes back.
     system: Option<SystemAsked>,
-    /// The top folders of the volumes that are being ejected ([`AppState::let_go_of`]).
-    pub(super) ejecting: Vec<VPath>,
-    /// The note of a disk that is being ejected, while it shows.
-    pub(super) eject_note: Option<super::eject::EjectNote>,
+    /// The disks that are being ejected, which all windows share.
+    pub(super) ejects: super::Ejects,
     /// What the window that gives many names works with (module `batch`).
     pub(super) batch: super::batch::BatchWork,
 }

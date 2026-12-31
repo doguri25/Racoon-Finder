@@ -51,7 +51,8 @@ pub(crate) fn make(work: &mut Work<'_>) -> Result<Vec<Made>, NotMade> {
         _ => return Err(NotMade::Nothing),
     };
     whole::checkpoint(work)?;
-    let made = whole::one(work, work.named(end), |file| Ok(file.write_all(&made)?))?;
+    let name = work.named(end);
+    let made = whole::one(work, name, |file| Ok(file.write_all(&made)?))?;
     (work.tell)(1.0);
     Ok(marked(made, is_partial))
 }
@@ -82,6 +83,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::work::STILL;
     use crate::{Password, PictureFormat};
 
     /// What comes of `bytes` in a file called `name`, and the bytes of the first file made.
@@ -114,6 +116,7 @@ mod tests {
         match made {
             Ok(made) => {
                 assert_eq!(told.last(), Some(&1.0));
+                told.retain(|done| *done > STILL);
                 assert!(told.is_sorted(), "{told:?}");
                 let bytes = fs::read(&made[0].path).expect("read");
                 Ok((made, bytes))

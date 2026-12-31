@@ -195,6 +195,13 @@ pub fn open_with_app(path: &Path, app: &Path) -> io::Result<()> {
     }
 }
 
+pub fn open_file(_path: &Path, _folder: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "macOS itself chooses the folder that an app starts in",
+    ))
+}
+
 pub fn open_with_dialog(_path: &Path, _owner: Owner) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,

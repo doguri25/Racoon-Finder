@@ -248,6 +248,7 @@ fn numbers_show_as_their_format_says() {
         ("# ?/?", "0.5", "0.5"),
         (";;;", "5", ""),
         ("0;", "-5", ""),
+        ("0.00;@", "-5", "-5.00"),
         ("General&quot; kg&quot;", "2.5", "2.5 kg"),
     ] {
         assert_eq!(shown(format, value), wanted, "{format} of {value}");
@@ -281,6 +282,7 @@ fn dates_show_as_their_format_says() {
         ),
         ("[$-412]AM/PM h:mm", "0.75", "오후 6:00"),
         ("yyyy-mm-dd", "-5", "-5"),
+        ("h:mm", "-0.25", "-0.25"),
         ("yyyy-mm-dd", "99999999", "99999999"),
     ] {
         assert_eq!(shown(format, value), wanted, "{format} of {value}");
@@ -290,6 +292,31 @@ fn dates_show_as_their_format_says() {
     let about = "<workbookPr date1904=\"1\"/>";
     let file = book_with(&[sheet("S", rows)], "", &["yyyy-mm-dd"], about);
     assert_eq!(only(&file), "1904-01-02\r\n");
+    // How long something took is the same, wherever the days are counted from.
+    for (format, value, wanted) in [
+        ("[h]:mm", "1.5", "36:00"),
+        ("[h]:mm:ss", "0", "0:00:00"),
+        ("[mm]:ss", "0.0425", "61:12"),
+        ("[s].00", "0.00001", "0.86"),
+        ("[h]:mm", "0.99999", "23:59"),
+        ("[h]:mm", "0.999999", "24:00"),
+        ("mm:ss", "0.0425", "01:12"),
+        // Only these workbooks show what took less than no time, as programs for them do.
+        ("[h]:mm", "-1.5", "-36:00"),
+        ("[h]:mm", "-2000", "-48000:00"),
+        ("h:mm", "-0.25", "-6:00"),
+        ("h:mm:ss", "-1.0425", "-1:01:12"),
+        ("mm:ss.0", "-0.00001", "-00:00.9"),
+        ("h:mm;(h:mm)", "-0.25", "(6:00)"),
+        // What is behind the last sign is for texts.
+        ("h:mm;@", "-0.25", "-6:00"),
+        ("yyyy-mm-dd", "-1", "1903-12-31"),
+        ("yyyy-mm-dd h:mm", "-0.25", "1903-12-31 18:00"),
+    ] {
+        let rows = format!("<row><c s=\"1\"><v>{value}</v></c></row>");
+        let file = book_with(&[sheet("S", &rows)], "", &[format], about);
+        assert_eq!(only(&file), format!("{wanted}\r\n"), "{format} of {value}");
+    }
 }
 
 #[test]

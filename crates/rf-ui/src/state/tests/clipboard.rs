@@ -548,7 +548,7 @@ fn nothing_to_paste_and_a_clipboard_that_cannot_be_read_say_so() {
 
 /// Esc alone in the panes (`keys::cancels_cut`).
 fn esc(state: &mut AppState) -> Option<Vec<Effect>> {
-    state.escape(Paging::rows(10), Instant::now())
+    state.escape(Paging::rows(10), Instant::now(), false)
 }
 
 #[test]

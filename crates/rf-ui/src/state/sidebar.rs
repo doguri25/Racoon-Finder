@@ -20,9 +20,25 @@
 //! same, but that Delete asks first; on any other row the menu key opens the menu of the sidebar's
 //! empty part.
 
+use rf_core::VPath;
+use rf_vfs::ShellPlace;
+
 use super::favorites::RecentAt;
-use super::{AppState, Effect, MenuShown};
+use super::{AppState, EJECT_COMMAND, Effect, MenuShown};
+use crate::collections::collection_at;
+use crate::format::shell_place_at;
 use crate::keys::TreeKey;
+
+/// A row of the sidebar as it was when its menu opened. The rows may move, or go, while the menu
+/// shows: another window changes the favorites, a disk comes or goes. What is chosen is for this one,
+/// and for no other that is in its place by then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SideRow {
+    /// The favorite with this place in their list, and its folder.
+    Favorite { index: usize, folder: VPath },
+    /// The row of a drive, a folder, a collection or the trash: its path.
+    Place(VPath),
+}
 
 /// What a row of the sidebar is that the user made, has a menu of its own, and can be given another
 /// name.
@@ -49,6 +65,54 @@ impl AppState {
             Some(Own::Favorite(index)) => self.favorite_command(index, command),
             Some(Own::Collection(name)) => self.collection_command(&name, command),
             None => Vec::new(),
+        }
+    }
+
+    /// Favorite `index`, for the menu that opens for it.
+    pub fn side_favorite(&self, index: usize) -> Option<SideRow> {
+        let folder = self.shown_as_list().get(index)?.folder()?;
+        Some(SideRow::Favorite { index, folder })
+    }
+
+    /// Row `row` of tree `tree`, for the menu that opens for it, or its button.
+    pub fn side_row(&self, tree: usize, row: usize) -> Option<SideRow> {
+        let shown = self.trees.get(tree)?;
+        let node = shown.node(shown.node_at(row)?)?;
+        Some(SideRow::Place(node.path.clone()))
+    }
+
+    /// Recent folder `n`, for the menu that opens for it.
+    pub fn side_recent(&self, n: usize) -> Option<SideRow> {
+        self.kept.recent.get(n).cloned().map(SideRow::Place)
+    }
+
+    /// An item of the menu that opened for `row` in tree `tree`'s sidebar: a favorite's
+    /// ([`AppState::favorite_command`]), a collection's or the trash's, or of any other row `add-this`
+    /// (its folder joins the favorites) and `eject`. Nothing when the row is there no more, or has no
+    /// such item.
+    pub fn side_row_command(&mut self, tree: usize, row: &SideRow, name: &str) -> Vec<Effect> {
+        match row {
+            SideRow::Favorite { index, folder } => {
+                let Some(index) = self.favorite_at(*index, folder) else {
+                    return Vec::new();
+                };
+                self.activate_tree_pane(tree);
+                self.favorite_command(index, name)
+            }
+            SideRow::Place(path) => {
+                if name == "add-this" {
+                    self.favorite_add(path)
+                } else if name == EJECT_COMMAND {
+                    self.eject_drive(path)
+                } else if shell_place_at(path) == Some(ShellPlace::Trash) {
+                    self.trash_row_command(tree, name)
+                } else if let Some(collection) = collection_at(path) {
+                    self.activate_tree_pane(tree);
+                    self.collection_command(collection, name)
+                } else {
+                    Vec::new()
+                }
+            }
         }
     }
 

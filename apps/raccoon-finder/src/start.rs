@@ -142,9 +142,73 @@ fn whole(argument: &OsStr, current_dir: Option<&Path>, os: Os) -> PathBuf {
     }
 }
 
+/// The app no longer runs in the folder it was started in: the folder that a program runs in keeps
+/// its disk in use, and what the app starts runs there too, so that an app started in a folder of
+/// a removable disk would itself keep the disk from being ejected. To be called once the paths of
+/// the command line are whole. An error leaves the app where it is.
+pub fn leave_the_folder() {
+    if let Some(folder) = folder_to_run_in() {
+        let _ = std::env::set_current_dir(folder);
+    }
+}
+
+/// The folder the app runs in instead: one that is there for as long as the system runs, on the
+/// system's own disk. Neither the app's own folder nor the home folder is it, as either can be on a
+/// removable disk.
+fn folder_to_run_in() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .filter(|folder| folder.is_absolute())
+    } else {
+        Some(PathBuf::from("/"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Set for [`the_working_folder_is_left`], which this test process runs in a working folder of
+    /// its own.
+    const STARTED_IN: &str = "RF_TEST_STARTED_IN";
+
+    /// An app started in a folder of a removable disk does not keep the disk in use. The working
+    /// folder is the whole process's and the other tests run in parallel, so that a new process
+    /// leaves it.
+    #[test]
+    fn the_app_does_not_stay_in_the_folder_it_was_started_in() {
+        let folder = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["start::tests::the_working_folder_is_left", "--exact"])
+            .args(["--include-ignored", "--test-threads=1"])
+            .env(STARTED_IN, folder.path())
+            .current_dir(folder.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed"), "{stdout}");
+    }
+
+    /// Run by [`the_app_does_not_stay_in_the_folder_it_was_started_in`] only, in a working folder of
+    /// its own; anywhere else it does nothing.
+    #[test]
+    #[ignore = "run by the_app_does_not_stay_in_the_folder_it_was_started_in"]
+    fn the_working_folder_is_left() {
+        let Some(started_in) = std::env::var_os(STARTED_IN) else {
+            return;
+        };
+        let here = || std::env::current_dir().unwrap().canonicalize().unwrap();
+        let started_in = Path::new(&started_in).canonicalize().unwrap();
+        assert_eq!(here(), started_in);
+        leave_the_folder();
+        assert_ne!(here(), started_in);
+        let folder = folder_to_run_in().unwrap();
+        assert!(folder.is_absolute());
+        assert_eq!(here(), folder.canonicalize().unwrap());
+    }
 
     fn args(list: &[&str]) -> Vec<OsString> {
         list.iter().map(OsString::from).collect()

@@ -591,6 +591,16 @@ pub fn open_with_app(path: &Path, app: &Path) -> io::Result<()> {
     imp::open_with_app(path, app)
 }
 
+/// Opens the file at `path` with the app that the system picks for it, which starts in `folder`, and
+/// returns once the system has taken it. `NotFound` when there is no such file. `Unsupported` where
+/// this module has no way to do it, so that the caller needs another one: on macOS, which starts an
+/// app in a folder of its own choice, and on Linux without `xdg-open`.
+pub fn open_file(path: &Path, folder: &Path) -> io::Result<()> {
+    check_path(Os::CURRENT, path)?;
+    check_path(Os::CURRENT, folder)?;
+    imp::open_file(path, folder)
+}
+
 /// Runs the program at `path` as administrator (Windows): the system asks the user for
 /// consent first, in front of `owner`. `InvalidInput` for a file that is not one of
 /// [`RUNNABLE`], or a batch file at a path `cmd.exe` would read again ([`elevation`]), and

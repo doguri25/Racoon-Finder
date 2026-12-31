@@ -247,12 +247,12 @@ fn the_keys_of_a_collection_s_row_open_rename_and_remove_it() {
     assert_eq!(the_load(&effects).path, collection_path("여행 2026"));
     answer(&mut state, &effects);
     // The other pane, from the menu.
-    let effects = state.collection_row_command(0, row, "open-other");
+    let effects = row_command(&mut state, 0, row, "open-other");
     assert_eq!(the_load(&effects).path, collection_path("여행 2026"));
     let tab = state.panes()[RIGHT].active_tab();
     assert_eq!(tab.location(), &collection_path("여행 2026"));
     // A row that is none has nothing of it.
-    assert_eq!(state.collection_row_command(0, 0, "remove"), []);
+    assert_eq!(row_command(&mut state, 0, 0, "remove"), []);
     assert_eq!(state.modal(), None);
 }
 

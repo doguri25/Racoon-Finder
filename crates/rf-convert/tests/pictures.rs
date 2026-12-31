@@ -12,7 +12,9 @@ use image::{
     DynamicImage, ExtendedColorType, ImageDecoder as _, ImageEncoder as _, ImageFormat,
     ImageReader, Rgb, RgbImage, Rgba, RgbaImage,
 };
-use rf_convert::{CancelToken, NotMade, Order, PictureFormat, Progress, Results, What, convert};
+use rf_convert::{
+    CancelToken, Made, NotMade, Order, PictureFormat, Progress, Results, What, convert,
+};
 use rf_preview::PictureKind;
 
 const RED: Rgba<u8> = Rgba([255, 0, 0, 255]);
@@ -64,15 +66,27 @@ impl Desk {
 
     /// The name and the bytes of the one file that `what` makes of a file called `name`.
     fn one(&self, what: &What, name: &str, bytes: &[u8]) -> Result<(String, Vec<u8>), NotMade> {
+        let made = self.made_of(what, name, bytes)?;
+        let bytes = fs::read(&made.path).expect("it was made");
+        Ok((made.name.to_str().expect("a name").to_owned(), bytes))
+    }
+
+    /// Its bytes, and whether it is told that something is not in it.
+    fn told(&self, what: &What, name: &str, bytes: &[u8]) -> Result<(Vec<u8>, bool), NotMade> {
+        let made = self.made_of(what, name, bytes)?;
+        let bytes = fs::read(&made.path).expect("it was made");
+        Ok((bytes, made.is_partial))
+    }
+
+    fn made_of(&self, what: &What, name: &str, bytes: &[u8]) -> Result<Made, NotMade> {
         let source = self.put(name, bytes);
         let mut results = self.make(what, std::slice::from_ref(&source));
         assert_eq!(fs::read(&source).expect("it is still there"), bytes);
         assert_eq!(results.len(), 1);
-        let made = results.remove(0)?;
+        let mut made = results.remove(0)?;
         assert_eq!((made.len(), made[0].source), (1, 0));
         assert!(made[0].path.starts_with(self.made()));
-        let bytes = fs::read(&made[0].path).expect("it was made");
-        Ok((made[0].name.to_str().expect("a name").to_owned(), bytes))
+        Ok(made.remove(0))
     }
 }
 
@@ -725,16 +739,292 @@ fn a_webp_becomes_a_smaller_webp() {
 
 #[test]
 fn an_animation_is_not_made_smaller_by_losing_it() {
+    let source = moving_gif(3);
+    let made = Desk::new().one(&What::Smaller { at_most: None }, "a.gif", &source);
+    assert_eq!(made, Err(NotMade::NotSmaller));
+}
+
+/// A GIF of this many frames.
+fn moving_gif(frames: usize) -> Vec<u8> {
     use image::codecs::gif::GifEncoder;
-    let mut source = Vec::new();
-    let mut encoder = GifEncoder::new(&mut source);
-    for _ in 0..3 {
+    let mut bytes = Vec::new();
+    let mut encoder = GifEncoder::new(&mut bytes);
+    for _ in 0..frames {
         let frame = image::Frame::new(quarters(80, 80));
         encoder.encode_frame(frame).expect("a frame");
     }
     drop(encoder);
-    let made = Desk::new().one(&What::Smaller { at_most: None }, "a.gif", &source);
+    bytes
+}
+
+/// A PNG of two frames.
+fn moving_png() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 80, 80);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_animated(2, 0).expect("two frames");
+    let mut writer = encoder.write_header().expect("it begins");
+    for _ in 0..2 {
+        let frame = quarters(80, 80);
+        writer.write_image_data(&frame).expect("a frame");
+    }
+    writer.finish().expect("it ends");
+    bytes
+}
+
+#[test]
+fn it_is_told_that_an_animation_stands_still() {
+    for (name, bytes, is_moving) in [
+        ("a.gif", moving_gif(2), true),
+        ("a.png", moving_png(), true),
+        ("a.gif", moving_gif(1), false),
+        ("a.png", packed(quarters(80, 80), ImageFormat::Png), false),
+    ] {
+        for what in [
+            to(JPG, None),
+            to(PictureFormat::WebP, None),
+            to(PictureFormat::Png, Some(40)),
+            What::Pdf,
+        ] {
+            let (_, is_partial) = Desk::new().told(&what, name, &bytes).expect("it is made");
+            assert_eq!(is_partial, is_moving, "{name} {what:?}");
+        }
+    }
+    // One that is kept as it is goes on moving.
+    let bytes = moving_png();
+    let kept = Desk::new().told(&to(PictureFormat::Png, None), "a.png", &bytes);
+    assert_eq!(kept, Ok((bytes, false)));
+
+    // Of several that become one file, one is enough.
+    let desk = Desk::new();
+    let sources = [
+        desk.put("a.gif", &moving_gif(2)),
+        desk.put("b.jpg", &photo(&scene(64, 48), None, None)),
+    ];
+    let results = desk.make(&What::Pdf, &sources);
+    assert!(results[0].as_ref().expect("the file")[0].is_partial);
+}
+
+/// A page of a scan: its color, and what the file says it is, when it says so.
+type Page = (Rgba<u8>, Option<u32>);
+
+/// One of a smaller size than another page, one of several pages, and what shows through one.
+const REDUCED: Option<u32> = Some(1);
+const OF_MANY: Option<u32> = Some(2);
+const MASK: Option<u32> = Some(4);
+
+/// A TIFF of `sheets`, one after the other: a `large` one is of the kind for more than four gigabytes.
+fn scan(sheets: &[Page], large: bool) -> Vec<u8> {
+    use tiff::encoder::{TiffEncoder, TiffKind, colortype};
+    fn put<K: TiffKind>(mut to: TiffEncoder<&mut Cursor<Vec<u8>>, K>, sheets: &[Page]) {
+        for (color, kind) in sheets {
+            let mut page = to.new_image::<colortype::RGB8>(60, 40).expect("a page");
+            if let Some(kind) = kind {
+                let tag = tiff::tags::Tag::NewSubfileType;
+                page.encoder().write_tag(tag, *kind).expect("its kind");
+            }
+            let pixels = color.0[..3].repeat(60 * 40);
+            page.write_data(&pixels).expect("a page");
+        }
+    }
+    let mut bytes = Cursor::new(Vec::new());
+    if large {
+        put(TiffEncoder::new_big(&mut bytes).expect("a file"), sheets);
+    } else {
+        put(TiffEncoder::new(&mut bytes).expect("a file"), sheets);
+    }
+    bytes.into_inner()
+}
+
+/// Where the TIFF `bytes` say where each of their lists is, and at last that there is no other.
+fn links(bytes: &[u8]) -> Vec<usize> {
+    let long = |at: usize| {
+        let bytes = bytes[at..at + 4].try_into().expect("four bytes");
+        usize::try_from(u32::from_ne_bytes(bytes)).expect("a place")
+    };
+    let mut links = vec![4];
+    let mut list = long(4);
+    while list != 0 {
+        let count = u16::from_ne_bytes([bytes[list], bytes[list + 1]]);
+        let link = list + 2 + usize::from(count) * 12;
+        links.push(link);
+        list = long(link);
+    }
+    links
+}
+
+/// The colors of the pages of the PDF file in `bytes`.
+fn colors(bytes: Vec<u8>) -> Vec<Rgba<u8>> {
+    let middle = |image: &RgbaImage| *image.get_pixel(image.width() / 2, image.height() / 2);
+    pages(bytes).iter().map(|(_, page)| middle(page)).collect()
+}
+
+#[test]
+fn all_pages_of_a_scan_are_in_the_pdf() {
+    let sheets = [
+        (RED, None),
+        (YELLOW, REDUCED),
+        (GREEN, None),
+        (YELLOW, MASK),
+        (BLUE, OF_MANY),
+    ];
+    for large in [false, true] {
+        let (pdf, is_partial) = Desk::new()
+            .told(&What::Pdf, "a.tif", &scan(&sheets, large))
+            .expect("it is made");
+        assert_eq!(colors(pdf), [RED, GREEN, BLUE], "{large}");
+        assert!(!is_partial);
+    }
+
+    // They stand where the scan stands among the others.
+    let desk = Desk::new();
+    let sources = [
+        desk.put("a.tif", &scan(&[(RED, None), (GREEN, None)], false)),
+        desk.put("b.png", &packed(quarters(40, 40), ImageFormat::Png)),
+        desk.put("c.tiff", &scan(&[(BLUE, None), (RED, None)], false)),
+    ];
+    let mut told = Vec::new();
+    let results = convert(
+        &order(&What::Pdf, &sources),
+        &desk.made(),
+        &mut |progress| told.push(progress),
+        &CancelToken::new(),
+    );
+    let made = &results[0].as_ref().expect("the file")[0];
+    let found = colors(fs::read(&made.path).expect("the file"));
+    assert_eq!(found.len(), 5);
+    assert_eq!(
+        [found[0], found[1], found[3], found[4]],
+        [RED, GREEN, BLUE, RED]
+    );
+    assert!(!made.is_partial);
+    // Each page is told of as one of its own file.
+    for (source, from, to) in [(0, 0.1, 0.33), (2, 0.7, 0.99)] {
+        let is_within = |it: &Progress| it.source == source && (from..to).contains(&it.done);
+        assert!(told.iter().any(is_within), "{told:?}");
+    }
+    assert!(told.windows(2).all(|two| two[0].source <= two[1].source));
+}
+
+#[test]
+fn a_page_that_is_not_read_is_told_of() {
+    // Its list says of the second page that it has no width.
+    let mut bytes = scan(&[(RED, None), (GREEN, None), (BLUE, None)], false);
+    let list = links(&bytes)[1];
+    let second = u32::from_ne_bytes(bytes[list..list + 4].try_into().expect("four bytes"));
+    let second = usize::try_from(second).expect("a place");
+    let width = 256_u16.to_ne_bytes();
+    let entries = second + 2..links(&bytes)[2];
+    let at = entries.step_by(12).find(|at| bytes[*at..*at + 2] == width);
+    let at = at.expect("its width");
+    bytes[at..at + 2].copy_from_slice(&257_u16.to_ne_bytes());
+    let made = Desk::new().told(&What::Pdf, "a.tif", &bytes);
+    let (pdf, is_partial) = made.expect("it is made");
+    assert_eq!((colors(pdf), is_partial), (vec![RED, BLUE], true));
+
+    // A file with no page that can be read is what it always was.
+    bytes.truncate(8);
+    let made = Desk::new().told(&What::Pdf, "a.tif", &bytes);
+    assert_eq!(made, Err(NotMade::Broken));
+}
+
+#[test]
+fn a_list_of_pages_without_an_end_ends() {
+    let whole = scan(&[(RED, None), (GREEN, None), (BLUE, None)], false);
+    let last = *links(&whole).last().expect("the last one");
+    let first: [u8; 4] = whole[4..8].try_into().expect("four bytes");
+    // It leads back to the first, and to where nothing is.
+    for next in [first, u32::MAX.to_ne_bytes()] {
+        let mut bytes = whole.clone();
+        bytes[last..last + 4].copy_from_slice(&next);
+        let made = Desk::new().told(&What::Pdf, "a.tif", &bytes);
+        let (pdf, is_partial) = made.expect("it is made");
+        assert_eq!((colors(pdf), is_partial), (vec![RED, GREEN, BLUE], true));
+    }
+}
+
+#[test]
+fn a_picture_of_a_scan_shows_its_first_page() {
+    let one = scan(&[(RED, None)], false);
+    let many = scan(&[(RED, None), (GREEN, None)], false);
+    // A small one for lists of files may come before the page.
+    let small = scan(&[(YELLOW, REDUCED), (RED, None)], false);
+    for format in [JPG, PictureFormat::Png, PictureFormat::WebP] {
+        for (bytes, lacks_some) in [(&one, false), (&many, true), (&small, false)] {
+            let made = Desk::new().told(&to(format, None), "a.tif", bytes);
+            let (made, is_partial) = made.expect("it is made");
+            assert!(is_close(*shown(&made).get_pixel(30, 20), RED), "{format:?}");
+            assert_eq!(is_partial, lacks_some, "{format:?}");
+        }
+    }
+    let smaller = What::Smaller { at_most: None };
+    let made = Desk::new().one(&smaller, "a.tif", &many);
     assert_eq!(made, Err(NotMade::NotSmaller));
+    assert!(Desk::new().one(&smaller, "a.tif", &one).is_ok());
+}
+
+/// A layered file of 200 by 100 blue pixels with `small` for lists of files. When it is not `merged` it
+/// says that it was saved without the picture that its layers make.
+fn layered(merged: bool, small: &[u8]) -> Vec<u8> {
+    let long = |number: usize| u32::try_from(number).expect("small").to_be_bytes();
+    let mut notes = Vec::new();
+    let version = [0, 0, 0, 1, u8::from(merged)];
+    let small = [&long(1)[..], &[0; 24], small].concat();
+    for (number, note) in [(1057_u16, &version[..]), (1036, &small)] {
+        notes.extend(b"8BIM");
+        notes.extend(number.to_be_bytes());
+        notes.extend([0, 0]);
+        notes.extend(long(note.len()));
+        notes.extend(note);
+        notes.resize(notes.len().next_multiple_of(2), 0);
+    }
+    let mut bytes = b"8BPS\0\x01\0\0\0\0\0\0\0\x03".to_vec();
+    bytes.extend([long(100), long(200)].concat());
+    // Eight bits, of red, green and blue.
+    bytes.extend([0, 8, 0, 3]);
+    bytes.extend(long(0));
+    bytes.extend(long(notes.len()));
+    bytes.extend(notes);
+    bytes.extend(long(0));
+    // One color after the other, as they are.
+    bytes.extend([0, 0]);
+    let values = if merged { [0, 0, 255] } else { [255; 3] };
+    for value in values {
+        bytes.resize(bytes.len() + 200 * 100, value);
+    }
+    bytes
+}
+
+#[test]
+fn a_layered_file_is_not_made_of_its_small_picture() {
+    let small = packed(quarters(80, 40), ImageFormat::Jpeg);
+    for what in [to(JPG, None), to(PictureFormat::Png, Some(40)), What::Pdf] {
+        let made = Desk::new().one(&what, "a.psd", &layered(false, &small));
+        let made = made.map(|(name, _)| name);
+        assert_eq!(made, Err(NotMade::Nothing), "{what:?}");
+    }
+    let (_, png) = Desk::new()
+        .one(
+            &to(PictureFormat::Png, None),
+            "a.psd",
+            &layered(true, &small),
+        )
+        .expect("it is made");
+    let image = shown(&png);
+    assert_eq!(
+        (image.dimensions(), *image.get_pixel(9, 9)),
+        ((200, 100), BLUE)
+    );
+    // The small one is all of a picture that is no larger.
+    let small = packed(quarters(200, 100), ImageFormat::Jpeg);
+    let (_, png) = Desk::new()
+        .one(
+            &to(PictureFormat::Png, None),
+            "a.psd",
+            &layered(false, &small),
+        )
+        .expect("it is made");
+    assert!(are_quarters(&shown(&png), [RED, GREEN, BLUE, YELLOW]));
 }
 
 /// The pages of the PDF file in `bytes`: how large each is in points, and how it looks.

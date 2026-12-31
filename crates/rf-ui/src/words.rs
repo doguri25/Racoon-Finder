@@ -5627,7 +5627,7 @@ mod tests {
         );
         assert_eq!(
             history_note(false, true, Some(Stale::Changed)),
-            "복사한 뒤 항목이 바뀌어 되돌리지 못할 수 있습니다"
+            "그 뒤에 항목이 바뀌어 되돌리지 못할 수 있습니다"
         );
         assert_eq!(
             history_note(true, true, Some(Stale::Missing)),
@@ -5817,7 +5817,7 @@ mod tests {
         );
         assert_eq!(
             failure_reason(&FailureReason::ChangedSinceCopy),
-            "복사한 뒤 바뀌어 되돌리지 않았습니다"
+            "만든 뒤 바뀌어 되돌리지 않았습니다"
         );
         // A copy that a delete of copies kept, by why it stays.
         let kept =

@@ -65,7 +65,7 @@ pub(super) fn made<'a>(
     let file = work.named(".xlsx");
     let path = work.place(&file);
     let mut files = whole::Files::default();
-    files.file(path.clone(), |file| {
+    files.file(work, path.clone(), |work, file| {
         let mut zip = ZipWriter::new(file);
         let book = format!(
             "{HEAD}<workbook xmlns=\"{MAIN}\" xmlns:r=\"{BY_ID}\"><sheets><sheet name=\"{}\" \

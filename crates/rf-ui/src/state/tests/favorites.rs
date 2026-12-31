@@ -252,7 +252,11 @@ fn the_row_menu_opens_moves_and_renames() {
     let Some(Modal::Name(dialog)) = state.modal() else {
         panic!("the name window: {:?}", state.modal());
     };
-    assert_eq!(dialog.purpose, NamePurpose::Favorite { index: 1 });
+    let pictures = NamePurpose::Favorite {
+        index: 1,
+        folder: folder("pics-known"),
+    };
+    assert_eq!(dialog.purpose, pictures);
     assert_eq!(dialog.initial, "사진");
     let effects = state.name_confirmed("풍경");
     assert!(!asks_for_a_job(&effects));
@@ -265,6 +269,35 @@ fn the_row_menu_opens_moves_and_renames() {
     state.go_to(folder("work"));
     state.favorites_blank_command("add-current");
     assert_eq!(names(&state), ["문서", "풍경", "work"]);
+}
+
+/// Another window may change the list while the menu of a favorite shows, or its new name is asked for:
+/// what is chosen is for that favorite, wherever it is then, and for none when it is gone.
+#[test]
+fn the_row_menu_is_for_the_favorite_it_opened_for() {
+    let mut state = with_places();
+    state.favorite_add(&folder("work"));
+    let pictures = state.side_favorite(1).expect("a favorite");
+    assert_eq!(state.side_favorite(3), None);
+    state.favorite_move(1, 2);
+    assert_eq!(names(&state), ["문서", "work", "사진"]);
+    state.side_row_command(LEFT, &pictures, "up");
+    assert_eq!(names(&state), ["문서", "사진", "work"]);
+
+    state.side_row_command(LEFT, &pictures, "rename");
+    state.favorite_move(1, 0);
+    state.name_confirmed("풍경");
+    assert_eq!(names(&state), ["풍경", "문서", "work"]);
+
+    state.side_row_command(LEFT, &pictures, "rename");
+    state.favorite_remove(0);
+    state.name_confirmed("바다");
+    assert_eq!(names(&state), ["문서", "work"]);
+    for name in ["open", "open-other", "rename", "remove", "up", "down"] {
+        assert_eq!(state.side_row_command(LEFT, &pictures, name), [], "{name}");
+    }
+    assert_eq!(names(&state), ["문서", "work"]);
+    assert_eq!(state.modal(), None);
 }
 
 #[test]
@@ -722,7 +755,7 @@ fn the_menu_rename_and_delete_keys_work_on_a_favorite_s_row() {
     state.tree_key(TreeKey::Rename);
     assert!(matches!(
         state.modal(),
-        Some(Modal::Name(dialog)) if dialog.purpose == NamePurpose::Favorite { index: 1 }
+        Some(Modal::Name(dialog)) if matches!(dialog.purpose, NamePurpose::Favorite { index: 1, .. })
     ));
     state.dialog_cancelled();
     // Enter opens, but on macOS renames a favorite: the key says which, the row decides.

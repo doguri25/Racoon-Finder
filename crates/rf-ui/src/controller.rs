@@ -126,10 +126,10 @@ use crate::settings::{
 };
 use crate::state::long_press::Spot;
 use crate::state::{
-    AppState, ClipboardFailure, CollectionAsk, Column, DropSpot, EJECT_COMMAND, Effect, Flight,
-    Hover, JobSeed, LEFT, Layout, LinkFacts, MenuShown, Paging, PathForm, PickedIn, RIGHT,
-    SavedPlace, Screen, ShellWork, Subfolders, TRASH_COMMANDS, TreeMode, Unkept, asked_target,
-    by_trash, dropped_effect, preview_width, start_folders, start_place,
+    AppState, ClipboardFailure, CollectionAsk, Column, DropSpot, EJECT_COMMAND, Effect, Ejects,
+    Flight, Hover, JobSeed, LEFT, Layout, LinkFacts, MenuShown, Paging, PathForm, PickedIn, RIGHT,
+    SavedPlace, Screen, ShellWork, SideRow, Subfolders, TRASH_COMMANDS, TreeMode, Unkept,
+    asked_target, by_trash, dropped_effect, preview_width, start_folders, start_place,
 };
 use crate::ui_bridge::{
     self, PaneModels, PickModels, PreviewModels, PropertiesModels, RecentBlock, RecentFolder,
@@ -1169,16 +1169,15 @@ fn connect_sidebar(window: &MainWindow, id: WindowId) {
     window.on_favorite_pressed(move |i| {
         with(id, |c| c.favorite_pressed(i));
     });
-    window.on_favorite_command(move |tree, i, name| {
-        with(id, |c| {
-            c.update_at(i, |state, i| {
-                state.activate_tree_pane(tree_index(tree));
-                state.favorite_command(i, &name)
-            });
-        });
+    // The row's number is as it was when the menu opened: the controller knows the row itself.
+    window.on_favorite_command(move |tree, _, name| {
+        with(id, |c| c.side_row_chosen(tree_index(tree), &name));
     });
-    window.on_row_command(move |tree, i, name| {
-        with(id, |c| c.row_command(tree_index(tree), i, &name));
+    window.on_row_command(move |tree, _, name| {
+        with(id, |c| c.side_row_chosen(tree_index(tree), &name));
+    });
+    window.on_eject_pressed(move |tree, i| {
+        with(id, |c| c.eject_pressed(tree_index(tree), i));
     });
     window.on_favorites_blank_command(move |tree, name| {
         with(id, |c| {
@@ -2397,6 +2396,11 @@ fn connect_jobs(window: &MainWindow, id: WindowId) {
             with(id, |c| c.update(|state| state.toast_clicked(token)));
         }
     });
+    window.on_eject_note_closed(move |disk| {
+        if let Ok(disk) = u64::try_from(disk) {
+            with(id, |c| c.eject_note_closed(disk));
+        }
+    });
     window.on_notice_closed(move |token| {
         if let Ok(token) = u64::try_from(token) {
             with(id, |c| {
@@ -2490,6 +2494,10 @@ pub struct Controller {
     save_failure_told: Rc<Cell<bool>>,
     /// The collections, and what writes them.
     collections: Rc<KeptCollections>,
+    /// The disks that are being ejected: the state reads them too.
+    ejects: Ejects,
+    /// The row of the sidebar that its menu opened for last.
+    menu_row: RefCell<Option<SideRow>>,
     /// The id of the drag whose payload the window holds.
     shown_drag: Cell<u64>,
     /// What the item menu's 링크 만들기 ▸ holds: set again only when it changed, so that a menu
@@ -2623,6 +2631,8 @@ struct Shared {
     save_timer: Rc<slint::Timer>,
     save_failure_told: Rc<Cell<bool>>,
     collections: Rc<KeptCollections>,
+    /// The disks that are being ejected.
+    ejects: Ejects,
     notifier: OsNotifier,
     tray: Rc<Tray>,
     request_stop: Rc<RefCell<Option<RequestStop>>>,
@@ -2676,6 +2686,7 @@ impl Shared {
             saver,
             save_timer: Rc::new(slint::Timer::default()),
             save_failure_told: Rc::new(Cell::new(false)),
+            ejects: Ejects::default(),
             notifier: OsNotifier::system(None),
             tray: Rc::new(Tray::new(Box::new(SlintTray::new(|command| {
                 windows::with_active(|c| c.tray_chosen(command));
@@ -2757,7 +2768,6 @@ impl Controller {
         part: &WindowSession,
         shared: Shared,
     ) -> Controller {
-        let tree_rows = tree_models(window);
         let panel = PanelPlace::new(Rc::clone(&shared.job_kept));
         window.take_models(&panel);
         let open_with_apps = Rc::new(VecModel::default());
@@ -2765,7 +2775,6 @@ impl Controller {
         let visit_rows = Rc::new(VecModel::default());
         window.set_visit_entries(ModelRc::from(Rc::clone(&visit_rows)));
         set_first_drag_payloads(window);
-        let thumber = Thumber::new(shared.cache_dir.clone());
         let icons = Iconer::new(shared.icons, shared.icon_source);
         let look = shared.settings.borrow().look();
         Controller {
@@ -2787,8 +2796,9 @@ impl Controller {
             tickets: RefCell::new(HashMap::new()),
             rechecks: RefCell::new(HashMap::new()),
             dimmed: RefCell::default(),
+            menu_row: RefCell::default(),
             places: RefCell::new(Vec::new()),
-            tree_rows,
+            tree_rows: tree_models(window),
             subfolder_rows: Rc::new(VecModel::default()),
             panes: icons.panes(),
             shown: RefCell::new([None, None]),
@@ -2804,6 +2814,7 @@ impl Controller {
             save_timer: shared.save_timer,
             save_failure_told: shared.save_failure_told,
             collections: shared.collections,
+            ejects: shared.ejects,
             shown_drag: Cell::new(0),
             shown_links: Cell::new(LinkFacts::default()),
             spring: Spring::new(move |spot| {
@@ -2834,7 +2845,7 @@ impl Controller {
             pdf: PdfPlace::new(id, shared.files.readable(), shared.pdf_kept),
             compare: ComparePlace::new(id, shared.files.readable(), shared.compare_kept),
             dups: DupsPlace::new(id, shared.files.readable(), shared.dups_kept),
-            thumber,
+            thumber: Thumber::new(shared.cache_dir.clone()),
             icons,
             facts: FactsReader::new(),
             batch: batch::BatchPlace::new(id),
@@ -2869,6 +2880,7 @@ impl Controller {
             save_timer: Rc::clone(&self.save_timer),
             save_failure_told: Rc::clone(&self.save_failure_told),
             collections: Rc::clone(&self.collections),
+            ejects: self.ejects.clone(),
             notifier: self.notifier.clone(),
             tray: Rc::clone(&self.tray),
             request_stop: Rc::clone(&self.request_stop),
@@ -2916,6 +2928,7 @@ impl Controller {
         *self.tz.borrow_mut() = tz.clone();
         let (mut state, mut effects) = AppState::restore(left, right, session, waiting, home);
         state.set_time_zone(tz.clone());
+        state.share_ejects(self.ejects.clone());
         state.set_recent_targets(self.settings.borrow().recent());
         // The favorites the user keeps, the folders visited last and whether their group is
         // folded.
@@ -3284,7 +3297,7 @@ impl Controller {
         let mut used = false;
         self.update(|state| {
             let effects = if escape {
-                state.escape(paging, now)
+                state.escape(paging, now, repeat)
             } else {
                 state.key(command, mods, paging, now)
             };
@@ -3388,28 +3401,41 @@ impl Controller {
         }
     }
 
-    /// An item of the menu of row `i` of tree `tree`'s list, which is no favorite
-    /// (`add-this`: its folder joins the favorites; the others are a collection's or the trash's,
-    /// each of which takes those of its own rows alone).
-    fn row_command(&self, tree: usize, i: i32, name: &str) {
-        let Some(i) = index(i) else {
-            return;
-        };
-        let slot = self.tree_rows[tree].slot_at(i);
-        if name != "add-this" {
-            if let RowSlot::Tree(row) = slot {
-                self.update(|state| match name {
-                    EJECT_COMMAND => state.eject_tree_row(tree, row),
-                    _ if state.is_trash_row(tree, row) => state.trash_row_command(tree, row, name),
-                    _ => state.collection_row_command(tree, row, name),
-                });
-            }
-            return;
+    /// The menu of favorite `i` is about to show: what is chosen is for it ([`SideRow`]).
+    fn favorite_menu_opens(&self, i: i32) {
+        let state = self.state.borrow();
+        let row = index(i).and_then(|i| state.as_ref()?.side_favorite(i));
+        *self.menu_row.borrow_mut() = row;
+    }
+
+    /// The menu of row `i` of tree `tree`'s list, which is no favorite, is about to show.
+    fn row_menu_opens(&self, tree: usize, i: i32) {
+        *self.menu_row.borrow_mut() = self.side_row_at(tree, i);
+    }
+
+    /// What row `i` of tree `tree`'s list is now; `None` for the head of the recent folders.
+    fn side_row_at(&self, tree: usize, i: i32) -> Option<SideRow> {
+        let state = self.state.borrow();
+        let state = state.as_ref()?;
+        match self.tree_rows[tree].slot_at(index(i)?) {
+            RowSlot::Tree(row) => state.side_row(tree, row),
+            RowSlot::Recent(n) => state.side_recent(n),
+            RowSlot::RecentHead => None,
         }
-        match slot {
-            RowSlot::Tree(row) => self.update(|state| state.favorite_add_tree_row(tree, row)),
-            RowSlot::Recent(n) => self.update(|state| state.favorite_add_recent(n)),
-            RowSlot::RecentHead => {}
+    }
+
+    /// An item of the menu that opened for a row of tree `tree`'s sidebar.
+    fn side_row_chosen(&self, tree: usize, name: &str) {
+        let row = self.menu_row.take();
+        if let Some(row) = row {
+            self.update(|state| state.side_row_command(tree, &row, name));
+        }
+    }
+
+    /// The button of row `i` of tree `tree`'s list, which ejects its drive.
+    fn eject_pressed(&self, tree: usize, i: i32) {
+        if let Some(row) = self.side_row_at(tree, i) {
+            self.update(|state| state.side_row_command(tree, &row, EJECT_COMMAND));
         }
     }
 
@@ -4519,9 +4545,11 @@ impl Controller {
                 Effect::CollectionsChanged(renamed) => self.collections_changed(renamed.as_ref()),
                 Effect::SaveLog { report, folder } => self.save_log(report, folder),
                 Effect::Removal(_) | Effect::Update(_) => self.app_work(effect),
-                Effect::Notify(_) | Effect::ToTray | Effect::FromTray | Effect::Eject { .. } => {
-                    self.desktop(effect);
-                }
+                Effect::Notify(_)
+                | Effect::ToTray
+                | Effect::FromTray
+                | Effect::Eject { .. }
+                | Effect::CloseEjectNote(_) => self.desktop(effect),
                 Effect::Sort(_)
                 | Effect::SortFound { .. }
                 | Effect::MatchNames(_)
@@ -4539,11 +4567,7 @@ impl Controller {
                 Effect::Load(_) | Effect::LoadChildren(_) | Effect::ListNames(_) => {
                     self.list(effect);
                 }
-                Effect::Follow { generation, link } => {
-                    self.loader.follow(generation, link, move |followed| {
-                        post(id, move |c| c.update(|state| state.followed(followed)));
-                    });
-                }
+                Effect::Follow { generation, link } => self.follow(generation, link),
                 Effect::OpenFile(file) => open_file(id, file),
                 Effect::Archive(work) => self.archive_work(work),
                 Effect::Shell(work) => ask_system(id, work, self.owner()),
@@ -4594,6 +4618,14 @@ impl Controller {
         }
         // Any change may be one the settings keep (a tab, the hidden items, a recent target).
         self.plan_save();
+    }
+
+    /// Finds where `link` leads ([`Effect::Follow`]).
+    fn follow(&self, generation: u64, link: VPath) {
+        let id = self.id;
+        self.loader.follow(generation, link, move |followed| {
+            post(id, move |c| c.update(|state| state.followed(followed)));
+        });
     }
 
     /// What plays or is drawn in the preview by something of its own: a player, or the program of a
@@ -4804,6 +4836,7 @@ impl Controller {
             | Effect::Notify(_)
             | Effect::ToTray
             | Effect::Eject { .. }
+            | Effect::CloseEjectNote(_)
             | Effect::FromTray
             | Effect::CollectionsChanged(_)
             | Effect::NewWindow
@@ -4999,6 +5032,7 @@ impl Controller {
             | Effect::Notify(_)
             | Effect::ToTray
             | Effect::Eject { .. }
+            | Effect::CloseEjectNote(_)
             | Effect::FindPlaces
             | Effect::FromTray
             | Effect::NewWindow
@@ -5234,9 +5268,10 @@ impl Controller {
             }
             for (tree, rows) in self.tree_rows.iter().enumerate() {
                 rows.set_recent(recent_block(state, tree));
-                rows.set_ejecting(state.ejecting());
+                rows.set_ejecting(&state.ejecting());
                 rows.sync(&state.trees()[tree], state.places());
             }
+            self.show_eject_notes(&window);
             window.set_tree_cursor(self.sidebar_cursor(state));
             self.show_preview(&window, state);
             window.set_quick_look(state.quick_look_open());
@@ -5975,6 +6010,7 @@ impl Controller {
             Effect::ToTray => self.hide_in_tray(),
             Effect::FromTray => self.show_in_front(),
             Effect::Eject { roots, name } => self.eject(roots, name),
+            Effect::CloseEjectNote(disk) => self.eject_note_closed(disk),
             _ => {}
         }
     }

@@ -523,15 +523,22 @@ impl AppState {
     /// cancels the cut as File Explorer's Esc does: they no longer show dimmed, and the
     /// clipboard is emptied if it still holds them, so that no paste moves them (see the
     /// module). The other ways to clear the selection (the 선택 menu, ⌥⌘A) cancel no cut.
+    /// With nothing else to do it closes the last note that a disk may still be written to, which
+    /// no other key does ([`Ejects`](super::Ejects)), unless the key is only held (`repeat`).
     /// `None` as [`AppState::key`] gives it.
-    pub fn escape(&mut self, paging: Paging, now: Instant) -> Option<Vec<Effect>> {
-        let cancels =
-            self.modal.is_none() && !self.quitting && self.tab(self.active).selection().is_empty();
-        let mut effects = if cancels {
-            self.cancel_cut().unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+    pub fn escape(&mut self, paging: Paging, now: Instant, repeat: bool) -> Option<Vec<Effect>> {
+        let tab = self.tab(self.active);
+        let free = self.modal.is_none() && !self.quitting && tab.selection().is_empty();
+        let walks = tab.walking();
+        let mut effects = Vec::new();
+        if free {
+            if let Some(cancelled) = self.cancel_cut() {
+                effects = cancelled;
+            } else if !walks && !repeat {
+                let note = self.shell.ejects.newest_unsure();
+                effects.extend(note.map(Effect::CloseEjectNote));
+            }
+        }
         effects.extend(self.key(Command::ClearSelection, Mods::NONE, paging, now)?);
         Some(effects)
     }

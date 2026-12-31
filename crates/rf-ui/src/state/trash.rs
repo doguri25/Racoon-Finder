@@ -21,7 +21,7 @@
 //!   button confirms ([`Confirm::danger`]). A restore is an undoable job: Ctrl+Z sends the items
 //!   back to the trash.
 //! - **휴지통 비우기… works from anywhere** ([`AppState::empty_trash`]): also from the menu of the
-//!   sidebar's 휴지통 ([`AppState::trash_row_command`]) and from Finder's key on macOS, while the
+//!   sidebar's 휴지통 ([`AppState::side_row_command`]) and from Finder's key on macOS, while the
 //!   panes show folders. The trash is read first, by the pane that shows it or for the question
 //!   alone ([`EmptyAsk`]), and the question counts what was read: just that is deleted, whatever
 //!   comes to the trash while the question waits. Asked again while the trash is read, it goes on
@@ -730,10 +730,10 @@ impl AppState {
         vec![submit(spec, Some(side))]
     }
 
-    /// An item of the menu of row `row` of tree `tree`, when it is the sidebar's 휴지통: `open`
-    /// (in the active pane), `open-other` (in the other one), `empty-trash`.
-    pub fn trash_row_command(&mut self, tree: usize, row: usize, name: &str) -> Vec<Effect> {
-        if self.modal.is_some() || self.quitting || !self.is_trash_row(tree, row) {
+    /// An item of the menu of the 휴지통 in tree `tree`'s sidebar: `open` (in the active pane),
+    /// `open-other` (in the other one), `empty-trash`.
+    pub(super) fn trash_row_command(&mut self, tree: usize, name: &str) -> Vec<Effect> {
+        if self.modal.is_some() || self.quitting {
             return Vec::new();
         }
         self.activate_tree_pane(tree);
@@ -747,7 +747,7 @@ impl AppState {
     }
 
     /// Whether row `row` of tree `tree` is the sidebar's 휴지통.
-    pub(crate) fn is_trash_row(&self, tree: usize, row: usize) -> bool {
+    pub(super) fn is_trash_row(&self, tree: usize, row: usize) -> bool {
         self.trees
             .get(tree)
             .and_then(|shown| shown.node(shown.node_at(row)?))

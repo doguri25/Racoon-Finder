@@ -27,6 +27,7 @@ mod encode;
 mod ink;
 mod jpeg;
 mod media;
+mod pages;
 mod paper;
 mod parts;
 mod pdf;

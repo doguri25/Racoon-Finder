@@ -30,7 +30,7 @@ use crate::keys::{Command, Mods};
 use crate::loader::{LoadEvent, Looked};
 use crate::resolver::Question;
 use crate::settings::{Density, DragDefault, OpenIn, Session, Settings, ThemeChoice};
-use crate::state::{AppState, Column, DropSource, Effect, LEFT, Paging, RIGHT};
+use crate::state::{Answer, AppState, Column, DropSource, Effect, LEFT, Paging, RIGHT};
 use crate::ui_bridge;
 use crate::windows::{self, WindowId, with};
 use crate::{DialogKind, DragPointer, DropPlace, MainWindow, words};
@@ -112,6 +112,7 @@ impl Pair {
                 });
             }
         }
+        state.share_ejects(controller.ejects.clone());
         *controller.state.borrow_mut() = Some(state);
         controller.redraw();
         slint::platform::update_timers_and_animations();
@@ -1594,5 +1595,65 @@ fn a_password_goes_with_the_last_window_that_shows_the_archive() {
     slint::platform::update_timers_and_animations();
     assert_eq!(windows::count(), 1);
     assert!(!opens(), "B is gone");
+    p.end();
+}
+
+/// A disk goes from every window, one that opens meanwhile too, and one that was still looking for its
+/// folders as it was asked for, or answered: no job begins there, and it is not asked for again.
+#[test]
+fn a_window_that_opens_while_disks_go_knows_them() {
+    let mut p = Pair::new();
+    // They are not there, so that the workers find nothing to take out.
+    let disk = |name: &str| VPath::local(p.dir.path().join(name)).expect("a local path");
+    let [usb, card, old] = ["usb", "card", "old"].map(disk);
+    let eject = |id: WindowId, disk: &VPath, name: &str| {
+        with(id, |c| c.eject(vec![disk.clone()], name.to_owned())).expect("the window");
+        windows::run_posted();
+    };
+    eject(p.a_id, &old, "OLD");
+    eject(p.a_id, &usb, "USB");
+    let session = p.show_b();
+    eject(p.a_id, &card, "카드");
+    // The first disk has gone.
+    p.controller.ejects.end(1, Answer::Went);
+    p.b_finds_its_folders(session);
+    let both = [p.a_id, p.b_id()];
+    for id in both {
+        let ejecting = Pair::state_of(id, AppState::ejecting);
+        assert_eq!(ejecting, [usb.clone(), card.clone()]);
+    }
+    let copy = TransferSpec::into_dir(
+        TransferMode::Copy,
+        &[VPath::local(p.left.join("x.txt")).expect("a local path")],
+        &usb,
+        TransferOptions::default(),
+    );
+    let begins = JobEffect::Submit {
+        spec: JobSpec::Transfer(copy.expect("a transfer")),
+        origin: None,
+    };
+    assert!(
+        with(p.b_id(), |c| c.held_by_eject(&begins))
+            .flatten()
+            .is_some()
+    );
+
+    // The new window asks for one of them again, and is told that it is on its way: the answer to
+    // that would free the disk before its own.
+    eject(p.b_id(), &usb, "USB");
+    slint::platform::update_timers_and_animations();
+    assert_eq!(p.controller.ejects.roots().len(), 2);
+    let going = words::eject_going("USB");
+    for window in [&p.a, p.b()] {
+        assert!(texts(window, &going) > 0);
+    }
+    assert_eq!(p.controller.ejects.notes(), [(2, going)]);
+    p.controller.ejects.end(2, Answer::Went);
+    for id in both {
+        assert_eq!(
+            Pair::state_of(id, AppState::ejecting),
+            std::slice::from_ref(&card)
+        );
+    }
     p.end();
 }

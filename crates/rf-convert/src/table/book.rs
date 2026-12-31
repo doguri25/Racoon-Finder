@@ -99,7 +99,7 @@ pub(super) fn made(work: &mut Work<'_>) -> Result<Vec<Made>, NotMade> {
     for (index, ((sheet, size), name)) in full.into_iter().zip(names).enumerate() {
         let path = work.place(&name);
         let reader = parts.reader(&sheet.part)?;
-        files.file(path.clone(), |file| {
+        files.file(work, path.clone(), |work, file| {
             put(file, MARK)?;
             let mut row = Vec::new();
             let mut next = 1;

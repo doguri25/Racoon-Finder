@@ -483,22 +483,8 @@ impl AppState {
         collection_at(&node.path).map(str::to_owned)
     }
 
-    /// An item of the menu of row `row` of tree `tree`, when it is a collection: `open`, `open-other`,
-    /// `rename`, `remove`.
-    pub fn collection_row_command(
-        &mut self,
-        tree: usize,
-        row: usize,
-        command: &str,
-    ) -> Vec<Effect> {
-        let Some(name) = self.collection_of_row(tree, row) else {
-            return Vec::new();
-        };
-        self.activate_tree_pane(tree);
-        self.collection_command(&name, command)
-    }
-
-    /// An item of the menu of the collection `name`, or its key.
+    /// An item of the menu of the collection `name`, or its key: `open`, `open-other`, `rename`,
+    /// `remove`.
     pub(super) fn collection_command(&mut self, name: &str, command: &str) -> Vec<Effect> {
         if self.modal.is_some() || self.quitting {
             return Vec::new();

@@ -343,7 +343,11 @@ impl AppState {
         let purpose = dialog.purpose.clone();
         self.close();
         match purpose {
-            NamePurpose::Favorite { index } => self.favorite_rename(index, &name),
+            // The list may have changed since the window opened.
+            NamePurpose::Favorite { index, folder } => {
+                let there = self.favorite_at(index, &folder);
+                there.map_or_else(Vec::new, |index| self.favorite_rename(index, &name))
+            }
             NamePurpose::NewCollection { items } => self.collection_made(&name, items),
             NamePurpose::Collection { name: from } => self.collection_renamed(&from, &name),
             NamePurpose::NewFolder { .. }
@@ -893,7 +897,6 @@ impl AppState {
         }
         self.copies_note_closed(token);
         self.update_note_closed(token);
-        self.eject_note_closed(token);
     }
 
     /// The window's close button: with jobs under way, a confirmation first (over any window

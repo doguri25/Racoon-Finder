@@ -1,20 +1,20 @@
-//! Pictures put into one PDF file, a page for each.
+//! Pictures put into one PDF file, a page for each, and for each page of a scan.
 //!
 //! The file is written as it goes, so that no more than one of the pictures is in memory. A photo that is
 //! a JPEG is put in as it is, which loses nothing and takes no time, and turned by the page. Any other is
 //! packed without loss.
 
 use std::fmt::Write as _;
-use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, Write};
 
 use image::metadata::Orientation;
 use rf_preview::{PictureKind, Profile};
 
 use crate::jpeg::{self, Jpeg};
+use crate::pages::Pages;
 use crate::picture::{self, LIMITS};
-use crate::work::{Work, share};
-use crate::{Kind, Made, NotMade, color, encode, whole};
+use crate::work::{Work, kind_of, share, within};
+use crate::{Made, NotMade, color, encode, smaller, whole};
 
 /// How many pixels go on an inch of a page: enough for a printer, and a photo of a screen is as large as
 /// it was there.
@@ -27,34 +27,88 @@ const LEAST: f64 = 3.0;
 
 /// The file of the pictures of `work`. When one of them is why there is none, `blamed` is its place.
 pub(crate) fn make(work: &mut Work<'_>, blamed: &mut usize) -> Result<Vec<Made>, NotMade> {
+    let room = whole::room(work);
+    make_within(work, blamed, room)
+}
+
+/// The same, where the pages of scans may take no more than `room` bytes.
+fn make_within(work: &mut Work<'_>, blamed: &mut usize, room: u64) -> Result<Vec<Made>, NotMade> {
     let name = work.named(".pdf");
     let path = work.place(&name);
-    let mut paper = Paper::new(BufWriter::new(File::create_new(&path)?))?;
-    let count = work.sources.len();
-    for (at, source) in work.sources.iter().enumerate() {
-        *blamed = at;
-        (work.tell)(share(at, count));
-        if work.cancel.is_cancelled() {
-            return Err(NotMade::Cancelled);
+    let mut files = whole::Files::default();
+    let mut has_all = true;
+    files.file(work, path.clone(), |work, file| {
+        let mut paper = Paper::new(file)?;
+        let count = work.sources.len();
+        for at in 0..count {
+            *blamed = at;
+            (work.tell)(share(at, count));
+            whole::checkpoint(work)?;
+            let bytes = whole::bytes(work, at, LIMITS.file)?;
+            if let Some(packed) = of_jpeg(&bytes) {
+                paper.add(&packed)?;
+            } else {
+                has_all &= put(work, at, bytes, &mut paper, room)?;
+            }
         }
-        let bytes = whole::bytes(work, at, LIMITS.file)?;
-        let kind = source.file_name().and_then(Kind::of_name);
-        let kind = kind.ok_or(NotMade::Broken)?;
-        if let Some(packed) = of_jpeg(&bytes) {
-            paper.add(&packed)?;
-            continue;
+        // What goes wrong from here on is the fault of none of them.
+        *blamed = 0;
+        Ok(paper.end()?)
+    })?;
+    files.keep();
+    let mut made = Made::new(path, name);
+    made.is_partial = !has_all;
+    Ok(vec![made])
+}
+
+/// Puts the pages of the source `at`, which has these `bytes`, into `paper`, and says whether that is all
+/// there is of it. A page that is not read is left out, unless there is no other.
+fn put<W: Write>(
+    work: &mut Work<'_>,
+    at: usize,
+    mut bytes: Vec<u8>,
+    paper: &mut Paper<W>,
+    room: u64,
+) -> Result<bool, NotMade> {
+    let source = &work.sources[at];
+    let kind = kind_of(source).ok_or(NotMade::Broken)?;
+    let pages = Pages::of(&bytes, source);
+    let (count, before) = (pages.count(), paper.pages.len());
+    let mut has_all = pages.are_all;
+    let mut unread = None;
+    for page in 0..count {
+        (work.tell)(within(at, share(page, count), work.sources.len()));
+        whole::checkpoint(work)?;
+        pages.turn_to(&mut bytes, page);
+        // It stands still on paper.
+        let moves = smaller::moves(&bytes) == Some(true);
+        let photo = match picture::read(&bytes, source, kind, None, work.cancel) {
+            Ok(photo) => photo,
+            Err(NotMade::Cancelled) => return Err(NotMade::Cancelled),
+            Err(why) => {
+                has_all = false;
+                unread.get_or_insert(why);
+                continue;
+            }
+        };
+        has_all &= !moves;
+        if page + 1 == count {
+            // The last page needs the room.
+            bytes = Vec::new();
         }
-        let photo = picture::read(&bytes, source, kind, None, work.cancel)?;
-        drop(bytes);
         let size = (photo.pixels.width, photo.pixels.height);
         let (png, is_gray) = encode::png_on_white(&photo.pixels, work.cancel)?;
         drop(photo);
         paper.add(&of_png(&png, size, is_gray))?;
+        // A small file can have thousands of large pages. They do not fill the disk.
+        if page > 0 && paper.length > room {
+            return Err(NotMade::TooLarge);
+        }
     }
-    // What goes wrong from here on is the fault of none of them.
-    *blamed = 0;
-    paper.end()?;
-    Ok(vec![Made::new(path, name)])
+    match unread {
+        Some(why) if paper.pages.len() == before => Err(why),
+        _ => Ok(has_all),
+    }
 }
 
 /// A picture packed the way a PDF file has it.
@@ -186,8 +240,7 @@ impl<W: Write> Paper<W> {
             table,
             "trailer\n<< /Size {count} /Root {ROOT} 0 R >>\nstartxref\n{begins}\n%%EOF\n"
         );
-        self.put(table.as_bytes())?;
-        self.to.flush()
+        self.put(table.as_bytes())
     }
 }
 
@@ -303,7 +356,162 @@ fn of_jpeg(bytes: &[u8]) -> Option<Packed<'_>> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use rf_vfs::CancelToken;
+    use tiff::encoder::{TiffEncoder, colortype};
+
     use super::*;
+    use crate::work::{Task, all};
+    use crate::{Kind, Order, Progress, Results, What};
+
+    /// A scan with this many pages, of 40 by 40 gray pixels each.
+    fn scan(pages: u8) -> Vec<u8> {
+        let mut bytes = io::Cursor::new(Vec::new());
+        let mut to = TiffEncoder::new(&mut bytes).expect("a file");
+        for page in 0..pages {
+            let gray = [page * 10; 40 * 40];
+            to.write_image::<colortype::Gray8>(40, 40, &gray)
+                .expect("a page");
+        }
+        bytes.into_inner()
+    }
+
+    /// Makes one PDF file of `sources`. `hear` is told how far it is, and what is left is counted.
+    fn made(
+        sources: &[&[u8]],
+        cancel: &CancelToken,
+        hear: &mut dyn FnMut(Progress),
+    ) -> (Results, usize) {
+        let folder = tempfile::tempdir().expect("a folder");
+        let put = |(index, bytes): (usize, &&[u8])| {
+            let place = folder.path().join(format!("{index}.tif"));
+            std::fs::write(&place, bytes).expect("a file");
+            place
+        };
+        let sources: Vec<PathBuf> = sources.iter().enumerate().map(put).collect();
+        let into = folder.path().join("into");
+        std::fs::create_dir(&into).expect("a folder");
+        let order = Order {
+            what: &What::Pdf,
+            sources: &sources,
+            together: true,
+            passwords: &[],
+        };
+        let results = all(Task::new(&order, &into), hear, cancel);
+        let left = std::fs::read_dir(&into).expect("a folder").count();
+        (results, left)
+    }
+
+    #[test]
+    fn it_tells_of_each_page_and_stops_between_two() {
+        let scan = scan(4);
+        let mut told = Vec::new();
+        let hear = &mut |progress: Progress| told.push(progress);
+        let (results, left) = made(&[&scan, &scan], &CancelToken::new(), hear);
+        assert!(results[0].is_ok() && left == 1);
+        // What is written of the second is not told of as the first.
+        assert!(told.is_sorted_by_key(|it| it.source), "{told:?}");
+        for source in [0, 1] {
+            let mut own: Vec<f32> = told
+                .iter()
+                .filter(|it| it.source == source)
+                .map(|it| it.done)
+                .collect();
+            own.dedup();
+            assert!(own.len() >= 4, "{told:?}");
+        }
+
+        for page in 1..4 {
+            let cancel = CancelToken::new();
+            let mut furthest = 0;
+            let mut last = -1.0;
+            let hear = &mut |progress: Progress| {
+                if progress.done > last {
+                    last = progress.done;
+                    furthest += 1;
+                }
+                // The beginning is the first page too.
+                if furthest == page + 1 {
+                    cancel.cancel();
+                }
+            };
+            let (results, left) = made(&[&scan], &cancel, hear);
+            assert_eq!((results, left), (vec![Err(NotMade::Cancelled)], 0));
+            assert_eq!(furthest, page + 1);
+        }
+    }
+
+    #[test]
+    fn a_scan_is_no_way_to_fill_the_disk() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let put = |name: &str, pages: u8| {
+            let source = folder.path().join(name);
+            std::fs::write(&source, scan(pages)).expect("a file");
+            source
+        };
+        let long = [put("a.tif", 20), put("a.tif", 20)];
+        let single = [put("b.tif", 1), put("b.tif", 1)];
+        let made = |sources: &[PathBuf], room: u64| {
+            let mut blamed = 0;
+            let mut work = Work {
+                what: &What::Pdf,
+                kind: Kind::Picture,
+                sources,
+                passwords: &[],
+                into: folder.path(),
+                tell: &mut |_| {},
+                cancel: &CancelToken::new(),
+            };
+            let made = make_within(&mut work, &mut blamed, room);
+            let length =
+                |made: &Vec<Made>| std::fs::metadata(&made[0].path).expect("it is there").len();
+            (made.as_ref().map(length).map_err(Clone::clone), blamed)
+        };
+        let length = made(&long, u64::MAX).0.expect("it is made");
+        assert_eq!(made(&long, length / 4), (Err(NotMade::TooLarge), 0));
+        assert_eq!(made(&long, length / 4 * 3), (Err(NotMade::TooLarge), 1));
+        // Pictures take no more than they did: on a small disk that has only a little room they fit.
+        assert!(made(&single, 0).0.is_ok());
+    }
+
+    /// A disk with this much room.
+    struct Disk {
+        room: usize,
+        bytes: Vec<u8>,
+    }
+
+    impl Write for Disk {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.bytes.len() + bytes.len() > self.room {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            self.bytes.extend(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_disk_that_is_full_is_told_of_wherever_it_is() {
+        let written = |room: usize| -> Result<Vec<u8>, NotMade> {
+            let bytes = Vec::new();
+            let mut disk = Disk { room, bytes };
+            let mut paper = Paper::new(&mut disk)?;
+            paper.add(&of_png(b"\x89PNG\r\n\x1a\n", (1, 1), true))?;
+            paper.end()?;
+            Ok(disk.bytes)
+        };
+        let all = written(usize::MAX).expect("it is written");
+        assert!(all.ends_with(b"%%EOF\n"));
+        for room in 0..all.len() {
+            assert!(matches!(written(room), Err(NotMade::Io { .. })), "{room}");
+        }
+        assert_eq!(written(all.len()), Ok(all));
+    }
 
     #[test]
     fn a_page_is_no_larger_than_a4_and_no_picture_is_drawn_out() {
